@@ -15,6 +15,9 @@ import java.sql.Connection
 
 /** Vault purge (spec 03 §11.1, spec 02 §7): the janitor's statements, shared with account deletion (§13). */
 object Purge {
+    /** Drops a vault's "Delete forever" marks; it finds them by `idx_item_purges_vault_rev`. Its argument is the vault. */
+    const val DROP_MARKS_SQL = "DELETE FROM item_purges WHERE vaultId=?"
+
     /**
      * Purge [vaultId] inside [c]: archived versions and attachment rows go (files after commit), items
      * become ciphertext-free tombstones (no rev bump), every grant's key material is blanked, the vault row
@@ -24,10 +27,13 @@ object Purge {
     fun vault(s: Services, c: Connection, vaultId: String, nowMs: Long, keepLog: Boolean): List<String> {
         c.exec("DELETE FROM item_versions WHERE itemId IN (SELECT itemId FROM items WHERE vaultId=?)", vaultId)
         c.exec("DELETE FROM item_version_files WHERE itemId IN (SELECT itemId FROM items WHERE vaultId=?)", vaultId)
+        c.exec("DELETE FROM item_version_sizes WHERE vaultId=?", vaultId)
         val files = c.queryAll("SELECT attachmentId FROM attachments WHERE vaultId=?", vaultId) { it.getString(1) }
         c.exec("DELETE FROM attachment_released WHERE attachmentId IN (SELECT attachmentId FROM attachments WHERE vaultId=?)", vaultId)
         c.exec("DELETE FROM attachments WHERE vaultId=?", vaultId)
         c.exec("UPDATE items SET deleted=1, conflict=0, blob=NULL, blobSize=0, attachmentIds='[]', updatedAt=? WHERE vaultId=?", nowMs, vaultId)
+        // The marks "Delete forever" left in the vault are kept as long as the vault is, and go with its purge.
+        c.exec(DROP_MARKS_SQL, vaultId)
         c.exec("UPDATE grants SET wrappedVk='', signedGrant=NULL WHERE vaultId=?", vaultId)
         c.exec(
             """UPDATE vaults SET metaBlob='', deletedAt=COALESCE(deletedAt,?), purgeAt=COALESCE(purgeAt,?), purgedAt=?, deletedBy=NULL,
@@ -144,6 +150,7 @@ object AccountDeletion {
         c.exec("UPDATE vaults SET deletedBy=NULL WHERE deletedBy=?", userId)
         c.exec("DELETE FROM connections WHERE a=? OR b=?", userId, userId)
         c.exec("DELETE FROM links WHERE creatorUserId=? OR answererUserId=?", userId, userId)
+        c.exec("DELETE FROM device_link_kems WHERE linkId IN (SELECT linkId FROM device_links WHERE userId=?)", userId)
         c.exec("DELETE FROM device_links WHERE userId=?", userId)
         // A request whose mailed code was not entered stays, as a decoy (no account, no code), until it expires like
         // any unverified request: so its poll answers as before the deletion, exactly as a decoy's does, and does not
@@ -176,6 +183,7 @@ object AccountDeletion {
         c.exec("DELETE FROM devices WHERE userId=?", userId)
         afterCommit(c) { s.forgetDeviceCounters(devices) }
         c.exec("DELETE FROM grants WHERE userId=?", userId)
+        c.exec("DELETE FROM vault_log_cuts WHERE userId=?", userId)
         for (t in listOf("escrow", "member_recovery", "usage_ledger", "account_state", "personal_wrap")) c.exec("DELETE FROM $t WHERE userId=?", userId)
 
         // ---- the audit (§13): pseudonymise the kept rows, drop the rest, rename the device ids ----

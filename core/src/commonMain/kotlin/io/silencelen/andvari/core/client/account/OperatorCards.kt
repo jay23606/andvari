@@ -113,9 +113,12 @@ interface OperatorCards {
      * Hand the instance over (§4.3, §9.1) to the account [operatorUserId], whose Ed25519 signing key is [operatorSignKey]
      * (`b64_32`, as the new operator's own device shows it). [identityPub], when this account holds a key for that
      * person (a compared contact), is their X25519 identity key: [operatorSignKey] must map to it
-     * ([WireOperatorCards.HANDOVER_KEY_MISMATCH] otherwise). After the handover this account can no longer sign cards.
+     * ([WireOperatorCards.HANDOVER_KEY_MISMATCH] otherwise). [accept] is that account's acceptance (spec 01 section 5.8), the
+     * whole 0x0D frame its own device made and passed on; it is sent with the card byte for byte, and refused here
+     * ([WireOperatorCards.BAD_ACCEPT], nothing sent) unless it is the acceptance of exactly the card this call signs.
+     * After the handover this account can no longer sign cards.
      */
-    suspend fun handOver(operatorUserId: String, operatorSignKey: String, identityPub: String?, password: CharArray): CardChangeResult
+    suspend fun handOver(operatorUserId: String, operatorSignKey: String, identityPub: String?, accept: ByteArray, password: CharArray): CardChangeResult
 
     /**
      * Name a recovery key where the card names none (§4.5): [recoveryFp] is its `hex64` fingerprint, as

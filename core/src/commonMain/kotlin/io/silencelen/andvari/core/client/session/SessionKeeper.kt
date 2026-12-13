@@ -806,6 +806,27 @@ class SessionKeeper(
         if (left.size != now.size) state.set(OWN_ENDS_KEY, left.joinToString("\n") { line(it) }.ifEmpty { null })
     }
 
+    /**
+     * The person's own sign-out of the kept session is under way: kept durably before its first deletion, so a stop part-way
+     * leaves it found, and the next start finishes it ([signOutUnderWayAtStart]). The session's end itself keeps it as it
+     * is, and the settling of own ends takes it as a sign-out.
+     */
+    fun signOutUnderWay() {
+        val s = stored ?: return
+        noteOwnEnd(s.origin, s.userId, OWN_END_SIGNING_OUT)
+    }
+
+    /**
+     * At a start: a sign-out of the kept session that a stop cut part-way ([signOutUnderWay]) is finished here, the session
+     * ended as the sign-out ends it; the settling of own ends then takes what it left. Answers the best-effort logout of
+     * that session's token, which the caller sends when it can; null where nothing was under way.
+     */
+    internal fun signOutUnderWayAtStart(): (suspend () -> Unit)? {
+        val s = stored ?: return null
+        if (ownEnds().none { it.origin == s.origin && it.userId == s.userId && it.why == OWN_END_SIGNING_OUT }) return null
+        return endNow()
+    }
+
     private fun line(e: OwnEnd): String = listOfNotNull(e.origin, e.userId, e.why).joinToString("|")
 
     private fun noteOwnEnd(origin: String, userId: String, why: String) {
@@ -2273,6 +2294,9 @@ class SessionKeeper(
 
         /** [OwnEnd.why]: the session was forgotten without a word to the server ("Forget this server", and the like). */
         const val OWN_END_FORGOTTEN = "FORGOTTEN"
+
+        /** [OwnEnd.why]: the person's sign-out is under way ([signOutUnderWay]); settled as a sign-out. */
+        const val OWN_END_SIGNING_OUT = "SIGNING_OUT"
 
         /** How many takes' replaced records are remembered for [endTakenSince]. */
         private const val REPLACED_KEPT = 8

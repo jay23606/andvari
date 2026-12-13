@@ -144,6 +144,12 @@ enum class DeviceLinkHostEnd(val sentence: CopyKey?) {
 
     /** A check failed (the claim's MAC, a claim that changed after it was fixed, a reveal that does not match). */
     DID_NOT_CHECK_OUT(null),
+
+    /**
+     * The new device's claim carries no ML-KEM key: a request stored before an update to andvari. Ended before any check;
+     * nothing was posted, approved or sealed, and the link was cancelled. Additive.
+     */
+    CLAIM_BEFORE_UPDATE(null),
 }
 
 interface DevicesApi {

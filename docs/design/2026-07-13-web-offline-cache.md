@@ -403,12 +403,21 @@ email in someone else's profile. Controls, layered:
 1. **Org policy** `offlineCacheAllowed=false` force-wipes fleet-wide (already specced; web now
    honors it: re-evaluated on every successful policy fetch; last-known value persisted and honored
    on offline boot — Android `Session` parity).
-2. **Per-device opt-out** — "Keep an offline copy on this device" toggle; turning it OFF wipes
-   immediately (DB + accountKeys) and pins the `andvari.cacheOptOut` localStorage marker so
-   the next unlock doesn't silently re-create it. (S5 as-built: the marker is per-DEVICE, not
-   per-user — the toggle's sentence is about THIS device, and S3 shipped the gate reading the
-   unsuffixed key; the public origin's symmetric opt-IN is `andvari.cacheOptIn`, and the
-   last-known org bit is `andvari.orgCacheOff`.)
+2. **Per-account opt-out on this browser** — "Keep an offline copy on this device" toggle. The
+   answer is each account's own (`andvari.cacheChoice.<userId>`, "yes" or "no"; the declined
+   one-time offer writes the same "no"); one account's answer never changes another's. Turning
+   it OFF first sends the changes waiting in the copy once (as the org-policy wipe sends them)
+   and counts what was not sent; the copy (DB + accountKeys) is wiped, with the account's "no"
+   so the next unlock doesn't silently re-create it, only when nothing is left unsent or when
+   the person confirms at the count shown and it is still the count. While the server can't be
+   reached nothing is wiped: the turn-off waits (`andvari.cacheOffWaits.<userId>`) for the next
+   opening that sends, which removes the copy only when every waiting change was sent and
+   otherwise asks the count again at the top of the vault; "Keep the offline copy" withdraws it.
+   (History: S5 shipped one browser-wide marker, `andvari.cacheOptOut`, for every account. It is
+   no longer written; where a browser still carries it, it is the answer of every account that
+   has none of its own there, except that an account whose own copy holds changes not sent is
+   not shut out by it. The opt-IN is `andvari.cacheOptIn.<userId>`, and the last-known org bit
+   is `andvari.orgCacheOff`.)
 3. **RECOMMENDED DEFAULT: ON for the private tailnet origin, OFF (offer, not silent) for the
    break-glass public origin.** Reasoning: the owner model *wants* every client durable, and a
    tailnet-reachable browser is by construction an enrolled personal device; the public
@@ -429,10 +438,27 @@ email in someone else's profile. Controls, layered:
 | **Sign-out** (user-initiated) | **wiped** (deleteDatabase) | wiped (same DB) | cleared (today) |
 | **Revoked** (server WS frame) | **wiped** | wiped | cleared (today) |
 | **Definitive 401** (refresh refused — `SessionEndKind` "expired") | **wiped** (spec 02 §8: "an invalid-session 401 that survives a refresh") | wiped | cleared (today) |
-| **Policy `offlineCacheAllowed=false`** (any successful fetch) | **wiped** | wiped | retained (session itself is allowed) |
-| **Opt-out toggled off** | **wiped** | wiped | retained |
+| **Policy `offlineCacheAllowed=false`** (any successful fetch) | **wiped** (envelopes/queue; the holding area's held copies, and the changes parked in them, are first kept apart in `andvari-held-<userId>`, see below) | wiped | retained (session itself is allowed) |
+| **Opt-out toggled off** | **wiped** (`andvari-held-<userId>` stays) | wiped | retained |
 | **Password change (this device)** | retained | **replaced** with the fresh payload | retained |
 | **Cache-coherence failure / userId mismatch** (§B.4) | wiped | wiped | retained |
+
+**The held store `andvari-held-<userId>` (2026-12-10).** Where a server's rule removes the copy, the held copies of its
+holding area (Recently removed, items set aside) and the shared vaults the server named as no longer served since the
+copy's cursor (asked once before the removal) move first into a second per-account database, `andvari-held-<userId>`:
+sealed ciphertext records only, never account keys, live rows or the queue, so an unlock without the server opens none of
+them. Each keeps the day it had (a held record in which a change of the person's is parked keeps no end date, as in the
+copy). Rules: (1) the removal is made only once they are kept there: where a read inside the copy that opened fails, or
+the held store cannot be written, nothing is removed (a copy that cannot be opened at all, or is of another schema, keeps
+its road as before); (2) where the copy holds a shared vault and the server's word on what it no
+longer serves cannot be learned (an error, a 410, no answer in time, or a full list at a cursor above 0), the removal is
+held, nothing is sent or removed, and the rule's next read tries again; (3) the account's opening reads the store while
+the rule stands and the account chose its copy here, and a copy that is on again takes its records back (merged by key,
+no parked change dropped); (4) only the account's own ends delete it (sign-out, account deletion, "Forget this server",
+"Forget the earlier account"), each asked at a count that includes its held copies and parked changes; turning the copy
+off, or Settings' "Remove the offline copy now", never does, and a removal by the rule ends a turn-off that was waiting on the copy; (5) records past their day with
+nothing parked or unsaved in them end at every start of the app and at the opening of an account whose copy is hidden,
+and the store goes with its last record.
 
 Consequence stated honestly: an ordinary token expiry (laptop asleep past refresh lifetime) wipes
 the offline copy until the next ONLINE sign-in — native-parity fail-safe; offline-forever devices
@@ -455,7 +481,7 @@ guarded close).
 
 **F.1 Gating.** Ship GATED, not dark: ON by default on private origins (tailnet/LAN/localhost,
 E.3.3), opt-in-only on the public break-glass origin (as built S3/S5: the computed
-`webCacheEnabled()` predicate — org bit `andvari.orgCacheOff` > opt-out `andvari.cacheOptOut` >
+`webCacheEnabled()` predicate — org bit `andvari.orgCacheOff` > the account's own answer `andvari.cacheChoice.<userId>` (before it, the browser-wide `andvari.cacheOptOut`, E.3.2) >
 origin default per E.3.3 > public-origin opt-in `andvari.cacheOptIn`; the draft's single
 `andvari.webCache.enabled` flag was superseded) + the org policy bit. No server changes, no wire
 changes, no spec-03 impact. Spec diffs in the docs cut (LANDED, S5 2026-07-14): `spec/02 §8`

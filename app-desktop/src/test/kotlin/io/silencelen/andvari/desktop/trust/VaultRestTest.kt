@@ -116,7 +116,7 @@ class VaultRestTest {
     fun theExportIsMadeAfterThePlaceIsPickedAndWrittenOffTheUiThread() {
         val panel = src("VaultTransferScreens.kt").substringAfter("internal fun ExportPanel(")
         val picked = panel.indexOf("FilePicker.save(")
-        val made = panel.indexOf("c.csvFile(ack)")
+        val made = panel.indexOf("c.csvFile(ack, plaintextAcknowledged = true)")
         val write = panel.indexOf("withContext(NonCancellable + Dispatchers.IO)")
         assertTrue(made in 0 until write, "made, then written")
         assertTrue(panel.indexOf("writeVerified(dest, file.bytes)") > write)
@@ -235,7 +235,7 @@ class VaultRestTest {
         assertEquals(10L * 1024 * 1024, CsvImport.MAX_BYTES.toLong())
 
         assertEquals(ActionResult.Ok, runBlocking { c.openExport(ExportKind.CSV) })
-        val file = assertNotNull(c.csvFile(acknowledged = true))
+        val file = assertNotNull(c.csvFile(acknowledged = true, plaintextAcknowledged = true))
         val dest = File(tempDir(), "out.csv")
         assertEquals(ExportWrite.SAVED, writeVerified(dest, file.bytes).result)
         c.exportSaved(dest.name, dest.parent)

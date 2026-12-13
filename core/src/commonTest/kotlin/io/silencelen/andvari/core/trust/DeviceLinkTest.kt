@@ -3,6 +3,7 @@ package io.silencelen.andvari.core.trust
 import io.silencelen.andvari.core.crypto.AccountKem
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoException
+import io.silencelen.andvari.core.crypto.MlKem768
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -25,6 +26,11 @@ class DeviceLinkTest {
     private val secret = ByteArray(32) { (0x21 + it).toByte() }
     private val keys = DeviceLink.deriveKeys(crypto, secret)
     private val device = crypto.boxKeypairFromSeed(ByteArray(32) { (0x51 + it).toByte() })
+    private val deviceKem = MlKem768.keypairFromSeed(crypto, ByteArray(64) { (0x71 + it).toByte() })
+    private val anchor = crypto.sha256(deviceKem.publicKey)
+    private val nKem = Bytes.toB64(deviceKem.publicKey)
+    private val nKemHash = Bytes.toHexLower(anchor)
+    private val otherNKem = Bytes.toB64(MlKem768.keypairFromSeed(crypto, ByteArray(64) { (0x11 + it).toByte() }).publicKey)
     private val uvk = ByteArray(32) { (0x61 + it).toByte() }
     private val hashA = "ab".repeat(32)
     private val hashB = "cd".repeat(32)
@@ -68,19 +74,25 @@ class DeviceLinkTest {
         val nPub = Bytes.toB64(device.publicKey)
         val name = assertNotNull(TrustGrammar.encodeName("Pixel 9"))
         val commitN = CodeCommit.commit(crypto, ByteArray(32) { 9 })
-        val mac = DeviceLink.claimMac(crypto, keys, nPub, name, "android", commitN)
-        val claim = DeviceClaim(nPub, name, "android", commitN, mac)
+        val mac = DeviceLink.claimMac(crypto, keys, nPub, nKem, name, "android", commitN)
+        val claim = DeviceClaim(nPub, nKem, name, "android", commitN, mac)
         val verified = assertIs<Checked.Ok<VerifiedClaim>>(DeviceLink.verifyClaim(crypto, keys, claim)).value
         assertEquals("Pixel 9", verified.deviceName)
 
-        assertFailsWith<IllegalArgumentException> { DeviceLink.claimMac(crypto, keys, nPub, "Pixel 9", "android", commitN) }
-        assertFailsWith<IllegalArgumentException> { DeviceLink.claimMac(crypto, keys, nPub, name, "beos", commitN) }
-        assertFailsWith<IllegalArgumentException> { DeviceLink.claimMac(crypto, keys, nPub.dropLast(1), name, "android", commitN) }
-        assertFailsWith<IllegalArgumentException> { DeviceLink.claimMac(crypto, keys, nPub, name, "android", commitN.uppercase()) }
+        assertFailsWith<IllegalArgumentException> { DeviceLink.claimMac(crypto, keys, nPub, nKem, "Pixel 9", "android", commitN) }
+        assertFailsWith<IllegalArgumentException> { DeviceLink.claimMac(crypto, keys, nPub, nKem, name, "beos", commitN) }
+        assertFailsWith<IllegalArgumentException> { DeviceLink.claimMac(crypto, keys, nPub.dropLast(1), nKem, name, "android", commitN) }
+        assertFailsWith<IllegalArgumentException> { DeviceLink.claimMac(crypto, keys, nPub, nKem, name, "android", commitN.uppercase()) }
+        assertFailsWith<IllegalArgumentException> { DeviceLink.claimMac(crypto, keys, nPub, nKem.dropLast(1), name, "android", commitN) }
+        // 1,579 characters and 1,184 bytes, but its first coefficient is 4095, above the modulus.
+        val outsideModulus = Bytes.toB64(deviceKem.publicKey.copyOf().also { it[0] = 0xff.toByte(); it[1] = 0xff.toByte() })
+        assertEquals(nKem.length, outsideModulus.length)
+        assertFailsWith<IllegalArgumentException> { DeviceLink.claimMac(crypto, keys, nPub, outsideModulus, name, "android", commitN) }
 
-        // The claim E fixed: the four fields, not the MAC string.
+        // The claim E fixed: the five fields, not the MAC string.
         assertTrue(claim.sameClaim(claim.copy(mac = "A".repeat(43))))
         assertFalse(claim.sameClaim(claim.copy(platform = "ios")))
+        assertFalse(claim.sameClaim(claim.copy(nKem = otherNKem)))
 
         // The pickup proof is E's to compute as well, from the claim's nPub.
         val proof = DeviceLink.pickupProof(crypto, keys, nPub)
@@ -100,9 +112,9 @@ class DeviceLinkTest {
         // The claim MAC of §8.2 step 2, made by hand: the builder refuses such a key, and the point of the
         // test is that the claim is refused for its key and not because its MAC is wrong.
         fun macByHand(nPub: String): String =
-            Bytes.toB64(crypto.hmacSha256(keys.macKey, "andvari/v2|device-link|claim|${keys.linkId}|$nPub|$name|android|$commitN".encodeToByteArray()))
+            Bytes.toB64(crypto.hmacSha256(keys.macKey, "andvari/v2|device-link|claim|${keys.linkId}|$nPub|$nKemHash|$name|android|$commitN".encodeToByteArray()))
         val own = Bytes.toB64(device.publicKey)
-        assertEquals(DeviceLink.claimMac(crypto, keys, own, name, "android", commitN), macByHand(own), "the hand-made MAC is the builder's")
+        assertEquals(DeviceLink.claimMac(crypto, keys, own, nKem, name, "android", commitN), macByHand(own), "the hand-made MAC is the builder's")
 
         val points = listOf(
             "00".repeat(32),
@@ -117,10 +129,10 @@ class DeviceLinkTest {
         for (key in points.flatMap { listOf(it, it.copyOf().also { k -> k[31] = (k[31].toInt() or 0x80).toByte() }) }) {
             val nPub = Bytes.toB64(key)
             assertTrue(TrustGrammar.isB64_32(nPub), "by its text it is a claim field like any other")
-            val claim = DeviceClaim(nPub, name, "android", commitN, macByHand(nPub))
+            val claim = DeviceClaim(nPub, nKem, name, "android", commitN, macByHand(nPub))
             assertEquals(DeviceLinkVerdict.BAD_CLAIM, DeviceLink.verifyClaim(crypto, keys, claim).verdictOrNull(), nPub)
-            assertFailsWith<IllegalArgumentException>(nPub) { DeviceLink.claimMac(crypto, keys, nPub, name, "android", commitN) }
-            assertFailsWith<IllegalArgumentException>(nPub) { DeviceLink.sealOuter(crypto, key, outer) }
+            assertFailsWith<IllegalArgumentException>(nPub) { DeviceLink.claimMac(crypto, keys, nPub, nKem, name, "android", commitN) }
+            assertFailsWith<IllegalArgumentException>(nPub) { DeviceLink.sealOuter(crypto, key, deviceKem.publicKey, anchor, outer) }
             // What the refusal spares the existing device: its provider does not seal to such a key, and says so with a throw.
             assertFailsWith<CryptoException>(nPub) { crypto.sealTo(key, DeviceLink.encodeOuter(outer)) }
         }
@@ -129,11 +141,11 @@ class DeviceLinkTest {
         for (hex in listOf("02" + "00".repeat(31), "eb" + "ff".repeat(30) + "7f", "ef" + "ff".repeat(30) + "7f")) {
             val key = assertNotNull(Bytes.fromHexLower(hex))
             val nPub = Bytes.toB64(key)
-            val verified = assertIs<Checked.Ok<VerifiedClaim>>(DeviceLink.verifyClaim(crypto, keys, DeviceClaim(nPub, name, "android", commitN, macByHand(nPub)))).value
-            assertTrue(DeviceLink.sealOuter(crypto, verified.nPub, outer).isNotEmpty(), hex)
+            val verified = assertIs<Checked.Ok<VerifiedClaim>>(DeviceLink.verifyClaim(crypto, keys, DeviceClaim(nPub, nKem, name, "android", commitN, macByHand(nPub)))).value
+            assertTrue(DeviceLink.sealOuter(crypto, verified.nPub, verified.nKem, verified.nKemSha256, outer).isNotEmpty(), hex)
         }
         // And a wrong MAC over an ordinary key is still the anomaly it was.
-        assertEquals(DeviceLinkVerdict.BAD_MAC, DeviceLink.verifyClaim(crypto, keys, DeviceClaim(own, name, "android", commitN, macByHand(Bytes.toB64(points[0])))).verdictOrNull())
+        assertEquals(DeviceLinkVerdict.BAD_MAC, DeviceLink.verifyClaim(crypto, keys, DeviceClaim(own, nKem, name, "android", commitN, macByHand(Bytes.toB64(points[0])))).verdictOrNull())
     }
 
     @Test
@@ -144,22 +156,22 @@ class DeviceLinkTest {
         assertEquals("{\"v\":2,\"origin\":\"$origin\",\"userId\":\"${Ids.ALICE}\",\"email\":\"o'brien+x/y=z{1}|~@example.com\"}", text)
         // A quote or a backslash is in no emailNorm (spec 01 §5.5: a dot-atom), so neither is ever sealed
         // or read back, however well it is escaped.
-        assertFailsWith<IllegalArgumentException> { DeviceLink.sealOuter(crypto, device.publicKey, outer.copy(email = "a\"b\\c@example.com")) }
+        assertFailsWith<IllegalArgumentException> { DeviceLink.sealOuter(crypto, device.publicKey, deviceKem.publicKey, anchor, outer.copy(email = "a\"b\\c@example.com")) }
         assertNull(DeviceLink.decodeOuter("{\"v\":2,\"origin\":\"$origin\",\"userId\":\"${Ids.ALICE}\",\"email\":\"a\\\"b@example.com\"}".encodeToByteArray()))
-        assertFailsWith<IllegalArgumentException> { DeviceLink.sealOuter(crypto, device.publicKey, outer.copy(email = "alice<alice@example.com>")) }
-        val sealed = DeviceLink.sealOuter(crypto, device.publicKey, outer)
+        assertFailsWith<IllegalArgumentException> { DeviceLink.sealOuter(crypto, device.publicKey, deviceKem.publicKey, anchor, outer.copy(email = "alice<alice@example.com>")) }
+        val sealed = DeviceLink.sealOuter(crypto, device.publicKey, deviceKem.publicKey, anchor, outer)
         val mac = DeviceLink.approveMac(crypto, keys, sealed)
-        val opened = DeviceLink.openOuter(crypto, keys, device.publicKey, device.privateKey, sealed, mac, origin)
+        val opened = DeviceLink.openOuter(crypto, keys, device.publicKey, device.privateKey, deviceKem.publicKey, deviceKem.privateKey, sealed, mac, origin)
         assertEquals(outer, assertIs<Checked.Ok<DeviceLinkOuter>>(opened).value)
 
         val wrongMac = DeviceLink.approveMac(crypto, DeviceLink.deriveKeys(crypto, ByteArray(32) { 3 }), sealed)
-        assertEquals(DeviceLinkVerdict.BAD_MAC, DeviceLink.openOuter(crypto, keys, device.publicKey, device.privateKey, sealed, wrongMac, origin).verdictOrNull())
-        assertEquals(DeviceLinkVerdict.BAD_MAC, DeviceLink.openOuter(crypto, keys, device.publicKey, device.privateKey, sealed, "$mac=", origin).verdictOrNull())
+        assertEquals(DeviceLinkVerdict.BAD_MAC, DeviceLink.openOuter(crypto, keys, device.publicKey, device.privateKey, deviceKem.publicKey, deviceKem.privateKey, sealed, wrongMac, origin).verdictOrNull())
+        assertEquals(DeviceLinkVerdict.BAD_MAC, DeviceLink.openOuter(crypto, keys, device.publicKey, device.privateKey, deviceKem.publicKey, deviceKem.privateKey, sealed, "$mac=", origin).verdictOrNull())
 
-        assertFailsWith<IllegalArgumentException> { DeviceLink.sealOuter(crypto, device.publicKey, outer.copy(email = "Alice@example.com")) }
-        assertFailsWith<IllegalArgumentException> { DeviceLink.sealOuter(crypto, device.publicKey, outer.copy(origin = "$origin/")) }
-        assertFailsWith<IllegalArgumentException> { DeviceLink.sealOuter(crypto, device.publicKey, outer.copy(userId = "not-a-uuid")) }
-        assertFailsWith<IllegalArgumentException> { DeviceLink.sealOuter(crypto, ByteArray(31), outer) }
+        assertFailsWith<IllegalArgumentException> { DeviceLink.sealOuter(crypto, device.publicKey, deviceKem.publicKey, anchor, outer.copy(email = "Alice@example.com")) }
+        assertFailsWith<IllegalArgumentException> { DeviceLink.sealOuter(crypto, device.publicKey, deviceKem.publicKey, anchor, outer.copy(origin = "$origin/")) }
+        assertFailsWith<IllegalArgumentException> { DeviceLink.sealOuter(crypto, device.publicKey, deviceKem.publicKey, anchor, outer.copy(userId = "not-a-uuid")) }
+        assertFailsWith<IllegalArgumentException> { DeviceLink.sealOuter(crypto, ByteArray(31), deviceKem.publicKey, anchor, outer) }
     }
 
     @Test

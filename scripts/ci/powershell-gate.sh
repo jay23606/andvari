@@ -306,6 +306,14 @@ grep -qF '$env:ANDVARI_RELEASE_JDK' "$B" && grep -qF -- '"-Porg.gradle.java.inst
 grep -qF '$env:JAVA_HOME = $env:ANDVARI_RELEASE_JDK' "$B" && grep -qF '$env:JAVA_HOME = $savedJavaHome' "$B" \
   || fail "$B no longer runs Gradle on the ANDVARI_RELEASE_JDK folder (JAVA_HOME), or no longer puts JAVA_HOME back."
 bash scripts/ci/signandvari-pin.test.sh || fail "the signandvari tag-pin scratch-repo test failed."
+# The public MSI order: run A records the unsigned installer and signs nothing; run C takes only run A's installer
+# with one valid, timestamped public signature chained to the pinned root and the expected signer, and hands the
+# final bytes to windows.sha256.
+if command -v pwsh >/dev/null 2>&1; then
+  pwsh -NoProfile -NonInteractive -File scripts/ci/msi-public-order.test.ps1 || fail "the public MSI order test failed."
+else
+  echo "    SKIP: pwsh not installed - the public MSI order test was not run on this box."
+fi
 echo "    signandvari.ps1 + prestige-release.ps1 verify the tag against -Commit; release tag fetched alone, unforced;"
 echo "    the release descends from the workstation's last signed commit and is confirmed by a human;"
 echo "    the review shows every changed path but the trees that never run there, escaped, stat first, then the full"

@@ -753,6 +753,7 @@ class IphoneDeviceLinkTest {
             Triple(DeviceLinkHostEnd.CODE_MISMATCH, null, { _: Bed -> listOf(IphoneSentences.key(CopyKey.DEVICE_LINK_CANCELLED), IphoneText.ph(IphonePlaceholder.DEVICE_LINK_DIGITS_DIFFERED)) }),
             Triple(DeviceLinkHostEnd.EXPIRED, null, { _: Bed -> listOf(IphoneText.ph(IphonePlaceholder.DEVICE_LINK_EXPIRED)) }),
             Triple(DeviceLinkHostEnd.DID_NOT_CHECK_OUT, null, { _: Bed -> listOf(IphoneText.ph(IphonePlaceholder.DEVICE_LINK_DID_NOT_CHECK_OUT)) }),
+            Triple(DeviceLinkHostEnd.CLAIM_BEFORE_UPDATE, null, { _: Bed -> listOf(IphoneText.ph(IphonePlaceholder.DEVICE_LINK_CLAIM_BEFORE_UPDATE)) }),
             Triple(DeviceLinkHostEnd.DID_NOT_CHECK_OUT, CopyKey.DEVICE_LINK_HOST_TOO_MANY, { b: Bed ->
                 listOf(assertNotNull(IphoneOutcomeWords.tooManyLine(CopyKey.DEVICE_LINK_HOST_TOO_MANY, true, retry(b))))
             }),

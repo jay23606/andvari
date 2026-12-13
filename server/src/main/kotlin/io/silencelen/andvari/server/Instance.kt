@@ -84,12 +84,13 @@ class InstanceStore(private val config: Config, private val db: Db, private val 
 
     /**
      * `andvari admin reset-instance-identity` (spec 03 §17.5), in ONE transaction: demote the operator,
-     * delete the stored cards and rotations, and mint a new setup link for the same instance id.
+     * delete the stored cards with their acceptances and the rotations, and mint a new setup link for the same instance id.
      */
     fun resetIdentity(c: Connection, audit: Audit): HostLinks.Minted {
         val nowMs = clock.now()
         c.exec("UPDATE users SET role='member' WHERE role='operator'")
         c.exec("DELETE FROM instance_cards")
+        dropAcceptsWithoutCards(c)
         c.exec("DELETE FROM recovery_rotations")
         val minted = HostLinks.mintSetup(c, config, setupOn(c) ?: error("instance setup row missing"), nowMs)
         audit.on(c, "instance_identity_reset", null, null, null)
@@ -97,6 +98,15 @@ class InstanceStore(private val config: Config, private val db: Db, private val 
     }
 
     companion object {
+        /**
+         * The acceptances go when their cards go: every row of `instance_card_accepts` whose card is no longer stored is
+         * deleted. The reset runs it after deleting the cards, and every start runs it too, so that the rows a server of
+         * the version before left behind (its reset does not know the table) never outlive their cards.
+         */
+        fun dropAcceptsWithoutCards(c: Connection) {
+            c.exec("DELETE FROM instance_card_accepts WHERE seq NOT IN (SELECT seq FROM instance_cards)")
+        }
+
         fun defaultName(config: Config): String =
             config.instanceName?.let { Grammar.nameOf(it) }
                 ?: Grammar.nameOf(config.canonicalOrigin.substringAfter("://").substringBefore(':'))
@@ -141,8 +151,10 @@ fun Route.instanceRoutes(s: Services) {
      * `PUT /instance/card` (spec 03 §17.2), operator†. Checks, in order: the operator (generic); the
      * password proof; the strict parse (`400 bad_card`); the position (`409 card_head_moved {seq, hash}`,
      * or `400 bad_card` for anything but card 0 on an empty chain); the chain, signature and fields
-     * (`400 bad_card`); the handover target (`409 handover_target_invalid`). Then, in one transaction, the
-     * card is stored and, on a handover, the operator role switches atomically. Audited `instance_card_update`.
+     * (`400 bad_card`); the handover target (`409 handover_target_invalid`); the incoming account's acceptance on a
+     * handover, and none on any other card (`400 bad_accept`). Then, in one transaction, the card is stored and, on a
+     * handover, the operator role switches atomically and the acceptance is kept beside the card. Audited
+     * `instance_card_update` (a handover's meta names both accounts); a handover mails the new operator.
      */
     api(WireRoute.INSTANCE_CARD_PUT, s) {
         val req = body<InstanceCardPut>()
@@ -197,14 +209,27 @@ fun Route.instanceRoutes(s: Services) {
                     )
                     if (owns > 0) conflict(WireErrors.HANDOVER_TARGET_INVALID)
                 }
+                // Then the named account's own acceptance of exactly this card (spec 01 §5.8), after every card and
+                // target check: absent, empty, not a frame or not good for this card is `400 bad_accept`.
+                val accept = frameBytesOrNull(req.accept) ?: badRequest(WireErrors.BAD_ACCEPT)
+                if (s.trust.checkAccept(accept, setup.instanceId, card, genesisSigner, now) != null) badRequest(WireErrors.BAD_ACCEPT)
                 c.exec("UPDATE users SET role='member' WHERE role='operator'")
                 c.exec("UPDATE users SET role=? WHERE userId=?", AccountRole.OPERATOR, card.operator)
+            } else if (req.accept != null) {
+                // A card that names the caller takes no acceptance (spec 03 §17.2).
+                badRequest(WireErrors.BAD_ACCEPT)
             }
+            val handover = card.operator != caller.userId
             c.exec(
                 "INSERT INTO instance_cards(seq,hash,frame,operatorId,name,recoveryFp,storedAt) VALUES(?,?,?,?,?,?,?)",
                 card.seq, card.hash, req.card, card.operator, card.name, card.recoveryFp, now,
             )
-            s.audit.on(c, "instance_card_update", caller.userId, caller.deviceId, ip, "seq=${card.seq}")
+            // The acceptance is kept with its card, as sent, and never served (spec 02 §5).
+            if (handover) c.exec("INSERT INTO instance_card_accepts(seq,acceptFrame) VALUES(?,?)", card.seq, req.accept)
+            val meta = if (handover) "seq=${card.seq} handover from=${caller.userId} to=${card.operator}" else "seq=${card.seq}"
+            s.audit.on(c, "instance_card_update", caller.userId, caller.deviceId, ip, meta)
+            // The new operator is told at once (spec 03 §17.2); a mail that is not sent leaves the handover as it is.
+            if (handover) notify(s, c, card.operator, "operator_handover")
             // The card bell (spec 03 §6): every open socket learns at once to look at the chain again, so a
             // client that must not hold the new operator account (a handover) signs it out at once.
             ringCardBell(c, s, setup.instanceId, now)

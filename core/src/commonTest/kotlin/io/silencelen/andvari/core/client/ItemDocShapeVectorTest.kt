@@ -63,7 +63,7 @@ class ItemDocShapeVectorTest {
         val member = enrolledAccount()
         val vaultId = "55555555-5555-4555-8555-555555555555"
         val vk = crypto.randomBytes(32)
-        member.addGrant(WireGrant(vaultId, member.userId, "writer", wrappedVk = "", rev = 1, sealedVk = Bytes.toB64(SharedGrant.seal(crypto, member.identityPub, vaultId, vk))))
+        member.addGrant(WireGrant(vaultId, member.userId, "writer", wrappedVk = Envelope.sealB64(crypto, member.uvkCopyForPlatformWrap(), vk, Ad.vk(vaultId, member.userId)), rev = 1, sealedVk = null))
         for (case in v.getValue("items").jsonArray.map { it.jsonObject }) {
             val name = case.getValue("name").jsonPrimitive.content
             val itemId = member.newItemId()
@@ -82,7 +82,7 @@ class ItemDocShapeVectorTest {
         val member = enrolledAccount()
         val vaultId = "66666666-6666-4666-8666-666666666666"
         val vk = crypto.randomBytes(32)
-        member.addGrant(WireGrant(vaultId, member.userId, "writer", wrappedVk = "", rev = 1, sealedVk = Bytes.toB64(SharedGrant.seal(crypto, member.identityPub, vaultId, vk))))
+        member.addGrant(WireGrant(vaultId, member.userId, "writer", wrappedVk = Envelope.sealB64(crypto, member.uvkCopyForPlatformWrap(), vk, Ad.vk(vaultId, member.userId)), rev = 1, sealedVk = null))
         fun meta(json: String) = Envelope.sealB64(crypto, vk, json.encodeToByteArray(), Ad.vaultMeta(vaultId))
         assertEquals("Family", member.decryptVaultName(vaultId, meta("""{"name":"Family"}""")))
         // A number used to render as "1" here while web rendered "(vault)" — one rule now.

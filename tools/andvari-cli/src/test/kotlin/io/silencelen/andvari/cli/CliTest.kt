@@ -48,7 +48,7 @@ class CliTest {
         val lines = stdin.lines().filter { it.isNotEmpty() }.iterator()
         val global = listOf("--home", home.path) + (origin?.let { listOf("--origin", it) } ?: emptyList())
         val http = dial?.let { d -> { Redirect.client(origin ?: s.origin, d) } }
-        val code = Cli.runWith(global + args, PrintStream(buf), { env[it] }, { if (lines.hasNext()) lines.next() else null }, s::now, http)
+        val code = Cli.runWith(global + args, PrintStream(buf), CliRun.withKeyPlace { env[it] }, { if (lines.hasNext()) lines.next() else null }, s::now, http)
         return Run(code, buf.toString())
     }
 
@@ -207,8 +207,8 @@ class CliTest {
                 }
                 // The host's own clients, the raw-body channel, a token-only client and the saved session's reopening:
                 // each answers the guard's stop, and a stop is not the server refusing the session, which is kept.
-                val host = Host(CliHome(me).deviceState(), CliHome(me).secureState(), s::now, http = Redirect.client(s.origin, dial))
-                val saved = SavedSessions(CliHome(me).secureState())
+                val host = Host(CliHome(me).deviceState(), CliRun.home(me).secureState(), s::now, http = Redirect.client(s.origin, dial))
+                val saved = SavedSessions(CliRun.home(me).secureState())
                 runBlocking {
                     assertTrue(host.client(s.origin).call(WireRoute.CLIENT_POLICY, decode = { it }).originStopped)
                     assertTrue(host.withToken(s.origin, "t").call(WireRoute.LOGOUT, decode = { }).originStopped)
@@ -228,7 +228,7 @@ class CliTest {
             }
             // The pin and the saved session are gone; the next sign-in runs the Trust Gate again.
             assertEquals(PinState.None, PinStore(CliHome(me).deviceState()).state(s.origin))
-            assertFalse(SavedSessions(CliHome(me).secureState()).has(s.origin, "me@example.org"))
+            assertFalse(SavedSessions(CliRun.home(me).secureState()).has(s.origin, "me@example.org"))
             assertTrue(ok(cli(s, me, "whoami")).contains("not pinned"))
             assertEquals(1, cli(s, me, "sign-in", "--email", "me@example.org").code, "no silent trust on first use after a forget")
             ok(cli(s, me, "sign-in", "--email", "me@example.org", "--trust-card", card0))

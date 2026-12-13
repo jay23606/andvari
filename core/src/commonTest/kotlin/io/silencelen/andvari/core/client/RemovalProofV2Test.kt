@@ -11,6 +11,8 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.silencelen.andvari.core.crypto.Ad
+import io.silencelen.andvari.core.crypto.Envelope
 import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.LifecycleProof
@@ -116,19 +118,23 @@ class RemovalProofV2Test {
         fun notice() = engine.notices().last { it.vaultId == vaultId }
     }
 
-    private fun seeded(cache: VaultCache = InMemoryVaultCache(), accept: Boolean = true): Seed {
+    private fun seeded(cache: VaultCache = InMemoryVaultCache()): Seed {
         val owner = enroll("owner@example.com")
         val member = enroll("member@example.com")
         val nv = owner.buildCreateSharedVault("Family")
         val vaultId = nv.vaultId
         val vault = WireVault(vaultId, "shared", 2, nv.request.metaBlob, 0)
-        val grant = WireGrant(vaultId, member.userId, "writer", "", 3, owner.wrapVkForMember(member.identityPub, vaultId))
+        // The member's row carries its own UVK self-wrap: the owner's wrap opened under the owner's UVK, sealed under the member's.
+        val vk = Envelope.openB64(crypto, owner.uvkCopyForPlatformWrap(), nv.request.wrappedVk, Ad.vk(vaultId, owner.userId))
+        val grant = WireGrant(vaultId, member.userId, "writer", Envelope.sealB64(crypto, member.uvkCopyForPlatformWrap(), vk, Ad.vk(vaultId, member.userId)), 3, null)
         val itemId = owner.newItemId()
         val item = WireItem(itemId, vaultId, 4, 0, 0, false, false, 1, emptyList(), owner.encryptItem(vaultId, itemId, doc).blob)
         val server = FakeServer()
+        // A member from before: this device persisted that the vault came to it as a member.
+        cache.setClientState(SyncEngine.MEMBER_GRANTED_KEY, TrustRecords.encodeIdSet(listOf(vaultId)))
         val engine = SyncEngine(server.api(), member, cache)
         server.queue.add(SyncResponse(5, true, listOf(vault), listOf(grant), listOf(item), emptyList()))
-        runBlocking { engine.sync(); if (accept) engine.acceptLegacyVault(vaultId) }
+        runBlocking { engine.sync() }
         server.rev = 5
         return Seed(owner, member, server, cache, engine, vaultId, vault, grant, item)
     }
@@ -171,16 +177,6 @@ class RemovalProofV2Test {
         assertFalse(held.verified)
         assertEquals("ANOMALY", held.proof)
         assertTrue(HeldVaultCopy.sentence(held).second, "Recently removed warns")
-    }
-
-    @Test
-    fun underAKeyAwaitingReviewARemovalProofVerifiesNothing() {
-        // Sharing review 2026-11 (item 3): the key only an unconfirmed v1 seal vouches for proves nothing.
-        val s = seeded(accept = false)
-        s.deliver(s.removedV2())
-        assertEquals("anomaly", s.notice().kind)
-        assertTrue(s.cache.consumedNonces().isEmpty())
-        assertEquals("ANOMALY", s.engine.heldVaultInfos().single { it.vaultId == s.vaultId }.proof)
     }
 
     @Test

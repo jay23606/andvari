@@ -218,6 +218,25 @@ const ROADS: readonly (readonly [string, (s: Scene) => () => Promise<unknown>])[
   ["an import into it", (s) => () => s.bob.store.importDocs([{ itemId: crypto.randomUUID(), doc: { type: "note", name: "imported" } }], undefined, s.old)],
 ];
 
+// Each test builds a full scene through the real stores with real crypto and waits on no clock; under heavy host load
+// one took up to about 11 s. The limit gives about 2.7x that.
+const SCENE_LIMIT_MS = 30_000;
+// A test cut off by its limit keeps running: its body is awaited after it, before anything is reset. It may take as
+// long again as the limit.
+const SETTLE_LIMIT_MS = 2 * SCENE_LIMIT_MS;
+
+/** The body of the test now running, until it settles: a late body writes the stop into whatever storage is current. */
+let inFlight: Promise<unknown> | null = null;
+
+/** [body], recorded as the test in flight, so that nothing of the next test starts before it has settled. */
+const owned =
+  (body: () => Promise<void>): (() => Promise<void>) =>
+  () => {
+    const p = body();
+    inFlight = p;
+    return p;
+  };
+
 describe("the browser's stop and the write gate of a shared vault, asked of the same write", () => {
   beforeAll(async () => {
     await initSodium();
@@ -226,15 +245,18 @@ describe("the browser's stop and the write gate of a shared vault, asked of the 
     freshDb();
     vi.stubGlobal("localStorage", webStorage());
   });
-  afterEach(() => {
+  afterEach(async () => {
+    const late = inFlight;
+    inFlight = null;
+    if (late !== null) await late.catch(() => undefined);
     vi.unstubAllGlobals();
     resetRestoreStopHoldsForTest();
-  });
+  }, SETTLE_LIMIT_MS);
 
   for (const standing of ["frozen", "withheld"] as const) {
     describe(`a shared vault ${standing} here, its key held`, () => {
       for (const [what, prepare] of ROADS) {
-        it(`${what}, on a copy stopped at its own sync: the stop's refusal, and nothing at all is sent`, async () => {
+        it(`${what}, on a copy stopped at its own sync: the stop's refusal, and nothing at all is sent`, { timeout: SCENE_LIMIT_MS }, owned(async () => {
           const s = await scene();
           const road = prepare(s);
           await close(s, standing);
@@ -253,9 +275,9 @@ describe("the browser's stop and the write gate of a shared vault, asked of the 
           expect(s.server.syncs).toBe(syncs);
           expect(s.server.attachments.size).toBe(files);
           expect(rowsOf(s)).toEqual(rows);
-        });
+        }));
 
-        it(`${what}, on a copy another tab stopped (its mark in this browser's storage): the stop's refusal, and nothing at all is sent`, async () => {
+        it(`${what}, on a copy another tab stopped (its mark in this browser's storage): the stop's refusal, and nothing at all is sent`, { timeout: SCENE_LIMIT_MS }, owned(async () => {
           const s = await scene();
           const road = prepare(s);
           await close(s, standing);
@@ -276,9 +298,9 @@ describe("the browser's stop and the write gate of a shared vault, asked of the 
           expect(s.server.syncs).toBe(syncs);
           expect(s.server.attachments.size).toBe(files);
           expect(rowsOf(s)).toEqual(rows);
-        });
+        }));
 
-        it(`${what}, on a copy that did not stop: refused by the write gate as before, nothing sent for the vault`, async () => {
+        it(`${what}, on a copy that did not stop: refused by the write gate as before, nothing sent for the vault`, { timeout: SCENE_LIMIT_MS }, owned(async () => {
           const s = await scene();
           const road = prepare(s);
           await close(s, standing);
@@ -291,7 +313,7 @@ describe("the browser's stop and the write gate of a shared vault, asked of the 
           expect(s.server.attachments.size).toBe(files);
           expect(rowsOf(s)).toEqual(rows);
           expect(s.bob.store.isReadOnlyCopy()).toBe(false);
-        });
+        }));
       }
 
       describe("the queue's drain, holding a queued change of this vault and one of the personal vault", () => {
@@ -313,7 +335,7 @@ describe("the browser's stop and the write gate of a shared vault, asked of the 
           return { s, bank: bank.itemId, photo: photo.itemId };
         }
 
-        it("a copy stopped in another tab, only the copy's own mark kept (the browser's storage refused the other): nothing of the queue is sent", async () => {
+        it("a copy stopped in another tab, only the copy's own mark kept (the browser's storage refused the other): nothing of the queue is sent", { timeout: SCENE_LIMIT_MS }, owned(async () => {
           const { s, bank, photo } = await queued();
           // What another tab's stop leaves when the browser's storage refuses its mark: the copy's own mark alone, written
           // under the copy's lock. This tab has not looked since.
@@ -334,16 +356,16 @@ describe("the browser's stop and the write gate of a shared vault, asked of the 
           expect(rowsOf(s)).toEqual(rows);
           // Neither change is dropped: both still wait in the offline copy.
           expect((await (await openVaultCache(BOB)).pending()).map((m) => m.itemId).sort()).toEqual([bank, photo].sort());
-        });
+        }));
 
-        it("a copy that did not stop: the personal vault's change is sent, and this vault's stays queued, as before", async () => {
+        it("a copy that did not stop: the personal vault's change is sent, and this vault's stays queued, as before", { timeout: SCENE_LIMIT_MS }, owned(async () => {
           const { s, bank } = await queued();
           const writes = s.server.writes.length;
           expect(await outcomeOf(s.bob.store.sync())).toBe("resolved");
           expect(s.bob.store.isReadOnlyCopy()).toBe(false);
           expect(s.server.writes.slice(writes)).toEqual([`push:${s.personal}`]);
           expect((await (await openVaultCache(BOB)).pending()).map((m) => m.itemId)).toEqual([bank]);
-        });
+        }));
       });
     });
   }

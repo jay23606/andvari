@@ -5,6 +5,7 @@ import io.silencelen.andvari.core.app.AppApi
 import io.silencelen.andvari.core.app.AppPhase
 import io.silencelen.andvari.core.app.CopyKey
 import io.silencelen.andvari.core.app.CsvImportView
+import io.silencelen.andvari.core.app.ExportCopy
 import io.silencelen.andvari.core.app.ExportFile
 import io.silencelen.andvari.core.app.ExportKind
 import io.silencelen.andvari.core.app.ExportVaultView
@@ -76,7 +77,7 @@ class IphoneExportPageTest {
                 closes++
             }
 
-            override fun csvFile(acknowledged: Boolean): ExportFile? {
+            override fun csvFile(acknowledged: Boolean, plaintextAcknowledged: Boolean): ExportFile? {
                 fileCalls++
                 return null
             }
@@ -363,7 +364,7 @@ class IphoneExportPageTest {
         val warnings = listOf(ImportBucketView("bucket-a", 2, listOf("n-1", "n-2")), ImportBucketView("bucket-b", 4, emptyList()))
         b.show(view(note = "note-a", warnings = warnings, error = "error-a"))
         assertEquals(
-            listOf(TITLE, NOTE, "$VAULT.v-one", "$VAULT.v-two", COUNT, "$WARNING.0", "$WARNING.0.names", "$WARNING.1", "$ROOT" + "cell.0", "$ROOT" + "ack", ERROR, "$ROOT" + "save", CANCEL),
+            listOf(TITLE, NOTE, "$VAULT.v-one", "$VAULT.v-two", COUNT, "$WARNING.0", "$WARNING.0.names", "$WARNING.1", "$ROOT" + "cell.0", "$ROOT" + "ack", "$ROOT" + "plain", "$ROOT" + "plain.ack", ERROR, "$ROOT" + "save", CANCEL),
             b.page(),
         )
         assertEquals(LOCK, b.ids().last())
@@ -493,7 +494,7 @@ class IphoneExportPageTest {
         assertEquals(b.ids().distinct(), b.ids())
         val own = setOf(
             "engine-a", "note-a", "bucket-a (1)", "n-1", "error-a", "done-a", "name-one (2)", "name-two (5)", "cell-a",
-            IphoneText.of(CopyKey.CANCEL).shown(),
+            IphoneText.of(CopyKey.CANCEL).shown(), ExportCopy.CSV_PLAIN_WARNING,
         )
         for (r in sectionRows + page) {
             val texts = when (r) {

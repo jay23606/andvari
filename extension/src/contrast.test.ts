@@ -148,12 +148,9 @@ for (const [theme, blk] of [
 //
 // What is and is not gated, honestly:
 //  · dark, both surfaces: full AA. That is the gate this file has always had, extended to .info/.ok.
-//  · light: the WASH invariant (below) plus the 3:1 non-text floor, NOT AA — because the light
-//    palette is already at its own ceiling before any plate exists. Bare --ok on light --bg is
-//    4.38:1 and bare --danger 4.97:1; a 12% wash of the text's own hue costs ~15% of any ratio, so
-//    no plate percentage can make light --ok reach AA. That is a PALETTE matter, owned by the
-//    five-way token lockstep in web/src/ui/token-lockstep.test.ts, and gating it here would be
-//    gating someone else's file through this one.
+//  - light: the WASH invariant (below) plus the 3:1 non-text floor here. The light red and green
+//    words on their own strips are held to AA by light-strips-contrast.test.ts, with the darker
+//    light --danger and --ok the five-way token lockstep (web/src/ui/token-lockstep.test.ts) keeps.
 // The wash invariant is what a tint plate must actually satisfy: tinting a surface with the text's
 // own hue always drags the surface toward the text, so the plate may READ as coloured but may not
 // cost more than a fifth of the bare surface's contrast. Every plate lands at ~83-90% today.

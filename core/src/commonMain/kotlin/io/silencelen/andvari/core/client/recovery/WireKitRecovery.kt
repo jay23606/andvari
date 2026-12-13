@@ -4,6 +4,7 @@ import io.silencelen.andvari.core.client.Strength
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
 import io.silencelen.andvari.core.client.onboard.KeptAccountCheck
+import io.silencelen.andvari.core.client.onboard.KitBeforeSend
 import io.silencelen.andvari.core.client.onboard.KnownDevices
 import io.silencelen.andvari.core.client.onboard.KnownKdf
 import io.silencelen.andvari.core.client.onboard.Opening
@@ -79,6 +80,8 @@ class WireKitRecovery(
         var uvk: ByteArray? = null
         /** The verified identity key (public), for the session keeper's question before the commit. */
         var identityPub: ByteArray? = null
+        /** The account's ID as the new kit prints it, worked out at the verify step; null when it could not be. */
+        var accountId: String? = null
 
         /** The recovery's hold on its address from its start to its end ([SessionSink.underWay]); released by [wipe]. */
         var held: (() -> Unit)? = null
@@ -299,7 +302,26 @@ class WireKitRecovery(
             uvk.fill(0)
             return stop(step.handle, IDENTITY_MISMATCH)
         }
-        val identity = try { crypto.boxKeypairFromSeed(seed) } finally { seed.fill(0) }
+        // The account's ID for the new kit (spec 01 §5.6: the short form of F3 over the identity key and the ML-KEM key of
+        // the same seed), worked out while the seed is open, so the commit can hand the kit out before it is sent
+        // ([KitBeforeSend]). Null when this calculation fails here on the device (any error, not the server's answer). Verify
+        // goes on; the commit then stops with BAD_RESPONSE after the new password was chosen and before anything is sent, so
+        // no session opens and the old kit still works.
+        var accountId: String? = null
+        val identity = try {
+            crypto.boxKeypairFromSeed(seed).also { id ->
+                accountId = runCatching {
+                    val kem = io.silencelen.andvari.core.crypto.AccountKem.fromIdentitySeed(crypto, seed)
+                    try {
+                        io.silencelen.andvari.core.crypto.IdentityF3.shortForm(io.silencelen.andvari.core.crypto.IdentityF3.ofEmptyPlace(crypto, id.publicKey, kem.publicKey))
+                    } finally {
+                        kem.privateKey.fill(0)
+                    }
+                }.getOrNull()
+            }
+        } finally {
+            seed.fill(0)
+        }
         identity.privateKey.fill(0)
         val served = Bytes.fromB64Exact(resp.identityPub, 32)
         val known = knownIdentity(resp.userId)
@@ -318,21 +340,29 @@ class WireKitRecovery(
         p.ticket = resp.recoveryTicket
         p.uvk = uvk
         p.identityPub = identity.publicKey.copyOf()
+        p.accountId = accountId
         pending.remove(step.handle)
         return KitRecoveryStep.ChoosePassword(handleFor(p))
     }
 
-    override suspend fun commit(step: KitRecoveryStep.ChoosePassword, newPassword: CharArray): KitRecoveryStep {
+    override suspend fun commit(step: KitRecoveryStep.ChoosePassword, newPassword: CharArray): KitRecoveryStep = commit(step, newPassword) {}
+
+    /**
+     * [commit], handing the new kit to [beforeSend] just before `POST /recovery/self/commit` is sent ([KitBeforeSend]: the
+     * groups, code and account ID of the kit a success makes the account's only one), so a device can keep it even when the
+     * answer never comes. A [beforeSend] that throws sends nothing, and the step stays as it was.
+     */
+    suspend fun commit(step: KitRecoveryStep.ChoosePassword, newPassword: CharArray, beforeSend: (KitBeforeSend) -> Unit): KitRecoveryStep {
         // A flow under way for the kit's address until the commit is answered ([SessionSink.underWay]).
         val done = pending[step.handle]?.let { sink.underWay(it.origin, it.emailNorm) }
         try {
-            return commitHeld(step, newPassword)
+            return commitHeld(step, newPassword, beforeSend)
         } finally {
             done?.invoke()
         }
     }
 
-    private suspend fun commitHeld(step: KitRecoveryStep.ChoosePassword, newPassword: CharArray): KitRecoveryStep {
+    private suspend fun commitHeld(step: KitRecoveryStep.ChoosePassword, newPassword: CharArray, beforeSend: (KitBeforeSend) -> Unit): KitRecoveryStep {
         val p = pending[step.handle]
         if (p == null) {
             newPassword.fill('\u0000')
@@ -375,12 +405,19 @@ class WireKitRecovery(
             ?: return stop(step.handle, BAD_RESPONSE)
         val piece = MemberRecovery.generate(crypto, userId, uvk)
         try {
+            // The new kit as a success hands it out, made before anything is sent: a kit with no account ID or no code
+            // cannot be handed over first, so nothing is committed (the old kit still works).
+            val accountId = p.accountId ?: return stop(step.handle, BAD_RESPONSE)
+            val qr = RecoveryKit.composeQr(p.origin, pin.card0Hash, p.emailNorm, piece.recoverySecret) ?: return stop(step.handle, BAD_RESPONSE)
             val device = devices.newDevice(p.origin, p.emailNorm, platform, deviceName)
             val body = RecoveryCommitRequest(
                 recoveryTicket = p.ticket!!, newAuthKey = keys.authKeyB64, newKdfSalt = Bytes.toB64(keys.salt), newKdfParams = keys.params,
                 newWrappedUvk = Envelope.sealB64(crypto, keys.wrapKey, uvk, Ad.uvk(userId)),
                 newMemberRecovery = MemberRecoveryBlock(piece.recoveryWrappedUvk, piece.recoveryAuthKey), device = device,
             )
+            // The new kit goes to the hook before the request that makes it the account's only one: the same groups, code and
+            // account ID as the kit of a success below. A hook that throws sends nothing.
+            beforeSend(KitBeforeSend(RecoveryKit.groups(piece.recoverySecret), qr, accountId))
             val r = clientFor(p.origin).call(WireRoute.RECOVERY_SELF_COMMIT, bodyJson = WireJson.json.encodeToString(RecoveryCommitRequest.serializer(), body),
                 decode = { WireJson.json.decodeFromString(SessionResponse.serializer(), it) })
             // Left while the commit was in flight: the UVK copy this flow held is zeros now, and the
@@ -417,8 +454,7 @@ class WireKitRecovery(
             // Committed at the server: the new password is in force and this kit is the only one. When the session keeper
             // refused the session all the same (what the device keeps changed while the commit was under way; it ended that
             // session itself), the kit still goes to the caller with the refusal: the old kit is dead, so this one must be
-            // shown and kept.
-            val qr = RecoveryKit.composeQr(p.origin, pin.card0Hash, p.emailNorm, piece.recoverySecret) ?: return stop(step.handle, BAD_RESPONSE)
+            // shown and kept (its code was made before the commit).
             val kit = RevealedKit(RecoveryKit.groups(piece.recoverySecret), qr, pieceId, session.account.accountId(crypto), piece.recoverySecret.copyOf())
             // Done: the flow ends and the pin it made STAYS. The session just opened talks to this origin, and no
             // credential goes to an origin without a pin in force (design §4.4).

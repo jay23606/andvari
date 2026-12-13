@@ -32,7 +32,7 @@ describe("a vault whose move's deletion waits is read-only on the screens", () =
     expect(vault).toContain('readOnly={readOnlyCopy || account.roleFor(current.vaultId) === "reader" || store.moveDeleteWaiting(current.vaultId) || !store.mayWrite(current.vaultId)}');
     expect(vault).toContain("{moveWaitingLine(current.vaultId)}");
     expect(vault).toContain('{effVaultFilter !== "all" && moveWaitingLine(effVaultFilter)}');
-    expect(vault).toContain("fill(MOVE_WAITING_READ_ONLY, vaultNameById.get(vaultId) ?? MOVE_UNNAMED_OLD)");
+    expect(vault).toContain("fill(MOVE_WAITING_READ_ONLY, shownName(vaultNameById.get(vaultId) ?? MOVE_UNNAMED_OLD))");
     expect(fill(MOVE_WAITING_READ_ONLY, "Family")).toBe("“Family” is read-only while its deletion waits for the server. Finish the move to go on.");
   });
 

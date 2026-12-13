@@ -31,7 +31,7 @@ import { buttonsNamed, click, closePage, draw, type Drawn, openPage, settle, typ
 import { UNREACHABLE } from "./errors";
 import { copyRestoreStopped, createWebContext, enterVault, type LoginMeta, type WebContext } from "./opensession";
 import { cardReadsCarriedNothing, failingOpens, login, markAt, RESTORE_JUMP, statusOf, watchCardReads, webStorage } from "./restorestop.testkit";
-import { loadSession, saveSession, type Session, WIPE_OWED_PREFIX, wipeIsOwed } from "./session";
+import { loadSession, type OwnCopyTab, policyWipeQuestion, saveSession, type Session, WIPE_OWED_PREFIX, wipeIsOwed } from "./session";
 import type { Mutation } from "../api/types";
 import { UNSENT_SEND_FIRST, unsentLine } from "./copy";
 import { endedByServer } from "./sessionend";
@@ -223,12 +223,13 @@ async function waitOpened(opened: () => Opened | null): Promise<Opened> {
  * The vault App draws over an opened session (its transport is the session's, behind the gate), at the vault's own
  * address (its views are addressed by the page's path, and a case before may have left it on another view).
  */
-async function drawOpenVault(o: Opened): Promise<Drawn> {
+async function drawOpenVault(o: Opened, ownCopyTab?: () => OwnCopyTab | null): Promise<Drawn> {
   openPage().history.replaceState(null, "", "/");
   const v = await draw(
     createElement(Vault, {
       account: o.account, store: o.store, client: o.meta.client, usageWire: o.meta.usageWire, email: EMAIL, policy: null, settings: o.meta.settings,
       readOnlyCopy: o.store.isReadOnlyCopy(), openedFromCopy: o.meta.openedFrom === "offline", isAdmin: false, mustChangePassword: false, offlineRecoveryReminder: false, onLock: () => {}, onRevoked: () => {},
+      ...(ownCopyTab ? { ownCopyTab } : {}),
     }),
   );
   drawn.push(v);
@@ -286,7 +287,7 @@ async function enteredOverCopy(opts: { localMark: boolean; copyMark: boolean; co
   const after = await openVaultCache(userId);
   const copy = { keys: await after.accountKeysV2(), pending: (await after.pendingWraps()).map((w) => w.wrappedUvk) };
   after.close();
-  return { r, userId, keys, served, pending, copy };
+  return { r, userId, keys, served, pending, copy, ctx };
 }
 
 describe("enterVault for an account whose copy here is stopped", () => {
@@ -405,9 +406,12 @@ describe("the offline copy's card in Settings of a stopped copy", () => {
   }, 120_000);
 
   it("its twin, a copy that is not stopped: the card is drawn and its switch turns the copy off as before", async () => {
-    const { r, userId } = await enteredOverCopy({ localMark: false, copyMark: false });
+    const { r, userId, ctx } = await enteredOverCopy({ localMark: false, copyMark: false });
     expect(r.store.isReadOnlyCopy()).toBe(false);
-    const v = await drawOpenVault(r);
+    // What App hands the card: this tab's client, bound to the account, and the wire to the server double.
+    const open = { userId, personalVaultId: r.account.personalVaultId, pulled: () => r.store.pulledInThisSession(), mayWrite: (vaultId: string) => r.store.mayWrite(vaultId) };
+    const tab: OwnCopyTab = { client: ctx.client, wire: ctx.wire, mayWrite: policyWipeQuestion(open, userId) };
+    const v = await drawOpenVault(r, () => tab);
     await openSettings(v);
     expect(v.page.textContent).toContain(OFFLINE_COPY_ABOUT);
     const toggle = await vi.waitFor(() => {
@@ -416,7 +420,7 @@ describe("the offline copy's card in Settings of a stopped copy", () => {
       return t!;
     }, { timeout: 10_000, interval: 10 });
     await click(toggle);
-    await vi.waitFor(() => expect(localStorage.getItem(`andvari.cacheOptIn.${userId}`), "turned off").toBeNull(), { timeout: 10_000, interval: 10 });
+    await vi.waitFor(() => expect(localStorage.getItem(`andvari.cacheChoice.${userId}`), "the account's own no").toBe("no"), { timeout: 10_000, interval: 10 });
   }, 120_000);
 });
 

@@ -101,7 +101,7 @@ class AnswerTooLargeTest {
                 CliRun.run(s, me, "sign-in", "--email", "me@example.org", "--trust-card", card0).ok()
                 p.oversize = WireRoute.ACCOUNT_KEYS to 200
                 assertServerFault(CliRun.run(s, me, "item", "list", "personal", dial = p.address), "the saved session's keys")
-                assertTrue(SavedSessions(CliHome(me).secureState()).has(s.origin, "me@example.org"), "the saved session is kept")
+                assertTrue(SavedSessions(CliRun.home(me).secureState()).has(s.origin, "me@example.org"), "the saved session is kept")
 
                 // 3. An operator read: the status is too large.
                 p.oversize = WireRoute.ADMIN_STATUS to 200

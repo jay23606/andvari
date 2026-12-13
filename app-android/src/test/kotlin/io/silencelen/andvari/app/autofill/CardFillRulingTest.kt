@@ -136,7 +136,7 @@ class CardFillRulingTest {
         assertEquals(1, Regex("DatasetBuilder\\.responseForUnlocked\\(").findAll(unlock).count())
         val db = code("DatasetBuilder.kt")
         assertTrue(db.contains("val asker = FillPlan.asker(form.appPackage, trusted, appGate?.verdict)"))
-        assertTrue(db.contains("val rows = if (throughApp) FillPlan.resultRows(items, form, asker, release = release) else FillPlan.rows(items, form, asker, release = release)"))
+        assertTrue(db.contains("val rows = if (throughApp) FillPlan.resultRows(items, form, asker, release = standIn) else FillPlan.rows(items, form, asker, release = standIn)"))
         assertFalse(db.contains("CardFill.plan("), "card values are planned only in FillPlan")
     }
 

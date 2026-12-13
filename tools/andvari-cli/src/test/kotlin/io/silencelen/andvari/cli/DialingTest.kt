@@ -84,7 +84,7 @@ class DialingTest {
         val old = System.err
         System.setErr(PrintStream(err, true))
         val code = try {
-            Cli.run(listOf("--home", home.path) + args, PrintStream(out, true), { if (it == "ANDVARI_PASSWORD") "a password nobody types" else null }, { null })
+            Cli.run(listOf("--home", home.path) + args, PrintStream(out, true), CliRun.withKeyPlace { if (it == "ANDVARI_PASSWORD") "a password nobody types" else null }, { null })
         } finally {
             System.setErr(old)
             home.deleteRecursively()

@@ -76,7 +76,7 @@ class AccountZeroVaultKeyTest {
     @Test fun aV1SealCarryingAZeroVaultKeyIsNeverHeld() {
         val e = enroll("zero-seal@example.com")
         val row = memberRow(e.reg.userId, v1SealOfZeros(e.account.identityPub))
-        assertFailsWith<CryptoException> { e.account.addGrant(row) }
+        e.account.addGrant(row)
         assertFalse(e.account.hasVault(vaultId))
         assertNull(e.account.keySource(vaultId))
         assertNull(e.account.peekVaultName(row, "x"), "the holding area's peek takes no key either")
@@ -106,8 +106,8 @@ class AccountZeroVaultKeyTest {
     @Test fun aKeyWithOneNonZeroByteIsStillHeldOnEveryPath() {
         val a = enroll("near-zero-seal@example.com")
         a.account.addGrant(memberRow(a.reg.userId, Bytes.toB64(SharedGrant.seal(crypto, a.account.identityPub, vaultId, nearZero))))
-        assertTrue(a.account.hasVault(vaultId))
-        assertEquals(Account.KeySource.LEGACY_SEAL, a.account.keySource(vaultId))
+        assertFalse(a.account.hasVault(vaultId))
+        assertNull(a.account.keySource(vaultId))
 
         val b = enroll("near-zero-wrap@example.com")
         val uvkB = b.account.uvkCopyForPlatformWrap()

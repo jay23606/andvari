@@ -48,7 +48,7 @@ class IosEngineMainCheckTest {
         try {
             val layout = IosAppLayout.under(root, null, "io.silencelen.andvari.test.${NSUUID().UUIDString}")
             IosFiles.touch(layout.installMarker) // not a first start: the Keychain is not asked to delete anything
-            val seam = assertNotNull(IosAppSeam.build(layout, keyWrap = { null }, oldStores = NoOldStores(), bakedSpec = null, protectedDataAvailable = { true }, deviceName = "iPhone"))
+            val seam = assertNotNull(IosAppSeam.build(layout, keyWrap = { null }, oldStores = NoOldStores(), bakedSpec = null, protectedDataAvailable = { true }, deviceName = "iPhone", ownKeychainGroup = { PlantedKeychain.OWN_GROUP }))
             try {
                 val engine = (seam.api as EngineAppApi).engine
                 assertSame(IosAppSeam.mainCheck, engine.mainCheck, "the engine is built with the main thread's check")

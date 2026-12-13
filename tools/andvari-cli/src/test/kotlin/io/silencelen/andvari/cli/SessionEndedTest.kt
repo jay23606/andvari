@@ -40,7 +40,7 @@ class SessionEndedTest {
             CliRun.run(s, me, "enrol", Steps.enrolLink(s, "me@example.org"), "--email", "me@example.org", "--kit-out", File(tmp, "me-kit.txt").path, "--trust-card", card0).ok()
             CliRun.run(s, me, "item", "put", "personal", "--trust-card", card0, stdin = CliRun.lines("""{"type":"login","name":"GitHub","login":{"username":"me","password":"pw"}}""")).ok()
             val state = CliHome(me).deviceState()
-            val secure = CliHome(me).secureState()
+            val secure = CliRun.home(me).secureState()
 
             // 1. The server ends the session between two runs: the saved session's refresh is refused when it reopens.
             CliRun.run(s, op, "operator", "revoke-device", deviceIdOf(secure, s.origin, "me@example.org")).ok()

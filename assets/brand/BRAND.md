@@ -104,9 +104,9 @@ word is outlined, so a picture never depends on an installed font.
 | Text | `#EDE4D0` bone | `#2C2517` ink | the name, text (14.8:1, 13.2:1) |
 | Text, dim | `#A79C85` | `#6B6047` | the line, secondary text (6.9:1, 5.4:1) |
 | Gold | `#D0A94A` | `#7D5E14` | the rune, accents, links (8.4:1, 5.3:1) |
-| Success | `#7FA86A` | `#4C7538` | done, saved (6.9:1, 4.7:1) |
+| Success | `#7FA86A` | `#42672F` | done, saved (6.9:1, 5.7:1) |
 | Warning | `#E08A4F` | `#A3521C` | needs care (7.1:1, 4.8:1) |
-| Error | `#D97F6F` | `#B3402C` | failed, destructive: the apps' own (6.4:1, 5.0:1) |
+| Error | `#D97F6F` | `#A33A28` | failed, destructive: the apps' own (6.4:1, 5.7:1) |
 | Info | `#8FA6C0` | `#3F5F82` | neutral notices (7.5:1, 5.8:1) |
 | Gold, lit / shade | `#E9C978` / `#A8832F` | | the two walls of a gilded groove |
 | Hardwood | `#1F1711` | | the icon ground at 32 px and below; wide dark surfaces |

@@ -18,6 +18,7 @@ fun StoredVaultLogs(
     me: String,
     signer: KeyPairBytes,
     boxKeys: KeyPairBytes,
+    kemKeys: KeyPairBytes,
     uvk: ByteArray,
     client: WireClient,
     crypto: CryptoProvider,
@@ -28,7 +29,7 @@ fun StoredVaultLogs(
     bundleCheckpoint: (vaultId: String) -> Checkpoint?,
 ): StoredVaultLogs {
     val guard = KeyGuard()
-    return StoredVaultLogs(me, GuardedKeyPair(signer, guard), GuardedKeyPair(boxKeys, guard), GuardedKey(uvk, guard), client, crypto, state, account, host, clock, bundleCheckpoint)
+    return StoredVaultLogs(me, GuardedKeyPair(signer, guard), GuardedKeyPair(boxKeys, guard), GuardedKeyPair(kemKeys, guard), GuardedKey(uvk, guard), client, crypto, state, account, host, clock, bundleCheckpoint)
 }
 
 /** A copy of a vault's key, for a test to compare: production code never takes one out of the guard. */

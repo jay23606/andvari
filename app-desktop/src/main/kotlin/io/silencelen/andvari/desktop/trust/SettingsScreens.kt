@@ -449,6 +449,8 @@ internal fun DeleteAccountSection(model: TrustModel, s: AppSnapshot, account: Ac
             if (screen.retrying) Quiet(UiText.ph(Placeholder.DELETION_RETRYING))
             if (plan.deletedVaults.isNotEmpty()) Say(UiText.ph(Placeholder.DELETION_GOES, plan.deletedVaults.joinToString { vaultNameOrUnreadable(it) }))
             if (plan.leftVaults.isNotEmpty()) Say(UiText.ph(Placeholder.DELETION_LEAVES, plan.leftVaults.joinToString { vaultNameOrUnreadable(it) }))
+            // What deleting removes from this computer and never sends, as the shared code counts it now.
+            for (line in screen.countLines) Say(UiText.of(line), color = MaterialTheme.colorScheme.error)
             for (b in plan.blockers) Say(deletionBlockerLine(b), color = MaterialTheme.colorScheme.error)
             if (plan.canProceed) {
                 Quiet(UiText.ph(Placeholder.DELETION_BACK_UP_FIRST))
@@ -526,6 +528,7 @@ internal fun deviceDigitsReady(digits: String): Boolean = digits.replace(" ", ""
 internal fun deviceLinkEndLine(outcome: DeviceLinkHostEnd): UiText = outcome.sentence?.let { UiText.of(it) } ?: when (outcome) {
     DeviceLinkHostEnd.EXPIRED -> UiText.ph(Placeholder.DEVICE_LINK_EXPIRED)
     DeviceLinkHostEnd.DID_NOT_CHECK_OUT -> UiText.ph(Placeholder.DEVICE_LINK_DID_NOT_CHECK_OUT)
+    DeviceLinkHostEnd.CLAIM_BEFORE_UPDATE -> UiText.Plain("Nothing was linked: the new device's request was made before an update to andvari, so it can't be used. Make sure the new device has the latest andvari, then start a new link from this device.")
     else -> UiText.ph(Placeholder.REFUSAL, "DeviceLinkHostEnd." + outcome.name)
 }
 

@@ -111,16 +111,40 @@ internal object AutofillSave {
      * Queue [creds] (already laundered) if the session takes saves, through the content's own call
      * ([ContentCapture.queue]: its package and host check, its source). Pure over its stores (tested).
      */
-    fun capture(queue: SaveQueueStore, crypto: CryptoProvider, creds: SavedCredentials, verifiedBrowser: Boolean, session: SaveSession, nowMs: Long): Outcome {
+    fun capture(
+        queue: SaveQueueStore,
+        crypto: CryptoProvider,
+        creds: SavedCredentials,
+        verifiedBrowser: Boolean,
+        session: SaveSession,
+        nowMs: Long,
+        app: ContentCapture.AppAtSave? = null,
+    ): Outcome {
         session.refusedAs?.let { return it }
         val password = creds.password
         if (password.isNullOrEmpty()) return Outcome.REFUSED
         val site = captureSite(creds, verifiedBrowser) ?: return Outcome.REFUSED
-        return when (runCatching { ContentCapture.queue(queue, crypto, site, creds.username.orEmpty(), password, nowMs) }.getOrDefault(SaveQueued.REFUSED)) {
+        return when (runCatching { ContentCapture.queue(queue, crypto, site, creds.username.orEmpty(), password, nowMs, app) }.getOrDefault(SaveQueued.REFUSED)) {
             SaveQueued.QUEUED -> Outcome.QUEUED
             SaveQueued.NO_ACCOUNT -> session.noKey
             SaveQueued.REFUSED -> Outcome.REFUSED
         }
+    }
+
+    /**
+     * What the system's save sheet does with a login once its structure is read into [raw]: never andvari's own
+     * screens (null); a web domain only from a verified browser (the launder); and, read at this moment from the same
+     * gate the fill asks ([DatasetBuilder.appGateFor]), the app's verdict and label, sealed with an app's capture so
+     * that the vault replaces a saved password by itself only for an app the gate fills without asking. Then [capture].
+     */
+    fun fromSheet(context: Context, queue: SaveQueueStore, crypto: CryptoProvider, raw: SavedCredentials, session: SaveSession, nowMs: Long): Outcome? {
+        if (raw.appPackage == context.packageName) return null
+        // An untrusted caller's domain claim never names the capture (the fill's rule): androidapp://<pkg> instead.
+        val verifiedBrowser = TrustedBrowsers.isTrusted(context, raw.appPackage)
+        val creds = launderUntrustedCapture(raw, verifiedBrowser)
+        val gate = DatasetBuilder.appGateFor(context, ParsedForm(emptyList(), creds.appPackage))
+        val app = gate?.let { ContentCapture.AppAtSave(it.verdict, it.identity.label) }
+        return capture(queue, crypto, creds, verifiedBrowser, session, nowMs, app)
     }
 
     /** What the capture names as its source (core's `CapturedLogin.source`): the content's own. */

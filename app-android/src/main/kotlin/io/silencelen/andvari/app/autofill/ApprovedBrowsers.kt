@@ -24,12 +24,24 @@ object ApprovedBrowsers {
     fun approvedDigest(context: Context, pkg: String): String? =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(pkg, null)
 
-    /** Only an id with no pinned certificate can be approved; a pinned one is refused here too. */
+    /**
+     * Only an id with no pinned certificate can be approved; a pinned one is refused here too. So is any install the
+     * Play Store did not make and the phone did not ship with ([TrustedBrowsers.installVouched]): nothing is stored.
+     */
     fun approve(context: Context, pkg: String, digest: String): Boolean {
         if (offer(pkg, digest, null) == Offer.PINNED_MISMATCH) return false
+        if (!TrustedBrowsers.installVouched(context, pkg)) return false
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(pkg, digest).apply()
         return true
     }
+
+    /**
+     * Whether the trust card for [pkg] may be shown at all: for a pinned id (whose card is a warning with no Trust
+     * button), or for an install the trust rule allows ([TrustedBrowsers.installVouched]). Any other app under a
+     * browser's id is never offered the trust row, and its card finishes at once with nothing trusted.
+     */
+    fun offersCard(context: Context, pkg: String): Boolean =
+        !BrowserCertPins.TABLE[pkg].isNullOrEmpty() || TrustedBrowsers.installVouched(context, pkg)
 
     /** What the trust card offers for [pkg] carrying [observedDigest] now, given the signer it was approved with. */
     enum class Offer {
@@ -59,9 +71,16 @@ object ApprovedBrowsers {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().apply()
     }
 
-    /** All approved entries (package → digest), for the management list. */
-    fun all(context: Context): Map<String, String> =
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all
+    /**
+     * All approved entries (package to digest), for the management list. An approval kept from before the trust rule
+     * for an install it does not allow is removed here too, so the list never shows a browser that cannot fill.
+     */
+    fun all(context: Context): Map<String, String> {
+        val kept = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).all
             .mapNotNull { (k, v) -> (v as? String)?.let { k to it } }
             .toMap()
+        val dropped = kept.keys.filter { BrowserCertPins.TABLE[it].isNullOrEmpty() && !TrustedBrowsers.installVouched(context, it) }
+        dropped.forEach { revoke(context, it) }
+        return kept - dropped.toSet()
+    }
 }

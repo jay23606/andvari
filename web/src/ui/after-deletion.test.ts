@@ -66,7 +66,7 @@ describe("after an account's deletion", () => {
     expect(localStorage.getItem(`andvari.autoLockSeconds.${OTHER}`)).toBe("300");
     expect(localStorage.getItem("andvari.theme")).toBe("dark");
     // The word owed about the changes a policy's wipe lost stays, said once, without the account's id.
-    expect(takePolicyWipeNotice()).toEqual({ server: "Family", unsent: 2, unsure: 0 });
+    expect(takePolicyWipeNotice()).toEqual({ server: "Family", unsent: 2, unsure: 0, held: 0, parked: 0 });
     expect(takePolicyWipeNotice()).toBeNull();
     // The notice the app shows then says exactly that.
     expect(ACCOUNT_DELETED_NOTICE).toContain("this browser kept nothing of it");

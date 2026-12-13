@@ -169,7 +169,7 @@ describe("a try held back by the card check never left: the wipe waits for the c
     expect(copyIsBeingRemoved(X), "the copy stays closed for new changes while the wipe waits").toBe(true);
 
     card = "served";
-    expect(await ruleOf(ctx), "the rule read again once the card verifies").toEqual({ server: "Family", unsent: 0, unsure: 0 });
+    expect(await ruleOf(ctx), "the rule read again once the card verifies").toEqual({ server: "Family", unsent: 0, unsure: 0, held: 0, parked: 0 });
     expect(pushes).toEqual([["m1", "m2"]]);
     expect(await waiting(), "the copy is gone").toBeNull();
     expect(copyIsBeingRemoved(X)).toBe(false);
@@ -205,7 +205,7 @@ describe("a try held back by the card check never left: the wipe waits for the c
     expect(copyIsBeingRemoved(X), "the copy stays closed for new changes while the wipe waits").toBe(true);
 
     ctx.client.trafficGate = gate;
-    expect(await ruleOf(ctx), "the rule run again once traffic may go").toEqual({ server: "Family", unsent: 0, unsure: 0 });
+    expect(await ruleOf(ctx), "the rule run again once traffic may go").toEqual({ server: "Family", unsent: 0, unsure: 0, held: 0, parked: 0 });
     expect(pushes).toEqual([["m1", "m2"]]);
     expect(await waiting(), "the copy is gone").toBeNull();
     expect(copyIsBeingRemoved(X)).toBe(false);
@@ -246,7 +246,7 @@ describe("a try held back by the card check never left: the wipe waits for the c
 
     card = "served";
     push = "taken";
-    expect(await ruleOf(ctx), "the rule read again once the card verifies").toEqual({ server: "Family", unsent: 0, unsure: 0 });
+    expect(await ruleOf(ctx), "the rule read again once the card verifies").toEqual({ server: "Family", unsent: 0, unsure: 0, held: 0, parked: 0 });
     expect(pushes).toEqual([["m1", "m2"], ["m1", "m2"]]);
     expect(await waiting(), "the copy is gone").toBeNull();
     expect(copyIsBeingRemoved(X)).toBe(false);
@@ -256,7 +256,7 @@ describe("a try held back by the card check never left: the wipe waits for the c
     const ctx = await verifiedHere();
     await copyWith([mutation(1), mutation(2)]);
     push = "unauthorized";
-    expect(await ruleOf(ctx)).toEqual({ server: "Family", unsent: 2, unsure: 0 });
+    expect(await ruleOf(ctx)).toEqual({ server: "Family", unsent: 2, unsure: 0, held: 0, parked: 0 });
     expect(pushes).toEqual([["m1", "m2"]]);
     expect(refreshes, "the renewal left once").toBe(1);
     expect(await waiting()).toBeNull();
@@ -295,7 +295,7 @@ describe("a try held back by the card check never left: the wipe waits for the c
   it("the ordinary road is unchanged: the card verified, the try sent, the copy wiped", async () => {
     const ctx = await verifiedHere();
     await copyWith([mutation(1)]);
-    expect(await ruleOf(ctx)).toEqual({ server: "Family", unsent: 0, unsure: 0 });
+    expect(await ruleOf(ctx)).toEqual({ server: "Family", unsent: 0, unsure: 0, held: 0, parked: 0 });
     expect(pushes).toEqual([["m1"]]);
     expect(await waiting()).toBeNull();
   });
@@ -304,7 +304,7 @@ describe("a try held back by the card check never left: the wipe waits for the c
     const ctx = await verifiedHere();
     await copyWith([mutation(1), mutation(2)]);
     push = "network";
-    expect(await ruleOf(ctx)).toEqual({ server: "Family", unsent: 0, unsure: 2 });
+    expect(await ruleOf(ctx)).toEqual({ server: "Family", unsent: 0, unsure: 2, held: 0, parked: 0 });
     expect(await waiting()).toBeNull();
   });
 });
@@ -344,7 +344,7 @@ describe("a change refused while the wipe waits for the card says that it waits,
       },
       { left: again.left },
     );
-    expect(await ruleOf(ctx, watched), "the rule read again once the card verifies").toEqual({ server: "Family", unsent: 0, unsure: 0 });
+    expect(await ruleOf(ctx, watched), "the rule read again once the card verifies").toEqual({ server: "Family", unsent: 0, unsure: 0, held: 0, parked: 0 });
     expect(atTry, "the run's own refusal while its try is made").toEqual([SAVE_COPY_BEING_REMOVED]);
     expect(await waiting(), "the copy is gone").toBeNull();
     expect(copyIsBeingRemoved(X), "nothing is refused any more").toBe(false);

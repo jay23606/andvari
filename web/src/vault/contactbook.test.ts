@@ -1,7 +1,9 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { memoryStorage } from "../api/devicesecret";
+import { toB64 } from "../crypto/bytes";
+import { MlKem768 } from "../crypto/mlkem";
 import { initSodium } from "../crypto/sodium";
-import { type AccountDocument, type ContactRecord, EMPTY_DOCUMENT } from "./accountdoc";
+import { type AccountDocument, type ContactRecord, EMPTY_DOCUMENT, PQ_SIG_NONE } from "./accountdoc";
 import { ContactBook, ContactCurrency, keyHash } from "./contactbook";
 
 /**
@@ -14,8 +16,12 @@ const CAT = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 const KEY1 = "dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio";
 const KEY2 = "3p7bfXt9wbTTW2HC7OQ1Nz-DQ8hbeGdNrfx-FG-IK08";
 
+let EK1 = "";
+let EK2 = "";
+
 const contact = (userId: string, identityPub: string, label = "Qm9i"): ContactRecord => ({
   userId, identityPub, label, method: "link", verifiedAt: 100, compared: true, madeOn: "d0000000-0000-4000-8000-000000000001", extra: new Map(),
+  kemKey: identityPub === KEY2 ? EK2 : EK1, pqSig: PQ_SIG_NONE,
 });
 
 class State {
@@ -35,6 +41,8 @@ class State {
 describe("contact currency on the web", () => {
   beforeAll(async () => {
     await initSodium();
+    EK1 = toB64((await MlKem768.keypairFromSeed(new Uint8Array(MlKem768.SEED_BYTES).fill(1))).publicKey);
+    EK2 = toB64((await MlKem768.keypairFromSeed(new Uint8Array(MlKem768.SEED_BYTES).fill(2))).publicKey);
   });
 
   it("a synced contact is not current until the person confirms it here, and only under that key", () => {
@@ -96,13 +104,13 @@ describe("contact currency on the web", () => {
   it("a record list that does not decode vouches for nothing", () => {
     const storage = memoryStorage();
     const currency = new ContactCurrency(storage, ME);
-    currency.mark(BOB, KEY1, "confirmed");
-    expect(currency.currency(BOB, KEY1)).toBe("confirmed");
+    currency.mark(BOB, KEY1, "confirmed", EK1);
+    expect(currency.currency(BOB, KEY1, EK1)).toBe("confirmed");
     storage.set(`andvari.current.${ME}`, JSON.stringify([{ userId: BOB, keyHash: keyHash(KEY1), how: "link" }]));
-    expect(currency.currency(BOB, KEY1)).toBeNull();
+    expect(currency.currency(BOB, KEY1, EK1)).toBeNull();
     storage.set(`andvari.current.${ME}`, "{not json");
-    expect(currency.currency(BOB, KEY1)).toBeNull();
-    expect(currency.mark(BOB, "not a key", "confirmed")).toBe(false);
+    expect(currency.currency(BOB, KEY1, EK1)).toBeNull();
+    expect(currency.mark(BOB, "not a key", "confirmed", EK1)).toBe(false);
   });
 
   it("removing a contact tombstones it past the pin and forgets this browser's confirmation", async () => {

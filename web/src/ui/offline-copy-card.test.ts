@@ -255,7 +255,7 @@ describe("queueLossQuestion after the browser closed the copy's database under a
   /** The browser's own close of the database (an eviction, a corruption): IndexedDB's `close` event on the handle. */
   const browserCloses = (cache: VaultCache) => (cache as unknown as { db: IDBDatabase }).db.onclose?.call((cache as unknown as { db: IDBDatabase }).db, new Event("close"));
 
-  it("two changes queued, then the browser closes the copy's handle: Settings' question before turning the copy off or removing it says the two changes, read from the copy as it is", async () => {
+  it("two changes queued, then the browser closes the copy's handle: Settings' question before removing the copy says the two changes, read from the copy as it is", async () => {
     const { alice, cache } = await queued(2);
     browserCloses(cache);
     expect(alice.store.cacheDurable, "the store let go of the closed copy").toBe(false);
@@ -278,9 +278,10 @@ describe("queueLossQuestion after the browser closed the copy's database under a
 });
 
 /**
- * Design §4.4: turning the copy off or removing it, with changes not sent, offers to try sending
+ * Design §4.4: removing the copy now, with changes not sent, offers to try sending
  * them first (the vault is open here) and acts only on the second click over the count it said; the count includes the
- * vaults held back, as the shared code counts them.
+ * vaults held back, as the shared code counts them. (Turning the copy off sends them first by itself, then counts:
+ * offline-copy-turnoff.drawn.test.ts.)
  */
 describe("the offline copy's confirm over unsent changes", () => {
   it("offers to try sending them first where sending is possible, and not where it is not", () => {

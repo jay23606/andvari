@@ -12,7 +12,9 @@ import { RESTORE_STOP } from "../vault/restorestop";
 import { fill, OFFER_IN_ACCEPT, OFFER_IN_ACCEPTING, OFFER_IN_BODY, OFFER_IN_DECLINE, OFFER_IN_OWNER_UNKNOWN, OFFER_IN_TITLE, OFFER_IN_UNTIL, OFFER_SIGNED, OWNERSHIP_OFFER_ASK, REMOVE_MEMBER_DOES_NOT, OWNERSHIP_OFFER_BODY, OWNERSHIP_OFFER_OPEN, OWNERSHIP_OFFER_TITLE, ROSTER_FROZEN, ROSTER_MAY_BE_INCOMPLETE, ROSTER_NONE, ROSTER_STALE, ROSTER_UNVERIFIED } from "./copy";
 import { answerLimitText, UNREACHABLE } from "./errors";
 import { fmtDay } from "./format";
+import { shownName } from "./itemtext";
 import { madeWhen, storeVaultLabel, vaultLabel } from "./vaultlabel";
+import { ownerLine, ownerOf } from "./vaultowner";
 import { RESEND_WITHDRAW, RESEND_WITHDRAWN, RESEND_WITHDRAWN_UNKNOWN, OFFLINE_SHARING_WAIT, ROLE_LOCKED_NOW, SAME_NAME_MADE_LINE, MOVE_OLD_FROZEN } from "./copy";
 import { ITEMS_SET_ASIDE_COPY, ITEMS_SET_ASIDE_INTRO, ITEMS_SET_ASIDE_LINE, ITEMS_SET_ASIDE_PERSONAL_NAME, ITEMS_SET_ASIDE_REMOVE_CONFIRM, ITEMS_SET_ASIDE_TITLE } from "./copy";
 import { LEAVE_LINE, LEAVE_QUESTION, LEAVE_QUESTION_UNNAMED } from "./copy";
@@ -164,7 +166,7 @@ export function Sharing({ account, store, client, onSynced, onBackup, settingsVa
               own H2) is the one accepted cosmetic drift (A10). */}
           <div className="sheet">
             <BackLink label="Back to vaults" onClick={onCloseSettings} />
-            <h2 style={{ marginTop: 12, marginBottom: 0 }}>{settingsVault.name}</h2>
+            <h2 style={{ marginTop: 12, marginBottom: 0 }}>{shownName(settingsVault.name)}</h2>
           </div>
           {needsServer("layer", settingsContent === "owner" ? (
             <MemberPanel
@@ -210,12 +212,19 @@ export function Sharing({ account, store, client, onSynced, onBackup, settingsVa
               you add; only the vault owner manages members.
             </p>
             <div className="list">
-              {vaults.map((v) => (
+              {vaults.map((raw) => {
+                // The row shows the name as every shown name is drawn (itemtext.ts shownName); the label check below then
+                // finds a second line only where another vault's name reads the same.
+                const v = { ...raw, name: shownName(raw.name) };
+                return (
                 <div className="item static" key={v.vaultId}>
                   <span className="glyph">{v.name.charAt(0).toUpperCase()}</span>
                   <span className="body">
                     {/* Two vaults of one name: when each was made goes on the second line, which a phone does not cut short. */}
                     <div className="name">{v.name}</div>
+                    {/* Who owns it, straight under the name and never cut short: a vault another person named to look like
+                        one of the person's own reads as theirs (the verified log and this browser's contacts only). */}
+                    <div className="sub owner">{ownerLine(ownerOf(store, v))}</div>
                     <div className="sub" style={vaultLabel(v, vaults) !== v.name ? { whiteSpace: "normal" } : undefined}>{v.type === "personal" ? "personal vault" : "shared vault"}{vaultLabel(v, vaults) !== v.name ? ` · ${fill(SAME_NAME_MADE_LINE, madeWhen(v.createdAt))}` : ""}</div>
                   </span>
                   <span className="tag">{v.role ?? "member"}</span>
@@ -226,7 +235,8 @@ export function Sharing({ account, store, client, onSynced, onBackup, settingsVa
                     <button type="button" className="ghost" onClick={() => onOpenSettings(v.vaultId)}>Settings</button>
                   )}
                 </div>
-              ))}
+                );
+              })}
             </div>
             {needsServer("new", <NewVaultForm account={account} store={store} client={client} onCreated={refresh} />)}
           </div>
@@ -591,7 +601,7 @@ export function deletedNoteText(n: { name: string; purgeAt: number | null; alone
   if (n.purgeAt === null) return fill(n.alone ? DELETED_NOTE_ALONE_NO_DAY : DELETED_NOTE_NO_DAY, n.name);
   return n.alone
     ? fill(DELETED_NOTE_ALONE, n.name, fmtDay(n.purgeAt))
-    : `“${n.name}” is deleted. Members lost access immediately. You can restore it until ${fmtDay(n.purgeAt)} (the trash icon above).`;
+    : `“${shownName(n.name)}” is deleted. Members lost access immediately. You can restore it until ${fmtDay(n.purgeAt)} (the trash icon above).`;
 }
 
 /**
@@ -910,8 +920,10 @@ function useServerNames(client: ApiClient, vaultId: string): ReadonlyMap<string,
 /** A member's name: "You", the current contact's label, or the server's name marked as unverified (§3.9, T-R5). */
 export function memberName(r: RosterRow, serverNames: ReadonlyMap<string, string>): string {
   if (r.self) return "You";
-  if (r.label !== null) return r.label;
-  const s = serverNames.get(r.userId);
+  // A contact's label and the server's name for a member are both names another person chose: shown as their lines.
+  const label = r.label === null ? "" : shownName(r.label);
+  if (label !== "") return label;
+  const s = shownName(serverNames.get(r.userId) ?? "");
   return s ? `${s} — ${ROSTER_UNVERIFIED}` : ROSTER_UNVERIFIED;
 }
 
@@ -993,7 +1005,7 @@ function MemberRosterPanel({ vault, store, client }: { vault: VaultInfo; store: 
   const roster = store.memberRoster(vault.vaultId);
   return (
     <div className="sheet">
-      <h2>“{vault.name}” members</h2>
+      <h2>“{shownName(vault.name)}” members</h2>
       <p className="muted" style={{ marginTop: 0 }}>
         You're a {vault.role ?? "member"} of this shared vault. Only its owner can add, remove, or
         change who has access.
@@ -1083,7 +1095,7 @@ function RenameHeader({ vault, store, onRenamed, locked = false }: { vault: Vaul
   if (!editing || locked) {
     return (
       <h2 style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        “{vault.name}” members
+        “{shownName(vault.name)}” members
         {!locked && <button type="button" className="link" onClick={() => { setName(vault.name); setEditing(true); }}>Rename</button>}
       </h2>
     );
@@ -1238,7 +1250,7 @@ function DeleteVaultControl({ vault, store, onDeleted, onDeletedNote, onBackup, 
         // the #333 fallback — a near-black hairline that vanished on the light theme's #fbf8f1
         // panel. --edge is the palette's hairline-divider token, themed in both schemes.
         <div className="field" style={{ marginTop: 18, borderTop: "1px solid var(--edge)", paddingTop: 16 }}>
-          <label style={{ color: "var(--danger)" }}>Delete “{vault.name}”?</label>
+          <label style={{ color: "var(--danger)" }}>Delete “{shownName(vault.name)}”?</label>
           <p className="muted" style={{ marginTop: 0 }}>
             This removes the vault from everyone's andvari now. The server keeps its {items.length}{" "}
             {items.length === 1 ? "item" : "items"}{attachmentCount > 0 ? ` and ${attachmentCount} ${attachmentCount === 1 ? "attachment" : "attachments"}` : ""} for 7 days
@@ -1342,7 +1354,7 @@ export function RecentlyRemoved({ store, hide }: { store: VaultStore; hide: stri
       <p className="muted" style={{ marginTop: 0 }}>{HELD_INTRO}</p>
       {held.map((h) => (
         <div key={h.vaultId} className="field" style={{ marginBottom: 8 }}>
-          <div>“{h.name}”</div>
+          <div>“{shownName(h.name)}”</div>
           <div className="muted" style={{ color: h.verified || h.reason === "left" ? undefined : "var(--danger)" }}>{line(h)}</div>
           <HeldCopyOut held={h} store={store} />
           <HeldRemove held={h} store={store} onRemoved={() => setRemovedTick((t) => t + 1)} />
@@ -1523,7 +1535,7 @@ function RecentlyDeleted({ store, refreshKey, onChanged, onLoaded }: { store: Va
         {deleted.map((d) => (
           <div className="attach-row" key={d.vaultId}>
             <span className="attach-name two-line">
-              <span className="attach-title">“{d.name}”</span>
+              <span className="attach-title">“{shownName(d.name)}”</span>
               <span className="muted attach-sub">deleted {fmtDay(d.deletedAt)} · erased for good {fmtDay(d.purgeAt)}</span>
             </span>
             {restoring === d.vaultId ? (

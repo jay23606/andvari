@@ -42,7 +42,8 @@ object VaultLogs {
     const val MEMBERSHIP_LIMIT = 500
     const val PAGE = 500
     const val ENTRY_MAX = 1_500
-    const val GRANT_MAX = 2_100
+    /** The largest grant text: a hybrid seal (id 0x02) of the largest grant frame, in base64url (spec 03). */
+    const val GRANT_MAX = 3_551
 
     /** The rate bucket of each kind (spec 03 §10.5). */
     fun bucketOf(kind: String): Bucket = when (kind) {
@@ -73,13 +74,15 @@ object VaultLogs {
             Grant(it.getString(1), it.longOrNull("revokedAt"), it.getString(3))
         }
 
-    fun frames(c: Connection, vaultId: String, afterSeq: Long = -1, uptoSeq: Long = Long.MAX_VALUE, limit: Int = Int.MAX_VALUE): List<Pair<Long, String>> =
+    /** The frames of [vaultId] with `afterSeq < seq <= uptoSeq`, at most [limit], in seq order; counted in [Services.logFramesRead]. */
+    fun frames(s: Services, c: Connection, vaultId: String, afterSeq: Long = -1, uptoSeq: Long = Long.MAX_VALUE, limit: Int = Int.MAX_VALUE): List<Pair<Long, String>> =
         c.queryAll("SELECT seq,frame FROM vault_log WHERE vaultId=? AND seq>? AND seq<=? ORDER BY seq LIMIT ?", vaultId, afterSeq, uptoSeq, limit) { it.getLong(1) to it.getString(2) }
+            .also { s.logFramesRead.addAndGet(it.size.toLong()) }
 
     /** The verified state after the stored head: the stored encoding, or a replay from the genesis. */
-    fun state(c: Connection, v: VaultRow): VaultState? {
+    fun state(s: Services, c: Connection, v: VaultRow): VaultState? {
         v.logState?.let { VaultState.decode(it) }?.takeIf { it.head.seq == v.logSeq }?.let { return it }
-        val all = frames(c, v.vaultId).map { Bytes.fromB64(it.second) }
+        val all = frames(s, c, v.vaultId).map { Bytes.fromB64(it.second) }
         if (all.isEmpty()) return null
         // From the genesis; the server holds no hash of its own beside the stored chain it is replaying.
         val r = VaultLog.replay(crypto, v.vaultId, all, from = null, known = KnownHashes.NONE_HELD)
@@ -106,18 +109,15 @@ object VaultLogs {
      * The last `seq` [userId] may read (spec 03 §10.6), or null for none: an active member, or an account
      * whose grant was revoked by the vault's `delete` (also after the purge), reads the whole log; an
      * account cut off by `remove` or `leave` reads up to and including that entry; anyone else nothing.
+     * The cut-off is the one stored with that entry ([VaultLogCuts]), read by key, so the work does not grow with
+     * the log; only where no row is stored is it read from the log.
      */
-    fun visibleUpto(c: Connection, userId: String, v: VaultRow): Long? {
+    fun visibleUpto(s: Services, c: Connection, userId: String, v: VaultRow): Long? {
         if (v.type != "shared" || v.logSeq == null) return null
         val g = grant(c, userId, v.vaultId) ?: return null
         if (g.revokedAt == null || g.revokedReason == "vault_delete") return v.logSeq
         // Cut off: the latest leave by the account, or remove of it.
-        val leave = c.queryOne("SELECT MAX(seq) FROM vault_log WHERE vaultId=? AND kind='leave' AND actor=?", v.vaultId, userId) { it.longOrNull("MAX(seq)") }
-        val removes = c.queryAll("SELECT seq,frame FROM vault_log WHERE vaultId=? AND kind='remove' ORDER BY seq DESC", v.vaultId) { it.getLong(1) to it.getString(2) }
-        val remove = removes.firstOrNull { (_, f) ->
-            (VaultLog.parse(crypto, Bytes.fromB64(f)).valueOrNull()?.entry as? LogEntry.Remove)?.member == userId
-        }?.first
-        return listOfNotNull(leave, remove).maxOrNull()
+        return VaultLogCuts.stored(c, v.vaultId, userId) ?: VaultLogCuts.fromLog(c, v.vaultId, s.logFramesRead)[userId]
     }
 
     /** Is [userId] still connected to [other] (spec 03 §15.8)? */
@@ -160,6 +160,30 @@ object VaultLogs {
      * it. Nothing is stored; the caller reads the vault again. (The shared code's `WireErrors` has no constant for it yet.)
      */
     const val VAULT_ITEMS_MOVED = "vault_items_moved"
+
+    /**
+     * `409 log_full` (spec 03 section 10.2): the vault's log holds as many entries as the server allows
+     * ([Config.vaultLogMaxEntries]), and the entry is not one that still passes. Nothing is stored. (The shared code's
+     * `WireErrors` has no constant for it yet.)
+     */
+    const val LOG_FULL = "log_full"
+
+    /** How many entries past the cap a `delete` is still stored (spec 03 section 10.2). */
+    const val LOG_MARGIN = 1_000L
+
+    /**
+     * The most entries a vault's log may hold once [kind] is stored, with [cap] in force (spec 03 section 10.2): the cap,
+     * the cap and the margin for a `delete`, and no bound for a `restore` (so a deleted vault can always come back), a
+     * `remove` or a `leave` (so everyone can still get out; those are bounded by the grants the adds before them gave).
+     */
+    fun roomFor(kind: String, cap: Long): Long = when (kind) {
+        // A restore always passes: refused, the vault would be purged at the end of its grace with every item in it. It only
+        // answers a delete still in force, and a delete stops at the margin, so past the cap there is at most one more
+        // restore than the deletes the margin let in.
+        "remove", "leave", "restore" -> Long.MAX_VALUE
+        "delete" -> cap + LOG_MARGIN
+        else -> cap
+    }
 
     /**
      * The `delete`'s read point, `itemsAtMost` (spec 03 §10.3): unsigned, beside the signed entry, the sync `rev` up to which
@@ -227,7 +251,11 @@ object VaultLogs {
             LogSignerCheck.BAD_SIGNATURE -> badRequest(WireErrors.BAD_SIGNATURE)
         }
         // ---- step 5: retry, then access ----
-        if (c.queryOne("SELECT 1 FROM vault_log WHERE vaultId=? AND frame=? AND actor=?", vaultId, frameB64, userId) { 1 } != null) return null
+        // A frame names its own seq, so a stored copy of it can only be the row at that seq: one lookup by key and a
+        // compare of that one row, never a search of the log.
+        val atItsSeq = c.queryOne("SELECT frame,actor FROM vault_log WHERE vaultId=? AND seq=?", vaultId, e.seq) { it.getString(1) to it.getString(2) }
+        if (atItsSeq != null) s.logFramesRead.incrementAndGet()
+        if (atItsSeq != null && atItsSeq.first == frameB64 && atItsSeq.second == userId) return null
         var row = vault(c, vaultId)
         if (kind == "genesis") {
             if (row != null) conflict(WireErrors.VAULT_ID_TAKEN)
@@ -252,11 +280,13 @@ object VaultLogs {
             logHeadMoved(h.seq, h.hash, h.at)
         }
         // ---- step 7: the shared verifier ----
-        val prior = row?.let { state(c, it) }
+        val prior = row?.let { state(s, c, it) }
         val step = when (val r = verify(vaultId, prior, frame)) {
             is io.silencelen.andvari.core.trust.Checked.Ok -> r.value
             is io.silencelen.andvari.core.trust.Checked.Refused -> refuse(r.verdict, c, row)
         }
+        // ---- the log's bound (spec 03 section 10.2): counted from the head's seq, the genesis included ----
+        if (row != null && row.logSeq!! + 2 > roomFor(kind, s.config.vaultLogMaxEntries)) conflict(LOG_FULL)
         // ---- step 8: the kind's checks ----
         if (e.at > nowMs + AT_AHEAD_MS) badRequest(WireErrors.AT_AHEAD)
         when (e) {
@@ -318,6 +348,7 @@ object VaultLogs {
                          signedGrant=excluded.signedGrant, rev=excluded.rev, revokedAt=NULL, revokedReason=NULL""",
                     vaultId, e.member, e.role.literal, nowMs, grant, rev,
                 )
+                VaultLogCuts.clear(c, vaultId, e.member)
                 ring += e.member
             }
             is LogEntry.Role -> {
@@ -326,6 +357,7 @@ object VaultLogs {
             }
             is LogEntry.Remove -> {
                 c.exec("UPDATE grants SET revokedAt=?, revokedReason='member_remove', rev=? WHERE vaultId=? AND userId=? AND revokedAt IS NULL", nowMs, rev, vaultId, e.member)
+                VaultLogCuts.store(c, vaultId, e.member, e.seq)
                 clearPendingIf(e.member)
                 ring += e.member
             }
@@ -334,6 +366,7 @@ object VaultLogs {
                     "UPDATE grants SET revokedAt=COALESCE(revokedAt,?), revokedReason='member_leave', rev=? WHERE vaultId=? AND userId=? AND (revokedAt IS NULL OR revokedReason='vault_delete')",
                     nowMs, rev, vaultId, userId,
                 )
+                VaultLogCuts.store(c, vaultId, userId, e.seq)
                 clearPendingIf(userId)
             }
             is LogEntry.Offer -> c.exec(
@@ -392,7 +425,7 @@ fun Route.vaultLogRoutes(s: Services) {
             val head = VaultLogs.append(s, c, this, principal.userId, principal.deviceId, ip, vaultId, req.entry, req.grant, req.wrappedVk, req.metaBlob, false, itemsAtMost)
                 ?: run {
                     val v = VaultLogs.vault(c, vaultId)!!
-                    val upto = VaultLogs.visibleUpto(c, principal.userId, v) ?: v.logSeq!!
+                    val upto = VaultLogs.visibleUpto(s, c, principal.userId, v) ?: v.logSeq!!
                     VaultLogs.headAt(c, vaultId, upto)!!
                 }
             head to VaultLogs.graceOf(VaultLogs.vault(c, vaultId)!!, head.seq)
@@ -411,8 +444,8 @@ fun Route.vaultLogRoutes(s: Services) {
         val principal = p
         val page = s.db.read { c ->
             val v = VaultLogs.vault(c, vaultId) ?: forbidden(WireErrors.NO_GRANT)
-            val upto = VaultLogs.visibleUpto(c, principal.userId, v) ?: forbidden(WireErrors.NO_GRANT)
-            val entries = VaultLogs.frames(c, vaultId, after, upto, VaultLogs.PAGE).map { it.second }
+            val upto = VaultLogs.visibleUpto(s, c, principal.userId, v) ?: forbidden(WireErrors.NO_GRANT)
+            val entries = VaultLogs.frames(s, c, vaultId, after, upto, VaultLogs.PAGE).map { it.second }
             // A tombstone past its year has no log rows left: nothing to serve.
             val head = VaultLogs.headAt(c, vaultId, upto) ?: forbidden(WireErrors.NO_GRANT)
             LogPage(entries, head, v.purgedAt?.let { LogPurged(it) }, VaultLogs.graceOf(v, head.seq))

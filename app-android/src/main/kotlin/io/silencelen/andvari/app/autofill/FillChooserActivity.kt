@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import io.silencelen.andvari.app.AndvariTheme
 import io.silencelen.andvari.app.trust.Placeholder
 import io.silencelen.andvari.app.trust.UiText
+import io.silencelen.andvari.app.trust.nameLines
 import io.silencelen.andvari.core.client.VaultItem
 import io.silencelen.andvari.core.client.autofill.AppFillGate
 import io.silencelen.andvari.core.client.autofill.BrowserCertPins
@@ -247,8 +248,8 @@ internal fun ChooserList(
             }
             Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onPick(row) }) {
                 Column(Modifier.padding(16.dp)) {
-                    Text(name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (!second.isNullOrEmpty()) Text(second, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(name, style = MaterialTheme.typography.titleMedium, maxLines = nameLines(), overflow = TextOverflow.Ellipsis)
+                    if (!second.isNullOrEmpty()) Text(second, style = MaterialTheme.typography.bodyMedium, maxLines = nameLines(), overflow = TextOverflow.Ellipsis)
                 }
             }
         }

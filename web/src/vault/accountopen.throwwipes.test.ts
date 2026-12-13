@@ -4,6 +4,7 @@ import { f3Accounts, honestGenesisB64, PERSONAL_VAULT, type RigAccount, servedKe
 import { adVkPersonal } from "../crypto/ad";
 import { toB64 } from "../crypto/bytes";
 import { seal } from "../crypto/envelope";
+import { AccountKem } from "../crypto/identityf3";
 import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { openAccount } from "./accountopen";
@@ -15,10 +16,12 @@ import { openAccount } from "./accountopen";
 
 const rec = vi.hoisted(() => ({
   privateKeys: [] as Uint8Array[],
+  kemKeys: [] as Uint8Array[],
   f3: null as null | "throws" | "noValue",
   during: null as null | (() => void),
   reset() {
     this.privateKeys.length = 0;
+    this.kemKeys.length = 0;
     this.f3 = null;
     this.during = null;
   },
@@ -49,6 +52,7 @@ vi.mock("../crypto/identityf3", async (importOriginal) => {
       ...real.AccountKem,
       fromIdentitySeed: async (seed: Uint8Array) => {
         const pair = await real.AccountKem.fromIdentitySeed(seed);
+        rec.kemKeys.push(pair.privateKey);
         rec.during?.();
         return pair;
       },
@@ -97,6 +101,32 @@ describe("the account ID step of an opening", () => {
     expect(rec.privateKeys.length).toBe(2);
     expect(zeros(rec.privateKeys[0]!), "identity.privateKey").toBe(true);
     expect(zeros(rec.privateKeys[1]!), "signing.privateKey").toBe(true);
+  });
+
+  it.each([
+    ["throws", "throws"],
+    ["gives no F3 value", "noValue"],
+  ] as const)("%s: the account's ML-KEM decapsulation key is zeros too", async (_name, how) => {
+    const { uvk, keys } = bed();
+    rec.f3 = how;
+    await expect(openAccount(USER, uvk, keys, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", a.identityPub.slice())).rejects.toThrow();
+    expect(rec.kemKeys.length).toBe(1);
+    expect(zeros(rec.kemKeys[0]!), "kem.privateKey").toBe(true);
+  });
+});
+
+describe("an opening keeps the account's ML-KEM pair", () => {
+  it("the opened account holds the pair its identity seed derives, the decapsulation key live", async () => {
+    const { uvk, keys } = bed();
+    const r = await openAccount(USER, uvk, keys, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", a.identityPub.slice());
+    expect(r.kind).toBe("opened");
+    if (r.kind !== "opened") return;
+    const kem = r.account.kem;
+    expect(kem, "the account's ML-KEM pair").toBeDefined();
+    expect(kem!.publicKey).toEqual(a.ek);
+    const fromSeed = await AccountKem.fromIdentitySeed(a.seed);
+    expect(kem!.privateKey).toEqual(fromSeed.privateKey);
+    expect(zeros(kem!.privateKey), "the decapsulation key is live").toBe(false);
   });
 });
 

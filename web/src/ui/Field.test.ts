@@ -67,4 +67,15 @@ describe("Field — label ⇄ control association", () => {
     expect(ids).toHaveLength(2);
     expect(ids[0]).not.toBe(ids[1]);
   });
+
+  it("a field drawn with its Show press beside it: the label points at the field, so clicking the label focuses it", () => {
+    for (const tag of ["input", "textarea"]) {
+      const row = createElement("div", { className: "secret-row" }, createElement(tag, { "aria-label": "Notes" }), createElement("button", { type: "button" }, "Show"));
+      const html = renderToStaticMarkup(createElement(Field, { label: "Notes", children: row }));
+      expect(forOf(html), tag).toBeTruthy();
+      expect(forOf(html), tag).toBe(idOf(html, tag));
+      expect(idOf(html, "div"), "the row itself takes no id").toBeUndefined();
+      expect(html, "the press stays beside the field").toContain(">Show</button>");
+    }
+  });
 });

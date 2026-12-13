@@ -20,9 +20,9 @@
   --field-edge: #80714f;
   --ink: #ede4d0;
   --ink-dim: #a79c85;
-  /* a11yweb-03: bumped from #6f6752 (3.3:1, failed AA) — computed 5.00:1 on --bg,
-     4.59:1 on --bg-raised. Keep in lockstep with the extension's popup.css twin. */
-  --ink-faint: #8d8370;
+  /* Quiet labels: 5.35:1 on --bg, 4.91:1 on --bg-raised, and 4.5:1 or more under the page's top glow at its
+     strongest. Keep in lockstep with the extension's popup.css twin. */
+  --ink-faint: #928875;
   --gold: #d0a94a;
   --gold-bright: #e8c66a;
   --gold-deep: #8a6d28;
@@ -66,8 +66,8 @@
     --field-edge: #857857;
     --ink: #2c2517;
     --ink-dim: #6b6047;
-    /* a11yweb-03: bumped from #9a8f74 (2.8:1) — 4.51:1 on --bg, 4.88:1 on --bg-raised. */
-    --ink-faint: #786c50;
+    /* Quiet labels: 4.92:1 on --bg, 5.32:1 on --bg-raised, and 4.5:1 or more under the top glow at its strongest. */
+    --ink-faint: #72664c;
     --gold: #9a7420;
     --gold-bright: #7d5e14;
     --gold-deep: #c9a94a;
@@ -82,8 +82,8 @@
        lighter stop sits on top (matches dark's lit-from-above sheen). */
     --gold-hi: #8f6b16;
     --gold-lo: #7d5e14;
-    --danger: #b3402c;
-    --ok: #4c7538;
+    --danger: #a33a28;
+    --ok: #42672f;
     /* Light theme: the golds darken, so primary buttons need light ink and the coin
        needs pale stops to keep the dark monogram readable. */
     --btn-ink: #fdf9f0;
@@ -108,7 +108,7 @@
   --field-edge: #857857;
   --ink: #2c2517;
   --ink-dim: #6b6047;
-  --ink-faint: #786c50;
+  --ink-faint: #72664c;
   --gold: #9a7420;
   --gold-bright: #7d5e14;
   --gold-deep: #c9a94a;
@@ -117,8 +117,8 @@
   --focus: #7d5e14;
   --gold-hi: #8f6b16;
   --gold-lo: #7d5e14;
-  --danger: #b3402c;
-  --ok: #4c7538;
+  --danger: #a33a28;
+  --ok: #42672f;
   --btn-ink: #fdf9f0;
   --glyph-hi: #e9d9a6;
   --glyph-lo: #d8bd7a;
@@ -133,7 +133,7 @@
   --field-edge: #80714f;
   --ink: #ede4d0;
   --ink-dim: #a79c85;
-  --ink-faint: #8d8370;
+  --ink-faint: #928875;
   --gold: #d0a94a;
   --gold-bright: #e8c66a;
   --gold-deep: #8a6d28;
@@ -191,6 +191,7 @@ body {
   font-family: var(--sans);
   background: var(--bg);
   /* Faint warm vignette — light catching gold in a dark treasury. */
+  /* The quiet labels (--ink-faint) hold 4.5:1 on the top glow even at its centre, in both themes. */
   background-image:
     radial-gradient(120% 80% at 50% -10%, rgba(208, 169, 74, 0.09), transparent 60%),
     radial-gradient(100% 60% at 50% 120%, rgba(208, 169, 74, 0.05), transparent 55%);
@@ -386,6 +387,8 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.6; cursor: not-a
 .msg.info { background: color-mix(in oklab, var(--gold) 10%, transparent); color: var(--gold-bright); border: 1px solid color-mix(in oklab, var(--gold) 25%, transparent); }
 /* Information to read first, with nothing to act on: plain ink on the raised surface, the ordinary hairline. */
 .msg.note { background: var(--bg-raised); color: var(--ink); border: 1px solid var(--edge); }
+/* A strip's first paragraph starts at the strip's own padding, with no paragraph margin above it. */
+.msg > p:first-child { margin-top: 0; }
 
 /* The 2026-11-16 walk (part five): a prompt above the vault list ("Keep that?", the unsigned-change warning) ran from
    edge to edge while the list below sat in its column, and on a phone its three buttons shared one row, so "Not now"
@@ -404,6 +407,8 @@ input:disabled, select:disabled, textarea:disabled { opacity: 0.6; cursor: not-a
    one-tap list put its box on a line of its own above the name, and the add-a-contact list squeezed the
    contact's name to nothing: a person was asked to tick or pick someone the screen did not name. */
 input[type="checkbox"], input[type="radio"] { width: auto; flex: none; padding: 0; }
+/* A tick box is drawn in the palette's gold, not the browser's own blue. */
+input[type="checkbox"] { accent-color: var(--gold-text); }
 label.attach-row { text-transform: none; letter-spacing: 0; font-size: 14px; color: var(--ink); margin: 0; }
 .check { display: flex; gap: 9px; align-items: flex-start; font-size: 13px; color: var(--ink-dim); margin-bottom: 18px; }
 .check input { width: auto; margin-top: 3px; }
@@ -503,6 +508,8 @@ label.prompt { font-size: 13px; color: var(--ink-dim); }
 .item .body { min-width: 0; flex: 1; }
 .item .name { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .item .sub { font-size: 12.5px; color: var(--ink-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A vault's owner (the Sharing list): read whole, never cut short with an ellipsis; a long label wraps instead. */
+.item .sub.owner { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 .item .tag { font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-faint); border: 1px solid var(--edge); border-radius: 5px; padding: 2px 6px; }
 /* A shared vault's name is shown as it was typed, never in forced capitals; the chip keeps its border and size. */
 .item .tag.vault-name { text-transform: none; }
@@ -672,6 +679,8 @@ input.kept::placeholder, textarea.kept::placeholder { color: var(--ink); }
 .attach-name.two-line { white-space: normal; }
 .attach-name.two-line .attach-title { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .attach-name.two-line .attach-sub { display: block; font-size: 13px; overflow-wrap: anywhere; }
+/* The backup's list of vaults: the name and any same-name tail are read whole, so the title wraps instead of being cut. */
+.attach-name.two-line.export-vault .attach-title { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 
 /* ---- a list of people that is read, not typed into (the move's members): plain lines, not field boxes ---- */
 .member-lines { display: flex; flex-direction: column; margin: 10px 0; border-top: 1px solid var(--edge); }

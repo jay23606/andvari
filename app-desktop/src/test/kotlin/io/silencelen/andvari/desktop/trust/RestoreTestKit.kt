@@ -352,7 +352,8 @@ internal abstract class RestoreTestKit {
             // snapshot manager, which hands it on from the window's thread. Under load that thread can have taken the
             // change and not yet told the drawing, and the frames below then draw the page as it was. Waiting until the
             // window's thread has done all it was given so far leaves no change half handed on, without waiting on time.
-            if (!java.awt.EventQueue.isDispatchThread()) java.awt.EventQueue.invokeAndWait {}
+            // The wait is bounded: a stuck window thread fails the test instead of holding it.
+            Settle.windowThread("Drawn.lines")
             repeat(3) {
                 t += 50_000_000L
                 surface.canvas.clear(0)

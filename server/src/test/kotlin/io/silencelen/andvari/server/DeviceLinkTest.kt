@@ -31,7 +31,7 @@ class DeviceLinkTest {
         assertEquals(201, cr.status.value, cr.bodyAsText())
         assertTrue(cr.bodyAsText().contains("\"ttlMs\":300000"), "the server caps the open state at 5 minutes")
         val proof = b32()
-        val claim = """{"nPub":"${b32()}","name":"$name","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}"""
+        val claim = """{"nPub":"${b32()}","nKem":"${TestKit.nKem}","name":"$name","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}"""
         assertEquals(200, c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/claim", claim).status.value)
         assertEquals("link_claimed", c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/claim", claim).errorCode())
         // Before E's nonce, the poll shows only the state; and reveal is out of order.
@@ -87,7 +87,7 @@ class DeviceLinkTest {
         val linkId = id()
         assertEquals(201, c.call(HttpMethod.Post, "/api/v1/device-links", """{"linkId":"$linkId","expiresAt":${clock.now() + 60_000}}""", e.token).status.value)
         val proof = b32()
-        assertEquals(200, c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/claim", """{"nPub":"${b32()}","name":"$name","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}""").status.value)
+        assertEquals(200, c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/claim", """{"nPub":"${b32()}","nKem":"${TestKit.nKem}","name":"$name","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}""").status.value)
         // Spec 03 §16.3 and §16.5: the view and the nonce are the creating device's too; the account's other
         // device sees no such link, and its nonce changes nothing.
         val view = c.call(HttpMethod.Get, "/api/v1/device-links/$linkId", token = e2.accessToken)
@@ -123,7 +123,7 @@ class DeviceLinkTest {
         assertEquals(404, c.call(HttpMethod.Get, "/api/v1/device-links/$l2", token = other.token).status.value)
         clock.advance(61_000)
         assertEquals("link_expired", c.call(HttpMethod.Get, "/api/v1/device-links/$l2", token = e.token).errorCode())
-        assertEquals("link_expired", c.call(HttpMethod.Post, "/api/v1/device-links/$l2/claim", """{"nPub":"${b32()}","name":"$name","platform":"ios","commitN":"${"a".repeat(64)}","mac":"${b32()}"}""").errorCode())
+        assertEquals("link_expired", c.call(HttpMethod.Post, "/api/v1/device-links/$l2/claim", """{"nPub":"${b32()}","nKem":"${TestKit.nKem}","name":"$name","platform":"ios","commitN":"${"a".repeat(64)}","mac":"${b32()}"}""").errorCode())
         assertEquals(200, c.call(HttpMethod.Delete, "/api/v1/device-links/$l2", token = e.token).status.value)
         assertEquals(404, c.call(HttpMethod.Delete, "/api/v1/device-links/$l2", token = e.token).status.value)
         // require-link needs the password.

@@ -2,8 +2,12 @@ package io.silencelen.andvari.core.trust
 
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
+import io.silencelen.andvari.core.crypto.HybridPurpose
+import io.silencelen.andvari.core.crypto.HybridSeal
+import io.silencelen.andvari.core.crypto.HybridUnopenableException
 import io.silencelen.andvari.core.crypto.KeyPairBytes
-import io.silencelen.andvari.core.crypto.Sealed
+import io.silencelen.andvari.core.crypto.SealedAlgorithmUnknownException
+import io.silencelen.andvari.core.crypto.SealedOldFormException
 
 /**
  * A vault grant statement (purpose 0x01; template unchanged from spec 01 §6):
@@ -39,7 +43,10 @@ enum class VaultGrantVerdict(val code: String) {
     /** 1. The sealed blob's first byte names no algorithm this build opens, or it has none (spec 01 §6.7): a newer andvari's form. */
     NEEDS_NEWER_ANDVARI("needs_newer_andvari"),
 
-    /** 1. The seal does not open under this account's identity key. */
+    /** 1. The blob is in the older X25519-only form (id 0x01): kept as found and never opened (spec 01 §6.7). */
+    OLD_SEAL("old_seal"),
+
+    /** 1. The hybrid seal does not open under this account's identity key and ML-KEM key, purpose grant. */
     UNOPENABLE("unopenable"),
 
     /** 2. Not a frame of purpose 0x01: too short, a bad length, a reserved purpose code or another purpose. */
@@ -134,16 +141,25 @@ object VaultGrant {
         }
     }
 
-    /** `0x01 ‖ crypto_box_seal` of a signed grant [frame] to the member's identity key [memberKey] (32 bytes), the `memberKey` of its `add` entry ([Sealed]). */
-    fun seal(crypto: CryptoProvider, memberKey: ByteArray, frame: ByteArray): ByteArray {
+    /**
+     * The hybrid seal (id 0x02, purpose grant) of a signed grant [frame] to the member's X25519 identity key [memberKey]
+     * (32 bytes, the `memberKey` of its `add` entry) and ML-KEM key [memberEk], where [anchorEkSha256] is the SHA-256
+     * of `ek` that this device anchored for the member. No key or no anchor is sealed to as an empty one, which the
+     * seal refuses ([HybridKeyNotAnchoredException]); nothing falls back to X25519 alone. An `ek` the FIPS 203 checks
+     * refuse is [MlKemRefusedException]; a member key no seal may go to is [HybridRecipientKeyRefusedException].
+     */
+    fun seal(crypto: CryptoProvider, memberKey: ByteArray, memberEk: ByteArray?, anchorEkSha256: ByteArray?, frame: ByteArray): ByteArray {
         require(memberKey.size == 32) { "member key must be 32 bytes" }
-        return Sealed.seal(crypto, memberKey, frame)
+        return HybridSeal.seal(
+            crypto, HybridPurpose.GRANT, memberKey, memberEk ?: ByteArray(0), anchorEkSha256 ?: ByteArray(0), frame,
+        )
     }
 
     /**
      * The recipient's checks, in §3.5's order; the first failure is the verdict.
      *
-     * 1. The seal opens with ([myIdentityPub], [myIdentityPriv]) (`unopenable`).
+     * 1. The hybrid seal, purpose grant, opens with ([myIdentityPub], [myIdentityPriv]) and ([myEk], [myDk])
+     *    (`unopenable`; `old_seal` for the 0x01 form, never opened; `needs_newer_andvari` for any other id or none).
      * 2. A frame of purpose 0x01 (`bad_frame`; `unknown_format` for another magic, §2.4).
      * 3. Strict parse (`non_canonical`, `bad_statement`).
      * 4. `to` is [myUserId] and `toKey` is [myIdentityPub], the SEED-DERIVED key (`misaddressed`).
@@ -172,17 +188,24 @@ object VaultGrant {
         myUserId: String,
         myIdentityPub: ByteArray,
         myIdentityPriv: ByteArray,
+        myEk: ByteArray,
+        myDk: ByteArray,
         rowVaultId: String,
         sealed: ByteArray,
         state: VaultState?,
     ): Checked<OpenedGrant, VaultGrantVerdict> {
-        // 1. The seal. A wiped identity key opens nothing and is a lock, never an unopenable grant.
+        // 1. The seal. A wiped identity or ML-KEM key opens nothing and is a lock, never an unopenable grant.
         io.silencelen.andvari.core.crypto.KeyFloor.requireKey(myIdentityPriv)
-        // The algorithm id first: another id, or none, is never opened another way.
-        if (!Sealed.isKnown(sealed)) return refuse(VaultGrantVerdict.NEEDS_NEWER_ANDVARI)
+        io.silencelen.andvari.core.crypto.KeyFloor.requireKey(myDk)
+        // The id byte decides first, before any key is used: 0x01 is the older form, kept and never opened; another
+        // id, or none, is a newer andvari's. Nothing is opened another way.
         val frame = try {
-            Sealed.open(crypto, myIdentityPub, myIdentityPriv, sealed)
-        } catch (e: Exception) {
+            HybridSeal.open(crypto, HybridPurpose.GRANT, myIdentityPriv, myIdentityPub, myDk, myEk, sealed)
+        } catch (e: SealedOldFormException) {
+            return refuse(VaultGrantVerdict.OLD_SEAL)
+        } catch (e: SealedAlgorithmUnknownException) {
+            return refuse(VaultGrantVerdict.NEEDS_NEWER_ANDVARI)
+        } catch (e: HybridUnopenableException) {
             return refuse(VaultGrantVerdict.UNOPENABLE)
         }
         // The frame holds the vault key in the clear. Whatever the outcome, the frame and its split parts

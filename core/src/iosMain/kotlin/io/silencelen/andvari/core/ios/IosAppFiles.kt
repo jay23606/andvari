@@ -66,7 +66,8 @@ class IosAppFiles internal constructor(api: AppApi, private val contentNow: () -
     suspend fun importCsvData(data: NSData): ActionResult = content?.importCsv(data.toByteArray()) ?: ActionResult.NotDone(null)
 
     /** The CSV for the folder the person chose, as the bytes the app writes there once; core's copy is zeroed. Null: nothing to write. */
-    fun exportCsvData(acknowledged: Boolean): ExportData? = content?.csvFile(acknowledged)?.let(::exportData)
+    fun exportCsvData(acknowledged: Boolean, plaintextAcknowledged: Boolean): ExportData? =
+        content?.csvFile(acknowledged, plaintextAcknowledged)?.let(::exportData)
 
     /**
      * The backup for the folder the person chose, made, opened again and checked; core's copy is zeroed. The passphrase
@@ -101,7 +102,8 @@ object AndvariBridgeApp {
     /**
      * The seam, built and started at the first call that can build it; the same one afterwards. Null when it cannot be
      * built yet: the first start of an install found something an earlier install left in the Keychain that it could
-     * not delete now (the protected data cannot be read: a launch iOS prewarmed before the first unlock). Swift then
+     * not delete now (the protected data cannot be read: a launch iOS prewarmed before the first unlock), or the app's
+     * own Keychain group could not be learned ([KeychainOwnGroup], which also fails before the first unlock). Swift then
      * calls again on `protectedDataDidBecomeAvailableNotification` or at the next foreground. Also null in an app
      * extension (an `.appex` bundle), which never holds the session: the extensions have their own read-only objects.
      *

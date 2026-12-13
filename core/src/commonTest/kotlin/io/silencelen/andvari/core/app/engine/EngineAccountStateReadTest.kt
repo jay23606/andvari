@@ -93,8 +93,10 @@ class EngineAccountStateReadTest {
     /** Carol, compared on the device [a] (as a link there would have made her). */
     private suspend fun compareCarol(a: EngineAppApi, s: FakeInstance) {
         a.vault!!.store.update { doc ->
-            doc.copy(contacts = doc.contacts + (carol to ContactRecord(carol, Bytes.toB64(crypto.randomBytes(32)), TrustGrammar.encodeName("Carol")!!,
-                verifiedAt = s.now, compared = true, madeOn = "44444444-4444-4444-8444-444444444444")))
+            val seed = crypto.randomBytes(32)
+            doc.copy(contacts = doc.contacts + (carol to ContactRecord(carol, Bytes.toB64(seed), TrustGrammar.encodeName("Carol")!!,
+                verifiedAt = s.now, compared = true, madeOn = "44444444-4444-4444-8444-444444444444",
+                kemKey = Bytes.toB64(io.silencelen.andvari.core.trust.GenesisFieldsRig.ekOfSeed(crypto, seed)), pqSig = ContactRecord.PQ_SIG_NONE)))
         }
     }
 

@@ -1,8 +1,8 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { fromB64, fromB64Bytes, toB64, toB64Bytes, utf8 } from "../bytes";
 import { hkdfSha256 } from "../hkdf";
-import { boxKeypairFromSeed, randomBytes, signKeypairFromSeed } from "../provider";
-import { withId01 } from "../sealforms.testkit";
+import { AccountKem } from "../identityf3";
+import { boxKeypairFromSeed, randomBytes, sha256, signKeypairFromSeed } from "../provider";
 import { initSodium } from "../sodium";
 import { encodeStatement, parseFrame, parseStatement, secretOf } from "./codec";
 import { signFrame, wipeFrameParts } from "./frame";
@@ -33,6 +33,11 @@ vi.mock("../provider", async (importOriginal) => {
       seen.opened.push(out);
       return out;
     },
+    aeadDecrypt: (key: Uint8Array, nonce: Uint8Array, ciphertext: Uint8Array, ad: Uint8Array): Uint8Array => {
+      const out = real.aeadDecrypt(key, nonce, ciphertext, ad);
+      seen.opened.push(out);
+      return out;
+    },
     hmacSha256: async (key: Uint8Array, data: Uint8Array): Promise<Uint8Array> => {
       const out = await real.hmacSha256(key, data);
       seen.macs.push(out);
@@ -44,6 +49,7 @@ vi.mock("../provider", async (importOriginal) => {
 
 const isZero = (bytes: Uint8Array): boolean => bytes.every((b) => b === 0);
 const grants = vector("next/sharedgrant-v2.json");
+const hybridGrants = vector("next/sharedgrant-hybrid.json");
 const recovery = vector("recovery.json");
 
 beforeAll(async () => {
@@ -127,16 +133,17 @@ describe("a secret field never becomes a string", () => {
 describe("what an opener leaves behind", () => {
   it("a grant: the opened frame is wiped on success and on every refusal after the seal", async () => {
     const alice = grants.accounts.alice;
-    const cases: { name: string; me: string; log: string; rowVaultId: string; sealedB64: string; expect: { verdict: string } }[] = grants.cases;
-    const afterTheSeal = cases.filter((c) => c.expect.verdict !== "unopenable" && grants.logs[c.log].verdict === "ok");
+    const cases: { name: string; me: string; log: string; form: string; rowVaultId: string; sealedB64: string; expect: { verdict: string } }[] = hybridGrants.cases;
+    const afterTheSeal = cases.filter((c) => c.form === "hybrid" && c.expect.verdict !== "unopenable" && hybridGrants.logs[c.log].verdict === "ok");
     expect(new Set(afterTheSeal.map((c) => c.expect.verdict)).size).toBeGreaterThan(8);
     for (const c of afterTheSeal) {
-      const account = grants.accounts[c.me];
+      const account = hybridGrants.accounts[c.me];
       const box = boxKeypairFromSeed(fromB64(account.seedB64));
-      const state = replayLog(grants.vaultId, grants.logs[c.log].frames.map(fromB64), null, NONE_HELD).state;
+      const kem = await AccountKem.fromIdentitySeed(fromB64(account.seedB64));
+      const state = replayLog(hybridGrants.vaultId, hybridGrants.logs[c.log].frames.map(fromB64), null, NONE_HELD).state;
       seen.opened.length = 0;
-      // The rows' blobs are bare seals, written before the algorithm id (spec 01 §6.7): each is opened with 0x01 in front.
-      const result = await openVaultGrant({ userId: account.userId, identityPub: box.publicKey, identityPriv: box.privateKey }, c.rowVaultId, withId01(fromB64(c.sealedB64)), state);
+      // The hybrid rows (0x02) open with both of the account's key pairs; the frame the opener read is what is checked.
+      const result = await openVaultGrant({ userId: account.userId, identityPub: box.publicKey, identityPriv: box.privateKey, ek: kem.publicKey, dk: kem.privateKey }, c.rowVaultId, fromB64(c.sealedB64), state);
       expect(result.ok ? "ok" : result.verdict, c.name).toBe(c.expect.verdict);
       expect(seen.opened.length, c.name).toBe(1);
       expect(isZero(seen.opened[0]!), `${c.name}: the opened frame`).toBe(true);
@@ -148,7 +155,8 @@ describe("what an opener leaves behind", () => {
       from: alice.userId, to: grants.accounts.bob.userId, toKey: grants.accounts.bob.identityPubB64, vaultId: grants.vaultId,
       grantId: "AAAAAAAAAAAAAAAAAAAAAA", issuedAt: 1763164800000, vk,
     });
-    expect(sealVaultGrant(fromB64(grants.accounts.bob.identityPubB64), frame).length).toBeGreaterThan(frame.length);
+    const bobKem = await AccountKem.fromIdentitySeed(fromB64(grants.accounts.bob.seedB64));
+    expect((await sealVaultGrant(fromB64(grants.accounts.bob.identityPubB64), bobKem.publicKey, await sha256(bobKem.publicKey), frame)).length).toBeGreaterThan(frame.length);
     expect(isZero(vk)).toBe(false); // the caller's own key is not touched
   });
 

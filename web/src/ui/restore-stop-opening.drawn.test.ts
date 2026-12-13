@@ -567,8 +567,8 @@ describe("what stays as it was: a copy that is not stopped, a new sign-in, and a
     const c = await copyWithItems(false);
     expect(await cachedAccountKeys(c.userId), "before the opt-out").toEqual(c.keys);
     optOut();
-    expect(await cachedAccountKeys(c.userId), "hidden").toBeNull();
-    expect(await copyAsItIs(c.userId)).toEqual({ kind: "none" });
+    expect(await cachedAccountKeys(c.userId), "released").toEqual(c.keys);
+    expect((await copyAsItIs(c.userId)).kind).toBe("read");
     expect((await copyAsLeft(c.userId))?.waiting, "left as it is").toBe(1);
     await setOfflineCopyEnabled(c.userId, false);
     expect(await copyAsLeft(c.userId), "removed by the switch").toBeNull();
@@ -577,7 +577,7 @@ describe("what stays as it was: a copy that is not stopped, a new sign-in, and a
   it("a new sign-in under the device-wide opt-out makes no copy (the same sign-in with the copy chosen makes one)", async () => {
     const control = await copyWithItems(false);
     await setOfflineCopyEnabled(control.userId, false);
-    localStorage.removeItem(OPT_OUT_KEY);
+    localStorage.removeItem(`andvari.cacheChoice.${control.userId}`); // the account's own no lifted, then its opt-in written
     localStorage.setItem(`andvari.cacheOptIn.${control.userId}`, "1");
     const made = await signedIn(control);
     expect(made.readOnly).toBe(false);
@@ -586,8 +586,8 @@ describe("what stays as it was: a copy that is not stopped, a new sign-in, and a
 
     (globalThis as { indexedDB?: IDBFactory }).indexedDB = new FakeIDBFactory() as unknown as IDBFactory;
     const c = await copyWithItems(false);
-    await setOfflineCopyEnabled(c.userId, false); // the switch off: the opt-out, and the copy removed
-    expect(localStorage.getItem(OPT_OUT_KEY)).not.toBeNull();
+    await setOfflineCopyEnabled(c.userId, false); // the switch off: the account's own no, and the copy removed
+    expect(localStorage.getItem(`andvari.cacheChoice.${c.userId}`)).toBe("no");
     expect(await databases()).not.toContain(vaultDbName(c.userId));
     const s = await signedIn(c);
     await settle(100);

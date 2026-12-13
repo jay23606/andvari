@@ -3,6 +3,9 @@ package io.silencelen.andvari.app.trust
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.filled.Settings
@@ -64,6 +67,10 @@ internal fun logStateLine(row: SharedVaultRow): UiText? = when (row.log) {
     VaultLogState.CONNECT_FIRST -> if (senderUnnamed(row)) OutcomeWords.vaultLogState(row.log) else row.connectFirstLine?.let { UiText.of(it) }
     VaultLogState.CONFIRM_FIRST ->
         if (senderUnnamed(row)) OutcomeWords.vaultLogState(row.log) else UiText.approved(Approved.INCOMING_CONFIRM_FIRST, row.sharedBy?.serverName.orEmpty())
+    // Never named: a name beside keys andvari can no longer confirm is no one's word (Approved.INCOMING_LINK_AGAIN stays unused).
+    VaultLogState.LINK_AGAIN -> OutcomeWords.vaultLogState(row.log)
+    // A sender this build can't check yet: never named, no confirm button.
+    VaultLogState.NEEDS_NEWER -> OutcomeWords.vaultLogState(row.log)
     VaultLogState.FROZEN -> UiText.Plain(Approved.VAULT_HISTORY_FORKED)
     VaultLogState.KEY_MISSING -> UiText.Plain(Approved.VAULT_KEY_MISSING)
     VaultLogState.REMOVED -> UiText.ph(if (row.removedByOwner) Placeholder.VAULT_REMOVED_BY_OWNER else Placeholder.VAULT_REMOVED_UNVERIFIED)
@@ -94,7 +101,15 @@ internal fun vaultRowName(row: SharedVaultRow): String =
  * for a vault already accepted whose key was refused or is missing, where accepting will not show it.
  */
 internal fun nameOnceAcceptedLine(row: SharedVaultRow): UiText? =
-    if (row.name == null && (row.log == VaultLogState.CONNECT_FIRST || row.log == VaultLogState.CONFIRM_FIRST)) UiText.ph(Placeholder.VAULT_NAME_NOT_KNOWN) else null
+    if (row.name == null && (row.log == VaultLogState.CONNECT_FIRST || row.log == VaultLogState.CONFIRM_FIRST || row.log == VaultLogState.LINK_AGAIN)) {
+        UiText.ph(Placeholder.VAULT_NAME_NOT_KNOWN)
+    } else {
+        null
+    }
+
+/** Under a vault from a contact who must be connected again: what that means, with no name; null for any other row. */
+internal fun linkAgainDetailLine(row: SharedVaultRow): UiText? =
+    if (row.log == VaultLogState.LINK_AGAIN) UiText.Plain(Approved.LINK_AGAIN_DETAIL_NO_NAME) else null
 
 /**
  * Under [CopyKey.OWNER_OUT_OF_SPACE]: whose space it is, the shared code's line ([SharedVaultRow.outOfSpaceLine]:
@@ -212,6 +227,7 @@ private fun VaultStateLines(v: SharedVaultRow, moveOfferedAbove: Boolean = false
     v.owner?.let { Quiet(UiText.ph(Placeholder.VAULT_OWNER, personLine(it).shown())) }
     nameOnceAcceptedLine(v)?.let { Quiet(it) }
     logStateLine(v)?.let { Say(it, color = if (v.log == VaultLogState.FAILED || v.log == VaultLogState.KEY_REFUSED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface) }
+    linkAgainDetailLine(v)?.let { Quiet(it) }
     if (v.historyHint) Quiet(UiText.of(CopyKey.VAULT_HISTORY_HINT))
     if (v.ownerOutOfSpace) {
         Quiet(UiText.of(CopyKey.OWNER_OUT_OF_SPACE))
@@ -727,8 +743,10 @@ private fun MoveEverythingView(model: TrustModel, s: AppSnapshot, screen: MoveEv
     if (stop == null) Field(UiText.ph(Placeholder.VAULT_NAME_FIELD), name) { name = it }
     if (screen.ticksOffered) {
         for (m in screen.members) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = m.ticked, enabled = m.canBeAdded && !screen.running, onCheckedChange = { model.act { vaults.tickMember(screen, m, it) } })
+            // The row is the one tick, the box drawn inside it, so the member is read with it as one stop.
+            val tickable = m.canBeAdded && !screen.running
+            Row(Modifier.fillMaxWidth().toggleable(value = m.ticked, enabled = tickable, role = Role.Checkbox, onValueChange = { model.act { vaults.tickMember(screen, m, it) } }), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = m.ticked, enabled = tickable, onCheckedChange = null, modifier = Modifier.minimumInteractiveComponentSize())
                 Text(personLine(m.who).shown() + "  ·  " + roleWord(m.role))
             }
             if (!m.canBeAdded) Quiet(UiText.ph(Placeholder.MOVE_CONNECT_FIRST))

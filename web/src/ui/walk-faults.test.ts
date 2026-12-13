@@ -175,6 +175,6 @@ describe("(e) two vaults of one name", () => {
     expect(vault).toContain("{vaultLabelById.get(v.vaultId) ?? v.name}</option>");
     // An item row's tag keeps the plain name: the label pushed the item's own name out of the row on a phone.
     expect(vault).toContain("const vaultNameById = useMemo(() => new Map(vaultsInfo.map((v) => [v.vaultId, v.name])), [vaultsInfo]);");
-    expect(vault.match(/vaultLabel\(v, (targets|vaultChoices)\)/g)).toHaveLength(3);
+    expect(vault.match(/vaultLabel\(v, listedVaults\)/g)).toHaveLength(3);
   });
 });

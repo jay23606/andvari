@@ -49,9 +49,10 @@ import { type ItemMarks, closeItemDoc, editFormOf, markOf, newMarkKey, noteWords
 import type { AppendOpts, AppendOutcome, HeldChange, HeldKnown, LogAction, LogStatus, MoveRecord, ResendOutcome, WatchFinding } from "./logstore";
 import { VAULT_META_MOVE_OF } from "./logstore";
 import type { VaultState } from "../crypto/trust/vaultlog";
-import { heldRowKey, NullCache, type PullBatch, type QueuedPreEdit, readWaiting, type VaultCache } from "./idbcache";
+import { heldCopiesAtRest, heldStoreCount, type HeldVaultRecord, heldRowKey, NullCache, type PullBatch, type QueuedPreEdit, readWaiting, type VaultCache } from "./idbcache";
 import { SessionClosedError, type SessionFence } from "./sessionfence";
-import { type CopyBeingRemovedError, copyIsBeingRemoved, copyRemovalRefusal } from "./policywipe";
+import { copySealed } from "./copyseal";
+import { afterOwnTurnOff, type CopyBeingRemovedError, copyIsBeingRemoved, copyRemovalRefusal, CopySealedError, owedWipeTakesHeld, ownTurnOffRuns, tookChange } from "./policywipe";
 import { counterJumped, markRestoreStop, restoreStopped } from "./restorestop";
 
 /**
@@ -355,6 +356,12 @@ export interface LifecycleNotice {
   signedAt?: number;
   /** held-not-made / held-given-up: the person it named, as a current contact's label here; absent when there is none. */
   memberName?: string;
+  /**
+   * held-not-made of a held addition let go at a re-send (reason `contact_changed`, `old_form_not_made` or
+   * `old_form_may_be_made`): `not_stored` where it is known not stored, `unknown` where it may have reached the server.
+   * Absent on every other notice.
+   */
+  known?: "not_stored" | "unknown";
   /** move-stored: the move's new vault, and its name as this browser reads it ("" when it can't). */
   newVaultId?: string;
   newVaultName?: string;
@@ -839,6 +846,17 @@ function deletedServedOf(held: HeldVault): string[] {
  */
 function keepsUnsaved(held: HeldVault): boolean {
   return Array.isArray(held.parked) && held.parked.length > 0;
+}
+
+/**
+ * Whether a held record at rest has ended at [now]: past its date, and nothing of the person's waits unsaved in it
+ * ({@link keepsUnsaved}, and for items set aside {@link setAsideKeepsUnsaved}). The rule the store keeps for its own
+ * holding area at hydrate and after each sync ({@link VaultStore} dropExpiredHeld), for records nothing opens.
+ */
+export function heldRecordEnded(rec: HeldVaultRecord, now: number): boolean {
+  const held = rec as unknown as HeldVault;
+  if (!(held.expungeAt <= now)) return false;
+  return held.setAside === true ? !setAsideKeepsUnsaved(held) : !keepsUnsaved(held);
 }
 
 /** The mark of one copy set aside: its vault, its id and its sealed content, so two copies of one id differ. */
@@ -1354,12 +1372,38 @@ export class VaultStore {
    * in the same browser goes on as before, until its own policy read removes its copy.
    */
   private refuseWhileCopyIsRemoved(): void {
+    // A copy sealed after a removal that could not move its held copies out first (vault/copyseal.ts): nothing is written
+    // into it until that removal is made at a later start, so a change is refused, and says so.
+    if (this.cache.durable && copySealed(this.account.userId)) throw new CopySealedError();
     if (this.copyBeingRemoved()) throw copyRemovalRefusal(this.account.userId);
   }
 
   /** While the copy is being removed, its queue is the policy's one attempt's to send: the store's drain stays out. */
   private copyBeingRemoved(): boolean {
     return this.cache.durable && copyIsBeingRemoved(this.account.userId);
+  }
+
+  /**
+   * While the account's own turn-off of this copy runs (in any tab: vault/policywipe.ts ownTurnOffRuns), from its first
+   * count to the copy's deletion, a change is not queued into the copy: it waits for the run to end. Answers whether the
+   * copy went from under this store meanwhile (the store then runs without one): a change already queued is then sent
+   * on the live session, or refused as any change is where no copy keeps it, never said queued in a copy that is gone.
+   */
+  private async waitOutOwnTurnOff(): Promise<boolean> {
+    if (!this.cache.durable || !ownTurnOffRuns(this.account.userId)) return false;
+    await afterOwnTurnOff(this.account.userId);
+    return !this.cache.durable;
+  }
+
+  /** The changes the server's own answer took in this session (vault/policywipe.ts tookChange), by mutationId. */
+  private takenByServer = new Set<string>();
+
+  /** How many of [ids] the server's own answer took in this session: applied, a duplicate of one it had, or a put over
+   *  a newer version. A change the server refused is never counted. */
+  sentOf(ids: Iterable<string>): number {
+    let n = 0;
+    for (const id of ids) if (this.takenByServer.has(id)) n++;
+    return n;
   }
   /** Denied edits awaiting their park-vs-genuine verdict, keyed by vault (F21 / breaker #3).
    *  In-memory INDEX only — the DURABLE truth is the queue row's staged-denied flag
@@ -1552,8 +1596,32 @@ export class VaultStore {
   /** Design §4.4: the changes made here that were not sent, as the shared code counts them
    *  before an act that deletes this browser's copy: the queue's rows ({@link queuedMutationCount}) and every change
    *  parked with a vault held back, never the number of held vaults, which would say too few (session.ts
-   *  unsentChangeCount reads the same from IndexedDB while locked). */
-  async unsentChangeCount(): Promise<number> {
+   *  unsentChangeCount reads the same from IndexedDB while locked).
+   *  [leavingHeld]: the count for a removal of the copy that leaves the held store (Settings' "Remove the offline copy
+   *  now"): only what that removal loses, the changes waiting in the copy's queue (refused for their vault or not) that
+   *  are parked with no held copy. A change parked in the copy's own holding area is carried into the held store before
+   *  the copy goes, and one parked in the held store stays there: neither is lost, so neither is counted (ui/session.ts
+   *  lostKeepingHeld counts the same). Read from the copy as it is; no copy left: the store's own count, as below.
+   *  Where an account's end is owed for the copy and not made yet, the removal takes the held store too (ui/session.ts
+   *  wipeUnderLock): then every change not sent goes, and every one is counted, each once: the copy's queued and parked
+   *  changes and those parked in the held store (ui/session.ts unsentChangeCount's rule). */
+  async unsentChangeCount(opts: { readonly leavingHeld?: boolean } = {}): Promise<number> {
+    if (opts.leavingHeld === true && owedWipeTakesHeld(this.account.userId)) {
+      const userId = this.account.userId;
+      const [w, held] = await Promise.all([readWaiting(userId), heldStoreCount(userId)]);
+      if (w.kind === "unreadable") throw new Error("this browser's copy can't be read to count its unsent changes");
+      if (w.kind === "read") return w.pending.length + w.staged.length + w.parked + (held?.parked ?? 0);
+      return (await this.unsentChangeCount()) + (held?.parked ?? 0);
+    }
+    if (opts.leavingHeld === true) {
+      const userId = this.account.userId;
+      const [w, held] = await Promise.all([readWaiting(userId), heldCopiesAtRest(userId)]);
+      if (w.kind === "unreadable") throw new Error("this browser's copy can't be read to count its unsent changes");
+      if (w.kind === "read") {
+        const kept = new Set(held.flatMap((h) => h.parked.map((m) => m.mutationId)));
+        return [...w.pending, ...w.staged].filter((m) => !kept.has(m.mutationId)).length;
+      }
+    }
     // After the database closed under this store (demoted by its onClosed, nothing deleted by that), the copy may still
     // hold the queue the NullCache no longer sees: it is counted from the copy as it is, as session.ts unsentChangeCount
     // counts it while locked. No copy left (its deletion closed it): the store's own count, as before; a copy that
@@ -3400,7 +3468,12 @@ export class VaultStore {
    * Single-flight (flushInFlight) so concurrent callers never double-push the same rows.
    */
   private flushQueue(): Promise<void> {
-    if (this.copyBeingRemoved()) return Promise.resolve();
+    // A copy being removed, or sealed until its owed removal is made (vault/copyseal.ts): the store's drain stays out.
+    if (this.copyBeingRemoved() || (this.cache.durable && copySealed(this.account.userId))) return Promise.resolve();
+    // The account's own turn-off of the copy sends its queue while it runs: the drain waits for it to end (and stays out
+    // where another run of it has begun by then).
+    const userId = this.account.userId;
+    if (this.cache.durable && ownTurnOffRuns(userId)) return afterOwnTurnOff(userId).then(() => (ownTurnOffRuns(userId) ? undefined : this.flushQueue()));
     // §D.5 (C3): the drain runs under the SAME cross-tab Web Lock as the pull commit — the
     // design serializes "each pull-apply commit AND queue flush". Two tabs draining at once
     // would each push the same rows (server dedup absorbs that) but could each materialize
@@ -3620,6 +3693,7 @@ export class VaultStore {
           if (d !== null) displaced.push({ ...d, put: m });
         }
         if (this.sendsWatched.has(m.mutationId)) this.sendsWatched.set(m.mutationId, true); // taken, whatever comes later
+        if (tookChange(m, r.status)) this.takenByServer.add(m.mutationId);
         await this.cache.dequeue(m.mutationId); // applied / duplicate / handled conflict — definitive
         this.pendingSyncItemIds.delete(m.itemId);
         this.markTakenSave(m);
@@ -5254,6 +5328,7 @@ export class VaultStore {
     // The copy's own mark too, before anything is uploaded or queued: a stop another tab made whose localStorage mark
     // the browser's storage refused (vault/restorestop.ts). The refusal is the same as for any write of a stopped copy.
     if (await this.restoreStopMarked()) this.assertWritable();
+    await this.waitOutOwnTurnOff();
     this.refuseWhileCopyIsRemoved();
     const existing = itemId ? this.itemsById.get(itemId) : undefined;
     // Save guard (design §6): an edit to an itemId we no longer hold must NOT silently teleport
@@ -5356,6 +5431,11 @@ export class VaultStore {
       if (!enqueued) {
         this.demoteCache(); // no-op if already cache-less; else sever the dead handle
         mayQueue = false; // this write can't be durably queued — do the real send or refuse
+      } else if (await this.waitOutOwnTurnOff()) {
+        // Queued while the account's own turn-off of the copy ran, and the copy went with its queue: sent on the live
+        // session below, or refused as where no copy keeps it.
+        enqueued = false;
+        mayQueue = false;
       }
       // Optimistic apply — memory AND disk — so the item renders immediately with a "pending
       // sync" mark and survives a restart (the queue row carries the mutation, not the envelope).
@@ -5757,6 +5837,7 @@ export class VaultStore {
   async remove(itemId: string): Promise<void> {
     this.assertWritable();
     if (await this.restoreStopMarked()) this.assertWritable(); // another tab's stop, where only the copy keeps its mark
+    await this.waitOutOwnTurnOff();
     this.refuseWhileCopyIsRemoved();
     // The item is read through the guarded read, and the vault asked before anything is queued: an item a screen kept
     // from before its vault's log moved is refused as a save is, never deleted.
@@ -5772,9 +5853,13 @@ export class VaultStore {
     // CR-01 (breaker #1): as in save() — a verified-not-landed enqueue (a closed/force-wiped cache
     // that still reports durable=true) must refuse the queue and route to the real send, never
     // report a black-holed delete as success (a "deleted" item that silently resurrects on reload).
-    const enqueued = await this.cache.enqueue(m, this.durablePreEdit(existing, "delete", 0, 0));
+    let enqueued = await this.cache.enqueue(m, this.durablePreEdit(existing, "delete", 0, 0));
     if (!enqueued) {
       this.demoteCache();
+      mayQueue = false;
+    } else if (await this.waitOutOwnTurnOff()) {
+      // As in save(): queued while the account's own turn-off ran, and the copy went with its queue.
+      enqueued = false;
       mayQueue = false;
     }
     // C2 (a): the pre-delete truth — a GENUINE denial restores the item live (memory + disk)
@@ -6906,7 +6991,7 @@ export class VaultStore {
       this.settledSurfaced.add(id);
       const base = { id: crypto.randomUUID(), vaultId: change.vaultId, vaultName: vaultName ?? "", heldKind: change.kind, memberName: change.memberLabel ?? undefined, settledId: id };
       if (outcome.kind === "given_up" && outcome.made === "unknown") this.pushNotice({ ...base, kind: "held-given-up" });
-      else this.pushNotice({ ...base, kind: "held-not-made", reason: outcome.kind === "refused" ? outcome.code : outcome.kind === "not_allowed" ? outcome.reason : outcome.kind });
+      else this.pushNotice({ ...base, kind: "held-not-made", reason: outcome.kind === "refused" ? outcome.code : outcome.kind === "not_allowed" ? outcome.reason : outcome.kind, ...(outcome.kind === "not_allowed" && outcome.known !== undefined ? { known: outcome.known } : {}) });
     }
   }
 

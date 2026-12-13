@@ -954,7 +954,7 @@ internal val faultRows: List<FaultRow> = listOf(
     },
     move("actions.setExportVault", FakeScene.VAULTS) { b -> { b.actions.setExportVault("vault", true) } },
     move("actions.closeExport", FakeScene.VAULTS) { b -> { b.actions.closeExport() } },
-    FaultRow("actions.saveExportCsv", FakeScene.VAULTS) { b -> { _ -> b.actions.saveExportCsv(false, 1) {} } },
+    FaultRow("actions.saveExportCsv", FakeScene.VAULTS) { b -> { _ -> b.actions.saveExportCsv(false, true, 1) {} } },
     move("actions.setExportAttachments", FakeScene.VAULTS) { b -> { b.actions.setExportAttachments(true) } },
     FaultRow("actions.saveExportBackup", FakeScene.VAULTS) { b -> { _ -> b.actions.saveExportBackup("", "", 1) {} } },
     FaultRow("actions.openDeletion", FakeScene.VAULTS, setUp = { b -> b.actions.openSettings() }) { b -> { _ -> b.actions.openDeletion {} } },

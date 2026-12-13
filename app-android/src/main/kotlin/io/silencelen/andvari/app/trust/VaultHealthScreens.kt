@@ -4,9 +4,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Tab
+import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -98,11 +102,15 @@ internal fun HealthPanel(model: TrustModel, c: VaultContent, state: ContentState
     // The current app's three tabs under the tiles: Passwords, Duplicates and Staleness, one list on show at a time.
     val drawnTab = LocalFirstVaultView.current?.healthTab
     var tab by rememberSaveable { mutableStateOf(drawnTab ?: HealthTab.PASSWORDS) }
-    TabRow(selectedTabIndex = tab.ordinal) {
+    val tabs: @Composable () -> Unit = {
         for (t in HealthTab.entries) {
             Tab(selected = tab == t, onClick = { tab = t }, text = { Say(UiText.ph(t.label)) })
         }
     }
+    // From the large text sizes the three words do not fit side by side on a phone, and a fixed row split them inside a
+    // word: there each tab takes its words' width and the row scrolls.
+    if (largeFont()) ScrollableTabRow(selectedTabIndex = tab.ordinal, edgePadding = 0.dp) { tabs() }
+    else TabRow(selectedTabIndex = tab.ordinal) { tabs() }
     when (tab) {
         HealthTab.PASSWORDS -> PasswordsTab(h)
         HealthTab.DUPLICATES -> DuplicatesTab(c, h, canWrite) { r -> said(r) }
@@ -230,8 +238,9 @@ private fun HealthTiles(tiles: List<HealthTile>) {
 private fun StalenessList(c: VaultContent, state: ContentState, h: HealthView, canWrite: Boolean, said: (ActionResult) -> Unit) {
     val scope = rememberCoroutineScope()
     Say(Placeholder.HEALTH_STALENESS, style = MaterialTheme.typography.labelMedium)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked = h.showSnoozed, onCheckedChange = { c.setHealthShowSnoozed(it) })
+    // The row is the one tick, the box drawn inside it, so its words are read with it as one stop.
+    Row(Modifier.fillMaxWidth().toggleable(value = h.showSnoozed, role = Role.Checkbox, onValueChange = { c.setHealthShowSnoozed(it) }), verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked = h.showSnoozed, onCheckedChange = null, modifier = Modifier.minimumInteractiveComponentSize())
         Say(Placeholder.HEALTH_SHOW_SNOOZED)
     }
     if (h.allSnoozed) Say(Placeholder.HEALTH_ALL_SNOOZED)

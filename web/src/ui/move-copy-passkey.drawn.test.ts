@@ -1,7 +1,7 @@
 // The item's move-or-copy control, for a login of the personal vault that holds a passkey: the press is refused with a
 // line that stays, nothing is sent, and the button keeps its own name (a refusal that pressing again cannot change is no
 // "Retry").
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import type { ItemDoc } from "../api/types";
 import { initSodium } from "../crypto/sodium";
 import { BOB, family, freshDb } from "../vault/fakesyncserver.testkit";
@@ -15,6 +15,28 @@ beforeAll(async () => {
 afterAll(async () => {
   await closePage();
 });
+
+// A test cut off by its limit keeps running: its body is awaited after it, before the next one resets the storage or
+// draws on the same page. It may take as long again as the suite's limit of 30 s.
+const SETTLE_LIMIT_MS = 60_000;
+
+/** The body of the test now running, until it settles: a late body acts on whatever storage and page are current. */
+let inFlight: Promise<unknown> | null = null;
+
+/** [body], recorded as the test in flight, so that nothing of the next test starts before it has settled. */
+const owned =
+  (body: () => Promise<void>): (() => Promise<void>) =>
+  () => {
+    const p = body();
+    inFlight = p;
+    return p;
+  };
+
+afterEach(async () => {
+  const late = inFlight;
+  inFlight = null;
+  if (late !== null) await late.catch(() => undefined);
+}, SETTLE_LIMIT_MS);
 
 const PASSKEY = {
   credentialId: "X1yz3kOC7zdKePj0iIWgVA",
@@ -37,7 +59,7 @@ describe("move or copy of a personal login that holds a passkey", () => {
     ["Move", "Move to vault…", "PASSKEY_STAYS_MOVE"],
     ["Copy", "Copy to vault…", "PASSKEY_STAYS_COPY"],
   ] as const) {
-    it(`${press}: the refusal line stays, nothing is sent, and the button is not Retry`, async () => {
+    it(`${press}: the refusal line stays, nothing is sent, and the button is not Retry`, owned(async () => {
       freshDb();
       const { server, bob, old } = await family();
       const pv = bob.account.personalVaultId!;
@@ -65,6 +87,6 @@ describe("move or copy of a personal login that holds a passkey", () => {
       }).toEqual({ shown: true, retry: 0, button: 1, sent: [], inOld: ["bank"] });
       expect(byText(screen.page, line(key))).toBeDefined();
       await screen.unmount();
-    });
+    }));
   }
 });

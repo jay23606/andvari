@@ -11,7 +11,7 @@
 // Explicit .ts so the node --test runner (detect.cards.test.ts) can resolve this transitively —
 // esbuild (bundle) + tsc (allowImportingTsExtensions) accept it too; node ESM needs the extension.
 import { TABLES, fold } from "./cardfill.ts"; // no runtime cycle: cardfill's detect import is type-only
-import { classify, type FieldKind, type FieldSignal } from "./urimatch.ts";
+import { classify, PASSWORD_HINTS, type FieldKind, type FieldSignal } from "./urimatch.ts";
 
 /** A scope that can own a login form: the <form>, a nearest-common container, or the scan root. */
 export type Scope = Element | Document | ShadowRoot;
@@ -208,13 +208,14 @@ export function isCvvNameOrId(nameOrId: string): boolean {
  *  stays cardexpiry — harmless without an anchor). The autocomplete-hint path is deliberately
  *  NOT guarded (an explicit cc-number hint is the site's own claim — Chromium parity). */
 // i18n number tokens ride with i18n suppressors (§1.3): "numeroCarteCadeau" must not anchor.
-const GIFT_SUPPRESS_TOKENS = ["gift", "egift", "voucher", "loyalty", "coupon", "cadeau", "geschenk", "regalo"];
+// One string split at commas, like the other word lists here: the release Safari content script is held under its size cap.
+const GIFT_SUPPRESS_TOKENS = "gift,egift,voucher,loyalty,coupon,cadeau,geschenk,regalo".split(",");
 
 /** [X3-A1](i) shipping-suppressor tokens (whole-token-run matched, [T10]/gift-guard shape): a
  *  cardpostal verdict whose producing string ALSO reads shipping/delivery is suppressed — billing
  *  zip must never fill/overwrite a shipping zip on a mixed single-form checkout ("shippingPostalCode"
  *  → cardpostal + "shipping" run → suppressed). Suppress-only + postal-only: other kinds pass. */
-const SHIP_SUPPRESS_TOKENS = ["ship", "shipping", "delivery", "deliver", "recipient", "lieferung", "liefer", "livraison", "envio", "spedizione"];
+const SHIP_SUPPRESS_TOKENS = "ship,shipping,delivery,deliver,recipient,lieferung,liefer,livraison,envio,spedizione".split(",");
 
 /** A per-string token verdict. Beyond the card kinds, two TERMINAL suppression sentinels — distinct
  *  from null (no verdict at all) because suppression is terminal for the string, so the §8 htmlId
@@ -268,6 +269,47 @@ function cardKindFromLabels(labels: readonly string[] | undefined): CardFieldKin
   return null;
 }
 
+/** Words that mark a travel or identity document field (passport, ID card, licence, visa and travel document, with
+ *  their glued spellings and the passport words of the card vocabulary's languages): the same list as core
+ *  FieldClassifier.DOCUMENT_WORDS. Whole-token-run matched like the card keywords, so passport_expiry, travelDoc,
+ *  id_card and drivers_license hit while passportal, visage and prepaid_card do not. */
+// One string split at commas, not an array literal: the release Safari content script is held under its size cap.
+const DOCUMENT_WORDS = (
+  "passport,passeport,reisepass,pasaporte,passaporte,passaporto,traveldocument,traveldoc,idcard,identitycard," +
+  "identitydocument,nationalid,nationalidentity,personalausweis,licence,license,driverslicense,driverslicence," +
+  "driverlicense,drivinglicence,drivinglicense"
+).split(",");
+
+/** "visa" is also a card brand: beside one of these words in the same string it names the card, not the document. */
+const VISA_CARD_CONTEXT = "card,credit,debit,mastercard,amex,americanexpress".split(",");
+
+const anyRun = (toks: string[], words: readonly string[]): boolean => words.some((w) => tokenMatch(toks, w));
+
+function saysDocument(raw: string | false | null | undefined): boolean {
+  const toks = tokens(fold(raw || ""));
+  return anyRun(toks, DOCUMENT_WORDS) || (toks.includes("visa") && !anyRun(toks, VISA_CARD_CONTEXT));
+}
+
+/** True when one of a field's own strings (its name or id, its id, an autocomplete token, a label source) names a
+ *  travel or identity document. Such a field is never a card field, even when the page marks it with a cc-*
+ *  autocomplete token: card fill writes nothing into it and a save never reads it as the card. Each string is read
+ *  on its own. An id that is exactly the name after an id_ prefix (Django's default form ids: the field card_number
+ *  gets the id id_card_number) is not read: it says nothing the name does not, and its leading "id" must not join the
+ *  name's first word into "idcard". The name is still read, so a field named id_card stays a document, and any other
+ *  id is read as it is (id_card_number on a field named number, or id-card-number on card-number). */
+export function isDocumentField(nameOrId: string | null | undefined, htmlId: string | null | undefined, hints: readonly string[] = [], labels?: readonly string[]): boolean {
+  return [nameOrId, htmlId != "id_" + nameOrId && htmlId, ...hints, ...(labels ?? [])].some(saysDocument);
+}
+
+/** The card kind an autocomplete token names (CARD_HINTS), the first one that names any. */
+function cardHintKind(hints: readonly string[]): CardFieldKind | null {
+  for (const h of hints) {
+    const k = CARD_HINTS[h.toLowerCase().replace(/[_-]/g, "")];
+    if (k) return k;
+  }
+  return null;
+}
+
 /** Per-field card classification — pure (FieldSignal → kind), no DOM. Fires ONLY in the
  *  `classify() == none` gap (design [A8], core `FieldClassifier` step-4 parity): every field the
  *  login classifier decided keeps its verdict, so a card kind can never outrank USERNAME/PASSWORD
@@ -280,21 +322,14 @@ function cardKindFromLabels(labels: readonly string[] | undefined): CardFieldKin
  *  §1.1/[U5]: label SOURCE STRINGS (collect() builds the ordered list — aria-label · el.labels ·
  *  aria-labelledby targets · placeholder) are the WEAKEST signal, consulted last and only when
  *  neither name nor id produced any verdict; same fallback-HTML-type gate as the name pass (a
- *  password type is never label-classified either). */
+ *  password type is never label-classified either). A travel or identity document field
+ *  (isDocumentField, over every string the card path reads) gets no card kind at all. */
 export function classifyCardField(sig: FieldSignal, htmlId?: string | null, labels?: readonly string[]): CardFieldKind | null {
-  if (classify(sig) !== "none") return null;
-  const hints = (sig.hints ?? []).map((h) => h.toLowerCase().replace(/[_-]/g, ""));
-  for (const h of hints) {
-    const k = CARD_HINTS[h];
-    if (k) return k;
-  }
-  if (!CARD_FALLBACK_HTML_TYPES.has((sig.htmlType ?? "").toLowerCase())) return null;
-  const byName = cardKindFromTokens(sig.htmlNameOrId ?? "");
-  if (isSuppressSentinel(byName)) return null; // gift / shipsuppress are TERMINAL (no id/label retry)
-  if (byName) return byName;
-  const byId = htmlId ? cardKindFromTokens(htmlId) : null;
-  if (byId !== null) return isSuppressSentinel(byId) ? null : byId;
-  return cardKindFromLabels(labels);
+  const hints = sig.hints ?? [];
+  if (classify(sig) !== "none" || isDocumentField(sig.htmlNameOrId, htmlId, hints, labels)) return null;
+  if (!CARD_FALLBACK_HTML_TYPES.has((sig.htmlType ?? "").toLowerCase())) return cardHintKind(hints);
+  // gift / shipsuppress are TERMINAL: the string that produced one decides null, with no id/label retry.
+  return cardKindInOrder(sig.htmlNameOrId ?? null, htmlId ?? null, hints, labels, (k) => (k === null || isSuppressSentinel(k) ? null : k));
 }
 
 /** The card kinds a <select> can meaningfully be (§1): one row of an enumerable set. A PAN/CVV/
@@ -309,12 +344,22 @@ const SELECT_CARD_KINDS: ReadonlySet<CardFieldKind> = new Set(["cardexpmonth", "
  *  CARD_FALLBACK_HTML_TYPES check (that's input vocabulary) and NO classify() gap-gate: a select
  *  is definitionally not a login credential, so the login engine is never consulted. */
 export function classifyCardSelect(nameOrId: string | null, htmlId: string | null, hints: readonly string[], labels?: readonly string[]): CardFieldKind | null {
-  const restricted = (k: CardTokenVerdict): CardFieldKind | null =>
-    k !== null && !isSuppressSentinel(k) && SELECT_CARD_KINDS.has(k) ? k : null;
-  for (const h of hints) {
-    const k = CARD_HINTS[h.toLowerCase().replace(/[_-]/g, "")];
-    if (k) return restricted(k);
-  }
+  if (isDocumentField(nameOrId, htmlId, hints, labels)) return null; // a document's list is never the card's
+  return cardKindInOrder(nameOrId, htmlId, hints, labels, (k) => (k !== null && !isSuppressSentinel(k) && SELECT_CARD_KINDS.has(k) ? k : null));
+}
+
+/** The card path's order for inputs, selects and radios: autocomplete hints, then the name, then the id, then the label
+ *  sources. The first source with any card verdict decides, through [restricted], even when [restricted] turns it away
+ *  (no retry after it). */
+function cardKindInOrder(
+  nameOrId: string | null,
+  htmlId: string | null,
+  hints: readonly string[],
+  labels: readonly string[] | undefined,
+  restricted: (k: CardTokenVerdict) => CardFieldKind | null,
+): CardFieldKind | null {
+  const byHint = cardHintKind(hints);
+  if (byHint) return restricted(byHint);
   const byName = cardKindFromTokens(nameOrId ?? "");
   if (byName !== null) return restricted(byName); // any card verdict (even a restricted-away one) stops the retries
   const byId = htmlId ? cardKindFromTokens(htmlId) : null;
@@ -328,16 +373,7 @@ export function classifyCardSelect(nameOrId: string | null, htmlId: string | nul
  *  classify() — a `name=rememberLogin` radio must be inert (none), never poison the login pool. Any
  *  non-cardtype card verdict on name still stops the id/label retries (kind-restricted-away → null).*/
 export function classifyCardRadio(nameOrId: string | null, htmlId: string | null, hints: readonly string[], labels?: readonly string[]): CardFieldKind | null {
-  const restricted = (k: CardTokenVerdict): CardFieldKind | null => (k === "cardtype" ? "cardtype" : null);
-  for (const h of hints) {
-    const k = CARD_HINTS[h.toLowerCase().replace(/[_-]/g, "")];
-    if (k) return restricted(k);
-  }
-  const byName = cardKindFromTokens(nameOrId ?? "");
-  if (byName !== null) return restricted(byName);
-  const byId = htmlId ? cardKindFromTokens(htmlId) : null;
-  if (byId !== null) return restricted(byId);
-  return restricted(cardKindFromLabels(labels));
+  return cardKindInOrder(nameOrId, htmlId, hints, labels, (k) => (k === "cardtype" ? "cardtype" : null));
 }
 
 /** Form-level CSC demotion — pure (kind + type + name/id → kind). A password-typed field named
@@ -346,10 +382,17 @@ export function classifyCardRadio(nameOrId: string | null, htmlId: string | null
  *  demotion. This keeps login verdicts bit-identical (it never runs on a card-free form) while
  *  letting the fill executor reach a masked CVV box. §8/F29: name and id are checked
  *  INDEPENDENTLY — the shipped single `name || id` let `name="field_7" id="cardCvc"` slip the
- *  demotion; suppression-side widening is fail-safe. */
-export function demoteCsc(kind: CardFieldKind | null, htmlType: string, name: string, id: string): CardFieldKind | null {
-  if (!kind && htmlType.toLowerCase() === "password" && (isCvvNameOrId(name) || isCvvNameOrId(id))) return "cardcvv";
-  return kind;
+ *  demotion; suppression-side widening is fail-safe. As on Android, a field that names a travel or identity document
+ *  (isDocumentField over its name, id and, given the control [el], its autocomplete tokens and label sources) is
+ *  never the code. */
+export function demoteCsc(kind: CardFieldKind | null, htmlType: string, name: string, id: string, el?: FillableControl): CardFieldKind | null {
+  return !kind && isMaskedCode(htmlType, name, id) && !isDocumentField(name, id, el && fieldSignalOf(el).hints, el && labelSourcesOf(el)) ? "cardcvv" : kind;
+}
+
+/** A password-typed field whose name or id (each read on its own) reads as a security code: the card's code box, or a
+ *  document's code box, which gets nothing. Either way it is never a slot for a stored password. */
+export function isMaskedCode(htmlType: string, name: string, id: string): boolean {
+  return htmlType.toLowerCase() === "password" && (isCvvNameOrId(name) || isCvvNameOrId(id));
 }
 
 const SUBMIT_TEXT_RX = /sign.?in|log.?in|continue|next|submit|anmelden|einloggen/i;
@@ -382,6 +425,38 @@ export function fieldSignalOf(input: FillableControl): FieldSignal & { isNewPass
     htmlNameOrId: input.name || input.id || null,
     isNewPassword: tokens.includes("new-password"),
   };
+}
+
+/** True when the field says it holds a password: type=password or a password autocomplete token. Its name, id or
+ *  label never makes it one: a plain text field named passport, passenger or even password is not a password field,
+ *  so no stored password is filled into it and nothing typed in it is captured as one. */
+export function isPasswordSignal(sig: FieldSignal): boolean {
+  if ((sig.htmlType ?? "").toLowerCase() === "password") return true;
+  return (sig.hints ?? []).some((h) => PASSWORD_HINTS.has(h.toLowerCase().replace(/[-_]/g, "")));
+}
+
+/** classify()'s login verdict, except that a field it calls a password only by its name, id or label is "none". */
+export function loginKindOf(sig: FieldSignal): FieldKind {
+  const kind = classify(sig);
+  return kind === "password" && !isPasswordSignal(sig) ? "none" : kind;
+}
+
+/** True when an input joins its form's password fields (the ones a fill writes and a save reads). */
+export function isPasswordInput(el: FillableControl): boolean {
+  return !NON_FILLABLE_TYPES.has(el.type) && loginKindOf(fieldSignalOf(el)) === "password";
+}
+
+/** A form's password slots from its password fields in page order: the new-password boxes, the one a login fill
+ *  writes (`primary`), and whether the form is a sign-up. Two unflagged passwords are the classic sign-up
+ *  password and confirm pair; three or more without autocomplete is a change-password form whose FIRST field is the
+ *  current password, which is what a login fill should target, so it stays a login. */
+export function passwordSlots<T>(passwords: readonly T[], isNew: (field: T) => boolean): { newPasswords: T[]; primary: T; isSignup: boolean } | null {
+  if (passwords.length === 0) return null;
+  const flagged = passwords.filter(isNew);
+  const isSignup = flagged.length > 0 || passwords.length === 2;
+  const newPasswords = flagged.length > 0 ? flagged : isSignup ? [...passwords] : [];
+  const primary = passwords.find((p) => !isNew(p)) ?? passwords[0]!;
+  return { newPasswords, primary, isSignup };
 }
 
 /** Submit-shaped control: button[type=submit]/input[type=submit|image], or a button/link/
@@ -1066,15 +1141,17 @@ function collect(root: Document | ShadowRoot): Field[] {
       }
       if (NON_FILLABLE_TYPES.has(el.type)) continue; // never fill a checkbox/submit, whatever its name
       const sig = fieldSignalOf(el);
-      const kind = classify(sig);
+      const classified = classify(sig);
+      const kind = loginKindOf(sig);
       const t = el.type;
+      // A field called a password only by its name is no field at all: never a stand-in user name either.
       const textLike =
-        kind === "none" &&
+        classified === "none" &&
         (t === "text" || t === "email") &&
         !NAME_NEGATIVE_RX.test((el.name || el.id).toLowerCase());
       // §8: id rides alongside for the token retry; [U5]/[U7]: label sources are the weakest,
       // gap-only signal — extraction is skipped outright for login-claimed fields.
-      const cardKind = classifyCardField(sig, el.id, kind === "none" ? labelSourcesOf(el) : undefined);
+      const cardKind = classifyCardField(sig, el.id, classified === "none" ? labelSourcesOf(el) : undefined);
       if (kind !== "none" || textLike || cardKind !== null)
         out.push({ input: el, kind, isNewPassword: sig.isNewPassword, textLike, cardKind });
     } else if (el instanceof HTMLSelectElement) {
@@ -1201,14 +1278,8 @@ function buildLoginForm(form: HTMLFormElement | null, container: Scope, fields: 
     };
   }
 
-  const flagged = passwords.filter((p) => p.isNewPassword);
-  // Two unflagged passwords = the classic signup password+confirm pair; three or more
-  // without autocomplete is a change-password form — its FIRST field is current-password,
-  // which is exactly what a login fill should target, so it stays kind "login", not signup.
-  const isSignup = flagged.length > 0 || passwords.length === 2;
-  const newPasswords =
-    flagged.length > 0 ? flagged.map((p) => p.input) : isSignup ? passwords.map((p) => p.input) : [];
-  const primary = passwords.find((p) => !p.isNewPassword) ?? passwords[0]!;
+  const { newPasswords: newFields, primary, isSignup } = passwordSlots(passwords, (p) => p.isNewPassword)!;
+  const newPasswords = newFields.map((p) => p.input);
   const capturePassword = chooseCapturePassword(passwords.map((p) => p.input), newPasswords, primary.input);
 
   // Username = nearest classified-username above the primary password, per-group; fall back
@@ -1239,11 +1310,7 @@ function buildLoginForm(form: HTMLFormElement | null, container: Scope, fields: 
   // anchor present) also suppresses, regardless of the password count. §8/F29: name and id are
   // checked INDEPENDENTLY (the shipped `name || id` let a garbage name shadow a CVV id;
   // suppression-side widening is fail-safe).
-  const suppressSave =
-    isCardForm ||
-    (passwords.length === 1 &&
-      primary.input.type === "password" &&
-      (isCvvNameOrId(primary.input.name) || isCvvNameOrId(primary.input.id)));
+  const suppressSave = isCardForm || (passwords.length === 1 && isMaskedCode(primary.input.type, primary.input.name, primary.input.id));
 
   return { kind: "login", form, container, username, password: primary.input, newPasswords, passwords: passwords.map((p) => p.input), capturePassword, isSignup, suppressSave };
 }
@@ -1406,7 +1473,7 @@ function buildCardForm(form: HTMLFormElement | null, container: Scope, fields: F
   // the first member owns the ref (+ a growing `group` array of members); later members fold in.
   const radioGroups = new Map<string, HTMLInputElement[]>();
   for (const f of fields) {
-    const kind = demoteCsc(f.cardKind, f.input.type, f.input.name, f.input.id);
+    const kind = demoteCsc(f.cardKind, f.input.type, f.input.name, f.input.id, f.input);
     if (!kind) continue;
     if (f.input instanceof HTMLInputElement && f.input.type === "radio") {
       const name = f.input.name;

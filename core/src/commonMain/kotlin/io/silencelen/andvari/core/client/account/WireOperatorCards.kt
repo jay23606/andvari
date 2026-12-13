@@ -19,6 +19,7 @@ import io.silencelen.andvari.core.trust.CardHead
 import io.silencelen.andvari.core.trust.Checked
 import io.silencelen.andvari.core.trust.InstanceCard
 import io.silencelen.andvari.core.trust.InstanceKind
+import io.silencelen.andvari.core.trust.OperatorAccept
 import io.silencelen.andvari.core.trust.RecoveryRotation
 import io.silencelen.andvari.core.trust.SignedFrame
 import io.silencelen.andvari.core.trust.TrustGrammar
@@ -65,8 +66,9 @@ class WireOperatorCards(
         Plan.Upload(f.copy(origin = origin))
     }
 
-    override suspend fun handOver(operatorUserId: String, operatorSignKey: String, identityPub: String?, password: CharArray): CardChangeResult =
-        change(password) { pin, f ->
+    override suspend fun handOver(operatorUserId: String, operatorSignKey: String, identityPub: String?, accept: ByteArray, password: CharArray): CardChangeResult {
+        val acceptance = accept.copyOf()
+        return change(password) { pin, f ->
             if (!TrustGrammar.isUuid(operatorUserId) || !TrustGrammar.isB64_32(operatorSignKey)) return@change Plan.Refuse(CardChangeResult.Invalid(BAD_KEY))
             if (operatorUserId == pin.operator) return@change Plan.Refuse(CardChangeResult.Invalid(NO_CHANGE))
             // The card names the Ed25519 key; the server maps it to the target's stored identityPub (§4.1). A key with no
@@ -76,8 +78,23 @@ class WireOperatorCards(
                 val known = Bytes.fromB64Exact(identityPub, 32)
                 if (known == null || !Bytes.ctEquals(known, image)) return@change Plan.Refuse(CardChangeResult.Invalid(HANDOVER_KEY_MISMATCH))
             }
-            Plan.Upload(f.copy(operator = operatorUserId, operatorSignKey = operatorSignKey))
+            val card = f.copy(operator = operatorUserId, operatorSignKey = operatorSignKey)
+            if (!acceptanceNames(acceptance, card)) return@change Plan.Refuse(CardChangeResult.Invalid(BAD_ACCEPT))
+            Plan.Upload(card, accept = acceptance)
         }
+    }
+
+    /**
+     * True when [accept] is the incoming account's acceptance of exactly [card] (spec 01 section 5.8), checked by the shared
+     * [OperatorAccept.verify] at this device's clock: its template, signature, window and expiry, and that it names the
+     * card's instance, position (`seq`, `prev`), operator and key. The verifier also wants the key of the incoming
+     * account's genesis, which this device does not hold; the card's key stands in for it here, so the signer must be
+     * the key the card names, and the server checks it against the stored genesis.
+     */
+    private fun acceptanceNames(accept: ByteArray, card: CardFields): Boolean {
+        val key = Bytes.fromB64Exact(card.operatorSignKey, 32) ?: return false
+        return OperatorAccept.verify(crypto, accept, card.instanceId, card.seq, card.prev, card.operator, key, key, clock()) is Checked.Ok
+    }
 
     override suspend fun setRecoveryKey(recoveryFp: String, password: CharArray): CardChangeResult = change(password) { pin, f ->
         if (pin.kind == InstanceKind.PUBLIC.literal) return@change Plan.Refuse(CardChangeResult.PublicRefusesRecoveryKey)
@@ -109,10 +126,13 @@ class WireOperatorCards(
         Plan.Upload(f.copy(recoveryFp = null))
     }
 
-    /** What one change came to before the password: refuse with a result, or upload this card after these rotations. */
+    /**
+     * What one change came to before the password: refuse with a result, or upload this card after these rotations,
+     * with the incoming account's acceptance beside it when the card is a handover ([accept], sent byte for byte).
+     */
     private sealed class Plan {
         class Refuse(val result: CardChangeResult) : Plan()
-        class Upload(val card: CardFields, val rotations: List<ByteArray> = emptyList()) : Plan()
+        class Upload(val card: CardFields, val rotations: List<ByteArray> = emptyList(), val accept: ByteArray? = null) : Plan()
     }
 
     /**
@@ -188,7 +208,7 @@ class WireOperatorCards(
             val body = WireJson.json.encodeToString(InstanceRotationPut.serializer(), InstanceRotationPut(Bytes.toB64(rotation), current))
             refusal(client.call(WireRoute.INSTANCE_ROTATION_PUT, bodyJson = body, decode = { }))?.let { return it }
         }
-        val body = WireJson.json.encodeToString(InstanceCardPut.serializer(), InstanceCardPut(Bytes.toB64(frame), current))
+        val body = WireJson.json.encodeToString(InstanceCardPut.serializer(), InstanceCardPut(Bytes.toB64(frame), current, upload.accept?.let(Bytes::toB64)))
         val r = client.call(WireRoute.INSTANCE_CARD_PUT, bodyJson = body, decode = { WireJson.json.decodeFromString(InstanceCardPutResponse.serializer(), it) })
         refusal(r)?.let { return it }
         val stored = (r as WireResult.Ok).value
@@ -248,5 +268,11 @@ class WireOperatorCards(
 
         /** The server answered another card than the one sent. */
         const val CARD_MISMATCH = "card_mismatch"
+
+        /**
+         * The incoming account's acceptance is not one of the handover card this call would sign (another target, key,
+         * instance or position, outside its window, or no acceptance at all): refused on this device, nothing sent.
+         */
+        const val BAD_ACCEPT = "bad_accept"
     }
 }

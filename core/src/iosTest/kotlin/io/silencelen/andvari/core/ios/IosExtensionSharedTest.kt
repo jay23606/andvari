@@ -114,7 +114,7 @@ class IosExtensionSharedTest {
             GroupServerShare(suite).publish("https://left.example")
             assertEquals("https://left.example", IosExtensionFill.serverIn(layout), "the server left in the suite reads back")
             val seam = assertNotNull(
-                IosAppSeam.build(layout, keyWrap = { null }, oldStores = NoOldStores(), bakedSpec = null, protectedDataAvailable = { true }, deviceName = "iPhone", shareContext = Dispatchers.Unconfined),
+                IosAppSeam.build(layout, keyWrap = { null }, oldStores = NoOldStores(), bakedSpec = null, protectedDataAvailable = { true }, deviceName = "iPhone", shareContext = Dispatchers.Unconfined, ownKeychainGroup = { PlantedKeychain.OWN_GROUP }),
                 "a settled start builds the seam",
             )
             try {

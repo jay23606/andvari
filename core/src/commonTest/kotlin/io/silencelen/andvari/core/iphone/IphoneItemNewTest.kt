@@ -617,7 +617,7 @@ class IphoneItemNewTest {
         assertEquals(b.ids().toSet().size, b.ids().size, "the editor, its choices, its message and its question: no id twice")
         val held = assertNotNull(b.m.addingItem)
         assertFalse(held.toString().contains("k9-typed-name"), "the hold holds no typed text")
-        assertTrue(watchedOf(b.m).none { it.second.value.toString().contains("k9-typed-name") }, "no flow holds it")
+        assertTrue(watchedOf(b.m).none { shownText(it.second.value).contains("k9-typed-name") }, "no flow holds it")
         for (scene in FakeScene.entries) {
             val c = Crashes()
             val m = model(fake(scene), c)

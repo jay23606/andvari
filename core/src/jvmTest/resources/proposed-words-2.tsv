@@ -13,7 +13,7 @@ LINK_PROOF_REFUSED_TYPE_CURRENT	The server didn't take this master password, alt
 DELETION_UNKNOWN_FORGET_OFFER	Forget this account on this device
 DELETION_UNKNOWN_FORGET_CONFIRM	Forget {0} on {1} ({2}) on this device? This device's copy of the account is deleted, and changes on this device that haven't synced yet are lost. This device still knows {1}. If the account wasn't deleted, it is still on the server, and you can sign in to it again. andvari asks the server to sign this device out there.
 RESTORED_EXPORT_NOTE	andvari stopped using this server on this device, so this export is this device's copy as it is now, with changes the server may no longer have. Attached files it would have to fetch from the server aren't included.
-ASSIST_REQUEST_CANCELLED	This request was canceled because your master password or recovery setting changed, the account was recovered, or the server's admin ended it. If you still need help, ask again.
+ASSIST_REQUEST_CANCELLED	This request was canceled because your master password or recovery setting changed, the account was recovered, or whoever runs the server canceled its open requests. If you still need help, ask again.
 ASSIST_REQUEST_ENDED	This request was ended: one of the account's signed-in devices canceled it, its master password or recovery setting changed, or the server's admin ended it. If that wasn't you, tell the server's admin. You can ask again.
 ASSIST_ANSWERED_REQUEST_ENDED	This request can no longer be finished, so nothing was changed. Start again with a new request.
 MOVE_DISCARD_UNREAD	The move didn't finish: andvari couldn't read the new vault an earlier try made, so it didn't delete it and can't say what's in it. Everything is still in “{1}”. Move everything again to carry on.
@@ -206,7 +206,7 @@ WAITING_DELETE_REFUSED_CANNOT_TELL	The server didn't accept the deletion this ti
 WAITING_MOVE_IN_PROGRESS	A move of this vault is running, or the move's own deletion of it waits, so nothing was sent. Try again once the move has stopped or finished.
 WAITING_OTHER_CHANGE_FIRST	Your change to this vault couldn't be saved: an earlier change you made on this device is still waiting to sync. Make it again once that has synced or been withdrawn.
 WAITING_SENT_PLACE_READ_FIRST	Your change to this vault couldn't be saved yet: an earlier change may already have gone through, and andvari has to check first. Make this one again later.
-WAITING_FOUND_CONTACT_CHANGED	Your addition to {0} couldn't be sent: the contact it names has changed or is gone from this device. An earlier try may have reached the server, so they may still be added. If they are, andvari tells you, and you can remove them.
+WAITING_FOUND_CONTACT_CHANGED	Your addition to {0} couldn't be sent: the contact it names has changed or is gone from this device. An earlier try may have reached the server, so they may already be added. If they were, they'll show in {0}'s members as an unverified member, and you can remove them there.
 WAITING_FOUND_CONTACT_CHANGED_NOT_MADE	Your addition to {0} couldn't be sent: the contact it names has changed or is gone from this device. It wasn't made.
 WAITING_FOUND_REFUSED_CANNOT_TELL	The server didn't accept your change to {0} when andvari sent it again, but an earlier try got no answer, so andvari can't tell whether it was made. andvari stopped trying. If it shows up later, andvari tells you.
 WAITING_FOUND_GIVEN_UP_DELETED_AFTER_ALL	Your earlier deletion of {0} went through after all: the vault is deleted. Its owner can restore it for a while.

@@ -27,7 +27,7 @@ class RemadeAccountTest {
 
     /** Every record of [home]'s two stores, by store and key. */
     private fun records(home: File): Map<String, String?> {
-        val h = CliHome(home)
+        val h = CliRun.home(home)
         return listOf("state" to h.deviceState(), "secure" to h.secureState()).flatMap { (n, st) -> st.keys()!!.map { "$n:$it" to st.get(it) } }.toMap()
     }
 
@@ -120,7 +120,7 @@ class RemadeAccountTest {
             assertTrue(r.err.contains("[$EARLIER_ACCOUNT_KNOWN]: " + fill(EARLIER_ACCOUNT_REFUSED_LINK, s.origin, me, ACT_LINK)), r.err)
             // What the forgetting writes first, and its first deletion, as a run stopped there leaves them.
             CliHome(a).deviceState().set("${Host.CLI_FORGETTING}${s.origin}|$me", u)
-            CliHome(a).secureState().set("cli.session|${s.origin}|$me", null)
+            CliRun.home(a).secureState().set("cli.session|${s.origin}|$me", null)
             assertTrue(records(a).keys.count { it.contains(u) } > 1)
             w.run(a, "whoami").ok()
             assertEquals(listOf("state:${Host.CLI_IDENTITY}${s.origin}|$u"), records(a).keys.filter { it.contains(u) })

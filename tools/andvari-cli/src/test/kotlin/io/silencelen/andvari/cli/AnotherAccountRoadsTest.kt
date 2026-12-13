@@ -94,7 +94,7 @@ class AnotherAccountRoadsTest {
             assertEquals(1, r.code, r.out + r.err)
             assertTrue(r.err.contains("[$EARLIER_ACCOUNT_KNOWN]: " + fill(EARLIER_ACCOUNT_REFUSED, s.origin, email, ACT_RECOVERY)), r.err)
             assertFalse(kit.exists(), "nothing committed: no kit")
-            assertNull(CliHome(d).secureState().get("cli.session|${s.origin}|$email"), "no session kept")
+            assertNull(CliRun.home(d).secureState().get("cli.session|${s.origin}|$email"), "no session kept")
             assertEquals(u, CliHome(d).deviceState().get("${Host.CLI_ADDRESS}${s.origin}|$email"), "the record is as it was")
             w.run(File(w.tmp, "check"), "sign-in", "--email", email, "--trust-card", w.card0).ok()
         }
@@ -130,7 +130,7 @@ class AnotherAccountRoadsTest {
                 assertTrue(r.err.contains("[$KEY_COMMITTED_NOT_KEPT]: "), r.err)
                 assertTrue(r.err.contains(fill(NOT_KEPT_EARLIER, email)) && !r.err.contains(EARLIER_ACCOUNT_KNOWN + "."), "the reason in words: ${r.err}")
                 assertTrue(kit.exists(), "the kit is kept")
-                assertNull(CliHome(d).secureState().get("cli.session|${s.origin}|$email"), "no session kept")
+                assertNull(CliRun.home(d).secureState().get("cli.session|${s.origin}|$email"), "no session kept")
                 assertEquals(other, CliHome(d).deviceState().get(record))
                 assertTrue(liveSessions(s, v) <= before, "the session the commit opened is ended")
             }
@@ -163,7 +163,7 @@ class AnotherAccountRoadsTest {
             val r = link(w, c, a)
             assertEquals(1, r.code, r.out + r.err)
             assertTrue(r.err.contains("[$EARLIER_ACCOUNT_KNOWN]: " + fill(EARLIER_ACCOUNT_REFUSED_LINK, s.origin, email, ACT_LINK)), r.err)
-            assertNull(CliHome(a).secureState().get("cli.session|${s.origin}|$email"), "nothing kept")
+            assertNull(CliRun.home(a).secureState().get("cli.session|${s.origin}|$email"), "nothing kept")
             assertEquals(devicesBefore, devices(), "nothing was picked up")
         }
     }

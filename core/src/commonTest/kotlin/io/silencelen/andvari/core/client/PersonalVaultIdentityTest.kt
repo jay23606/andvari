@@ -9,6 +9,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import io.silencelen.andvari.core.crypto.Ad
+import io.silencelen.andvari.core.crypto.CryptoException
 import io.silencelen.andvari.core.crypto.Envelope
 import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
@@ -25,6 +26,7 @@ import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -223,7 +225,10 @@ class PersonalVaultIdentityTest {
         val housemate = enroll("ask-mate@example.com")
         val owned = victim.account.buildCreateSharedVault("Personal")
         val sealedVault = housemate.account.buildCreateSharedVault("Personal")
-        val sealedVk = housemate.account.wrapVkForMember(victim.account.identityPub, sealedVault.vaultId)
+        // The victim's row carries its own UVK self-wrap of the housemate's vault key (the housemate's wrap opened
+        // under the housemate's UVK).
+        val housemateVk = Envelope.openB64(crypto, housemate.account.uvkCopyForPlatformWrap(), sealedVault.request.wrappedVk, Ad.vk(sealedVault.vaultId, housemate.reg.userId))
+        val memberSelfWrap = Envelope.sealB64(crypto, victim.account.uvkCopyForPlatformWrap(), housemateVk, Ad.vk(sealedVault.vaultId, victim.reg.userId))
         val server = FakeServer(
             SyncResponse(
                 9, true,
@@ -231,16 +236,19 @@ class PersonalVaultIdentityTest {
                 listOf(
                     personalGrant(victim),
                     WireGrant(owned.vaultId, victim.reg.userId, "owner", owned.request.wrappedVk, 3, null),
-                    WireGrant(sealedVault.vaultId, victim.reg.userId, "writer", "", 4, sealedVk),
+                    WireGrant(sealedVault.vaultId, victim.reg.userId, "writer", memberSelfWrap, 4, null),
                 ),
                 emptyList(), emptyList(),
             ),
         )
         val account = Account.unlock(victim.reg.userId, password, victim.keys, crypto)
-        val engine = SyncEngine(api(server), account, InMemoryVaultCache())
+        // A member from before: this device persisted that the housemate's vault came to it as a member.
+        val cache = InMemoryVaultCache()
+        cache.setClientState(SyncEngine.MEMBER_GRANTED_KEY, TrustRecords.encodeIdSet(listOf(sealedVault.vaultId)))
+        val engine = SyncEngine(api(server), account, cache)
         engine.sync()
         assertEquals("", account.personalVaultId, "two candidates: no automatic pick, no default destination")
-        assertEquals(setOf(victim.reg.personalVault.vaultId, owned.vaultId), engine.personalVaultChoices!!.map { it.vaultId }.toSet(), "the seal-delivered vault is never offered")
+        assertEquals(setOf(victim.reg.personalVault.vaultId, owned.vaultId), engine.personalVaultChoices!!.map { it.vaultId }.toSet(), "the vault received as a member is never offered")
         assertTrue(server.personalWrapPuts.isEmpty())
         assertFailsWith<Exception> { engine.proposePersonalVault(sealedVault.vaultId) }
 
@@ -253,6 +261,60 @@ class PersonalVaultIdentityTest {
         engine.confirmPersonalVault(engine.proposePersonalVault(owned.vaultId), "fresh-auth-key")
         assertEquals(owned.vaultId, account.personalVaultId)
         assertEquals("fresh-auth-key", json.decodeFromString(PersonalWrapPut.serializer(), server.personalWrapPuts.last()).currentAuthKey)
+    }
+
+    private class MemberVaultBed(val engine: SyncEngine, val personalId: String, val memberVaultId: String)
+
+    /** The account's personal vault, plus a housemate's vault whose row carries the account's own self-wrap and which
+     *  this device persisted as received as a member. */
+    private suspend fun memberVaultBed(tag: String): MemberVaultBed {
+        val victim = enroll("member-bed-$tag@example.com")
+        val housemate = enroll("member-bed-mate-$tag@example.com")
+        val shared = housemate.account.buildCreateSharedVault("Household")
+        val vk = Envelope.openB64(crypto, housemate.account.uvkCopyForPlatformWrap(), shared.request.wrappedVk, Ad.vk(shared.vaultId, housemate.reg.userId))
+        val selfWrap = Envelope.sealB64(crypto, victim.account.uvkCopyForPlatformWrap(), vk, Ad.vk(shared.vaultId, victim.reg.userId))
+        val server = FakeServer(
+            SyncResponse(
+                9, true,
+                listOf(personalRow(victim), WireVault(shared.vaultId, "shared", 4, shared.request.metaBlob, 0)),
+                listOf(personalGrant(victim), WireGrant(shared.vaultId, victim.reg.userId, "writer", selfWrap, 4, null)),
+                emptyList(), emptyList(),
+            ),
+        )
+        val account = Account.unlock(victim.reg.userId, password, victim.keys, crypto)
+        val cache = InMemoryVaultCache()
+        cache.setClientState(SyncEngine.MEMBER_GRANTED_KEY, TrustRecords.encodeIdSet(listOf(shared.vaultId)))
+        val engine = SyncEngine(api(server), account, cache)
+        engine.sync()
+        assertTrue(account.hasVault(shared.vaultId), "the account's own wrap opens")
+        assertTrue(engine.receivedAsMember(shared.vaultId), "the persisted mark is read")
+        return MemberVaultBed(engine, victim.reg.personalVault.vaultId, shared.vaultId)
+    }
+
+    /** A vault received as a member is never among the personal-vault choices, though its key is in the account's own wrap. */
+    @Test
+    fun aVaultReceivedAsAMemberIsNeverOfferedAsThePersonalVault() = runBlocking<Unit> {
+        val bed = memberVaultBed("choices")
+        assertFalse(bed.engine.personalCandidates().single { it.vaultId == bed.memberVaultId }.ownUvkWrap)
+        assertTrue(bed.engine.personalCandidates().single { it.vaultId == bed.personalId }.ownUvkWrap)
+        assertTrue(bed.engine.personalVaultChoices.orEmpty().none { it.vaultId == bed.memberVaultId })
+    }
+
+    /** A vault received as a member is never proposed as the personal vault; the account's own vault still is. */
+    @Test
+    fun aVaultReceivedAsAMemberIsNeverProposedAsThePersonalVault() = runBlocking<Unit> {
+        val bed = memberVaultBed("propose")
+        assertFailsWith<CryptoException> { bed.engine.proposePersonalVault(bed.memberVaultId) }
+        assertEquals(bed.personalId, bed.engine.proposePersonalVault(bed.personalId).vaultId)
+    }
+
+    /** A vault received as a member is never listed for a re-designation; the account's own vault still is. */
+    @Test
+    fun aVaultReceivedAsAMemberIsNeverListedForReDesignation() = runBlocking<Unit> {
+        val bed = memberVaultBed("redesignate")
+        val choices = bed.engine.redesignationChoices().map { it.vaultId }
+        assertTrue(bed.personalId in choices)
+        assertFalse(bed.memberVaultId in choices)
     }
 
     /** Enrolment sends the wrap with the register, and it opens under vk-personal for the new account. */

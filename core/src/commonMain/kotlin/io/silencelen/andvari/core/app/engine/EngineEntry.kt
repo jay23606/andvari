@@ -1885,6 +1885,10 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
         DeviceLinkStop.REFUSED_AFTER_CODE -> LinkDeviceEnd.REFUSED_AFTER_CODE
         // Refused as one of too many requests at a step that cannot wait: never "unreachable", never "a check failed".
         DeviceLinkStop.TOO_MANY -> LinkDeviceEnd.TOO_MANY
+        // The other device's approval is in the form before the hybrid seal: that device's andvari is older.
+        DeviceLinkStop.OLD_SEAL -> LinkDeviceEnd.OLD_SEAL
+        // The approval is in a form this build does not open: the two devices run different versions.
+        DeviceLinkStop.NEEDS_NEWER_ANDVARI -> LinkDeviceEnd.NEEDS_NEWER_ANDVARI
         // Spec 01 §7 and the keeper's own reasons (the account this device keeps under another key on the server, another
         // account kept, the address known here under another account or key, its server's operator account held here, a
         // damaged copy): each its own end, never "a check failed".
@@ -2848,8 +2852,9 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
                     swap(helpScreen(flow, OperatorHelpStage.CODE_NEEDED, shownCode(flow).joinToString(" "), null, unknown = true))
                     CodeResult.REQUEST_UNKNOWN
                 }
-                // The server cancelled the request (its owner changed the password or the recovery setting, or the
-                // account was recovered): the link engine forgot it, so nothing of it is left to show or to wait on.
+                // The server cancelled the request (its owner changed the password or switched the recovery setting
+                // to private, the account was recovered, or whoever runs the server marked it as restored): the link
+                // engine forgot it, so nothing of it is left to show or to wait on.
                 WireAssistedRecovery.REQUEST_CANCELLED -> {
                     flow.assistStep = null
                     reset(null)

@@ -15,8 +15,14 @@ import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoException
 import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.Envelope
+import io.silencelen.andvari.core.crypto.HybridKeyNotAnchoredException
+import io.silencelen.andvari.core.crypto.HybridRecipientKeyRefusedException
+import io.silencelen.andvari.core.crypto.HybridSeal
+import io.silencelen.andvari.core.crypto.HybridSizes
 import io.silencelen.andvari.core.crypto.KeyPairBytes
 import io.silencelen.andvari.core.crypto.KeysGoneException
+import io.silencelen.andvari.core.crypto.MlKem768
+import io.silencelen.andvari.core.crypto.MlKemRefusedException
 import io.silencelen.andvari.core.client.onboard.GuardedKey
 import io.silencelen.andvari.core.client.onboard.GuardedKeyPair
 import io.silencelen.andvari.core.model.wire.LogAppendRequest
@@ -39,6 +45,7 @@ import io.silencelen.andvari.core.trust.LogKind
 import io.silencelen.andvari.core.trust.MemberRole
 import io.silencelen.andvari.core.trust.SignedFrame
 import io.silencelen.andvari.core.trust.VaultGrant
+import io.silencelen.andvari.core.trust.VaultGrantVerdict
 import io.silencelen.andvari.core.trust.VaultLog
 import io.silencelen.andvari.core.trust.VaultLogVerdict
 import kotlinx.atomicfu.locks.SynchronizedObject
@@ -57,8 +64,12 @@ interface VaultLogHost {
     /** True when [userId] is a contact CURRENT on this device with exactly [identityPub] (design §6.9). */
     fun isCurrentContact(userId: String, identityPub: String): Boolean
 
-    /** The pinned key and the `compared` flag of a current contact, or null. */
-    fun currentContact(userId: String): Pair<String, Boolean>?
+    /**
+     * The contact book's one shared reader: the pinned keys, the `compared` flag and this device's anchor of [userId],
+     * or null when it is no contact here. A value for a contact that must be linked again holds no key and no anchor;
+     * only [isCurrentContact] says the contact counts here.
+     */
+    fun currentContact(userId: String): CurrentContact?
 
     /** The label to show for a current contact (plain text), or null. */
     fun labelFor(userId: String, identityPub: String): String?
@@ -92,6 +103,7 @@ class StoredVaultLogs(
     private val me: String,
     private val signer: GuardedKeyPair,
     private val boxKeys: GuardedKeyPair,
+    private val kemKeys: GuardedKeyPair,
     private val uvk: GuardedKey,
     private val client: WireClient,
     private val crypto: CryptoProvider,
@@ -164,6 +176,13 @@ class StoredVaultLogs(
         val acceptNotKnown: Boolean = false,
         val acceptedHere: Boolean = false,
         val neverLeft: Boolean = false,
+        /**
+         * An addition's member ML-KEM key anchor as this device held it when the grant was sealed (SHA-256 of the key, lower
+         * hex). The held addition is sent again only while the contact still has a key and this device's anchor for it is
+         * the same; a record without it (written before grants were sealed to that key) is let go. Null for every other
+         * record.
+         */
+        val memberEkSha256: String? = null,
     )
 
     /**
@@ -982,15 +1001,28 @@ class StoredVaultLogs(
         val refuse = { failed: Set<AdoptCondition> -> refusal(vaultId, failed, s, served, record, log) }
         // Through a grant from a current contact.
         val sealed = row?.signedGrant ?: return refuse((w as AdoptCheck.Refuse).failed)
+        // Served text longer than the largest grant a seal can make is refused before it is decoded or any key is used.
+        if (sealed.length > HybridSizes.GRANT_SEALED_MAX_CHARS) return Adoption.Refused(vaultId, AdoptionRefusal.GRANT_REFUSED)
         // Served text: one that is not base64url is a refused grant, never an exception.
         val sealedBytes = try {
             Bytes.fromB64(sealed)
         } catch (e: CryptoException) {
             return Adoption.Refused(vaultId, AdoptionRefusal.GRANT_REFUSED)
         }
-        val opened = when (val g = boxKeys.use { VaultGrant.open(crypto, me, it.publicKey, it.privateKey, vaultId, sealedBytes, s) }) {
+        // A platform with no ML-KEM engine cannot open the seal: the refused grant, as an engine fault is, nothing kept.
+        val read = try {
+            boxKeys.use { box ->
+                kemKeys.use { kem -> VaultGrant.open(crypto, me, box.publicKey, box.privateKey, kem.publicKey, kem.privateKey, vaultId, sealedBytes, s) }
+            }
+        } catch (e: CryptoException) {
+            return Adoption.Refused(vaultId, AdoptionRefusal.GRANT_REFUSED)
+        }
+        val opened = when (val g = read) {
             is Checked.Ok -> g.value
-            is Checked.Refused -> return Adoption.Refused(vaultId, AdoptionRefusal.GRANT_REFUSED)
+            is Checked.Refused -> return Adoption.Refused(
+                vaultId,
+                if (g.verdict == VaultGrantVerdict.OLD_SEAL) AdoptionRefusal.OLD_SEAL else AdoptionRefusal.GRANT_REFUSED,
+            )
         }
         try {
             val actor = opened.add.actor
@@ -1015,7 +1047,9 @@ class StoredVaultLogs(
                 if (accepted != null && accepted.addSeq == opened.add.seq && accepted.decision == AcceptedRecord.DECLINE && !acceptNotKnownHeld(vaultId, opened.add.seq)) return Adoption.Declined(vaultId)
                 val vk = opened.vk
                 val name = try { host.vaultName(vaultId, vk) } finally { vk.fill(0) } ?: ""
-                return Adoption.AskAccept(vaultId, actor, host.labelFor(actor, opened.add.ownerKey) ?: "", name, opened.add.seq)
+                // Whether codes were compared is this device's record of the sender, as the owner's side reads it for an add.
+                val compared = host.currentContact(actor)?.let { it.identityPub == opened.add.ownerKey && it.compared } == true
+                return Adoption.AskAccept(vaultId, actor, host.labelFor(actor, opened.add.ownerKey) ?: "", name, opened.add.seq, compared)
             }
             return refuse(failed)
         } finally {
@@ -1099,7 +1133,8 @@ class StoredVaultLogs(
     private suspend fun answerRules(ask: Adoption.AskAccept, accept: Boolean): Adoption {
         // Re-derive the prompt from this device's own verified state; the handed-back object only names the vault.
         val fresh = adoption(ask.vaultId)
-        if (fresh !is Adoption.AskAccept || fresh.addSeq != ask.addSeq || fresh.owner != ask.owner) return fresh
+        // A prompt shown before this device's record of the sender changed its compared state answers nothing.
+        if (fresh !is Adoption.AskAccept || fresh.addSeq != ask.addSeq || fresh.owner != ask.owner || fresh.compared != ask.compared) return fresh
         val decision = if (accept) AcceptedRecord.ACCEPT else AcceptedRecord.DECLINE
         // The answer supersedes any record held for the vault (design §5.4): stamped after it.
         checkLive()
@@ -1606,18 +1641,60 @@ class StoredVaultLogs(
         var grant: String? = null
         var wrappedVk: String? = null
         var uncompared = false
+        var memberEkSha256: String? = null
         val entry: LogEntry = when (action) {
             is LogAction.Add -> {
-                val (key, compared) = host.currentContact(action.contactUserId) ?: return AppendOutcome.NotAllowed("not_a_current_contact")
+                val current = host.currentContact(action.contactUserId) ?: return AppendOutcome.NotAllowed("not_a_current_contact")
+                // A contact whose record holds no ML-KEM key this device anchored must be connected again first: asked before
+                // the current-contact gate, which counts such a contact as not current. A contact whose record names a key this
+                // build cannot check is answered next, also before that gate: nothing is signed, sealed or held for it.
+                val memberEk = current.ek
+                if (memberEk == null && !current.needsNewer) return AppendOutcome.NotAllowed(LINK_AGAIN)
+                if (current.needsNewer || memberEk == null) return AppendOutcome.NotAllowed(NEEDS_NEWER)
+                if (!host.isCurrentContact(action.contactUserId, current.identityPub)) return AppendOutcome.NotAllowed("not_a_current_contact")
+                val anchor = current.anchorEkSha256
+                val key = current.identityPub
+                val compared = current.compared
                 if (!compared && !action.releaseUncompared) return AppendOutcome.NotAllowed("not_compared")
                 uncompared = !compared
                 val role = MemberRole.fromLiteral(action.role) ?: return AppendOutcome.NotAllowed("bad_role")
                 val grantId = Bytes.toB64(crypto.randomBytes(16))
                 // The vault key and the signing key under the account's guard: the pending post above was a wait.
-                val frame = guard.use { keys[id]?.let { vk -> signer.use { s -> VaultGrant.sign(crypto, s, GrantFields(me, action.contactUserId, key, id, grantId, pos.at, vk)) } } }
-                    ?: return AppendOutcome.NotAllowed("no_key")
-                // The signed frame holds the vault key in the clear: zeroed once sealed.
-                grant = try { Bytes.toB64(VaultGrant.seal(crypto, Bytes.fromB64(key), frame)) } finally { frame.fill(0) }
+                val frame = guard.use {
+                    keys[id]?.let { vk ->
+                        val fields = GrantFields(me, action.contactUserId, key, id, grantId, pos.at, vk)
+                        try {
+                            signer.use { s -> VaultGrant.sign(crypto, s, fields) }
+                        } finally {
+                            fields.wipe()
+                        }
+                    }
+                } ?: return AppendOutcome.NotAllowed("no_key")
+                // The signed frame holds the vault key in the clear: zeroed once sealed, or once the seal refused. A key the
+                // seal refuses (not covered by this device's anchor, refused by the FIPS 203 checks, or one no seal may go
+                // to) means the contact must be connected again; nothing is signed into the log or held. A fault of this
+                // device's ML-KEM engine is not about the contact's keys: the generic failure, with nothing signed or held.
+                val sealedGrant = try {
+                    Bytes.toB64(VaultGrant.seal(crypto, Bytes.fromB64(key), memberEk, anchor, frame))
+                } catch (e: HybridKeyNotAnchoredException) {
+                    return AppendOutcome.NotAllowed(LINK_AGAIN)
+                } catch (e: MlKemRefusedException) {
+                    // The seal checks the key before the engine is called, and the engine's own faults become this same
+                    // refusal: a key the FIPS 203 checks refuse is the contact's; a key that passes them was refused by the
+                    // engine (it failed, or answered out of form).
+                    return AppendOutcome.NotAllowed(if (MlKem768.ekPasses(memberEk)) SEAL_FAILED else LINK_AGAIN)
+                } catch (e: HybridRecipientKeyRefusedException) {
+                    return AppendOutcome.NotAllowed(LINK_AGAIN)
+                } catch (e: CryptoException) {
+                    // A platform with no ML-KEM engine, or another fault of this device's crypto during the seal.
+                    return AppendOutcome.NotAllowed(SEAL_FAILED)
+                } finally {
+                    frame.fill(0)
+                }
+                // Longer than the largest grant a seal makes is a fault here: nothing is sent.
+                if (sealedGrant.length > HybridSizes.GRANT_SEALED_MAX_CHARS) return AppendOutcome.NotAllowed("grant_too_long")
+                grant = sealedGrant
+                memberEkSha256 = anchor?.let { Bytes.toHexLower(it) }
                 LogEntry.Add(id, pos.seq, pos.prev, me, pos.at, action.contactUserId, key, role, grantId)
             }
             is LogAction.Role -> LogEntry.Role(id, pos.seq, pos.prev, me, pos.at, action.member, MemberRole.fromLiteral(action.role) ?: return AppendOutcome.NotAllowed("bad_role"))
@@ -1654,7 +1731,7 @@ class StoredVaultLogs(
         }
         val movesOwn = (action is LogAction.Add && action.movesOwn) || (action is LogAction.DeleteVault && action.movesOwn)
         val itemsAtMost = (action as? LogAction.DeleteVault)?.itemsAtMost
-        return post(Pending(id, Bytes.toB64(signed.frame), grant, wrappedVk, null, movesOwn = movesOwn, itemsAtMost = itemsAtMost, uncompared = uncompared, declines = declines, answeredAt = declinedAt))
+        return post(Pending(id, Bytes.toB64(signed.frame), grant, wrappedVk, null, movesOwn = movesOwn, itemsAtMost = itemsAtMost, uncompared = uncompared, declines = declines, answeredAt = declinedAt, memberEkSha256 = memberEkSha256))
     }
 
     private suspend fun create(action: LogAction.Create): AppendOutcome {
@@ -1879,18 +1956,43 @@ class StoredVaultLogs(
      * the device's current contact for that member. Where the contact is gone, has another key, or is no longer compared
      * (one released uncompared at the person's word needs only the same key), it is not sent: the record is dropped here,
      * remembered where an earlier send may have stored it (a later read that finds it says "made after all"), and a
-     * [FoundKind.CONTACT_CHANGED] finding says so ([HeldFinding.final] where it was known not stored). Null where it may be sent.
+     * [FoundKind.CONTACT_CHANGED] finding says so ([HeldFinding.final] where it was known not stored). So is one whose
+     * contact no longer has an ML-KEM key, or whose key this device now anchors differently from the one the grant was
+     * sealed to ([Pending.memberEkSha256], compared in constant time). A held addition whose grant is in the older form,
+     * or whose record carries no anchor (written before grants were sealed to that key), is let go the same way under a
+     * [FoundKind.OLD_FORM] finding: sending it again would post a grant no member opens. Null where it may be sent.
      */
     private fun letGoForContact(held: Pending): AppendOutcome? {
         val e = entryOf(held.frame) as? LogEntry.Add ?: return null
-        val current = host.currentContact(e.member)
-        if (current != null && current.first == e.memberKey && (current.second || held.uncompared)) return null
+        if (!heldGrantIsHybrid(held)) return letGo(held, FoundKind.OLD_FORM, OLD_FORM)
+        val current = host.currentContact(e.member)?.takeIf { host.isCurrentContact(e.member, it.identityPub) }
+        if (current != null && current.identityPub == e.memberKey && (current.compared || held.uncompared) && sameAnchor(held, current)) return null
+        return letGo(held, FoundKind.CONTACT_CHANGED, CONTACT_CHANGED)
+    }
+
+    /** True when [held] carries an anchor and a grant whose first byte is the hybrid seal's id. */
+    private fun heldGrantIsHybrid(held: Pending): Boolean {
+        if (held.memberEkSha256 == null) return false
+        val grant = held.grant ?: return false
+        val first = try { Bytes.fromB64(grant).firstOrNull() } catch (e: CryptoException) { null } ?: return false
+        return first.toInt() and 0xff == HybridSeal.ID
+    }
+
+    /** True when [current] still has an ML-KEM key and this device's anchor for it is the one [held] was sealed under. */
+    private fun sameAnchor(held: Pending, current: CurrentContact): Boolean {
+        if (current.ek == null) return false
+        val now = current.anchorEkSha256 ?: return false
+        val then = held.memberEkSha256?.let { Bytes.fromHexLower(it) } ?: return false
+        return Bytes.ctEquals(now, then)
+    }
+
+    private fun letGo(held: Pending, kind: FoundKind, code: String): AppendOutcome {
         val knownNotStored = held.neverLeft && (requestsOut[frameHash(held.frame)] ?: 0) == 0
         if (!knownNotStored) keepPlace(held)
         savePending(null, held.vaultId)
         if (!knownNotStored) remember(held, LetGo.CONTACT_CHANGED, told = true)
-        addFinding(held, FoundKind.CONTACT_CHANGED, final = knownNotStored)
-        return AppendOutcome.NotAllowed(CONTACT_CHANGED)
+        addFinding(held, kind, final = knownNotStored)
+        return AppendOutcome.NotAllowed(code)
     }
 
     /**
@@ -2651,6 +2753,27 @@ class StoredVaultLogs(
          */
         const val CONTACT_CHANGED = "contact_changed"
 
+        /** [AppendOutcome.NotAllowed] of a held addition whose grant is in the older form, let go of unsent ([FoundKind.OLD_FORM]). */
+        const val OLD_FORM = "old_form"
+
+        /**
+         * [AppendOutcome.NotAllowed] of an addition to a contact whose record holds no ML-KEM key this device anchored, or one
+         * the seal refuses: the contact must be connected again first. Nothing is signed, sent or held.
+         */
+        const val LINK_AGAIN = "link_again"
+
+        /**
+         * [AppendOutcome.NotAllowed] of an addition to a contact whose record names a key this build cannot check: andvari
+         * must be updated first. Nothing is signed, sent or held.
+         */
+        const val NEEDS_NEWER = "needs_newer"
+
+        /**
+         * [AppendOutcome.NotAllowed] of an addition whose seal failed for a cause that is not the contact's keys (this
+         * device's ML-KEM engine failed, or the platform has none): the generic failure. Nothing is signed, sent or held.
+         */
+        const val SEAL_FAILED = "seal_failed"
+
         /** [AppendOutcome.NotAllowed] of a decline's leave let go of unsent: an accept of the same add was taken since. */
         private const val ACCEPTED_SINCE = "accepted_since"
 
@@ -2688,7 +2811,7 @@ class StoredVaultLogs(
             host: VaultLogHost,
             clock: () -> Long,
             bundleCheckpoint: (vaultId: String) -> Checkpoint?,
-        ): StoredVaultLogs = StoredVaultLogs(account.userId, account.signing, account.identity, account.uvk, client, crypto, state, store, host, clock, bundleCheckpoint)
+        ): StoredVaultLogs = StoredVaultLogs(account.userId, account.signing, account.identity, account.kem, account.uvk, client, crypto, state, store, host, clock, bundleCheckpoint)
 
         /**
          * Removes everything this engine keeps for account [userId] in [state] (every `ovh.log|<userId>|…` record: verified

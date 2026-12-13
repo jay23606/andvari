@@ -47,6 +47,8 @@ class DesktopHome(
     /** Where the recovery kit kept for a day is written ([HeldKitPlace]); null keeps it in memory only. */
     val heldDir: File? = HeldKitPlace.forHome(root),
     private val osName: String = System.getProperty("os.name").orEmpty(),
+    /** Where assisted recovery's request record is written ([HeldKitPlace.requestFolder]): on Windows beside the kit. */
+    val requestDir: File = HeldKitPlace.requestFolder(root),
 ) {
     val dir: File = File(root, NEW_DIR)
 
@@ -95,9 +97,17 @@ class DesktopHome(
     /**
      * Assisted recovery's requests (the app interface's `requestStore`): a request waits days for its hold, so it is
      * kept whatever the switch says, wrapped by this computer's key store like the kept sign-in. With no key store it is
-     * held in memory only (never an unwrapped file the person did not choose), so it does not outlive the run.
+     * held in memory only (never an unwrapped file the person did not choose), so it does not outlive the run. Its file
+     * is in [requestDir]: on Windows the local application data, never the part of the profile that roams.
      */
-    val requestFile = SignInStoreFile(File(dir, "assist-requests.json"), keyStore, log, pause = keyStorePause) { Keep.ON }
+    private val requestPath: File = File(requestDir, "assist-requests.json")
+
+    init {
+        // At every start, since a roaming profile can bring the file back from its server.
+        if (requestDir.absoluteFile != dir.absoluteFile) moveRequestRecordFromStateFolder(dir, requestPath, log)
+    }
+
+    val requestFile = SignInStoreFile(requestPath, keyStore, log, pause = keyStorePause) { Keep.ON }
 
     val cacheDir: File = File(dir, "vault-cache")
 
@@ -278,6 +288,52 @@ internal fun sweepTemps(target: File) {
     }
 }
 
+/**
+ * Moves assisted recovery's request record from the state folder [stateDir], where every earlier build kept it, to
+ * [target] in the local folder ([HeldKitPlace.requestFolder]). Called at every start, since a roaming profile can bring
+ * the old file back from its server. Safe at each step: the new copy is written beside its place and renamed in, read
+ * back and compared, and only then is the old one removed, so no moment leaves neither. The bytes move as they are, still
+ * wrapped by the key store, so a key store that does not answer at the start costs nothing. Where a copy already stands
+ * at [target] (written from the old one by a start cut short, or by the app since), it is the later one and the old one
+ * goes. A copy kept aside as unreadable moves the same way. A step that fails leaves the old copy as it was, for the next
+ * start; the start goes on.
+ */
+internal fun moveRequestRecordFromStateFolder(stateDir: File, target: File, log: (String) -> Unit) {
+    val old = File(stateDir, "assist-requests.json")
+    val targetDir = target.absoluteFile.parentFile
+    val aside = stateDir.listFiles()?.filter { it.isFile && it.name.startsWith(old.name + SignInStoreFile.ASIDE) }.orEmpty()
+    for ((from, to) in listOf(old to target) + aside.map { it to File(targetDir, it.name) }) {
+        if (!from.isFile) continue
+        try {
+            moveRecordFile(from, to)
+        } catch (e: Exception) {
+            log("assisted recovery's request: a record in the state folder was not moved this start (${e.javaClass.simpleName}); it is left as it is")
+        }
+    }
+    // What an earlier write cut short left beside the old file goes once the old file itself is gone.
+    if (!old.exists()) runCatching { sweepTemps(old) }
+}
+
+/** [from] to [to]: the new copy written and read back first, then [from] removed. Throws, with [from] as it was, when a step fails. */
+private fun moveRecordFile(from: File, to: File) {
+    if (!to.isFile || to.length() == 0L) {
+        val bytes = from.readBytes()
+        try {
+            replaceOwnerOnly(to, bytes)
+            val back = to.readBytes()
+            val same = back.contentEquals(bytes)
+            back.fill(0)
+            if (!same) {
+                to.delete()
+                throw IOException("the new copy did not read back as written")
+            }
+        } finally {
+            bytes.fill(0)
+        }
+    }
+    if (!from.delete() && from.exists()) throw IOException("the old copy could not be removed")
+}
+
 /** The names SQLite gives the files beside a database: the database's own name followed by one of these. */
 private val BESIDE_DATABASE = listOf("-wal", "-shm", "-journal")
 
@@ -315,8 +371,8 @@ internal fun moveCopyWithoutReplacing(from: String, to: String): Boolean {
 
 /**
  * The item engine's cache files under the same opt-in:SQLite files in [dir] while the person keeps the sign-in on
- * this computer, memory otherwise; a copy whose mark says it stopped is its file whatever the switch says. Core makes a
- * cache a file only where the server's policy allows it as well.
+ * this computer, memory otherwise; a copy whose mark says it stopped is its file whatever the switch says, and so is an
+ * account's held store. Core makes a cache a file only where the server's policy allows it as well.
  */
 class OptInCacheFiles(
     private val dir: File,
@@ -341,6 +397,13 @@ class OptInCacheFiles(
         SafeDelete.isRealFile(File(dir, from)) && (listOf("") + BESIDE_DATABASE).none { there(File(dir, to + it)) }
 
     override fun open(fileName: String, userId: String): VaultCache {
+        // An account's held store (the held copies a server's rule kept, sealed, apart from the copy it removed) is not the
+        // person's copy: it is a file whatever the switch says, and nothing here deletes it. Only its account's own ends do.
+        if (isHeldStore(fileName)) {
+            ownerOnlyDir(dir)
+            ownerOnlyDatabase(File(dir, fileName))
+            return files.open(fileName, userId)
+        }
         val keep = keep()
         // A copy whose mark says it stopped is opened as it is, whatever the switch says: it goes only by its person, so
         // the vault shown, the stop's lines, what is sent and the sign-out's backup are that copy's. A mark that cannot
@@ -449,14 +512,14 @@ class OptInCacheFiles(
 
     /**
      * The opt-in went off, or a start found it off: every cache file goes but the copies [kept] names ([spared], read
-     * before the content's records are wiped, so both leave the same copies). One Windows still holds open goes at the
-     * next start ([DesktopHome.keepAtStart]) where it holds no change that was never sent.
+     * before the content's records are wiped, so both leave the same copies) and every account's held store. One Windows
+     * still holds open goes at the next start ([DesktopHome.keepAtStart]) where it holds no change that was never sent.
      */
     fun deleteAll(kept: Set<String> = spared()) {
-        // A copy kept stays with its journal files; everything else goes as before.
+        // A copy kept stays with its journal files, and so does a held store; everything else goes as before.
         SafeDelete.entries(dir).forEach { f ->
             val base = JOURNALS.firstOrNull { f.name.endsWith(it) }?.let { f.name.removeSuffix(it) } ?: f.name
-            if (base !in kept) SafeDelete.tree(f, within)
+            if (base !in kept && !isHeldStore(base)) SafeDelete.tree(f, within)
         }
     }
 
@@ -465,6 +528,11 @@ class OptInCacheFiles(
         private const val COPY_PREFIX = "vault-"
         private const val COPY_SUFFIX = ".db"
         private val JOURNALS = listOf("-wal", "-shm", "-journal")
+
+        /** An account's held store is `held-….db` ([io.silencelen.andvari.core.client.items.ItemCacheNames.heldFileName]). */
+        private const val HELD_PREFIX = "held-"
+
+        private fun isHeldStore(fileName: String): Boolean = fileName.startsWith(HELD_PREFIX) && fileName.endsWith(COPY_SUFFIX)
 
         /**
          * The prefix of the kept records beside the copy [fileName]: core names both after the same key

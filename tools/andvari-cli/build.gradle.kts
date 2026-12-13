@@ -61,6 +61,10 @@ tasks.test {
     val installed = layout.buildDirectory.file("install/andvari-cli/bin/andvari-cli")
     jvmArgumentProviders.add(CommandLineArgumentProvider { listOf("-Dandvari.cli.installed=${installed.get().asFile.absolutePath}") })
     environment("JAVA_HOME", javaLauncher.get().metadata.installationPath.asFile.absolutePath)
+    // The folder of the key that seals the CLI's secure store, for the test JVM and every tool it starts as a process of its
+    // own (the installed tool `andvari setup --test` runs inherits it): a folder of the build, never the key folder of the
+    // user who runs the tests.
+    environment("ANDVARI_CLI_KEY_DIR", layout.buildDirectory.dir("tmp/test-key-place").get().asFile.absolutePath)
     testLogging { events("passed", "failed", "skipped"); exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL }
 }
 

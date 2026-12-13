@@ -1,0 +1,11 @@
+CONTACT_LINK_AGAIN_DETAIL	andvari can't confirm {0}'s keys any more. Until you connect again with a new connect link, andvari shares nothing new with them and accepts nothing from them as theirs. Vaults you already share with them stay as they are.
+CONTACT_LINK_AGAIN_CHIP	Needs a new connect link
+CONTACT_NEEDS_NEWER_DETAIL	This contact uses something this version of andvari can't check yet. Update andvari.
+CONTACT_NEEDS_NEWER_CHIP	Update andvari to check
+PICK_LINK_AGAIN	Connect with this person again first: andvari can't confirm their keys any more.
+SHARE_FROM_LINK_AGAIN	{0} wants to share a vault with you. Connect with them again first: andvari can't confirm their keys any more. Then you can accept it.
+SHARE_FROM_LINK_AGAIN_UNNAMED	Someone wants to share a vault with you, but andvari can't confirm their keys any more. Connect again with the person who shared it, then you can accept it.
+SHARE_OLD_FORM	andvari can't open this shared vault: it was shared with you by an early test version of andvari, in a form this version no longer reads. The owner still has everything in it. Ask them to share it with you again.
+SHARE_OLD_FORM_SHORT	Shared in an older form. Ask the owner to share it again.
+HELD_OLD_FORM_NOT_MADE	Your addition to {0} wasn't sent: you made it in an early test version of andvari, in a form this version no longer sends. Nothing in {0} changed, and the person wasn't added. Add them again now to share it with them.
+HELD_OLD_FORM_MAY_BE_MADE	Your addition to {0} wasn't sent: you made it in an early test version of andvari, in a form this version no longer sends. An earlier try may have reached the server, so the person may already be added, but in that older form, which they can't open. If they were added, they'll show in {0}'s members: remove them, then add them again. Its items haven't changed.

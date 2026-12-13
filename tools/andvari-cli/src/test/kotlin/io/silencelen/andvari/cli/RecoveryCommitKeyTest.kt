@@ -25,7 +25,8 @@ import kotlin.test.assertTrue
  * A recovery with the kit whose check is answered with the account this home knows, under its own key, and whose commit
  * is answered with that account under another key (one any holder of the account key can make: a new seed sealed under it,
  * with a genesis that seed signs). The server has taken the commit; the session its answer opens is compared with this
- * home's record of the key and refused: no session, no new kit for that key, the record unchanged, and the sentence says
+ * home's record of the key and refused: no session, the kit written before the commit kept but marked as not confirmed
+ * (with the line that it may be the kit in force), the record unchanged, and the sentence says
  * that the server already took the new password and the earlier kit no longer works. Before, it was taken.
  */
 class RecoveryCommitKeyTest {
@@ -76,7 +77,12 @@ class RecoveryCommitKeyTest {
                 p.answer = emptyMap()
                 assertTrue(committed, "the commit reached the server")
                 assertEquals(1, r.code, r.out + r.err)
-                assertFalse(out.exists(), "no kit written for the other key")
+                // The kit written before the commit is kept (the server took the commit, so it may be in force), owner-only,
+                // and marked as not confirmed on its first line; the run says it may be the kit in force.
+                assertTrue(out.isFile, "the kit written before the commit is kept")
+                assertEquals("rw-------", CliDiskRig.perms(out), "the kept kit is owner-only")
+                assertEquals(KIT_NOT_IN_FORCE_MARK, out.readLines().first(), "the kept kit is marked on its first line")
+                assertTrue(r.err.contains(fill(KIT_MAY_BE_IN_FORCE, out.path)), r.err)
                 assertEquals(known, CliHome(a).deviceState().get(record), "the record of the key is unchanged")
                 assertFalse(r.err.contains("before the server changed anything"), r.err)
                 assertTrue(r.err.contains("[$KEY_RECOVERY_KEY_REFUSED]: " + fill(RECOVERY_KEY_REFUSED_AFTER_COMMIT, s.origin, me)), r.err)

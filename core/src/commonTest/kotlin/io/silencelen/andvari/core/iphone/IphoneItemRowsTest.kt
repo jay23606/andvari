@@ -184,7 +184,7 @@ class IphoneItemRowsTest {
         for (id in listOf(b.login, b.card, b.note)) {
             val l = b.open(id)
             assertTrue(IphoneItemRows.NAME in b.ids(l), "the bed: the page")
-            val shown = texts(b.all(l)) + b.ids(l) + watchedOf(b.m).map { it.second.value.toString() }
+            val shown = texts(b.all(l)) + b.ids(l) + watchedTexts(b.m)
             for (h in hidden) assertTrue(shown.none { it.contains(h) }, "nothing hidden stands: $h")
             b.back(l)
         }
@@ -224,7 +224,7 @@ class IphoneItemRowsTest {
         for (id in listOf(full, bare, fullCard, bareCard)) {
             val l = b.open(id)
             assertTrue(IphoneItemRows.NAME in b.ids(l), "the bed: the page")
-            val shown = texts(b.all(l)) + b.ids(l) + watchedOf(b.m).map { it.second.value.toString() }
+            val shown = texts(b.all(l)) + b.ids(l) + watchedTexts(b.m)
             for (h in hidden) assertTrue(shown.none { it.contains(h) }, "nothing hidden stands: $h")
             ids[id] = b.fieldIds(l)
             b.back(l)
@@ -323,7 +323,7 @@ class IphoneItemRowsTest {
                 many.entries.single { it.id == id }.tap.press(emptyMap())
                 val page = rowsOf()
                 assertTrue(page.any { it.id == IphoneItemRows.NAME }, "the bed: the page of $id, round $round")
-                val shown = texts(page) + page.map { it.id } + watchedOf(m).map { it.second.value.toString() }
+                val shown = texts(page) + page.map { it.id } + watchedTexts(m)
                 for (h in listOf("m4-current-word", "m4-note-body", "4111111111111111", "m4-code-text", "m4-earlier-word")) {
                     assertTrue(shown.none { it.contains(h) }, "nothing hidden stands before a press: $h")
                 }

@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import io.silencelen.andvari.app.AndvariTheme
 import io.silencelen.andvari.app.trust.Placeholder
 import io.silencelen.andvari.app.trust.UiText
+import io.silencelen.andvari.app.trust.nameLines
 import io.silencelen.andvari.core.client.VaultItem
 import io.silencelen.andvari.core.client.autofill.AppFillGate
 
@@ -50,7 +51,10 @@ import io.silencelen.andvari.core.client.autofill.AppFillGate
  *
  * Since the A14 review:
  *  - N2: the app label, the installer label and the login's name and username are one escaped,
- *    bounded line each ([AppFillGate.oneLine]), rendered maxLines = 1 with an ellipsis; the installer
+ *    bounded line each ([AppFillGate.oneLine]), rendered maxLines = 1 with an ellipsis. The app's and the
+ *    installer's labels are the app's own choice and stay on that one line at every text size, so a label
+ *    can never draw a second line that reads like a package; only the login's name and username, the
+ *    vault's own words, take a bounded few lines from the large text sizes ([nameLines]). The installer
  *    line names its PACKAGE and whether it is a system app; the card names the login it would release.
  *  - N6: touches that arrive through another window are dropped (filterTouchesWhenObscured on the
  *    decor view and the compose host), other apps' overlays are hidden on API 31+, and the Fill button
@@ -209,9 +213,9 @@ internal fun ConfirmCard(bake: AppFillBinding.Bake, login: LoginLine, armed: Boo
                     Spacer(Modifier.height(8.dp))
                 }
                 Text("Login", style = MaterialTheme.typography.labelMedium)
-                Text(AppFillGate.oneLine(login.name) ?: "(no name)", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(AppFillGate.oneLine(login.name) ?: "(no name)", style = MaterialTheme.typography.titleMedium, maxLines = nameLines(), overflow = TextOverflow.Ellipsis)
                 AppFillGate.oneLine(login.username)?.let { user ->
-                    Text(user, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(user, style = MaterialTheme.typography.bodyMedium, maxLines = nameLines(), overflow = TextOverflow.Ellipsis)
                 }
                 Spacer(Modifier.height(12.dp))
                 Text("App", style = MaterialTheme.typography.labelMedium)

@@ -255,7 +255,7 @@ class AppApiAccountTest {
         app.script.contactKeyChanges(app.person("Bo"))
         val prompt = app.prompt<AccountPrompt.KeyChanged>()
         assertEquals(
-            "Bo's key is different from the one you connected with before. They may have reinstalled or made a new account. Compare codes to accept the new key.",
+            "Bo's key is different from the one you connected with. That shouldn't happen: someone may be posing as them. Compare codes with them in person or on a call before you accept the new key.",
             prompt.line.english,
         )
         assertEquals(PlainResult.DONE, await { app.contacts.openCompareForNewKey(prompt) })
@@ -433,7 +433,7 @@ class AppApiAccountTest {
     fun anInviteUnderANewKeyOfAContactReplacesNothingByItself() {
         val app = FakeScenes.at(FakeScene.OPENED_KEY_CHANGED)
         val changed = assertIs<OpenedInvite.KeyChanged>(app.account.opened)
-        assertTrue(changed.line.english.startsWith("Bo's key is different from the one you connected with before."))
+        assertTrue(changed.line.english.startsWith("Bo's key is different from the one you connected with. That shouldn't happen:"))
         app.links.acknowledgeKeyChange(changed)
         assertEquals(ConnectResult.DONE, await { app.links.connect(assertIs(app.account.opened)) })
         // Bo is still the one contact, compared under the old key; the new one waits for a matched code.
@@ -672,6 +672,48 @@ class AppApiAccountTest {
         val full = await { app.vaults.saveItemsElsewhere(app.vault("Work"), family.vaultId) }
         assertEquals(VaultActionResult.OUT_OF_SPACE, full)
         assertEquals("This vault's owner is out of space on this server.", full.sentence?.english)
+    }
+
+    /**
+     * The fake's demo vault from a contact who must be connected again names nobody, as the engine's row: no contact to
+     * confirm, no owner, no vault name, no sender name, so every app draws the unnamed line, never the named one.
+     */
+    @Test
+    fun aLinkAgainRowOfTheFakeNeverCarriesALabelOrASenderName() {
+        val app = FakeScenes.at(FakeScene.VAULT_STATES)
+        val row = assertNotNull(app.account.vaults.singleOrNull { it.log == VaultLogState.LINK_AGAIN })
+        // Control: the link-again share comes from Eli; another contact's share, which waits to be confirmed, is named,
+        // so the fake does carry sender names where a row may show one.
+        val confirmNames = app.account.vaults.filter { it.log == VaultLogState.CONFIRM_FIRST }.map { it.sharedBy?.serverName }
+        assertTrue("Dee" in confirmNames, "the bed: $confirmNames")
+        assertNull(row.senderToConfirm)
+        assertNull(row.owner)
+        assertNull(row.name)
+        assertNull(assertIs<PersonName.Unverified>(row.sharedBy).serverName)
+    }
+
+    /**
+     * The contact behind the fake's link-again vault is a link-again contact, as the engine's book stands one: never in
+     * a one-tap prompt or the people list, and no tap makes them current, so their vault keeps waiting.
+     */
+    @Test
+    fun theFakesLinkAgainContactIsNeverPromptedAndNoTapMakesThemCurrent() {
+        val app = FakeScenes.at(FakeScene.VAULT_STATES)
+        val prompted = app.account.prompts.flatMap { p ->
+            when (p) {
+                is AccountPrompt.NewPerson -> listOf(p.userId)
+                is AccountPrompt.PeopleList -> p.people.map { it.userId }
+                else -> emptyList()
+            }
+        }
+        // Control: Dee, made on another device and merely not current here, is prompted.
+        assertTrue(app.contact("Dee").userId in prompted, "the bed: $prompted")
+        val eli = app.contact("Eli")
+        assertFalse(eli.currentHere)
+        assertFalse(eli.userId in prompted, "a link-again contact is never prompted: $prompted")
+        assertEquals(PlainResult.FAILED, await { app.contacts.confirmOnThisDevice(eli) })
+        assertFalse(app.contact("Eli").currentHere)
+        assertEquals(1, app.account.vaults.count { it.log == VaultLogState.LINK_AGAIN }, "the vault keeps waiting")
     }
 
     @Test

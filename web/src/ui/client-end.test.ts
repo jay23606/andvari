@@ -140,7 +140,7 @@ describe("the wiring: every sign-in or session the browser ends by itself goes t
     const count = body.indexOf("await unsentChangeCount(uid)");
     expect(count).toBeGreaterThan(-1);
     expect(body.indexOf("p.store.freezeAsReadOnlyCopy(\"ended\");")).toBeLessThan(count);
-    expect(body).toMatch(/if \(unsent === 0\) \{\s*await signOut\(notice, kind\);/);
+    expect(body).toMatch(/if \(unsent === 0\) \{\s*await signOut\(notice, kind, undefined, true\);/);
     expect(body).toContain("const end = endByClientDecision(clientRef.current, notice, unsent);");
     expect(body).toContain('setPhase({ kind: "unlock", session: end.session, notice: line, endedHere: endedHereSeq.current });');
     expect(body).not.toContain("wipeVaultCache");

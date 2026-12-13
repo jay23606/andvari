@@ -142,7 +142,6 @@ class HybridSealSourceGuardTest {
         "$core/trust/VaultGrant.kt", "$core/crypto/SignedGrant.kt", "$core/crypto/SharedGrant.kt", // grant
         "$core/crypto/Escrow.kt", "tools/recovery-cli/src/main/kotlin/io/silencelen/andvari/recovery/Main.kt", // recovery copy
         "$core/trust/Recovery.kt", // recovery answer
-        "$core/trust/DeviceLink.kt", // device-link outer
     )
 
     @Test

@@ -374,7 +374,7 @@ internal class ContentPorts(
         s.done = null
     }
 
-    fun csvFile(acknowledged: Boolean): ExportFile? {
+    fun csvFile(acknowledged: Boolean, plaintextAcknowledged: Boolean): ExportFile? {
         val s = exporting?.takeIf { it.kind == ExportKind.CSV && !it.busy } ?: return null
         s.done = null
         val whole = whole(orderedItems(s.order()))
@@ -383,6 +383,8 @@ internal class ContentPorts(
             // A CSV has no place to name an item it leaves out: one that does not open stops the file.
             whole.leftOut.isNotEmpty() -> ExportCopy.CSV_ITEM_UNOPENED
             docs.none { it.type == "login" } -> ExportCopy.NOTHING_TO_EXPORT
+            // Every password goes in plain text: nothing is made until the plain-text warning's tick is given.
+            !plaintextAcknowledged -> ExportCopy.CSV_PLAIN_TICK_NEEDED
             s.shownCells.isNotEmpty() && !acknowledged -> ExportCopy.FORMULA_ACK_NEEDED
             else -> null
         }

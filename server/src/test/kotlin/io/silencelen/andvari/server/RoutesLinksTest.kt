@@ -53,7 +53,7 @@ class RoutesLinksTest {
     private suspend fun drive(c: HttpClient, s: Services, e: Me, upTo: String): Pair<String, String> {
         val linkId = b16(); val proof = b32()
         assertEquals(201, c.call(post, "/api/v1/device-links", """{"linkId":"$linkId","expiresAt":${s.clock.now() + 60_000}}""", e.token).status.value)
-        assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/claim", """{"nPub":"${b32()}","name":"$name","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}""").status.value)
+        assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/claim", """{"nPub":"${b32()}","nKem":"${TestKit.nKem}","name":"$name","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}""").status.value)
         if (upTo == "claimed") return linkId to proof
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/nonce", """{"nonceE":"${b32()}","proofHash":"${sha256Hex(proof)}"}""", e.token).status.value)
         if (upTo == "nonce") return linkId to proof
@@ -74,7 +74,7 @@ class RoutesLinksTest {
         Flow.finishSetup(c, s)
         val e = Flow.member(c, s, "e@example.com")
         val none = b16()
-        val claim = """{"nPub":"${b32()}","name":"$name","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}"""
+        val claim = """{"nPub":"${b32()}","nKem":"${TestKit.nKem}","name":"$name","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}"""
         c.expectAll(listOf(
             Expect("61 claim unknown", post, "/api/v1/device-links/$none/claim", null, 404, "link_unknown", claim),
             Expect("63 poll unknown", post, "/api/v1/device-links/$none/poll", null, 404, "link_unknown", """{"proof":"${b32()}"}"""),

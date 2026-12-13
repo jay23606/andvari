@@ -12,6 +12,7 @@ import io.silencelen.andvari.core.client.MemberIdentityMismatchException
 import io.silencelen.andvari.core.client.MemberNotVerifiedException
 import io.silencelen.andvari.core.client.OwnershipClaim
 import io.silencelen.andvari.core.client.OwnershipNotConfirmedException
+import io.silencelen.andvari.core.client.OldGrantLineRemovedException
 import io.silencelen.andvari.core.client.OwnershipTransferAckRequiredException
 import io.silencelen.andvari.core.client.ReauthFailedException
 import io.silencelen.andvari.core.client.ReauthStaleSessionException
@@ -1984,9 +1985,9 @@ open class SessionController(
     }
 
     /**
-     * Add the person looked up (owner) as [role], "writer" or "reader". The vault's key is sealed, with a signed grant, to
-     * the key this device verified for the address typed (core [SyncEngine.addVaultMember], which refuses an add the
-     * pins do not support). Their devices open the vault once they have verified this account too.
+     * Add the person looked up (owner) as [role], "writer" or "reader". The old way of adding (a grant posted on the
+     * member's row) is gone: members are added through the vault's log. So after the same checks as before, this is
+     * refused with [OldGrantLineRemovedException] and nothing is sent.
      */
     @Throws(CancellationException::class)
     suspend fun addNewMember(role: String): ActionResult = action {
@@ -1995,21 +1996,7 @@ open class SessionController(
         if (role !in MEMBER_ROLES) return@action ActionResult.Failed(MembersCopy.BAD_ROLE)
         val view = newMemberView(live, n)
         if (view.step != NewMemberStep.READY) return@action ActionResult.Failed(view.reason ?: MembersCopy.VERIFY_FIRST)
-        val who = view.verified?.email ?: n.email
-        val token = membersScreen.now()
-        busy()
-        try {
-            runBounded(BoundedOps.FLAT_MS) { live.engine.addVaultMember(n.vaultId, n.served.userId, role, n.email) }
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            return@action failure(t, MembersCopy::forAdd)
-        }
-        if (session.get() !== live) return@action ActionResult.NotDone(null)
-        if (newMember === n) newMember = null
-        rereadMembers(live, n.vaultId, token) { rows -> rows + VaultMemberSummary(n.served.userId, who, n.served.displayName, role, n.served.identityPub, clocks.wallMs()) }
-        val after = membersView(live, n.vaultId)
-        update { it.copy(busy = false, members = if (membersScreen.still(token)) after else it.members, notice = MembersCopy.added(who, after?.vaultName, role)) }
-        ActionResult.Ok
+        failure(OldGrantLineRemovedException(n.vaultId), MembersCopy::forAdd)
     }
 
     /** Make a member a writer or a reader (owner). Their devices follow at their next sync. */
@@ -3442,18 +3429,20 @@ open class SessionController(
     }
 
     /**
-     * The CSV for the folder the person chose: exactly the logins the screen counted, once the tick ([acknowledged])
-     * covers the formula cells it listed. The cells are worked out again from what is written: a vault that changed
-     * meanwhile writes nothing, and the screen comes back with the new list. Null when nothing is to be written (the
-     * screen says why). The bytes are plaintext: the caller writes them once, to that folder, and zeroes them.
+     * The CSV for the folder the person chose: exactly the logins the screen counted, once the plain-text warning's tick
+     * ([plaintextAcknowledged]) is given, with or without formula cells, and the formula tick ([acknowledged]) covers the
+     * formula cells it listed. The cells are worked out again from what is written: a vault that changed meanwhile writes
+     * nothing, and the screen comes back with the new list. Null when nothing is to be written (the screen says why). The
+     * bytes are plaintext: the caller writes them once, to that folder, and zeroes them.
      */
-    fun csvFile(acknowledged: Boolean): ExportFile? {
+    fun csvFile(acknowledged: Boolean, plaintextAcknowledged: Boolean): ExportFile? {
         val live = session.get() ?: return null
         val s = exporting?.takeIf { it.kind == ExportKind.CSV && !it.busy } ?: return null
         s.done = null
         val docs = ExportPlanner.orderedItems(live.engine, s.order()).map { it.doc }
         val refusal = when {
             docs.none { it.type == "login" } -> ExportCopy.NOTHING_TO_EXPORT
+            !plaintextAcknowledged -> ExportCopy.CSV_PLAIN_TICK_NEEDED
             s.shownCells.isNotEmpty() && !acknowledged -> ExportCopy.FORMULA_ACK_NEEDED
             else -> null
         }

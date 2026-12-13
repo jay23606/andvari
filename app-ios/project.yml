@@ -79,6 +79,10 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_IDENTITY: "Apple Distribution"
         TARGETED_DEVICE_FAMILY: "1"
+        # iPhone only: never offered on an Apple-silicon Mac or a Vision Pro, where an inactive window does not take the
+        # lock on leaving (the App Store Connect untick is the owner's release-day step).
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
         PROVISIONING_PROFILE_SPECIFIER: "com.andvaripass.app AppStore 2026-12-02"
       # The entitlements are two files kept by hand, one per configuration; they differ only in the App Groups.
       # The application groups are shared with both extensions: the non-secret session state, the quick-unlock key,
@@ -144,6 +148,8 @@ targets:
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         CODE_SIGN_IDENTITY: "Apple Distribution"
         TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
         PROVISIONING_PROFILE_SPECIFIER: "com.andvaripass.app.safari AppStore 2026-12-02"
         # The native handler opens the app's snapshot through the Kotlin core (the same read-only vault as AutoFill),
         # so this target links it, as the base settings say.
@@ -187,6 +193,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.andvaripass.app.autofill
         CODE_SIGN_IDENTITY: "Apple Distribution"
         TARGETED_DEVICE_FAMILY: "1"
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD: NO
         PROVISIONING_PROFILE_SPECIFIER: "com.andvaripass.app.autofill AppStore 2026-12-02"
       # The entitlements are two files kept by hand, one per configuration. A Release build is granted the app's
       # group only; a Debug build also the old group, which leaves the Debug file together with the old screens'

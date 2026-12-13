@@ -273,6 +273,7 @@ through statement); no prefix is added.
 | 0x09 | `assisted-recovery` | `crypto_box_seal` to the request key | the recovery-key signing key | spec 04 §7 |
 | 0x0A | `recovery-veto` | in the clear, posted to the server | the account | spec 04 §7 |
 | 0x0B | `identity-step` | in the clear, served with the account keys | the account | §5.7 |
+| 0x0D | `operator-accept` | in the clear, sent with the handover card | the incoming operator account | §5.8 |
 | others | — | — | — | reserved: `bad_frame` |
 
 Where the table says `crypto_box_seal`, the seal is the hybrid seal of §6.8 (id `0x02`) for the
@@ -335,6 +336,7 @@ link-offer v3:        {"v":3,"purpose":"link-offer","linkId":<b64_16>,"kind":"co
 link-answer v3:       {"v":3,"purpose":"link-answer","linkId":<b64_16>,"offerHash":<hex64>,"to":<uuid>,"toKey":<b64_32>,"toKem":<hex64>,"toPqSig":<pqsig>,"from":<uuid>,"fromKey":<b64_32>,"fromKem":<hex64>,"fromPqSig":<pqsig>,"name":<name>,"nonce":<b64_32>,"issuedAt":<ms>}
 recovery-rotation v3: {"v":3,"purpose":"recovery-rotation","instanceId":<uuid>,"fromFp":<hex64>,"fromKem":<hex64>,"fromPqSig":<pqsig>,"toFp":<hex64>,"issuedAt":<ms>}
 identity-step v3:     {"v":3,"purpose":"identity-step","userId":<uuid>,"identityKey":<b64_32>,"kemKey":<hex64>,"pqSig":<pqsig>,"genesisHash":<hex64>,"issuedAt":<ms>}
+operator-accept v3:   {"v":3,"purpose":"operator-accept","instanceId":<uuid>,"seq":<int>,"prev":<hex64>,"operator":<uuid>,"operatorSignKey":<b64_32>,"issuedAt":<ms>,"expiresAt":<ms>}
 ```
 
 The hash of the ML-KEM key goes into the statement, not the key itself, because the key is 1,184
@@ -417,6 +419,7 @@ also check the acting account (spec 02 §10.3, §5.2, §6.3). The key each helpe
 |---|---|
 | 0x05 genesis | the account's own seed-derived **Ed25519** signing key, compared byte for byte, on every client; the server, which holds no seed, checks the signer against `identityPub` through its X25519 image and stores `signerPub` |
 | 0x0B identity step | the same key as the account's genesis, compared the same way (§5.7) |
+| 0x0D operator acceptance | the Ed25519 key that signed the genesis of the account it names (the stored genesis frame's `signerPub`), compared byte for byte; it must also equal the statement's own `operatorSignKey` and the handover card's (§5.8) |
 | 0x06 link offer | the offer's `fromKey`, once `fromKey`, `fromKem` and `fromPqSig` have passed the link's `F` (`creator_mismatch` otherwise) |
 | 0x07 link answer | the answer's own `fromKey`: proof of possession, which the comparison code authenticates later |
 | 0x08 rotation | the recovery key of the verifier's current fingerprint (its consent, or the card's); a `fromFp` that is not that fingerprint is `fp_mismatch`, checked right after the parse (the fingerprint is inside the statement) and before the signer; then the recovery fingerprint (spec 04 §1) of the signer's X25519 image with `fromKem` and `fromPqSig` must equal `fromFp` (`signer_not_pinned_key`) |
@@ -811,6 +814,34 @@ and card 0 stays as it is. That account takes one step instead:
   strong as Ed25519, exactly as card 0 is (spec 05 R49). People who link with the operator account
   after the step pin its F3 like any other account's.
 
+### 5.8 Accepting the operator role (purpose 0x0D)
+
+A card whose `operator` names another account than the card before it (a **handover**, §5.2) makes that
+account the operator. The account must agree first: the server stores a handover card only together with
+an acceptance the incoming account signed (spec 03 §17.2). Without it, whoever holds the operator key
+could make any member the operator, and that member's phones, web vault and extension would stop serving
+them at once (design §9.1), with their unsent changes held until they install the desktop app or the CLI.
+
+- **The frame.** One 0x0D statement, version 3. It names the position the handover card will take
+  (`instanceId`, `seq` = the stored head's `seq` plus one, `prev` = the stored head's hash), the incoming
+  account (`operator`, its uuid) and the key the card will name for it (`operatorSignKey`, the Ed25519
+  key that signed that account's genesis), with `issuedAt` and `expiresAt`. It is signed by that same
+  Ed25519 key. The incoming account makes it on its own device (the desktop app or the CLI) after it
+  has verified the served chain forward from its pin (§5.2), from that verified head.
+- **Why these fields.** The position makes the acceptance good for one card only: once any card is
+  stored at that `seq`, it can never be used again, so it cannot be replayed later or on another
+  instance. Naming the account and the key binds the acceptance to the card that names them.
+- **Checks on the server**, in this order, each `400 bad_accept`: the parse verdicts (§5.1, purpose
+  0x0D); `v == 3` and the template rules: `expiresAt > issuedAt` and `expiresAt - issuedAt <= 604800000`
+  (7 days); the signer is byte-equal to the statement's `operatorSignKey`, to the card's
+  `operatorSignKey`, and to the `signerPub` of the stored genesis of the account `operator` names;
+  the signature; then `instanceId` equals the instance's, `seq` and `prev` equal the card's,
+  `operator` equals the card's; and `issuedAt <= now + 300000` (five minutes of clock skew) and `now < expiresAt` by the server's clock.
+- **Not served.** The server keeps the acceptance with the card it was stored with and does not serve
+  it in 1.0.0. Clients do not check acceptances: a server working with whoever holds the operator key
+  can still serve a handover card without one (spec 05 R30).
+- Vectors: `spec/test-vectors/next/operator-accept.json`.
+
 ## 6. Vault keys — everything is a vault
 
 - Every item lives in exactly one vault; every vault `vaultId` has a random 32-byte Vault Key `VK`.
@@ -890,7 +921,8 @@ So only the vault's owner can grant, and no device can be pushed onto a differen
 committed at genesis. Whether a device then **adopts** the key is spec 02 §10.4 (the accept prompt,
 contacts current on the device, the account's vault records). A device that adopted a key from a
 grant posts its self-wrap (§6.1), after which the account's other devices adopt through the wrap.
-Vectors: `spec/test-vectors/sharedgrant-v2.json`.
+Vectors: `spec/test-vectors/next/sharedgrant-hybrid.json` (the `0x01` form's rows of
+`next/sharedgrant-v2.json` are in it as `old`, each refused as `old_seal`).
 
 ### 6.4 Key sources, in short
 
@@ -964,15 +996,16 @@ Every blob sealed to a public key is `id ‖ seal`, with a one-byte algorithm id
 
 | id | seal |
 |---|---|
-| `0x01` | `crypto_box_seal` (X25519, XSalsa20-Poly1305): the form before the hybrid seal; no longer written for the purposes below |
-| `0x02` | the hybrid seal, X25519 + ML-KEM-768 (§6.8): written and opened for every purpose below |
+| `0x01` | `crypto_box_seal` (X25519, XSalsa20-Poly1305): the form before the hybrid seal; no longer written or opened for grants, and still written and opened for the recovery copy and the device link's `outer` (§6.8, "Not kept yet") |
+| `0x02` | the hybrid seal, X25519 + ML-KEM-768 (§6.8): grants are sealed and opened only in it, under purpose `grant`; the other purposes below refuse it until each moves to it |
 | any other | unassigned |
 
 This covers grants (§6.3 and the account's older grant forms), the recovery copy (spec 04 §3) and the
 device link's `outer` (spec 03 §16). A reader reads the id first, before any key is used, and opens
-only an id it knows. **For these purposes a reader opens only `0x02`**: a `0x01` blob is refused as
+only an id it knows. **For grants a reader opens only `0x02`**: a `0x01` grant is refused as
 **`old_seal`** and kept as found, never opened, because opening it would let whoever can break X25519
-alone choose the weaker form for a key the account expects under both. Any other id, an empty blob,
+alone choose the weaker form for a key the account expects under both. The recovery copy and the
+device link's `outer` are opened only as `0x01` until each moves to the hybrid seal. Any other id, an empty blob,
 and a seal written without the id are refused with
 the named state **`needs_newer_andvari`**: the data is a form a newer andvari wrote, never `unopenable`
 and never a crash. Such a blob is never retried under another id and never opened as a bare seal; a
@@ -1073,7 +1106,8 @@ frame so that the other side can pin it (spec 03 §15.1).
 symmetric envelopes (§6.7, last paragraph). They are either symmetric, which ML-KEM does not
 strengthen, or sealed and opened on one device, which leaves nothing on the wire to collect.
 
-**Not kept yet.** No engine writes or opens `0x02` yet; until each one does, it refuses `0x02` as
+**Not kept yet.** Grants (purpose `0x01`, §6.3) are written and opened as `0x02`. For the other
+purposes no engine writes or opens `0x02` yet; until each one does, it refuses `0x02` as
 `needs_newer_andvari`, as §6.7 says of an id it does not know.
 
 ### 6.9 Sizes with the hybrid seal, and the server limits that change
@@ -1092,7 +1126,10 @@ Every blob below grows by 1,088 bytes (`ct`), plus 1,184 bytes where a full ML-K
 Each new cap keeps the room the old one had and adds exactly what the new form needs.
 
 **Server limits that change** (server code, under the freeze lift for this work; none of them is a
-database column, and this specification changes none of the code):
+database column, and this specification changes none of the code). One new database table comes with
+them, and no new column: `device_link_kems(linkId, nKem)` keeps a claimed device link's `nKem` (spec 03
+section 16.4) until the link ends, a table of its own so that the server one version back still takes the
+database (spec 02 section 5.1):
 
 1. the grant side data cap (spec 03 §10.2) and the grant route's own check;
 2. the link offer and answer cap at create, answer and register (spec 03 §14.3, §15.2, §15.4);

@@ -30,7 +30,7 @@ class AccountCommandsTest {
             val w = CliWorld(s)
             val me = w.account("me@example.org")
             w.run(me, "item", "put", "personal", stdin = CliRun.lines("""{"type":"login","name":"GitHub","login":{"username":"me","password":"pw"}}""")).ok()
-            val saved = SavedSessions(CliHome(me).secureState())
+            val saved = SavedSessions(CliRun.home(me).secureState())
             fun token() = assertNotNull(saved.accessToken(s.origin, "me@example.org"), "a saved session")
 
             // The new password is never an argument; a weak one is refused before anything is sent.

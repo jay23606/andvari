@@ -91,6 +91,20 @@ object HybridSeal {
     }
 
     /**
+     * A fresh ML-KEM-768 pair for a recipient that keeps it only for one exchange (a new device's link): made from a
+     * 64-byte seed drawn from the platform's random source, the seed wiped when this returns or throws. The pair's
+     * private half is the caller's to zero. Keys are made here, in core crypto, so no other code calls the key maker.
+     */
+    fun freshRecipientPair(crypto: CryptoProvider): KeyPairBytes {
+        val seed = crypto.randomBytes(MlKem768.SEED_BYTES)
+        try {
+            return MlKem768.keypairFromSeed(crypto, seed)
+        } finally {
+            seed.fill(0)
+        }
+    }
+
+    /**
      * For the vectors only: [seal] with the ephemeral X25519 secret [ephPriv] and the ML-KEM message [m] given. A pair
      * used twice gives the same key and nonce twice, so no product code calls this. Every check of [seal] is made, and
      * [ephPriv] and [m] are wiped when it returns or throws.

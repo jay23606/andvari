@@ -774,7 +774,8 @@ export class ApiClient {
 
   /**
    * The one `fetch` of the web client: refused before it leaves, and its answer dropped, while traffic is stopped. It
-   * follows no redirect: a redirect is an answer that is not the server's ({@link RedirectRefusedError}).
+   * follows no redirect: a redirect is an answer that is not the server's ({@link RedirectRefusedError}). It asks the
+   * browser to keep no copy of the answer (`cache: "no-store"`, after the caller's options, so no caller can undo it).
    */
   private async send(url: string, init: RequestInit, behind: string | null = null): Promise<Response> {
     // The limit of this request (when the client set one) learns when it leaves and when its answer's head came.
@@ -791,7 +792,7 @@ export class ApiClient {
     if (init.signal instanceof AbortSignal && !init.signal.aborted) this.handed.add(init.signal);
     const credentialed = carriesCredential(url, init);
     this.assertTrafficAllowed(credentialed, false);
-    const resp = await fetch(url, { ...init, redirect: "manual" });
+    const resp = await fetch(url, { ...init, cache: "no-store", redirect: "manual" });
     this.assertTrafficAllowed(credentialed, true); // §4.4: nothing from a forked origin is accepted, an answer already on its way included
     refuseOverStoppedCopy(this, sent, true); // an answer on its way when the copy stopped is dropped unread
     watch?.progressed();

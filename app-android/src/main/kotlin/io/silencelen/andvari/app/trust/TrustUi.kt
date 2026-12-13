@@ -88,6 +88,18 @@ internal fun addressBreaks(text: String): String = WEB_ADDRESS.replace(text) { m
 }
 
 /**
+ * [packageName] (an app's package, such as com.example.bank) with the same break opportunity before each of its dots
+ * as [addressBreaks] gives a web address, so a package too long for its line breaks between its own parts, never inside
+ * one. Only what is drawn changes: what is read aloud stays the package as it is.
+ */
+internal fun packageBreaks(packageName: String): String = buildString(packageName.length + 8) {
+    packageName.forEachIndexed { i, ch ->
+        if (ch == '.' && i > 0) append(ZERO_WIDTH_SPACE)
+        append(ch)
+    }
+}
+
+/**
  * A row of buttons that wraps onto the next line when they do not fit, instead of squeezing the last ones until their
  * words stand one letter a line and push the rest of the screen out of sight (the vault's own
  * home screen showed no items on a small phone).
@@ -120,6 +132,19 @@ internal fun Quiet(text: UiText) = Say(text, Modifier.padding(vertical = 4.dp), 
 internal fun largeFont(): Boolean = LocalDensity.current.fontScale >= LARGE_FONT_SCALE
 
 internal const val LARGE_FONT_SCALE = 1.5f
+
+/**
+ * The lines a name or a label that is one line at the ordinary text sizes may take at [fontScale]: one, and from the
+ * large sizes (1.5 and up) [LARGE_FONT_NAME_LINES], so it wraps instead of being cut to its first words. Still bounded,
+ * and still ending in an ellipsis past that.
+ */
+internal fun nameLines(fontScale: Float): Int = if (fontScale >= LARGE_FONT_SCALE) LARGE_FONT_NAME_LINES else 1
+
+/** [nameLines] at the text size on show. */
+@Composable
+internal fun nameLines(): Int = nameLines(LocalDensity.current.fontScale)
+
+internal const val LARGE_FONT_NAME_LINES = 3
 
 /**
  * A password step's title, which names the account, the server and its address (§4.4), once: the server is not named

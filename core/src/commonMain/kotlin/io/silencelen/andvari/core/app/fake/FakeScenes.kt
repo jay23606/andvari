@@ -508,6 +508,15 @@ private class Stage(val app: FakeAppApi) {
                 // A stranger shares a vault, and so does someone another device of the account connected with.
                 script.strangerSharesVault("Mallory")
                 script.otherDeviceAddsContact("Dee", "iPad")?.let { script.contactSharesVault(it, "Trips") }
+                // Eli, a contact whose keys this device can no longer confirm (a link-again contact: no prompt, no tap
+                // makes them current), shares one that waits as LINK_AGAIN: its row names nobody, as the engine's, so
+                // the demo shows the unnamed line.
+                script.otherDeviceAddsContact("Eli", "iPad")?.let { script.linkAgainContactSharesVault(it, "Notes") }
+                // Gus, a contact whose record names something this build can't check yet, shares one that waits as
+                // NEEDS_NEWER: no contact to confirm, no name.
+                script.otherDeviceAddsContact("Gus", "iPad")?.let { script.needsNewerContactSharesVault(it, "Recipes") }
+                // A vault shared in the older form (OLD_SEAL): it can't be opened here until its owner shares it again.
+                script.oldFormVaultShared("Archive")
             }
             FakeScene.PROMPTS -> {
                 val me = signedInFamily()

@@ -85,6 +85,10 @@ sealed class UiText {
             if (result === io.silencelen.andvari.core.app.VaultActionResult.SENT_PENDING) return approvedLine("VAULT_CHANGE_WAITING.body", 0)
             // An accept saved whose vault waits for its read: no trouble and nothing to try again.
             if (result === io.silencelen.andvari.core.app.VaultActionResult.ACCEPT_WAITS) return ph(Placeholder.INCOMING_ACCEPT_WAITS)
+            // A contact whose keys can no longer be confirmed: the approved line that says to connect again.
+            if (result === io.silencelen.andvari.core.app.VaultActionResult.LINK_AGAIN) return Plain(io.silencelen.andvari.core.client.link.ContactWords.PICK_LINK_AGAIN)
+            // A contact whose record names a key this build cannot check: the approved line that says to update first.
+            if (result === io.silencelen.andvari.core.app.VaultActionResult.NEEDS_NEWER) return Plain(io.silencelen.andvari.core.client.link.ContactWords.PICK_NEEDS_NEWER)
             // A match the account could not record, and a move followed to an address that did not check out: each has
             // its own approved line.
             if (result === io.silencelen.andvari.core.app.ComparisonResult.NOT_SAVED) return ph(Placeholder.COMPARE_MATCHED_NOT_SAVED)
@@ -322,7 +326,7 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     TRASH_PURGE("delete forever", words = "Delete forever"),
     TRASH_PURGE_CONFIRM("delete forever, now", words = "Delete it forever now"),
     HISTORY("earlier versions", words = "Earlier versions"),
-    RECENTLY_REMOVED("recently removed", words = "No longer shared with you"),
+    RECENTLY_REMOVED("recently removed", words = "Recently removed"),
     COPYING("copying items", words = "Copying {0} of {1}…"),
     HELD_ITEM_COUNT("items", words = "Items: {0}"),
     HELD_COPY_TO_PERSONAL("copy its items to your personal vault", words = "Copy its items to your personal vault"),
@@ -1037,6 +1041,16 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     OP_ANSWER_TOO_LONG("this answer is longer than an answer for this request's address: something was added to it or it is damaged, or it was made for another address; nothing was sent", words = "This answer is longer than an answer for this request's address: something was added to it, it's damaged, or it was made for another address. Nothing was sent."),
     OP_CARD("this server's identity card", words = "This server's identity card"),
     OP_HANDOVER_CLI("handing this server over to another operator is done with the command-line tool (andvari-cli operator), not here", words = "To hand this server over to another operator, use andvari-cli operator. It can't be done here."),
+    // The incoming side of a hand-over: the account that is to become the operator makes its acceptance here.
+    OP_ACCEPT_TITLE("the section where this account accepts becoming the operator", words = "Accept becoming this server's operator"),
+    OP_ACCEPT_BEFORE("what becoming the operator account means, before the step: {0} the name, {1} the address", words = "Once the current operator signs the next card, this account becomes the operator account of {0} ({1}). It can then be used only in the andvari desktop app or andvari-cli, and your phones, the web vault and the browser extension stop working with it."),
+    OP_ACCEPT_RECOVERY_FIRST("this account's recovery must be its own alone before the card is signed", words = "Before they sign it, make sure this account's recovery is set to Only me: the server refuses to hand over to an account with operator recovery on."),
+    OP_ACCEPT_MAKE("make the acceptance", words = "Make my acceptance"),
+    OP_ACCEPT_MADE("the acceptance made: {0} the card it is for, {1} until when it is good", words = "This is your acceptance for card {0}. It's good until {1}, and only for that card. It holds no secret: copy it and give it to the current operator."),
+    OP_ACCEPT_COPY("copy the acceptance", words = "Copy acceptance"),
+    OP_ACCEPT_ALREADY("this account is the operator already; nothing was made", words = "This account is already this server's operator."),
+    OP_ACCEPT_NONE_MADE("after the card's own line: no acceptance was made", words = "No acceptance was made."),
+    OP_ACCEPT_OWNS_SHARED("on a public server, this account owns shared vaults; nothing was made", words = "This account owns shared vaults, and the operator of a public server can't. Give each one to another member or delete it first."),
     OP_CARD_CHANGE("change the name, the address or the recovery key", words = "Change the name, the address or the recovery key"),
     OP_CARD_NAME("the server's name", words = "The server's name"),
     OP_CARD_NAME_EMPTY("the name is empty; nothing was signed", words = "The name is empty. Nothing was changed."),
@@ -1047,7 +1061,7 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     OP_RECOVERY_KEY("the recovery key for operator recovery", words = "The recovery key for operator recovery"),
     OP_RECOVERY_FP("the new recovery key's fingerprint (64 hex, from recovery-cli)", words = "The new recovery key's fingerprint, from recovery-cli (64 characters, 0–9 and a–f)"),
     OP_ROTATION_STATEMENT("the rotation statement recovery-cli rotate made with the old key (empty: none)", words = "The rotation statement recovery-cli rotate made with the old key (leave empty if you have none)"),
-    OP_ROTATION_UNSIGNED("without a rotation statement the change is unsigned: everyone who chose operator recovery is asked whether to keep it, with turning it off as the default", words = "Without a rotation statement, the change isn't vouched for by the old key: everyone who chose operator recovery is asked whether to keep it, with turning it off as the default."),
+    OP_ROTATION_UNSIGNED("without a rotation statement the old key doesn't vouch for the new one, so andvari sets it only when the server offers no operator recovery: stop offering it first; everyone who chose operator recovery before is then asked whether to keep it, with turning it off as the default", words = "Without a rotation statement, the old key doesn't vouch for the new one, so andvari sets it only when the server offers no operator recovery: stop offering it first. Everyone who chose operator recovery before is then asked whether to keep it, with turning it off as the default."),
     OP_RECOVERY_SET("sign a card for (server) with a new recovery key", words = "Use this recovery key for {0}"),
     OP_RECOVERY_REMOVE("stop offering operator recovery on (server)", words = "Stop offering operator recovery on {0}"),
     OP_FINGERPRINT_SHAPE("a fingerprint is 64 hex characters; nothing was signed", words = "A fingerprint is 64 characters, 0–9 and a–f. Nothing was changed."),

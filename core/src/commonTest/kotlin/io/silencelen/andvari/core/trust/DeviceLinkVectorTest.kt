@@ -3,24 +3,40 @@ package io.silencelen.andvari.core.trust
 import io.silencelen.andvari.core.crypto.Ad
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Hkdf
-import io.silencelen.andvari.core.crypto.Sealed
+import io.silencelen.andvari.core.crypto.HybridSealTestSeam
+import io.silencelen.andvari.core.crypto.MlKem768
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.crypto.withId01
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.test.fail
+import io.silencelen.andvari.core.client.devicelink.HybridLinkAddendumSeam as A
+import io.silencelen.andvari.core.client.devicelink.HybridLinkTestSeam as S
 
 /**
  * Device linking (design 2026-11-15 §8, derivations of §2.3, verdicts and order of §2.4's "Device
  * link" row), graded off `devicelink.json` from the independent oracle: the derivations, the URL, the
  * commitment, the code, the three MACs, E's check of the claim, N's checks of `outer` before the
  * password, and N's checks after the pickup.
+ *
+ * With the hybrid seal (spec 01 sections 6.7 to 6.9, spec 03 sections 16.1 and 16.4) the claim carries the new device's
+ * ML-KEM key nKem, and the claim MAC and the comparison code cover nKemHash = hexLower(SHA-256(raw nKem)), right after
+ * nPub. The file's claim, MAC and code rows are written again with nKem: there is one truth per form, and the form before
+ * nKem lives in history only. Field names the file gains are read through the test seam ([A]).
+ *
+ * The file's `outer` rows are bare seals of the form before the hybrid seal. Served as that form (0x01 in front), every one
+ * whose approveMac is right is `old_seal`, decided by the id with no key of the new device used; one whose MAC is wrong is
+ * `bad_mac`, decided before the id. Their own verdicts are what a reader of the old form concluded: they still name which
+ * rows are MAC refusals, and the decoder alone still agrees with them on the sealed text.
  *
  * The post-pickup rows are a flow: the genesis is verified when the device unlocks, before the bundle
  * is touched, so its verdicts come first ([AccountGenesis.verify]); then [DeviceLink.openBundle]
@@ -29,17 +45,49 @@ import kotlin.test.assertTrue
  */
 class DeviceLinkVectorTest {
     private val crypto = createCryptoProvider()
+    private val spy = HybridSealTestSeam.Spy(crypto)
     private val v = vector("devicelink.json")
     private val account = v.o("account")
     private val link = v.o("link")
     private val newDevice = v.o("newDevice")
     private val keys = DeviceLink.deriveKeys(crypto, link.b64("secretB64"))
 
+    /** The new device's ML-KEM pair, from the file's seed on the product's own key generation. */
+    private val kem by lazy { MlKem768.keypairFromSeed(crypto, newDevice.b64(A.NEW_DEVICE_KEM_SEED)) }
+
     private fun keysOf(row: JsonObject) = DeviceLinkKeys(row.s("linkId"), row.b64("macKeyB64"))
 
+    private fun hexSha256(b: ByteArray): String = Bytes.toHexLower(crypto.sha256(b))
+
+    private val claimKeys = setOf("nPub", S.CLAIM_KEM_FIELD, "name", "platform", "commitN", "mac")
+
+    /** Whether a claim object names no nKem: the member absent or null, as a claim made before the hybrid seal. */
+    private fun noKem(o: JsonObject): Boolean = o[S.CLAIM_KEM_FIELD] == null || o[S.CLAIM_KEM_FIELD] is JsonNull
+
     private fun claimOf(o: JsonObject): DeviceClaim {
-        assertExpectGraded(o, setOf("nPub", "name", "platform", "commitN", "mac"), "a claim")
-        return DeviceClaim(o.s("nPub"), o.s("name"), o.s("platform"), o.s("commitN"), o.s("mac"))
+        // A claim of a build before the hybrid seal has no nKem; every other member is there in every row.
+        assertExpectGraded(o, if (o.containsKey(S.CLAIM_KEM_FIELD)) claimKeys else claimKeys - S.CLAIM_KEM_FIELD, "a claim")
+        return S.claim(o.s("nPub"), o.sOrNull(S.CLAIM_KEM_FIELD), o.s("name"), o.s("platform"), o.s("commitN"), o.s("mac"))
+    }
+
+    /**
+     * Every nKem the file holds as a key, by its nKemHash: the new device's, and each claim's whose text is canonical base64url
+     * of 1,184 bytes (another device's key in a swapped claim among them). A MAC or code row names the key it covers by its
+     * hash; the product is given the key itself.
+     */
+    private val kemByHash: Map<String, ByteArray> by lazy {
+        val texts = ArrayList<String>()
+        texts += newDevice.s(A.NEW_DEVICE_KEM)
+        for (r in v.rows("claim")) r.o("claim").sOrNull(S.CLAIM_KEM_FIELD)?.let { texts += it }
+        for (r in v.rows("claimChanged")) for (side in listOf("fixed", "later")) r.o(side).sOrNull(S.CLAIM_KEM_FIELD)?.let { texts += it }
+        texts.mapNotNull { Bytes.fromB64Canonical(it)?.takeIf { b -> b.size == 1_184 } }.associateBy { hexSha256(it) }
+    }
+
+    private fun kemOf(r: JsonObject, label: String): ByteArray {
+        val hash = r.s(A.KEM_HASH)
+        val key = kemByHash[hash] ?: fail("$label: the row names an nKem ($hash) the file holds no key for")
+        assertEquals(hash, hexSha256(key), label)
+        return key
     }
 
     /**
@@ -60,6 +108,12 @@ class DeviceLinkVectorTest {
         assertEquals(r.s(macKey), Bytes.toB64(crypto.hmacSha256(r.b64("macKeyB64"), r.s("inputUtf8").encodeToByteArray())), r.s("why"))
     }
 
+    /** The spec's six digits of a digest: the first four bytes as an unsigned big-endian number, modulo 10^6. */
+    private fun sixDigits(d: ByteArray): String {
+        val u32 = ((d[0].toLong() and 0xFF) shl 24) or ((d[1].toLong() and 0xFF) shl 16) or ((d[2].toLong() and 0xFF) shl 8) or (d[3].toLong() and 0xFF)
+        return (u32 % 1_000_000).toString().padStart(6, '0')
+    }
+
     // ---- §2.3, §8.1 --------------------------------------------------------------------------------
 
     @Test
@@ -71,6 +125,47 @@ class DeviceLinkVectorTest {
         assertSections(v.o("url"), "compose", "parse")
         assertSections(v.o("macs"), "claim", "pickup", "approve")
         assertSections(v.o("imports"), "keyHash", "currency")
+    }
+
+    @Test
+    fun theNewDevicesMlKemKeyIsWhatItsSeedGives_andTheRowsNameIt() {
+        assertContentEquals(newDevice.b64(A.NEW_DEVICE_KEM), kem.publicKey, "nKem from its seed, on the product's key generation")
+        assertEquals(1_184, kem.publicKey.size)
+        val nKemHash = hexSha256(kem.publicKey)
+        val valid = v.rows("claim").first { it.s("name") == "valid" }.o("claim")
+        assertEquals(newDevice.s(A.NEW_DEVICE_KEM), valid.s(S.CLAIM_KEM_FIELD), "the valid claim carries the new device's nKem")
+        assertEquals(nKemHash, v.rows("code").first().s(A.KEM_HASH), "the first code row covers the new device's nKem")
+        assertEquals(nKemHash, v.o("macs").rows("claim").first().s(A.KEM_HASH), "the first claim MAC row covers the new device's nKem")
+    }
+
+    @Test
+    fun theRegeneratedRowsBindNKem() {
+        // The code: a row with every input of the first one but another nKem, and other digits.
+        val codes = v.rows("code")
+        val first = codes.first()
+        val inputs = listOf("linkId", "nPubB64", "nonceNB64", "nonceEB64")
+        val otherKem = codes.filter { r -> inputs.all { r.s(it) == first.s(it) } && r.s(A.KEM_HASH) != first.s(A.KEM_HASH) }
+        assertTrue(otherKem.isNotEmpty(), "a code row that differs from the first only in nKem")
+        for (r in otherKem) assertNotEquals(first.s("code"), r.s("code"), "${r.s("why")}: another nKem gives another code")
+        // The claim MAC: the valid claim with only nKem swapped (to another sound key) and the MAC kept is bad_mac.
+        val claims = v.rows("claim")
+        val valid = claims.first { it.s("name") == "valid" }.o("claim")
+        val swapped = claims.filter { r ->
+            val c = r.o("claim")
+            val k = c.sOrNull(S.CLAIM_KEM_FIELD)
+            k != null && k != valid.s(S.CLAIM_KEM_FIELD) && Bytes.fromB64Canonical(k)?.size == 1_184 &&
+                (claimKeys - S.CLAIM_KEM_FIELD).all { f -> c.s(f) == valid.s(f) }
+        }
+        assertTrue(swapped.isNotEmpty(), "a claim row with only nKem swapped and the MAC kept")
+        for (r in swapped) assertEquals("bad_mac", r.o("expect").s("verdict"), r.s("name"))
+        // The fixed claim: a later claim that differs only in nKem is claim_changed.
+        val changed = v.rows("claimChanged").filter { r ->
+            val a = r.o("fixed")
+            val b = r.o("later")
+            a.sOrNull(S.CLAIM_KEM_FIELD) != b.sOrNull(S.CLAIM_KEM_FIELD) && (claimKeys - S.CLAIM_KEM_FIELD).all { f -> a.s(f) == b.s(f) }
+        }
+        assertTrue(changed.isNotEmpty(), "a claimChanged row whose later claim differs only in nKem")
+        for (r in changed) assertEquals("claim_changed", r.o("expect").s("verdict"), r.s("why"))
     }
 
     @Test
@@ -138,10 +233,17 @@ class DeviceLinkVectorTest {
     @Test
     fun code_andTheTypedDigits() {
         gradeEvery("devicelink.code", v.rows("code")) { r ->
-            keysGraded(r, "code", setOf("why", "linkId", "nPubB64", "nonceNB64", "nonceEB64", "code", "digestHex", "inputUtf8"))
-            val code = ComparisonCode.deviceLink(crypto, r.s("linkId"), r.b64("nPubB64"), r.b64("nonceNB64"), r.b64("nonceEB64"))
-            assertEquals(r.s("code"), code, r.s("why"))
-            assertEquals(r.s("digestHex"), Bytes.toHexLower(crypto.sha256(r.s("inputUtf8").encodeToByteArray())), r.s("why"))
+            keysGraded(r, "code", setOf("why", "linkId", "nPubB64", A.KEM_HASH, "nonceNB64", "nonceEB64", "code", "digestHex", "inputUtf8"))
+            val why = r.s("why")
+            val code = S.code(crypto, r.s("linkId"), r.b64("nPubB64"), kemOf(r, why), r.b64("nonceNB64"), r.b64("nonceEB64"))
+            assertEquals(r.s("code"), code, why)
+            assertEquals(r.s("digestHex"), Bytes.toHexLower(crypto.sha256(r.s("inputUtf8").encodeToByteArray())), why)
+            // The exact construction (spec 03 section 16.1): nKemHash between nPub and the nonces.
+            assertEquals(
+                listOf("andvari/v2|device-link|code", r.s("linkId"), r.s("nPubB64"), r.s(A.KEM_HASH), r.s("nonceNB64"), r.s("nonceEB64")).joinToString("|"),
+                r.s("inputUtf8"), why,
+            )
+            assertEquals(r.s("code"), sixDigits(crypto.sha256(r.s("inputUtf8").encodeToByteArray())), why)
         }
         gradeEvery("devicelink.typedCode", v.rows("typedCode")) { r ->
             keysGraded(r, "typedCode", setOf("why", "typed", "code"), verdictOnly)
@@ -154,9 +256,16 @@ class DeviceLinkVectorTest {
     fun macs_claimPickupAndApprove() {
         val macs = v.o("macs")
         gradeEvery("devicelink.macs.claim", macs.rows("claim")) { r ->
-            keysGraded(r, "macs.claim", setOf("why", "linkId", "macKeyB64", "nPub", "name", "platform", "commitN", "mac", "inputUtf8"))
-            assertEquals(r.s("mac"), DeviceLink.claimMac(crypto, keysOf(r), r.s("nPub"), r.s("name"), r.s("platform"), r.s("commitN")), r.s("why"))
+            keysGraded(r, "macs.claim", setOf("why", "linkId", "macKeyB64", "nPub", A.KEM_HASH, "name", "platform", "commitN", "mac", "inputUtf8"))
+            val why = r.s("why")
+            val nKem = Bytes.toB64(kemOf(r, why))
+            assertEquals(r.s("mac"), S.claimMac(crypto, keysOf(r), r.s("nPub"), nKem, r.s("name"), r.s("platform"), r.s("commitN")), why)
             assertMacInput(r, "mac")
+            // The exact construction (spec 03 section 16.1): nKemHash right after nPub.
+            assertEquals(
+                listOf("andvari/v2|device-link|claim", r.s("linkId"), r.s("nPub"), r.s(A.KEM_HASH), r.s("name"), r.s("platform"), r.s("commitN")).joinToString("|"),
+                r.s("inputUtf8"), why,
+            )
         }
         gradeEvery("devicelink.macs.pickup", macs.rows("pickup")) { r ->
             keysGraded(r, "macs.pickup", setOf("why", "linkId", "macKeyB64", "nPub", "proof", "proofHash", "inputUtf8"))
@@ -181,12 +290,16 @@ class DeviceLinkVectorTest {
             keysGraded(r, "claim", setOf("why", "name", "claim"), verdictOnly)
             val name = r.s("name")
             val claim = claimOf(r.o("claim"))
+            // A claim with no nKem is refused by the shared check as outside its type, before any MAC.
+            if (noKem(r.o("claim"))) assertEquals("bad_claim", r.o("expect").s("verdict"), "$name: a claim without nKem")
             when (val result = DeviceLink.verifyClaim(crypto, keys, claim)) {
                 is Checked.Refused -> assertEquals(r.o("expect").s("verdict"), result.verdict.code, name)
                 is Checked.Ok -> {
                     assertEquals(r.o("expect").s("verdict"), "ok", name)
                     assertContentEquals(Bytes.fromB64(claim.nPub), result.value.nPub, name)
                     assertEquals(claim.name, TrustGrammar.encodeName(result.value.deviceName), name)
+                    // The verified claim names exactly the key the row's claim carries.
+                    assertContentEquals(Bytes.fromB64Canonical(r.o("claim").s(S.CLAIM_KEM_FIELD)), S.verifiedKem(crypto, keys, claim), name)
                 }
             }
         }
@@ -209,6 +322,13 @@ class DeviceLinkVectorTest {
 
     // ---- §8.2 step 7: N's checks before the password -----------------------------------------------
 
+    private fun assertNoKeyUsed(what: String) {
+        assertEquals(0, spy.sealOpens, "$what: nothing opened as a bare seal")
+        assertEquals(0, spy.engineDecaps, "$what: nothing decapsulated")
+        assertEquals(0, spy.aeadDecrypts, "$what: no AEAD tried")
+        assertEquals(0, spy.x25519Calls, "$what: the X25519 key was not used")
+    }
+
     @Test
     fun outer_everyRowGetsItsExactVerdict() {
         val rows = v.rows("outer")
@@ -224,35 +344,41 @@ class DeviceLinkVectorTest {
                 r, "outer", setOf("why", "name", "outerB64", "approveMac", "pinnedOrigin", "plaintextUtf8"),
                 if (expected == "ok") setOf("verdict", "outer") else verdictOnly,
             )
-            // The rows' `outer` blobs are bare seals, written before the algorithm id (spec 01 §6.7), and approveMac covers
-            // the sealed bytes as they are sent. Each row is graded on its seal with 0x01 in front; a row whose MAC is the
-            // genuine one over its bare bytes gets the genuine MAC over those bytes, a row whose MAC is wrong keeps it.
+            // The rows' `outer` blobs are bare seals of the form before the hybrid seal, written before the algorithm id (spec 01
+            // §6.7), and approveMac covers the sealed bytes as they are sent. Each row is served as that form, 0x01 in front of its
+            // seal: a row whose MAC is the genuine one over its bare bytes gets the genuine MAC over those bytes and is old_seal,
+            // no key used; a row whose MAC is wrong keeps it and is bad_mac, before the id is read.
             val bare = r.b64("outerB64")
             val genuineMac = r.s("approveMac") == DeviceLink.approveMac(crypto, keys, bare)
-            val today = withId01(bare)
-            val result = DeviceLink.openOuter(
-                crypto, keys, nPub, nSec, today, if (genuineMac) DeviceLink.approveMac(crypto, keys, today) else r.s("approveMac"), r.s("pinnedOrigin"),
+            assertEquals(expected != "bad_mac", genuineMac, "$name: the file's MAC refusals are exactly the rows whose MAC is wrong")
+            val old = withId01(bare)
+            spy.reset()
+            val got = S.openOuter(
+                spy, keys, nPub, nSec, kem.publicKey, kem.privateKey, old,
+                if (genuineMac) DeviceLink.approveMac(crypto, keys, old) else r.s("approveMac"), r.s("pinnedOrigin"),
             )
-            // As they are, the bare bytes under their genuine MAC are a form that needs a newer andvari; one that happens to
-            // start with 0x01 is read as that id, and the rest of it is no seal.
+            val want = if (genuineMac) S.OLD_SEAL else "bad_mac"
+            if (got.code != want) differ += "$name: expected $want, was ${got.code}"
+            assertNull(got.outer, "$name: nothing read from an old-form outer")
+            assertNoKeyUsed(name)
+            // As they are, the bare bytes under their genuine MAC are read by their first byte: 0x01 is the old form, 0x02 the
+            // hybrid seal (and these bytes are no hybrid seal), any other a form that needs a newer andvari.
             if (genuineMac) {
-                val asIs = assertIs<Checked.Refused<DeviceLinkVerdict>>(
-                    DeviceLink.openOuter(crypto, keys, nPub, nSec, bare, r.s("approveMac"), r.s("pinnedOrigin")), name,
-                ).verdict.code
-                assertEquals(if (Sealed.algorithmOf(bare) == Sealed.X25519_SEALED_BOX) "outer_unopenable" else "needs_newer_andvari", asIs, "$name, its bare bytes")
-            }
-            when (result) {
-                is Checked.Refused -> if (result.verdict.code != expected) differ += "$name: expected $expected, was ${result.verdict.code}"
-                is Checked.Ok -> {
-                    if (expected != "ok") {
-                        differ += "$name: expected $expected, was ok"
-                    } else {
-                        val o = expect.o("outer")
-                        assertExpectGraded(o, setOf("v", "origin", "userId", "email"), "$name: outer")
-                        assertEquals(2L, o.l("v"), name)
-                        assertEquals(DeviceLinkOuter(o.s("origin"), o.s("userId"), o.s("email")), result.value, name)
-                    }
+                spy.reset()
+                val first = if (bare.isEmpty()) -1 else bare[0].toInt() and 0xff
+                val asIs = S.openOuter(spy, keys, nPub, nSec, kem.publicKey, kem.privateKey, bare, r.s("approveMac"), r.s("pinnedOrigin")).code
+                val wantAsIs = when (first) {
+                    0x01 -> S.OLD_SEAL
+                    0x02 -> "outer_unopenable"
+                    else -> "needs_newer_andvari"
                 }
+                assertEquals(wantAsIs, asIs, "$name, its bare bytes")
+                if (first != 0x02) assertNoKeyUsed("$name, its bare bytes")
+            }
+            if (expected == "ok") {
+                val o = expect.o("outer")
+                assertExpectGraded(o, setOf("v", "origin", "userId", "email"), "$name: outer")
+                assertEquals(2L, o.l("v"), name)
             }
             // Where the row gives the sealed text, the decoder alone agrees with the verdict: it refuses
             // a bad_outer text and reads the text of a row that got past the decode. A row stopped
@@ -261,7 +387,11 @@ class DeviceLinkVectorTest {
                 val decoded = DeviceLink.decodeOuter(text.encodeToByteArray())
                 when (expected) {
                     "bad_outer" -> assertNull(decoded, "$name: the decoder alone")
-                    "ok", "origin_mismatch" -> assertNotNull(decoded, "$name: the decoder alone")
+                    "origin_mismatch" -> assertNotNull(decoded, "$name: the decoder alone")
+                    "ok" -> {
+                        val o = expect.o("outer")
+                        assertEquals(DeviceLinkOuter(o.s("origin"), o.s("userId"), o.s("email")), decoded, "$name: the decoder alone")
+                    }
                 }
             }
             seen += expected
@@ -289,7 +419,7 @@ class DeviceLinkVectorTest {
 
     private fun bundleFields(o: JsonObject) = DeviceLinkBundle(
         o.s("origin"), o.s("instanceId"), checkpointOf(o.o("card")), o.s("userId"), o.s("email"), o.s("identityPub"), o.s("personalVaultId"),
-        o.rows("contacts").map { BundleContact(it.s("userId"), it.s("keyHash"), it.l("verifiedAt")) },
+        o.rows("contacts").map { BundleContact(it.s("userId"), it.s("keyHash"), it.l("verifiedAt"), it.sOrNull("kemHash")) },
         o.rows("vaults").map { BundleVault(it.s("vaultId"), it.l("seq"), it.s("hash")) },
         checkpointOf(o.o("accountState")), o.l("issuedAt"),
     )
@@ -395,8 +525,13 @@ class DeviceLinkVectorTest {
             keysGraded(r, "imports.currency", setOf("why", "accountStateContacts", "bundleContacts"), setOf("current"))
             val held = r.o("accountStateContacts")
             val current = r.rows("bundleContacts")
-                .map { BundleContact(it.s("userId"), it.s("keyHash"), it.l("verifiedAt")) }
-                .filter { c -> DeviceLink.confirmsContact(crypto, c, held.oOrNull(c.userId)?.b64("identityPub")) }
+                .map { BundleContact(it.s("userId"), it.s("keyHash"), it.l("verifiedAt"), it.sOrNull("kemHash")) }
+                .filter { c ->
+                    val record = held.oOrNull(c.userId)
+                    val ek = record?.sOrNull("kemKey")?.let { Bytes.fromB64Canonical(it) }
+                    DeviceLink.confirmsContact(crypto, c, record?.b64("identityPub")) &&
+                        ek != null && c.kemHash == Bytes.toHexLower(crypto.sha256(ek))
+                }
                 .map { it.userId }
             assertEquals(r.o("expect").getValue("current").jsonArray.strings(), current, r.s("why"))
         }

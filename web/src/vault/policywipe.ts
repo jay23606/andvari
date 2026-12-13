@@ -9,8 +9,10 @@ import {
 } from "../api/client";
 import type { Mutation, PushResponse } from "../api/types";
 import { decodeName } from "../crypto/trust/grammar";
-import { deleteCopy, markCopyStopped, readWaiting, type WaitingRead } from "./idbcache";
+import { carryHeld, type CopyDeletion, deleteCopy, type HeldCarried, heldCopiesAtRest, heldRowKey, markCopyStopped, readWaiting, sharedVaultAtRest, type WaitingRead } from "./idbcache";
+import { COPY_BEING_REMOVED_PREFIX, copySealed, REMOVAL_SEALED, WIPE_OWED_PREFIX } from "./copyseal";
 import { counterJumped, markRestoreStop, restoreStopped } from "./restorestop";
+import { HOLDING_MS } from "./store";
 
 /**
  * A server's policy that forbids the offline copy: before this browser wipes the copy it keeps of
@@ -54,6 +56,13 @@ export const POLICY_WIPE_DELETE_WAIT_MS = 10_000;
 export type SendOnce = ((mutations: Mutation[], signal: AbortSignal) => Promise<PushResponse>) & {
   readonly left?: (signal: AbortSignal) => boolean;
   readonly cardHeld?: () => boolean;
+  /**
+   * Where the sender can ask it: the vaults the server names as no longer served to the account since the copy's cursor
+   * [since] (its sync answer's removed grants), asked once before the copy is removed, so that the copy of a vault the
+   * server withholds is held, never wiped before this browser learns of it. Rejects where the server did not answer, and
+   * where it answered with a full list (never asked for at a cursor above 0: the store refuses it as a possible rollback).
+   */
+  readonly removedSince?: (since: number) => Promise<readonly string[]>;
 };
 
 /** A sender's refusal: this tab no longer holds the copy's account's session, so nothing more is sent. */
@@ -137,7 +146,7 @@ const TAKEN = new Set(["applied", "duplicate"]);
  * left it). No copy of a displaced version is made during the attempt: it would be a new change into a copy that is
  * being removed, and the displaced version is in the item's history at the server.
  */
-function tookChange(m: Mutation, status: string): boolean {
+export function tookChange(m: Mutation, status: string): boolean {
   return TAKEN.has(status) || (status === "conflict" && m.op === "put");
 }
 
@@ -301,7 +310,7 @@ export async function sendWaitingOnce(
  */
 export function senderForCopy(
   client: { getTokens(): unknown; boundUserId: string | null; handedOn?(signal: AbortSignal): boolean; cardFirst?: { held(): boolean } },
-  wire: { pushMutations(mutations: Mutation[], opts: { signal?: AbortSignal }): Promise<PushResponse> },
+  wire: { pushMutations(mutations: Mutation[], opts: { signal?: AbortSignal }): Promise<PushResponse>; sync?(since: number): Promise<{ readonly removedGrants: readonly string[]; readonly full?: boolean }> },
   userId: string,
   mayWrite: MayWrite,
 ): SendOnce | null {
@@ -317,11 +326,24 @@ export function senderForCopy(
   };
   // The transport says whether the push was handed to the network (a client that cannot tell: taken as handed on).
   const handedOn = client.handedOn;
-  const told: { left?: (signal: AbortSignal) => boolean; cardHeld: () => boolean } = {
+  const told: { left?: (signal: AbortSignal) => boolean; cardHeld: () => boolean; removedSince?: (since: number) => Promise<readonly string[]> } = {
     // The card's state as the transport's card check reads it, asked when a try has ended (no card check: verified).
     cardHeld: () => client.cardFirst?.held() === true,
   };
   if (handedOn !== undefined) told.left = (signal: AbortSignal) => handedOn.call(client, signal);
+  // The server's word on the vaults it no longer serves to the account, asked with the same checks as a send.
+  const sync = wire.sync;
+  if (sync !== undefined) {
+    told.removedSince = async (since: number): Promise<readonly string[]> => {
+      const copy = await readWaiting(userId);
+      if (copy.kind === "read" && copy.stopped) throw new CopyStoppedError();
+      if (!holds()) throw new NotThisAccountError();
+      const answer = await sync.call(wire, since);
+      // A full list at a cursor above 0 says nothing of what was removed since it (vault/store.ts refuses it the same way).
+      if (answer.full === true && since > 0) throw new Error("an unsolicited full list at a cursor above 0: nothing is learned from it");
+      return answer.removedGrants;
+    };
+  }
   return Object.assign(send, told);
 }
 
@@ -353,12 +375,8 @@ export function policyForbidsCopy(): boolean {
   }
 }
 
-/**
- * The copies a server's policy is removing now, one device-wide key per copy (every tab reads it at once), set from the
- * moment the policy is read for that copy until it is gone or the held wipe ends. Only that copy is closed for new
- * changes: a tab of another account in the same browser goes on as before (its own policy read removes its copy).
- */
-export const COPY_BEING_REMOVED_PREFIX = "andvari.copyBeingRemoved.";
+/** The copies a server's policy is removing now (vault/copyseal.ts, where the seal reads it too). */
+export { COPY_BEING_REMOVED_PREFIX };
 
 /** The mark's value while the copy's deletion is held up by a connection of another tab that keeps it open. */
 const REMOVAL_BLOCKED = "blocked";
@@ -366,11 +384,16 @@ const REMOVAL_BLOCKED = "blocked";
 /** The mark's value while the removal's one try waits for the server's card to verify (nothing left, nothing wiped). */
 const REMOVAL_HELD = "held";
 
+/** The mark's value while the removal is held because the server's word on the vaults it no longer serves could not be
+ *  learned (nothing sent, nothing wiped): the rule's next read tries again. */
+const REMOVAL_WAITS = "waits";
+
 /** Marks [userId]'s copy as being removed: its store queues nothing new into it from this moment. A mark that says the
- *  removal is held up stays as it is: a new run does not make it "in a moment" again. */
+ *  removal is held up stays as it is: a new run does not make it "in a moment" again; so does a sealed copy's. */
 export function markCopyBeingRemoved(userId: string): void {
   try {
-    if (localStorage.getItem(COPY_BEING_REMOVED_PREFIX + userId) === REMOVAL_BLOCKED) return;
+    const now = localStorage.getItem(COPY_BEING_REMOVED_PREFIX + userId);
+    if (now === REMOVAL_BLOCKED || now === REMOVAL_SEALED) return;
     localStorage.setItem(COPY_BEING_REMOVED_PREFIX + userId, String(Date.now()));
   } catch {
     /* storage unreachable: the store cannot read the mark either */
@@ -419,9 +442,54 @@ export function copyRemovalHeld(userId: string): boolean {
   }
 }
 
+/**
+ * [userId]'s removal is held because nothing could be learned of the vaults the server no longer serves: nothing was
+ * sent or wiped, so a change refused meanwhile says it waits to hear from the server, not "in a moment". Only a mark of a
+ * removal under way turns so; the next run marks it under way again ({@link markCopyBeingRemoved}).
+ */
+function markCopyRemovalWaits(userId: string): void {
+  try {
+    const now = localStorage.getItem(COPY_BEING_REMOVED_PREFIX + userId);
+    if (now === null || now === REMOVAL_BLOCKED) return;
+    localStorage.setItem(COPY_BEING_REMOVED_PREFIX + userId, REMOVAL_WAITS);
+  } catch {
+    /* storage unreachable */
+  }
+}
+
+/**
+ * [userId]'s removal could not move the held copies out of the copy first: nothing was removed, and the copy is sealed
+ * (vault/copyseal.ts) until a later run removes it, or a rule that allows the copy ends the removal.
+ */
+function markCopyRemovalSealed(userId: string): void {
+  try {
+    localStorage.setItem(COPY_BEING_REMOVED_PREFIX + userId, REMOVAL_SEALED);
+  } catch {
+    /* storage unreachable */
+  }
+}
+
+/** Whether [userId]'s removal by a server's rule left the copy sealed (any tab). */
+function copyRemovalSealed(userId: string): boolean {
+  try {
+    return localStorage.getItem(COPY_BEING_REMOVED_PREFIX + userId) === REMOVAL_SEALED;
+  } catch {
+    return false;
+  }
+}
+
+/** Whether [userId]'s removal is held because the server's word on the vaults it no longer serves could not be learned (any tab). */
+export function copyRemovalWaits(userId: string): boolean {
+  try {
+    return localStorage.getItem(COPY_BEING_REMOVED_PREFIX + userId) === REMOVAL_WAITS;
+  } catch {
+    return false;
+  }
+}
+
 /** The refusal of a change made now while [userId]'s copy is being removed, with why the removal waits. */
 export function copyRemovalRefusal(userId: string): CopyBeingRemovedError {
-  return new CopyBeingRemovedError(copyRemovalBlocked(userId), copyRemovalHeld(userId));
+  return new CopyBeingRemovedError(copyRemovalBlocked(userId), copyRemovalHeld(userId), copyRemovalWaits(userId));
 }
 
 /** Ends the mark of [userId]'s copy: it is gone, or used again. */
@@ -430,6 +498,76 @@ export function clearCopyBeingRemoved(userId: string): void {
     localStorage.removeItem(COPY_BEING_REMOVED_PREFIX + userId);
   } catch {
     /* storage unreachable */
+  }
+}
+
+/**
+ * The copies whose own turn-off runs now (Settings' off for the account's own copy, ui/session.ts turnOwnOfflineCopyOff),
+ * one device-wide key per copy, set under the copy's lock for the whole run: from before its first count to the end of
+ * the deletion. Every tab reads it at once. A store of that account queues nothing into the copy meanwhile: a change
+ * waits for the run to end ({@link afterOwnTurnOff}), and then goes on the live session where the copy is gone.
+ */
+export const OWN_TURN_OFF_PREFIX = "andvari.copyTurningOff.";
+
+/** Marks [userId]'s copy as turned off by its own account now (the caller holds the copy's lock). */
+export function markOwnTurnOff(userId: string): void {
+  try {
+    localStorage.setItem(OWN_TURN_OFF_PREFIX + userId, String(Date.now()));
+  } catch {
+    /* storage unreachable: the store cannot read the mark either */
+  }
+}
+
+/** Ends that mark (the caller holds the copy's lock). */
+export function clearOwnTurnOff(userId: string): void {
+  try {
+    localStorage.removeItem(OWN_TURN_OFF_PREFIX + userId);
+  } catch {
+    /* storage unreachable */
+  }
+}
+
+/** Whether a turn-off of [userId]'s copy by its own account runs now (in any tab). */
+export function ownTurnOffRuns(userId: string): boolean {
+  try {
+    return localStorage.getItem(OWN_TURN_OFF_PREFIX + userId) !== null;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves once no turn-off of [userId]'s copy by its own account runs: at once where none is marked, otherwise when the
+ * copy's lock is free again. A mark found under that lock is one a run left behind (its tab closed in the middle): it is
+ * cleared, unless the copy is sealed (vault/copyseal.ts): a turn-off or removal that could not move the held copies out
+ * first keeps its mark until the removal owed for the copy is made. Never rejects.
+ */
+export async function afterOwnTurnOff(userId: string): Promise<void> {
+  if (!ownTurnOffRuns(userId)) return;
+  await exclusiveForCopy(userId, async () => {
+    if (!copySealed(userId)) clearOwnTurnOff(userId);
+  }).catch(() => {});
+}
+
+/** One device-wide key per copy whose wipe was asked for in this browser and not yet made (ui/session.ts writes it); its
+ *  value is a time, after the marks of what that wipe is: {@link OWED_COPY_ONLY} where the wipe owed is one that leaves
+ *  the held store, and the seal's (vault/copyseal.ts) or the end of a stop's, where they apply. */
+export { WIPE_OWED_PREFIX };
+
+/** The mark of an owed wipe that takes the copy only (a wipe that keeps the held store). */
+export const OWED_COPY_ONLY = "copy-only:";
+
+/**
+ * Whether an account's end is owed for [userId]'s copy and not made yet (a wipe that takes the held store too): then
+ * whichever wipe of the copy runs takes the held store with it (ui/session.ts wipeUnderLock), so a count made before it
+ * counts every change not sent, those parked with a held copy included.
+ */
+export function owedWipeTakesHeld(userId: string): boolean {
+  try {
+    const owed = localStorage.getItem(WIPE_OWED_PREFIX + userId);
+    return owed !== null && !owed.startsWith(OWED_COPY_ONLY);
+  } catch {
+    return false;
   }
 }
 
@@ -472,20 +610,37 @@ export function releaseCopiesAfterLift(): void {
 export class CopyBeingRemovedError extends Error {
   /**
    * [blocked]: the removal is held up because another tab of this browser keeps the copy open (said as such). [held]:
-   * the removal waits for the server's card to verify, with nothing sent or wiped (said as such).
+   * the removal waits for the server's card to verify, with nothing sent or wiped (said as such). [waits]: the removal
+   * is held because the server's word on the vaults it no longer serves could not be learned, with nothing sent or
+   * wiped, until the rule's next read (said as such).
    */
   constructor(
     readonly blocked: boolean = false,
     readonly held: boolean = false,
+    readonly waits: boolean = false,
   ) {
     super(
       blocked
         ? "the server's policy is removing this browser's offline copy, and another tab keeps it open: the change was not made"
         : held
           ? "the server's policy would remove this browser's offline copy once the server's card verifies: the change was not made"
-          : "the server's policy is removing this browser's offline copy: the change was not made",
+          : waits
+            ? "the server's policy would remove this browser's offline copy once the server says which vaults it no longer serves: the change was not made"
+            : "the server's policy is removing this browser's offline copy: the change was not made",
     );
     this.name = "CopyBeingRemovedError";
+  }
+}
+
+/**
+ * A change made while the account's copy is sealed (vault/copyseal.ts): its removal could not move the held copies out
+ * first, and is made at a later start. Refused, so nothing is written into a copy whose removal is owed; said as such.
+ */
+export class CopySealedError extends CopyBeingRemovedError {
+  constructor() {
+    super();
+    this.message = "this browser is still removing its offline copy: the change was not made";
+    this.name = "CopySealedError";
   }
 }
 
@@ -498,7 +653,17 @@ export interface PolicyWipeNotice {
   readonly unsent: number | null;
   /** Changes whose request went out without an answer in time: they may or may not have arrived. */
   readonly unsure: number;
+  /**
+   * The held copies this browser kept through the removal (each held copy of a vault, and each vault's items set aside,
+   * counted once): sealed, with their days, opened only by an unlock while the server can be reached.
+   */
+  readonly held: number;
+  /** The changes parked with those held copies: not sent, kept with them, never counted in [unsent]. */
+  readonly parked: number;
 }
+
+/** A notice as it is handed to be kept or said: the counts of held copies and their parked changes, where absent, are 0. */
+export type PolicyWipeNoticeIn = Omit<PolicyWipeNotice, "held" | "parked"> & { readonly held?: number; readonly parked?: number };
 
 interface KeptNotice extends PolicyWipeNotice {
   /** Whether the copy is gone: the notice is said only then. */
@@ -522,10 +687,10 @@ function readAll(storage: Pick<Storage, "getItem">): Record<string, KeptNotice> 
   const out: Record<string, KeptNotice> = {};
   if (!o || typeof o !== "object" || Array.isArray(o)) return out;
   for (const [copy, v] of Object.entries(o as Record<string, unknown>)) {
-    const n = v as { server?: unknown; unsent?: unknown; unsure?: unknown; gone?: unknown } | null;
+    const n = v as { server?: unknown; unsent?: unknown; unsure?: unknown; held?: unknown; parked?: unknown; gone?: unknown } | null;
     if (!n || typeof n !== "object" || typeof n.server !== "string" || typeof n.gone !== "boolean") continue;
     const count = (x: unknown): number | null => (typeof x === "number" && Number.isSafeInteger(x) && x >= 0 ? x : null);
-    out[copy] = { server: n.server, unsent: count(n.unsent), unsure: count(n.unsure) ?? 0, gone: n.gone };
+    out[copy] = { server: n.server, unsent: count(n.unsent), unsure: count(n.unsure) ?? 0, held: count(n.held) ?? 0, parked: count(n.parked) ?? 0, gone: n.gone };
   }
   return out;
 }
@@ -536,10 +701,10 @@ function writeAll(all: Record<string, KeptNotice>, storage: Store): void {
 }
 
 /** Keeps [n] for [copy] (its account's id), replacing what was kept for that copy: one copy is counted once. */
-export function keepPolicyWipeNotice(copy: string, n: PolicyWipeNotice, gone: boolean, storage: Store = localStorage): void {
+export function keepPolicyWipeNotice(copy: string, n: PolicyWipeNoticeIn, gone: boolean, storage: Store = localStorage): void {
   try {
     const all = readAll(storage);
-    all[copy] = { server: n.server, unsent: n.unsent, unsure: n.unsure, gone };
+    all[copy] = { server: n.server, unsent: n.unsent, unsure: n.unsure, held: n.held ?? 0, parked: n.parked ?? 0, gone };
     writeAll(all, storage);
   } catch {
     /* storage unreachable: the notice cannot be kept; the wipe itself is not held back for it */
@@ -566,7 +731,7 @@ export function detachPolicyWipeNotice(copy: string, storage: Store = localStora
 function heldNotice(copy: string, storage: Store = localStorage): PolicyWipeNotice | null {
   try {
     const n = readAll(storage)[copy];
-    return n && !n.gone ? { server: n.server, unsent: n.unsent, unsure: n.unsure } : null;
+    return n && !n.gone ? { server: n.server, unsent: n.unsent, unsure: n.unsure, held: n.held, parked: n.parked } : null;
   } catch {
     return null;
   }
@@ -596,8 +761,14 @@ export function takePolicyWipeNotice(storage: Store = localStorage): PolicyWipeN
       if (!n.gone) continue;
       said =
         said === null
-          ? { server: n.server, unsent: n.unsent, unsure: n.unsure }
-          : { server: n.server, unsent: said.unsent === null || n.unsent === null ? null : said.unsent + n.unsent, unsure: said.unsure + n.unsure };
+          ? { server: n.server, unsent: n.unsent, unsure: n.unsure, held: n.held, parked: n.parked }
+          : {
+              server: n.server,
+              unsent: said.unsent === null || n.unsent === null ? null : said.unsent + n.unsent,
+              unsure: said.unsure + n.unsure,
+              held: said.held + n.held,
+              parked: said.parked + n.parked,
+            };
       delete all[copy];
     }
     if (said !== null) writeAll(all, storage);
@@ -620,18 +791,48 @@ export function onPolicyWipeMadeLater(fn: () => void): () => void {
 
 // ---- The run ----
 
-/** The changes that wait in a copy, counted against what the attempt brought. */
-function counted(at: WaitingRead, sent: SentOnce | null): { unsent: number | null; unsure: number } {
-  if (at.kind === "none") return { unsent: 0, unsure: 0 };
-  if (at.kind === "unreadable") return { unsent: null, unsure: 0 };
-  let unsent = at.staged.length + at.parked;
+/**
+ * The changes that wait in a copy, counted against what the attempt brought, and the held copies kept through the
+ * removal ([held]: what {@link carryHeld} kept). A change parked with a held copy, or queued for a vault whose copy is
+ * held from now on, stays with that copy: it is counted beside the held copies, never as not sent.
+ */
+function counted(at: WaitingRead, sent: SentOnce | null, held: HeldCarried): { unsent: number | null; unsure: number; held: number; parked: number } {
+  const kept = { held: held.held, parked: held.parked };
+  if (at.kind === "none") return { unsent: 0, unsure: 0, ...kept };
+  if (at.kind === "unreadable") return { unsent: null, unsure: 0, ...kept };
+  let unsent = at.staged.filter((m) => !held.moved.has(m.mutationId)).length;
   let unsure = 0;
   for (const m of at.pending) {
+    if (held.moved.has(m.mutationId)) continue;
     if (sent?.taken.has(m.mutationId)) continue;
     if (sent?.unsure.has(m.mutationId)) unsure++;
     else unsent++;
   }
-  return { unsent, unsure };
+  return { unsent, unsure, ...kept };
+}
+
+/**
+ * The vaults the server no longer serves to the account, learned once before the copy is removed, where the sender can
+ * ask ({@link SendOnce.removedSince}) and the copy holds a shared vault: none where it cannot ask or the copy never
+ * synced. Null where it asked and learned nothing (the read failed, the server said the cursor is gone, no answer came
+ * within [ms], or the answer was a full list): the copy then holds a shared vault the server may no longer serve, so the
+ * removal is held, never made unheld (learn before delete).
+ */
+async function learnRemoved(userId: string, at: WaitingRead, send: SendOnce | null, ms: number): Promise<ReadonlySet<string> | null> {
+  const ask = send?.removedSince;
+  if (ask === undefined || at.kind !== "read" || at.cursor === null || at.cursor === 0 || !(await sharedVaultAtRest(userId))) return new Set();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms);
+  });
+  try {
+    const ids = await Promise.race([ask(at.cursor), late]);
+    return ids === null ? null : new Set(ids);
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** One run per copy in this tab (a second call while one runs waits for it, then finds the copy gone). */
@@ -672,6 +873,10 @@ export interface PolicyWipeRun {
   readonly gone: boolean;
   /** The attempt, when one was made by this run. */
   readonly sent: SentOnce | null;
+  /** The removal is held because the server's word on the vaults it no longer serves could not be learned (nothing sent or removed). */
+  readonly unlearned?: true;
+  /** The held copies could not be moved out of the copy first: nothing was removed, and the copy is sealed until a later run removes it. */
+  readonly notCarried?: true;
 }
 
 /**
@@ -688,13 +893,21 @@ export function removeCopyForPolicy(userId: string, server: string, send: SendOn
 
 /** [runOnceMarked] with [userId]'s copy closed for new changes while it runs, and after it while its wipe is held. */
 async function runOnce(userId: string, server: string, send: SendOnce | null, mayWrite: MayWrite, limits: PolicyWipeLimits, jump: number | null): Promise<PolicyWipeRun> {
+  // A copy an earlier run left sealed stays sealed until a run removes it (or a rule that allows the copy ends that).
+  const wasSealed = copyRemovalSealed(userId);
   if (policyForbidsCopy()) markCopyBeingRemoved(userId);
   const r = await runOnceMarked(userId, server, send, mayWrite, limits, jump);
   // A wipe that waits for the server's card keeps the copy closed (a rule that allows the copy opens it again), and a
   // change refused meanwhile says that it waits for the card.
   const waitsForCard = r.sent?.end === "never_left";
-  if (r.gone || (heldNotice(userId) === null && !deleting.has(userId) && !waitsForCard)) clearCopyBeingRemoved(userId);
+  // The held copies could not be moved out first: nothing was removed, and the copy stays closed and sealed (no store
+  // writes into it) until a later run removes it (vault/copyseal.ts).
+  if (!r.gone && (r.notCarried === true || (wasSealed && policyForbidsCopy()))) markCopyRemovalSealed(userId);
+  // A removal held because nothing could be learned keeps the copy closed too, until the rule's next read tries again.
+  else if (r.gone || (heldNotice(userId) === null && !deleting.has(userId) && !waitsForCard && r.unlearned !== true)) clearCopyBeingRemoved(userId);
   else if (waitsForCard) markCopyRemovalHeld(userId);
+  // ... and a change refused meanwhile says that it waits to hear from the server.
+  else if (r.unlearned === true) markCopyRemovalWaits(userId);
   return r;
 }
 
@@ -760,9 +973,10 @@ async function runOnceMarked(userId: string, server: string, send: SendOnce | nu
       if (met === "stopped") return leaveStoppedCopy(userId);
       if (met === "cannot_tell") return LEFT_AS_IT_IS;
     }
-    // An earlier run counted this copy and could not wipe it: nothing is sent again, the wipe is tried again.
-    const gone = await wipe(userId, limits);
-    return { notice: gone ? held : null, gone, sent: null };
+    // An earlier run counted this copy and could not wipe it: nothing is sent again, the wipe is tried again. Its carry
+    // failing seals the copy, as the first run's does.
+    const d = await wipe(userId, limits);
+    return { notice: d === "gone" ? held : null, gone: d === "gone", sent: null, ...(d === "not_carried" ? { notCarried: true as const } : {}) };
   }
   const first = await readWaiting(userId);
   if (first.kind === "none") return { notice: null, gone: true, sent: null }; // no copy, or another run wiped it: nothing is said
@@ -772,7 +986,14 @@ async function runOnceMarked(userId: string, server: string, send: SendOnce | nu
   const met = await metJumpInRules(userId, first, jump);
   if (met === "stopped") return leaveStoppedCopy(userId);
   if (met === "cannot_tell") return LEFT_AS_IT_IS;
-  const sent = first.kind === "read" ? await sendWaitingOnce(first.pending, send, mayWrite, { requestMs: limits.requestMs, deadline, clock }) : null;
+  // The server's word on the vaults it no longer serves, learned before anything of the copy is sent or removed: the copy
+  // of such a vault is held, sealed, with its changes parked in it (never sent), and is never wiped unheld.
+  const removed = await learnRemoved(userId, first, send, limits.requestMs ?? POLICY_WIPE_REQUEST_LIMIT_MS);
+  // Nothing could be learned of a shared vault the copy holds: the removal is held, as while the server's card waits.
+  // Nothing is sent and nothing removed; the copy stays closed for new changes, and the rule's next read tries again.
+  if (removed === null) return { notice: null, gone: false, sent: null, unlearned: true };
+  const toSend = first.kind === "read" ? first.pending.filter((m) => !removed.has(m.vaultId)) : [];
+  const sent = first.kind === "read" ? await sendWaitingOnce(toSend, send, mayWrite, { requestMs: limits.requestMs, deadline, clock }) : null;
   // The try was held back in front of the network for the server's card, or refused there by the traffic gate (a fork
   // at the moment of the try): nothing of it left, and nothing is wiped. The
   // copy stays closed for new changes; the rule's next run (the card's verify reads the rule again, as does the next
@@ -781,13 +1002,25 @@ async function runOnceMarked(userId: string, server: string, send: SendOnce | nu
   const atWipe = first.kind === "read" ? await readWaiting(userId) : first;
   // The copy took its stop while the attempt ran (a sync of another tab met the jump): it is not deleted all the same.
   if (atWipe.kind === "read" && atWipe.stopped) return { ...leaveStoppedCopy(userId), sent };
+  // The held copies are kept apart from the copy before it is removed (a policy's removal never takes them), and counted.
+  const carried = await carryHeld(userId, { gone: (vaultId) => removed.has(vaultId), expungeAt: Date.now() + HOLDING_MS });
+  // They could not be kept: nothing is removed and nothing is said; the copy is sealed, and the rule's next read tries again.
+  if (carried === null) return { notice: null, gone: false, sent, notCarried: true };
+  // The notice says every held copy kept here and every change parked with them, each once: those this run carried and
+  // those the held store kept already (an earlier removal's, or an own turn-off's), never only this run's.
+  const keptNow = await heldCopiesAtRest(userId);
+  const kept: HeldCarried = {
+    held: Math.max(carried.held, new Set(keptNow.map((h) => heldRowKey(h.vault.vaultId, h.setAside === true))).size),
+    parked: Math.max(carried.parked, new Set(keptNow.flatMap((h) => h.parked.map((m) => m.mutationId))).size),
+    moved: carried.moved,
+  };
   // The copy vanished under the run all the same (a wipe that did not take the lock, such as a store's own clean-up of a
   // copy it cannot write): what waited in it is counted from this run's own first read and what the server took since,
   // never as "nothing was lost".
-  const notice: PolicyWipeNotice = { server, ...counted(first.kind === "read" && atWipe.kind === "none" ? first : atWipe, sent) };
+  const notice: PolicyWipeNotice = { server, ...counted(first.kind === "read" && atWipe.kind === "none" ? first : atWipe, sent, kept) };
   keepPolicyWipeNotice(userId, notice, false);
-  const gone = await wipe(userId, limits);
-  return { notice: gone ? notice : null, gone, sent };
+  const d = await wipe(userId, limits);
+  return { notice: d === "gone" ? notice : null, gone: d === "gone", sent, ...(d === "not_carried" ? { notCarried: true as const } : {}) };
 }
 
 /** [userId]'s copy read as {@link readWaiting} reads it, or null when the read does not come back within [ms]. */
@@ -803,8 +1036,11 @@ async function readWithin(userId: string, ms: number): Promise<WaitingRead | nul
   }
 }
 
-/** Wipes the copy; marks its notice to be said when it is gone, now or when what held it up ends. */
-async function wipe(userId: string, limits: PolicyWipeLimits): Promise<boolean> {
+/**
+ * Wipes the copy; marks its notice to be said when it is gone, now or when what held it up ends. Says how the deletion
+ * ended: `not_carried` where the held copies could not be moved out of the copy first (nothing was deleted).
+ */
+async function wipe(userId: string, limits: PolicyWipeLimits): Promise<CopyDeletion> {
   const d = await deleteCopy(userId, limits.deleteWaitMs ?? POLICY_WIPE_DELETE_WAIT_MS, (goneLater) => {
     deleting.delete(userId);
     if (!goneLater) {
@@ -813,14 +1049,36 @@ async function wipe(userId: string, limits: PolicyWipeLimits): Promise<boolean> 
     }
     clearCopyBeingRemoved(userId); // the copy is gone: the account is open for changes again
     markGone(userId);
+    endWaitingTurnOff(userId);
     for (const fn of [...madeLater]) fn();
-  });
+  }, !deleting.has(userId)); // a deletion this tab asked for earlier still waits: the held copies were kept then
   if (d === "blocked") {
     deleting.add(userId); // still asked of the browser: it completes when what holds it up ends
     markRemoval(userId, true); // a change refused meanwhile says that another tab holds the copy open
   }
-  if (d === "gone") markGone(userId);
-  return d === "gone";
+  if (d === "gone") {
+    markGone(userId);
+    endWaitingTurnOff(userId);
+  }
+  return d;
+}
+
+/**
+ * A turn-off of the account's own copy that waits for the copy's changes to be sent (ui/session.ts turnOffWaits), one
+ * device-wide key per copy. Asked while the server could not be reached, it runs at the next opening here.
+ */
+export const TURN_OFF_WAITS_PREFIX = "andvari.cacheOffWaits.";
+
+/**
+ * The copy is gone by the server's rule: a turn-off that waited on it ends with it. What the rule kept apart (the held
+ * copies and the changes parked with them) is not the copy, and the account's own turn-off never takes it.
+ */
+function endWaitingTurnOff(userId: string): void {
+  try {
+    localStorage.removeItem(TURN_OFF_WAITS_PREFIX + userId);
+  } catch {
+    /* storage unreachable */
+  }
 }
 
 /** The copies whose deletion this tab asked for and the browser has not yet made (held up by an open connection). */

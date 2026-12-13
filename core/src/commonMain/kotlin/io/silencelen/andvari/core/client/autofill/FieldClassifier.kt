@@ -38,6 +38,10 @@ data class FieldSignal(
     // there is no long-sentence hazard to bound, and the whole-token-run matcher already refuses
     // partial-token hits. Revisit only if a real over-matching hint surfaces.
     val labelText: String? = null,
+    // The label text a browser hands over apart from the hint (Chrome: the `label` attribute of the
+    // field's html information). Read only to tell a travel or identity document field
+    // ([FieldClassifier.isDocumentField]); it never gives a field a kind of its own.
+    val pageLabel: String? = null,
 ) {
     companion object {
         // AOSP android.text.InputType constants (stable).
@@ -143,6 +147,20 @@ object FieldClassifier {
     // from bare CLASS_NUMBER InputType — the keyword, not the numeric-ness, is the card signal.
     private val CARD_FALLBACK_HTML_TYPES = setOf(null, "", "text", "tel", "number")
 
+    // Words that mark a travel or identity document field (passport, ID card, licence, visa and
+    // travel document, with their glued spellings and the passport words of the card vocabulary's
+    // languages). Whole-token-run matched like the card keywords, so passport_expiry, travelDoc,
+    // id_card and drivers_license hit while passportal, visage and prepaid_card do not.
+    internal val DOCUMENT_WORDS = listOf(
+        "passport", "passeport", "reisepass", "pasaporte", "passaporte", "passaporto",
+        "traveldocument", "traveldoc",
+        "idcard", "identitycard", "identitydocument", "nationalid", "nationalidentity", "personalausweis",
+        "licence", "license", "driverslicense", "driverslicence", "driverlicense", "drivinglicence", "drivinglicense",
+    )
+    // "visa" is also a card brand: beside one of these words in the same string it names the card,
+    // not the document ("Visa card expiry", "Card number (Visa, Mastercard)").
+    private val VISA_CARD_CONTEXT = listOf("card", "credit", "debit", "mastercard", "amex", "americanexpress")
+
     // [W3] shared explicit char→STRING ASCII fold — NOT Char lowercasing + NFD: NFD leaves
     // ß/ø/æ/œ/ł/đ/ð/þ undecomposed and emits ü→u (unreachable for the shipped German ue/oe/ae
     // vocab), so the digraphs are decided EXPLICITLY and both engines compile the SAME table
@@ -179,11 +197,38 @@ object FieldClassifier {
         return sb.toString()
     }
 
+    /**
+     * True when one of the field's own strings (name, id, hint, page label or an autofill hint) names a
+     * travel or identity document by a whole run of tokens ([DOCUMENT_WORDS]; "visa" only without a
+     * card word beside it in the same string). Such a field is never a card field: card fill writes
+     * nothing into it and a save never reads it as the card, even when the page marks it with a cc-*
+     * autocomplete token. Login verdicts never read it.
+     *
+     * An id that is exactly the name after an `id_` prefix (Django's default form ids: the field card_number gets
+     * the id id_card_number) is not read: it says nothing the name does not, and its leading "id" must not join the
+     * name's first word into "idcard". The name itself is still read, so a field named id_card stays a document, and
+     * any other id is read as it is (id_card_number on a field named number, or id-card-number on card-number).
+     */
+    fun isDocumentField(s: FieldSignal): Boolean {
+        val name = s.htmlNameOrId
+        val id = s.htmlId.takeUnless { name != null && it == "id_$name" }
+        return s.hints.any { saysDocument(it) } || listOf(name, id, s.labelText, s.pageLabel).any { saysDocument(it) }
+    }
+
+    private fun saysDocument(raw: String?): Boolean {
+        if (raw.isNullOrEmpty()) return false
+        val toks = tokens(raw)
+        if (DOCUMENT_WORDS.any { tokenMatch(toks, it) }) return true
+        return "visa" in toks && VISA_CARD_CONTEXT.none { tokenMatch(toks, it) }
+    }
+
     fun classify(s: FieldSignal): FieldKind {
         val hints = s.hints.map { it.lowercase().replace("_", "").replace("-", "") }
+        // A document field gets no card kind from any step below (hint, CSC demotion, keywords).
+        val document = isDocumentField(s)
         // 1. Autofill hints win.
         if (hints.any { it in NEGATIVE_HINTS }) return FieldKind.NONE
-        hints.firstNotNullOfOrNull { CARD_HINTS[it] }?.let { return it }
+        hints.firstNotNullOfOrNull { CARD_HINTS[it] }?.let { return if (document) FieldKind.NONE else it }
         if (hints.any { it in PASSWORD_HINTS.map { p -> p.replace("-", "") } }) return FieldKind.PASSWORD
         if (hints.any { it in USERNAME_HINTS }) return FieldKind.USERNAME
 
@@ -200,7 +245,10 @@ object FieldClassifier {
         //    name OR id ([T12]) — widening a SUPPRESSION is fail-safe, and without the id leg
         //    <input type=password name=field_7 id=cardCvc> would offer the vault password into
         //    the merchant's CVV box.
-        if (htmlType == "password" && (CSC_DEMOTION.any { tokenMatch(toks, it) } || CSC_DEMOTION.any { tokenMatch(idToks, it) })) return FieldKind.CC_CSC
+        //    On a document field the same name gets neither the code nor the password.
+        if (htmlType == "password" && (CSC_DEMOTION.any { tokenMatch(toks, it) } || CSC_DEMOTION.any { tokenMatch(idToks, it) })) {
+            return if (document) FieldKind.NONE else FieldKind.CC_CSC
+        }
 
         // 2b. ONE-TIME-CODE OVERRIDE — H65 (2026-09-13 audit), spec 02 §3.1 amendment. F11 kept the
         //     vault password out of a one-time-code box only when the PAGE said so with an autofill
@@ -242,7 +290,7 @@ object FieldClassifier {
         //    labelText pass (the weakest signal) ONLY when both attr strings produced nothing —
         //    so a verdict (or its gift suppression) always binds to the string that produced it,
         //    per-string terminality included ([U5]: token runs never span a source boundary).
-        if (htmlType in CARD_FALLBACK_HTML_TYPES) {
+        if (!document && htmlType in CARD_FALLBACK_HTML_TYPES) {
             (cardKeywordPass(toks) ?: cardKeywordPass(idToks) ?: cardKeywordPass(tokens(s.labelText ?: "")))?.let { return it }
         }
         return FieldKind.NONE

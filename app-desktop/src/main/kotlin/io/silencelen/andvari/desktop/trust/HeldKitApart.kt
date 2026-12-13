@@ -43,10 +43,7 @@ internal object HeldKitPlace {
 
     /** The folder on [os], from its environment [env] and the person's home folder [userHome]; null for memory only. */
     fun folder(os: Os, env: (String) -> String?, userHome: String, macOnDisk: Boolean = MAC_ON_DISK): File? = when (os) {
-        Os.WINDOWS -> {
-            val local = env("LOCALAPPDATA")?.takeIf { it.isNotBlank() }?.let(::File) ?: File(File(userHome, "AppData"), "Local")
-            File(File(local, "andvari"), "held")
-        }
+        Os.WINDOWS -> File(windowsLocal(env, userHome), "held")
         Os.OTHER -> {
             // The base directory rules: a relative value is ignored.
             val cache = env("XDG_CACHE_HOME")?.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.isAbsolute } ?: File(userHome, ".cache")
@@ -69,6 +66,29 @@ internal object HeldKitPlace {
     ): File? {
         val place = folder(os, env, userHome, macOnDisk) ?: return null
         return if (root.absoluteFile == File(userHome, DesktopHome.ROOT_NAME).absoluteFile) place else File(root, "held")
+    }
+
+    /** `%LOCALAPPDATA%\andvari` on Windows (`<userHome>\AppData\Local\andvari` without the variable): the app's local folder. */
+    private fun windowsLocal(env: (String) -> String?, userHome: String): File {
+        val local = env("LOCALAPPDATA")?.takeIf { it.isNotBlank() }?.let(::File) ?: File(File(userHome, "AppData"), "Local")
+        return File(local, "andvari")
+    }
+
+    /**
+     * The folder of assisted recovery's request record for the app's home at [root]. The record holds the request key and
+     * the poll secret, which together pick up the operator's answer and open the account's vault key, so on Windows it
+     * lives beside the kit: `%LOCALAPPDATA%\andvari\requests`, the local application data a roaming profile does not
+     * carry. Everywhere else, and for a home at another root, it stays in the home's state folder (`<root>/v2`), where
+     * every earlier build kept it.
+     */
+    fun requestFolder(
+        root: File,
+        os: Os = os(System.getProperty("os.name").orEmpty()),
+        env: (String) -> String? = System::getenv,
+        userHome: String = System.getProperty("user.home").orEmpty(),
+    ): File {
+        val atUsualPlace = root.absoluteFile == File(userHome, DesktopHome.ROOT_NAME).absoluteFile
+        return if (os == Os.WINDOWS && atUsualPlace) File(windowsLocal(env, userHome), "requests") else File(root, DesktopHome.NEW_DIR)
     }
 
     /**

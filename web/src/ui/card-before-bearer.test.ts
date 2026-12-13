@@ -161,7 +161,8 @@ describe("design §4.4: the card verifies before the first credential of a page 
     expect(server.credentialed).toEqual([]);
   });
 
-  it("a refresh whose card read hangs, then a reload: nothing was marked or written, and the reloaded tab renews", async () => {
+  it("a refresh whose card read hangs, then a reload: nothing was marked or written, and the reloaded tab renews", { timeout: 12_000 }, async () => {
+    // Its own limit, below the 15 s refresh fetch and the 20 s refresh lock wait this test must never wait out.
     const storage = await pinnedEarlier(server);
     // The pair as the browser keeps it for every tab, and every write of it.
     let kept: Tokens | null = { ...PAIR };

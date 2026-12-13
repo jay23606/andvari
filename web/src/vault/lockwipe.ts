@@ -60,7 +60,8 @@ export interface VaultKeyHolder {
 }
 
 /**
- * Closes [store], waits for the session's work on its way (see the file comment), then zero-fills [opened]'s keys and
+ * Closes [store], waits for the session's work on its way (see the file comment), then zero-fills [opened]'s keys (the
+ * account's ML-KEM decapsulation key among them, {@link wipeOpened}) and
  * every vault key [account] holds (the shared vaults' keys its vault logs gave it). [account] is the session's Account,
  * whose key uses are waited for.
  */

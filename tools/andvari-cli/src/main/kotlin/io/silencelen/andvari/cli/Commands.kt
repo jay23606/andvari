@@ -24,6 +24,7 @@ import io.silencelen.andvari.core.client.log.VaultLogStatus
 import io.silencelen.andvari.core.client.net.ORIGIN_STOPPED
 import io.silencelen.andvari.core.client.net.WireResult
 import io.silencelen.andvari.core.client.net.originStopped
+import io.silencelen.andvari.core.client.onboard.KitBeforeSend
 import io.silencelen.andvari.core.client.onboard.KitConfirm
 import io.silencelen.andvari.core.client.onboard.RecoveryChoiceKind
 import io.silencelen.andvari.core.client.onboard.Registration
@@ -130,7 +131,7 @@ class Ctx(
         val given = a.opt("device-name")?.also { n -> nameRefusal(n)?.let { throw CliError("--device-name is not a name andvari can use: it $it. Nothing was sent; choose a name of visible characters and spaces, at most ${TrustGrammar.TEXT_MAX_CHARS}", 2) } }
         val http = this.http?.invoke() ?: Host.defaultHttp()
         val provider = io.silencelen.andvari.core.crypto.createCryptoProvider().let { p -> crypto?.invoke(p) ?: p }
-        Host(state, home.secureState(), clock, http, provider, deviceName = given ?: defaultDeviceName()).also { h ->
+        Host(state, home.secureState(startOver), clock, http, provider, deviceName = given ?: defaultDeviceName()).also { h ->
             h.onSession = { saved.save(it) }
             // The server ended the session: its saved tokens go, and nothing else (design §4.4).
             h.onEnded = { saved.forget(it.origin, it.emailNorm) }
@@ -163,8 +164,14 @@ class Ctx(
             (if (byName) ", or add a hosts entry that points $host at the loopback address where $origin is served" else "")
     }
 
+    /**
+     * A sign-in may start the secure store over when it cannot be opened here: that is the way out the store's own line
+     * ([SECURE_STORE_UNOPENABLE]) gives ([SealedStateFile]).
+     */
+    private val startOver: Boolean get() = a.positional.firstOrNull() == "sign-in"
+
     /** Sessions kept between invocations (tokens and ids only; reopening takes the password). */
-    val saved: SavedSessions by lazy { SavedSessions(home.secureState()) }
+    val saved: SavedSessions by lazy { SavedSessions(home.secureState(startOver)) }
 
     fun email(): String = a.opt("email") ?: a.opt("account") ?: state.get("$K_EMAIL|$origin") ?: throw CliError("no account: pass --email", 2)
 
@@ -189,6 +196,13 @@ class Ctx(
             s.codePoints().forEach { cp -> if (cp !in 0xD800..0xDFFF && !TrustGrammar.isRefusedNameCodePoint(cp)) appendCodePoint(cp) }
         }
     }
+}
+
+/** The write that marks a kit written before its request as not confirmed: one function, so a test can make it fail. */
+internal object KitMark {
+    /** Replaces the kit file [f] whole with [text] (the mark on top), owner-only ([OwnerOnlyFile.replace]). */
+    @Volatile
+    var write: (File, String) -> Unit = { f, text -> OwnerOnlyFile(f).replace(text) }
 }
 
 /** The commands. Exit codes: 0 done, 1 refused (the message says why), 2 usage. */
@@ -400,6 +414,7 @@ class Commands(private val c: Ctx) {
             FoundKind.PLACE_TAKEN -> fill(FOUND_PLACE_TAKEN, v, what)
             FoundKind.REFUSED -> fill(FOUND_REFUSED, v, what, f.code ?: "")
             FoundKind.CONTACT_CHANGED -> fill(if (f.final) FOUND_CONTACT_CHANGED_NOT_MADE else FOUND_CONTACT_CHANGED, v, what)
+            FoundKind.OLD_FORM -> fill(if (f.final) FOUND_OLD_FORM_NOT_MADE else FOUND_OLD_FORM, v)
         }
     }
 
@@ -684,11 +699,12 @@ class Commands(private val c: Ctx) {
             else -> RegistrationAuth.RegisterLink(confirm)
         }
         val o = host.onboarding(linkOrigin)
-        val reg = registered(o.register(auth, form(email, newPassword(email))), linkOrigin, TrustGrammar.emailNorm(email))
+        val first = KitFirst()
+        val reg = registered(o.register(auth, form(email, newPassword(email)), first::keep), linkOrigin, TrustGrammar.emailNorm(email), first)
         host.rememberName(linkOrigin, reg.userId, a.opt("name") ?: email.substringBefore('@'))
         c.state.set(Ctx.K_ORIGIN, linkOrigin)
         c.state.set("${Ctx.K_EMAIL}|$linkOrigin", TrustGrammar.emailNorm(email))
-        captureKit(o, reg.kit)
+        captureKit(o, reg.kit, first.written)
         if (setup) {
             val pin = host.trust.pinFor(linkOrigin)
             if (reg.cardPending || pin == null) say("card 0 is not stored yet: run `andvari-cli card sign` to finish setting up this server")
@@ -697,17 +713,23 @@ class Commands(private val c: Ctx) {
         say("registered: $email (${reg.userId}) on $linkOrigin")
     }
 
-    /** [r] when an account was made; else what stopped it, said. [at] and [emailNorm]: where and for whom. */
-    private fun registered(r: Registration, at: String, emailNorm: String?): Registration.Registered = when (r) {
+    /**
+     * [r] when an account was made; else what stopped it, said. [at] and [emailNorm]: where and for whom. [first]: the kit
+     * written before the registration was sent, which a stop marks or keeps ([KitFirst.afterNoCommit]).
+     */
+    private fun registered(r: Registration, at: String, emailNorm: String?, first: KitFirst): Registration.Registered = when (r) {
         // Made at the server, but this home did not keep its session (what it keeps changed meanwhile): the kit is kept.
         is Registration.Registered -> r.notKept?.let { reason ->
-            val where = keepKitUnconfirmed(r.kit)
+            val where = keepKitUnconfirmed(r.kit, first.written)
             throw CliError(fill(REGISTRATION_COMMITTED_NOT_KEPT, at, emailNorm ?: "the account", where, notKeptWhy(reason, at, emailNorm)), 1, KEY_COMMITTED_NOT_KEPT)
         } ?: r
         Registration.PasswordTooWeak -> throw CliError("that master password is too weak")
-        is Registration.Refused -> throw keeperStop(r.code, at, emailNorm, ACT_REGISTRATION) ?: CliError(refusal("registration refused", r.code))
-        is Registration.IdentityFault -> throw CliError("SECURITY: the server's answer is not the account this device registered (${r.reason})")
-        Registration.Unknown -> throw CliError("no answer from the server: the account may exist; try `andvari-cli sign-in`")
+        is Registration.Refused -> throw first.afterNoCommit(WireRoute.REGISTER,
+            keeperStop(r.code, at, emailNorm, ACT_REGISTRATION) ?: CliError(refusal("registration refused", r.code)))
+        is Registration.IdentityFault -> throw first.afterNoCommit(WireRoute.REGISTER,
+            CliError("SECURITY: the server's answer is not the account this device registered (${r.reason})"))
+        Registration.Unknown -> throw first.afterNoCommit(WireRoute.REGISTER,
+            CliError("no answer from the server: the account may exist; try `andvari-cli sign-in`"))
     }
 
     private suspend fun signUp() {
@@ -729,10 +751,11 @@ class Commands(private val c: Ctx) {
             is SignupVerify.Refused -> throw CliError(refusal("the code was refused", v.code))
             SignupVerify.Unreachable -> throw CliError("the server did not answer")
         }
-        val reg = registered(o.register(RegistrationAuth.Ticket(ticket), form(email, newPassword(email))), origin, emailNorm)
+        val first = KitFirst()
+        val reg = registered(o.register(RegistrationAuth.Ticket(ticket), form(email, newPassword(email)), first::keep), origin, emailNorm, first)
         host.rememberName(origin, reg.userId, a.opt("name") ?: email.substringBefore('@'))
         c.remember(email)
-        captureKit(o, reg.kit)
+        captureKit(o, reg.kit, first.written)
         say("registered: $email (${reg.userId}) on $origin")
     }
 
@@ -740,18 +763,89 @@ class Commands(private val c: Ctx) {
      * The kit's capture gate (design §10): with `--kit-out FILE` the kit is written there (owner-only) and the three
      * groups are confirmed from it; otherwise it is shown on the terminal and the person types the groups back.
      */
-    private fun kitText(kit: RevealedKit): String = buildString {
-        appendLine("andvari recovery kit for account ${kit.accountId}")
-        kit.groups.forEachIndexed { i, g -> appendLine("${i + 1}. $g") }
-        appendLine(kit.qr)
+    private fun kitText(kit: RevealedKit): String = kitText(kit.accountId, kit.groups, kit.qr)
+
+    private fun kitText(accountId: String, groups: List<String>, qr: String): String = buildString {
+        appendLine("andvari recovery kit for account $accountId")
+        groups.forEachIndexed { i, g -> appendLine("${i + 1}. $g") }
+        appendLine(qr)
+    }
+
+    /**
+     * The new kit, written to `--kit-out` before the request that makes it the account's own is sent: the engine hands it
+     * over just before that request ([KitBeforeSend]), and [keep] writes it then, only where the name is free and
+     * owner-only from the call that creates it. A kit that cannot be written stops the flow there, and that request is
+     * never sent: the old kit (or the waiting request, or the free address) still works. Without `--kit-out` nothing is
+     * written here, and the kit is shown once the request is answered, as before.
+     *
+     * When the request then does not make the kit the account's own, what its own answer was decides ([afterNoCommit]): a
+     * refusal marks the file as not confirmed ([KIT_NOT_IN_FORCE_MARK]); an answer the device refused after the server took
+     * the request marks it too and says it may be the kit in force ([KIT_MAY_BE_IN_FORCE]); anything else (no answer, an
+     * answer that could not be used) keeps it unmarked and says that. The file is never deleted.
+     */
+    private inner class KitFirst {
+        private val file = a.opt("kit-out")?.let(::File)
+
+        /** The file the kit was written to before the request, or null. */
+        var written: File? = null
+            private set
+        private var text: String? = null
+        private var mark = 0
+
+        fun keep(kit: KitBeforeSend) {
+            val f = file ?: return
+            val t = kitText(kit.accountId, kit.groups, kit.qr)
+            try {
+                OwnerOnlyFile(f).createNew(t)
+            } catch (e: java.nio.file.FileAlreadyExistsException) {
+                throw CliError("--kit-out $f exists; it is never overwritten. Nothing was sent", 2)
+            } catch (e: java.io.IOException) {
+                throw CliError(fill(KIT_OUT_NOT_WRITTEN, f.path, (e as? java.nio.file.FileSystemException)?.reason ?: e.message ?: e::class.simpleName.orEmpty()))
+            }
+            written = f
+            text = t
+            mark = host.answersMark()
+        }
+
+        /**
+         * [then] (what stopped the command) once [route] did not make the kit written first the account's own. The file is
+         * always kept, never deleted. The server refused it: the file is marked ([KIT_NOT_IN_FORCE_MARK] as its first line).
+         * The server took it but the device refused its answer: the file is marked, and the line says it may be the kit in
+         * force ([KIT_MAY_BE_IN_FORCE]). What happened is not known: the file is kept unmarked, with that line.
+         */
+        fun afterNoCommit(route: WireRoute, then: CliError): CliError {
+            val f = written ?: return then
+            val answer = host.answersSince(mark).lastOrNull { it.second == route }?.third
+            if (answer is Answered.Refusal && answer.status < 500) {
+                markNotInForce(f)
+                return then
+            }
+            if (answer is Answered.Usable) markNotInForce(f)
+            return CliError.lines(then.lines + fill(KIT_MAY_BE_IN_FORCE, f.path), then.code, then.key)
+        }
+
+        /**
+         * The kit file [f] marked as not confirmed ([KIT_NOT_IN_FORCE_MARK] on top). A mark that cannot be written (a full
+         * disk, a folder changed since) leaves the file as it was written, never deleted, and what [afterNoCommit] says is
+         * said all the same.
+         */
+        private fun markNotInForce(f: File) {
+            try {
+                KitMark.write(f, KIT_NOT_IN_FORCE_MARK + "\n" + text)
+            } catch (e: Exception) {
+                // Kept as written; the lines that follow still say what happened.
+            }
+        }
     }
 
     /**
      * A kit the server made the account's own while this home did not keep the account's session (the engine's `notKept`):
-     * written to `--kit-out`, else shown on the terminal, else printed, and never confirmed (that needs a session). Answers
-     * where it went, as [COMMITTED_KIT_WRITTEN] or [COMMITTED_KIT_SHOWN] say it.
+     * written to `--kit-out` (or written there before the request, [written]), else shown on the terminal, else printed,
+     * and never confirmed (that needs a session). Answers where it went, as [COMMITTED_KIT_WRITTEN] or [COMMITTED_KIT_SHOWN]
+     * say it.
      */
-    private fun keepKitUnconfirmed(kit: RevealedKit): String {
+    private fun keepKitUnconfirmed(kit: RevealedKit, written: File? = null): String {
+        written?.let { return fill(COMMITTED_KIT_WRITTEN, it.path) }
         val file = a.opt("kit-out")?.let(::File)
         if (file != null && !file.exists()) {
             OwnerOnlyFile(file).replace(kitText(kit))
@@ -779,18 +873,21 @@ class Commands(private val c: Ctx) {
     }
 
     /** A recovery the server committed whose session this home did not keep: the kit kept, and the commit said. */
-    private fun recoveryNotKept(kit: RevealedKit, at: String, email: String, reason: String, assisted: Boolean): CliError {
-        val where = keepKitUnconfirmed(kit)
+    private fun recoveryNotKept(kit: RevealedKit, at: String, email: String, reason: String, assisted: Boolean, written: File? = null): CliError {
+        val where = keepKitUnconfirmed(kit, written)
         val text = fill(RECOVERY_COMMITTED_NOT_KEPT, at, email, where, notKeptWhy(reason, at, TrustGrammar.emailNorm(email))) +
             (if (assisted) " $ASSISTED_REQUEST_USED" else "")
         return CliError(text, 1, KEY_COMMITTED_NOT_KEPT)
     }
 
-    private suspend fun captureKit(o: WireOnboarding, kit: RevealedKit) {
-        val file = a.opt("kit-out")?.let(::File)
+    /** [written]: the file the kit was written to before the request that made it the account's own ([KitFirst]), or null. */
+    private suspend fun captureKit(o: WireOnboarding, kit: RevealedKit, written: File? = null) {
+        val file = written ?: a.opt("kit-out")?.let(::File)
         if (file != null) {
-            if (file.exists()) throw CliError("--kit-out $file exists; it is never overwritten")
-            OwnerOnlyFile(file).replace(kitText(kit))
+            if (written == null) {
+                if (file.exists()) throw CliError("--kit-out $file exists; it is never overwritten")
+                OwnerOnlyFile(file).replace(kitText(kit))
+            }
             val typed = o.kitChallenge(kit).associateWith { kit.groups[it - 1] }
             confirmed(o.confirmKit(kit, typed))
             note("Recovery kit written to $file. Print it and keep it offline.")
@@ -1262,8 +1359,11 @@ class Commands(private val c: Ctx) {
                 val id = a.pos(2, "the vault id")
                 when (val ad = s.logs.adoption(id)) {
                     is Adoption.AskAccept -> {
-                        say("“${ad.vaultName}” from ${ad.ownerLabel.ifEmpty { ad.owner }}")
+                        // The vault's name in typographic double quotes, then the sender, then the mark of a sender not compared here.
+                        val named = "${Char(0x201C)}${ad.vaultName}${Char(0x201D)} from ${ad.ownerLabel.ifEmpty { ad.owner }}"
+                        say(if (ad.compared) named else "$named  $NOT_COMPARED_MARK")
                         if (!a.has("accept") && !a.has("decline")) throw CliError("pass --accept or --decline", 2)
+                        if (a.has("accept") && !ad.compared && !a.has("uncompared")) throw CliError(NOT_COMPARED_REFUSAL)
                         say("${s.logs.answerIncoming(ad, accept = a.has("accept"))}")
                     }
                     is Adoption.ConnectFirst -> throw CliError("connect with the person who added you first")
@@ -1635,20 +1735,22 @@ class Commands(private val c: Ctx) {
                 ?: CliError(refusal("kit recovery stopped, nothing changed", v.reason))
             else -> throw CliError("kit recovery cannot continue here: $v")
         }
-        when (val r = k.commit(chosen, newPassword(target.email))) {
+        val first = KitFirst()
+        when (val r = k.commit(chosen, newPassword(target.email), first::keep)) {
             is KitRecoveryStep.Recovered -> {
                 // Committed: the pin stays with the recovered account, whatever happens next.
                 holding(null)
-                r.notKept?.let { throw recoveryNotKept(r.newKit, target.origin, target.email, it, assisted = false) }
+                r.notKept?.let { throw recoveryNotKept(r.newKit, target.origin, target.email, it, assisted = false, first.written) }
                 c.state.set(Ctx.K_ORIGIN, target.origin)
                 c.state.set("${Ctx.K_EMAIL}|${target.origin}", TrustGrammar.emailNorm(target.email))
-                captureKit(host.onboarding(target.origin), r.newKit)
+                captureKit(host.onboarding(target.origin), r.newKit, first.written)
                 say("recovered: ${target.email} (${r.userId}) on ${target.origin}. The old kit no longer works; two-step sign-in and " +
                     "\"new devices must be linked\" are off")
             }
-            KitRecoveryStep.Rejected -> throw CliError(KIT_REJECTED)
-            is KitRecoveryStep.Stopped -> throw keeperStop(r.reason, target.origin, asked, ACT_RECOVERY) ?: CliError(refusal("kit recovery stopped", r.reason))
-            else -> throw CliError("kit recovery cannot continue here: $r")
+            KitRecoveryStep.Rejected -> throw first.afterNoCommit(WireRoute.RECOVERY_SELF_COMMIT, CliError(KIT_REJECTED))
+            is KitRecoveryStep.Stopped -> throw first.afterNoCommit(WireRoute.RECOVERY_SELF_COMMIT,
+                keeperStop(r.reason, target.origin, asked, ACT_RECOVERY) ?: CliError(refusal("kit recovery stopped", r.reason)))
+            else -> throw first.afterNoCommit(WireRoute.RECOVERY_SELF_COMMIT, CliError("kit recovery cannot continue here: $r"))
         }
     }
 
@@ -1740,17 +1842,19 @@ class Commands(private val c: Ctx) {
                 // asked the tool's sink at the pick-up, before this account was shown, and asks again before the commit.
                 kitCapturable()
                 val choose = r.confirmAccount(st, same = true) as? AssistedStep.ChoosePassword ?: throw CliError("the account could not be confirmed")
-                when (val done = r.commit(choose, newPassword(st.email))) {
+                val first = KitFirst()
+                when (val done = r.commit(choose, newPassword(st.email), first::keep)) {
                     is AssistedStep.Recovered -> {
-                        done.notKept?.let { throw recoveryNotKept(done.newKit, origin, st.email, it, assisted = true) }
+                        done.notKept?.let { throw recoveryNotKept(done.newKit, origin, st.email, it, assisted = true, first.written) }
                         c.state.set(Ctx.K_ORIGIN, origin)
                         c.state.set("${Ctx.K_EMAIL}|$origin", TrustGrammar.emailNorm(st.email))
-                        captureKit(host.onboarding(origin), done.newKit)
+                        captureKit(host.onboarding(origin), done.newKit, first.written)
                         say("recovered: ${st.email} (${done.userId}) on $origin with the operator's help. The old kit no longer works")
                     }
-                    is AssistedStep.Stopped -> throw keeperStop(done.reason, origin, TrustGrammar.emailNorm(st.email), ACT_RECOVERY)
-                        ?: CliError(refusal("the new password was not set", done.reason))
-                    else -> throw CliError("the recovery cannot continue here: $done")
+                    is AssistedStep.Stopped -> throw first.afterNoCommit(WireRoute.RECOVERY_REQUEST_COMMIT,
+                        keeperStop(done.reason, origin, TrustGrammar.emailNorm(st.email), ACT_RECOVERY)
+                            ?: CliError(refusal("the new password was not set", done.reason)))
+                    else -> throw first.afterNoCommit(WireRoute.RECOVERY_REQUEST_COMMIT, CliError("the recovery cannot continue here: $done"))
                 }
             }
             // A stop at the pick-up for what this home keeps: the request is kept, and the sentence says why.
@@ -1937,6 +2041,19 @@ class Commands(private val c: Ctx) {
                 say("These come from this device's own copy of ${s.held.emailNorm}, not from the server. To be handed $origin, give the first two to its operator")
                 say("(`andvari-cli operator hand-over --to-user <user id> --to-key <signing key>`), and read the short form to them to compare.")
             }
+            "operator-accept" -> signedIn { s ->
+                // This account's acceptance of the operator role (spec 01 section 5.8), made by the shared step from this device's
+                // own pin and keys after it verified the chain, printed alone for the person to pass to the operator.
+                // The acceptance alone is on standard output; what it is for, and until when, is said on standard error.
+                // A refusal names what the step found ([CardChanges.acceptRefused]), and nothing was signed.
+                when (val r = host.operatorAccept(s.held)) {
+                    is io.silencelen.andvari.core.client.account.OperatorAcceptResult.Made -> {
+                        say(io.silencelen.andvari.core.crypto.Bytes.toB64(r.frame))
+                        for (line in CardChanges.acceptMade(r, host.trust.pinFor(origin)?.name ?: origin, origin)) note(line)
+                    }
+                    else -> throw CliError(CardChanges.acceptRefused(r), 1)
+                }
+            }
             else -> throw CliError("account password|kit|devices|revoke-device ID|require-link on|off|delete|quota|signing-key", 2)
         }
     }
@@ -1980,16 +2097,21 @@ class Commands(private val c: Ctx) {
 
     /** `account kit`: a new kit (`PUT /recovery/self-setup`), captured as at registration; the old kit stops working. */
     private suspend fun newKit(s: AccountSession) {
-        val kit = when (val r = host.settings(s.held).rotateKit(c.password(s.held.emailNorm))) {
+        val first = KitFirst()
+        val kit = when (val r = host.settings(s.held).rotateKit(c.password(s.held.emailNorm), first::keep)) {
             is Reauthed.Done -> r.value
-            Reauthed.Unknown -> throw CliError(
+            // The new kit was written before the request: it may be the account's kit now, and that is what is said.
+            Reauthed.Unknown -> throw first.written?.let { CliError(fill(KIT_MAY_BE_IN_FORCE, it.path), 1, "outcome_unknown") } ?: CliError(
                 "cannot tell yet whether the server replaced your kit: its answer did not arrive, so the old kit may no longer work. " +
                     "Run `andvari-cli account kit` again to make one you hold",
                 1, "outcome_unknown",
             )
-            else -> { done(r); return }
+            else -> {
+                try { done(r) } catch (e: CliError) { throw first.afterNoCommit(WireRoute.RECOVERY_SELF_SETUP, e) }
+                return
+            }
         }
-        captureKit(host.onboarding(origin), kit)
+        captureKit(host.onboarding(origin), kit, first.written)
         say("new recovery kit made for ${s.held.emailNorm} on $origin: the old kit no longer works")
     }
 
@@ -2388,7 +2510,7 @@ class Commands(private val c: Ctx) {
     }
 
     /**
-     * `operator hand-over --to-user UUID --to-key KEY [--confirm "HAND OVER <first 8 of UUID>"]` (design §4.2, §4.3, §9.1;
+     * `operator hand-over --to-user UUID --to-key KEY --accept TEXT [--confirm "HAND OVER <first 8 of UUID>"]` (design sections 4.2, 4.3, 9.1;
      * spec 03 §17.2): the next card names another account and its Ed25519 signing key as the operator, through the shared
      * code's path ([io.silencelen.andvari.core.client.account.WireOperatorCards.handOver]). The new operator is named by
      * what the person can check: the user id and key `account signing-key` prints on the new operator's own device,
@@ -2402,6 +2524,15 @@ class Commands(private val c: Ctx) {
         if (!TrustGrammar.isUuid(toUser)) throw CliError("--to-user must be a user id (a uuid) as `andvari-cli account signing-key` prints it: nothing was sent", 2)
         if (!TrustGrammar.isB64_32(toKey)) throw CliError("--to-key must be a signing key (43 characters of base64url) as `andvari-cli account signing-key` prints it: nothing was sent", 2)
         if (toUser == s.userId) throw CliError("that is this account: it is the operator already. Nothing was sent", 2)
+        // The new operator's acceptance as their device printed it (base64url text). `accept` is a switch of the parser
+        // (`vault incoming --accept`), so `--accept TEXT` leaves TEXT as the one word after `operator hand-over`, which
+        // takes no other; `--accept=TEXT` is read as a value. Without one, or with an empty one, nothing is asked or
+        // sent: no confirmation, no password. Text that is not base64url is no acceptance, and is refused here too,
+        // before the confirmation and the password; one that is base64url but does not fit the card is refused by the
+        // shared call on this device before anything is signed or sent.
+        val acceptText = a.opt("accept") ?: a.positional.takeIf { a.has("accept") && it.size == 3 }?.get(2)
+        if (acceptText.isNullOrBlank()) throw CliError(CardChanges.ACCEPT_MISSING, 2)
+        val accept = io.silencelen.andvari.core.crypto.Bytes.fromB64Canonical(acceptText.trim()) ?: throw CliError(CardChanges.ACCEPT_DOES_NOT_FIT, 2)
         cardSigner(s)
         val short = host.trust.operatorShortFp(toKey)?.let(::grouped)
             ?: throw CliError("--to-key is not a signing key an operator can have (it has no identity image): nothing was sent", 2)
@@ -2409,7 +2540,7 @@ class Commands(private val c: Ctx) {
         val contact = s.store.local().contacts[toUser]
         val name = host.trust.pinFor(origin)?.name?.let { "“$it” ($origin)" } ?: origin
         note("Hand $name over to the account $toUser, whose signing key's short form is $short.")
-        note("Both must come from the new operator's own device (`andvari-cli account signing-key` there), never from this server's lists.")
+        note(CardChanges.ACCEPT_NOTE)
         note(
             if (contact != null) "This account ${if (contact.compared) "compared codes with" else "is connected to"} that account: the key is also checked against that contact's key."
             else "This account holds no contact for that account: the key is checked only by your reading it from their device.",
@@ -2428,7 +2559,14 @@ class Commands(private val c: Ctx) {
         }
         if (typed != phrase) throw CliError("not confirmed: this account stays the operator. Nothing was sent")
         val before = host.trust.pinFor(origin)
-        val r = host.operatorCards(s.held).handOver(toUser, toKey, contact?.identityPub, c.password(s.held.emailNorm))
+        val r = host.operatorCards(s.held).handOver(toUser, toKey, contact?.identityPub, accept, c.password(s.held.emailNorm))
+        // The acceptance's own refusals: here, before anything was signed or sent; or by the server, which stored nothing.
+        if (r == io.silencelen.andvari.core.client.account.CardChangeResult.Invalid(io.silencelen.andvari.core.client.account.WireOperatorCards.BAD_ACCEPT)) {
+            throw CliError(CardChanges.ACCEPT_DOES_NOT_FIT, 2)
+        }
+        if (r is io.silencelen.andvari.core.client.account.CardChangeResult.Refused && r.code == io.silencelen.andvari.core.client.account.WireOperatorCards.BAD_ACCEPT) {
+            throw CliError(CardChanges.ACCEPT_REFUSED_BY_SERVER)
+        }
         say(CardChanges.outcome(r, origin, before))
         say("handed over: $toUser is the operator of $origin, and this account is an ordinary member. The new operator's operator commands " +
             "follow the card from their next command; to sign a card, a session they opened before now must sign in again first " +
@@ -2587,6 +2725,16 @@ const val KEY_SESSION_ROLE_STALE = "session_role_stale"
 
 /** The message key of `recover assist --account-id` given an ID that differs from the account delivered (the request is kept). */
 const val KEY_ACCOUNT_ID_DIFFERS = "account_id_differs"
+
+/**
+ * What `vault incoming` prints after the line that names the vault and its sender when this device's record of the sender
+ * says the comparison codes were not compared; accepting such a vault then needs `--uncompared`, as `vault add` does for
+ * such a contact.
+ */
+const val NOT_COMPARED_MARK = "codes not compared: compare them before you accept"
+
+/** Why `vault incoming --accept` stops for such a sender when `--uncompared` is not given; nothing is accepted. */
+const val NOT_COMPARED_REFUSAL = "codes not compared with this person: compare them first (andvari-cli link compare CONTACT), or add --uncompared to accept anyway. Nothing was accepted."
 
 /** What `operator fulfil` says for each refusal of the shared reader of an answer (spec 04 §7 step 3). */
 private fun answerRefusal(r: io.silencelen.andvari.core.trust.AnswerRead.Refused): String = when (r.refusal) {

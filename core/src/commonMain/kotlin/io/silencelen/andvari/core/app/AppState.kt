@@ -815,6 +815,22 @@ data class PendingSaveView(
     val reason: String?,
     /** Where and how it was captured, in a sentence (which extension, and whether the system named an address or only a domain). */
     val detail: String,
+    /**
+     * Set when this is a login typed in an app the fill gate would not fill without asking, that would replace a saved
+     * login's password: it is never saved by itself, and the row asks the person, naming the app and the login. Null
+     * for every other listed capture.
+     */
+    val app: PendingSaveApp? = null,
+)
+
+/** The app and the login a [PendingSaveView.app] row names. */
+data class PendingSaveApp(
+    /** The app's own label as the phone read it when the person saved; null when it is not known. */
+    val label: String?,
+    /** The app's package. */
+    val packageName: String,
+    /** The saved login whose password it would replace: its name, or its address when it has none. */
+    val login: String,
 )
 
 /** A captured login the app saved by itself at unlock. No secret. */

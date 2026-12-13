@@ -19,7 +19,7 @@ import kotlin.test.assertTrue
  */
 class DeletionBesideAnotherAccountTest {
     private fun records(home: File): Map<String, String?> {
-        val h = CliHome(home)
+        val h = CliRun.home(home)
         return listOf("state" to h.deviceState(), "secure" to h.secureState()).flatMap { (n, st) -> st.keys()!!.map { "$n:$it" to st.get(it) } }.toMap()
     }
 
@@ -75,7 +75,7 @@ class DeletionBesideAnotherAccountTest {
             CliHome(a).deviceState().set(keyRecord, Bytes.toB64(createCryptoProvider().randomBytes(32)))
             val r = w.run(a, "sign-in", "--email", u)
             assertEquals(1, r.code, r.out + r.err)
-            assertNull(CliHome(a).secureState().get("cli.session|${s.origin}|$u"), "no session kept")
+            assertNull(CliRun.home(a).secureState().get("cli.session|${s.origin}|$u"), "no session kept")
             assertFalse(r.err.contains("forget-earlier-account"), r.err)
             val f = w.run(a, "forget-earlier-account", "--email", u)
             assertEquals(1, f.code, f.out + f.err)

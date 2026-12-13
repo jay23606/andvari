@@ -2,6 +2,9 @@ package io.silencelen.andvari.core.client.log
 
 import io.silencelen.andvari.core.client.DeviceState
 import io.silencelen.andvari.core.client.MemoryDeviceState
+import io.silencelen.andvari.core.client.link.AccountContactBook
+import io.silencelen.andvari.core.client.link.ContactCurrency
+import io.silencelen.andvari.core.client.link.LinkAccount
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
@@ -10,7 +13,9 @@ import io.silencelen.andvari.core.client.state.AccountDocument
 import io.silencelen.andvari.core.client.state.AccountStateRead
 import io.silencelen.andvari.core.client.state.AccountStateStore
 import io.silencelen.andvari.core.client.state.AccountStateWrite
+import io.silencelen.andvari.core.client.state.ContactRecord
 import io.silencelen.andvari.core.client.state.VaultRecordBatching
+import io.silencelen.andvari.core.crypto.AccountKem
 import io.silencelen.andvari.core.crypto.Ad
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Envelope
@@ -32,6 +37,10 @@ import io.silencelen.andvari.core.trust.Checked
 import io.silencelen.andvari.core.trust.Checkpoint
 import io.silencelen.andvari.core.trust.GrantFields
 import io.silencelen.andvari.core.trust.KnownHashes
+import io.silencelen.andvari.core.trust.OpenedGrant
+import io.silencelen.andvari.core.trust.TrustGrammar
+import io.silencelen.andvari.core.trust.VaultGrantVerdict
+import io.silencelen.andvari.core.trust.VaultState
 import io.silencelen.andvari.core.trust.LogEntry
 import io.silencelen.andvari.core.trust.VaultGrant
 import io.silencelen.andvari.core.trust.VaultLog
@@ -58,6 +67,7 @@ class StoredVaultLogsTest {
     private class Person(crypto: io.silencelen.andvari.core.crypto.CryptoProvider, val userId: String, seed: Byte) {
         val sign = crypto.signKeypairFromSeed(ByteArray(32) { seed })
         val box = crypto.boxKeypairFromSeed(ByteArray(32) { seed })
+        val kem = io.silencelen.andvari.core.crypto.AccountKem.fromIdentitySeed(crypto, ByteArray(32) { seed })
         val uvk = ByteArray(32) { (seed + 1).toByte() }
         val pub: String = Bytes.toB64(box.publicKey)
     }
@@ -266,7 +276,10 @@ class StoredVaultLogsTest {
     private inner class Host(val server: Server, val user: Person, val contacts: Map<String, String>) : VaultLogHost {
         override fun grantRow(vaultId: String) = server.grants[vaultId to user.userId]
         override fun isCurrentContact(userId: String, identityPub: String) = contacts[userId] == identityPub
-        override fun currentContact(userId: String) = contacts[userId]?.let { it to true }
+        override fun currentContact(userId: String) = contacts[userId]?.let {
+            val ek = listOf(alice, bob, carol).firstOrNull { p -> p.userId == userId }?.kem?.publicKey
+            io.silencelen.andvari.core.client.log.CurrentContact(it, true, ek, ek?.let { k -> crypto.sha256(k) })
+        }
         override fun labelFor(userId: String, identityPub: String) = if (contacts[userId] == identityPub) "Alice" else null
         override fun vaultName(vaultId: String, vk: ByteArray) = "Family"
         override fun sealMeta(vaultId: String, vk: ByteArray, name: String) = "meta"
@@ -279,7 +292,7 @@ class StoredVaultLogsTest {
     private fun engine(
         server: Server, p: Person, account: AccountStateStore, contacts: Map<String, String>, device: DeviceState = MemoryDeviceState(),
         checkpoints: Map<String, Checkpoint> = emptyMap(),
-    ) = StoredVaultLogs(p.userId, p.sign, p.box, p.uvk, server.client(p.userId), crypto, device, account, Host(server, p, contacts), { now }, { checkpoints[it] })
+    ) = StoredVaultLogs(p.userId, p.sign, p.box, p.kem, p.uvk, server.client(p.userId), crypto, device, account, Host(server, p, contacts), { now }, { checkpoints[it] })
 
     @Test fun aBundleCheckpointIsAHeldHashAndALowerBound() = runBlocking<Unit> {
         val server = Server()
@@ -2215,13 +2228,14 @@ class StoredVaultLogsTest {
         val frames = ArrayList<ByteArray>()
         val wraps = ArrayList<ByteArray>()
         val spy = object : io.silencelen.andvari.core.crypto.CryptoProvider by crypto {
-            override fun sealTo(recipientPublicKey: ByteArray, plaintext: ByteArray): ByteArray =
-                crypto.sealTo(recipientPublicKey, plaintext).also { frames += plaintext }
             override fun aeadEncrypt(key: ByteArray, nonce: ByteArray, plaintext: ByteArray, ad: ByteArray): ByteArray =
-                crypto.aeadEncrypt(key, nonce, plaintext, ad).also { if (plaintext.size == 32) wraps += plaintext }
+                crypto.aeadEncrypt(key, nonce, plaintext, ad).also {
+                    if (plaintext.size == 32) wraps += plaintext
+                    else if (plaintext.size >= io.silencelen.andvari.core.trust.SignedFrame.MAGIC.size && plaintext.copyOf(io.silencelen.andvari.core.trust.SignedFrame.MAGIC.size).contentEquals(io.silencelen.andvari.core.trust.SignedFrame.MAGIC)) frames += plaintext
+                }
         }
         fun spied(p: Person, contacts: Map<String, String>, state: SharedState) =
-            StoredVaultLogs(p.userId, p.sign, p.box, p.uvk, server.client(p.userId), spy, MemoryDeviceState(), state, Host(server, p, contacts), { now }, { null })
+            StoredVaultLogs(p.userId, p.sign, p.box, p.kem, p.uvk, server.client(p.userId), spy, MemoryDeviceState(), state, Host(server, p, contacts), { now }, { null })
         val a = spied(alice, mapOf(bob.userId to bob.pub), SharedState())
         val vaultId = assertIs<AppendOutcome.Appended>(a.append(null, LogAction.Create("Family"))).state.vaultId
         now += 1000
@@ -2259,6 +2273,7 @@ class StoredVaultLogsTest {
             alice.userId,
             io.silencelen.andvari.core.client.onboard.GuardedKeyPair(io.silencelen.andvari.core.crypto.KeyPairBytes(alice.sign.publicKey, alice.sign.privateKey.copyOf()), guard),
             io.silencelen.andvari.core.client.onboard.GuardedKeyPair(io.silencelen.andvari.core.crypto.KeyPairBytes(alice.box.publicKey, alice.box.privateKey.copyOf()), guard),
+            io.silencelen.andvari.core.client.onboard.GuardedKeyPair(io.silencelen.andvari.core.crypto.KeyPairBytes(alice.kem.publicKey, alice.kem.privateKey.copyOf()), guard),
             io.silencelen.andvari.core.client.onboard.GuardedKey(alice.uvk.copyOf(), guard),
             server.client(alice.userId), crypto, MemoryDeviceState(), state, Host(server, alice, emptyMap()), { now }, { null },
         )
@@ -2302,7 +2317,7 @@ class StoredVaultLogsTest {
                 disk.set(key, value)
             }
         }
-        val b = StoredVaultLogs(bob.userId, bob.sign, bob.box, bob.uvk, server.client(bob.userId), crypto, device, SharedState(),
+        val b = StoredVaultLogs(bob.userId, bob.sign, bob.box, bob.kem, bob.uvk, server.client(bob.userId), crypto, device, SharedState(),
             Host(server, bob, mapOf(alice.userId to alice.pub)), { now }, { null })
         b.refresh(vaultId, null, null, force = true)
         b.answerIncoming(assertIs<Adoption.AskAccept>(b.adoption(vaultId)), accept = true)
@@ -2341,7 +2356,7 @@ class StoredVaultLogsTest {
         val restarted = engine(server, bob, bobState, mapOf(alice.userId to alice.pub), bobDevice)
         assertContentEquals(vk, restarted.keyFor(vaultId))
         // A record that does not open under this account's UVK offers nothing.
-        val stranger = StoredVaultLogs(bob.userId, bob.sign, bob.box, ByteArray(32) { 9 }, server.client(bob.userId), crypto, bobDevice, bobState,
+        val stranger = StoredVaultLogs(bob.userId, bob.sign, bob.box, bob.kem, ByteArray(32) { 9 }, server.client(bob.userId), crypto, bobDevice, bobState,
             Host(server, bob, emptyMap()), { now }, { null })
         assertNull(stranger.keyFor(vaultId))
 
@@ -2366,7 +2381,7 @@ class StoredVaultLogsTest {
             override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
                 error("nothing may be sent: $route")
         }
-        val cold = StoredVaultLogs(alice.userId, alice.sign, alice.box, alice.uvk, silent, crypto, device, aState,
+        val cold = StoredVaultLogs(alice.userId, alice.sign, alice.box, alice.kem, alice.uvk, silent, crypto, device, aState,
             Host(server, alice, mapOf(bob.userId to bob.pub)), { now }, { null })
         assertNull(cold.keyFor(vaultId))
         assertIs<Adoption.Adopted>(cold.reopenAdopted(vaultId))
@@ -2375,7 +2390,7 @@ class StoredVaultLogsTest {
         // A vault this device never verified, or one with no cached wrap, reopens nothing.
         assertEquals(Adoption.Refused("33333333-3333-4333-8333-333333333333", AdoptionRefusal.LOG_NOT_VERIFIED), cold.reopenAdopted("33333333-3333-4333-8333-333333333333"))
         server.grants.remove(vaultId to alice.userId)
-        val noRow = StoredVaultLogs(alice.userId, alice.sign, alice.box, alice.uvk, silent, crypto, device, aState,
+        val noRow = StoredVaultLogs(alice.userId, alice.sign, alice.box, alice.kem, alice.uvk, silent, crypto, device, aState,
             Host(server, alice, emptyMap()), { now }, { null })
         assertEquals(Adoption.Refused(vaultId, AdoptionRefusal.NO_KEY), noRow.reopenAdopted(vaultId))
     }
@@ -2419,7 +2434,7 @@ class StoredVaultLogsTest {
         assertIs<VaultLogStatus.Withheld>(d.refresh(vaultId, null, null, force = true))
         assertEquals(Adoption.Adopted(vaultId, KeySource.OWNER_WRAP), d.adoption(vaultId), "the key is taken read-only")
         assertFalse(d.writeAllowed(vaultId))
-        val cold = StoredVaultLogs(alice.userId, alice.sign, alice.box, alice.uvk, silentClient, crypto, device, aState,
+        val cold = StoredVaultLogs(alice.userId, alice.sign, alice.box, alice.kem, alice.uvk, silentClient, crypto, device, aState,
             Host(server, alice, emptyMap()), { now }, { null })
         assertNull(cold.keyFor(vaultId))
         assertEquals(Adoption.Adopted(vaultId, KeySource.OWNER_WRAP), cold.reopenAdopted(vaultId), "a cold start reopens the withheld vault read-only")
@@ -2439,7 +2454,7 @@ class StoredVaultLogsTest {
         assertEquals(2L, assertIs<VaultLogStatus.Frozen>(f.refresh(vaultId, null, null, force = true)).seq)
         assertEquals(Adoption.Adopted(vaultId, KeySource.OWNER_WRAP), f.adoption(vaultId), "the key is taken read-only")
         assertFalse(f.writeAllowed(vaultId))
-        val coldFrozen = StoredVaultLogs(alice.userId, alice.sign, alice.box, alice.uvk, silentClient, crypto, device2, aState,
+        val coldFrozen = StoredVaultLogs(alice.userId, alice.sign, alice.box, alice.kem, alice.uvk, silentClient, crypto, device2, aState,
             Host(server, alice, emptyMap()), { now }, { null })
         assertNull(coldFrozen.keyFor(vaultId))
         assertEquals(Adoption.Adopted(vaultId, KeySource.OWNER_WRAP), coldFrozen.reopenAdopted(vaultId), "a cold start reopens the frozen vault read-only")
@@ -2565,7 +2580,7 @@ class StoredVaultLogsTest {
         val again = engine(server, alice, p.account, emptyMap(), p.device)
         assertEquals(Adoption.Adopted(v, KeySource.OWNER_WRAP), again.adoption(v), "the key is taken read-only")
         assertFalse(again.writeAllowed(v))
-        val cold = StoredVaultLogs(alice.userId, alice.sign, alice.box, alice.uvk, silentClient, crypto, p.device, p.account,
+        val cold = StoredVaultLogs(alice.userId, alice.sign, alice.box, alice.kem, alice.uvk, silentClient, crypto, p.device, p.account,
             Host(server, alice, emptyMap()), { now }, { null })
         assertEquals(Adoption.Adopted(v, KeySource.OWNER_WRAP), cold.reopenAdopted(v), "a cold start reopens it read-only")
         assertIs<VaultLogStatus.Frozen>(cold.status(v))
@@ -5219,7 +5234,7 @@ class StoredVaultLogsTest {
     /** A grant of [vk] to [to], naming [from] as its sender and signed with [signer]'s key, sealed to [to]'s identity key. */
     private fun sealedGrantOf(signer: Person, from: Person, to: Person, vaultId: String, grantId: String, vk: ByteArray): String {
         val frame = VaultGrant.sign(crypto, signer.sign, GrantFields(from.userId, to.userId, to.pub, vaultId, grantId, now, vk))
-        return Bytes.toB64(VaultGrant.seal(crypto, to.box.publicKey, frame))
+        return Bytes.toB64(VaultGrant.seal(crypto, to.box.publicKey, to.kem.publicKey, crypto.sha256(to.kem.publicKey), frame))
     }
 
     /** [vk] wrapped under [p]'s UVK with the AD that names [vaultId]'s genesis: a wrap the account itself could have posted. */
@@ -5402,7 +5417,7 @@ class StoredVaultLogsTest {
             assertFalse(b.writeAllowed(v), what)
             assertEquals(record, bobState.doc.vaults[v], "$what: the record is never lowered")
             // A restart on the same device, offline: the swapped wrap reopens nothing.
-            val cold = StoredVaultLogs(bob.userId, bob.sign, bob.box, bob.uvk, silentClient, crypto, device, bobState,
+            val cold = StoredVaultLogs(bob.userId, bob.sign, bob.box, bob.kem, bob.uvk, silentClient, crypto, device, bobState,
                 Host(server, bob, emptyMap()), { now }, { null })
             assertEquals(Adoption.Refused(v, AdoptionRefusal.KEY_COMMIT_MISMATCH), cold.reopenAdopted(v), what)
             assertNull(cold.keyFor(v), what)
@@ -5411,7 +5426,7 @@ class StoredVaultLogsTest {
             assertEquals(record, bobState.doc.vaults[v], "$what: the record is never lowered")
         }
         serveShape(server, v, genuine, null)
-        val cold = StoredVaultLogs(bob.userId, bob.sign, bob.box, bob.uvk, silentClient, crypto, device, bobState,
+        val cold = StoredVaultLogs(bob.userId, bob.sign, bob.box, bob.kem, bob.uvk, silentClient, crypto, device, bobState,
             Host(server, bob, emptyMap()), { now }, { null })
         assertEquals(Adoption.Adopted(v, KeySource.SELF_WRAP), cold.reopenAdopted(v), "the genuine wrap reopens the key read-only")
         assertContentEquals(k, cold.keyFor(v))
@@ -5427,7 +5442,7 @@ class StoredVaultLogsTest {
         val record = h.bobState.doc.vaults[h.v]
         val wrap = selfWrapOf(server, bob, h.v, swappedKey)
         val grant = sealedGrantOf(alice, alice, bob, h.v, grantIdAt(server, h.v, 1), swappedKey)
-        fun cold() = StoredVaultLogs(bob.userId, bob.sign, bob.box, bob.uvk, silentClient, crypto, h.device, h.bobState,
+        fun cold() = StoredVaultLogs(bob.userId, bob.sign, bob.box, bob.kem, bob.uvk, silentClient, crypto, h.device, h.bobState,
             Host(server, bob, emptyMap()), { now }, { null })
         for ((what, g) in listOf("wrap alone" to null, "grant and wrap" to grant)) {
             serveRow(server, h.v, genuine, wrap, g)
@@ -5585,7 +5600,7 @@ class StoredVaultLogsTest {
         for (row in listOf(Shape("the swapped wrap", wrap, null, AdoptionRefusal.KEY_COMMIT_MISMATCH), Shape("the swapped grant", "", grant, AdoptionRefusal.GRANT_REFUSED))) {
             serveShape(server, h.v, genuine, row)
             val coldSends = Sends(server)
-            val cold = StoredVaultLogs(bob.userId, bob.sign, bob.box, bob.uvk, silentClient, crypto, device2, h.bobState,
+            val cold = StoredVaultLogs(bob.userId, bob.sign, bob.box, bob.kem, bob.uvk, silentClient, crypto, device2, h.bobState,
                 Host(server, bob, emptyMap()), { now }, { null })
             val reopened = cold.reopenAdopted(h.v)
             if (row.grant == null) {
@@ -5772,5 +5787,102 @@ class StoredVaultLogsTest {
         assertContentEquals(k, b.keyFor(v))
         assertNotNull(bobState.doc.vaults[v])
         assertContentEquals(k, rowWrapKey(server, bob, v), "the self-wrap posted carries the vault's own key")
+    }
+
+    /**
+     * Alice's engine with contact currency wired as the app wires it: the contact's key and `compared` flag come from the
+     * account-state record, and the contact counts only while this device's own currency record names that key.
+     */
+    private inner class BookRig(val server: Server) {
+        val state = SharedState()
+        val device = MemoryDeviceState()
+        val book = AccountContactBook(
+            LinkAccount(
+                "https://h.example", "alice@example.com", alice.userId, "dddddddd-dddd-4ddd-8ddd-000000000003", "Alice", alice.uvk.copyOf(),
+                alice.box, alice.sign, AccountKem.fromIdentitySeed(crypto, ByteArray(32) { 3 }), state,
+            ),
+            ContactCurrency(device, crypto, "https://h.example", alice.userId), passwordOnly = false, clock = { now },
+        )
+        val host = object : VaultLogHost by Host(server, alice, emptyMap()) {
+            override fun isCurrentContact(userId: String, identityPub: String) = book.currentFor(userId, identityPub) != null
+            // As the app's engine answers it (EngineVault): the book's own current contact, its ML-KEM key included.
+            override fun currentContact(userId: String) = book.currentContact(userId)
+        }
+        val a = StoredVaultLogs(alice.userId, alice.sign, alice.box, alice.kem, alice.uvk, server.client(alice.userId), crypto, device, state, host, { now }, { null })
+
+        /** The account-state record for [userId], as any device of the account may write it. */
+        fun record(userId: String, key: String, compared: Boolean) {
+            // The record holds the ML-KEM key of the person whose identity key it names, as a record from a link does.
+            val ek = listOf(alice, bob, carol).single { it.pub == key }.kem.publicKey
+            val r = ContactRecord(userId, key, TrustGrammar.encodeName("Bob")!!, verifiedAt = 2, compared = compared, madeOn = "web",
+                kemKey = Bytes.toB64(ek), pqSig = ContactRecord.PQ_SIG_NONE)
+            state.doc = state.doc.copy(contacts = state.doc.contacts + (userId to r))
+        }
+
+        /** This device confirms the record it holds for [userId] now. */
+        suspend fun confirmHere(userId: String) = assertTrue(book.confirmHere(book.prompts().single { it.record.userId == userId }))
+    }
+
+    private fun assertNoAddSent(server: Server, v: String, log: List<String>, appends: Int, what: String) {
+        assertEquals(log, server.logs.getValue(v), "$what: the log is unchanged")
+        assertEquals(appends, server.appends, "$what: nothing posted")
+        assertTrue(server.grants.keys.none { it.first == v && it.second != alice.userId }, "$what: no grant row")
+    }
+
+    private fun stateOf(server: Server, v: String): VaultState =
+        VaultLog.replay(crypto, v, server.logs.getValue(v).map { Bytes.fromB64(it) }, from = null, known = KnownHashes.NONE_HELD).state!!
+
+    @Test fun theOwnerAddsOnlyACurrentComparedContactAndTheGrantOpensOnlyWithTheirKey() = runBlocking<Unit> {
+        val server = Server()
+        val rig = BookRig(server)
+        val v = assertIs<AppendOutcome.Appended>(rig.a.append(null, LogAction.Create("Family"))).state.vaultId
+        val log = server.logs.getValue(v).toList()
+        val appends = server.appends
+        now += 1000
+        // A stranger, with no record at all: refused, the explicit release included.
+        assertEquals(AppendOutcome.NotAllowed("not_a_current_contact"), rig.a.append(v, LogAction.Add(carol.userId, "writer")))
+        assertEquals(AppendOutcome.NotAllowed("not_a_current_contact"), rig.a.append(v, LogAction.Add(carol.userId, "writer", releaseUncompared = true)))
+        assertNoAddSent(server, v, log, appends, "a stranger")
+        // Current here with codes never compared: refused unless the release is explicit.
+        rig.record(bob.userId, bob.pub, compared = false)
+        rig.confirmHere(bob.userId)
+        assertEquals(AppendOutcome.NotAllowed("not_compared"), rig.a.append(v, LogAction.Add(bob.userId, "writer")))
+        assertNoAddSent(server, v, log, appends, "uncompared")
+        // The explicit release goes through, and the grant is sealed to the record's key and addressed to it alone.
+        assertIs<AppendOutcome.Appended>(rig.a.append(v, LogAction.Add(bob.userId, "writer", releaseUncompared = true)))
+        val sealed = Bytes.fromB64(server.grants.getValue(v to bob.userId).signedGrant!!)
+        val s = stateOf(server, v)
+        assertEquals(alice.userId, assertIs<Checked.Ok<OpenedGrant>>(VaultGrant.open(crypto, bob.userId, bob.box.publicKey, bob.box.privateKey.copyOf(), bob.kem.publicKey, bob.kem.privateKey.copyOf(), v, sealed, s)).value.from)
+        assertEquals(VaultGrantVerdict.UNOPENABLE, assertIs<Checked.Refused<VaultGrantVerdict>>(VaultGrant.open(crypto, carol.userId, carol.box.publicKey, carol.box.privateKey.copyOf(), carol.kem.publicKey, carol.kem.privateKey.copyOf(), v, sealed, s)).verdict)
+        assertEquals(VaultGrantVerdict.MISADDRESSED, assertIs<Checked.Refused<VaultGrantVerdict>>(VaultGrant.open(crypto, carol.userId, bob.box.publicKey, bob.box.privateKey.copyOf(), bob.kem.publicKey, bob.kem.privateKey.copyOf(), v, sealed, s)).verdict)
+    }
+
+    @Test fun aContactNotCurrentByThisDevicesOwnRecordIsNeverAddedAndAConfirmedOneIs() = runBlocking<Unit> {
+        val server = Server()
+        val rig = BookRig(server)
+        val v = assertIs<AppendOutcome.Appended>(rig.a.append(null, LogAction.Create("Family"))).state.vaultId
+        val log = server.logs.getValue(v).toList()
+        val appends = server.appends
+        now += 1000
+        // A compared record another device of the account wrote, never confirmed on this one: not current.
+        rig.record(bob.userId, bob.pub, compared = true)
+        assertEquals(AppendOutcome.NotAllowed("not_a_current_contact"), rig.a.append(v, LogAction.Add(bob.userId, "writer")))
+        assertEquals(AppendOutcome.NotAllowed("not_a_current_contact"), rig.a.append(v, LogAction.Add(bob.userId, "writer", releaseUncompared = true)))
+        assertNoAddSent(server, v, log, appends, "not confirmed here")
+        // Confirmed here under bob's key; then the record names carol's key: that key is not current and is never added.
+        rig.confirmHere(bob.userId)
+        rig.record(bob.userId, carol.pub, compared = true)
+        assertNull(rig.book.currentFor(bob.userId, carol.pub))
+        assertEquals(AppendOutcome.NotAllowed("not_a_current_contact"), rig.a.append(v, LogAction.Add(bob.userId, "writer")))
+        assertEquals(AppendOutcome.NotAllowed("not_a_current_contact"), rig.a.append(v, LogAction.Add(bob.userId, "writer", releaseUncompared = true)))
+        assertNoAddSent(server, v, log, appends, "another key")
+        // Back to the key confirmed here: added, the grant opening with bob's key only.
+        rig.record(bob.userId, bob.pub, compared = true)
+        assertIs<AppendOutcome.Appended>(rig.a.append(v, LogAction.Add(bob.userId, "writer")))
+        assertEquals(log.size + 1, server.logs.getValue(v).size)
+        val sealed = Bytes.fromB64(server.grants.getValue(v to bob.userId).signedGrant!!)
+        val s = stateOf(server, v)
+        assertIs<Checked.Ok<OpenedGrant>>(VaultGrant.open(crypto, bob.userId, bob.box.publicKey, bob.box.privateKey.copyOf(), bob.kem.publicKey, bob.kem.privateKey.copyOf(), v, sealed, s))
+        assertIs<Checked.Refused<VaultGrantVerdict>>(VaultGrant.open(crypto, bob.userId, carol.box.publicKey, carol.box.privateKey.copyOf(), carol.kem.publicKey, carol.kem.privateKey.copyOf(), v, sealed, s))
     }
 }

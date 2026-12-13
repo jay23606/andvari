@@ -61,7 +61,7 @@ class IphoneExportCsvFileTest {
                 view = null
             }
 
-            override fun csvFile(acknowledged: Boolean): ExportFile? {
+            override fun csvFile(acknowledged: Boolean, plaintextAcknowledged: Boolean): ExportFile? {
                 acks += acknowledged
                 val then = during
                 during = null
@@ -135,7 +135,17 @@ class IphoneExportCsvFileTest {
             ids()
         }
 
+        /** The plain-text warning's tick, put on where it is drawn and off. */
+        fun plainTickOn() {
+            val tick = all().filterIsInstance<IphoneRow.Tick>().singleOrNull { it.id == PLAIN_ACK } ?: return
+            if (!tick.on) {
+                tick.tap.tick(true)
+                seen()
+            }
+        }
+
         fun save() {
+            plainTickOn()
             press(SAVE).tap.press(emptyMap())
             seen()
         }
@@ -165,6 +175,8 @@ class IphoneExportCsvFileTest {
         const val PASSPHRASE_AGAIN = "vault.export.passphrase.again"
         const val CELL = "vault.export.cell"
         const val ACK = "vault.export.ack"
+        const val PLAIN = "vault.export.plain"
+        const val PLAIN_ACK = "vault.export.plain.ack"
         const val ERROR = "vault.export.error"
         const val DONE = "vault.export.done"
         const val WORKING = "vault.export.working"
@@ -200,7 +212,7 @@ class IphoneExportCsvFileTest {
     fun aCsvViewDrawsItsCellsTickAndSavePressInAndroidsOrder() {
         val b = Bed()
         b.show(view(error = "error-a", done = "done-a", busy = true))
-        assertEquals(listOf(TITLE, "$VAULT.v-one", COUNT, "$CELL.0", "$CELL.1", ACK, ERROR, DONE, WORKING, SAVE, CANCEL), b.page())
+        assertEquals(listOf(TITLE, "$VAULT.v-one", COUNT, "$CELL.0", "$CELL.1", ACK, PLAIN, PLAIN_ACK, ERROR, DONE, WORKING, SAVE, CANCEL), b.page())
         assertEquals("cell-a", plainOf((b.row("$CELL.0") as IphoneRow.Line).text))
         assertEquals(IphoneLineLook.QUIET, (b.row("$CELL.1") as IphoneRow.Line).look)
         assertEquals(ExportCopy.FORMULA_ACK, plainOf(b.tick().label))
@@ -210,7 +222,8 @@ class IphoneExportCsvFileTest {
         assertFalse(b.press(SAVE).enabled)
 
         b.show(view(cells = emptyList()))
-        assertEquals(listOf(TITLE, "$VAULT.v-one", COUNT, SAVE, CANCEL), b.page())
+        assertEquals(listOf(TITLE, "$VAULT.v-one", COUNT, PLAIN, PLAIN_ACK, SAVE, CANCEL), b.page())
+        b.plainTickOn()
         assertTrue(b.press(SAVE).enabled)
 
         b.show(view(kind = ExportKind.BACKUP))
@@ -245,7 +258,7 @@ class IphoneExportCsvFileTest {
         b.api.during = {
             repeat(BOUND) {
                 kept.press(emptyMap())
-                b.actions.saveExportCsv(true, assertNotNull(b.m.exportOpeningNow())) {}
+                b.actions.saveExportCsv(true, true, assertNotNull(b.m.exportOpeningNow())) {}
             }
             assertTrue(b.m.exportFileMaking)
             b.actions.closeExport()
@@ -259,7 +272,7 @@ class IphoneExportCsvFileTest {
         assertFalse(b.press(SAVE).enabled)
         repeat(BOUND) {
             kept.press(emptyMap())
-            b.actions.saveExportCsv(false, assertNotNull(b.m.exportOpeningNow())) {}
+            b.actions.saveExportCsv(false, true, assertNotNull(b.m.exportOpeningNow())) {}
             b.seen()
         }
         assertEquals(4, b.api.acks.size)
@@ -267,6 +280,7 @@ class IphoneExportCsvFileTest {
         file.copied()
         file.notSaved()
         b.seen()
+        b.plainTickOn()
         assertTrue(b.press(SAVE).enabled)
         b.save()
         assertEquals(5, b.api.acks.size)

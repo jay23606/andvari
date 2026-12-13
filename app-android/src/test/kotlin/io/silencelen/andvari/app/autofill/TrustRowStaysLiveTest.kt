@@ -4,11 +4,17 @@ import android.Manifest
 import android.app.Activity
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageInfo
+import android.content.pm.Signature
+import android.content.pm.SigningInfo
 import android.service.autofill.Dataset
 import android.service.autofill.FillResponse
 import android.view.autofill.AutofillId
 import io.silencelen.andvari.app.store.ROBOLECTRIC_SDK
+import io.silencelen.andvari.core.client.autofill.AppFillGate
 import io.silencelen.andvari.core.client.autofill.FieldKind
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -17,6 +23,8 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.fakes.RoboIntentSender
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowSigningInfo
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -42,9 +50,35 @@ class TrustRowStaysLiveTest {
     private fun loginForm(): ParsedForm =
         ParsedForm(listOf(FieldOf(id(), FieldKind.USERNAME, webDomain = null), FieldOf(id(), FieldKind.PASSWORD, webDomain = null)), browser)
 
+    /**
+     * The browser as the Play Store installed it (the Play package a system app): the trust row is offered only to an
+     * install the Play Store made or the phone shipped with.
+     */
+    @Before
+    fun installTheStoresBrowser() {
+        val pm = shadowOf(RuntimeEnvironment.getApplication().packageManager)
+        fun put(pkg: String, system: Boolean, installer: String?, cert: String) {
+            val signing = SigningInfo().also { Shadow.extract<ShadowSigningInfo>(it).setSignatures(arrayOf(Signature(cert.toByteArray()))) }
+            pm.installPackage(
+                PackageInfo().apply {
+                    packageName = pkg
+                    applicationInfo = ApplicationInfo().apply {
+                        packageName = pkg
+                        flags = if (system) ApplicationInfo.FLAG_SYSTEM else 0
+                    }
+                    signingInfo = signing
+                },
+            )
+            pm.setInstallSourceInfo(pkg, installer, installer)
+        }
+        put(AppFillGate.PLAY_INSTALLER, system = true, installer = null, cert = "the store's own certificate")
+        put(browser, system = false, installer = AppFillGate.PLAY_INSTALLER, cert = "a store build of the browser")
+    }
+
     /** One fill request in an untrusted known browser, as the service answers it: the trust row and nothing else. */
     private fun trustRow(form: ParsedForm): PendingIntent {
         val context = RuntimeEnvironment.getApplication()
+        assertTrue(TrustedBrowsers.installVouched(context, browser), "rig: the store's browser is installed")
         val response = assertNotNull(
             DatasetBuilder.buildUnlockedResponse(context, emptyList(), form, trusted = false, inlineRequest = null, throughApp = false) { null },
         )

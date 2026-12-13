@@ -55,7 +55,7 @@ class CrossAccountMatrixTest {
         // A claimed device link.
         val dl = b16()
         assertEquals(201, c.call(post, "/api/v1/device-links", """{"linkId":"$dl","expiresAt":${s.clock.now() + 60_000}}""", b.token).status.value)
-        assertEquals(200, c.call(post, "/api/v1/device-links/$dl/claim", """{"nPub":"${b32()}","name":"$name","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}""").status.value)
+        assertEquals(200, c.call(post, "/api/v1/device-links/$dl/claim", """{"nPub":"${b32()}","nKem":"${TestKit.nKem}","name":"$name","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}""").status.value)
         // An open connect link.
         val link = b16()
         assertEquals(201, c.call(post, "/api/v1/links", """{"linkId":"$link","kind":"connect","offer":"AAAAAAAAAAAA","expiresAt":${s.clock.now() + 3_600_000}}""", b.token).status.value)

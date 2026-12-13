@@ -1,5 +1,7 @@
 package io.silencelen.andvari.core.client.items
 
+import io.silencelen.andvari.core.client.AttachmentRef
+import io.silencelen.andvari.core.crypto.Bytes
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -115,6 +117,83 @@ class ItemEngineSeamTest {
         r.keys.open.getValue(r.shared).standing = VaultStanding.VERIFIED
         r.keys.open.getValue(r.shared).role = VaultAccess.ROLE_READER
         assertEquals(ItemFailure.NotAllowed(ItemRefusal.VAULT_READ_ONLY), r.engine.save(id, r.doc, vaultId = r.shared).failure())
+    }
+
+    @Test
+    fun anImportARestoreOrACopyIntoASharedVaultNotVerified_orByAReader_sealsAndSendsNothing() = runBlocking<Unit> {
+        val r = ItemRig(io.silencelen.andvari.core.client.InMemoryVaultCache())
+        r.openShared()
+        // The item copied in carries a file: the copy leg would send the file's body before it seals the item.
+        val data = ByteArray(10) { 1 }
+        val file = AttachmentRef(r.id(), "f.txt", data.size.toLong(), Bytes.toB64(r.crypto.randomBytes(32)))
+        val mine = r.engine.save(null, r.doc.copy(attachments = listOf(file)), uploads = listOf(NewAttachment(file, data))).ok().itemId
+        assertEquals(listOf(file.id), r.server.uploads, "the file went up with the save into personal")
+        r.serve(r.server.itemRows.getValue(mine))
+        r.engine.sync().ok()
+        val personalHeld = r.engine.liveItemIdsIn(r.personal)
+        val waiting = r.engine.pendingSyncItemIds()
+        val cases = listOf(
+            VaultStanding.FROZEN to "writer",
+            VaultStanding.FAILED to "writer",
+            VaultStanding.WITHHELD to "writer",
+            VaultStanding.VERIFIED to VaultAccess.ROLE_READER,
+        )
+        for ((standing, role) in cases) {
+            val entry = r.keys.open.getValue(r.shared)
+            entry.standing = standing
+            entry.role = role
+            val pushes = r.server.pushes.size
+            r.keys.trail.clear()
+            val readOnly = ItemFailure.NotAllowed(ItemRefusal.VAULT_READ_ONLY)
+            assertEquals(readOnly, r.engine.importAll(listOf(r.planned("imported")), vaultId = r.shared).failure(), "$standing $role: import")
+            assertEquals(readOnly, r.engine.restoreDeleted(r.id(), r.shared, r.doc).failure(), "$standing $role: restore")
+            val plan = r.engine.planMove(mine, r.shared, deleteSource = false).ok()
+            assertEquals(1, plan.attachments.size, "the copy would carry the file")
+            val uploads = r.server.uploads.toList()
+            val uploadsTried = r.server.uploadsTried.toList()
+            assertEquals(readOnly, r.engine.runMove(plan, finalSync = false).failure(), "$standing $role: copy in from personal")
+            assertEquals(uploads, r.server.uploads, "$standing $role: the copy pushed no file")
+            assertEquals(uploadsTried, r.server.uploadsTried, "$standing $role: the copy asked the server to take no file")
+            assertTrue(r.keys.trail.none { it == "key:${r.shared}" }, "$standing $role: nothing was sealed under the shared key: ${r.keys.trail}")
+            assertEquals(pushes, r.server.pushes.size, "$standing $role: nothing was sent")
+            assertTrue(r.server.restored.isEmpty(), "$standing $role: no restore was sent")
+            assertEquals(waiting, r.engine.pendingSyncItemIds(), "$standing $role: nothing was queued")
+            assertEquals(personalHeld, r.engine.liveItemIdsIn(r.personal), "$standing $role: the personal vault is untouched")
+            assertEquals(r.personal, r.engine.item(mine)?.vaultId)
+            assertEquals("Router", r.engine.open(mine)?.doc?.name)
+        }
+    }
+
+    @Test
+    fun aServerThatSwapsTheVaultLabels_neverMakesASharedVaultPersonal_orTheDefaultTarget() = runBlocking<Unit> {
+        val r = ItemRig()
+        r.keys.put(r.shared, r.sharedKey, "writer", VaultStanding.VERIFIED, LogHeadStamp(3, "ab".repeat(32)))
+        val swapped = listOf(r.vaultRow(r.personal, r.personalKey, "shared", "Personal"), r.vaultRow(r.shared, r.sharedKey, "personal", "Family"))
+        r.server.queue.add(r.response(9, vaults = swapped, grants = listOf(r.personalGrant, r.grantRow(r.shared))))
+        r.engine.sync().ok()
+        assertEquals(listOf(r.personal to "personal", r.shared to "shared"), r.engine.vaults().map { it.vaultId to it.type })
+        r.engine.save(null, r.doc).ok()
+        val m = r.server.pushes.last().single()
+        assertEquals(r.personal, m.vaultId, "a new item with no destination goes to the genesis vault, whatever the labels say")
+        assertEquals("Router", r.pushedDoc(m).name)
+    }
+
+    @Test
+    fun withThePersonalWrapWithheld_aVaultServedAsPersonalTakesNothing() = runBlocking<Unit> {
+        val r = ItemRig()
+        r.keys.personalVaultId = null
+        r.keys.open.remove(r.personal)
+        r.keys.put(r.shared, r.sharedKey, "writer", VaultStanding.VERIFIED, LogHeadStamp(3, "ab".repeat(32)))
+        r.server.queue.add(r.response(9, vaults = listOf(r.vaultRow(r.shared, r.sharedKey, "personal", "Family")), grants = listOf(r.grantRow(r.shared))))
+        r.engine.sync().ok()
+        assertEquals(listOf(r.shared to "shared"), r.engine.vaults().map { it.vaultId to it.type })
+        assertNull(r.engine.personalVaultId)
+        val pushes = r.server.pushes.size
+        r.keys.trail.clear()
+        assertEquals(ItemFailure.NotAllowed(ItemRefusal.NO_PERSONAL_VAULT), r.engine.save(null, r.doc).failure())
+        assertEquals(ItemFailure.NotAllowed(ItemRefusal.NO_PERSONAL_VAULT), r.engine.importAll(listOf(r.planned("imported"))).failure())
+        assertEquals(pushes, r.server.pushes.size, "nothing was sent")
+        assertTrue(r.keys.trail.none { it.startsWith("key:") }, "nothing was sealed under any vault: ${r.keys.trail}")
     }
 
     @Test

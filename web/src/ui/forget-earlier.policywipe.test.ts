@@ -20,7 +20,7 @@ const EMAIL = "alice@example.com";
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
 const mut = (id: string): Mutation => ({ mutationId: id, op: "put", itemId: `item-${id}`, vaultId: "v1", baseItemRev: 0 });
-const NOTICE = { server: "Family", unsent: 2, unsure: 1 };
+const NOTICE = { server: "Family", unsent: 2, unsure: 1, held: 0, parked: 0 };
 
 describe("the policy wipe's notice and a forgetting", () => {
   let st: ReturnType<typeof browserStorages>;

@@ -63,7 +63,7 @@ if (!check) {
 // blob size so a future import-chain slip fails the package, not the users' page loads.
 // 96 KiB since the card-release rules (rounds 5 to 13: the choice, viewport and frame-count checks ride in content.js)
 // took it to ~72 KiB: still far below the blob, so a leak fails the package as it did.
-const CONTENT_JS_CAP = 96 * 1024; // today ~73 KiB (Chrome and Firefox release builds)
+const CONTENT_JS_CAP = 96 * 1024; // a ceiling that catches a leak of the list, not a size goal
 
 // firefox first, chrome last: dist/ is left holding the CHROME build, which is what the
 // README's "Load + verify" (chrome://extensions → Load unpacked → extension/dist) assumes. The check builds Safari's

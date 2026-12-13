@@ -1,5 +1,11 @@
 package io.silencelen.andvari.core.client
 
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
 import io.silencelen.andvari.core.crypto.Ad
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Envelope
@@ -11,6 +17,7 @@ import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.AccountKeys
 import io.silencelen.andvari.core.model.RegisterRequest
 import io.silencelen.andvari.core.model.WireGrant
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -67,6 +74,19 @@ class UsagePersonalVaultProvenanceTest {
         rev = 1,
     )
 
+    /** A sync engine over [account] that holds the persisted mark that [vaultId] came to this device as a member. It
+     *  reaches no server: every request is answered "not found". */
+    private fun engineMarking(account: Account, vaultId: String): SyncEngine {
+        val cache = InMemoryVaultCache()
+        cache.setClientState(SyncEngine.MEMBER_GRANTED_KEY, TrustRecords.encodeIdSet(listOf(vaultId)))
+        val http = HttpClient(MockEngine { respond("""{"error":"not_found","message":"no server here"}""", HttpStatusCode.NotFound, headersOf(HttpHeaders.ContentType, "application/json")) })
+        return SyncEngine(AndvariApi("http://fake", http, Tokens("access", "refresh")), account, cache)
+    }
+
+    /** A personal-vault designation as a person makes it, through the engine: propose [vaultId], then confirm it. */
+    private suspend fun designate(engine: SyncEngine, vaultId: String) =
+        engine.confirmPersonalVault(engine.proposePersonalVault(vaultId), null)
+
     @Test
     fun aRelabelledMemberGrantNeverBecomesThePersonalVault() {
         val victim = enroll("victim@example.com")
@@ -74,9 +94,11 @@ class UsagePersonalVaultProvenanceTest {
 
         // A genuine shared vault the victim is a WRITER of — the household vault, nothing exotic.
         val shared = housemate.account.buildCreateSharedVault("Household")
+        // The victim's row carries its own UVK self-wrap (the housemate's wrap opened under the housemate's UVK).
+        val housemateVk = Envelope.openB64(crypto, housemate.account.uvkCopyForPlatformWrap(), shared.request.wrappedVk, Ad.vk(shared.vaultId, housemate.reg.userId))
         val memberGrant = WireGrant(
             vaultId = shared.vaultId, userId = victim.reg.userId, role = "writer",
-            wrappedVk = "", rev = 3, sealedVk = housemate.account.wrapVkForMember(victim.account.identityPub, shared.vaultId),
+            wrappedVk = Envelope.sealB64(crypto, victim.account.uvkCopyForPlatformWrap(), housemateVk, Ad.vk(shared.vaultId, victim.reg.userId)), rev = 3, sealedVk = null,
         )
 
         // A fresh unlock: personalVaultId is EMPTY and must be rediscovered from the feed. This is
@@ -88,8 +110,10 @@ class UsagePersonalVaultProvenanceTest {
         // type="personal" while the real personal row is withheld.
         device.addGrant(memberGrant)
         assertTrue(device.hasVault(shared.vaultId), "the member grant is still honoured — the vault opens")
-        assertTrue(device.keyArrivedByMemberGrant(shared.vaultId), "and its key is remembered as member-granted")
-        runCatching { device.applyPersonalWrap(device.buildPersonalWrap(shared.vaultId)) }
+        assertFalse(device.keyArrivedByMemberGrant(shared.vaultId), "no fresh row marks its key as member-granted")
+        // The account alone cannot tell a member's self-wrap row from its own; the engine can, from the persisted mark.
+        val engine = engineMarking(device, shared.vaultId)
+        runCatching { runBlocking { designate(engine, shared.vaultId) } }
 
         assertEquals("", device.personalVaultId, "a member-granted vault must never be adopted as personal")
         // Fail-closed: no personal vault means no ledger, which callers
@@ -106,11 +130,7 @@ class UsagePersonalVaultProvenanceTest {
         // member of that shared vault — it holds the shared VK exactly as they do, and the AD is
         // public, so if the key had moved this open would succeed.
         val ledger = device.sealUsage("""{"item-1":{"lastUsedAt":1,"useCount":2}}""".encodeToByteArray())
-        val spy = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val sharedVk = SharedGrant.open(
-            crypto, spy.publicKey, spy.privateKey, shared.vaultId,
-            Bytes.fromB64(housemate.account.wrapVkForMember(spy.publicKey, shared.vaultId)),
-        )
+        val sharedVk = Envelope.openB64(crypto, housemate.account.uvkCopyForPlatformWrap(), shared.request.wrappedVk, Ad.vk(shared.vaultId, housemate.reg.userId))
         val coMemberKey = UsageKey.usageKey(crypto, sharedVk)
         assertTrue(
             runCatching { Envelope.openB64(crypto, coMemberKey, ledger, Ad.usage(victim.reg.userId)) }.isFailure,
@@ -128,9 +148,10 @@ class UsagePersonalVaultProvenanceTest {
         val victim = enroll("order@example.com")
         val housemate = enroll("order-mate@example.com")
         val shared = housemate.account.buildCreateSharedVault("Household")
+        val housemateVk = Envelope.openB64(crypto, housemate.account.uvkCopyForPlatformWrap(), shared.request.wrappedVk, Ad.vk(shared.vaultId, housemate.reg.userId))
         val memberGrant = WireGrant(
             vaultId = shared.vaultId, userId = victim.reg.userId, role = "reader",
-            wrappedVk = "", rev = 2, sealedVk = housemate.account.wrapVkForMember(victim.account.identityPub, shared.vaultId),
+            wrappedVk = Envelope.sealB64(crypto, victim.account.uvkCopyForPlatformWrap(), housemateVk, Ad.vk(shared.vaultId, victim.reg.userId)), rev = 2, sealedVk = null,
         )
 
         // Honest ordering first: the personal vault is adopted, and a later relabel of the shared
@@ -149,7 +170,8 @@ class UsagePersonalVaultProvenanceTest {
         // only by accident of the isEmpty() check running second).
         val attacked = Account.unlock(victim.reg.userId, password, victim.keys, crypto)
         attacked.addGrant(memberGrant)
-        repeat(3) { runCatching { attacked.applyPersonalWrap(attacked.buildPersonalWrap(shared.vaultId)) } }
+        val attackedEngine = engineMarking(attacked, shared.vaultId)
+        repeat(3) { runCatching { runBlocking { designate(attackedEngine, shared.vaultId) } } }
         assertEquals("", attacked.personalVaultId)
         attacked.addGrant(personalGrant(victim))
         runCatching { attacked.applyPersonalWrap(attacked.buildPersonalWrap(victim.reg.personalVault.vaultId)) }

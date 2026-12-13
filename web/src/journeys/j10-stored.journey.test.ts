@@ -6,7 +6,7 @@ import { abandonSignIn, beginSignIn } from "../ui/tabsession";
 import { commitKitRecovery, parseKitInput, verifyKit } from "../vault/kitflow";
 import { completeSignup, startSignup } from "../vault/onboardflow";
 import { runPow } from "../vault/pow";
-import { Browser } from "./browser";
+import { Browser, withJourneyRevokeWait } from "./browser";
 import { journeysUnavailable, TestInstance } from "./harness";
 import { HOOK } from "./wait";
 
@@ -113,7 +113,7 @@ describe.skipIf(skip !== null)("journey 10: a write the server stored and this b
       // The screen's way out: the answered session (when its pair could be read) is ended by its own token, never the logout.
       const held = fresh.client.getTokens() !== null;
       expect(held, `${what}: a pair is held only from an answer that could be read`).toBe(reason === null);
-      const { value: ended, sent: ending } = await answerLies("/none", (a) => a, async () => abandonSignIn(fresh.client, flow));
+      const { value: ended, sent: ending } = await answerLies("/none", (a) => a, async () => withJourneyRevokeWait(() => abandonSignIn(fresh.client, flow)));
       expect(await ended, what).toBe(held ? true : null);
       expect(ending.filter((p) => p.endsWith("/auth/end-session")), what).toHaveLength(held ? 1 : 0);
       expect(ending.some((p) => p.endsWith("/auth/logout")), what).toBe(false);
@@ -145,7 +145,7 @@ describe.skipIf(skip !== null)("journey 10: a write the server stored and this b
     if (r.kind !== "stored_unchecked") return;
     expect(r.reason).toBe("bad_response");
     expect(hal.client.getTokens(), "the answered pair is held until the screen ends it").not.toBeNull();
-    const { value: ended, sent: ending } = await answerLies("/none", (a) => a, async () => abandonSignIn(hal.client, flow));
+    const { value: ended, sent: ending } = await answerLies("/none", (a) => a, async () => withJourneyRevokeWait(() => abandonSignIn(hal.client, flow)));
     expect(await ended).toBe(true);
     expect(ending.filter((p) => p.endsWith("/auth/end-session"))).toHaveLength(1);
     expect(ending.some((p) => p.endsWith("/auth/logout"))).toBe(false);

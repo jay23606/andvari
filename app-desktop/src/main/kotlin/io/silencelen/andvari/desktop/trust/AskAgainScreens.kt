@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -137,8 +136,8 @@ internal fun AskPasswordDialog(use: SecretUse, wrong: Boolean, waitUntilMs: Long
             }
         },
         // The way out comes first and is the dialog's dismiss.
-        dismissButton = { TextButton(onClick = onCancel) { Say(CopyKey.CANCEL) } },
-        confirmButton = { TextButton(onClick = confirm, enabled = typed.isNotEmpty() && waitLeft == null) { Say(Placeholder.ASK_CONFIRM) } },
+        dismissButton = { DialogButton(UiText.of(CopyKey.CANCEL), onClick = onCancel) },
+        confirmButton = { DialogButton(UiText.ph(Placeholder.ASK_CONFIRM), enabled = typed.isNotEmpty() && waitLeft == null, onClick = confirm) },
     )
 }
 

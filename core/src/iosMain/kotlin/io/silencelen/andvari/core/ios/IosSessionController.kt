@@ -148,7 +148,8 @@ class IosSessionController private constructor(seams: IosSeams) : SessionControl
      * The CSV for the folder the person chose ([csvFile]), as the bytes the app writes there once; core's copy is zeroed.
      * Null when nothing is to be written (the export screen says why).
      */
-    fun exportCsvData(acknowledged: Boolean): ExportData? = csvFile(acknowledged)?.let(::exportData)
+    fun exportCsvData(acknowledged: Boolean, plaintextAcknowledged: Boolean): ExportData? =
+        csvFile(acknowledged, plaintextAcknowledged)?.let(::exportData)
 
     /** The backup for the folder the person chose ([backupFile]), made, opened again and checked; core's copy is zeroed. */
     @Throws(CancellationException::class)

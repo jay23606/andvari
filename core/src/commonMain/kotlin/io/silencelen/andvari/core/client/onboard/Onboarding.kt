@@ -193,6 +193,18 @@ class RevealedKit internal constructor(
     fun wipe() = secret.fill(0)
 }
 
+/**
+ * A new recovery kit as it stands just before the request that makes it the account's own is sent: what a device writes
+ * down first, so that the kit is kept even when that request's answer never comes. [groups], [qr] and [accountId] are
+ * the ones the [RevealedKit] of that request's success carries. A flow hands it to its `beforeSend` hook once, with
+ * nothing of the request sent yet; a hook that throws stops the flow there, and the request is never sent.
+ */
+class KitBeforeSend internal constructor(
+    val groups: List<String>,
+    val qr: String,
+    val accountId: String,
+)
+
 /** What the person's type-back of three kit groups came to (design §10). */
 sealed class KitConfirm {
     /** The groups matched and the server recorded the confirmation (`POST /recovery/self/confirm`). */

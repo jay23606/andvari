@@ -193,11 +193,19 @@ class WireOnboarding(
 
     private class Target(val auth: (NewIdentity) -> RegisterAuth?, val instanceId: String, val card0Hash: String?, val setup: LinkRegistration.Setup?, val link: LinkRegistration?)
 
-    override suspend fun register(auth: RegistrationAuth, form: RegistrationForm): Registration {
+    override suspend fun register(auth: RegistrationAuth, form: RegistrationForm): Registration = register(auth, form) {}
+
+    /**
+     * [register], handing the account's first kit to [beforeSend] just before `POST /auth/register` is sent ([KitBeforeSend]):
+     * a device that writes it down then never loses a kit whose registration's answer does not come. A [beforeSend] that
+     * throws stops the registration there, with nothing of it sent. A setup link's registration hands nothing: its kit
+     * names the card 0 that only the setup signs, after the account is made.
+     */
+    suspend fun register(auth: RegistrationAuth, form: RegistrationForm, beforeSend: (KitBeforeSend) -> Unit): Registration {
         val ticket = (auth as? RegistrationAuth.Ticket)?.ticket
         var answer: Registration? = null
         try {
-            return heldFor(form.email) { registerHeld(auth, form) }.also { answer = it }
+            return heldFor(form.email) { registerHeld(auth, form, beforeSend) }.also { answer = it }
         } finally {
             // The ticket's flow ends with its answer (a throw included); only a password under the floor is typed again
             // under the same ticket.
@@ -207,7 +215,7 @@ class WireOnboarding(
 
     override fun leaveSignup(ticket: SignupVerify.Ticket) = ticket.release()
 
-    private suspend fun registerHeld(auth: RegistrationAuth, form: RegistrationForm): Registration {
+    private suspend fun registerHeld(auth: RegistrationAuth, form: RegistrationForm, beforeSend: (KitBeforeSend) -> Unit): Registration {
         val emailNorm = TrustGrammar.emailNorm(form.email)
         if (emailNorm == null) {
             form.password.fill('\u0000')
@@ -250,7 +258,7 @@ class WireOnboarding(
         val salt = crypto.randomBytes(KdfParams.SALT_BYTES)
         val keys = PasswordKeys.derive(crypto, form.password, salt, cost, served = false) ?: return Registration.Refused(BAD_KDF)
         try {
-            return registerWith(keys, target, form, emailNorm, operator, userId)
+            return registerWith(keys, target, form, emailNorm, operator, userId, beforeSend)
         } finally {
             keys.wipe()
         }
@@ -344,7 +352,10 @@ class WireOnboarding(
             }
         }
 
-    private suspend fun registerWith(keys: PasswordKeys, target: Target, form: RegistrationForm, emailNorm: String, operator: OperatorRecoveryOffer?, userId: String): Registration {
+    private suspend fun registerWith(
+        keys: PasswordKeys, target: Target, form: RegistrationForm, emailNorm: String, operator: OperatorRecoveryOffer?, userId: String,
+        beforeSend: (KitBeforeSend) -> Unit,
+    ): Registration {
         val now = clock()
         val personalVaultId = Bytes.uuidV4FromBytes(crypto.randomBytes(16))
         val uvk = crypto.randomBytes(32)
@@ -376,7 +387,7 @@ class WireOnboarding(
             val identityB64 = Bytes.toB64(identity.publicKey)
             // Asked again with nothing more to wait for before the registration is sent.
             keeperRefusal(emailNorm, userId, identity.publicKey)?.let { return it }
-            val wireAuth = target.auth(NewIdentity(userId, identity.publicKey, signing, form.displayName, kem.publicKey)) ?: return Registration.Refused(BAD_ANSWER)
+            val wireAuth = target.auth(NewIdentity(userId, identity.publicKey, signing, form.displayName, kem.publicKey.copyOf())) ?: return Registration.Refused(BAD_ANSWER)
             // §5.2: the one genesis this account ever has, signed here and nowhere else.
             val genesis = AccountGenesis.sign(crypto, signing, GenesisFields(userId, identityB64, AccountGenesis.kemKeyOf(crypto, kem.publicKey), target.instanceId, personalVaultId, now))
             val p = MemberRecovery.generate(crypto, userId, uvk)
@@ -405,6 +416,16 @@ class WireOnboarding(
                 ageConfirmed = form.ageConfirmed,
                 device = device,
             )
+            // The account's first kit goes to the hook before the request that makes it the account's own: the same groups,
+            // code and account ID as the kit of the answer below. A setup has none to hand yet (its kit names the card 0 the
+            // setup signs once the account is made). A hook that throws sends nothing, and a kit whose code cannot be made
+            // here cannot be handed over first, so nothing is sent (no account is made).
+            if (target.setup == null) {
+                val qr = target.card0Hash?.let { RecoveryKit.composeQr(origin, it, emailNorm, p.recoverySecret) } ?: return Registration.Refused(BAD_RESPONSE)
+                val accountId = io.silencelen.andvari.core.crypto.IdentityF3.shortForm(
+                    io.silencelen.andvari.core.crypto.IdentityF3.ofEmptyPlace(crypto, identity.publicKey, kem.publicKey))
+                beforeSend(KitBeforeSend(RecoveryKit.groups(p.recoverySecret), qr, accountId))
+            }
             val r = client.call(WireRoute.REGISTER, bodyJson = WireJson.json.encodeToString(RegisterRequest.serializer(), body),
                 decode = { WireJson.json.decodeFromString(SessionResponse.serializer(), it) })
             val resp = when (r) {

@@ -228,6 +228,8 @@ object RestoredStart {
     }
 
     fun run(config: Config, clock: Clock, out: PrintStream) {
+        // Before anything is looked at or opened: a path that is not plain is refused (Db.isPlainPath).
+        Db.plainPathRefusal(config.dbPath)?.let { throw HostCli.Refused(it) }
         val given = File(config.dbPath)
         val noDatabase = "no database at ${config.dbPath} (put the backup's andvari.db back there first)"
         // The file the path stands for, links followed (also a link whose target does not exist yet): SQLite opens that
@@ -253,7 +255,9 @@ object RestoredStart {
         val seen = Seen.of(file)
 
         val c = try {
-            DriverManager.getConnection("jdbc:sqlite:${file.path}")
+            // Opened by its URI ([Db.address]), as the integrity check opens it: the file the links led to, whose own name
+            // may hold a `?` or end in a space, so the file checked is the file opened.
+            DriverManager.getConnection(Db.address(file.path), Db.byUri())
         } catch (e: SQLException) {
             throw HostCli.Refused(openFailed(e, file, seen))
         }
@@ -763,6 +767,7 @@ object RestoredStart {
         val sessions = c.exec("UPDATE sessions SET revokedAt=? WHERE revokedAt IS NULL", nowMs)
         val devices = c.exec("UPDATE devices SET signedOutAt=? WHERE signedOutAt IS NULL AND revokedAt IS NULL", nowMs)
         val links = c.exec("UPDATE links SET state='revoked', stateChangedAt=? WHERE state IN ('open','answered')", nowMs)
+        c.exec("DELETE FROM device_link_kems")
         val deviceLinks = c.exec("DELETE FROM device_links")
         // Requests for the operator's help, as a password change cancels them but for every account, counted once: one past
         // its mailed code (waiting or answered) is ended as refused, its answer dropped, so no commit can succeed; one before

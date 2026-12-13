@@ -3,6 +3,7 @@ package io.silencelen.andvari.core.app.content
 import io.silencelen.andvari.core.app.AppliedSaveView
 import io.silencelen.andvari.core.app.CapturedLogin
 import io.silencelen.andvari.core.app.FillSnapshotStore
+import io.silencelen.andvari.core.app.PendingSaveApp
 import io.silencelen.andvari.core.app.PendingSaveView
 import io.silencelen.andvari.core.app.SaveKeyPublication
 import io.silencelen.andvari.core.app.SaveQueue
@@ -166,7 +167,26 @@ internal class ContentSaves(
             Scheme.HTTPS -> "on an https page"
             Scheme.APP -> "in an app"
         }
-        PendingSaveView(id, hostOf(p.login.site), p.login.username, p.target?.doc?.name, schemeOf(p.login.site) == Scheme.HTTP, p.reason, "$via, $address.")
+        PendingSaveView(
+            id, hostOf(p.login.site), p.login.username, p.target?.doc?.name, schemeOf(p.login.site) == Scheme.HTTP,
+            p.reason?.takeUnless { it == APP_NOT_VERIFIED }, "$via, $address.", appStep(p),
+        )
+    }
+
+    /**
+     * True for a capture typed in an app that would replace a saved login's password, when the app is not one the fill
+     * gate fills without asking: no verdict sealed with it (an earlier version's capture) counts as not verified.
+     */
+    private fun appUnverified(captured: CapturedLogin, target: VaultItem?): Boolean =
+        target != null && schemeOf(captured.site) == Scheme.APP && !ContentCapture.appVerified(captured.appVerdict)
+
+    /** The app and the login [p]'s row names when [appUnverified]; null otherwise. */
+    private fun appStep(p: Pending): PendingSaveApp? {
+        val target = p.target ?: return null
+        if (!appUnverified(p.login, target)) return null
+        val pkg = ContentCapture.appPackage(p.login.site) ?: return null
+        val address = target.doc.login?.uris?.firstOrNull { ContentCapture.appPackage(it) == pkg }?.trim() ?: p.login.site.trim()
+        return PendingSaveApp(p.login.appLabel, pkg, target.doc.name.ifEmpty { address })
     }
 
     fun appliedViews(): List<AppliedSaveView> = applied.values.filterNot { it.intent }.map {
@@ -381,7 +401,8 @@ internal class ContentSaves(
             }
             val was = before[id]
             val waitedForVault = was?.reason == ContentCopy.NO_PERSONAL_VAULT || was?.reason == PERSONAL_NOT_WRITABLE
-            val reason = if (id in held) TOO_MANY else was?.reason?.takeUnless { waitedForVault && personalWritable() }
+            // The app hold is decided again at every read, from the sealed capture alone.
+            val reason = if (id in held) TOO_MANY else was?.reason?.takeUnless { (waitedForVault && personalWritable()) || it == APP_NOT_VERIFIED }
             pending[id] = Pending(login, personalTarget(vault, login), reason)
         }
         if (held.retainAll(pending.keys)) storeApplied(Persist.VERIFIED)
@@ -400,6 +421,9 @@ internal class ContentSaves(
             // Never a vault left out of the working set: frozen, failed, withheld, not accepted, or a stopped server.
             !personalWritable() -> PERSONAL_NOT_WRITABLE
             captured.capturedAtMs > now + CLOCK_SKEW_MS -> FROM_THE_FUTURE
+            // A password typed in an app replaces a saved one by itself only when the fill gate fills that app without
+            // asking; any other app could use the same package name on this phone.
+            appUnverified(captured, target) -> APP_NOT_VERIFIED
             target == null && vault.any { it.vaultId != personal && sameSite(it, captured) } -> SHARED_MATCH
             target == null && schemeOf(captured.site) == Scheme.UNKNOWN && vault.any { sameSite(it, captured) } -> SCHEME_UNKNOWN
             target != null && schemeOf(captured.site) == Scheme.UNKNOWN -> SCHEME_UNKNOWN
@@ -709,6 +733,9 @@ internal class ContentSaves(
         const val HISTORY_MAX = 20
         const val MAX_LISTED = 200
         const val CLOCK_SKEW_MS = 2 * 60 * 1000L
+
+        /** Why an app's capture waits for the person ([appUnverified]): a mark, never shown; the row names the app instead. */
+        private const val APP_NOT_VERIFIED = "app-not-verified"
         private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
         private fun storedOf(text: String): Stored? = runCatching { json.decodeFromString(Stored.serializer(), text) }.getOrNull()

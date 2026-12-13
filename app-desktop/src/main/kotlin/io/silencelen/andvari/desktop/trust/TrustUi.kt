@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -64,6 +65,8 @@ import androidx.compose.foundation.focusable
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -231,6 +234,12 @@ internal fun focusMark(words: String, shape: Shape = ButtonDefaults.shape): Pair
 internal val FOCUS_MARK_WIDTH = 2.dp
 
 /**
+ * The room inside the focus mark of a line that takes the focus ([heardOnce], [KitIdleWarningLine]), so the mark does
+ * not touch the words. It stands whether the mark is drawn or not, so nothing moves as the focus comes and goes.
+ */
+private val FOCUS_LINE_ROOM = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+
+/**
  * A kit's idle warning line. Compose for desktop hands no live region to the platform's accessibility, so the line is
  * not announced by a mark. Where the window has the focus when the line comes, the line takes the keyboard's focus,
  * which the toolkit reports to assistive technology (a screen reader reads a control that gains the focus); nothing is
@@ -240,11 +249,80 @@ internal val FOCUS_MARK_WIDTH = 2.dp
  */
 @Composable
 internal fun KitIdleWarningLine(text: UiText) {
-    val (_, mark) = focusMark(text.shown(), RectangleShape)
+    val (_, mark) = focusMark(text.shown(), MaterialTheme.shapes.small)
     val requester = remember { FocusRequester() }
     val windowFocused = LocalWindowInfo.current.isWindowFocused
-    Say(text, Modifier.fillMaxWidth().then(mark).focusRequester(requester).focusable(), color = MaterialTheme.colorScheme.error)
+    Say(text, Modifier.fillMaxWidth().then(mark).then(FOCUS_LINE_ROOM).focusRequester(requester).focusable(), color = MaterialTheme.colorScheme.error)
     LaunchedEffect(Unit) { if (windowFocused) requester.requestFocus() }
+}
+
+/**
+ * A line that comes up on its own as a screen opens and must be heard once (the lock screen's line after five wrong
+ * answers). Compose for desktop hands no live region to the platform's accessibility, so, as the kit's idle line, the
+ * line takes the keyboard's focus when it appears (which the toolkit reports to assistive technology), with the focus
+ * mark, where the window has the focus. Once for each appearance: a redraw does not take it again, and Tab goes on from
+ * it. It is marked polite as well, for a toolkit that hands live regions on. Only for a line that appears while nothing
+ * is being typed: it would take the keys from a field.
+ *
+ * Where the screen keeps its [HeardLines], the line takes the focus only the first time its words come up in one
+ * appearance, so moving between two places of the screen while it stands (the lock screen's own column and the
+ * session's end card) does not take the focus again; and never while the screen's password field holds the focus with
+ * something typed in it. Only where the line itself held the focus as it moved does the moved line take it again: the
+ * drawing that leaves drops the focus, and nothing else would hold it. That holds whether or not the window has the
+ * focus: a window in the background keeps its own focus for when the person comes back, and the line had it there.
+ */
+@Composable
+internal fun Modifier.heardOnce(text: UiText): Modifier {
+    val words = text.shown()
+    val (_, mark) = focusMark(words, MaterialTheme.shapes.small)
+    val requester = remember { FocusRequester() }
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val heard = LocalHeardLines.current
+    // Read while this drawing is composed: the drawing it replaces still stands then, with the focus it held.
+    val held = remember(words) { heard?.held == true }
+    LaunchedEffect(words) {
+        val first = heard?.words != words
+        heard?.words = words
+        // The first take waits for the window's focus; a focus the line already held is kept whatever the window's.
+        if (((first && windowFocused) || held) && heard?.typing?.invoke() != true) requester.requestFocus()
+    }
+    return then(mark).then(FOCUS_LINE_ROOM).onFocusChanged { heard?.held = it.isFocused }.focusRequester(requester).focusable()
+        .semantics { liveRegion = LiveRegionMode.Polite }
+}
+
+/**
+ * What one screen knows for its lines heard once ([heardOnce]): the words of the line that has already come up in its
+ * current appearance (the screen clears them when no such line stands), whether a drawing of the line holds the focus,
+ * and whether the screen's password field holds the focus with something typed in it. The words are a plain field,
+ * written by the line's effect and cleared after a composition; [held] follows the line's own focus changes; [typing]
+ * reads the field's state at the moment the line's effect runs, as a part of the screen that is not recomposed by a key
+ * may hold that state.
+ */
+internal class HeardLines(val typing: () -> Boolean) {
+    var words: String? = null
+    var held = false
+}
+
+/** The [HeardLines] of the screen on show; null where a screen keeps none. */
+internal val LocalHeardLines = staticCompositionLocalOf<HeardLines?> { null }
+
+/** A menu's entry, with the focus mark every control of the path has ([words] name it in the focus walk). */
+@Composable
+internal fun MarkedMenuItem(words: String, onClick: () -> Unit, text: @Composable () -> Unit) {
+    val (source, mark) = focusMark(words, RectangleShape)
+    androidx.compose.material3.DropdownMenuItem(text = text, onClick = onClick, modifier = mark, interactionSource = source)
+}
+
+/**
+ * The notices stacked above whatever is on show: they take at most half of the height they are given (the window's,
+ * first in its column) and scroll inside it, so however many come at once on a short window, each one's Dismiss can
+ * still be reached; the app keeps the rest.
+ */
+@Composable
+internal fun NoticeStack(content: @Composable ColumnScope.() -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        Column(Modifier.fillMaxWidth().heightIn(max = maxHeight / 2).verticalScroll(rememberScrollState()), content = content)
+    }
 }
 
 /** Text of the new path. A placeholder is italic, in the tertiary tone, and bracketed, so it reads as unfinished. */
@@ -378,7 +456,8 @@ internal fun ErrorBar(text: UiText, onDismiss: () -> Unit) {
             // A placeholder keeps its italics and brackets, in the bar's own tone so it can be read there.
             val style = MaterialTheme.typography.bodySmall.let { if (text.isPlaceholder) it.copy(fontStyle = FontStyle.Italic) else it }
             Text(text.shown(), Modifier.weight(1f), style = style, color = tone)
-            TextButton(onClick = guarded(onClick = onDismiss), colors = ButtonDefaults.textButtonColors(contentColor = tone)) {
+            val (source, mark) = focusMark(UiText.ph(Placeholder.DISMISS).shown())
+            TextButton(onClick = guarded(onClick = onDismiss), modifier = mark, interactionSource = source, colors = ButtonDefaults.textButtonColors(contentColor = tone)) {
                 Text(UiText.ph(Placeholder.DISMISS).shown(), style = MaterialTheme.typography.labelLarge.copy(fontStyle = FontStyle.Italic))
             }
         }
@@ -396,7 +475,8 @@ internal fun NoticeBar(text: UiText, onDismiss: () -> Unit) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             val style = MaterialTheme.typography.bodySmall.let { if (text.isPlaceholder) it.copy(fontStyle = FontStyle.Italic) else it }
             Text(text.shown(), Modifier.weight(1f), style = style, color = MaterialTheme.colorScheme.secondary)
-            TextButton(onClick = guarded(onClick = onDismiss), colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
+            val (source, mark) = focusMark(UiText.ph(Placeholder.DISMISS).shown())
+            TextButton(onClick = guarded(onClick = onDismiss), modifier = mark, interactionSource = source, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) {
                 Text(UiText.ph(Placeholder.DISMISS).shown(), style = MaterialTheme.typography.labelLarge.copy(fontStyle = FontStyle.Italic))
             }
         }
@@ -656,18 +736,22 @@ internal fun SecretField(
     value: String,
     onEnter: (() -> Unit)? = null,
     revealed: MutableState<Boolean>? = null,
+    description: UiText? = null,
     onChange: (String) -> Unit,
 ) {
     val own = remember { mutableStateOf(false) }
     var show by (revealed ?: own)
     val enter = onEnter?.let { guarded(onClick = it) }
+    // [description]: a line drawn elsewhere that a screen reader reads with the field, word for word; nothing is drawn.
+    val described = if (description != null) Modifier.semantics { contentDescription = description.shown() } else Modifier
     OutlinedTextField(
-        value, onChange, Modifier.fillMaxWidth().padding(vertical = 4.dp).then(labelRoom(label)).submitOnEnter(enter),
+        value, onChange, Modifier.fillMaxWidth().padding(vertical = 4.dp).then(labelRoom(label)).submitOnEnter(enter).then(described),
         label = { FieldLabel(label) }, singleLine = true,
         visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
         textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
         trailingIcon = {
-            IconButton(onClick = { show = !show }) {
+            val (source, mark) = focusMark(eyeButtonName(show, label).shown(), CircleShape)
+            IconButton(onClick = { show = !show }, modifier = mark, interactionSource = source) {
                 Icon(
                     if (show) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                     eyeButtonName(show, label).shown(),
@@ -771,8 +855,8 @@ internal fun SectionTitle(p: Placeholder) = Say(UiText.ph(p), style = MaterialTh
 
 /** A page of its own below its header: the signed-in column's width, scrolling when tall. */
 @Composable
-internal fun PageColumn(content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp), content = content)
+internal fun PageColumn(scroll: ScrollState = rememberScrollState(), content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 12.dp), content = content)
 }
 
 /**

@@ -33,6 +33,9 @@ import io.silencelen.andvari.core.app.SignOutCheck
 //   button opens a second confirmation, and only that one signs out ([AppApi.signOutConfirmed] with the check it
 //   showed, or [io.silencelen.andvari.core.app.LinksApi.switchInstanceConfirmed]).
 // - Locked: the line says this phone cannot tell, and the second confirmation is still asked.
+// - Vaults kept under Recently removed: the line that counts them ([SignOutCheck.heldLine]) follows the count's line
+//   in both confirmations. Where no change waits it stands alone in the first confirmation, and its sign-out button
+//   signs out with the check it showed (the second confirmation is drawn only over a count's line).
 // - A copy stopped at a jump of the server's counter: the confirmation asks about the backup file first,
 //   unlocked and locked ([SignOutCheck.restoredLine]), and offers the backup screen while the vault
 //   is open. Where that is all it asks about, its sign-out button signs out with the check it showed.
@@ -169,9 +172,10 @@ class SignOutAsk internal constructor(
     }
 
     /**
-     * The sign-out button. On the first confirmation: signs out when nothing waits; where the check asks only about the
-     * backup file of a stopped copy (its line stood first in this confirmation, and no count's line follows), signs out
-     * with that check; otherwise opens the second one. On the second: signs out with the check it showed.
+     * The sign-out button. On the first confirmation: signs out when nothing waits; where the check has no count's line
+     * and asks only about the backup file of a stopped copy or the vaults kept under Recently removed (their lines
+     * stood in this confirmation), signs out with that check; otherwise opens the second one. On the second: signs out
+     * with the check it showed.
      */
     fun confirm() {
         val c = check
@@ -181,7 +185,7 @@ class SignOutAsk internal constructor(
             Step.SECOND -> if (c != null) go { confirmed(this, c) } else go(plain)
             else -> if (c == null || !c.needsConfirmation) {
                 go(plain)
-            } else if (c.line == null && c.restoredLine != null) {
+            } else if (c.line == null && (c.restoredLine != null || c.heldLine != null)) {
                 go { confirmed(this, c) }
             } else {
                 step = Step.SECOND
@@ -274,13 +278,19 @@ internal fun caughtLoginsLines(check: SignOutCheck?, queueHoldsEntry: Boolean, o
 internal fun sendAnswerWords(r: SendFirstResult?): UiText? = r?.let { UiText.forResult(it, 0) }
 
 /**
- * The part of a first confirmation about changes not sent: the shared code's line, what sending first answered, and
- * the "try sending them first" button where it is offered. Nothing when nothing waits.
+ * The shared code's lines of what the sign-out loses, in order: the count of changes not sent ([SignOutCheck.line]),
+ * then the vaults kept under Recently removed that it also removes ([SignOutCheck.heldLine]). Empty when nothing is lost.
+ */
+internal fun lossLines(check: SignOutCheck?): List<CopyLine> = listOfNotNull(check?.line, check?.heldLine)
+
+/**
+ * The part of a first confirmation about changes not sent: the shared code's lines ([lossLines]), what sending first
+ * answered, and the "try sending them first" button where it is offered. Nothing when nothing waits.
  */
 @Composable
 internal fun UnsentLines(ask: SignOutAsk, s: AppSnapshot) {
     val check = ask.check ?: return
-    check.line?.let { Say(UiText.of(it), color = MaterialTheme.colorScheme.error) }
+    for (line in lossLines(check)) Say(UiText.of(line), color = MaterialTheme.colorScheme.error)
     sendAnswerWords(ask.sendAnswer)?.let { Say(it) }
     check.sendFirstLabel?.let { label ->
         Second(UiText.of(label), enabled = !s.busy && !ask.sending) { ask.sendFirst() }
@@ -356,19 +366,21 @@ internal fun UnopenableSignOutConfirm(ask: SignOutAsk, title: UiText, dismiss: U
 
 /**
  * The second confirmation: its own short title (the same entry in both apps), the shared code's line again (how many
- * changes are lost, or that this phone cannot tell), and the one button that signs out over them. [onBack] is the way
- * out; nothing is deleted. The line is the dialog's text, which scrolls: as the title it filled the dialog at the
- * largest font and pushed the buttons out.
+ * changes are lost, or that this phone cannot tell) with the line of the vaults kept under Recently removed it also
+ * removes after it, and the one button that signs out over them. [onBack] is the way out; nothing is deleted. The
+ * lines are the dialog's text, which scrolls: as the title it filled the dialog at the largest font and pushed the
+ * buttons out.
  */
 @Composable
 internal fun SecondSignOutConfirm(ask: SignOutAsk, dismiss: UiText, onBack: () -> Unit) {
     if (ask.step != SignOutAsk.Step.SECOND) return
     val line = ask.check?.line ?: return
+    val held = ask.check?.heldLine
     val large = largeFont()
     AlertDialog(
         onDismissRequest = onBack,
         title = { Say(UiText.ph(if (ask.switching) Placeholder.SWITCH_SECOND_CONFIRM else Placeholder.SIGN_OUT_SECOND_CONFIRM)) },
-        text = { Column(Modifier.verticalScroll(rememberScrollState())) { Say(UiText.of(line), color = MaterialTheme.colorScheme.error) } },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) { Say(UiText.of(line), color = MaterialTheme.colorScheme.error); held?.let { Say(UiText.of(it), color = MaterialTheme.colorScheme.error) } } },
         confirmButton = {
             val confirm = @Composable {
                 TextButton(onClick = { ask.confirm() }) { Say(UiText.ph(if (ask.switching) Placeholder.SWITCH_ALL_THE_SAME else Placeholder.SIGN_OUT_ALL_THE_SAME), color = MaterialTheme.colorScheme.error) }

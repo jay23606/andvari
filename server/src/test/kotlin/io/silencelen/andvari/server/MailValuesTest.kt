@@ -243,6 +243,7 @@ class MailValuesTest {
             "account_deleted" to (id to emptyMap()),
             "account_deleted_by_operator" to (id to mapOf("disabledSince" to "2026-10-30 09:02 UTC")),
             "require_link_cleared" to (id to emptyMap()),
+            "operator_handover" to (id to emptyMap()),
         )
         assertEquals(MailTemplates.ALL, example.keys)
         val out = System.getenv("MAIL_RENDER_DIR")?.let { File(it).apply { mkdirs() } } ?: Files.createTempDirectory("andvari-mails").toFile()

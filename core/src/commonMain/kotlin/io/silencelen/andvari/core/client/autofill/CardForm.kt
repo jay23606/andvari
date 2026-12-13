@@ -35,13 +35,28 @@ object CardForm {
      *    qualifying cluster plus any USERNAME/PASSWORD field → MIXED; everything else → LOGIN,
      *    so card-free forms flow into today's login pipeline unchanged.
      */
-    fun refine(fields: List<FieldSignal>): RefinedForm {
-        val kinds = fields.map { FieldClassifier.classify(it) }.toMutableList()
+    fun refine(fields: List<FieldSignal>): RefinedForm = refine(fields) { true }
+
+    /**
+     * [refine], where [keepsPassword] says whether a field the classifier calls a password really is
+     * one. A field it refuses is no field at all (NONE) BEFORE the rules below read the form, so a
+     * short numeric field that is a password only by its name (a passport year, a passenger count)
+     * is never demoted to the card's code, and it never makes the form a mixed one. A travel or
+     * identity document field ([FieldClassifier.isDocumentField]) is never demoted or promoted
+     * either.
+     */
+    fun refine(fields: List<FieldSignal>, keepsPassword: (FieldSignal) -> Boolean): RefinedForm {
+        val dropped = BooleanArray(fields.size)
+        val kinds = fields.mapIndexed { i, f ->
+            val k = FieldClassifier.classify(f)
+            if (k == FieldKind.PASSWORD && !keepsPassword(f)) { dropped[i] = true; FieldKind.NONE } else k
+        }.toMutableList()
         val clusters = fields.indices.groupBy { fields[it].frameDomain }
         for (idxs in clusters.values) {
             if (idxs.none { kinds[it] == FieldKind.CC_NUMBER }) continue
             for (i in idxs) {
                 val f = fields[i]
+                if (dropped[i] || FieldClassifier.isDocumentField(f)) continue
                 if (kinds[i] == FieldKind.PASSWORD && (f.maxLength ?: 0) in 1..4 && f.inputMode?.lowercase() == "numeric") {
                     kinds[i] = FieldKind.CC_CSC
                 } else if (kinds[i] == FieldKind.NONE && FieldClassifier.postalKind(f) == FieldKind.CC_POSTAL) {

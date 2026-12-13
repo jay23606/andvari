@@ -123,8 +123,16 @@ object ExportCopy {
     const val NAMES_SHOWN = 20
 
     const val PRIVATE = "Exporting is private: other members and the server are not told."
-    const val CSV_PLAINTEXT =
-        "The CSV holds every password in plain text. Anyone who reads the file reads your vault, and a synced folder copies it to the cloud. Save it only where you mean to, and delete it once the other manager has imported it."
+
+    /** The plain-text warning a CSV export shows before anything is saved, above its own tick ([CSV_PLAIN_TICK]). */
+    const val CSV_PLAIN_WARNING =
+        "This file will hold your logins in plain text, with their passwords, notes and the secrets behind their two-step codes: anyone who can open it can read them. If you save it to a folder that syncs, such as a cloud drive, it's copied there too. Import it into the other password manager straight away, then delete it, and empty it from any trash or recently deleted folder."
+
+    /** The tick that acknowledges [CSV_PLAIN_WARNING]: no CSV is made without it, with or without formula cells. */
+    const val CSV_PLAIN_TICK = "I understand this file is unencrypted"
+
+    /** Why no CSV was made: the save was asked without [CSV_PLAIN_TICK]. */
+    const val CSV_PLAIN_TICK_NEEDED = "Tick the acknowledgement first: this file will hold your logins in plain text."
     const val NOTES_LEFT_OUT = "Notes, not exported"
     const val CARDS_LEFT_OUT = "Cards, not exported (only a backup keeps them)"
     const val FILES_LEFT_OUT = "Files attached to these logins, not exported"

@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import io.silencelen.andvari.app.AndvariTheme
 import io.silencelen.andvari.app.trust.Placeholder
 import io.silencelen.andvari.app.trust.UiText
+import io.silencelen.andvari.app.trust.nameLines
 import io.silencelen.andvari.core.client.CardDisplay
 import io.silencelen.andvari.core.client.VaultItem
 import io.silencelen.andvari.core.client.autofill.AppFillGate
@@ -146,7 +147,7 @@ internal fun CardConfirmCard(bake: AppFillBinding.Bake, card: CardLine, armed: B
                 Text("Fill this card into an app?", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(8.dp))
                 Text("Card", style = MaterialTheme.typography.labelMedium)
-                Text(AppFillGate.oneLine(card.name) ?: "(no name)", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(AppFillGate.oneLine(card.name) ?: "(no name)", style = MaterialTheme.typography.titleMedium, maxLines = nameLines(), overflow = TextOverflow.Ellipsis)
                 Text(card.masked, style = MaterialTheme.typography.bodyMedium)
                 Spacer(Modifier.height(12.dp))
                 Text("App", style = MaterialTheme.typography.labelMedium)

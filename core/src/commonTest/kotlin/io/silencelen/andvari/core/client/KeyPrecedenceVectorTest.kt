@@ -5,7 +5,6 @@ import io.silencelen.andvari.core.crypto.Ad
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Envelope
 import io.silencelen.andvari.core.crypto.Escrow
-import io.silencelen.andvari.core.crypto.GrantPin
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.Keys
 import io.silencelen.andvari.core.crypto.SharedGrant
@@ -32,7 +31,8 @@ import kotlin.test.assertTrue
  * Consumes spec/test-vectors/keyprecedence.json (security review 2026-10, root cause A §3.1 as it stands after A6/A7;
  * branch A1b) — the SAME file web `vault/keyprecedence.vectors.test.ts` grades. Every row is built into real crypto
  * (UVK wraps, v1 seals, v2 frames signed by real joint keys) and run through the functions production calls:
- * [Account.addGrant] for the precedence, and [Account.sealItem] for INV-WRITE-KEY.
+ * [Account.addGrant] for the precedence, and [Account.sealItem] for INV-WRITE-KEY. Core grades every row it keeps
+ * through both; a row that carries only a seal or a signed grant expects "not held".
  */
 class KeyPrecedenceVectorTest {
     private val crypto = createCryptoProvider()
@@ -84,8 +84,12 @@ class KeyPrecedenceVectorTest {
         val cases = vectors["cases"]!!.jsonArray
         assertTrue(cases.size >= 20, "the table is populated")
         val uvkM = uvkOf(member)
+        var graded = 0
         for (c in cases) {
             val case = c.jsonObject
+            // A row that starts from a stored vouch is not graded here: the vouch store is gone. Held-key tag rows are.
+            if ((case["held"] as? JsonObject)?.containsKey("vouch") == true) continue
+            graded++
             val name = case["name"].str()!!
             val personal = case["vault"].str() == "personal"
             val vaultId = if (personal) member.reg.personalVault.vaultId else member.account.newItemId()
@@ -94,9 +98,7 @@ class KeyPrecedenceVectorTest {
             fun key(sym: String) = when (sym) { "A" -> keyA; "B" -> keyB; else -> error("unknown key $sym") }
 
             val device = Account.unlock(member.userId, password, member.keys, crypto)
-            device.grantPins = { uid -> if (uid == owner.userId) GrantPin(Bytes.fromB64(owner.reg.identityPub), true) else null }
             (case["held"] as? JsonObject)?.let { h ->
-                h["vouch"].str()?.let { device.authorizeLegacyKey(vaultId, tag(key(it)), frozen = h["kind"].str() == "frozen") }
                 h["heldTag"].str()?.let { device.rememberHeldKey(vaultId, tag(key(it))) }
             }
             for ((i, r) in case["rows"]!!.jsonArray.withIndex()) {
@@ -123,7 +125,7 @@ class KeyPrecedenceVectorTest {
                         Statement.VaultGrant(from, member.userId, Bytes.fromB64(member.reg.identityPub), vaultId, crypto.randomBytes(16), 1_791_590_400_000, key(sg["vk"].str()!!)),
                     )
                     // Sealed as a grant is written: its algorithm id, then the seal (spec 01 §6.7).
-                    Bytes.toB64(SignedGrant.seal(crypto, Bytes.fromB64(member.reg.identityPub), frame))
+                    Bytes.toB64(io.silencelen.andvari.core.crypto.Sealed.seal(crypto, Bytes.fromB64(member.reg.identityPub), frame))
                 }
                 val grant = WireGrant(vaultId, member.userId, row["role"].str()!!, wrapped, 3L + i, sealed, signed)
                 runCatching { device.addGrant(grant) }
@@ -149,5 +151,6 @@ class KeyPrecedenceVectorTest {
             assertEquals(e["legacyReadOnly"]!!.jsonPrimitive.boolean, device.isLegacyReadOnly(vaultId), "$name: legacyReadOnly")
             assertEquals(e["writable"]!!.jsonPrimitive.boolean, writable, "$name: writable (INV-WRITE-KEY)")
         }
+        assertEquals(cases.size - 6, graded, "every row but the six stored-vouch rows is graded")
     }
 }

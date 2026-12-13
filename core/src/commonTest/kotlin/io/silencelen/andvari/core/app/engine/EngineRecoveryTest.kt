@@ -251,10 +251,13 @@ class EngineRecoveryTest {
         a.recovery.reviewOperatorRecovery(recoveryScreen(a))
         assertEquals(RecoveryChangeResult.DONE, a.recovery.turnOnOperatorRecovery(recoveryScreen(a).warning!!, true, strong))
         a.vault!!.store.update { doc ->
+            val seed = crypto.randomBytes(32)
             doc.copy(contacts = doc.contacts + ("22222222-2222-4222-8222-222222222222" to io.silencelen.andvari.core.client.state.ContactRecord(
-                "22222222-2222-4222-8222-222222222222", io.silencelen.andvari.core.crypto.Bytes.toB64(crypto.randomBytes(32)),
+                "22222222-2222-4222-8222-222222222222", io.silencelen.andvari.core.crypto.Bytes.toB64(seed),
                 io.silencelen.andvari.core.trust.TrustGrammar.encodeName("Carol")!!, verifiedAt = s.now, compared = true,
-                madeOn = "44444444-4444-4444-8444-444444444444")))
+                madeOn = "44444444-4444-4444-8444-444444444444",
+                kemKey = io.silencelen.andvari.core.crypto.Bytes.toB64(io.silencelen.andvari.core.trust.GenesisFieldsRig.ekOfSeed(crypto, seed)),
+                pqSig = io.silencelen.andvari.core.client.state.ContactRecord.PQ_SIG_NONE)))
         }
 
         // Another device signs in with only the password.

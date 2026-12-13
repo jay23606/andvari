@@ -30,7 +30,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -440,13 +441,14 @@ private fun ButtonWords(text: UiText) {
 private fun <T> ChoiceChip(chosen: UiText, choices: List<Pair<T, UiText>>, onPick: (T) -> Unit) {
     var open by remember { mutableStateOf(false) }
     Box(Modifier.padding(top = 8.dp)) {
-        OutlinedButton(onClick = { open = true }) {
+        val (source, mark) = focusMark(chosen.shown())
+        OutlinedButton(onClick = { open = true }, modifier = mark, interactionSource = source) {
             Say(chosen, Modifier.widthIn(max = 200.dp))
             Icon(Icons.Default.ArrowDropDown, null)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             choices.forEach { (value, label) ->
-                DropdownMenuItem(text = { Say(label) }, onClick = { open = false; onPick(value) })
+                MarkedMenuItem(label.shown(), onClick = { open = false; onPick(value) }) { Say(label) }
             }
         }
     }
@@ -863,7 +865,8 @@ internal fun healthDay(ms: Long): String = java.text.DateFormat.getDateInstance(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ItemRow(item: ItemSummary, shared: UiText?, health: ItemHealthLine?, onClick: () -> Unit) {
-    Card(onClick = guarded(onClick = onClick), modifier = Modifier.fillMaxWidth()) {
+    val (source, mark) = focusMark(item.name, CardDefaults.shape)
+    Card(onClick = guarded(onClick = onClick), modifier = Modifier.fillMaxWidth().then(mark), interactionSource = source) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Text((item.name.firstOrNull() ?: '?').uppercase(), color = MaterialTheme.colorScheme.primary, fontFamily = FontFamily.Serif, modifier = Modifier.padding(end = 12.dp))
             Column(Modifier.weight(1f)) {
@@ -896,7 +899,8 @@ private fun ItemDetailView(model: TrustModel, c: VaultContent, state: ContentSta
         copyFailed = !copyWithAutoClear(value, clipboardSeconds(model))
     }
 
-    TextButton(onClick = guarded(onClick = onBack)) {
+    val (backSource, backMark) = focusMark(UiText.ph(Placeholder.BACK).shown())
+    TextButton(onClick = guarded(onClick = onBack), modifier = backMark, interactionSource = backSource) {
         Icon(Icons.AutoMirrored.Filled.ArrowBack, null)
         Say(UiText.ph(Placeholder.BACK), Modifier.padding(start = 4.dp))
     }
@@ -944,8 +948,10 @@ private fun ItemDetailView(model: TrustModel, c: VaultContent, state: ContentSta
     val canEdit = canDelete(d, state) && d.type in EDITOR_KINDS
     if (canEdit || canDelete(d, state)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            if (canEdit) Button(onClick = guarded(onClick = onEdit), modifier = Modifier.weight(1f)) { ButtonWords(UiText.ph(Placeholder.ITEM_EDIT_BUTTON)) }
-            else Spacer(Modifier.weight(1f))
+            if (canEdit) {
+                val (editSource, editMark) = focusMark(UiText.ph(Placeholder.ITEM_EDIT_BUTTON).shown())
+                Button(onClick = guarded(onClick = onEdit), modifier = Modifier.weight(1f).then(editMark), interactionSource = editSource) { ButtonWords(UiText.ph(Placeholder.ITEM_EDIT_BUTTON)) }
+            } else Spacer(Modifier.weight(1f))
             if (canDelete(d, state)) {
                 Spacer(Modifier.width(12.dp))
                 DeleteItem(c, state, d, onBack)
@@ -964,7 +970,8 @@ private fun DeleteItem(c: VaultContent, state: ContentState, d: ItemDetail, onGo
     var asking by remember(c, d.itemId) { mutableStateOf(false) }
     var answer by remember(c, d.itemId) { mutableStateOf<String?>(null) }
     Column {
-        OutlinedButton(onClick = { asking = true }, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Say(UiText.ph(Placeholder.ITEM_DELETE)) }
+        val (source, mark) = focusMark(UiText.ph(Placeholder.ITEM_DELETE).shown())
+        OutlinedButton(onClick = { asking = true }, modifier = mark, interactionSource = source, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Say(UiText.ph(Placeholder.ITEM_DELETE)) }
         answer?.let { Say(UiText.Plain(it), color = MaterialTheme.colorScheme.error) }
     }
     if (!asking) return
@@ -973,15 +980,15 @@ private fun DeleteItem(c: VaultContent, state: ContentState, d: ItemDetail, onGo
         title = { Say(UiText.ph(Placeholder.ITEM_DELETE_TITLE), style = MaterialTheme.typography.titleLarge) },
         text = { Say(Placeholder.ITEM_DELETE_CONFIRM) },
         // The way out comes first.
-        dismissButton = { TextButton(onClick = { asking = false }) { Say(UiText.ph(Placeholder.ITEM_KEEP)) } },
+        dismissButton = { DialogButton(UiText.ph(Placeholder.ITEM_KEEP)) { asking = false } },
         confirmButton = {
-            TextButton(enabled = !state.busy, onClick = guarded(onClick = {
+            DialogButton(UiText.ph(Placeholder.ITEM_DELETE), enabled = !state.busy) {
                 asking = false
                 scope.launch(vaultNamed(state, d.vaultId)) {
                     val r = c.deleteItem(d.itemId)
                     if (r is ActionResult.Ok) onGone() else answer = sentence(r)
                 }
-            })) { Say(UiText.ph(Placeholder.ITEM_DELETE)) }
+            }
         },
     )
 }
@@ -1002,7 +1009,7 @@ internal fun ExpiryRow(e: CardExpiryView, copy: (String) -> Unit) {
                 Say(UiText.ph(Placeholder.ITEM_EXPIRED), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
             }
             Spacer(Modifier.weight(1f))
-            e.shortExpiry?.let { short -> TextButton(onClick = guarded(onClick = { copy(short) })) { Say(UiText.ph(Placeholder.ITEM_COPY)) } }
+            e.shortExpiry?.let { short -> CopyPress { copy(short) } }
         }
     }
 }
@@ -1014,9 +1021,17 @@ private fun ValueRow(label: UiText, value: String, mono: Boolean, copy: (() -> U
         Say(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(value, Modifier.weight(1f), fontFamily = if (mono) FontFamily.Monospace else null)
-            copy?.let { TextButton(onClick = guarded(onClick = it)) { Say(UiText.ph(Placeholder.ITEM_COPY)) } }
+            copy?.let { CopyPress(it) }
         }
     }
+}
+
+/** An item's Copy beside a value, with the focus mark every control of the path has. */
+@Composable
+private fun CopyPress(onCopy: () -> Unit) {
+    val words = UiText.ph(Placeholder.ITEM_COPY)
+    val (source, mark) = focusMark(words.shown())
+    TextButton(onClick = guarded(onClick = onCopy), modifier = mark, interactionSource = source) { Say(words) }
 }
 
 /**
@@ -1044,15 +1059,17 @@ internal fun SecretRow(
             } else {
                 Text(value, Modifier.weight(1f), fontFamily = FontFamily.Monospace)
             }
+            val eyeName = eyeButtonName(shown = value != null, UiText.ph(label)).shown()
+            val (eyeSource, eyeMark) = focusMark(eyeName, CircleShape)
             IconButton(onClick = guarded(onClick = {
                 if (value == null) c.revealSecret(d.itemId, field)?.let { shown[field] = it } else shown.remove(field)
-            })) {
+            }), modifier = eyeMark, interactionSource = eyeSource) {
                 Icon(
                     if (value == null) Icons.Default.Visibility else Icons.Default.VisibilityOff,
-                    eyeButtonName(shown = value != null, UiText.ph(label)).shown(),
+                    eyeName,
                 )
             }
-            TextButton(onClick = guarded(onClick = { c.revealSecret(d.itemId, field)?.let(copy) })) { Say(UiText.ph(Placeholder.ITEM_COPY)) }
+            CopyPress { c.revealSecret(d.itemId, field)?.let(copy) }
         }
     }
 }
@@ -1140,7 +1157,7 @@ internal fun OneTimeCodeRow(c: VaultContent, itemId: String, copy: (String) -> U
                     modifier = Modifier.padding(start = 12.dp, end = 12.dp),
                 )
                 Text("${otp.secondsRemaining}s", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton(onClick = guarded(onClick = { c.oneTimeCode(itemId)?.let { copy(it.code) } })) { Say(UiText.ph(Placeholder.ITEM_COPY)) }
+                CopyPress { c.oneTimeCode(itemId)?.let { copy(it.code) } }
             }
         }
     }
@@ -1202,14 +1219,15 @@ private fun ItemEditor(model: TrustModel, c: VaultContent, state: ContentState, 
     // As the current app's: "cancel" asks before anything typed is dropped (the way out of the question, keep editing,
     // comes first), then the kind as a large heading and, for a new item with a choice to make, the vault under it.
     var discard by remember(key) { mutableStateOf(false) }
-    TextButton(onClick = { discard = true }, enabled = !state.busy) { Say(UiText.ph(Placeholder.EDITOR_CANCEL)) }
+    val (cancelSource, cancelMark) = focusMark(UiText.ph(Placeholder.EDITOR_CANCEL).shown())
+    TextButton(onClick = { discard = true }, enabled = !state.busy, modifier = cancelMark, interactionSource = cancelSource) { Say(UiText.ph(Placeholder.EDITOR_CANCEL)) }
     if (discard) {
         AlertDialog(
             onDismissRequest = { discard = false },
             title = { Say(UiText.ph(Placeholder.EDITOR_DISCARD_TITLE), style = MaterialTheme.typography.titleLarge) },
             text = { Say(Placeholder.EDITOR_DISCARD_BODY) },
-            dismissButton = { TextButton(onClick = { discard = false }) { Say(UiText.ph(Placeholder.EDITOR_KEEP_EDITING)) } },
-            confirmButton = { TextButton(onClick = { discard = false; onDone() }) { Say(UiText.ph(Placeholder.EDITOR_DISCARD)) } },
+            dismissButton = { DialogButton(UiText.ph(Placeholder.EDITOR_KEEP_EDITING)) { discard = false } },
+            confirmButton = { DialogButton(UiText.ph(Placeholder.EDITOR_DISCARD)) { discard = false; onDone() } },
         )
     }
     Say(itemEditorTitle(e.itemId, kind), style = MaterialTheme.typography.headlineMedium)
@@ -1226,10 +1244,11 @@ private fun ItemEditor(model: TrustModel, c: VaultContent, state: ContentState, 
         "login" -> {
             Field(UiText.ph(Placeholder.ITEM_USERNAME), username, mono = true) { username = it }
             SecretField(UiText.ph(Placeholder.ITEM_PASSWORD), password, revealed = passwordShown) { password = it }
+            val (generateSource, generateMark) = focusMark(UiText.ph(Placeholder.ITEM_GENERATE).shown())
             TextButton(onClick = guarded(onClick = {
                 password = c.generatePassword(GeneratorSettings.standard)
                 passwordShown.value = true
-            })) {
+            }), modifier = generateMark, interactionSource = generateSource) {
                 Icon(Icons.Default.Refresh, null)
                 Say(UiText.ph(Placeholder.ITEM_GENERATE), Modifier.padding(start = 4.dp))
             }
@@ -1283,12 +1302,14 @@ private fun VaultChoice(choices: List<io.silencelen.andvari.core.app.VaultChoice
     var open by remember { mutableStateOf(false) }
     Say(UiText.ph(Placeholder.ITEM_VAULT), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Box {
-        OutlinedButton(onClick = { open = true }) {
-            Text(choices.firstOrNull { it.vaultId == selected }?.name ?: "")
+        val chosen = choices.firstOrNull { it.vaultId == selected }?.name ?: ""
+        val (source, mark) = focusMark(UiText.ph(Placeholder.ITEM_VAULT).shown() + " " + chosen)
+        OutlinedButton(onClick = { open = true }, modifier = mark, interactionSource = source) {
+            Text(chosen)
             Icon(Icons.Default.ArrowDropDown, null)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            choices.forEach { v -> DropdownMenuItem(text = { Text(v.name) }, onClick = { open = false; onPick(v.vaultId) }) }
+            choices.forEach { v -> MarkedMenuItem(v.name, onClick = { open = false; onPick(v.vaultId) }) { Text(v.name) } }
         }
     }
 }

@@ -139,6 +139,7 @@ class TrustBed(cache: VaultCache = InMemoryVaultCache()) {
     private class Person(crypto: CryptoProvider, val userId: String, seed: Byte) {
         val sign = crypto.signKeypairFromSeed(ByteArray(32) { seed })
         val box = crypto.boxKeypairFromSeed(ByteArray(32) { seed })
+        val kem = io.silencelen.andvari.core.crypto.AccountKem.fromIdentitySeed(crypto, ByteArray(32) { seed })
         val uvk = ByteArray(32) { (seed + 1).toByte() }
         val pub: String = Bytes.toB64(box.publicKey)
     }
@@ -146,7 +147,14 @@ class TrustBed(cache: VaultCache = InMemoryVaultCache()) {
     private inner class Host(val user: String, val contacts: Map<String, String>) : VaultLogHost {
         override fun grantRow(vaultId: String) = logServer.grants[vaultId to user]
         override fun isCurrentContact(userId: String, identityPub: String) = contacts[userId] == identityPub
-        override fun currentContact(userId: String) = contacts[userId]?.let { it to true }
+        override fun currentContact(userId: String) = contacts[userId]?.let {
+            val ek = when (userId) {
+                ownerP.userId -> ownerP.kem.publicKey
+                rig.userId -> io.silencelen.andvari.core.crypto.AccountKem.fromIdentitySeed(crypto0, ByteArray(32) { meSeed }).publicKey
+                else -> null
+            }
+            io.silencelen.andvari.core.client.log.CurrentContact(it, true, ek, ek?.let { k -> crypto0.sha256(k) })
+        }
         override fun labelFor(userId: String, identityPub: String) = if (contacts[userId] == identityPub) "Owner" else null
         override fun vaultName(vaultId: String, vk: ByteArray) = "Family"
         override fun sealMeta(vaultId: String, vk: ByteArray, name: String) = "meta"
@@ -179,7 +187,7 @@ class TrustBed(cache: VaultCache = InMemoryVaultCache()) {
 
     /** The owner of the shared vaults, on its own device, over the same log server and clock. */
     val owner: StoredVaultLogs = StoredVaultLogs(
-        ownerP.userId, ownerP.sign, ownerP.box, ownerP.uvk, logServer.client(ownerP.userId), crypto0, MemoryDeviceState(), AccountStateStandIn(),
+        ownerP.userId, ownerP.sign, ownerP.box, ownerP.kem, ownerP.uvk, logServer.client(ownerP.userId), crypto0, MemoryDeviceState(), AccountStateStandIn(),
         Host(ownerP.userId, mapOf(rig.userId to Bytes.toB64(crypto0.boxKeypairFromSeed(ByteArray(32) { meSeed }).publicKey))), { rig.now }, { null },
     )
 
@@ -192,7 +200,7 @@ class TrustBed(cache: VaultCache = InMemoryVaultCache()) {
     private fun openedFor(r: ItemRig): OpenedAccount {
         val me = Person(crypto0, r.userId, meSeed)
         val genesis = VerifiedGenesis(GenesisFieldsRig.of(r.userId, me.pub, "instance", r.personal, 0), "00".repeat(32))
-        return OpenedAccount(r.userId, me.uvk, me.box, me.sign, genesis, r.personal, r.personalKey.copyOf())
+        return OpenedAccount(r.userId, me.uvk, me.box, me.sign, me.kem, genesis, r.personal, r.personalKey.copyOf())
     }
 
     private fun logsFor(r: ItemRig, account: OpenedAccount = openedFor(r)): StoredVaultLogs =

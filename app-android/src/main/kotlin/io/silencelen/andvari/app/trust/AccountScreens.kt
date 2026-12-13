@@ -1,6 +1,9 @@
 package io.silencelen.andvari.app.trust
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -79,7 +82,8 @@ internal fun LockScreen(model: TrustModel, s: AppSnapshot, locked: LockedScreen)
         // unlock asks the server, and the shared code's line says so while it holds.
         if (ownLines) lockKeysAtServerLine(locked)?.let { Say(it) }
         // The ask before a secret locked the vault after its fifth wrong answer: why, until the next full unlock.
-        if (ownLines) askNoticeLine(s.askNotice)?.let { Say(it) }
+        // It comes up as the lock screen opens: a screen reader says it once, politely (a polite live region).
+        if (ownLines) askNoticeLine(s.askNotice)?.let { Say(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
         // Someone tried the master password five times: a security notice is never hidden behind the session's end, so
         // it stands directly under the end's line, aligned like it, in the plain colour.
         if (!ownLines) askNoticeLine(s.askNotice)?.let { AskNoticeBesideEndLine(it) }
@@ -153,7 +157,8 @@ internal fun lockOwnLinesStand(locked: LockedScreen): Boolean = lockEndLine(lock
 @Composable
 internal fun AskNoticeBesideEndLine(text: UiText) {
     Gap(8)
-    Say(text, Modifier.fillMaxWidth(), MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Start), MaterialTheme.colorScheme.onSurface)
+    // Said once when it appears, politely, as on the plain lock screen.
+    Say(text, Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }, MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Start), MaterialTheme.colorScheme.onSurface)
 }
 
 /**
@@ -435,6 +440,9 @@ internal fun PinnedCard0Hash(details: io.silencelen.andvari.core.app.InstanceDet
     Say(details.pinnedCard0Label, style = MaterialTheme.typography.labelSmall)
     Text(hash.chunked(4).joinToString(" "), style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
 }
+
+/** The line under a shared vault's prompt whose sender's codes were not compared on this account; null for a compared sender. */
+internal fun incomingUncomparedLine(p: AccountPrompt.IncomingVault): UiText? = p.uncomparedLine?.let { UiText.of(it) }
 
 /** One line per prompt, from the API's copy where the design gives it (the answers come with the account slices). */
 internal fun promptLine(p: AccountPrompt): UiText = when (p) {

@@ -102,6 +102,8 @@ internal object OutcomeWords {
         LinkDeviceEnd.ALREADY_CLAIMED,
         LinkDeviceEnd.DID_NOT_CHECK_OUT,
         LinkDeviceEnd.NO_ANSWER,
+        LinkDeviceEnd.OLD_SEAL,
+        LinkDeviceEnd.NEEDS_NEWER_ANDVARI,
         -> OutcomePageWords.words[e]?.let { UiText.Plain(it) } ?: UiText.ph(Placeholder.REFUSAL)
         LinkDeviceEnd.CANCELLED,
         LinkDeviceEnd.WRONG_SERVER,
@@ -129,11 +131,14 @@ internal object OutcomeWords {
         VaultLogState.NOT_CHECKED_YET,
         VaultLogState.CONNECT_FIRST,
         VaultLogState.CONFIRM_FIRST,
+        VaultLogState.LINK_AGAIN,
+        VaultLogState.NEEDS_NEWER,
         -> OutcomePageWords.words[s]?.let { UiText.Plain(it) } ?: UiText.ph(Placeholder.REFUSAL)
         VaultLogState.FAILED,
         VaultLogState.WITHHELD,
         VaultLogState.PURGED,
         VaultLogState.KEY_REFUSED,
+        VaultLogState.OLD_SEAL,
         -> s.sentence?.let { UiText.of(it) } ?: UiText.ph(Placeholder.REFUSAL)
     }
 }

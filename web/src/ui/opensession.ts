@@ -7,14 +7,15 @@ import type { BakedInstance } from "../vault/publicinstance";
 import { Account } from "../vault/account";
 import { accountId, type OpenedAccount } from "../vault/accountopen";
 import { AccountStateStore } from "../vault/accountdocstore";
-import { type CopyAsItIs, idbSupported, NullCache, openExistingVaultCache, openVaultCache, readCopyAsItIs, type VaultCache } from "../vault/idbcache";
+import { bringHeldBack, type CopyAsItIs, endHeldCopies, HeldOnlyCache, heldStoreExists, heldStoreOwners, idbSupported, NullCache, openExistingVaultCache, openVaultCache, readCopyAsItIs, type VaultCache } from "../vault/idbcache";
 import { type CardStatus, cardNamesOperator, PinStore, type PinState, pinStopsTraffic, type WebPin } from "../vault/pinstore";
 import { recordRecoveryChoice } from "../vault/recoverymirror";
 import { clearRestoreStop, holdRestoreStopInTab, markRestoreStop, onRestoreStop, RESTORE_STOP, type RestoreStopMark, restoreStopped } from "../vault/restorestop";
+import { exclusiveForCopy } from "../vault/policywipe";
 import type { SessionKeys } from "../vault/sessionwrap";
 import type { CopyAtUnlock } from "../vault/onboardflow";
 import { loadSelfIdentityPub, recordSelfIdentityPub } from "../vault/selfidentity";
-import { VaultStore } from "../vault/store";
+import { heldRecordEnded, VaultStore } from "../vault/store";
 import type { SessionHow } from "../vault/contactbook";
 import { boundTo, SessionFence } from "../vault/sessionfence";
 import { SharedLogSession } from "../vault/sharedlogs";
@@ -23,7 +24,7 @@ import { type QuietReKey, quietReKey } from "../vault/rekey";
 import { emailNorm } from "../crypto/trust/grammar";
 import { NONE } from "../crypto/trust/grammar";
 import { net } from "./errors";
-import { cacheCopyKeeper, ensureCachePersistenceRequested, loadSession, offlineCopyExists, offlineCopyStopped, saveSession, webCacheEnabled, wipeIsOwed, wipeVaultCache } from "./session";
+import { cacheCopyKeeper, copyChosenHere, ensureCachePersistenceRequested, finishOwedWipe, keepCopyWithWaitingChanges, loadSession, offlineCopyExists, offlineCopyStopped, orgOfflineCacheDisallowed, saveSession, turnOffWaits, waitingChangeIds, webCacheEnabled, wipeIsOwed } from "./session";
 
 /** What every signed-out screen works with: the one transport, its post-cut-over calls, the pins, and the origin that served this page. */
 export interface WebContext {
@@ -298,6 +299,12 @@ export interface LoginMeta {
    * open; the copy now follows the server's keys, and the vault says so in one line for this session.
    */
   readonly copySealedElsewhere?: true;
+  /**
+   * Where a turn-off of this account's own copy waits (ui/session.ts turnOffWaits): the ids of the changes that waited in
+   * the copy before this opening sent any (null: the copy could not be read), so that the line said if the copy is
+   * removed counts only those the server really took. Absent where no turn-off waits.
+   */
+  readonly waitingAtOpening?: readonly string[] | null;
 }
 
 /**
@@ -312,7 +319,8 @@ export function knownIdentity(email: string): (userId: string) => Uint8Array | n
 type CopyHere = "off" | "on" | "stopped";
 
 /**
- * Whether [userId]'s copy is on here; a wipe of it still owed is made first. Every opening of the copy begins here. Where
+ * Whether [userId]'s copy is on here; a wipe of it still owed is made first, before an earlier version's browser-wide no
+ * is released for a copy whose changes wait ({@link keepCopyWithWaitingChanges}). Every opening of the copy begins here. Where
  * the server's rule that forbids copies, or this device's own switches (the device-wide opt-out, this account not opted
  * in), close the gate, a copy that exists and is stopped after a jump of the server's counter (vault/restorestop.ts) is
  * on all the same, by whichever mark its stop is known (the mark outside the copy or the tab's hold, read by
@@ -322,16 +330,52 @@ type CopyHere = "off" | "on" | "stopped";
  * go on hiding every other copy, and no copy is made under them.
  */
 async function copyHere(userId: string): Promise<CopyHere> {
-  if (!webCacheEnabled(userId) && !(await stoppedCopyIsHere(userId))) return "off";
+  const chosen = webCacheEnabled(userId);
+  const stopped = !chosen && (await stoppedCopyIsHere(userId));
   // A wipe of this copy that is still owed (a sign-out whose tab closed while it waited) is made before the copy is used
-  // again, so a later start never wipes a copy in use. Where it fails again (the browser refused the deletion), the copy
-  // that should be gone is not opened: the vault opens without one, and a later start deletes it while nothing uses it.
+  // again, so a later start never wipes a copy in use, and before any release below, so a copy whose wipe is owed is never
+  // given back. Where it fails again (the browser refused the deletion), the copy that should be gone is not opened: the
+  // vault opens without one, and a later start deletes it while nothing uses it.
   const owed = wipeIsOwed(userId);
-  if (wipeIsOwed(userId)) await wipeVaultCache(userId);
-  if (wipeIsOwed(userId)) return "off";
-  if (webCacheEnabled(userId)) return "on";
-  // Under the rule or the switches, a stopped copy whose owed wipe was just made is gone, and nothing is made in its place.
-  return owed ? "off" : "stopped";
+  // A copy kept off for a wipe still owed (a copy-only one whose carry failed leaves the held store) does not hold back
+  // the end of the held copies a server's rule kept apart: they still end on their day.
+  const offEndingHeld = async (): Promise<CopyHere> => {
+    await expireHeldCopies(userId);
+    return "off";
+  };
+  if (chosen || stopped) {
+    if (wipeIsOwed(userId)) await finishOwedWipe(userId);
+    if (wipeIsOwed(userId)) return offEndingHeld();
+    if (webCacheEnabled(userId)) return "on";
+    // Under the rule or the switches, a stopped copy whose owed wipe was just made is gone, and nothing is made in its place.
+    return owed ? offEndingHeld() : "stopped";
+  }
+  // The gate hides the copy: one whose wipe is owed stays hidden, its wipe made at a start while nothing uses it.
+  if (owed) return offEndingHeld();
+  // The held copies a server's rule kept apart for this account end on their day, also where nothing opens them.
+  await expireHeldCopies(userId);
+  // An earlier version's browser-wide no never hides this account's copy while changes in it wait to be sent: read at
+  // every opening, so an account that signs in after the page started is not left out. Only a copy the gate hides is
+  // released; a wipe of it owed was found above, and the release gives back no copy whose wipe is owed.
+  await keepCopyWithWaitingChanges(userId).catch(() => {});
+  return webCacheEnabled(userId) ? "on" : "off";
+}
+
+/**
+ * The held copies a server's rule kept apart from the copy (idbcache held store) end on their day, as a held copy in the
+ * copy's holding area does (vault/store.ts heldRecordEnded: past its date, with nothing of the person's waiting unsaved
+ * in it), whether or not anything opens them: a held store is never left behind past its days. The held store goes with
+ * its last held copy. Run at the opening of an account whose copy the gate hides or a wipe still owed keeps off, and at
+ * every start of the app for every account with a held store here (or [only] that one). Each under the copy's lock, the
+ * lock the policy's run and every wipe take. Never rejects.
+ */
+export async function expireHeldCopies(only?: string): Promise<void> {
+  const owners = only !== undefined ? [only] : await heldStoreOwners();
+  const now = Date.now();
+  for (const userId of owners) {
+    if (!(await heldStoreExists(userId))) continue; // nothing to end: the copy's lock is not waited for
+    await exclusiveForCopy(userId, () => endHeldCopies(userId, (h) => heldRecordEnded(h, now))).catch(() => {});
+  }
 }
 
 /** Whether [userId]'s copy is stopped and exists here; asked with opens that make nothing. */
@@ -344,13 +388,23 @@ async function copyOnHere(userId: string): Promise<boolean> {
   return (await copyHere(userId)) !== "off";
 }
 
-async function gatedCache(userId: string): Promise<VaultCache> {
+/**
+ * The opener of [userId]'s copy the vault's own opening uses by default: the copy where it is on here, otherwise one that
+ * keeps nothing. Where only the server's rule closes the gate for an account that chose its copy here (no wipe of it
+ * owed), the held copies kept through the rule's removal are still read and written at rest, sealed, in the account's
+ * held store, and nothing else is kept (idbcache HeldOnlyCache): no live rows, no queue, no account keys. A copy that is
+ * on again takes those held copies back into its own holding area.
+ */
+export async function gatedCache(userId: string): Promise<VaultCache> {
   const here = await copyHere(userId);
-  if (here === "off") return new NullCache();
+  // A held store the account's own turn-off of its copy kept (the copy off by its own choice) is read there too, so that
+  // no held store is left with no way to it: its held copies and their parked changes are shown at the opening.
+  if (here === "off") return ((orgOfflineCacheDisallowed() && copyChosenHere(userId)) || (await heldStoreExists(userId))) && !wipeIsOwed(userId) ? new HeldOnlyCache(userId) : new NullCache();
   // A stopped copy the gate lets through only for its stop is opened as it is: a deletion by another tab between the
   // check above and this open leaves no database behind.
   const c = here === "stopped" ? await openExistingVaultCache(userId) : await openVaultCache(userId);
   if (c.durable) ensureCachePersistenceRequested();
+  if (here === "on" && c.durable) await bringHeldBack(userId, c);
   return c;
 }
 
@@ -597,7 +651,7 @@ export async function enterVault(
   if (cardNamesOperator(params.pin, opened.userId) || cardNamesOperator(ctx.pins.pinFor(ctx.origin), opened.userId)) throw new OperatorAccountError();
   const id = accountId(opened);
   // The shared-vault layer borrows the session's keys before the Account takes ownership of them.
-  const parts = { userId: opened.userId, uvk: opened.uvk, identity: opened.identity, signing: opened.signing };
+  const parts = { userId: opened.userId, uvk: opened.uvk, identity: opened.identity, signing: opened.signing, kem: opened.kem };
   const account = Account.fromOpened(opened, params.wrap);
   // Every transport this session uses goes through its fence, which a lock or a sign-out closes
   // (VaultStore.close), so nothing the session started can go out later, under this account's token or another's.
@@ -665,7 +719,9 @@ export async function enterVault(
   }
   // `copy`: the offline copy's side of a password change, on the same cache this session opened (a closed gate keeps none).
   const settings: SettingsSession = { wire, pins: ctx.pins, origin: ctx.origin, account: emailNorm(email) ?? email.trim().toLowerCase(), opened, wrap: account.sessionWrap, ...(readOnly ? {} : { copy: cacheCopyKeeper(account.userId, openCache) }) };
-  const meta: LoginMeta = { pin: params.pin, cardNotice: params.cardNotice, email, accountId: id, settings, client, usageWire: boundTo(ctx.wire, () => ctx.client.boundUserId === account.userId), openedFrom: mode, ...(params.copySealedElsewhere === true && mode === "online" && !notKnown ? { copySealedElsewhere: true as const } : {}) };
+  // A turn-off of this account's own copy that waits: what waits in the copy is counted before this opening sends any.
+  const waitingAtOpening = !readOnly && turnOffWaits(account.userId) ? await waitingChangeIds(account.userId).catch(() => null) : undefined;
+  const meta: LoginMeta = { pin: params.pin, cardNotice: params.cardNotice, email, accountId: id, settings, client, usageWire: boundTo(ctx.wire, () => ctx.client.boundUserId === account.userId), openedFrom: mode, ...(params.copySealedElsewhere === true && mode === "online" && !notKnown ? { copySealedElsewhere: true as const } : {}), ...(waitingAtOpening !== undefined ? { waitingAtOpening } : {}) };
   // §4.4: a read-only copy sends nothing, so no retry and no first sync.
   if (readOnly) return { account, store, meta, shared };
   // The first sync's failure is the vault's to show (its offline and anomaly states), not a sign-in failure: the

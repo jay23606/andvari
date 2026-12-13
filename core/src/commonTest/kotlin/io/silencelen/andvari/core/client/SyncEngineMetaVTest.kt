@@ -114,15 +114,18 @@ class SyncEngineMetaVTest {
         val vaultId = nv.vaultId
         val itemId = owner.newItemId()
         val vault = WireVault(vaultId, "shared", 2, nv.request.metaBlob, 0)
-        val grant = WireGrant(vaultId, member.userId, "writer", "", 3, owner.wrapVkForMember(member.identityPub, vaultId))
+        // The member's row carries its own UVK self-wrap: the owner's wrap opened under the owner's UVK, sealed under the member's.
+        val vk = Envelope.openB64(crypto, owner.uvkCopyForPlatformWrap(), nv.request.wrappedVk, Ad.vk(vaultId, owner.userId))
+        val grant = WireGrant(vaultId, member.userId, "writer", Envelope.sealB64(crypto, member.uvkCopyForPlatformWrap(), vk, Ad.vk(vaultId, member.userId)), 3, null)
         val item = WireItem(itemId, vaultId, 4, 0, 0, false, false, 1, emptyList(), owner.encryptItem(vaultId, itemId, doc).blob)
         val server = FakeServer()
         val cache = InMemoryVaultCache()
+        // A member from before: this device persisted that the vault came to it as a member.
+        cache.setClientState(SyncEngine.MEMBER_GRANTED_KEY, TrustRecords.encodeIdSet(listOf(vaultId)))
         val log = RecordingLog()
         val engine = SyncEngine(server.api(), member, cache, log)
         server.queue.add(SyncResponse(5, true, listOf(vault), listOf(grant), listOf(item), emptyList()))
         runBlocking { engine.sync() }
-        runBlocking { engine.acceptLegacyVault(vaultId) } // A6 §8.2: an accepted v1 vault (else read-only)
         return Seed(owner, member, engine, server, cache, log, vaultId, vault, grant, item)
     }
 
@@ -134,11 +137,10 @@ class SyncEngineMetaVTest {
         return renamed
     }
 
-    /** The VK, extracted the way any key-holder could (sealed to a keypair the test holds),
+    /** The VK, extracted the way any key-holder could (here the member, from its own UVK self-wrap on its row),
      *  used to craft adversarial metaBlob plaintexts no honest client would write. */
     private fun Seed.craftMeta(metaVJson: String): String {
-        val kp = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val vk = SharedGrant.open(crypto, kp.publicKey, kp.privateKey, vaultId, Bytes.fromB64(owner.wrapVkForMember(kp.publicKey, vaultId)))
+        val vk = Envelope.openB64(crypto, member.uvkCopyForPlatformWrap(), grant.wrappedVk, Ad.vk(vaultId, member.userId))
         return Envelope.sealB64(crypto, vk, """{"name":"Imposter","metaV":$metaVJson}""".encodeToByteArray(), Ad.vaultMeta(vaultId))
     }
 

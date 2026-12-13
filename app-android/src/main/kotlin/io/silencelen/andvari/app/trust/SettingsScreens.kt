@@ -7,7 +7,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -451,6 +454,8 @@ internal fun DeleteAccountSection(model: TrustModel, s: AppSnapshot, account: Ac
             for (name in plan.deletedVaults) Say(deletionGoesLine(name))
             for (name in plan.leftVaults) Say(deletionLeftLine(name))
             Say(UiText.ph(Placeholder.DELETION_CANNOT_UNDO), color = MaterialTheme.colorScheme.error)
+            // What deleting removes from this phone and never sends, as the shared code counts it now.
+            for (line in screen.countLines) Say(UiText.of(line), color = MaterialTheme.colorScheme.error)
             for (b in plan.blockers) {
                 Say(deletionBlockerLine(b), color = MaterialTheme.colorScheme.error)
                 Quiet(deletionBlockerDo(b))
@@ -701,7 +706,8 @@ internal fun PasskeysDroppedNotice() {
         Say(UiText.ph(Placeholder.PASSKEYS_DROPPED_LINE))
         Quieter(UiText.ph(Placeholder.PASSKEYS_OPEN)) { if (openPasskeySetting(context)) answered() else failed = true }
         Quieter(UiText.ph(Placeholder.NOT_NOW)) { answered() }
-        if (failed) Say(UiText.ph(Placeholder.PASSKEYS_NO_SETTING), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        // It comes after a press: said once when it appears, politely, and not again on a redraw.
+        if (failed) Say(UiText.ph(Placeholder.PASSKEYS_NO_SETTING), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     }
 }
 

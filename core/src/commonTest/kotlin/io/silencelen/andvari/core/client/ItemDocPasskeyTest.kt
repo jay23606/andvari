@@ -337,7 +337,7 @@ class ItemDocPasskeyTest {
         val member = enrolledAccount()
         val vaultId = "77777777-7777-4777-8777-777777777777"
         val vk = crypto.randomBytes(32)
-        member.addGrant(WireGrant(vaultId, member.userId, "writer", wrappedVk = "", rev = 1, sealedVk = Bytes.toB64(SharedGrant.seal(crypto, member.identityPub, vaultId, vk))))
+        member.addGrant(WireGrant(vaultId, member.userId, "writer", wrappedVk = Envelope.sealB64(crypto, member.uvkCopyForPlatformWrap(), vk, Ad.vk(vaultId, member.userId)), rev = 1, sealedVk = null))
         val texts: List<Pair<JsonElement, String>> =
             items.values.map { it.getValue("valid") to it.getValue("docJson").jsonPrimitive.content }
         for ((valid, text) in texts) {

@@ -1,7 +1,8 @@
 import { toB64 } from "../bytes";
+import { HybridSeal, HybridUnopenableError, SealedOldFormError } from "../hybridseal";
 import { requireKey } from "../keyfloor";
 import { type KeyPairBytes } from "../provider";
-import { Sealed } from "../sealed";
+import { SealedAlgorithmUnknownError } from "../sealed";
 import { CryptoError } from "../sodium";
 import { type Checked, ok, refused } from "./checked";
 import { encodeStatement, parseFrame, type ParsedFrame, secretOf } from "./codec";
@@ -33,6 +34,8 @@ export interface GrantFields {
 export type VaultGrantVerdict =
   /** The sealed blob's first byte names no algorithm this build opens, or it has none (spec 01 §6.7): a newer andvari's form. */
   | "needs_newer_andvari"
+  /** The sealed blob is in the X25519-only form (0x01): kept as found and never opened, no key used. */
+  | "old_seal"
   | "unopenable"
   | FrameVerdict
   | "misaddressed"
@@ -76,18 +79,24 @@ export function signVaultGrant(signer: KeyPairBytes, grant: GrantFields): Uint8A
   }
 }
 
-/** `0x01 ‖ crypto_box_seal` of a signed grant frame to the member's identity key, the `memberKey` of its `add` entry ({@link Sealed}). */
-export function sealVaultGrant(memberKey: Uint8Array, frame: Uint8Array): Uint8Array {
+/**
+ * The hybrid seal (id 0x02, purpose grant) of a signed grant [frame] to the member's X25519 identity key [memberKey]
+ * (32 bytes, the `memberKey` of its `add` entry) and ML-KEM key [memberEk], where [anchorEkSha256] is the SHA-256 of
+ * `ek` that this browser anchored for the member. Twin of core `VaultGrant.seal`: an `ek` the anchor does not cover is
+ * `HybridKeyNotAnchoredError`, an `ek` FIPS 203 refuses `MlKemRefusedError`, a member key no seal may go to
+ * `HybridRecipientKeyRefusedError`. Nothing falls back to X25519 alone.
+ */
+export async function sealVaultGrant(memberKey: Uint8Array, memberEk: Uint8Array, anchorEkSha256: Uint8Array, frame: Uint8Array): Promise<Uint8Array> {
   if (memberKey.length !== 32) throw new CryptoError("vault grant: member key must be 32 bytes");
-  return Sealed.seal(memberKey, frame);
+  return HybridSeal.seal("grant", memberKey, memberEk, anchorEkSha256, frame);
 }
 
 /**
  * The recipient's checks, in §3.5's order; the first failure is the verdict.
  *
- * 1. The first byte is an algorithm id this client opens, 0x01 (`needs_newer_andvari` for any other id, for an empty
- *    blob and for a seal written without the id, spec 01 §6.7); then the seal opens with this account's identity key
- *    pair (`unopenable`).
+ * 1. The hybrid seal, purpose grant, opens with this account's identity key pair and ML-KEM pair (`unopenable`). The
+ *    id byte decides first, before any key is used: 0x01 is `old_seal`, never opened; any other id, an empty blob or a
+ *    seal written without the id is `needs_newer_andvari` (spec 01 §6.7).
  * 2. A frame of purpose 0x01 (`bad_frame`; `unknown_format` for another magic).
  * 3. Strict parse (`non_canonical`, `bad_statement`).
  * 4. `to` is this account and `toKey` its SEED-DERIVED key (`misaddressed`).
@@ -107,20 +116,32 @@ export function sealVaultGrant(memberKey: Uint8Array, frame: Uint8Array): Uint8A
  * WebAssembly memory, and WebCrypto's, inside the key object the commitment's HMAC imports.
  */
 export async function openVaultGrant(
-  me: { readonly userId: string; readonly identityPub: Uint8Array; readonly identityPriv: Uint8Array },
+  me: {
+    readonly userId: string;
+    readonly identityPub: Uint8Array;
+    readonly identityPriv: Uint8Array;
+    /** The account's ML-KEM encapsulation key. */
+    readonly ek: Uint8Array;
+    /** The account's ML-KEM decapsulation key: read here only, never kept. */
+    readonly dk: Uint8Array;
+  },
   rowVaultId: string,
   sealed: Uint8Array,
   state: VaultState | null,
 ): Promise<Checked<OpenedGrant, VaultGrantVerdict>> {
-  // Spec 01 rule 4: a wiped identity key opens nothing, and is a lock (KeysGoneError), never an unopenable grant.
+  // Spec 01 rule 4: a wiped identity or ML-KEM key opens nothing, and is a lock (KeysGoneError), never an unopenable grant.
   requireKey(me.identityPriv);
-  // The algorithm id first: another id, or none, is never opened another way.
-  if (!Sealed.isKnown(sealed)) return refused("needs_newer_andvari");
+  requireKey(me.dk);
+  // The id byte decides first, inside the hybrid opener, before any key is used: 0x01 is the older form, kept and
+  // never opened; another id, or none, is a newer andvari's. Nothing is opened another way.
   let frame: Uint8Array;
   try {
-    frame = Sealed.open(me.identityPub, me.identityPriv, sealed);
-  } catch {
-    return refused("unopenable");
+    frame = await HybridSeal.open("grant", me.identityPriv, me.identityPub, me.dk, me.ek, sealed);
+  } catch (e) {
+    if (e instanceof SealedOldFormError) return refused("old_seal");
+    if (e instanceof SealedAlgorithmUnknownError) return refused("needs_newer_andvari");
+    if (e instanceof HybridUnopenableError) return refused("unopenable");
+    throw e;
   }
   // The frame holds the vault key in the clear. Whatever the outcome, the frame, its split parts and
   // (unless it is handed to the caller) the decoded key are wiped before this returns.

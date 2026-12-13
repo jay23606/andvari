@@ -2,6 +2,8 @@ package io.silencelen.andvari.server
 
 import java.sql.Connection
 import java.sql.DriverManager
+import org.sqlite.SQLiteConfig
+import org.sqlite.SQLiteOpenMode
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
 
@@ -48,7 +50,8 @@ class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)?
     // Before anything opens the file: SQLite would apply the write-ahead file it finds beside it.
     init { refuseForeignWriteAhead(path) }
 
-    private val conn: Connection = DriverManager.getConnection("jdbc:sqlite:$path")
+    // By its URI ([address]), so SQLite opens the very file the guard looked at.
+    private val conn: Connection = DriverManager.getConnection(address(path), byUri())
     private val lock = ReentrantLock()
     private val afterCommit = ArrayList<() -> Unit>()
     private val keepOnRollback = ArrayList<(Connection) -> Unit>()
@@ -164,10 +167,19 @@ class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)?
 
     /**
      * The start-up step (see the rule at [SCHEMA]), then the return of old-form answers ([Assisted.returnOldFormAnswers]):
-     * inside the start-up's transaction, and one log line when either did anything.
+     * inside the start-up's transaction, and one log line when either did anything. The same transaction brings the
+     * stored lengths of kept versions up to the versions kept ([Items.fillVersionSizes]) and the stored cut-offs of the
+     * vault logs up to the logs ([VaultLogCuts.fill]), and drops the handover acceptances whose cards are gone
+     * ([InstanceStore.dropAcceptsWithoutCards]).
      */
     private fun catchUp() {
-        addedAtStart = tx { c -> SessionChains.carryFromRetiredColumn(c) + BaselineCatchUp.run(c) + Assisted.returnOldFormAnswers(c) }
+        addedAtStart = tx { c ->
+            (SessionChains.carryFromRetiredColumn(c) + BaselineCatchUp.run(c) + Assisted.returnOldFormAnswers(c)).also {
+                Items.fillVersionSizes(c)
+                VaultLogCuts.fill(c)
+                InstanceStore.dropAcceptsWithoutCards(c)
+            }
+        }
         if (addedAtStart.isNotEmpty()) System.err.println("[andvari] ${broughtUp(addedAtStart)}")
     }
 
@@ -253,10 +265,11 @@ class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)?
          * link and the file it leads to. A path that is not a file that can be read (a folder in its place, a file this
          * user may not read) is said as the database that could not be opened, in one plain line; so is a path the system
          * could not look at ([resolved] gives up: a file where one of its folders should be, a folder on the way that this
-         * user may not search, a link that cannot be read, more links on the way than the system follows), which is
-         * refused before anything is opened.
+         * user may not search, a link that cannot be read, more than [MAX_LINKS] links on the way), which is
+         * refused before anything is opened. A path that is not plain is refused first ([plainPathRefusal]).
          */
         fun refuseForeignWriteAhead(path: String) {
+            plainPathRefusal(path)?.let { throw IncompatibleDatabase(it) }
             val given = java.io.File(path)
             val f = resolved(given) ?: throw IncompatibleDatabase(HostCli.cannotOpen(path, UNRESOLVED_LINKS))
             if (!java.io.File(f.path + "-wal").exists()) return
@@ -278,14 +291,19 @@ class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)?
          * the folder it lies in, until the path is no longer a link, in that file's canonical folder): SQLite follows such a
          * link too, creates the database there and builds the names of the files beside it from there. Else [f] itself.
          *
-         * Null where this gives up: more links one after another than the system follows (also through folders on the
-         * way), a link that cannot be read, or a path the system could not look at for another cause (a file where one of
-         * its folders should be, a folder on the way that this user may not search). SQLite follows more links than the
-         * system does, so there the file it would open is not known here, and every caller refuses the path
-         * ([UNRESOLVED_LINKS]).
+         * Null where this gives up: more than [MAX_LINKS] links on the way (one after another or through folders, counted
+         * by [walk] before the system is asked anything), a link that cannot be read or whose target's name is not text, a
+         * file that cannot be named back as text, or a path the system could
+         * not look at for another cause (a file where one of its folders should be, a folder on the way that this user may
+         * not search). SQLite follows more links than the system does, so there the file it would open is not known here,
+         * and every caller refuses the path ([UNRESOLVED_LINKS]).
          */
         fun resolved(f: java.io.File): java.io.File? {
-            if (f.exists()) return try { f.canonicalFile } catch (_: java.io.IOException) { null }
+            val walked = walk(f)
+            if (walked == Walked.TOO_MANY_LINKS || walked == Walked.A_TARGET_NOT_IN_TEXT) return null
+            // The file the system finds, named back as text: where that name finds nothing, the name of a folder or file
+            // on the way held bytes that are not text, and the guard would look beside a file that is not there.
+            if (f.exists()) return try { f.canonicalFile.takeIf { it.exists() } } catch (_: java.io.IOException) { null }
             var p = f.toPath().toAbsolutePath()
             var hops = 0
             while (java.nio.file.Files.isSymbolicLink(p)) {
@@ -293,24 +311,133 @@ class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)?
                 val target = try { java.nio.file.Files.readSymbolicLink(p) } catch (_: java.io.IOException) { return null }
                 p = (p.parent ?: return null).resolve(target)
             }
-            // Neither there nor missing: the system could not look (a file where one of the folders on the way should be, a
-            // folder on the way that this user may not search, or more links through the folders on the way than it follows).
+            // Neither there nor missing: the system could not look (a file where one of the folders on the way should be, or a
+            // folder on the way that this user may not search). Too many links cannot be the cause here: [walk]
+            // refused those first, unless the path changed between the two reads.
             if (!java.nio.file.Files.notExists(p, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return null
             if (hops == 0) return f
             val folder = p.parent?.toFile() ?: return p.toFile()
             return try { java.io.File(folder.canonicalFile, p.fileName.toString()) } catch (_: java.io.IOException) { null }
         }
 
-        /** How many symbolic links [resolved] follows one after another before it gives up, as the system itself does. */
-        private const val MAX_LINKS = 40
+        /**
+         * How many symbolic links [resolved] follows on the way to a database file before it gives up. Well below the
+         * system's own limit (40), so a path [withinLinkCap] counts in full has no more than 32 links for the system either,
+         * and no answer turns on where the system or the Java library stops.
+         */
+        private const val MAX_LINKS = 32
+
+        /** The one path starting with `:` that is plain: SQLite's database in memory, with no file on disk. */
+        private const val IN_MEMORY = ":memory:"
+
+        /** What the Java library puts in a name in place of bytes that are not text. */
+        private val NOT_TEXT = Char(0xFFFD)
+
+        /**
+         * Whether [f] reaches its end through at most [MAX_LINKS] symbolic links, counted as the system follows them: each
+         * name on the way in turn, from the root or the working folder, every link to a folder or to a file counted each
+         * time it is followed, its target read and walked in its place (an absolute one from the root), `..` taken from the
+         * folder reached so far. It only counts: where the way cannot be walked further (a missing name, a name on the way
+         * that is not a folder, a folder this user may not search, a link that cannot be read), it says yes and leaves the
+         * answer to the system, as before. Each pass of the loop takes one name or follows one counted link, and a link's
+         * target adds only the names it holds, so the loop ends.
+         */
+        internal fun withinLinkCap(f: java.io.File): Boolean = walk(f) != Walked.TOO_MANY_LINKS
+
+        /**
+         * Where [walk] ended: walked as far as it can go, past [MAX_LINKS] links, at a `..` after a missing name, or at a
+         * link whose target's name holds bytes that are not text (read back with [NOT_TEXT] in their place, it names
+         * another file than the one the system and SQLite follow the link to).
+         */
+        internal enum class Walked { AS_FAR_AS_IT_GOES, TOO_MANY_LINKS, DOT_DOT_AFTER_A_MISSING_NAME, A_TARGET_NOT_IN_TEXT }
+
+        /**
+         * The walk [withinLinkCap] counts with. Where it stops at a name that does not exist and a `..` is still to come
+         * (from the path or from a link's target), it says so: the system stops at the missing name, while SQLite drops it
+         * with the `..` by text and opens the file after, so the two would not open the same file.
+         */
+        private fun walk(f: java.io.File): Walked {
+            val start = f.toPath().toAbsolutePath()
+            var at: java.nio.file.Path = start.root ?: return Walked.AS_FAR_AS_IT_GOES
+            val names = ArrayDeque<String>()
+            fun walkInPlace(p: java.nio.file.Path) { for (i in p.nameCount - 1 downTo 0) names.addFirst(p.getName(i).toString()) }
+            walkInPlace(start)
+            var links = 0
+            while (names.isNotEmpty()) {
+                val name = names.removeFirst()
+                if (name.isEmpty() || name == ".") continue
+                if (name == "..") { at = at.parent ?: at; continue }
+                val next = at.resolve(name)
+                if (!java.nio.file.Files.isSymbolicLink(next)) {
+                    if (names.isNotEmpty() && !java.nio.file.Files.isDirectory(next, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                        val missing = java.nio.file.Files.notExists(next, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                        return if (missing && ".." in names) Walked.DOT_DOT_AFTER_A_MISSING_NAME else Walked.AS_FAR_AS_IT_GOES
+                    }
+                    at = next
+                    continue
+                }
+                if (++links > MAX_LINKS) return Walked.TOO_MANY_LINKS
+                val target = try { java.nio.file.Files.readSymbolicLink(next) } catch (_: java.io.IOException) { return Walked.AS_FAR_AS_IT_GOES }
+                if (NOT_TEXT in target.toString()) return Walked.A_TARGET_NOT_IN_TEXT
+                if (target.isAbsolute) at = target.root ?: at
+                walkInPlace(target)
+            }
+            return Walked.AS_FAR_AS_IT_GOES
+        }
 
         /**
          * Why a database path is refused where [resolved] gives up, in the words every refusal of it uses: one sentence
          * that is true for each cause, since the refusal does not tell them apart.
          */
         const val UNRESOLVED_LINKS =
-            "the system could not look at it: a file where one of its folders should be, a folder on the way that this user may not " +
-                "search, a symbolic link that cannot be read, or more symbolic links on the way than the system follows"
+            "the way to it is blocked: a file where one of its folders should be, a folder on the way that this user may not " +
+                "search, a symbolic link that cannot be read or whose target's name is not plain text, or more than $MAX_LINKS symbolic links on the way"
+
+        /**
+         * Whether [path], as given, has a `..` name in it (a whole name between slashes; `a..b` is a name of its own).
+         * Such a path is refused, never made plain: the system takes `..` from the folder a link leads to, while SQLite
+         * may take it from the name before it in the text (always where that name does not exist), so the guard could
+         * look beside one file while SQLite opens another, with what lies beside that one.
+         */
+        fun hasDotDot(path: String): Boolean = path.split('/').any { it == ".." }
+
+        /**
+         * The driver's address for the database at [path]: the file's URI, which the driver hands to SQLite whole, so the
+         * file opened is the file named, whatever its name holds (given as text, a path is trimmed of a trailing space or
+         * control character, cut at a `?`, and read for a leading `:` before SQLite sees it). [IN_MEMORY] stays SQLite's
+         * database in memory.
+         */
+        fun address(path: String): String =
+            if (path == IN_MEMORY) "jdbc:sqlite:$IN_MEMORY" else "jdbc:sqlite:file:" + java.io.File(path).absoluteFile.toURI().rawPath
+
+        /** [config] with the driver told that the address is a URI (its own default too, said so it cannot change). */
+        fun byUri(config: SQLiteConfig = SQLiteConfig()): java.util.Properties =
+            config.apply { setOpenMode(SQLiteOpenMode.OPEN_URI) }.toProperties()
+
+        /**
+         * Whether [path] is a plain file path, read the same way by the guard and by SQLite: it does not start with
+         * `file:` (sqlite-jdbc opens such a path as a URI, with its own decoding and query parameters, while the guard
+         * would read it as a file name), nor with `:` other than exactly [IN_MEMORY] (sqlite-jdbc gives such a prefix a
+         * meaning of its own, as `:resource:` does, and opens another file), it has no `?` (sqlite-jdbc cuts the path there
+         * when a setting's name follows and opens the file before it), it has no `..` name ([hasDotDot]), and no link on its
+         * way has a `..` after a name that does not exist ([walk]). Only names and link targets are read; nothing is opened.
+         */
+        fun isPlainPath(path: String): Boolean =
+            !path.startsWith("file:", ignoreCase = true) && (!path.startsWith(":") || path == IN_MEMORY) && '?' !in path && !hasDotDot(path) &&
+                walk(java.io.File(path)) != Walked.DOT_DOT_AFTER_A_MISSING_NAME
+
+        /** The refusal of a database path that is not plain ([isPlainPath]), in the words of the server and the tool's commands; else null. */
+        fun plainPathRefusal(path: String): String? =
+            if (isPlainPath(path)) null
+            else "could not open the database $path: it is not a plain file path (it starts with \"file:\" or \":\", has a \"..\" or a \"?\" in it, " +
+                "or goes through a link whose target has a \"..\" after a folder that doesn't exist); give the plain path to the " +
+                "file; nothing was opened or changed"
+
+        /** Setup's refusal of a database path that is not plain ([isPlainPath]). */
+        fun setupPlainPathRefusal(path: String): String =
+            "$path is not a plain file path (it starts with \"file:\" or \":\", has a \"..\" or a \"?\" in it, or goes through a link whose target " +
+                "has a \"..\" after a folder that doesn't exist): setup makes the database only at a plain file path. Nothing " +
+                "was created or changed."
 
         /** "[given] is a link to [file]" as (given, file) when the two differ by a link, for the refusal to name; else null. */
         fun linkOf(given: java.io.File, file: java.io.File): Pair<String, String>? =
@@ -565,6 +692,32 @@ class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)?
                  attachmentIds TEXT NOT NULL,
                  PRIMARY KEY(itemId, rev)
                )""",
+            // The stored length of each kept version (spec 03 section 14.4: kept versions, of live items and of items in the
+            // trash, count against the owner's storage), so that the storage sums read this table's index and never a
+            // version's ciphertext. A table of its own, with no reference to `item_versions`, for the same reason as
+            // `item_version_files`: a row counts only while its version is still in `item_versions` (always read through a
+            // join), and every start fills in the row of a kept version that has none and drops the rows of versions that
+            // are gone (Items.fillVersionSizes), so what a server of the version before kept or removed is counted exactly.
+            """CREATE TABLE item_version_sizes(
+                 itemId TEXT NOT NULL,
+                 rev INTEGER NOT NULL,
+                 vaultId TEXT NOT NULL,
+                 size INTEGER NOT NULL,
+                 PRIMARY KEY(itemId, rev)
+               )""",
+            "CREATE INDEX idx_item_version_sizes_vault ON item_version_sizes(vaultId, itemId, rev, size)",
+            // The stored cut-off of each account a `remove` or a `leave` ended (spec 03 section 10.6): the seq of that entry,
+            // so that the account's log fetch reads it by key and never searches the log. A table of its own, with no
+            // reference to `grants` or `vaults`, so that a server of the version before, which ignores tables it does not
+            // know, starts on a database this one has run on. That server ends and restores grants without writing this
+            // table, so a row counts only while its grant is ended by a `remove` or a `leave` (read after the grant), and
+            // every start corrects the table from the log (VaultLogCuts.fill).
+            """CREATE TABLE vault_log_cuts(
+                 vaultId TEXT NOT NULL,
+                 userId TEXT NOT NULL,
+                 cutSeq INTEGER NOT NULL,
+                 PRIMARY KEY(vaultId, userId)
+               )""",
             """CREATE TABLE changes(
                  rev INTEGER PRIMARY KEY AUTOINCREMENT,
                  kind TEXT NOT NULL,
@@ -601,6 +754,22 @@ class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)?
                  attachmentId TEXT PRIMARY KEY,
                  releasedAt INTEGER NOT NULL
                )""",
+            // The mark "Delete forever" leaves (spec 03 section 5.1): the item row and its versions are gone, and this row
+            // makes a pull from an older cursor serve the item as a content-free deletion at the purge's own rev, and a
+            // later put of the same id answer `rejected` `item_purged`. It names no content and no file. A table of its
+            // own, with no reference to `items` or `vaults`, so that the item lookups, the trash and the vault's log
+            // checks never see it, a vault's rows can be deleted without it, and a server of the version before, which
+            // ignores tables it does not know, starts on a database this one has run on. A row is kept as long as its
+            // vault, and goes with the vault's purge.
+            """CREATE TABLE item_purges(
+                 itemId TEXT PRIMARY KEY,
+                 vaultId TEXT NOT NULL,
+                 rev INTEGER NOT NULL,
+                 purgedAt INTEGER NOT NULL
+               )""",
+            // A pull reads a granted vault's marks above or at most its cursor, and a vault's purge drops the vault's
+            // marks: both by vault, so neither reads the marks of every vault on the server.
+            "CREATE INDEX idx_item_purges_vault_rev ON item_purges(vaultId, rev)",
             // ---- links, device links, connections ----
             """CREATE TABLE connections(
                  a TEXT NOT NULL,
@@ -670,6 +839,14 @@ class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)?
                  recoveryFp TEXT NOT NULL,
                  storedAt INTEGER NOT NULL
                )""",
+            // The incoming operator's signed acceptance of a handover card (spec 01 section 5.8), as it was sent, keyed by
+            // that card's seq and written in the card's transaction; never served. A table of its own, with no reference to
+            // `instance_cards`, so that a server of the version before, which ignores tables it does not know, starts on a
+            // database this one has run on. Its rows go when the cards go, and every start drops a row whose card is gone.
+            """CREATE TABLE instance_card_accepts(
+                 seq INTEGER PRIMARY KEY,
+                 acceptFrame TEXT NOT NULL
+               )""",
             """CREATE TABLE recovery_rotations(
                  id INTEGER PRIMARY KEY AUTOINCREMENT,
                  hash TEXT UNIQUE NOT NULL,
@@ -730,6 +907,12 @@ class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)?
                  expiresAt INTEGER NOT NULL
                )""",
             "CREATE INDEX idx_recovery_mailbox_values_email ON recovery_mailbox_values(emailHash)",
+            // The new device's ML-KEM-768 public key of a claimed device link (spec 03 section 16.4), unpadded base64url, one row
+            // per claimed link. A table of its own, not a column of device_links, so the server one version back still takes
+            // the database (spec 02 section 5.1); no foreign key, so that version's deletes are never blocked. Written in the claim's
+            // transaction, deleted with its link's row, and a row whose link is gone is swept by the janitor and never served.
+            // Added 2026-12-12, by the start-up step on an older database.
+            "CREATE TABLE device_link_kems(linkId TEXT PRIMARY KEY, nKem TEXT NOT NULL)",
             // ---- mail, audit, policy ----
             """CREATE TABLE mail_outbox(
                  id INTEGER PRIMARY KEY AUTOINCREMENT,

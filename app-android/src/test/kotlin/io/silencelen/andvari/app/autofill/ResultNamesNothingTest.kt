@@ -140,7 +140,7 @@ class ResultNamesNothingTest {
 
         // The wiring: an authentication result goes through resultRows, the direct response through rows.
         val db = code("DatasetBuilder.kt")
-        assertTrue(db.contains("val rows = if (throughApp) FillPlan.resultRows(items, form, asker, release = release) else FillPlan.rows(items, form, asker, release = release)"))
+        assertTrue(db.contains("val rows = if (throughApp) FillPlan.resultRows(items, form, asker, release = standIn) else FillPlan.rows(items, form, asker, release = standIn)"))
         assertTrue(db.substringAfter("fun responseForUnlocked(").substringBefore("fun buildUnlockedResponse(").contains("throughApp = true"))
         assertTrue(code("AndvariAutofillService.kt").contains("throughApp = false"), "only the direct response")
         assertTrue(db.contains("is FillRow.Choose -> appGate?.let { chooseDataset(context, row, form, it, spec) }"))

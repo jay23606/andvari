@@ -1,7 +1,6 @@
 package io.silencelen.andvari.desktop.trust
 
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -243,8 +242,8 @@ internal fun RiskyTypeDialog(gate: RiskyTypeGate) {
         onDismissRequest = gate::cancel,
         title = { Say(UiText.ph(Placeholder.FILE_RISKY_TYPE, file.name, type)) },
         // The way out comes first and is the dialog's dismiss.
-        dismissButton = { TextButton(onClick = gate::cancel) { Say(CopyKey.CANCEL) } },
-        confirmButton = { TextButton(onClick = gate::confirm) { Say(Placeholder.FILE_RISKY_SAVE) } },
+        dismissButton = { DialogButton(UiText.of(CopyKey.CANCEL), onClick = gate::cancel) },
+        confirmButton = { DialogButton(UiText.ph(Placeholder.FILE_RISKY_SAVE), onClick = gate::confirm) },
     )
 }
 
@@ -255,8 +254,8 @@ internal fun ReplaceFileDialog(gate: OverwriteGate) {
         onDismissRequest = gate::cancel,
         title = { Say(UiText.ph(Placeholder.FILE_REPLACE_CONFIRM, file.name)) },
         // The way out comes first and is the dialog's dismiss.
-        dismissButton = { TextButton(onClick = gate::cancel) { Say(CopyKey.CANCEL) } },
-        confirmButton = { TextButton(onClick = gate::confirm) { Say(Placeholder.FILE_REPLACE) } },
+        dismissButton = { DialogButton(UiText.of(CopyKey.CANCEL), onClick = gate::cancel) },
+        confirmButton = { DialogButton(UiText.ph(Placeholder.FILE_REPLACE), onClick = gate::confirm) },
     )
 }
 

@@ -46,6 +46,8 @@ import {
   fill,
   FORGET_ARMED_LABEL,
   FORGET_DELETES_COPY,
+  FORGET_HELD_ARMED_LABEL,
+  FORGET_HELD_ASK,
   FORGET_KEEP,
   FORGET_KEEPS_COPIES,
   FORGET_STOPPED_ARMED_LABEL,
@@ -122,6 +124,7 @@ import {
   SIGNUP_UNKNOWN_UNREADABLE,
   SIGNUP_NOT_SENT,
   USE_THE_APP,
+  COPY_NOT_REMOVED_HELD_MOVE,
   RESTORED_STOPPED,
   STOPPED_COPY_KEEP,
   STOPPED_COPY_NOT_REMOVED_CANNOT_TELL,
@@ -141,7 +144,7 @@ import { Announcer, Msg } from "./Msg";
 import { cachedAccountKeys, copyAsItIs, copyAtUnlock, type CopyStop, copyStopOf, copyStopWithin, enterVault, knownIdentity, type LoginMeta, OperatorAccountError, type WebContext, writeSignupRecovery } from "./opensession";
 import { RestoredStopLines } from "./RestoredStop";
 import { MasterPasswordHint } from "./passwordadvice";
-import { cachedPendingWraps, clearSession, offlineCopyStamp, removeStoppedCopy, revokeSessionBestEffort, type Session, tokensKeptAcrossLock, unsentChangeCount, wipeVaultCache } from "./session";
+import { cachedPendingWraps, clearSession, heldCopiesHere, lostKeepingHeld, offlineCopyStamp, removeStoppedCopy, revokeSessionBestEffort, type Session, tokensKeptAcrossLock, unsentChangeCount, wipeVaultCache } from "./session";
 import { endedByServer, endedUnconfirmed } from "./sessionend";
 import { BrandSigil, Wordmark } from "./Sigil";
 import type { SessionHow } from "../vault/contactbook";
@@ -475,8 +478,9 @@ export function RecordDamaged({ origin, onForget, userId }: { origin: string; on
   );
 }
 
-/** What "Forget this server" asked, and whether it asked over a stopped copy (vault/restorestop.ts). */
-export type ForgetAsk = UnsentAsk & { readonly stopped?: true };
+/** What "Forget this server" asked, and whether it asked over a stopped copy (vault/restorestop.ts), or, with nothing
+ *  unsent, because held copies kept here go with the forgetting ([held]). */
+export type ForgetAsk = UnsentAsk & { readonly stopped?: true; readonly held?: true };
 
 /**
  * Where a stopped copy's backup file can be made from the card that offers "Forget this server": `export`, the fork card,
@@ -498,7 +502,7 @@ export type ForgetWhere = "export" | "no_backup";
 export async function forgetServerAsk(
   userId: string | null,
   unsent: (userId: string) => Promise<number | null> = unsentChangeCount,
-  over: { readonly where: ForgetWhere; readonly stopped?: (userId: string) => Promise<boolean> } = { where: "no_backup" },
+  over: { readonly where: ForgetWhere; readonly stopped?: (userId: string) => Promise<boolean>; readonly held?: (userId: string) => Promise<boolean> } = { where: "no_backup" },
 ): Promise<ForgetAsk | null> {
   if (!userId) return null;
   let stopped = false;
@@ -515,7 +519,16 @@ export async function forgetServerAsk(
   }
   const line = unsentLine(n);
   if (stopped) return { text: [over.where === "export" ? FORGET_STOPPED_EXPORT_FIRST : FORGET_STOPPED_NO_BACKUP, line].filter(Boolean).join(" "), unsent: n, stopped: true };
-  if (line === undefined) return null;
+  if (line === undefined) {
+    // Nothing unsent, but held copies kept here (Recently removed, Items set aside) go with the forgetting: it asks first.
+    let held: boolean;
+    try {
+      held = await (over.held ?? heldCopiesHere)(userId);
+    } catch {
+      held = true; // a held store that can't be read is asked about, never removed unasked
+    }
+    return held ? { text: FORGET_HELD_ASK, unsent: n, held: true } : null;
+  }
   // On the fork card the copy opens here read-only and can be exported: the changes the forgetting would delete can be
   // kept in a backup file first, so that way is said before the count. The offer is a choice; the second click forgets.
   return { text: over.where === "export" ? `${FORGET_FORK_EXPORT_FIRST} ${line}` : line, unsent: n };
@@ -547,17 +560,21 @@ function ForgetServerButton({ userId, where, onForget }: { userId: string | null
       }
     })();
   };
-  const { armed, busy, click, cancel } = useUnsentArm(() => forgetServerAsk(userId, undefined, { where }), forget);
+  const { armed, busy, click, cancel } = useUnsentArm(() => forgetServerAsk(userId, undefined, { where }), forget, userId ? { userId, keepHeld: false } : undefined);
   const ask = armed as ForgetAsk | null;
   // The approved armed label names unsent changes: over a stopped copy it is said only where some were counted.
-  const armedLabel = ask?.stopped && !(ask.unsent !== null && ask.unsent > 0) ? FORGET_STOPPED_ARMED_LABEL : FORGET_ARMED_LABEL;
+  const armedLabel = ask?.stopped && !(ask.unsent !== null && ask.unsent > 0) ? FORGET_STOPPED_ARMED_LABEL : ask?.held ? FORGET_HELD_ARMED_LABEL : FORGET_ARMED_LABEL;
   return (
     <>
-      {!armed && notForgotten && <Msg kind="info">{notForgotten}</Msg>}
+      {/* Nothing was forgotten: said in the error strip, which a screen reader says by itself, so the polite region below
+          does not say it again. */}
+      {!armed && notForgotten && <Msg kind="err">{notForgotten}</Msg>}
       {armed && <Msg kind="info">{armed.text}</Msg>}
-      <Announcer text={armed?.text ?? notForgotten} />
+      <Announcer text={armed?.text ?? ""} />
+      {/* The armed press gives something up, so it is drawn in red words, as the offline copy card's are. */}
       <button
-        className="secondary"
+        className={armed ? "ghost" : "secondary"}
+        style={armed ? { color: "var(--danger)" } : undefined}
         disabled={busy || forgetting}
         onClick={() => {
           setNotForgotten("");
@@ -653,19 +670,20 @@ type StoppedAddress = { readonly userId: string; readonly email: string };
 /**
  * The first screen's way out of a copy stopped after a jump of its server's counter, under
  * the refusal of the kit's recovery or of the sign-up for its address: "Remove this browser's copy", which asks first,
- * with the address and today's count of the changes in the copy that were not sent. "Keep it" closes the question and
- * removes nothing. "Remove the copy" removes what the person's sign-out removes of it (session.ts removeStoppedCopy):
- * the copy, then its stop; nothing is sent. Where a tab has the account open, or the browser cannot tell, nothing is
- * removed, the question closes, the refusal stays, and the first screen's own line for that case is said
- * ({@link STOPPED_COPY_NOT_REMOVED_OPEN}, {@link STOPPED_COPY_NOT_REMOVED_CANNOT_TELL}).
+ * with the address and today's count of the changes in the copy that go with it (session.ts lostKeepingHeld: never one
+ * kept with a held copy), and, where something is held for the account, that it stays. "Keep it" closes the question and
+ * removes nothing. "Remove the copy" removes the copy, then its stop (session.ts removeStoppedCopy); the held copies a
+ * server's rule kept apart stay, and the copy's own are carried to them first; nothing is sent. Where a tab has the
+ * account open, or the browser cannot tell, nothing is removed, the question closes, the refusal stays, and the first
+ * screen's own line for that case is said ({@link STOPPED_COPY_NOT_REMOVED_OPEN}, {@link STOPPED_COPY_NOT_REMOVED_CANNOT_TELL}).
  */
 function StoppedCopyWayOut({ stopped, onRemoved }: { stopped: StoppedAddress; onRemoved: () => void }) {
-  const [ask, setAsk] = useState<{ readonly unsent: number | null } | null>(null);
+  const [ask, setAsk] = useState<{ readonly unsent: number | null; readonly held: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [line, setLine] = useState("");
   const open = async () => {
     setLine("");
-    setAsk({ unsent: await unsentChangeCount(stopped.userId).catch(() => null) });
+    setAsk(await lostKeepingHeld(stopped.userId).catch(() => ({ unsent: null, held: false })));
   };
   const remove = async () => {
     setBusy(true);
@@ -673,7 +691,9 @@ function StoppedCopyWayOut({ stopped, onRemoved }: { stopped: StoppedAddress; on
       const r = await removeStoppedCopy(stopped.userId);
       setAsk(null);
       if (r === "removed") onRemoved();
-      else setLine(r === "account_open" ? STOPPED_COPY_NOT_REMOVED_OPEN : STOPPED_COPY_NOT_REMOVED_CANNOT_TELL);
+      // Not removed (the stop stays): the held copies could not be moved out first, or a tab has the account open, or
+      // this browser can't tell.
+      else setLine(r === "held_not_moved" ? COPY_NOT_REMOVED_HELD_MOVE : r === "account_open" ? STOPPED_COPY_NOT_REMOVED_OPEN : STOPPED_COPY_NOT_REMOVED_CANNOT_TELL);
     } finally {
       setBusy(false);
     }
@@ -681,18 +701,18 @@ function StoppedCopyWayOut({ stopped, onRemoved }: { stopped: StoppedAddress; on
   if (ask === null) {
     return (
       <>
-        {line && <Msg kind="info">{line}</Msg>}
+        {line && <Msg kind="err">{line}</Msg>}
         <button type="button" className="link" onClick={() => void open()}>{STOPPED_COPY_REMOVE}</button>
       </>
     );
   }
   return (
     <div className="msg info" role="group" aria-label={STOPPED_COPY_REMOVE} style={{ display: "block" }} data-testid="stopped-copy-remove">
-      {stoppedCopyRemoveAsk(stopped.email, ask.unsent).map((p) => (
+      {stoppedCopyRemoveAsk(stopped.email, ask.unsent, ask.held).map((p) => (
         <p key={p}>{p}</p>
       ))}
       <button type="button" className="ghost" disabled={busy} onClick={() => setAsk(null)}>{STOPPED_COPY_KEEP}</button>
-      <button type="button" className="secondary" disabled={busy} onClick={() => void remove()}>{STOPPED_COPY_REMOVE_CONFIRM}</button>
+      <button type="button" className="ghost" style={{ color: "var(--danger)" }} disabled={busy} onClick={() => void remove()}>{STOPPED_COPY_REMOVE_CONFIRM}</button>
     </div>
   );
 }

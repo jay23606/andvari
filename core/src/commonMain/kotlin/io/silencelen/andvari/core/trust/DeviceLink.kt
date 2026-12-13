@@ -6,6 +6,10 @@ import io.silencelen.andvari.core.crypto.CryptoException
 import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.Envelope
 import io.silencelen.andvari.core.crypto.Hkdf
+import io.silencelen.andvari.core.crypto.HybridPurpose
+import io.silencelen.andvari.core.crypto.HybridSeal
+import io.silencelen.andvari.core.crypto.HybridSizes
+import io.silencelen.andvari.core.crypto.MlKem768
 import io.silencelen.andvari.core.crypto.Sealed
 import io.silencelen.andvari.core.crypto.X25519
 
@@ -107,32 +111,47 @@ class DeviceLinkKeys internal constructor(val linkId: String, macKey: ByteArray)
 /**
  * The claim the new device N posts, as the existing device E reads it back from the server (§8.2 steps
  * 2 and 3). Every field is the wire text and is untrusted until [DeviceLink.verifyClaim] passes:
- * [nPub] a `b64_32` X25519 key, [name] the `name` type (base64url, exactly as sent: the same string
- * goes into the MAC), [platform] one of §2.3's values, [commitN] a `hex64`, [mac] a `b64_32`.
+ * [nPub] a `b64_32` X25519 key, [nKem] the new device's ML-KEM-768 key (1,184 bytes as 1,579 unpadded
+ * base64url characters; an empty text when the served claim had none), [name] the `name` type
+ * (base64url, exactly as sent: the same string goes into the MAC), [platform] one of section 2.3's values,
+ * [commitN] a `hex64`, [mac] a `b64_32`.
  */
-data class DeviceClaim(val nPub: String, val name: String, val platform: String, val commitN: String, val mac: String) {
+data class DeviceClaim(val nPub: String, val nKem: String, val name: String, val platform: String, val commitN: String, val mac: String) {
     /**
      * Whether [later], a claim read on a later poll, is still THIS claim (§8.2 step 3, T2-R-b): the same
-     * `nPub`, `name`, `platform` and `commitN`. E fixes the claim when it draws `nonceE`; a later poll
+     * `nPub`, `nKem`, `name`, `platform` and `commitN`. E fixes the claim when it draws `nonceE`; a later poll
      * for which this is false cancels the link (the engine's `claim_changed`).
      */
     fun sameClaim(later: DeviceClaim): Boolean =
-        nPub == later.nPub && name == later.name && platform == later.platform && commitN == later.commitN
+        nPub == later.nPub && nKem == later.nKem && name == later.name && platform == later.platform && commitN == later.commitN
 }
 
 /** A claim whose fields are in their grammar and whose MAC verifies under the link's MAC key. [deviceName] is the decoded name, to show as plain text. */
-class VerifiedClaim internal constructor(val claim: DeviceClaim, nPub: ByteArray, val deviceName: String) {
+class VerifiedClaim internal constructor(
+    val claim: DeviceClaim, nPub: ByteArray, nKem: ByteArray, nKemSha256: ByteArray, val deviceName: String,
+) {
     private val nPubBytes = nPub.copyOf()
+    private val nKemBytes = nKem.copyOf()
+    private val nKemHash = nKemSha256.copyOf()
 
     /** The new device's ephemeral X25519 public key, 32 bytes. */
     val nPub: ByteArray get() = nPubBytes.copyOf()
+
+    /** The new device's ML-KEM-768 key, the 1,184 bytes the claim names. */
+    val nKem: ByteArray get() = nKemBytes.copyOf()
+
+    /** The SHA-256 of [nKem], which the claim MAC covers: the anchor `outer` is sealed under. */
+    val nKemSha256: ByteArray get() = nKemHash.copyOf()
 }
 
 /** `outer` (§8.2 step 6): just enough for the new device to sign in. [email] is the `emailNorm` string. */
 data class DeviceLinkOuter(val origin: String, val userId: String, val email: String)
 
-/** `contacts[]` of the bundle: [keyHash] is the lowercase hex SHA-256 over the contact's raw 32 key bytes. */
-data class BundleContact(val userId: String, val keyHash: String, val verifiedAt: Long)
+/**
+ * `contacts[]` of the bundle: [keyHash] is the lowercase hex SHA-256 over the contact's raw 32 key bytes; [kemHash] the
+ * lowercase hex SHA-256 over its raw 1,184-byte ML-KEM key, absent for a contact whose record holds none.
+ */
+data class BundleContact(val userId: String, val keyHash: String, val verifiedAt: Long, val kemHash: String? = null)
 
 /** `vaults[]` of the bundle: a verified head of that vault's log. */
 data class BundleVault(val vaultId: String, val seq: Long, val hash: String)
@@ -195,7 +214,10 @@ enum class DeviceLinkVerdict(val code: String) {
     /** N, step 7: `outer`'s first byte names no algorithm this build opens, or it has none (spec 01 §6.7): a newer andvari's form. */
     NEEDS_NEWER_ANDVARI("needs_newer_andvari"),
 
-    /** N, step 7: `outer` does not open with the new device's key pair. */
+    /** N, step 7: `outer` is of the form before the hybrid seal (id 0x01) under a right approveMac: kept as found, never opened. */
+    OLD_SEAL("old_seal"),
+
+    /** N, step 7: `outer` does not open with the new device's key pairs. */
     OUTER_UNOPENABLE("outer_unopenable"),
 
     /** N, step 7: `outer` opened but is not exactly `{"v":2,"origin","userId","email"}` in compact JSON with every value of its type. */
@@ -230,6 +252,12 @@ object DeviceLink {
     /** §8.3: `contacts` and `vaults` hold at most 1000 entries each. */
     const val MAX_BUNDLE_ENTRIES = 1000
 
+    /** A claim's `nKem`: the ML-KEM-768 key, 1,184 bytes. */
+    const val NKEM_BYTES = MlKem768.EK_BYTES
+
+    /** A claim's `nKem` as unpadded base64url: 1,579 characters. */
+    const val NKEM_CHARS = (4 * NKEM_BYTES + 2) / 3
+
     /**
      * From `s` (32 bytes): `linkId = b64url(HKDF(s, "andvari/v2|device-link|id", 16))` and
      * `macKey = HKDF(s, "andvari/v2|device-link|mac", 32)` (§2.3).
@@ -253,12 +281,23 @@ object DeviceLink {
         }
     }
 
-    private fun claimText(linkId: String, nPub: String, name: String, platform: String, commitN: String): String =
-        "andvari/v2|device-link|claim|$linkId|$nPub|$name|$platform|$commitN"
+    private fun claimText(linkId: String, nPub: String, nKemHash: String, name: String, platform: String, commitN: String): String =
+        "andvari/v2|device-link|claim|$linkId|$nPub|$nKemHash|$name|$platform|$commitN"
 
-    private fun claimFieldsInGrammar(nPub: String, name: String, platform: String, commitN: String): Boolean =
+    private fun claimFieldsInGrammar(nPub: String, nKem: String, name: String, platform: String, commitN: String): Boolean =
         TrustGrammar.isB64_32(nPub) && TrustGrammar.isName(name) && TrustGrammar.isPlatform(platform) && TrustGrammar.isHex64(commitN) &&
-            nPubIsUsable(nPub)
+            nPubIsUsable(nPub) && nKemBytes(nKem) != null
+
+    /** The 1,184 raw bytes of [nKem]: exactly 1,579 unpadded base64url characters, passing ML-KEM-768's key check; else null. */
+    private fun nKemBytes(nKem: String): ByteArray? {
+        if (nKem.length != NKEM_CHARS) return null
+        val raw = Bytes.fromB64Exact(nKem, MlKem768.EK_BYTES) ?: return null
+        return if (MlKem768.ekPasses(raw)) raw else null
+    }
+
+    /** The lowercase hex SHA-256 of the raw key [nKem] names; [nKem] is in its grammar. */
+    private fun nKemHashHex(crypto: CryptoProvider, nKem: String): String =
+        Bytes.toHexLower(crypto.sha256(nKemBytes(nKem) ?: throw IllegalArgumentException("nKem is outside its type")))
 
     /**
      * [nPub] (`b64_32` text) is a key `outer` can be sealed to: not one of Curve25519's low-order points.
@@ -276,14 +315,15 @@ object DeviceLink {
 
     /**
      * The claim MAC (§8.2 step 2), computed by N:
-     * `b64url(HMAC-SHA-256(macKey, "andvari/v2|device-link|claim|" + linkId + "|" + nPub + "|" + name + "|" + platform + "|" + commitN))`,
-     * with [nPub] and [name] as the claim sends them (`b64_32` text; the `name` type's base64url).
-     * Refuses (`IllegalArgumentException`) a field outside its type, and an [nPub] that is a low-order
-     * point: a device's own fresh key never is one.
+     * `b64url(HMAC-SHA-256(macKey, "andvari/v2|device-link|claim|" + linkId + "|" + nPub + "|" + nKemHash + "|" + name + "|" + platform + "|" + commitN))`,
+     * with [nPub] and [name] as the claim sends them (`b64_32` text; the `name` type's base64url) and
+     * `nKemHash` the lowercase hex SHA-256 of the raw key [nKem] names.
+     * Refuses (`IllegalArgumentException`) a field outside its type, an [nPub] that is a low-order
+     * point (a device's own fresh key never is one), and an [nKem] the ML-KEM key check refuses.
      */
-    fun claimMac(crypto: CryptoProvider, keys: DeviceLinkKeys, nPub: String, name: String, platform: String, commitN: String): String {
-        require(claimFieldsInGrammar(nPub, name, platform, commitN)) { "a claim field is outside its type (§8.2 step 2)" }
-        return Bytes.toB64(mac(crypto, keys, claimText(keys.linkId, nPub, name, platform, commitN)))
+    fun claimMac(crypto: CryptoProvider, keys: DeviceLinkKeys, nPub: String, nKem: String, name: String, platform: String, commitN: String): String {
+        require(claimFieldsInGrammar(nPub, nKem, name, platform, commitN)) { "a claim field is outside its type (section 8.2 step 2)" }
+        return Bytes.toB64(mac(crypto, keys, claimText(keys.linkId, nPub, nKemHashHex(crypto, nKem), name, platform, commitN)))
     }
 
     /**
@@ -298,14 +338,16 @@ object DeviceLink {
      * [sealOuter] accepts.
      */
     fun verifyClaim(crypto: CryptoProvider, keys: DeviceLinkKeys, claim: DeviceClaim): Checked<VerifiedClaim, DeviceLinkVerdict> {
-        if (!claimFieldsInGrammar(claim.nPub, claim.name, claim.platform, claim.commitN) || !TrustGrammar.isB64_32(claim.mac)) {
+        if (!claimFieldsInGrammar(claim.nPub, claim.nKem, claim.name, claim.platform, claim.commitN) || !TrustGrammar.isB64_32(claim.mac)) {
             return refuse(DeviceLinkVerdict.BAD_CLAIM)
         }
-        val expected = mac(crypto, keys, claimText(keys.linkId, claim.nPub, claim.name, claim.platform, claim.commitN))
+        val nKem = nKemBytes(claim.nKem) ?: return refuse(DeviceLinkVerdict.BAD_CLAIM)
+        val nKemSha256 = crypto.sha256(nKem)
+        val expected = mac(crypto, keys, claimText(keys.linkId, claim.nPub, Bytes.toHexLower(nKemSha256), claim.name, claim.platform, claim.commitN))
         if (!macIs(claim.mac, expected)) return refuse(DeviceLinkVerdict.BAD_MAC)
         val nPub = Bytes.fromB64Exact(claim.nPub, 32) ?: return refuse(DeviceLinkVerdict.BAD_CLAIM)
         val deviceName = TrustGrammar.decodeName(claim.name) ?: return refuse(DeviceLinkVerdict.BAD_CLAIM)
-        return Checked.Ok(VerifiedClaim(claim, nPub, deviceName))
+        return Checked.Ok(VerifiedClaim(claim, nPub, nKem, nKemSha256, deviceName))
     }
 
     /**
@@ -348,14 +390,22 @@ object DeviceLink {
         mac(crypto, keys, "andvari/v2|device-link|approve|${keys.linkId}|" + Bytes.toHexLower(crypto.sha256(sealedOuter)))
 
     /**
-     * E: `outer = 0x01 ‖ crypto_box_seal(nPub, {"v":2,"origin":…,"userId":…,"email":…})` (§8.2 step 6, [Sealed]). Refuses
+     * E: `outer` = the hybrid seal (id 0x02) of `{"v":2,"origin":...,"userId":...,"email":...}` under purpose
+     * `device-link-outer` to the new device's [nPub] and [nKem] (section 8.2 step 6, [HybridSeal]), with
+     * [anchorEkSha256] the SHA-256 of [nKem] the verified claim's MAC covers. Refuses
      * (`IllegalArgumentException`) values outside their types, and an [nPub] that is not 32 bytes or is
-     * a low-order point; the `nPub` of a [VerifiedClaim] is neither.
+     * a low-order point; the `nPub` of a [VerifiedClaim] is neither. A key the seal itself refuses throws
+     * the seal's own exception.
      */
-    fun sealOuter(crypto: CryptoProvider, nPub: ByteArray, outer: DeviceLinkOuter): ByteArray {
+    fun sealOuter(crypto: CryptoProvider, nPub: ByteArray, nKem: ByteArray, anchorEkSha256: ByteArray, outer: DeviceLinkOuter): ByteArray {
         require(nPub.size == 32) { "nPub must be 32 bytes" }
         require(X25519.isUsablePublicKey(nPub)) { "nPub is a low-order point: nothing can be sealed to it" }
-        return Sealed.seal(crypto, nPub, encodeOuter(outer))
+        val plain = encodeOuter(outer)
+        try {
+            return HybridSeal.seal(crypto, HybridPurpose.DEVICE_LINK_OUTER, nPub, nKem, anchorEkSha256, plain)
+        } finally {
+            plain.fill(0)
+        }
     }
 
     /** `outer`'s JSON, in the design's key order. Refuses values outside their types. */
@@ -386,10 +436,13 @@ object DeviceLink {
      * 1. [approveMac] is a `b64_32` and verifies over the raw [sealedOuter] (`bad_mac`). The MAC covers
      *    the sealed bytes, so it is checked FIRST, before anything is opened or parsed: nothing that
      *    did not come from a holder of the link secret reaches the opener or the decoder;
-     * 2. [sealedOuter] opens with ([nPub], [nSec]) (`outer_unopenable`);
-     * 3. it is exactly `{"v":2,"origin","userId","email"}` under [decodeBundle]'s JSON rule: `origin` an
+     * 2. its first byte: 0x01, the form before the hybrid seal, is `old_seal` (never opened); any other
+     *    id but 0x02, or no byte at all, is `needs_newer_andvari`;
+     * 3. a blob longer than [HybridSizes.OUTER_MAX_BYTES] is `outer_unopenable` before any key is used;
+     *    else it opens as the hybrid seal with ([nPub], [nSec]) and ([nKem], [nDk]) (`outer_unopenable`);
+     * 4. it is exactly `{"v":2,"origin","userId","email"}` under [decodeBundle]'s JSON rule: `origin` an
      *    `origin`, `userId` a `uuid`, `email` already its own `emailNorm` (`bad_outer`);
-     * 4. its `origin` is [pinnedOrigin], the origin N pinned in step 0 (`origin_mismatch`).
+     * 5. its `origin` is [pinnedOrigin], the origin N pinned in step 0 (`origin_mismatch`).
      *
      * A server that alone made up an `outer` for an email of its choosing fails at step 1.
      */
@@ -398,21 +451,32 @@ object DeviceLink {
         keys: DeviceLinkKeys,
         nPub: ByteArray,
         nSec: ByteArray,
+        nKem: ByteArray,
+        nDk: ByteArray,
         sealedOuter: ByteArray,
         approveMac: String,
         pinnedOrigin: String,
     ): Checked<DeviceLinkOuter, DeviceLinkVerdict> {
         require(nPub.size == 32 && nSec.size == 32) { "the new device's key pair must be 32 bytes each" }
         if (!macIs(approveMac, approveMacBytes(crypto, keys, sealedOuter))) return refuse(DeviceLinkVerdict.BAD_MAC)
-        if (!Sealed.isKnown(sealedOuter)) return refuse(DeviceLinkVerdict.NEEDS_NEWER_ANDVARI)
+        when (Sealed.algorithmOf(sealedOuter)) {
+            HybridSeal.ID -> Unit
+            Sealed.X25519_SEALED_BOX -> return refuse(DeviceLinkVerdict.OLD_SEAL)
+            else -> return refuse(DeviceLinkVerdict.NEEDS_NEWER_ANDVARI)
+        }
+        if (sealedOuter.size > HybridSizes.OUTER_MAX_BYTES) return refuse(DeviceLinkVerdict.OUTER_UNOPENABLE)
         val plain = try {
-            Sealed.open(crypto, nPub, nSec, sealedOuter)
+            HybridSeal.open(crypto, HybridPurpose.DEVICE_LINK_OUTER, nSec, nPub, nDk, nKem, sealedOuter)
         } catch (e: CryptoException) {
             return refuse(DeviceLinkVerdict.OUTER_UNOPENABLE)
         }
-        val outer = decodeOuter(plain) ?: return refuse(DeviceLinkVerdict.BAD_OUTER)
-        if (outer.origin != pinnedOrigin) return refuse(DeviceLinkVerdict.ORIGIN_MISMATCH)
-        return Checked.Ok(outer)
+        try {
+            val outer = decodeOuter(plain) ?: return refuse(DeviceLinkVerdict.BAD_OUTER)
+            if (outer.origin != pinnedOrigin) return refuse(DeviceLinkVerdict.ORIGIN_MISMATCH)
+            return Checked.Ok(outer)
+        } finally {
+            plain.fill(0)
+        }
     }
 
     /**
@@ -427,10 +491,23 @@ object DeviceLink {
     /**
      * How N imports `contacts` (§8.3): the bundle confers CURRENCY, never contacts. [entry] makes a
      * contact current on N only when N's merged account state already holds that `userId`
-     * ([heldIdentityPub], null when it holds none) and the held key hashes to `entry.keyHash`.
+     * ([heldIdentityPub], null when it holds none) and the held key hashes to `entry.keyHash`; what the
+     * anchor then covers of the ML-KEM key is [anchorEkHash]'s.
      */
     fun confirmsContact(crypto: CryptoProvider, entry: BundleContact, heldIdentityPub: ByteArray?): Boolean =
         heldIdentityPub != null && heldIdentityPub.size == 32 && contactKeyHash(crypto, heldIdentityPub) == entry.keyHash
+
+    /** The ML-KEM hash an anchor that covers no key holds: no key hashes to it, so the contact must be linked again. */
+    const val NO_KEM_ANCHOR = "0000000000000000000000000000000000000000000000000000000000000000"
+
+    /**
+     * The hex SHA-256 of the ML-KEM key N's anchor for a confirmed [entry] covers (§8.3): the bundle's `kemHash`, so
+     * the contact is current on N only when SHA-256 of the account state's key ([heldEk]) equals it, and another key
+     * is link again, never anchored. A keyed record with no `kemHash` in the bundle anchors [NO_KEM_ANCHOR] (link
+     * again, never a downgrade); a record that holds no key with none in the bundle anchors the identity key alone (null).
+     */
+    fun anchorEkHash(entry: BundleContact, heldEk: ByteArray?): String? =
+        entry.kemHash ?: if (heldEk != null) NO_KEM_ANCHOR else null
 
     /** `bundleKey = HKDF(ikm = UVK, info = "andvari/v2|device-link|bundle|" + linkId, L = 32)` (§2.3, T-B1). */
     fun bundleKey(crypto: CryptoProvider, uvk: ByteArray, linkId: String): ByteArray {
@@ -467,7 +544,9 @@ object DeviceLink {
         sb.append(",\"contacts\":[")
         for ((i, c) in bundle.contacts.withIndex()) {
             if (i > 0) sb.append(',')
-            sb.append("{\"userId\":").str(c.userId).append(",\"keyHash\":").str(c.keyHash).append(",\"verifiedAt\":").append(c.verifiedAt).append('}')
+            sb.append("{\"userId\":").str(c.userId).append(",\"keyHash\":").str(c.keyHash)
+            c.kemHash?.let { sb.append(",\"kemHash\":").str(it) }
+            sb.append(",\"verifiedAt\":").append(c.verifiedAt).append('}')
         }
         sb.append("],\"vaults\":[")
         for ((i, v) in bundle.vaults.withIndex()) {
@@ -566,8 +645,10 @@ object DeviceLink {
         val personalVaultId = o.uuid("personalVaultId") ?: return null
         val contacts = ArrayList<BundleContact>()
         for (c in o.entries("contacts") ?: return null) {
-            if (!c.exactly("userId", "keyHash", "verifiedAt")) return null
-            contacts += BundleContact(c.uuid("userId") ?: return null, c.hex64("keyHash") ?: return null, c.ms("verifiedAt") ?: return null)
+            val keyed = c.exactly("userId", "keyHash", "kemHash", "verifiedAt")
+            if (!keyed && !c.exactly("userId", "keyHash", "verifiedAt")) return null
+            val kemHash = if (keyed) c.hex64("kemHash") ?: return null else null
+            contacts += BundleContact(c.uuid("userId") ?: return null, c.hex64("keyHash") ?: return null, c.ms("verifiedAt") ?: return null, kemHash)
         }
         val vaults = ArrayList<BundleVault>()
         for (v in o.entries("vaults") ?: return null) {

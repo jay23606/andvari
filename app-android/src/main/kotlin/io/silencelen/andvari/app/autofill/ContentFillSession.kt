@@ -1,8 +1,14 @@
 package io.silencelen.andvari.app.autofill
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import io.silencelen.andvari.app.InProcessOverlays
 import io.silencelen.andvari.app.trust.TrustModel
 import io.silencelen.andvari.app.trust.TrustSeam
 import io.silencelen.andvari.core.app.AppPhase
@@ -66,6 +72,13 @@ internal object ContentFillSession {
      * clock holds for a recovery kit in the journey (its keys are open too): behind the system's print screen, after the
      * person left from there, and the kit an unlock from the autofill window leaves in memory, each locked at the kit's
      * own limit where it has one and at the app's window otherwise ([TrustModel.idleLockDueInMs]).
+     *
+     * A vault an autofill or passkey window opened does not wait for the window when the phone's screen goes off: while
+     * one is under the clock, a receiver for the screen going off is registered, and it locks the vault at once
+     * ([TrustModel.screenWentOff]), so andvari's own window opened after the phone is unlocked again shows the unlock.
+     * A screen found already off just after the receiver is registered locks the vault at once too.
+     * The receiver is unregistered as soon as it has acted, a check finds nothing left under the clock, or the vault is
+     * no longer one an autofill window opened. A vault opened in andvari's own window keeps the lock on leaving as before.
      */
     object HardLock {
         private const val SLACK_MS = 5_000L
@@ -77,7 +90,9 @@ internal object ContentFillSession {
                 runCatching {
                     val m = model ?: return@runCatching
                     m.tick()
-                    nextCheckInMs(m)?.let { handler.postDelayed(this, it) }
+                    val next = nextCheckInMs(m)
+                    next?.let { handler.postDelayed(this, it) }
+                    if (next == null) stopWatchingScreen()
                 }
             }
         }
@@ -88,11 +103,54 @@ internal object ContentFillSession {
                 val m = TrustSeam.model(context)
                 model = m
                 handler.removeCallbacks(check)
-                nextCheckInMs(m)?.let { handler.postDelayed(check, it) }
+                val next = nextCheckInMs(m)
+                next?.let { handler.postDelayed(check, it) }
+                if (next != null && InProcessOverlays.vaultOpenedByFillWindow()) watchScreen(context.applicationContext) else stopWatchingScreen()
             }
         }
 
         internal fun nextCheckInMs(m: TrustModel): Long? = hardLockWaitMs(m, SLACK_MS)
+
+        /** The application context the screen-off receiver is registered with; null while none is registered. */
+        private var screenWatchedOn: Context? = null
+
+        private val screenOff = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (intent.action != Intent.ACTION_SCREEN_OFF) return
+                runCatching { if (InProcessOverlays.vaultOpenedByFillWindow()) model?.screenWentOff() }
+                stopWatchingScreen()
+            }
+        }
+
+        /**
+         * One receiver at a time, on the application context; system broadcasts reach a receiver that is not exported.
+         * The receiver is registered first and only then is the screen read: a screen that is already off (the power key
+         * pressed while the unlock was still working) sends no further screen-off until it is on again, so the vault
+         * locks at once and the receiver is unregistered. A screen going off between the two is then never missed: the
+         * receiver hears it, the read sees it, or both, and the second lock call finds the vault locked already.
+         */
+        private fun watchScreen(app: Context) {
+            if (screenWatchedOn !== app) {
+                stopWatchingScreen()
+                val filter = IntentFilter(Intent.ACTION_SCREEN_OFF)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    app.registerReceiver(screenOff, filter, Context.RECEIVER_NOT_EXPORTED)
+                } else {
+                    app.registerReceiver(screenOff, filter)
+                }
+                screenWatchedOn = app
+            }
+            if ((app.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive == false) {
+                runCatching { model?.screenWentOff() }
+                stopWatchingScreen()
+            }
+        }
+
+        private fun stopWatchingScreen() {
+            val on = screenWatchedOn ?: return
+            screenWatchedOn = null
+            runCatching { on.unregisterReceiver(screenOff) }
+        }
     }
 
     /**

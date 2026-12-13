@@ -19,6 +19,7 @@ import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -325,6 +326,26 @@ class ServerEndQuietTest {
         assertEquals(1, shown.texts().count { it == end }, "the end's line: ${shown.texts()}")
         assertFalse(keys in shown.texts(), "the policy's line stays hidden: ${shown.texts()}")
         assertEquals(1, shown.texts().count { it == ask }, "the ask's lock is said: ${shown.texts()}")
+    }
+
+    /**
+     * The ask's lock after five wrong answers comes up on its own when the lock screen opens, so a screen reader says it
+     * once when it appears, politely (a polite live region: said when it comes and when its words change, never again on
+     * a redraw), where nothing ended and under the end's line alike.
+     */
+    @Test
+    fun theFiveWrongAnswersLineIsSaidPolitelyWhenItAppears() {
+        val plain = FakeScenes.onPlatform(AppPlatform.ANDROID, FakeScene.LOCKED)
+        val asked = StandIns.rebuilt(plain.snapshot, "askNotice" to AskNotice.ASK_LOCKED_AFTER_WRONG_ANSWERS)
+        val (api, m) = openWithItem()
+        api.script.sessionEndedByServer()
+        m.onSnapshot(api.snapshot)
+        val ended = StandIns.rebuilt(api.snapshot, "askNotice" to AskNotice.ASK_LOCKED_AFTER_WRONG_ANSWERS)
+        for ((model, over) in listOf(model(plain) to asked, m to ended)) {
+            val shown = draw(model, lockOver = over, fontScale = 1f)
+            val line = shown.node(ASK_LOCKED_WORDS)
+            assertEquals(LiveRegionMode.Polite, line.config.getOrNull(SemanticsProperties.LiveRegion), "the ask's lock is a polite live region")
+        }
     }
 
     private companion object {

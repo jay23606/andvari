@@ -3,7 +3,6 @@ package io.silencelen.andvari.core.client
 import io.silencelen.andvari.core.crypto.Attachments
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoException
-import io.silencelen.andvari.core.crypto.GrantPin
 import io.silencelen.andvari.core.crypto.LifecycleProof
 import io.silencelen.andvari.core.model.Mutation
 import io.silencelen.andvari.core.model.PushRequest
@@ -119,6 +118,16 @@ class LegacyPinReverifyRequiredException(val userId: String) :
  *  label is not evidence). The UI asks "You own <vault>?" ([SyncEngine.confirmOwnership]) first. */
 class OwnershipNotConfirmedException(val vaultId: String) :
     Exception("confirm that you own this vault first (this device has no record that you created it or accepted it)")
+
+/** The old way of adding a member or re-sharing (a grant posted on the member's row) is gone: members are added through
+ *  the vault's log. Thrown before anything is sent; the message is for logs only. */
+class OldGrantLineRemovedException(val vaultId: String) :
+    Exception("adding a member this way was removed; nothing was sent")
+
+/** "Accept" on a vault that is not awaiting review (a row keyed by the account's own wrap never is). Thrown before
+ *  anything is recorded or sent; an [IllegalStateException], so the apps answer it as before. */
+class VaultNotAwaitingReviewException(val vaultId: String) :
+    IllegalStateException("vault $vaultId is not awaiting review")
 
 /** A6b review MEDIUM-1: the vault's key reached this device as a MEMBER; claiming it needs the human's explicit
  *  "This vault's owner transferred it to me" on top of the password. */
@@ -421,7 +430,7 @@ class SyncEngine(
      *  member: no signed grant, no legacy seal, not member-granted. Provenance only; no server label is read. */
     private fun isOwnCreatedKey(vaultId: String): Boolean {
         val src = account.keySource(vaultId)
-        return account.keyFromOwnUvkWrap(vaultId) && !account.keyArrivedByMemberGrant(vaultId) &&
+        return account.keyFromOwnUvkWrap(vaultId) && !receivedAsMember(vaultId) &&
             src != Account.KeySource.SIGNED_GRANT && src != Account.KeySource.LEGACY_SEAL
     }
     /** H71: "added" notices minted INSIDE the pull tx, emitted only after it commits. */
@@ -639,13 +648,6 @@ class SyncEngine(
     val accountState: AccountStateSync = AccountStateSync(api, account, cache, deviceState = deviceState)
 
     init {
-        // Root cause A §1.4 step 7: the grant verifier picks the pin by the sender the statement NAMES, from this
-        // account's human-verified contacts, and learns whether that pin is current on this device (L-3).
-        account.grantPins = { uid ->
-            accountState.doc.contact(uid)?.let { c ->
-                runCatching { GrantPin(Bytes.fromB64(c.identityPub), accountState.isCurrent(c)) }.getOrNull()
-            }
-        }
         // A10: a served row with a malformed id was dropped at the wire ([WireIds]); say so once per pull.
         api.onRefusedIds = { endpoint, refused ->
             pushNotice(LifecycleNotice(account.newItemId(), "", "", "bad-id", parkedCount = refused.size, reason = endpoint))
@@ -776,9 +778,9 @@ class SyncEngine(
             val g = grants[v.vaultId]
             PersonalVaultMigration.Candidate(
                 vaultId = v.vaultId,
-                // Our OWN row, key from our UVK wrap, and no seal anywhere on the row.
+                // Our OWN row, key from our UVK wrap, no seal anywhere on the row, and not received as a member.
                 ownUvkWrap = account.keyFromOwnUvkWrap(v.vaultId) && g != null && g.userId == account.userId &&
-                    g.sealedVk.isNullOrEmpty(),
+                    g.sealedVk.isNullOrEmpty() && !receivedAsMember(v.vaultId),
                 name = account.decryptVaultName(v.vaultId, v.metaBlob),
                 itemCount = counts[v.vaultId] ?: 0,
             )
@@ -913,6 +915,7 @@ class SyncEngine(
     suspend fun proposePersonalVault(vaultId: String): PersonalVaultProposal {
         pendingProposal = null
         if (!account.keyFromOwnUvkWrap(vaultId)) throw CryptoException("vault $vaultId is not wrapped under this account's key")
+        if (receivedAsMember(vaultId)) throw CryptoException("vault $vaultId came to this account as a member")
         val coHolders = loadCoHolders(vaultId)
         val info = personalChoiceInfo(vaultId)
         return PersonalVaultProposal(vaultId, info.name, info.origin, coHolders, account.personalVaultId.ifEmpty { null })
@@ -941,8 +944,8 @@ class SyncEngine(
         onPersonalWrapStored?.invoke(wrap)
     }
 
-    /** Vaults a re-designation may offer: held, and keyed from our own UVK wrap (never a seal). */
-    fun redesignationChoices(): List<VaultInfo> = vaultInfos().filter { account.keyFromOwnUvkWrap(it.vaultId) }
+    /** Vaults a re-designation may offer: held, keyed from our own UVK wrap (never a seal), and not received as a member. */
+    fun redesignationChoices(): List<VaultInfo> = vaultInfos().filter { account.keyFromOwnUvkWrap(it.vaultId) && !receivedAsMember(it.vaultId) }
 
     /**
      * Settings → "This is my personal vault", confirmed: re-designation with a FRESH
@@ -1019,15 +1022,14 @@ class SyncEngine(
         account.authorizeLegacyKey(vaultId, tag, frozen)
     }
 
-    /** Re-run §1.4 for cached rows whose key is not held (pending, refused) or held only from a v1 seal; decrypt
-     *  the cached items of any vault that became readable. */
+    /** Re-run the key precedence for cached rows whose key is not held; decrypt the cached items of any vault that
+     *  became readable. */
     private fun reevaluateGrants() {
         val newlyHeld = HashSet<String>()
         for (g in cache.grants()) {
             if (g.userId != account.userId) continue
             val held = account.hasVault(g.vaultId)
-            val retry = !held || (account.keySource(g.vaultId) == Account.KeySource.LEGACY_SEAL && !g.signedGrant.isNullOrEmpty())
-            if (!retry || cache.getHeld(g.vaultId) != null) continue
+            if (held || cache.getHeld(g.vaultId) != null) continue
             runCatching { account.addGrant(g) }
             if (!held && account.hasVault(g.vaultId)) newlyHeld.add(g.vaultId)
         }
@@ -1139,7 +1141,7 @@ class SyncEngine(
      * key of [vaultId]. Persisted, the read-only state lifts, and the self-wrap is posted.
      */
     suspend fun acceptLegacyVault(vaultId: String) {
-        check(account.isLegacyReadOnly(vaultId)) { "vault $vaultId is not awaiting review" }
+        if (!account.isLegacyReadOnly(vaultId)) throw VaultNotAwaitingReviewException(vaultId)
         // A6 review LOW-2: a row whose v2 field failed or awaits verification is never an "Accept anyway".
         check(!account.heldKeyContradictsVouch(vaultId)) { "vault $vaultId holds a key this device's earlier vouch contradicts" }
         check(vaultId !in account.grantAnomalies() && account.pendingGrants().none { it.vaultId == vaultId }) {
@@ -1324,32 +1326,6 @@ class SyncEngine(
         runCatching { accountState.update { AccountState.withIssued(it, vaultId, pin.userId, keyHash(pin.identityPub), nowMs()) } }
     }
 
-    /**
-     * Add [userId] to [vaultId] (owner, §1.5). A human picked this vault and this member on the add-member screen
-     * (rule a). Only a vault this account OWNS by its own evidence ([OwnershipNotConfirmedException] otherwise) and a
-     * member PINNED and current on this device ([MemberNotVerifiedException] otherwise); the v2 grant and, in the
-     * compatibility window, the dual-sent v1 seal are both sealed to the PIN key. The pair is then recorded.
-     */
-    suspend fun addVaultMember(vaultId: String, userId: String, role: String, typedEmail: String) {
-        requireOwned(vaultId)
-        // A11 (q00): the recipient is the person the human VERIFIED for the email they typed, never the lookup's answer.
-        val identity = addMemberIdentity(typedEmail, userId)
-        if (identity is ContactPin.AddIdentity.Mismatch) throw MemberIdentityMismatchException(userId)
-        val pin = accountState.currentPin(userId)
-        if (pin == null || identity is ContactPin.AddIdentity.Unpinned) throw MemberNotVerifiedException(userId)
-        // A11 review LOW-1: a legacy pin is never enough, whatever the human ticks: verify again (records the email).
-        if (identity is ContactPin.AddIdentity.Legacy) throw LegacyPinReverifyRequiredException(userId)
-        val signed = account.buildSignedGrant(vaultId, pin)
-        val sealed = account.wrapVkForMember(Bytes.fromB64(pin.identityPub), vaultId)
-        api.addVaultMember(vaultId, VaultMemberAdd(userId, role, sealed, signed))
-        recordIssued(vaultId, pin)
-    }
-
-    private suspend fun postReissue(vaultId: String, pin: Contact) {
-        api.reissueGrant(vaultId, pin.userId, GrantReissueRequest(account.buildSignedGrant(vaultId, pin)))
-        recordIssued(vaultId, pin)
-    }
-
     private val legacyRowsByVault = HashMap<String, List<LegacyGrantRow>>()
 
     /** Vaults a verified transfer moved away from this account during a pull; tombstoned at the end of [sync]. */
@@ -1455,19 +1431,11 @@ class SyncEngine(
     fun legacyGrantRows(vaultId: String): List<LegacyGrantRow> = legacyRowsByVault[vaultId].orEmpty()
 
     /**
-     * The owner tapped "Re-share <vault> with <member>" on [row] (rule a). Only a row this engine itself offered in
-     * the current list is accepted, once; the vault must be owned by this account's evidence and the member pinned
-     * and current here with the key the row shows. Signs and seals to the PIN key, then records the pair.
+     * The owner tapped "Re-share <vault> with <member>" on [row]. The old way of re-sharing (a grant re-issued on the
+     * member's row) is gone; members are added through the vault's log. Refused before anything is sent.
      */
-    suspend fun confirmReissue(row: LegacyGrantRow) {
-        val offered = legacyRowsByVault[row.vaultId].orEmpty()
-        check(offered.any { it === row }) { "that re-share was not offered here (or the list is stale)" }
-        requireOwned(row.vaultId)
-        val pin = accountState.currentPin(row.userId) ?: throw MemberNotVerifiedException(row.userId)
-        if (memberPinState(row.userId, row.identityPub) != MemberPinState.PINNED) throw MemberNotVerifiedException(row.userId)
-        postReissue(row.vaultId, pin)
-        legacyRowsByVault[row.vaultId] = offered.filterNot { it === row }
-    }
+    @Suppress("UNUSED_PARAMETER", "RedundantSuspendModifier")
+    suspend fun confirmReissue(row: LegacyGrantRow): Unit = throw OldGrantLineRemovedException(row.vaultId)
 
     // ---- A5b review LOW-1 / LOW-2: "Use the new personal vault" only once its co-holders loaded ----
 

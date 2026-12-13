@@ -159,7 +159,7 @@ object Assisted {
         val verifiedAt: Long?, val holdEndsAt: Long?, val sealed: String?,
         /** spec 03 §18.6: the hash of the newest answer's commit value. */
         val commitHash: String? = null,
-        /** When the account's owner cancelled this request before its code was entered ([cancelPending]); null otherwise. */
+        /** When this request was cancelled before its code was entered ([cancelPending], or the host's `andvari admin restored`); null otherwise. */
         val cancelledAt: Long? = null,
     ) {
         /** The account of a request past verification; only a real request ever gets there. */
@@ -405,7 +405,7 @@ fun Route.assistedRecoveryRoutes(s: Services) {
      * wrong, expired or used-up code, for a decoy and for an unknown request; 5 attempts per request. There is
      * no per-address cap on attempts: a stranger's wrong codes on a request of their own must not
      * use up the owner's, and guesses stay bounded because opening requests is capped per address and day.
-     * The right code of a request the account's owner cancelled before the code was entered ([Assisted.cancelPending])
+     * The right code of a request cancelled before the code was entered ([Assisted.cancelPending], or the host's `andvari admin restored`)
      * is `409 request_state`: the request becomes `vetoed` (its poll says so from then on), audited
      * `recovery_request_verify` with meta `cancelled`, and nothing is mailed or rung.
      * On success the 7-day hold starts, every signed-in device of the account gets a bell, and

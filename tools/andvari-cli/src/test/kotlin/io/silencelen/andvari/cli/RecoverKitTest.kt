@@ -92,4 +92,27 @@ class RecoverKitTest {
             assertFalse(kit4.exists())
         }
     }
+
+    /**
+     * The new kit that `recover kit --kit-out` writes names the same account ID as the account's enrol kit. Recovery works
+     * that ID out on its own while the seed is open (before the commit is sent), so nothing else compares it with the
+     * account's own ID; a person who later gives it to `recover assist --account-id` must get their own account.
+     */
+    @Test fun theKitARecoveryWritesNamesTheAccountIdOfTheEnrolKit() {
+        TestServer().use { s ->
+            val w = CliWorld(s)
+            val me = "recover-id@example.com"
+            w.account(me)
+            val idLine = Regex("^andvari recovery kit for account ([0-9a-f]{32})$")
+            val enrolFirst = w.kit(me).readLines().first()
+            val enrolId = idLine.find(enrolFirst)?.groupValues?.get(1) ?: error("the enrol kit's first line names no account ID: $enrolFirst")
+            val device = File(w.tmp, "recover-id-device")
+            val newKit = File(w.tmp, "recover-id-new-kit.txt")
+            w.run(device, "recover", "kit", "--kit-file", w.kit(me).path, "--kit-out", newKit.path, origin = null, env = pw(pw2)).exits(0)
+            val newFirst = newKit.readLines().first()
+            val newId = idLine.find(newFirst)?.groupValues?.get(1) ?: error("the recovered kit's first line names no account ID: $newFirst")
+            assertEquals(enrolId, newId, "the kit a recovery writes names the account's own ID")
+            assertTrue(newKit.readText() != w.kit(me).readText(), "the recovered kit is a new kit, not a copy of the enrol kit")
+        }
+    }
 }

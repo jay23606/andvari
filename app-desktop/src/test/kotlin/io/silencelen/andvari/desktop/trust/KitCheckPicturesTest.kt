@@ -130,19 +130,29 @@ class KitCheckPicturesTest {
             scene.setContent { AndvariDesktopTheme(mode) { Surface { Column(Modifier.fillMaxSize()) { TrustApp(m, null, "log") } } } }
             val surface = SkiaSurface.makeRasterN32Premul(WIDTH, HEIGHT)
             var t = 0L
-            val w = KitWindow(server, api, m, mode.storeValue) { name ->
+            fun frames() = repeat(4) {
+                t += 50_000_000L
+                surface.canvas.clear(0)
+                scene.render(surface.canvas.asComposeCanvas(), t)
+            }
+            fun shownNow(): List<Pair<Int, String>> = owners.toList().flatMap { it.getAllSemanticsNodes(mergingEnabled = false) }
+                .filter { it.boundsInRoot.let { b -> b.width > 0f && b.height > 0f && b.top < HEIGHT && b.bottom > 0f } }
+                .mapNotNull { n -> textOf(n)?.let { n.boundsInRoot.top.toInt() to it } }
+                .sortedBy { it.first }
+            val w = KitWindow(
+                server, api, m, mode.storeValue,
+                // The walk's steps change the model outside the scene: the model takes the snapshot as a draw does, then
+                // the window is drawn until the step's screen is on show.
+                settled = { what, ready ->
+                    m.onSnapshot(api.snapshot)
+                    Settle.screen(what, ::frames, { shownNow().map { it.second } }, { scene.hasInvalidations() }, ready)
+                },
+            ) { name ->
                 m.onSnapshot(api.snapshot)
-                repeat(4) {
-                    t += 50_000_000L
-                    surface.canvas.clear(0)
-                    scene.render(surface.canvas.asComposeCanvas(), t)
-                }
+                frames()
                 outDir.mkdirs()
                 File(outDir, "$name.png").writeBytes(assertNotNull(surface.makeImageSnapshot().encodeToData(EncodedImageFormat.PNG)).bytes)
-                val lines = owners.toList().flatMap { it.getAllSemanticsNodes(mergingEnabled = false) }
-                    .filter { it.boundsInRoot.let { b -> b.width > 0f && b.height > 0f && b.top < HEIGHT && b.bottom > 0f } }
-                    .mapNotNull { n -> textOf(n)?.let { n.boundsInRoot.top.toInt() to it } }
-                    .sortedBy { it.first }
+                val lines = shownNow()
                 File(outDir, "$name.lines.tsv").writeText(lines.joinToString("") { (top, text) -> "$top\t${text.replace('\n', ' ')}\n" })
                 lines.map { it.second }
             }
@@ -160,9 +170,22 @@ class KitCheckPicturesTest {
         val api: EngineDesktopAppApi,
         val m: TrustModel,
         val theme: String,
+        private val settled: (String, (List<String>) -> Boolean) -> Unit,
         private val drawn: (String) -> List<String>,
     ) {
         fun draw(name: String): List<String> = drawn("$name-$theme")
+
+        /** Waits, as [Settle.screen] does, until the window draws the step just taken: until [ready] holds of its lines. */
+        fun settle(what: String, ready: (List<String>) -> Boolean) = settled("$theme: $what", ready)
+
+        /** The check's first group field, as the window labels it. */
+        fun firstGroupField(): String = UiText.ph(Placeholder.KIT_GROUP_FIELD, kit().groupsToType.first().toString()).shown()
+
+        /** The kit's reveal is on show: its keep-private line is drawn, which no other step draws. */
+        fun onReveal(lines: List<String>): Boolean = UiText.of(CopyKey.KIT_KEEP_PRIVATE).shown() in lines
+
+        /** The kit's check is on show: its first group field is drawn. */
+        fun onCheck(lines: List<String>): Boolean = firstGroupField().let { f -> lines.any { it.startsWith(f) } }
 
         /** Ada signs up on the test server; her first kit is on its reveal. */
         fun signUp() {
@@ -200,14 +223,17 @@ class KitCheckPicturesTest {
         for (mode in listOf(ThemeMode.Light, ThemeMode.Dark)) window(mode) {
             signUp()
             assertEquals(KitStep.REVEAL, kit().step)
+            settle("the first kit's reveal") { onReveal(it) }
             draw("1-kit-reveal")
             toCheck()
+            settle("the first kit's check") { onCheck(it) }
             draw("2-kit-check")
             wrong(1)
             assertEquals(1, kit().failedTries)
             val tries = UiText.ph(Placeholder.KIT_FAILED_TRIES, "1").shown()
             val wrongLine = UiText.ph(Placeholder.KIT_WRONG_ENTRY).shown()
             val generic = UiText.ph(Placeholder.REFUSAL).shown()
+            settle("the check after one wrong entry") { tries in it }
             val oneWrong = draw("2-kit-check-one-wrong")
             assertTrue(oneWrong.any { it == tries }, "the tries line after one wrong entry")
             assertTrue(oneWrong.any { it == wrongLine }, "the wrong entry's own line after one wrong entry")
@@ -220,12 +246,14 @@ class KitCheckPicturesTest {
             val void = kit()
             assertEquals(KitStep.NOT_MADE, void.step)
             assertTrue(void.checkFailed)
+            settle("the password step after the third wrong entry") { UiText.ph(Placeholder.KIT_RETRY).shown() in it }
             assertTrue(draw("5-kit-three-wrong-password").none { it == wrongLine || it == generic }, "no wrong entry line and no failure line on the password step")
             // A wrong master password on that step: its own line, and still no kit.
             assertEquals(KitConfirmResult.WRONG_PASSWORD, m.done { kit.retryKit(void, "pw-no") })
             m.onSnapshot(api.snapshot)
             assertEquals(KitStep.NOT_MADE, kit().step)
             val wrongPw = UiText.ph(Placeholder.KIT_NEW_WRONG_PASSWORD).shown()
+            settle("the wrong master password's line") { wrongPw in it }
             val newWrongPw = draw("5-kit-new-wrong-password")
             assertTrue(newWrongPw.any { it == wrongPw }, "the wrong master password's line on the password step")
             assertTrue(newWrongPw.none { it == UiText.ph(Placeholder.DISMISS).shown() }, "a line, with no panel to close: $newWrongPw")
@@ -237,8 +265,10 @@ class KitCheckPicturesTest {
             assertEquals(KitStep.REVEAL, next.step)
             assertEquals(CopyKey.KIT_NEW_AFTER_THREE_WRONG, next.earlierKitVoidLine)
             val notice = UiText.of(CopyKey.KIT_NEW_AFTER_THREE_WRONG).shown()
+            settle("the new kit's reveal with its notice") { onReveal(it) && notice in it }
             assertTrue(draw("4-kit-new-after-three-wrong").any { it == notice }, "the notice above the new kit")
             toCheck()
+            settle("the new kit's check") { onCheck(it) && notice !in it }
             assertTrue(draw("4-kit-new-after-three-wrong-check").none { it == notice }, "the notice does not follow to the check")
         }
     }
@@ -259,8 +289,10 @@ class KitCheckPicturesTest {
             assertEquals(RecoveryChangeResult.DONE, m.done { recovery.makeKit(strong) })
             m.onSnapshot(api.snapshot)
             assertEquals(KitStep.REVEAL, kit().step)
+            settle("the Settings kit's reveal") { onReveal(it) }
             draw("6-settings-kit-reveal")
             toCheck()
+            settle("the Settings kit's check") { onCheck(it) }
             draw("6-settings-kit-check")
             wrong(1)
             m.lockNow()
@@ -275,6 +307,7 @@ class KitCheckPicturesTest {
             assertEquals(1, back.failedTries)
             assertNull(back.earlierKitVoidLine)
             val title = UiText.of(CopyKey.KIT_CHECK_RESUMED).shown()
+            settle("the check back after the unlock") { title in it }
             assertTrue(draw("3-kit-check-resumed").any { it == title }, "the resumed line is drawn")
         }
     }

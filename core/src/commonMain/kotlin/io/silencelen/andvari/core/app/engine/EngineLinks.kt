@@ -316,6 +316,10 @@ internal class EngineLinks(private val app: EngineAppApi, unbound: Unbound) : Li
         unlocked() ?: return VaultActionResult.STALE
         if (screenShown?.waitingShares?.any { it === share } != true) return VaultActionResult.STALE
         val contact = app.contactsFlow.rowFor(share.userId) ?: return VaultActionResult.NOT_A_CONTACT_HERE
+        // A contact whose keys this device can no longer confirm: nothing is shared until they are connected again.
+        if (contact.use == io.silencelen.andvari.core.client.link.ContactUse.LINK_AGAIN) return VaultActionResult.LINK_AGAIN
+        // A contact whose record names a key this build cannot check: nothing is shared until andvari is updated.
+        if (contact.use == io.silencelen.andvari.core.client.link.ContactUse.NEEDS_NEWER) return VaultActionResult.NEEDS_NEWER
         if (app.vaultsFlow.moveDeleteWaiting(share.vaultId)) return VaultActionResult.MOVE_DELETE_WAITING
         // §6.7 step 8: to a contact whose codes were not compared, nothing is shared until the warning is confirmed.
         if (!contact.compared) {

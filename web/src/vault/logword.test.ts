@@ -8,6 +8,7 @@ import { initSodium } from "../crypto/sodium";
 import { fromB64Canonical } from "../crypto/trust/grammar";
 import { parseLogEntry } from "../crypto/trust/vaultlog";
 import { type AccountDocument, EMPTY_DOCUMENT } from "./accountdoc";
+import { contactKemOf, heldKemOf } from "./kemkey.testkit";
 import { type AppendOpts, type LogAction, VaultLogStore } from "./logstore";
 
 /**
@@ -119,7 +120,8 @@ class Account {
 
 function person(userId: string) {
   const seed = randomBytes(32);
-  return { userId, box: boxKeypairFromSeed(seed), sign: signKeypairFromSeed(seed), uvk: randomBytes(32) };
+  const box = boxKeypairFromSeed(seed);
+  return { userId, box, sign: signKeypairFromSeed(seed), uvk: randomBytes(32), kem: heldKemOf(toB64(box.publicKey), seed) };
 }
 
 type Person = ReturnType<typeof person>;
@@ -132,12 +134,12 @@ function browser(server: LogServer, a: Person, b: Person, keys: Map<string, Uint
   return new VaultLogStore(a.userId, a.sign, a.box, a.uvk, new WireApi(client), storage, account, {
     grantRow: (vaultId) => server.grants.get(vaultId)?.get(a.userId) ?? null,
     isCurrentContact: (u, key) => contacts[u] === key,
-    currentContact: (u) => (contacts[u] ? { key: contacts[u]!, compared: true } : null),
+    currentContact: (u) => (contacts[u] ? { key: contacts[u]!, compared: true, ...contactKemOf(contacts[u]!) } : null),
     labelFor: (u) => (u === B ? "Bea" : null),
     vaultName: () => "Family",
     sealMeta: () => "meta",
     serverOwnerName: () => null,
-  }, keys, () => clock.now);
+  }, keys, () => clock.now, a.kem);
 }
 
 /** The owner's vault with Bea a writer, on this browser and on the owner's other device (both verified to its head). */

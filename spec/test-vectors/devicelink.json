@@ -4,9 +4,9 @@
     "Hand-authored from the independent oracle in tools/vector-gen/oracle (Node WebCrypto and @noble; no andvari code). Regenerate with `npm run generate` there; `npm run check` fails on any difference. Secrets, nonces and ephemeral keys are fixed.",
     "derive: linkId = b64url(HKDF(s, \"andvari/v2|device-link|id\", 16)); macKey = HKDF(s, \"andvari/v2|device-link|mac\", 32). bundleKey = HKDF(UVK, \"andvari/v2|device-link|bundle|\" + linkId, 32), envelope AD \"andvari/v2|device-link-bundle|\" + linkId.",
     "url: https://andvaripass.com/d#v2.<O>.<S>, exactly three parts; parsing as for /l links (white space is space, tab, CR and LF; the fragment with or without its #; canonical base64url; a 32-byte secret; the origin grammar; at most 512 characters). expect.verdict ok or bad_link.",
-    "commitN = hexLower(SHA-256(\"andvari/v2|code-commit|\" + b64url(nonceN))); a reveal that does not hash to it is bad_reveal. code = u32be(SHA-256(\"andvari/v2|device-link|code|\" + linkId + \"|\" + nPub + \"|\" + b64url(nonceN) + \"|\" + b64url(nonceE))[0..4]) mod 10^6, six digits. typedCode: the text typed into E (`typed`) against the code N shows (`code`, one of the `code` rows): ok, or code_mismatch, which cancels the link. It is compared as text under the rule of \u00a76.11 that \u00a78.2 step 5 applies here: every ASCII space (U+0020) is removed from `typed`, wherever it stands, and what is left must be exactly six ASCII digits equal to `code`. Nothing else is normalised: the code without its leading zero (five digits, the same number), a tab between the digits and a seventh digit are each code_mismatch. `typed` is to be passed on exactly as the JSON string decodes. The first three typedCode rows are unchanged; the six after them were added on 2026-11-15 with that rule.",
-    "macs: all are b64url(HMAC-SHA-256(macKey, inputUtf8)). claim: \"andvari/v2|device-link|claim|\" + linkId + \"|\" + nPub + \"|\" + name + \"|\" + platform + \"|\" + commitN, with name the claim's name field as sent. pickup proof: \"andvari/v2|device-link|pickup|\" + linkId + \"|\" + nPub; proofHash = hexLower(SHA-256 over the proof's 43 ASCII characters). approve: \"andvari/v2|device-link|approve|\" + linkId + \"|\" + hexLower(SHA-256(raw outer)): it covers outer only (FC-3).",
-    "claim: E checks the claim it reads back. bad_claim: a field outside its type (nPub a b64_32 that is not a low-order X25519 point, name the name type, platform one of \u00a72.3's values, commitN a hex64, mac a b64_32); then bad_mac. A low-order point is one whose product with every clamped scalar is the all-zero value (RFC 7748 \u00a76.1): after masking the top bit and reducing mod p, as RFC 7748 \u00a75 decodes u, it is 0, 1, p - 1 or one of the two points of order 8; the rows use three canonical encodings from the published list (0, 1 and e0eb7a7c...b800), each under a MAC that is right for its bytes. Changed on 2026-11-15: the three rows npub-low-order-zero, npub-low-order-one and npub-low-order-eight are new, at the end of `claim`; every other row of this file is unchanged. claimChanged: a later poll against the claim E fixed when it drew nonceE. nonceChanged: N is served another nonceE than the first it held.",
+    "commitN = hexLower(SHA-256(\"andvari/v2|code-commit|\" + b64url(nonceN))); a reveal that does not hash to it is bad_reveal. code = u32be(SHA-256(\"andvari/v2|device-link|code|\" + linkId + \"|\" + nPub + \"|\" + nKemHash + \"|\" + b64url(nonceN) + \"|\" + b64url(nonceE))[0..4]) mod 10^6, six digits, with nKemHash = hexLower(SHA-256(raw nKem)) (the code row's nKemHashHex; spec 03 section 16.1). typedCode: the text typed into E (`typed`) against the code N shows (`code`, one of the `code` rows): ok, or code_mismatch, which cancels the link. It is compared as text under the rule of section 6.11 that section 8.2 step 5 applies here: every ASCII space (U+0020) is removed from `typed`, wherever it stands, and what is left must be exactly six ASCII digits equal to `code`. Nothing else is normalised: the code without its leading zero (five digits, the same number), a tab between the digits and a seventh digit are each code_mismatch. `typed` is to be passed on exactly as the JSON string decodes. The first three typedCode rows are unchanged; the six after them were added on 2026-11-15 with that rule.",
+    "macs: all are b64url(HMAC-SHA-256(macKey, inputUtf8)). claim: \"andvari/v2|device-link|claim|\" + linkId + \"|\" + nPub + \"|\" + nKemHash + \"|\" + name + \"|\" + platform + \"|\" + commitN, with name the claim's name field as sent and nKemHash = hexLower(SHA-256(raw nKem)) (the row's nKemHashHex). pickup proof: \"andvari/v2|device-link|pickup|\" + linkId + \"|\" + nPub; proofHash = hexLower(SHA-256 over the proof's 43 ASCII characters). approve: \"andvari/v2|device-link|approve|\" + linkId + \"|\" + hexLower(SHA-256(raw outer)): it covers outer only (FC-3).",
+    "claim: E checks the claim it reads back. bad_claim: a field outside its type (nPub a b64_32 that is not a low-order X25519 point, nKem canonical unpadded base64url of 1,184 bytes that pass the FIPS 203 section 7.2 check, name the name type, platform one of section 2.3's values, commitN a hex64, mac a b64_32); then bad_mac. A low-order point is one whose product with every clamped scalar is the all-zero value (RFC 7748 section 6.1): after masking the top bit and reducing mod p, as RFC 7748 section 5 decodes u, it is 0, 1, p - 1 or one of the two points of order 8; the rows use three canonical encodings from the published list (0, 1 and e0eb7a7c...b800), each under a MAC that is right for its bytes. Changed on 2026-11-15: the three rows npub-low-order-zero, npub-low-order-one and npub-low-order-eight are new, at the end of `claim`; every other row of this file is unchanged. claimChanged: a later poll against the claim E fixed when it drew nonceE. nonceChanged: N is served another nonceE than the first it held.",
     "outer: N's checks before any password prompt, with N's key pair `newDevice`, in this order. bad_mac first (approveMac covers the raw sealed bytes, so it is checked before anything is opened or parsed); outer_unopenable (the seal does not open); bad_outer (not exactly {v, origin, userId, email} with v the number 2, an origin, a uuid and an email that is its own emailNorm, in compact JSON); origin_mismatch (not the origin pinned in step 0). Only on ok may N show the password screen.",
     "bundle: N's checks after the pickup and the unlock, with the account's UVK and identity seed, the session's userId, the served genesis, the pin N made in step 0 ({origin, instanceId}) and `verifiedChain`, the hash at each seq of the card chain N has verified for that origin (after fetching forward). A row names sessionUserId, genesisB64, pin or verifiedChain only where it differs from `bundleDefaults`; plaintextUtf8, where given, is the text sealed in innerB64. The genesis verdicts come first (accountgenesis.json): the genesis is verified when the device unlocks, as at every unlock, before the bundle is touched. Then bundle_unopenable; bad_bundle (the strict decode of \u00a78.3); identity_mismatch (the bundle's userId, identityPub or personalVaultId against the session, the seed-derived key and the verified genesis); pin_mismatch (the bundle's origin, instanceId or card checkpoint against the pin, also when the chain ends below the checkpoint).",
     "Compact JSON, for outer and the bundle: no white space outside strings; strings escape only \" and the backslash; numbers in the int or ms text form (2.0, 2e0, 02 and -0 are refused); keys in any order; no key twice at any level.",
@@ -14,7 +14,8 @@
     "The cap of 1,000 entries in contacts or vaults cannot be exercised on its own: 1,001 entries of the smallest form are already more than 65,536 bytes.",
     "The extension links no devices and grades none of these rows, and neither does the web client, which must not run or approve a device link (\u00a713).",
     "Changed on 2026-11-15, fourth batch, with the dot-atom and domain rule of emailNorm (spec 01 \u00a75.5): outer.email and the bundle's email must be emailNorms. One expectation changed: outer row email-with-an-escaped-quote (email a\"b@example.com) was ok and is now bad_outer, because a quote is not in the dot-atom; no emailNorm can hold \" or a backslash any more, so no valid outer has an escaped character. Two rows are new, each at the end of its section: outer email-in-a-display-name-form (bad_outer) and bundle email-in-a-display-name-form (bad_bundle), both with alice<alice@example.com>. No other row changed.",
-    "Changed on 2026-12-09, with the version-3 genesis (spec 01 \u00a75.4; accountgenesis.json): every served genesis is version 3, {\"v\":3,\"purpose\":\"account-genesis\",\"userId\",\"identityKey\",\"kemKey\",\"pqSig\",\"instanceId\",\"personalVaultId\",\"createdAt\"}, with kemKey = hexLower(SHA-256(ek)) of the ML-KEM-768 key the account's seed derives (spec 01 \u00a75.6) and pqSig \"none\". bundleDefaults.genesisB64 and the genesisB64 of the rows that serve another genesis changed bytes to their version-3 twins; no verdict and no other field changed."
+    "Changed on 2026-12-09, with the version-3 genesis (spec 01 \u00a75.4; accountgenesis.json): every served genesis is version 3, {\"v\":3,\"purpose\":\"account-genesis\",\"userId\",\"identityKey\",\"kemKey\",\"pqSig\",\"instanceId\",\"personalVaultId\",\"createdAt\"}, with kemKey = hexLower(SHA-256(ek)) of the ML-KEM-768 key the account's seed derives (spec 01 \u00a75.6) and pqSig \"none\". bundleDefaults.genesisB64 and the genesisB64 of the rows that serve another genesis changed bytes to their version-3 twins; no verdict and no other field changed.",
+    "Changed on 2026-12-12, with the hybrid seal of device links (spec 03 section 16.1): the new device sends its ML-KEM-768 key nKem with its claim, and the claim MAC and the code cover nKemHash = hexLower(SHA-256(raw nKem)) right after nPub. newDevice gains kemSeedB64 (the 64-byte seed d || z) and nKemB64 (its ek). Every claim, claimChanged, code and macs.claim row is written again with nKem (claims) or nKemHashHex (code, macs.claim): their MACs and codes changed; no verdict changed. Three rows are new and differ from a neighbour only in nKem: code \"another nKem\", claim nkem-swapped (bad_mac; it carries the other device's key) and claimChanged \"another nKem\" (claim_changed). The outer rows are unchanged: bare seals of the form before the hybrid seal (next/devicelink-hybrid.json holds the hybrid outer)."
   ],
   "origin": "https://vault.example.org",
   "account": {
@@ -34,6 +35,8 @@
   "newDevice": {
     "nSecB64": "9YzDmtkGK-Tuwz-ByoNXRFhGF1Z_IeqTHqvBXBpH4RA",
     "nPubB64": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+    "kemSeedB64": "tFIDbyXplokUSUygG6hgEOe4k_pKse9zXnyq3y8UOy8mdiY00TqKAxPiZjmpwlKY-Njjf4PbqBWu0hI41KwDJg",
+    "nKemB64": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
     "nonceNB64": "1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o",
     "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8"
   },
@@ -287,142 +290,160 @@
       "why": "the code the new device shows and the person types into the existing device",
       "linkId": "yM7HeevDiIeHi81Jb4plIg",
       "nPubB64": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+      "nKemHashHex": "4553dbb3440f3c830b6b0fb987853b2efad4111773577ea1ef65818c34e24d59",
       "nonceNB64": "1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o",
       "nonceEB64": "Yi77j1WSiScN150QsOI_mtERi36HKd0NLH8sUIeGTYg",
-      "inputUtf8": "andvari/v2|device-link|code|yM7HeevDiIeHi81Jb4plIg|i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA|1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o|Yi77j1WSiScN150QsOI_mtERi36HKd0NLH8sUIeGTYg",
-      "digestHex": "35e211a1468d3e3a511c86a149fc0ac401699de3c8917a60c367ddd8cc85bd25",
-      "code": "008097"
+      "inputUtf8": "andvari/v2|device-link|code|yM7HeevDiIeHi81Jb4plIg|i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA|4553dbb3440f3c830b6b0fb987853b2efad4111773577ea1ef65818c34e24d59|1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o|Yi77j1WSiScN150QsOI_mtERi36HKd0NLH8sUIeGTYg",
+      "digestHex": "464d43894e763ac8be5f1744770298b9f0bf10a529865600250a9918545e1ef9",
+      "code": "468681"
     },
     {
       "why": "changing one input changes the code: another link",
       "linkId": "VfelRb5yjvTzA3jRG2rz9g",
       "nPubB64": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+      "nKemHashHex": "4553dbb3440f3c830b6b0fb987853b2efad4111773577ea1ef65818c34e24d59",
       "nonceNB64": "1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o",
       "nonceEB64": "Yi77j1WSiScN150QsOI_mtERi36HKd0NLH8sUIeGTYg",
-      "inputUtf8": "andvari/v2|device-link|code|VfelRb5yjvTzA3jRG2rz9g|i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA|1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o|Yi77j1WSiScN150QsOI_mtERi36HKd0NLH8sUIeGTYg",
-      "digestHex": "a7d302fd55abbd6d1a7b9752e63e915605a600af264942213495124fabad5b06",
-      "code": "623933"
+      "inputUtf8": "andvari/v2|device-link|code|VfelRb5yjvTzA3jRG2rz9g|i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA|4553dbb3440f3c830b6b0fb987853b2efad4111773577ea1ef65818c34e24d59|1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o|Yi77j1WSiScN150QsOI_mtERi36HKd0NLH8sUIeGTYg",
+      "digestHex": "5aaa71ddc7ac497c12dc2d70e3ed800586dd2a8b8995d926073c93c652f36010",
+      "code": "119709"
     },
     {
       "why": "changing one input changes the code: another nPub (a swapped claim)",
       "linkId": "yM7HeevDiIeHi81Jb4plIg",
       "nPubB64": "ObBn_LhbfytNGf8rtNr0zTQ1VubqYhw6Iv2shYCIXjk",
+      "nKemHashHex": "4553dbb3440f3c830b6b0fb987853b2efad4111773577ea1ef65818c34e24d59",
       "nonceNB64": "1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o",
       "nonceEB64": "Yi77j1WSiScN150QsOI_mtERi36HKd0NLH8sUIeGTYg",
-      "inputUtf8": "andvari/v2|device-link|code|yM7HeevDiIeHi81Jb4plIg|ObBn_LhbfytNGf8rtNr0zTQ1VubqYhw6Iv2shYCIXjk|1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o|Yi77j1WSiScN150QsOI_mtERi36HKd0NLH8sUIeGTYg",
-      "digestHex": "8fbb548d8bf04feabe41de9cb87dd5ff82147d9aa5606a905c3ffb5f6dfbcc3a",
-      "code": "418765"
+      "inputUtf8": "andvari/v2|device-link|code|yM7HeevDiIeHi81Jb4plIg|ObBn_LhbfytNGf8rtNr0zTQ1VubqYhw6Iv2shYCIXjk|4553dbb3440f3c830b6b0fb987853b2efad4111773577ea1ef65818c34e24d59|1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o|Yi77j1WSiScN150QsOI_mtERi36HKd0NLH8sUIeGTYg",
+      "digestHex": "4e29f40926d8a6b75cfe20730b3da478daf2767373e15bf2dade241232ee9ea7",
+      "code": "372297"
+    },
+    {
+      "why": "changing one input changes the code: another nKem (a swapped ML-KEM key, every other input the same)",
+      "linkId": "yM7HeevDiIeHi81Jb4plIg",
+      "nPubB64": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+      "nKemHashHex": "e7b9b14871e3f61640b834e4237b9673a35445c7ab3f3c24539e3699483c9d14",
+      "nonceNB64": "1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o",
+      "nonceEB64": "Yi77j1WSiScN150QsOI_mtERi36HKd0NLH8sUIeGTYg",
+      "inputUtf8": "andvari/v2|device-link|code|yM7HeevDiIeHi81Jb4plIg|i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA|e7b9b14871e3f61640b834e4237b9673a35445c7ab3f3c24539e3699483c9d14|1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o|Yi77j1WSiScN150QsOI_mtERi36HKd0NLH8sUIeGTYg",
+      "digestHex": "6a45bf443dee8ab12c92b7609eec54798c8da89762a4c9f61018efb371600d1b",
+      "code": "955844"
     },
     {
       "why": "changing one input changes the code: another nonceN",
       "linkId": "yM7HeevDiIeHi81Jb4plIg",
       "nPubB64": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+      "nKemHashHex": "4553dbb3440f3c830b6b0fb987853b2efad4111773577ea1ef65818c34e24d59",
       "nonceNB64": "AWYuaLIZiAlNXAD5ZLjoU2dAMCM5QO6LV7eZ_mtgIRA",
       "nonceEB64": "Yi77j1WSiScN150QsOI_mtERi36HKd0NLH8sUIeGTYg",
-      "inputUtf8": "andvari/v2|device-link|code|yM7HeevDiIeHi81Jb4plIg|i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA|AWYuaLIZiAlNXAD5ZLjoU2dAMCM5QO6LV7eZ_mtgIRA|Yi77j1WSiScN150QsOI_mtERi36HKd0NLH8sUIeGTYg",
-      "digestHex": "ef8f2e6312ea30ca68d078a9e644d2ea828a58cd114bfb051e7d6ba40c17d93a",
-      "code": "138147"
+      "inputUtf8": "andvari/v2|device-link|code|yM7HeevDiIeHi81Jb4plIg|i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA|4553dbb3440f3c830b6b0fb987853b2efad4111773577ea1ef65818c34e24d59|AWYuaLIZiAlNXAD5ZLjoU2dAMCM5QO6LV7eZ_mtgIRA|Yi77j1WSiScN150QsOI_mtERi36HKd0NLH8sUIeGTYg",
+      "digestHex": "9bb3c2b1f0b5b2b5343e1a7f642c9bc795696310a5b7d4f2d57cb1f9ec69a807",
+      "code": "249265"
     },
     {
       "why": "changing one input changes the code: another nonceE",
       "linkId": "yM7HeevDiIeHi81Jb4plIg",
       "nPubB64": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+      "nKemHashHex": "4553dbb3440f3c830b6b0fb987853b2efad4111773577ea1ef65818c34e24d59",
       "nonceNB64": "1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o",
       "nonceEB64": "VCNHoNeKehfe2zNaGLCAZFAkgp3XLy56vO5zAnPrVtk",
-      "inputUtf8": "andvari/v2|device-link|code|yM7HeevDiIeHi81Jb4plIg|i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA|1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o|VCNHoNeKehfe2zNaGLCAZFAkgp3XLy56vO5zAnPrVtk",
-      "digestHex": "3005c155e47e74aa4a92680aa3d13b3cf74c08756f42dab2960c0f7b75568c54",
-      "code": "683541"
+      "inputUtf8": "andvari/v2|device-link|code|yM7HeevDiIeHi81Jb4plIg|i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA|4553dbb3440f3c830b6b0fb987853b2efad4111773577ea1ef65818c34e24d59|1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o|VCNHoNeKehfe2zNaGLCAZFAkgp3XLy56vO5zAnPrVtk",
+      "digestHex": "5703d3c4093bda99002b87863aff1a62358bf3c7e9b319ed326b262ecb1ca590",
+      "code": "868612"
     },
     {
       "why": "changing one input changes the code: the two nonces swapped",
       "linkId": "yM7HeevDiIeHi81Jb4plIg",
       "nPubB64": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+      "nKemHashHex": "4553dbb3440f3c830b6b0fb987853b2efad4111773577ea1ef65818c34e24d59",
       "nonceNB64": "Yi77j1WSiScN150QsOI_mtERi36HKd0NLH8sUIeGTYg",
       "nonceEB64": "1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o",
-      "inputUtf8": "andvari/v2|device-link|code|yM7HeevDiIeHi81Jb4plIg|i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA|Yi77j1WSiScN150QsOI_mtERi36HKd0NLH8sUIeGTYg|1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o",
-      "digestHex": "505bd517ca7a53951ebb17b28380a4e15417185a184937a1e3cbd5a09cf7a353",
-      "code": "195607"
+      "inputUtf8": "andvari/v2|device-link|code|yM7HeevDiIeHi81Jb4plIg|i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA|4553dbb3440f3c830b6b0fb987853b2efad4111773577ea1ef65818c34e24d59|Yi77j1WSiScN150QsOI_mtERi36HKd0NLH8sUIeGTYg|1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o",
+      "digestHex": "8614001ca4937df0b589cd23cccdbec80e9594601329ac45be888eeeed5a4a41",
+      "code": "457692"
     },
     {
       "why": "a code below 100000 keeps its leading zero",
       "linkId": "yM7HeevDiIeHi81Jb4plIg",
       "nPubB64": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+      "nKemHashHex": "4553dbb3440f3c830b6b0fb987853b2efad4111773577ea1ef65818c34e24d59",
       "nonceNB64": "1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o",
-      "nonceEB64": "Ix9YTki2WykzaK4LKbrKTNRqGZ40yXQOEauQVFlIzSg",
-      "inputUtf8": "andvari/v2|device-link|code|yM7HeevDiIeHi81Jb4plIg|i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA|1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o|Ix9YTki2WykzaK4LKbrKTNRqGZ40yXQOEauQVFlIzSg",
-      "digestHex": "1332a831a8ee0230df664a922b76b3a3b276400d42458734699b9909fd822f63",
-      "code": "086961"
+      "nonceEB64": "FOq0MDQlXU_iD-dhqdZ5f1fF6jIXkNc8sN-Cb43Qkbw",
+      "inputUtf8": "andvari/v2|device-link|code|yM7HeevDiIeHi81Jb4plIg|i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA|4553dbb3440f3c830b6b0fb987853b2efad4111773577ea1ef65818c34e24d59|1kYYazM8p605PjLFzV3ju-oVOq4mCnJs5oLhKHsPG_o|FOq0MDQlXU_iD-dhqdZ5f1fF6jIXkNc8sN-Cb43Qkbw",
+      "digestHex": "edc397d40e4670fb37a5338b9f87b2be5bcf79b8469536f257885faeb1ed059b",
+      "code": "018580"
     }
   ],
   "typedCode": [
     {
       "why": "the six digits typed into the existing device are the code",
-      "code": "008097",
-      "typed": "008097",
+      "code": "468681",
+      "typed": "468681",
       "expect": {
         "verdict": "ok"
       }
     },
     {
       "why": "one digit off: the link is cancelled",
-      "code": "008097",
-      "typed": "008098",
+      "code": "468681",
+      "typed": "468682",
       "expect": {
         "verdict": "code_mismatch"
       }
     },
     {
       "why": "five digits",
-      "code": "008097",
-      "typed": "00809",
+      "code": "468681",
+      "typed": "46868",
       "expect": {
         "verdict": "code_mismatch"
       }
     },
     {
       "why": "the code as the new device shows it, with one space in the middle: every ASCII space (U+0020) is removed before the comparison (the text rule of \u00a76.11, which \u00a78.2 step 5 applies here)",
-      "code": "008097",
-      "typed": "008 097",
+      "code": "468681",
+      "typed": "468 681",
       "expect": {
         "verdict": "ok"
       }
     },
     {
       "why": "one space in front of the six digits and one after them: spaces are removed wherever they stand",
-      "code": "008097",
-      "typed": " 008097 ",
+      "code": "468681",
+      "typed": " 468681 ",
       "expect": {
         "verdict": "ok"
       }
     },
     {
       "why": "a code that starts with 0 (the last row of `code`), typed in full, its leading zero included",
-      "code": "086961",
-      "typed": "086961",
+      "code": "018580",
+      "typed": "018580",
       "expect": {
         "verdict": "ok"
       }
     },
     {
       "why": "the same code typed without its leading zero: five digits, the same number and not the same text. The comparison is on text, not on numbers, so this is a mismatch and the link is cancelled",
-      "code": "086961",
-      "typed": "86961",
+      "code": "018580",
+      "typed": "18580",
       "expect": {
         "verdict": "code_mismatch"
       }
     },
     {
       "why": "a tab (U+0009) between the third and fourth digits: only the ASCII space is removed, and nothing else is normalised",
-      "code": "008097",
-      "typed": "008\t097",
+      "code": "468681",
+      "typed": "468\t681",
       "expect": {
         "verdict": "code_mismatch"
       }
     },
     {
       "why": "the six digits of the code and then a seventh: what is left once the spaces are removed must be exactly six digits, and the first six are not taken on their own",
-      "code": "008097",
-      "typed": "0080970",
+      "code": "468681",
+      "typed": "4686810",
       "expect": {
         "verdict": "code_mismatch"
       }
@@ -431,15 +452,16 @@
   "macs": {
     "claim": [
       {
-        "why": "the claim MAC: nPub and commitN as their text, name as the claim's name field (base64url) as sent",
+        "why": "the claim MAC: nPub, nKemHash and commitN as their text, name as the claim's name field (base64url) as sent",
         "macKeyB64": "EvqAWJYxqTmA5M1C-JzC_hbsPs5JZxQ3zhPe7i78_xM",
         "linkId": "yM7HeevDiIeHi81Jb4plIg",
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKemHashHex": "4553dbb3440f3c830b6b0fb987853b2efad4111773577ea1ef65818c34e24d59",
         "name": "UGl4ZWwgOQ",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "inputUtf8": "andvari/v2|device-link|claim|yM7HeevDiIeHi81Jb4plIg|i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA|UGl4ZWwgOQ|android|cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "MYBKMKEDkjy4npnWABiBJsVfykL4U9M0333J4F_SLMo"
+        "inputUtf8": "andvari/v2|device-link|claim|yM7HeevDiIeHi81Jb4plIg|i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA|4553dbb3440f3c830b6b0fb987853b2efad4111773577ea1ef65818c34e24d59|UGl4ZWwgOQ|android|cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw"
       }
     ],
     "pickup": [
@@ -471,10 +493,11 @@
       "why": "The claim the server stored, with a MAC only someone holding the link secret can make.",
       "claim": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "MYBKMKEDkjy4npnWABiBJsVfykL4U9M0333J4F_SLMo"
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw"
       },
       "expect": {
         "verdict": "ok"
@@ -485,10 +508,11 @@
       "why": "The server swapped in its own nPub and kept the MAC.",
       "claim": {
         "nPub": "ObBn_LhbfytNGf8rtNr0zTQ1VubqYhw6Iv2shYCIXjk",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "MYBKMKEDkjy4npnWABiBJsVfykL4U9M0333J4F_SLMo"
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw"
       },
       "expect": {
         "verdict": "bad_mac"
@@ -499,10 +523,11 @@
       "why": "The device name was changed.",
       "claim": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "aVBob25l",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "MYBKMKEDkjy4npnWABiBJsVfykL4U9M0333J4F_SLMo"
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw"
       },
       "expect": {
         "verdict": "bad_mac"
@@ -513,10 +538,11 @@
       "why": "The platform was changed.",
       "claim": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "ios",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "MYBKMKEDkjy4npnWABiBJsVfykL4U9M0333J4F_SLMo"
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw"
       },
       "expect": {
         "verdict": "bad_mac"
@@ -527,10 +553,26 @@
       "why": "commitN was replaced by the commitment to another nonce.",
       "claim": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "android",
         "commitN": "b8dbc43626dccaf47f55d1b21559ae7697ad4ca2ca8509bb86c75e7e20275116",
-        "mac": "MYBKMKEDkjy4npnWABiBJsVfykL4U9M0333J4F_SLMo"
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw"
+      },
+      "expect": {
+        "verdict": "bad_mac"
+      }
+    },
+    {
+      "name": "nkem-swapped",
+      "why": "The server swapped in another sound ML-KEM key as nKem and kept the MAC: the MAC covers nKemHash.",
+      "claim": {
+        "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "9tgjSGa_62wbTJmRfmcORGifBIuYEGe60SM8oQq7w7S_88IkIzRSsKY0VsXH7BaEq-DPt2xj0Fy32LrIQvyNyQMOKdLCIdyZmWiYr4G_PFmrTEIK0UVIyyazPnAA3ft-lUG3xCpdQpIQhVDM97fMn_MjwDCzPcKQlWY6VRzKTmEGR7ZIujldBCGZRgAaXTyaDMsqUSwxKSgHIudzbAoSx7GiZJHNZgpdkvOxf8coyIWUA7taHvY6kMxBNRZ7CXZ03iRoyQxZk4lP1ZDHB1tiwzdJ2yxkH4YstiBpXrcY5OfNJaWe85M7p-C7O7JzdghautY02lMvZnsyTcxpmvIWywmMO6K8JEJQOwFKi9sYjIF4LGVg04qG-Vg4i_ikN_rA-Km4G8AiXSxy9bRTOcNgbnbKpXa0YLOD9Pu6T9tcdiCqPoxpzhM2VDAq3vK0X4wH7MCfyVGfTqeMyQwVpGQ0wbZOaAVuz4cZJxebZDIpCRFeS8AiQYwf1_q7yrODIWmlHzCaSaU7GbhzEJFaK2qsquuofTVvRue1STxB8JTHdUYG-RSERkB-UzKMLuGKEWGlyFJcfMjHksxAd7tgycBUGhzAeJAni_SPhOEfsyCjL_p63XGC7QJn4iPPHiFZFTU6hemfCTATFssNk0th5NJdnDBL59jM0SmTi4GiH-LNiDpSUbM1BPI7G0eEKhPDg8g3UiqIUKVkZVMg8MzBSAZW65tmwDi4vPJfPIqh-jB_X5ROu0qRK7ua3DBjM7sLOZN92zoeUKi7nYHPvRUxoKlJKEaehRiQvDsZiVCRG0E2pZaLn9NQ9UhQgtpGUuVmA8ApzvuKWlRzseTOD1Eg0Xef8jyoauhFm1g_KPGQI0ZQRmGIRmWJTrjBccg_vPUxtZTBavWxZ5qdrJSqXLWPEsdcIza_CLpAxdBB8uGMNDUZVJYEYLKSutHBgzYcdOxGzII9eNbKs4aHjvc_MMpAgBUwRBeTbgxsRPOfM3sncvhI4SEtzgxX0hbMmgSympiJ26qbU7YVXrvMzoFxbLqGX3Os0EAmjEY8XLcyrEgDrdUZxlqP5XOuAJsShyYhkjOt8bWN0FkihXN9uEqDkOsF-BU_zqWwGkp9GwSot-zJgXC_gCwGLgaY7qZxhKSHW3PP3yUOrPFGCLMOOuOF99ixp4mBDOEff0hdD1amhxvK14y_HayJZxaULCJn8Je5B7sm-0ovHEk0rqUKmdCy2AMm0DVd9DwEMReIfWkpFIYVFRdShXuVoUis1_AnYjUJnOE-IVUi-kYiXGLHYmoVqgJbNUCSRiBlC5JNpZJlmrVyKYlhVQU7V-gg8cpFK5PLm4xSDqtJBTVcppCNkMoF4Ms9Fwyq-FsUvNkbN4gtDqlbuRFa9eaJr7fLLcdJfHyI6UGLotjL-wNpHuVN-nF0IBmRJ5F5idKmIIkgdkOvipmLkORB4FeEgYOTQdGdzSkIOAeIcGFo3wklPLMxf2oGN3louKLGA3wmcXcOI0e3AcHIJPm90DFWnzQS8CKF20BFp5wPu3alBhzajivQKhKI057DrGU-MRlGSyZTmCZEpc7NLjGeLvs",
+        "name": "UGl4ZWwgOQ",
+        "platform": "android",
+        "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw"
       },
       "expect": {
         "verdict": "bad_mac"
@@ -541,10 +583,11 @@
       "why": "A MAC made with another link's key.",
       "claim": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "pVst1hs6uBdAjz1S1xQMIm1BBpWJRLcV4HYHGZ4YWko"
+        "mac": "CDbiwiKKSbdaWQHQMfGO-i38MCCeHCITNB8F9DcPiZQ"
       },
       "expect": {
         "verdict": "bad_mac"
@@ -555,10 +598,11 @@
       "why": "nPub is not a b64_32.",
       "claim": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByQ",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "wevw-M37yHeBPrDhwqoWTrS0s2ssHD6aIsk7oz0OtEg"
+        "mac": "qEP5vAUj9LQnkOmdSarqnPQyqhsRWtKWXNxaZLREqCs"
       },
       "expect": {
         "verdict": "bad_claim"
@@ -569,10 +613,11 @@
       "why": "name holds U+202E, which the name type refuses, though the MAC over it is right.",
       "claim": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWzigK4",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "AFcbPE0FCfxDwdkHONEYpQUCR0uVR8ZF0_0qkoLXLKc"
+        "mac": "w3TX1bH3FHUL6gc37pzKljMbkxZJR4SXAQByv0i-WSQ"
       },
       "expect": {
         "verdict": "bad_claim"
@@ -583,10 +628,11 @@
       "why": "name is the text itself, not its base64url.",
       "claim": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "Pixel 9",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "KkLI2SYm16unLr-ZdjOC3N1aoEjpJxzVj7APAVSI01U"
+        "mac": "RErpWZl_U56QZpmyNa_2ryCxdGY9pKm3CCHX68AIm6s"
       },
       "expect": {
         "verdict": "bad_claim"
@@ -597,10 +643,11 @@
       "why": "name decodes to 65 bytes; the name type allows 1 to 64.",
       "claim": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "bm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm5ubm4",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "zAxNJOpTNpjneLE4TN3zzLGIYqPJLxlMUHYmt0utb9c"
+        "mac": "hUmAmqN4Ivtg4U8qKN-XZYd0zCsuC7_zXSRuvw7cZaI"
       },
       "expect": {
         "verdict": "bad_claim"
@@ -611,10 +658,11 @@
       "why": "platform is not one of \u00a72.3's values.",
       "claim": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "Android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "9MTKrU6WFrYaLhFy7HGnyCL3-s4wIgKHRkOK1sddQl4"
+        "mac": "gDvxiln8A-ceDvRBVX-0LPtqOweO9pj52kPRayoiSUg"
       },
       "expect": {
         "verdict": "bad_claim"
@@ -625,10 +673,11 @@
       "why": "commitN is not lowercase hex.",
       "claim": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "android",
         "commitN": "CB239A3499BB8B06FC66D8EF4303489069D0CB9E0E585343DFE57AB1965784C8",
-        "mac": "SedclRHOvL1Yp5NNW4mLngfmjhdnCZOm7oq2HpE8dG8"
+        "mac": "cry5fT7hTGhaNPbfvJWegIvQajq9R2NdKwgmCgxOqdE"
       },
       "expect": {
         "verdict": "bad_claim"
@@ -639,10 +688,11 @@
       "why": "mac is not a b64_32 (it is padded).",
       "claim": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "MYBKMKEDkjy4npnWABiBJsVfykL4U9M0333J4F_SLMo="
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw="
       },
       "expect": {
         "verdict": "bad_claim"
@@ -653,10 +703,11 @@
       "why": "An unknown platform and a wrong MAC: bad_claim comes first.",
       "claim": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "Android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "MYBKMKEDkjy4npnWABiBJsVfykL4U9M0333J4F_SLMo"
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw"
       },
       "expect": {
         "verdict": "bad_claim"
@@ -667,10 +718,11 @@
       "why": "nPub is the all-zero point (u = 0, of order 2), a low-order X25519 point: every key agreement with it gives the all-zero value, so whatever outer is sealed to it is no secret. The MAC over these bytes is right.",
       "claim": {
         "nPub": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "QVm5KNaYbN6RN-4Pzdq_yuI9V4OuyomzPC9XP0ckEDo"
+        "mac": "Bf0SLsCmtFcZpvMKOMyrHicB04KMJQ1eQq_BfvhYa_Y"
       },
       "expect": {
         "verdict": "bad_claim"
@@ -681,10 +733,11 @@
       "why": "nPub is u = 1 (01 then 31 zero bytes), a point of order 4: low-order. The MAC over these bytes is right.",
       "claim": {
         "nPub": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "uoO5EQfwVqGtqpbjCmOba9oOVDgGtz7p76cBkqyTvIM"
+        "mac": "sY62XLTDKrdOqGF3mJYB1781iMPBkVMcbluDFXS5BGU"
       },
       "expect": {
         "verdict": "bad_claim"
@@ -695,10 +748,11 @@
       "why": "nPub is e0eb7a7c3b41b8ae1656e3faf19fc46ada098deb9c32b1fd866205165f49b800, a point of order 8 from the published list: low-order although its bytes look like any key, so a check for 0 and 1 alone does not catch it. The MAC over these bytes is right.",
       "claim": {
         "nPub": "4Ot6fDtBuK4WVuP68Z_EatoJjeucMrH9hmIFFl9JuAA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "RQa9jPPfdbk5FoRzIC57hPhRuND6okyg0pKZGBHaxRg"
+        "mac": "PQG2128ag6HrKw8RTU9LklX3Bfwb0jIB2Lgheh2sP4o"
       },
       "expect": {
         "verdict": "bad_claim"
@@ -710,17 +764,19 @@
       "why": "a later poll shows the same claim",
       "fixed": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "MYBKMKEDkjy4npnWABiBJsVfykL4U9M0333J4F_SLMo"
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw"
       },
       "later": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "MYBKMKEDkjy4npnWABiBJsVfykL4U9M0333J4F_SLMo"
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw"
       },
       "expect": {
         "verdict": "ok"
@@ -730,17 +786,19 @@
       "why": "a later poll shows another nPub than the claim the existing device fixed when it drew nonceE: the link is cancelled",
       "fixed": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "MYBKMKEDkjy4npnWABiBJsVfykL4U9M0333J4F_SLMo"
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw"
       },
       "later": {
         "nPub": "ObBn_LhbfytNGf8rtNr0zTQ1VubqYhw6Iv2shYCIXjk",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "MYBKMKEDkjy4npnWABiBJsVfykL4U9M0333J4F_SLMo"
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw"
       },
       "expect": {
         "verdict": "claim_changed"
@@ -750,17 +808,19 @@
       "why": "a later poll shows another name than the claim the existing device fixed when it drew nonceE: the link is cancelled",
       "fixed": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "MYBKMKEDkjy4npnWABiBJsVfykL4U9M0333J4F_SLMo"
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw"
       },
       "later": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "aVBob25l",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "MYBKMKEDkjy4npnWABiBJsVfykL4U9M0333J4F_SLMo"
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw"
       },
       "expect": {
         "verdict": "claim_changed"
@@ -770,17 +830,19 @@
       "why": "a later poll shows another platform than the claim the existing device fixed when it drew nonceE: the link is cancelled",
       "fixed": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "MYBKMKEDkjy4npnWABiBJsVfykL4U9M0333J4F_SLMo"
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw"
       },
       "later": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "ios",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "MYBKMKEDkjy4npnWABiBJsVfykL4U9M0333J4F_SLMo"
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw"
       },
       "expect": {
         "verdict": "claim_changed"
@@ -790,17 +852,41 @@
       "why": "a later poll shows another commitN than the claim the existing device fixed when it drew nonceE: the link is cancelled",
       "fixed": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "android",
         "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
-        "mac": "MYBKMKEDkjy4npnWABiBJsVfykL4U9M0333J4F_SLMo"
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw"
       },
       "later": {
         "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
         "name": "UGl4ZWwgOQ",
         "platform": "android",
         "commitN": "b8dbc43626dccaf47f55d1b21559ae7697ad4ca2ca8509bb86c75e7e20275116",
-        "mac": "MYBKMKEDkjy4npnWABiBJsVfykL4U9M0333J4F_SLMo"
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw"
+      },
+      "expect": {
+        "verdict": "claim_changed"
+      }
+    },
+    {
+      "why": "a later poll shows another nKem than the claim the existing device fixed when it drew nonceE: the link is cancelled",
+      "fixed": {
+        "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "k-saRQq4B9aNtTiGS7hPoAq0YkYUOsKd2XITu9uTBUiwO2x68GyWuwQo7OacGicEiNwhlsaDNXsiHVo6z5cIuLFeczmPFwhOG-uEGYhcK8OdgIy2nSN6_GyjOokLSHlKj7bLImuMICjB-shGppPFEKBhDMlYFeFx82UA8oJo4ysb2aM2TLdLdbN9p2VXfdtIrOy9KzKPBOcMvDtyMBY5hEKmt1I5pAQmZPk1Bpoem4fFFppnwDmEb5gm9GqRD6BzZUBGXduuqvp0QxRHqyNuP-WBXMp1afUEb1S3bCY4QXHH0gO0CzZHXVMXvecGQmsYZrq4IjFhO3GIvLZamIOnFsI8YQoQPZUI0DsFlTAjUIQX0TM8vPafe9ZH_Ci9d2Q73iN90Da7Auc4JINL8Oa1cnAVrGGJsbIF61cXQMMDhGedpqOPwcusjbJV8dekNsG63EB1XCh6iVR7T7OFNXBL8Ut6gfNaJ4eRv2OPwwxWUDW1rKtifBkOvkEnLbuqh8s0htDLTQuFxIITTKwIR1tfitZOr0BDVbVQWPOhHtGTgmiKU_mFGUWJCDqezgvDgnwpulRqGWIERAyenWPFElpqw7R30AgUrkWu2oACTmWdHJQhbAaMk6JGM2FAMwgJoDMPuqaMkwV6_kQg_RwgODKCOYcfwrSQcUgGP2lLtJnGWbpVrYZGugQXX6QJvfjDY0UT5yg_yWnJS2iOijR7O4FVU9xFFmQDNrgNPEhq65Wwcwll_4ZBhRszl6hfm_W1NWaBbBqpL8hN6QmyjUbEMYU1nUBnM-IqF5igVFUK7cTFo6M17zeyYryc0UIIGkBxZpwhT5anUUZpq8dPMsdkEHzFnxktwtx_EKmdgUYnKTc0XUV2RgiO2EJeodIRGxhwLHJS64mNKzCEvES_aRWX12uq0jazw2w7WSt6k0QYh3cZRkgcXbEUgkRErZFshXHH-8Ms-OasC-tACmk2S-O5v4wc20kwGSNFrbyMlvWNnvAI8IiBYeRC64ZtLyzLQCnH8CY-OyF5CPZuaZPJE2Vo9kheMZBMTHVArBsbcmW2rNF8TBISAqm_D2HJcTxlIfYnW3dj6fxpM9pGjguVWHY18id122hmCrFVuiY3m7wjrORNF5Cmkcud_Ssd8DnCS8kceWGTDSm56-Ql4dUtakySoJFMdBywuna1RaV2qNY3SYO_MwKAhrdRezdTVlK2mZBvt6WdPLoUU_FxpnOo6gmgdOcc0vDKB-Fa8QciNMJz1qYxDYNuCypO-tyJe8BFxDqs9QWzjwhCMpwcULLD2DRJkKu8DEChArM3vuhzu8k8wDKozfFF7vkUhNHBkhApFZkpgaYwzctO-FkLfhicfSa-3uzODjpDEYSs5sS9xFlPWTEFMEQCWOF571U9ZJEmGBfEcwJj8RATn1OGh7QuD5O_UaWiAqx6rlqBK5UbbuzChQoJmiEH91dgzjbL1dkfxaylTPIm-4dj8YUaDnQpxQY6U5No6WmwM9fC0RUjVrNbHgfOiAGmkMgVZfwCiGSCR5ANSrJrEGRkbv_BrvtkzPtmrIL8v8-t36AgCs8d6DwdN0W8O2c",
+        "name": "UGl4ZWwgOQ",
+        "platform": "android",
+        "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw"
+      },
+      "later": {
+        "nPub": "i1d1A3tSxPn7SX40Tyt_X8fpp1Y0wfYBvJYID_-ByUA",
+        "nKem": "9tgjSGa_62wbTJmRfmcORGifBIuYEGe60SM8oQq7w7S_88IkIzRSsKY0VsXH7BaEq-DPt2xj0Fy32LrIQvyNyQMOKdLCIdyZmWiYr4G_PFmrTEIK0UVIyyazPnAA3ft-lUG3xCpdQpIQhVDM97fMn_MjwDCzPcKQlWY6VRzKTmEGR7ZIujldBCGZRgAaXTyaDMsqUSwxKSgHIudzbAoSx7GiZJHNZgpdkvOxf8coyIWUA7taHvY6kMxBNRZ7CXZ03iRoyQxZk4lP1ZDHB1tiwzdJ2yxkH4YstiBpXrcY5OfNJaWe85M7p-C7O7JzdghautY02lMvZnsyTcxpmvIWywmMO6K8JEJQOwFKi9sYjIF4LGVg04qG-Vg4i_ikN_rA-Km4G8AiXSxy9bRTOcNgbnbKpXa0YLOD9Pu6T9tcdiCqPoxpzhM2VDAq3vK0X4wH7MCfyVGfTqeMyQwVpGQ0wbZOaAVuz4cZJxebZDIpCRFeS8AiQYwf1_q7yrODIWmlHzCaSaU7GbhzEJFaK2qsquuofTVvRue1STxB8JTHdUYG-RSERkB-UzKMLuGKEWGlyFJcfMjHksxAd7tgycBUGhzAeJAni_SPhOEfsyCjL_p63XGC7QJn4iPPHiFZFTU6hemfCTATFssNk0th5NJdnDBL59jM0SmTi4GiH-LNiDpSUbM1BPI7G0eEKhPDg8g3UiqIUKVkZVMg8MzBSAZW65tmwDi4vPJfPIqh-jB_X5ROu0qRK7ua3DBjM7sLOZN92zoeUKi7nYHPvRUxoKlJKEaehRiQvDsZiVCRG0E2pZaLn9NQ9UhQgtpGUuVmA8ApzvuKWlRzseTOD1Eg0Xef8jyoauhFm1g_KPGQI0ZQRmGIRmWJTrjBccg_vPUxtZTBavWxZ5qdrJSqXLWPEsdcIza_CLpAxdBB8uGMNDUZVJYEYLKSutHBgzYcdOxGzII9eNbKs4aHjvc_MMpAgBUwRBeTbgxsRPOfM3sncvhI4SEtzgxX0hbMmgSympiJ26qbU7YVXrvMzoFxbLqGX3Os0EAmjEY8XLcyrEgDrdUZxlqP5XOuAJsShyYhkjOt8bWN0FkihXN9uEqDkOsF-BU_zqWwGkp9GwSot-zJgXC_gCwGLgaY7qZxhKSHW3PP3yUOrPFGCLMOOuOF99ixp4mBDOEff0hdD1amhxvK14y_HayJZxaULCJn8Je5B7sm-0ovHEk0rqUKmdCy2AMm0DVd9DwEMReIfWkpFIYVFRdShXuVoUis1_AnYjUJnOE-IVUi-kYiXGLHYmoVqgJbNUCSRiBlC5JNpZJlmrVyKYlhVQU7V-gg8cpFK5PLm4xSDqtJBTVcppCNkMoF4Ms9Fwyq-FsUvNkbN4gtDqlbuRFa9eaJr7fLLcdJfHyI6UGLotjL-wNpHuVN-nF0IBmRJ5F5idKmIIkgdkOvipmLkORB4FeEgYOTQdGdzSkIOAeIcGFo3wklPLMxf2oGN3louKLGA3wmcXcOI0e3AcHIJPm90DFWnzQS8CKF20BFp5wPu3alBhzajivQKhKI057DrGU-MRlGSyZTmCZEpc7NLjGeLvs",
+        "name": "UGl4ZWwgOQ",
+        "platform": "android",
+        "commitN": "cb239a3499bb8b06fc66d8ef4303489069d0cb9e0e585343dfe57ab1965784c8",
+        "mac": "2VRdYXoGTu1CI1OP5nx0jQn0gxVLnX35l1ZfqxPJuWw"
       },
       "expect": {
         "verdict": "claim_changed"
@@ -1414,6 +1500,81 @@
       }
     },
     {
+      "name": "contacts-with-their-kem-hash",
+      "why": "Each contact entry carries kemHash, the lowercase hex SHA-256 of the contact's full ML-KEM key, between keyHash and verifiedAt: E writes it for every contact it bundles (spec 03 \u00a78.3).",
+      "innerB64": "AQEVWOUzAyRSDErspqNAS5mWCVV1o7fcZakRFidulil2GKKVFbuvnRJP8QlbGSgBnF6v1HTp1V1KBDAdG1l7Y9xuntLHrIQXYIs2h7sFIHjieMl1XNtaLKN12df2HtDCIc-vcWjIyouiZgyuzGSzO5Cw-esqGtdv7VuyMOzWfEJaLk7pQfidMBwbkw2te9ARjbt5-LbvlRRZZXR8vI7D_O_mI3eNiy9KizKxQvsaEBJ_cm2jnp8tAxzgmkPY3NIsbwp3e-1ieVzWzXkb3oU4O2iSYvrRJOcLL1rJGLGwa64qNCxAmAxn82KYAZST0oP2NBMAiJR4QQKTahRTGO4TOSMpNfjSqGMwhUvMFfUabVNdbHyoTafmCJkSh2AfEnQKzfoq9R1RVgf5MknCQYhIZ8kJvemmdQ1ZK4WnUnfYV0X7NtOldiY8Y8uTGXLA0r0gAvzEIlUjaBQuvDP131Ph9T2SD0pfBU1QEXcSAVP6FSGJAMrMfDIBBKw9mUjb9pJJ1IBh0U9gNXu96EsfVHb5M5cH0oeg8wm8_CeTVZ7GCpDHap-tsvUnp3x3ThR3qzLfUYKMt6ImZAyqM_4W5oGq_livT_vw5Qx-rh7mp3X7Ph1AbzoClPzhPE3woq9D-13jL8BfQ9Ba0cQdzWmf5yBRMO6iFFQe1M4ClshmmK5dFJ9KxzuAOvN2zEHktKijTB-MQjdqkXNAwN4uqZqenV8Jc_5nlgs4nKDX1Q91GmJIslTjT5ELUevjPD18je1ClwIVCIg_Q5mhLk0OOY_CjLPv4tHJKS1EFcagke984b23WWrj0h5LueHAiajhEeZOmHNiudsVMfuRy9WpVmdaVEw7MSkwasSIYur7pQd5s9_g-o0GryugtrUPCcqrn2dALcHEDfEl_Fe_sbGm-a8jCvwPIjDTZlN9lIN4DJtp2leOOjTNRCbVyJBtk8iAALOlX13Z8QXEFVoYJeNX1HkZOHoiTooRsx422apPLlVC58ziFnQnrAUGPEyLsXxufeJhkn12FqfLQkxPP3K6LN4D-_9yQ5tF_UfqKLWDH4aMmX2AlSLah_hvxPx4La4UFZPHbkztbTBkRcvkidfGRFAC5_LnBVazps8ppMQ9dryZ7fQ70ztVopSKXHRP-XRjBqPB6v9YNygX9idl0p2-xdyu4O0unmim29fNUh9ycJJbAkRCwzFBf8PY92ss2CMHNX1SfZCcelLAq6suSq_auGihvRpIBf0SP0vZTRMEFRGq_G5O_nGh3iMfPX4c_UwLZntq2Jfxns2o4V8vFRPJmIF5J6Kq2xK7GfjFow-XUR9Xe5bkoLKI1SA8byxxKQktKsH8wwpGSzBCmnQAdKzxON9_qWBDm1byRmvbq1hHpci51mQCCjMdD4VMjvbjfA8PXCPzEikfb_rVVGKhT7Jx59Rqv0n0tp-C1V9NA99K9hLPQLsY36X8HAroMVSN26P7gy35T5XoKZlrBeULp4kEF4WLj98PJ9H3Y6d8YM4mgdVbVafVyDxn2rkAb6Zc6SdVYZsMZhoxRGM5ZqWhGyhxHHC-0g",
+      "plaintextUtf8": "{\"v\":2,\"origin\":\"https://vault.example.org\",\"instanceId\":\"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee\",\"card\":{\"seq\":2,\"hash\":\"4b80971ea04af8b8962acaa56292032a3a7dcadfce1bef293041f73c14c96cc4\"},\"userId\":\"11111111-1111-4111-8111-111111111111\",\"email\":\"alice@example.com\",\"identityPub\":\"dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio\",\"personalVaultId\":\"cccccccc-cccc-4ccc-8ccc-cccccccccccc\",\"contacts\":[{\"userId\":\"22222222-2222-4222-8222-222222222222\",\"keyHash\":\"df702414711b7aa6b32deba038ba8256be91977f26eb82bd6a2d6493ed0a2b95\",\"kemHash\":\"c5e639d184698e85206db7a8b245713b869b8f1bc325970f50f6cd05a7492b89\",\"verifiedAt\":1763164801000},{\"userId\":\"33333333-3333-4333-8333-333333333333\",\"keyHash\":\"0a40fc3059ff66f36178c36c76d25c60d6cd0d34ae1ee2e181879d053d2aa6b9\",\"kemHash\":\"5b9f176db687c7274840756e3e1abfe29aa909da4411308dec121469f4d8cdd6\",\"verifiedAt\":1763164802000}],\"vaults\":[{\"vaultId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"seq\":4,\"hash\":\"d89155247664e846994d3261db081a516a273e7b5c0e7405183acc804447463d\"}],\"accountState\":{\"seq\":7,\"hash\":\"617b87a88329bbe39370bb6b6bd74b5d86e6ec9f610874605a5558605a1d73f4\"},\"issuedAt\":1763164805000}",
+      "expect": {
+        "verdict": "ok",
+        "bundle": {
+          "v": 2,
+          "origin": "https://vault.example.org",
+          "instanceId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+          "card": {
+            "seq": 2,
+            "hash": "4b80971ea04af8b8962acaa56292032a3a7dcadfce1bef293041f73c14c96cc4"
+          },
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "email": "alice@example.com",
+          "identityPub": "dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio",
+          "personalVaultId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+          "contacts": [
+            {
+              "userId": "22222222-2222-4222-8222-222222222222",
+              "keyHash": "df702414711b7aa6b32deba038ba8256be91977f26eb82bd6a2d6493ed0a2b95",
+              "kemHash": "c5e639d184698e85206db7a8b245713b869b8f1bc325970f50f6cd05a7492b89",
+              "verifiedAt": 1763164801000
+            },
+            {
+              "userId": "33333333-3333-4333-8333-333333333333",
+              "keyHash": "0a40fc3059ff66f36178c36c76d25c60d6cd0d34ae1ee2e181879d053d2aa6b9",
+              "kemHash": "5b9f176db687c7274840756e3e1abfe29aa909da4411308dec121469f4d8cdd6",
+              "verifiedAt": 1763164802000
+            }
+          ],
+          "vaults": [
+            {
+              "vaultId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+              "seq": 4,
+              "hash": "d89155247664e846994d3261db081a516a273e7b5c0e7405183acc804447463d"
+            }
+          ],
+          "accountState": {
+            "seq": 7,
+            "hash": "617b87a88329bbe39370bb6b6bd74b5d86e6ec9f610874605a5558605a1d73f4"
+          },
+          "issuedAt": 1763164805000
+        }
+      }
+    },
+    {
+      "name": "kem-hash-in-upper-case",
+      "why": "A kemHash in upper-case hex.",
+      "innerB64": "AQHRTK_hnzFql89oyuLJhVRTTE5PgCTKNufWl3IaGKzE7aAfN3FiUinImzJOH6TwYeQqC2261rGQto4s6eyrT4yoJY0ihFelqTQIFCZe2PypUBh7zJ2plLff49TZP6V_Fdr5oypgd5KPY8pOJAt5FLNcNcfcvSzl96-UOB02NFVPv0nq5j9zRHW6F2oQIo-rf_XYbCgExM4fbCPaEue5JXqTAnR1q_GTpS3N2bVdiZmlN6hLkYIpPHpJbVF6YH_OsGtBl7xGEOvPPJr3-Z5e3fZBw44GguJ0v5qItgEaGcSBHuD5HJzDHGrfQdCrdIqUNfcGkUS4sqMyXIqUfaZA8VmeqQrYguxNxPCCVnadVZuHVm1SPxGkWfofy7yh9yzQQ1qmjdGkL72IzJB4NPvDDqTCO83vYr2O7GiyeCzW_V_6nssVhG5RUJmXYx7AG6J3i2jiLziulJ1MOYbg-rQB9Jz94PPIbIrTNgiDKP3_781_mij4MMI5815T5kpYTzL5WjKUmcCj57qKXy7IAPbQ5mWtgKj1rrD8tNOk2sq_VieKrtZCXhHJmx5ySFScuPezdXEUgyC-S6wpqdMS5Y1LQTK9mVZsTLIkuwLB_g-BBbDkBX8QHoiKPHJhhwSmZrpKCD5hhOOOiI9sWRAJxtOpqAgHftHRx5vamIE-VS5Z9XtDp_BbW8Bj4IJGs53gRkyDT1cCePxeH_5vNs458nYcGjVS3oB7SOLn786_MeS5mYuJcXYzYnmf5fPasfWzAvUxEUUSLv1qIbuQlEGT-SoH3jbZKKy_Kfg3A7wa5WGXXTkoDc0cvlKL5GFSLl5FyRCabnCSY1WEccjkxfSET6DbLa33gtPdScvFqSnSlYexu0nyhc64Y4QeBwnpYWf6uSCMa0Zj5-_938SuJrA8-Xr2HzD_SyHXiZ7LMT3LldMRQ-zQRyzA7JclbVUwXXENn0WRnvE5iTxDOIwNdZJPp-3iPPZq3mvog9xw6Q9_dnL4jx5S4oSerbEGNhMUYSM_GROwemLvnkh-BTA8tT9koRd8QHINujkN5UDTAJ1xdIumxF3tnJ2Mf5V0FD41RPUjc1eMtQ983_RQGJzRrj-RKpG9rkwhifTY7pW5DKBDtXhe73aLPnRUj2C9LIWwMukVLai9luqvBuISf7uV-IOJtLtrUMNnFIY5sRQdfUP2yo4CCrZT2ZegTxeq8aKIAa9qFa2IBHKc9h8CtzFfFS6N3QpCW-CoE7w28Q",
+      "plaintextUtf8": "{\"v\":2,\"origin\":\"https://vault.example.org\",\"instanceId\":\"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee\",\"card\":{\"seq\":2,\"hash\":\"4b80971ea04af8b8962acaa56292032a3a7dcadfce1bef293041f73c14c96cc4\"},\"userId\":\"11111111-1111-4111-8111-111111111111\",\"email\":\"alice@example.com\",\"identityPub\":\"dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio\",\"personalVaultId\":\"cccccccc-cccc-4ccc-8ccc-cccccccccccc\",\"contacts\":[{\"userId\":\"22222222-2222-4222-8222-222222222222\",\"keyHash\":\"df702414711b7aa6b32deba038ba8256be91977f26eb82bd6a2d6493ed0a2b95\",\"kemHash\":\"C5E639D184698E85206DB7A8B245713B869B8F1BC325970F50F6CD05A7492B89\",\"verifiedAt\":1763164801000}],\"vaults\":[{\"vaultId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"seq\":4,\"hash\":\"d89155247664e846994d3261db081a516a273e7b5c0e7405183acc804447463d\"}],\"accountState\":{\"seq\":7,\"hash\":\"617b87a88329bbe39370bb6b6bd74b5d86e6ec9f610874605a5558605a1d73f4\"},\"issuedAt\":1763164805000}",
+      "expect": {
+        "verdict": "bad_bundle"
+      }
+    },
+    {
+      "name": "kem-hash-of-31-bytes",
+      "why": "A kemHash of 62 hex digits.",
+      "innerB64": "AQHhYoJfCfckA-c0hjBVF0SM8ATU-h4nyJkf-1MiYMgpGr5cYWc3l2U9Bmp3liRtqQpDQndXRC00HLf4GpzDrldRCVVIXz4iM3ik31TdSrzT3WP--RwG_CH3Hcah2sQj1NAVi62Afd5SGmFTM5pvsbmPzu_uf9izkrUUIZX90YxrvXkyIbxvMzUbPPsGGf4-PTJcl7ZQRxf25StY5qQSXXueTM2H9m-0dH8P6SeZ3sIFJzCjX9nzLT11PUmsf7hxKIspw-qxG4Jp8rPc7aNOzRHlQu9Z4MfDhYEGuDcpXHW_qIxVy_Pky9kGG5vWKuFtYeK9FPW52CBjGyUjx4rTg89yYOD9aAWeuFe5SJ72VoJ85sXTGMLi_Hh2cYKlc5_J77CNcvWOkyCSsHafqY6wOdXe-AwQLIcq5WKyiricTVu1ZuyIskttMrvXbYwKJzJf5Rng4vGRLhCEDA68B99bSabYQQ2ruIgGCfGivgAiquwA74-ZicKRNkWd76IxMJYfMZAym--U9QWlALOYqYa06Njr-1XgenwixtUinxk9RpgC_mMSTPv-ayNrlLeNoam58rqRabE8opAjh_NwwowdrHgypN33QHcSHn7Sub4pmfkAuGUU5daumMN8tiOv6lQNbVwcpe3OGp_pv2OiyVzgK62F2VFBsGfI7oH1IjHy6rWllPdxbLzT_VkIChALBQgHNR_IO3YTiw_kG3o5eulfe2Gh0SEkUmDRNt8dHBOoU5t3NP4uwm4zZTC5QpzlT6yQP0dB7vP-Ddug7VEsWH9uFeMNKhc8iZK7pidTj5ISe1xa-jbPcLMskEwq4CMHaY4ETuHhcci7Hvz8O-jZyO2UuTVfS7EWm4Mjl3-p62S_n7dCqUd0rIdyp_TDafu9Hj3ACIdFMqXGtV-SZtHOsT7g93LKmqEtjbyLBOJoBJkFvbEUsXtAUpT1PzlH80V7bRpJp1GAMn7hV46nqtYxP8CCE_kfSlXsLI8xX-bnAxfn95XU8l97CoYCO8fjgWHu6dfpY-Wsm9pLlFcxhsGOtpVtyWiSSSi5B48wQaQHkMnltgH8IQe4jtprL1FlHkqdO9uxP7Bmup1k2etJfphJXui1g6MLpjrFdHudJ6tGON1YtkfXSNeCR-xiShZO_7YkP9Y4JOvByTVkScbEH2rRT05ZAJcMOmcy_PRcL8Ziy8rh7KaneHnTr5tVivnDpWUvEbhV0RSib5yccDQH44uzcAxJs1e81SQ",
+      "plaintextUtf8": "{\"v\":2,\"origin\":\"https://vault.example.org\",\"instanceId\":\"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee\",\"card\":{\"seq\":2,\"hash\":\"4b80971ea04af8b8962acaa56292032a3a7dcadfce1bef293041f73c14c96cc4\"},\"userId\":\"11111111-1111-4111-8111-111111111111\",\"email\":\"alice@example.com\",\"identityPub\":\"dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio\",\"personalVaultId\":\"cccccccc-cccc-4ccc-8ccc-cccccccccccc\",\"contacts\":[{\"userId\":\"22222222-2222-4222-8222-222222222222\",\"keyHash\":\"df702414711b7aa6b32deba038ba8256be91977f26eb82bd6a2d6493ed0a2b95\",\"kemHash\":\"c5e639d184698e85206db7a8b245713b869b8f1bc325970f50f6cd05a7492b\",\"verifiedAt\":1763164801000}],\"vaults\":[{\"vaultId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"seq\":4,\"hash\":\"d89155247664e846994d3261db081a516a273e7b5c0e7405183acc804447463d\"}],\"accountState\":{\"seq\":7,\"hash\":\"617b87a88329bbe39370bb6b6bd74b5d86e6ec9f610874605a5558605a1d73f4\"},\"issuedAt\":1763164805000}",
+      "expect": {
+        "verdict": "bad_bundle"
+      }
+    },
+    {
+      "name": "kem-hash-null",
+      "why": "A kemHash that is null.",
+      "innerB64": "AQE_0P0njstVKeSNbAg-3ilsWKidu_Ehk8MfLMXZF9IzzfPkZmAfyI9AlTqac83EKV27oT-wl-jjqPRLY9ej23nxvsOPBR2bEdg4kdigtqAPY-S1GiPqK4HCMK8xpl_QbQ-O3xQdUkABkAWorrIBfdr-hQL_-je6sw_CC6Si51uCqGLcx0D5ZPkiw84rW8DqfxM9qCqpEifcfXvBRb7N3RCorWPmlvm0PTNAfqF9QUSw8n2nsngQxGc1gXRFVp77L5C6R58aiGbptudjNCNFfjVrGD6As_WEOnivPqBSZW2zIxHEccpEkCx_eeF4Um8wAKUhTpgFqHP5KnyeRjB5KDrj4WPNY0IminARkyEL64qSDRNAVGtFSqebY8mGzrSKrizOK9Ga8k6oVDavY4WeiviYiPWBRDLUKt17RTUPR0NFcljn-gsokHVsL8nsrdNMp0TRGYGo0FW1QLEnvEz_4Z-m4OiijtMj1KwFt97iBVUGcEZ-uQmv52bNElEqDyT8skaySCmqFtWWKEu4HS4JJSHj6QnwwvnU5kdoWfnZPNWhWS_PfBxfoAgOaEB0vFKiuyEx7Chb0sKA5awY_HLP4Lz-e9hucIEkL_DkXLySoESWGXSgR85aFB_rPLbnMkWNeegevW-bannj0okSKNWTxh197wq5tCyDHNVK5oGlarGg7C4P77Hftpxao5cfnYHZoIpaCBeb_RLniB4vW2lG7ZUOfCbOGZIYDGN_S0SqPBa0tLQaUg28_ZZuoHgoA14KqY1YJsth3YbgA9yFaanf9UIlexmUSgi4aHdnoprDo9G1fcbUNGqoKFyhwbhKQ48l8e9lpMfB4g3gwYsuEBewYVIjj4x6w_9nDBEG36bqKcEx7LeUEtD4MmN0lzNaDH0VkTj7ESNjtEYCLpuEEaOCbJsLXXELl-7KZFPFEVq3AO4QVq64UW5dC6YTt5NFVxuPtq-rd5BJedoc6SYCBlVkdkug4F5H_UbxovGCC9YdxUEXnm87DZLRYJBsp_l80bUVFs2qBSQA0oeAx9nITn8pws7JK0E1pGCdSe87jx26HuJrM2mCA2SPjpRcnKhQsarJ471-Sa21u1Co0Z0iEVPXXp3pAfCjJftS-Ru7xzdKvz87gsJQzl30gBYmcyx0pJvPCnQGXWpm5R8",
+      "plaintextUtf8": "{\"v\":2,\"origin\":\"https://vault.example.org\",\"instanceId\":\"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee\",\"card\":{\"seq\":2,\"hash\":\"4b80971ea04af8b8962acaa56292032a3a7dcadfce1bef293041f73c14c96cc4\"},\"userId\":\"11111111-1111-4111-8111-111111111111\",\"email\":\"alice@example.com\",\"identityPub\":\"dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio\",\"personalVaultId\":\"cccccccc-cccc-4ccc-8ccc-cccccccccccc\",\"contacts\":[{\"userId\":\"22222222-2222-4222-8222-222222222222\",\"keyHash\":\"df702414711b7aa6b32deba038ba8256be91977f26eb82bd6a2d6493ed0a2b95\",\"kemHash\":null,\"verifiedAt\":1763164801000}],\"vaults\":[{\"vaultId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"seq\":4,\"hash\":\"d89155247664e846994d3261db081a516a273e7b5c0e7405183acc804447463d\"}],\"accountState\":{\"seq\":7,\"hash\":\"617b87a88329bbe39370bb6b6bd74b5d86e6ec9f610874605a5558605a1d73f4\"},\"issuedAt\":1763164805000}",
+      "expect": {
+        "verdict": "bad_bundle"
+      }
+    },
+    {
       "name": "key-twice",
       "why": "userId twice at the top level.",
       "innerB64": "AQGnr43X7tvR5TwbjYKaladO-IFiqfZLG_79EIU6jUZE9qprh-onPRfVeImItpz3IhVTC4kFHd3i3JVV-pVvlscCXYVk-DDiS-28PTNo3MOFWdXOZcgPlqg-lpFbedHK9oFGdia5J-R5EmJRu4c-OzdarQi22le1PpNiLpXA4nG7cbI0ZEdQ6eVzC7TP38YP6WVXeSUpAJvUrketsV6ExW1KjZkkZ5fZ8EneFqpkHLSF4806BWoHHYXfAWQwjGnXPgY_iHSKDpXC5h6llJmMyj1bgTjVdZBxQ7jLFMfv-wdhE4OTc79M-Zc8FYVkioXFwe1JDnJ3iQnJrZuqefB8hJWhByk2Xph61CsH88jBEkRODA4uUZSJ2X5e2UGPj4pVqSZj_9HZQAA3QqiUgiCdfgEca6K9C9bt3-wBMN1flbipNMbwcLPGuEOql4d5xro212Ziv48JndHvsjvpsyxiGMvk5eIWW2kpDHiM0yX5jwNTnKjcod6XGVWOn0CeDfzjGpw7NsnentHATkXcos_fO8Obntt2qUVExL0Qz-al4NISTuhmHJ_x0n0Q6L9A7lUjkNp1xtdGi1eei1YNrIUz2KibYNVe61kY2jQ_86t72i0HKVG8DQl1h4XkSxeavVaAK0f_6PY-omx9iZB2sYGSCO7gPV6I4W_olrRyhJdotG0u-8oGblEReBV4SYiqwgq0XtfHQ_DSjxSCc7F2zABQw75RKMo9LCGPRGPTE588f4vo365oaE69gNpqmgqvQLTw810qVos_3AwmYke6sw_Q3L_ctv7_Lu7bskexu7ru9ryUPj8ijDkMxNWIWPQ3uzeJm8bhmJA0rqQJ0OFqpGhS1SzE17yMPJzEKBDbJr62dgARmVKaG48sNCZY6nwUufegOddSFbjRPkjkmW9be5qdVpzJ_x63EXOE3FL8E1X4H0C43MiN1kGBkrUOBlt7GD49pT8WsjjD15OfRW8LdQSlwtJmIhFalVt9lwVLAQExTXdU2w3R3e0MWbGDqVSxofwt2_Wmfg6qJW8MBcgTytY4_VAKjghvckxXEV8avpt8ZsBjW4hEKbLLI37urSaj7b3gwyTle0bpTbYWyWJv2l5knFjLpF1cnUQwKSkKV_MM2KTDWOfTod8JG1V2I3SNsjnSep-WkVgtjC433etmGt-A3YskiHRR7RIY9r2i5jZt9X5S0KR-gAImpOBbmp9zAC2n_ce5_ZK-yAYj1rILXM_jTQtv3PFmxLStL8J2gfVmjpQmyaGq5tf5zzX-XA5mW6Nw3j754-3A68wCQZEfrQGcDXvIoJFQjBzvVr2YDCXSuBGteJLWpqRLgqkXKaPYai0EMFYZCmQekI5lZ6Er5OH4iK1qKu-KCoksH3Vi7yc6VVTMquzM0OTjhtR5Qap4dKZek1VT",
@@ -1818,38 +1979,123 @@
     ],
     "currency": [
       {
-        "why": "The bundle confers currency, never contacts. bob is in the merged account state with the same key hash: current. carol is there with ANOTHER key: not current. dave is in the bundle but not in the account state: not a contact at all.",
+        "why": "The bundle confers currency, never contacts. bob is in the merged account state with the same key hash and an ML-KEM key that hashes to his entry's kemHash: current. carol is there with ANOTHER identity key: not current. dave is in the bundle but not in the account state: not a contact at all.",
         "bundleContacts": [
           {
             "userId": "22222222-2222-4222-8222-222222222222",
             "keyHash": "df702414711b7aa6b32deba038ba8256be91977f26eb82bd6a2d6493ed0a2b95",
+            "kemHash": "c5e639d184698e85206db7a8b245713b869b8f1bc325970f50f6cd05a7492b89",
             "verifiedAt": 1763164801000
           },
           {
             "userId": "33333333-3333-4333-8333-333333333333",
             "keyHash": "0a40fc3059ff66f36178c36c76d25c60d6cd0d34ae1ee2e181879d053d2aa6b9",
+            "kemHash": "5b9f176db687c7274840756e3e1abfe29aa909da4411308dec121469f4d8cdd6",
             "verifiedAt": 1763164802000
           },
           {
             "userId": "44444444-4444-4444-8444-444444444444",
             "keyHash": "59902981428fb3f0139cead941a8882a94327f146d397c69fab8405f73698d0c",
+            "kemHash": "83af6ee6fd61633541f2f57554aa7980b2f044f2c83fc547bdc7b2ff2221da23",
             "verifiedAt": 1763164803000
           }
         ],
         "accountStateContacts": {
           "22222222-2222-4222-8222-222222222222": {
             "userId": "22222222-2222-4222-8222-222222222222",
-            "identityPub": "RsR6kb6UC2AJ7ChOxdgGDzP6X19IpnQ_nXRkzWMXaRM"
+            "identityPub": "RsR6kb6UC2AJ7ChOxdgGDzP6X19IpnQ_nXRkzWMXaRM",
+            "kemKey": "XFKhaKxSN_xG0WfPvAp2jzh2M4uHSjp1oCsVQ9dtifOj3-bIJ4QygGMtpRRaC-G098efXMSdTQQAD7Cw9SGZz0DE_SQmW8mn6RY-wTxowIRbNpZECOsK6mRG7laW7SrAfzNFipNuijqyziEQ1BydH3UxRVtmC4pnGAoR8tPLm-RkgoVReaXGi2TOXwQsBMACdTyGAyyEblUPqiKEdZKTt9wMn4Ub1tlc2JKewXXAESg666A11CtF1iyJzMY2zpvFRgQ6zKRcB5p-aLStWxKUNIB12dCJrwAWivxugsJdtci7fHo9ltPB6gMYfhZ3TvJdaxbEKoKTlHrG2Wqgaclsl6s3EreQ_tqX1NNlEUA_uMmoeIzDk0lFqMlzFjzB-Jx4egOpJPmYEYemZboAIzuDvdEXVMqSIcGHmxqXMiSr9NhsnaMbZyEdT_FH5OOoMmxbyExe4Oojd0pXw1l2FTK-ksUgHVthm7CS1QvOHHGVW6EdPfjOxIFAZ4YDqmai4pXNqemSthAlKotBZXtu5lpMKRJckbiFTIBBVdU_b6fEf-Z7NqKSp_ZHvNiOXShiVvAbZ7C2m3O2w0ppmza_Tesaiikz79dtqDdquItssBmntHHDmas3sdF-E3KLJtQ-MeRVpDdnO3qg78BLEri6N8UK4oZpbBsXt7quCqKpNbQi4TOBzoINQ9N5XUIfAnmGMZEwG7W6UpOkE4gJGmlVZ7JNC9VSwZasP7DIqEBu7rJOgto5v3aW82aiZBUGv5YQvzhru_wDlVeUQNPILJlCjYsQBrlnZstZ83TLv5apAHJreBfB7RtTkLNs0rhydhFaTpBMtrvGmWVIxzGd7lV4yoRLJxSAwghrVnMBAHezMvxqg9FGxgtjITM4QDq7oVse97RD_wJQnzRzP1yJxdcay6Vjk3M9hos1cgqofRyRbiGx0xSplMan5UgXtTCOJph9_oo54OfDBuGh2cUuh2dQkPmid-GaSCg_GGmHzxwMz6ai4iZN3jSFEbuvX-NbcESOBwQseyiiDdt4RXEIfKCWlMdFAhUe5jICLeI8FaGwlOyDBBIuBdmjn5x6bOl8DIAvH7hzrsbJ4AAYRRCV7BwpvzOb82B2fYvB78gDbdBefzStN9WOinM9NZiTySogIotRcVE7QFY6VmWGc2hFrGs241EdN5iIG8OlPNdE0WiyJwmYyLhbv3Uu30xUJ9Jb4YGQXNAw2cC-dghlW_NQFpujiFJ3aDukZkIIzEGks9EeARu47AuKG4w1g8i0PSdBUsOujmAjsOlb4EyQbRvCJ_y4DjiATyIC3aN0Rro3ThOO0MuVzKeeBpRVHUtXVuUxN3hPltxoyCWZxrKoA5k3qvVnSxdsQlwQWftGIBZxRRkilcyTJoGpTERdSvx6ctSZ35Ii1UyNw7gR3bAZOZWtY6a0WIRzj2NCs3xEqOtlWUVVnEKtWUfJ8hnJAUGiTzJrZ4dzskBFB_QXQdvCW_QHZzU_A0yiZxSLaUZ6S5i5s8mza2sJXsUx30sqk3MEAwuxJ9ZTfaG-fZ8hc99jZghwJXDI8cJGhyxhBaioZC8vcG-QjMkoXXc"
           },
           "33333333-3333-4333-8333-333333333333": {
             "userId": "33333333-3333-4333-8333-333333333333",
-            "identityPub": "Wd8NgIFBR0r_DaXgoiTIpzh-IrIoM2zfTGlAZUGc2FU"
+            "identityPub": "Wd8NgIFBR0r_DaXgoiTIpzh-IrIoM2zfTGlAZUGc2FU",
+            "kemKey": "eQXMs9eh28jFbQpfc3JvebOKw9VQztlIhtS2yEdLEsqWNeiZgUbFPrZ3gysHuSzNflFBKhKpv_EaDrDGIVY87OCcmdWrHAFAhobD0KO5j1FrGvNtksUFUPfCciIb8pqxbRATjhtFi-W2mCVfg1RdbUp5o9gD9lQEcxszvOhQQwUVHPFB1iyptKORKpqnqwuFHlywLUw0Z2MBaPJrHpWd4rYkk_EchaN1ocudgkaKfSasLrBeHYVQ9OuOrMAHTmUHb3ezV-UHrscb2nqdPUfIt8HPskHLswXB8JIUKGIpFQPAVuMM_Gppf_qxnEeTNAJ2B7oKlxmNwonNTbxrX0sRwHcxeTGUChCRzTdFLmBTUKjJ_jKpVMp9WCsz73F8PeqONqiNwKaWflwdFEyfHFBU3bdxwMRklVcV9JEdmYRwUmeYM0xJKTxIz-oTyxHKHqLPUFGYmAaUg4ky9PQKBgFj8wkERcyH2jVXThpKKpNcT7hkTZSwEOcoCemwNLQjIyVTS9Q22rUCE1QQQkOY9_FmzxQq2hqZzPSaALCtYpNI8YQGDux6b7ZaeLWaTbivWklEnXFDRwge3pKTe5TFecHGgnU1HJx1h3NYQRyHTeHJPZBm4uAhCWZUoWB3NTiDosVVotqvY9KRQsSnaKJf4Patwei-0kJb03Uti5eu5UkbRmU52ShG_UQsYQGNdgSKN5ZWvVURkhGdOqGJ6_odj9fJ8qdlZDM_AbHCKHM3kLte_vS_BBI1QeYiUSAYNpOepRsMeNaKbaAd4khsG2gHfuij-pOMXZQG1cjEEqUVlBFRw7qOJ9TEu7lJWpVLe7lcGDfEc7BNYQdT5JrAqRe3fJK6R8iqgleFcCYdaRAMrlwMIPk9GOyuZfbKUclEC5MpDcQELCimSiJ5k8RKKjwISTCbEXil6RDK6fQgKamcxgWTFLmeqDCb45pzcYqk_BS54-s8ZqVLX0EWo9cSNTCwNWGFEml7x0jPLomBuQdzZLFeaYVBu3qWX8YIkAd3hKtSZIIdpENtYMpH1TOCJnmG3RQkzZqyMro2XcQtreRUbEjDFPmrDmyk36i_a3df5KIHz2rGuPwYhVsw2Bmrl8eRdNG2gfhp2bk-b3w52zRIH4tbfIMRHWQ-UYMwhco8OeImtlxOoAKlWUiEHOhl80zPx-t2w_LNCSGGQ2GVOjoSGql8izgKEdeoCHMaOWObq1FLcBi_hXWmmHSeY5ZKhYhoHgCt_Xw1NGyjCUPHg-gz_yCAN-Cs8jBwhMdsmeGNaAmfcIsUNwN5lfDK44c9YtF2jCu-0ZwxabjNBCap5fl54PKSa-fKvAskoBoieQVq8Mt_6JazwCQyEsZHuexdqvYh8rc95ricW3wnPNARBdBXBaS75ECvQ9uvPpe_4XXD9LwO6uhg2zOsnLeGvMSaxGkd0jdHo4E11YPHAWFh5ty1pYl3ZaPGbxCjjOoW4mA6nUxekIE-8AOhkLfBw-hkUDVnmdZuMjQFsupQCIUcI_eFp3q4w1Vhn4RGCdeAERqvD9jD_bZmBPyPKzCtUbedHy3krrIbAHAtCLpuzlQHfbKB7t83zHw"
           }
         },
         "expect": {
           "current": [
             "22222222-2222-4222-8222-222222222222"
           ]
+        }
+      },
+      {
+        "why": "bob's bundle entry names another ML-KEM key (kemHash of eve's key) than the one the merged account state holds for him: link again, not current, never anchored to either key.",
+        "bundleContacts": [
+          {
+            "userId": "22222222-2222-4222-8222-222222222222",
+            "keyHash": "df702414711b7aa6b32deba038ba8256be91977f26eb82bd6a2d6493ed0a2b95",
+            "kemHash": "44d568a3242472d8681ad4089f770154bea7aaccf4f2c9b87f8350d388c7ca3f",
+            "verifiedAt": 1763164801000
+          }
+        ],
+        "accountStateContacts": {
+          "22222222-2222-4222-8222-222222222222": {
+            "userId": "22222222-2222-4222-8222-222222222222",
+            "identityPub": "RsR6kb6UC2AJ7ChOxdgGDzP6X19IpnQ_nXRkzWMXaRM",
+            "kemKey": "XFKhaKxSN_xG0WfPvAp2jzh2M4uHSjp1oCsVQ9dtifOj3-bIJ4QygGMtpRRaC-G098efXMSdTQQAD7Cw9SGZz0DE_SQmW8mn6RY-wTxowIRbNpZECOsK6mRG7laW7SrAfzNFipNuijqyziEQ1BydH3UxRVtmC4pnGAoR8tPLm-RkgoVReaXGi2TOXwQsBMACdTyGAyyEblUPqiKEdZKTt9wMn4Ub1tlc2JKewXXAESg666A11CtF1iyJzMY2zpvFRgQ6zKRcB5p-aLStWxKUNIB12dCJrwAWivxugsJdtci7fHo9ltPB6gMYfhZ3TvJdaxbEKoKTlHrG2Wqgaclsl6s3EreQ_tqX1NNlEUA_uMmoeIzDk0lFqMlzFjzB-Jx4egOpJPmYEYemZboAIzuDvdEXVMqSIcGHmxqXMiSr9NhsnaMbZyEdT_FH5OOoMmxbyExe4Oojd0pXw1l2FTK-ksUgHVthm7CS1QvOHHGVW6EdPfjOxIFAZ4YDqmai4pXNqemSthAlKotBZXtu5lpMKRJckbiFTIBBVdU_b6fEf-Z7NqKSp_ZHvNiOXShiVvAbZ7C2m3O2w0ppmza_Tesaiikz79dtqDdquItssBmntHHDmas3sdF-E3KLJtQ-MeRVpDdnO3qg78BLEri6N8UK4oZpbBsXt7quCqKpNbQi4TOBzoINQ9N5XUIfAnmGMZEwG7W6UpOkE4gJGmlVZ7JNC9VSwZasP7DIqEBu7rJOgto5v3aW82aiZBUGv5YQvzhru_wDlVeUQNPILJlCjYsQBrlnZstZ83TLv5apAHJreBfB7RtTkLNs0rhydhFaTpBMtrvGmWVIxzGd7lV4yoRLJxSAwghrVnMBAHezMvxqg9FGxgtjITM4QDq7oVse97RD_wJQnzRzP1yJxdcay6Vjk3M9hos1cgqofRyRbiGx0xSplMan5UgXtTCOJph9_oo54OfDBuGh2cUuh2dQkPmid-GaSCg_GGmHzxwMz6ai4iZN3jSFEbuvX-NbcESOBwQseyiiDdt4RXEIfKCWlMdFAhUe5jICLeI8FaGwlOyDBBIuBdmjn5x6bOl8DIAvH7hzrsbJ4AAYRRCV7BwpvzOb82B2fYvB78gDbdBefzStN9WOinM9NZiTySogIotRcVE7QFY6VmWGc2hFrGs241EdN5iIG8OlPNdE0WiyJwmYyLhbv3Uu30xUJ9Jb4YGQXNAw2cC-dghlW_NQFpujiFJ3aDukZkIIzEGks9EeARu47AuKG4w1g8i0PSdBUsOujmAjsOlb4EyQbRvCJ_y4DjiATyIC3aN0Rro3ThOO0MuVzKeeBpRVHUtXVuUxN3hPltxoyCWZxrKoA5k3qvVnSxdsQlwQWftGIBZxRRkilcyTJoGpTERdSvx6ctSZ35Ii1UyNw7gR3bAZOZWtY6a0WIRzj2NCs3xEqOtlWUVVnEKtWUfJ8hnJAUGiTzJrZ4dzskBFB_QXQdvCW_QHZzU_A0yiZxSLaUZ6S5i5s8mza2sJXsUx30sqk3MEAwuxJ9ZTfaG-fZ8hc99jZghwJXDI8cJGhyxhBaioZC8vcG-QjMkoXXc"
+          }
+        },
+        "expect": {
+          "current": []
+        }
+      },
+      {
+        "why": "the merged account state holds bob's full ML-KEM key but his bundle entry names no kemHash: link again, not current (never anchored to a key the bundle did not name).",
+        "bundleContacts": [
+          {
+            "userId": "22222222-2222-4222-8222-222222222222",
+            "keyHash": "df702414711b7aa6b32deba038ba8256be91977f26eb82bd6a2d6493ed0a2b95",
+            "verifiedAt": 1763164801000
+          }
+        ],
+        "accountStateContacts": {
+          "22222222-2222-4222-8222-222222222222": {
+            "userId": "22222222-2222-4222-8222-222222222222",
+            "identityPub": "RsR6kb6UC2AJ7ChOxdgGDzP6X19IpnQ_nXRkzWMXaRM",
+            "kemKey": "XFKhaKxSN_xG0WfPvAp2jzh2M4uHSjp1oCsVQ9dtifOj3-bIJ4QygGMtpRRaC-G098efXMSdTQQAD7Cw9SGZz0DE_SQmW8mn6RY-wTxowIRbNpZECOsK6mRG7laW7SrAfzNFipNuijqyziEQ1BydH3UxRVtmC4pnGAoR8tPLm-RkgoVReaXGi2TOXwQsBMACdTyGAyyEblUPqiKEdZKTt9wMn4Ub1tlc2JKewXXAESg666A11CtF1iyJzMY2zpvFRgQ6zKRcB5p-aLStWxKUNIB12dCJrwAWivxugsJdtci7fHo9ltPB6gMYfhZ3TvJdaxbEKoKTlHrG2Wqgaclsl6s3EreQ_tqX1NNlEUA_uMmoeIzDk0lFqMlzFjzB-Jx4egOpJPmYEYemZboAIzuDvdEXVMqSIcGHmxqXMiSr9NhsnaMbZyEdT_FH5OOoMmxbyExe4Oojd0pXw1l2FTK-ksUgHVthm7CS1QvOHHGVW6EdPfjOxIFAZ4YDqmai4pXNqemSthAlKotBZXtu5lpMKRJckbiFTIBBVdU_b6fEf-Z7NqKSp_ZHvNiOXShiVvAbZ7C2m3O2w0ppmza_Tesaiikz79dtqDdquItssBmntHHDmas3sdF-E3KLJtQ-MeRVpDdnO3qg78BLEri6N8UK4oZpbBsXt7quCqKpNbQi4TOBzoINQ9N5XUIfAnmGMZEwG7W6UpOkE4gJGmlVZ7JNC9VSwZasP7DIqEBu7rJOgto5v3aW82aiZBUGv5YQvzhru_wDlVeUQNPILJlCjYsQBrlnZstZ83TLv5apAHJreBfB7RtTkLNs0rhydhFaTpBMtrvGmWVIxzGd7lV4yoRLJxSAwghrVnMBAHezMvxqg9FGxgtjITM4QDq7oVse97RD_wJQnzRzP1yJxdcay6Vjk3M9hos1cgqofRyRbiGx0xSplMan5UgXtTCOJph9_oo54OfDBuGh2cUuh2dQkPmid-GaSCg_GGmHzxwMz6ai4iZN3jSFEbuvX-NbcESOBwQseyiiDdt4RXEIfKCWlMdFAhUe5jICLeI8FaGwlOyDBBIuBdmjn5x6bOl8DIAvH7hzrsbJ4AAYRRCV7BwpvzOb82B2fYvB78gDbdBefzStN9WOinM9NZiTySogIotRcVE7QFY6VmWGc2hFrGs241EdN5iIG8OlPNdE0WiyJwmYyLhbv3Uu30xUJ9Jb4YGQXNAw2cC-dghlW_NQFpujiFJ3aDukZkIIzEGks9EeARu47AuKG4w1g8i0PSdBUsOujmAjsOlb4EyQbRvCJ_y4DjiATyIC3aN0Rro3ThOO0MuVzKeeBpRVHUtXVuUxN3hPltxoyCWZxrKoA5k3qvVnSxdsQlwQWftGIBZxRRkilcyTJoGpTERdSvx6ctSZ35Ii1UyNw7gR3bAZOZWtY6a0WIRzj2NCs3xEqOtlWUVVnEKtWUfJ8hnJAUGiTzJrZ4dzskBFB_QXQdvCW_QHZzU_A0yiZxSLaUZ6S5i5s8mza2sJXsUx30sqk3MEAwuxJ9ZTfaG-fZ8hc99jZghwJXDI8cJGhyxhBaioZC8vcG-QjMkoXXc"
+          }
+        },
+        "expect": {
+          "current": []
+        }
+      },
+      {
+        "why": "bob's account-state record was pinned before keys were bound (no kemKey): link again, not current, whatever the bundle names.",
+        "bundleContacts": [
+          {
+            "userId": "22222222-2222-4222-8222-222222222222",
+            "keyHash": "df702414711b7aa6b32deba038ba8256be91977f26eb82bd6a2d6493ed0a2b95",
+            "kemHash": "c5e639d184698e85206db7a8b245713b869b8f1bc325970f50f6cd05a7492b89",
+            "verifiedAt": 1763164801000
+          }
+        ],
+        "accountStateContacts": {
+          "22222222-2222-4222-8222-222222222222": {
+            "userId": "22222222-2222-4222-8222-222222222222",
+            "identityPub": "RsR6kb6UC2AJ7ChOxdgGDzP6X19IpnQ_nXRkzWMXaRM"
+          }
+        },
+        "expect": {
+          "current": []
+        }
+      },
+      {
+        "why": "the same with no kemHash in the bundle either: link again, not current.",
+        "bundleContacts": [
+          {
+            "userId": "22222222-2222-4222-8222-222222222222",
+            "keyHash": "df702414711b7aa6b32deba038ba8256be91977f26eb82bd6a2d6493ed0a2b95",
+            "verifiedAt": 1763164801000
+          }
+        ],
+        "accountStateContacts": {
+          "22222222-2222-4222-8222-222222222222": {
+            "userId": "22222222-2222-4222-8222-222222222222",
+            "identityPub": "RsR6kb6UC2AJ7ChOxdgGDzP6X19IpnQ_nXRkzWMXaRM"
+          }
+        },
+        "expect": {
+          "current": []
         }
       }
     ]

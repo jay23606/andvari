@@ -376,7 +376,9 @@ class EngineInviteTest {
         a.vault!!.store.update { doc ->
             doc.copy(contacts = doc.contacts + (carol to io.silencelen.andvari.core.client.state.ContactRecord(
                 carol, key, io.silencelen.andvari.core.trust.TrustGrammar.encodeName("Carol")!!, verifiedAt = w.server.instance.now, compared = false,
-                madeOn = "44444444-4444-4444-8444-444444444444")))
+                madeOn = "44444444-4444-4444-8444-444444444444",
+                kemKey = io.silencelen.andvari.core.crypto.Bytes.toB64(io.silencelen.andvari.core.trust.GenesisFieldsRig.ekOfSeed(crypto, ByteArray(32) { 5 })),
+                pqSig = io.silencelen.andvari.core.client.state.ContactRecord.PQ_SIG_NONE)))
         }
         a.publish()
         val asked = assertIs<io.silencelen.andvari.core.app.AccountPrompt.NewPerson>(a.snapshot.account!!.prompts.single())

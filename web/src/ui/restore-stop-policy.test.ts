@@ -65,7 +65,7 @@ describe("a policy that forbids copies, read at a start where only the copy hold
     const open = await waitingCopy(control);
     const before = control.writes.length;
     const notice = await policyForbidsCopies(open);
-    expect({ writes: control.writes.slice(before), notice }).toEqual({ writes: [`push:${open.account.personalVaultId}`], notice: { server: "srv", unsent: 0, unsure: 0 } });
+    expect({ writes: control.writes.slice(before), notice }).toEqual({ writes: [`push:${open.account.personalVaultId}`], notice: { server: "srv", unsent: 0, unsure: 0, held: 0, parked: 0 } });
     // The store's own connection closes (a deletion asked meanwhile then completes): the copy is gone.
     open.store.close();
     await vi.waitFor(async () => expect((await readWaiting(ALICE)).kind).toBe("none"), { timeout: 10_000, interval: 50 });

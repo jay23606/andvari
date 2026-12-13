@@ -226,7 +226,7 @@ class ExportVaultCountsTest {
         val v = assertNotNull(b.ports.exportView())
         assertEquals(mapOf(personal to 1, team to 1), v.lines(), "the source's items")
         assertEquals(2, v.count)
-        val rows = assertNotNull(b.ports.csvFile(true)).bytes.decodeToString().lines().filter { it.isNotBlank() }
+        val rows = assertNotNull(b.ports.csvFile(true, true)).bytes.decodeToString().lines().filter { it.isNotBlank() }
         assertEquals(3, rows.size, "heading, Bank, Wiki")
         assertTrue(rows.none { it.contains("Draft") || it.contains("Mail") || it.contains("kept") || it.contains("refused") })
         b.ports.setExportVault(team, included = false)

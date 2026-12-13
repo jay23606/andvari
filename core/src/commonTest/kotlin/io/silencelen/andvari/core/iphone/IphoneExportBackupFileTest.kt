@@ -64,7 +64,7 @@ class IphoneExportBackupFileTest {
                 view = null
             }
 
-            override fun csvFile(acknowledged: Boolean): ExportFile? {
+            override fun csvFile(acknowledged: Boolean, plaintextAcknowledged: Boolean): ExportFile? {
                 otherCalls++
                 return null
             }

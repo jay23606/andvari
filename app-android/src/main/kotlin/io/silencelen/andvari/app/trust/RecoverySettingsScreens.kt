@@ -1,6 +1,11 @@
 package io.silencelen.andvari.app.trust
 
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -184,8 +189,9 @@ private fun OperatorRecoveryWarningView(model: TrustModel, s: AppSnapshot, warni
     for (line in takeoverLines(warning.takeoverTitle)) Say(line, color = MaterialTheme.colorScheme.error)
     Say(warning.title, style = MaterialTheme.typography.titleSmall)
     for (p in warning.paragraphs) Say(p)
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(checked = understood, onCheckedChange = { understood = it })
+    // The row is the one tick, the box drawn inside it, so "I understand" is read with it as one stop.
+    Row(Modifier.fillMaxWidth().toggleable(value = understood, role = Role.Checkbox, onValueChange = { understood = it }), verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked = understood, onCheckedChange = null, modifier = Modifier.minimumInteractiveComponentSize())
         Say(warning.understand)
     }
     MasterPasswordField(s, password) { password = it }

@@ -5,6 +5,7 @@ import { openKey } from "../crypto/envelope";
 import { AccountKem, IdentityF3 } from "../crypto/identityf3";
 import { allZero } from "../crypto/keyfloor";
 import { boxKeypairFromSeed, type KeyPairBytes, sha256Sync, signKeypairFromSeed } from "../crypto/provider";
+import type { MlKemKeyPair } from "../crypto/mlkem";
 import { CryptoError } from "../crypto/sodium";
 import { type VerifiedGenesis, personalWrapInForce, verifyGenesis } from "../crypto/trust/genesis";
 import { fromB64Canonical, fromB64Exact } from "../crypto/trust/grammar";
@@ -30,6 +31,12 @@ export interface OpenedAccount {
   readonly personalVk: Uint8Array | null;
   /** The account ID: F3's short form over the seed-derived identity and ML-KEM keys. Public, readable after the wipe. */
   readonly accountId: string;
+  /**
+   * The account's ML-KEM-768 pair from its identity seed (spec 01 §5.6), kept from the unlock to open hybrid-sealed
+   * grants. Every opening sets it; the decapsulation key lives in memory only and {@link wipeOpened} zero-fills it.
+   * Optional in the type only for an account built without an opening (no grant opens with it).
+   */
+  readonly kem?: MlKemKeyPair;
 }
 
 export type AccountOpenResult = { readonly kind: "opened"; readonly account: OpenedAccount } | { readonly kind: "identity_fault"; readonly reason: string };
@@ -77,6 +84,7 @@ export function wipeOpened(a: OpenedAccount): void {
   a.identity.privateKey.fill(0);
   a.signing.privateKey.fill(0);
   a.personalVk?.fill(0);
+  if (a.kem) a.kem.privateKey.fill(0);
 }
 
 /** Opens [keys] with [uvk] (taken: wiped on every refusal, owned by the result on success). */
@@ -104,12 +112,13 @@ export async function openAccount(userId: string, uvk: Uint8Array, keys: Account
   }
   let identity: KeyPairBytes | null = null;
   let signing: KeyPairBytes | null = null;
-  let ek: Uint8Array;
+  let kem: MlKemKeyPair;
   try {
     identity = boxKeypairFromSeed(seed);
     signing = signKeypairFromSeed(seed);
-    // Spec 01 §5.6: the account's ML-KEM key comes from the opened seed on every path, before the genesis check.
-    ek = await accountEkOfSeed(seed);
+    // Spec 01 §5.6: the account's ML-KEM pair comes from the opened seed on every path, before the genesis check. The
+    // pair is kept: the decapsulation key opens hybrid-sealed grants for this session, in memory only.
+    kem = await AccountKem.fromIdentitySeed(seed);
   } catch (e) {
     uvk.fill(0);
     identity?.privateKey.fill(0);
@@ -118,7 +127,18 @@ export async function openAccount(userId: string, uvk: Uint8Array, keys: Account
   } finally {
     seed.fill(0);
   }
-  return checkOpened(userId, uvk, identity, signing, ek, servedIdentityPub, genesisB64, wrap, pinnedInstanceId, known);
+  let r: AccountOpenResult;
+  try {
+    r = await checkOpened(userId, uvk, identity, signing, kem.publicKey, servedIdentityPub, genesisB64, wrap, pinnedInstanceId, known);
+  } catch (e) {
+    kem.privateKey.fill(0);
+    throw e;
+  }
+  if (r.kind !== "opened") {
+    kem.privateKey.fill(0);
+    return r;
+  }
+  return { kind: "opened", account: { ...r.account, kem } };
 }
 
 /** The checks after the seed is open (graded by accountopen.test.ts on accountgenesis.json). */

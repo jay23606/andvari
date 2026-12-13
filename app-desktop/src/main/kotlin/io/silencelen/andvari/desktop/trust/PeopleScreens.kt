@@ -91,6 +91,10 @@ internal fun PromptView(model: TrustModel, s: AppSnapshot, p: AccountPrompt, ope
     Gap(6)
     when (p) {
         is AccountPrompt.IncomingVault -> {
+            // A sender whose codes were not compared here: the line that says so, then Compare codes first and Accept second.
+            // The comparison stands on the Sharing page with the people, as for a key change.
+            incomingUncomparedLine(p)?.let { Say(it) }
+            if (!p.compared) Second(UiText.of(CopyKey.COMPARE_CODES), enabled = !s.busy) { model.run({ contacts.openCompareForIncoming(p) }) { if (it.done) openSharing() } }
             Second(UiText.of(CopyKey.INCOMING_ACCEPT), enabled = !s.busy) { model.run({ vaults.acceptIncoming(p) }) }
             Quieter(UiText.of(CopyKey.INCOMING_DECLINE), enabled = !s.busy) { model.run({ vaults.declineIncoming(p) }) }
         }
@@ -199,7 +203,9 @@ internal fun PeopleSection(model: TrustModel, s: AppSnapshot, account: AccountSn
     for (c in screen.contacts) {
         // A person is a row with their letter, as a vault and an item are.
         LetterHead(c.label, contactLine(c))
-        if (!c.currentHere) Second(UiText.of(CopyKey.CONFIRM_ON_THIS_DEVICE), enabled = !s.busy) { model.run({ contacts.confirmOnThisDevice(c) }) }
+        contactChip(c)?.let { Quiet(it) }
+        contactDetail(c)?.let { Quiet(it) }
+        if (offersConfirm(c)) Second(UiText.of(CopyKey.CONFIRM_ON_THIS_DEVICE), enabled = !s.busy) { model.run({ contacts.confirmOnThisDevice(c) }) }
         if (offersCompare(c)) Second(UiText.of(CopyKey.COMPARE_CODES), enabled = !s.busy) { model.run({ contacts.openCompare(c) }) }
         Quieter(UiText.ph(Placeholder.CONTACT_REMOVE), enabled = !s.busy) { model.run({ contacts.removeContact(c) }) }
     }
@@ -253,3 +259,23 @@ internal fun CompareView(model: TrustModel, s: AppSnapshot, c: CompareScreen) {
     Quieter(UiText.ph(Placeholder.CLOSE), enabled = !s.busy) { model.act { contacts.closeCompare() } }
     HorizontalDivider()
 }
+
+/** Beside a contact no tap can make current here: how they stand (approved chip); null for any other contact. */
+internal fun contactChip(c: ContactRow): UiText? = when (c.use) {
+    io.silencelen.andvari.core.client.link.ContactUse.NEEDS_NEWER -> UiText.Plain(io.silencelen.andvari.core.client.link.ContactWords.NEEDS_NEWER)
+    io.silencelen.andvari.core.client.link.ContactUse.LINK_AGAIN -> UiText.Plain(io.silencelen.andvari.core.client.link.ContactWords.LINK_AGAIN)
+    else -> null
+}
+
+/** Under such a contact: what it means and what to do (approved detail); null for any other contact. */
+internal fun contactDetail(c: ContactRow): UiText? = when (c.use) {
+    io.silencelen.andvari.core.client.link.ContactUse.NEEDS_NEWER -> UiText.Plain(io.silencelen.andvari.core.client.link.ContactWords.NEEDS_NEWER_DETAIL)
+    io.silencelen.andvari.core.client.link.ContactUse.LINK_AGAIN ->
+        UiText.Plain(io.silencelen.andvari.core.client.link.ContactWords.LINK_AGAIN_DETAIL.replace("{0}", c.label))
+    else -> null
+}
+
+/** "confirm on this device" only where a tap can make the contact current: never for one this build can't check, or one to connect again. */
+internal fun offersConfirm(c: ContactRow): Boolean =
+    !c.currentHere && c.use != io.silencelen.andvari.core.client.link.ContactUse.NEEDS_NEWER &&
+        c.use != io.silencelen.andvari.core.client.link.ContactUse.LINK_AGAIN

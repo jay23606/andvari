@@ -166,13 +166,16 @@ data class DeviceLinkCreateRequest(val linkId: String, val expiresAt: Long)
 
 /**
  * N's claim (spec 03 §16.4): the body of `POST /device-links/{linkId}/claim`, and `claim` in E's view.
- * [nPub] `b64_32` (ephemeral X25519), [name] the `name` type, [platform] a [WirePlatform] value,
+ * [nPub] `b64_32` (ephemeral X25519), [nKem] the ephemeral ML-KEM-768 key (1,184 bytes, 1,579
+ * unpadded base64url chars), [name] the `name` type, [platform] a [WirePlatform] value,
  * [commitN] `hex64`, [mac] `b64_32`. E verifies [mac] under its `macKey` and fixes the claim when it
  * draws `nonceE` (design §8.2 step 3).
  */
 @Serializable
 data class DeviceLinkClaim(
     val nPub: String,
+    /** null (absent or JSON null) only in a claim the server stored before its update; the existing device ends such a link. */
+    val nKem: String? = null,
     val name: String,
     val platform: String,
     val commitN: String,
@@ -208,7 +211,7 @@ data class DeviceLinkPollRequest(val proof: String)
 data class DeviceLinkPollResponse(
     val state: String,
     val nonceE: String? = null,
-    /** `sealed` to nPub */
+    /** the hybrid seal to nPub and nKem, at most 2,851 chars */
     val outer: String? = null,
     /** `b64_32` */
     val approveMac: String? = null,
@@ -221,7 +224,7 @@ data class DeviceLinkRevealRequest(val nonceN: String, val proof: String)
 /** `POST /device-links/{linkId}/approve` (spec 03 §16.6). */
 @Serializable
 data class DeviceLinkApproveRequest(
-    /** `sealed` ≤ 1,400 chars: `crypto_box_seal(nPub, DeviceLinkOuter)` */
+    /** at most 2,851 chars: the hybrid seal (id 0x02, purpose `device-link-outer`) of DeviceLinkOuter to nPub and nKem */
     val outer: String,
     /** `envelope`: the bundle under the UVK-derived bundle key */
     val inner: String,

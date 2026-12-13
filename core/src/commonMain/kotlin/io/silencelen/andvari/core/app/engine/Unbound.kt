@@ -72,6 +72,7 @@ internal class Unbound(private val app: EngineAppApi) : ContactsApi, LinksApi, S
     override fun reviewPeople(screen: io.silencelen.andvari.core.app.ContactsScreen) {}
     override suspend fun openCompare(contact: ContactRow): PlainResult = no()
     override suspend fun openCompareForNewKey(prompt: AccountPrompt.KeyChanged): PlainResult = no()
+    override suspend fun openCompareForIncoming(prompt: AccountPrompt.IncomingVault): PlainResult = no()
     override fun closeCompare() {}
     override suspend fun submitComparison(screen: CompareScreen.Ready, digits: String): ComparisonResult = no()
 
@@ -225,4 +226,6 @@ internal object UnboundOperator : OperatorApi {
     override suspend fun moveInstance(origin: String, password: String): OperatorResult = no()
     override suspend fun changeRecoveryKey(recoveryFingerprint: String, rotationStatement: String?, password: String): OperatorResult = no()
     override suspend fun removeRecoveryKey(password: String): OperatorResult = no()
+    override suspend fun makeAcceptance(ownedSharedVaults: Long): io.silencelen.andvari.core.app.OperatorAcceptance =
+        io.silencelen.andvari.core.app.OperatorAcceptance.NotMade(io.silencelen.andvari.core.app.OperatorAcceptRefusal.STALE)
 }

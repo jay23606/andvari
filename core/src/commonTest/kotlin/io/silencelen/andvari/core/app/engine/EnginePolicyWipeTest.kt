@@ -804,8 +804,8 @@ class EnginePolicyWipeTest {
         assertTrue(e.cacheName() in e.files.deleted)
     }
 
-    /** Sequence 8. Changes parked with a held vault are not sent and count as not sent; the wipe removes them. */
-    @Test fun changesParkedWithAHeldVaultAreCountedAsNotSent() = runBlocking<Unit> {
+    /** Sequence 8. Changes parked with a held vault are not sent, stay with the held copy and are not counted as not sent. */
+    @Test fun changesParkedWithAHeldVaultAreNotSentAndStayWithIt() = runBlocking<Unit> {
         val e = env()
         e.waiting(1)
         val parked = (1..3).map { Mutation("held-change-$it", "put", "held-item-$it", "held-vault", 1L) }
@@ -815,7 +815,8 @@ class EnginePolicyWipeTest {
         e.runEnds()
         assertEquals(1, e.server.taken.size)
         assertFalse(e.server.taken.any { it.startsWith("held-change") }, "parked changes are not sent")
-        assertEquals(3, assertNotNull(e.app.snapshot.policyWipe).notSent)
+        assertEquals(0, assertNotNull(e.app.snapshot.policyWipe).notSent)
+        assertEquals(3, parkedCountOf(assertNotNull(e.app.snapshot.policyWipe)))
     }
 
     /**

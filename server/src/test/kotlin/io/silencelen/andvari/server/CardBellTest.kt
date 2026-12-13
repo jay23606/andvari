@@ -50,13 +50,14 @@ class CardBellTest {
 
         suspend fun putCard(
             signer: Me, origin: String = s.config.canonicalOrigin, name: String = setup.name, kind: String = s.config.instanceKind,
-            operator: Me = op, recoveryFp: String = fp, seq: Long = cardFrames.size.toLong(),
+            operator: Me = op, recoveryFp: String = fp, seq: Long = cardFrames.size.toLong(), accept: String? = null,
         ): Int {
             val frame = signer.identity.frame(
                 4, TestKit.cardStatement(setup.instanceId, seq, sha256Hex(cardFrames.last()), origin, name, kind, operator.userId, operator.identity.edPub, recoveryFp, 1_800_000_000_000 + seq),
             )
             s.limiter.clear()
-            val r = client.call(HttpMethod.Put, "/api/v1/instance/card", """{"card":"${Bytes.toB64(frame)}","currentAuthKey":"${signer.authKey}"}""", signer.token)
+            val acceptPart = if (accept == null) "" else ""","accept":"$accept""""
+            val r = client.call(HttpMethod.Put, "/api/v1/instance/card", """{"card":"${Bytes.toB64(frame)}","currentAuthKey":"${signer.authKey}"$acceptPart}""", signer.token)
             if (r.status.value == 200) cardFrames += frame
             return r.status.value
         }
@@ -86,7 +87,8 @@ class CardBellTest {
             assertEquals(200, putCard(op, origin = "https://vault.example.org", kind = "public", recoveryFp = nextFp))
         }
         changeRings("a handover") {
-            assertEquals(200, putCard(op, origin = "https://vault.example.org", kind = "public", operator = next, recoveryFp = nextFp))
+            val accept = TestKit.acceptance(s, next.identity, next.userId, cardFrames.size.toLong(), sha256Hex(cardFrames.last()))
+            assertEquals(200, putCard(op, origin = "https://vault.example.org", kind = "public", operator = next, recoveryFp = nextFp, accept = accept))
         }
         assertEquals("operator", s.db.read { c -> c.queryOne("SELECT role FROM users WHERE userId=?", next.userId) { it.getString(1) } })
         // The bell named nothing: what changed is read from the chain itself, which now ends at the handover.

@@ -278,11 +278,19 @@ object Quotas {
             vaultId,
         ) { it.getString(1) }
 
-    /** Item ciphertext plus attachment bytes in the vaults [ownerId] owns. */
+    /**
+     * What the account's storage limit counts (spec 03 section 14.4): live item ciphertext, every kept version (of live items
+     * and of items in the trash) and attachment bytes, in the vaults [ownerId] owns.
+     */
     fun ownedBytes(c: Connection, ownerId: String): Long =
         (c.queryOne(
             """SELECT COALESCE(SUM(i.blobSize),0) FROM items i JOIN grants g ON g.vaultId=i.vaultId
                WHERE g.userId=? AND g.role='owner' AND (g.revokedAt IS NULL OR g.revokedReason='vault_delete') AND i.deleted=0""",
+            ownerId,
+        ) { it.getLong(1) } ?: 0L) + (c.queryOne(
+            """SELECT COALESCE(SUM(s.size),0) FROM item_version_sizes s JOIN grants g ON g.vaultId=s.vaultId
+               JOIN item_versions v ON v.itemId=s.itemId AND v.rev=s.rev
+               WHERE g.userId=? AND g.role='owner' AND (g.revokedAt IS NULL OR g.revokedReason='vault_delete')""",
             ownerId,
         ) { it.getLong(1) } ?: 0L) + (c.queryOne(
             """SELECT COALESCE(SUM(a.size),0) FROM attachments a JOIN grants g ON g.vaultId=a.vaultId
@@ -310,9 +318,13 @@ object Quotas {
     fun openLinks(c: Connection, creatorId: String, nowMs: Long): Long =
         c.count("SELECT COUNT(*) FROM links WHERE creatorUserId=? AND state='open' AND expiresAt>?", creatorId, nowMs)
 
-    /** Bytes stored in one vault (items and attachments), for an ownership transfer's quota check. */
+    /** Bytes stored in one vault (live items, kept versions and attachments), for an ownership transfer's quota check. */
     fun vaultBytes(c: Connection, vaultId: String): Long =
         (c.queryOne("SELECT COALESCE(SUM(blobSize),0) FROM items WHERE vaultId=? AND deleted=0", vaultId) { it.getLong(1) } ?: 0L) +
+            (c.queryOne(
+                "SELECT COALESCE(SUM(s.size),0) FROM item_version_sizes s JOIN item_versions v ON v.itemId=s.itemId AND v.rev=s.rev WHERE s.vaultId=?",
+                vaultId,
+            ) { it.getLong(1) } ?: 0L) +
             (c.queryOne("SELECT COALESCE(SUM(size),0) FROM attachments WHERE vaultId=?", vaultId) { it.getLong(1) } ?: 0L)
 
     fun vaultItems(c: Connection, vaultId: String): Long = c.count("SELECT COUNT(*) FROM items WHERE vaultId=? AND deleted=0", vaultId)

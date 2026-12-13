@@ -100,7 +100,7 @@ class KeptCopyClosedWhileAskedTest {
     fun aGrantThatDoesNotOpenLeavesTheKeptCopyOpen() {
         val b = addedAgain(afterAdd = { s ->
             val g = logServer.grants.getValue(s.vaultId to rig.userId)
-            logServer.grants[s.vaultId to rig.userId] = g.copy(signedGrant = Bytes.toB64(ByteArray(96) { 1 }))
+            logServer.grants[s.vaultId to rig.userId] = g.copy(signedGrant = Bytes.toB64(ByteArray(96) { 2 }))
         })
         assertEquals(Adoption.Refused(b.v, AdoptionRefusal.GRANT_REFUSED), b.verdict())
         b.assertOrdinary("grant refused")

@@ -250,7 +250,7 @@ internal fun SignOutQuestion(model: TrustModel, kept: MasterPasswordPrompt?, s: 
     LaunchedEffect(s) { ask.reread() }
     if (ask.unopenable) return UnopenableCopyQuestion(ask, model, kept, s)
     if (ask.second) return SecondConfirmation(ask, s, close)
-    val unsent = ask.line != null || ask.said != null
+    val unsent = ask.line != null || ask.heldLine != null || ask.said != null
     val restoring = unfinishedRestore(model)
     // A copy stopped at a jump of the server's change counter: the question asks about a backup file first.
     val restored = ask.restoredLine != null

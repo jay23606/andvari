@@ -8,6 +8,7 @@ import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
 import io.silencelen.andvari.core.client.pin.FirstPin
 import io.silencelen.andvari.core.client.pin.InstanceTrust
+import io.silencelen.andvari.core.client.pin.PinState
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.model.wire.InstanceCardPut
@@ -63,6 +64,9 @@ class SetupResume(
     /** What the served instance and this device's kept offer say; a [SetupDue] when there is nothing to sign from. */
     private suspend fun values(): Any {
         if (session.role != "operator") return SetupDue.No
+        // This device already holds a pin record for the origin (in force, forked or damaged): there is no card 0 to sign
+        // here, whatever the served instance or a kept offer says, so the prompt is not due.
+        if (trust.pinState(origin) != PinState.None) return SetupDue.No
         val served = (client.call(WireRoute.INSTANCE, decode = { WireJson.json.decodeFromString(InstanceResponse.serializer(), it) }) as? WireResult.Ok)?.value
             ?: return SetupDue.Unreachable
         if (served.cards.isNotEmpty()) return StoredCard0(served.cards.first())
@@ -95,6 +99,12 @@ class SetupResume(
     suspend fun finish(password: CharArray): Reauthed<String> {
         // Only the operator's session has a setup to finish; known here, with nothing sent.
         if (session.role != "operator") {
+            password.fill('\u0000')
+            return Reauthed.Refused(SETUP_DONE)
+        }
+        // A device that already pins a card for this origin (in force, forked or damaged) never signs a new card 0: it
+        // refuses here, before the password proof or anything else leaves the device, and changes no pin.
+        if (trust.pinState(origin) != PinState.None) {
             password.fill('\u0000')
             return Reauthed.Refused(SETUP_DONE)
         }

@@ -283,6 +283,16 @@ class FakeContact internal constructor(
     /** They answered or made a link under another key than the pinned one. */
     var keyChangeWaiting: Boolean = false
 
+    /**
+     * As the engine's link-again contact: this device can no longer confirm their keys (the record holds no ML-KEM key,
+     * or another than the one this device marked). Never current here, never in a prompt or the one-tap list, and no tap
+     * makes them current: only a new connect link would.
+     */
+    var linkAgain: Boolean = false
+
+    /** As the engine's needs-newer contact: their record names something this build can't check yet. Never current here, never prompted, no tap makes them current. */
+    var needsNewer: Boolean = false
+
     /** Vaults attached to the link they answered, waiting for the codes. */
     val waitingShares: MutableList<FakeShare> = ArrayList()
 }

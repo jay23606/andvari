@@ -112,6 +112,15 @@ class ItemEngine(
     private val answerPassed: (SyncResponse) -> Unit = {},
     /** What this engine does when a pull shows that the server was restored from a backup ([AfterRestore]). */
     private val afterRestore: AfterRestore = AfterRestore.STOP,
+    /**
+     * The held copies, by vault, whose key an opening takes back from their own rows: every one where the cache's holding
+     * area is a store of held copies kept apart from the account's copy (a server's rule that forbids the copy removed it,
+     * and the held copies stayed), and one made from a withheld vault that a copy at rest took back from that store. Null:
+     * none. [hydrate] hands the keys each such held copy's vault row and grant as stored, still wrapped, read only, beside
+     * the cache's own rows: an opening takes its key back as it does an open vault's, through the log engine's own rules.
+     * Nothing else reads them, and no key is kept for it.
+     */
+    private val reopensHeld: ((vaultId: String) -> Boolean)? = null,
 ) {
     /**
      * The working set keeps every item closed ([ItemClosed]): [items] and [item] give closed forms, and the whole
@@ -519,7 +528,10 @@ class ItemEngine(
         hydrated = true
         // Under a stopped origin the cache is read and never changed: ask before the first row is touched.
         val readOnly = halted
-        keys.reopen(store.vaults(), store.grants())
+        // The held copies kept apart ([reopensHeld]): their rows and grants as stored, after the cache's own (a vault the
+        // cache keeps in place is never among them).
+        val held = reopensHeld?.let { r -> store.heldVaults().filter { r(it.vault.vaultId) } }.orEmpty()
+        keys.reopen(store.vaults() + held.map { it.vault }, store.grants() + held.mapNotNull { it.grant })
         if (readOnly) {
             if (stoppedAtJump) log.warn(EVENT_STOPPED_AT_JUMP, "this copy stopped at a jump of the server's change counter: reading the cache only")
             else log.warn(EVENT_HALTED, "the origin's pin is not in force: reading the cache only")
@@ -895,10 +907,24 @@ class ItemEngine(
                 for (h in store.heldVaults()) {
                     val id = h.vault.vaultId
                     if (keys.departure(id) != null || keys.access(id) == null || store.vault(id) == null) continue
+                    // A record already put back, kept only for changes of items the server deleted (never sent): the vault
+                    // is live, and nothing of the record is taken back again or said again.
+                    if (store.parkedOnly(id)) continue
                     // What the server served since the copy was held rules (spec 02 §10.6). The rows of the vault this
                     // device holds unread (served while its key was not offered) are opened now, as the loop above opens
                     // a row it can read; a row that does not open stays as it is.
                     val deleted = store.heldDeleted(id)
+                    // What is left of a copy already put back: only changes of items the server deleted, which are never
+                    // sent. They stay parked and counted with it until its own day ends them. Such a record carried
+                    // without its mark (to the held store and back, or into a new composition) is marked again here.
+                    // A parked deletion of an item the server serves deleted (plainly or for good) already happened,
+                    // whoever made it: nothing of it is lost, so it is dropped, never kept. Any other parked change of
+                    // such an item stays.
+                    val stays = h.parked.filter { it.itemId in deleted && it.op != MutationOp.DELETE }
+                    if (h.items.isEmpty() && stays.isNotEmpty() && stays.size == h.parked.size) {
+                        store.markParkedOnly(id)
+                        continue
+                    }
                     for (w in store.envelopes()) {
                         if (w.vaultId != id || w.deleted || w.blob == null || store.getItem(w.itemId) != null) continue
                         if (!admitHome(w, applies = true)) continue
@@ -908,11 +934,16 @@ class ItemEngine(
                         hints.note(id, decrypted.doc)
                     }
                     val served = store.envelopes().mapTo(HashSet()) { it.itemId }
+                    // A served deletion is a newer change: a parked change of an item the server deleted while the copy
+                    // was held (a plain delete, or deleted for good) is never sent, so it never makes the item again. It is
+                    // not dropped either: the held record keeps it alone (its items come back below), until its day. Only a
+                    // parked deletion of such an item is dropped ([stays] leaves it out): it is done.
                     for (m in h.parked) {
+                        if (m.itemId in deleted) continue
                         store.enqueue(m)
                         replayedMutationIds[m.mutationId] = h.reason
                     }
-                    store.removeHeld(id)
+                    if (stays.isEmpty()) store.removeHeld(id) else store.keepParkedOnly(id, stays.mapTo(HashSet()) { it.mutationId })
                     // The held copy puts back only an item of which this device holds no served row, readable or not, and
                     // whose deletion was not served: a member changed or deleted it meanwhile, and the copy's older
                     // version does not come back over that.
@@ -1127,8 +1158,9 @@ class ItemEngine(
         // A new copy starts with no served deletion recorded (the record goes with each copy; this clears one left behind).
         if (prior == null) store.setHeldDeleted(vaultId, emptyList())
         // Every holding starts with no copy made recorded: a vault held again (after it was open here once more) is copied
-        // out again whole.
+        // out again whole. A record kept only for parked changes while it was live is a held copy again.
         store.setHeldCopied(vaultId, null)
+        store.clearParkedOnly(vaultId)
         store.putHeld(
             HeldVault(
                 store.vault(vaultId) ?: SyncVault(vaultId, "shared", 0, "", 0), store.grants().firstOrNull { it.vaultId == vaultId },
@@ -1174,10 +1206,13 @@ class ItemEngine(
         }
     }
 
-    /** The vaults in the holding area ("Recently removed"). */
+    /**
+     * The vaults in the holding area ("Recently removed"). Not a vault live again whose record keeps only changes of items
+     * the server deleted ([ItemStore.parkedOnly]): those changes stay kept and counted, and the vault is not removed.
+     */
     fun heldVaults(): List<HeldVaultView> {
         val queued = store.queueInOrder().mapTo(HashSet()) { it.first.mutationId }
-        return store.heldVaults().map { h ->
+        return store.heldVaults().filter { !store.parkedOnly(it.vault.vaultId) }.map { h ->
             val id = h.vault.vaultId
             val name = withKey(id) { codec.vaultName(it, id, h.vault.metaBlob) }
             val readable = keys.withKey(id) { true } == true
@@ -1633,7 +1668,9 @@ class ItemEngine(
             val (vaultId, entries) = iter.next()
             val (ripe, tooFresh) = entries.partition { freshestCompletedPullStart > it.stagedBefore }
             if (ripe.isEmpty()) continue
-            val held = store.getHeld(vaultId)
+            // A record kept only for changes parked for items the server deleted is not the vault's: a vault live again
+            // takes its refusals as a live vault does.
+            val held = store.heldNow(vaultId)
             if (held != null) {
                 store.atomically {
                     store.putHeld(HeldVault(held.vault, held.grant, held.items, held.reason, (held.parked + ripe.map { it.mutation }).distinctBy { it.mutationId }, held.expungeAt))
@@ -2813,10 +2850,11 @@ class ItemEngine(
     /**
      * The items of [vaultId] with a change this device sealed that has not reached the server: queued (a vault closed
      * for writing holds them back), or parked with the held copy once the vault left. [bringHeldInto] carries a waiting
-     * put as the item's newest content, and a waiting delete as the item's deletion ([waitingDeletions]).
+     * put as the item's newest content, and a waiting delete as the item's deletion ([waitingDeletions]). A vault live
+     * again whose held record keeps only changes of items the server deleted ([ItemStore.parkedOnly]) is read from its queue.
      */
     fun waitingChanges(vaultId: String): Set<String> =
-        (store.getHeld(vaultId)?.parked ?: waitingHere()).filter { it.vaultId == vaultId }.mapTo(LinkedHashSet()) { it.itemId }
+        (store.heldNow(vaultId)?.parked ?: waitingHere()).filter { it.vaultId == vaultId }.mapTo(LinkedHashSet()) { it.itemId }
 
     /**
      * The changes of a vault still open here that never reached the server, in the order they were made: the queued
@@ -3160,6 +3198,12 @@ class ItemEngine(
  */
 object ItemCacheNames {
     fun fileName(crypto: CryptoProvider, origin: String, userId: String): String = "vault-" + namespace(crypto, origin, userId) + ".db"
+
+    /**
+     * The held store of [userId] at [origin]: the held copies (the holding area's sealed records) a server's rule that
+     * forbids the offline copy keeps on the device apart from the copy it removes. Nothing of the live vaults is in it.
+     */
+    fun heldFileName(crypto: CryptoProvider, origin: String, userId: String): String = "held-" + namespace(crypto, origin, userId) + ".db"
 
     /**
      * Every file name the cache of [userId] at [origin] may occupy: the database and the files SQLite keeps beside it

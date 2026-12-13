@@ -381,11 +381,13 @@ internal fun ItemCard(item: ItemSummary, onClick: () -> Unit) {
             ItemTile(tileMark(item.type, item.name))
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(item.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                // One line each at the ordinary text sizes; from the large sizes they wrap ([nameLines]), not cut short.
+                val lines = nameLines()
+                Text(item.name, style = MaterialTheme.typography.bodyLarge, maxLines = lines, overflow = TextOverflow.Ellipsis)
                 rowSecondLine(item)?.let {
                     Text(
                         it, modifier = Modifier.spokenAs(rowSecondLineSpoken(item)), style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = lines, overflow = TextOverflow.Ellipsis,
                     )
                 }
             }

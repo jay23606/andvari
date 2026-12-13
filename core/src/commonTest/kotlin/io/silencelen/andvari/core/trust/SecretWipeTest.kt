@@ -6,6 +6,9 @@ import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.Envelope
 import io.silencelen.andvari.core.crypto.Hkdf
 import io.silencelen.andvari.core.crypto.IdentityCheck
+import io.silencelen.andvari.core.crypto.AccountKem
+import io.silencelen.andvari.core.crypto.HybridPurpose
+import io.silencelen.andvari.core.crypto.HybridSeal
 import io.silencelen.andvari.core.crypto.Sealed
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import kotlin.test.Test
@@ -31,6 +34,7 @@ class SecretWipeTest {
     private val crypto = createCryptoProvider()
     private val alice = Party(crypto, Ids.ALICE, 1)
     private val bob = Party(crypto, Ids.BOB, 2)
+    private val bobKem = AccountKem.fromIdentitySeed(crypto, bob.seed)
     private val grantId = Ids.id16(1)
 
     private class Recording(private val real: CryptoProvider) : CryptoProvider by real {
@@ -38,8 +42,14 @@ class SecretWipeTest {
         val macs = ArrayList<ByteArray>()
         val macInputs = ArrayList<ByteArray>()
 
+        /** What each sealed box opened to (an assisted recovery's frame is a sealed box). */
+        val sealOpened = ArrayList<ByteArray>()
+
+        override fun aeadDecrypt(key: ByteArray, nonce: ByteArray, ciphertext: ByteArray, ad: ByteArray): ByteArray =
+            real.aeadDecrypt(key, nonce, ciphertext, ad).also { opened += it }
+
         override fun sealOpen(publicKey: ByteArray, privateKey: ByteArray, sealed: ByteArray): ByteArray =
-            real.sealOpen(publicKey, privateKey, sealed).also { opened += it }
+            real.sealOpen(publicKey, privateKey, sealed).also { sealOpened += it }
 
         override fun hmacSha256(key: ByteArray, data: ByteArray): ByteArray =
             real.hmacSha256(key, data).also {
@@ -140,11 +150,11 @@ class SecretWipeTest {
             val fields = GrantFields(Ids.ALICE, Ids.BOB, bob.key, vaultId, id, Ids.T0 + 5, vk)
             val frame = VaultGrant.sign(crypto, signer.sign, fields)
             fields.wipe()
-            return VaultGrant.seal(crypto, bob.box.publicKey, frame).also { frame.fill(0) }
+            return VaultGrant.seal(crypto, bob.box.publicKey, bobKem.publicKey, crypto.sha256(bobKem.publicKey), frame).also { frame.fill(0) }
         }
         fun open(sealed: ByteArray, state: VaultState? = log.state): Pair<Checked<OpenedGrant, VaultGrantVerdict>, ByteArray> {
             val recording = Recording(crypto)
-            val result = VaultGrant.open(recording, Ids.BOB, bob.box.publicKey, bob.box.privateKey, Ids.VAULT, sealed, state)
+            val result = VaultGrant.open(recording, Ids.BOB, bob.box.publicKey, bob.box.privateKey, bobKem.publicKey, bobKem.privateKey, Ids.VAULT, sealed, state)
             return result to recording.opened.single()
         }
 
@@ -157,7 +167,7 @@ class SecretWipeTest {
 
         // Each sealed in the form a grant has: its algorithm id, then the seal (spec 01 §6.7).
         val refusals = listOf(
-            VaultGrantVerdict.NON_CANONICAL to Sealed.seal(crypto, bob.box.publicKey, SignedFrame.MAGIC + byteArrayOf(0x01) + ByteArray(96) + "{}".encodeToByteArray()),
+            VaultGrantVerdict.NON_CANONICAL to HybridSeal.seal(crypto, HybridPurpose.GRANT, bob.box.publicKey, bobKem.publicKey, crypto.sha256(bobKem.publicKey), SignedFrame.MAGIC + byteArrayOf(0x01) + ByteArray(96) + "{}".encodeToByteArray()),
             VaultGrantVerdict.VAULT_MISMATCH to sealedGrant(vaultId = Ids.OTHER_VAULT),
             VaultGrantVerdict.NO_ADD_ENTRY to sealedGrant(id = Ids.id16(2)),
             VaultGrantVerdict.NOT_AUTHORIZED to sealedGrant(signer = bob),
@@ -192,7 +202,7 @@ class SecretWipeTest {
         fun open(instanceId: String): Pair<Checked<OpenedAssistedRecovery, RecoveryVerdict>, ByteArray> {
             val recording = Recording(crypto)
             val result = AssistedRecovery.open(recording, request.publicKey, request.privateKey, sealed, recoveryFp, instanceId, requestId, identity, null)
-            return result to recording.opened.single()
+            return result to recording.sealOpened.single()
         }
         val (ok, openedFrame) = open(Ids.INSTANCE)
         val opened = assertIs<Checked.Ok<OpenedAssistedRecovery>>(ok).value

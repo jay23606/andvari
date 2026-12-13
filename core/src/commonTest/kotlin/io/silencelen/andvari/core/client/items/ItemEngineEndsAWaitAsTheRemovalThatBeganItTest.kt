@@ -159,11 +159,12 @@ class ItemEngineEndsAWaitAsTheRemovalThatBeganItTest {
         val box = crypto.boxKeypairFromSeed(ByteArray(32) { 5 })
         val sign = crypto.signKeypairFromSeed(ByteArray(32) { 5 })
         val genesis = VerifiedGenesis(GenesisFieldsRig.of(r.userId, Bytes.toB64(box.publicKey), "instance", r.personal, 0), "00".repeat(32))
-        val account = OpenedAccount(r.userId, ByteArray(32) { 6 }, box, sign, genesis, r.personal, r.personalKey.copyOf())
+        val kem = io.silencelen.andvari.core.crypto.AccountKem.fromIdentitySeed(crypto, ByteArray(32) { 5 })
+        val account = OpenedAccount(r.userId, ByteArray(32) { 6 }, box, sign, kem, genesis, r.personal, r.personalKey.copyOf())
         val host = object : VaultLogHost {
             override fun grantRow(vaultId: String) = b.bed.logServer.grants[vaultId to r.userId]
             override fun isCurrentContact(userId: String, identityPub: String) = b.bed.contacts[userId] == identityPub
-            override fun currentContact(userId: String) = b.bed.contacts[userId]?.let { it to true }
+            override fun currentContact(userId: String) = b.bed.contacts[userId]?.let { io.silencelen.andvari.core.client.log.CurrentContact(it, true) }
             override fun labelFor(userId: String, identityPub: String) = if (b.bed.contacts[userId] == identityPub) "Owner" else null
             override fun vaultName(vaultId: String, vk: ByteArray) = "Family"
             override fun sealMeta(vaultId: String, vk: ByteArray, name: String) = "meta"

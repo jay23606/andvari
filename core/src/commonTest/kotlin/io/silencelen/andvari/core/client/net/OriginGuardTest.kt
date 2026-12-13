@@ -164,7 +164,7 @@ class OriginGuardTest {
     private fun host() = object : VaultLogHost {
         override fun grantRow(vaultId: String): SyncGrant? = null
         override fun isCurrentContact(userId: String, identityPub: String) = false
-        override fun currentContact(userId: String): Pair<String, Boolean>? = null
+        override fun currentContact(userId: String): io.silencelen.andvari.core.client.log.CurrentContact? = null
         override fun labelFor(userId: String, identityPub: String): String? = null
         override fun vaultName(vaultId: String, vk: ByteArray): String? = null
         override fun sealMeta(vaultId: String, vk: ByteArray, name: String) = "meta"
@@ -188,7 +188,7 @@ class OriginGuardTest {
         val client = OriginGuard(PinStore(state)).guard(inner)
         val account = StoredAccountState(userId, ByteArray(32) { 3 }, client, crypto, state)
         val seed = ByteArray(32) { 5 }
-        val logs = StoredVaultLogs(userId, crypto.signKeypairFromSeed(seed), crypto.boxKeypairFromSeed(seed), ByteArray(32) { 3 }, client, crypto,
+        val logs = StoredVaultLogs(userId, crypto.signKeypairFromSeed(seed), crypto.boxKeypairFromSeed(seed), io.silencelen.andvari.core.crypto.AccountKem.fromIdentitySeed(crypto, seed), ByteArray(32) { 3 }, client, crypto,
             state, account, host(), { 1_763_164_800_000 }, { null })
         state.arm()
         assertEquals(AppendOutcome.NotAllowed(ORIGIN_STOPPED), logs.append(null, LogAction.Create("Family")))
@@ -228,7 +228,7 @@ class OriginGuardTest {
             val inner = Recording(origin)
             val account = StoredAccountState(userId, ByteArray(32) { 3 }, inner, crypto, state)
             val seed = ByteArray(32) { 5 }
-            val logs = StoredVaultLogs(userId, crypto.signKeypairFromSeed(seed), crypto.boxKeypairFromSeed(seed), ByteArray(32) { 3 }, inner, crypto,
+            val logs = StoredVaultLogs(userId, crypto.signKeypairFromSeed(seed), crypto.boxKeypairFromSeed(seed), io.silencelen.andvari.core.crypto.AccountKem.fromIdentitySeed(crypto, seed), ByteArray(32) { 3 }, inner, crypto,
                 state, account, host(), { 1_763_164_800_000 }, { null })
             state.arm()
             assertEquals(StoredVaultLogs.RECORD_UNREADABLE, assertIs<VaultLogStatus.Failed>(logs.refresh(vault, null, null, force = true), key).verdict)

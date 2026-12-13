@@ -7,18 +7,14 @@ import io.silencelen.andvari.core.crypto.CryptoException
 import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.Envelope
 import io.silencelen.andvari.core.crypto.Escrow
-import io.silencelen.andvari.core.crypto.GrantOutcome
-import io.silencelen.andvari.core.crypto.GrantPin
 import io.silencelen.andvari.core.crypto.GrantVerdict
 import io.silencelen.andvari.core.crypto.Hkdf
-import io.silencelen.andvari.core.crypto.LegacyGrant
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.KeyPairBytes
 import io.silencelen.andvari.core.crypto.Keys
 import io.silencelen.andvari.core.crypto.UsageKey
 import io.silencelen.andvari.core.crypto.MemberRecovery
 import io.silencelen.andvari.core.crypto.SharedGrant
-import io.silencelen.andvari.core.crypto.SignedGrant
 import io.silencelen.andvari.core.crypto.SignedStatement
 import io.silencelen.andvari.core.crypto.Statement
 import io.silencelen.andvari.core.crypto.createCryptoProvider
@@ -605,23 +601,6 @@ class Account private constructor(
     private val signedGrantFrom: MutableMap<String, String> = mutableMapOf()
 
     /**
-     * Pins as the grant verifier sees them (root cause A §1.4 step 7). The host (SyncEngine) wires this to the
-     * account-state contacts, reporting a pin as current only when it may skip verification on this device
-     * (A5 review L-3). The default knows no one: every v2 grant is a pending invitation.
-     */
-    var grantPins: (String) -> GrantPin? = { null }
-
-    /**
-     * v1-only keys this device vouches for (§8.2: pre-upgrade evidence, or the human accepted), by vaultId → the
-     * [legacyKeyTag] of the EXACT key vouched for. Binding the decision to the key means a server that later
-     * swaps the seal for the same vaultId (before the self-wrap reached the row) is not covered by it.
-     */
-    private val legacyAuthorized: MutableMap<String, LegacyVouch> = mutableMapOf()
-
-    /** A §8.2 vouch: the tag of the exact key, and whether it came from pre-upgrade evidence or the human. */
-    class LegacyVouch(val tag: String, val frozen: Boolean)
-
-    /**
      * Per-vault held-key memory (security review 2026-10, root cause A, branch A7; closes A6 residual R15(g) on any
      * device that held the vault): vaultId → SHA-256 (hex) of the FIRST key this device adopted for that vault, by
      * any rule (personal-wrap installs aside). No step of root cause A re-keys a vault (design §8.7), so a shared
@@ -649,8 +628,7 @@ class Account private constructor(
     private fun recordHeldKey(vaultId: String, vk: ByteArray, source: KeySource) {
         val trusted = when (source) {
             KeySource.UVK_WRAP, KeySource.SIGNED_GRANT -> true
-            KeySource.LEGACY_SEAL -> legacyVouched(vaultId, vk)
-            KeySource.PERSONAL_WRAP -> false
+            KeySource.LEGACY_SEAL, KeySource.PERSONAL_WRAP -> false
         }
         if (!trusted || heldKeyTags.containsKey(vaultId) || vouchGate(vaultId, vk) == VouchGate.MISMATCH) return
         heldKeyTags[vaultId] = tagOf(vk)
@@ -661,16 +639,6 @@ class Account private constructor(
         // [authorizeLegacyKey] would persist as a vouch.
         refuseIfWiped()
         return Bytes.toHexLower(crypto.sha256(vk))
-    }
-
-    /**
-     * The §8.2 / §8.6 decision for a v1-only key, routed through the graded [LegacyGrant.decide] (A6 review LOW-3;
-     * `sharedgrant.json` → `legacyMode`): evidence and confirmation count only for the EXACT key vouched for.
-     */
-    private fun legacyMode(vaultId: String, vk: ByteArray?): LegacyGrant.Mode {
-        val v = legacyAuthorized[vaultId]
-        val matches = vk != null && v != null && v.tag == tagOf(vk)
-        return LegacyGrant.decide(LegacyGrant.IN_WINDOW, preUpgradeEvidence = matches && v!!.frozen, confirmed = matches && !v!!.frozen)
     }
 
     /** The result of [vouchGate]. */
@@ -684,28 +652,16 @@ class Account private constructor(
      * it is flagged vk_mismatch. Every key-source decision in this class routes through here.
      */
     fun vouchGate(vaultId: String, key: ByteArray?): VouchGate {
-        // A7: the held-key tag is the same kind of device-local memory as a vouch, and goes through the same gate.
-        val v = legacyAuthorized[vaultId]
-        val h = heldKeyTags[vaultId]
-        if (v == null && h == null) return VouchGate.NO_VOUCH
+        // A7: the held-key tag is this device's memory of the vault's key; a key from a v1 seal is no longer vouched for.
+        val h = heldKeyTags[vaultId] ?: return VouchGate.NO_VOUCH
         val t = key?.let { tagOf(it) } ?: return VouchGate.MISMATCH
-        if (v != null && v.tag != t) return VouchGate.MISMATCH
-        if (h != null && h != t) return VouchGate.MISMATCH
+        if (h != t) return VouchGate.MISMATCH
         return VouchGate.OK
     }
 
     /** True when the key HELD for [vaultId] contradicts this device's vouch for it. */
     fun heldKeyContradictsVouch(vaultId: String): Boolean =
         vaultKeys.containsKey(vaultId) && vouchGate(vaultId, vaultKeys[vaultId]) == VouchGate.MISMATCH
-
-    /** The row's v1 seal key, only when this device holds a §8.2 VOUCH and the gate says it IS the vouched key (a
-     *  held-key tag alone never makes a seal key acceptable). */
-    private fun vouchedSealKey(vaultId: String, sealed: String?): ByteArray? =
-        if (!legacyAuthorized.containsKey(vaultId)) null
-        else sealed?.takeIf { it.isNotEmpty() }?.let { openSealOrNull(vaultId, it) }?.takeIf { vouchGate(vaultId, it) == VouchGate.OK }
-
-    private fun legacyVouched(vaultId: String, vk: ByteArray?): Boolean =
-        legacyMode(vaultId, vk).let { it == LegacyGrant.Mode.FROZEN || it == LegacyGrant.Mode.CONFIRMED }
 
     /** SHA-256 (hex) of the held key for [vaultId]: what a host persists beside a §8.2 vouch. Null when not held. */
     fun legacyKeyTag(vaultId: String): String? = vaultKeys[vaultId]?.let { tagOf(it) }
@@ -1199,52 +1155,18 @@ class Account private constructor(
         if (grant.role.isNotEmpty()) vaultRoles[grant.vaultId] = grant.role
         val held = vaultKeys[grant.vaultId]
         if (held != null) {
-            // A key held ONLY from a v1 seal is confirmed (same key) by a verified v2 grant on a re-delivered row:
-            // the owner's re-issue, root cause A §8.2 step 3 first bullet. A verified grant naming a DIFFERENT key
-            // never replaces it (A6 review MED-2: any pinned contact can sign a grant, and nothing yet binds a grant
-            // to the vault's owner): it is the vk_mismatch anomaly, the held key stays, and an unvouched one stays
-            // read-only.
-            if (keySources[grant.vaultId] == KeySource.LEGACY_SEAL && !grant.signedGrant.isNullOrEmpty()) {
-                when (val o = openSigned(grant, heldVk = null)) {
-                    is GrantOutcome.Adopted -> {
-                        // Promotion goes through the gate too — a held key that contradicts the
-                        // vouch is never promoted, even when a verified grant carries that same key.
-                        if (!Bytes.ctEquals(o.vk, held) || vouchGate(grant.vaultId, held) == VouchGate.MISMATCH) {
-                            grantAnomalies[grant.vaultId] = GrantVerdict.VK_MISMATCH
-                            vkMismatchVaults.add(grant.vaultId)
-                            return
-                        }
-                        keySources[grant.vaultId] = KeySource.SIGNED_GRANT
-                        recordHeldKey(grant.vaultId, held, KeySource.SIGNED_GRANT) // LOW-1: now a trusted key
-                        signedGrantFrom[grant.vaultId] = o.from
-                        pendingGrants.remove(grant.vaultId)
-                        grantAnomalies.remove(grant.vaultId)
-                        return
-                    }
-                    is GrantOutcome.Pending -> pendingGrants[grant.vaultId] = PendingGrant(grant.vaultId, o.from, o.grantIdB64)
-                    // A6 review LOW-2: a present v2 field that fails any step is an anomaly here too.
-                    is GrantOutcome.Refused -> grantAnomalies[grant.vaultId] = o.verdict
-                }
-            }
             // Already held: the row cannot change our key (the warm-session guard), but a
-            // re-delivered row that now carries a DIFFERENT key is still worth surfacing.
+            // re-delivered row whose own UVK wrap now carries a DIFFERENT key is still worth surfacing.
             if (rowCarriesOtherKey(grant, held)) vkMismatchVaults.add(grant.vaultId)
             return
         }
+        // A row gives a key only through this account's own UVK wrap. A v1 seal or a signed grant on the row is
+        // ignored: not opened, not held, and no refusal (spec 01 §6.3: grants are opened by the vault log engine).
         val opened = try {
-            openGrantVk(grant)
+            openGrantVk(grant) ?: return
         } catch (e: VaultGrantKeyUnreadableException) {
             unreadableKeyVaults.add(grant.vaultId)
             throw e
-        } catch (e: GrantPendingException) {
-            // §1.6: not adopted, and no fallback to the v1 seal on the same row.
-            pendingGrants[grant.vaultId] = e.pending
-            grantAnomalies.remove(grant.vaultId)
-            return
-        } catch (e: GrantRefusedException) {
-            grantAnomalies[grant.vaultId] = e.verdict
-            pendingGrants.remove(grant.vaultId)
-            return
         }
         val vk = opened.vk
         // The same 32-byte assertion [SharedGrant.open] makes on the sealed branch, on the
@@ -1257,7 +1179,6 @@ class Account private constructor(
         recordHeldKey(grant.vaultId, vk, opened.source)
         putVaultKey(grant.vaultId, vk)
         keySources[grant.vaultId] = opened.source
-        opened.from?.let { signedGrantFrom[grant.vaultId] = it }
         pendingGrants.remove(grant.vaultId)
         grantAnomalies.remove(grant.vaultId)
         unreadableKeyVaults.remove(grant.vaultId)
@@ -1269,45 +1190,26 @@ class Account private constructor(
         // (A6b review MEDIUM-1): the host persists it, it joins the account state's add-only
         // `memberReceived`, and a vault it marks needs the explicit "its owner transferred it to me"
         // acknowledgement before this account may claim ownership. So it is set only from
-        // AUTHENTICATED provenance (security review 2026-10, branch A9, L-2): the key was actually
-        // ADOPTED through a v1 seal or a verified v2 grant, the row carries a VERIFIED v2 grant from a
-        // pinned sender beside our own self-wrap (the owner provably granted us this vault), or the row
-        // is not an owner row AND no UVK wrap of ours opened. Never from the row's SHAPE: a seal the
-        // server attaches beside our own UVK wrap (junk, ignored above), an unverifiable grant field,
-        // or a relabelled role would otherwise become durable evidence that makes the genuine creator
-        // answer a false acknowledgement forever.
+        // AUTHENTICATED provenance (security review 2026-10, branch A9, L-2):
+        // the row is not an owner row AND no UVK wrap of ours opened. Never from the row's SHAPE: a seal
+        // or a grant field the server attaches (ignored above) or a relabelled role would otherwise become
+        // durable evidence that makes the genuine creator answer a false acknowledgement forever. A vault
+        // adopted through a grant on the vault log is marked by the account state's `memberReceived`.
         val ownUvkWrapOpened = opened.source == KeySource.PERSONAL_WRAP || (opened.source == KeySource.UVK_WRAP && grant.userId == userId)
-        if (opened.viaSeal || opened.from != null || (grant.role != "owner" && !ownUvkWrapOpened)) {
+        if (grant.role != "owner" && !ownUvkWrapOpened) {
             memberGrantedVaults.add(grant.vaultId)
         }
     }
 
-    private class GrantPendingException(val pending: PendingGrant) : Exception("grant pending verification")
-    private class GrantRefusedException(val verdict: GrantVerdict) : Exception("grant refused: ${verdict.code}")
-
-    /** Run §1.4 on the row's v2 grant ([SignedGrant.open]); [heldVk] only when held from our OWN wrap. */
-    private fun openSigned(grant: WireGrant, heldVk: ByteArray?): GrantOutcome {
-        refuseIfWiped()
-        val sealed = try {
-            Bytes.fromB64(grant.signedGrant ?: "")
-        } catch (e: CryptoException) {
-            return GrantOutcome.Refused(GrantVerdict.UNOPENABLE)
-        }
-        return SignedGrant.open(crypto, userId, identityPub, identityPriv, grant.vaultId, sealed, grantPins, heldVk)
-    }
-
-    /** A key opened from a grant row, with how it was reached ([viaSeal]) and whether a seal on
-     *  the same row opened to a different key ([sealMismatch], the §3.1 anomaly). */
+    /** A key opened from this account's own wrap on a grant row, and whether it contradicts this device's memory of
+     *  the vault's key ([sealMismatch], the vk_mismatch anomaly). */
     private class OpenedVk(
         val vk: ByteArray,
         val source: KeySource,
         val sealMismatch: Boolean,
-        val from: String? = null,
-        /** A §1.4 anomaly recorded although a key was adopted (the vouched legacy key kept over a different v2 key). */
+        /** The anomaly recorded although the key was used (our own wrap of another key than the remembered one). */
         val anomaly: GrantVerdict? = null,
-    ) {
-        val viaSeal: Boolean get() = source == KeySource.LEGACY_SEAL || source == KeySource.SIGNED_GRANT
-    }
+    )
 
     /**
      * Canonical-key precedence (security review 2026-10, root cause A §3.1). The VK comes from
@@ -1330,9 +1232,8 @@ class Account private constructor(
      * and never tries the seal: a damaged or substituted wrap must not hand the decision to a
      * blob the server can mint.
      */
-    private fun openGrantVk(grant: WireGrant): OpenedVk {
+    private fun openGrantVk(grant: WireGrant): OpenedVk? {
         refuseIfWiped()
-        val sealed = grant.sealedVk
         if (grant.wrappedVk.isNotEmpty()) {
             val vk = try {
                 val envelope = Bytes.fromB64(grant.wrappedVk)
@@ -1350,77 +1251,23 @@ class Account private constructor(
             // Spec 01, "Keys in memory and the lock", rule 4: a key of 32 zero bytes is no key. Refused where it is taken
             // out, with the same classification as a wrong length; held, every open under it would read as a lock.
             if (io.silencelen.andvari.core.crypto.KeyFloor.allZero(vk)) throw CryptoException("vault key for ${grant.vaultId} is all zeros")
-            val sealVk = if (sealed.isNullOrEmpty()) null else openSealOrNull(grant.vaultId, sealed)
-            // A v2 grant beside our wrap is compared too; only a VERIFIED one can disagree with it. A9 (L-2): a VERIFIED
-            // one that agrees names the pinned sender who granted us the vault: authenticated member provenance.
-            val signedOutcome = if (grant.signedGrant.isNullOrEmpty()) null else openSigned(grant, heldVk = vk)
-            val signedDiffers = signedOutcome?.verdict == GrantVerdict.VK_MISMATCH
-            val verifiedFrom = (signedOutcome as? GrantOutcome.Adopted)?.from
-            // Rule 2 is canonical (A1) and is USED even against this device's vouch, but flagged.
+            // Rule 2 is canonical (A1) and is USED even against this device's memory of the key, but flagged.
             val gateAnomaly = if (vouchGate(grant.vaultId, vk) == VouchGate.MISMATCH) GrantVerdict.VK_MISMATCH else null
             // A6 final review LOW-H: the gate's mismatch also lands in vkMismatchVaults (the "vault key mismatch" notice).
-            return OpenedVk(vk, KeySource.UVK_WRAP, sealMismatch = (sealVk != null && !Bytes.ctEquals(sealVk, vk)) || signedDiffers || gateAnomaly != null, from = verifiedFrom, anomaly = gateAnomaly)
+            return OpenedVk(vk, KeySource.UVK_WRAP, sealMismatch = gateAnomaly != null, anomaly = gateAnomaly)
         }
-        // (3) v2 signed grant, verified per root cause A §1.4 against our PIN for the sender it names.
-        if (!grant.signedGrant.isNullOrEmpty()) {
-            when (val o = openSigned(grant, heldVk = null)) {
-                is GrantOutcome.Adopted -> {
-                    // A6 review MED-2 / re-review MEDIUM-A, cold start: a vault this device vouched for is decided
-                    // from the device-local vouch TAG, not from whether the server kept the v1 seal. A verified grant
-                    // naming a DIFFERENT key than the vouched one is the vk_mismatch anomaly: keep the vouched key
-                    // when the row's seal still opens to it, otherwise refuse the row with no key. Never adopt it.
-                    if (vouchGate(grant.vaultId, o.vk) == VouchGate.MISMATCH) {
-                        val vouched = vouchedSealKey(grant.vaultId, sealed)
-                        if (vouched != null) {
-                            return OpenedVk(vouched, KeySource.LEGACY_SEAL, sealMismatch = true, anomaly = GrantVerdict.VK_MISMATCH)
-                        }
-                        throw GrantRefusedException(GrantVerdict.VK_MISMATCH)
-                    }
-                    return OpenedVk(o.vk, KeySource.SIGNED_GRANT, sealMismatch = false, from = o.from)
-                }
-                is GrantOutcome.Pending -> {
-                    // A pending invitation is never satisfied by the v1 seal on the same row, EXCEPT for a vault
-                    // this device already vouched for (§8.2 freeze or the human's Accept) whose self-wrap has not
-                    // reached the row yet: that key stays exactly as trusted as it was.
-                    vouchedSealKey(grant.vaultId, sealed)?.let { return OpenedVk(it, KeySource.LEGACY_SEAL, sealMismatch = false) }
-                    throw GrantPendingException(PendingGrant(grant.vaultId, o.from, o.grantIdB64))
-                }
-                is GrantOutcome.Refused ->
-                    // Any refusal refuses the ROW, and the v1 seal beside it is no fallback: an anomaly (misaddressed,
-                    // wrong vault, wrong signer, bad signature) means the server tampered; a field that is PRESENT but
-                    // does not open or parse (A6 review LOW-2) must not turn into an "Accept anyway" on the seal.
-                    // Only an ABSENT field leaves the decision to the legacy rule below (Q7).
-                    throw GrantRefusedException(o.verdict)
-            }
-        }
-        // (4) v1 `sealedVk`: LEGACY_SEAL, read-only until vouched for (§8.2); the graded decision refuses it once
-        // the compatibility window closes (A8), unless this device holds evidence for that exact key.
-        if (!sealed.isNullOrEmpty()) {
-            val vk = SharedGrant.open(crypto, identityPub, identityPriv, grant.vaultId, Bytes.fromB64(sealed))
-            // A seal for another key than this device's vouch is vk_mismatch, not a read-only key
-            // waiting for an "Accept anyway" that would overwrite the vouch.
-            if (vouchGate(grant.vaultId, vk) == VouchGate.MISMATCH) throw GrantRefusedException(GrantVerdict.VK_MISMATCH)
-            if (legacyMode(grant.vaultId, vk) == LegacyGrant.Mode.REFUSED) throw CryptoException("legacy grant refused outside the compatibility window")
-            return OpenedVk(vk, KeySource.LEGACY_SEAL, sealMismatch = false)
-        }
+        // A v1 seal or a signed grant alone gives no key here, and is no refusal either.
+        if (!grant.sealedVk.isNullOrEmpty() || !grant.signedGrant.isNullOrEmpty()) return null
         throw CryptoException("grant for ${grant.vaultId} carries no key")
     }
 
-    private fun openSealOrNull(vaultId: String, sealed: String): ByteArray? {
-        refuseIfWiped() // item 5: outside the runCatching, so a wipe is a lock, never "the seal does not open"
-        // A wipe on another thread after the check is met by the floor at the open: a lock, passed through.
-        return io.silencelen.andvari.core.crypto.orNullUnlessLocked { SharedGrant.open(crypto, identityPub, identityPriv, vaultId, Bytes.fromB64(sealed)) }
-    }
-
-    /** A re-delivered row for a vault whose key we hold: does any key it carries differ from it? */
+    /** A re-delivered row for a vault whose key we hold: does our own UVK wrap on it carry another key? */
     private fun rowCarriesOtherKey(grant: WireGrant, held: ByteArray): Boolean {
         refuseIfWiped()
         val fromWrap = if (grant.wrappedVk.isEmpty()) null else runCatching {
             Envelope.openB64(crypto, uvk, grant.wrappedVk, Ad.vk(grant.vaultId, userId))
         }.getOrNull()
-        val fromSeal = grant.sealedVk?.takeIf { it.isNotEmpty() }?.let { openSealOrNull(grant.vaultId, it) }
-        val fromSigned = if (grant.signedGrant.isNullOrEmpty()) null else (openSigned(grant, heldVk = null) as? GrantOutcome.Adopted)?.vk
-        return listOfNotNull(fromWrap, fromSeal, fromSigned).any { !Bytes.ctEquals(it, held) }
+        return fromWrap != null && !Bytes.ctEquals(fromWrap, held)
     }
 
     /** True when a grant row for this vault carried a seal whose key differs from the one we
@@ -1457,33 +1304,26 @@ class Account private constructor(
      * or the human's Accept, [authorizeLegacyKey]). A key only an unconfirmed v1 seal vouches for is never
      * wrapped: that auto-post was the A1 trust-laundering bug.
      */
-    fun selfWrapAuthorized(vaultId: String): Boolean = vaultKeys.containsKey(vaultId) && !heldKeyContradictsVouch(vaultId) && when (keySources[vaultId]) {
-        KeySource.SIGNED_GRANT -> true
-        KeySource.LEGACY_SEAL -> legacyVouched(vaultId, vaultKeys[vaultId])
-        else -> false
-    }
+    fun selfWrapAuthorized(vaultId: String): Boolean = vaultKeys.containsKey(vaultId) && !heldKeyContradictsVouch(vaultId) &&
+        keySources[vaultId] == KeySource.SIGNED_GRANT
 
     /** Where this vault's held key came from (null when not held). */
     fun keySource(vaultId: String): KeySource? = if (vaultKeys.containsKey(vaultId)) keySources[vaultId] else null
 
-    /** INV-WRITE-KEY: a key only an unconfirmed v1 seal vouches for. Readable; never written under. */
+    /** INV-WRITE-KEY: a key held from a v1 seal. Readable; never written under, never sealed or wrapped onward. */
     fun isLegacyReadOnly(vaultId: String): Boolean =
-        vaultKeys.containsKey(vaultId) && keySources[vaultId] == KeySource.LEGACY_SEAL && !legacyVouched(vaultId, vaultKeys[vaultId])
+        vaultKeys.containsKey(vaultId) && keySources[vaultId] == KeySource.LEGACY_SEAL
 
     /** Vault ids [isLegacyReadOnly] answers true for. */
     fun legacyReadOnlyVaultIds(): Set<String> = vaultKeys.keys.filter { isLegacyReadOnly(it) }.toSet()
 
     /**
-     * §8.2: this device vouches for the v1-only key of [vaultId], because it holds pre-upgrade evidence (the
-     * freeze) or because the human accepted it on the review card (trust on first use). The host persists the
-     * decision; this lifts the read-only state and permits the self-wrap.
+     * Inert: a key from a v1 seal is no longer vouched for by evidence or by an Accept. It stays read-only
+     * ([isLegacyReadOnly]) until the vault is shared again, and this call changes nothing. Kept so that the
+     * stored records of earlier builds still load.
      */
-    fun authorizeLegacyKey(vaultId: String, keyTag: String? = null, frozen: Boolean = false) {
-        val tag = keyTag ?: legacyKeyTag(vaultId) ?: return
-        legacyAuthorized[vaultId] = LegacyVouch(tag, frozen)
-        // A7 review LOW-1: a vouched key is a trusted key; its tag joins the held-key memory (never overwriting one).
-        if (Regex("^[0-9a-f]{64}$").matches(tag)) heldKeyTags.getOrPut(vaultId) { tag }
-    }
+    @Suppress("UNUSED_PARAMETER")
+    fun authorizeLegacyKey(vaultId: String, keyTag: String? = null, frozen: Boolean = false) = Unit
 
     /** The sender the VERIFIED v2 grant for [vaultId] names (null unless the key came from one). */
     fun signedGrantSender(vaultId: String): String? = if (keySources[vaultId] == KeySource.SIGNED_GRANT) signedGrantFrom[vaultId] else null
@@ -1493,22 +1333,6 @@ class Account private constructor(
 
     /** §1.4 anomaly verdicts by vaultId (nothing adopted for these rows). */
     fun grantAnomalies(): Map<String, GrantVerdict> = grantAnomalies.toMap()
-
-    /**
-     * Owner side (root cause A §1.5): grant v2 for [vaultId] to the member [pin] names. The statement's `toKey`
-     * is the PINNED key and the frame is sealed to it, never to a key fresh from `/users/lookup`. Refuses a key
-     * this account itself holds only from an unconfirmed v1 seal (signing it would launder it to the member).
-     */
-    fun buildSignedGrant(vaultId: String, pin: Contact): String = withKeys {
-        if (isLegacyReadOnly(vaultId) || heldKeyContradictsVouch(vaultId)) throw VaultKeyNotVerifiedException(vaultId)
-        if (pin.userId == userId) throw CryptoException("a vault grant cannot be addressed to its sender")
-        val pinKey = Bytes.fromB64(pin.identityPub)
-        val st = Statement.VaultGrant(
-            from = userId, to = pin.userId, toKey = pinKey, vaultId = vaultId,
-            grantId = crypto.randomBytes(16), issuedAt = nowMs(), vk = vk(vaultId),
-        )
-        Bytes.toB64(SignedGrant.seal(crypto, pinKey, sign(st)))
-    }
 
     /**
      * True when this vault's VK reached us through a member grant (`sealedVk`,
@@ -1758,9 +1582,10 @@ class Account private constructor(
     /**
      * Mint the personal wrap for [vaultId] (§4.1): its held VK under our UVK with `Ad.vkPersonal`,
      * round-trip verified. Refuses a vault whose key did not open from our own UVK wrap, so a key a
-     * server-mintable seal delivered can never be laundered into "personal".
+     * server-mintable seal delivered can never be laundered into "personal". Internal to the engine's module: the one
+     * product caller is [SyncEngine], which refuses a vault received as a member before it asks.
      */
-    fun buildPersonalWrap(vaultId: String): PersonalWrap = withKeys {
+    internal fun buildPersonalWrap(vaultId: String): PersonalWrap = withKeys {
         if (!keyFromOwnUvkWrap(vaultId)) throw CryptoException("vault $vaultId is not wrapped under this account's key")
         val vk = vk(vaultId)
         val wrapped = Envelope.sealB64(crypto, uvk, vk, Ad.vkPersonal(vaultId, userId))
@@ -1901,11 +1726,10 @@ class Account private constructor(
     }
 
     /**
-     * A7 review MEDIUM-1: forget this device's key memory for [vaultId] (the §8.2 vouch and the held-key tag). Only for
-     * a drop the USER initiated on this device (their own leave or delete); a server-driven drop keeps both.
+     * A7 review MEDIUM-1: forget this device's key memory for [vaultId] (the held-key tag). Only for a drop the USER
+     * initiated on this device (their own leave or delete); a server-driven drop keeps it.
      */
     fun forgetKeyMemory(vaultId: String) {
-        legacyAuthorized.remove(vaultId)
         heldKeyTags.remove(vaultId)
     }
 
@@ -1945,10 +1769,6 @@ class Account private constructor(
         uvkWrappedVaults.add(vaultId)
         NewSharedVault(req, vaultId)
     }
-
-    /** Seal a vault's VK to a member's (out-of-band verified!) identity pubkey. */
-    fun wrapVkForMember(memberIdentityPub: ByteArray, vaultId: String): String =
-        withKeys { Bytes.toB64(SharedGrant.seal(crypto, memberIdentityPub, vaultId, vk(vaultId))) }
 
     /** Short identity fingerprint (32 hex / 128 bits, spec 01 §5) over the SEED-DERIVED pubkey —
      *  what a family member reads out when someone shares a vault with them. */
@@ -2077,7 +1897,7 @@ class Account private constructor(
     private fun peekName(grant: WireGrant, metaBlob: String): String? = runCatching {
         // Same canonical-key precedence as [addGrant] (root cause A §3.1): our UVK wrap wins,
         // and a damaged wrap is null here, never a seal fallback.
-        val heldVk = openGrantVk(grant).vk
+        val heldVk = openGrantVk(grant)?.vk ?: return null
         val plain = Envelope.openB64(crypto, heldVk, metaBlob, Ad.vaultMeta(grant.vaultId)).decodeToString()
         ItemDocShape.vaultName(Json.parseToJsonElement(plain))
     }.getOrNull()

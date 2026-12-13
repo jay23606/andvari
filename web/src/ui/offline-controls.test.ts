@@ -68,7 +68,7 @@ describe("Settings while the vault is the offline copy", () => {
     for (const card of [TWO_STEP_TITLE, "Change master password", "Delete account"]) expect(off, card).toContain(card);
     // What works here without the server stays offered: the backup and the appearance (and the offline copy's own card,
     // which this store-less render does not draw).
-    expect(src("./Settings.tsx")).toMatch(/<OfflineCopyCard store=\{store\} userId=\{account.userId\} \/>\s*\{offline && <div className="msg info"/);
+    expect(src("./Settings.tsx")).toMatch(/<OfflineCopyCard store=\{store\} userId=\{account.userId\} ownCopyTab=\{ownCopyTab\} \/>\s*\{offline && <div className="msg info"/);
     for (const card of ["<h2>Backups</h2>", "<h2>Appearance</h2>"]) {
       expect(html, card).toContain(card);
       expect(off, card).not.toContain(card);

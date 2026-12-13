@@ -30,7 +30,7 @@ class ChangedServerIdentityTest {
                 assertTrue(first.err.contains(stop), first.err)
                 assertTrue(!first.err.contains("ended this device's previous session"), first.err)
                 assertIs<PinState.Forked>(PinStore(CliHome(me).deviceState()).state(s.origin))
-                assertTrue(SavedSessions(CliHome(me).secureState()).has(s.origin, "me@example.org"), "the session is kept")
+                assertTrue(SavedSessions(CliRun.home(me).secureState()).has(s.origin, "me@example.org"), "the session is kept")
 
                 ConnectionCounter().use { counter ->
                     for (cmd in listOf(listOf("sync"), listOf("item", "list", "personal"), listOf("sign-in", "--trust-card", w.card0))) {
@@ -57,7 +57,7 @@ class ChangedServerIdentityTest {
                 assertEquals(1, r.code, r.out + r.err)
                 assertTrue(r.err.contains(fill(ToolPageWords.of("SavedSession.kt CARD_NOT_SERVED"), s.origin)), r.err)
                 assertIs<PinState.Pinned>(PinStore(CliHome(me).deviceState()).state(s.origin))
-                assertTrue(SavedSessions(CliHome(me).secureState()).has(s.origin, "me@example.org"), "the session is kept")
+                assertTrue(SavedSessions(CliRun.home(me).secureState()).has(s.origin, "me@example.org"), "the session is kept")
 
                 w.run(me, "sync").ok()
             }

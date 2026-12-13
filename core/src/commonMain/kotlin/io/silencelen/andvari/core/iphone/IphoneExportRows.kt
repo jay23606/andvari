@@ -11,8 +11,9 @@ import io.silencelen.andvari.core.app.content.ItemText
  * The export, while the content holds one open ([ContentState.exporting]), as a page of its own in place of the vault's
  * other pages, in Android's order: the title by kind; the note that the sync before it did not reach the server, where
  * there is one; one choice per vault, marked where it is included; the count; the warnings; for a CSV its formula cells
- * and their tick, for a backup the tick for attached files and the two passphrase fields; why nothing was written, in the
- * error look; what was saved; the working line while the view is busy or a file is being made; the press that saves; Cancel.
+ * and their tick, then the plain-text warning and its tick, for a backup the tick for attached files and the two
+ * passphrase fields; why nothing was written, in the error look; what was saved; the working line while the view is busy
+ * or a file is being made; the press that saves; Cancel.
  * Everything said is the engine's view, its own sentences, names and counts, or a placeholder; the page holds nothing of
  * its own, and never a byte of the file.
  */
@@ -33,16 +34,21 @@ internal object IphoneExportRows {
     const val CANCEL = "$ROOT.cancel"
     const val CELL = "$ROOT.cell"
     const val ACK = "$ROOT.ack"
+    const val PLAIN = "$ROOT.plain"
+    const val PLAIN_ACK = "$PLAIN.ack"
     const val SAVE = "$ROOT.save"
 
     /**
      * The page of [v], the export's opening [opening] as the model numbers it. For a CSV export, the cells a spreadsheet
      * would run, each as a quiet line, and their tick with the engine's own text (the form's tick, which a new opening
-     * starts without), then after the engine's lines the press that makes the file and hands it to the phone
-     * ([IphoneActions.saveExportCsv]), with what the tick says at the press; it is enabled while the view is not busy and
-     * no file of this export is being made or with the phone ([fileRuns]). While a file is being made ([making]) the
-     * working line stands and Cancel waits, as on Android. For a backup the same press sends the two passphrase fields
-     * ([IphoneActions.saveExportBackup]) and both forget their text when it ends.
+     * starts without), then the plain-text warning ([ExportCopy.CSV_PLAIN_WARNING]) and its own tick
+     * ([ExportCopy.CSV_PLAIN_TICK], also the form's, which a new opening starts without and which goes off again once a
+     * file was handed to the phone, saved or not), then after the engine's lines the press that makes the file and hands
+     * it to the phone ([IphoneActions.saveExportCsv]), with what both ticks say at the press; it is enabled while the
+     * plain-text tick is on, the view is not busy and no file of this export is being made or with the phone
+     * ([fileRuns]). While a file is being made ([making]) the working line stands and Cancel waits, as on Android. For a
+     * backup the same press sends the two passphrase fields ([IphoneActions.saveExportBackup]) and both forget their text
+     * when it ends.
      */
     fun rows(form: IphoneForm, v: ExportView, opening: Int?, making: Boolean, fileRuns: Boolean, actions: IphoneActions): List<IphoneRow> {
         val rows = ArrayList<IphoneRow>()
@@ -63,6 +69,10 @@ internal object IphoneExportRows {
             v.formulaCells.forEachIndexed { n, cell -> rows += IphoneRow.Line("$CELL.$n", IphoneText.Plain(cell), IphoneLineLook.QUIET) }
             rows += form.tickRow(ACK, IphoneText.Plain(ExportCopy.FORMULA_ACK), true)
         }
+        if (csv) {
+            rows += IphoneRow.Line(PLAIN, IphoneText.Plain(ExportCopy.CSV_PLAIN_WARNING), IphoneLineLook.PLAIN)
+            rows += form.tickRow(PLAIN_ACK, IphoneText.Plain(ExportCopy.CSV_PLAIN_TICK), true)
+        }
         if (!csv) rows += backupRows(form, v, actions)
         v.error?.let { rows += IphoneRow.Line(ERROR, IphoneText.Plain(it), IphoneLineLook.ERROR) }
         v.done?.let { rows += IphoneRow.Line(DONE, IphoneText.Plain(it), IphoneLineLook.PLAIN) }
@@ -70,9 +80,18 @@ internal object IphoneExportRows {
         if (opening != null) {
             val label = IphoneSentences.placeholder(IphonePlaceholder.EXPORT_CHOOSE_PLACE)
             val sent = if (csv) emptyList() else listOf(PASSPHRASE, PASSPHRASE_AGAIN)
-            rows += form.press(SAVE, label, null, IphonePressStyle.MAIN, !v.busy && !fileRuns, false, sent) { texts, run ->
+            val ready = !csv || form.ticked(PLAIN_ACK)
+            rows += form.press(SAVE, label, null, IphonePressStyle.MAIN, ready && !v.busy && !fileRuns, false, sent) { texts, run ->
                 if (csv) {
-                    actions.saveExportCsv(form.ticked(ACK), opening) { file -> if (file != null) run.doneWithFile(file) else run.done() }
+                    actions.saveExportCsv(form.ticked(ACK), form.ticked(PLAIN_ACK), opening) { file ->
+                        if (file != null) {
+                            // Every file asks for the tick again: it goes off once this one is handed, saved or not.
+                            run.tick(PLAIN_ACK, false)
+                            run.doneWithFile(file)
+                        } else {
+                            run.done()
+                        }
+                    }
                 } else {
                     // Both fields forget their text when the press ends, whatever the engine answered, as Android empties
                     // them at every press; a file made is handed with that same end.

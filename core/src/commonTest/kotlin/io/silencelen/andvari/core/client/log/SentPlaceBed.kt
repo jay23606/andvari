@@ -41,12 +41,16 @@ abstract class SentPlaceBed {
     protected class Person(crypto: CryptoProvider, val userId: String, seed: Byte) {
         val sign = crypto.signKeypairFromSeed(ByteArray(32) { seed })
         val box = crypto.boxKeypairFromSeed(ByteArray(32) { seed })
+        val kem = io.silencelen.andvari.core.crypto.AccountKem.fromIdentitySeed(crypto, ByteArray(32) { seed })
         val uvk = ByteArray(32) { (seed + 1).toByte() }
         val pub: String = Bytes.toB64(box.publicKey)
     }
 
     protected val alice = Person(crypto, "11111111-1111-4111-8111-111111111111", 3)
     protected val bob = Person(crypto, "22222222-2222-4222-8222-222222222222", 5)
+
+    /** The people whose ML-KEM keys a contact record carries. */
+    protected open val people: List<Person> get() = listOf(alice, bob)
 
     protected inner class Server {
         val logs = HashMap<String, MutableList<String>>()
@@ -183,7 +187,10 @@ abstract class SentPlaceBed {
     private inner class Host(val server: Server, val user: Person, val contacts: Map<String, String>) : VaultLogHost {
         override fun grantRow(vaultId: String) = server.grants[vaultId to user.userId]
         override fun isCurrentContact(userId: String, identityPub: String) = contacts[userId] == identityPub
-        override fun currentContact(userId: String) = contacts[userId]?.let { it to true }
+        override fun currentContact(userId: String) = contacts[userId]?.let {
+            val ek = people.firstOrNull { p -> p.userId == userId }?.kem?.publicKey
+            io.silencelen.andvari.core.client.log.CurrentContact(it, true, ek, ek?.let { k -> crypto.sha256(k) })
+        }
         override fun labelFor(userId: String, identityPub: String) = if (contacts[userId] == identityPub) "Alice" else null
         override fun vaultName(vaultId: String, vk: ByteArray) = "Family"
         override fun sealMeta(vaultId: String, vk: ByteArray, name: String) = "meta"
@@ -193,7 +200,7 @@ abstract class SentPlaceBed {
     protected var now = 1_763_164_800_000L
 
     protected fun engine(server: Server, p: Person, account: AccountStateStore, contacts: Map<String, String>, device: DeviceState = MemoryDeviceState()) =
-        StoredVaultLogs(p.userId, p.sign, p.box, p.uvk, server.client(p.userId), crypto, device, account, Host(server, p, contacts), { now }, { null })
+        StoredVaultLogs(p.userId, p.sign, p.box, p.kem, p.uvk, server.client(p.userId), crypto, device, account, Host(server, p, contacts), { now }, { null })
 
     /** The different entries posted for [vaultId] at [seq], whatever their answers. */
     protected fun signedAt(server: Server, vaultId: String, seq: Long): Int = server.posted.filter {

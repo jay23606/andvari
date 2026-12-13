@@ -59,7 +59,7 @@ class LiveMarkStoreFaultTest {
     private object Host : VaultLogHost {
         override fun grantRow(vaultId: String): SyncGrant? = null
         override fun isCurrentContact(userId: String, identityPub: String) = false
-        override fun currentContact(userId: String): Pair<String, Boolean>? = null
+        override fun currentContact(userId: String): io.silencelen.andvari.core.client.log.CurrentContact? = null
         override fun labelFor(userId: String, identityPub: String): String? = null
         override fun vaultName(vaultId: String, vk: ByteArray): String? = null
         override fun sealMeta(vaultId: String, vk: ByteArray, name: String) = "meta"
@@ -67,7 +67,8 @@ class LiveMarkStoreFaultTest {
     }
 
     private fun engine(state: DeviceState, account: AccountStateStore, client: WireClient) = StoredVaultLogs(
-        me, crypto.signKeypairFromSeed(ByteArray(32) { 3 }), crypto.boxKeypairFromSeed(ByteArray(32) { 3 }), ByteArray(32) { 4 },
+        me, crypto.signKeypairFromSeed(ByteArray(32) { 3 }), crypto.boxKeypairFromSeed(ByteArray(32) { 3 }),
+        io.silencelen.andvari.core.crypto.AccountKem.fromIdentitySeed(crypto, ByteArray(32) { 3 }), ByteArray(32) { 4 },
         client, crypto, state, account, Host, { 1_763_164_800_000L }, { null },
     )
 

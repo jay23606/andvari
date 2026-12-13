@@ -120,6 +120,8 @@ internal fun linkDeviceEndLine(end: LinkDeviceEnd, retryAfterSeconds: Int = 0): 
     // Too many requests: its own line, with the wait the server named in its slot.
     end == LinkDeviceEnd.TOO_MANY && end.sentence != null -> UiText.filled(end.sentence!!, waitText(retryAfterSeconds).shown())
     end.sentence != null -> UiText.of(end.sentence!!)
+    end == LinkDeviceEnd.OLD_SEAL -> UiText.Plain("Nothing was linked: your other device has an older version of andvari. Update andvari there, then start again on your other device.")
+    end == LinkDeviceEnd.NEEDS_NEWER_ANDVARI -> UiText.Plain("Nothing was linked: your other device has a different version of andvari. Update andvari on both devices, then link again.")
     end == LinkDeviceEnd.NO_ANSWER -> UiText.ph(Placeholder.LINK_DEVICE_NO_ANSWER)
     else -> UiText.ph(Placeholder.REFUSAL, "LinkDeviceEnd." + end.name)
 }

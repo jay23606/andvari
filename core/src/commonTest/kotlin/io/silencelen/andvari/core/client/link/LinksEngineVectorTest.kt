@@ -249,14 +249,19 @@ class LinksEngineVectorTest {
             val side = assertNotNull(io.silencelen.andvari.core.trust.LinkSide.fromCode(r.s("typedInto")), why)
             val state = MemoryDeviceState()
             val me = accountFor(if (side == io.silencelen.andvari.core.trust.LinkSide.CREATOR) "alice" else "bob", JsonObject(emptyMap()))
-            val peer = "33333333-3333-4333-8333-333333333333"
+            // The other side as the vector's link names them: their signed frame (the answer for a creator, the offer for an
+            // answerer) and the ML-KEM key their seed derives, which that frame names by its hash.
+            val (peerName, peerFrame) = if (side == io.silencelen.andvari.core.trust.LinkSide.CREATOR) "bob" to v.o("link").o("answer") else "alice" to v.o("link").o("offer")
+            val peer = accounts.o(peerName).s("userId")
             val nonceA = r.s("nonceAB64")
             val nonceB = r.s("nonceBB64")
             val own = io.silencelen.andvari.core.trust.ComparisonCode.link(crypto, side, r.s("linkId"), r.s("offerHash"), r.s("answerHash"), Bytes.fromB64(nonceA), Bytes.fromB64(nonceB))
             CodeRecordStore(state, origin, me.userId).put(CodeRecord(
-                linkId = r.s("linkId"), role = side.code, contactUserId = peer, contactKey = Bytes.toB64(ByteArray(32) { 4 }),
+                linkId = r.s("linkId"), role = side.code, contactUserId = peer, contactKey = accounts.o(peerName).s("identityPubB64"),
                 label = TrustGrammar.encodeName("Peer")!!, offerHash = r.s("offerHash"), answerHash = r.s("answerHash"), nonceB = nonceB,
                 nonceA = nonceA, code = own, at = 1,
+                contactKem = Bytes.toB64(io.silencelen.andvari.core.trust.GenesisFieldsRig.ekOfSeed(crypto, accounts.o(peerName).b64("seedB64"))),
+                frame = peerFrame.s("frameB64"),
             ))
             val server = RowServer(origin, null, emptyList())
             val trust = CardTrust(PinStore(state), TrustCardChainVerifier(crypto), { server }, crypto, null, false)

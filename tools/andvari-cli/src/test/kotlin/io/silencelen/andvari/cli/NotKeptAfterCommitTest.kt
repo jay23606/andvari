@@ -39,11 +39,11 @@ class NotKeptAfterCommitTest {
             val elsewhere = File(w.tmp, "bo-elsewhere")
             w.run(elsewhere, "sign-in", "--email", "bo@example.org", "--trust-card", w.card0).ok()
             val key = "cli.session|${s.origin}|bo@example.org"
-            val kept = CliHome(elsewhere).secureState().get(key)!!
+            val kept = CliRun.home(elsewhere).secureState().get(key)!!
             p.answer = mapOf(route to { _, forward ->
                 val (status, text) = forward()
                 assertEquals(200, status, "the server committed")
-                CliHome(home).secureState().set(key, kept)
+                CliRun.home(home).secureState().set(key, kept)
                 status to String(text)
             })
         }

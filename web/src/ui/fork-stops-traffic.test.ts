@@ -194,9 +194,9 @@ describe("design §4.4: a fork stops traffic, not reading", () => {
     }
     // The one fetch (ApiClient.send, gated before and after) and the one event socket (gated before it opens).
     // It follows no redirect (a redirect is an answer that is not the server's).
-    expect(hits).toEqual(['api/client.ts: const resp = await fetch(url, { ...init, redirect: "manual" });', expect.stringMatching(/^api\/client\.ts: const sock = new WebSocket\(/)]);
+    expect(hits).toEqual(['api/client.ts: const resp = await fetch(url, { ...init, cache: "no-store", redirect: "manual" });', expect.stringMatching(/^api\/client\.ts: const sock = new WebSocket\(/)]);
     const client = readFileSync(join(PROD_ROOT, "api/client.ts"), "utf8");
-    expect(client).toMatch(/const credentialed = carriesCredential\(url, init\);\n\s+this\.assertTrafficAllowed\(credentialed, false\);\n\s+const resp = await fetch\(url, \{ \.\.\.init, redirect: "manual" \}\);\n\s+this\.assertTrafficAllowed\(credentialed, true\);/);
+    expect(client).toMatch(/const credentialed = carriesCredential\(url, init\);\n\s+this\.assertTrafficAllowed\(credentialed, false\);\n\s+const resp = await fetch\(url, \{ \.\.\.init, cache: "no-store", redirect: "manual" \}\);\n\s+this\.assertTrafficAllowed\(credentialed, true\);/);
     // The socket's place raises the gate's error as one after a send (its ticket request went out): never a default.
     expect(client).toMatch(/this\.assertTrafficAllowed\(true, true\); \/\/ §4\.4: the socket is traffic too[^\n]*\n\s+const sock = new WebSocket\(/);
     expect(client).toMatch(/assertTrafficAllowed\(credentialed: boolean, sent: boolean\): void/);

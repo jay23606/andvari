@@ -51,6 +51,14 @@ interface TrustVerifiers {
 
     /** `ed25519_pk_to_curve25519(signerPub)`, or null when the key has no curve image. */
     fun edToCurve(ed25519Pub: ByteArray): ByteArray?
+
+    /**
+     * A 0x0D operator acceptance (spec 01 §5.8) for the handover [card] on instance [instanceId]: null when it is the
+     * named account's acceptance of exactly that card's position, signed by [genesisSignKey] (the signer of that
+     * account's stored genesis, which must also be the statement's and the card's `operatorSignKey`), with [nowMs]
+     * inside its window; else the reason (`400 bad_accept` on the wire, whatever the reason).
+     */
+    fun checkAccept(frame: ByteArray, instanceId: String, card: ParsedCard, genesisSignKey: ByteArray?, nowMs: Long): String?
 }
 
 /** The routing and field values of a parsed card. [hash] is `H(frame)`, lowercase hex. */

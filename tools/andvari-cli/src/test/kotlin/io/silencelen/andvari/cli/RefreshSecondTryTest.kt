@@ -204,7 +204,10 @@ class RefreshSecondTryTest {
                     })
                     w.run(me, "item", "list", "personal", dial = p.address)
                     val snap = assertNotNull(atSend, "a refresh was sent")
-                    assertTrue(String(snap.getValue("secure-state.json")).contains("refreshOutAt"), "the mark was written before the refresh went")
+                    // The secure store is sealed: its file as it stood when the refresh went, opened with this machine's key.
+                    val key = assertNotNull(MachineKey.read(CliRun.KEY_PLACE), "this machine's key")
+                    val atSendStore = try { SealedStateFile.open(String(snap.getValue(SealedStateFile.SEALED_NAME)), key) } finally { key.fill(0) }
+                    assertTrue(atSendStore.contains("refreshOutAt"), "the mark was written before the refresh went")
                     restore(me, snap)
                     p.answer = emptyMap()
                     return assertNotNull(token) to snap

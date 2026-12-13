@@ -385,7 +385,9 @@ describe("Forget this server over a copy stopped after a jump of the server's co
       const lines = () => shown(card.page).msgs.filter((m) => m !== CARD_FORK);
       await vi.waitFor(() => expect(lines()).toEqual([STOPPED_COPY_NOT_REMOVED_OPEN]), { timeout: 10_000, interval: 10 });
       await settle(20);
-      expect([...card.page.querySelectorAll("[role=status]")].map((r) => r.textContent)).toContain(STOPPED_COPY_NOT_REMOVED_OPEN);
+      // The copy was not removed: the error strip says it (role=alert), once, and the polite region does not say it again.
+      expect([...card.page.querySelectorAll(".msg.err[role=alert]")].map((r) => r.textContent).filter((t) => t !== CARD_FORK)).toEqual([STOPPED_COPY_NOT_REMOVED_OPEN]);
+      expect([...card.page.querySelectorAll("[role=status]")].map((r) => r.textContent)).not.toContain(STOPPED_COPY_NOT_REMOVED_OPEN);
       expect(forgot()).toBe(0);
       expect(await left(s.userId, s.pinStore)).toEqual({ ...ALL_KEPT, pin: state !== "no_pin" });
       expect(s.pinStore.get(PIN_KEY)).toBe(record);
@@ -460,8 +462,9 @@ describe("Forget this server over a stopped copy: what happens between the quest
       await click(buttonsNamed(card.page, FORGET_STOPPED_ARMED_LABEL)[0]!);
       await vi.waitFor(() => expect(shown(card.page).msgs).toEqual([STOPPED_COPY_NOT_REMOVED_OPEN]), { timeout: 10_000, interval: 10 });
       await settle(20);
-      const announced = () => [...card.page.querySelectorAll("[role=status]")].map((r) => r.textContent ?? "");
-      expect(announced()).toContain(STOPPED_COPY_NOT_REMOVED_OPEN);
+      const announced = () => [...card.page.querySelectorAll("[role=status], [role=alert]")].map((r) => r.textContent ?? "");
+      expect([...card.page.querySelectorAll(".msg.err[role=alert]")].map((r) => r.textContent)).toEqual([STOPPED_COPY_NOT_REMOVED_OPEN]);
+      expect(announced().filter((t) => t === STOPPED_COPY_NOT_REMOVED_OPEN), "said once").toHaveLength(1);
       const d1 = await firstClick(card, forgot, FORGET_STOPPED_ARMED_LABEL);
       expect(d1.msgs).toEqual([FORGET_STOPPED_NO_BACKUP]);
       await click(buttonsNamed(card.page, FORGET_KEEP)[0]!);

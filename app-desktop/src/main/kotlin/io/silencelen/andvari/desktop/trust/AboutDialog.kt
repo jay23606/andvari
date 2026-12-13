@@ -114,7 +114,8 @@ internal fun AboutDialog(origin: String?, updateAvailable: String?, logPath: Str
                 // Secondary to the selectable path, never a replacement for it: Desktop.open fails on some Linux sessions.
                 var openFailed by remember { mutableStateOf(false) }
                 File(logPath).absoluteFile.parentFile?.let { dir ->
-                    TextButton(onClick = { openFailed = !openFolder(dir) }) { Text("Open folder") }
+                    val (source, mark) = focusMark("Open folder")
+                    TextButton(onClick = { openFailed = !openFolder(dir) }, modifier = mark, interactionSource = source) { Text("Open folder") }
                 }
                 if (openFailed) {
                     Text(
@@ -124,6 +125,9 @@ internal fun AboutDialog(origin: String?, updateAvailable: String?, logPath: Str
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onClose) { Text("Close") } },
+        confirmButton = {
+            val (source, mark) = focusMark("Close")
+            TextButton(onClick = onClose, modifier = mark, interactionSource = source) { Text("Close") }
+        },
     )
 }

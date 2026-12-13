@@ -17,9 +17,9 @@
   --field-edge: #80714f;
   --ink: #ede4d0;
   --ink-dim: #a79c85;
-  /* a11y 7a: raised from #6f6752 (≈3.3:1) to meet WCAG AA on faint text — 5.00:1 on --bg,
-     4.59:1 on --bg-raised. Kept identical to web/src/ui/styles.css --ink-faint (in sync). */
-  --ink-faint: #8d8370;
+  /* Faint text meets WCAG AA: 5.35:1 on --bg, 4.91:1 on --bg-raised. Kept identical to
+     web/src/ui/styles.css --ink-faint (in sync). */
+  --ink-faint: #928875;
   --gold: #d0a94a;
   --gold-bright: #e8c66a;
   --gold-deep: #8a6d28;
@@ -52,8 +52,8 @@
     --field-edge: #857857;
     --ink: #2c2517;
     --ink-dim: #6b6047;
-    /* a11y 7a: raised from #9a8f74 (≈2.8:1) — 4.51:1 on --bg, 4.88:1 on --bg-raised. In sync with web. */
-    --ink-faint: #786c50;
+    /* 4.92:1 on --bg, 5.32:1 on --bg-raised. In sync with web. */
+    --ink-faint: #72664c;
     --gold: #9a7420;
     --gold-bright: #7d5e14;
     --gold-deep: #c9a94a;
@@ -62,8 +62,8 @@
     --focus: #7d5e14;
     --gold-hi: #8f6b16;
     --gold-lo: #7d5e14;
-    --danger: #b3402c;
-    --ok: #4c7538;
+    --danger: #a33a28;
+    --ok: #42672f;
     --btn-ink: #fdf9f0;
     --glyph-hi: #e9d9a6;
     --glyph-lo: #d8bd7a;
@@ -91,7 +91,7 @@
   --field-edge: #857857;
   --ink: #2c2517;
   --ink-dim: #6b6047;
-  --ink-faint: #786c50;
+  --ink-faint: #72664c;
   --gold: #9a7420;
   --gold-bright: #7d5e14;
   --gold-deep: #c9a94a;
@@ -100,8 +100,8 @@
   --focus: #7d5e14;
   --gold-hi: #8f6b16;
   --gold-lo: #7d5e14;
-  --danger: #b3402c;
-  --ok: #4c7538;
+  --danger: #a33a28;
+  --ok: #42672f;
   --btn-ink: #fdf9f0;
   --glyph-hi: #e9d9a6;
   --glyph-lo: #d8bd7a;
@@ -117,7 +117,7 @@
   --field-edge: #80714f;
   --ink: #ede4d0;
   --ink-dim: #a79c85;
-  --ink-faint: #8d8370;
+  --ink-faint: #928875;
   --gold: #d0a94a;
   --gold-bright: #e8c66a;
   --gold-deep: #8a6d28;
@@ -251,6 +251,14 @@ body:has(#msg:not([hidden])) #locked .hero { display: none; }
 /* The question before filling a login saved for another site names hosts, and a crafted host has dots but no break
    point: without this its end, where the site's registrable domain is, runs past the popup's edge. */
 #other-site-confirm, #other-site-confirm button { overflow-wrap: anywhere; }
+/* A panel in the popup (the question before filling a login on another site): it spans the popup less 16 px on each
+   side and sits 16 px under the header, at the top of the scroll region, on the raised surface with the --edge
+   hairline. Cancel stands 8 px under the gold press. */
+.pop-panel {
+  margin: 16px 16px 8px; padding: 10px;
+  background: var(--bg-raised); border: 1px solid var(--edge); border-radius: var(--radius);
+}
+.pop-panel button.primary + button { margin-top: 8px; }
 .hero { text-align: center; margin-bottom: 16px; }
 .hero .sigil {
   font-family: var(--serif); font-size: 38px; line-height: 1; color: var(--gold);
@@ -376,7 +384,7 @@ input:disabled { opacity: 0.6; cursor: not-allowed; }
 }
 .vault-row[aria-checked="true"] { border-color: var(--edge-strong); }
 .vault-row.greyed { cursor: default; }
-.vault-row-line { font-size: 12px; }
+.vault-row-line { font-size: 12px; overflow-wrap: anywhere; } /* an owner's label wraps, never cut short */
 
 /* ---- "Unsealing…" — honest KDF progress (the ~6 s Argon2id), indeterminate gold sweep ---- */
 .kdf { margin-top: 12px; }

@@ -59,8 +59,33 @@ internal fun logStateLine(row: SharedVaultRow): UiText? = when (row.log) {
     VaultLogState.KEY_MISSING -> UiText.approved("VAULT_KEY_MISSING.body")
     VaultLogState.CONFIRM_FIRST -> row.senderToConfirm?.let { UiText.approved("INCOMING_CONFIRM_FIRST.body", it.label) }
         ?: UiText.ph(Placeholder.VAULT_LOG_STATE, row.log.name)
+    // A contact whose keys can't be confirmed any more: never named (a name beside keys andvari can no longer confirm is
+    // no one's word, so INCOMING_LINK_AGAIN stays unused), no confirm button.
+    VaultLogState.LINK_AGAIN -> UiText.Plain(INCOMING_LINK_AGAIN_UNNAMED)
+    // A sender this build can't check yet: never named, no confirm button.
+    VaultLogState.NEEDS_NEWER -> UiText.Plain(INCOMING_NEEDS_NEWER)
     else -> row.log.sentence?.let { UiText.of(it) } ?: UiText.ph(Placeholder.VAULT_LOG_STATE, row.log.name)
 }
+
+/** Under a vault from a contact who must be connected again: what that means, with no name; null for any other row. */
+internal fun linkAgainDetailLine(row: SharedVaultRow): UiText? =
+    if (row.log == VaultLogState.LINK_AGAIN) UiText.Plain(LINK_AGAIN_DETAIL_NO_NAME) else null
+
+/** The contact's detail with no name (approved wording). */
+internal const val LINK_AGAIN_DETAIL_NO_NAME =
+    "andvari can't confirm this person's keys any more. Until you connect again with a new connect link, andvari shares nothing new with them and accepts nothing from them as theirs. Vaults you already share with them stay as they are."
+
+/** {0} the sender's name as the server reports it. A contact whose keys can't be confirmed any more (approved wording). */
+internal const val INCOMING_LINK_AGAIN =
+    "{0} wants to share a vault with you. Connect with them again first: andvari can't confirm their keys any more. Then you can accept it."
+
+/** A vault shared by a contact this build can't check yet; names no one (approved wording). */
+internal const val INCOMING_NEEDS_NEWER =
+    "Someone wants to share a vault with you, but they use something this version of andvari can't check yet, so it can't accept the vault. Update andvari."
+
+/** The same where the server names no sender (approved wording). */
+internal const val INCOMING_LINK_AGAIN_UNNAMED =
+    "Someone wants to share a vault with you, but andvari can't confirm their keys any more. Connect again with the person who shared it, then you can accept it."
 
 /** A shared vault row's second line: this account's role in it, as the current app's "shared vault · reader". */
 internal fun roleLine(role: RoleInVault): UiText = UiText.ph(
@@ -116,6 +141,7 @@ internal fun SharedVaultsSection(model: TrustModel, s: AppSnapshot, account: Acc
             LetterHead(vaultRowName(v), v.role?.let { roleLine(it) })
             v.owner?.let { Quiet(UiText.ph(Placeholder.VAULT_OWNER, personLine(it).shown())) }
             logStateLine(v)?.let { Say(it, color = if (v.log == VaultLogState.FAILED || v.log == VaultLogState.KEY_REFUSED) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface) }
+            linkAgainDetailLine(v)?.let { Quiet(it) }
             if (v.historyHint) Quiet(UiText.of(CopyKey.VAULT_HISTORY_HINT))
             if (v.ownerOutOfSpace) {
                 Quiet(UiText.of(CopyKey.OWNER_OUT_OF_SPACE))
@@ -196,9 +222,10 @@ private fun VaultActions(model: TrustModel, s: AppSnapshot, v: SharedVaultRow) {
             title = { Say(leaveQuestion(v.name)) },
             text = { Say(Placeholder.VAULT_LEAVE_LINE) },
             // The way out comes first and is the dialog's dismiss.
-            dismissButton = { TextButton(onClick = { leaving.cancel() }) { Say(CopyKey.CANCEL) } },
+            dismissButton = { DialogButton(UiText.of(CopyKey.CANCEL)) { leaving.cancel() } },
             confirmButton = {
-                TextButton(onClick = { leaving.yes { model.run({ vaults.leaveVault(v) }) } }, enabled = !s.busy, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Say(Placeholder.VAULT_LEAVE_YES) }
+                val (source, mark) = focusMark(UiText.ph(Placeholder.VAULT_LEAVE_YES).shown())
+                TextButton(onClick = { leaving.yes { model.run({ vaults.leaveVault(v) }) } }, enabled = !s.busy, modifier = mark, interactionSource = source, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) { Say(Placeholder.VAULT_LEAVE_YES) }
             },
         )
     }
@@ -216,8 +243,8 @@ private fun VaultActions(model: TrustModel, s: AppSnapshot, v: SharedVaultRow) {
             onDismissRequest = { confirmCopy = false },
             text = { Say(CopyKey.CHECK_WHAT_YOU_COPY) },
             // The way out comes first and is the dialog's dismiss.
-            dismissButton = { TextButton(onClick = { confirmCopy = false }) { Say(CopyKey.CANCEL) } },
-            confirmButton = { TextButton(onClick = { confirmCopy = false; model.run({ vaults.saveItemsElsewhere(v, null) }) }) { Say(Placeholder.VAULT_SAVE_ELSEWHERE) } },
+            dismissButton = { DialogButton(UiText.of(CopyKey.CANCEL)) { confirmCopy = false } },
+            confirmButton = { DialogButton(UiText.ph(Placeholder.VAULT_SAVE_ELSEWHERE)) { confirmCopy = false; model.run({ vaults.saveItemsElsewhere(v, null) }) } },
         )
     }
     // The copy that goes can be the only one left: the question the held copies' screen asks, before anything is dropped.
@@ -226,8 +253,8 @@ private fun VaultActions(model: TrustModel, s: AppSnapshot, v: SharedVaultRow) {
             onDismissRequest = { confirmRemove = false },
             text = { Say(removeQuestion(v.lostWithCopy)) },
             // The way out comes first and is the dialog's dismiss.
-            dismissButton = { TextButton(onClick = { confirmRemove = false }) { Say(CopyKey.CANCEL) } },
-            confirmButton = { TextButton(onClick = { confirmRemove = false; model.act { vaults.removeFromThisDevice(v) } }) { Say(CopyKey.REMOVE_FROM_THIS_DEVICE) } },
+            dismissButton = { DialogButton(UiText.of(CopyKey.CANCEL)) { confirmRemove = false } },
+            confirmButton = { DialogButton(UiText.of(CopyKey.REMOVE_FROM_THIS_DEVICE)) { confirmRemove = false; model.act { vaults.removeFromThisDevice(v) } } },
         )
     }
 }
@@ -376,8 +403,8 @@ private fun MembersView(model: TrustModel, s: AppSnapshot, account: AccountSnaps
             onDismissRequest = { offering = null },
             title = { Say(UiText.Plain(ApprovedCopy.wordsWith("OWNERSHIP_OFFER.title", said(who), name))) },
             text = { Say(UiText.Plain(ApprovedCopy.lineWith("OWNERSHIP_OFFER.body", 0, said(who), name))) },
-            dismissButton = { TextButton(onClick = { offering = null }) { Say(UiText.approved("OWNERSHIP_OFFER.button1")) } },
-            confirmButton = { TextButton(onClick = { offering = null; model.run({ vaults.offerOwnership(m) }) }) { Say(UiText.approved("OWNERSHIP_OFFER.button0", who)) } },
+            dismissButton = { DialogButton(UiText.approved("OWNERSHIP_OFFER.button1")) { offering = null } },
+            confirmButton = { DialogButton(UiText.approved("OWNERSHIP_OFFER.button0", who)) { offering = null; model.run({ vaults.offerOwnership(m) }) } },
         )
     }
     removing?.let { m ->
@@ -388,12 +415,12 @@ private fun MembersView(model: TrustModel, s: AppSnapshot, account: AccountSnaps
             // The way out comes first and is the dialog's dismiss; the design's own alternative sits beside it.
             dismissButton = {
                 Row {
-                    TextButton(onClick = { removing = null }) { Say(CopyKey.CANCEL) }
+                    DialogButton(UiText.of(CopyKey.CANCEL)) { removing = null }
                     // §3.13: the move names the member being removed, so it signs their `remove` first and never adds them.
-                    TextButton(onClick = { removing = null; model.run({ vaults.openMoveEverythingRemoving(m) }) }) { Say(CopyKey.MOVE_EVERYTHING) }
+                    DialogButton(UiText.of(CopyKey.MOVE_EVERYTHING)) { removing = null; model.run({ vaults.openMoveEverythingRemoving(m) }) }
                 }
             },
-            confirmButton = { TextButton(onClick = { removing = null; model.run({ vaults.removeMember(m) }) }) { Say(Placeholder.VAULT_REMOVE_MEMBER) } },
+            confirmButton = { DialogButton(UiText.ph(Placeholder.VAULT_REMOVE_MEMBER)) { removing = null; model.run({ vaults.removeMember(m) }) } },
         )
     }
     Quieter(UiText.ph(Placeholder.CLOSE), enabled = !s.busy) { model.act { vaults.closeMembers() } }

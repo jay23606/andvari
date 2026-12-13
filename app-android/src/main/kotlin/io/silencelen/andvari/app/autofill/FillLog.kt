@@ -34,6 +34,7 @@ internal object FillLog {
         SIGNER_CHANGED, // the browser's signer changed while the window was open: nothing trusted
         NO_DIGEST, // the browser's signer could not be read
         NO_PACKAGE, // the launch named no browser
+        NOT_VOUCHED, // neither installed by the Play Store nor a system app: no card, nothing trusted
     }
 
     /** Where a line goes: the system log, or a test's list. */

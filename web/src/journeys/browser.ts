@@ -1,4 +1,4 @@
-import { ApiClient } from "../api/client";
+import { ApiClient, LOGOUT_TIMEOUT_MS } from "../api/client";
 import { DeviceIdentity, type KeyValue, memoryStorage } from "../api/devicesecret";
 import type { ClientPolicyV2, SessionResponseV2 } from "../api/wire";
 import { WireApi } from "../api/wireclient";
@@ -21,6 +21,35 @@ import { runPow } from "../vault/pow";
 import type { SessionKeys, SessionWrap } from "../vault/sessionwrap";
 import { recordRecoveryChoice } from "../vault/recoverymirror";
 import type { TestInstance } from "./harness";
+
+/**
+ * How long a journey waits for the server's answer to a sign-out's revocation or a session's end
+ * ([withJourneyRevokeWait]). The product gives up after 5 s, a person's wait at a screen; a loaded machine answers later.
+ */
+export const JOURNEY_REVOKE_WAIT_MS = 60_000;
+
+/**
+ * Runs [call], a sign-out's revocation or a session's end as the screens start it (revokeForSignOut, lockTabTokens with
+ * revoke, abandonSignIn), with the journeys' wait for the server's answer (JOURNEY_REVOKE_WAIT_MS) in place of the product's
+ * LOGOUT_TIMEOUT_MS. The product reads that bound twice when the call starts: the request's own abort
+ * (AbortSignal.timeout) and, for the sign-out, the race it runs beside it (setTimeout). Both are handed the longer wait
+ * while [call] starts, and only a wait of exactly that bound; everything is given back before this returns, so nothing
+ * that starts later (a 429's second try included) is changed. The product code itself is untouched.
+ */
+export function withJourneyRevokeWait<T>(call: () => T): T {
+  const timeout = AbortSignal.timeout;
+  const timer = globalThis.setTimeout;
+  const wait = (ms: number | undefined) => (ms === LOGOUT_TIMEOUT_MS ? JOURNEY_REVOKE_WAIT_MS : ms);
+  AbortSignal.timeout = (ms: number) => timeout.call(AbortSignal, wait(ms) ?? ms);
+  const later = (handler: (...a: unknown[]) => void, ms?: number, ...args: unknown[]) => timer(() => handler(...args), wait(ms));
+  globalThis.setTimeout = later as unknown as typeof setTimeout;
+  try {
+    return call();
+  } finally {
+    AbortSignal.timeout = timeout;
+    globalThis.setTimeout = timer;
+  }
+}
 
 /**
  * One browser in a journey: its own device storage (a browser profile), the one transport, the post-cut-over wire
@@ -144,7 +173,7 @@ export class Browser {
    * and the sync store on this browser's wire client, with no durable cache. Takes ownership of [opened]'s keys.
    */
   async openVault(opened: OpenedAccount, wrap: SessionKeys, how: SessionHow | null = null): Promise<{ account: Account; store: VaultStore; shared: SharedLogSession }> {
-    const parts = { userId: opened.userId, uvk: opened.uvk, identity: opened.identity, signing: opened.signing };
+    const parts = { userId: opened.userId, uvk: opened.uvk, identity: opened.identity, signing: opened.signing, kem: opened.kem };
     const account = Account.fromOpened(opened, wrap);
     const shared = new SharedLogSession(parts, this.wire, this.storage, account.logKeyRing(), this.now);
     if (how) shared.setSessionHow(how);

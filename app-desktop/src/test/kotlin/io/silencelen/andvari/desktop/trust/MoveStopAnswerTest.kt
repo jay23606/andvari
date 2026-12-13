@@ -47,6 +47,8 @@ class MoveStopAnswerTest {
         VaultActionResult.OFFER_EXPIRED to Under.WITHOUT_WORDING,
         VaultActionResult.NOT_CONNECTED to Under.WITHOUT_WORDING,
         VaultActionResult.NOT_A_CONTACT_HERE to Under.WITHOUT_WORDING,
+        VaultActionResult.LINK_AGAIN to Under.OWN_LINE,
+        VaultActionResult.NEEDS_NEWER to Under.OWN_LINE,
         VaultActionResult.MEMBER_LIMIT to Under.WITHOUT_WORDING,
         VaultActionResult.OUT_OF_SPACE to Under.SENTENCE,
         VaultActionResult.MOVE_DELETE_WAITING to Under.SENTENCE,

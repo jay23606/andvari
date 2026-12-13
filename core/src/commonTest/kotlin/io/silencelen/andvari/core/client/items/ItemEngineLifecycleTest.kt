@@ -682,4 +682,37 @@ class ItemEngineLifecycleTest {
         assertEquals(homes, cache.itemHome(id))
         assertIs<ItemResult.Failed>(halted.sync())
     }
+
+    @Test
+    fun aVaultOrGrantRowWhoseVaultIdIsNoCanonicalUuid_isDroppedWithOneNotice_andNeverReachesTheKeysOrTheList() = runBlocking<Unit> {
+        val r = ItemRig()
+        r.openShared()
+        val base = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+        // Each keeps the id's length, so only its characters are wrong: a line break, the separator of the AD and info
+        // strings, the separator of the device's comma-joined records, and uppercase hex.
+        val hostile = listOf(base.dropLast(1) + "\n", base.dropLast(1) + "|", base.dropLast(1) + ",", base.uppercase())
+        for ((i, bad) in hostile.withIndex()) {
+            // Even with a key on offer for it, a dropped row lists nothing.
+            r.keys.put(bad, r.sharedKey, "writer")
+            r.engine.clearNotices()
+            r.server.queue.add(
+                r.response(
+                    20L + i,
+                    // The name cannot be sealed under such an id (its AD refuses one), so an honest row carries the hostile id.
+                    vaults = listOf(r.vaultRow(r.shared, r.sharedKey, "shared", "Hostile").copy(vaultId = bad), r.vaultRow(r.shared, r.sharedKey, "shared", "Family")),
+                    grants = listOf(r.grantRow(bad), r.grantRow(r.shared)),
+                ),
+            )
+            r.engine.sync().ok()
+            val notices = r.engine.notices().filter { it.kind == ItemNotice.BAD_ID }
+            assertEquals(1, notices.size, "one notice per pull: ${bad.encodeToByteArray().toList()}")
+            assertEquals(2, notices.single().count, "the vault row and the grant row")
+            val report = r.keys.reports.last()
+            assertEquals(listOf(r.shared), report.vaults.map { it.vaultId }, "the dropped vault row is never reported")
+            assertEquals(listOf(r.shared), report.grants.map { it.vaultId }, "the dropped grant row is never reported")
+            assertTrue(r.engine.vaults().none { it.vaultId == bad }, "never listed")
+            assertTrue(r.engine.vaultRows().none { it.vaultId == bad }, "never kept")
+            r.keys.open.remove(bad)
+        }
+    }
 }

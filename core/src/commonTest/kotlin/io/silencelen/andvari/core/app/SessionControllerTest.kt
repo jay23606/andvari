@@ -947,7 +947,7 @@ open class SessionControllerTest {
 
     /**
      * Adding someone: the address typed is looked up, the server's answer is not trusted, and nothing is sent until the
-     * person compared codes with them. The add then seals the vault's key to the key verified, as the role chosen.
+     * person compared codes with them. The old way of adding is then refused, and nothing is sent.
      */
     @Test
     fun anOwnerAddsSomeoneOnlyAfterComparingCodesWithThem() = test {
@@ -995,22 +995,9 @@ open class SessionControllerTest {
         assertEquals(bea.code, verified.code)
 
         assertEquals(ActionResult.Failed(MembersCopy.BAD_ROLE), controller.addNewMember("owner"))
-        assertEquals(ActionResult.Ok, controller.addNewMember("reader"))
-        val (vaultId, add) = server.adds.single()
-        assertEquals(family, vaultId)
-        assertEquals(bea.userId, add.userId)
-        assertEquals("reader", add.role)
-        assertNotNull(add.signedGrant, "a signed grant")
-        // The vault's key is sealed to the key verified: Bea's own key opens it.
-        io.silencelen.andvari.core.crypto.SharedGrant.open(crypto, bea.pub, bea.priv, family, Bytes.fromB64(add.sealedVk))
-        val after = assertNotNull(controller.state.members)
-        assertNull(after.adding)
-        val row = assertNotNull(after.members).single { it.userId == bea.userId }
-        assertEquals("reader", row.role)
-        assertEquals(MemberCheck.VERIFIED, row.check)
-        assertTrue(assertNotNull(controller.state.notice).startsWith("Added bea@example.com to “Family” as a reader."))
-        assertEquals(ActionResult.Failed(MembersCopy.LOOK_UP_AGAIN), controller.addNewMember("reader"), "added once")
-        assertEquals(ActionResult.Failed(MembersCopy.ALREADY_MEMBER), controller.findNewMember("bea@example.com"))
+        // The old way of adding (a grant posted on the member's row) is gone: refused with the generic line, nothing sent.
+        assertEquals(ActionResult.Failed(HouseholdCopy.SOMETHING_WENT_WRONG), controller.addNewMember("reader"))
+        assertTrue(server.adds.isEmpty(), "nothing is sent the old way")
     }
 
     /** An owner makes a member a reader or a writer, and removes them with the removal proof; the owner's row stays. */
@@ -1122,66 +1109,43 @@ open class SessionControllerTest {
     }
 
     /**
-     * Root cause A §1.6: a shared vault from someone this device has not verified is an invitation. It stays closed, its
-     * name unshown, until the person compares codes with the sender; a wrong code opens nothing. Declining hides one.
+     * A member of a shared vault, whose row carries this account's own wrap of the vault's key, sees the members read
+     * only and cannot add, change or remove anyone. The owner, whose code was never compared on this device, is never
+     * shown as verified.
      */
     @Test
-    fun anInvitationOpensItsVaultOnlyOnceTheSenderIsVerified() = test {
+    fun aMemberSeesTheMembersReadOnlyAndAnOwnerNeverComparedIsNotShownVerified() = test {
         unlockedWithAPersonalVault()
         val server = VaultServer(this)
-        val me = io.silencelen.andvari.core.client.Contact(reg.userId, reg.identityPub, "u", 1_000, io.silencelen.andvari.core.client.Contact.METHOD_TYPED, EMAIL)
-        fun sender(email: String, name: String): io.silencelen.andvari.core.client.EnrollResult {
-            val e = Account.enroll("invite", email, name, PASSWORD, KdfParams(ops = 1, memBytes = 8192), null, null, "device", crypto)
-            server.identities[e.request.userId] = io.silencelen.andvari.core.model.UserLookupResponse(e.request.userId, name, e.request.identityPub)
-            return e
-        }
-        fun share(from: io.silencelen.andvari.core.client.EnrollResult, name: String): String {
-            val shared = from.account.buildCreateSharedVault(name)
-            server.vaults[shared.vaultId] = WireVault(shared.vaultId, "shared", ++server.rev, shared.request.metaBlob, 2_000)
-            server.grants[shared.vaultId] = io.silencelen.andvari.core.model.WireGrant(shared.vaultId, reg.userId, "writer", "", server.rev, null, from.account.buildSignedGrant(shared.vaultId, me))
-            server.members[shared.vaultId] = mutableListOf(
-                io.silencelen.andvari.core.model.VaultMemberSummary(from.request.userId, from.request.email, from.request.displayName, "owner", from.request.identityPub, 1_000),
-                io.silencelen.andvari.core.model.VaultMemberSummary(reg.userId, EMAIL, "u", "writer", reg.identityPub, 2_000),
-            )
-            return shared.vaultId
-        }
-        val olga = sender("olga@example.com", "Olga")
-        val cabin = share(olga, "Cabin")
+        val olga = Account.enroll("invite", "olga@example.com", "Olga", PASSWORD, KdfParams(ops = 1, memBytes = 8192), null, null, "device", crypto)
+        server.identities[olga.request.userId] = io.silencelen.andvari.core.model.UserLookupResponse(olga.request.userId, "Olga", olga.request.identityPub)
+        val shared = olga.account.buildCreateSharedVault("Cabin")
+        val cabin = shared.vaultId
+        server.vaults[cabin] = WireVault(cabin, "shared", ++server.rev, shared.request.metaBlob, 2_000)
+        // This account's row carries its own UVK self-wrap of the vault's key (Olga's wrap opened under Olga's UVK).
+        val vk = io.silencelen.andvari.core.crypto.Envelope.openB64(crypto, olga.account.uvkCopyForPlatformWrap(), shared.request.wrappedVk, io.silencelen.andvari.core.crypto.Ad.vk(cabin, olga.request.userId))
+        val selfWrap = io.silencelen.andvari.core.crypto.Envelope.sealB64(crypto, enrolled.account.uvkCopyForPlatformWrap(), vk, io.silencelen.andvari.core.crypto.Ad.vk(cabin, reg.userId))
+        server.grants[cabin] = io.silencelen.andvari.core.model.WireGrant(cabin, reg.userId, "writer", selfWrap, server.rev, null)
+        server.members[cabin] = mutableListOf(
+            io.silencelen.andvari.core.model.VaultMemberSummary(olga.request.userId, "olga@example.com", "Olga", "owner", olga.request.identityPub, 1_000),
+            io.silencelen.andvari.core.model.VaultMemberSummary(reg.userId, EMAIL, "u", "writer", reg.identityPub, 2_000),
+        )
+        // A member from before: this device persisted that the vault came to it as a member.
+        namespaces.caches.getValue("$homeKey/${reg.userId}")
+            .setClientState(io.silencelen.andvari.core.client.SyncEngine.MEMBER_GRANTED_KEY, io.silencelen.andvari.core.client.TrustRecords.encodeIdSet(listOf(cabin)))
         assertEquals(ActionResult.Ok, controller.refresh())
-        val invitation = controller.state.invitations.single()
-        settle { controller.state.invitations.single().from == "Olga" } // the sender's name, asked for in the background
-        assertTrue(controller.vaultsForNewItems().none { it.vaultId == cabin }, "closed until the sender is verified")
-        assertFalse(controller.state.toString().contains("Cabin"), "its name is not shown")
+        assertTrue(controller.vaultsForNewItems().any { it.vaultId == cabin }, "a writer can put items in it")
 
-        assertEquals(ActionResult.Ok, controller.verifyInvitation(invitation.id))
-        val ceremony = assertNotNull(controller.state.verifying)
-        assertTrue(ceremony.invitation)
-        assertEquals("Olga", ceremony.serverName)
-        assertNull(ceremony.email)
-        assertEquals(ActionResult.Failed(MembersCopy.INVITATION_MISMATCH), controller.verifyWithCode("0".repeat(32)))
-        assertEquals(1, controller.state.invitations.size, "a wrong code opens nothing")
-        assertEquals(ActionResult.Ok, controller.verifyWithCode(olga.account.identityFingerprintShort()))
-        assertNull(controller.state.verifying)
-        assertTrue(controller.state.invitations.isEmpty())
-        assertEquals("Verified Olga. “Cabin” is open now.", controller.state.notice)
-        assertTrue(controller.vaultsForNewItems().any { it.vaultId == cabin }, "a writer can put items in it now")
-
-        // A member, not the owner: the members are listed read only, and Olga shows as verified.
+        // A member, not the owner: the members are listed read only, and Olga, never compared by code, is not verified.
         assertEquals(ActionResult.Ok, controller.openMembers(cabin))
         val members = assertNotNull(controller.state.members)
         assertFalse(members.owner || members.canAdd)
-        assertEquals(MemberCheck.VERIFIED, members.members?.single { it.userId == olga.request.userId }?.check)
+        val olgaRow = assertNotNull(members.members?.single { it.userId == olga.request.userId })
+        assertNotEquals(MemberCheck.VERIFIED, olgaRow.check)
         assertEquals(ActionResult.Failed(SharingCopy.OWNER_ONLY), controller.findNewMember("x@example.com"))
         assertEquals(ActionResult.Failed(SharingCopy.OWNER_ONLY), controller.setMemberRole(reg.userId, "reader"))
         assertEquals(ActionResult.Failed(SharingCopy.OWNER_ONLY), controller.removeMember(olga.request.userId))
         controller.closeMembers()
-
-        // An invitation from someone else, declined: hidden on this device, and its vault stays closed.
-        val boat = share(sender("pat@example.com", "Pat"), "Boat")
-        assertEquals(ActionResult.Ok, controller.refresh())
-        controller.declineInvitation(controller.state.invitations.single().id)
-        assertTrue(controller.state.invitations.isEmpty())
-        assertTrue(controller.vaultsForNewItems().none { it.vaultId == boat })
     }
 
     /**
@@ -1254,7 +1218,10 @@ open class SessionControllerTest {
         fun share(name: String): String {
             val shared = olga.account.buildCreateSharedVault(name)
             server.vaults[shared.vaultId] = WireVault(shared.vaultId, "shared", ++server.rev, shared.request.metaBlob, 2_000)
-            server.grants[shared.vaultId] = io.silencelen.andvari.core.model.WireGrant(shared.vaultId, reg.userId, "writer", "", server.rev, null, olga.account.buildSignedGrant(shared.vaultId, me))
+            // This account's row carries its own UVK self-wrap of the vault's key (Olga's wrap opened under Olga's UVK).
+            val vk = io.silencelen.andvari.core.crypto.Envelope.openB64(crypto, olga.account.uvkCopyForPlatformWrap(), shared.request.wrappedVk, io.silencelen.andvari.core.crypto.Ad.vk(shared.vaultId, olga.request.userId))
+            val selfWrap = io.silencelen.andvari.core.crypto.Envelope.sealB64(crypto, enrolled.account.uvkCopyForPlatformWrap(), vk, io.silencelen.andvari.core.crypto.Ad.vk(shared.vaultId, reg.userId))
+            server.grants[shared.vaultId] = io.silencelen.andvari.core.model.WireGrant(shared.vaultId, reg.userId, "writer", selfWrap, server.rev, null)
             server.members[shared.vaultId] = mutableListOf(
                 io.silencelen.andvari.core.model.VaultMemberSummary(olga.request.userId, "olga@example.com", "Olga", "owner", olga.request.identityPub, 1_000),
                 io.silencelen.andvari.core.model.VaultMemberSummary(reg.userId, EMAIL, "u", "writer", reg.identityPub, 2_000),
@@ -1270,9 +1237,10 @@ open class SessionControllerTest {
             return pt
         }
         val cabin = share("Cabin")
+        // A member from before: this device persisted that the vault came to it as a member.
+        namespaces.caches.getValue("$homeKey/${reg.userId}")
+            .setClientState(io.silencelen.andvari.core.client.SyncEngine.MEMBER_GRANTED_KEY, io.silencelen.andvari.core.client.TrustRecords.encodeIdSet(listOf(cabin)))
         assertEquals(ActionResult.Ok, controller.refresh())
-        assertEquals(ActionResult.Ok, controller.verifyInvitation(controller.state.invitations.single().id))
-        assertEquals(ActionResult.Ok, controller.verifyWithCode(olga.account.identityFingerprintShort()))
 
         // One the server made up (its proof is not the vault key's) is never listed.
         offerTo(cabin, proof = Bytes.toB64(ByteArray(32)))
@@ -1300,7 +1268,7 @@ open class SessionControllerTest {
         assertTrue(assertNotNull(controller.state.members).owner, "this account owns it now")
         controller.closeMembers()
 
-        // Another, declined: the vault stays with its owner. (Olga is verified on this device now: Boat opens at once.)
+        // Another, declined: the vault stays with its owner.
         val boat = share("Boat")
         assertEquals(ActionResult.Ok, controller.refresh())
         assertTrue(controller.state.invitations.isEmpty())
@@ -1371,84 +1339,10 @@ open class SessionControllerTest {
     }
 
     /**
-     * A vault shared the older way (a v1 seal nobody signed, root cause A §8.2): readable but read only, listed for review
-     * with the owner the server names, on the vault screen and under Shared vaults. Accepting it (trust on first use) makes
-     * it writable and stores this account's own wrap of its key; leaving another one ends it.
-     */
-    @Test
-    fun aVaultSharedTheOlderWayIsReadOnlyUntilItIsAcceptedOrLeft() = test {
-        unlockedWithAPersonalVault()
-        val server = VaultServer(this)
-        val wraps = mutableListOf<String>()
-        routes["/grant/self-wrap"] = { request ->
-            wraps += request.url.encodedPath.removeSuffix("/grant/self-wrap").substringAfterLast('/')
-            respond("""{"rev":${++server.rev}}""", HttpStatusCode.OK, headers)
-        }
-        routes["/leave"] = { request ->
-            val vaultId = request.url.encodedPath.removeSuffix("/leave").substringAfterLast('/')
-            server.vaults.remove(vaultId)
-            server.grants.remove(vaultId)
-            server.removed += vaultId
-            respond("""{"rev":${++server.rev}}""", HttpStatusCode.OK, headers)
-        }
-        fun owner(email: String, name: String): io.silencelen.andvari.core.client.EnrollResult {
-            val e = Account.enroll("invite", email, name, PASSWORD, KdfParams(ops = 1, memBytes = 8192), null, null, "device", crypto)
-            server.identities[e.request.userId] = io.silencelen.andvari.core.model.UserLookupResponse(e.request.userId, name, e.request.identityPub)
-            return e
-        }
-        fun shareTheOlderWay(from: io.silencelen.andvari.core.client.EnrollResult, name: String): String {
-            val shared = from.account.buildCreateSharedVault(name)
-            val seal = from.account.wrapVkForMember(Bytes.fromB64(reg.identityPub), shared.vaultId)
-            server.vaults[shared.vaultId] = WireVault(shared.vaultId, "shared", ++server.rev, shared.request.metaBlob, 2_000)
-            server.grants[shared.vaultId] = io.silencelen.andvari.core.model.WireGrant(shared.vaultId, reg.userId, "writer", "", server.rev, seal, null)
-            server.members[shared.vaultId] = mutableListOf(
-                io.silencelen.andvari.core.model.VaultMemberSummary(from.request.userId, from.request.email, from.request.displayName, "owner", from.request.identityPub, 1_000),
-                io.silencelen.andvari.core.model.VaultMemberSummary(reg.userId, EMAIL, "u", "writer", reg.identityPub, 2_000),
-            )
-            return shared.vaultId
-        }
-        val olga = owner("olga@example.com", "Olga")
-        val cabin = shareTheOlderWay(olga, "Cabin")
-        val boat = shareTheOlderWay(owner("pat@example.com", "Pat"), "Boat")
-        assertEquals(ActionResult.Ok, controller.refresh())
-        assertEquals(listOf("Boat", "Cabin"), controller.state.legacyReviews.map { it.name }, "readable, so named; listed for review")
-        settle { controller.state.legacyReviews.all { it.owner != null } } // the owners the server names, asked for in the background
-        assertEquals("Olga", controller.state.legacyReviews.single { it.vaultId == cabin }.owner)
-        assertTrue(controller.vaultsForNewItems().none { it.vaultId == cabin || it.vaultId == boat }, "nothing is saved into them yet")
-        assertTrue(wraps.isEmpty(), "no wrap of a key nobody vouched for")
-        assertEquals(ActionResult.Ok, controller.openSharing())
-        assertEquals(setOf(cabin, boat), assertNotNull(controller.state.sharing).vaults.filter { it.awaitingReview }.map { it.vaultId }.toSet())
-
-        assertEquals(ActionResult.Failed(MembersCopy.REVIEW_GONE), controller.acceptLegacyVault(reg.personalVault.vaultId))
-        assertEquals(ActionResult.Ok, controller.acceptLegacyVault(cabin))
-        assertEquals(MembersCopy.reviewAccepted("Cabin"), controller.state.notice)
-        assertEquals(listOf(boat), controller.state.legacyReviews.map { it.vaultId })
-        assertTrue(controller.vaultsForNewItems().any { it.vaultId == cabin }, "a writer can put items in it now")
-        assertEquals(listOf(cabin), wraps, "this account's own wrap of the key it vouched for")
-        assertFalse(assertNotNull(controller.state.sharing).vaults.single { it.vaultId == cabin }.awaitingReview)
-        assertEquals(ActionResult.Failed(MembersCopy.REVIEW_GONE), controller.acceptLegacyVault(cabin), "accepted once")
-
-        assertEquals(ActionResult.Ok, controller.leaveSharedVault(boat))
-        assertTrue(controller.state.legacyReviews.isEmpty())
-        assertTrue(assertNotNull(controller.state.sharing).vaults.none { it.vaultId == boat })
-
-        // Sharing review 2026-11 (item 8): the server's owner label never keeps this account in a vault awaiting review.
-        val raft = shareTheOlderWay(owner("ray@example.com", "Ray"), "Raft")
-        server.grants[raft] = server.grants.getValue(raft).copy(role = "owner")
-        assertEquals(ActionResult.Ok, controller.refresh())
-        assertEquals(listOf(raft), controller.state.legacyReviews.map { it.vaultId })
-        assertEquals(ActionResult.Ok, controller.leaveSharedVault(raft))
-        assertNull(server.vaults[raft], "the leave was sent")
-        assertTrue(controller.state.legacyReviews.isEmpty(), "and it is no longer awaiting review here")
-        controller.lock()
-        assertTrue(controller.state.legacyReviews.isEmpty(), "after the lock")
-    }
-
-    /**
      * A vault the server says this account owns, made before andvari kept its own record of that (A6b): nothing is added
      * or signed until the person confirms "You own <vault>?" with their master password, after seeing what the server
-     * reports. Then the members still on the older kind of sharing can be shared with again, each only once verified here,
-     * signed by this account.
+     * reports. The members still on the older kind of sharing are listed, each to be verified here first; sharing with
+     * them again the old way is then refused, and nothing is sent.
      */
     @Test
     fun anOwnerConfirmsOwnershipWithTheMasterPasswordThenSharesAgainUnderTheSignedKind() = test {
@@ -1515,13 +1409,9 @@ open class SessionControllerTest {
         assertEquals(MemberCheck.VERIFIED, verified.check)
         assertEquals("Bea", verified.verifiedLabel)
 
-        assertEquals(ActionResult.Ok, controller.reshareWithMember(bea.userId))
-        val (vaultId, userId, request) = server.reissues.single()
-        assertEquals(garage to bea.userId, vaultId to userId)
-        assertTrue(request.signedGrant.isNotEmpty())
-        assertTrue(assertNotNull(controller.state.members).legacy.isEmpty(), "shared again: off the list")
-        assertEquals(MembersCopy.reshared("Garage", "Bea"), controller.state.notice)
-        assertEquals(ActionResult.Failed(MembersCopy.MEMBER_GONE), controller.reshareWithMember(bea.userId), "once")
+        // The old way of sharing again (a grant posted on the member's row) is gone: refused with the generic line, nothing sent.
+        assertEquals(ActionResult.Failed(HouseholdCopy.SOMETHING_WENT_WRONG), controller.reshareWithMember(bea.userId))
+        assertTrue(server.reissues.isEmpty(), "nothing is sent the old way")
         controller.closeMembers()
     }
 
@@ -2889,9 +2779,9 @@ open class SessionControllerTest {
         assertEquals(listOf("Shopping"), screen.warnings.single { it.title == ExportCopy.NOTES_LEFT_OUT }.names)
         assertEquals(listOf("Password of \u201CSheet\u201D"), screen.formulaCells)
 
-        assertNull(controller.csvFile(acknowledged = false), "not without the tick")
+        assertNull(controller.csvFile(acknowledged = false, plaintextAcknowledged = true), "not without the tick")
         assertEquals(ExportCopy.FORMULA_ACK_NEEDED, controller.state.exporting?.error)
-        val file = assertNotNull(controller.csvFile(acknowledged = true))
+        val file = assertNotNull(controller.csvFile(acknowledged = true, plaintextAcknowledged = true))
         assertTrue(Regex("andvari-export-\\d{4}-\\d{2}-\\d{2}\\.csv").matches(file.fileName), file.fileName)
         val text = file.bytes.decodeToString()
         assertTrue(text.startsWith(io.silencelen.andvari.core.client.ExportCsv.HEADER + "\r\n"))
@@ -2902,11 +2792,11 @@ open class SessionControllerTest {
 
         // A vault that changed after the tick: nothing is made, and the screen lists the cells again.
         assertEquals(ActionResult.Ok, controller.saveLogin(null, LoginInput("Sum", "+SUM(A1)", "pw", emptyList(), "", "", false)))
-        assertNull(controller.csvFile(acknowledged = true))
+        assertNull(controller.csvFile(acknowledged = true, plaintextAcknowledged = true))
         val again = assertNotNull(controller.state.exporting)
         assertEquals(ExportCopy.VAULT_CHANGED, again.error)
         assertEquals(2, again.formulaCells.size)
-        assertNotNull(controller.csvFile(acknowledged = true), "acknowledged again, for the cells now listed")
+        assertNotNull(controller.csvFile(acknowledged = true, plaintextAcknowledged = true), "acknowledged again, for the cells now listed")
         controller.exportNotSaved(written = true)
         assertEquals(ExportCopy.READ_BACK_FAILED, controller.state.exporting?.error)
 

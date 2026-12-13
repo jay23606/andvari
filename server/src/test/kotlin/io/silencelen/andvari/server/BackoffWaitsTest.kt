@@ -127,7 +127,7 @@ class BackoffWaitsTest {
         assertEquals(201, c.call(post, "/api/v1/device-links", """{"linkId":"$linkId","expiresAt":${clock.now() + 3_600_000}}""", e.token).status.value)
         val proof = b32()
         val name = Grammar.nameOf("Pixel 9")!!
-        val claim = """{"nPub":"${b32()}","name":"$name","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}"""
+        val claim = """{"nPub":"${b32()}","nKem":"${TestKit.nKem}","name":"$name","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}"""
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/claim", claim).status.value)
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/nonce", """{"nonceE":"${b32()}","proofHash":"${sha256Hex(proof)}"}""", e.token).status.value)
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/reveal", """{"nonceN":"${b32()}","proof":"$proof"}""").status.value)

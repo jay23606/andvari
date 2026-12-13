@@ -20,6 +20,7 @@ import type { AccountStateResponseV2, LogAppendRequest, LogAppendResponse, LogPa
 import { adAccountState } from "../crypto/ad";
 import { toB64, toHexLower, utf8 } from "../crypto/bytes";
 import { seal } from "../crypto/envelope";
+import { AccountKem } from "../crypto/identityf3";
 import { boxKeypairFromSeed, randomBytes, sha256Sync, signKeypairFromSeed } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { fromB64Canonical } from "../crypto/trust/grammar";
@@ -30,8 +31,9 @@ import { fill, VAULT_LEFT_FROZEN_NOTICE } from "../ui/copy";
 import { noticeBody } from "../ui/Vault";
 import { Account } from "./account";
 import { accountIdOfSeed } from "./accountopen";
-import { type AccountDocument, type ContactRecord, EMPTY_DOCUMENT, encodeDocument, withVaultHead } from "./accountdoc";
+import { type AccountDocument, type ContactRecord, EMPTY_DOCUMENT, encodeDocument, PQ_SIG_NONE, withVaultHead } from "./accountdoc";
 import { openVaultCache, type VaultCache } from "./idbcache";
+import { kemKeyOfSeed } from "./kemkey.testkit";
 import { SharedLogSession } from "./sharedlogs";
 import { type ItemWire, VaultStore } from "./store";
 
@@ -211,7 +213,7 @@ function person(userId: string) {
 type Person = ReturnType<typeof person>;
 
 function contact(of: Person, name: string): ContactRecord {
-  return { userId: of.userId, identityPub: toB64(of.identity.publicKey), label: toB64(utf8(name)), method: "link", verifiedAt: 1, compared: true, madeOn: "ffffffff-ffff-4fff-8fff-ffffffffffff", extra: new Map() };
+  return { userId: of.userId, identityPub: toB64(of.identity.publicKey), label: toB64(utf8(name)), method: "link", verifiedAt: 1, compared: true, madeOn: "ffffffff-ffff-4fff-8fff-ffffffffffff", extra: new Map(), kemKey: kemKeyOfSeed(of.seed), pqSig: PQ_SIG_NONE };
 }
 
 interface Profile {
@@ -235,9 +237,9 @@ async function browser(server: Server, p: Person, contacts: readonly ContactReco
     null,
   );
   const wire = server.wireFor(p.userId);
-  const shared = new SharedLogSession(p, wire, profile.storage, account.logKeyRing());
+  const shared = new SharedLogSession({ ...p, kem: await AccountKem.fromIdentitySeed(p.seed) }, wire, profile.storage, account.logKeyRing());
   await shared.refreshState();
-  for (const c of contacts) shared.currency.mark(c.userId, c.identityPub, "confirmed");
+  for (const c of contacts) shared.currency.mark(c.userId, c.identityPub, "confirmed", c.kemKey);
   const store = new VaultStore(wire as unknown as ApiClient, account, cache, undefined, wire as unknown as ItemWire);
   store.attachSharedLogs(shared);
   if (cache) await store.hydrate();

@@ -193,7 +193,7 @@ class WireRoundTripTest {
         rt(LinkRevealRequest(b32))
         rt(LinkAnswer(b16, "ans", u1, 3))
         rt(DeviceLinkCreateRequest(b16, 5))
-        val claim = DeviceLinkClaim(b32, "bmFtZQ", WirePlatform.IOS, h64, b32)
+        val claim = DeviceLinkClaim(b32, "A".repeat(1579), "bmFtZQ", WirePlatform.IOS, h64, b32)
         rt(claim)
         rt(DeviceLinkView(DeviceLinkState.CLAIMED, 5, claim, b32, null))
         rt(DeviceLinkView(DeviceLinkState.OPEN, 5))

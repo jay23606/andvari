@@ -214,6 +214,14 @@ internal data class CodeRecord(
     val contactSaved: Boolean = false,
     val shares: List<StoredShare> = emptyList(),
     val at: Long,
+    /** The other side's full ML-KEM key (base64url) as its signed frame carried it; absent on a record written before keys were bound. */
+    val contactKem: String? = null,
+    /**
+     * The other side's signed frame as opened (base64url): the answer for a creator, the offer for an answerer. Its
+     * hash is an input of the typed code, so the key above is pinned only when the frame still hashes to that input
+     * and names the key's hash (see [WireLinkFlows]); a record without it pins nothing new.
+     */
+    val frame: String? = null,
 ) {
     /** The side of the link this record is, from [role]; null for a role this build does not know (read as failed). */
     fun side(): LinkSide? = LinkSide.fromCode(role)
@@ -253,8 +261,12 @@ internal class CodeRecordStore(private val state: DeviceState, private val origi
  * A record list that does not decode is read as empty: nothing is current until re-confirmed (fail closed).
  */
 class ContactCurrency(private val state: DeviceState, private val crypto: CryptoProvider, origin: String, userId: String) {
+    /** [ekHash]: the hex SHA-256 of the contact's ML-KEM key this device anchored; absent on a row written before keys were bound. */
     @Serializable
-    private data class Stored(val userId: String, val keyHash: String, val how: String)
+    private data class Stored(val userId: String, val keyHash: String, val how: String, val ekHash: String? = null)
+
+    /** This device's anchor of one contact: how it became current, and the hex SHA-256 of the ML-KEM key it covers (or null). */
+    class Anchor internal constructor(val how: Currency, val ekHash: String?)
 
     private val key = "ovh.current|$origin|$userId"
     private val oneTapKey = "ovh.onetap|$origin|$userId"
@@ -274,22 +286,45 @@ class ContactCurrency(private val state: DeviceState, private val crypto: Crypto
     /** The lowercase hex SHA-256 of a `b64_32` key; null when it is not one. */
     fun keyHash(identityPubB64: String): String? = Bytes.fromB64Exact(identityPubB64, 32)?.let { Bytes.toHexLower(crypto.sha256(it)) }
 
-    /** How [userId] under [identityPubB64] is current here, or null when it is not. */
-    fun currency(userId: String, identityPubB64: String): Currency? {
+    /** The lowercase hex SHA-256 of an ML-KEM key. */
+    fun ekHash(ek: ByteArray): String = Bytes.toHexLower(crypto.sha256(ek))
+
+    /**
+     * This device's anchor of [userId] under the identity key [identityPubB64], or null when there is none (or it
+     * does not read). The caller compares [Anchor.ekHash] with the record's ML-KEM key; nothing here decides currency.
+     */
+    fun anchor(userId: String, identityPubB64: String): Anchor? {
         val h = keyHash(identityPubB64) ?: return null
         val s = all().firstOrNull { it.userId == userId && it.keyHash == h } ?: return null
-        return Currency.entries.firstOrNull { it.code == s.how }
+        val how = Currency.entries.firstOrNull { it.code == s.how } ?: return null
+        if (s.ekHash != null && !isHex64(s.ekHash)) return null
+        return Anchor(how, s.ekHash)
     }
 
-    /** Make [userId] under the key hashing to [keyHash] current here, replacing any record for another key. */
-    internal fun markHash(userId: String, keyHash: String, how: Currency) =
-        write(all().filterNot { it.userId == userId } + Stored(userId, keyHash, how.code))
+    /**
+     * How [userId] is current here under [identityPubB64] AND the ML-KEM key [ek], or null when it is not: an anchor
+     * that covers no ML-KEM key, or another one, makes nothing current.
+     */
+    fun currency(userId: String, identityPubB64: String, ek: ByteArray?): Currency? {
+        if (ek == null) return null
+        val a = anchor(userId, identityPubB64) ?: return null
+        return a.how.takeIf { a.ekHash != null && a.ekHash == ekHash(ek) }
+    }
 
-    internal fun mark(userId: String, identityPubB64: String, how: Currency): Boolean {
+    /**
+     * Anchor [userId] under the identity key hashing to [keyHash] and the ML-KEM key hashing to [ekHash] (null: the
+     * identity key alone, which makes a keyed record no more than not current), replacing any record for another key.
+     */
+    internal fun markHash(userId: String, keyHash: String, ekHash: String?, how: Currency) =
+        write(all().filterNot { it.userId == userId } + Stored(userId, keyHash, how.code, ekHash))
+
+    internal fun mark(userId: String, identityPubB64: String, ek: ByteArray, how: Currency): Boolean {
         val h = keyHash(identityPubB64) ?: return false
-        markHash(userId, h, how)
+        markHash(userId, h, ekHash(ek), how)
         return true
     }
+
+    private fun isHex64(s: String) = s.length == 64 && s.all { it in '0'..'9' || it in 'a'..'f' }
 
     internal fun drop(userId: String) = write(all().filterNot { it.userId == userId })
 

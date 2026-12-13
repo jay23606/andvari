@@ -20,7 +20,7 @@ import kotlin.test.assertTrue
 /**
  * Where the guard before the server's database is opened, setup and the `restored` command stop following a database
  * path's links: setup through a link whose target does not exist, a path with more links one after another than the
- * system follows (SQLite follows more, and opens the file at the end), exactly forty and forty-one links, a path the
+ * guard follows (32; SQLite follows more, and opens the file at the end), exactly 32 and 33 links, a path the
  * system cannot look at for a plain file where one of its folders should be, and what a refused database in write-ahead
  * mode with its own write-ahead file beside it looks like afterwards.
  */
@@ -60,9 +60,10 @@ class DatabaseGuardLinkLimitsTest {
         "andvari: $path $tail: setup makes the database only at a path that is not a link (or a link to an existing empty file). " +
             "Nothing was created or changed."
 
-    /** Why a path the system could not look at is refused, in the words the operator reads. */
-    private val couldNotLookAtIt = "the system could not look at it: a file where one of its folders should be, a folder on the " +
-        "way that this user may not search, a symbolic link that cannot be read, or more symbolic links on the way than the system follows"
+    /** Why a path whose way is blocked is refused, in the words the operator reads. */
+    private val couldNotLookAtIt = "the way to it is blocked: a file where one of its folders should be, a folder on the " +
+        "way that this user may not search, a symbolic link that cannot be read or whose target's name is not plain text, or more " +
+        "than 32 symbolic links on the way"
 
     /** [n] links one after another, each in a new folder of its own, the first of them to [end]; the last of them. */
     private fun World.fileChain(end: File, label: String, n: Int): File {
@@ -141,13 +142,13 @@ class DatabaseGuardLinkLimitsTest {
     }
 
     /**
-     * A database path with more links one after another than the system follows (45): to the put-back file with the
+     * A database path with more links one after another than the guard follows (45): to the put-back file with the
      * replaced database's write-ahead file and `-shm` beside it, to a missing file with those two files beside it, and
      * through 45 folder links on the way to the put-back file. SQLite follows such a chain and opened the file at its
      * end, beside those files; now the guard (the server's own opening and every command), the `restored` command and
      * setup refuse in one line, and the folder at the chain's end is exactly as it was.
      */
-    @Test fun aPathWithMoreLinksThanTheSystemFollowsIsRefusedInOneLineAndChangesNothing() = world {
+    @Test fun aPathWithFarMoreLinksThanTheGuardFollowsIsRefusedInOneLineAndChangesNothing() = world {
         operator()
         val a = account(member("alice"))
         val v = assertNotNull(a.personalVaultId)
@@ -197,7 +198,7 @@ class DatabaseGuardLinkLimitsTest {
     /**
      * A database path with a plain file where one of its folders should be (`…/file/andvari.db`): no link lies on the way,
      * and the system cannot look at the path. The guard (the server's own opening and every command), the `restored`
-     * command and setup refuse it in the same line as a path with more links on the way than the system follows, and the
+     * command and setup refuse it in the same line as a path with more links on the way than the guard follows, and the
      * folder that holds the file is exactly as it was.
      */
     @Test fun aPathWithAPlainFileWhereOneOfItsFoldersShouldBeIsRefusedInTheSameLineAndChangesNothing() = world {
@@ -210,12 +211,12 @@ class DatabaseGuardLinkLimitsTest {
     }
 
     /**
-     * Chains past forty that mix links to files and links to folders, 42 links each: 21 links one after another to the
+     * Chains past 32 that mix links to files and links to folders, 42 links each: 21 links one after another to the
      * put-back file through 21 folder links on the way, and 21 folder links on the way to the first of 21 links one after
      * another to the put-back file. The put-back file has the replaced database's write-ahead file and `-shm` beside it.
      * Each is refused in one line by the guard, the `restored` command and setup, and the folder at its end is unchanged.
      */
-    @Test fun aChainThatMixesLinksToFilesAndToFoldersPastFortyIsRefusedInOneLineAndChangesNothing() = world {
+    @Test fun aChainThatMixesLinksToFilesAndToFoldersPastThirtyTwoIsRefusedInOneLineAndChangesNothing() = world {
         val (snapshot, leftovers) = snapshotAndLeftovers()
         val (first, _) = putBack(snapshot, "mixedFirst") { leftovers(it) }
         val fileLinksThroughFolderLinks = fileChain(File(folderChain(first.parentFile, "mixedFolder", 21), "andvari.db"), "mixedFile", 21)
@@ -234,31 +235,230 @@ class DatabaseGuardLinkLimitsTest {
     }
 
     /**
-     * Exactly forty links one after another are followed, as the system follows them: to a put-back file with the
-     * replaced database's write-ahead file and `-shm` beside it, the guard refuses in the words that name the link, the
-     * file at the chain's end and the two files beside it, and that folder is unchanged; to a file that does not exist
-     * yet, with nothing beside it, the database is made at the chain's end. Forty-one links to the put-back file are
+     * Exactly 32 links are followed, wherever they lie on the way: 32 links one after another, or 16 folder links on the
+     * way to 16 links one after another, to a put-back file with the replaced database's write-ahead file and `-shm`
+     * beside it are refused in the words that name the link, the file at the chain's end and the two files beside it,
+     * and that folder is unchanged; 32 links to a file that does not exist yet, with nothing beside it, make the database
+     * at the chain's end. 33 links (one after another, or 17 folder links on the way to 16 links one after another) are
      * refused in one line by the guard, the `restored` command and setup, and the folder at the chain's end is unchanged.
+     * The server stops well below the system's own limit of 40, so no answer turns on where the system stops.
      */
-    @Test fun fortyLinksOneAfterAnotherAreFollowedAndFortyOneAreRefused() = world {
+    @Test fun thirtyTwoLinksAreFollowedAndThirtyThreeAreRefused() = world {
         val (snapshot, leftovers) = snapshotAndLeftovers()
-        val (besideLeftovers, _) = putBack(snapshot, "fortyLeftovers") { leftovers(it) }
-        val forty = fileChain(besideLeftovers, "forty", 40)
-        val before = folderState(besideLeftovers.parentFile)
-        val e = assertFailsWith<IncompatibleDatabase> { Db(forty.path).close() }
-        val named = "${forty.path} is a link to ${besideLeftovers.canonicalPath}: the files named here lie beside that file. " +
-            "Left over beside the database: andvari.db-wal and andvari.db-shm."
-        assertTrue(e.message!!.startsWith(named), e.message)
-        assertEquals(before, folderState(besideLeftovers.parentFile), "the folder at the chain's end is exactly as it was")
+        val (besideLeftovers, _) = putBack(snapshot, "capLeftovers") { leftovers(it) }
+        val end = besideLeftovers.parentFile
+        val before = folderState(end)
+        val tail = fileChain(besideLeftovers, "capTail", 16)
+        val followed = listOf(
+            "32 links one after another" to fileChain(besideLeftovers, "cap", 32),
+            "16 folder links on the way to 16 links" to File(folderChain(tail.parentFile, "capHead", 16), "andvari.db"),
+        )
+        val wrong = ArrayList<String>()
+        for ((what, path) in followed) {
+            val e = runCatching { Db(path.path).close() }.exceptionOrNull()
+            val named = "${path.path} is a link to ${besideLeftovers.canonicalPath}: the files named here lie beside that file. " +
+                "Left over beside the database: andvari.db-wal and andvari.db-shm."
+            if (e !is IncompatibleDatabase || !e.message!!.startsWith(named)) wrong += "$what: followed to the put-back file expected, got $e"
+            if (folderState(end) != before) wrong += "$what: the folder at the chain's end changed"
+        }
 
-        val target = File(newDir("fortyNew"), "andvari.db")
-        val fortyToNew = fileChain(target, "fortyNew", 40)
-        Db(fortyToNew.path).close()
-        assertTrue(target.isFile && Db.headerSaysWriteAhead(target), "a new database at the chain's end, in write-ahead mode")
-        assertTrue(Files.isSymbolicLink(fortyToNew.toPath()), "the link is still a link")
+        val target = File(newDir("capNew"), "andvari.db")
+        val toNew = fileChain(target, "capNew", 32)
+        val made = runCatching { Db(toNew.path).close() }.exceptionOrNull()
+        if (made != null || !target.isFile || !Db.headerSaysWriteAhead(target)) wrong += "32 links to a new file: no database in write-ahead mode at the chain's end ($made)"
+        if (!Files.isSymbolicLink(toNew.toPath())) wrong += "32 links to a new file: the link is no longer a link"
 
-        val (_, env) = putBack(snapshot, "fortyOneEnv")
-        refusedAndUnchanged("41 links to the put-back file", fileChain(besideLeftovers, "fortyOne", 41), besideLeftovers.parentFile, env, Db.UNRESOLVED_LINKS)
+        val (_, env) = putBack(snapshot, "capOverEnv")
+        val tailOver = fileChain(besideLeftovers, "capOverTail", 16)
+        val refused = listOf(
+            "33 links one after another" to fileChain(besideLeftovers, "capOver", 33),
+            "17 folder links on the way to 16 links" to File(folderChain(tailOver.parentFile, "capOverHead", 17), "andvari.db"),
+        )
+        for ((what, path) in refused) {
+            runCatching { refusedAndUnchanged(what, path, end, env, Db.UNRESOLVED_LINKS) }.exceptionOrNull()?.let { wrong += "$what: ${it.message}" }
+        }
+        // Each case is checked whole and what failed is said at the end, so that one case's failure hides no other's.
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    /**
+     * A database path that the guard and SQLite would read differently is refused, never made plain. A `..` name, whatever
+     * lies before it: a folder that does not exist (the system cannot walk it, while SQLite drops it with the `..` by
+     * text and opens the file after), a link to a folder elsewhere (the system takes `..` from the folder the link leads
+     * to), a plain folder that exists. A link whose target has a `..` after a folder that does not exist, with no `..` in
+     * the path as typed. A path that starts with `file:`, which SQLite reads as a URI, or holds a `?`, where the driver
+     * cuts it when a setting follows. Each time the put-back file the
+     * text names has the replaced database's write-ahead file and `-shm` beside it. The server's own opening, `admin
+     * status`, `admin restored`, `admin backup` and setup each refuse in their line and nothing is opened or changed.
+     * Controls: the put-back file named plainly is refused for its leftovers as before, and a folder whose name only
+     * holds two dots (`x..y`) is no `..` name.
+     */
+    @Test fun aDatabasePathThatIsNotPlainIsRefusedWhateverWayItIsNotPlain() = world {
+        val (snapshot, leftovers) = snapshotAndLeftovers()
+        val base = newDir("dotDot")
+        val (real, _) = putBack(snapshot, "dotDotReal") { leftovers(it) }
+        val realDir = real.parentFile
+        File(base, "plain").mkdirs()
+        Files.createSymbolicLink(File(base, "toElsewhere").toPath(), File(newDir("elsewhere"), "sub").apply { mkdirs() }.toPath())
+        // The same folder name under base, so the text after each `..` names the put-back file.
+        Files.createSymbolicLink(File(base, realDir.name).toPath(), realDir.toPath())
+        // A link whose target climbs out of a folder that does not exist, to the same name.
+        Files.createSymbolicLink(File(base, "climb").toPath(), File("missing/../${realDir.name}").toPath())
+        val (_, env) = putBack(snapshot, "dotDotEnv")
+        val cases = listOf(
+            "a folder that does not exist, then .." to "${base.path}/missing/../${realDir.name}/andvari.db",
+            "a link to a folder elsewhere, then .." to "${base.path}/toElsewhere/../${realDir.name}/andvari.db",
+            "a plain folder that exists, then .." to "${base.path}/plain/../${realDir.name}/andvari.db",
+            "a link whose target has .. after a folder that does not exist" to "${base.path}/climb/andvari.db",
+            "a path that starts with file:" to "file:${base.path}/${realDir.name}/andvari.db",
+            "a path with a ? and a setting after it" to "${base.path}/${realDir.name}/andvari.db?journal_mode=DELETE",
+            "a path that starts with :resource:" to ":resource:file:${base.path}/${realDir.name}/andvari.db",
+        )
+        val wrong = ArrayList<String>()
+        for ((what, path) in cases) {
+            runCatching { refusedAsNotPlain(what, path, realDir, env) }.exceptionOrNull()?.let { wrong += "$what: ${it.message}" }
+        }
+
+        val plainPath = "${base.path}/${realDir.name}/andvari.db"
+        val e = runCatching { Db(plainPath).close() }.exceptionOrNull()
+        if (e !is IncompatibleDatabase || !e.message!!.contains("Left over beside the database: andvari.db-wal and andvari.db-shm.")) {
+            wrong += "control without ..: the leftover refusal expected, got $e"
+        }
+        val twoDots = File(File(base, "x..y").apply { mkdirs() }, "andvari.db")
+        val made = runCatching { Db(twoDots.path).close() }.exceptionOrNull()
+        if (made != null || !twoDots.isFile) wrong += "control x..y: a new database expected, got $made"
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    /**
+     * A database path that ends in a space, a tab or another control character names that file and no other: given as
+     * text the driver would trim the last character and open the put-back file without it, which has the replaced
+     * database's write-ahead file and `-shm` beside it. The server's own opening makes the database at the exact name,
+     * `admin status` with such a path in its settings works on that name too, and the put-back file and its leftovers are
+     * left byte for byte as they were.
+     */
+    @Test fun aPathEndingInASpaceOrAControlCharacterOpensThatFileAndNoOther() = world {
+        val (snapshot, leftovers) = snapshotAndLeftovers()
+        val (real, _) = putBack(snapshot, "trailingReal") { leftovers(it) }
+        val beside = listOf(real, File(real.path + "-wal"), File(real.path + "-shm"))
+        val before = beside.map { sha(it) }
+        val wrong = ArrayList<String>()
+        for (end in listOf(Char(32), Char(9), Char(1))) {
+            val path = real.path + end
+            runCatching { Db(path).close() }.exceptionOrNull()?.let { wrong += "character ${end.code}: the server's opening failed: $it" }
+            if (!File(path).isFile) wrong += "character ${end.code}: no database at the exact name"
+        }
+        val (_, env) = putBack(snapshot, "trailingEnv")
+        HostCli.editEnvFile(env, mapOf("ANDVARI_DB" to real.path + Char(2)))
+        val r = hostTool(listOf("admin", "status", "--env-file", env.path))
+        assertEquals(before, beside.map { sha(it) }, "the put-back file and its leftovers are unchanged (status said ${r.code} ${r.out} ${r.err})")
+        assertEquals(emptyList<String>(), wrong)
+    }
+
+    /**
+     * A link whose target's name holds a byte that is not text (0xFF) is refused as a way that is blocked, in the same
+     * line by the server's own opening, the admin commands, backup and setup. The folder it leads to holds a put-back
+     * snapshot with the replaced database's write-ahead file and `-shm` beside it: read back as text, the name has another
+     * character in its place, so the guard would look beside a file that is not there while SQLite follows the link to
+     * the snapshot and applies what lies beside it. That folder is left byte for byte as it was. The shell makes those
+     * names, reads what they hold and removes them, since the Java library cannot name them.
+     */
+    @Test fun aLinkWhoseTargetsNameIsNotTextIsRefusedInTheSameLineAndChangesNothing() = world {
+        val (snapshot, leftovers) = snapshotAndLeftovers()
+        val (real, _) = putBack(snapshot, "bytesReal") { leftovers(it) }
+        val store = newDir("bytesStore")
+        val base = newDir("bytesLink")
+        try {
+            sh(
+                store,
+                "n=\$(printf 'r\\377') && mkdir \"\$n\" && cp -p '${real.path}' '${real.path}-wal' '${real.path}-shm' \"\$n/\" && " +
+                    "ln -s \"${store.path}/\$n/andvari.db\" '${base.path}/db'",
+            )
+            val contents = "cd \"\$(printf 'r\\377')\" && ls -A && sha256sum andvari.db andvari.db-wal andvari.db-shm"
+            val before = sh(store, contents)
+            val (_, env) = putBack(snapshot, "bytesEnv")
+            refusedAndUnchanged("a link whose target's name is not text", File(base, "db"), base, env, couldNotLookAtIt)
+            assertEquals(before, sh(store, contents), "the folder the link leads to is exactly as it was")
+        } finally {
+            ProcessBuilder("rm", "-rf", "--", store.path).start().waitFor()
+        }
+    }
+
+    /** Runs [script] in the shell in [dir], for names the Java library cannot make or read; what it wrote. */
+    private fun sh(dir: File, script: String): String {
+        val p = ProcessBuilder("sh", "-c", script).directory(dir).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText()
+        assertEquals(0, p.waitFor(), out)
+        return out
+    }
+
+    /**
+     * `admin restored` works on the file the links lead to and on no other, even where that file's own name holds a `?`
+     * with a setting after it: the database path is a plain link to `andvari.db?journal_mode=DELETE` (a put-back
+     * snapshot), and the database `andvari.db` beside it, in write-ahead mode, is left byte for byte as it was.
+     */
+    @Test fun restoredWorksOnTheFileTheLinkLeadsToEvenWithAQuestionMarkInItsName() = world {
+        operator()
+        account(member("alice")).synced()
+        val snapshot = takeSnapshot()
+        val dir = newDir("qmarkName")
+        val target = snapshot.db.copyTo(File(dir, "andvari.db?journal_mode=DELETE"))
+        val other = snapshot.db.copyTo(File(dir, "andvari.db"))
+        DriverManager.getConnection("jdbc:sqlite:${other.path}").use { c -> c.createStatement().use { it.execute("PRAGMA journal_mode=WAL") } }
+        assertTrue(Db.headerSaysWriteAhead(other), "precondition: the other database is in write-ahead mode")
+        val otherBefore = sha(other)
+        val (_, env) = putBack(snapshot, "qmarkEnv")
+        val link = File(newDir("qmarkLink"), "andvari.db").also { Files.createSymbolicLink(it.toPath(), target.toPath()) }
+        HostCli.editEnvFile(env, mapOf("ANDVARI_DB" to link.path))
+        val r = hostTool(listOf("admin", "restored", "--env-file", env.path))
+        assertEquals(otherBefore, sha(other), "the other database is untouched (restored said: ${r.code} ${r.out} ${r.err})")
+        assertTrue(Db.headerSaysWriteAhead(other), "the other database is still in write-ahead mode")
+        assertEquals(0, r.code, "restored ran on the file the link leads to: ${r.out} ${r.err}")
+        assertTrue(Db.headerSaysWriteAhead(target), "restored switched the file the link leads to into write-ahead mode")
+    }
+
+    /**
+     * [path], which is not a plain file path, is refused in those words by the server's own opening, `admin status`,
+     * `admin restored` and `admin backup` on [env], and by setup; [end] is unchanged, and no backup folder or setup file
+     * is made.
+     */
+    private fun World.refusedAsNotPlain(what: String, path: String, end: File, env: File) {
+        val before = folderState(end)
+        val line = "could not open the database $path: it is not a plain file path (it starts with \"file:\" or \":\", has a \"..\" or a \"?\" in " +
+            "it, or goes through a link whose target has a \"..\" after a folder that doesn't exist); give the plain path to " +
+            "the file; nothing was opened or changed"
+        val e = assertFailsWith<IncompatibleDatabase>(what) { Db(path).close() }
+        assertEquals(line, e.message, what)
+        assertEquals(before, folderState(end), "$what: the server's own opening changed nothing")
+
+        HostCli.editEnvFile(env, mapOf("ANDVARI_DB" to path))
+        val envDir = env.parentFile
+        val envBefore = folderState(envDir)
+        for (argv in listOf(listOf("admin", "status"), listOf("admin", "restored")).map { it + listOf("--env-file", env.path) }) {
+            val r = hostTool(argv)
+            assertEquals(1, r.code, "$what $argv: ${r.out} ${r.err}")
+            assertEquals("andvari: $line", r.err.trim(), "$what $argv")
+            assertEquals(before, folderState(end), "$what $argv: the folder the text names is exactly as it was")
+        }
+        val b = hostTool(listOf("admin", "backup", "--env-file", env.path))
+        assertEquals(1, b.code, "$what backup: ${b.out} ${b.err}")
+        assertEquals("andvari: backup stopped at the server's settings: $line", b.err.trim(), "$what backup")
+        assertEquals(before, folderState(end), "$what backup: the folder the text names is exactly as it was")
+        assertEquals(envBefore, folderState(envDir), "$what backup: nothing was made beside the settings")
+
+        val setupDir = newDir("dotDotSetup")
+        val setupEnv = File(setupDir, "andvari.env")
+        val s = hostTool(listOf("setup", "--origin", "https://example.org", "--env-file", setupEnv.path, "--db", path, "--data-dir", File(setupDir, "data").path))
+        assertEquals(1, s.code, "$what setup: ${s.out} ${s.err}")
+        assertEquals(
+            "andvari: $path is not a plain file path (it starts with \"file:\" or \":\", has a \"..\" or a \"?\" in it, or goes through a link whose " +
+                "target has a \"..\" after a folder that doesn't exist): setup makes the database only at a plain file path. " +
+                "Nothing was created or changed.",
+            s.err.trim(),
+            "$what setup",
+        )
+        assertEquals(emptyList<String>(), setupDir.list()!!.toList(), "$what setup: nothing was created")
+        assertEquals(before, folderState(end), "$what setup: the folder the text names is exactly as it was")
     }
 
     /**

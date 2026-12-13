@@ -4,6 +4,8 @@ import { toB64 } from "./bytes";
 import { open, seal } from "./envelope";
 import { fingerprint, sealUvkV1, sealUvkV2 } from "./escrow";
 import { hkdfSha256 } from "./hkdf";
+import { HybridSeal } from "./hybridseal";
+import { AccountKem } from "./identityf3";
 import { allZero, KeysGoneError } from "./keyfloor";
 import { confirmMatches, displayForm, parseSecret } from "./member-recovery";
 import { boxKeypairFromSeed, randomBytes, signDetached, signKeypairFromSeed } from "./provider";
@@ -158,10 +160,33 @@ describe("spec 01 rule 4 at each operation", () => {
     expect(() => signVaultGrant(signer, { ...fields, vk: ONE() })).not.toThrow();
     const open = vi.spyOn(sodium(), "crypto_box_seal_open");
     try {
-      const me = { userId: fields.to, identityPub: toKey, identityPriv: ZERO() };
+      const kem = await AccountKem.fromIdentitySeed(randomBytes(32));
+      const me = { userId: fields.to, identityPub: toKey, identityPriv: ZERO(), ek: kem.publicKey, dk: kem.privateKey };
       await expectKeysGone(() => openVaultGrant(me, fields.vaultId, randomBytes(200), null));
       expect(open).not.toHaveBeenCalled();
     } finally {
+      open.mockRestore();
+    }
+  });
+
+  it("a wiped ML-KEM decapsulation key opens no grant: a lock, before any key is used", async () => {
+    const box = boxKeypairFromSeed(randomBytes(32));
+    const kem = await AccountKem.fromIdentitySeed(randomBytes(32));
+    kem.privateKey.fill(0); // what a wipe at lock leaves
+    const me = { userId: "22222222-2222-4222-8222-222222222222", identityPub: box.publicKey, identityPriv: box.privateKey, ek: kem.publicKey, dk: kem.privateKey };
+    const blob = randomBytes(HybridSeal.OVERHEAD + 200);
+    blob[0] = 0x02; // the hybrid form: without the floor it would reach the opener
+    const decaps = vi.spyOn(sodium(), "crypto_kem_mlkem768_dec");
+    const aead = vi.spyOn(sodium(), "crypto_aead_xchacha20poly1305_ietf_decrypt");
+    const open = vi.spyOn(sodium(), "crypto_box_seal_open");
+    try {
+      await expectKeysGone(() => openVaultGrant(me, "33333333-3333-4333-8333-333333333333", blob, null));
+      expect(decaps).not.toHaveBeenCalled();
+      expect(aead).not.toHaveBeenCalled();
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      decaps.mockRestore();
+      aead.mockRestore();
       open.mockRestore();
     }
   });

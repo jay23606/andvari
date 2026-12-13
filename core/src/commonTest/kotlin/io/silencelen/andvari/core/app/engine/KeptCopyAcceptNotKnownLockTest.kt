@@ -248,13 +248,16 @@ class KeptCopyAcceptNotKnownLockTest {
         assertEquals(AppPhase.UNLOCKED, a.snapshot.phase)
     }
 
-    private fun EngineAppApi.me(): Pair<String, String> = keeper.established!!.let { it.userId to Bytes.toB64(it.account.identity.publicKey) }
+    private fun EngineAppApi.me(): Triple<String, String, String> = keeper.established!!.let {
+        Triple(it.userId, Bytes.toB64(it.account.identity.publicKey), Bytes.toB64(it.account.kemPublicKeyCopy()))
+    }
 
-    /** [userId] with their real identity key [key], compared and confirmed on [a] (as a link there would have made them). */
-    private suspend fun knows(a: EngineAppApi, server: Server, userId: String, key: String, label: String): io.silencelen.andvari.core.app.ContactRow {
+    /** [userId] with their real identity key [key] and ML-KEM key [ek], compared and confirmed on [a] (as a link there would have made them). */
+    private suspend fun knows(a: EngineAppApi, server: Server, userId: String, key: String, ek: String, label: String): io.silencelen.andvari.core.app.ContactRow {
         a.vault!!.store.update { doc ->
             doc.copy(contacts = doc.contacts + (userId to ContactRecord(userId, key, TrustGrammar.encodeName(label)!!, verifiedAt = server.instance.now, compared = true,
-                madeOn = "44444444-4444-4444-8444-444444444444")))
+                madeOn = "44444444-4444-4444-8444-444444444444",
+                kemKey = ek, pqSig = ContactRecord.PQ_SIG_NONE)))
         }
         assertEquals(io.silencelen.andvari.core.app.PlainResult.DONE, a.contacts.openContacts())
         assertEquals(io.silencelen.andvari.core.app.PlainResult.DONE, a.contacts.confirmOnThisDevice(a.snapshot.account!!.contacts!!.contacts.single { it.userId == userId }))
@@ -307,10 +310,10 @@ class KeptCopyAcceptNotKnownLockTest {
         alice.lock()
         assertEquals(VaultUnlockResult.DONE, alice.unlock(alice.snapshot.locked!!, strong))
         assertTrue(alice.vault!!.keptAtRest, "the copy is a file")
-        val (aliceId, aliceKey) = alice.me()
-        val (bobId, bobKey) = bob.me()
-        val aliceRow = knows(bob, server, aliceId, aliceKey, "Alice")
-        knows(alice, server, bobId, bobKey, "Bob")
+        val (aliceId, aliceKey, aliceEk) = alice.me()
+        val (bobId, bobKey, bobEk) = bob.me()
+        val aliceRow = knows(bob, server, aliceId, aliceKey, aliceEk, "Alice")
+        knows(alice, server, bobId, bobKey, bobEk, "Bob")
 
         // Bob shares "Family" with Alice, who accepts and holds x.
         assertEquals(VaultActionResult.DONE, bob.vaults.createVault("Family"))

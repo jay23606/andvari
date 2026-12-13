@@ -180,12 +180,12 @@ class CommandCoverageTest {
             // Said as a code refused, never as a wrong master password: the server asked for the code after this password.
             assertTrue(wrong.err.contains(fill(WRONG_CODE_AT_SIGN_IN, s.origin)), wrong.err)
             assertFalse(wrong.err.contains("wrong email") || wrong.err.contains(": wrong master password"), wrong.err)
-            assertFalse(SavedSessions(CliHome(dana).secureState()).has(s.origin, email))
+            assertFalse(SavedSessions(CliRun.home(dana).secureState()).has(s.origin, email))
             // The right code from a file: signed in (in the next step, past any backoff the failures earned).
             s.advance(31_000)
             val codeFile = File(w.tmp, "totp.txt").apply { writeText(Totp.code(crypto, config, s.now() / 1000) + "\n") }
             assertTrue(signIn({ if (it == "ANDVARI_PASSWORD") Steps.PASSWORD else null }, "--totp-file", codeFile.path).ok().contains("signed in: $email"))
-            assertTrue(SavedSessions(CliHome(dana).secureState()).has(s.origin, email))
+            assertTrue(SavedSessions(CliRun.home(dana).secureState()).has(s.origin, email))
         }
     }
 }

@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.RadioButton
 import androidx.compose.ui.semantics.Role
 import androidx.compose.material3.Checkbox
@@ -101,8 +103,9 @@ internal fun LinksSection(model: TrustModel, s: AppSnapshot, account: AccountSna
     }
     for (v in account.vaults) {
         val role = shares[v.vaultId]
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = role != null, onCheckedChange = { on -> shares = if (on) shares + (v.vaultId to MemberRole.READER) else shares - v.vaultId })
+        // The row is the one tick, the box drawn inside it, so its words are read with it as one stop.
+        Row(Modifier.fillMaxWidth().toggleable(value = role != null, role = Role.Checkbox, onValueChange = { on -> shares = if (on) shares + (v.vaultId to MemberRole.READER) else shares - v.vaultId }), verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = role != null, onCheckedChange = null, modifier = Modifier.minimumInteractiveComponentSize())
             Text((v.name ?: "—") + (role?.let { "  ·  " + roleWord(it) } ?: ""))
         }
         if (role != null) {

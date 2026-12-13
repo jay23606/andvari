@@ -1,6 +1,7 @@
 import { ACCOUNT_STATE_SEALED_MAX } from "../api/wire";
 import { utf8 } from "../crypto/bytes";
-import { INT_CEILING, isB64_32, isHex64, isHex64n, isName, isUuid } from "../crypto/trust/grammar";
+import { MlKem768 } from "../crypto/mlkem";
+import { fromB64Canonical, INT_CEILING, isB64_32, isHex64, isHex64n, isName, isUuid } from "../crypto/trust/grammar";
 import { boolOf, intOf, type JValue, objOf, parseJValue, strOf, writeJValue } from "./jsonlex";
 
 /**
@@ -27,7 +28,39 @@ export interface ContactRecord {
   readonly compared: boolean;
   readonly madeOn: string;
   readonly extra: Extra;
+  /**
+   * The contact's full ML-KEM-768 key as the document holds it (unpadded base64url of 1,184 bytes), absent on a
+   * record pinned before keys were bound (such a contact must be linked again).
+   */
+  readonly kemKey?: string;
+  /** The post-quantum signature place as written ("none" today), absent where the record has none. */
+  readonly pqSig?: string;
 }
+
+/** The `pqSig` a record holds while no post-quantum signature is in use. */
+export const PQ_SIG_NONE = "none";
+
+/** A contact's `kemKey`: exactly the canonical unpadded base64url of 1,184 bytes that pass FIPS 203's input check. */
+export function kemKeyInGrammar(text: string): boolean {
+  const ek = fromB64Canonical(text);
+  return ek !== null && ek.length === MlKem768.EK_BYTES && MlKem768.ekPasses(ek);
+}
+
+/** A contact's `pqSig` (spec 01 §5.1): 1 to 200 printable ASCII characters, none a quote or a backslash. */
+export function pqSigInGrammar(text: string): boolean {
+  if (text.length < 1 || text.length > 200) return false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x20 || c > 0x7e || c === 0x22 || c === 0x5c) return false;
+  }
+  return true;
+}
+
+/** The record holds an ML-KEM key. */
+const keyed = (c: ContactRecord): boolean => c.kemKey !== undefined;
+
+/** The record's three keys (identity key, ML-KEM key, signature place) equal [other]'s. */
+const sameKeys = (a: ContactRecord, b: ContactRecord): boolean => a.identityPub === b.identityPub && a.kemKey === b.kemKey && a.pqSig === b.pqSig;
 
 /** `vaults[vaultId]` (§3.6 (e)): the immutable genesis hash and the highest verified head any device recorded. */
 export interface VaultRecord {
@@ -131,7 +164,7 @@ const inByteOrder = <V>(m: ReadonlyMap<string, V>): [string, V][] => [...m].sort
 // Codec
 
 const KNOWN = new Set(["v", "userId", "seq", "contacts", "contactTombstones", "vaults", "accepted", "recovery"]);
-const CONTACT_FIELDS = new Set(["userId", "identityPub", "label", "method", "verifiedAt", "compared", "madeOn"]);
+const CONTACT_FIELDS = new Set(["userId", "identityPub", "label", "method", "verifiedAt", "compared", "madeOn", "kemKey", "pqSig"]);
 const VAULT_FIELDS = new Set(["genesisHash", "seq", "hash", "parted"]);
 const ACCEPTED_FIELDS = new Set(["owner", "addSeq", "at", "decision"]);
 const RECOVERY_FIELDS = new Set(["posture", "fp", "at"]);
@@ -190,7 +223,21 @@ export function decodeDocument(userId: string, text: string): Decoded | null {
     if (compared === null) return null;
     const madeOn = strOf(c.get("madeOn"));
     if (madeOn === null || !isUuid(madeOn)) return null;
-    return { userId: uid, identityPub, label, method: "link", verifiedAt, compared, madeOn, extra: extraOf(c, CONTACT_FIELDS) };
+    // The ML-KEM key: absent, or the canonical unpadded base64url of 1,184 bytes that pass FIPS 203's input check.
+    // The signature place: absent, or its grammar ("none", or a filled place kept as found). Anything else drops the
+    // record: a malformed key is never kept beside a record that would be used.
+    const record: { -readonly [K in keyof ContactRecord]: ContactRecord[K] } = { userId: uid, identityPub, label, method: "link", verifiedAt, compared, madeOn, extra: extraOf(c, CONTACT_FIELDS) };
+    if (c.has("kemKey")) {
+      const kemKey = strOf(c.get("kemKey"));
+      if (kemKey === null || !kemKeyInGrammar(kemKey)) return null;
+      record.kemKey = kemKey;
+    }
+    if (c.has("pqSig")) {
+      const pqSig = strOf(c.get("pqSig"));
+      if (pqSig === null || !pqSigInGrammar(pqSig)) return null;
+      record.pqSig = pqSig;
+    }
+    return record;
   });
 
   const contactTombstones = new Map<string, number>();
@@ -260,7 +307,11 @@ export function encodeDocument(userId: string, doc: AccountDocument): string {
     `"contacts":` +
       mapOf(doc.contacts, (c) =>
         withExtra(
-          [`"userId":${q(c.userId)}`, `"identityPub":${q(c.identityPub)}`, `"label":${q(c.label)}`, `"method":"link"`, `"verifiedAt":${c.verifiedAt}`, `"compared":${c.compared}`, `"madeOn":${q(c.madeOn)}`],
+          [
+            `"userId":${q(c.userId)}`, `"identityPub":${q(c.identityPub)}`, `"label":${q(c.label)}`, `"method":"link"`, `"verifiedAt":${c.verifiedAt}`, `"compared":${c.compared}`, `"madeOn":${q(c.madeOn)}`,
+            ...(c.kemKey !== undefined ? [`"kemKey":${q(c.kemKey)}`] : []),
+            ...(c.pqSig !== undefined ? [`"pqSig":${q(c.pqSig)}`] : []),
+          ],
           c.extra,
           CONTACT_FIELDS,
         ),
@@ -371,6 +422,14 @@ export function mergeDocuments(local: AccountDocument, served: AccountDocument, 
     if (!l) merged = s!;
     else if (!s) merged = l;
     else if (l.identityPub !== s.identityPub) {
+      anomalies.push({ kind: "contact_key_change", local: l, served: s });
+      merged = l;
+    }
+    // A record that holds an ML-KEM key beats one for the same identity key that holds none, in either order, and
+    // keeps its own `compared`: never a downgrade, never a key change.
+    else if (keyed(l) && !keyed(s)) merged = l;
+    else if (keyed(s) && !keyed(l)) merged = s;
+    else if (!sameKeys(l, s)) {
       anomalies.push({ kind: "contact_key_change", local: l, served: s });
       merged = l;
     } else merged = pickContact(l, s);

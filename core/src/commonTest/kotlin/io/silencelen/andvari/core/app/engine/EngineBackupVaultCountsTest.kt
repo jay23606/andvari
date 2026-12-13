@@ -140,7 +140,7 @@ class EngineBackupVaultCountsTest {
         assertEquals(before.lines, after.lines, "the CSV's lines as before the kept save")
         assertEquals(listOf(1), after.lines.values.toList(), "Bank alone")
         assertEquals(1, after.count)
-        val rows = assertNotNull(c.csvFile(true)).bytes.decodeToString().lines().filter { it.isNotBlank() }
+        val rows = assertNotNull(c.csvFile(true, true)).bytes.decodeToString().lines().filter { it.isNotBlank() }
         assertEquals(2, rows.size, "the CSV holds a heading and Bank")
         c.closeExport()
     }
@@ -206,7 +206,7 @@ class EngineBackupVaultCountsTest {
         val csv = e.shown(ExportKind.CSV)
         assertEquals(listOf(1), csv.lines.values.toList(), "Bank alone on the line")
         assertEquals(1, csv.count)
-        val rows = assertNotNull(c.csvFile(true)).bytes.decodeToString().lines().filter { it.isNotBlank() }
+        val rows = assertNotNull(c.csvFile(true, true)).bytes.decodeToString().lines().filter { it.isNotBlank() }
         assertEquals(2, rows.size, "heading and Bank")
         assertTrue(rows.none { it.contains("Doc") || it.contains("Denied") }, "kept and refused left out")
         c.closeExport()

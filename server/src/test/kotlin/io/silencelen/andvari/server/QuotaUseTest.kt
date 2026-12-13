@@ -62,11 +62,13 @@ class QuotaUseTest {
         assertEquals(QuotaMeter(16, 16), c.meters(a).accountBytes)
         assertEquals("quota_exceeded", c.putItem(a, pv, blob = blob(1)).reason)
 
-        // An update counts only its growth.
+        // An update counts its whole new length: the content it replaces is kept as a version, and kept versions count.
+        // One that makes the item longer is refused past the limit; one that does not is never refused.
         limit(s, a, "quotaAccountBytes", 16 + 2)
         assertEquals("quota_exceeded", c.putItem(a, pv, firstId, blob = blob(11), base = first.newItemRev!!).reason)
-        val grown = c.putItem(a, pv, firstId, blob = blob(10), base = first.newItemRev!!)
-        assertEquals(MutationStatus.APPLIED, grown.status)
+        assertEquals("quota_exceeded", c.putItem(a, pv, firstId, blob = blob(10), base = first.newItemRev!!).reason)
+        val edited = c.putItem(a, pv, firstId, blob = blob(2), base = first.newItemRev!!)
+        assertEquals(MutationStatus.APPLIED, edited.status)
         assertEquals(QuotaMeter(18, 18), c.meters(a).accountBytes)
 
         // An upload counts its stored size: the body less its 24-byte header.
@@ -79,24 +81,24 @@ class QuotaUseTest {
         assertEquals(QuotaMeter(82, 82), c.meters(a).accountBytes)
         assertEquals(413, c.upload(a.token, uuid(), pv, uuid(), attachmentBytes(1)).status.value)
 
-        // A tombstone counts nothing; a restore counts its blob.
-        assertEquals(MutationStatus.APPLIED, c.deleteItem(a, pv, firstId, grown.newItemRev!!).status)
-        assertEquals(QuotaMeter(72, 82), c.meters(a).accountBytes)
-        limit(s, a, "quotaAccountBytes", 72 + 9)
+        // A move to the trash gives nothing back (the item's content is kept as a version); a restore counts its blob.
+        assertEquals(MutationStatus.APPLIED, c.deleteItem(a, pv, firstId, edited.newItemRev!!).status)
+        assertEquals(QuotaMeter(82, 82), c.meters(a).accountBytes)
+        limit(s, a, "quotaAccountBytes", 82 + 9)
         val r1 = c.restore(a, firstId, blob(10))
         assertEquals(413, r1.status.value, r1.bodyAsText()); assertTrue(r1.bodyAsText().contains("\"quota\":\"accountBytes\""))
-        limit(s, a, "quotaAccountBytes", 72 + 10)
+        limit(s, a, "quotaAccountBytes", 82 + 10)
         assertEquals(200, c.restore(a, firstId, blob(10)).status.value)
-        assertEquals(QuotaMeter(82, 82), c.meters(a).accountBytes)
+        assertEquals(QuotaMeter(92, 92), c.meters(a).accountBytes)
 
         // One push batch: each mutation sees the ones before it, so "used plus everything I add" is the test.
-        limit(s, a, "quotaAccountBytes", 82 + 10)
+        limit(s, a, "quotaAccountBytes", 92 + 10)
         val batch = """{"mutations":[""" + listOf(6, 4, 1).joinToString(",") { n ->
             """{"mutationId":"${uuid()}","op":"put","itemId":"${uuid()}","vaultId":"$pv","baseItemRev":0,"item":{"formatVersion":2,"attachmentIds":[],"blob":"${blob(n)}"}}"""
         } + "]}"
         val pr = WireJson.json.decodeFromString(PushResponse.serializer(), c.call(HttpMethod.Post, "/api/v1/sync/push", batch, a.token).bodyAsText())
         assertEquals(listOf(MutationStatus.APPLIED, MutationStatus.APPLIED, MutationStatus.REJECTED), pr.results.map { it.status })
-        assertEquals(QuotaMeter(92, 92), c.meters(a).accountBytes)
+        assertEquals(QuotaMeter(102, 102), c.meters(a).accountBytes)
     }
 
     @Test

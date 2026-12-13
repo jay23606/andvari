@@ -169,6 +169,8 @@ class KeptPolicies(private val state: DeviceState) {
             p.kdfParams.memBytes,
             p.lastJumpRev,
         )
+        // A rule against copies owes their wipe before it is recorded: a stop between the two leaves the wipe owed.
+        beforeRecord?.invoke(origin, !p.offlineCacheAllowed, s.lastJumpRev?.takeIf { it >= 0 }, couldHoldCopy)
         state.set(KEY_PREFIX + origin, WireJson.json.encodeToString(Stored.serializer(), s))
         // On the thread that recorded it, before anything else is told: the keeper's keys at rest follow the policy now.
         // A failure there (a store that refuses the write) does not keep [onRecorded] from being told: the mark that a
@@ -187,6 +189,13 @@ class KeptPolicies(private val state: DeviceState) {
      * this moment (the app interface's mark), whichever read recorded it.
      */
     var onRecorded: ((origin: String, kept: KeptPolicy, couldHoldCopy: Boolean) -> Unit)? = null
+
+    /**
+     * Told of every policy [record] is about to keep, on the recording thread, before it is kept: whether it forbids the
+     * offline copy, the number of the server's last jump it carries, and whether the policy kept before allowed a copy at
+     * rest (or could not be read). The wipe a forbidding policy calls for is owed here, before the record.
+     */
+    var beforeRecord: ((origin: String, forbids: Boolean, lastJumpRev: Long?, couldHoldCopy: Boolean) -> Unit)? = null
 
     /**
      * Told of every policy [record] keeps, at once and on the recording thread, before [onRecorded]: under one that

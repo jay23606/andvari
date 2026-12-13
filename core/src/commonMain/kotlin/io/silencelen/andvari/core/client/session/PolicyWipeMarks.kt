@@ -21,7 +21,7 @@ import io.silencelen.andvari.core.client.DeviceState
 class PolicyWipeMarks(private val state: DeviceState) {
     /** What the run counted from a copy before anything of it was removed. */
     class Count(
-        /** Changes that could not be sent (refused, never reached, held as refused, parked, kept saves not finished). */
+        /** Changes that could not be sent (refused, never reached, held as refused, kept saves not finished); never [parked] ones. */
         val notSent: Int,
         /**
          * Changes whose request went out and got no answer in time, and plans of a move or a copy into another vault kept
@@ -45,8 +45,12 @@ class PolicyWipeMarks(private val state: DeviceState) {
          * record on this device goes with the copy. The changes they queued are in the other numbers.
          */
         val moves: Int = 0,
+        /** Held copies (vaults in the holding area) kept through the removal, sealed at rest apart from the copy. */
+        val held: Int = 0,
+        /** Changes parked with those held copies: they stay with them, unsent, and are never in [notSent]. */
+        val parked: Int = 0,
     ) {
-        internal fun text(): String = "$notSent|$unsure|${if (cannotTell) 1 else 0}|$captures|${if (unopened) 1 else 0}|$moves"
+        internal fun text(): String = "$notSent|$unsure|${if (cannotTell) 1 else 0}|$captures|${if (unopened) 1 else 0}|$moves|$held|$parked"
 
         internal companion object {
             fun parse(parts: List<String>): Count? {
@@ -58,7 +62,10 @@ class PolicyWipeMarks(private val state: DeviceState) {
                 val unopened = if (parts.size > 4) parts[4] == "1" else parts[2] == "1"
                 // A record written before the sixth field counted no unfinished move.
                 val moves = if (parts.size > 5) parts[5].toIntOrNull() ?: return null else 0
-                return Count(n, u, parts[2] == "1", c, unopened && parts[2] == "1", moves)
+                // A record written before the held fields kept no held copy and parked nothing.
+                val held = if (parts.size > 6) parts[6].toIntOrNull() ?: return null else 0
+                val parked = if (parts.size > 7) parts[7].toIntOrNull() ?: return null else 0
+                return Count(n, u, parts[2] == "1", c, unopened && parts[2] == "1", moves, held, parked)
             }
         }
     }

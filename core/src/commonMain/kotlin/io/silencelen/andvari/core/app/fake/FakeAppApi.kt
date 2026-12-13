@@ -85,6 +85,7 @@ import io.silencelen.andvari.core.app.ServerPolicy
 import io.silencelen.andvari.core.app.TwoStepEnrolment
 import io.silencelen.andvari.core.app.TwoStepScreen
 import io.silencelen.andvari.core.client.session.QuickUnlockRules
+import io.silencelen.andvari.core.client.link.ContactUse
 import io.silencelen.andvari.core.app.VaultLogState
 import io.silencelen.andvari.core.app.WhoCanRecover
 import io.silencelen.andvari.core.client.pin.GateDecision
@@ -779,13 +780,15 @@ open class FakeAppApi(
         if (unopenable) unopenableShown = true
         // As the engine: locked, no keys are held, and only the unlock can try the opening again.
         val unlockTries = unopenable && phase == AppPhase.LOCKED
+        // As the engine: the held copies the sign-out also removes ([FakeScript.heldCopiesAtSignOut]).
+        val held = script.heldAtSignOut
         val shown = checkShown
         if (shown != null && shown.origin == server.origin && shown.userId == account.userId && shown.unsentChanges == count && shown.canSendFirst == canSend &&
-            shown.restoredStop == restored && shown.unopenableCopy == unopenable && shown.unlockTriesAgain == unlockTries
+            shown.restoredStop == restored && shown.unopenableCopy == unopenable && shown.unlockTriesAgain == unlockTries && shown.heldCopies == held
         ) {
             return shown
         }
-        return io.silencelen.andvari.core.app.SignOutCheck(count, canSend, server.origin, account.userId, restored, unopenable, unlockTries).also { checkShown = it }
+        return io.silencelen.andvari.core.app.SignOutCheck(count, canSend, server.origin, account.userId, restored, unopenable, unlockTries, held).also { checkShown = it }
     }
 
     override suspend fun tryOpeningAgain(check: io.silencelen.andvari.core.app.SignOutCheck): PlainResult {
@@ -1198,8 +1201,8 @@ open class FakeAppApi(
             passwordOnly = how == HowDeviceJoined.PASSWORD && known == null,
             currentContacts = confirmedContacts.getOrPut(account.userId) { HashSet() },
         )
-        if (allContactsCurrent) account.contacts.forEach { made.currentContacts += it.userId }
-        made.peopleListDue = made.passwordOnly && account.contacts.any { it.userId !in made.currentContacts }
+        if (allContactsCurrent) account.contacts.filter { !it.linkAgain && !it.needsNewer }.forEach { made.currentContacts += it.userId }
+        made.peopleListDue = made.passwordOnly && account.contacts.any { it.userId !in made.currentContacts && !it.linkAgain && !it.needsNewer }
         // §4.5: a device has its own mirror of the recovery record only when the choice was made on it.
         if (how == HowDeviceJoined.REGISTERED) ownMirrors += account.userId
         // The copy the policy's wipe left in memory was another account's (or one signed out since): this one's is kept as usual.
@@ -1543,6 +1546,7 @@ open class FakeAppApi(
         // A vault that waited for its sender to be confirmed here asks now that they are (§3.6).
         for (v in a.vaults) {
             val sender = v.sharedByContact
+            // A LINK_AGAIN vault is never let go here: no tap clears it, only a new connect link would.
             if (v.log == VaultLogState.CONFIRM_FIRST && sender != null && sender.userId in s.currentContacts) {
                 v.log = VaultLogState.VERIFIED
                 v.incomingFrom = sender.label
@@ -1584,7 +1588,8 @@ open class FakeAppApi(
         for (c in a.contacts.filter { it.keyChangeWaiting }) {
             prompts += keep("p:key:${c.userId}", c.label) { AccountPrompt.KeyChanged(c.userId, c.label) }
         }
-        val notCurrent = a.contacts.filter { it.userId !in s.currentContacts }
+        // Only a contact one tap can make current, as the engine's book: never one to link again.
+        val notCurrent = a.contacts.filter { it.userId !in s.currentContacts && !it.linkAgain && !it.needsNewer }
         val putOff = a.userId in peoplePutOff
         if (s.peopleListDue) {
             // One list, once (§8.5). Put off, it waits for the person to ask, or for someone on it to share a vault.
@@ -1602,8 +1607,10 @@ open class FakeAppApi(
             }
         }
         for (v in a.vaults.filter { it.incomingFrom != null && it.vaultId !in s.hidden }) {
-            prompts += keep("p:incoming:${v.vaultId}:${v.incomingAddSeq}", v.incomingFrom + v.name) {
-                AccountPrompt.IncomingVault(v.vaultId, v.incomingFrom.orEmpty(), v.name, v.incomingAddSeq)
+            // As the engine: this account's record of the sender (the vault's owner) decides whether codes were compared.
+            val compared = v.members.firstOrNull { it.role == RoleInVault.OWNER }?.contact?.compared == true
+            prompts += keep("p:incoming:${v.vaultId}:${v.incomingAddSeq}", v.incomingFrom + v.name + ":" + compared) {
+                AccountPrompt.IncomingVault(v.vaultId, v.incomingFrom.orEmpty(), v.name, v.incomingAddSeq, compared)
             }
         }
 
@@ -1880,9 +1887,10 @@ open class FakeAppApi(
     internal fun contactRow(s: FakeSession, c: FakeContact): ContactRow {
         val current = c.userId in s.currentContacts
         val from = madeOn(s.account, c)
-        return keep("contact:${c.userId}", "${c.label}:${c.compared}:$current:${c.codesReady}:${c.linkFailed}:${c.revealWaiting}:$from") {
+        return keep("contact:${c.userId}", "${c.label}:${c.compared}:$current:${c.linkAgain}:${c.needsNewer}:${c.codesReady}:${c.linkFailed}:${c.revealWaiting}:$from") {
             ContactRow(c.userId, c.label, c.connectedAtMs, c.compared, current, from, c.codesReady && !c.linkFailed,
-                canCompare = !c.linkFailed && (c.codesReady || c.revealWaiting))
+                canCompare = !c.linkFailed && (c.codesReady || c.revealWaiting),
+                use = when { c.needsNewer -> ContactUse.NEEDS_NEWER; c.linkAgain -> ContactUse.LINK_AGAIN; current -> ContactUse.CURRENT; else -> ContactUse.NOT_CURRENT })
         }
     }
 
@@ -1899,8 +1907,9 @@ open class FakeAppApi(
     internal fun vaultRow(s: FakeSession, v: FakeVault): SharedVaultRow {
         val a = s.account
         // Before a log verified, nothing is known of the vault but who the server says sent it.
-        val unverified = v.log == VaultLogState.CONNECT_FIRST || v.log == VaultLogState.CONFIRM_FIRST || v.log == VaultLogState.NOT_CHECKED_YET
-        val closed = unverified || v.log == VaultLogState.KEY_REFUSED || v.log == VaultLogState.KEY_MISSING
+        val unverified = v.log == VaultLogState.CONNECT_FIRST || v.log == VaultLogState.CONFIRM_FIRST || v.log == VaultLogState.LINK_AGAIN || v.log == VaultLogState.NEEDS_NEWER ||
+            v.log == VaultLogState.NOT_CHECKED_YET
+        val closed = unverified || v.log == VaultLogState.KEY_REFUSED || v.log == VaultLogState.OLD_SEAL || v.log == VaultLogState.KEY_MISSING
         // Nothing is written to a vault whose history does not check out, nor to any vault of a stopped server.
         val stopped = blockOn(s.server) != null
         val readOnly = v.log != VaultLogState.VERIFIED || stopped
@@ -1908,7 +1917,7 @@ open class FakeAppApi(
         val ownerMember = if (unverified) null else v.members.firstOrNull { it.role == RoleInVault.OWNER }
         val ownerCurrent = ownerMember?.contact?.takeIf { it.userId in s.currentContacts }
         val toConfirm = if (v.log == VaultLogState.CONFIRM_FIRST) v.sharedByContact?.takeIf { it in a.contacts }?.let { contactRow(s, it) } else null
-        val waiting = v.log == VaultLogState.CONNECT_FIRST || v.log == VaultLogState.CONFIRM_FIRST
+        val waiting = v.log == VaultLogState.CONNECT_FIRST || v.log == VaultLogState.CONFIRM_FIRST || v.log == VaultLogState.LINK_AGAIN || v.log == VaultLogState.NEEDS_NEWER
         val sig = "${v.name}:${v.role}:${v.log}:${v.historyHint}:${v.ownerOutOfSpace}:${v.purgeAtMs}:${v.heldUntilMs}:${v.heldKeepsUnsaved}:${v.removedByOwner}:" +
             "${offer?.toUserId}:${offer?.expiresAtMs}:${v.sharedByServerName}:${v.changeWaiting}:${ownerMember?.userId}:${ownerCurrent?.label}:${ownerMember?.serverName}:$stopped:" +
             "${v.moveUnfinishedInto}:${v.moveDeleteWaiting}:${script.servesGraceDay}:" +
@@ -1923,7 +1932,8 @@ open class FakeAppApi(
                 role = if (closed || v.log == VaultLogState.REMOVED) null else v.role,
                 log = v.log,
                 owner = ownerMember?.let { nameOf(s, it) },
-                sharedBy = if (waiting) PersonName.Unverified(v.sharedByServerName) else null,
+                // As the engine: a link-again sender is never named.
+                sharedBy = if (waiting) PersonName.Unverified(v.sharedByServerName.takeIf { v.log != VaultLogState.LINK_AGAIN && v.log != VaultLogState.NEEDS_NEWER }) else null,
                 senderToConfirm = toConfirm,
                 historyHint = v.historyHint,
                 ownerOutOfSpace = v.ownerOutOfSpace,

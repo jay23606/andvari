@@ -280,6 +280,8 @@ class EngineSharedVaultsTest {
         cacheFiles: VaultCacheFiles? = null,
         /** Files are served for download too ([Fetching]); without it every download gets no answer, as before. */
         fetches: Boolean = false,
+        /** The device's crypto provider (the server keeps the real one). */
+        provider: io.silencelen.andvari.core.crypto.CryptoProvider = crypto,
     ): Pair<VaultServer, EngineAppApi> {
         val instance = server.instance
         var self: EngineAppApi? = null
@@ -287,7 +289,7 @@ class EngineSharedVaultsTest {
         val bearer = BearerTransport(mapOf(instance.origin to client))
         val app = EngineAppApi(
             AppEngine(AppPlatform.ANDROID, "Pixel", if (fetches) Fetching(bearer, mapOf(instance.origin to client)) else bearer,
-                state, secure, crypto, { instance.now }, baked = null, storeBuild = false, stores = null,
+                state, secure, provider, { instance.now }, baked = null, storeBuild = false, stores = null,
                 main = Dispatchers.Unconfined, work = Dispatchers.Unconfined, cacheFiles = cacheFiles),
         ).also {
             self = it
@@ -373,7 +375,9 @@ class EngineSharedVaultsTest {
         a.vault!!.store.update { doc ->
             doc.copy(contacts = doc.contacts + (userId to io.silencelen.andvari.core.client.state.ContactRecord(
                 userId, key, io.silencelen.andvari.core.trust.TrustGrammar.encodeName(label)!!, verifiedAt = server.instance.now, compared = true,
-                madeOn = "44444444-4444-4444-8444-444444444444")))
+                madeOn = "44444444-4444-4444-8444-444444444444",
+                kemKey = Bytes.toB64(io.silencelen.andvari.core.trust.GenesisFieldsRig.ekOfSeed(crypto, Bytes.fromB64(key))),
+                pqSig = io.silencelen.andvari.core.client.state.ContactRecord.PQ_SIG_NONE)))
         }
         assertEquals(io.silencelen.andvari.core.app.PlainResult.DONE, a.contacts.openContacts())
         val row = a.snapshot.account!!.contacts!!.contacts.single { it.userId == userId }
@@ -381,19 +385,23 @@ class EngineSharedVaultsTest {
         return a.snapshot.account!!.contacts!!.contacts.single { it.userId == userId }.also { assertTrue(it.currentHere && it.compared) }
     }
 
-    /** [userId] with their real identity key [key], compared and confirmed on [a] (as a link there would have made them). */
-    private suspend fun knows(a: EngineAppApi, server: VaultServer, userId: String, key: String, label: String): io.silencelen.andvari.core.app.ContactRow {
+    /** [userId] with their real identity key [key] and ML-KEM key [ek], compared and confirmed on [a] (as a link there would have made them). */
+    private suspend fun knows(a: EngineAppApi, server: VaultServer, userId: String, key: String, ek: String, label: String): io.silencelen.andvari.core.app.ContactRow {
         a.vault!!.store.update { doc ->
             doc.copy(contacts = doc.contacts + (userId to io.silencelen.andvari.core.client.state.ContactRecord(
                 userId, key, io.silencelen.andvari.core.trust.TrustGrammar.encodeName(label)!!, verifiedAt = server.instance.now, compared = true,
-                madeOn = "44444444-4444-4444-8444-444444444444")))
+                madeOn = "44444444-4444-4444-8444-444444444444",
+                kemKey = ek,
+                pqSig = io.silencelen.andvari.core.client.state.ContactRecord.PQ_SIG_NONE)))
         }
         assertEquals(io.silencelen.andvari.core.app.PlainResult.DONE, a.contacts.openContacts())
         assertEquals(io.silencelen.andvari.core.app.PlainResult.DONE, a.contacts.confirmOnThisDevice(a.snapshot.account!!.contacts!!.contacts.single { it.userId == userId }))
         return a.snapshot.account!!.contacts!!.contacts.single { it.userId == userId }.also { a.contacts.closeContacts() }
     }
 
-    private fun EngineAppApi.me(): Pair<String, String> = keeper.established!!.let { it.userId to Bytes.toB64(it.account.identity.publicKey) }
+    private fun EngineAppApi.me(): Triple<String, String, String> = keeper.established!!.let {
+        Triple(it.userId, Bytes.toB64(it.account.identity.publicKey), Bytes.toB64(it.account.kemPublicKeyCopy()))
+    }
 
     /**
      * Bob shares "Family" with Alice, and Alice's first device has Bob as a contact. Her second
@@ -407,14 +415,14 @@ class EngineSharedVaultsTest {
         open(bob, "bob@example.com")
         val (_, alice1) = appOn(server)
         open(alice1, "alice@example.com")
-        val (aliceId, aliceKey) = alice1.me()
-        val (bobId, bobKey) = bob.me()
-        val alice = knows(bob, server, aliceId, aliceKey, "Alice")
+        val (aliceId, aliceKey, aliceEk) = alice1.me()
+        val (bobId, bobKey, bobEk) = bob.me()
+        val alice = knows(bob, server, aliceId, aliceKey, aliceEk, "Alice")
         assertEquals(VaultActionResult.DONE, bob.vaults.createVault("Family"))
         assertEquals(VaultActionResult.DONE, bob.vaults.openMembers(bob.row()))
         assertEquals(VaultActionResult.DONE, bob.vaults.addMember(bob.snapshot.account!!.members!!, alice, io.silencelen.andvari.core.trust.MemberRole.READER))
         bob.vaults.closeMembers()
-        knows(alice1, server, bobId, bobKey, "Bob")
+        knows(alice1, server, bobId, bobKey, bobEk, "Bob")
 
         val (_, alice2) = appOn(server)
         var refusing = true
@@ -433,6 +441,282 @@ class EngineSharedVaultsTest {
         assertEquals(VaultLogState.CONFIRM_FIRST, row.log)
         assertEquals(bobId, assertNotNull(row.senderToConfirm).userId)
         assertNull(alice2.snapshot.account!!.contacts, "the contacts screen was never opened")
+    }
+
+    private class LinkAgainShare(
+        val server: VaultServer, val alice: EngineAppApi, val aliceId: String, val bobId: String, val bobKey: String, val bobEk: String, val vaultId: String,
+    )
+
+    /**
+     * Bob shares "Family" (one login) with Alice. Alice's account holds a record of Bob with no ML-KEM key, as an early
+     * build wrote it: on her device Bob must be connected again, and she has not accepted the vault.
+     */
+    private suspend fun sharedByALinkAgainContact(): LinkAgainShare = sharedByAContactWho(null, io.silencelen.andvari.core.client.link.ContactUse.LINK_AGAIN)
+
+    /** As [sharedByALinkAgainContact], where Alice's record of Bob names a signature key this build cannot check. */
+    private suspend fun sharedByANeedsNewerContact(): LinkAgainShare = sharedByAContactWho("ml-dsa-65", io.silencelen.andvari.core.client.link.ContactUse.NEEDS_NEWER)
+
+    private suspend fun sharedByAContactWho(pqSig: String?, use: io.silencelen.andvari.core.client.link.ContactUse): LinkAgainShare {
+        val server = VaultServer(FakeInstance(crypto)).also { it.statesByCaller = true; it.servesItems = true }
+        val (_, bob) = appOn(server)
+        open(bob, "bob@example.com")
+        val (_, alice) = appOn(server)
+        open(alice, "alice@example.com")
+        val (aliceId, aliceKey, aliceEk) = alice.me()
+        val (bobId, bobKey, bobEk) = bob.me()
+        val a = knows(bob, server, aliceId, aliceKey, aliceEk, "Alice")
+        assertEquals(VaultActionResult.DONE, bob.vaults.createVault("Family"))
+        val vaultId = bob.row().vaultId
+        assertEquals(io.silencelen.andvari.core.app.ActionResult.Ok, bob.content!!.saveLogin(null, login("Bank"), vaultId))
+        bob.vault!!.afterLogAction()
+        assertEquals(VaultActionResult.DONE, bob.vaults.openMembers(bob.row()))
+        assertEquals(VaultActionResult.DONE, bob.vaults.addMember(bob.snapshot.account!!.members!!, a, io.silencelen.andvari.core.trust.MemberRole.READER))
+        bob.vaults.closeMembers()
+        alice.vault!!.store.update { doc ->
+            doc.copy(contacts = doc.contacts + (bobId to io.silencelen.andvari.core.client.state.ContactRecord(
+                bobId, bobKey, io.silencelen.andvari.core.trust.TrustGrammar.encodeName("Bob")!!, verifiedAt = server.instance.now, compared = true,
+                madeOn = "44444444-4444-4444-8444-444444444444", pqSig = pqSig)))
+        }
+        alice.content!!.refresh()
+        assertEquals(use, alice.vault!!.contacts.list().single { it.record.userId == bobId }.use, "how Bob stands on Alice's device")
+        return LinkAgainShare(server, alice, aliceId, bobId, bobKey, bobEk, vaultId)
+    }
+
+    /** What must stay as it was while the sender is link again: the vault's log, Alice's grant, her record of Bob, and no key of hers. */
+    private fun LinkAgainShare.untouched(): List<Any?> = listOf(
+        server.logs[vaultId]?.toList(),
+        server.grants[vaultId to aliceId],
+        alice.vault!!.store.local().contacts[bobId],
+        server.calls.count { it == WireRoute.LOG_APPEND },
+        server.calls.count { it == WireRoute.VAULT_SELF_WRAP },
+        alice.content!!.state.vaults.any { it.vaultId == vaultId },
+    )
+
+    /** A new connect link with Bob: his record carries his ML-KEM key, and this device anchors it, as the link flows do. */
+    private suspend fun LinkAgainShare.connectAgain() {
+        val ek = Bytes.fromB64(bobEk)
+        alice.vault!!.store.update { doc ->
+            doc.copy(contacts = doc.contacts + (bobId to doc.contacts.getValue(bobId).copy(
+                kemKey = Bytes.toB64(ek), pqSig = io.silencelen.andvari.core.client.state.ContactRecord.PQ_SIG_NONE)))
+        }
+        assertTrue(io.silencelen.andvari.core.client.link.ContactCurrency(alice.engine.state, crypto, server.instance.origin, aliceId)
+            .mark(bobId, bobKey, ek, io.silencelen.andvari.core.client.link.Currency.LINK))
+        assertEquals(io.silencelen.andvari.core.client.link.ContactUse.CURRENT, alice.vault!!.contacts.list().single { it.record.userId == bobId }.use)
+    }
+
+    /**
+     * A vault shared by a contact whose keys this device can no longer confirm shows LINK_AGAIN: no contact to confirm (so
+     * no confirm button that would fail), no name, nothing decrypted, signed, sent or dropped. After a new connect link the
+     * share asks to be accepted, and the vault opens only once it is.
+     */
+    @Test fun aVaultFromALinkAgainSenderShowsLinkAgainOffersNoConfirmWipesNothingAndOpensAfterRelinkAndAccept() = runBlocking<Unit> {
+        val s = sharedByALinkAgainContact()
+        val row = s.alice.snapshot.account!!.vaults.single { it.vaultId == s.vaultId }
+        assertEquals(VaultLogState.LINK_AGAIN, row.log)
+        assertNull(row.senderToConfirm, "no contact to confirm: a link-again contact is never confirmed by a tap")
+        assertNull(row.name)
+        assertNull(assertIs<PersonName.Unverified>(row.sharedBy).serverName)
+        // The role is the verified log's, as on a CONFIRM_FIRST row: Bob added Alice as a reader.
+        assertEquals(RoleInVault.READER, row.role)
+        assertTrue(s.alice.snapshot.account!!.prompts.filterIsInstance<io.silencelen.andvari.core.app.AccountPrompt.IncomingVault>().none { it.vaultId == s.vaultId })
+        val before = s.untouched()
+        assertEquals(false, before.last(), "the vault is not open on Alice's device")
+        s.alice.content!!.refresh()
+        assertEquals(VaultLogState.LINK_AGAIN, s.alice.snapshot.account!!.vaults.single { it.vaultId == s.vaultId }.log)
+        assertEquals(before, s.untouched(), "nothing was signed, sent, dropped or opened")
+
+        s.connectAgain()
+        s.alice.content!!.refresh()
+        assertNotEquals(VaultLogState.LINK_AGAIN, s.alice.snapshot.account!!.vaults.single { it.vaultId == s.vaultId }.log)
+        val prompt = assertNotNull(s.alice.snapshot.account!!.prompts
+            .filterIsInstance<io.silencelen.andvari.core.app.AccountPrompt.IncomingVault>().singleOrNull { it.vaultId == s.vaultId },
+            "after the new link Alice is asked: ${s.alice.snapshot.account!!.prompts}")
+        assertEquals(VaultActionResult.DONE, s.alice.vaults.acceptIncoming(prompt))
+        s.alice.content!!.refresh()
+        assertEquals(VaultLogState.VERIFIED, s.alice.snapshot.account!!.vaults.single { it.vaultId == s.vaultId }.log)
+        assertTrue(s.alice.content!!.state.items.any { it.name == "Bank" }, "the vault opened: ${s.alice.content!!.state.items.map { it.name }}")
+    }
+
+    /**
+     * A LINK_AGAIN row never carries a label or a sender name: no contact to confirm, no owner, no vault name, and the
+     * sender as nobody names them, though Alice's record of Bob holds a label. A name beside keys this device can no
+     * longer confirm would be no one's word.
+     */
+    @Test fun aLinkAgainRowNeverCarriesALabelOrASenderName() = runBlocking<Unit> {
+        val s = sharedByALinkAgainContact()
+        assertEquals("Bob", s.alice.vault!!.contacts.list().single { it.record.userId == s.bobId }.record.label.let {
+            io.silencelen.andvari.core.trust.TrustGrammar.decodeName(it) }, "the bed: Alice's record of Bob holds a label")
+        for (pass in 0..1) {
+            val row = s.alice.snapshot.account!!.vaults.single { it.vaultId == s.vaultId }
+            assertEquals(VaultLogState.LINK_AGAIN, row.log, "pass $pass")
+            assertNull(row.senderToConfirm, "pass $pass")
+            assertNull(row.owner, "pass $pass")
+            assertNull(row.name, "pass $pass")
+            assertNull(assertIs<PersonName.Unverified>(row.sharedBy, "pass $pass").serverName, "pass $pass")
+            s.alice.content!!.refresh()
+        }
+    }
+
+    /**
+     * A vault shared by a contact whose record names a signature key this build cannot check has its own state, not
+     * CONFIRM_FIRST: no contact to confirm, no name, no prompt, nothing signed, sent, dropped or opened, and no end date.
+     */
+    @Test fun aVaultFromANeedsNewerSenderHasItsOwnStateNoConfirmNoNameAndNoEndDate() = runBlocking<Unit> {
+        val s = sharedByANeedsNewerContact()
+        for (pass in 0..1) {
+            val row = s.alice.snapshot.account!!.vaults.single { it.vaultId == s.vaultId }
+            assertEquals(VaultLogState.NEEDS_NEWER, row.log, "pass $pass")
+            assertNull(row.senderToConfirm, "pass $pass: a needs-newer contact is never confirmed by a tap")
+            assertNull(row.owner, "pass $pass")
+            assertNull(row.name, "pass $pass")
+            assertNull(assertIs<PersonName.Unverified>(row.sharedBy, "pass $pass").serverName, "pass $pass")
+            assertTrue(s.alice.snapshot.account!!.prompts.filterIsInstance<io.silencelen.andvari.core.app.AccountPrompt.IncomingVault>().none { it.vaultId == s.vaultId })
+            s.alice.content!!.refresh()
+        }
+        val before = s.untouched()
+        assertEquals(false, before.last(), "the vault is not open on Alice's device")
+        s.server.instance.now += 400L * 24 * 60 * 60 * 1000
+        s.alice.content!!.refresh()
+        assertEquals(VaultLogState.NEEDS_NEWER, s.alice.snapshot.account!!.vaults.single { it.vaultId == s.vaultId }.log)
+        assertEquals(before, s.untouched(), "nothing expired, was dropped, sent or opened")
+    }
+
+    /** A needs-newer contact is never prompted, no tap makes them current, and their row says how they stand. */
+    @Test fun aNeedsNewerContactIsNeverPromptedConfirmRefusesAndItsRowSaysSo() = runBlocking<Unit> {
+        val s = sharedByANeedsNewerContact()
+        val prompted = s.alice.snapshot.account!!.prompts.flatMap { p ->
+            when (p) {
+                is io.silencelen.andvari.core.app.AccountPrompt.NewPerson -> listOf(p.userId)
+                is io.silencelen.andvari.core.app.AccountPrompt.PeopleList -> p.people.map { it.userId }
+                else -> emptyList()
+            }
+        }
+        assertFalse(s.bobId in prompted, "never prompted: $prompted")
+        s.alice.contacts.openContacts()
+        val bob = s.alice.snapshot.account!!.contacts!!.contacts.single { it.userId == s.bobId }
+        assertEquals(io.silencelen.andvari.core.client.link.ContactUse.NEEDS_NEWER, bob.use)
+        assertFalse(bob.currentHere)
+        assertEquals(io.silencelen.andvari.core.app.PlainResult.FAILED, s.alice.contacts.confirmOnThisDevice(bob))
+        assertEquals(io.silencelen.andvari.core.client.link.ContactUse.NEEDS_NEWER, s.alice.snapshot.account!!.contacts!!.contacts.single { it.userId == s.bobId }.use)
+        assertEquals(VaultLogState.NEEDS_NEWER, s.alice.snapshot.account!!.vaults.single { it.vaultId == s.vaultId }.log)
+    }
+
+    /** The link-again contact's row says so too (neither current nor needs-newer). */
+    @Test fun aLinkAgainContactsRowSaysSo() = runBlocking<Unit> {
+        val s = sharedByALinkAgainContact()
+        s.alice.contacts.openContacts()
+        val bob = s.alice.snapshot.account!!.contacts!!.contacts.single { it.userId == s.bobId }
+        assertEquals(io.silencelen.andvari.core.client.link.ContactUse.LINK_AGAIN, bob.use)
+        assertFalse(bob.currentHere)
+    }
+
+    /**
+     * Adding a contact whose keys this device can no longer confirm answers LINK_AGAIN, before the "not confirmed here"
+     * answer that would promise a tap: nothing is signed, sent or held.
+     */
+    @Test fun addingALinkAgainContactAnswersLinkAgainAndSendsNothing() = runBlocking<Unit> {
+        val s = sharedByALinkAgainContact()
+        assertEquals(VaultActionResult.DONE, s.alice.vaults.createVault("Family"))
+        s.alice.contacts.openContacts()
+        val bob = s.alice.snapshot.account!!.contacts!!.contacts.single { it.userId == s.bobId }
+        assertEquals(io.silencelen.andvari.core.client.link.ContactUse.LINK_AGAIN, bob.use)
+        assertEquals(VaultActionResult.DONE, s.alice.vaults.openMembers(s.alice.row()))
+        val appends = s.server.calls.count { it == WireRoute.LOG_APPEND }
+        assertEquals(VaultActionResult.LINK_AGAIN,
+            s.alice.vaults.addMember(s.alice.snapshot.account!!.members!!, bob, io.silencelen.andvari.core.trust.MemberRole.READER))
+        assertEquals(appends, s.server.calls.count { it == WireRoute.LOG_APPEND }, "nothing was sent")
+        s.alice.vaults.closeMembers()
+    }
+
+    /**
+     * Adding a contact whose record names a key this build cannot check answers NEEDS_NEWER, before the "not confirmed
+     * here" answer that would promise a tap no screen offers: nothing is signed, sent or held.
+     */
+    @Test fun addingANeedsNewerContactAnswersNeedsNewerAndSendsNothing() = runBlocking<Unit> {
+        val s = sharedByANeedsNewerContact()
+        assertEquals(VaultActionResult.DONE, s.alice.vaults.createVault("Family"))
+        s.alice.contacts.openContacts()
+        val bob = s.alice.snapshot.account!!.contacts!!.contacts.single { it.userId == s.bobId }
+        assertEquals(io.silencelen.andvari.core.client.link.ContactUse.NEEDS_NEWER, bob.use)
+        assertEquals(VaultActionResult.DONE, s.alice.vaults.openMembers(s.alice.row()))
+        val vaultId = s.alice.snapshot.account!!.members!!.vault.vaultId
+        val appends = s.server.calls.count { it == WireRoute.LOG_APPEND }
+        val logBefore = s.server.logs[vaultId]?.toList()
+        val answer = s.alice.vaults.addMember(s.alice.snapshot.account!!.members!!, bob, io.silencelen.andvari.core.trust.MemberRole.READER)
+        assertEquals("NEEDS_NEWER", answer.name)
+        assertEquals(appends, s.server.calls.count { it == WireRoute.LOG_APPEND }, "nothing was sent")
+        assertEquals(logBefore, s.server.logs[vaultId]?.toList(), "nothing was signed into the log")
+        assertNull(s.server.grants[vaultId to s.bobId], "no grant row")
+        assertNull(s.alice.vault!!.logs.heldChange(vaultId), "nothing is held to be sent later")
+        assertNull(s.alice.snapshot.account!!.shareWarning, "no warning that would lead to an add")
+        s.alice.vaults.closeMembers()
+    }
+
+    /**
+     * Adding a current, compared contact while the device's ML-KEM engine fails (it throws while it encapsulates, or the
+     * platform has none) answers the generic FAILED, never LINK_AGAIN: the contact's keys are fine. Nothing is signed,
+     * sent or held, and once the engine works the same add is done.
+     */
+    @Test fun aKemEngineFaultAtAnAddAnswersFailedAndSendsNothing() = runBlocking<Unit> {
+        val server = VaultServer(FakeInstance(crypto)).also { it.statesByCaller = true }
+        val kem = io.silencelen.andvari.core.crypto.KemFaultProvider(crypto)
+        val (_, bob) = appOn(server)
+        open(bob, "bob@example.com")
+        val (_, alice) = appOn(server, provider = kem)
+        open(alice, "alice@example.com")
+        val (bobId, bobKey, bobEk) = bob.me()
+        val b = knows(alice, server, bobId, bobKey, bobEk, "Bob")
+        assertEquals(VaultActionResult.DONE, alice.vaults.createVault("Family"))
+        assertEquals(VaultActionResult.DONE, alice.vaults.openMembers(alice.row()))
+        val vaultId = alice.snapshot.account!!.members!!.vault.vaultId
+        for (fault in listOf("the engine throws", "no ML-KEM engine")) {
+            if (fault == "the engine throws") kem.encapsThrows = true else kem.noEngine = true
+            val appends = server.calls.count { it == WireRoute.LOG_APPEND }
+            val logBefore = server.logs[vaultId]?.toList()
+            assertEquals(VaultActionResult.FAILED,
+                alice.vaults.addMember(alice.snapshot.account!!.members!!, b, io.silencelen.andvari.core.trust.MemberRole.READER), fault)
+            assertEquals(appends, server.calls.count { it == WireRoute.LOG_APPEND }, "$fault: nothing was sent")
+            assertEquals(logBefore, server.logs[vaultId]?.toList(), "$fault: nothing was signed into the log")
+            assertNull(server.grants[vaultId to bobId], "$fault: no grant row")
+            assertNull(alice.vault!!.logs.heldChange(vaultId), "$fault: nothing is held to be sent later")
+            kem.encapsThrows = false
+            kem.noEngine = false
+        }
+        assertEquals(VaultActionResult.DONE,
+            alice.vaults.addMember(alice.snapshot.account!!.members!!, b, io.silencelen.andvari.core.trust.MemberRole.READER), "the engine works again")
+        alice.vaults.closeMembers()
+    }
+
+    /** No end date: the share from a link-again contact stays LINK_AGAIN, with nothing dropped, however far the clock moves. */
+    @Test fun aShareFromALinkAgainSenderStaysLinkAgainAfterTheClockMovesFarAhead() = runBlocking<Unit> {
+        val s = sharedByALinkAgainContact()
+        assertEquals(VaultLogState.LINK_AGAIN, s.alice.snapshot.account!!.vaults.single { it.vaultId == s.vaultId }.log)
+        val before = s.untouched()
+        s.server.instance.now += 400L * 24 * 60 * 60 * 1000
+        s.alice.content!!.refresh()
+        assertEquals(VaultLogState.LINK_AGAIN, s.alice.snapshot.account!!.vaults.single { it.vaultId == s.vaultId }.log)
+        assertEquals(before, s.untouched(), "nothing expired, was dropped or was sent")
+    }
+
+    /**
+     * After a new connect link the share is an ask to accept (Adoption.AskAccept): the vault is not adopted (no key of
+     * Alice's posted, not open) until she accepts; then it opens.
+     */
+    @Test fun afterANewConnectLinkTheShareAsksToBeAcceptedAndIsAdoptedOnlyAfterTheAccept() = runBlocking<Unit> {
+        val s = sharedByALinkAgainContact()
+        s.connectAgain()
+        val wraps = s.server.calls.count { it == WireRoute.VAULT_SELF_WRAP }
+        s.alice.content!!.refresh()
+        assertIs<io.silencelen.andvari.core.client.log.Adoption.AskAccept>(s.alice.vault!!.logs.adoption(s.vaultId))
+        val prompt = assertNotNull(s.alice.snapshot.account!!.prompts
+            .filterIsInstance<io.silencelen.andvari.core.app.AccountPrompt.IncomingVault>().singleOrNull { it.vaultId == s.vaultId })
+        assertEquals(wraps, s.server.calls.count { it == WireRoute.VAULT_SELF_WRAP }, "no key posted before the accept")
+        assertFalse(s.alice.content!!.state.vaults.any { it.vaultId == s.vaultId }, "not open before the accept")
+        assertFalse(s.alice.content!!.state.items.any { it.name == "Bank" })
+        assertEquals(VaultActionResult.DONE, s.alice.vaults.acceptIncoming(prompt))
+        s.alice.content!!.refresh()
+        assertTrue(s.alice.content!!.state.vaults.any { it.vaultId == s.vaultId }, "open after the accept")
+        assertTrue(s.alice.content!!.state.items.any { it.name == "Bank" })
     }
 
     /** The desktop's first run: a person added as a reader is on the open Members screen at once, and as a reader. */
@@ -473,9 +757,11 @@ class EngineSharedVaultsTest {
         assertEquals(VaultActionResult.DONE, a.vaults.createVault("Family"))
         val dave = "55555555-5555-4555-8555-555555555555"
         a.vault!!.store.update { doc ->
-            doc.copy(contacts = doc.contacts + (dave to io.silencelen.andvari.core.client.state.ContactRecord(
-                dave, Bytes.toB64(crypto.randomBytes(32)), io.silencelen.andvari.core.trust.TrustGrammar.encodeName("Dave")!!,
-                verifiedAt = server.instance.now, compared = false, madeOn = "44444444-4444-4444-8444-444444444444")))
+            doc.copy(contacts = doc.contacts + (dave to crypto.randomBytes(32).let { k -> io.silencelen.andvari.core.client.state.ContactRecord(
+                dave, Bytes.toB64(k), io.silencelen.andvari.core.trust.TrustGrammar.encodeName("Dave")!!,
+                verifiedAt = server.instance.now, compared = false, madeOn = "44444444-4444-4444-8444-444444444444",
+                kemKey = Bytes.toB64(io.silencelen.andvari.core.trust.GenesisFieldsRig.ekOfSeed(crypto, k)),
+                pqSig = io.silencelen.andvari.core.client.state.ContactRecord.PQ_SIG_NONE) }))
         }
         assertEquals(io.silencelen.andvari.core.app.PlainResult.DONE, a.contacts.openContacts())
         val pending = a.snapshot.account!!.contacts!!.contacts.single { it.userId == dave }
@@ -514,9 +800,11 @@ class EngineSharedVaultsTest {
         } else {
             // Current here, codes never compared: shared only through the warning, which the move cannot show.
             a.vault!!.store.update { doc ->
-                doc.copy(contacts = doc.contacts + (dave to io.silencelen.andvari.core.client.state.ContactRecord(
-                    dave, Bytes.toB64(crypto.randomBytes(32)), io.silencelen.andvari.core.trust.TrustGrammar.encodeName("Dave")!!,
-                    verifiedAt = server.instance.now, compared = false, madeOn = "44444444-4444-4444-8444-444444444444")))
+                doc.copy(contacts = doc.contacts + (dave to crypto.randomBytes(32).let { k -> io.silencelen.andvari.core.client.state.ContactRecord(
+                    dave, Bytes.toB64(k), io.silencelen.andvari.core.trust.TrustGrammar.encodeName("Dave")!!,
+                    verifiedAt = server.instance.now, compared = false, madeOn = "44444444-4444-4444-8444-444444444444",
+                    kemKey = Bytes.toB64(io.silencelen.andvari.core.trust.GenesisFieldsRig.ekOfSeed(crypto, k)),
+                    pqSig = io.silencelen.andvari.core.client.state.ContactRecord.PQ_SIG_NONE) }))
             }
             assertEquals(io.silencelen.andvari.core.app.PlainResult.DONE, a.contacts.openContacts())
             assertEquals(io.silencelen.andvari.core.app.PlainResult.DONE, a.contacts.confirmOnThisDevice(a.snapshot.account!!.contacts!!.contacts.single { it.userId == dave }))
@@ -1182,15 +1470,15 @@ class EngineSharedVaultsTest {
         suspend fun start(): Invited {
             open(bob, "bob@example.com")
             open(alice, "alice@example.com")
-            val (aliceId, aliceKey) = alice.me()
-            val (bobId, bobKey) = bob.me()
-            val aliceRow = knows(bob, server, aliceId, aliceKey, "Alice")
+            val (aliceId, aliceKey, aliceEk) = alice.me()
+            val (bobId, bobKey, bobEk) = bob.me()
+            val aliceRow = knows(bob, server, aliceId, aliceKey, aliceEk, "Alice")
             assertEquals(VaultActionResult.DONE, bob.vaults.createVault("Family"))
             vaultId = bob.row().vaultId
             assertEquals(VaultActionResult.DONE, bob.vaults.openMembers(bob.row()))
             assertEquals(VaultActionResult.DONE, bob.vaults.addMember(bob.snapshot.account!!.members!!, aliceRow, io.silencelen.andvari.core.trust.MemberRole.READER))
             bob.vaults.closeMembers()
-            knows(alice, server, bobId, bobKey, "Bob")
+            knows(alice, server, bobId, bobKey, bobEk, "Bob")
             alice.content!!.refresh()
             assertNotNull(prompt(), "the invitation shows: ${alice.snapshot.account!!.prompts}")
             return this
@@ -1307,14 +1595,14 @@ class EngineSharedVaultsTest {
             }
         })
         open(alice, "alice@example.com")
-        val (aliceId, aliceKey) = alice.me()
-        val (bobId, bobKey) = bob.me()
-        val a = knows(bob, server, aliceId, aliceKey, "Alice")
+        val (aliceId, aliceKey, aliceEk) = alice.me()
+        val (bobId, bobKey, bobEk) = bob.me()
+        val a = knows(bob, server, aliceId, aliceKey, aliceEk, "Alice")
         assertEquals(VaultActionResult.DONE, bob.vaults.createVault("Family"))
         assertEquals(VaultActionResult.DONE, bob.vaults.openMembers(bob.row()))
         assertEquals(VaultActionResult.DONE, bob.vaults.addMember(bob.snapshot.account!!.members!!, a, io.silencelen.andvari.core.trust.MemberRole.READER))
         bob.vaults.closeMembers()
-        knows(alice, server, bobId, bobKey, "Bob")
+        knows(alice, server, bobId, bobKey, bobEk, "Bob")
         alice.content!!.refresh()
         val prompt = assertIs<io.silencelen.andvari.core.app.AccountPrompt.IncomingVault>(
             alice.snapshot.account!!.prompts.singleOrNull { it is io.silencelen.andvari.core.app.AccountPrompt.IncomingVault }, "${alice.snapshot.account!!.prompts}")
@@ -1346,14 +1634,14 @@ class EngineSharedVaultsTest {
             }
         })
         open(alice, "alice@example.com")
-        val (aliceId, aliceKey) = alice.me()
-        val (bobId, bobKey) = bob.me()
-        val a = knows(bob, server, aliceId, aliceKey, "Alice")
+        val (aliceId, aliceKey, aliceEk) = alice.me()
+        val (bobId, bobKey, bobEk) = bob.me()
+        val a = knows(bob, server, aliceId, aliceKey, aliceEk, "Alice")
         assertEquals(VaultActionResult.DONE, bob.vaults.createVault("Family"))
         assertEquals(VaultActionResult.DONE, bob.vaults.openMembers(bob.row()))
         assertEquals(VaultActionResult.DONE, bob.vaults.addMember(bob.snapshot.account!!.members!!, a, io.silencelen.andvari.core.trust.MemberRole.READER))
         bob.vaults.closeMembers()
-        knows(alice, server, bobId, bobKey, "Bob")
+        knows(alice, server, bobId, bobKey, bobEk, "Bob")
         alice.content!!.refresh()
         val prompt = assertIs<io.silencelen.andvari.core.app.AccountPrompt.IncomingVault>(
             alice.snapshot.account!!.prompts.singleOrNull { it is io.silencelen.andvari.core.app.AccountPrompt.IncomingVault }, "${alice.snapshot.account!!.prompts}")
@@ -1399,14 +1687,14 @@ class EngineSharedVaultsTest {
             }
         })
         open(alice, "alice@example.com")
-        val (aliceId, aliceKey) = alice.me()
-        val (bobId, bobKey) = bob.me()
-        val a = knows(bob, server, aliceId, aliceKey, "Alice")
+        val (aliceId, aliceKey, aliceEk) = alice.me()
+        val (bobId, bobKey, bobEk) = bob.me()
+        val a = knows(bob, server, aliceId, aliceKey, aliceEk, "Alice")
         assertEquals(VaultActionResult.DONE, bob.vaults.createVault("Family"))
         assertEquals(VaultActionResult.DONE, bob.vaults.openMembers(bob.row()))
         assertEquals(VaultActionResult.DONE, bob.vaults.addMember(bob.snapshot.account!!.members!!, a, io.silencelen.andvari.core.trust.MemberRole.READER))
         bob.vaults.closeMembers()
-        knows(alice, server, bobId, bobKey, "Bob")
+        knows(alice, server, bobId, bobKey, bobEk, "Bob")
         alice.content!!.refresh()
         fun incoming() = alice.snapshot.account!!.prompts.filterIsInstance<io.silencelen.andvari.core.app.AccountPrompt.IncomingVault>()
         assertEquals(VaultActionResult.DONE, alice.vaults.acceptIncoming(incoming().single()))
@@ -1449,9 +1737,9 @@ class EngineSharedVaultsTest {
         open(bob, "bob@example.com")
         val (_, alice) = appOn(server)
         open(alice, "alice@example.com")
-        val (aliceId, aliceKey) = alice.me()
-        val (bobId, bobKey) = bob.me()
-        val a = knows(bob, server, aliceId, aliceKey, "Alice")
+        val (aliceId, aliceKey, aliceEk) = alice.me()
+        val (bobId, bobKey, bobEk) = bob.me()
+        val a = knows(bob, server, aliceId, aliceKey, aliceEk, "Alice")
         assertEquals(VaultActionResult.DONE, bob.vaults.createVault("Family"))
         val vaultId = bob.row().vaultId
         assertEquals(io.silencelen.andvari.core.app.ActionResult.Ok, bob.content!!.saveLogin(null, login("Bank"), vaultId))
@@ -1460,7 +1748,7 @@ class EngineSharedVaultsTest {
         assertEquals(VaultActionResult.DONE, bob.vaults.openMembers(bob.row()))
         assertEquals(VaultActionResult.DONE, bob.vaults.addMember(bob.snapshot.account!!.members!!, a, role))
         bob.vaults.closeMembers()
-        knows(alice, server, bobId, bobKey, "Bob")
+        knows(alice, server, bobId, bobKey, bobEk, "Bob")
         alice.content!!.refresh()
         val prompt = assertNotNull(alice.snapshot.account!!.prompts
             .filterIsInstance<io.silencelen.andvari.core.app.AccountPrompt.IncomingVault>().singleOrNull { it.vaultId == vaultId },
@@ -2114,6 +2402,56 @@ class EngineSharedVaultsTest {
         assertEquals(alice.userId, add.member)
         assertEquals(io.silencelen.andvari.core.trust.MemberRole.READER, add.role)
         assertEquals(emptyList(), a.snapshot.account!!.links!!.waitingShares, "shared: it no longer waits")
+    }
+
+    /**
+     * A share waiting on a link, released by hand once the person's record names a key this build cannot check: the
+     * release answers NEEDS_NEWER, nothing is signed, sent or held, and the share still waits.
+     */
+    @Test fun aLinkShareReleasedToANeedsNewerContactAnswersNeedsNewerAndSendsNothing() = runBlocking<Unit> {
+        val vaults = VaultServer(FakeInstance(crypto))
+        val links = io.silencelen.andvari.core.client.link.LinkServer(crypto, vaults.instance)
+        var mine: String? = null
+        val (server, a) = appOn(vaults, front = { inner ->
+            object : WireClient by inner {
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    if (route.name.startsWith("LINK")) links.client(mine).call(route, pathParams, query, bodyJson, authenticated, decode)
+                    else inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+            }
+        })
+        open(a, "bob@example.com")
+        val (bobId, bobKey) = a.me()
+        mine = bobId
+        links.keys[bobId] = bobKey
+        val alice = io.silencelen.andvari.core.client.link.LinkPerson(crypto, links, 1, "11111111-1111-4111-8111-111111111111", "Alice").start()
+        assertEquals(VaultActionResult.DONE, a.vaults.createVault("Family"))
+        val family = a.row().vaultId
+        assertEquals(io.silencelen.andvari.core.app.LinkCreateResult.DONE,
+            a.links.createConnectLink(listOf(io.silencelen.andvari.core.app.ShareChoice(family, io.silencelen.andvari.core.trust.MemberRole.READER)), 15))
+        val own = assertNotNull(a.snapshot.account!!.links).links.single()
+        val confirm = assertIs<io.silencelen.andvari.core.client.link.RecipientStep.Confirm>(
+            alice.flows.open(assertNotNull(a.links.linkToShare(own)), io.silencelen.andvari.core.client.pin.GateEntry.SCAN_INVITE))
+        val answered = assertIs<io.silencelen.andvari.core.client.link.RecipientStep.Answered>(alice.flows.confirm(confirm))
+        a.linksFlow.processAnswers()
+        assertIs<io.silencelen.andvari.core.client.link.RecipientStep.CodeReady>(alice.flows.awaitReveal(answered))
+        assertEquals(1, assertNotNull(a.snapshot.account!!.links).waitingShares.size)
+
+        // Alice's record now names a signature key this build cannot check (compared, so no warning stands in the way).
+        a.vault!!.store.update { doc ->
+            doc.copy(contacts = doc.contacts + (alice.userId to doc.contacts.getValue(alice.userId).copy(pqSig = "ml-dsa-65", compared = true)))
+        }
+        a.content!!.refresh()
+        assertEquals(io.silencelen.andvari.core.client.link.ContactUse.NEEDS_NEWER,
+            a.vault!!.contacts.list().single { it.record.userId == alice.userId }.use)
+        val waiting = assertNotNull(a.snapshot.account!!.links).waitingShares.single()
+        val appends = server.calls.count { it == WireRoute.LOG_APPEND }
+        assertEquals("NEEDS_NEWER", a.links.releaseShare(waiting).name)
+        assertEquals(appends, server.calls.count { it == WireRoute.LOG_APPEND }, "nothing was sent")
+        assertTrue(server.stored.none { it.second is LogEntry.Add }, "nothing was signed")
+        assertNull(server.grants[family to alice.userId], "no grant row")
+        assertNull(a.vault!!.logs.heldChange(family), "nothing is held to be sent later")
+        assertNull(a.snapshot.account!!.shareWarning, "no warning that would lead to an add")
+        assertEquals(1, a.snapshot.account!!.links!!.waitingShares.size, "the share still waits")
     }
 
     /**

@@ -124,8 +124,8 @@ test("the rows: the personal row first, then each shared vault with its standing
   standAs(v.ops, "withheld:2");
   const rows = (await choice(w)).rows as { vaultId: string; personal: boolean; name: string | null; reason: string }[];
   assert.deepEqual(rows[0], { vaultId: acct.personalVaultId, personal: true, name: "Personal", reason: "owner" });
-  assert.deepEqual(rows.find((r) => r.vaultId === v.team), { vaultId: v.team, personal: false, name: "Team", reason: "writer" });
-  assert.deepEqual(rows.find((r) => r.vaultId === v.ops), { vaultId: v.ops, personal: false, name: "Ops", reason: "withheld" });
+  assert.deepEqual(rows.find((r) => r.vaultId === v.team), { vaultId: v.team, personal: false, name: "Team", reason: "writer", owner: { kind: "stranger" } });
+  assert.deepEqual(rows.find((r) => r.vaultId === v.ops), { vaultId: v.ops, personal: false, name: "Ops", reason: "withheld", owner: { kind: "stranger" } });
 });
 
 test("a default the gate now refuses is shown by its own name, never replaced by another", async () => {

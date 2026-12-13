@@ -114,7 +114,7 @@ class IphoneItemCodeTest {
         fun holdsNot(code: String, list: IphoneRowList, what: String) {
             assertTrue(ids(list).none { it.contains(code) }, "$what: no id holds the code")
             assertFalse(list.screenKey.contains(code), "$what: the key holds no code")
-            for ((part, flow) in watchedOf(m)) assertFalse(flow.value.toString().contains(code), "$what: $part holds no code")
+            for ((part, flow) in watchedOf(m)) assertFalse(shownText(flow.value).contains(code), "$what: $part holds no code")
         }
     }
 

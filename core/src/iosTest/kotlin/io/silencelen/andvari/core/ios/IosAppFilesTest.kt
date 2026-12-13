@@ -30,7 +30,7 @@ class IosAppFilesTest {
         assertTrue(zeroed(p) && zeroed(c), "both arrays are zeroed though no content was open")
         assertIs<ActionResult.NotDone>(files.importCsvData(byteArrayOf(1, 2).toNSData()))
         assertIs<ActionResult.NotDone>(files.addAttachmentData("a.txt", byteArrayOf(1).toNSData()))
-        assertNull(files.exportCsvData(true))
+        assertNull(files.exportCsvData(true, true))
         val none = files.openAttachment("i", "a")
         assertNull(none.data)
         assertNull(none.error)

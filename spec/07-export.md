@@ -50,9 +50,8 @@ The export UI MUST enumerate, **by item name** (not by count): note-type items
 `.andvari` backup, which carries them), items with attachments (attachments not
 representable), items with extra
 URIs (tail dropped), items with empty username AND password (a reimport would skip
-them, spec 06 §1), and remind that reimporting collapses exact duplicates. Plus the
-spec 06 plaintext warning, and on Android: "your Downloads folder may auto-sync to
-cloud storage."
+them, spec 06 §1), and remind that reimporting collapses exact duplicates.
+Plus the spec 06 plaintext warning, shown before the file is saved and acknowledged with a required tick, on every platform, with: "If you save it to a folder that syncs, such as a cloud drive, it's copied there too." The tick is asked for each export and never carries over.
 
 ## 2. Backup container (`.andvari`) — binary-framed, encrypted
 

@@ -14,6 +14,8 @@ import {
   ASK_WAIT_ONE,
   ASK_WRONG_PASSWORD,
   fill,
+  HIDE_FIELD_NAMED,
+  SHOW_FIELD_NAMED,
 } from "./copy";
 
 /**
@@ -229,7 +231,7 @@ function AskDialog({ gate, ask, onAnswered }: { gate: AskGate; ask: NonNullable<
               aria-describedby={line !== "" ? errId : undefined}
               onChange={(e) => setTyped(e.target.value)}
             />
-            <button type="button" className="ghost" aria-label={visible ? "Hide password" : "Show password"} onClick={() => setVisible((v) => !v)}>
+            <button type="button" className="ghost" aria-label={fill(visible ? HIDE_FIELD_NAMED : SHOW_FIELD_NAMED, ASK_PASSWORD_FIELD)} onClick={() => setVisible((v) => !v)}>
               {visible ? "Hide" : "Show"}
             </button>
           </div>

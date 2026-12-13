@@ -89,8 +89,8 @@ class VaultKeyPrecedenceTest {
             runCatching { Envelope.openB64(crypto, serverVk, upload.blob, Ad.item(shared.vaultId, itemId, upload.formatVersion)) }.isFailure,
             "new writes must never be sealed under a server-chosen key",
         )
-        // The swap is surfaced, not swallowed.
-        assertTrue(device.vkMismatch(shared.vaultId), "a seal that opens to a different VK is a 'vault key mismatch' anomaly")
+        // No seal is opened beside a wrap, so the forged seal never reaches the key check.
+        assertFalse(device.vkMismatch(shared.vaultId), "a seal beside our own wrap is never opened, so it raises no 'vault key mismatch'")
         // Provenance: a row that carries ANY seal is a shared vault, never a personal candidate (H64).
         // A9 (L-2): the bit comes from an ADOPTION through a seal or a verified grant, never from a seal the server
         // attached beside our own wrap (ignored above); the personal-candidate filter refuses the row on its seal anyway.
@@ -108,15 +108,16 @@ class VaultKeyPrecedenceTest {
         val device = freshDevice(victim)
         device.addGrant(row)
         assertTrue(device.decryptVaultName(pv, victim.reg.personalVault.metaBlob) != null, "the genuine personal VK is held")
-        assertTrue(device.vkMismatch(pv))
+        assertFalse(device.vkMismatch(pv))
     }
 
     @Test
     fun aMatchingSealIsSilentAndAnUnopenableSealIsIgnored() {
         val owner = enroll("quiet@example.com")
         val shared = owner.account.buildCreateSharedVault("Household")
-        // The enrolling Account holds the genuine VK, so its self-seal is the honest "same key" seal.
-        val sameSeal = owner.account.wrapVkForMember(owner.account.identityPub, shared.vaultId)
+        // The genuine VK, from the owner's own wrap, sealed to the owner: the honest "same key" seal.
+        val ownerVk = Envelope.openB64(crypto, owner.account.uvkCopyForPlatformWrap(), shared.request.wrappedVk, Ad.vk(shared.vaultId, owner.reg.userId))
+        val sameSeal = Bytes.toB64(SharedGrant.seal(crypto, owner.account.identityPub, shared.vaultId, ownerVk))
 
         val matching = freshDevice(owner)
         matching.addGrant(
@@ -177,20 +178,12 @@ class VaultKeyPrecedenceTest {
         val owner = enroll("sw-owner@example.com")
         val member = enroll("sw-member@example.com")
         val shared = owner.account.buildCreateSharedVault("Household")
-        val seal = owner.account.wrapVkForMember(member.account.identityPub, shared.vaultId)
-        val memberRow = WireGrant(shared.vaultId, member.reg.userId, "writer", "", 4, seal)
+        // The member's own UVK self-wrap, built directly: the owner's wrap opened under the owner's UVK, sealed under the member's.
+        val vk = Envelope.openB64(crypto, owner.account.uvkCopyForPlatformWrap(), shared.request.wrappedVk, Ad.vk(shared.vaultId, owner.reg.userId))
+        val selfWrap = Envelope.sealB64(crypto, member.account.uvkCopyForPlatformWrap(), vk, Ad.vk(shared.vaultId, member.reg.userId))
+        val memberRow = WireGrant(shared.vaultId, member.reg.userId, "writer", selfWrap, 4, null)
 
-        val first = freshDevice(member)
-        first.addGrant(memberRow)
-        assertTrue(first.needsSelfWrap(memberRow), "a key adopted from a seal with no wrap on the row needs a self-wrap")
-        // A6: but a v1-seal key is never wrapped until this device vouches for it (§8.2 freeze or the human's Accept).
-        assertFalse(first.selfWrapAuthorized(shared.vaultId))
-        assertFailsWith<VaultKeyNotVerifiedException> { first.buildSelfWrap(shared.vaultId) }
-        first.authorizeLegacyKey(shared.vaultId)
-        val selfWrap = first.buildSelfWrap(shared.vaultId)
-        assertFalse(first.needsSelfWrap(memberRow.copy(wrappedVk = selfWrap)), "once the wrap is on the row it is not posted again")
-
-        // The second device: the server now serves the self-wrap, and the seal is ABSENT.
+        // The second device: the server serves the self-wrap, and no seal.
         val second = freshDevice(member)
         val wrappedOnly = memberRow.copy(wrappedVk = selfWrap, sealedVk = null, rev = 5)
         second.addGrant(wrappedOnly)
@@ -207,12 +200,12 @@ class VaultKeyPrecedenceTest {
         val third = freshDevice(member)
         third.addGrant(memberRow.copy(wrappedVk = selfWrap, sealedVk = forgedSeal(member, shared.vaultId, crypto.randomBytes(32))))
         assertEquals("Household", third.decryptVaultName(shared.vaultId, shared.request.metaBlob))
-        assertTrue(third.vkMismatch(shared.vaultId))
+        assertFalse(third.vkMismatch(shared.vaultId))
 
         // Another member's wrap is not ours: it fails its AEAD under our UVK, so it is unreadable, not a fallback.
         val other = enroll("sw-other@example.com")
         val otherDevice = freshDevice(other)
-        val otherSeal = owner.account.wrapVkForMember(other.account.identityPub, shared.vaultId)
+        val otherSeal = Bytes.toB64(SharedGrant.seal(crypto, other.account.identityPub, shared.vaultId, vk))
         assertFailsWith<VaultGrantKeyUnreadableException> {
             otherDevice.addGrant(WireGrant(shared.vaultId, other.reg.userId, "writer", selfWrap, 6, otherSeal))
         }

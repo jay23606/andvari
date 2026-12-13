@@ -286,6 +286,8 @@ class WaitingChangeScreensTest {
         CopyKey.WAITING_FOUND_REFUSED to (WaitingKind.ADD to null),
         CopyKey.WAITING_FOUND_CONTACT_CHANGED to (WaitingKind.ADD to null),
         CopyKey.WAITING_FOUND_CONTACT_CHANGED_NOT_MADE to (WaitingKind.ADD to null),
+        CopyKey.WAITING_FOUND_OLD_FORM to (WaitingKind.ADD to null),
+        CopyKey.WAITING_FOUND_OLD_FORM_NOT_MADE to (WaitingKind.ADD to null),
     )
 
     @Test

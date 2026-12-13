@@ -120,7 +120,8 @@ describe("ApiClient.deleteAccount", () => {
     }
   });
 
-  it("a hung request ends at its deadline as an UNKNOWN outcome (status 0) — nothing waits on it for ever", async () => {
+  it("a hung request ends at its deadline as an UNKNOWN outcome (status 0) — nothing waits on it for ever", { timeout: 45_000 }, async () => {
+    // Its own limit, below the 60 s default deadline this test forbids.
     const hung = vi.fn((_url: string | URL, init?: RequestInit) =>
       new Promise<Response>((_resolve, reject) => {
         init?.signal?.addEventListener("abort", () => reject(init.signal?.reason ?? new DOMException("aborted", "AbortError")));

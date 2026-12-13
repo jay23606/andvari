@@ -23,6 +23,7 @@ import io.silencelen.andvari.core.client.items.WireItemTransport
 import io.silencelen.andvari.core.client.link.AccountContactBook
 import io.silencelen.andvari.core.client.link.ContactCurrency
 import io.silencelen.andvari.core.client.link.LinkAccount
+import io.silencelen.andvari.core.client.log.CurrentContact
 import io.silencelen.andvari.core.client.log.StoredVaultLogs
 import io.silencelen.andvari.core.client.log.VaultLogHost
 import io.silencelen.andvari.core.client.onboard.EstablishedSession
@@ -246,7 +247,7 @@ internal class EngineVault private constructor(
     /** The person chose [name] on this device for the account's links (§6.3): the link engine signs it from now on. */
     fun named(name: String) {
         val l = link
-        link = LinkAccount(l.origin, l.emailNorm, l.userId, l.deviceId, name, l.uvk, l.identity, l.signing, l.ek, l.store, l.personalVaultId)
+        link = LinkAccount(l.origin, l.emailNorm, l.userId, l.deviceId, name, l.uvk, l.identity, l.signing, l.ek.copyOf(), l.store, l.personalVaultId)
     }
 
     /** The `/sync` count of the account's live requests for the operator's help, from the last answered pull; -1 before any. */
@@ -268,8 +269,22 @@ internal class EngineVault private constructor(
         return QueuedCarry(origin, userId, cache.pending(), cache.stagedDenied(), held, deleted)
     }
 
+    /**
+     * Changes parked in the account's held store that [queued] does not see. Under a rule that forbids the copy, a held
+     * copy of a vault this opening keeps in place, taken away, is not shown as held ([HeldBackedCache.parkedInPlace]). Over
+     * any other cache (the copy at rest, or memory) the held store is not this opening's holding area at all, yet it stays
+     * kept until a take-back empties it ([EngineHeldStore.takeBack]; one that failed leaves it): every change parked in it.
+     * An own end removes them with the store, so its count includes them, each once by its id. A store that cannot be read
+     * throws.
+     */
+    fun parkedOutOfSight(): List<io.silencelen.andvari.core.model.Mutation> =
+        (cache as? HeldBackedCache)?.parkedInPlace() ?: EngineHeldStore.parked(app, origin, userId)
+
     /** The sync `rev` up to which this opening has read items (the item cache's cursor): a deletion's read point. */
     fun itemsReadAt(): Long = cache.cursor()
+
+    /** The copy this opening is over, for the policy's run while it holds its lock ([EnginePolicyWipe]): read, and marked where the server took a vault away. */
+    internal fun copyForRun(): VaultCache = cache
 
     /**
      * The server's policy forbids this copy and its wipe is owed: the item engine is halted (no
@@ -738,10 +753,7 @@ internal class EngineVault private constructor(
             val logHost = object : VaultLogHost {
                 override fun grantRow(vaultId: String): SyncGrant? = rows.grantRow(vaultId)
                 override fun isCurrentContact(userId: String, identityPub: String): Boolean = contacts.currentFor(userId, identityPub) != null
-                override fun currentContact(userId: String): Pair<String, Boolean>? {
-                    val r = store.local().contacts[userId] ?: return null
-                    return if (contacts.currentFor(userId, r.identityPub) != null) r.identityPub to r.compared else null
-                }
+                override fun currentContact(userId: String): CurrentContact? = contacts.currentContact(userId)
                 override fun labelFor(userId: String, identityPub: String): String? = contacts.currentFor(userId, identityPub)?.labelText
                 override fun vaultName(vaultId: String, vk: ByteArray): String? = rows.vaultName(vaultId, vk)
                 override fun sealMeta(vaultId: String, vk: ByteArray, name: String): String = rows.sealMeta(vaultId, vk, name)
@@ -749,7 +761,7 @@ internal class EngineVault private constructor(
             }
             val checkpoints = BundleCheckpoints(engine.state)
             val logs = StoredVaultLogs(
-                userId, account.signing, account.identity, account.uvk, client, crypto, engine.state, store, logHost, engine.clock,
+                userId, account.signing, account.identity, account.kem, account.uvk, client, crypto, engine.state, store, logHost, engine.clock,
                 { vaultId -> checkpoints.get(origin, userId, vaultId) },
             )
             // A cold start, or a server this device may not dial, reopens adopted keys only and sends nothing.
@@ -791,6 +803,9 @@ internal class EngineVault private constructor(
                 AnsweredRev.Watch(WireItemTransport(client, null), answered), keys, gate, cache, userId, crypto, engine.clock,
                 answerPassed = answered::took,
                 afterRestore = engine.afterRestore,
+                // Under a rule that forbids the copy, the held copies kept apart open as before; so does a held copy of a
+                // withheld vault that the copy at rest took back once a rule allowed it again ([EngineHeldStore]).
+                reopensHeld = EngineHeldStore.reopensHeld(cache),
             )
             // Signed out by the server (design §4.4): the copy is served read-only, nothing is sent or written.
             val byServer = app.keeper.session?.let { it.origin == origin && it.userId == userId && it.endedByServer } == true
@@ -893,13 +908,16 @@ internal class EngineVault private constructor(
          */
         private fun cacheFor(app: EngineAppApi, origin: String, userId: String, atRest: Boolean, carry: QueuedCarry?, left: (List<String>) -> Unit): VaultCache {
             val files = app.engine.cacheFiles
-            if (files != null && atRest) return files.open(cacheName(app, origin, userId), userId)
+            // A copy at rest again takes back the held copies a rule's removal kept apart from it ([EngineHeldStore]).
+            if (files != null && atRest) return files.open(cacheName(app, origin, userId), userId).also { EngineHeldStore.takeBack(app, origin, userId, it) }
             // Only the platform's consent turned off (the policy allows a copy) removes the file here, after the carry, and
             // under the lock every wipe takes. A policy that forbids the copy, or one never read, removes nothing here:
-            // that is the policy's run's, which counts the copy first.
-            if (files == null || app.policies.get(origin)?.offlineCacheAllowed != true || app.engine.keepsAtRest()) {
-                return InMemoryVaultCache().also { carry?.into(it) }
+            // that is the policy's run's, which counts the copy first. Under such a policy the holding area of the
+            // opening in memory is the account's held store at rest: a held copy is never in memory only.
+            if (files == null || app.policies.get(origin)?.offlineCacheAllowed != true) {
+                return EngineHeldStore.over(app, origin, userId, InMemoryVaultCache()).also { carry?.into(it) }
             }
+            if (app.engine.keepsAtRest()) return InMemoryVaultCache().also { carry?.into(it) }
             val name = cacheName(app, origin, userId)
             // A composition again over the copy the vault was open on (the consent's turn) carried that copy's queue itself:
             // the copy is not read again, and it goes now, as before.
@@ -1009,9 +1027,20 @@ internal class QueuedCarry(
                 cache.markStagedDenied(m.mutationId)
             }
             for (h in held) {
-                cache.putHeld(h)
-                // The copy's own record, or none: a record the new cache held for that vault is not this copy's.
-                cache.setClientState(ItemStore.HELD_DELETED_PREFIX + h.vault.vaultId, heldDeleted[h.vault.vaultId])
+                val key = ItemStore.HELD_DELETED_PREFIX + h.vault.vaultId
+                val prior = cache.getHeld(h.vault.vaultId)
+                if (prior == null) {
+                    cache.putHeld(h)
+                    // The copy's own record, or none: a record the new cache held for that vault is not this copy's.
+                    cache.setClientState(key, heldDeleted[h.vault.vaultId])
+                } else {
+                    // The new cache holds a record for the vault already (a copy at rest kept its own while this one was
+                    // held apart): the carried record takes its place, with the changes parked in the record it replaces
+                    // first, each once by its id, and the two records of served deletions become one.
+                    val deleted = EngineHeldStore.deletedUnion(cache.clientState(key), heldDeleted[h.vault.vaultId])
+                    cache.setClientState(key, deleted)
+                    cache.putHeld(h.copy(parked = (prior.parked + h.parked).distinctBy { it.mutationId }))
+                }
             }
         }
     }

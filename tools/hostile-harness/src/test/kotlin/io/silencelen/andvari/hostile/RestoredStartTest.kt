@@ -5,6 +5,8 @@ import io.silencelen.andvari.cli.SyncOutcome
 import io.silencelen.andvari.cli.e2e.Steps
 import io.silencelen.andvari.cli.e2e.doc
 import io.silencelen.andvari.cli.e2e.synced
+import io.silencelen.andvari.core.app.CodeResult
+import io.silencelen.andvari.core.app.CopyKey
 import io.silencelen.andvari.core.client.account.Fetched
 import io.silencelen.andvari.core.client.account.Reauthed
 import io.silencelen.andvari.core.client.account.WireOperatorRoutes
@@ -758,6 +760,7 @@ class RestoredStartTest {
 
         val r = assertIs<AssistedStep.Stopped>(d.assisted.verifyCode(requested, code), "the right code after the command")
         assertEquals(WireAssistedRecovery.REQUEST_CANCELLED, r.reason)
+        assertEquals(CopyKey.ASSIST_REQUEST_CANCELLED, CodeResult.REQUEST_CANCELLED.sentence, "the line the person is shown for it")
         assertTrue("\n  requests for the operator's help closed: 1\n" in out, out)
     }
 

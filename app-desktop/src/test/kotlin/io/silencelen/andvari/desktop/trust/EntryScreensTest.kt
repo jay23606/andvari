@@ -69,15 +69,26 @@ class EntryScreensTest {
         assertEquals(CopyKey.FIRST_CREATE_ACCOUNT_LINE.english, choices[1].line?.shown())
         val first = body(entrySource, "FirstRunScreen")
         assertTrue(first.contains("EqualChoice(choice.label") && first.contains("CopyKey.FIRST_SIGN_IN"))
-        // Two exceptions: a kit's idle warning line takes the focus where the window has it, so that a screen reader
-        // reads it (the toolkit announces no line that appears); and the ask's dialog, opened by the person's own
-        // press, starts in its one password field. Nowhere else.
-        val warningLine = File(dir + "TrustUi.kt").readText().substringAfter("internal fun KitIdleWarningLine(").substringBefore("\n}\n")
+        // Three exceptions: a kit's idle warning line takes the focus where the window has it, so that a screen reader
+        // reads it (the toolkit announces no line that appears); the line after five wrong answers takes it once as it
+        // comes up (heardOnce), for the same reason; and the ask's dialog, opened by the person's own press, starts in
+        // its one password field. Nowhere else.
+        val trustUi = File(dir + "TrustUi.kt").readText()
+        val warningLine = trustUi.substringAfter("internal fun KitIdleWarningLine(").substringBefore("\n}\n")
         assertTrue(warningLine.contains("requester.requestFocus()"))
+        val heardOnce = trustUi.substringAfter("internal fun Modifier.heardOnce(").substringBefore("\n}\n")
+        assertEquals(1, Regex("requestFocus").findAll(heardOnce).count(), "heardOnce takes the focus in one place")
+        // heardOnce is applied to the line after five wrong answers and to nothing else, in the whole app.
+        val main = File("src/main/kotlin").walkTopDown().filter { it.isFile && it.extension == "kt" }.map { it.readText() }.toList()
+        val uses = main.sumOf { Regex("""(?<!fun Modifier\.)\bheardOnce\(""").findAll(it).count() }
+        val fiveWrong = Regex("""askNoticeLine\(s\.askNotice\)\?\.let \{\s*Say\(it, Modifier\.fillMaxWidth\(\)\.heardOnce\(it\)""")
+        val onFiveWrong = main.sumOf { fiveWrong.findAll(it).count() }
+        assertTrue(onFiveWrong > 0, "the line after five wrong answers is heard once")
+        assertEquals(onFiveWrong, uses, "heardOnce is applied only to the line after five wrong answers")
         val askDialog = File(dir + "AskAgainScreens.kt").readText().substringAfter("internal fun AskPasswordDialog(").substringBefore("\n}\n")
         assertEquals(1, Regex("requestFocus").findAll(askDialog).count(), "the ask's dialog focuses one thing")
         assertTrue(askDialog.contains("Box(Modifier.focusRequester(field)) { SecretField("), "its password field")
-        val all = File(dir).listFiles()!!.joinToString("\n") { it.readText() }.replace(warningLine, "").replace(askDialog, "")
+        val all = File(dir).listFiles()!!.joinToString("\n") { it.readText() }.replace(warningLine, "").replace(heardOnce, "").replace(askDialog, "")
             .lines().filterNot { it.startsWith("import ") }.joinToString("\n")
         assertFalse(all.contains("FocusRequester") || all.contains("requestFocus"), "nothing is focused by itself")
     }

@@ -90,7 +90,7 @@ class ExportWriteTest {
         assertTrue(panel.indexOf("writeAndCheck(", write) > write)
         assertTrue(panel.indexOf("file.bytes.fill(0)", write) > write, "the bytes are zeroed whatever happens")
         // Made only after the place is picked: the file is made inside the picker's answer, never before it.
-        val made = panel.indexOf("c.csvFile(ack)")
+        val made = panel.indexOf("c.csvFile(ack, plaintextAcknowledged = true)")
         assertTrue(made > panel.indexOf("rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument"))
         assertTrue(made < write)
         assertTrue(panel.contains("if (v.busy || writing) Say(Placeholder.WORKING)"))

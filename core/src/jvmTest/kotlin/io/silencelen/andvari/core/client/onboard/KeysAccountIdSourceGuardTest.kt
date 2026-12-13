@@ -15,7 +15,8 @@ import kotlin.test.assertTrue
  *    and the seam's closed list ([Seam.ACCOUNT_KEM_SITES]).
  * 2. A decapsulation or a dk check (`decaps(`, `dkPasses(`, `MlKem768.keypairFromSeed(`) is named only in core's crypto
  *    package, `AccountOpen.kt` and [Seam.DECAPSULATION_SITES] (empty).
- * 3. The account's ML-KEM pair ([Seam.KEM_FIELD]) is read only in `AccountOpen.kt` and [Seam.KEM_FIELD_SITES] (empty).
+ * 3. The account's ML-KEM pair ([Seam.KEM_FIELD]) is read only in `AccountOpen.kt` and in each file of
+ *    [Seam.KEM_FIELD_SITES], there by its one named expression, exactly once.
  * 4. No file of the apps, the iPhone app, the command-line tool, the server or core's iPhone-only code outside its crypto
  *    package names any of these, the engine, or a guarded key pair at all.
  * 5. `OpenedAccount` declares its ML-KEM pair once, not public, as a guarded pair, and keeps no constructor property of it.
@@ -130,17 +131,36 @@ class KeysAccountIdSourceGuardTest {
 
     private val kemField = Regex("""\.\s*${Seam.KEM_FIELD}\b""")
 
-    private fun kemFieldHits(files: Map<String, String>) = hits(files, kemField) { it == accountOpen || it in Seam.KEM_FIELD_SITES }
+    /**
+     * Files that read the pair outside `AccountOpen.kt`, other than a file of [Seam.KEM_FIELD_SITES] whose one read is
+     * its named expression, held exactly once.
+     */
+    private fun kemFieldHits(files: Map<String, String>): List<String> = files.filter { (rel, text) ->
+        val c = code(text)
+        val reads = kemField.findAll(c).count()
+        val expression = Seam.KEM_FIELD_SITES[rel]
+        when {
+            rel == accountOpen || reads == 0 -> false
+            expression == null -> true
+            else -> reads != 1 || Regex("""(?<![\w.])${Regex.escape(expression)}\b""").findAll(c).count() != 1
+        }
+    }.keys.toList()
 
     @Test fun theKemFieldScannerFindsAPlantedRead() {
         val f = Seam.KEM_FIELD
+        val (engineVault, storedLogs) = Seam.KEM_FIELD_SITES.keys.toList()
         val planted = mapOf(
             core + "app/engine/Planted.kt" to "val dk = open.account.$f.use { it.privateKey.size }\n",
             core + "client/link/Planted.kt" to "val ek = account\n    .$f.publicKey\n",
             core + "client/link/Other.kt" to "val k = record.${f}Key\n",
             accountOpen to "fun x() = this.$f.publicKey\n",
+            // A named file with a second read beside its hand-over, and one whose read is not its named expression.
+            engineVault to "val logs = StoredVaultLogs(account.$f)\nval n = account.$f.use { it.privateKey.size }\n",
+            storedLogs to "val logs = StoredVaultLogs(open.account.$f)\n",
         )
-        assertEquals(listOf(core + "app/engine/Planted.kt", core + "client/link/Planted.kt"), kemFieldHits(planted))
+        assertEquals(listOf(core + "app/engine/Planted.kt", core + "client/link/Planted.kt", engineVault, storedLogs), kemFieldHits(planted))
+        val handOvers = mapOf(engineVault to "val logs = StoredVaultLogs(x, account.$f, y)\n", storedLogs to "f(account.$f)\n")
+        assertEquals(emptyList(), kemFieldHits(handOvers), "the named hand-over, once, passes")
     }
 
     @Test fun theAccountsKemPairIsReadOnlyInTheAccountsOwnFile() {

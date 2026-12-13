@@ -134,7 +134,7 @@ class HeldChangeWordsTest {
             val seen = Steps.mailCount(s, other, "recovery_request_code")
             w.run(a, "recover", "assist", "--email", other, "--trust-card", w.card0, stdin = { Steps.awaitCode(s, other, "recovery_request_code", seen) }).ok()
             val request = "${Host.KEPT_ASSIST}${s.origin}"
-            val kept = assertNotNull(CliHome(a).secureState().get(request), "the request is kept")
+            val kept = assertNotNull(CliRun.home(a).secureState().get(request), "the request is kept")
 
             val me = "deleted@example.org"
             s.advance(2 * 3_600_000L)
@@ -143,7 +143,7 @@ class HeldChangeWordsTest {
             val done = w.run(a, "account", "delete", "--confirm-email", me)
             assertEquals(0, done.code, done.out + done.err)
             assertTrue(done.out.contains(fill(DELETED_SERVER_KEPT, s.origin, fill(KEPT_OTHER_REQUEST, other))), done.out)
-            assertEquals(kept, CliHome(a).secureState().get(request), "the request stays as it was")
+            assertEquals(kept, CliRun.home(a).secureState().get(request), "the request stays as it was")
             assertTrue(w.run(a, "whoami").ok().contains("server:  andvari"), "the pin stays")
         }
     }

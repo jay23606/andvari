@@ -7,6 +7,7 @@ import io.silencelen.andvari.core.app.PolicyWipeNotice
 import io.silencelen.andvari.core.app.content.PolicyRemovalWait
 import io.silencelen.andvari.core.client.VaultCache
 import io.silencelen.andvari.core.client.items.CopyDeletion
+import io.silencelen.andvari.core.client.items.ItemStore
 import io.silencelen.andvari.core.client.items.WireItemTransport
 import io.silencelen.andvari.core.client.net.WireResult
 import io.silencelen.andvari.core.client.pin.OriginAccess
@@ -173,20 +174,8 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
             }
             return
         }
-        // A copy can be at rest here only where the policy kept before allowed one (or could not be read) and the
-        // platform consents to keeping one: anywhere else there is nothing at rest to wipe.
-        if (couldHoldCopy && app.engine.keepsAtRest()) {
-            // The jump first: a copy that meets it in these rules' own number stops and owes nothing; one whose cursor
-            // cannot be read is left as it is.
-            val held = app.heldCopies().filter { it.first == origin }.associateWith { (o, u) -> jumpFirst(o, u, kept.lastJumpRev) }
-            marking {
-                for ((copy, met) in held) when (met) {
-                    JumpFirst.NOT_ABOVE -> owe(copy.first, copy.second)
-                    JumpFirst.STOPPED -> end(copy.first, copy.second)
-                    JumpFirst.CANNOT_TELL -> {}
-                }
-            }
-        }
+        // Owed before the record already ([beforeRecord]); again here, which changes nothing then.
+        if (couldHoldCopy) oweHeld(origin, kept.lastJumpRev)
         // The open vault of such a copy is closed to new changes at once, and the run starts. Not on the run's own read:
         // a run that ends with the removal still owed would start the next one at once, and that one would read again,
         // without an end; such a removal waits for the next start, opening or record from elsewhere.
@@ -194,6 +183,34 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
         app.scope.launch {
             if (!own) startIfOwed()
             app.publish()
+        }
+    }
+
+    /**
+     * A rule that forbids copies is about to be recorded for [origin], over one kept before that allowed a copy (or could
+     * not be read): the wipe of each copy this device may hold there is owed first, before the record (the mark is
+     * written before the step it guards). A stop between the two then leaves the copy at rest owed, never at rest under a
+     * forbidding rule with nothing owed. [lastJump]: the number of the server's last jump the rule carries.
+     */
+    fun beforeRecord(origin: String, forbids: Boolean, lastJump: Long?, couldHoldCopy: Boolean) {
+        if (forbids && couldHoldCopy) oweHeld(origin, lastJump)
+    }
+
+    /**
+     * The wipe is owed for each copy at [origin] this device may hold. A copy can be at rest here only where the policy
+     * kept before allowed one (or could not be read) and the platform consents to keeping one: anywhere else there is
+     * nothing at rest to wipe. The jump first: a copy that meets it in the rules' own number [lastJump] stops and owes
+     * nothing; one whose cursor cannot be read is left as it is.
+     */
+    private fun oweHeld(origin: String, lastJump: Long?) {
+        if (!app.engine.keepsAtRest()) return
+        val held = app.heldCopies().filter { it.first == origin }.associateWith { (o, u) -> jumpFirst(o, u, lastJump) }
+        marking {
+            for ((copy, met) in held) when (met) {
+                JumpFirst.NOT_ABOVE -> owe(copy.first, copy.second)
+                JumpFirst.STOPPED -> end(copy.first, copy.second)
+                JumpFirst.CANNOT_TELL -> {}
+            }
         }
     }
 
@@ -431,8 +448,82 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
         return app.phase == AppPhase.UNLOCKED && at != null && app.vault === at && !at.closed
     }
 
+    /**
+     * The copy of [userId] at [origin] as the run reads it: the vault open over it, or else its file, opened for [block]
+     * and closed after it. Null where there is none or it cannot be read.
+     */
+    private fun <T> withCopy(origin: String, userId: String, block: (VaultCache) -> T): T? {
+        val v = app.vault?.takeIf { !it.closed && it.origin == origin && it.userId == userId && it.keptAtRest }
+        if (v != null) return runCatching { block(v.copyForRun()) }.getOrNull()
+        val files = app.engine.cacheFiles ?: return null
+        val cache = runCatching { files.open(EngineVault.cacheName(app, origin, userId), userId) }.getOrNull() ?: return null
+        try {
+            return runCatching { block(cache) }.getOrNull()
+        } finally {
+            runCatching { cache.close() }
+        }
+    }
+
+    /**
+     * Learn before the removal (spec 02 section 10.6): one read of what the server serves this account now, within one
+     * request's limit, asked only where the copy keeps a shared vault the server has not taken away yet. A vault the
+     * answer names as no longer served is marked taken away in the copy, as the opening's own pull marks it: the
+     * removal keeps it as a held copy, and its changes are not sent. Nothing else of the answer is taken; an answer that
+     * names none leaves the copy as it is.
+     *
+     * True when the removal may go on: nothing needed asking, or the answer was a verified delta. A throw, a refusal (a
+     * 410 among them), no answer within the limit, or a full answer (it names no vault taken away, so it cannot say which
+     * were) learns nothing: false, and the removal HOLDS, owed and sealed, for the next try. So does a copy that cannot
+     * be read (it cannot tell whether a shared vault needs asking), and a shared vault that needs asking where no session
+     * of the account is kept or the server is stopped here (no answer can be had).
+     *
+     * A session its server ended takes the road of the server's end: the held copies are carried first and kept, and
+     * nothing is asked. Internal for its own test, which calls it as it is.
+     */
+    internal suspend fun learnTakenAway(origin: String, userId: String): Boolean {
+        if (app.keeper.session?.let { it.origin == origin && it.userId == userId && it.endedByServer } == true) return true
+        // A platform with no copy at rest has nothing to read and nothing to ask about.
+        if (app.engine.cacheFiles == null && app.vault?.takeIf { !it.closed && it.origin == origin && it.userId == userId && it.keptAtRest } == null) return true
+        // The cursor to ask from, where a shared vault the server has not taken away yet needs asking; none where nothing does.
+        val asks = withCopy(origin, userId) { c ->
+            val shared = c.vaults().filter { it.type != PERSONAL }.map { it.vaultId }
+            listOfNotNull(if (shared.isNotEmpty() && (shared - EngineHeldStore.takenAway(c).toSet()).isNotEmpty()) c.cursorRead() ?: 0L else null)
+        } ?: return false
+        val since = asks.firstOrNull() ?: return true
+        if (!app.sessionOf(origin, userId) || app.serverStoppedFor(origin)) return false
+        val answer = try {
+            withTimeoutOrNull(requestMs) { WireItemTransport(app.clientFor(origin), null).pull(since) }
+        } catch (c: kotlin.coroutines.cancellation.CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            null
+        }
+        currentCoroutineContext().ensureActive()
+        val delta = (answer as? WireResult.Ok)?.value?.takeIf { !it.full } ?: return false
+        val gone = delta.removedGrants.toSet()
+        if (gone.isEmpty()) return true
+        // Marked in the copy, or the removal holds: a vault named taken away that the copy does not keep so is not kept.
+        return withCopy(origin, userId) { c ->
+            for (v in c.vaults()) if (v.type != PERSONAL && v.vaultId in gone) c.setClientState(ItemStore.TAKEN_AWAY_PREFIX + v.vaultId, "1")
+            true
+        } == true
+    }
+
     private suspend fun runOver(origin: String, userId: String) {
+        // Learn before delete: with no verified answer nothing is sent or removed; the wipe stays owed, the copy sealed.
+        if (!learnTakenAway(origin, userId)) {
+            waitsFor(origin, userId, PolicyRemovalWait.UNCHECKED)
+            app.publish()
+            return
+        }
         val read = readCopy(origin, userId)
+        // A copy that cannot be opened for the count: what waits in it cannot be told, sent or carried, so nothing of it may
+        // go. The removal holds (owed, the copy sealed) and is tried again, as where the carry cannot open it below.
+        if (read.unopened) {
+            waitsFor(origin, userId, PolicyRemovalWait.UNCHECKED)
+            app.publish()
+            return
+        }
         var sent = 0
         var unsure = 0
         var notSent = read.notSendable
@@ -692,7 +783,20 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
         }
         notSent += kept.size - keptReached
         unsure += read.keptPlans
-        val count = PolicyWipeMarks.Count(notSent, unsure, read.cannotTell, 0, read.unopened, read.moves)
+        // Before the count, and before anything is removed: the copy's held copies, and the vaults the server took away
+        // from it, are written to the account's held store, apart from the copy (spec 02 section 10.6: a server can never
+        // make a device drop a held copy). A store that cannot be written leaves the copy as it is, and the removal owed.
+        // So does a copy that cannot be opened: what it holds cannot be carried, so nothing of it may go (a platform with
+        // no copy at rest has nothing to carry).
+        val carried = withCopy(origin, userId) { EngineHeldStore.carry(app, origin, userId, it) }
+        if (carried == false || (carried == null && app.engine.cacheFiles != null)) {
+            waitsFor(origin, userId, PolicyRemovalWait.UNCHECKED)
+            app.publish()
+            return
+        }
+        // Counted beside the rest: the held copies kept, and the changes parked with them (never "not sent").
+        val (held, parked) = EngineHeldStore.counts(app, origin, userId)
+        val count = PolicyWipeMarks.Count(notSent, unsure, read.cannotTell, 0, read.unopened, read.moves, held, parked)
         // The count is kept before anything is removed.
         marking { counted(origin, userId, count) }
         forgetCountedAtStart(origin, userId)
@@ -711,8 +815,11 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
         // one that is answered meanwhile has settled its rows out of the queue read below (they are then not counted here).
         val outNow = v?.items?.outbound()
         var cannotTell = false
+        // The vaults the server took away from the copy (kept in place, read-only): held through the removal, with their
+        // changes parked with them.
+        var away: Set<String> = emptySet()
         val q: QueuedCarry? = if (v != null && v.keptAtRest) {
-            runCatching { v.queued() }.getOrNull()
+            runCatching { v.queued().also { away = EngineHeldStore.takenAway(v.copyForRun()).toSet() } }.getOrNull()
         } else {
             val files = app.engine.cacheFiles
             if (files == null) {
@@ -721,7 +828,7 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
                 var cache: VaultCache? = null
                 try {
                     cache = files.open(EngineVault.cacheName(app, origin, userId), userId)
-                    QueuedCarry(origin, userId, cache.pending(), cache.stagedDenied(), cache.heldVaults())
+                    QueuedCarry(origin, userId, cache.pending(), cache.stagedDenied(), cache.heldVaults()).also { away = EngineHeldStore.takenAway(cache).toSet() }
                 } catch (e: Exception) {
                     null
                 } finally {
@@ -732,9 +839,12 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
         if (q == null) cannotTell = true
         val pending = q?.pending.orEmpty().distinctBy { it.mutationId }
         val staged = q?.staged.orEmpty().map { it.mutationId }.toSet()
-        val parked = q?.held.orEmpty().flatMap { it.parked }.map { it.mutationId }.toSet()
+        // Changes parked with a held copy, or waiting for a vault the server took away, stay with that held copy: never
+        // sent, never counted as not sent ([PolicyWipeMarks.Count.parked] counts them beside the held copies).
+        val parked = (q?.held.orEmpty().flatMap { it.parked } + (q?.pending.orEmpty() + q?.staged.orEmpty()).filter { it.vaultId in away })
+            .map { it.mutationId }.toSet()
         val rows = pending.filter { it.mutationId !in staged && it.mutationId !in parked }
-        val notSendable = (staged + parked).size
+        val notSendable = (staged - parked).size
         // Saves kept to be finished (a lock cut them short): part of the copy, and of the attempt, each one more change of
         // the pass (its files first, then its item), sealed now while the account is open.
         val kept = if (v != null) v.content.keptChangesForAttempt() else null
@@ -863,7 +973,13 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
         val count = m.count ?: return
         val counted = kotlinx.atomicfu.locks.synchronized(marksLock) { countedAtStart[m.origin to m.userId] }
         if (app.dropCountedCopyLocked(m.origin, m.userId, counted)) {
-            marks.gone(m.origin, m.userId, count)
+            // The held copies the removal carried are counted as at the run's own count: a count kept by an earlier build
+            // kept none, and the notice must never say that nothing was lost while it keeps some.
+            val held = EngineHeldStore.counts(app, m.origin, m.userId).first
+            val told = if (held > count.held) {
+                PolicyWipeMarks.Count(count.notSent, count.unsure, count.cannotTell, count.captures, count.unopened, count.moves, held, count.parked)
+            } else count
+            marks.gone(m.origin, m.userId, told)
             forget(m.origin, m.userId)
         }
     }
@@ -959,10 +1075,11 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
         val s = shown
         val c = g.count
         if (s != null && shownFor == g.origin to g.userId && s.serverName == name && s.notSent == c.notSent && s.unsure == c.unsure &&
-            s.cannotTell == c.cannotTell && s.unopened == c.unopened && s.unfinishedMoves == c.moves
+            s.cannotTell == c.cannotTell && s.unopened == c.unopened && s.unfinishedMoves == c.moves &&
+            s.held == c.held && s.parked == c.parked
         ) return s
         shownFor = g.origin to g.userId
-        return PolicyWipeNotice(g.origin, name, c.notSent, c.unsure, c.cannotTell, c.unopened, c.moves).also { shown = it }
+        return PolicyWipeNotice(g.origin, name, c.notSent, c.unsure, c.cannotTell, c.unopened, c.moves, c.held, c.parked).also { shown = it }
     }
 
     /** The account whose notice [shown] is. */
@@ -1008,5 +1125,8 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
     companion object {
         /** Changes per request of the attempt (the server's batch limit is larger). */
         const val BATCH = 100
+
+        /** The type of the account's own vault: never taken away, never held. */
+        private const val PERSONAL = "personal"
     }
 }

@@ -9,18 +9,23 @@ import io.silencelen.andvari.core.client.log.LogMember
 import io.silencelen.andvari.core.client.log.VaultLogEngine
 import io.silencelen.andvari.core.client.log.VaultLogStatus
 import io.silencelen.andvari.core.client.log.VerifiedVaultState
+import io.silencelen.andvari.core.client.net.WireClient
+import io.silencelen.andvari.core.client.net.WireResult
 import io.silencelen.andvari.core.client.onboard.OpenedAccount
 import io.silencelen.andvari.core.crypto.Bytes
+import io.silencelen.andvari.core.crypto.CryptoException
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.SyncGrant
 import io.silencelen.andvari.core.model.wire.SyncLogHead
 import io.silencelen.andvari.core.model.wire.SyncVault
+import io.silencelen.andvari.core.model.wire.WireRoute
 import io.silencelen.andvari.core.trust.GenesisFieldsRig
 import io.silencelen.andvari.core.trust.VerifiedGenesis
 import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -143,6 +148,69 @@ class SessionVaultKeysTest {
         none.itemHead(personal, 9, "ab".repeat(32))
         assertTrue(logs.calls.none { personal in it }, "the genesis vault is never handed to the log engine: ${logs.calls}")
         assertTrue("refresh:$shared:3:false" in logs.calls, "and a served `personal` label makes no other vault personal")
+    }
+
+    @Test
+    fun aColdStartWithTheLabelsSwapped_keepsTheGenesisVaultPersonal_andNeverHandsItToTheLogEngine() = runBlocking<Unit> {
+        val logs = Logs()
+        // Even a log engine that answers for the genesis vault is never asked about it.
+        logs.statuses[personal] = VaultLogStatus.Verified(personal, state(), false)
+        logs.statuses[shared] = VaultLogStatus.Verified(shared, state(), false)
+        logs.adopted[shared] = ByteArray(32) { 9 }
+        val keys = SessionVaultKeys(account(true), logs, VaultRows(crypto), MemoryDeviceState())
+        val swapped = listOf(row(personal, "shared"), row(shared, "personal"))
+        keys.reopen(swapped, emptyList())
+        assertEquals(personal, keys.personalVaultId)
+        assertEquals(listOf(true, false), listOf(keys.access(personal)?.personal, keys.access(shared)?.personal))
+        assertContentEquals(ByteArray(32) { 2 }, keys.keyFor(personal), "the genesis vault opens under its own wrap")
+        keys.served(ServedVaults(false, swapped, emptyList(), emptySet()))
+        keys.itemHead(personal, 9, "ab".repeat(32))
+        assertEquals(listOf(true, false), listOf(keys.access(personal)?.personal, keys.access(shared)?.personal))
+        assertTrue(logs.calls.none { personal in it }, "the genesis vault is never handed to the log engine: ${logs.calls}")
+    }
+
+    @Test
+    fun withTheWrapWithheld_aColdStartWithTheLabelsSwapped_makesNoVaultPersonal_andSealsNoUsage() = runBlocking<Unit> {
+        val logs = Logs()
+        logs.statuses[personal] = VaultLogStatus.Verified(personal, state(), false)
+        logs.statuses[shared] = VaultLogStatus.Verified(shared, state(), false)
+        logs.adopted[shared] = ByteArray(32) { 9 }
+        val keys = SessionVaultKeys(account(false), logs, VaultRows(crypto), MemoryDeviceState())
+        keys.reopen(listOf(row(personal, "shared"), row(shared, "personal")), emptyList())
+        assertNull(keys.personalVaultId)
+        assertNull(keys.access(personal))
+        assertEquals(false, keys.access(shared)?.personal)
+        assertTrue(logs.calls.none { personal in it }, "the genesis vault is never handed to the log engine: ${logs.calls}")
+
+        val client = object : WireClient {
+            override val origin = "https://h.example"
+            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                error("nothing is sent")
+        }
+        val usage = SessionUsage(client, keys, crypto, me)
+        // Refused at the missing personal vault itself, before any key is lent: not "no key", not some other fault.
+        val e = assertFailsWith<CryptoException> { usage.seal("""{"v":1}""".encodeToByteArray()) }
+        assertEquals(CryptoException::class, e::class)
+        assertEquals("no personal vault: the usage ledger is paused", e.message)
+    }
+
+    @Test
+    fun theLabelsSwapped_throughTheseKeysAndTheItemEngineTogether_leaveTheGenesisVaultPersonalAndTheDefaultTarget() = runBlocking<Unit> {
+        val logs = Logs()
+        logs.statuses[shared] = VaultLogStatus.Verified(shared, state(), false)
+        logs.adopted[shared] = ByteArray(32) { 9 }
+        val r = ItemRig(firstPull = false, trust = { SessionVaultKeys(account(true), logs, VaultRows(crypto), MemoryDeviceState()) })
+        val genesisKey = ByteArray(32) { 2 }
+        val swapped = listOf(r.vaultRow(personal, genesisKey, "shared", "Mine"), r.vaultRow(shared, r.sharedKey, "personal", "Family"))
+        r.server.queue.add(r.response(5, full = true, vaults = swapped, grants = listOf(r.personalGrant, r.grantRow(shared))))
+        r.engine.sync().ok()
+        assertEquals(personal, r.engine.personalVaultId)
+        assertEquals(listOf(personal to "personal", shared to "shared"), r.engine.vaults().map { it.vaultId to it.type })
+        assertTrue(logs.calls.none { personal in it }, "the genesis vault is never handed to the log engine: ${logs.calls}")
+        r.engine.save(null, r.doc).ok()
+        val m = r.server.pushes.last().single()
+        assertEquals(personal, m.vaultId, "a new item with no destination goes to the genesis vault, whatever the labels say")
+        assertEquals("Router", r.pushedDoc(m, genesisKey).name, "sealed under the genesis wrap")
     }
 
     @Test

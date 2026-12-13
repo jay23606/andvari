@@ -181,6 +181,7 @@ function showView(unlocked: boolean): void {
   // so any list/lock transition drops it (and any revealed password rendered inside it).
   el("detail").hidden = true;
   el("detail-body").replaceChildren();
+  document.getElementById("other-site-confirm")?.remove(); // a question about a login goes with the login's view
   el("totp-challenge").hidden = true; // reset the 0.16.3 code view; refresh() re-shows it iff totpPending
   setTotpKeepalive(false); // stop the challenge SW-keepalive on any view change (refresh re-arms it if needed)
   el("locked").hidden = unlocked;
@@ -725,7 +726,7 @@ async function renderSaveVault(): Promise<void> {
       await ask({ type: "setSaveVault", vaultId });
       await renderSaveVault();
     })();
-  });
+  }, r.listed ?? []);
   box.hidden = false;
 }
 
@@ -903,6 +904,7 @@ function openDetail(it: MatchItem): void {
 function closeDetail(): void {
   el("detail").hidden = true;
   el("detail-body").replaceChildren(); // drop any revealed password from the DOM
+  document.getElementById("other-site-confirm")?.remove(); // a question about this login goes with its view
   el("unlocked").hidden = false;
   el<HTMLInputElement>("search").focus(); // return focus to the list (hiding #detail-back would strand it on <body>)
 }
@@ -1192,15 +1194,20 @@ async function fillItem(itemId: string, confirmedOtherSite?: string): Promise<vo
  * Every build: a login saved for one site is about to be filled on another. Nothing has been filled yet; this names both
  * sites as the worker named them (the schemes where the hosts are the same, a plain-http page as not secure) and, under a
  * long host, the site the page belongs to, and fills only on a second, explicit tap. Every string is textContent; the
- * box lets a host with no break point wrap (popup.css).
+ * box lets a host with no break point wrap (popup.css). The question is named by its own words, Tab stays on its two
+ * presses while it is open, and Fill, Cancel or Escape gives the focus back to the press that asked. Closing the login's
+ * view removes the question with it.
  */
 function confirmOtherSite(itemId: string, q: OtherSiteQuestion): void {
   document.getElementById("other-site-confirm")?.remove();
+  const opener = document.activeElement as HTMLElement | null;
   const box = document.createElement("div");
   box.id = "other-site-confirm";
   box.setAttribute("role", "alertdialog");
-  box.style.cssText = "margin:8px 0;padding:10px;border:1px solid currentColor;border-radius:8px";
+  box.setAttribute("aria-labelledby", "other-site-question");
+  box.className = "pop-panel"; // drawn as the popup's panel (popup.css), at the top of the scroll region
   const text = document.createElement("p");
+  text.id = "other-site-question";
   text.style.margin = "0 0 8px";
   text.textContent = fillApproved(T.FILL_OTHER_SITE, q.savedFor, q.page);
   const lines: HTMLElement[] = [text];
@@ -1218,13 +1225,32 @@ function confirmOtherSite(itemId: string, q: OtherSiteQuestion): void {
   cancel.type = "button";
   cancel.className = "link dim";
   cancel.textContent = T.CANCEL;
-  cancel.addEventListener("click", () => box.remove());
-  fill.addEventListener("click", () => {
+  const close = (): void => {
     box.remove();
+    if (opener?.isConnected) opener.focus();
+  };
+  cancel.addEventListener("click", close);
+  fill.addEventListener("click", () => {
+    close();
     void fillItem(itemId, q.confirm); // the yes is for this login on this page, and the worker holds it to both
   });
+  box.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      // Escape is the question's own Cancel; the page's Escape (close the login's view) never sees it.
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+      return;
+    }
+    if (e.key !== "Tab") return;
+    const to = e.shiftKey ? (document.activeElement === fill ? cancel : null) : document.activeElement === cancel ? fill : null;
+    if (to === null) return;
+    e.preventDefault();
+    to.focus();
+  });
   box.append(...lines, fill, cancel);
-  el("msg").insertAdjacentElement("afterend", box);
+  el("host-grant-cta").insertAdjacentElement("beforebegin", box); // the first block of the scroll region
+  box.scrollIntoView({ block: "nearest" }); // the whole panel in view, also when the popup is zoomed or scrolled
   cancel.focus();
 }
 

@@ -1,4 +1,4 @@
-import { cloneElement, type CSSProperties, type ReactElement, type ReactNode, useId } from "react";
+import { Children, cloneElement, type CSSProperties, isValidElement, type ReactElement, type ReactNode, useId } from "react";
 
 /**
  * P1 label association (a11yweb-01). Wraps a SINGLE labelable control, injecting a
@@ -15,7 +15,9 @@ import { cloneElement, type CSSProperties, type ReactElement, type ReactNode, us
  * (`input` / `select` / `textarea`). For `.secret-row` wrappers, `PasswordField` (which
  * never forwards `id` to its inner input), and multi-control blocks, put an `aria-label`
  * on the actual inner `<input>` instead — `cloneElement` here would land the id on a
- * wrapper `<div>` and associate the label with nothing.
+ * wrapper `<div>` and associate the label with nothing. The one wrapper it does see through is a
+ * `.secret-row` whose first child is the field (a field drawn with its Show press beside it): the id
+ * goes on that field, so the label points at it and a click on the label focuses it.
  */
 export function Field({
   label,
@@ -38,8 +40,17 @@ export function Field({
   return (
     <div className="field" style={style}>
       <label htmlFor={id} className={prompt ? "prompt" : undefined}>{label}</label>
-      {cloneElement(children, { id })}
+      {withId(children, id)}
       {hint}
     </div>
   );
+}
+
+/** [child] with [id] on the control the label names: the child itself, or the field a `.secret-row` begins with. */
+function withId(child: ReactElement, id: string): ReactElement {
+  const props = child.props as { className?: unknown; children?: ReactNode };
+  if (child.type !== "div" || props.className !== "secret-row") return cloneElement(child, { id });
+  const [field, ...rest] = Children.toArray(props.children);
+  if (!isValidElement(field)) return cloneElement(child, { id });
+  return cloneElement(child, {}, cloneElement(field as ReactElement<{ id?: string }>, { id }), ...rest);
 }

@@ -41,6 +41,7 @@ struct ExportScreen: View {
     @State private var loading = true
     @State private var message: String?
     @State private var acknowledged = false
+    @State private var plaintextAcknowledged = false
     @State private var passphrase = ""
     @State private var confirm = ""
     @State private var choosing = false
@@ -102,10 +103,14 @@ struct ExportScreen: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if kind == ExportKind.csv {
-                Text(ExportCopy.shared.CSV_PLAINTEXT)
+                Text(ExportCopy.shared.CSV_PLAIN_WARNING)
                     .font(.footnote)
                     .foregroundStyle(Palette.danger)
                     .fixedSize(horizontal: false, vertical: true)
+                Toggle(isOn: $plaintextAcknowledged) {
+                    Text(ExportCopy.shared.CSV_PLAIN_TICK)
+                        .font(.footnote)
+                }
             } else {
                 Text(ExportCopy.shared.BACKUP_ABOUT)
                     .font(.footnote)
@@ -265,7 +270,7 @@ struct ExportScreen: View {
 
     private func ready(_ export: ExportView) -> Bool {
         if export.busy || model.state.busy { return false }
-        if kind == ExportKind.csv { return export.count > 0 && (export.formulaCells.isEmpty || acknowledged) }
+        if kind == ExportKind.csv { return export.count > 0 && plaintextAcknowledged && (export.formulaCells.isEmpty || acknowledged) }
         return !passphrase.isEmpty && passphrase == confirm
     }
 
@@ -292,12 +297,14 @@ struct ExportScreen: View {
         Task {
             let made: ExportData?
             if kind == ExportKind.csv {
-                made = model.exportCsv(acknowledged: acknowledged)
+                made = model.exportCsv(acknowledged: acknowledged, plaintextAcknowledged: plaintextAcknowledged)
             } else {
                 made = await model.exportBackup(passphrase: phrase, confirm: again)
             }
             // Nil: nothing was made, and the export screen says why.
             guard let made else { return }
+            // Every CSV asks for the plain-text tick again.
+            if kind == ExportKind.csv { plaintextAcknowledged = false }
             defer { made.data.resetBytes(in: NSRange(location: 0, length: made.data.length)) }
             do {
                 let name = try ExportFolder.write(made.data, named: made.fileName, into: folder)

@@ -313,6 +313,8 @@ internal class EngineDevices(private val app: EngineAppApi) : DevicesApi {
         DeviceLinkStop.CANCELLED -> DeviceLinkHostEnd.CANCELLED
         DeviceLinkStop.CODE_MISMATCH -> DeviceLinkHostEnd.CODE_MISMATCH
         DeviceLinkStop.EXPIRED -> DeviceLinkHostEnd.EXPIRED
+        // A claim with no ML-KEM key, stored before the server's update: its own end, never "ran out of time".
+        DeviceLinkStop.CLAIM_BEFORE_UPDATE -> DeviceLinkHostEnd.CLAIM_BEFORE_UPDATE
         else -> DeviceLinkHostEnd.DID_NOT_CHECK_OUT
     }
 

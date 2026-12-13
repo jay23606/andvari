@@ -919,6 +919,7 @@ function creatorRows(fx, env) {
   add('answer-to-another-kem', 'misaddressed', 'The answer\'s toKem is carol\'s key hash, not alice\'s.', served('tokem-carol', answerWith(bob, { toKem: kemOf(carol) }).frame));
   add('order-kem-before-signer', 'kem_mismatch', 'eve signed bob\'s answer, and it carries eve\'s ML-KEM key: kem_mismatch comes before signer_not_pinned_key.', served('order-kem', { raw: concat(signedLink('link-answer', eve, fx.answerValues).frame, ekOf(eve)) }));
   add('answer-is-plain-json', 'unknown_format', 'The envelope opens to a bare JSON statement, not a frame.', served('json', utf8(fx.answer.statement)));
+  add('answer-frame-without-its-key', 'bad_frame', 'The envelope opens to bob\'s signed answer frame with no ML-KEM key after it: the plaintext starts with the frame magic but is shorter than 103 + 1,184 bytes, too short to hold a frame and a key, so bad_frame (the magic is judged first: a short plaintext without it is unknown_format).', served('no-key', { raw: fx.answer.frame }));
 
   add('answer-signed-by-another-key', 'signer_not_pinned_key', 'The answer names bob and his key, but eve signed it: the signer must map to the answer\'s own fromKey.', served('eve-signs', signedLink('link-answer',eve, fx.answerValues).frame));
   add('answer-signature-flipped', 'bad_signature', 'bob\'s answer with one signature bit flipped.', served('flipped', flip(fx.answer.frame)));

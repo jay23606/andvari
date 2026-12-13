@@ -168,7 +168,7 @@ index is a defect.
 | **Instance and policy** |
 | 1 | `GET /client-policy` | none | — | `200 ClientPolicy` | — | `client_policy` 60/min per IP | §1.1 |
 | 2 | `GET /instance` (`If-None-Match` honoured) | none | — | `200 {cards, rotations}`, or `200 {cards: [], setup}` before card 0; `304` on a matching ETag | — | `instance` 60/min per IP | §17.1 |
-| 3 | `PUT /instance/card` | operator† | `{card, currentAuthKey}` | `200 {seq, hash}` | `400 bad_card`; `409 card_head_moved {seq, hash}`; `409 handover_target_invalid` | † | §17.2 |
+| 3 | `PUT /instance/card` | operator† | `{card, currentAuthKey, accept?}` | `200 {seq, hash}` | `400 bad_card`; `409 card_head_moved {seq, hash}`; `409 handover_target_invalid`; `400 bad_accept` | † | §17.2 |
 | 4 | `PUT /instance/rotation` | operator†, **R** | `{statement, currentAuthKey}` | `200 ok` | `400 bad_rotation` | † | §17.3 |
 | 5 | `GET /recovery-pubkey` | none, **R** | — | `200` text: the recovery public key, `b64` | `404 not_found` (no recovery key) | `recovery_pubkey` 60/min per IP | §17.4 |
 | **Sign-up and registration** |
@@ -218,7 +218,7 @@ index is a defect.
 | 44 | `POST /events/ticket` | session | — | `200 {ticket, expiresInSeconds}` | — | `ws_ticket` 60/min | §6 |
 | 45 | `GET /events` (WebSocket upgrade) | `?ticket=` or bearer | — | `101`, then frames | close `1008` (unauthorized; or the device's oldest socket, past 8), `1009` (frame too big), `1013` (bearer upgrade over its bucket) | a bearer upgrade: `ws_bearer` 60/min per device; a ticket: none (the ticket is single-use; `ws_ticket` bounds minting) | §6 |
 | **Shared vaults and the vault log** |
-| 46 | `POST /vaults/{vaultId}/log` | session, V | `{entry, grant?, wrappedVk?, metaBlob?}` | `200 {rev, head, deleted?}` | §10.4's table: `400 bad_frame`, `400 non_canonical`, `400 bad_statement`, `400 wrong_vault`, `400 bad_signer`, `400 bad_signature`, `403 no_grant`, `403 not_vault_owner`, `400 not_shared_vault`, `409 vault_id_taken`, `409 log_head_moved {seq, hash, at}`, `400 precondition`, `400 at_ahead`, `400 bad_expiry`, `409 member_limit`, `409 not_connected`, `409 offer_expired`, `413 quota_exceeded {quota}` | by kind (§10.5): `vault_create` 10/h, `vault_destructive` 10/h, `vault_membership` 60/h, `vault_recovery` 30/h | §10.3 |
+| 46 | `POST /vaults/{vaultId}/log` | session, V | `{entry, grant?, wrappedVk?, metaBlob?}` | `200 {rev, head, deleted?}` | §10.4's table: `400 bad_frame`, `400 non_canonical`, `400 bad_statement`, `400 wrong_vault`, `400 bad_signer`, `400 bad_signature`, `403 no_grant`, `403 not_vault_owner`, `400 not_shared_vault`, `409 vault_id_taken`, `409 log_head_moved {seq, hash, at}`, `409 log_full`, `400 precondition`, `400 at_ahead`, `400 bad_expiry`, `409 member_limit`, `409 not_connected`, `409 offer_expired`, `413 quota_exceeded {quota}` | by kind (§10.5): `vault_create` 10/h, `vault_destructive` 10/h, `vault_membership` 60/h, `vault_recovery` 30/h | §10.3 |
 | 47 | `GET /vaults/{vaultId}/log?after=<seq>` | session, V | — | `200 {entries, head, purged?, deleted?}` | `403 no_grant`; `400 bad_after` | read 60/min | §10.6 |
 | 48 | `GET /vaults/{vaultId}/members` | session, V | — | `200 [VaultMemberSummary]` | `403 no_grant` | read 60/min | §10.7 |
 | 49 | `GET /vaults/deleted` | session, V | — | `200 [DeletedVaultSummary]` | — | read 60/min | §11.2 |
@@ -1184,6 +1184,12 @@ exists only to re-seal after a **rotation statement signed offline by the outgoi
 }
 ```
 
+A pull also carries, in `items`, the mark of every item deleted forever after its cursor in a granted
+vault (5.1): a deletion row at the purge's rev, with no blob, no `attachmentIds` and no conflict mark.
+A full pull (`since=0`) carries every mark of a granted vault, and a grant renewed after the cursor
+(its `rev` above `since`) carries the vault's marks at or below the cursor too, as it carries the
+vault's item rows.
+
 - **Item rows** are `{ itemId, vaultId, rev, createdAt, updatedAt, deleted, conflict, formatVersion,
   attachmentIds, blob }`, with `blob` null on a tombstone (spec 02 §1).
 - **`logHead: {seq, hash}`** rides every shared vault row (§10.6): the head of its log as the server
@@ -1379,10 +1385,15 @@ exists only to re-seal after a **rotation statement signed offline by the outgoi
   carries the server's current row when one exists (within the answer's limits below) — a tombstone when a peer deleted the
   item — as information for the client's reconcile. A delete keeps the item's attachment rows and files (spec 02 §6, §7),
   so a put over the tombstone that names them is stored, not refused `unknown_attachment`.
+  Also `item_purged` (since 2026-12-11): a `put` of an item that was deleted forever (5.1), while the
+  server keeps that deletion's mark, whatever its `baseItemRev` and in whichever vault. A stale put of an item
+  deleted forever is dropped: the item stays deleted for every member, nothing is stored, no `serverItem`
+  rides it, and it is checked after the journal (a replayed `mutationId` keeps its first answer).
   **Client duty:** a `rejected` row is a POISON row — drop it durably, tell the user
   (the "write-rejected" notice; the editor error for a direct save), and continue the
-  drain and the pull. It MUST NOT stay queued. Before this status these three refusals
-  were thrown batch-wide (400/413) and no fielded client dequeued on a thrown push, so
+  drain and the pull. It MUST NOT stay queued. Before this status the first three of these
+  refusals were thrown batch-wide (400/413); `item_purged` came with this status. No
+  fielded client dequeued on a thrown push, so
   one dangling ref — produced by a peer deleting the item under an offline edit, by the
   24 h orphan sweep under a long-queued new item, or by a history restore over a
   since-removed file — stopped the device syncing until a sign-out that discarded every
@@ -1577,6 +1588,19 @@ MUST NOT materialize (its push would be `denied`); the flag waits for a writer/o
   the file sweep removes them, a day later (spec 02 §6). Writer or owner only (`403 no_grant`); a live item is
   `400 item_not_deleted`. Not version-pinned (it writes no ciphertext). Bucket `item_destructive`,
   200 per hour.
+  The purge leaves a mark of its own (since 2026-12-11): it takes a fresh rev, which is the answer's
+  `rev`, and every member of the vault is told that rev on the events channel (6). A pull from a cursor
+  (`since` > 0, 4) below that rev serves the item as a deletion row at the purge's rev, with no blob, no
+  `attachmentIds` and no conflict mark, so a device that still holds the item, live or in the trash, drops
+  it. A full pull (`since=0`) serves the marks too, so a device that starts again after
+  `410 resync_required` drops an item it held aside. A grant renewed after the device's cursor (its
+  `rev` above `since`) serves the vault's marks at or below that cursor as well, as it serves the
+  vault's item rows, so a device that was out of the vault when the item was deleted forever drops it
+  when it is let back in. A `put` of that item id is `rejected` `item_purged` (5).
+  The mark is not an item row: the trash does not list it, and restore, versions and a second purge
+  answer `403 no_grant` as for an unknown item. The mark is kept as long as its vault: the changes
+  fence (4, `oldestRetainedRev`) does not remove it, because the fence answers only a pull, and
+  neither a push nor a renewed grant meets it. It goes with the vault's purge (11.1).
 - **A restore or a "delete for good" that did not hold** (rule of 2026-11-17). A device that restored
   an item, or deleted one for good, and at a later whole read of the trash finds it there again, says
   what is so, and names the server only when it can tell the server is at fault: when the trash lists
@@ -2133,6 +2157,30 @@ list) is `400 bad_items_at_most`, never the decoding's `400 bad_request`, also w
 request class carries the field as a number (rule of 2026-11-19; kept since that day: the route
 reads the request without that key, and the order of its refusals is as before for every body).
 
+**How long a log may grow (since 2026-12-12).** A shared vault's log holds at most `ANDVARI_VAULT_LOG_MAX_ENTRIES`
+entries, the genesis included (default 25000, which is also the highest value the setting takes; the lowest is 430).
+The server counts them from the stored head's `seq` (entries = head seq + 1), never by counting rows. After the
+verifier (step 7), an append that would take the log past the cap is `409 log_full`, with no other field, and
+nothing is stored: no entry, no new head, no `rev`, no grant change. Past the cap, some kinds still pass:
+
+- `delete` is stored up to a hard margin of 1000 entries over the cap (restores, removes and leaves past the cap count
+  against the same margin, and so does a cap lowered by the operator); past the margin a `delete` answers
+  `409 log_full`;
+- `restore` is always stored, so a vault deleted while its log is full can always be restored in its grace: refused,
+  the vault would be purged with every item in it. A restore only answers a delete still in force, so past the cap
+  there is at most one more restore than the deletes the margin let in (the one answering a delete made before);
+- `remove` and `leave` are always stored (a member's own leave, and the leaves of an account deletion, are never
+  blocked by an owner's entries). Each ends a live grant, and every live grant but the creator's came from an
+  `add`, so there are never more of them past the margin than the cap;
+- every other kind (`add`, `role`, `offer`, `cancel`, `accept`) answers `409 log_full`.
+
+A retry of a stored frame (step 5) is not a new entry and is answered as before. The worst case for one vault is
+therefore the cap, plus the margin, plus one `restore` for each `delete` past the cap and one for a `delete` made
+before it, plus one `remove` or `leave` for each grant still live past the cap: at most 2 x 25000 + 2 x 1000 = 52000
+entries. A frame is at most 1500 characters, and a stored row at most about 1700 bytes with its seq, hash, actor, kind
+and times, so one vault's log takes at most about 88 MB (52000 x 1700 bytes). The log does not count toward
+`accountBytes`.
+
 ### 10.3 Append
 
 `POST /vaults/{vaultId}/log { entry, grant?, wrappedVk?, metaBlob? }` → `200 { rev, head, deleted? }`, where
@@ -2157,7 +2205,8 @@ client that does not know the field ignores it.
    - **Retry.** A frame byte-identical to one already stored in this vault's log, with `actor` the
      caller (step 4), answers `200 { rev, head }` and changes nothing, **before** any grant check. So
      the retry of a stored `leave`, a decline included, still gets its `200` although that entry's own
-     effect revoked the caller's grant.
+     effect revoked the caller's grant. A frame names its own `seq`, so the server finds a stored copy by
+     that one position and compares that one row; it never searches the log for it.
    - **`genesis`:** there is no vault and no grant yet; the vault id must be unused by any vault,
      shared or personal, live or tombstoned (`409 vault_id_taken`). So a retried genesis answers `200`
      (the retry above), and a re-signed genesis for an existing vault id answers `409 vault_id_taken`.
@@ -2629,6 +2678,7 @@ Every verifier verdict (spec 02 §10.3) and every server check maps to exactly o
 | `add` limits | `409 member_limit`; `409 not_connected` |
 | `accept` at or after `expiresAt` by the server's clock | `409 offer_expired` |
 | `delete` with `itemsAtMost`: an item row of the vault with a newer `rev` (§10.3 step 8) | `409 vault_items_moved`, with no other field |
+| the log is full (section 10.2), after the verifier | `409 log_full`, with no other field |
 | quotas | `413 quota_exceeded {quota}` |
 | rate buckets | `429 rate_limited` |
 
@@ -3298,7 +3348,7 @@ so an account deleted the same day no longer counts.
 
 | Variable | Quota name | Default | Enforced at |
 |---|---|---|---|
-| `ANDVARI_QUOTA_ACCOUNT_BYTES` | `accountBytes` | 104857600 (100 MiB): item ciphertext plus attachment bytes in the vaults the account **owns** | push, item restore, attachment upload, `genesis`, `accept`. Writers to a shared vault use the owner's quota. |
+| `ANDVARI_QUOTA_ACCOUNT_BYTES` | `accountBytes` | 104857600 (100 MiB): item ciphertext, kept versions and the items in the trash, plus attachment bytes in the vaults the account **owns** | push, item restore, attachment upload, `genesis`, `accept`. Writers to a shared vault use the owner's quota. |
 | `ANDVARI_QUOTA_ITEMS` | `items` | 5000 live items across owned vaults | push, item restore |
 | `ANDVARI_QUOTA_OWNED_SHARED_VAULTS` | `ownedSharedVaults` | 50 | `genesis`, `accept` |
 | `ANDVARI_QUOTA_OPEN_LINKS` | `openLinks` | 20 | `POST /links` |
@@ -3337,8 +3387,14 @@ snapshot. So for one request on its own, "`used` + what the request adds > `limi
 request that lands exactly on the limit is accepted.
 
 - **`accountBytes`** counts over every vault the account owns: its personal vault, its shared vaults, and a shared vault
-  it deleted that is still in its grace (until the purge). It is the sum of two things:
-  - each live item's `blob` length in characters, as sent (a tombstone counts 0, and kept versions, §4, count nothing);
+  it deleted that is still in its grace (until the purge). Kept versions and the items in the trash count against it
+  (decided on 2026-12-11): otherwise deleting and writing again would fill the server's disk from one account. It is the
+  sum of three things:
+  - each live item's `blob` length in characters, as sent (a tombstone itself counts 0);
+  - each kept version's `blob` length in characters (the up to ten earlier versions the server keeps of each item,
+    section 4, of live items and of items in the trash alike). A move to the trash keeps the item's last content as a
+    version, so it gives no room back; "Delete forever" (section 5.1), the 30-day cleanup of the trash and a version
+    leaving the history past the ten kept give back exactly the bytes they remove;
   - each stored attachment's `size`: the upload's body less its 24-byte header, the `size` of `AttachmentMeta` (§9).
     An attachment counts from its upload, whether or not an item refers to it yet. One that nothing stored names
     (spec 02 §6) is removed a day after the last thing stopped naming it, or a day after its upload where nothing
@@ -3346,9 +3402,14 @@ request that lands exactly on the limit is accepted.
 
   What a request adds:
   - a new item or a restore: its blob's length;
-  - an update: the new length less the stored one (a put that shrinks or keeps an item's size is never refused);
+  - an update: its whole new length, since the stored content becomes a kept version, less any version that leaves
+    the history past the ten kept. A put that makes the item longer is refused past the limit. A put that shrinks or
+    keeps an item's size is never refused: where it would pass the limit, the server first removes that item's own
+    oldest kept versions, as many as it takes, never the item's newest kept version (the content the put replaces) and
+    nothing of another item; where even that does not make room, the put is taken all the same;
+  - a delete: nothing; the item's content becomes a kept version (less any version that leaves the history);
   - an upload: its body length less 24;
-  - an `accept` (§10.3): all of the vault's live items and attachments;
+  - an `accept` (§10.3): all of the vault's live items, kept versions and attachments;
   - a `genesis`: its `metaBlob` length must fit (`used` + that length ≤ `limit`), but a vault's meta is not counted
     afterwards.
 - **`items`** counts the live items in the same vaults. A new item, a restore, or a put over a tombstone adds 1; an
@@ -3372,10 +3433,13 @@ vault the mover creates and so owns: the mover's own meters decide it.
    showed room.
 3. **Links expire on their own,** so `openLinks.used` can fall between the read and the create.
 4. **A limit lowered below use.** `used` can then exceed `limit`. Every request that grows a meter is refused;
-   shrinking and deleting are not.
+   deleting, "Delete forever" and a put that does not make its item longer are not.
 5. **A `genesis`** needs its `metaBlob` to fit but adds nothing to `used` afterwards (above).
 6. **Deleting a vault frees nothing until the purge.** A shared vault deleted into its grace (`ANDVARI_VAULT_GRACE_DAYS`)
-   still counts, with all its content, until it is purged. An item's tombstone frees its bytes and its item at once.
+   still counts, with all its content, until it is purged. An item's tombstone frees its item at once, but not its
+   bytes: they stay counted as kept versions until "Delete forever" or the 30-day cleanup of the trash.
+7. **Removed versions.** A put that does not make its item longer can remove that item's oldest kept versions to stay
+   within the limit (above), so the history a person sees can be shorter after an edit at the limit.
 
 Within one push batch (§5) there is no gap: each mutation is checked on top of the ones before it that were accepted,
 so the sum of the batch is what counts.
@@ -3683,7 +3747,8 @@ anything sent.
 
 **Creator**, processing `GET /links/answers`, in order: `unknown_link` (no device-state record for
 `linkId`: a record dropped at expiry or revocation means the answer is ignored, whatever the server
-says); `unopenable` (the answer does not open under `answerKey`); the parse verdicts (a filled
+says); `unopenable` (the answer does not open under `answerKey`); `unknown_format` (the plaintext does not
+start with the frame magic `61 76 73 02`); `bad_frame` (it does, but is shorter than `103 + 1,184` bytes); the parse verdicts (a filled
 `fromPqSig` or `toPqSig` is `needs_newer_andvari`); `kem_mismatch` (the carried key does not hash to `fromKem`, or fails
 the FIPS 203 modulus check); `signer_not_pinned_key` (the signer against the answer's own `fromKey`); `bad_signature`;
 `link_mismatch`; `offer_mismatch` (`offerHash` against the record's); `misaddressed` (`to`, `toKey` or
@@ -3715,7 +3780,7 @@ unpadded base64url text and digests lowercase hex.
 | Value | Construction |
 |---|---|
 | `commitN` | `hexLower(SHA-256("andvari/v2\|code-commit\|" + b64url(nonceN)))` |
-| claim `mac` | over `"andvari/v2\|device-link\|claim\|" + linkId + "\|" + nPub + "\|" + name + "\|" + platform + "\|" + commitN`, where `name` is the claim's `name` field as sent |
+| claim `mac` | over `"andvari/v2\|device-link\|claim\|" + linkId + "\|" + nPub + "\|" + nKemHash + "\|" + name + "\|" + platform + "\|" + commitN`, where `name` is the claim's `name` field as sent |
 | `proof` | over `"andvari/v2\|device-link\|pickup\|" + linkId + "\|" + nPub` |
 | `proofHash` | `hexLower(SHA-256(ASCII(proof)))`, over the 43-character `proof` string |
 | `approveMac` | over `"andvari/v2\|device-link\|approve\|" + linkId + "\|" + hexLower(SHA-256(raw outer))`: it covers `outer` only |
@@ -3761,7 +3826,11 @@ account, like another account, gets `404 link_unknown`) →
 field present once it exists. `expiresAt` is the current state's deadline (§16.2's timeout column),
 not the creation-time expiry. E verifies `mac` (a mismatch is an anomaly). **E fixes the claim when it
 draws `nonceE`**: a later answer showing a different claim (`nPub`, `nKem`, `name`, `platform` or `commitN`)
-makes E cancel the link.
+makes E cancel the link. A claim the server stored before it took `nKem` (section 16.4) is served without
+`nKem`. When the served claim's `nKem` is absent or null, E ends with `claim_before_update` before any
+other check of the claim: it cancels the link, draws no `nonceE`, approves nothing and seals nothing. An
+`nKem` that is present but malformed (the empty string included) is a field outside its type and ends
+with `bad_claim`.
 
 ### 16.4 N claims
 
@@ -3770,7 +3839,10 @@ unauthenticated, sent only to the origin N pinned. `nPub` `b64_32` (an ephemeral
 the unpadded base64url of an ephemeral ML-KEM-768 encapsulation key (exactly 1,579 characters, 1,184
 bytes; N makes the key pair fresh for the link and drops it with the link), `name` the `name` type
 (unpadded base64url of 1–64 UTF-8 bytes, spec 01 §5.1), `platform` from §0.1's list, `commitN`
-`hex64`, `mac` `b64_32`. The server cannot check `mac` (it has no `s`) and stores the claim as sent.
+`hex64`, `mac` `b64_32`. The server cannot check `mac` (it has no `s`). It checks `nKem` by its length
+and its canonical base64url of 1,184 bytes only (the FIPS 203 key check is E's, as `bad_claim`): a claim
+without a valid `nKem` is refused `400 bad_n_kem`, nothing is stored and the link stays `open`. A claim
+that passes is stored as sent, its `nKem` with it.
 The first claim wins: a link not `open` is `409 link_claimed`. Bucket 10 per minute per IP. Audited
 `device_link_claim`.
 
@@ -3821,8 +3893,11 @@ on the new device". **The digits must be typed into E**, and are compared as tex
 
   The server records the approval and the approving device (`approvedBy`, the device whose session
   approved) and **creates no session**. Audited `device_link_approve`.
-- N opens `outer` with `nSec`, checks that its `origin` equals the origin it pinned and checks
-  `approveMac` over `outer`, all **before** any password prompt. It then asks for the master password
+- N opens `outer` with its X25519 secret `nSec` and its ML-KEM-768 secret (the decapsulation key of
+  the `nKem` it claimed with); an `outer` over the 2,851-character cap is refused as
+  `outer_unopenable` before either key is used. N checks that its `origin` equals the origin it pinned
+  and checks `approveMac` over `outer`, all **before** any password prompt. N drops its ML-KEM key pair
+  with the link, as it drops `nSec`: on pickup, on any stop and when the link ends. It then asks for the master password
   on a screen naming the account and the instance ("Master password for *email* on *name* (*origin*)"),
   runs prelogin for `email` at the pinned origin, and derives `authKey`.
 - `POST /device-links/{linkId}/pickup { proof, authKey, totp?, device: { deviceSecret } }` →
@@ -3916,7 +3991,7 @@ genesis's); `pin_mismatch` (below).
 ```
 {"v":2,"origin":…,"instanceId":…,"card":{"seq":…,"hash":…},"userId":…,"email":…,"identityPub":…,
  "personalVaultId":…,
- "contacts":[{"userId":…,"keyHash":…,"verifiedAt":…}],
+ "contacts":[{"userId":...,"keyHash":...,"kemHash":...,"verifiedAt":...}],
  "vaults":[{"vaultId":…,"seq":…,"hash":…}],
  "accountState":{"seq":…,"hash":…},
  "issuedAt":…}
@@ -3933,16 +4008,22 @@ genesis's); `pin_mismatch` (below).
 | `email` | the `emailNorm` string |
 | `identityPub` | `b64_32` |
 | `contacts[].keyHash` | `hex64`: SHA-256 over the raw 32 key bytes |
+| `contacts[].kemHash` | `hex64`: SHA-256 over the raw 1,184 bytes of the contact's ML-KEM-768 key (`kemKey`, spec 02 §9); the existing device writes it for every contact it puts in, and puts in only contacts current on it under all their keys |
 | `contacts[].verifiedAt`, `issuedAt` | `ms` |
 | `contacts`, `vaults` | arrays of at most 1000 entries each |
 
 **Builder rule.** The bundle keeps its 64 KiB. When the account has more than fits, the existing device
 puts the most recently verified contacts and checkpoints in first and leaves the rest out; the new device
-treats anything left out as a device signed in with only the password would (spec 02 §9). The decoder is
-unchanged.
+treats anything left out as a device signed in with only the password would (spec 02 §9). A `contacts`
+entry has exactly the keys `userId`, `keyHash`, `verifiedAt` and, when present, `kemHash` (any other set is
+`bad_bundle`). Each entry with its `kemHash` takes 231 bytes of the 64 KiB (154 without), so with no vaults
+about 280 contacts fit.
 
 N imports: `contacts` make a contact **current** on N only where N's merged account state holds that
-`userId` with the same key hash (the bundle confers currency, never contacts); `vaults` and `card` are
+`userId` with the same key hash (the bundle confers currency, never contacts), and only under the ML-KEM key
+whose SHA-256 is the entry's `kemHash`: when the merged record's `kemKey` hashes to something else, or the
+record holds a `kemKey` and the entry names no `kemHash`, the contact is **link again** on N (spec 01 §5.6),
+never anchored and never downgraded to the identity key alone; `vaults` and `card` are
 verified checkpoints (a served log or chain that contradicts one is a fork, one that ends below it is
 withholding); `accountState` is a high-water mark of the document's in-blob `seq` (a served state below
 it is a rollback, a different hash at the same `seq` a fork). It is not a recovery mirror (spec 04 §2).
@@ -3970,8 +4051,9 @@ their pin (spec 01 §5.3).
 
 ### 17.2 Signing a card
 
-`PUT /instance/card { card, currentAuthKey }` → `200 { seq, hash }`. The operator's session (native
-or CLI), with a fresh `currentAuthKey`. `card` is a 0x04 frame.
+`PUT /instance/card { card, currentAuthKey, accept? }` → `200 { seq, hash }`. The operator's session (native
+or CLI), with a fresh `currentAuthKey`. `card` is a 0x04 frame. `accept` is a 0x0D
+frame (unpadded base64url), required on a handover and refused on any other card.
 
 **Checks, in order:** the caller is the operator account (`403 not_operator`); the strict parse of the
 frame (`400 bad_card`); the position: with cards stored, `seq` must be the stored head's plus one and
@@ -3991,10 +4073,20 @@ card must be card 0 (`400 bad_card`); then `400 bad_card` for any chain, signatu
 - on a `public` instance, a `recoveryFp` other than `none` (§18.6).
 
 **Handover.** When `operator` names another account, the server switches the `operator` role to it
-atomically with storing the card. That account must be `active`, must not have operator recovery on
-(its posture is `private`: the operator holds the sheet that would open its own escrow),
-and on a `public` instance own no shared vault (`409 handover_target_invalid`). The old operator
-account becomes a member.
+atomically with storing the card, only with that account's acceptance (spec 01 §5.8). After the card
+checks above: that account must be `active`, must not have operator recovery on (its posture is
+`private`: the operator holds the sheet that would open its own escrow), and on a `public` instance own
+no shared vault (`409 handover_target_invalid`); then `accept` must be present and pass spec 01 §5.8
+(`400 bad_accept`). An `accept` sent with a card that names the caller is `400 bad_accept`. A refused
+request stores nothing and changes no role. The acceptance is stored with the card, in a table of its
+own keyed by the card's `seq` (`instance_card_accepts`, spec 02 §5), in the same transaction. The old
+operator account becomes a member.
+
+**Telling the new operator.** A stored handover is audited `instance_card_update` with the meta naming
+both accounts (`seq=<n> handover from=<old userId> to=<new userId>`), and the new operator is mailed at
+once (mail `operator_handover`: the instance's name and origin, and that their phones, the web vault and
+the extension no longer serve this account). A mail that fails to send does not undo the handover; it is
+logged like any other failed mail.
 
 **The incoming operator's other sessions are not ended by the server** (decided 2026-11-16). The
 account may hold sessions in clients that refuse the operator account (web, extension, phones), and the
@@ -4304,8 +4396,9 @@ deletion leaves it as a decoy. The cancel is told at the code step, to someone w
 read the mailbox: the right code is `409 request_state` and the request becomes `vetoed`, which its
 poll then answers; a wrong code is the uniform `400 bad_code`. **For the device that asked, that
 `409 request_state` is a final stop:** it forgets the request it kept, offers no further code for it,
-and says that the request was cancelled because the account's password or recovery setting changed,
-or the account was recovered, after it was asked, and that a new request can be started. The shared
+and says that the request was cancelled, after it was asked, because the account's password or
+recovery setting changed, the account was recovered, or whoever runs the server cancelled its open
+requests, and that a new request can be started. The shared
 code answers that `409` with the final stop `request_cancelled` and forgets the kept request; a wrong
 code stays a refusal at which the step stays. **A request ended from the account's side gets one
 sentence that names the possibilities** (rule of 2026-11-17), wherever a client shows it: it was
@@ -4314,12 +4407,12 @@ setting was changed meanwhile; if that was not the person, they tell whoever run
 can ask again. The server does not say which: it would tell whoever holds a request's code what the
 account's owner did, and the sentence is true without it. No new field. Since 2026-11-21 (rules of
 2026-11-20, for a request that whoever runs the server ended, as `andvari admin restored` does) this
-sentence and the cancellation's above also name that cause: "or by whoever runs the server", naming
-no restore; and after the operator's answer was opened, a commit the server refuses because the
+sentence name that cause, and the cancellation's above names it as "or whoever runs the server canceled its open
+requests" (its words are final), naming no restore; and after the operator's answer was opened, a commit the server refuses because the
 request can no longer be finished is a result of its own in the shared code (`ReplacePasswordResult.REQUEST_ENDED`: it ran
 out of time or was used, or whoever runs the server ended it; nothing was changed; a new request
 starts again), while a recovery with the kit keeps "too late". The three lines are the shared code's
-(design §9.6) and await their words; neither app draws the first yet.
+(design section 9.6); the cancellation's words are final, the other two await their words; neither app draws the first yet.
 
 ### 18.5 Commit
 

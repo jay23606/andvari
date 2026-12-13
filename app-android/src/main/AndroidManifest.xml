@@ -202,6 +202,14 @@
             android:excludeFromRecents="true"
             android:noHistory="true"
             android:theme="@style/Theme.Andvari.FillWindow" />
+        <!-- The value gate behind every autofill row that fills on a pick: shows nothing, reads the
+             vault again and hands back that one row's values only while the vault is open. -->
+        <activity
+            android:name="io.silencelen.andvari.app.autofill.FillValueGateActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.NoDisplay" />
         <!-- "Trust {browser} to fill here" confirm, launched from the autofill dropdown row. -->
         <activity
             android:name="io.silencelen.andvari.app.autofill.TrustBrowserActivity"

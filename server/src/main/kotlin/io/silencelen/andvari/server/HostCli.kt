@@ -228,10 +228,14 @@ object HostCli {
         // and a test instance is made only in a new or empty data directory, so it never writes its clock,
         // mail sink or blobs into a live one (or points its blob directory at a live instance's blobs).
         File(dbPath).let { db ->
+            // A path that is not plain is refused before anything else (Db.isPlainPath).
+            if (!Db.isPlainPath(dbPath)) throw Refused(Db.setupPlainPathRefusal(dbPath))
+            // The file the path stands for, links followed as SQLite would; first, so that a path with more links than
+            // the guard follows is refused in its words even where the system would still reach a file.
+            val real = Db.resolved(db) ?: throw Refused("${db.path} could not be followed to a file (${Db.UNRESOLVED_LINKS}): $SETUP_MAKES_THE_DATABASE")
             if (db.exists() && (!db.isFile || db.length() > 0)) throw Refused("${db.path} already exists; setup never writes over an existing instance")
             // No new database beside the leftover files of another one (a write-ahead file, its `-shm`, a journal), looked
-            // for beside the file the path stands for, links followed, as SQLite would: refused before anything is created.
-            val real = Db.resolved(db) ?: throw Refused("${db.path} could not be followed to a file (${Db.UNRESOLVED_LINKS}): $SETUP_MAKES_THE_DATABASE")
+            // for beside the file the path stands for: refused before anything is created.
             val found = RestoredStart.LEFTOVERS.filter { File(real.path + it).exists() }.map { real.name + it }
             if (found.isNotEmpty()) throw Refused(setupBesideLeftovers(real.absoluteFile.parentFile.canonicalPath, found))
             // A link whose target does not exist: setup never creates a file or a folder where a link leads.

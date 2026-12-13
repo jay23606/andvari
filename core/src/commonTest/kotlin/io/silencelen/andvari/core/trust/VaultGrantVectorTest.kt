@@ -1,5 +1,6 @@
 package io.silencelen.andvari.core.trust
 
+import io.silencelen.andvari.core.crypto.AccountKem
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Sealed
 import io.silencelen.andvari.core.crypto.createCryptoProvider
@@ -21,6 +22,8 @@ import kotlin.test.assertTrue
  * Each case: account `me` opens `sealedB64` from its grant row for `rowVaultId`, with the vault's log
  * as served. The log is replayed first: when it does not verify the grant is never evaluated and the
  * result is the log's own verdict (§3.5 step 6); a log with no entry gives no state, and then no `add`.
+ * A grant is now sealed with the hybrid seal, so the file's rows, all in the older 0x01 form, are kept as
+ * old_seal rows: none is opened.
  */
 class VaultGrantVectorTest {
     private val crypto = createCryptoProvider()
@@ -79,32 +82,21 @@ class VaultGrantVectorTest {
                 return@gradeEvery
             }
             // The rows' blobs are bare seals, written before the algorithm id (spec 01 §6.7): each row is graded on its
-            // seal with 0x01 in front, the form a grant has today.
-            fun openAs(sealed: ByteArray) = VaultGrant.open(crypto, me.s("userId"), box.publicKey, box.privateKey, c.s("rowVaultId"), sealed, replay.state)
+            // seal with 0x01 in front, the older form. That form is kept and never opened, so every such row answers
+            // old_seal, whatever its seal holds.
+            val kem = AccountKem.fromIdentitySeed(crypto, me.b64("seedB64"))
+            fun openAs(sealed: ByteArray) = VaultGrant.open(crypto, me.s("userId"), box.publicKey, box.privateKey, kem.publicKey, kem.privateKey, c.s("rowVaultId"), sealed, replay.state)
             val result = openAs(withId01(c.b64("sealedB64")))
             // The bare bytes themselves are a form that needs a newer andvari; one that happens to start with 0x01 is
-            // read as that id, and the rest of it is no seal.
+            // read as the older form.
             val bareFirst = Sealed.algorithmOf(c.b64("sealedB64"))
             assertEquals(
-                if (bareFirst == Sealed.X25519_SEALED_BOX) "unopenable" else "needs_newer_andvari",
+                if (bareFirst == Sealed.X25519_SEALED_BOX) "old_seal" else "needs_newer_andvari",
                 assertIs<Checked.Refused<VaultGrantVerdict>>(openAs(c.b64("sealedB64")), name).verdict.code,
                 "$name, its bare bytes",
             )
-            if (expected == "ok") {
-                val opened = assertIs<Checked.Ok<OpenedGrant>>(result, "$name: ${c.s("why")}").value
-                assertEquals(expect.s("vkB64"), Bytes.toB64(opened.vk), name)
-                assertEquals(expect.s("from"), opened.from, name)
-                assertEquals(expect.s("grantId"), opened.grantId, name)
-                assertEquals(expect.l("issuedAt"), opened.issuedAt, name)
-                // The add it was bound to is this account's latest, and the one this grant names.
-                assertEquals(opened.grantId, opened.add.grantId, name)
-                assertEquals(me.s("userId"), opened.add.member, name)
-                assertEquals(opened.from, opened.add.actor, name)
-                assertEquals(replay.state?.latestAdd(me.s("userId")), opened.add, name)
-            } else {
-                val refused = assertIs<Checked.Refused<VaultGrantVerdict>>(result, "$name: ${c.s("why")}")
-                assertEquals(expected, refused.verdict.code, "$name: ${c.s("why")}")
-            }
+            val refused = assertIs<Checked.Refused<VaultGrantVerdict>>(result, "$name: ${c.s("why")}")
+            assertEquals("old_seal", refused.verdict.code, "$name: the older form is never opened")
         }
     }
 }

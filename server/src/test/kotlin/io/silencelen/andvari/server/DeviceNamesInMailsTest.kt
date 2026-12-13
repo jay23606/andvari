@@ -355,7 +355,7 @@ class DeviceNamesInMailsTest {
             assertEquals(201, c.call(post, "/api/v1/device-links", """{"linkId":"$linkId","expiresAt":${clock.now() + 3_600_000}}""", me.token).status.value)
             val proof = b32()
             val claimName = Grammar.nameOf(claimText) ?: Grammar.nameOf("Qzxv")!!
-            val claim = """{"nPub":"${b32()}","name":"$claimName","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}"""
+            val claim = """{"nPub":"${b32()}","nKem":"${TestKit.nKem}","name":"$claimName","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}"""
             assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/claim", claim).status.value)
             assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/nonce", """{"nonceE":"${b32()}","proofHash":"${sha256Hex(proof)}"}""", me.token).status.value)
             assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/reveal", """{"nonceN":"${b32()}","proof":"$proof"}""").status.value)
@@ -539,7 +539,7 @@ class DeviceNamesInMailsTest {
         val linkId = id16()
         assertEquals(201, c.call(post, "/api/v1/device-links", """{"linkId":"$linkId","expiresAt":${clock.now() + 3_600_000}}""", me.token).status.value)
         val proof = b32()
-        val claim = """{"nPub":"${b32()}","name":"${Grammar.nameOf("Jordan's Pixel")!!}","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}"""
+        val claim = """{"nPub":"${b32()}","nKem":"${TestKit.nKem}","name":"${Grammar.nameOf("Jordan's Pixel")!!}","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}"""
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/claim", claim).status.value)
         // The stored claim becomes one that no request could have sent: a NUL inside the name.
         val unreadable = Bytes.toB64(("Jordan" + 0.toChar() + "Pixel").toByteArray(Charsets.UTF_8))

@@ -90,6 +90,12 @@ object TestKit {
             }
         }
 
+    /** A well-formed device-link `nKem`: unpadded base64url of a real ML-KEM-768 key from a fixed seed. */
+    val nKem: String by lazy {
+        val ek = io.silencelen.andvari.core.crypto.AccountKem.fromIdentitySeed(crypto, ByteArray(32) { (0x4b + it).toByte() }).let { it.privateKey.fill(0); it.publicKey }
+        Bytes.toB64(ek)
+    }
+
     /** An Ed25519 identity whose X25519 image is the account's `identityPub` (spec 01 §5). */
     class Identity(seed: ByteArray = crypto.randomBytes(32)) {
         private val kemSeed = seed.copyOf()
@@ -157,6 +163,23 @@ object TestKit {
             "\"recoveryFp\":\"$recoveryFp\",\"issuedAt\":$issuedAt}"
 
     val ZERO64 = "0".repeat(64)
+
+    /**
+     * The honest acceptance of the operator role (spec 01 section 5.8, purpose 0x0D) by the account [userId] with
+     * [identity], for the handover card at ([seq], [prev]), good for a day from the server's clock: base64url of the frame,
+     * as `PUT /instance/card` takes it beside the card.
+     */
+    fun acceptance(s: Services, identity: Identity, userId: String, seq: Long, prev: String): String {
+        val now = s.clock.now()
+        val instanceId = s.db.read { s.instance.instanceId(it) }
+        return Bytes.toB64(
+            identity.frame(
+                0x0D,
+                "{\"v\":3,\"purpose\":\"operator-accept\",\"instanceId\":\"$instanceId\",\"seq\":$seq,\"prev\":\"$prev\"," +
+                    "\"operator\":\"$userId\",\"operatorSignKey\":\"${Bytes.toB64(identity.edPub)}\",\"issuedAt\":$now,\"expiresAt\":${now + 86_400_000L}}",
+            ),
+        )
+    }
 }
 
 /** One JSON request with the client header. */

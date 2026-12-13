@@ -888,6 +888,19 @@ class FakeScript internal constructor(private val app: FakeAppApi) {
         private set
 
     /**
+     * The held copies (vaults kept under Recently removed) the sign-out's check counts from now on, as the engine counts
+     * them ([io.silencelen.andvari.core.app.SignOutCheck.heldCopies]); null: this device cannot tell, as where the held
+     * store cannot be read. 0 until set.
+     */
+    fun heldCopiesAtSignOut(count: Int?) {
+        heldAtSignOut = count
+    }
+
+    /** [heldCopiesAtSignOut]'s count. */
+    internal var heldAtSignOut: Int? = 0
+        private set
+
+    /**
      * On a computer, "Keep me signed in" was turned off while the vault is open: the copy goes on in memory, and a stop
      * at a jump of the server's counter ([jumpStopsTheCopy]) ends with the copy at rest.
      */
@@ -1147,6 +1160,63 @@ class FakeScript internal constructor(private val app: FakeAppApi) {
         return vault
     }
 
+    /**
+     * [contact], a contact of the account whose keys this device can no longer confirm, shares a vault called [name]: it
+     * waits as [VaultLogState.LINK_AGAIN], with no contact to confirm and no name. No tap clears it: confirming the
+     * contact here leaves it waiting.
+     */
+    fun linkAgainContactSharesVault(contact: FakeContact, name: String): FakeVault? {
+        val session = app.session ?: return null
+        // The contact itself stands as link again here, as the engine's: no prompt names them, no tap makes them current.
+        contact.linkAgain = true
+        session.currentContacts -= contact.userId
+        val vault = FakeVault("vault-in-${app.serial++}", name)
+        vault.role = RoleInVault.WRITER
+        vault.addMember(contact.label, RoleInVault.OWNER, contact)
+        vault.members += FakeMember(session.account.userId, "", RoleInVault.WRITER, null)
+        vault.log = VaultLogState.LINK_AGAIN
+        vault.sharedByServerName = null
+        vault.sharedByContact = contact
+        session.account.vaults += vault
+        app.publish()
+        return vault
+    }
+
+    /**
+     * [contact], a contact whose record names something this build can't check yet, shares a vault called [name]: it
+     * waits as [VaultLogState.NEEDS_NEWER], with no contact to confirm and no name. No tap clears it.
+     */
+    fun needsNewerContactSharesVault(contact: FakeContact, name: String): FakeVault? {
+        val session = app.session ?: return null
+        contact.needsNewer = true
+        session.currentContacts -= contact.userId
+        val vault = FakeVault("vault-in-${app.serial++}", name)
+        vault.role = RoleInVault.WRITER
+        vault.addMember(contact.label, RoleInVault.OWNER, contact)
+        vault.members += FakeMember(session.account.userId, "", RoleInVault.WRITER, null)
+        vault.log = VaultLogState.NEEDS_NEWER
+        vault.sharedByServerName = null
+        vault.sharedByContact = contact
+        session.account.vaults += vault
+        app.publish()
+        return vault
+    }
+
+    /**
+     * A vault called [name] shared with this account in the older grant form: it shows as [VaultLogState.OLD_SEAL], with
+     * no name, and nothing in it is opened.
+     */
+    fun oldFormVaultShared(name: String): FakeVault? {
+        val session = app.session ?: return null
+        val vault = FakeVault("vault-in-${app.serial++}", name)
+        vault.role = RoleInVault.WRITER
+        vault.members += FakeMember(session.account.userId, "", RoleInVault.WRITER, null)
+        vault.log = VaultLogState.OLD_SEAL
+        session.account.vaults += vault
+        app.publish()
+        return vault
+    }
+
     /** Someone the account is not connected with, whom the server calls [serverName], shares a vault. */
     fun strangerSharesVault(serverName: String): FakeVault? {
         val session = app.session ?: return null
@@ -1263,8 +1333,8 @@ class FakeScript internal constructor(private val app: FakeAppApi) {
 
     /**
      * The server cancelled the request this device made, before its code was typed: the account's owner changed the
-     * password or the recovery setting, or the account was recovered. The code step answers REQUEST_CANCELLED, and the
-     * request is forgotten here.
+     * password or switched the recovery setting to private, the account was recovered, or whoever runs the server
+     * marked it as restored. The code step answers REQUEST_CANCELLED, and the request is forgotten here.
      */
     fun serverCancelsRequest(): Boolean {
         val request = app.helpRequest ?: return false

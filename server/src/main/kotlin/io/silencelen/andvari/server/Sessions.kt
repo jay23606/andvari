@@ -235,6 +235,7 @@ class Sessions(private val config: Config, private val policy: PolicyStore, priv
         val t = clock.now()
         c.exec("UPDATE sessions SET revokedAt=? WHERE deviceId=? AND revokedAt IS NULL", t, deviceId)
         c.exec("UPDATE devices SET revokedAt=COALESCE(revokedAt,?), deviceSecretHash=NULL WHERE deviceId=?", t, deviceId)
+        c.exec("DELETE FROM device_link_kems WHERE linkId IN (SELECT linkId FROM device_links WHERE deviceId=? OR approvedBy=?)", deviceId, deviceId)
         c.exec("DELETE FROM device_links WHERE deviceId=? OR approvedBy=?", deviceId, deviceId)
     }
 

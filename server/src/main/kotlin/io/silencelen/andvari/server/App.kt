@@ -105,6 +105,11 @@ class Services(
     val sessions = Sessions(config, policy, clock)
     val instance = InstanceStore(config, db, clock)
     val limiter = RateLimiter { clock.now() }
+    /**
+     * How many vault log frames this server has read out of `vault_log` (every frame text a query took into memory counts
+     * one), kept per server so that a test can show which requests read the log and how much of it.
+     */
+    val logFramesRead = java.util.concurrent.atomic.AtomicLong()
     /** The request metrics; a method token outside [METRIC_METHODS] is tagged `OTHER`. */
     val metrics = PrometheusMeterRegistry(PrometheusConfig.DEFAULT).also { r ->
         r.config().meterFilter(MeterFilter.replaceTagValues("method", { v -> if (v in METRIC_METHODS) v else "OTHER" }))

@@ -13,7 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.text.TextStyle
 import io.silencelen.andvari.core.model.wire.AdminPolicy
@@ -56,6 +55,17 @@ import io.silencelen.andvari.core.model.wire.AccountStatus
 import io.silencelen.andvari.core.model.wire.AccountSummary
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -202,6 +212,20 @@ private fun StepFrame(title: UiText, confirm: UiText, confirmEnabled: Boolean, o
     )
 }
 
+/**
+ * The rotation statement's field, two lines of text pasted from recovery-cli. A tab character in it has no use, so Tab
+ * and Shift+Tab move the focus on and back, as from a one-line field, instead of typing one.
+ */
+@Composable
+internal fun StatementField(statement: String, onChange: (String) -> Unit) {
+    val focus = LocalFocusManager.current
+    val tabMoves = Modifier.onPreviewKeyEvent { e ->
+        if (e.key != Key.Tab || e.isCtrlPressed || e.isAltPressed || e.isMetaPressed) false
+        else { if (e.type == KeyEventType.KeyDown) focus.moveFocus(if (e.isShiftPressed) FocusDirection.Previous else FocusDirection.Next); true }
+    }
+    Field(UiText.ph(Placeholder.OP_ROTATION_STATEMENT), statement, mono = true, lines = 2, maxLines = 2, modifier = tabMoves, onChange = onChange)
+}
+
 /** What a password step says above its field: what will be done, then to what, as it was when the action was chosen. */
 @Composable
 private fun StepIntro(step: OperatorModel.Step) {
@@ -294,13 +318,18 @@ private fun InputStepDialog(op: OperatorModel, s: AppSnapshot, c: OperatorConsol
         OperatorModel.Action.RECOVERY_SET -> {
             var fingerprint by remember(chosen) { mutableStateOf("") }
             var statement by remember(chosen) { mutableStateOf("") }
-            StepFrame(UiText.ph(Placeholder.OP_RECOVERY_SET, stepTarget(chosen)), next, fingerprint.isNotBlank() && !s.busy, cancel, { op.checkRecoverySet(chosen, fingerprint, statement) }) {
+            // From a card that names a key the shared code refuses a key without a statement: Next is not offered for it.
+            StepFrame(UiText.ph(Placeholder.OP_RECOVERY_SET, stepTarget(chosen)), next, fingerprint.isNotBlank() && recoveryKeySendable(c.pinnedRecoveryFp, statement) && !s.busy, cancel, { op.checkRecoverySet(chosen, fingerprint, statement) }) {
                 StepValues(chosen.values)
-                // Said whatever is typed, so nothing under the fields comes and goes while they are filled.
-                Quiet(UiText.ph(Placeholder.OP_ROTATION_UNSIGNED))
+                // Said whatever is typed, so nothing under the fields comes and goes while they are filled. While the card
+                // names a key it says what to do first, so it is in plain ink; with no key named it explains, quietly.
+                if (cardNamesRecoveryKey(c.pinnedRecoveryFp)) Say(UiText.ph(Placeholder.OP_ROTATION_UNSIGNED), Modifier.padding(vertical = 4.dp)) else Quiet(UiText.ph(Placeholder.OP_ROTATION_UNSIGNED))
                 Field(UiText.ph(Placeholder.OP_RECOVERY_FP), fingerprint, mono = true) { fingerprint = it }
-                Field(UiText.ph(Placeholder.OP_ROTATION_STATEMENT), statement, mono = true, lines = 2, maxLines = 2) { statement = it }
+                StatementField(statement) { statement = it }
                 said()
+                // The line's "stop offering it first", as the card's own action, just above the step's buttons, so Tab
+                // reaches it after the fields as it is read; offered by the card, not by what is typed.
+                if (cardNamesRecoveryKey(c.pinnedRecoveryFp)) Quieter(UiText.ph(Placeholder.OP_RECOVERY_REMOVE, stepTarget(chosen)), enabled = !s.busy) { op.chooseForServer(OperatorModel.Action.RECOVERY_REMOVE) }
             }
         }
         OperatorModel.Action.RECOVERY_REMOVE -> {
@@ -874,9 +903,9 @@ private fun AuditTypeChooser(types: List<String>, chosen: String?, enabled: Bool
     Box {
         Quieter(UiText.ph(Placeholder.OP_AUDIT_TYPE, chosen ?: UiText.ph(Placeholder.OP_AUDIT_ANY_TYPE).shown()), enabled = enabled) { open = true }
         DropdownMenu(open, onDismissRequest = { open = false }) {
-            DropdownMenuItem(text = { Say(Placeholder.OP_AUDIT_ANY_TYPE) }, onClick = { choose(null); open = false })
+            MarkedMenuItem(UiText.ph(Placeholder.OP_AUDIT_ANY_TYPE).shown(), onClick = { choose(null); open = false }) { Say(Placeholder.OP_AUDIT_ANY_TYPE) }
             // Each kind as served (an unknown one too), made one plain line as a row's kind is.
-            for (t in types) DropdownMenuItem(text = { Text(auditKindLine(t).shown(), fontFamily = FontFamily.Monospace) }, onClick = { choose(t); open = false })
+            for (t in types) MarkedMenuItem(auditKindLine(t).shown(), onClick = { choose(t); open = false }) { Text(auditKindLine(t).shown(), fontFamily = FontFamily.Monospace) }
         }
     }
 }
@@ -1092,6 +1121,60 @@ internal fun OperatorSaid(op: OperatorModel, area: OperatorModel.Area, key: Stri
 
 /** A server time as the console shows it: date and time, in this computer's zone. */
 internal fun opDate(ms: Long): String = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(ms))
+
+/** What becoming the operator account of the server on show means, said before the acceptance is made. */
+internal fun acceptanceBeforeLine(s: AppSnapshot): UiText =
+    UiText.ph(Placeholder.OP_ACCEPT_BEFORE, s.instance?.label?.name.orEmpty(), s.instance?.label?.origin.orEmpty())
+
+/** A made acceptance in words: the card it is for, and until when it is good (date and time in this computer's zone). */
+internal fun acceptanceMadeLine(m: io.silencelen.andvari.core.app.OperatorAcceptance.Made): UiText =
+    UiText.ph(Placeholder.OP_ACCEPT_MADE, m.cardSeq.toString(), opDate(m.expiresAt))
+
+/**
+ * The incoming side of a hand-over, beside the operator console, for an account open here that is not the operator
+ * ([OperatorModel.acceptanceAvailable]): what becoming the operator account means and what the server checks first, then
+ * "Make my acceptance", which runs the shared accept step through [OperatorModel.makeAcceptance] with the count of
+ * shared vaults this account owns. A made acceptance is shown as text to copy, with the card it is for and its end in
+ * words, with "Copy acceptance" as the main press and "Make my acceptance" under it in the second style, so a fresh one
+ * can be made at any time. Nothing is made on any other answer: the app's own line for what the card check found is
+ * said with it, unless the server's card at the head of the page says it already. A change of the server's kind is
+ * asked there, once on the page, and the press here stays dimmed until it is answered
+ * ([OperatorModel.acceptanceMayBeMade]). Paragraphs stand 8 dp apart, and the main press 16 dp below them.
+ */
+@Composable
+internal fun OperatorAcceptSection(model: TrustModel, s: AppSnapshot) {
+    val op = model.operator
+    val acceptance by op.acceptance.collectAsState()
+    val clipboard = LocalClipboardManager.current
+    val mayMake = op.acceptanceMayBeMade(s)
+    SectionTitle(Placeholder.OP_ACCEPT_TITLE)
+    Say(acceptanceBeforeLine(s))
+    Gap(8)
+    Say(UiText.ph(Placeholder.OP_ACCEPT_RECOVERY_FIRST))
+    when (val a = acceptance) {
+        is io.silencelen.andvari.core.app.OperatorAcceptance.Made -> {
+            Gap(8)
+            Say(acceptanceMadeLine(a))
+            Gap(8)
+            Text(a.text, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
+            Gap(16)
+            Main(UiText.ph(Placeholder.OP_ACCEPT_COPY), enabled = true, busy = false) { clipboard.setText(AnnotatedString(a.text)) }
+            Second(UiText.ph(Placeholder.OP_ACCEPT_MAKE), enabled = mayMake) { op.makeAcceptance() }
+        }
+        is io.silencelen.andvari.core.app.OperatorAcceptance.NotMade -> {
+            for (line in op.acceptanceRefusal(a, s)) {
+                Gap(8)
+                Say(line, Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+            }
+            Gap(16)
+            Main(UiText.ph(Placeholder.OP_ACCEPT_MAKE), enabled = mayMake, busy = s.busy) { op.makeAcceptance() }
+        }
+        null -> {
+            Gap(16)
+            Main(UiText.ph(Placeholder.OP_ACCEPT_MAKE), enabled = mayMake, busy = s.busy) { op.makeAcceptance() }
+        }
+    }
+}
 
 /** A count with its noun: [one] for exactly one, else [many] with the count (none takes [many] too). */
 internal fun opCount(n: Number, one: Placeholder, many: Placeholder): String =

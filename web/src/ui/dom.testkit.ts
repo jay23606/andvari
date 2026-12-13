@@ -74,6 +74,9 @@ export async function draw(el: ReactElement): Promise<Drawn> {
  */
 type InFlight = {
   n: number;
+  /** Counted jobs of this test that completed (answered or ended; a request that waits on another connection has not):
+   *  each completion restarts {@link settle}'s bound. */
+  done: number;
   test: number;
   wrapped: WeakSet<object>;
   queues: WeakMap<object, Map<string, (() => void)[]>>;
@@ -88,6 +91,7 @@ const IN_FLIGHT = Symbol.for("andvari.test.inFlight");
 const shared = globalThis as unknown as Record<symbol, InFlight | undefined>;
 const inFlight: InFlight = (shared[IN_FLIGHT] ??= {
   n: 0,
+  done: 0,
   test: 0,
   wrapped: new WeakSet(),
   queues: new WeakMap(),
@@ -111,15 +115,26 @@ function byName<T>(map: WeakMap<object, Map<string, Set<T>>>, store: object, nam
   return set;
 }
 
-function countUntil(done: (end: () => void) => void): void {
+/**
+ * Counts one job from now. [done] is handed `end`, called once the job has answered (a completion, which restarts
+ * {@link settle}'s bound), and `pause`, called when it stops to wait on something that is not its own work (no
+ * completion). Whichever comes first stops this count; a later call does nothing.
+ */
+function countUntil(done: (end: () => void, pause: () => void) => void): void {
   const test = inFlight.test;
   let ended = false;
   inFlight.n++;
-  done(() => {
+  const stop = (completed: boolean): void => {
     if (ended) return;
     ended = true;
-    if (inFlight.test === test) inFlight.n--;
-  });
+    if (inFlight.test !== test) return;
+    inFlight.n--;
+    if (completed) inFlight.done++;
+  };
+  done(
+    () => stop(true),
+    () => stop(false),
+  );
 }
 
 function watchCrypto(): void {
@@ -151,18 +166,24 @@ function inQueue(factory: object, name: string, req: EventTarget, opens: boolean
   const queue = names.get(name) ?? [];
   names.set(name, queue);
   let end = (): void => {};
+  let pause = (): void => {};
   let answered = false;
   const held = byName(inFlight.held, factory, name);
+  const count = (e: () => void, p: () => void): void => {
+    end = e;
+    pause = p;
+  };
   const resume = (): void => {
     held.delete(resume);
-    if (!answered) countUntil((e) => (end = e));
+    if (!answered) countUntil(count);
   };
   const start = (): void => {
-    countUntil((e) => (end = e));
+    countUntil(count);
     req.addEventListener("blocked", () => {
       // The store fires `blocked` a task after it found a connection open; one closed in between holds nothing up.
       if (answered || byName(inFlight.open, factory, name).size === 0) return;
-      end();
+      // It now waits on that connection, not on work of its own: not a completion.
+      pause();
       held.add(resume);
     });
   };
@@ -236,15 +257,24 @@ function watchIdb(): void {
 watchIdb();
 watchCrypto();
 
-/** How long {@link settle} and {@link drawnWhen} wait before they fail: a bound for a broken test, never a pace. */
+/** How long {@link settle} and {@link drawnWhen} wait before they fail: a bound for a broken test, never a pace. In
+ *  {@link settle} it is the longest stretch with no counted job completing. */
 export const SETTLE_BOUND_MS = 10_000;
+
+/** The longest {@link settle} waits in all after its first turns, however often counted jobs complete (a code that
+ *  recomputes every second never ends): under the suite's 30 s limit for one test, so a settle that never ends fails with
+ *  its own message, not at the cut-off. A bound for a broken test, never a pace. */
+export const SETTLE_TOTAL_MS = 25_000;
 
 /**
  * Lets awaited work (a count, a fake server's answer, a storage read, a seal) settle and React draw what it set: turns
  * of the event loop, at least [times] of them, and then on until {@link QUIET_TURNS} turns in a row ended with no IndexedDB
  * request and no `crypto.subtle` call in flight. Periodic work (a code that redraws every second) may start between the
- * turns; it only has to pause for that short run, not for [times] turns. Work that is still running
- * {@link SETTLE_BOUND_MS} after the [times] turns fails the test with a message.
+ * turns; it only has to pause for that short run, not for [times] turns. When {@link SETTLE_BOUND_MS} passes after the
+ * [times] turns with work still running and no counted job completed in it, the test fails with a message: work that is
+ * stuck fails, and a long run that keeps completing jobs (a run of seals on a loaded host) does not. Only completions of
+ * counted jobs restart the bound, never turns or timers. However often they complete, a settle still running
+ * {@link SETTLE_TOTAL_MS} after its first turns fails with its own message.
  */
 export async function settle(times = 3): Promise<void> {
   watchCrypto();
@@ -256,9 +286,16 @@ export async function settle(times = 3): Promise<void> {
     quiet = inFlight.n === 0 ? quiet + 1 : 0;
   }
   // A clock that only moves forward: a test may hold Date.now still or move it.
-  const end = performance.now() + SETTLE_BOUND_MS;
+  const began = performance.now();
+  let end = began + SETTLE_BOUND_MS;
+  let done = inFlight.done;
   while (quiet < QUIET_TURNS) {
+    if (inFlight.done !== done) {
+      done = inFlight.done;
+      end = performance.now() + SETTLE_BOUND_MS;
+    }
     if (performance.now() > end) throw new Error(`settle: storage or crypto work still running after ${SETTLE_BOUND_MS} ms (${inFlight.n} in flight)`);
+    if (performance.now() > began + SETTLE_TOTAL_MS) throw new Error(`settle: storage or crypto work still running after ${SETTLE_TOTAL_MS} ms in all, though some of it completes (${inFlight.n} in flight)`);
     await act(async () => new Promise((r) => setTimeout(r, 0)));
     quiet = inFlight.n === 0 ? quiet + 1 : 0;
   }

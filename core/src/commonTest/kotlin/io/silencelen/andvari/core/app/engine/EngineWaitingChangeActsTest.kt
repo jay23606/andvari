@@ -264,7 +264,8 @@ class EngineWaitingChangeActsTest {
     private suspend fun contact(a: EngineAppApi, server: VaultServer, userId: String, label: String, key: String = Bytes.toB64(crypto.randomBytes(32))): ContactRow {
         a.vault!!.store.update { doc ->
             doc.copy(contacts = doc.contacts + (userId to ContactRecord(userId, key, TrustGrammar.encodeName(label)!!, verifiedAt = server.instance.now, compared = true,
-                madeOn = "44444444-4444-4444-8444-444444444444")))
+                madeOn = "44444444-4444-4444-8444-444444444444",
+                kemKey = Bytes.toB64(io.silencelen.andvari.core.trust.GenesisFieldsRig.ekOfSeed(crypto, crypto.sha256(Bytes.fromB64(key)))), pqSig = ContactRecord.PQ_SIG_NONE)))
         }
         a.contacts.openContacts()
         val row = a.snapshot.account!!.contacts!!.contacts.single { it.userId == userId }
@@ -540,6 +541,33 @@ class EngineWaitingChangeActsTest {
         a.publish()
         val w = a.row().waiting
         assertTrue(w == null || w.names is PersonName.Unverified, "${w?.names}")
+        assertNotSentAgainAndSaidSo(front, a, server, vaultId, adds)
+    }
+
+    /**
+     * As above, for a contact whose record now names a signature key this build cannot check: the held addition is let go
+     * through the same contact-changed path, and the line shown is the one for an addition an earlier try may have stored.
+     */
+    @Test fun anAdditionWhoseContactNowNeedsANewerBuildIsNotSentAgain() = runBlocking<Unit> {
+        val front = Front()
+        val (server, a) = app(front)
+        open(a)
+        val vaultId = addErinWhoseAnswerIsLost(front, a, server, Bytes.toB64(crypto.randomBytes(32)))
+        val adds = addsOf(front, erin)
+        a.vault!!.store.update { doc -> doc.copy(contacts = doc.contacts + (erin to doc.contacts.getValue(erin).copy(pqSig = "ml-dsa-65"))) }
+        a.publish()
+        assertNotSentAgainAndSaidSo(front, a, server, vaultId, adds)
+    }
+
+    /** As above, for a contact whose record no longer holds an encryption key (one to connect with again). */
+    @Test fun anAdditionWhoseContactMustBeConnectedAgainIsNotSentAgain() = runBlocking<Unit> {
+        val front = Front()
+        val (server, a) = app(front)
+        open(a)
+        val vaultId = addErinWhoseAnswerIsLost(front, a, server, Bytes.toB64(crypto.randomBytes(32)))
+        val adds = addsOf(front, erin)
+        a.vault!!.store.update { doc -> doc.copy(contacts = doc.contacts + (erin to doc.contacts.getValue(erin).copy(kemKey = null))) }
+        a.publish()
         assertNotSentAgainAndSaidSo(front, a, server, vaultId, adds)
     }
 

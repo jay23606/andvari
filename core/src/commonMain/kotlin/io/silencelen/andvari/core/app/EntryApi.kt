@@ -1057,6 +1057,15 @@ enum class LinkDeviceEnd(val sentence: CopyKey?) {
      * [AppApi.retryAfterSeconds] (the line's {0}). Additive.
      */
     TOO_MANY(CopyKey.DEVICE_LINK_TOO_MANY),
+
+    /**
+     * The other device sealed the approval in the form before the hybrid seal, under a right MAC: its andvari is older.
+     * Nothing was linked and nothing was kept here; update andvari there and start again on that device. Additive.
+     */
+    OLD_SEAL(null),
+
+    /** The approval is in a form this build does not open, or in none: the two devices run different versions. Additive. */
+    NEEDS_NEWER_ANDVARI(null),
 }
 
 /**
@@ -1783,8 +1792,9 @@ enum class CodeResult(override val trouble: Trouble? = null, override val senten
     REQUEST_UNKNOWN(sentence = CopyKey.ASSIST_REQUEST_UNKNOWN),
 
     /**
-     * A request's code answered `409 request_state` (the server cancelled the request: the account's password or
-     * recovery setting changed, or the account was recovered, after it was made; or whoever runs the server ended it:
+     * A request's code answered `409 request_state` (the server cancelled the request: the account's password changed,
+     * its recovery setting was switched to private, or the account was recovered, after it was made; or whoever runs
+     * the server marked it as restored, which cancels open requests whether or not a restore happened:
      * [CopyKey.ASSIST_REQUEST_CANCELLED] is true of each). The request is forgotten on this
      * device and the journey is back at the first screen; a new request can be made. Additive.
      */

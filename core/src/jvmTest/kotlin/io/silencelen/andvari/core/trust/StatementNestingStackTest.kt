@@ -5,6 +5,8 @@ import io.silencelen.andvari.core.crypto.Ad
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Envelope
 import io.silencelen.andvari.core.crypto.Escrow
+import io.silencelen.andvari.core.crypto.HybridPurpose
+import io.silencelen.andvari.core.crypto.HybridSeal
 import io.silencelen.andvari.core.crypto.EscrowOpenException
 import io.silencelen.andvari.core.crypto.EscrowVerdict
 import io.silencelen.andvari.core.crypto.IdentityCheck
@@ -106,10 +108,11 @@ class StatementNestingStackTest {
     @Test
     fun theVerifiersThatOpenASealOrAnEnvelopeFirst_answerNonCanonical() {
         // A grant: anyone who knows the member's public key can seal one, in the form a grant has (spec 01 §6.7).
-        val grant = Sealed.seal(crypto, bob.box.publicKey, frameOf(TrustPurpose.VAULT_GRANT, brackets))
+        val bobKem = AccountKem.fromIdentitySeed(crypto, bob.seed)
+        val grant = HybridSeal.seal(crypto, HybridPurpose.GRANT, bob.box.publicKey, bobKem.publicKey, crypto.sha256(bobKem.publicKey), frameOf(TrustPurpose.VAULT_GRANT, brackets))
         assertEquals(
             VaultGrantVerdict.NON_CANONICAL,
-            onSmallStack { VaultGrant.open(crypto, Ids.BOB, bob.box.publicKey, bob.box.privateKey, Ids.VAULT, grant, null).verdictOrNull() },
+            onSmallStack { VaultGrant.open(crypto, Ids.BOB, bob.box.publicKey, bob.box.privateKey, bobKem.publicKey, bobKem.privateKey, Ids.VAULT, grant, null).verdictOrNull() },
         )
 
         // An assisted-recovery payload: the server holds the request key and can seal one.

@@ -321,6 +321,8 @@ internal class FakePeople(private val app: FakeAppApi) : ContactsApi, LinksApi {
 
     override suspend fun confirmOnThisDevice(contact: ContactRow): PlainResult = app.act { s ->
         val found = s.account.contacts.firstOrNull { it.userId == contact.userId } ?: return PlainResult.STALE
+        // A contact to link again is never made current by a tap, as the engine's book refuses it.
+        if (found.linkAgain || found.needsNewer) return PlainResult.FAILED
         // The person's own confirmation on this device (§6.9 (c)), whatever they answered about this contact before.
         s.currentContacts += found.userId
         notUsed(s) -= found.userId
@@ -332,7 +334,7 @@ internal class FakePeople(private val app: FakeAppApi) : ContactsApi, LinksApi {
         if (app.currentPrompts().none { it === prompt }) return PlainResult.STALE
         val listed = prompt.people.map { it.userId }.toSet()
         val ticked = userIds.filter { it in listed }.toSet()
-        s.currentContacts += ticked
+        s.currentContacts += ticked.filter { id -> s.account.contacts.none { it.userId == id && (it.linkAgain || it.needsNewer) } }
         // The unticked stay in the account, not used here, and no prompt asks about them again: the list was the question.
         notUsed(s) += listed - ticked
         s.peopleListDue = false
@@ -371,6 +373,16 @@ internal class FakePeople(private val app: FakeAppApi) : ContactsApi, LinksApi {
     override suspend fun openCompareForNewKey(prompt: AccountPrompt.KeyChanged): PlainResult = app.act { s ->
         if (app.currentPrompts().none { it === prompt }) return PlainResult.STALE
         s.comparing = prompt.userId
+        app.publish()
+        PlainResult.DONE
+    }
+
+    override suspend fun openCompareForIncoming(prompt: AccountPrompt.IncomingVault): PlainResult = app.act { s ->
+        if (app.currentPrompts().none { it === prompt }) return PlainResult.STALE
+        val v = s.account.vaults.firstOrNull { it.vaultId == prompt.vaultId && it.incomingFrom != null && it.incomingAddSeq == prompt.addSeq } ?: return PlainResult.STALE
+        val sender = v.members.firstOrNull { it.role == RoleInVault.OWNER }?.contact ?: return PlainResult.STALE
+        if (s.account.contacts.none { it.userId == sender.userId }) return PlainResult.STALE
+        s.comparing = sender.userId
         app.publish()
         PlainResult.DONE
     }

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { KdfParams as WireKdfParams } from "../api/types";
 import type { ClientPolicyV2 as ClientPolicy } from "../api/wire";
-import { concat, toB64, utf8 } from "../crypto/bytes";
+import { concat, ctEquals, toB64, utf8 } from "../crypto/bytes";
 import { DEFAULT_KDF_PARAMS, type KdfParams } from "../crypto/keys";
-import { randomBytes } from "../crypto/provider";
+import { randomBytes, sha256 } from "../crypto/provider";
 import {
   type AttachmentSection,
   type BackupAttachmentEntry,
@@ -31,7 +31,9 @@ import {
 } from "../export/plan";
 import type { Account } from "../vault/account";
 import type { VaultItem, VaultStore } from "../vault/store";
-import { BACKUP_FILES_NOT_ATTACHED, BACKUP_NOT_MADE_CHANGED, BACKUP_UNOPENED, BACKUP_UNOPENED_ONE, fill } from "./copy";
+import { BACKUP_FILES_NOT_ATTACHED, BACKUP_NOT_MADE_CHANGED, BACKUP_UNOPENED, BACKUP_UNOPENED_ONE, fill, VAULT_OPTION_SHARED } from "./copy";
+import { vaultLabel } from "./vaultlabel";
+import { ownerLine, ownerOf } from "./vaultowner";
 import { Field } from "./Field";
 import { answerLimitText } from "./errors";
 import { fmtDate, humanSize } from "./format";
@@ -82,6 +84,37 @@ export function backupKdfParams(policy: { kdfParams: WireKdfParams } | null): Kd
 
 /** An attachment file named on the panel, with the item it belongs to. */
 type NamedFile = { readonly itemId: string; readonly name: string };
+
+/** The done page's line for attached files left out over the size cap, [names] as the page lists them. */
+export function overCapLine(names: readonly string[]): string {
+  return `Skipped (over the ${humanSize(64 * 1024 * 1024)} attachment cap): ${names.join(", ")}.`;
+}
+
+/** A file's name between the curly double quotes the page's lines name files in. */
+const quotedName = (name: string): string => String.fromCharCode(0x201c) + name + String.fromCharCode(0x201d);
+
+/** The done page's line for attached files that are not in the backup, [names] as the page lists them. */
+function notAttachedLine(names: readonly string[]): string {
+  return fill(BACKUP_FILES_NOT_ATTACHED, names.map(quotedName).join(", "));
+}
+
+/**
+ * What the done page's polite region says, once, when the file is written: the saved line, then (in the page's order) the
+ * line for items this browser can't open, the over-cap line and the not-attached line, each where the page draws it. The
+ * page's own words.
+ */
+export function backupDoneAnnouncement(
+  mode: ExportMode,
+  done: { readonly filename: string; readonly overCap: readonly NamedFile[]; readonly notAttached: readonly NamedFile[]; readonly unopened?: number },
+): string {
+  if (mode !== "backup") return `Exported ${done.filename}.`;
+  const lines = [`Backup saved as ${done.filename}.`];
+  const unopened = done.unopened ?? 0;
+  if (unopened > 0) lines.push(unopened === 1 ? BACKUP_UNOPENED_ONE : fill(BACKUP_UNOPENED, String(unopened)));
+  if (done.overCap.length > 0) lines.push(overCapLine(done.overCap.map((f) => f.name)));
+  if (done.notAttached.length > 0) lines.push(notAttachedLine(done.notAttached.map((f) => f.name)));
+  return lines.join(" ");
+}
 
 /** How many times a backup is sealed at most, where what may be handed out changed while it was sealed. */
 const MAX_SEALS = 3;
@@ -137,6 +170,7 @@ export function ExportPanel({ mode, account, store, policy, onClose }: Props) {
   const vaultsKey = JSON.stringify(vaultsNow);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const allVaults = useMemo(() => vaultsNow, [vaultsKey]);
+  const vaultById = useMemo(() => new Map(allVaults.map((v) => [v.vaultId, v] as const)), [allVaults]);
   // The panel lists the items closed; the file is written from items opened through the store's opening point at the
   // moment it is written (wholeItems below), and nothing opened is kept while the panel stays open.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -203,6 +237,9 @@ export function ExportPanel({ mode, account, store, policy, onClose }: Props) {
   const runBackup = async () => {
     setBusy(true);
     setErr("");
+    // Every file's plain bytes fetched for this run. Each seal is handed its own copy (the sealer zeroes what it seals),
+    // and these are zeroed once the run ends, however it ends.
+    const fetchedFiles: Uint8Array[] = [];
     try {
       keepAutoLockAlive();
       // 1. Fetch + section attachments one at a time (opt-in; §2.5). A fetch failure
@@ -211,6 +248,8 @@ export function ExportPanel({ mode, account, store, policy, onClose }: Props) {
       let fetchLimit: string | null = null;
       const sections: AttachmentSection[] = [];
       const manifest: BackupAttachmentEntry[] = [];
+      // The SHA-256 of each file as fetched, beside its manifest entry: the check compares every written part with it.
+      const fetchedDigests: Uint8Array[] = [];
       // The files over the cap, with their items.
       const overCap: NamedFile[] = withFiles ? attachmentPlan.overCapEntries.map((e) => ({ itemId: e.item.itemId, name: e.ref.name })) : [];
       // The files the plan left out as another vault's (named on an item the server binds them to no item of): never fetched.
@@ -237,6 +276,8 @@ export function ExportPanel({ mode, account, store, policy, onClose }: Props) {
             }
           }
           if (!data) continue;
+          fetchedFiles.push(data);
+          const digest = await sha256(data);
           const fileKey = randomBytes(32); // FRESH key for this file's own section
           manifest.push({
             section: manifest.length + 1,
@@ -247,7 +288,9 @@ export function ExportPanel({ mode, account, store, policy, onClose }: Props) {
             fileKey: toB64(fileKey),
           });
           const plain = data;
-          sections.push({ fileKey, plaintext: () => plain });
+          // A copy at each call: a second seal must never read the buffer the first one zeroed.
+          sections.push({ fileKey, plaintext: () => plain.slice() });
+          fetchedDigests.push(digest);
         }
       }
 
@@ -271,7 +314,7 @@ export function ExportPanel({ mode, account, store, policy, onClose }: Props) {
       let unopened = 0;
       for (let seal = 1; bytes === null; seal++) {
         const kept = new Set(now.items.map((it) => it.itemId));
-        const keptSections = manifest.map((m, i) => ({ m, s: sections[i]! })).filter((x) => kept.has(x.m.itemId));
+        const keptSections = manifest.map((m, i) => ({ m, s: sections[i]!, digest: fetchedDigests[i]! })).filter((x) => kept.has(x.m.itemId));
         named = {
           overCap: overCap.filter((f) => kept.has(f.itemId)),
           fetchFailed: fetchFailed.filter((f) => kept.has(f.itemId)),
@@ -312,7 +355,19 @@ export function ExportPanel({ mode, account, store, policy, onClose }: Props) {
         setProgress("Verifying…");
         keepAutoLockAlive();
         const opened = await openBackup(pw, sealed);
-        for (const entry of opened.payload.attachments) opened.readAttachment(entry).fill(0);
+        // Every file part must be the file as it was fetched, by its length and its SHA-256: a part that is not (zeros, a
+        // changed byte, one short or one more) fails the check, and no file is written and no seal follows.
+        if (opened.payload.attachments.length !== keptSections.length) throw new Error("the backup does not hold every file it was handed");
+        for (const [i, entry] of opened.payload.attachments.entries()) {
+          const want = keptSections[i]!;
+          const part = opened.readAttachment(entry);
+          try {
+            const same = entry.attachmentId === want.m.attachmentId && part.length === want.m.size && ctEquals(await sha256(part), want.digest);
+            if (!same) throw new Error("a file part of the backup is not the file that was fetched");
+          } finally {
+            part.fill(0);
+          }
+        }
         // The restore's own check of how the files are laid out: a file a restore would not take is never said saved.
         if (arrangementProblem(opened.payload, opened.attachmentSectionCount) !== null) throw new Error("the backup's files are not laid out as a restore takes them");
 
@@ -340,6 +395,7 @@ export function ExportPanel({ mode, account, store, policy, onClose }: Props) {
     } catch {
       setErr("Backup failed — no file was saved. Nothing about your vault changed; try again.");
     } finally {
+      for (const b of fetchedFiles) b.fill(0);
       setBusy(false);
       setProgress("");
     }
@@ -377,12 +433,14 @@ export function ExportPanel({ mode, account, store, policy, onClose }: Props) {
   };
 
   const title = mode === "backup" ? "Back up vault" : "Export for another password manager";
+  // Read from the result as it was written, so a later removal on the page never makes the region say it again.
+  const announced = done ? backupDoneAnnouncement(mode, done) : "";
 
   return (
     <div className="sheet">
       {/* BL-1: the export result replaces the whole form, so its "saved" info would mount
           already-populated (silent) — announce it from this persistent region instead. */}
-      <Announcer text={done ? (mode === "backup" ? `Backup saved as ${done.filename}.` : `Exported ${done.filename}.`) : ""} />
+      <Announcer text={announced} />
       <BackLink label="Back to vault" onClick={onClose} disabled={busy} />
       <h2 style={{ marginTop: 12 }}>{title}</h2>
       <div className="muted" style={{ marginBottom: 18 }}>
@@ -417,7 +475,7 @@ export function ExportPanel({ mode, account, store, policy, onClose }: Props) {
           )}
           {stillNamed(done.overCap).length > 0 && (
             <div className="msg info" style={{ display: "block" }}>
-              Skipped (over the {humanSize(64 * 1024 * 1024)} attachment cap): {stillNamed(done.overCap).join(", ")}.
+              {overCapLine(stillNamed(done.overCap))}
             </div>
           )}
           {stillNamed(done.fetchFailed).length > 0 && (
@@ -429,7 +487,7 @@ export function ExportPanel({ mode, account, store, policy, onClose }: Props) {
           )}
           {stillNamed(done.notAttached).length > 0 && (
             <div className="msg info" style={{ display: "block" }}>
-              {fill(BACKUP_FILES_NOT_ATTACHED, stillNamed(done.notAttached).map((n) => `“${n}”`).join(", "))}
+              {notAttachedLine(stillNamed(done.notAttached))}
             </div>
           )}
           <div className="actions">
@@ -453,11 +511,20 @@ export function ExportPanel({ mode, account, store, policy, onClose }: Props) {
             {preflight.map((v) => (
               <div className="attach-row" key={v.vaultId}>
                 {v.type === "personal" ? (
-                  <span className="attach-name">{v.name}</span>
+                  <span className="attach-name two-line export-vault">
+                    <span className="attach-title">{vaultLabel(vaultById.get(v.vaultId) ?? v, allVaults)}</span>
+                    <span className="attach-sub muted">{ownerLine(ownerOf(store, v))}</span>
+                  </span>
                 ) : (
                   <label className="check attach-name" style={{ margin: 0, alignItems: "center" }}>
                     <input type="checkbox" checked={!excluded.has(v.vaultId)} onChange={() => toggleVault(v.vaultId)} disabled={busy} />
-                    {v.name} <span className="muted">(shared)</span>
+                    {/* The marker first and the name cleaned and told apart from look-alikes, as in the vault pickers:
+                        a look-alike could otherwise leave the real vault out of the backup unseen. Its owner goes on the
+                        line under it, never cut short (the verified log and this browser's contacts only). */}
+                    <span className="attach-name two-line export-vault">
+                      <span className="attach-title"><span className="muted">{VAULT_OPTION_SHARED}</span> {vaultLabel(vaultById.get(v.vaultId) ?? v, allVaults)}</span>
+                      <span className="attach-sub muted">{ownerLine(ownerOf(store, v))}</span>
+                    </span>
                   </label>
                 )}
                 <span className="muted">{v.itemCount} {v.itemCount === 1 ? "item" : "items"}</span>

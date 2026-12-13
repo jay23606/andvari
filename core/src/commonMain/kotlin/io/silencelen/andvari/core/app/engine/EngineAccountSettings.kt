@@ -159,9 +159,13 @@ internal class EngineAccountSettings(private val app: EngineAppApi) {
     fun deletionScreen(): DeletionScreen? {
         if (!deletionOpen || !unlocked()) return null
         val email = app.accountEmail ?: app.keeper.established?.emailNorm ?: return null
+        // What the deletion removes from this device, counted now (and so again at the confirm, which needs this very screen).
+        val (unsent, held) = app.endCounts()
         val s = shown
-        if (s != null && s.email == email && s.plan === plan && s.retrying == retrying && s.outcomeUnknown == outcomeUnknown) return s
-        return DeletionScreen(email, plan, retrying, outcomeUnknown).also { shown = it }
+        if (s != null && s.email == email && s.plan === plan && s.retrying == retrying && s.outcomeUnknown == outcomeUnknown &&
+            s.unsentChanges == unsent && s.heldCopies == held
+        ) return s
+        return DeletionScreen(email, plan, retrying, outcomeUnknown, unsent, held).also { shown = it }
     }
 
     private fun deletion(): WireAccountDeletion? {
@@ -221,6 +225,9 @@ internal class EngineAccountSettings(private val app: EngineAppApi) {
     }
 
     suspend fun deleteAccount(screen: DeletionScreen, typedEmail: String, password: String, code: String?): DeletionResult {
+        // A run of the policy's wipe under way is waited for first: what it changes, and any write while it runs, is
+        // counted again below, once the lock is free (a count that changed hands a new screen, and this one is STALE).
+        if (app.policyWipe.lock.held) app.policyWipe.lock.idle()
         if (!unlocked() || deletionScreen() !== screen) return DeletionResult.STALE
         val d = deletion() ?: return DeletionResult.STALE
         val est = app.keeper.established ?: return DeletionResult.STALE

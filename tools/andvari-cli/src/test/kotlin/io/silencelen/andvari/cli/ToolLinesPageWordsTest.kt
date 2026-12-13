@@ -157,7 +157,7 @@ class ToolLinesPageWordsTest {
         TestServer().use { s -> LyingProxy(s).use { proxy ->
             val w = CliWorld(s)
             val me = w.account("me@example.org")
-            val saved = File(me, "secure-state.json")
+            val saved = File(me, SealedStateFile.SEALED_NAME)
             val before = saved.readBytes()
             noCard(proxy)
             val mark = proxy.seen.size

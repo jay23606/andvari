@@ -118,7 +118,9 @@ class LockNamesOnceTest {
         val own = pages.substringAfter("else -> Box(Modifier.fillMaxSize()) {")
         assertTrue(own.contains("AttentionArea(model, s, account, page, fork, go, saidInPlace = false)"))
         assertTrue(own.contains("Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 16.dp)) { SaidHere(model, s) }"))
-        assertTrue(own.indexOf("PageColumn {") < own.indexOf("SaidHere(model, s)"), "drawn over the page, after it")
+        val pageAt = own.indexOf("PageColumn(scroll) {")
+        assertTrue(pageAt >= 0, "the page column is found")
+        assertTrue(pageAt < own.indexOf("SaidHere(model, s)"), "drawn over the page, after it")
         // The vault page keeps it in its attention area, above the list, as the current app's vault window does.
         assertTrue(body(src("AccountScreens.kt"), "private fun AttentionArea(").contains("if (saidInPlace) SaidHere(model, s)"))
     }

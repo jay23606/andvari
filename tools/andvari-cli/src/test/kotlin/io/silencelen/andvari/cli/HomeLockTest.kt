@@ -27,12 +27,12 @@ class HomeLockTest {
     private val shortWait: (String) -> String? = { when (it) { "ANDVARI_PASSWORD" -> Steps.PASSWORD; HomeLock.WAIT_ENV -> "300"; else -> null } }
 
     private fun records(home: File): Map<String, String?> {
-        val h = CliHome(home)
+        val h = CliRun.home(home)
         return listOf("state" to h.deviceState(), "secure" to h.secureState()).flatMap { (n, st) -> st.keys()!!.map { "$n:$it" to st.get(it) } }.toMap()
     }
 
     private fun savedUserId(home: File, origin: String, email: String): String? =
-        CliHome(home).secureState().get("cli.session|$origin|$email")?.let { WireJson.json.parseToJsonElement(it).jsonObject["userId"]?.jsonPrimitive?.content }
+        CliRun.home(home).secureState().get("cli.session|$origin|$email")?.let { WireJson.json.parseToJsonElement(it).jsonObject["userId"]?.jsonPrimitive?.content }
 
     /**
      * A shell holds the earlier account's session (`sync`, stopped at the server's answer to its reopening) while another
@@ -128,6 +128,7 @@ class HomeLockTest {
             "--home", home.path, "--origin", origin, "sign-in", "--email", me)).redirectError(err).redirectOutput(ProcessBuilder.Redirect.DISCARD)
         pb.environment().remove("ANDVARI_PASSWORD")
         pb.environment().remove(HomeLock.WAIT_ENV)
+        pb.environment()[MachineKey.ENV] = CliRun.KEY_PLACE.path
         val holder = pb.start()
         try {
             Await.until("the other process waiting for its password", 60_000, { err.readText() }) { err.readText().takeIf { it.contains("Master password") } }
@@ -155,7 +156,7 @@ class HomeLockTest {
         val old = System.err
         System.setErr(PrintStream(err, true))
         val code = try {
-            Cli.runWith(listOf("--home", home.path, "--origin", origin) + args, PrintStream(out, true), { if (it == HomeLock.WAIT_ENV) wait else null },
+            Cli.runWith(listOf("--home", home.path, "--origin", origin) + args, PrintStream(out, true), CliRun.withKeyPlace { if (it == HomeLock.WAIT_ENV) wait else null },
                 { null }, System::currentTimeMillis, null)
         } finally {
             System.setErr(old)

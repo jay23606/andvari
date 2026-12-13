@@ -19,7 +19,7 @@ import kotlin.test.assertTrue
 class DeletionAtOneOfTwoServersTest {
     /** Both stores of [home], as `store:key` → value. */
     private fun records(home: File): Map<String, String?> {
-        val h = CliHome(home)
+        val h = CliRun.home(home)
         return listOf("state" to h.deviceState(), "secure" to h.secureState()).flatMap { (n, st) -> st.keys()!!.map { "$n:$it" to st.get(it) } }.toMap()
     }
 

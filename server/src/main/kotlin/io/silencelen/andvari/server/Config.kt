@@ -59,6 +59,8 @@ class Config(
     val quotaOwnedSharedVaults: Long = 50L,
     val quotaOpenLinks: Long = 20L,
     val vaultGraceDays: Int = 7,
+    /** `ANDVARI_VAULT_LOG_MAX_ENTRIES`: the most entries a shared vault's log holds (spec 03 section 10.2). */
+    vaultLogMaxEntries: Long = VAULT_LOG_MAX_ENTRIES,
     val janitorDryRun: Boolean = false,
     /** Production KDF floor (spec 01 §9); 0/0 = off, for fast-parameter tests. */
     val minKdfMemBytes: Long = 0,
@@ -96,6 +98,14 @@ class Config(
     }
 
     val isPublic: Boolean get() = instanceKind == InstanceKind.PUBLIC
+
+    /**
+     * The most entries a shared vault's log holds, the genesis included (spec 03 section 10.2): an append past it is
+     * `409 log_full`, but for the margin a `delete` or a `restore` still has and a `remove` or a `leave`, which always
+     * pass. Set once at the start; tests set a smaller one.
+     */
+    var vaultLogMaxEntries: Long = vaultLogMaxEntries
+        internal set
 
     /**
      * The keyed hash of a typed address that the server's records keep ([ServerCrypto.addressHash]), keyed from
@@ -160,6 +170,7 @@ class Config(
             throw ConfigError("ANDVARI_RECOVERY_FINGERPRINT is not the SHA-256 of ANDVARI_RECOVERY_PUBKEY")
         }
         if (quotaAccountBytes <= 0 || quotaItems <= 0 || quotaOwnedSharedVaults < 0 || quotaOpenLinks < 0) throw ConfigError("quota defaults must be positive")
+        if (vaultLogMaxEntries < 1) throw ConfigError("ANDVARI_VAULT_LOG_MAX_ENTRIES must be positive")
         // A hashing-cost floor the server cannot apply stops the start: the three limits are KdfLimits'.
         KdfLimits.problem("ANDVARI_MIN_KDF_OPS", minKdfOps, "passes")?.let { throw ConfigError(it) }
         KdfLimits.problem("ANDVARI_MIN_KDF_MEM", minKdfMemBytes, "bytes")?.let { throw ConfigError(it) }
@@ -180,6 +191,14 @@ class Config(
     internal val trustedProxyNets: List<CidrBlock> by lazy { trustedProxyCidrs.mapNotNull { CidrBlock.parse(it) } }
 
     companion object {
+        /**
+         * The default and the highest [vaultLogMaxEntries] (spec 03 section 10.2). With frames of at most 1,500 characters,
+         * a log stays at or under about 88 MB even in the worst case: the cap, the margin of deletes, one `restore` for
+         * each of those deletes and one more, and one `remove` or `leave` for every grant still live past the cap (at most
+         * one per add, so at most the cap), at about 1,700 bytes a row.
+         */
+        const val VAULT_LOG_MAX_ENTRIES: Long = 25_000L
+
         /** Every `ANDVARI_*` variable the server reads; anything else is an env problem (spec 03 §1.1). */
         val KNOWN_ENV: Set<String> = setOf(
             "ANDVARI_HOST", "ANDVARI_PORT", "ANDVARI_DB", "ANDVARI_BLOB_DIR", "ANDVARI_WEB_DIR", "ANDVARI_DOWNLOADS_DIR",
@@ -189,7 +208,7 @@ class Config(
             "ANDVARI_SIGNUP_BLOCKLIST", "ANDVARI_REQUIRE_AGE_CONFIRM", "ANDVARI_REGISTER_LINKS", "ANDVARI_TOTP_REQUIRED",
             "ANDVARI_OFFLINE_CACHE_ALLOWED", "ANDVARI_FORCE_HSTS", "ANDVARI_LOGIN_RATE_PER_MIN", "ANDVARI_PUSH_RATE_PER_MIN",
             "ANDVARI_ITEM_MAX_BYTES", "ANDVARI_QUOTA_ACCOUNT_BYTES", "ANDVARI_QUOTA_ITEMS", "ANDVARI_QUOTA_OWNED_SHARED_VAULTS",
-            "ANDVARI_QUOTA_OPEN_LINKS", "ANDVARI_VAULT_GRACE_DAYS", "ANDVARI_JANITOR_DRYRUN", "ANDVARI_MIN_KDF_MEM",
+            "ANDVARI_QUOTA_OPEN_LINKS", "ANDVARI_VAULT_GRACE_DAYS", "ANDVARI_VAULT_LOG_MAX_ENTRIES", "ANDVARI_JANITOR_DRYRUN", "ANDVARI_MIN_KDF_MEM",
             "ANDVARI_MIN_KDF_OPS", "ANDVARI_TRUSTED_IP_HEADERS", "ANDVARI_TRUSTED_PROXY_CIDRS", "ANDVARI_UPLOAD_MAX_CONCURRENT",
             "ANDVARI_REQUEST_READ_TIMEOUT_S", "ANDVARI_RESPONSE_WRITE_TIMEOUT_S", "ANDVARI_SMTP_HOST", "ANDVARI_SMTP_PORT",
             "ANDVARI_SMTP_USER", "ANDVARI_SMTP_PASS", "ANDVARI_SMTP_FROM", "ANDVARI_GRAPH_TENANT", "ANDVARI_GRAPH_CLIENT_ID",
@@ -211,6 +230,7 @@ class Config(
             "ANDVARI_QUOTA_OWNED_SHARED_VAULTS" to 0L..1_000_000L,
             "ANDVARI_QUOTA_OPEN_LINKS" to 0L..1_000_000L,
             "ANDVARI_VAULT_GRACE_DAYS" to 0L..3_650L,
+            "ANDVARI_VAULT_LOG_MAX_ENTRIES" to 430L..VAULT_LOG_MAX_ENTRIES,
             "ANDVARI_MIN_KDF_MEM" to KdfLimits.CONFIG_MEM_BYTES,
             "ANDVARI_MIN_KDF_OPS" to KdfLimits.CONFIG_OPS,
             "ANDVARI_UPLOAD_MAX_CONCURRENT" to 1L..1_024L,
@@ -378,6 +398,7 @@ class Config(
                 quotaOwnedSharedVaults = num(env, "ANDVARI_QUOTA_OWNED_SHARED_VAULTS", 50L),
                 quotaOpenLinks = num(env, "ANDVARI_QUOTA_OPEN_LINKS", 20L),
                 vaultGraceDays = num(env, "ANDVARI_VAULT_GRACE_DAYS", 7).toInt(),
+                vaultLogMaxEntries = num(env, "ANDVARI_VAULT_LOG_MAX_ENTRIES", VAULT_LOG_MAX_ENTRIES),
                 janitorDryRun = bool(env, "ANDVARI_JANITOR_DRYRUN", false),
                 minKdfMemBytes = floor(env, "ANDVARI_MIN_KDF_MEM", 67_108_864L, "bytes"),
                 minKdfOps = floor(env, "ANDVARI_MIN_KDF_OPS", 3L, "passes"),

@@ -27,6 +27,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -40,6 +41,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -74,7 +77,14 @@ internal fun LockScreen(model: TrustModel, s: AppSnapshot, locked: LockedScreen)
             model.runSaying({ unlock(locked, typed) }, { unlockWords(it, model.api.retryAfterSeconds()) }) { password = "" }
         }
     }
-    AuthColumn(verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+    // The line after five wrong answers is heard once for each time it comes up ([heardOnce]): not again when the
+    // session's end moves it onto the end's card, unless it held the focus as it moved, and never while the password
+    // field holds the focus with text typed.
+    var fieldFocused by remember { mutableStateOf(false) }
+    val heard = remember { HeardLines { fieldFocused && password.isNotEmpty() } }
+    val askWords = askNoticeLine(s.askNotice)?.shown()
+    SideEffect { if (askWords == null) heard.words = null }
+    CompositionLocalProvider(LocalHeardLines provides heard) { AuthColumn(verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
         Sigil()
         // Who is locked and on which server (§4.4), named once: one quiet line in the place and the tone of the current
         // app's address line under the head, the origin whole and monospaced in it; the field's label says what to type.
@@ -88,8 +98,8 @@ internal fun LockScreen(model: TrustModel, s: AppSnapshot, locked: LockedScreen)
         val ownLines = lockOwnLinesStand(locked)
         if (ownLines) locked.keysAtServerLine?.let { Say(it) }
         // The ask before a secret locked the vault after its fifth wrong answer: why, until the next full unlock.
-        // Centred, like the card's other lines.
-        if (ownLines) askNoticeLine(s.askNotice)?.let { Say(it, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center)) }
+        // Centred, like the card's other lines. It comes up as the lock screen opens, so it is heard once ([heardOnce]).
+        if (ownLines) askNoticeLine(s.askNotice)?.let { Say(it, Modifier.fillMaxWidth().heardOnce(it), style = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center)) }
         // The server ended this session (design §4.4): the password still opens the copy here, read-only, except under a
         // policy that keeps the keys at the server, where nothing opens until the person signs in again; the shared code's
         // line for that end says so ([serverEndText]).
@@ -118,7 +128,12 @@ internal fun LockScreen(model: TrustModel, s: AppSnapshot, locked: LockedScreen)
             else -> {}
         }
         Gap()
-        SecretField(UiText.ph(Placeholder.PASSWORD_FIELD), password, onEnter = { submit() }) { password = it }
+        // The desktop toolkit has no polite announcement, so the wrong password's line is read when focus is on the
+        // field: while the line stands it is the field's own description, and the focus stays in the field.
+        model.said.collectAsState().value
+        Box(Modifier.fillMaxWidth().onFocusChanged { fieldFocused = it.hasFocus }) {
+            SecretField(UiText.ph(Placeholder.PASSWORD_FIELD), password, onEnter = { submit() }, description = lockWrongPasswordLine(model, s)) { password = it }
+        }
         Main(UiText.ph(Placeholder.UNLOCK_BUTTON), enabled = password.isNotEmpty() && !s.busy, busy = s.busy) { submit() }
         // "Unlocking" and what the unlock answered, in a slot of a fixed height: Sign out under it does not move.
         FixedSlot(UNLOCK_SAID_SLOT) {
@@ -130,7 +145,7 @@ internal fun LockScreen(model: TrustModel, s: AppSnapshot, locked: LockedScreen)
         Gap()
         // Under a fork Sign out is not offered (design point 7): the card's "Forget this server" is the way on.
         if (instance?.card !is InstanceCardState.Stopped) SignOutButton(model, s)
-    }
+    } }
 }
 
 /**
@@ -142,6 +157,10 @@ internal fun unlockWords(r: VaultUnlockResult, retryAfterSeconds: Int): UiText? 
         VaultUnlockResult.WRONG_PASSWORD -> UiText.ph(Placeholder.UNLOCK_WRONG_PASSWORD)
         else -> UiText.forResult(r, retryAfterSeconds)
     }
+
+/** The wrong master password's line, the very one [SaidHere] draws under Unlock, while it stands there; else null. */
+internal fun lockWrongPasswordLine(model: TrustModel, s: AppSnapshot): UiText? =
+    saidDrawn(model, s)?.takeIf { it.result == VaultUnlockResult.WRONG_PASSWORD }?.text
 
 /**
  * The server ended this session ([LockedScreen.signedOutByServer], [AccountSnapshot.signedOutByServer]; design §4.4):
@@ -159,7 +178,7 @@ internal fun SignedOutByServerCard(model: TrustModel, s: AppSnapshot, offerSignO
         // On the lock card, someone tried the master password five times: a security notice is never hidden behind the
         // session's end, so it stands directly under the end's line, aligned like it, in the plain colour.
         if (!offerSignOut) askNoticeLine(s.askNotice)?.let {
-            Say(it, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyMedium.copy(textAlign = align), color = MaterialTheme.colorScheme.onSurface)
+            Say(it, Modifier.fillMaxWidth().heardOnce(it), style = MaterialTheme.typography.bodyMedium.copy(textAlign = align), color = MaterialTheme.colorScheme.onSurface)
         }
         // On the lock screen "Sign in again" stands under Unlock, the second press ([LockScreen]).
         if (offerSignOut) Second(UiText.ph(Placeholder.SIGN_IN_AGAIN), enabled = !s.busy) { model.signInAgain() }
@@ -307,7 +326,14 @@ private fun SignedInPages(model: TrustModel, s: AppSnapshot, account: AccountSna
             else -> Box(Modifier.fillMaxSize()) {
                 model.said.collectAsState().value
                 val answered = model.saidOn(s) != null
-                PageColumn {
+                // A press of "Make my acceptance" on Settings that found a change of the server's kind: the page goes
+                // back to its head, where the server's card asks about it (the step to take next). Each answer is its
+                // own object, so each such press does it once, and the person may scroll away again.
+                val scroll = rememberScrollState()
+                val acceptance by model.operator.acceptance.collectAsState()
+                val toTheQuestion = page == SignedInPage.SETTINGS && model.operator.acceptanceWaitsOnTheQuestion(acceptance, s)
+                LaunchedEffect(acceptance, toTheQuestion) { if (toTheQuestion) scroll.animateScrollTo(0) }
+                PageColumn(scroll) {
                     PageHeader(UiText.ph(pageTitle(page))) { go(SignedInPage.VAULT) }
                     AttentionArea(model, s, account, page, fork, go, saidInPlace = false)
                     when (page) {
@@ -469,7 +495,8 @@ internal val BAR_ICON = 44.dp
 
 @Composable
 private fun BarIcon(icon: ImageVector, label: Placeholder, enabled: Boolean = true, onClick: () -> Unit) {
-    IconButton(onClick = guarded(onClick = onClick), enabled = enabled, modifier = Modifier.size(BAR_ICON)) {
+    val (source, mark) = focusMark(UiText.ph(label).shown(), androidx.compose.foundation.shape.CircleShape)
+    IconButton(onClick = guarded(onClick = onClick), enabled = enabled, modifier = Modifier.size(BAR_ICON).then(mark), interactionSource = source) {
         Icon(icon, UiText.ph(label).shown())
     }
 }
@@ -490,6 +517,8 @@ private fun AccountSettingsPage(model: TrustModel, s: AppSnapshot, account: Acco
     SettingsSections(model, s, account)
     BackupSection(model)
     s.instance?.let { SectionCard { ServerSection(model, s, it) } }
+    // The incoming side of a hand-over, for an account that is not the server's operator (the operator has the console).
+    if (s.instance != null && model.operator.acceptanceAvailable(s)) SectionCard { OperatorAcceptSection(model, s) }
     OldDataSettingsLine(model, s)
     Gap()
     Second(UiText.ph(Placeholder.LOCK), enabled = !s.busy) { model.lockNow() }
@@ -541,6 +570,9 @@ internal fun PinnedCard0Hash(details: InstanceDetails) {
     // In groups of four, wrapped, as the operator key above it: the whole of it is read and compared.
     Text(details.pinnedCard0Hash.chunked(4).joinToString(" "), style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
 }
+
+/** The line under a shared vault's prompt whose sender's codes were not compared on this account; null for a compared sender. */
+internal fun incomingUncomparedLine(p: AccountPrompt.IncomingVault): UiText? = p.uncomparedLine?.let { UiText.of(it) }
 
 /** One line per prompt, from the API's copy where the design gives it (the answers come with the account slices). */
 internal fun promptLine(p: AccountPrompt): UiText = when (p) {

@@ -52,7 +52,7 @@ class SessionHandoverTest {
         TestServer().use { s ->
             val w = CliWorld(s)
             val me = w.account("me@example.org")
-            val secure = CliHome(me).secureState()
+            val secure = CliRun.home(me).secureState()
             val key = "cli.session|${s.origin}|me@example.org"
             val kept = secure.get(key)!!
             // What the device kept no longer makes a session (here, a way of signing in the tool does not know).

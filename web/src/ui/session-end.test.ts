@@ -20,7 +20,7 @@ import {
   unsentChangeCount,
   wipeLocalAccountState,
 } from "./session";
-import { fill, UNSENT_LOST_MANY, UNSENT_UNKNOWN } from "./copy";
+import { fill, FORGET_HELD_ASK, UNSENT_LOST_MANY, UNSENT_UNKNOWN } from "./copy";
 import { SIGN_OUT_QUESTION, signOutQuestion } from "./SignOutLink";
 import { forgetServerAsk } from "./Welcome";
 import { endedByServer, endSessionByServer, keptChangesLine } from "./sessionend";
@@ -127,7 +127,7 @@ describe("design §4.4: a session the server ends, with the offline copy on", ()
     expect(await signOutQuestion(UID)).toBe(`${SIGN_OUT_QUESTION} ${fill(UNSENT_LOST_MANY, "3")}`);
     // "Forget this server" over a copy it cannot count is armed too, saying so; with nothing waiting it forgets at once.
     expect(await forgetServerAsk(UID, async () => { throw new Error("idb closed"); })).toEqual({ text: UNSENT_UNKNOWN, unsent: null });
-    expect(await forgetServerAsk(UID, async () => 0)).toBeNull();
+    expect(await forgetServerAsk(UID, async () => 0)).toEqual({ text: FORGET_HELD_ASK, unsent: 0, held: true });
     expect(await forgetServerAsk(null)).toBeNull();
     // A browser without a copy of the account has nothing waiting.
     expect(await unsentChangeCount("someone-else")).toBe(0);
@@ -242,22 +242,29 @@ describe("design §4.4: only the person's own acts delete the copy", () => {
       read(f)
         .split("\n")
         .forEach((l) => {
-          if (/wipeVaultCache\(/.test(l) && !/^\s*(\/\/|\*)/.test(l) && !/function wipeVaultCache/.test(l)) callers.push(`${f}: ${l.trim()}`);
+          // An owed wipe is made through finishOwedWipe (as it was asked: a copy-only one leaves the held store), so its
+          // callers are listed too.
+          if (/wipeVaultCache\(|finishOwedWipe\(/.test(l) && !/^\s*(\/\/|\*)/.test(l) && !/function (wipeVaultCache|finishOwedWipe)\(/.test(l)) callers.push(`${f}: ${l.trim()}`);
         });
     }
     expect(callers).toEqual([
-      "./App.tsx: if (uid) void wipeVaultCache(uid);", // signOut: the Sign-out link, or a server end without the offline copy
+      // signOut: a server end without the offline copy, or this browser's own end: the held store stays
+      "./App.tsx: if (uid && !own) void wipeVaultCache(uid, { keepHeld: true });",
+      "./App.tsx: else if (uid) void wipeVaultCache(uid);", // signOut: the Sign-out link
       "./Welcome.tsx: await wipeVaultCache(held.session.userId).catch(() => {});", // Forget this server (forgetHeldSession)
-      "./Settings.tsx: await wipeVaultCache(userId);", // Settings: remove the offline copy
-      // Only a wipe one of these acts already asked for, whose tab closed while it waited (the mark names the copy):
-      "./session.ts: await Promise.all(owedWipes().map((u) => wipeVaultCache(u).catch(() => {})));", // finishOwedWipes, at a start
+      // Settings: remove the offline copy now, the account's own act like the turn-off: the held store stays
+      "./Settings.tsx: const end = await wipeVaultCache(userId, { keepHeld: true, ownTurnOff: true });",
+      // Only a wipe one of these acts already asked for, whose tab closed while it waited (the mark names the copy), made
+      // as it was asked: a copy-only one (the account's own turn-off) leaves the held store:
+      "./session.ts: await wipeVaultCache(userId, { keepHeld: owedWipeKeepsHeld(userId) }).catch(() => {});", // finishOwedWipe
+      "./session.ts: await Promise.all(owedWipes().map((u) => finishOwedWipe(u)));", // finishOwedWipes, at a start
       "./session.ts: await wipeVaultCache(userId);", // wipeLocalAccountState: account deletion
       // removeStoppedCopy: the first screen's "Remove the copy" of a stopped account's copy, its second click
-      "./session.ts: await wipeVaultCache(userId).catch(() => {});",
+      "./session.ts: const end = await wipeVaultCache(userId, { keepHeld: held === undefined }).catch(() => {});",
       "./session.ts: await wipeVaultCache(userId);", // Forget the earlier account on this device: the second confirmation's click
-      "./session.ts: await wipeVaultCache(userId);", // setOfflineCopyEnabled(false)
-      "./session.ts: await wipeVaultCache(userId);", // applyOrgOfflineCachePolicy(false), after its one attempt to send
-      "./opensession.ts: if (wipeIsOwed(userId)) await wipeVaultCache(userId);", // before the copy is opened again
+      "./session.ts: await wipeVaultCache(userId, { keepHeld: true });", // setOfflineCopyEnabled(false): the held store stays
+      "./session.ts: await wipeVaultCache(userId, { keepHeld: true });", // applyOrgOfflineCachePolicy(false) with no server to name: the held store stays
+      "./opensession.ts: if (wipeIsOwed(userId)) await finishOwedWipe(userId);", // before the copy is opened again
     ]);
     const end = read("./sessionend.ts");
     expect(end).not.toMatch(/wipe|clearSession\(/);

@@ -464,7 +464,7 @@ async function renderSaveVault(): Promise<void> {
       }
       await renderSaveVault();
     })();
-  });
+  }, r.listed ?? []);
   section.hidden = false;
 }
 

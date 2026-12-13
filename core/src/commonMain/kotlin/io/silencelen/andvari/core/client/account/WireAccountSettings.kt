@@ -156,8 +156,12 @@ class WireAccountSettings(
     /**
      * `PUT /recovery/self-setup`† with a fresh recovery secret: the old kit stops working when the server answers.
      * The new kit goes through the capture gate ([io.silencelen.andvari.core.client.onboard.Onboarding.confirmKit]).
+     *
+     * [beforeSend] is given the new kit ([io.silencelen.andvari.core.client.onboard.KitBeforeSend]: the groups, code and
+     * account ID of the kit the answer makes) once the password is proved here and just before the request is sent, so a
+     * device can keep it even when the answer never comes. A [beforeSend] that throws sends nothing.
      */
-    suspend fun rotateKit(password: CharArray): Reauthed<RevealedKit> {
+    suspend fun rotateKit(password: CharArray, beforeSend: (io.silencelen.andvari.core.client.onboard.KitBeforeSend) -> Unit = {}): Reauthed<RevealedKit> {
         // The piece first, under the account's guard; the re-authentication is a wait, after which a lock sends nothing.
         val piece = try {
             account.uvk.use { MemberRecovery.generate(crypto, account.userId, it) }
@@ -169,11 +173,16 @@ class WireAccountSettings(
             return reauthed(password) { current ->
                 account.guard.check()
                 val body = RecoverySelfSetupRequest(current, MemberRecoveryBlock(piece.recoveryWrappedUvk, piece.recoveryAuthKey))
+                // The kit's code is made before the request (it needs nothing of the answer): a kit that cannot be made sends
+                // nothing, and the hook gets exactly the kit the answer makes the account's own.
+                val qr = RecoveryKit.composeQr(origin, card0Hash, emailNorm, piece.recoverySecret) ?: return@reauthed Reauthed.Refused("bad_kit")
+                val groups = RecoveryKit.groups(piece.recoverySecret)
+                val accountId = account.accountId(crypto)
+                beforeSend(io.silencelen.andvari.core.client.onboard.KitBeforeSend(groups, qr, accountId))
                 val r = client.call(WireRoute.RECOVERY_SELF_SETUP, bodyJson = WireJson.json.encodeToString(RecoverySelfSetupRequest.serializer(), body),
                     decode = { WireJson.json.decodeFromString(RecoverySelfSetupResponse.serializer(), it) })
                 if (r is WireResult.Ok && !TrustGrammar.isB64_32(r.value.pieceId)) return@reauthed Reauthed.Unknown
-                val qr = RecoveryKit.composeQr(origin, card0Hash, emailNorm, piece.recoverySecret) ?: return@reauthed Reauthed.Refused("bad_kit")
-                answer(r) { RevealedKit(RecoveryKit.groups(piece.recoverySecret), qr, (r as WireResult.Ok).value.pieceId, account.accountId(crypto), piece.recoverySecret.copyOf()) }
+                answer(r) { RevealedKit(groups, qr, (r as WireResult.Ok).value.pieceId, accountId, piece.recoverySecret.copyOf()) }
             }
         } finally {
             piece.recoverySecret.fill(0)

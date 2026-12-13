@@ -636,6 +636,10 @@ internal class EngineSharedVaults(private val app: EngineAppApi) : SharedVaultsA
     /** The name of the open invitation to [vaultId], as its prompt shows it; null where none is known now. */
     internal fun openInvitationName(vaultId: String): String? = (adoptions[vaultId] as? Adoption.AskAccept)?.vaultName
 
+    /** The user id of the sender of [prompt], while that very prompt stands; null otherwise. */
+    internal fun incomingSender(prompt: AccountPrompt.IncomingVault): String? =
+        if (incoming[prompt.vaultId] === prompt) (adoptions[prompt.vaultId] as? Adoption.AskAccept)?.owner else null
+
     // ---- a vault whose deletion is signed and waiting is closed for writing by the content (design §3.13) ----
 
     /**
@@ -832,13 +836,23 @@ internal class EngineSharedVaults(private val app: EngineAppApi) : SharedVaultsA
                 // The sender is the owner who signed the `add`; a contact of this account not current here is confirmed, not connected.
                 val sender = s?.owner
                 val contact = sender?.let { v.store.local().contacts[it] }
-                if (contact != null) {
+                // A contact whose keys this device can no longer confirm is connected again, never confirmed: no tap clears it.
+                val use = if (contact != null) v.contacts.list().firstOrNull { it.record.userId == sender }?.use else null
+                val linkAgain = use == io.silencelen.andvari.core.client.link.ContactUse.LINK_AGAIN
+                // A contact this build can't check yet: no tap clears it either, and it is never named.
+                val needsNewer = use == io.silencelen.andvari.core.client.link.ContactUse.NEEDS_NEWER
+                if (linkAgain) {
+                    log = VaultLogState.LINK_AGAIN
+                } else if (needsNewer) {
+                    log = VaultLogState.NEEDS_NEWER
+                } else if (contact != null) {
                     log = VaultLogState.CONFIRM_FIRST
                     senderToConfirm = app.contactsFlow.rowFor(sender)
                 } else {
                     log = VaultLogState.CONNECT_FIRST
                 }
-                sharedBy = PersonName.Unverified(adoption.serverName)
+                // A link-again sender is never named: a name beside keys this device can no longer confirm is no one's word.
+                sharedBy = PersonName.Unverified(if (linkAgain || needsNewer) null else adoption.serverName)
                 name = null
                 owner = null
             }
@@ -852,6 +866,11 @@ internal class EngineSharedVaults(private val app: EngineAppApi) : SharedVaultsA
                 }
                 AdoptionRefusal.WRAP_UNOPENABLE, AdoptionRefusal.NO_KEY -> {
                     if (st is VaultLogStatus.Verified) log = VaultLogState.KEY_MISSING
+                    name = null
+                }
+                // A grant in the older form is never opened: the vault is not taken, shows no name, and says so in its own line.
+                AdoptionRefusal.OLD_SEAL -> {
+                    if (st is VaultLogStatus.Verified) log = VaultLogState.OLD_SEAL
                     name = null
                 }
                 AdoptionRefusal.LOG_NOT_VERIFIED, AdoptionRefusal.NOT_A_MEMBER -> {}
@@ -1066,6 +1085,8 @@ internal class EngineSharedVaults(private val app: EngineAppApi) : SharedVaultsA
         FoundKind.PLACE_TAKEN -> CopyKey.WAITING_FOUND_PLACE_TAKEN
         FoundKind.REFUSED -> CopyKey.WAITING_FOUND_REFUSED
         FoundKind.CONTACT_CHANGED -> if (f.final) CopyKey.WAITING_FOUND_CONTACT_CHANGED_NOT_MADE else CopyKey.WAITING_FOUND_CONTACT_CHANGED
+        // An addition held in the older grant form, let go: its own pair, picked by [HeldFinding.final].
+        FoundKind.OLD_FORM -> if (f.final) CopyKey.WAITING_FOUND_OLD_FORM_NOT_MADE else CopyKey.WAITING_FOUND_OLD_FORM
         // Said by [noticeOf] itself.
         FoundKind.MADE, FoundKind.MADE_AFTER_ALL -> CopyKey.WAITING_FOUND_MADE_AFTER_ALL
     }
@@ -1197,8 +1218,9 @@ internal class EngineSharedVaults(private val app: EngineAppApi) : SharedVaultsA
                 incoming.remove(id)
                 continue
             }
-            val shown = incoming[id]?.takeIf { it.addSeq == a.addSeq && it.from == a.ownerLabel && it.vaultName == a.vaultName }
-            out += shown ?: AccountPrompt.IncomingVault(id, a.ownerLabel, a.vaultName, a.addSeq).also { incoming[id] = it }
+            // A change of the sender's compared state raises a new prompt: the one shown before answers nothing.
+            val shown = incoming[id]?.takeIf { it.addSeq == a.addSeq && it.from == a.ownerLabel && it.vaultName == a.vaultName && it.compared == a.compared }
+            out += shown ?: AccountPrompt.IncomingVault(id, a.ownerLabel, a.vaultName, a.addSeq, a.compared).also { incoming[id] = it }
         }
         return out
     }
@@ -1292,6 +1314,8 @@ internal class EngineSharedVaults(private val app: EngineAppApi) : SharedVaultsA
         is AppendOutcome.NotAllowed -> when (r.reason) {
             "not_compared" -> VaultActionResult.NEEDS_UNCOMPARED_WARNING
             "not_a_current_contact" -> VaultActionResult.NOT_A_CONTACT_HERE
+            StoredVaultLogs.LINK_AGAIN -> VaultActionResult.LINK_AGAIN
+            StoredVaultLogs.NEEDS_NEWER -> VaultActionResult.NEEDS_NEWER
             "not_authorized" -> VaultActionResult.NOT_OWNER
             // A change signed before is still waiting: nothing else is signed for the vault until it is settled, and this one
             // was neither signed nor sent. A step of a running move keeps the move's own answer (its stop says what waits).
@@ -1300,6 +1324,8 @@ internal class EngineSharedVaults(private val app: EngineAppApi) : SharedVaultsA
             // signed or sent. A step of a running move keeps the move's own answer here too (its stop says what waits).
             StoredVaultLogs.PLACE_OPEN -> if (runOf == null) VaultActionResult.SENT_PLACE_READ_FIRST else VaultActionResult.SENT_PENDING
             "origin_stopped" -> VaultActionResult.FAILED
+            // The addition's seal failed for a cause that is not the contact's keys: nothing was signed, sent or held.
+            StoredVaultLogs.SEAL_FAILED -> VaultActionResult.FAILED
             MOVE_DELETE_WAITING_REASON -> VaultActionResult.MOVE_DELETE_WAITING
             // The head the caller checked is not the head any more: nothing was signed; read again.
             StoredVaultLogs.LOG_MOVED_ON -> VaultActionResult.CHANGED_MEANWHILE
@@ -1448,6 +1474,10 @@ internal class EngineSharedVaults(private val app: EngineAppApi) : SharedVaultsA
         // Refused before the uncompared warning too: nothing is offered that would only be refused after it.
         if (moveDeleteWaiting(v, row.vaultId)) return VaultActionResult.MOVE_DELETE_WAITING
         val now = app.contactsFlow.rowFor(contact.userId) ?: return VaultActionResult.NOT_A_CONTACT_HERE
+        // A contact whose keys this device can no longer confirm is connected again, never confirmed: said first, as no tap clears it.
+        if (now.use == io.silencelen.andvari.core.client.link.ContactUse.LINK_AGAIN) return VaultActionResult.LINK_AGAIN
+        // A contact whose record names a key this build cannot check: andvari is updated first, as no tap clears it either.
+        if (now.use == io.silencelen.andvari.core.client.link.ContactUse.NEEDS_NEWER) return VaultActionResult.NEEDS_NEWER
         if (!now.currentHere) return VaultActionResult.NOT_A_CONTACT_HERE
         if (!now.compared) {
             // §6.7 step 8 (T-B2): nothing is shared until the person confirms exactly this share.
@@ -1603,6 +1633,7 @@ internal class EngineSharedVaults(private val app: EngineAppApi) : SharedVaultsA
         val v = vault() ?: return VaultActionResult.STALE
         if (incoming[prompt.vaultId] !== prompt) return VaultActionResult.STALE
         val ask = adoptions[prompt.vaultId] as? Adoption.AskAccept ?: return VaultActionResult.STALE
+        if (ask.compared != prompt.compared) return VaultActionResult.STALE
         removingCopy(v)?.let { return it }
         if (app.content.isNullOrStopped()) return stoppedAnswer(v)
         if (moveDeleteWaiting(v, prompt.vaultId)) return VaultActionResult.MOVE_DELETE_WAITING
@@ -2058,7 +2089,8 @@ internal class EngineSharedVaults(private val app: EngineAppApi) : SharedVaultsA
             }
             when (r) {
                 VaultActionResult.DONE -> run.added += m.userId
-                VaultActionResult.NEEDS_UNCOMPARED_WARNING, VaultActionResult.NOT_A_CONTACT_HERE -> notAdded += m
+                VaultActionResult.NEEDS_UNCOMPARED_WARNING, VaultActionResult.NOT_A_CONTACT_HERE, VaultActionResult.LINK_AGAIN,
+                VaultActionResult.NEEDS_NEWER -> notAdded += m
                 else -> return stop(MoveStage.ADD_MEMBERS, r)
             }
         }

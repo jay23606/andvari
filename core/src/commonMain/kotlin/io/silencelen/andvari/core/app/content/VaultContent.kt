@@ -415,11 +415,13 @@ interface VaultContent {
     fun closeExport()
 
     /**
-     * The CSV for the folder the person chose, once the tick ([acknowledged]) covers the formula cells the screen
-     * listed; a vault that changed meanwhile writes nothing and the screen comes back with the new list. Null when
-     * nothing is to be written (the screen says why). The bytes are plaintext: write them once, there, and zero them.
+     * The CSV for the folder the person chose, once the plain-text warning's tick ([plaintextAcknowledged],
+     * [io.silencelen.andvari.core.app.ExportCopy.CSV_PLAIN_TICK]) is given, with or without formula cells, and the
+     * formula tick ([acknowledged]) covers the formula cells the screen listed; a vault that changed meanwhile writes
+     * nothing and the screen comes back with the new list. Null when nothing is to be written (the screen says why). The
+     * bytes are plaintext: write them once, there, and zero them.
      */
-    fun csvFile(acknowledged: Boolean): ExportFile?
+    fun csvFile(acknowledged: Boolean, plaintextAcknowledged: Boolean): ExportFile?
 
     /**
      * The backup for the folder the person chose (spec 07 §2): made in memory under [passphrase] (typed twice the

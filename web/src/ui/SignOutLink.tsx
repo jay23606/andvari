@@ -2,7 +2,7 @@ import { useState } from "react";
 import { restoreStopped } from "../vault/restorestop";
 import { RESTORED_KEEP_SAVES, unsentLine } from "./copy";
 import { Announcer, Msg } from "./Msg";
-import { offlineCopyStamp, offlineCopyStopped, unsentChangeCount } from "./session";
+import { confirmAtCopyLock, heldCopiesKeptApart, offlineCopyStamp, offlineCopyStopped, unsentChangeCount } from "./session";
 
 /**
  * H135: the sign-out confirm, in the house's INLINE two-step idiom.
@@ -75,7 +75,14 @@ export async function signOutAsk(
 ): Promise<UnsentAsk | null> {
   if (!userId) return null; // no session to lose anything from
   const unsentProbe = probes?.unsent ?? unsentChangeCount;
-  const durableProbe = probes?.durable ?? (async (u: string) => (await offlineCopyStamp(u)) !== null);
+  // A copy here: the account's copy, or the held copies a server's rule kept apart from it (the sign-out deletes those too),
+  // the two read side by side, not one after the other.
+  const durableProbe =
+    probes?.durable ??
+    (async (u: string) => {
+      const [stamp, apart] = await Promise.all([offlineCopyStamp(u), heldCopiesKeptApart(u)]);
+      return stamp !== null || apart;
+    });
   const stoppedProbe = probes?.stopped ?? copyStoppedHere;
   let stopped = false;
   try {
@@ -117,17 +124,38 @@ export const SIGN_OUT_LABEL = "Sign out / use a different account";
 
 /**
  * A two-step act guarded by unsent changes: [probe] says what is at stake at each click (null: nothing), [act] runs on
- * the click that {@link unsentArmStep} lets through.
+ * the click that {@link unsentArmStep} lets through. With [atLock] (the act ends that account's copy), the click that
+ * lets it through reads [probe] again under the copy's lock (session.ts confirmAtCopyLock): a count that moved arms the
+ * confirm again with the new one and nothing is done; otherwise the copy is sealed until the act's wipe is made (a
+ * stopped copy, which nothing writes into, is not), so no change lands in it after the count the act was confirmed at.
  */
-export function useUnsentArm(probe: () => Promise<UnsentAsk | null>, act: () => void) {
+export function useUnsentArm(probe: () => Promise<UnsentAsk | null>, act: () => void, atLock?: { readonly userId: string; readonly keepHeld: boolean }) {
   const [armed, setArmed] = useState<UnsentAsk | null>(null);
   const [busy, setBusy] = useState(false);
   const click = async () => {
     setBusy(true);
     try {
-      const step = unsentArmStep(armed, await probe());
+      const now = await probe();
+      const step = unsentArmStep(armed, now);
       setArmed(step.armed);
-      if (step.act) act();
+      if (!step.act) return;
+      if (atLock !== undefined) {
+        let moved: UnsentAsk | null = null;
+        const go = await confirmAtCopyLock(atLock.userId, atLock.keepHeld, async () => {
+          const again = await probe();
+          const at = unsentArmStep(now, again);
+          if (!at.act) {
+            moved = at.armed;
+            return "ask_again";
+          }
+          return (again as { readonly stopped?: boolean } | null)?.stopped === true ? "go" : "seal";
+        });
+        if (!go) {
+          setArmed(moved);
+          return;
+        }
+      }
+      act();
     } finally {
       setBusy(false);
     }
@@ -141,7 +169,7 @@ export function useUnsentArm(probe: () => Promise<UnsentAsk | null>, act: () => 
  * `sendFirst`: how to try sending unsent changes first from this card.
  */
 export function SignOutLink({ userId, onSignOut, sendFirst }: { userId: string | null; onSignOut: () => void; sendFirst?: string }) {
-  const { armed, busy, click, cancel } = useUnsentArm(() => signOutAsk(userId, undefined, sendFirst), onSignOut);
+  const { armed, busy, click, cancel } = useUnsentArm(() => signOutAsk(userId, undefined, sendFirst), onSignOut, userId ? { userId, keepHeld: false } : undefined);
   const question = armed?.text ?? null;
 
   return (
@@ -151,7 +179,9 @@ export function SignOutLink({ userId, onSignOut, sendFirst }: { userId: string |
           polite region entering the tree already-populated never announces — so it rides this
           persistent Announcer, mounted empty from first paint. */}
       <Announcer text={question ?? ""} />
-      <button type="button" className="link" disabled={busy} onClick={() => void click()}>
+      {/* Signing out removes this browser's copy, so the armed press is in red words, as every press that gives
+          something up is. */}
+      <button type="button" className="link" style={question ? { color: "var(--danger)" } : undefined} disabled={busy} onClick={() => void click()}>
         {question ? SIGN_OUT_ARMED_LABEL : SIGN_OUT_LABEL}
       </button>
       {question && (

@@ -1133,7 +1133,7 @@ describe("VaultStore durable offline writes (S4, design §D.3)", () => {
     expect((await cache.pending()).map((m) => m.mutationId), "nothing new queued into the copy").toEqual(waiting);
 
     release();
-    expect(await run).toEqual({ server: "Family", unsent: 0, unsure: 0 });
+    expect(await run).toEqual({ server: "Family", unsent: 0, unsure: 0, held: 0, parked: 0 });
     // The copy is gone: the store runs without one, and a change is sent as on any browser without an offline copy.
     await store.save(null, { type: "note", name: "made after" });
     expect(api.pushes.flat()).toHaveLength(1);
@@ -1212,7 +1212,7 @@ describe("VaultStore durable offline writes (S4, design §D.3)", () => {
     await store.save(null, { type: "note", name: "made in the other tab" });
     expect(api.pushes.flat()).toHaveLength(1);
     release();
-    expect(await run).toEqual({ server: "Family", unsent: 0, unsure: 0 });
+    expect(await run).toEqual({ server: "Family", unsent: 0, unsure: 0, held: 0, parked: 0 });
   });
 });
 

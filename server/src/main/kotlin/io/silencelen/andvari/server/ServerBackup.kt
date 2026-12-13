@@ -240,6 +240,8 @@ object ServerBackup {
         private var hadNightly = false
 
         fun go() {
+            // Before anything is looked at or opened: a path that is not plain is refused (Db.isPlainPath).
+            Db.plainPathRefusal(path)?.let { stop(it) }
             at.enter(Step.SERVER)
             if (!at.seams.serverHolds) lookForTheServer()
             at.enter(Step.DATABASE)
@@ -266,7 +268,7 @@ object ServerBackup {
             // reading only, so neither this connection nor its close can write into the database, whatever state the
             // looks missed.
             val source = try {
-                DriverManager.getConnection("jdbc:sqlite:$path", SQLiteConfig().apply { setReadOnly(true) }.toProperties())
+                DriverManager.getConnection(Db.address(path), Db.byUri(SQLiteConfig().apply { setReadOnly(true) }))
             } catch (e: SQLException) {
                 stop(HostCli.databaseFailed(path, e))
             }
@@ -570,9 +572,9 @@ object ServerBackup {
 
         private fun check(unchanged: String) {
             if (Files.size(temporary) == 0L) failed("the snapshot $temporary is empty", unchanged)
-            val readOnly = SQLiteConfig().apply { setReadOnly(true) }.toProperties()
+            val readOnly = Db.byUri(SQLiteConfig().apply { setReadOnly(true) })
             val (answers, marker) = try {
-                DriverManager.getConnection("jdbc:sqlite:$temporary", readOnly).use { c ->
+                DriverManager.getConnection(Db.address(temporary.toString()), readOnly).use { c ->
                     val answers = c.queryAll("PRAGMA integrity_check") { it.getString(1) }
                     answers to (if (IntegrityCheck.passed(answers)) c.queryOne("SELECT value FROM meta WHERE key='baseline'") { it.getString(1) } else null)
                 }

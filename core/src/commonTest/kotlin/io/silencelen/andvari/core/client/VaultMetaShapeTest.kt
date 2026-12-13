@@ -33,9 +33,10 @@ class VaultMetaShapeTest {
     @Test
     fun aNonObjectMeta_isRefusedOnRead_andReplacedCleanlyOnRename() {
         val owner = enroll("owner@example.com")
-        val vaultId = owner.buildCreateSharedVault("Family").vaultId
-        val kp = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val vk = SharedGrant.open(crypto, kp.publicKey, kp.privateKey, vaultId, Bytes.fromB64(owner.wrapVkForMember(kp.publicKey, vaultId)))
+        val nv = owner.buildCreateSharedVault("Family")
+        val vaultId = nv.vaultId
+        // The VK as any key holder has it: here the owner's own wrap, opened under the owner's UVK.
+        val vk = Envelope.openB64(crypto, owner.uvkCopyForPlatformWrap(), nv.request.wrappedVk, Ad.vk(vaultId, owner.userId))
         for (junk in listOf("null", "\"abc\"", "[1,2,3]", "7", "true", "not json")) {
             val blob = Envelope.sealB64(crypto, vk, junk.encodeToByteArray(), Ad.vaultMeta(vaultId))
             assertFailsWith<MalformedVaultMetaException>(junk) { owner.decryptVaultMeta(vaultId, blob) }

@@ -186,6 +186,7 @@ internal fun deviceLinkEndLines(end: DeviceLinkHostEnd): List<UiText> = when (en
     DeviceLinkHostEnd.CODE_MISMATCH -> listOf(UiText.of(io.silencelen.andvari.core.app.CopyKey.DEVICE_LINK_CANCELLED), UiText.ph(Placeholder.DEVICE_LINK_DIGITS_DIFFERED))
     DeviceLinkHostEnd.EXPIRED -> listOf(UiText.ph(Placeholder.DEVICE_LINK_EXPIRED))
     DeviceLinkHostEnd.DID_NOT_CHECK_OUT -> listOf(UiText.ph(Placeholder.DEVICE_LINK_DID_NOT_CHECK_OUT))
+    DeviceLinkHostEnd.CLAIM_BEFORE_UPDATE -> listOf(UiText.Plain("Nothing was linked: the new device's request was made before an update to andvari, so it can't be used. Make sure the new device has the latest andvari, then start a new link from this device."))
 }
 
 /**

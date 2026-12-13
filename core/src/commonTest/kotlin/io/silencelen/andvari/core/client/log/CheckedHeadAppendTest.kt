@@ -148,7 +148,10 @@ class CheckedHeadAppendTest {
     private inner class Host(val server: Server, val user: Person, val contacts: Map<String, String>) : VaultLogHost {
         override fun grantRow(vaultId: String) = server.grants[vaultId to user.userId]
         override fun isCurrentContact(userId: String, identityPub: String) = contacts[userId] == identityPub
-        override fun currentContact(userId: String) = contacts[userId]?.let { it to true }
+        override fun currentContact(userId: String) = contacts[userId]?.let {
+            val ek = io.silencelen.andvari.core.crypto.AccountKem.fromIdentitySeed(crypto, crypto.sha256(Bytes.fromB64(it))).publicKey
+            io.silencelen.andvari.core.client.log.CurrentContact(it, true, ek, crypto.sha256(ek))
+        }
         override fun labelFor(userId: String, identityPub: String) = null
         override fun vaultName(vaultId: String, vk: ByteArray) = "Family"
         override fun sealMeta(vaultId: String, vk: ByteArray, name: String) = "meta"
@@ -168,6 +171,7 @@ class CheckedHeadAppendTest {
             alice.userId,
             GuardedKeyPair(KeyPairBytes(alice.sign.publicKey, alice.sign.privateKey.copyOf()), guard),
             GuardedKeyPair(KeyPairBytes(alice.box.publicKey, alice.box.privateKey.copyOf()), guard),
+            GuardedKeyPair(io.silencelen.andvari.core.crypto.AccountKem.fromIdentitySeed(crypto, ByteArray(32) { 3 }), guard),
             GuardedKey(alice.uvk.copyOf(), guard),
             server.client(alice.userId), spy, device, account, Host(server, alice, contacts), { now }, { null },
         )

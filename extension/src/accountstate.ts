@@ -1,5 +1,5 @@
 import { open } from "./crypto.ts";
-import { isHex64, isUuid } from "./statement.ts";
+import { isHex64, isUuid, nameText } from "./statement.ts";
 
 /**
  * What the extension reads of the UVK-sealed account state (design 2026-11-15-onboarding-trust §5.4, §12.2
@@ -27,11 +27,24 @@ export interface AcceptedRecord {
   readonly decision: "accept" | "decline";
 }
 
+/**
+ * What the extension reads of one `contacts` record (spec 02 §9): the identity key it was made for and the label, as
+ * text. Only a record that can stand as a contact is kept: a usable ML-KEM key, no signature place filled (a newer
+ * build's), a label that is a `name`. Used only to name the owner of a shared vault beside it, matched by the owner key
+ * the vault's verified log names; never to trust or open anything.
+ */
+export interface OwnerContact {
+  readonly identityPub: string;
+  readonly label: string;
+}
+
 /** The parts of a decoded document the extension uses. */
 export interface ExtAccountState {
   readonly seq: number;
   readonly vaults: Readonly<Record<string, VaultRecord>>;
   readonly accepted: Readonly<Record<string, AcceptedRecord>>;
+  /** The `contacts` records that can stand as a contact, by user id ({@link OwnerContact}); absent reads as none. */
+  readonly contacts?: Readonly<Record<string, OwnerContact>>;
   /** Records that failed their own shape and were dropped (the rest of the document is used). */
   readonly dropped: number;
 }
@@ -73,7 +86,28 @@ export function decodeAccountState(plaintext: string, userId: string): DecodeRes
       accepted[vaultId] = { owner: r.owner, addSeq: r.addSeq, at: r.at, decision: r.decision };
     } else dropped++;
   }
-  return { ok: true, state: { seq: doc.seq, vaults, accepted, dropped } };
+  return { ok: true, state: { seq: doc.seq, vaults, accepted, contacts: ownerContacts(doc.contacts), dropped } };
+}
+
+/**
+ * The `contacts` map's records that can stand as a contact ({@link OwnerContact}), by user id: the key and the record's
+ * own userId agree, an identity key is there (compared as written with the log's owner key), an ML-KEM key is there
+ * (none is "link again"), the signature place is absent or "none" (any other is a newer build's), and the label is a `name`. Anything else, or a map that is not one,
+ * is left out without a word: no contact names no owner, which then reads as someone the person is not connected with.
+ */
+function ownerContacts(raw: unknown): Record<string, OwnerContact> {
+  const out: Record<string, OwnerContact> = {};
+  if (!isObject(raw)) return out;
+  for (const [userId, r] of Object.entries(raw)) {
+    if (!isUuid(userId) || !isObject(r) || r.userId !== userId) continue;
+    if (typeof r.identityPub !== "string" || r.identityPub === "") continue;
+    if (typeof r.kemKey !== "string" || r.kemKey === "") continue;
+    if (r.pqSig !== undefined && r.pqSig !== "none") continue;
+    const label = typeof r.label === "string" ? nameText(r.label) : null;
+    if (label === null) continue;
+    out[userId] = { identityPub: r.identityPub, label };
+  }
+  return out;
 }
 
 /** Open the served `sealedState` under the UVK with the account's AD, then decode it. */
@@ -155,7 +189,7 @@ export function decodeStateMemory(raw: unknown): StateMemory | null {
  * opens at all) and the memory to keep. The memory's mark only rises; its vault records merge by §5.4.
  */
 export function applyServedState(memory: StateMemory | null, served: ExtAccountState | null): {
-  usable: { vaults: Record<string, VaultRecord>; accepted: Readonly<Record<string, AcceptedRecord>> } | null;
+  usable: { vaults: Record<string, VaultRecord>; accepted: Readonly<Record<string, AcceptedRecord>>; contacts: Readonly<Record<string, OwnerContact>> } | null;
   memory: StateMemory | null;
   rollback: boolean;
   genesisAnomalies: string[];
@@ -165,6 +199,6 @@ export function applyServedState(memory: StateMemory | null, served: ExtAccountS
   const merged = mergeVaults(memory?.vaults ?? {}, served?.vaults ?? {});
   const next: StateMemory | null =
     served === null && memory === null ? null : { highWater: Math.max(memory?.highWater ?? 0, served?.seq ?? 0), vaults: merged.vaults };
-  const usable = served === null || rollback ? null : { vaults: merged.vaults, accepted: served.accepted };
+  const usable = served === null || rollback ? null : { vaults: merged.vaults, accepted: served.accepted, contacts: served.contacts ?? {} };
   return { usable, memory: next, rollback, genesisAnomalies: merged.genesisAnomalies, forks: merged.forks };
 }

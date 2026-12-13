@@ -174,7 +174,10 @@ export function decodeBundle(bytes) {
     && hasExactly(b.card, ['seq', 'hash']) && isInt(b.card.seq) && isHex64(b.card.hash)
     && hasExactly(b.accountState, ['seq', 'hash']) && isInt(b.accountState.seq) && isHex64(b.accountState.hash)
     && Array.isArray(b.contacts) && b.contacts.length <= BUNDLE_MAX_ENTRIES
-    && b.contacts.every((c) => hasExactly(c, ['userId', 'keyHash', 'verifiedAt']) && isUuid(c.userId) && isHex64(c.keyHash) && isMs(c.verifiedAt))
+    // spec 03 §8.3: an entry holds exactly userId, keyHash and verifiedAt, or those and kemHash (hexLower SHA-256 of
+    // the contact's full ML-KEM key), which E writes for every contact it bundles.
+    && b.contacts.every((c) => (hasExactly(c, ['userId', 'keyHash', 'verifiedAt']) || (hasExactly(c, ['userId', 'keyHash', 'kemHash', 'verifiedAt']) && isHex64(c.kemHash)))
+      && isUuid(c.userId) && isHex64(c.keyHash) && isMs(c.verifiedAt))
     && Array.isArray(b.vaults) && b.vaults.length <= BUNDLE_MAX_ENTRIES
     && b.vaults.every((v) => hasExactly(v, ['vaultId', 'seq', 'hash']) && isUuid(v.vaultId) && isInt(v.seq) && isHex64(v.hash));
   return ok ? b : null;
@@ -252,10 +255,22 @@ export function openBundle({ inner, uvk, secret, sessionUserId, seed, kemKey, ge
 /** contacts[].keyHash: SHA-256 over the raw 32 key bytes. */
 export const keyHash = (identityPub) => hex(sha256(identityPub));
 
-/** The bundle confers currency, never contacts: only where the merged account state holds that userId with the same key hash. */
+/**
+ * The bundle confers currency, never contacts: only where the merged account state holds that userId with the same
+ * key hash AND its full ML-KEM key (kemKey) hashes to the entry's kemHash (spec 03 §8.3). Another ML-KEM key, a keyed
+ * record the entry names no kemHash for, or a record pinned before keys were bound (no kemKey) is link again: never
+ * current, never anchored.
+ */
 export function currentFromBundle(bundleContacts, stateContacts) {
   return bundleContacts
-    .filter((c) => Object.hasOwn(stateContacts, c.userId) && keyHash(mustUnb64u(stateContacts[c.userId].identityPub)) === c.keyHash)
+    .filter((c) => {
+      if (!Object.hasOwn(stateContacts, c.userId)) return false;
+      const s = stateContacts[c.userId];
+      if (keyHash(mustUnb64u(s.identityPub)) !== c.keyHash) return false;
+      if (!Object.hasOwn(s, 'kemKey') || !Object.hasOwn(c, 'kemHash')) return false;
+      const ek = unb64u(s.kemKey);
+      return ek !== null && hex(sha256(ek)) === c.kemHash;
+    })
     .map((c) => c.userId);
 }
 

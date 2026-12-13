@@ -5,7 +5,7 @@ import { initSodium } from "../crypto/sodium";
 import { SESSION_STORAGE_KEY, type Session } from "../ui/session";
 import { abandonSignIn, adoptSharedPair, beginSignIn, storageVerdict } from "../ui/tabsession";
 import { signIn } from "../vault/onboardflow";
-import { Browser } from "./browser";
+import { Browser, withJourneyRevokeWait } from "./browser";
 import { journeysUnavailable, TestInstance } from "./harness";
 import { HOOK } from "./wait";
 
@@ -108,7 +108,7 @@ describe.skipIf(skip !== null)("journey 12: a sign-in ends only the pair its own
       async () => {
         const r = await signIn({ wire: tab1.wire, pins: tab1.pins, origin: tab1.origin, email: EMAIL, password: PW, deviceName: tab1.deviceName, session: null, knownIdentityPub: null, installed: again.installed });
         const pair = tab1.client.getTokens();
-        return { kind: r.kind, pair, ended: await abandonSignIn(tab1.client, again) };
+        return { kind: r.kind, pair, ended: await withJourneyRevokeWait(() => abandonSignIn(tab1.client, again)) }; // the journeys' wait, not 5 s
       },
     );
     expect(given.kind).toBe("opened");

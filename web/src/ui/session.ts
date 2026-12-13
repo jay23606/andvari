@@ -1,10 +1,11 @@
 import { ApiClient, LOGOUT_TIMEOUT_MS, SECOND_TRY_AFTER_MS, type Tokens } from "../api/client";
 import { DeviceIdentity, type KeyValue } from "../api/devicesecret";
 import { isUuid } from "../api/wireids";
-import { idbSupported, openVaultCache, readWaiting, type VaultCache, vaultDbName } from "../vault/idbcache";
-import { clearCopyBeingRemoved, detachPolicyWipeNotice, dropHeldPolicyWipes, exclusiveForCopy, markCopyBeingRemoved, type MayWrite, ORG_CACHE_OFF_KEY, releaseCopiesAfterLift, type PolicyWipeLimits, type PolicyWipeNotice, removeCopyForPolicy, type SendOnce } from "../vault/policywipe";
+import { carryHeld, deleteHeldStore, heldCopiesAtRest, heldStoreCount, heldStoreExists, idbSupported, openVaultCache, readWaiting, type VaultCache, vaultDbName, type WaitingRead } from "../vault/idbcache";
+import { afterOwnTurnOff, clearCopyBeingRemoved, clearOwnTurnOff, detachPolicyWipeNotice, dropHeldPolicyWipes, exclusiveForCopy, markCopyBeingRemoved, markOwnTurnOff, type MayWrite, ORG_CACHE_OFF_KEY, OWED_COPY_ONLY, OWN_TURN_OFF_PREFIX, owedWipeTakesHeld, releaseCopiesAfterLift, type PolicyWipeLimits, type PolicyWipeNotice, removeCopyForPolicy, senderForCopy, type SendOnce, type SentOnce, sendWaitingOnce, TURN_OFF_WAITS_PREFIX, WIPE_OWED_PREFIX } from "../vault/policywipe";
 import { boundAccountAt, forgetEarlierRecords, forgetSelfIdentity, forgettingMarks, markForgetting, rememberNextAt, selfIdentityPinKey, unmarkForgetting } from "../vault/selfidentity";
 import { emailNorm } from "../crypto/trust/grammar";
+import { copySealed, OWED_SEALED } from "../vault/copyseal";
 import { clearRestoreStop, restoreStopped } from "../vault/restorestop";
 import type { CopyKeeper, CopyWrite, SessionKeys } from "../vault/settingsflow";
 
@@ -482,33 +483,170 @@ function rehomeSessionTokens(before: Session | null, userId: string | null): voi
  * A sibling connection (this tab's own live store, or another tab) self-closes on the
  * deleteDatabase versionchange (idbcache §D.5.3), so the wipe completes promptly.
  */
-export async function wipeVaultCache(userId: string): Promise<void> {
+export async function wipeVaultCache(userId: string, opts: { readonly keepHeld?: boolean; readonly ownTurnOff?: boolean } = {}): Promise<CopyWipeEnd> {
+  const keepHeld = opts.keepHeld === true;
   // A third review: a wipe that waits for the lock (a policy's run holds it) was lost when the tab closed meanwhile, and
   // the copy of an account that signed out stayed on disk. The wipe is owed from this moment until it is made: a mark
-  // that holds nothing but which copy, finished by the next start of the app in this browser (finishOwedWipes).
-  markWipeOwed(userId);
+  // that holds nothing but which copy, finished by the next start of the app in this browser (finishOwedWipes). A wipe
+  // that leaves the held store seals the copy with this mark (vault/copyseal.ts), before it waits for the lock: where the
+  // tab stops while it waits, no store of the account, in any tab, writes into the copy until the next start makes it.
+  markWipeOwed(userId, keepHeld, false, keepHeld);
+  // This origin's Cache Storage goes with the copy, even when the copy's wipe below fails. The copy's wipe never waits for
+  // it, and this end waits for it at most CACHE_STORAGE_WAIT_MS: a Cache Storage that does not answer by then is left to
+  // finish on its own, and nothing records it as emptied. The owed mark is the copy's alone.
+  const emptied = emptyBrowserCaches();
+  // How the wipe ended is returned ({@link CopyWipeEnd}): a removal the person asked for says a copy that was not removed.
   // A second review: a wipe that lands while a server's policy counts what waits in the copy made that count "nothing was
   // lost". Every wipe of a copy takes the lock the policy's run takes, so it waits for that run, and the run for it.
-  let gone = false;
-  await exclusiveForCopy(userId, async () => {
-    const cache = await openVaultCache(userId, { forDeletion: true });
-    await cache.wipe();
-    // The deletion never fails loudly (idbcache's deleteDb): a deletion the browser refused, or a copy that could not be
-    // opened to be wiped (a stopped one is never deleted for that), leaves the copy where it was. The wipe then stays owed,
-    // and is made again at the next start (finishOwedWipes) and before the copy is opened again (opensession.ts copyHere).
-    gone = (await readWaiting(userId)).kind === "none";
-  });
-  if (gone) clearWipeOwed(userId);
+  try {
+    return await exclusiveForCopy(userId, async () => {
+      // The account's own removal of its copy ([ownTurnOff]: Settings' "Remove the offline copy now") holds the own
+      // turn-off's mark from the carry to the deletion, as the turn-off does: no store of the account, in this tab or
+      // another, queues a change into the copy meanwhile (vault/store.ts waits for the run to end). Cleared below.
+      if (opts.ownTurnOff === true) markOwnTurnOff(userId);
+      try {
+        return await wipeUnderLock(userId, keepHeld);
+      } finally {
+        // A mark of the account's own turn-off found under the copy's lock is one a run left behind (its tab closed in the
+        // middle): it goes with the copy, as the account's other marks of it do (a sign-out, an account's deletion). A copy
+        // left sealed (the held copies could not be moved out first) keeps it until its owed removal is made.
+        if (!copySealed(userId)) clearOwnTurnOff(userId);
+      }
+    });
+  } finally {
+    await settledWithin(emptied, CACHE_STORAGE_WAIT_MS);
+  }
 }
 
-/** One device-wide key per copy whose wipe was asked for in this browser and not yet made; its value is only a time. */
-export const WIPE_OWED_PREFIX = "andvari.wipeOwed.";
+/**
+ * The click that confirms an end of [userId]'s copy that was asked over a count (the sign-out, "Forget this server",
+ * Settings' "Remove the offline copy now"): [check] reads what is at stake again, under the copy's lock, so no change
+ * lands between that count and the wipe. "seal": it is what was shown, so the end's wipe is owed from here and the copy
+ * sealed (vault/copyseal.ts): no store of the account, in any tab, writes into it until the wipe is made, which then
+ * takes exactly what was counted ([keepHeld]: a wipe that leaves the held store). "go": it is what was shown and nothing
+ * can be written into the copy (a stopped one), so nothing is marked. "ask_again": the count moved; nothing is marked,
+ * and the caller asks again at the new count. Answers whether the end goes on.
+ */
+export async function confirmAtCopyLock(userId: string, keepHeld: boolean, check: () => Promise<"seal" | "go" | "ask_again">): Promise<boolean> {
+  return await exclusiveForCopy(userId, async () => {
+    const r = await check();
+    if (r === "seal") markWipeOwed(userId, keepHeld, false, true);
+    return r !== "ask_again";
+  });
+}
 
-function markWipeOwed(userId: string): void {
+/** How long the end of a session waits for this origin's Cache Storage to be emptied before it goes on without it. */
+export const CACHE_STORAGE_WAIT_MS = 2_000;
+
+/** Resolves once [p] settles or [ms] have passed, whichever comes first; never rejects. */
+function settledWithin(p: Promise<unknown>, ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    p.then(done, done);
+  });
+}
+
+/**
+ * {@link wipeVaultCache}'s work, for a caller that already holds the copy's lock. The account's
+ * own ends (a sign-out, a deletion, forgetting the server, forgetting the earlier account) take the held store too; a
+ * wipe with [keepHeld] never does (the account's own turn-off of its copy, an end of the session the person did not ask
+ * for, a removal by a server's rule): the held copies a server's rule kept apart, and the changes parked with them, stay
+ * for their days. Says how it ended ({@link CopyWipeEnd}).
+ */
+async function wipeUnderLock(userId: string, keepHeld = false): Promise<CopyWipeEnd> {
+  // An account's end owed for this copy and not made yet takes the held store, whichever wipe of the copy runs now.
+  const takeHeld = !keepHeld || owedWipeTakesHeld(userId);
+  // A wipe that leaves the held store seals the copy from here (vault/copyseal.ts), before its carry: where the tab stops
+  // after the carry and before the deletion, the wipe stays owed and no store of the account, in any tab, writes into the
+  // copy until the next start makes it, so that wipe never takes a change nobody was asked about. Made, it ends the seal.
+  markWipeOwed(userId, !takeHeld, false, !takeHeld);
+  // A wipe that leaves the held store first carries the copy's own holding area into it (its held copies and the changes
+  // parked in them), by the carry a server's rule's removal makes (idbcache carryHeld): nothing parked in the copy goes
+  // with it. Where that carry fails (the copy cannot be read, the held store cannot be written), the copy is not deleted:
+  // the wipe stays owed, so the copy stays closed, and it is made again at the next start (finishOwedWipes). Until then
+  // the copy is sealed (vault/copyseal.ts): no store of the account, in any tab, writes into it, so the wipe made later
+  // never takes a change made after this one counted what it takes.
+  if (!takeHeld && (await carryHeld(userId, null)) === null) {
+    markWipeOwed(userId, true, false, true);
+    return "held_not_moved";
+  }
+  const cache = await openVaultCache(userId, { forDeletion: true });
+  await cache.wipe();
+  // The account's own end takes the held copies a server's rule kept apart from the copy too (idbcache held store).
+  if (takeHeld) await deleteHeldStore(userId);
+  // The deletion never fails loudly (idbcache's deleteDb): a deletion the browser refused, or a copy that could not be
+  // opened to be wiped (a stopped one is never deleted for that), leaves the copy where it was. The wipe then stays owed,
+  // and is made again at the next start (finishOwedWipes) and before the copy is opened again (opensession.ts copyHere).
+  const gone = (await readWaiting(userId)).kind === "none" && (!takeHeld || !(await heldStoreExists(userId)));
+  if (gone) clearWipeOwed(userId);
+  // The account's own end takes the marks of its copy with it (a turn-off that waits, a server's removal under way), so
+  // that none is left to act on a copy made later.
+  if (gone && takeHeld) {
+    clearTurnOffWaits(userId);
+    clearCopyBeingRemoved(userId);
+  }
+  return gone ? "gone" : "stays";
+}
+
+/**
+ * How a wipe of a copy ended: "gone" (the copy is deleted), "stays" (the browser did not delete it; the wipe stays owed),
+ * or "held_not_moved" (a wipe that leaves the held store could not first move the copy's own held copies into it, so
+ * the copy was not deleted; the wipe stays owed and the copy closed, and it is made again at the next start).
+ */
+export type CopyWipeEnd = "gone" | "stays" | "held_not_moved";
+
+/** The owed wipe's key and its copy-only mark (vault/policywipe.ts, where the store reads them too). */
+export { WIPE_OWED_PREFIX };
+
+function markWipeOwed(userId: string, keepHeld = false, endsStop = false, seal = false): void {
   try {
-    localStorage.setItem(WIPE_OWED_PREFIX + userId, String(Date.now()));
+    const was = localStorage.getItem(WIPE_OWED_PREFIX + userId);
+    // A removal of a stopped copy owed for it keeps saying so until the copy is gone (finishOwedWipe ends the stop then).
+    const stop = endsStop || was?.includes(OWED_ENDS_STOP) === true ? OWED_ENDS_STOP : "";
+    // A copy sealed after a removal that could not move its held copies out first stays sealed until a wipe is made.
+    const sealed = seal || was?.includes(OWED_SEALED) === true ? OWED_SEALED : "";
+    // An owed wipe that takes the held store too (an account's end) is never made a copy-only one.
+    if (keepHeld && was !== null && !was.startsWith(OWED_COPY_ONLY)) {
+      const add = (stop !== "" && !was.includes(OWED_ENDS_STOP) ? OWED_ENDS_STOP : "") + (sealed !== "" && !was.includes(OWED_SEALED) ? OWED_SEALED : "");
+      if (add !== "") localStorage.setItem(WIPE_OWED_PREFIX + userId, add + was);
+      return;
+    }
+    localStorage.setItem(WIPE_OWED_PREFIX + userId, (keepHeld ? OWED_COPY_ONLY : "") + sealed + stop + String(Date.now()));
   } catch {
     /* storage unreachable: the wipe still goes on in this tab */
+  }
+}
+
+/** Whether the wipe owed for [userId]'s copy is a copy-only one (a wipe with [keepHeld]): it leaves the held store. */
+function owedWipeKeepsHeld(userId: string): boolean {
+  try {
+    return localStorage.getItem(WIPE_OWED_PREFIX + userId)?.startsWith(OWED_COPY_ONLY) === true;
+  } catch {
+    return false;
+  }
+}
+
+/** The wipe owed for [userId]'s copy, made as it was asked: a copy-only one leaves the held store. Never rejects. */
+export async function finishOwedWipe(userId: string): Promise<void> {
+  const endsStop = owedWipeEndsStop(userId);
+  await wipeVaultCache(userId, { keepHeld: owedWipeKeepsHeld(userId) }).catch(() => {});
+  // A removal of a stopped copy (removeStoppedCopy) whose tab closed before it ended: the copy is gone now, so its stop goes.
+  if (endsStop && !wipeIsOwed(userId)) clearRestoreStop(userId);
+}
+
+/** The owed wipe's mark of a removal of a stopped copy (removeStoppedCopy): the stop goes once the copy is gone. */
+const OWED_ENDS_STOP = "stop:";
+
+/** Whether the wipe owed for [userId]'s copy is a removal of a stopped copy, whose stop goes with it. */
+function owedWipeEndsStop(userId: string): boolean {
+  try {
+    return localStorage.getItem(WIPE_OWED_PREFIX + userId)?.includes(OWED_ENDS_STOP) === true;
+  } catch {
+    return false;
   }
 }
 
@@ -517,6 +655,29 @@ function clearWipeOwed(userId: string): void {
     localStorage.removeItem(WIPE_OWED_PREFIX + userId);
   } catch {
     /* storage unreachable */
+  }
+}
+
+/**
+ * Empties this origin's Cache Storage, every cache in it. The web vault keeps nothing there itself, so whatever is there
+ * (an answer of the API put there by an earlier build's worker or another script of this origin) goes when a session
+ * ends here, as the offline copy does. The server's sign-out answer empties the HTTP cache; this is the part the page
+ * itself controls. Never rejects: a browser without Cache Storage, or one that refuses, ends the session all the same.
+ */
+export async function emptyBrowserCaches(): Promise<void> {
+  try {
+    // Read inside the try: a document that may not use Cache Storage throws on the read itself.
+    const store = (globalThis as { caches?: CacheStorage | null }).caches;
+    if (store === undefined || store === null) return;
+    for (const name of await store.keys()) {
+      try {
+        await store.delete(name);
+      } catch {
+        /* this cache refused: the others still go */
+      }
+    }
+  } catch {
+    /* Cache Storage unreachable: nothing to empty here */
   }
 }
 
@@ -549,7 +710,24 @@ export function owedWipes(): string[] {
  * does not find the copy still on disk. Each waits for the copy's lock as any wipe does. Never rejects.
  */
 export async function finishOwedWipes(): Promise<void> {
-  await Promise.all(owedWipes().map((u) => wipeVaultCache(u).catch(() => {})));
+  await Promise.all(owedWipes().map((u) => finishOwedWipe(u)));
+  // A mark of an own turn-off whose tab closed in the middle goes too, under the copy's lock (afterOwnTurnOff): the copy
+  // is as that run left it, and no change of the account waits for a run that is gone.
+  await Promise.all(ownTurnOffsMarked().map((u) => afterOwnTurnOff(u)));
+}
+
+/** The copies an own turn-off is marked as running for (vault/policywipe.ts OWN_TURN_OFF_PREFIX). */
+function ownTurnOffsMarked(): string[] {
+  const out: string[] = [];
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k !== null && k.startsWith(OWN_TURN_OFF_PREFIX)) out.push(k.slice(OWN_TURN_OFF_PREFIX.length));
+    }
+  } catch {
+    /* storage unreachable */
+  }
+  return out;
 }
 
 /**
@@ -570,7 +748,7 @@ export function isAccountScopedKey(key: string, userId: string): boolean {
  * for the account: the session record and this tab's token slot ({@link clearSession}), every localStorage key scoped to the
  * userId ({@link isAccountScopedKey}), the spec 01 §5 self-identity records ({@link forgetSelfIdentity}: the pin, and the email
  * binding where it names this account), and the offline copy (the account's IndexedDB). Device-wide settings — theme, install
- * id, server address, this device's offline-copy opt-out and the org's cache pin — are not account data and stay.
+ * id, server address, an earlier version's browser-wide offline-copy no and the org's cache pin — are not account data and stay.
  *
  * The synchronous part runs before the first await, so the caller can drop its token pair right after the call and no
  * rotation hook writes the session back; the returned promise settles when the IndexedDB wipe has (idbcache's wipe never
@@ -624,19 +802,88 @@ export async function pendingSyncCount(userId: string): Promise<number> {
 }
 
 /**
+ * What a wipe that leaves the held store loses of [userId]'s copy ([unsent]): the changes waiting in its queue (refused
+ * for their vault or not) that are parked neither in the copy's own holding area (carried into the held store before the
+ * copy goes, wipeUnderLock) nor in the held store; null where the copy cannot be read. And whether anything is held for
+ * the account here ([held]: held copies in the copy's holding area or the held store). The copy and the held store are
+ * read side by side. Asking makes nothing.
+ * Where an account's end is owed for the copy and not made yet, that wipe takes the held store too, whichever wipe runs
+ * (wipeUnderLock): then every change not sent goes ({@link unsentChangeCount}), and nothing held stays ([held] false).
+ */
+export async function lostKeepingHeld(userId: string): Promise<{ readonly unsent: number | null; readonly held: boolean }> {
+  if (owedWipeTakesHeld(userId)) return { unsent: await unsentChangeCount(userId), held: false };
+  const [w, held] = await Promise.all([readWaiting(userId), heldCopiesAtRest(userId)]);
+  const kept = new Set(held.flatMap((h) => h.parked.map((m) => m.mutationId)));
+  const unsent = w.kind === "unreadable" ? null : w.kind === "none" ? 0 : [...w.pending, ...w.staged].filter((m) => !kept.has(m.mutationId)).length;
+  return { unsent, held: held.length > 0 };
+}
+
+/**
+ * {@link pendingSyncCount} for a wipe that leaves the held store (an end of the session the person did not ask for): the
+ * changes waiting in the copy that go with it ({@link lostKeepingHeld}). 0 where nothing can be read, as pendingSyncCount.
+ */
+export async function pendingLostKeepingHeld(userId: string): Promise<number> {
+  return (await lostKeepingHeld(userId)).unsent ?? 0;
+}
+
+/**
  * Design §4.4: how many changes made in this browser were not sent, for the line said before an
  * act that deletes this browser's copy of [userId]'s account. Counted as the shared code counts them: the queue's
  * pending and refused rows, and every change parked with a vault held back (never the number of held vaults, which
  * would say too few). The same count a server's policy wipe says afterwards (vault/policywipe.ts). Read while locked too: the
  * queue is in IndexedDB, so it can be counted without the keys. Null when a copy exists and cannot be read (another
  * schema, a failed read): this browser cannot tell, which is never said as none, and the copy is left as it is. 0 on a
- * browser that keeps no copy (nothing is queued without one); asking creates none.
+ * browser that keeps no copy (nothing is queued without one); asking creates none. The changes parked with the held
+ * copies a server's rule kept apart from the copy (the held store, which the account's own ends delete too) are counted
+ * as well, each once wherever it is kept; a held store that cannot be read is "cannot tell".
  */
 export async function unsentChangeCount(userId: string): Promise<number | null> {
-  const w = await readWaiting(userId);
-  if (w.kind === "none") return 0;
+  // The copy and the held store are read side by side, not one after the other.
+  const [w, held] = await Promise.all([readWaiting(userId), heldKeptApart(userId)]);
   if (w.kind === "unreadable") return null;
-  return w.pending.length + w.staged.length + w.parked;
+  if (held === "unreadable") return null;
+  const inCopy = w.kind === "none" ? 0 : w.pending.length + w.staged.length + w.parked;
+  return inCopy + (held?.parked ?? 0);
+}
+
+/**
+ * What [userId]'s held store keeps apart from the copy (idbcache heldStoreCount: its held copies, and the changes parked
+ * with them that the copy does not hold too); null where there is none; "unreadable" where it cannot be read. Asking
+ * makes nothing.
+ */
+async function heldKeptApart(userId: string): Promise<{ readonly held: number; readonly parked: number } | null | "unreadable"> {
+  try {
+    return await heldStoreCount(userId);
+  } catch {
+    return "unreadable";
+  }
+}
+
+/**
+ * Whether this browser keeps held copies of [userId] apart from its copy (a server's rule removed the copy and kept them),
+ * so that an end of the account asks first: also where they cannot be read. Asking makes nothing.
+ */
+export async function heldCopiesKeptApart(userId: string): Promise<boolean> {
+  const held = await heldKeptApart(userId);
+  return held === "unreadable" || (held !== null && held.held > 0);
+}
+
+/**
+ * Whether this browser keeps held copies of [userId] anywhere (the copy's holding area or the held store), which an end
+ * of the account removes: also where the held store cannot be read. Asking makes nothing.
+ */
+export async function heldCopiesHere(userId: string): Promise<boolean> {
+  const [apart, all] = await Promise.all([heldCopiesKeptApart(userId), heldCopiesAtRest(userId)]);
+  return apart || all.length > 0;
+}
+
+/** The ids of the changes that wait in [userId]'s copy to be sent (its queue's rows, refused for their vault or not);
+ *  none where no copy is kept; null where the copy cannot be read. */
+export async function waitingChangeIds(userId: string): Promise<string[] | null> {
+  const w = await readWaiting(userId);
+  if (w.kind === "none") return [];
+  if (w.kind === "unreadable") return null;
+  return [...w.pending, ...w.staged].map((m) => m.mutationId);
 }
 
 /**
@@ -701,11 +948,16 @@ export function heldSharedChanges(userId: string): number | null {
  * that account outside the copy ({@link heldSharedChanges}), which go with the forgetting too. Asking creates nothing.
  */
 export async function earlierCopyOf(userId: string): Promise<EarlierCopy> {
-  const w = await readWaiting(userId);
+  // The held copies a server's rule kept apart from the copy go with the forgetting too: they are a copy kept here, and
+  // the changes parked with them are counted with the copy's (each once). The copy and the held store are read side by
+  // side, not one after the other.
+  const [w, apart] = await Promise.all([readWaiting(userId), heldKeptApart(userId)]);
   const held = heldSharedChanges(userId);
-  if (w.kind === "none") return { kept: false, unsent: 0, held };
-  if (w.kind === "unreadable") return { kept: true, unsent: null, held };
-  return { kept: true, unsent: w.pending.length + w.staged.length + w.parked, held };
+  const keptApart = apart === "unreadable" || (apart !== null && apart.held > 0);
+  if (w.kind === "none" && !keptApart) return { kept: false, unsent: 0, held };
+  if (w.kind === "unreadable" || apart === "unreadable") return { kept: true, unsent: null, held };
+  const inCopy = w.kind === "none" ? 0 : w.pending.length + w.staged.length + w.parked;
+  return { kept: true, unsent: inCopy + (apart?.parked ?? 0), held };
 }
 
 /** What a forgetting of an earlier account came to. Nothing is sent to the server in any of them. */
@@ -779,9 +1031,10 @@ export type HeldForgetting = { readonly refreshToken: string | null; readonly dr
 
 /**
  * The first screen's way out of a copy stopped after a jump of its server's counter, the
- * person's "Remove the copy" under the refusal of a kit's recovery or a sign-up for the address bound to [userId]: what
- * the person's sign-out removes of it, in "Forget this server"'s order (Welcome.tsx forgetHeldSession): the copy's wipe,
- * then its stop. The address's binding and the device record stay, and nothing is sent. Under the account's lock, as a
+ * person's "Remove the copy" under the refusal of a kit's recovery or a sign-up for the address bound to [userId]: the
+ * copy's wipe, in "Forget this server"'s order (Welcome.tsx forgetHeldSession), then its stop. That wipe leaves the held
+ * store (the copy's own holding area carried into it first), except under "Forget this server" ([held]), which takes it.
+ * The address's binding and the device record stay, and nothing is sent. Under the account's lock, as a
  * forgetting of an earlier account takes it: where a tab of this browser has the account open (or its session record is
  * this account's), `account_open`, and where the browser has no Web Locks, `open_cannot_tell`; nothing is removed then,
  * and the first screen says its own line for each (copy.ts STOPPED_COPY_NOT_REMOVED_OPEN and _CANNOT_TELL), not those of
@@ -793,22 +1046,35 @@ export type HeldForgetting = { readonly refreshToken: string | null; readonly dr
  * with the card's refresh token, or with none where the card holds none (a session the server ended); a record of the
  * account with another pair, written meanwhile by another tab that signed the account in, is refused as above. Every
  * other refusal stays. The card's pair is dropped under the lock, before the wipe, so a refusal leaves the session as it was.
+ *
+ * Where the first screen's removal cannot first move the copy's own held copies into the held store, the copy is not
+ * removed (wipeUnderLock): `held_not_moved`, and the stop stays; the wipe stays owed and the copy closed, and it is made
+ * again at the next start. "Forget this server" takes the held store, so it moves nothing and never ends that way.
  */
-export async function removeStoppedCopy(userId: string, held?: HeldForgetting): Promise<"removed" | "account_open" | "open_cannot_tell"> {
+export function removeStoppedCopy(userId: string): Promise<"removed" | "held_not_moved" | "account_open" | "open_cannot_tell">;
+export function removeStoppedCopy(userId: string, held: HeldForgetting): Promise<"removed" | "account_open" | "open_cannot_tell">;
+export async function removeStoppedCopy(userId: string, held?: HeldForgetting): Promise<"removed" | "held_not_moved" | "account_open" | "open_cannot_tell"> {
   const refused = (): boolean => {
     const s = loadSession();
     if (s?.userId !== userId) return false;
     return held === undefined || (s.tokens?.refreshToken ?? null) !== held.refreshToken;
   };
   if (refused()) return "account_open";
-  const r = await whileNotOpen(userId, async (): Promise<boolean> => {
-    if (refused()) return false;
+  const r = await whileNotOpen(userId, async (): Promise<"removed" | "held_not_moved" | "account_open"> => {
+    if (refused()) return "account_open";
     held?.dropPair();
-    await wipeVaultCache(userId).catch(() => {});
+    // The stop goes with the copy: the wipe is owed from here as a removal of a stopped copy, so that where this tab
+    // closes before the copy is removed, the start that makes the owed wipe ends the stop once the copy is gone.
+    markWipeOwed(userId, held === undefined, true);
+    // The first screen's removal (no [held]) is not one of the account's own ends: the held store stays, and the copy's own
+    // holding area is carried into it first. "Forget this server" ([held]) is: it takes the held store too.
+    const end = await wipeVaultCache(userId, { keepHeld: held === undefined }).catch(() => {});
+    // The held copies could not be moved out first: the copy is not removed, so neither is its stop.
+    if (end === "held_not_moved") return "held_not_moved";
     clearRestoreStop(userId);
-    return true;
+    return "removed";
   });
-  if (r.ran) return r.value ? "removed" : "account_open";
+  if (r.ran) return r.value;
   return r.why === "open" ? "account_open" : "open_cannot_tell";
 }
 
@@ -876,11 +1142,15 @@ async function dropEarlierAccount(email: string, userId: string): Promise<void> 
   unmarkForgetting(email, userId);
 }
 
-/** design 2026-07-13-web-offline-cache §E.3.2: the per-device opt-out marker (device-wide — "this
- *  browser keeps no offline copies, for anyone"). Written by the S5 settings toggle
- *  ({@link setOfflineCopyEnabled}) and by declining the one-time nudge ({@link declineCacheNudge});
- *  its mere presence forces the cache OFF and suppresses the nudge. */
+/** The browser-wide "no offline copy" marker earlier versions wrote (on a declined offer, and on the Settings switch
+ *  turned off), whoever answered. It is no longer written: each account's answer is its own ({@link cacheChoiceKey}).
+ *  Where a browser still carries it, it is the answer of every account that has none of its own here: such an account
+ *  is not offered the copy, and a yes it gave before the marker does not open its copy. An account whose own copy
+ *  holds changes not sent is not shut out by it ({@link keepCopyWithWaitingChanges}). */
 const CACHE_OPT_OUT_KEY = "andvari.cacheOptOut";
+/** Each account's own answer about the offline copy on this browser, "yes" or "no" (the offer answered, or the Settings
+ *  switch). One account's answer never changes another's; it goes with the account's other keys. */
+const cacheChoiceKey = (userId: string): string => `andvari.cacheChoice.${userId}`;
 /** design 2026-07-15-multi-tenant-endpoints §5.4.1: the per-(device, user) opt-IN marker. The
  *  durable cache now defaults OFF on EVERY origin (the origin heuristic is deleted — walk-up
  *  browsers are the T3 case everywhere) and turns on only via this explicit consent, written by
@@ -934,13 +1204,14 @@ function lsRemove(key: string): void {
  * The origin heuristic is GONE (origin.ts deleted): origin is just an address, and every origin
  * gets the same formula —
  *
- *     idbUsable && !orgCacheOff && !deviceOptOut && deviceOptIn(userId)
+ *     idbUsable && !orgCacheOff && deviceOptIn(userId) && ownChoice(userId) != no && (ownChoice(userId) == yes || !oldBrowserWideNo)
  *
  *   1. IndexedDB is usable at all (Firefox private windows etc. refuse — idbSupported), AND
  *   2. the ORG allows it: the last-known `offlineCacheAllowed === false` pin is absent (§E.4 policy
  *      row — written on every successful policy fetch, honored on offline boot; false ⇒ NEVER cache,
  *      beating every device-level choice), AND
- *   3. this device has NOT opted out (the "andvari.cacheOptOut" marker is absent), AND
+ *   3. THIS user has not said no here, and its yes is its own answer or no earlier version left the
+ *      browser-wide "andvari.cacheOptOut" marker (one account's answer never changes another's), AND
  *   4. THIS user explicitly opted in on this device (settings toggle / one-time nudge / continuity
  *      migration). Default OFF everywhere: a walk-up browser is the T3 case on any origin, and
  *      `offlineCacheAllowed=true` from a (possibly hostile) server is necessary but NEVER sufficient
@@ -954,15 +1225,18 @@ export function webCacheEnabled(userId: string): boolean {
 }
 
 /**
- * The gate of {@link webCacheEnabled} without the server's rule: IndexedDB is usable, this device has not opted out, and
+ * The gate of {@link webCacheEnabled} without the server's rule: IndexedDB is usable, this user has not said no here, and
  * this user opted in here. A copy stopped after a jump of the server's counter that exists here is still found where that
  * rule or this choice closes the gate (ui/opensession.ts copyHere): the stop comes first, and the rule waits for the
  * person's sign-out.
  */
 export function copyChosenHere(userId: string): boolean {
   if (!idbSupported()) return false;
-  if (lsGet(CACHE_OPT_OUT_KEY) !== null) return false; // per-device opt-out (§E.3.2)
-  return lsGet(cacheOptInKey(userId)) !== null; // explicit per-(device, user) opt-in only (§5.4.1)
+  if (lsGet(cacheOptInKey(userId)) === null) return false; // explicit per-(device, user) opt-in only (§5.4.1)
+  const choice = lsGet(cacheChoiceKey(userId));
+  if (choice === "no") return false; // the account's own no
+  if (choice === "yes") return true; // the account's own yes, whatever an earlier version's browser-wide no says
+  return lsGet(CACHE_OPT_OUT_KEY) === null; // an earlier version's browser-wide no holds for a yes given before it
 }
 
 /** §E.4: the org policy currently pins the cache OFF on this device (last-known bit — see
@@ -1005,32 +1279,226 @@ export function ensureCachePersistenceRequested(): void {
 }
 
 /**
- * §E.3.2 the per-device "Keep an offline copy on this device" toggle (settings card) — also the
- * accept path of the one-time nudge (B2-11).
- *  - OFF: pin the opt-out marker FIRST (the gate closes synchronously, so a concurrent unlock can't
- *    re-create mid-wipe), drop THIS user's opt-in, then WIPE this account's cache DB — envelopes +
- *    queue + holding + cached accountKeys (§E.4 "opt-out toggled off" row; the queue is destroyed
- *    with it, so the CALLER gates on a confirm when unsynced edits exist, breaker #9).
- *  - ON: clear the opt-out and pin this user's explicit opt-in UNCONDITIONALLY — every origin is
- *    opt-in now (design 2026-07-15 §5.4.1; the old `!isPrivateOrigin` guard is gone with origin.ts);
- *    then request eviction protection (§B.5 — an explicit gesture, so this bypasses the once-marker
- *    dedup). The cache itself is (re-)created by the next unlock / sign-in seed — this session's
- *    store keeps its current cache shape.
+ * §E.3.2 this account's "Keep an offline copy on this device" answer — the accept path of the one-time nudge (B2-11)
+ * and the Settings switch's ON. Only [userId]'s own answer changes; every other account's stays as it was.
+ *  - OFF: write this account's no FIRST (its gate closes synchronously, so a concurrent unlock can't re-create
+ *    mid-wipe), drop its opt-in, then WIPE this account's cache DB — envelopes + queue + holding + cached accountKeys
+ *    (§E.4 "opt-out toggled off" row; the queue is destroyed with it). The Settings switch does not call this: it
+ *    sends what waits first and counts it ({@link turnOwnOfflineCopyOff}).
+ *  - ON: write this account's yes and pin its explicit opt-in UNCONDITIONALLY — every origin is opt-in now (design
+ *    2026-07-15 §5.4.1; the old `!isPrivateOrigin` guard is gone with origin.ts); then request eviction protection
+ *    (§B.5 — an explicit gesture, so this bypasses the once-marker dedup). The cache itself is (re-)created by the next
+ *    unlock / sign-in seed — this session's store keeps its current cache shape.
  */
 export async function setOfflineCopyEnabled(userId: string, enabled: boolean): Promise<void> {
   // A14 F5: the session's pair follows the gate — read it under the OLD placement, re-place it after.
   const before = loadSession();
   if (!enabled) {
-    lsSet(CACHE_OPT_OUT_KEY, String(Date.now()));
-    lsRemove(cacheOptInKey(userId));
+    writeOwnNo(userId);
     rehomeSessionTokens(before, userId); // off disk, into this tab, before the wipe's await
-    await wipeVaultCache(userId);
+    // The account's own turn-off: the held store stays (wipeUnderLock).
+    await wipeVaultCache(userId, { keepHeld: true });
     return;
   }
-  lsRemove(CACHE_OPT_OUT_KEY);
+  lsSet(cacheChoiceKey(userId), "yes");
   lsSet(cacheOptInKey(userId), String(Date.now()));
+  clearTurnOffWaits(userId);
   rehomeSessionTokens(before, userId);
   await requestCachePersistence();
+}
+
+/** [userId]'s own no: its opt-in dropped, its answer written, and no turn-off waits any more. */
+function writeOwnNo(userId: string): void {
+  lsSet(cacheChoiceKey(userId), "no");
+  lsRemove(cacheOptInKey(userId));
+  clearTurnOffWaits(userId);
+}
+
+/**
+ * A turn-off of the account's own copy that waits for its changes to be sent: asked while the server could not be
+ * reached, so nothing was removed and the copy stays on. The next opening of the vault here sends what waits once and
+ * removes the copy only when every change was sent ({@link finishWaitingTurnOff}).
+ */
+const turnOffWaitsKey = (userId: string): string => TURN_OFF_WAITS_PREFIX + userId;
+
+/** Whether a turn-off of [userId]'s own copy waits for its changes to be sent. */
+export function turnOffWaits(userId: string): boolean {
+  return lsGet(turnOffWaitsKey(userId)) !== null;
+}
+
+/** The turn-off of [userId]'s copy no longer waits: the person kept the copy, or it is gone. */
+export function clearTurnOffWaits(userId: string): void {
+  lsRemove(turnOffWaitsKey(userId));
+}
+
+/** What a tab holds of the account whose own copy it turns off (vault/policywipe.ts senderForCopy reads the first three). */
+export interface OwnCopyTab {
+  readonly client: Parameters<typeof senderForCopy>[0];
+  readonly wire: Parameters<typeof senderForCopy>[1];
+  /** The question asked of each change before it is sent ({@link policyWipeQuestion}). */
+  readonly mayWrite: MayWrite;
+}
+
+/** How a turn-off of the account's own copy ended. */
+export interface OwnCopyOffResult {
+  /** Whether the copy is gone now. */
+  readonly gone: boolean;
+  /** The changes the server's own answer says it took during this turn-off. */
+  readonly sent: number;
+  /** The changes in the copy the server is not known to hold now (refused, never sent, or no answer in time) that go
+   *  with the copy: a change parked with a held copy is kept, and is not counted. Null: this browser cannot read the
+   *  copy to tell. */
+  readonly notSent: number | null;
+  /** Nothing reached the server: no answer came to the first request, or it was held back before it left. */
+  readonly unreachable: boolean;
+  /** Whether the turn-off was tried at all: false where the tab holds no session of the account, or the run failed
+   *  before it could count. Nothing was sent, read or removed then, and [notSent] says nothing. */
+  readonly tried: boolean;
+  /** Set where the copy was not removed because its held copies could not be moved out of it first: the copy stays,
+   *  sealed (no store writes into it), and its removal is made at the next start in this browser. */
+  readonly heldNotMoved?: true;
+}
+
+/**
+ * Settings' OFF for [userId]'s own copy, asked from [tab]. The changes that wait in the copy are sent once, as a server's
+ * policy wipe sends them (vault/policywipe.ts sendWaitingOnce, through the tab's own session at every request), and the
+ * changes the server took leave the queue; then what is still not sent and would go with the copy is counted (a change
+ * parked with a held copy is kept, {@link notSentIn}). The copy is removed, with this
+ * account's no, only when nothing is left unsent, or when [confirmed] carries the count the person was shown and it is
+ * still the count now. Otherwise nothing is removed and the account's choice stays as it was; where nothing reached the
+ * server, the turn-off waits for the next opening here ({@link turnOffWaits}). From a tab that does not
+ * hold [userId]'s own session nothing is sent, read or removed. Runs under the copy's lock, the lock every wipe of a
+ * copy takes. Never rejects.
+ */
+export async function turnOwnOfflineCopyOff(userId: string, tab: OwnCopyTab, confirmed?: { readonly notSent: number | null }): Promise<OwnCopyOffResult> {
+  const untouched: OwnCopyOffResult = { gone: false, sent: 0, notSent: null, unreachable: false, tried: false };
+  const holds = (): boolean => tab.client.getTokens() !== null && tab.client.boundUserId === userId;
+  if (!holds()) return untouched;
+  const before = loadSession();
+  // Set by the run when it removes the copy: this origin's Cache Storage being emptied, waited for below.
+  const caches: BrowserCachesEmptied = { emptied: null };
+  try {
+    return await exclusiveForCopy(userId, async () => {
+      // The copy is this run's from its first count to its deletion: no store of the account, in this tab or another,
+      // queues a change into it meanwhile (vault/store.ts waits for the run to end), so nothing is said saved in a copy
+      // that then goes with it.
+      markOwnTurnOff(userId);
+      try {
+        return await ownTurnOffRun(userId, tab, before, holds, caches, confirmed);
+      } finally {
+        // A copy left sealed (the held copies could not be moved out first) keeps the mark until its owed removal is made.
+        if (!copySealed(userId)) clearOwnTurnOff(userId);
+      }
+    });
+  } catch {
+    return untouched;
+  } finally {
+    // Once the copy's lock is let go, the turn-off waits for Cache Storage at most CACHE_STORAGE_WAIT_MS, as the ends
+    // of a session do: a Cache Storage that does not answer by then is left to finish on its own.
+    if (caches.emptied !== null) await settledWithin(caches.emptied, CACHE_STORAGE_WAIT_MS);
+  }
+}
+
+/** This origin's Cache Storage being emptied by a turn-off of the account's own copy; null while nothing was started. */
+interface BrowserCachesEmptied {
+  emptied: Promise<void> | null;
+}
+
+/** {@link turnOwnOfflineCopyOff}'s run, under the copy's lock and its own turn-off mark. */
+async function ownTurnOffRun(userId: string, tab: OwnCopyTab, before: Session | null, holds: () => boolean, caches: BrowserCachesEmptied, confirmed?: { readonly notSent: number | null }): Promise<OwnCopyOffResult> {
+  const first = await readWaiting(userId);
+  let sent: SentOnce | null = null;
+  if (first.kind === "read" && first.pending.length > 0) {
+    sent = await sendWaitingOnce(first.pending, senderForCopy(tab.client, tab.wire, userId, tab.mayWrite), tab.mayWrite);
+    if (sent.taken.size > 0 && first.kind === "read") await dropTaken(userId, sent.taken);
+  }
+  const now = first.kind === "none" ? first : await readWaiting(userId);
+  // An account's end owed for the copy takes the held store with it (wipeUnderLock): then every change not sent goes.
+  const notSent = owedWipeTakesHeld(userId) ? await notSentTakingHeld(now, sent, userId) : notSentIn(now, sent, now.kind === "read" ? await parkedWithHeld(userId) : new Set());
+  const taken = sent?.taken.size ?? 0;
+  const unreachable = sent !== null && taken === 0 && (sent.end === "never_left" || ((sent.end === "failed" || sent.end === "limit") && sent.unsure.size > 0));
+  const agreed = notSent === 0 || (confirmed !== undefined && confirmed.notSent === notSent);
+  // Offline: nothing is removed, and the turn-off waits for the next opening here that sends ({@link finishWaitingTurnOff}).
+  if (!agreed && unreachable && holds()) lsSet(turnOffWaitsKey(userId), String(Date.now()));
+  if (!agreed || !holds()) return { gone: false, sent: taken, notSent, unreachable, tried: true };
+  writeOwnNo(userId);
+  rehomeSessionTokens(before, userId);
+  // This origin's Cache Storage goes with the copy, as at the ends of a session; the copy's removal never waits for it.
+  caches.emptied = emptyBrowserCaches();
+  const end = await wipeUnderLock(userId, true); // never the held store: only the account's own ends take it
+  // The held copies could not be moved out first: the copy stays, sealed, and its removal is made at the next start.
+  if (end === "held_not_moved") return { gone: false, sent: taken, notSent, unreachable, tried: true, heldNotMoved: true };
+  return { gone: end === "gone", sent: taken, notSent, unreachable, tried: true };
+}
+
+/** The changes the server took leave [userId]'s copy's queue, so they are neither counted nor sent again. */
+async function dropTaken(userId: string, taken: ReadonlySet<string>): Promise<void> {
+  const cache = await openVaultCache(userId);
+  try {
+    for (const id of taken) await cache.dequeue(id);
+  } finally {
+    cache.close();
+  }
+}
+
+/**
+ * What the copy's removal loses of what is not known to be at the server in the copy as [w] read it: its queued changes
+ * (refused for their vault or not), the changes [sent] took left out, and those parked with a held copy ([kept]) left
+ * out too. A change parked in the copy's own holding area is carried into the held store before the copy goes
+ * (wipeUnderLock), and one parked in the held store stays there: neither is lost, so neither is counted.
+ */
+function notSentIn(w: WaitingRead, sent: SentOnce | null, kept: ReadonlySet<string>): number | null {
+  if (w.kind === "none") return 0;
+  if (w.kind === "unreadable") return null;
+  const pending = w.pending.filter((m) => !(sent?.taken.has(m.mutationId) ?? false));
+  return [...pending, ...w.staged].filter((m) => !kept.has(m.mutationId)).length;
+}
+
+/**
+ * {@link notSentIn} where the copy's removal takes the held store too (an account's end owed for the copy, wipeUnderLock):
+ * every change not known to be at the server goes, so every one is counted, each once, as {@link unsentChangeCount}
+ * counts them: the copy's queued changes ([sent]'s taken ones left out) and those parked in it, and the changes parked in
+ * the held store. Null where the copy or the held store cannot be read.
+ */
+async function notSentTakingHeld(w: WaitingRead, sent: SentOnce | null, userId: string): Promise<number | null> {
+  if (w.kind === "unreadable") return null;
+  const held = await heldKeptApart(userId);
+  if (held === "unreadable") return null;
+  const inCopy = w.kind === "none" ? 0 : w.pending.filter((m) => !(sent?.taken.has(m.mutationId) ?? false)).length + w.staged.length + w.parked;
+  return inCopy + (held?.parked ?? 0);
+}
+
+/** The ids of the changes parked with [userId]'s held copies at rest, in the copy's holding area or the held store. */
+async function parkedWithHeld(userId: string): Promise<Set<string>> {
+  return new Set((await heldCopiesAtRest(userId)).flatMap((h) => h.parked.map((m) => m.mutationId)));
+}
+
+/**
+ * The next opening of [userId]'s vault after a turn-off that waited ({@link turnOffWaits}): what waits is sent once
+ * and the copy is removed only when every change was sent. Where some are still not sent, nothing is removed, the
+ * turn-off still waits, and the result says how many, for the count to be asked again. Null where no turn-off waits.
+ */
+export async function finishWaitingTurnOff(userId: string, tab: OwnCopyTab): Promise<OwnCopyOffResult | null> {
+  if (!turnOffWaits(userId)) return null;
+  return turnOwnOfflineCopyOff(userId, tab);
+}
+
+/**
+ * At a start of the app with [userId]'s session record, and at every opening of [userId]'s vault here (ui/opensession.ts
+ * copyHere, so an account that signs in later in the page load is not left out), on a browser that carries an earlier
+ * version's browser-wide no:
+ * where this account's own copy holds changes not sent, and the account gave no answer of its own since, its copy is
+ * not shut out: its yes is written, so its copy opens and what waits is sent. Every other account keeps the older no.
+ */
+export async function keepCopyWithWaitingChanges(userId: string | null): Promise<void> {
+  if (!userId || lsGet(CACHE_OPT_OUT_KEY) === null) return;
+  if (lsGet(cacheChoiceKey(userId)) !== null) return;
+  // A copy whose wipe is owed was turned off or signed out of here: it is never given back, whatever still waits in it.
+  if (wipeIsOwed(userId)) return;
+  const count = await unsentChangeCount(userId);
+  if (count === null || count === 0) return;
+  lsSet(cacheChoiceKey(userId), "yes");
+  lsSet(cacheOptInKey(userId), String(Date.now()));
 }
 
 /**
@@ -1068,24 +1536,26 @@ export async function migrateCacheConsentOnce(userId: string | null): Promise<vo
  * DB) are origin-partitioned, so a member following the household to a new origin lands with a
  * fresh marker namespace — the nudge fires once there and one tap ({@link setOfflineCopyEnabled}
  * ON) re-gains offline access instead of it silently vanishing. True iff the gate is OFF purely
- * for LACK OF AN ANSWER: IndexedDB usable, org policy allows (no §E.4 pin), no device opt-out
- * (a prior "no" — from the toggle or a declined nudge — is never re-asked), and no opt-in for
- * THIS user yet. Answering writes a marker either way, so it can never fire twice for the same
- * (origin, device, user).
+ * for LACK OF AN ANSWER: IndexedDB usable, org policy allows (no §E.4 pin), no answer of THIS
+ * user's own here (a prior "no" — from the toggle or a declined nudge — is never re-asked), no
+ * earlier version's browser-wide no, and no opt-in for THIS user yet. Answering writes this
+ * user's answer either way, so it can never fire twice for the same (origin, device, user), and
+ * never answers for another user.
  */
 export function shouldOfferCacheNudge(userId: string): boolean {
   if (!idbSupported()) return false;
   if (lsGet(ORG_CACHE_OFF_KEY) !== null) return false; // policy forbids — never advertise it
-  if (lsGet(CACHE_OPT_OUT_KEY) !== null) return false; // this device already said no
+  if (lsGet(cacheChoiceKey(userId)) !== null) return false; // this account already answered here
+  if (lsGet(CACHE_OPT_OUT_KEY) !== null) return false; // an earlier version's browser-wide no, for an account with no answer
   return lsGet(cacheOptInKey(userId)) === null; // unanswered ⇒ ask once
 }
 
-/** B2-11 decline path: "not on this device" pins the device-wide opt-out — the same marker the
- *  settings toggle's OFF writes — so the nudge never re-fires here and the gate stays closed. No
- *  wipe: the nudge only fires where the gate was already off, so no cache DB exists to remove
- *  (and the settings card remains the way back — toggle ON clears the marker). */
-export function declineCacheNudge(): void {
-  lsSet(CACHE_OPT_OUT_KEY, String(Date.now()));
+/** B2-11 decline path: "not on this device" is [userId]'s own no — the same answer the Settings switch's OFF writes —
+ *  so the nudge never re-fires for this account here and its gate stays closed; no other account's answer changes. No
+ *  wipe: the nudge only fires where the gate was already off, so no cache DB exists to remove (and the settings card
+ *  remains the way back — toggle ON writes the account's yes). */
+export function declineCacheNudge(userId: string): void {
+  writeOwnNo(userId);
 }
 
 /**
@@ -1136,7 +1606,8 @@ export async function applyOrgOfflineCachePolicy(
       clearCopyBeingRemoved(userId);
       return null;
     }
-    await wipeVaultCache(userId);
+    // A removal by the server's rule is not one of the account's own ends: the held store stays.
+    await wipeVaultCache(userId, { keepHeld: true });
     clearCopyBeingRemoved(userId);
     return null;
   }

@@ -6,6 +6,7 @@
  * is writing them. Never ship one as final copy.
  */
 import { type KdfPolicyError, WEAK_KDF_MESSAGE } from "../crypto/keys";
+import type { Adoption, HeldKnown, ResendOutcome } from "../vault/logstore";
 
 /** `{0}`, `{1}`, … in [template] replaced by [values] in one pass (a value reading "{0}" is copied, not filled). */
 export function fill(template: string, ...values: string[]): string {
@@ -85,6 +86,11 @@ export const STOPPED_COPY_REMOVE = "Remove this browser's copy";
  * typed. The count of changes not sent follows it ({@link unsentLine}), then {@link STOPPED_COPY_REMOVE_KEEP_HINT}.
  */
 export const STOPPED_COPY_REMOVE_ASK = "Remove this browser's copy of {0}? Without your master password, andvari can't open it, so no backup file can be made from it. What only this copy holds is lost, such as saves the server may no longer have. Nothing is sent to the server.";
+/**
+ * Said after {@link STOPPED_COPY_REMOVE_ASK}, in its paragraph, only where something is held for that account (held
+ * copies kept in this browser); left out where nothing is.
+ */
+export const STOPPED_COPY_REMOVE_ASK_HELD = "Anything under Recently removed or Items set aside stays here, sealed, until its 30 days end.";
 /** The question's last paragraph. */
 export const STOPPED_COPY_REMOVE_KEEP_HINT = "If you may still remember your password, keep the copy: it opens with your master password, and then you can make a backup file.";
 /** The question's first button, which closes it and removes nothing. */
@@ -103,6 +109,23 @@ export const STOPPED_COPY_NOT_REMOVED_OPEN = "This browser's copy wasn't removed
 export const STOPPED_COPY_NOT_REMOVED_CANNOT_TELL = "This browser's copy wasn't removed, because this browser can't tell whether andvari has this account open in another tab. Nothing was sent to the server. To remove it, clear this site's data in the browser; that removes every account andvari keeps in this browser.";
 /** After the removal. On "Create an account" its first two sentences only ({@link withoutLastSentence}). */
 export const STOPPED_COPY_REMOVED = "This browser's copy is removed. Nothing was sent to the server. You can go on with your recovery kit.";
+/**
+ * After "Remove the copy" (the first screen, a stopped copy), Settings' "Remove the offline copy now" or Settings'
+ * switch turning the copy off, where the removal stops because the held copies couldn't be moved aside first
+ * (ui/session.ts wipeUnderLock): in place of the removed line, which is false then. One line for every place where
+ * nothing was sent; the switch says {@link COPY_NOT_REMOVED_HELD_MOVE_SENT_ONE} or the plural where it sent changes first.
+ */
+export const COPY_NOT_REMOVED_HELD_MOVE = "This browser's copy wasn't removed, because andvari couldn't first move what's under Recently removed and Items set aside out of it. Nothing was sent or lost. andvari tries again the next time you open it in this browser, and doesn't use the copy until then.";
+/**
+ * Settings' switch turning the copy off, where the changes that waited in it were sent first and then the removal
+ * stopped because the held copies couldn't be moved aside: in place of {@link COPY_NOT_REMOVED_HELD_MOVE}, whose
+ * "Nothing was sent" is false then. For 1 change sent.
+ */
+export const COPY_NOT_REMOVED_HELD_MOVE_SENT_ONE =
+  "1 change was sent to the server first. This browser's copy wasn't removed, though, because andvari couldn't move what's under Recently removed and Items set aside out of it. Nothing is lost. andvari tries again the next time you open it in this browser, and doesn't use the copy until then.";
+/** As {@link COPY_NOT_REMOVED_HELD_MOVE_SENT_ONE}, for {0} changes sent (2 or more). */
+export const COPY_NOT_REMOVED_HELD_MOVE_SENT =
+  "{0} changes were sent to the server first. This browser's copy wasn't removed, though, because andvari couldn't move what's under Recently removed and Items set aside out of it. Nothing is lost. andvari tries again the next time you open it in this browser, and doesn't use the copy until then.";
 
 // ---- The alert of a request for the operator's help (design §9.3 step 2), drawn above every view of the vault ----
 
@@ -296,6 +319,39 @@ export const UNSENT_SEND_FIRST_FAILED = "Not every change could be sent. The one
 export const FORGET_ARMED_LABEL = "Forget and lose unsent changes";
 /** Beside it, the button that leaves things as they are. */
 export const FORGET_KEEP = "Keep this server";
+/**
+ * Approved wording: the first click of "Forget this server" where nothing is unsent but copies are kept in this
+ * browser under Recently removed or Items set aside (they go with the forgetting). With unsent changes the count line
+ * and FORGET_ARMED_LABEL apply as before.
+ */
+export const FORGET_HELD_ASK ="Forgetting this server also removes everything under Recently removed and Items set aside from this browser. The server may no longer have those, so copy out anything you still need first. Your account on the server is not affected.";
+/** Approved wording: the armed button in that case, in place of FORGET_ARMED_LABEL. */
+export const FORGET_HELD_ARMED_LABEL = "Forget and remove kept copies";
+/** Approved wording: Settings, after this account's own offline copy was turned off and the one send try sent the one change that waited: the copy is removed. Also once in the vault's bar when a turn-off that waited ends so. */
+export const OFFLINE_COPY_OFF_SENT_ONE = "1 change waiting in this browser was sent to the server, and the offline copy is removed.";
+/** Approved wording: As above, more than one. {0} how many were sent. */
+export const OFFLINE_COPY_OFF_SENT_MANY = "{0} changes waiting in this browser were sent to the server, and the offline copy is removed.";
+/** Approved wording: Turning the copy off while the server can't be reached, with changes waiting: above the count line and the buttons. */
+export const OFFLINE_COPY_OFF_WAITS = "The server can't be reached, so nothing was sent and the offline copy stays for now. It's removed once andvari, opened here again, has sent the changes waiting in it.";
+/** Approved wording: The turn-off button once armed by unsent changes; the second click removes the copy. */
+export const OFFLINE_COPY_OFF_ARMED_LABEL = "Turn off and lose unsent changes";
+/** Approved wording: Beside it: leaves the copy on (where a turn-off waits, it no longer does). */
+export const OFFLINE_COPY_OFF_KEEP = "Keep the offline copy";
+/** Approved wording: The first line of the bar at the top of the opened vault, when a turn-off asked for while offline still finds unsent changes after this opening's send; then UNSENT_SEND_FIRST_FAILED, the count line and the two buttons. */
+export const OFFLINE_COPY_OFF_PENDING_LEAD = "You asked to turn off this browser's offline copy while the server couldn't be reached.";
+/** Approved wording: Settings, after "Remove the offline copy now" removed the copy (the held copies a server's rule kept stay for their days). Without its last sentence where nothing is held for the account (offlineCopyRemovedNowText). */
+export const OFFLINE_COPY_REMOVED_NOW =
+  "Offline copy removed. andvari makes it again at your next unlock, unless you turn Offline copy off. Anything under Recently removed or Items set aside stays until its 30 days end.";
+/**
+ * Settings' line after "Remove the offline copy now": {@link OFFLINE_COPY_REMOVED_NOW} whole where the account has held
+ * copies kept in this browser ([heldKept]), and without its last sentence (the one on Recently removed and Items set
+ * aside) where it has none.
+ */
+export function offlineCopyRemovedNowText(heldKept: boolean): string {
+  if (heldKept) return OFFLINE_COPY_REMOVED_NOW;
+  const last = OFFLINE_COPY_REMOVED_NOW.lastIndexOf(" Anything under Recently removed or Items set aside");
+  return last < 0 ? OFFLINE_COPY_REMOVED_NOW : OFFLINE_COPY_REMOVED_NOW.slice(0, last);
+}
 
 // ---- "Forget this server" over a copy stopped after a jump of the server's counter (it
 // first asks, with the way to a backup file and the count of the changes not sent). The sign-out's own question names
@@ -347,9 +403,14 @@ export const FORGET_KEEPS_COPIES = "Forget this server removes this browser's re
  */
 export const CARD_RECORD_DAMAGED_FORGET_NO_SESSION = "If you went back to an older version of andvari, update it. Otherwise choose Forget this server and connect again. That removes this browser's record of this server; what andvari keeps in this browser for accounts on it stays. Your account on the server is not affected.";
 
-/** The paragraphs of {@link STOPPED_COPY_REMOVE}'s question for [email], with today's count of [unsent] changes not sent (null: cannot tell). */
-export function stoppedCopyRemoveAsk(email: string, unsent: number | null): string[] {
-  return [fill(STOPPED_COPY_REMOVE_ASK, email), unsentLine(unsent), STOPPED_COPY_REMOVE_KEEP_HINT].filter((l): l is string => l !== undefined);
+/**
+ * The paragraphs of {@link STOPPED_COPY_REMOVE}'s question for [email], with today's count of [unsent] changes not sent
+ * (null: cannot tell); where something is held for the account ([held]), the first paragraph ends with
+ * {@link STOPPED_COPY_REMOVE_ASK_HELD}.
+ */
+export function stoppedCopyRemoveAsk(email: string, unsent: number | null, held = false): string[] {
+  const first = held ? `${fill(STOPPED_COPY_REMOVE_ASK, email)} ${STOPPED_COPY_REMOVE_ASK_HELD}` : fill(STOPPED_COPY_REMOVE_ASK, email);
+  return [first, unsentLine(unsent), STOPPED_COPY_REMOVE_KEEP_HINT].filter((l): l is string => l !== undefined);
 }
 
 /** The line for [unsent] changes not sent: null = this browser cannot tell; none for 0. */
@@ -357,6 +418,28 @@ export function unsentLine(unsent: number | null): string | undefined {
   if (unsent === null) return UNSENT_UNKNOWN;
   if (unsent <= 0) return undefined;
   return unsent === 1 ? UNSENT_LOST_ONE : fill(UNSENT_LOST_MANY, String(unsent));
+}
+/** The line said once this account's own copy is removed after its one send try sent all of the [sent] changes that waited (none: no line). */
+export function offlineCopyOffSentLine(sent: number): string | undefined {
+  if (sent <= 0) return undefined;
+  return sent === 1 ? OFFLINE_COPY_OFF_SENT_ONE : fill(OFFLINE_COPY_OFF_SENT_MANY, String(sent));
+}
+/**
+ * The line said where a removal of this account's own copy stops because the held copies couldn't be moved aside first,
+ * after [sent] changes that waited in the copy were sent to the server (Settings' switch sends them first): the count of
+ * them for 1 or more, {@link COPY_NOT_REMOVED_HELD_MOVE} only where none was sent.
+ */
+export function copyNotRemovedHeldMoveLine(sent: number): string {
+  if (sent <= 0) return COPY_NOT_REMOVED_HELD_MOVE;
+  return sent === 1 ? COPY_NOT_REMOVED_HELD_MOVE_SENT_ONE : fill(COPY_NOT_REMOVED_HELD_MOVE_SENT, String(sent));
+}
+/**
+ * The lines of the ask when turning this account's own copy off left changes not sent: the vault bar's lead-in where
+ * [lead] (a turn-off asked for while the server couldn't be reached, found at a later opening), then the offline line
+ * where nothing reached the server ([unreachable]) or the not-every-change line, then the count line.
+ */
+export function offlineCopyOffAsk(notSent: number | null, unreachable: boolean, lead: boolean): string[] {
+  return [lead ? OFFLINE_COPY_OFF_PENDING_LEAD : undefined, unreachable ? OFFLINE_COPY_OFF_WAITS : UNSENT_SEND_FIRST_FAILED, unsentLine(notSent)].filter((l): l is string => l !== undefined);
 }
 export const CARD_WITHHELD = "This server is showing an older version of its identity card";
 /** §13: the web cannot follow a move. {0} the new origin. */
@@ -597,23 +680,51 @@ export const POLICY_WIPE_UNSURE_ONE =
 /** PLACEHOLDER: the same, for several. {0}: the server's name; {1}: how many. */
 export const POLICY_WIPE_UNSURE_MANY =
   "{1} changes were sent but no answer came in time: they may or may not have reached {0}. Look for them in your vault.";
+/** Approved wording: in place of POLICY_WIPE_NOTHING_LOST when the removal kept held copies. {0}: the server's name. */
+export const POLICY_WIPE_ALL_SENT =
+  "This browser removed its offline copy of your vault, because {0} asks browsers not to keep one. Every change waiting in it was sent first.";
+/** Approved wording: in place of POLICY_WIPE_ALL_SENT when changes stay parked with the held copies kept (nothing lost, nothing unsure); the held lines follow. {0}: the server's name. */
+export const POLICY_WIPE_SENT_FOR_YOUR_VAULTS =
+  "This browser removed its offline copy of your vault, because {0} asks browsers not to keep one. The changes waiting for vaults you still have were sent first.";
+/** Approved wording: after the notice's other lines, when the removal kept 1 held copy (a removed vault's copy or a vault's items set aside). */
+export const POLICY_WIPE_HELD_KEPT_ONE =
+  "This browser still keeps 1 copy from Recently removed or Items set aside, sealed, for the rest of its 30 days. It opens again only when you unlock while andvari can reach the server.";
+/** Approved wording: the same, for several. {0}: how many held copies were kept. */
+export const POLICY_WIPE_HELD_KEPT =
+  "This browser still keeps {0} copies from Recently removed and Items set aside, sealed, for the rest of their 30 days. They open again only when you unlock while andvari can reach the server.";
+/** Approved wording: after the held line, when 1 change parked with the held copies stays with them, unsent. */
+export const POLICY_WIPE_HELD_UNSENT_ONE =
+  "1 change that hadn't synced stays with what's kept, unsent.";
+/** Approved wording: the same, for several. {0}: how many. No line when there is none. */
+export const POLICY_WIPE_HELD_UNSENT_MANY =
+  "{0} changes that hadn't synced stay with what's kept, unsent.";
 
 /**
  * The notice for a copy a server's policy removed (vault/policywipe.ts): the lost changes and those that may or may not
  * have arrived, each number with a sentence of its own. "Cannot tell" when the copy could not be read.
  */
-export function policyWipeText(n: { server: string; unsent: number | null; unsure: number }): string {
-  if (n.unsent === null) return fill(POLICY_WIPE_UNSENT_UNKNOWN, n.server);
+export function policyWipeText(n: { server: string; unsent: number | null; unsure: number; held?: number; parked?: number }): string {
+  const held = n.held ?? 0;
+  const parked = n.parked ?? 0;
+  // The held copies kept through the removal, and the changes parked with them, each said after the family's line;
+  // never "nothing was lost" while any held copy is kept, and never "every change was sent" while changes stay parked
+  // with them (they were never tried).
+  const kept = [
+    held === 0 ? null : held === 1 ? POLICY_WIPE_HELD_KEPT_ONE : fill(POLICY_WIPE_HELD_KEPT, String(held)),
+    parked === 0 ? null : parked === 1 ? POLICY_WIPE_HELD_UNSENT_ONE : fill(POLICY_WIPE_HELD_UNSENT_MANY, String(parked)),
+  ].filter((s): s is string => s !== null);
+  const withKept = (text: string): string => [text, ...kept].join(" ");
+  if (n.unsent === null) return withKept(fill(POLICY_WIPE_UNSENT_UNKNOWN, n.server));
   const unsure = n.unsure === 0 ? null : n.unsure === 1 ? fill(POLICY_WIPE_UNSURE_ONE, n.server) : fill(POLICY_WIPE_UNSURE_MANY, n.server, String(n.unsure));
   const lead =
     n.unsent === 0
       ? unsure === null
-        ? fill(POLICY_WIPE_NOTHING_LOST, n.server)
+        ? fill(held === 0 ? POLICY_WIPE_NOTHING_LOST : parked === 0 ? POLICY_WIPE_ALL_SENT : POLICY_WIPE_SENT_FOR_YOUR_VAULTS, n.server)
         : fill(POLICY_WIPE_TRIED, n.server)
       : n.unsent === 1
         ? fill(POLICY_WIPE_UNSENT_ONE, n.server)
         : fill(POLICY_WIPE_UNSENT_MANY, n.server, String(n.unsent));
-  return unsure === null ? lead : `${lead} ${unsure}`;
+  return withKept(unsure === null ? lead : `${lead} ${unsure}`);
 }
 
 /**
@@ -641,6 +752,16 @@ export const SAVE_COPY_REMOVAL_BLOCKED =
  */
 export const SAVE_COPY_REMOVAL_HELD =
   "This change wasn't made. Your server doesn't allow a copy in this browser, but andvari couldn't verify the server, so the copy stays here, read-only. Once the server checks out, and if its rules still say so, andvari sends what's waiting, removes the copy and tells you what happened.";
+/** Approved wording: a change refused while a server's rule would remove the copy and the removal is held, because the server's answer about the vaults it no longer serves could not be read (nothing sent or removed; the next read of the rules tries again). In place of SAVE_COPY_BEING_REMOVED in that case only. */
+export const SAVE_COPY_REMOVAL_WAITS =
+  "This change wasn't made: this server asks browsers not to keep an offline copy, and this browser is waiting to hear from the server before it removes its copy. Make the change again later.";
+/**
+ * Approved wording: a change refused while this browser's offline copy is sealed, because its removal could not first
+ * move what is under Recently removed and Items set aside out of it; the removal is made at the next start in this
+ * browser (vault/copyseal.ts). Nothing of the change was kept or sent. In place of the lines above in that case.
+ */
+export const SAVE_COPY_SEALED_REMOVING =
+  "This change wasn't saved, here or on the server: this browser is still removing its offline copy. Nothing you already had is lost. Reload andvari to finish that, then make the change again.";
 
 /**
  * PLACEHOLDER: an answer whose size grows with the vault or a file (a sync, a file's upload or
@@ -740,6 +861,11 @@ export const CONTACT_PROMPT = "{name} was added as a contact on another of your 
 export const CONTACT_PROMPT_YES = "Use on this device";
 /** §3.6, the design's words: the acceptance prompt of a shared vault. `{name}` and `{vault}` are plain text. */
 export const SHARE_ASK = "{name} wants to share “{vault}” with you.";
+/**
+ * Approved wording: under {@link SHARE_ASK} when this account's record of the sender says the comparison codes were not
+ * compared. It names nobody: the label may be the one whoever answered the link chose.
+ */
+export const SHARE_ASK_UNCOMPARED = "You haven't compared codes with this person. Anyone who saw the link first could be on the other end. Compare codes before you accept.";
 /**
  * Approved wording: under the acceptance prompt of a vault the person was removed from and added to again, when changes they
  * made before the removal wait on this browser (kept with the vault's sealed copy). Must say how many, and that accepting
@@ -1053,6 +1179,60 @@ export const RESEND_NOT_MADE_ADD = "Adding {0} to “{1}” didn't happen. andva
 export const RESEND_NOT_MADE_REMOVE = "Removing {0} from “{1}” didn't happen. andvari kept it to send again, and it wasn't made, so {0} is still a member and can still open this vault. Remove them again if you still want to.";
 /** PLACEHOLDER: the same for any other change of a shared vault (a role, an ownership offer, a deletion...). {0} the vault. */
 export const RESEND_NOT_MADE_CHANGE = "A change to “{0}” that andvari kept to send again didn't happen. Nothing changed. Make it again if you still want it.";
+/** Approved wording: the detail of a contact whose keys this browser can no longer confirm. {0} the contact's name as shown. */
+export const CONTACT_LINK_AGAIN_DETAIL = "andvari can't confirm {0}'s keys any more. Until you connect again with a new connect link, andvari shares nothing new with them and accepts nothing from them as theirs. Vaults you already share with them stay as they are.";
+/** Approved wording: the chip beside the name of such a contact. */
+export const CONTACT_LINK_AGAIN_CHIP = "Needs a new connect link";
+/** Approved wording: the detail of a contact that uses something this version cannot check yet. */
+export const CONTACT_NEEDS_NEWER_DETAIL = "This contact uses something this version of andvari can't check yet. Update andvari.";
+/** Approved wording: the chip beside the name of such a contact. */
+export const CONTACT_NEEDS_NEWER_CHIP = "Update andvari to check";
+/** Approved wording: why a contact whose keys can no longer be confirmed cannot be picked to share with or to add. */
+export const PICK_LINK_AGAIN = "Connect with this person again first: andvari can't confirm their keys any more.";
+/** Approved wording: an add or a share refused because the contact uses something this version cannot check yet. */
+export const LOG_NEEDS_NEWER_CONTACT = "Update andvari first: this person uses something this version of andvari can't check yet.";
+/** Approved wording: a vault offered by a contact whose keys can no longer be confirmed. {0} the sender as named. */
+export const SHARE_FROM_LINK_AGAIN = "{0} wants to share a vault with you. Connect with them again first: andvari can't confirm their keys any more. Then you can accept it.";
+/** Approved wording: the same, where the sender is not named. */
+export const SHARE_FROM_LINK_AGAIN_UNNAMED = "Someone wants to share a vault with you, but andvari can't confirm their keys any more. Connect again with the person who shared it, then you can accept it.";
+/** Approved wording: a shared vault whose grant is in the old form, which this version no longer reads. */
+export const SHARE_OLD_FORM = "andvari can't open this shared vault: it was shared with you by an early test version of andvari, in a form this version no longer reads. The owner still has everything in it. Ask them to share it with you again.";
+/** Approved wording: the short form of the same. */
+export const SHARE_OLD_FORM_SHORT = "Shared in an older form. Ask the owner to share it again.";
+/** Approved wording: a held addition in the old form, let go, known not made. {0} the vault's name as shown. */
+export const HELD_OLD_FORM_NOT_MADE = "Your addition to {0} wasn't sent: you made it in an early test version of andvari, in a form this version no longer sends. Nothing in {0} changed, and the person wasn't added. Add them again now to share it with them.";
+/** Approved wording: the same, where an earlier try may have reached the server. {0} the vault's name as shown. */
+export const HELD_OLD_FORM_MAY_BE_MADE = "Your addition to {0} wasn't sent: you made it in an early test version of andvari, in a form this version no longer sends. An earlier try may have reached the server, so the person may already be added, but in that older form, which they can't open. If they were added, they'll show in {0}'s members: remove them, then add them again. Its items haven't changed.";
+/** Approved wording: a held addition let go because the contact it names changed, where an earlier try may have reached the server. {0} the vault. */
+export const RESEND_CONTACT_CHANGED = "Your addition to {0} couldn't be sent: the contact it names has changed or is gone from this device. An earlier try may have reached the server, so they may already be added. If they were, they'll show in {0}'s members as an unverified member, and you can remove them there.";
+/** Approved wording: the same, where it is known not made. {0} the vault. */
+export const RESEND_CONTACT_CHANGED_NOT_MADE = "Your addition to {0} couldn't be sent: the contact it names has changed or is gone from this device. It wasn't made.";
+
+/**
+ * The line the shared-vault prompts show for an adoption outcome ([short]: the short form), or null where the outcome
+ * has none of these lines. [senderName] is the sender as named, or null where no name may be shown.
+ */
+export function adoptionText(o: Adoption, senderName: string | null, short: boolean): string | null {
+  if (o.kind === "refused" && (o.reason as string) === "old_seal") return short ? SHARE_OLD_FORM_SHORT : SHARE_OLD_FORM;
+  if (o.kind !== "connect_first") return null;
+  if ((o as unknown as { readonly linkAgain?: boolean }).linkAgain === true) {
+    return senderName ? fill(SHARE_FROM_LINK_AGAIN, senderName) : SHARE_FROM_LINK_AGAIN_UNNAMED;
+  }
+  return senderName ? fill(SHARE_CONNECT_FIRST, senderName) : SHARE_CONNECT_FIRST_UNNAMED;
+}
+
+/**
+ * The notice of a held addition let go at a resend, with the vault's name as shown, or null for any other outcome. The
+ * line says it was not made only where that is known ([known] `not_stored`); otherwise it says an earlier try may have
+ * reached the server.
+ */
+export function resendText(o: ResendOutcome, vaultName: string, known: HeldKnown = "unknown"): string | null {
+  if (o.kind !== "not_allowed") return null;
+  if (o.reason === "old_form_not_made") return fill(HELD_OLD_FORM_NOT_MADE, vaultName);
+  if (o.reason === "old_form_may_be_made") return fill(HELD_OLD_FORM_MAY_BE_MADE, vaultName);
+  if (o.reason === "contact_changed") return fill(known === "not_stored" ? RESEND_CONTACT_CHANGED_NOT_MADE : RESEND_CONTACT_CHANGED, vaultName);
+  return null;
+}
 /**
  * PLACEHOLDER: an ADDITION whose outcome could not be told waited a day and was given up (not sent again); whether it
  * was made still cannot be told. {0} the person, {1} the vault.
@@ -1676,10 +1856,39 @@ export const MOVE_STOPPED_DELETE_WAITING = "The move into “{2}” isn't finish
  * a move's sentences). {0} the name, {1} when it was made ("November 16, 9:31 PM").
  */
 export const SAME_NAME_MADE = "{0} (made {1})";
+/**
+ * A vault's name where another vault of the device bears it too and the made times cannot tell them apart (one is not
+ * known, or two read the same minute). {0} the name, {1} its place among the vaults of that name ordered by vault id,
+ * {2} how many. Approved wording.
+ */
+export const SAME_NAME_NTH = "{0} ({1} of {2} with this name)";
 /** The Sharing list's second line for a vault whose name another vault bears too, after "shared vault · ". {0} when it was made. */
 export const SAME_NAME_MADE_LINE = "made {0}";
 /** {1} of SAME_NAME_MADE when the server gave no time the vault was made. */
 export const SAME_NAME_UNDATED = "at a time this browser wasn't told";
+/**
+ * The words that mark a shared vault in a vault picker's option, drawn BEFORE the vault's label ("<these words> <label>"),
+ * so that a long or turned name can never push them out of sight. Approved wording; the space
+ * after it is the picker's.
+ */
+export const VAULT_OPTION_SHARED = "Shared:";
+/**
+ * Approved wording: who owns a shared vault that is not the person's own, drawn beside the vault (the Sharing list's and
+ * the backup list's line under the name). {0} the person's own record of the owner (cleaned as every shown name is), or
+ * VAULT_OWNER_NOT_A_CONTACT.
+ */
+export const VAULT_OWNED_BY = "Owned by {0}";
+/**
+ * Approved wording: as VAULT_OWNED_BY, on one line of a vault picker's option, where {0} is the person's own record of
+ * the owner (cleaned as every shown name is). Never with VAULT_OWNER_NOT_A_CONTACT: that takes VAULT_OWNED_BY.
+ */
+export const VAULT_OWNED_BY_INLINE = "Owned by “{0}”";
+/** Approved wording: {0} of VAULT_OWNED_BY for an owner who is not a current contact in this browser. Never a name. */
+export const VAULT_OWNER_NOT_A_CONTACT = "someone you're not connected with";
+/** Approved wording: drawn alone beside the person's own vault (the personal vault, or a shared vault they own). */
+export const VAULT_OWNER_YOURS = "Yours";
+/** Approved wording: a vault picker option, its label ({0}) then its owner words ({1}): "Shared: Family · Yours". */
+export const VAULT_OPTION_OWNER_JOIN = "{0} · {1}";
 /**
  * The one line at the top of the old vault's panel while its deletion waits (design §3.13), in place of the
  * owner's line; renaming, roles, removing, adding, an ownership offer and deleting are not offered then. {0} the old name.
@@ -2063,6 +2272,14 @@ export const ASK_WAIT_ONE = "Too many wrong tries. Try again in 1 second.";
 export const ASK_SETTING_ROW = "Ask before showing or copying";
 /** Approved wording: Settings: the explanation under the switch row of the ask. */
 export const ASK_SETTING_LINE_PASSWORD = "andvari asks for your master password before it shows or copies a password or other secret. After you enter it, it won't ask again for 30 seconds.";
+/** Approved wording: the spoken name of a Show press beside a hidden value, {0} the field's label as drawn beside it. */
+export const SHOW_FIELD_NAMED = "Show {0}";
+/** Approved wording: the spoken name of a Hide press beside a shown value, {0} the field's label as drawn beside it. */
+export const HIDE_FIELD_NAMED = "Hide {0}";
+/** Approved wording: what a screen reader reads for a hidden value in place of its mask, {0} the field's label. */
+export const HIDDEN_SPOKEN = "{0}, hidden";
+/** Approved wording: what a screen reader reads for a hidden card number in place of its mask, {0} its last four digits. */
+export const CARD_NUMBER_HIDDEN_SPOKEN = "Card number ending in {0}";
 
 /** The line for a sign-in whose answer this browser refused ([reason]), by whether the end of the session it was given was confirmed. */
 export function signInAnswerRefusedText(reason: "cost" | "other_kdf", ended: boolean): string {

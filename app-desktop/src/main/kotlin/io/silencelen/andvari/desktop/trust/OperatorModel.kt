@@ -2,7 +2,12 @@ package io.silencelen.andvari.desktop.trust
 
 import io.silencelen.andvari.core.app.AppPhase
 import io.silencelen.andvari.core.app.AppSnapshot
+import io.silencelen.andvari.core.app.CopyKey
 import io.silencelen.andvari.core.app.DesktopAppApi
+import io.silencelen.andvari.core.app.InstanceCardState
+import io.silencelen.andvari.core.app.OperatorAcceptRefusal
+import io.silencelen.andvari.core.app.OperatorAcceptance
+import io.silencelen.andvari.core.app.RoleInVault
 import io.silencelen.andvari.core.app.DisableWhy
 import io.silencelen.andvari.core.app.OperatorConsole
 import io.silencelen.andvari.core.app.OperatorDeleteWhy
@@ -336,13 +341,17 @@ class OperatorModel internal constructor(private val model: TrustModel) {
      * † Set or rotate the recovery key: [fingerprint] the new key's 64-hex fingerprint, [rotationStatement] what
      * `recovery-cli rotate` produced with the outgoing key (empty: an unsigned change, which every account that chose
      * operator recovery is asked about, with turning it off as the default). A fingerprint of the wrong shape is said
-     * here and nothing is signed.
+     * here and nothing is signed; so is an empty statement while the pinned card names a key ([recoveryKeySendable]).
      */
     fun changeRecoveryKey(fingerprint: String, rotationStatement: String, password: String, after: (OperatorResult) -> Unit = {}): Job? {
         if (!available()) return null
         val fp = fingerprint.trim().lowercase()
         if (!HEX64.matches(fp)) {
             sayAt(Area.CARD, CARD_RECOVERY, UiText.ph(Placeholder.OP_FINGERPRINT_SHAPE), Action.RECOVERY_SET)
+            return null
+        }
+        if (!recoveryKeySendable(api.operatorApi.console?.pinnedRecoveryFp, rotationStatement)) {
+            sayAt(Area.CARD, CARD_RECOVERY, UiText.ph(Placeholder.OP_ROTATION_UNSIGNED), Action.RECOVERY_SET)
             return null
         }
         val statement = rotationStatement.trim().takeIf { it.isNotEmpty() }
@@ -609,12 +618,19 @@ class OperatorModel internal constructor(private val model: TrustModel) {
         return toStep(chosen, stepOf(chosen, UiText.ph(Placeholder.OP_CARD_MOVE, stepTarget(chosen)),lines, extra) { pw, after -> move(to, pw, after) })
     }
 
-    /** The new recovery key's fingerprint, checked for its shape here; an empty statement is said to be an unsigned change. */
+    /**
+     * The new recovery key's fingerprint, checked for its shape here; an empty statement is said to be an unsigned change,
+     * and while the pinned card names a key no step is opened for it ([recoveryKeySendable]).
+     */
     fun checkRecoverySet(chosen: Chosen, fingerprint: String, rotationStatement: String): Step? {
         if (chosen.action != Action.RECOVERY_SET || chosenFlow.value !== chosen) return null
         val fp = fingerprint.trim().lowercase()
         if (!HEX64.matches(fp)) {
             sayAt(Area.CARD, CARD_RECOVERY, UiText.ph(Placeholder.OP_FINGERPRINT_SHAPE), Action.RECOVERY_SET)
+            return null
+        }
+        if (!recoveryKeySendable(api.operatorApi.console?.pinnedRecoveryFp, rotationStatement)) {
+            sayAt(Area.CARD, CARD_RECOVERY, UiText.ph(Placeholder.OP_ROTATION_UNSIGNED), Action.RECOVERY_SET)
             return null
         }
         val extra = listOf(StepValue(UiText.ph(Placeholder.OP_STEP_NEW_FP), UiText.Plain(fp)))
@@ -629,11 +645,15 @@ class OperatorModel internal constructor(private val model: TrustModel) {
      */
     fun confirm(step: Step, password: String): Job? {
         if (!available() || stepFlow.value !== step || password.isEmpty()) return null
+        val before = answerFlow.value
         val job = step.send(password) { r -> if (r != OperatorResult.WRONG_PASSWORD && stepFlow.value === step) stepFlow.value = null }
         if (job == null && stepFlow.value === step) {
-            // Its row is gone from the list, so the console's top says it.
             stepFlow.value = null
-            sayAt(Area.CONSOLE, null, UiText.ph(Placeholder.OP_STEP_GONE), step.action)
+            // A new recovery key whose send checked the card first and sent nothing (the card names a key by now and no
+            // statement was given): what that check said stays beside the card's control.
+            val saidWhy = step.action == Action.RECOVERY_SET && answerFlow.value.let { it != null && it !== before && it.result == null && it.action == Action.RECOVERY_SET }
+            // Otherwise its row is gone from the list, so the console's top says it.
+            if (!saidWhy) sayAt(Area.CONSOLE, null, UiText.ph(Placeholder.OP_STEP_GONE), step.action)
         }
         return job
     }
@@ -725,11 +745,96 @@ class OperatorModel internal constructor(private val model: TrustModel) {
         }
     }
 
+    // ---- the incoming side of a hand-over ----
+
+    private val acceptanceFlow = MutableStateFlow<OperatorAcceptance?>(null)
+
+    /** What the last press of "make my acceptance" came to on this screen; null before it, and after a lock or a sign-out. */
+    val acceptance: StateFlow<OperatorAcceptance?> get() = acceptanceFlow
+
+    /**
+     * An account open here that is not the operator, on a server not stopped here: the one the acceptance is for. A
+     * server stopped here ([forked]) offers no Settings page at all, so the section goes with it and the fork's own
+     * card says what happened.
+     */
+    fun acceptanceAvailable(s: AppSnapshot = api.snapshot): Boolean =
+        s.phase == AppPhase.UNLOCKED && s.account?.operatorAccount == false && !forked(s)
+
+    /**
+     * How many shared vaults this account owns, from the list of vaults this computer holds for it (the snapshot's
+     * rows whose verified log names this account as the owner, a deleted vault left out, as the server counts them for
+     * a hand-over). The accept step weighs it on a public server.
+     */
+    fun ownedSharedVaults(s: AppSnapshot = api.snapshot): Long =
+        s.account?.vaults?.count { it.role == RoleInVault.OWNER && !it.deleted }?.toLong() ?: 0L
+
+    /**
+     * Make this account's acceptance of becoming the operator at the server's next card: the shared accept step, given
+     * the count of shared vaults this account owns ([ownedSharedVaults]). What it came to stays on the screen
+     * ([acceptance]); a lock that overtakes it is said as the lock. Null when the acceptance is not this account's to make.
+     */
+    fun makeAcceptance(): Job? {
+        if (!acceptanceAvailable()) return null
+        acceptanceFlow.value = null
+        val owned = ownedSharedVaults()
+        return model.runSaying({ operatorApi.makeAcceptance(owned) }, { null }) { r ->
+            if (acceptanceAvailable()) acceptanceFlow.value = r
+        }
+    }
+
+    /**
+     * "Make my acceptance" may be pressed: nothing is running, and no change of the server's kind waits for its answer.
+     * That question stands once on the page, in the server's card at its head ([InstanceCard]); until it is answered
+     * the press is dimmed, and it lights up once it is.
+     */
+    fun acceptanceMayBeMade(s: AppSnapshot = api.snapshot): Boolean = !s.busy && s.instance?.card !is InstanceCardState.KindChanged
+
+    /**
+     * The answer [a] waits on the change of the server's kind that the card at the head of the page asks about: after
+     * the press the page brings that question into view, the step to take next, and the answer's own line stays in
+     * the acceptance's card.
+     */
+    fun acceptanceWaitsOnTheQuestion(a: OperatorAcceptance?, s: AppSnapshot = api.snapshot): Boolean =
+        (a as? OperatorAcceptance.NotMade)?.why == OperatorAcceptRefusal.KIND_CHANGED && s.instance?.card is InstanceCardState.KindChanged
+
+    /**
+     * The lines of an acceptance that was not made, as the screen says them: the app's own line for what the card
+     * check found, then that no acceptance was made. What the server's card at the head of the page already says is
+     * not said again here: a change of the server's kind (its question) and a move (its line, or the line of a move
+     * to an address already held), so only the last line is said for those.
+     */
+    fun acceptanceRefusal(n: OperatorAcceptance.NotMade, s: AppSnapshot = api.snapshot): List<UiText> {
+        val none = UiText.ph(Placeholder.OP_ACCEPT_NONE_MADE)
+        val label = s.instance?.label
+        // The move the card above draws, if it draws one: a followed move left unfinished draws its own card instead.
+        val movedAbove = (s.instance?.card as? InstanceCardState.Moved)?.takeIf { s.instance?.unfinishedMove == null }
+        return when (n.why) {
+            OperatorAcceptRefusal.FORK -> listOf(UiText.of(CopyKey.CARD_FORK), none)
+            OperatorAcceptRefusal.WITHHELD -> listOf(UiText.of(CopyKey.CARD_WITHHELD), none)
+            OperatorAcceptRefusal.REFUSED -> listOf(UiText.approved("CARD_NOT_VERIFIED.body"), none)
+            OperatorAcceptRefusal.UNREACHABLE -> listOf(UiText.ph(Placeholder.TROUBLE_UNREACHABLE), none)
+            // The card above draws the move's line in both its forms (a move it offers to follow, and a move to an
+            // address this computer already keeps); the engine answers a move to a kept address as a move, too.
+            OperatorAcceptRefusal.MOVED ->
+                if (movedAbove != null) listOf(none)
+                else listOf(UiText.filled(CopyKey.CARD_MOVED, label?.name.orEmpty(), label?.origin.orEmpty(), n.toOrigin.orEmpty()), none)
+            OperatorAcceptRefusal.PIN_CONFLICT ->
+                if (movedAbove != null && movedAbove.alreadyPinnedThere) listOf(none)
+                else listOf(UiText.approved("CARD_MOVE_NOT_FOLLOWED.body", n.toOrigin.orEmpty()), none)
+            OperatorAcceptRefusal.KIND_CHANGED -> listOf(none)
+            OperatorAcceptRefusal.ALREADY_OPERATOR -> listOf(UiText.ph(Placeholder.OP_ACCEPT_ALREADY))
+            OperatorAcceptRefusal.OWNS_SHARED_VAULTS -> listOf(UiText.ph(Placeholder.OP_ACCEPT_OWNS_SHARED))
+            // The troubles any intent can have: said as every intent's answer says them (the stale screen, the stopped server).
+            OperatorAcceptRefusal.STALE, OperatorAcceptRefusal.SERVER_STOPPED -> listOfNotNull(UiText.forResult(n, api.retryAfterSeconds()))
+        }
+    }
+
     // ---- following the app ----
 
     /** Call on every snapshot ([TrustModel.onSnapshot]): away from the open operator vault nothing of the console stays. */
     fun onSnapshot(s: AppSnapshot) {
         if (!available(s)) reset()
+        if (!acceptanceAvailable(s)) acceptanceFlow.value = null
     }
 
     private fun reset() {
@@ -860,6 +965,17 @@ internal fun pinnedCardValues(recoveryFp: String?, instanceId: String?, public: 
 
 /** A card change is offered only while no stored card waits to be shown. */
 internal fun cardChangeOffered(storedNotShown: Boolean): Boolean = !storedNotShown
+
+/** Whether the card this computer's pin holds names a recovery key ([pinnedRecoveryFp] neither `none` nor unread). */
+internal fun cardNamesRecoveryKey(pinnedRecoveryFp: String?): Boolean = pinnedRecoveryFp != null && pinnedRecoveryFp != TrustGrammar.NONE
+
+/**
+ * Whether a new recovery key is sent as typed. The shared code takes one without a [rotationStatement] only while the
+ * pinned card names no recovery key; from a card that names one it refuses it, so it is not sent: operator recovery
+ * is stopped first. With no pin read the shared code decides, as for every other card change.
+ */
+internal fun recoveryKeySendable(pinnedRecoveryFp: String?, rotationStatement: String): Boolean =
+    rotationStatement.isNotBlank() || !cardNamesRecoveryKey(pinnedRecoveryFp)
 
 internal fun recoveryRemoveLines(warn: Boolean): List<OperatorModel.StepLine> = listOf(
     Placeholder.OP_REMOVE_WHAT_CARD, Placeholder.OP_REMOVE_WHAT_LATER, Placeholder.OP_REMOVE_REQUESTS_STOP,

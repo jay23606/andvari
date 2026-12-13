@@ -18,6 +18,50 @@ signandvari 0.25.0 -Commit <sha>             # verify tag -> review -> checkout 
 signandvari 0.25.0 -Commit <sha> -SkipDrop   # produce the bundle, deliver it by hand
 ```
 
+**The public MSI (from 1.0.0): three runs, and the update-signing key is used only in the last.** A
+public Authenticode signature replaces the MSI's bytes, so the manifest's `windows.sha256` must be
+taken AFTER that signature, from the file that ships:
+
+```powershell
+signandvari 1.0.0 -Commit <sha> -MsiOnly                 # A (signing box): build, prove ProductVersion, sign nothing, drop andvari-1.0.0-unsigned.msi
+public-release-sign --name andvari --url <home page> <msi>   # B (build host): one public signature, chain checked to Microsoft's pinned root
+signandvari 1.0.0 -Commit <sha> -SignedMsi <path or user@host:path>   # C (signing box): check, then sign the manifest over the final bytes
+```
+
+- **A** runs the same review and typed confirmation, never opens `update-signing.key`, builds no
+  manifest, and writes a record of the unsigned installer to
+  `%LOCALAPPDATA%\andvari-release\msi-<ver>-<commit>.json`: the SHA-256 of every stream and storage
+  in the MSI except its two signature streams, and one digest over them all. The last-signed record
+  does not move. The unsigned MSI never goes into the bundle drop (the watcher archives everything
+  there with the next bundle): with `-MsiDropTarget user@host:/path/` (default
+  `$env:ANDVARI_MSI_SIGN_DROP`; an absolute or `~/` path) run A first refuses the drop or any
+  folder inside it, as the far side resolves both paths (same machine id, `realpath -m`), then
+  copies it there by scp and checks its hash on the far side;
+  unset, run A prints the local path and the scp line to use. Run C's `-SignedMsi` takes a local
+  path or `user@host:path` and fetches it to a fresh `%TEMP%` folder, removed on every way out.
+- **C** runs the whole ceremony except the build and the household signing, and refuses the MSI
+  unless: its ProductVersion is `<ver>`; it is the SAME installer as A (the record exists for this
+  version and commit, and every stream and storage but the signature streams is unchanged); it
+  carries exactly ONE Authenticode signature, `Valid` through a publicly trusted chain (nothing is
+  imported on the signing box), RFC 3161 timestamped, ending at Microsoft Identity Verification Root
+  Certificate Authority 2020 (pinned by SHA-256; the short-lived leaf is never pinned); and its
+  leaf's subject hashes to `ANDVARI_MSI_SIGNER_SUBJECT_SHA256`, set in the signing box's
+  environment to the SHA-256 (lowercase hex) of the DER-encoded subject. That value never goes into
+  the repo, and no message prints the subject. A missing value is a refusal. **Where the value
+  comes from:** the build host computes it once, from the first publicly signed file (the SHA-256
+  of the signing certificate's DER subject), and the operator sets it once as a Windows user
+  environment variable on the signing box. Never print it, paste it into a log or put it in a file
+  under the repo. When it is first set, confirm it on the signing box from the first public MSI:
+  hash `(Get-AuthenticodeSignature <msi>).SignerCertificate.SubjectName.RawData` with SHA-256 and
+  compare the result with the variable, without printing either. `-SignedMsi` with
+  `-DryRun` runs every check and signs nothing; `-MsiOnly` with `-SignedMsi` or with `-DryRun` is
+  refused.
+- The public MSI therefore carries ONE signature, the public one, and `windows.sha256`, SHA256SUMS
+  and the GitHub asset all name the same bytes. `bundle.json` records `msiSignedBy` (`public` or
+  `household`) and `msiRecordSha256`, the SHA-256 of A's record.
+- Without `-MsiOnly` or `-SignedMsi` the household path runs as before (build, household signature,
+  manifest in one run).
+
 **`-DryRun` is not a run in which no tree code runs** (A14 review R2-6). It signs nothing and
 drops nothing, but it goes through the same review and typed confirmation, and once you confirm it
 runs the release tree's own `prestige-release.ps1` on this account, beside `update-signing.key`
@@ -344,15 +388,21 @@ commit the build host says it cut, before the signing box runs a line of the tre
 - Loss/rotation: mint a new keypair, add the new pubkey to `PINNED` (a key SET — keep the old one
   during the overlap so fielded clients don't brick), rebuild clients, then retire the old.
 
-## 2. Windows MSI code-signing — Authenticode (self-signed, household)
+## 2. Windows MSI code-signing — Authenticode (public from 1.0.0; household before)
+- **Public (from 1.0.0):** the build host signs the MSI with the public Azure Trusted Signing
+  certificate (`public-release-sign`), between runs A and C of §0. The public MSI carries that ONE
+  signature; the household certificate is not on it. The chain ends at Microsoft Identity
+  Verification Root Certificate Authority 2020, which every Windows machine trusts without an import.
+- **Household (the path without `-MsiOnly`/`-SignedMsi`, kept for household builds):**
 - **Certificate:** `CN=andvari household releases`
 - **Thumbprint:** `35DFD21A…` (full value in the workstation cert store `Cert:\CurrentUser\My`)
 - **Expires:** 2031. **Public cert:** `~/.andvari/andvari-codesign-pub.cer` on the release workstation.
 - **Trust step:** import the `.cer` into **Trusted Publishers** on each household Windows machine →
   Windows then shows the andvari MSI as a known publisher and warns on anyone else's. SmartScreen may
   still warn on first run until reputation builds.
-- **Follow-on:** a CA-issued **OV** code-signing cert (now needs org validation + a hardware token) or
-  **Azure Trusted Signing** (~$10/mo) removes the self-signed/SmartScreen caveat. Not done this run.
+- **Done for the public MSI:** Azure Trusted Signing replaces the self-signed certificate on the
+  public MSI (above); outside the household machines, a household-signed MSI shows an unknown
+  publisher, like any MSI signed with a made-up certificate.
 - Every MSI from 0.20.0 onward is signed (SHA256, RFC-3161 timestamped via DigiCert) and its
   sha256 published in `/downloads/manifest.json`. 0.19.0's shipped unsigned — a lapse, not a
   policy — and 0.16.0's was the first signed one.
@@ -452,8 +502,10 @@ What it guarantees, and why each one is here:
    `741CF143…`). Unsigned checksums served from the same page as the artifacts prove nothing.
 3. **Never different bytes under a filename that already exists.** 0.26.2 published two
    byte-different MSIs as `andvari-0.26.2.msi` (manifest seq 10 `windows.sha256` `1b8a94cd…`, then
-   a seq 11 re-cut `93a7b7f5…`, same URL). Clients were never at risk — they verify the signed
-   manifest's hash — but anyone who wrote down the seq-10 digest from the publish notification was
+   a seq 11 re-cut `93a7b7f5…`, same URL). No client checks that hash (the desktop never reads
+   `windows.sha256`, and the extension's entry has none): the guard for a person installing by
+   hand is SHA256SUMS and its GPG signature (and, from 1.0.0, the public Authenticode signature).
+   Anyone who wrote down the seq-10 digest from the publish notification was
    left with an unexplained mismatch, and nothing in the tree said a re-cut had happened. The
    script refuses the overwrite at both the staging and the upload step. **A re-cut gets a new
    filename** (`andvari-<ver>-2.msi`, or the next version) **and a line in the release notes.**
@@ -527,10 +579,11 @@ would hurt most — an old `.xpi` that `firefox-updates.json` still points at mu
   **Operator step outstanding: redeploy it to `/usr/local/bin/andvari-manifest-watch.sh`** — the
   deployed copy still has the hole until then.
 - **(2026-08-31)** entries follow.
-- **Load-bearing OS-signing DONE for desktop:** MSI Authenticode + deb GPG, live on the reference
-  instance. That closes the H2 §M-D1 "trojaned installer → RCE" path for the `.msi`/`.deb` the
-  user runs — the bytes are OS-verifiable, independent of the server. Both have run every release
-  since 0.20.0.
+- **OS-signing for desktop:** MSI Authenticode + deb GPG have run every release since 0.20.0. Until
+  1.0.0 the MSI's household signature is OS-verifiable only on household machines with the `.cer`
+  imported (§2); everywhere else the Windows hand path is guarded only by SHA256SUMS and its GPG
+  signature, and no client checks the manifest's `windows.sha256`. From 1.0.0 the public MSI's
+  Authenticode signature is verifiable by any Windows machine, independent of the server (§0, §2).
 - **Secondary manifest-sig: ARMED 2026-07-18**, and every manifest change since has been signed —
   though 0.26.0 shipped without ever reaching the manifest (see the channel-state note) — ceremony pubkey
   pinned in core + extension, reference-instance-scoped (see §1); first signed manifest = seq 1

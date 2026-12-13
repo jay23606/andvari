@@ -1,16 +1,20 @@
 import { ApiError } from "../api/client";
 import { VaultKeyNotVerifiedError } from "../vault/account";
 import { ItemChangedVaultsError, MoveWaitingError, NoPersonalVaultError, OfflineNotSavedError, ReadOnlyCopyError, VaultNotOpenError } from "../vault/store";
-import { CopyBeingRemovedError } from "../vault/policywipe";
+import { CopyBeingRemovedError, CopySealedError } from "../vault/policywipe";
 import { answerLimitText } from "./errors";
-import { MOVE_WAITING_REFUSED, OWNER_OUT_OF_SPACE, OWNER_OUT_OF_SPACE_THEIRS, OWNER_OUT_OF_SPACE_YOURS, SAVE_COPY_BEING_REMOVED, SAVE_COPY_REMOVAL_BLOCKED, SAVE_COPY_REMOVAL_HELD, SAVE_OFFLINE_ATTACHMENTS, SAVE_OFFLINE_NO_COPY, SAVE_OFFLINE_NOT_PERSISTENT, SAVE_VAULT_NOT_OPEN } from "./copy";
+import { MOVE_WAITING_REFUSED, OWNER_OUT_OF_SPACE, OWNER_OUT_OF_SPACE_THEIRS, OWNER_OUT_OF_SPACE_YOURS, SAVE_COPY_BEING_REMOVED, SAVE_COPY_REMOVAL_BLOCKED, SAVE_COPY_REMOVAL_HELD, SAVE_COPY_REMOVAL_WAITS, SAVE_COPY_SEALED_REMOVING, SAVE_OFFLINE_ATTACHMENTS, SAVE_OFFLINE_NO_COPY, SAVE_OFFLINE_NOT_PERSISTENT, SAVE_VAULT_NOT_OPEN } from "./copy";
 
 /**
  * A change refused while a server's policy removes the copy: "in a moment"; while another tab holds the removal up,
- * what to do; while the removal waits for the server's card, that the copy stays, closed for changes, until then.
+ * what to do; while the removal waits for the server's card, that the copy stays, closed for changes, until then; while
+ * the removal is held because the server's word on the vaults it no longer serves could not be read, that it waits to
+ * hear from the server ("later").
  */
 export function copyRemovalText(err: CopyBeingRemovedError): string {
-  return err.blocked ? SAVE_COPY_REMOVAL_BLOCKED : err.held ? SAVE_COPY_REMOVAL_HELD : SAVE_COPY_BEING_REMOVED;
+  // A copy sealed until its removal is made at the next start (vault/copyseal.ts): its own line.
+  if (err instanceof CopySealedError) return SAVE_COPY_SEALED_REMOVING;
+  return err.blocked ? SAVE_COPY_REMOVAL_BLOCKED : err.held ? SAVE_COPY_REMOVAL_HELD : err.waits ? SAVE_COPY_REMOVAL_WAITS : SAVE_COPY_BEING_REMOVED;
 }
 
 /**

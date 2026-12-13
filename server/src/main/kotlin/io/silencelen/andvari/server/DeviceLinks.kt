@@ -32,8 +32,13 @@ import java.sql.Connection
 object DeviceLinks {
     /** Each later state's timeout (§16.2): 5 minutes from entering it. The `open` timeout is stored. */
     const val STATE_TTL_MS = 5 * 60_000L
-    /** `outer` (§16.6): a `sealed` of at most 1,400 characters. */
-    const val OUTER_MAX = 1_400
+    /** `outer` (section 16.6): a hybrid `sealed` of at most 2,851 characters. */
+    const val OUTER_MAX = 2_851
+    /** The claim's `nKem` (section 16.4): the new device's ML-KEM-768 public key, exactly 1,184 bytes, 1,579 unpadded base64url characters. */
+    const val NKEM_BYTES = 1_184
+    const val NKEM_CHARS = 1_579
+    /** The table that keeps a claimed link's `nKem`, one row per link, no foreign key (Db.SCHEMA). */
+    const val KEM_TABLE = "device_link_kems"
     /** `inner`: an envelope of at most 64 KiB of plaintext, in base64url characters with envelope overhead. */
     const val INNER_MAX = ((64 * 1024 + 64) * 4 + 2) / 3
 
@@ -42,6 +47,8 @@ object DeviceLinks {
         val nPub: String?, val claimName: String?, val claimPlatform: String?, val commitN: String?, val claimMac: String?,
         val nonceE: String?, val nonceN: String?, val proofHash: String?, val outer: String?, val inner: String?, val approveMac: String?,
         val claimedAt: Long?, val revealedAt: Long?, val approvedAt: Long?, val approvedBy: String?,
+        /** The claim's nKem from [KEM_TABLE], joined on the link id; null when no key row exists (a claim from before the update). */
+        val nKem: String?,
     ) {
         /** The current state's deadline (§16.2). */
         val deadline: Long
@@ -53,15 +60,21 @@ object DeviceLinks {
             }
     }
 
-    fun row(c: Connection, linkId: String): Row? = c.queryOne("SELECT * FROM device_links WHERE linkId=?", linkId) { rs ->
+    fun row(c: Connection, linkId: String): Row? = c.queryOne(
+        "SELECT d.*, k.nKem AS kemNKem FROM device_links d LEFT JOIN $KEM_TABLE k ON k.linkId = d.linkId WHERE d.linkId=?", linkId,
+    ) { rs ->
         Row(
             rs.getString("linkId"), rs.getString("userId"), rs.getString("deviceId"), rs.getString("state"), rs.getLong("expiresAt"),
             rs.getString("nPub"), rs.getString("claimName"), rs.getString("claimPlatform"), rs.getString("commitN"), rs.getString("claimMac"),
             rs.getString("nonceE"), rs.getString("nonceN"), rs.getString("proofHash"), rs.getString("outer"), rs.getString("inner"),
             rs.getString("approveMac"), rs.longOrNull("claimedAt"), rs.longOrNull("revealedAt"), rs.longOrNull("approvedAt"),
-            rs.getString("approvedBy"),
+            rs.getString("approvedBy"), rs.getString("kemNKem"),
         )
     }
+
+    /** The claim's nKem, or 400 `nKem`: exactly [NKEM_CHARS] canonical unpadded base64url characters of [NKEM_BYTES] bytes. */
+    fun requireNKem(s: String?): String =
+        s?.takeIf { it.length == NKEM_CHARS && Grammar.b64Bytes(it, NKEM_BYTES, NKEM_BYTES) != null } ?: badRequest(WireErrors.badField("nKem"))
 
     /** `404 link_unknown` for no row (or a malformed id), `410 link_expired` past the state's timeout. */
     fun live(c: Connection, linkId: String, nowMs: Long): Row {
@@ -143,6 +156,7 @@ fun Route.deviceRoutes(s: Services) {
         val principal = p
         s.db.tx { c ->
             if (c.queryOne("SELECT 1 FROM device_links WHERE linkId=?", linkId) { 1 } != null) conflict(WireErrors.LINK_ID_TAKEN)
+            c.exec("DELETE FROM device_link_kems WHERE linkId IN (SELECT linkId FROM device_links WHERE userId=?)", principal.userId)
             c.exec("DELETE FROM device_links WHERE userId=?", principal.userId)
             c.exec(
                 "INSERT INTO device_links(linkId,userId,deviceId,state,expiresAt,createdAt) VALUES(?,?,?,'open',?,?)",
@@ -158,7 +172,9 @@ fun Route.deviceRoutes(s: Services) {
         val linkId = DeviceLinks.pathId(param("linkId"))
         val principal = p
         val r = s.db.read { c -> DeviceLinks.own(c, linkId, principal.userId, principal.deviceId, now) }
-        val claim = r.nPub?.let { DeviceLinkClaim(it, r.claimName!!, r.claimPlatform!!, r.commitN!!, r.claimMac!!) }
+        val claim = r.nPub?.let {
+            DeviceLinkClaim(nPub = it, nKem = r.nKem, name = r.claimName!!, platform = r.claimPlatform!!, commitN = r.commitN!!, mac = r.claimMac!!)
+        }
         respond(DeviceLinkView(r.state, r.deadline, claim, r.nonceE, r.nonceN))
     }
 
@@ -170,6 +186,7 @@ fun Route.deviceRoutes(s: Services) {
         val linkId = DeviceLinks.pathId(param("linkId"))
         val req = body<DeviceLinkClaim>()
         Grammar.requireB64_32(req.nPub, "nPub")
+        val nKem = DeviceLinks.requireNKem(req.nKem)
         if (!TrustGrammar.isName(req.name)) badRequest(WireErrors.badField("name"))
         Grammar.requirePlatform(req.platform)
         Grammar.requireHex64(req.commitN, "commitN")
@@ -181,6 +198,8 @@ fun Route.deviceRoutes(s: Services) {
                 "UPDATE device_links SET state='claimed', nPub=?, claimName=?, claimPlatform=?, commitN=?, claimMac=?, claimedAt=? WHERE linkId=? AND state='open'",
                 req.nPub, req.name, req.platform, req.commitN, req.mac, now, linkId,
             )
+            // The key row in the same transaction; a row a server one version back left under this id is replaced.
+            c.exec("INSERT OR REPLACE INTO ${DeviceLinks.KEM_TABLE}(linkId, nKem) VALUES(?,?)", linkId, nKem)
             s.audit.on(c, "device_link_claim", r.userId, null, ip)
             bellUser(s, c, r.userId)
         }
@@ -316,6 +335,7 @@ fun Route.deviceRoutes(s: Services) {
             val name = claimed ?: "new device"
             val deviceId = s.sessions.createDevice(c, r.userId, r.claimPlatform!!, name, DeviceHow.LINKED, secretHash, clientVersion, linkedFrom = r.deviceId)
             val issued = s.sessions.issue(c, r.userId, deviceId, headerPlatform ?: r.claimPlatform, passwordLogin = true)
+            c.exec("DELETE FROM device_link_kems WHERE linkId=?", linkId)
             c.exec("DELETE FROM device_links WHERE linkId=?", linkId)
             s.audit.on(c, "device_link_pickup", r.userId, deviceId, ip)
             // Both devices by the server's own words for them and their names in the narrow form a mail shows (MailDevices):
@@ -339,6 +359,7 @@ fun Route.deviceRoutes(s: Services) {
         val principal = p
         s.db.tx { c ->
             DeviceLinks.row(c, linkId)?.takeIf { it.userId == principal.userId } ?: notFound(WireErrors.LINK_UNKNOWN)
+            c.exec("DELETE FROM device_link_kems WHERE linkId=?", linkId)
             c.exec("DELETE FROM device_links WHERE linkId=?", linkId)
         }
         ok()

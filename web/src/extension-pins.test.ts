@@ -983,11 +983,12 @@ describe("2026-07-27 polish-release audit pins (extension lane) — checkout gat
     expect(fn).toContain("return isCardField(p);"); //                    …else the password DESTINATION decides
     // The two ways to BE a card field: card-form membership (which includes the demoted CVV ref),
     // or — on a lone-CVV form no card form claims (no PAN anchor ⇒ no card form exists) — the
-    // field-local demotion rule itself, core FieldClassifier's CSC demotion. ONE resolver ([U12]):
+    // masked-code rule the CSC demotion starts from (a document's code box, which the demotion
+    // refuses, is still never a credential slot: core gives it no kind at all). ONE resolver:
     // the form-level gate and the per-slot gate below must never drift into two spellings of it.
     const field = spanOf(ct, "function isCardField(", "/** The card form a submit-like control");
-    expect(field).toContain("cardFormForInput(el) !== null || demoteCsc(null, el.type, el.name, el.id) !== null");
-    expect(ct.match(/demoteCsc\(null,/g), "the field-local demotion rule has exactly one call site").toHaveLength(1);
+    expect(field).toContain("cardFormForInput(el) !== null || isMaskedCode(el.type, el.name, el.id)");
+    expect(ct.match(/isMaskedCode\(/g), "the field-local masked-code rule has exactly one call site").toHaveLength(1);
   });
 
   it("2026-07-27 residual: fillForm re-asks the destination question PER SLOT — an account email can never land in a card box", () => {

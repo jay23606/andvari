@@ -260,7 +260,7 @@ class EngineStoppedCopyAsksNothingTest {
         w("VaultContent.setExportAttachments/1") { c().setExportAttachments(true) }
         w("VaultContent.backupFile/2") { c().backupFile("correct horse battery staple", "correct horse battery staple") }
         w("VaultContent.backupFileChars/2") { c().backupFileChars("correct horse battery staple".toCharArray(), "correct horse battery staple".toCharArray()) }
-        w("VaultContent.csvFile/1") { c().csvFile(true) }
+        w("VaultContent.csvFile/2") { c().csvFile(true, true) }
         w("VaultContent.exportSaved/2") { c().exportSaved("backup.andvari", "Downloads") }
         w("VaultContent.exportNotSaved/1") { c().exportNotSaved(false) }
         w("VaultContent.closeExport/0") { c().closeExport() }
@@ -389,6 +389,7 @@ class EngineStoppedCopyAsksNothingTest {
         w("ContactsApi.peopleLater/1") { co.peopleLater(any()) }
         w("ContactsApi.openCompare/1") { co.openCompare(acc()?.contacts?.contacts?.firstOrNull() ?: any()) }
         w("ContactsApi.openCompareForNewKey/1") { co.openCompareForNewKey(acc()?.prompts?.filterIsInstance<AccountPrompt.KeyChanged>()?.firstOrNull() ?: any()) }
+        w("ContactsApi.openCompareForIncoming/1") { co.openCompareForIncoming(acc()?.prompts?.filterIsInstance<AccountPrompt.IncomingVault>()?.firstOrNull() ?: any()) }
         w("ContactsApi.submitComparison/2") { co.submitComparison((acc()?.comparing as? CompareScreen.Ready) ?: any(), "123456") }
         w("ContactsApi.closeCompare/0") { co.closeCompare() }
         w("ContactsApi.openContacts/0") { co.openContacts() }
@@ -537,6 +538,7 @@ class EngineStoppedCopyAsksNothingTest {
         w("OperatorApi.moveInstance/2") { op.moveInstance("https://other.example", strong) }
         w("OperatorApi.changeRecoveryKey/3") { op.changeRecoveryKey("x", null, strong) }
         w("OperatorApi.removeRecoveryKey/1") { op.removeRecoveryKey(strong) }
+        w("OperatorApi.makeAcceptance/1") { op.makeAcceptance(0L) }
         w("OperatorApi.closeConsole/0") { op.closeConsole() }
 
         // BackupRestoreApi: a file that does not open.
@@ -716,6 +718,7 @@ class EngineStoppedCopyAsksNothingTest {
         "AccountSettingsApi.openDeletion/0",
         "AccountSettingsApi.changeMasterPassword/2",
         "SharedVaultsApi.createVault/1",
+        "OperatorApi.makeAcceptance/1",
     )
 
     @Test fun overACopyNotStoppedTheSameWalkReachesTheRoutes() = runBlocking<Unit> {

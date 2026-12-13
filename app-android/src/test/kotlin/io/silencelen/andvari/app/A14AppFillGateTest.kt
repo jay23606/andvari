@@ -111,7 +111,11 @@ class A14AppFillGateTest {
         assertTrue(card.indexOf("AppFillGate.installerLine(") < card.indexOf("AppFillGate.installerLabelLine("), "package and kind first, then the label")
         assertTrue(card.contains("AppFillGate.oneLine(login.name)") && card.contains("AppFillGate.oneLine(login.username)"), "the login it would release")
         val singleLine = Regex("maxLines = 1, overflow = TextOverflow.Ellipsis").findAll(card).count()
-        assertTrue(singleLine >= 4, "label, installer label, item name and username are single-line ($singleLine)")
+        assertTrue(singleLine >= 2, "label and installer label are single-line ($singleLine)")
+        assertTrue(card.contains("Text(app, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)"), "the label, single-line at every text size")
+        assertTrue(card.contains("Text(label, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)"), "the installer label, single-line at every text size")
+        // The login's name and username are the vault's own words: one line at the ordinary sizes, a bounded few from the large ones.
+        assertEquals(2, Regex("maxLines = nameLines\\(\\), overflow = TextOverflow.Ellipsis").findAll(card).count(), "item name and username")
         assertTrue(!card.contains("Fill a login into \$app"), "the title no longer embeds the attacker-chosen label")
     }
 

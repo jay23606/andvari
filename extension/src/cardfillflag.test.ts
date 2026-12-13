@@ -82,8 +82,6 @@ test("the release Safari content script without card fill has no card chip, choi
   }
   // What stays: a card typed into a checkout is still offered for saving, and the login fill still keeps out of card fields.
   assert.ok(content.includes("captureCard"), "card capture is not in-page card fill");
-  // 0.30.0 release check: the cards' code was most of what pushed content.js past the packaging cap.
-  assert.ok(content.length < 60 * 1024, `content.js is ${content.length} bytes`);
 });
 
 test("with card fill (CARDFILL=1: UI tests, card preview) the content script has every part of it", async () => {

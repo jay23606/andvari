@@ -96,21 +96,27 @@ class DemoVaultPicturesTest {
         val surface = SkiaSurface.makeRasterN32Premul(WIDTH, HEIGHT)
         var t = 0L
         fun nodes(merged: Boolean): List<SemanticsNode> = owners.toList().flatMap { it.getAllSemanticsNodes(mergingEnabled = merged) }
+        fun frames() = repeat(4) {
+            t += 50_000_000L
+            surface.canvas.clear(0)
+            scene.render(surface.canvas.asComposeCanvas(), t)
+        }
+        fun shownNow(): List<Pair<Int, String>> = nodes(merged = false)
+            .filter { it.boundsInRoot.let { b -> b.width > 0f && b.height > 0f && b.top < HEIGHT && b.bottom > 0f } }
+            .mapNotNull { n -> textOf(n)?.let { n.boundsInRoot.top.toInt() to it } }
+            .sortedBy { it.first }
         fun draw(name: String): List<String> {
-            repeat(4) {
-                t += 50_000_000L
-                surface.canvas.clear(0)
-                scene.render(surface.canvas.asComposeCanvas(), t)
-            }
+            frames()
             outDir.mkdirs()
             File(outDir, "$name.png").writeBytes(assertNotNull(surface.makeImageSnapshot().encodeToData(EncodedImageFormat.PNG)).bytes)
-            val lines = nodes(merged = false)
-                .filter { it.boundsInRoot.let { b -> b.width > 0f && b.height > 0f && b.top < HEIGHT && b.bottom > 0f } }
-                .mapNotNull { n -> textOf(n)?.let { n.boundsInRoot.top.toInt() to it } }
-                .sortedBy { it.first }
+            val lines = shownNow()
             File(outDir, "$name.lines.tsv").writeText(lines.joinToString("") { (top, text) -> row(top, text) })
             return lines.map { it.second }
         }
+        // A press is made outside the scene: wait until the window draws what it changed before drawing the picture.
+        fun settle(what: String, ready: (List<String>) -> Boolean) =
+            Settle.screen(what, ::frames, { shownNow().map { it.second } }, { scene.hasInvalidations() }, ready)
+        val back = UiText.ph(Placeholder.BACK).shown()
         try {
             val list = draw("8-vault-list")
             // The items by name, as far as the window's height reaches.
@@ -120,6 +126,7 @@ class DemoVaultPicturesTest {
             val row = nodes(merged = true)
                 .first { n -> n.config.getOrNull(SemanticsActions.OnClick) != null && n.config.getOrNull(SemanticsProperties.Text).orEmpty().any { it.text == "Google" } }
             assertNotNull(row.config[SemanticsActions.OnClick].action).invoke()
+            settle("the Google login open in place of the list") { back in it && "Google" in it && "Amazon" !in it }
             val detail = draw("8-google-login")
             assertTrue(detail.any { it == "Google" } && detail.any { DemoVault.EMAIL in it }, "the Google login is open: $detail")
             assertTrue(detail.none { it == "Amazon" }, "the detail stands in place of the list: $detail")
@@ -177,21 +184,26 @@ class DemoVaultPicturesTest {
             val surface = SkiaSurface.makeRasterN32Premul(WIDTH, HEIGHT)
             var t = 0L
             fun nodes(): List<SemanticsNode> = owners.toList().flatMap { it.getAllSemanticsNodes(mergingEnabled = false) }
+            fun frames() = repeat(4) {
+                t += 50_000_000L
+                surface.canvas.clear(0)
+                scene.render(surface.canvas.asComposeCanvas(), t)
+            }
+            fun shownNow(): List<Pair<Int, String>> = nodes()
+                .filter { it.boundsInRoot.let { b -> b.width > 0f && b.height > 0f && b.top < HEIGHT && b.bottom > 0f } }
+                .mapNotNull { n -> textOf(n)?.let { n.boundsInRoot.top.toInt() to it } }
+                .sortedBy { it.first }
             fun draw(name: String): List<String> {
-                repeat(4) {
-                    t += 50_000_000L
-                    surface.canvas.clear(0)
-                    scene.render(surface.canvas.asComposeCanvas(), t)
-                }
+                frames()
                 dir.mkdirs()
                 File(dir, "$name.png").writeBytes(assertNotNull(surface.makeImageSnapshot().encodeToData(EncodedImageFormat.PNG)).bytes)
-                val lines = nodes()
-                    .filter { it.boundsInRoot.let { b -> b.width > 0f && b.height > 0f && b.top < HEIGHT && b.bottom > 0f } }
-                    .mapNotNull { n -> textOf(n)?.let { n.boundsInRoot.top.toInt() to it } }
-                    .sortedBy { it.first }
+                val lines = shownNow()
                 File(dir, "$name.lines.tsv").writeText(lines.joinToString("") { (top, text) -> row(top, text) })
                 return lines.map { it.second }
             }
+            // A press is made outside the scene: wait until the window draws what it changed before drawing the picture.
+            fun settle(what: String, ready: (List<String>) -> Boolean) =
+                Settle.screen(what, ::frames, { shownNow().map { it.second } }, { scene.hasInvalidations() }, ready)
             val theme = mode.storeValue
             try {
                 val leave = UiText.ph(Placeholder.VAULT_LEAVE).shown()
@@ -199,6 +211,7 @@ class DemoVaultPicturesTest {
                 var n: SemanticsNode? = nodes().first { textOf(it) == leave }
                 while (n != null && n.config.getOrNull(SemanticsActions.OnClick) == null) n = n.parent
                 assertNotNull(assertNotNull(n).config[SemanticsActions.OnClick].action).invoke()
+                settle("$theme: the leave question") { leaveQuestion("Work").shown() in it }
                 val asked = draw("leave-asked-$theme")
                 assertTrue(nodes().any { textOf(it) == leaveQuestion("Work").shown() }, "the question is drawn: $asked")
             } finally {
@@ -258,25 +271,31 @@ class DemoVaultPicturesTest {
                 val surface = SkiaSurface.makeRasterN32Premul(WIDTH, HEIGHT)
                 var t = 0L
                 fun nodes(merged: Boolean): List<SemanticsNode> = owners.toList().flatMap { it.getAllSemanticsNodes(mergingEnabled = merged) }
+                fun frames() = repeat(4) {
+                    t += 50_000_000L
+                    surface.canvas.clear(0)
+                    scene.render(surface.canvas.asComposeCanvas(), t)
+                }
+                fun shownNow(): List<Pair<Int, String>> = nodes(merged = false)
+                    .filter { it.boundsInRoot.let { b -> b.width > 0f && b.height > 0f && b.top < HEIGHT && b.bottom > 0f } }
+                    .mapNotNull { n -> textOf(n)?.let { n.boundsInRoot.top.toInt() to it } }
+                    .sortedBy { it.first }
                 fun draw(name: String): List<String> {
-                    repeat(4) {
-                        t += 50_000_000L
-                        surface.canvas.clear(0)
-                        scene.render(surface.canvas.asComposeCanvas(), t)
-                    }
+                    frames()
                     dir.mkdirs()
                     File(dir, "$name.png").writeBytes(assertNotNull(surface.makeImageSnapshot().encodeToData(EncodedImageFormat.PNG)).bytes)
-                    val lines = nodes(merged = false)
-                        .filter { it.boundsInRoot.let { b -> b.width > 0f && b.height > 0f && b.top < HEIGHT && b.bottom > 0f } }
-                        .mapNotNull { n -> textOf(n)?.let { n.boundsInRoot.top.toInt() to it } }
-                        .sortedBy { it.first }
+                    val lines = shownNow()
                     File(dir, "$name.lines.tsv").writeText(lines.joinToString("") { (top, text) -> row(top, text) })
                     return lines.map { it.second }
                 }
+                // A press is made outside the scene: wait until the window draws what it changed before drawing the picture.
+                fun settle(what: String, ready: (List<String>) -> Boolean) =
+                    Settle.screen(what, ::frames, { shownNow().map { it.second } }, { scene.hasInvalidations() }, ready)
                 fun pressable(words: String): List<SemanticsNode> = nodes(merged = true).filter { n ->
                     n.config.getOrNull(SemanticsActions.OnClick) != null &&
                         (n.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() + n.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text }).any { it == words }
                 }
+                val back = UiText.ph(Placeholder.BACK).shown()
                 val copy = UiText.ph(Placeholder.ITEM_COPY).shown()
                 val reveals = listOf(Placeholder.ITEM_PASSWORD, Placeholder.ITEM_CARD_NUMBER, Placeholder.ITEM_CARD_CODE)
                     .map { eyeButtonName(shown = false, UiText.ph(it)).shown() }
@@ -286,13 +305,17 @@ class DemoVaultPicturesTest {
                     draw("list-$theme")
                     val row = pressable(item).firstOrNull()
                     assertNotNull(row, "the list shows $item").config[SemanticsActions.OnClick].action?.invoke()
+                    settle("$theme: $item open in place of the list") { back in it && item in it }
                     val hidden = draw("$file-hidden-$theme")
                     assertTrue(hidden.any { it == item }, "$item is open: $hidden")
                     val before = copyPlaces()
                     var pressed = 0
                     while (pressed < 4) {
                         val show = reveals.firstNotNullOfOrNull { pressable(it).firstOrNull() } ?: break
+                        val showsLeft = reveals.sumOf { pressable(it).size }
                         assertNotNull(show.config[SemanticsActions.OnClick].action).invoke()
+                        // The pressed Show turns into its Hide: one Show fewer on the item.
+                        settle("$theme: $item with one more value shown") { reveals.sumOf { r -> pressable(r).size } < showsLeft }
                         draw("$file-shown-$theme")
                         pressed++
                     }

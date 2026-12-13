@@ -51,6 +51,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import io.silencelen.andvari.app.autofill.ApprovedBrowsers
 import io.silencelen.andvari.app.autofill.AutofillDebugLog
+import io.silencelen.andvari.app.trust.Placeholder
+import io.silencelen.andvari.app.trust.UiText
 import io.silencelen.andvari.core.client.autofill.BrowserCertPins
 import io.silencelen.andvari.core.client.autofill.SavedUri
 import io.silencelen.andvari.core.client.autofill.UriMatch
@@ -89,8 +91,8 @@ fun AutofillStatusScreen(vm: AndvariViewModel, ui: UiState) {
         topBar = {
             TopAppBar(
                 title = { Text("Autofill status", style = MaterialTheme.typography.titleLarge) },
-                navigationIcon = { IconButton(onClick = vm::closeAutofillStatus) { Icon(Icons.Default.ArrowBack, "back") } },
-                actions = { IconButton(onClick = { tick++ }) { Icon(Icons.Default.Refresh, "refresh") } },
+                navigationIcon = { IconButton(onClick = vm::closeAutofillStatus) { Icon(Icons.Default.ArrowBack, UiText.ph(Placeholder.BACK).shown()) } },
+                actions = { IconButton(onClick = { tick++ }) { Icon(Icons.Default.Refresh, UiText.ph(Placeholder.HEALTH_REFRESH).shown()) } },
             )
         },
     ) { pad ->

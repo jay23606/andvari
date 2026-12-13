@@ -925,6 +925,13 @@ class TrustModel(
     }
 
     /**
+     * The phone's screen went off over a vault an autofill window opened
+     * ([io.silencelen.andvari.app.autofill.ContentFillSession.HardLock]): what is under the lock clock locks now, through
+     * the model's own lock as the idle lock does, without waiting for the window. Nothing open makes no lock. Contained.
+     */
+    fun screenWentOff() = contained { if (locksNow(api.snapshot)) lockNow() }
+
+    /**
      * The app came back to the foreground (the one lifecycle event the API takes besides lock()), contained. A lock that
      * fell due while the app was away (the kit's own limit, or the app's window, counted while the phone slept too) is
      * made FIRST, and only then is the shared code told that the app is back: told first, it would take a kit that was

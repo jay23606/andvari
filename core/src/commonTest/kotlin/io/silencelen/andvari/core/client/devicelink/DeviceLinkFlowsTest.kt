@@ -170,6 +170,7 @@ class DeviceLinkFlowsTest {
     private val password = "correct horse Battery 9 staple"
     private val bob = "22222222-2222-4222-8222-222222222222"
     private val bobKey = Bytes.toB64(ByteArray(32) { 5 })
+    private val bobEk = io.silencelen.andvari.core.crypto.AccountKem.fromIdentitySeed(crypto, ByteArray(32) { 6 }).also { it.privateKey.fill(0) }.publicKey
 
     private class Sink : SessionSink {
         val sessions = ArrayList<EstablishedSession>()
@@ -198,8 +199,9 @@ class DeviceLinkFlowsTest {
             val session = sink.sessions.single()
             val store = StoredAccountState(reg.userId, session.account.uvk, server.client(reg.userId), crypto, eState)
             // A contact current on E, which the bundle should make current on N too.
-            store.update { it.copy(contacts = it.contacts + (bob to ContactRecord(bob, bobKey, TrustGrammar.encodeName("Bob")!!, verifiedAt = 7, compared = true, madeOn = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"))) }
-            ContactCurrency(eState, crypto, instance.origin, reg.userId).mark(bob, bobKey, Currency.LINK)
+            store.update { it.copy(contacts = it.contacts + (bob to ContactRecord(bob, bobKey, TrustGrammar.encodeName("Bob")!!, verifiedAt = 7, compared = true, madeOn = "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+                kemKey = Bytes.toB64(bobEk), pqSig = ContactRecord.PQ_SIG_NONE))) }
+            ContactCurrency(eState, crypto, instance.origin, reg.userId).mark(bob, bobKey, bobEk.copyOf(), Currency.LINK)
             acct = LinkAccount.of(session, "Alice", store)
             e = WireDeviceLinks({ server.client(reg.userId, it) }, eTrust, eState, crypto, { instance.now }, { acct }, KnownDevices(eState, crypto), sink,
                 { _, _ -> }, "Laptop", "desktop")
@@ -244,8 +246,10 @@ class DeviceLinkFlowsTest {
         // Prelogin and pickup went only to the pinned origin.
         assertTrue(w.server.calls.filter { it.second == WireRoute.PRELOGIN || it.second == WireRoute.DEVICE_LINK_PICKUP }.all { it.first == w.instance.origin })
         // The bundle conferred currency on the contact the account state holds with the same key.
-        assertEquals(Currency.BUNDLE, ContactCurrency(w.nState, crypto, w.instance.origin, s.userId).currency(bob, bobKey),
-            "E holds ${w.acct.store.local().contacts.keys}; E current: ${ContactCurrency(w.eState, crypto, w.instance.origin, s.userId).currency(bob, bobKey)}; N state ${StoredAccountState(s.userId, s.account.uvk, w.server.client(null), crypto, w.nState).local().contacts.keys}")
+        assertEquals(Currency.BUNDLE, ContactCurrency(w.nState, crypto, w.instance.origin, s.userId).anchor(bob, bobKey)?.how,
+            "E holds ${w.acct.store.local().contacts.keys}; E current: ${ContactCurrency(w.eState, crypto, w.instance.origin, s.userId).anchor(bob, bobKey)?.how}; N state ${StoredAccountState(s.userId, s.account.uvk, w.server.client(null), crypto, w.nState).local().contacts.keys}")
+        // And the anchor covers exactly Bob's ML-KEM key, the hash the bundle carried.
+        assertEquals(Bytes.toHexLower(crypto.sha256(bobEk)), ContactCurrency(w.nState, crypto, w.instance.origin, s.userId).anchor(bob, bobKey)?.ekHash)
         assertEquals(linked.deviceId, KnownDevices(w.nState, crypto).deviceId(w.instance.origin, "alice@example.com"))
         assertTrue(w.discarded.isEmpty())
     }
@@ -603,11 +607,12 @@ class DeviceLinkFlowsTest {
         val many = (0 until 900).associate { i ->
             val id = "00000000-0000-4000-8000-" + i.toString().padStart(12, '0')
             val key = Bytes.toB64(crypto.sha256(byteArrayOf(i.toByte(), (i shr 8).toByte())))
-            id to ContactRecord(id, key, TrustGrammar.encodeName("P$i")!!, verifiedAt = i.toLong(), compared = false, madeOn = "dddddddd-dddd-4ddd-8ddd-dddddddddddd")
+            id to ContactRecord(id, key, TrustGrammar.encodeName("P$i")!!, verifiedAt = i.toLong(), compared = false, madeOn = "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+                kemKey = Bytes.toB64(bobEk), pqSig = ContactRecord.PQ_SIG_NONE)
         }
         w.acct.store.update { it.copy(contacts = it.contacts + many) }
         val cur = ContactCurrency(w.eState, crypto, w.instance.origin, w.acct.userId)
-        many.values.forEach { cur.mark(it.userId, it.identityPub, Currency.LINK) }
+        many.values.forEach { cur.mark(it.userId, it.identityPub, bobEk.copyOf(), Currency.LINK) }
         val bundle = w.e.fill(w.acct, w.acct.personalVaultId!!, io.silencelen.andvari.core.trust.Checkpoint(0, "0".repeat(64)), w.instance.instanceId)!!
         assertTrue(bundle.contacts.size in 1 until 901, "not everything fits: ${bundle.contacts.size} of ${w.acct.store.local().contacts.size}")
         assertTrue(io.silencelen.andvari.core.trust.DeviceLink.fits(bundle))

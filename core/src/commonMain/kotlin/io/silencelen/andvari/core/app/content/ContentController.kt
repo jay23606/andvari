@@ -2556,9 +2556,9 @@ internal class ContentController(
         publish()
     }
 
-    override fun csvFile(acknowledged: Boolean): ExportFile? {
+    override fun csvFile(acknowledged: Boolean, plaintextAcknowledged: Boolean): ExportFile? {
         if (closed) return null
-        val f = ports.csvFile(acknowledged)
+        val f = ports.csvFile(acknowledged, plaintextAcknowledged)
         publish()
         return f
     }

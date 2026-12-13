@@ -98,6 +98,7 @@ class PeopleListAndRemovePicturesTest {
                 val removable = members.filter { it.who is PersonName.Contact }
                 val at = removable.indexOfFirst { (it.who as? PersonName.Contact)?.label == "Bo" }.coerceIn(0, presses.size - 1)
                 assertNotNull(presses[at].config[SemanticsActions.OnClick].action).invoke()
+                d.settle("$theme: the remove question over the members") { CopyKey.REMOVE_MEMBER_WARNING.english in it }
                 val asked = d.draw("remove-asked-$theme")
                 assertTrue(asked.any { it == CopyKey.REMOVE_MEMBER_WARNING.english }, "the warning is drawn: $asked")
             } finally {
@@ -156,20 +157,33 @@ class PeopleListAndRemovePicturesTest {
 
         @OptIn(InternalComposeUiApi::class)
         fun draw(name: String): List<String> {
+            frames()
+            dir.mkdirs()
+            File(dir, "$name.png").writeBytes(assertNotNull(surface.makeImageSnapshot().encodeToData(EncodedImageFormat.PNG)).bytes)
+            val drawn = shownNow()
+            File(dir, "$name.lines.tsv").writeText(drawn.joinToString("") { (top, text) -> "$top\t$text\n" })
+            return drawn.map { it.second }
+        }
+
+        /** Waits, as [Settle.screen] does, until the window draws a change made outside it: until [ready] holds. */
+        @OptIn(InternalComposeUiApi::class)
+        fun settle(what: String, ready: (List<String>) -> Boolean) =
+            Settle.screen(what, ::frames, { shownNow().map { it.second } }, { scene.hasInvalidations() }, ready)
+
+        @OptIn(InternalComposeUiApi::class)
+        private fun frames() {
             repeat(4) {
                 t += 50_000_000L
                 surface.canvas.clear(0)
                 scene.render(surface.canvas.asComposeCanvas(), t)
             }
-            dir.mkdirs()
-            File(dir, "$name.png").writeBytes(assertNotNull(surface.makeImageSnapshot().encodeToData(EncodedImageFormat.PNG)).bytes)
-            val drawn = nodes()
-                .filter { it.boundsInRoot.let { b -> b.width > 0f && b.height > 0f && b.top < HEIGHT && b.bottom > 0f } }
-                .mapNotNull { n -> textOf(n)?.let { n.boundsInRoot.top.toInt() to it } }
-                .sortedBy { it.first }
-            File(dir, "$name.lines.tsv").writeText(drawn.joinToString("") { (top, text) -> "$top\t$text\n" })
-            return drawn.map { it.second }
         }
+
+        /** Each line of text the window shows now, with its top, top to bottom. */
+        private fun shownNow(): List<Pair<Int, String>> = nodes()
+            .filter { it.boundsInRoot.let { b -> b.width > 0f && b.height > 0f && b.top < HEIGHT && b.bottom > 0f } }
+            .mapNotNull { n -> textOf(n)?.let { n.boundsInRoot.top.toInt() to it } }
+            .sortedBy { it.first }
 
         @OptIn(InternalComposeUiApi::class)
         fun close() = scene.close()

@@ -16,9 +16,9 @@ import { describe, expect, it } from "vitest";
  *    paints filled buttons + primary text, which read at 4.5:1 on a card and in a dialog only
  *    in the darker gold; web keeps #9a7420 for decorative/large-text uses the native role
  *    doesn't have.
- *  - native light `error` (#a33a28) and `tertiary` (#42672f) are darker than web --danger and
- *    --ok: native text in them sits on the card (surfaceContainerHighest) and the dialog
- *    (surfaceContainerHigh), darker grounds than any web text in those tokens.
+ *  - native light `error` and `tertiary` equal web light --danger (#a33a28) and --ok (#42672f):
+ *    the darker red and green read at 4.5:1 on the native card and dialog, and on the web's own
+ *    tinted message strips.
  *  - native `outline` (#80714f / #857857) intentionally DIVERGES from web --edge: M3
  *    outline borders text fields (needs ≥3:1), web --edge is a hairline divider. The
  *    divider-weight native role is outlineVariant, which must equal --edge.
@@ -121,6 +121,11 @@ describe("token lockstep — one palette, five sources", () => {
     });
   }
 
+  it("light --danger and --ok are #a33a28 and #42672f, as well as above their contrast floors", () => {
+    expect(web.light["--danger"]).toBe("#a33a28");
+    expect(web.light["--ok"]).toBe("#42672f");
+  });
+
   // native ↔ web: role mapping (M3 roles ↔ CSS tokens), asserted for BOTH Compose clients.
   for (const [name, native] of [["android Theme.kt", android], ["desktop Main.kt", desktop]] as const) {
     it(`${name} dark scheme matches the web dark tokens`, () => {
@@ -136,7 +141,7 @@ describe("token lockstep — one palette, five sources", () => {
       expect(native.dark.outlineVariant).toBe(w["--edge"]);
     });
 
-    it(`${name} light scheme matches the web light tokens (primary = --gold-text, error and tertiary darker, documented)`, () => {
+    it(`${name} light scheme matches the web light tokens (primary = --gold-text, documented)`, () => {
       const w = web.light;
       expect(native.light.primary).toBe(w["--gold-text"]); // deliberate: gold that reads as text on a card
       expect(native.light.secondary).toBe(w["--gold-bright"]);
@@ -144,8 +149,8 @@ describe("token lockstep — one palette, five sources", () => {
       expect(native.light.surface).toBe(w["--bg-raised"]);
       expect(native.light.onBackground).toBe(w["--ink"]);
       expect(native.light.onSurfaceVariant).toBe(w["--ink-dim"]);
-      expect(native.light.error).toBe("#a33a28"); // deliberate: darker than --danger, see above
-      expect(native.light.tertiary).toBe("#42672f"); // deliberate: darker than --ok, see above
+      expect(native.light.error).toBe(w["--danger"]);
+      expect(native.light.tertiary).toBe(w["--ok"]);
       expect(native.light.outlineVariant).toBe(w["--edge"]);
     });
 

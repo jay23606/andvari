@@ -109,7 +109,7 @@ import kotlinx.coroutines.flow.StateFlow
  * | Change master password | [AccountSettingsApi.changeMasterPassword], [PasswordChangeResult] |
  * | Known devices and requireLink | [DevicesApi.setRequireLink], [DevicesScreen.requireLink], [EntryScreen.LinkRequired]; the `deviceSecret` never leaves core |
  * | Quota and over-quota states | [SharedVaultRow.ownerOutOfSpace], [VaultActionResult.OUT_OF_SPACE], [LinkCreateResult.TOO_MANY_OPEN_LINKS], [MoveEverythingScreen.shortOfSpace]; the operator's override, [OperatorApi.setAccountQuota] |
- * | Incoming vaults | [AccountPrompt.IncomingVault], [SharedVaultsApi.acceptIncoming], [SharedVaultsApi.declineIncoming]; [VaultLogState.CONNECT_FIRST], [VaultLogState.CONFIRM_FIRST] |
+ * | Incoming vaults | [AccountPrompt.IncomingVault], [SharedVaultsApi.acceptIncoming], [SharedVaultsApi.declineIncoming]; [VaultLogState.CONNECT_FIRST], [VaultLogState.CONFIRM_FIRST], [VaultLogState.LINK_AGAIN] |
  * | Contact prompts | [AccountPrompt.KeyChanged], [OpenedInvite.KeyChanged]; [AccountPrompt.NewPerson] |
  * | Recovery prompts | [AccountPrompt.RecoveryRequest], [AccountPrompt.RecoveryKeyChanged], [AccountPrompt.KeepOperatorRecovery] |
  * | Vault actions | [MoveEverythingScreen], [SharedVaultsApi.moveEverything]; [MemberRow.deletedByOperator], [SharedVaultsApi.removeMember] |
@@ -938,13 +938,18 @@ class SignOutCheck internal constructor(
      * False everywhere else. Additive.
      */
     val unlockTriesAgain: Boolean = false,
+    /**
+     * The held copies (vaults this account no longer has, kept on this device, with any changes parked in them) the
+     * sign-out removes from this device, counted now; null where this device cannot tell. Additive.
+     */
+    val heldCopies: Int? = 0,
 ) {
     /**
-     * The act needs the person's second confirmation of this check: changes would be lost, or this device cannot tell, or
-     * the copy is stopped at a jump of the server's counter ([restoredStop]: its saves may be what the server no longer has),
-     * or the copy cannot be opened ([unopenableCopy]).
+     * The act needs the person's second confirmation of this check: changes would be lost, or held copies, or this device
+     * cannot tell, or the copy is stopped at a jump of the server's counter ([restoredStop]: its saves may be what the
+     * server no longer has), or the copy cannot be opened ([unopenableCopy]).
      */
-    val needsConfirmation: Boolean get() = unsentChanges != 0 || restoredStop || unopenableCopy
+    val needsConfirmation: Boolean get() = unsentChanges != 0 || heldCopies != 0 || restoredStop || unopenableCopy
 
     /**
      * How many logins the phone caught for this account wait in [store], counted by what each entry's outside names (this
@@ -992,6 +997,20 @@ class SignOutCheck internal constructor(
             0 -> null
             1 -> if (restoredStop) CopyLine.of(CopyKey.RESTORED_UNSENT_ONE) else CopyLine.of(CopyKey.SIGN_OUT_UNSENT_LOST_ONE, "1")
             else -> if (restoredStop) CopyLine.of(CopyKey.RESTORED_UNSENT_MANY, unsentChanges.toString()) else CopyLine.of(CopyKey.SIGN_OUT_UNSENT_LOST, unsentChanges.toString())
+        }
+
+    /**
+     * The line that counts the held copies the sign-out also removes ([heldCopies], with the changes parked in them),
+     * shown right after [line] (alone where [line] is null). Where the count cannot be told, the line says that vaults
+     * may be kept here and go with the sign-out. Null where there is none, and where [unopenableCopy] ([unopenableLine]
+     * says it there). Additive.
+     */
+    val heldLine: CopyLine?
+        get() = if (unopenableCopy) null else when (val n = heldCopies) {
+            null -> CopyLine.of(CopyKey.SIGN_OUT_HELD_UNKNOWN)
+            0 -> null
+            1 -> CopyLine.of(CopyKey.SIGN_OUT_HELD_LOST_ONE, "1")
+            else -> CopyLine.of(CopyKey.SIGN_OUT_HELD_LOST, n.toString())
         }
 
     /** The button for [AppApi.sendBeforeSignOut], where [canSendFirst]. */

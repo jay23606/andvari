@@ -78,6 +78,9 @@ class TrustBrowserActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 31) window.setHideOverlayWindows(true)
         val pkg = intent.getStringExtra(EXTRA_PKG)
         if (pkg == null) { logExit(FillLog.TrustResult.NO_PACKAGE); finish(); return }
+        // An app under a browser's id that the Play Store did not install and the phone did not ship with is never
+        // offered an approval: the card is not shown and nothing is trusted or filled.
+        if (!ApprovedBrowsers.offersCard(applicationContext, pkg)) { logExit(FillLog.TrustResult.NOT_VOUCHED); finish(); return }
         val digest = TrustedBrowsers.observedCertDigest(applicationContext, pkg)
         if (digest == null) {
             logExit(FillLog.TrustResult.NO_DIGEST)

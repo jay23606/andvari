@@ -66,6 +66,9 @@ class DeviceLinkTest {
     private fun World.approval(tag: String): JsonObject = proxy.last(WireRoute.DEVICE_LINK_APPROVE, tag)!!.req.json!!
 
     private val otherNonce = Frames.b64(ByteArray(32) { 7 })
+    private val otherKem = io.silencelen.andvari.core.crypto.AccountKem
+        .fromIdentitySeed(io.silencelen.andvari.core.crypto.createCryptoProvider(), ByteArray(32) { 11 })
+        .let { kem -> kem.privateKey.fill(0); Frames.b64(kem.publicKey) }
 
     /**
      * §8.2 step 4 (T2-R-b), §17: "the harness also re-serves a different `nonceE` after the reveal … and asserts that
@@ -93,7 +96,7 @@ class DeviceLinkTest {
     @Test fun aClaimThatChangesAfterTheExistingDeviceFixedItCancelsTheLink() = world {
         operator()
         val eh = member("alice")
-        for (field in listOf("name" to Frames.b64("someone else's phone".encodeToByteArray()), "nPub" to otherNonce, "commitN" to "cd".repeat(32), "platform" to "android")) {
+        for (field in listOf("name" to Frames.b64("someone else's phone".encodeToByteArray()), "nPub" to otherNonce, "commitN" to "cd".repeat(32), "platform" to "android", "nKem" to otherKem)) {
             val p = pair(eh, device("new-" + field.first))
             val swap = proxy.on(WireRoute.DEVICE_LINK_VIEW, "alice", handler = editAnswer { v -> v.edit("claim") { it.set(field.first, field.second) } })
             val mark = proxy.mark()

@@ -42,10 +42,19 @@ enum class CopyKey(
     /** §3.4: a vault key that fails the log's commitment is refused; nothing is decrypted or written under it. */
     VAULT_KEY_REFUSED("key doesn't match this vault's history — the server may be misbehaving"),
 
+    /** A shared vault whose grant is in the older seal form: never opened, nothing taken; the owner shares it again. */
+    VAULT_OLD_SEAL("andvari can't open this shared vault: it was shared with you by an early test version of andvari, in a form this version no longer reads. The owner still has everything in it. Ask them to share it with you again."),
+
     /** §3.6: {0} the contact's label, {1} the vault's name (decrypted only after the log and the key checked). */
     INCOMING_VAULT("{0} wants to share “{1}” with you"),
     INCOMING_ACCEPT("Accept"),
     INCOMING_DECLINE("Decline"),
+
+    /**
+     * section 3.6: under [INCOMING_VAULT] when this device's record of the sender says the comparison codes were not compared
+     * (T12). It names nobody: the label may be the one whoever answered the link chose.
+     */
+    INCOMING_VAULT_UNCOMPARED("You haven't compared codes with this person. Anyone who saw the link first could be on the other end. Compare codes before you accept."),
 
     /** §3.6: {0} the sender's name as the server reports it. The vault's name is not shown and nothing is decrypted. */
     INCOMING_CONNECT_FIRST("{0} wants to share a vault with you. Connect with them first."),
@@ -253,7 +262,7 @@ enum class CopyKey(
     SEND_INVITATION_INSTEAD("Send an invitation instead"),
 
     /** §6.8 step 6: {0} the contact's label. Only a matched code replaces the pin. */
-    CONTACT_KEY_CHANGED("{0}'s key is different from the one you connected with before. They may have reinstalled or made a new account. Compare codes to accept the new key."),
+    CONTACT_KEY_CHANGED("{0}'s key is different from the one you connected with. That shouldn't happen: someone may be posing as them. Compare codes with them in person or on a call before you accept the new key."),
 
     /** §6.9: {0} the device the contact was made on, as the person named that device; {1} the contact's label. */
     PERSON_FROM_OTHER_DEVICE("New person from your {0}: {1} — Use on this device?"),
@@ -735,6 +744,33 @@ enum class CopyKey(
     /** [SignOutCheck.line] while the vault is locked. */
     SIGN_OUT_UNSENT_UNKNOWN("andvari can't tell while it's locked whether changes on this device haven't synced yet. Unlock first to see. If you continue, any that haven't are lost."),
 
+    /** [SignOutCheck.heldLine]: the sign-out also removes the 1 vault kept here under Recently removed, with its parked changes. */
+    SIGN_OUT_HELD_LOST_ONE("Signing out also removes the vault kept here under Recently removed, with any changes waiting in it."),
+
+    /** [SignOutCheck.heldLine]: {0} how many vaults kept here under Recently removed the sign-out also removes, with their parked changes. */
+    SIGN_OUT_HELD_LOST("Signing out also removes the {0} vaults kept here under Recently removed, with any changes waiting in them."),
+
+    /** [SignOutCheck.heldLine] where the held count cannot be told (and the copy can be opened): the vaults kept here under Recently removed, if any, go with the sign-out. */
+    SIGN_OUT_HELD_UNKNOWN("andvari can't tell whether vaults are kept here under Recently removed. Signing out also removes any that are, with any changes waiting in them."),
+
+    /** [DeletionScreen.countLines]: 1 change made on this device has not synced; deleting the account removes it. */
+    DELETION_UNSENT_ONE("1 change on this device hasn't synced."),
+
+    /** [DeletionScreen.countLines]: {0} changes made on this device have not synced; deleting the account removes them. */
+    DELETION_UNSENT("{0} changes on this device haven't synced."),
+
+    /** [DeletionScreen.countLines]: 1 vault kept here under Recently removed, with its parked changes; deleting the account removes it. */
+    DELETION_HELD_ONE("1 vault is kept on this device under Recently removed, with any changes waiting in it."),
+
+    /** [DeletionScreen.countLines]: {1} how many vaults are kept here under Recently removed, with their parked changes ({0} is the unsent count, not shown here). */
+    DELETION_HELD("{1} vaults are kept on this device under Recently removed, with any changes waiting in them."),
+
+    /** [DeletionScreen.countLines], in the held slot where the held count cannot be told; DELETION_COUNTS_CLOSE always follows it. */
+    DELETION_HELD_UNKNOWN("andvari can't tell whether vaults are kept on this device under Recently removed, with any changes waiting in them."),
+
+    /** [DeletionScreen.countLines]: after the counts, when either is above 0. */
+    DELETION_COUNTS_CLOSE("Deleting the account removes them from this device without sending anything."),
+
     /**
      * [SignOutCheck.line] while the vault is locked, where the copy is stopped at a jump of the server's change counter:
      * this device cannot count what the server does not have.
@@ -833,11 +869,11 @@ enum class CopyKey(
 
     /**
      * [CodeResult.REQUEST_CANCELLED]: the right code for a request the server ended before its mailed code was typed.
-     * The approved words, with one clause still to be worded (in `⟦…⟧`): whoever runs the server can end such a request
-     * too, and the device is told the same state then, so the sentence must be true of that cause as well. It names no
-     * restore. No values.
+     * The server ends one after a master password change, a switch of the recovery setting to private or a recovery,
+     * and when whoever runs the server marks it as restored, which cancels open requests whether or not a restore
+     * happened. The sentence names each of these causes. No values.
      */
-    ASSIST_REQUEST_CANCELLED("This request was canceled because your master password or recovery setting changed, the account was recovered, or the server's admin ended it. If you still need help, ask again."),
+    ASSIST_REQUEST_CANCELLED("This request was canceled because your master password or recovery setting changed, the account was recovered, or whoever runs the server canceled its open requests. If you still need help, ask again."),
 
     /**
      * [EntryScreen.OperatorHelp.endedLine], at [OperatorHelpStage.VETOED]: the server answers "vetoed" for a request a
@@ -1286,6 +1322,21 @@ enum class CopyKey(
     /** [PolicyWipeNotice]: every change was sent first. */
     POLICY_COPY_REMOVED_NOTHING_LOST("{1} doesn't allow a saved copy of your vault on devices, so andvari removed it from this one. Nothing was lost: every change had synced."),
 
+    /** [PolicyWipeNotice]: every change of the removed copy was sent first, and held copies stay (never "nothing was lost" then). */
+    POLICY_COPY_REMOVED_ALL_SYNCED("{1} doesn't allow a saved copy of your vault on devices, so andvari removed it from this one. Every change in that copy had synced."),
+
+    /**
+     * [PolicyWipeNotice]: as [POLICY_COPY_REMOVED_ALL_SYNCED], when changes stay parked with the held copies: every change
+     * for the vaults still served had synced, the parked ones did not (the held lines below say them).
+     */
+    POLICY_COPY_REMOVED_SYNCED_FOR_YOUR_VAULTS("{1} doesn't allow a saved copy of your vault on devices, so andvari removed it from this one. Every change for the vaults you still have had synced."),
+
+    /**
+     * [PolicyWipeNotice]: nothing is lost, unsure or held, but changes stay parked for vaults still served, each for an
+     * item deleted in the meantime: every change had synced except those (the line after it says them).
+     */
+    POLICY_COPY_REMOVED_SYNCED_EXCEPT_PARKED("{1} doesn't allow a saved copy of your vault on devices, so andvari removed it from this one. Every change had synced, except what andvari couldn't send."),
+
     /** [PolicyWipeNotice]: one change could not be sent. */
     POLICY_COPY_REMOVED_ONE_LOST("{1} doesn't allow a saved copy of your vault on devices, so andvari removed it from this one. 1 change that hadn't synced was lost."),
 
@@ -1326,6 +1377,27 @@ enum class CopyKey(
 
     /** As [POLICY_COPY_REMOVED_MOVE_UNFINISHED_ONE], {3} of them. */
     POLICY_COPY_REMOVED_MOVES_UNFINISHED("{3} moves to a new vault, started on this device, weren't finished, and this device can't finish them now. Check those vaults, and move what's left by hand."),
+
+    /** [PolicyWipeNotice]: after the lines above, 1 held copy stays on this device through the removal. */
+    POLICY_COPY_HELD_KEPT_ONE("This device still keeps 1 vault under Recently removed, sealed, for the rest of its 30 days. It opens again only when you unlock while andvari can reach the server."),
+
+    /** [PolicyWipeNotice]: after the lines above, {0} held copies stay on this device through the removal. */
+    POLICY_COPY_HELD_KEPT("This device still keeps {0} vaults under Recently removed, sealed, for the rest of their 30 days. They open again only when you unlock while andvari can reach the server."),
+
+    /** [PolicyWipeNotice]: after the held line, 1 change parked with the held copies stays with them, unsent. */
+    POLICY_COPY_HELD_UNSENT_ONE("1 change that hadn't synced stays with what's kept, unsent."),
+
+    /** [PolicyWipeNotice]: after the held line, {0} changes parked with the held copies stay with them, unsent. */
+    POLICY_COPY_HELD_UNSENT("{0} changes that hadn't synced stay with what's kept, unsent."),
+
+    /**
+     * [PolicyWipeNotice]: with no held copy, 1 change parked for a vault still served stays unsent: the item it changed
+     * was deleted in the meantime.
+     */
+    POLICY_COPY_PARKED_DELETED_ONE("1 change made here couldn't be sent, because the item it changed was deleted in the meantime. It stays on this device, unsent."),
+
+    /** As [POLICY_COPY_PARKED_DELETED_ONE], {0} changes. */
+    POLICY_COPY_PARKED_DELETED("{0} changes made here couldn't be sent, because the items they changed were deleted in the meantime. They stay on this device, unsent."),
 
     /**
      * [ServerPolicy.capturesKeptLine]: on a phone, while the server's rules forbid keeping data on it, logins andvari
@@ -2056,10 +2128,19 @@ enum class CopyKey(
      * [WaitingNotice.line]: an addition was not sent again because its contact is gone, has another key or is no longer
      * compared, and an earlier send of it may have reached the server. {0} the vault.
      */
-    WAITING_FOUND_CONTACT_CHANGED("Your addition to {0} couldn't be sent: the contact it names has changed or is gone from this device. An earlier try may have reached the server, so they may still be added. If they are, andvari tells you, and you can remove them."),
+    WAITING_FOUND_CONTACT_CHANGED("Your addition to {0} couldn't be sent: the contact it names has changed or is gone from this device. An earlier try may have reached the server, so they may already be added. If they were, they'll show in {0}'s members as an unverified member, and you can remove them there."),
 
     /** [WaitingNotice.line]: as [WAITING_FOUND_CONTACT_CHANGED], where it was known not stored. {0} the vault. */
     WAITING_FOUND_CONTACT_CHANGED_NOT_MADE("Your addition to {0} couldn't be sent: the contact it names has changed or is gone from this device. It wasn't made."),
+
+    /**
+     * [WaitingNotice.line]: an addition held in the older grant form was let go, never sent again, and it was known not
+     * stored. {0} the vault.
+     */
+    WAITING_FOUND_OLD_FORM_NOT_MADE("Your addition to {0} wasn't sent: you made it in an early test version of andvari, in a form this version no longer sends. Nothing in {0} changed, and the person wasn't added. Add them again now to share it with them."),
+
+    /** As [WAITING_FOUND_OLD_FORM_NOT_MADE], where an earlier send of it may have reached the server. {0} the vault. */
+    WAITING_FOUND_OLD_FORM("Your addition to {0} wasn't sent: you made it in an early test version of andvari, in a form this version no longer sends. An earlier try may have reached the server, so the person may already be added, but in that older form, which they can't open. If they were added, they'll show in {0}'s members: remove them, then add them again. Its items haven't changed."),
 
     /** [WaitingNotice.line]: a re-send refused by the server where an earlier send of it may have stored it. {0} the vault. */
     WAITING_FOUND_REFUSED_CANNOT_TELL("The server didn't accept your change to {0} when andvari sent it again, but an earlier try got no answer, so andvari can't tell whether it was made. andvari stopped trying. If it shows up later, andvari tells you."),

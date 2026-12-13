@@ -28,6 +28,7 @@ const MODULES = [
   './files/instancecard.mjs',
   './files/passwordgate.mjs',
   './files/sharedgrant-v2.mjs',
+  './files/sharedgrant-hybrid.mjs',
   './files/wrapad.mjs',
   './files/accountgenesis.mjs',
   './files/links.mjs',
@@ -36,11 +37,13 @@ const MODULES = [
   './files/signup.mjs',
   './files/recovery.mjs',
   './files/devicelink.mjs',
+  './files/devicelink-hybrid.mjs',
   './files/logappend.mjs',
   './files/keyfloor.mjs',
   './files/escrow-v3.mjs',
   './files/recovery-v3.mjs',
   './files/answer-reader.mjs',
+  './files/operator-accept.mjs',
 ];
 
 /** JSON text as committed: two-space indent, ASCII only (everything else as \uXXXX), one final newline. */

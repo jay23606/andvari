@@ -1,13 +1,14 @@
 import * as T from "./copy.ts";
-import { slotText } from "./slottext.ts";
+import { nameFold, shownName } from "./itemtext.ts";
 
-/** Read as it is drawn: without the unseen characters the banner takes out (slottext.ts), so a name that is drawn
- *  as the personal row's is read as the personal row's. */
-const fold = (s: string): string => slotText(s).normalize("NFKC").trim().toLowerCase();
+/** Read as it is drawn: cleaned as every shown name is (itemtext.ts shownName, core's label) and NFKC-folded, so a
+ *  name that is drawn as the personal row's is read as the personal row's. */
+const fold = nameFold;
 
 /**
  * A vault's name as andvari shows it: the personal vault always by the name andvari writes, never read from its data;
- * a shared vault by its own name, except one that reads as the personal row's, which is shown as a shared vault with no
+ * a shared vault by its own name as every shown name is drawn (itemtext.ts shownName: one line, no format or control
+ * character, cut at core's 200), except one that reads as the personal row's, which is shown as a shared vault with no
  * name, so that it never passes for the personal one, and one with nothing to read but spaces.
  * Which sentence a banner or a toast uses comes from the vault's kind, never from this name: the fold is a second line.
  * Kept apart from savevault.ts so that the page's banner can use it without the worker's modules.
@@ -15,7 +16,7 @@ const fold = (s: string): string => slotText(s).normalize("NFKC").trim().toLower
 export function shownVaultName(name: string | null, personal: boolean): string | null {
   if (personal) return T.VAULT_ROW_PERSONAL;
   if (name === null || fold(name) === "" || fold(name) === fold(T.VAULT_ROW_PERSONAL)) return null;
-  return name;
+  return shownName(name);
 }
 
 /**

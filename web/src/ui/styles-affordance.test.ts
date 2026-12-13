@@ -38,7 +38,7 @@ describe("H49 — the caption caps are scoped OUT of sentence-length labels", ()
     let scanned = 0;
     for (const file of readdirSync(here("./")).filter((f) => f.endsWith(".tsx"))) {
       const src = readFileSync(here(`./${file}`), "utf8");
-      for (const m of src.matchAll(/label="([^"]*)"/g)) {
+      for (const m of src.matchAll(/(?<![\w-])label="([^"]*)"/g)) {
         scanned++;
         if (m[1]!.length <= SENTENCE_LEN) continue;
         found.push(`${file}: ${m[1]}`);

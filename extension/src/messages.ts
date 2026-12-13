@@ -54,7 +54,24 @@ export interface SaveVaultRow {
   /** The name shown (savevault.ts shownVaultName); null where it cannot be read here. */
   readonly name: string | null;
   readonly reason: RowReason;
+  /** When the server says the vault was made (ms); absent where it is not known here. Drawn only to tell apart two rows
+   *  whose names read the same (savevault.ts rowLines). */
+  readonly createdAt?: number;
+  /** Who owns a shared vault, from its verified log held here and the account's own contact records
+   *  (savevault.ts rowOwner); drawn on the line under the name. Absent: no owner line is drawn. */
+  readonly owner?: RowOwner;
 }
+
+/**
+ * Who owns a shared vault, as the save switch draws it: the person's own (this account is the owner the vault's verified
+ * log names); another owner the account keeps as a contact with the very owner key the log names, by the contact's label
+ * as recorded; or anyone else, by fixed words. Never the server's member list, a display name, a role or the vault's name.
+ */
+export type RowOwner = { readonly kind: "yours" } | { readonly kind: "contact"; readonly label: string } | { readonly kind: "stranger" };
+
+/** A vault as the save switch's rows are compared against it (savevault.ts rowLines): a drawn row, or a shared vault the
+ *  session lists that gets no row (the gate gives it none), by its shown name. */
+export type ListedVault = Pick<SaveVaultRow, "vaultId" | "personal" | "name" | "createdAt">;
 
 /** A listable login — safe subset, never the password. */
 export interface MatchItem {
@@ -856,6 +873,9 @@ export type Res<T extends Req["type"]> = T extends "status"
                                       defaultId: string | null;
                                       /** The switch's vault, else the default, where the write gate refuses it, by its shown name. */
                                       refused: { vaultId: string; name: string | null } | null;
+                                      /** Every other shared vault this session lists, the ones with no row here: never drawn, only
+                                       *  compared against, so a row whose name reads like one of theirs is told apart (savevault.ts rowLines). */
+                                      listed?: ListedVault[];
                                     }
                                   : T extends "setSaveVault"
                                     ? { ok: boolean }

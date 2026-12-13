@@ -35,6 +35,7 @@ import {
   RESEND_WAITING_ROLE_NOT_STORED,
   RESEND_WAITING_ROLE_UNKNOWN,
   RESEND_WAITING_STORED,
+  resendText,
 } from "./copy";
 
 /**
@@ -43,9 +44,14 @@ import {
  * gave up and the log, read since, holds after all (`held-found-made`, with the way to undo it) or, after a withdrawal,
  * does not hold (`held-found-not-made`): what it was, whom it named, in which vault.
  */
-export function heldNoticeText(n: Pick<LifecycleNotice, "kind" | "heldKind" | "memberName" | "vaultName" | "halfMade" | "signedAt" | "purgeAt">): string {
+export function heldNoticeText(n: Pick<LifecycleNotice, "kind" | "heldKind" | "memberName" | "vaultName" | "halfMade" | "signedAt" | "purgeAt"> & Partial<Pick<LifecycleNotice, "reason" | "known">>): string {
   const who = n.memberName || RESEND_SOMEONE;
   const vault = n.vaultName || "a vault";
+  // A held addition let go at a re-send has lines of its own, by why and by what is known of it.
+  if (n.kind === "held-not-made" && n.reason !== undefined) {
+    const letGo = resendText({ kind: "not_allowed", reason: n.reason }, vault, n.known ?? "unknown");
+    if (letGo !== null) return letGo;
+  }
   // The day only where the server served it; otherwise the line points to the list of deleted vaults.
   if (n.kind === "held-found-made" && n.halfMade === true && n.purgeAt === undefined) return fill(RESEND_FOUND_MADE_HALF_MADE_DELETE_NO_DAY, n.vaultName || MOVE_UNNAMED_VAULT, fmtDate(n.signedAt));
   if (n.kind === "held-found-made" && n.halfMade === true) return fill(RESEND_FOUND_MADE_HALF_MADE_DELETE, n.vaultName || MOVE_UNNAMED_VAULT, fmtDate(n.signedAt), fmtDay(n.purgeAt));

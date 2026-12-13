@@ -328,8 +328,17 @@ sealed class AccountPrompt {
         /** The vault's name, plain text. */
         val vaultName: String,
         internal val addSeq: Long,
+        /**
+         * This device's record of the sender says the comparison codes were compared (a current and compared contact,
+         * T12). False: [uncomparedLine] says so under [line], and a prompt raised before the record changed answers
+         * nothing.
+         */
+        val compared: Boolean = true,
     ) : AccountPrompt() {
         val line: CopyLine get() = CopyLine.of(CopyKey.INCOMING_VAULT, from, vaultName)
+
+        /** The line under [line] for a sender whose codes were not compared; null for a compared one. */
+        val uncomparedLine: CopyLine? get() = if (compared) null else CopyLine.of(CopyKey.INCOMING_VAULT_UNCOMPARED)
     }
 
     /**

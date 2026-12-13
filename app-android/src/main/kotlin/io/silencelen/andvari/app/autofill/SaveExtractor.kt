@@ -3,7 +3,6 @@ package io.silencelen.andvari.app.autofill
 import android.app.assist.AssistStructure
 import android.view.autofill.AutofillId
 import io.silencelen.andvari.core.client.autofill.BrowserCertPins
-import io.silencelen.andvari.core.client.autofill.CardForm
 import io.silencelen.andvari.core.client.autofill.CardNormalize
 import io.silencelen.andvari.core.client.autofill.FieldKind
 import io.silencelen.andvari.core.client.autofill.FieldSignal
@@ -84,8 +83,8 @@ internal class SaveField(val signal: FieldSignal, val value: String?, val domain
  * Reads the typed values out of a submitted form's AssistStructure — the ONE place the
  * autofill service reads field VALUES (the fill path is value-blind by design). Fields are
  * classified through the exact same path as the fill side ([StructureParser.signalOf] +
- * ONE form-level [CardForm.refine]) so save can never disagree with fill about what a
- * field IS; for card-free forms refine() is bit-identical to the old per-field classify.
+ * ONE form-level [StructureParser.refine]) so save can never disagree with fill about what a
+ * field IS; a field is a password only by its type, input type or autofill hint.
  * NEVER logs a value; the result is handed straight to the confirm UI + client-side item
  * encryption. Takes the FIRST value it finds per kind (login forms have one of each) — with
  * ONE exception, the password (audit 2026-09-13 H04): a change-password form's "new password"
@@ -107,7 +106,7 @@ object SaveExtractor {
     /** What a save captures from [nodes], the form's fields in the walk's order. */
     internal fun extract(nodes: List<SaveField>, appPackage: String): SavedCredentials {
         // ONE form-level classification — the same classifier path as the fill side.
-        val kinds = CardForm.refine(nodes.map { it.signal }).kinds
+        val kinds = StructureParser.refine(nodes.map { it.signal }).kinds
 
         var username: String? = null
         var password: String? = null

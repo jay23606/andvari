@@ -23,7 +23,8 @@ class InstanceCardTest {
         )
     }
 
-    private fun put(card: ByteArray, key: String) = """{"card":"${Bytes.toB64(card)}","currentAuthKey":"$key"}"""
+    private fun put(card: ByteArray, key: String, accept: String? = null) =
+        if (accept == null) """{"card":"${Bytes.toB64(card)}","currentAuthKey":"$key"}""" else """{"card":"${Bytes.toB64(card)}","currentAuthKey":"$key","accept":"$accept"}"""
 
     @Test
     fun setupBlockUntilCard0_thenChain_etag304() = testApplication {
@@ -124,7 +125,7 @@ class InstanceCardTest {
         val setup = s.db.read { s.instance.setupOn(it)!! }
         // Card 1 is signed by card 0's operator key and names the next account.
         val c1 = op.identity.frame(4, TestKit.cardStatement(setup.instanceId, 1, sha256Hex(c0), s.config.canonicalOrigin, setup.name, "private", next.userId, next.identity.edPub, "none", 2))
-        val r = client.call(HttpMethod.Put, "/api/v1/instance/card", put(c1, op.authKey), token)
+        val r = client.call(HttpMethod.Put, "/api/v1/instance/card", put(c1, op.authKey, TestKit.acceptance(s, next.identity, next.userId, 1, sha256Hex(c0))), token)
         assertEquals(200, r.status.value, r.bodyAsText())
         assertEquals("member", s.db.read { c -> c.queryOne("SELECT role FROM users WHERE userId=?", op.userId) { it.getString(1) } })
         assertEquals("operator", s.db.read { c -> c.queryOne("SELECT role FROM users WHERE userId=?", next.userId) { it.getString(1) } })

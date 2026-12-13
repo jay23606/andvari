@@ -257,7 +257,7 @@ describe("item 1 (a): every request goes out only with the copy's own account's 
     );
     const kept = await applyOrgOfflineCachePolicy(false, X, { send: senderForCopy(client, wire, X, anyVault), server: "Family", mayWrite: anyVault });
     expect(auths).toEqual(["Bearer X-access"]);
-    expect(kept).toEqual({ server: "Family", unsent: 50, unsure: 0 });
+    expect(kept).toEqual({ server: "Family", unsent: 50, unsure: 0, held: 0, parked: 0 });
     expect(await exists(X), "the copy is gone").toBe(false);
   });
 
@@ -293,7 +293,7 @@ describe("item 1 (a): every request goes out only with the copy's own account's 
     const kept = await applyOrgOfflineCachePolicy(false, X, { send: senderForCopy(client, wire, X, anyVault), server: "Family", mayWrite: anyVault });
     expect(seen).toEqual(["push Bearer X-access", "refresh"]);
     expect(seen.some((s) => s.includes("Y-access"))).toBe(false);
-    expect(kept).toEqual({ server: "Family", unsent: 1, unsure: 0 });
+    expect(kept).toEqual({ server: "Family", unsent: 1, unsure: 0, held: 0, parked: 0 });
   });
 });
 
@@ -356,7 +356,7 @@ describe("item 1 (b): one limit for the whole attempt, sixty seconds from its st
     expect(sent).toEqual([0, 29_999, 59_998]); // the third request is cut off at 60 s
     expect(await exists(U), "the copy is gone").toBe(false);
     // 400 taken; the third batch went out with no answer in time (may or may not have arrived); 400 never sent.
-    expect(result).toEqual({ server: "Family", unsent: 400, unsure: 200 });
+    expect(result).toEqual({ server: "Family", unsent: 400, unsure: 200, held: 0, parked: 0 });
   });
 
   it("a request that never ends, a refresh of the session included (it ignores the signal): the wipe is made at the sixtieth second", async () => {
@@ -366,7 +366,7 @@ describe("item 1 (b): one limit for the whole attempt, sixty seconds from its st
     const { result, wipedAt } = await drive(clock, () => applyOrgOfflineCachePolicy(false, U, { send: () => new Promise<PushResponse>(() => {}), server: "Family", mayWrite: anyVault }, { clock, requestMs: 90_000 }));
     expect(wipedAt, "wiped at the sixtieth second").toEqual([60_000]);
     expect(await exists(U)).toBe(false);
-    expect(result).toEqual({ server: "Family", unsent: 0, unsure: 3 });
+    expect(result).toEqual({ server: "Family", unsent: 0, unsure: 3, held: 0, parked: 0 });
   });
 });
 
@@ -399,8 +399,8 @@ describe("item 1 (c): one run per copy across the browser's tabs, and nothing ne
       tabB.applyOrgOfflineCachePolicy(false, U, { send, server: "Family", mayWrite: anyVault }),
     ]);
     expect(pushed, "sent once").toEqual(["m0", "m1", "m2"]);
-    expect([a, b], "the run that wipes says it; the other finds the copy gone and says nothing").toEqual([{ server: "Family", unsent: 3, unsure: 0 }, null]);
-    expect(takePolicyWipeNotice()).toEqual({ server: "Family", unsent: 3, unsure: 0 });
+    expect([a, b], "the run that wipes says it; the other finds the copy gone and says nothing").toEqual([{ server: "Family", unsent: 3, unsure: 0, held: 0, parked: 0 }, null]);
+    expect(takePolicyWipeNotice()).toEqual({ server: "Family", unsent: 3, unsure: 0, held: 0, parked: 0 });
     expect(takePolicyWipeNotice(), "said once").toBeNull();
     expect(await exists(U)).toBe(false);
   });
@@ -412,8 +412,8 @@ describe("item 1 (c): one run per copy across the browser's tabs, and nothing ne
     const send = vi.fn(async (b: Mutation[]) => all(b, "denied"));
     const [a, b] = await Promise.all([applyOrgOfflineCachePolicy(false, U, { send, server: "Family", mayWrite: anyVault }), applyOrgOfflineCachePolicy(false, U, { send, server: "Family", mayWrite: anyVault })]);
     expect(send).toHaveBeenCalledTimes(1);
-    expect([a, b]).toEqual([{ server: "Family", unsent: 2, unsure: 0 }, null]);
-    expect(takePolicyWipeNotice()).toEqual({ server: "Family", unsent: 2, unsure: 0 });
+    expect([a, b]).toEqual([{ server: "Family", unsent: 2, unsure: 0, held: 0, parked: 0 }, null]);
+    expect(takePolicyWipeNotice()).toEqual({ server: "Family", unsent: 2, unsure: 0, held: 0, parked: 0 });
   });
 });
 
@@ -439,7 +439,7 @@ describe("item 2: the number said afterwards is true", () => {
       });
     const kept = await applyOrgOfflineCachePolicy(false, U, { send, server: "Family", mayWrite: anyVault }, { requestMs: 50 });
     expect(stored).toHaveLength(20);
-    expect(kept).toEqual({ server: "Family", unsent: 0, unsure: 20 });
+    expect(kept).toEqual({ server: "Family", unsent: 0, unsure: 20, held: 0, parked: 0 });
     expect(policyWipeText(kept!)).toBe(`${fill(POLICY_WIPE_TRIED, "Family")} ${fill(POLICY_WIPE_UNSURE_MANY, "Family", "20")}`);
   });
 
@@ -447,13 +447,13 @@ describe("item 2: the number said afterwards is true", () => {
     const U = "22222222-2222-4222-8222-222222222222";
     await copyWith(U, rows(2));
     const kept = await applyOrgOfflineCachePolicy(false, U, { send: async (b) => all(b, "conflict"), server: "Family", mayWrite: anyVault });
-    expect(kept).toEqual({ server: "Family", unsent: 2, unsure: 0 });
+    expect(kept).toEqual({ server: "Family", unsent: 2, unsure: 0, held: 0, parked: 0 });
     // Turned round from "a conflict is counted as not sent": puts the server answered with a conflict are stored.
     const P = "22222222-2222-4222-8222-222222222223";
     const puts: Mutation[] = [0, 1, 2].map((i) => ({ mutationId: `p${i}`, op: "put", itemId: `j${i}`, vaultId: "v1", baseItemRev: 1, item: { formatVersion: 1, attachmentIds: [], blob: "b" } }));
     await copyWith(P, puts);
     const sent = await applyOrgOfflineCachePolicy(false, P, { send: async (b) => all(b, "conflict"), server: "Family", mayWrite: anyVault });
-    expect(sent).toEqual({ server: "Family", unsent: 0, unsure: 0 });
+    expect(sent).toEqual({ server: "Family", unsent: 0, unsure: 0, held: 0, parked: 0 });
   });
 
   it("the check's probe (b): a copy that exists and cannot be opened is said as cannot tell, at the wipe and in the count before a sign-out", async () => {
@@ -464,7 +464,7 @@ describe("item 2: the number said afterwards is true", () => {
     const send = vi.fn();
     const kept = await applyOrgOfflineCachePolicy(false, U, { send, server: "Family", mayWrite: anyVault });
     expect(send).not.toHaveBeenCalled();
-    expect(kept).toEqual({ server: "Family", unsent: null, unsure: 0 });
+    expect(kept).toEqual({ server: "Family", unsent: null, unsure: 0, held: 0, parked: 0 });
     expect(policyWipeText(kept!)).toBe(fill(POLICY_WIPE_UNSENT_UNKNOWN, "Family"));
     expect(await exists(U), "the wipe was made").toBe(false);
   });
@@ -486,7 +486,7 @@ describe("item 2: the number said afterwards is true", () => {
       return all(b);
     };
     const kept = await applyOrgOfflineCachePolicy(false, U, { send, server: "Family", mayWrite: anyVault });
-    expect(kept).toEqual({ server: "Family", unsent: 1, unsure: 0 });
+    expect(kept).toEqual({ server: "Family", unsent: 1, unsure: 0, held: 0, parked: 0 });
   });
 
   it("each number gets a sentence of its own", () => {
@@ -534,7 +534,7 @@ describe("the number is never read from a copy that is no longer there", () => {
     p.release("no_answer");
     const kept = await run;
     await signOutWipe;
-    expect(kept).toEqual({ server: "Family", unsent: 0, unsure: 20 });
+    expect(kept).toEqual({ server: "Family", unsent: 0, unsure: 20, held: 0, parked: 0 });
     expect(policyWipeText(kept!)).toBe(`${fill(POLICY_WIPE_TRIED, "Family")} ${fill(POLICY_WIPE_UNSURE_MANY, "Family", "20")}`);
     expect(policyWipeText(kept!)).not.toBe(fill(POLICY_WIPE_NOTHING_LOST, "Family"));
     expect(await exists(U), "the copy is gone").toBe(false);
@@ -557,7 +557,7 @@ describe("the number is never read from a copy that is no longer there", () => {
     const kept = await run;
     await signOutWipe;
     expect(p.pushed).toHaveLength(1);
-    expect(kept).toEqual({ server: "Family", unsent: 50, unsure: 0 });
+    expect(kept).toEqual({ server: "Family", unsent: 50, unsure: 0, held: 0, parked: 0 });
     expect(await exists(U)).toBe(false);
   });
 
@@ -574,7 +574,7 @@ describe("the number is never read from a copy that is no longer there", () => {
       await settle();
       expect(await exists(U)).toBe(true);
       p.release(all(rows(3), "denied"));
-      expect(await run).toEqual({ server: "Family", unsent: 3, unsure: 0 });
+      expect(await run).toEqual({ server: "Family", unsent: 3, unsure: 0, held: 0, parked: 0 });
       await other;
       expect(await exists(U)).toBe(false);
     }
@@ -594,7 +594,7 @@ describe("the number is never read from a copy that is no longer there", () => {
     expect(await exists(U)).toBe(false);
     p.release({ rev: 1, results: rows(20).slice(0, 5).map((m) => ({ mutationId: m.mutationId, status: "applied" as const })) });
     // 5 taken; the other 15 have no result in the answer: may or may not have arrived. Never "nothing was lost".
-    expect(await run).toEqual({ server: "Family", unsent: 0, unsure: 15 });
+    expect(await run).toEqual({ server: "Family", unsent: 0, unsure: 15, held: 0, parked: 0 });
   });
 });
 
@@ -626,7 +626,7 @@ describe("item 2 (c): a wipe that could not be made is not said as made", () => 
       blocker.close(); // what held it up ends
       await vi.waitFor(() => expect(told).toHaveBeenCalled(), { timeout: 10_000 });
       expect(await exists(U)).toBe(false);
-      expect(takePolicyWipeNotice()).toEqual({ server: "Family", unsent: 0, unsure: 0 });
+      expect(takePolicyWipeNotice()).toEqual({ server: "Family", unsent: 0, unsure: 0, held: 0, parked: 0 });
     } finally {
       stop();
       blocker.close();
@@ -655,7 +655,7 @@ describe("item 2 (c): a wipe that could not be made is not said as made", () => 
     vi.stubGlobal("indexedDB", real); // the next start
     await retryHeldPolicyWipes();
     expect(await exists(U)).toBe(false);
-    expect(takePolicyWipeNotice()).toEqual({ server: "Family", unsent: 1, unsure: 0 });
+    expect(takePolicyWipeNotice()).toEqual({ server: "Family", unsent: 1, unsure: 0, held: 0, parked: 0 });
   });
 });
 
@@ -705,7 +705,7 @@ describe("a held wipe whose deletion this tab already asked of the browser", () 
       blocker.close(); // what held it up ends
       await vi.waitFor(() => expect(told).toHaveBeenCalled(), { timeout: 10_000 });
       expect(await exists(U)).toBe(false);
-      expect(takePolicyWipeNotice()).toEqual({ server: "Family", unsent: 0, unsure: 0 });
+      expect(takePolicyWipeNotice()).toEqual({ server: "Family", unsent: 0, unsure: 0, held: 0, parked: 0 });
     } finally {
       stop();
       blocker.close();
@@ -765,7 +765,7 @@ describe("a held wipe is tried again only while the policy still forbids the cop
       mayWrite: anyVault,
     });
     expect(pushed).toHaveLength(7);
-    expect(kept).toEqual({ server: "Family", unsent: 0, unsure: 0 });
+    expect(kept).toEqual({ server: "Family", unsent: 0, unsure: 0, held: 0, parked: 0 });
   });
 
   it("a start whose policy still forbids the copy wipes it, and a lifted policy found under the run's lock ends the held wipe there too", async () => {
@@ -791,7 +791,7 @@ describe("the notice, kept apart from the copy and said once", () => {
     expect(takePolicyWipeNotice(s), "its copy is not gone yet").toBeNull();
     keepPolicyWipeNotice("u1", { server: "Family", unsent: 2, unsure: 1 }, true, s);
     keepPolicyWipeNotice("u2", { server: "Family", unsent: 1, unsure: 0 }, true, s);
-    expect(takePolicyWipeNotice(s)).toEqual({ server: "Family", unsent: 3, unsure: 1 });
+    expect(takePolicyWipeNotice(s)).toEqual({ server: "Family", unsent: 3, unsure: 1, held: 0, parked: 0 });
     expect(takePolicyWipeNotice(s), "said once").toBeNull();
   });
 
@@ -799,7 +799,7 @@ describe("the notice, kept apart from the copy and said once", () => {
     const s = webStorage();
     keepPolicyWipeNotice("u1", { server: "Family", unsent: 4, unsure: 1 }, true, s);
     const kept = JSON.parse(s.getItem(POLICY_WIPE_NOTICE_KEY)!) as Record<string, object>;
-    expect(Object.keys(kept.u1!).sort()).toEqual(["gone", "server", "unsent", "unsure"]);
+    expect(Object.keys(kept.u1!).sort()).toEqual(["gone", "held", "parked", "server", "unsent", "unsure"]);
   });
 });
 
@@ -943,7 +943,7 @@ describe("a change that did not happen and whose notice was not dismissed yet, w
     client.boundUserId = U;
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init: RequestInit) => json(200, all((JSON.parse(String(init.body)) as { mutations: Mutation[] }).mutations))));
     const kept = await applyOrgOfflineCachePolicy(false, U, { send: senderForCopy(client, new WireApi(client), U, anyVault), server: "Family", mayWrite: anyVault });
-    expect(kept).toEqual({ server: "Family", unsent: 0, unsure: 0 });
+    expect(kept).toEqual({ server: "Family", unsent: 0, unsure: 0, held: 0, parked: 0 });
     expect(await exists(U), "the copy is gone").toBe(false);
     // Still there after the wipe: the next unlock's store makes its notice from it (store.move-everything.test.ts,
     // "a tab closed right after the unlock loses nothing"), and it goes only when that notice is dismissed.

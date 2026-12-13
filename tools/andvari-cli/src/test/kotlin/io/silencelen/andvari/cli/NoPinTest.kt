@@ -39,7 +39,7 @@ class NoPinTest {
             val card0 = Regex("card0Hash:\\s+([0-9a-f]{64})").find(CliRun.run(s, op, "card", "show").ok())!!.groupValues[1]
             CliRun.run(s, me, "enrol", Steps.enrolLink(s, "me@example.org"), "--email", "me@example.org", "--kit-out", File(tmp, "me-kit.txt").path, "--trust-card", card0).ok()
             val state = CliHome(me).deviceState()
-            val secure = CliHome(me).secureState()
+            val secure = CliRun.home(me).secureState()
 
             // The pin record is lost; the saved session is still kept.
             PinStore(state).remove(s.origin)
@@ -77,7 +77,7 @@ class NoPinTest {
                 assertEquals(0, connections.settled(), "nothing is dialed for these")
 
                 // The engine stops every credentialed request there; the tool says so in words.
-                val host = Host(CliHome(fresh).deviceState(), CliHome(fresh).secureState(), s::now)
+                val host = Host(CliHome(fresh).deviceState(), CliRun.home(fresh).secureState(), s::now)
                 runBlocking {
                     assertTrue(host.client(never).call(WireRoute.ACCOUNT_KEYS, decode = { it }).originStopped)
                     assertTrue(host.withToken(never, "t").call(WireRoute.LOGOUT, decode = { }).originStopped)

@@ -3,8 +3,10 @@ package io.silencelen.andvari.core.crypto
 /**
  * A blob sealed to a public key names its algorithm in its first byte (spec 01 §6.7): `id ‖ seal`.
  *
- * - `0x01`: `crypto_box_seal` (X25519, XSalsa20-Poly1305), the only algorithm this build writes or opens.
- * - `0x02`: reserved for the hybrid seal, X25519 + ML-KEM-768 (spec 01 §6.8). This build does not open it yet.
+ * - `0x01`: `crypto_box_seal` (X25519, XSalsa20-Poly1305), the only algorithm this object writes or opens. Grants no
+ *   longer use this object.
+ * - `0x02`: the hybrid seal, X25519 + ML-KEM-768 (spec 01 §6.8), which this object refuses. Grants are sealed and
+ *   opened with it by [HybridSeal] under purpose [HybridPurpose.GRANT].
  *
  * A reader reads the first byte before anything else and opens only an id it knows. Any other first byte, and a
  * blob with no byte at all, is [SealedAlgorithmUnknownException]: a form that needs a newer andvari. Such a blob is
@@ -15,7 +17,7 @@ object Sealed {
     /** `crypto_box_seal`. */
     const val X25519_SEALED_BOX: Int = 0x01
 
-    /** Reserved for a hybrid post-quantum seal; not written or opened by this build. */
+    /** The hybrid seal's id ([HybridSeal.ID]); never written or opened by this object. */
     const val RESERVED_HYBRID: Int = 0x02
 
     /** Seal [plaintext] to [recipientPublicKey] with the one algorithm this build writes: `0x01 ‖ crypto_box_seal`. */

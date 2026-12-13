@@ -239,6 +239,85 @@ interface OperatorApi {
 
     /** † Stop offering operator recovery (`recoveryFp = none`). */
     suspend fun removeRecoveryKey(password: String): OperatorResult
+
+    /**
+     * The incoming side of a hand-over (spec 01 section 5.8), for any account open on this computer that is not the
+     * operator: the shared accept step ([io.silencelen.andvari.core.client.account.OperatorAcceptStep]) verifies the
+     * server's card chain forward from this computer's pin and, only on a chain that checks out, signs with the
+     * account's own key its acceptance of becoming the operator at the card after the verified head. Nothing is sent but
+     * the read of the chain; the acceptance is handed back as text for the person to pass to the operator.
+     *
+     * [ownedSharedVaults] is how many shared vaults the account owns, as the screen holds them: on a public server any
+     * number above zero makes nothing ([OperatorAcceptRefusal.OWNS_SHARED_VAULTS]), since the server refuses such an
+     * account as its operator. A chain refresh that did not check out is also kept for the card on show, so a move or a
+     * change of kind shows its own way on there. Additive.
+     */
+    suspend fun makeAcceptance(ownedSharedVaults: Long): OperatorAcceptance
+}
+
+/**
+ * What [OperatorApi.makeAcceptance] came to. Nothing was signed on any answer but [Made], the one that is [done]. Only
+ * [OperatorAcceptRefusal.STALE] and [OperatorAcceptRefusal.SERVER_STOPPED] are troubles any intent can have
+ * ([Trouble.STALE], [Trouble.SERVER_STOPPED]); every other refusal is this intent's own.
+ */
+sealed class OperatorAcceptance : IntentResult {
+    override val sentence: CopyKey? get() = null
+
+    /**
+     * The acceptance: [text] is the signed statement as text to pass on (base64url), for the card at [cardSeq] of the
+     * server [name] at [origin] (as this computer pinned it), good until [expiresAt] (unix milliseconds).
+     */
+    class Made internal constructor(val text: String, val name: String, val origin: String, val cardSeq: Long, val expiresAt: Long) : OperatorAcceptance() {
+        override val done: Boolean get() = true
+        override val trouble: Trouble? get() = null
+    }
+
+    /** No acceptance was made, for [why]; [toOrigin] is the new address of a move ([OperatorAcceptRefusal.MOVED], [OperatorAcceptRefusal.PIN_CONFLICT]). */
+    class NotMade internal constructor(val why: OperatorAcceptRefusal, val toOrigin: String? = null) : OperatorAcceptance() {
+        override val done: Boolean get() = false
+        override val trouble: Trouble? get() = when (why) {
+            OperatorAcceptRefusal.STALE -> Trouble.STALE
+            OperatorAcceptRefusal.SERVER_STOPPED -> Trouble.SERVER_STOPPED
+            else -> null
+        }
+        override fun toString(): String = "NotMade($why)"
+    }
+}
+
+/** Why [OperatorApi.makeAcceptance] made nothing: one per answer of the accept step, and the app's own. */
+enum class OperatorAcceptRefusal {
+    /** The chain no longer contains the pinned card. */
+    FORK,
+
+    /** The chain ends below the pinned card. */
+    WITHHELD,
+
+    /** A newer card failed verification. */
+    REFUSED,
+
+    /** The server did not answer. */
+    UNREACHABLE,
+
+    /** The newest card moves the server; the move is not followed on this computer yet. */
+    MOVED,
+
+    /** The newest card changes the server's kind; the change is not confirmed on this computer yet. */
+    KIND_CHANGED,
+
+    /** The newest card moves the server to an address this computer keeps for another server. */
+    PIN_CONFLICT,
+
+    /** The verified card names this account as the operator already. */
+    ALREADY_OPERATOR,
+
+    /** On a public server, this account owns shared vaults. */
+    OWNS_SHARED_VAULTS,
+
+    /** No account is open here, the vault was locked, or the server is not one this computer may reach now. */
+    STALE,
+
+    /** The server is stopped on this computer, or its copy stopped at a jump of its change counter: nothing was sent. */
+    SERVER_STOPPED,
 }
 
 enum class OperatorResult(override val trouble: Trouble? = null, override val sentence: CopyKey? = null) : IntentResult {

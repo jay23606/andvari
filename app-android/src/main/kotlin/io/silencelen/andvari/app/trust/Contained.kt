@@ -180,7 +180,8 @@ internal class GuardedContent(
     override fun setExportVault(vaultId: String, included: Boolean) = unit(vaultId) { inner.setExportVault(vaultId, included) }
     override fun setExportAttachments(include: Boolean) = unit { inner.setExportAttachments(include) }
     override fun closeExport() = unit { inner.closeExport() }
-    override fun csvFile(acknowledged: Boolean): ExportFile? = quiet(null, null) { inner.csvFile(acknowledged) }
+    override fun csvFile(acknowledged: Boolean, plaintextAcknowledged: Boolean): ExportFile? =
+        quiet(null, null) { inner.csvFile(acknowledged, plaintextAcknowledged) }
     override suspend fun backupFile(passphrase: String, confirm: String): ExportFile? = quiet(null, null) { inner.backupFile(passphrase, confirm) }
     override suspend fun backupFileChars(passphrase: CharArray, confirm: CharArray): ExportFile? = quiet(null, null) { inner.backupFileChars(passphrase, confirm) }
     override fun exportSaved(fileName: String, folder: String) = unit { inner.exportSaved(fileName, folder) }

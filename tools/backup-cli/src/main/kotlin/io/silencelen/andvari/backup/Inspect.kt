@@ -215,10 +215,62 @@ object BackupInspect {
      * dropped (security review 2026-10, q45) — and each file is created with CREATE_NEW, so a
      * name that appears between the pre-flight and the write is refused, not replaced.
      */
+    /**
+     * Called by [extract] with the path of its output folder and of each file, at once after the call that created it
+     * returns, before anything else is done to it (no change of permissions, no byte). A no-op; a test watches through it.
+     */
+    @Volatile
+    internal var onCreate: (java.nio.file.Path) -> Unit = {}
+
+    /** Makes [extract]'s output folder owner-only (rwx------); throws as the system does when it cannot. One function, so a test can stand in for a file system that ignores it. */
+    @Volatile
+    internal var makeFolderOwnerOnly: (java.nio.file.Path) -> Unit = { p -> java.nio.file.Files.setPosixFilePermissions(p, OWNER_ONLY_DIR) }
+
+    /**
+     * The output folder [dir] (given as [outDir]) made owner-only, the mode read back: a file system that keeps no such modes
+     * (vfat, exfat) accepts the change and keeps the old mode, and then the extract is refused before any file is written.
+     */
+    private fun makeFolderOwnerOnlyOrRefuse(dir: java.nio.file.Path, outDir: File) {
+        makeFolderOwnerOnly(dir)
+        val now = java.nio.file.Files.getPosixFilePermissions(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        if (now != OWNER_ONLY_DIR) {
+            throw IllegalStateException(FOLDER_NOT_MADE_OWNER_ONLY.replace("{0}", outDir.path).replace("{1}", java.nio.file.attribute.PosixFilePermissions.toString(now)))
+        }
+    }
+
+    private val OWNER_ONLY_DIR = java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")
+    private val OWNER_ONLY_FILE = java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")
+
+    /**
+     * The decrypted files are the person's alone from the moment each exists: a folder [extract] makes is owner-only
+     * (rwx------) from the call that creates it, and so is every file (rw-------), before a byte is written. An existing
+     * folder that others can read, enter or write is made owner-only before the first file is created in it (a change the
+     * system refuses, as for another user's folder, stops the extract with nothing written). An output folder given as a
+     * link is refused: whoever can change the link would choose where the decrypted files land. On a file system without
+     * POSIX permissions (Windows) the folder and the files are made as before.
+     */
     fun extract(opened: Backup.OpenedBackup, outDir: File): List<ExtractedFile> {
         val entries = opened.payload.attachments
         if (entries.isEmpty()) return emptyList()
-        if (!outDir.isDirectory && !outDir.mkdirs()) {
+        val dir = outDir.toPath().toAbsolutePath()
+        if (java.nio.file.Files.isSymbolicLink(dir)) throw IllegalStateException(OUT_DIR_IS_A_LINK.replace("{0}", outDir.path))
+        var near: java.nio.file.Path? = dir
+        while (near != null && !java.nio.file.Files.exists(near)) near = near.parent
+        val posix = near != null && runCatching { java.nio.file.Files.getFileStore(near).supportsFileAttributeView("posix") }.getOrDefault(false)
+        if (!posix) {
+            if (!outDir.isDirectory && !outDir.mkdirs()) throw IllegalStateException("cannot create output directory $outDir")
+        } else if (!java.nio.file.Files.exists(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            try {
+                dir.parent?.let { java.nio.file.Files.createDirectories(it) }
+                java.nio.file.Files.createDirectory(dir, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(OWNER_ONLY_DIR))
+            } catch (e: java.io.IOException) {
+                throw IllegalStateException("cannot create output directory $outDir", e)
+            }
+            onCreate(dir)
+            if (java.nio.file.Files.getPosixFilePermissions(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS) != OWNER_ONLY_DIR) {
+                makeFolderOwnerOnlyOrRefuse(dir, outDir)
+            }
+        } else if (!outDir.isDirectory) {
             throw IllegalStateException("cannot create output directory $outDir")
         }
 
@@ -240,12 +292,31 @@ object BackupInspect {
             entry to target
         }
 
+        // An existing folder that others can open is made owner-only before the first file is created in it; a change the
+        // system refuses stops here, with nothing written.
+        if (posix && java.nio.file.Files.getPosixFilePermissions(dir, java.nio.file.LinkOption.NOFOLLOW_LINKS) != OWNER_ONLY_DIR) {
+            makeFolderOwnerOnlyOrRefuse(dir, outDir)
+        }
+
         return planned.map { (entry, target) ->
             val plain = opened.readAttachment(entry) // BackupException (spec code) propagates
             try {
-                // CREATE_NEW: fails (FileAlreadyExistsException) instead of truncating whatever is there now.
-                java.nio.file.Files.newOutputStream(target.toPath(), java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE)
-                    .use { it.write(plain) }
+                // CREATE_NEW: fails (FileAlreadyExistsException) instead of truncating whatever is there now. Owner-only from
+                // the call that creates it, on a file system that keeps POSIX permissions.
+                val options = setOf(java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE)
+                val ch = if (posix) {
+                    java.nio.channels.FileChannel.open(target.toPath(), options, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(OWNER_ONLY_FILE))
+                } else {
+                    java.nio.channels.FileChannel.open(target.toPath(), options)
+                }
+                ch.use {
+                    onCreate(target.toPath())
+                    if (posix && java.nio.file.Files.getPosixFilePermissions(target.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS) != OWNER_ONLY_FILE) {
+                        java.nio.file.Files.setPosixFilePermissions(target.toPath(), OWNER_ONLY_FILE)
+                    }
+                    val buf = java.nio.ByteBuffer.wrap(plain)
+                    while (buf.hasRemaining()) it.write(buf)
+                }
             } catch (e: java.nio.file.FileAlreadyExistsException) {
                 throw IllegalStateException("refusing to overwrite existing file $target", e)
             } finally {
@@ -272,6 +343,19 @@ object BackupInspect {
 
     private fun itemName(payload: BackupPayload, itemId: String): String =
         payload.items.firstOrNull { it.itemId == itemId }?.doc?.name ?: itemId
+
+    /**
+     * `extract`'s output folder is a link: refused, nothing written through it.
+     * `{0}` the folder as given.
+     */
+    const val OUT_DIR_IS_A_LINK = "refusing to extract into {0}: it's a link, and extract doesn't write through links. Nothing was written. Choose a folder that isn't a link."
+
+    /**
+     * `extract`'s output folder, whose change to owner-only did not take (a file system that keeps no such modes, as vfat
+     * or exfat, accepts the change and keeps the old mode): refused before any file is written. The same line as
+     * andvari-cli's. `{0}` the folder as given, `{1}` the mode it kept.
+     */
+    const val FOLDER_NOT_MADE_OWNER_ONLY = "couldn't make {0} private to you ({1}). Nothing was written."
 }
 
 /**

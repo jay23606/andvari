@@ -63,6 +63,9 @@ class FPubServerEndRaceTest {
         val stall = StallingState()
         val app = signedInDesk(desk, "desk", email, stall)
         val flight = countAll("desk")
+        // The sign-in's own opening reads are answered before the policy changes (a record during the later unlock answers STALE).
+        withContext(Dispatchers.IO) { flight.awaitNone() }
+        desk.settle()
         fpubPolicyAsks(flight, "desk", 4, 64 * MIB)
         val gate = Gate()
         onClose { stall.releaseAll() }
@@ -128,6 +131,10 @@ class FPubServerEndRaceTest {
         val app = signedInDesk(desk, "desk", email, stall)
         val flight = countAll("desk")
         assertEquals(VaultUnlockResult.DONE, app.deskRelock(), "the bed: the vault opens again")
+        // That opening's own reads (its policy and keys reads, launched at the opening and not awaited by the unlock) are answered
+        // before the policy changes: none may record the new policy while the next unlock runs (a record then answers STALE).
+        withContext(Dispatchers.IO) { flight.awaitNone() }
+        desk.settle()
         // The policy now forbids a copy here: the run takes the copy and, at the lock, the account's keys (EngineKeysAtServerLinesTest's bed).
         fpubPolicyForbidsACopy(flight, "desk")
         assertEquals(VaultUnlockResult.DONE, app.deskRelock(), "the bed: the vault opens under the policy that forbids a copy")

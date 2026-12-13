@@ -2,7 +2,9 @@ import type { KeyValue } from "../api/devicesecret";
 import { adVaultMeta } from "../crypto/ad";
 import { fromB64, fromUtf8, toB64, utf8 } from "../crypto/bytes";
 import { open, seal } from "../crypto/envelope";
+import type { MlKemKeyPair } from "../crypto/mlkem";
 import type { KeyPairBytes } from "../crypto/provider";
+import { fromB64Canonical } from "../crypto/trust/grammar";
 import type { AccountStateWire } from "./accountdocstore";
 import { AccountStateStore, stateMayHaveMoved } from "./accountdocstore";
 import { latestAddSeq } from "./adoption";
@@ -29,6 +31,16 @@ export interface SharedLogParts {
   readonly uvk: Uint8Array;
   readonly identity: KeyPairBytes;
   readonly signing: KeyPairBytes;
+  /** Borrowed: the account's ML-KEM-768 pair, which opens grants sealed to this account; without it none opens here. */
+  readonly kem?: MlKemKeyPair;
+}
+
+/** The 32 bytes of a lowercase 64-digit hex text, or null when [hex] is not one. */
+function hex64Bytes(hex: string): Uint8Array | null {
+  if (!/^[0-9a-f]{64}$/.test(hex)) return null;
+  const out = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) out[i] = Number.parseInt(hex.slice(2 * i, 2 * i + 2), 16);
+  return out;
 }
 
 /** The name in a vault's sealed meta [metaBlob] under [vk], or null when it does not open or names none. */
@@ -87,9 +99,26 @@ export class SharedLogSession {
     const host: LogHost = {
       grantRow: (vaultId) => this.rows.get(vaultId) ?? null,
       isCurrentContact: (userId, key) => this.contacts.currentFor(userId, key) !== null,
+      // Core Contacts.currentContact twin: current gives the record's ML-KEM key and the hash the mark covers; link again
+      // and needs newer give neither (needs newer says so); no record, or one not current here, gives null.
       currentContact: (userId) => {
-        const c = this.contacts.current(userId);
-        return c === null ? null : { key: c.record.identityPub, compared: c.record.compared };
+        const e = this.contacts.list().find((x) => x.record.userId === userId);
+        if (e === undefined) return null;
+        const r = e.record;
+        switch (e.use) {
+          case "current": {
+            // The anchor is what this browser's mark covers, kept apart from the record's key: the seal compares them.
+            const ek = r.kemKey === undefined ? null : fromB64Canonical(r.kemKey);
+            const marked = this.currency.anchor(r.userId, r.identityPub)?.ekHash ?? null;
+            return { key: r.identityPub, compared: r.compared, ek, anchorEkSha256: marked === null ? null : hex64Bytes(marked) };
+          }
+          case "link_again":
+            return { key: r.identityPub, compared: r.compared, ek: null, anchorEkSha256: null };
+          case "needs_newer":
+            return { key: r.identityPub, compared: r.compared, ek: null, anchorEkSha256: null, needsNewer: true };
+          case "not_current":
+            return null;
+        }
       },
       labelFor: (userId, key) => this.contacts.currentFor(userId, key)?.labelText ?? null,
       vaultName: (vaultId, vk) => {
@@ -100,7 +129,7 @@ export class SharedLogSession {
       // The post-cut-over sync names no owner: a share from someone who is not a current contact names no one.
       serverOwnerName: () => null,
     };
-    this.logs = new VaultLogStore(parts.userId, parts.signing, parts.identity, parts.uvk, wire, storage, this.accountState, host, keys, clock);
+    this.logs = new VaultLogStore(parts.userId, parts.signing, parts.identity, parts.uvk, wire, storage, this.accountState, host, keys, clock, parts.kem ?? null);
   }
 
   /**
@@ -350,7 +379,7 @@ export class SharedLogSession {
   async answer(ask: SharedAsk, accept: boolean): Promise<Adoption> {
     if (!accept) this.answerOpens.set(ask.vaultId, ask.addSeq);
     await this.beforeAnswer();
-    const a = await this.logs.answerIncoming({ vaultId: ask.vaultId, addSeq: ask.addSeq, owner: ask.owner }, accept);
+    const a = await this.logs.answerIncoming({ vaultId: ask.vaultId, addSeq: ask.addSeq, owner: ask.owner, ...(ask.uncompared === true ? { uncompared: true as const } : {}) }, accept);
     if (a.kind === "not_recorded" && writeRefused(a)) this.answerOpens.set(ask.vaultId, ask.addSeq);
     // An accept whose outcome cannot be told (no answer, or it never left) opens the copy too.
     if (a.kind === "not_recorded" && a.outcomeNotKnown === true) this.answerOpens.set(ask.vaultId, ask.addSeq);

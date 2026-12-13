@@ -16,13 +16,13 @@ class ReopenSentencesTest {
             LyingProxy(s).use { p ->
                 val w = CliWorld(s)
                 val me = w.account("quiet@example.org")
-                val before = CliHome(me).secureState().get("cli.session|${s.origin}|quiet@example.org")
+                val before = CliRun.home(me).secureState().get("cli.session|${s.origin}|quiet@example.org")
                 p.cut = setOf(WireRoute.ACCOUNT_KEYS)
                 val r = w.run(me, "sync", dial = p.address)
                 p.cut = emptySet()
                 assertEquals(1, r.code, r.out + r.err)
                 assertTrue(r.err.contains("[$KEY_SESSION_KEPT_NO_ANSWER]: " + fill(SESSION_KEPT_NO_ANSWER, s.origin)), r.err)
-                assertEquals(before, CliHome(me).secureState().get("cli.session|${s.origin}|quiet@example.org"), "the session is kept as it was")
+                assertEquals(before, CliRun.home(me).secureState().get("cli.session|${s.origin}|quiet@example.org"), "the session is kept as it was")
                 w.run(me, "sync", dial = p.address).ok()
             }
         }

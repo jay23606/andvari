@@ -87,6 +87,9 @@ class FPubMainCheckTest {
         val app = deskApp(desk, checkedDeskEngine(desk, "desk", check))
         toPasswordSignIn(app)
         assertEquals(SignInAnswer.DONE, app.entry.submitSignIn(app.deskAt(), email, Steps.PASSWORD))
+        // The sign-in's own opening reads are answered before the policy changes (a record during the later unlock answers STALE).
+        withContext(Dispatchers.IO) { flight.awaitNone() }
+        desk.settle()
         fpubPolicyAsks(flight, "desk", 4, 64 * MIB)
         proxy.on(WireRoute.PASSWORD_CHANGE, "desk", name = "re-key answered 401@desk", times = 1, handler = flight.counted(refuse(401, "invalid_credentials")))
         proxy.on(WireRoute.REFRESH, "desk", name = "refresh refused@desk", times = 1, handler = refuse(401, "session_revoked"))

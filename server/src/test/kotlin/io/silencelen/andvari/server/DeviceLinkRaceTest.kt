@@ -25,7 +25,7 @@ class DeviceLinkRaceTest {
         val linkId = id()
         assertEquals(201, c.call(HttpMethod.Post, "/api/v1/device-links", """{"linkId":"$linkId","expiresAt":${s.clock.now() + 60_000}}""", e.token).status.value)
         val proof = b32()
-        assertEquals(200, c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/claim", """{"nPub":"${b32()}","name":"$name","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}""").status.value)
+        assertEquals(200, c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/claim", """{"nPub":"${b32()}","nKem":"${TestKit.nKem}","name":"$name","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}""").status.value)
         assertEquals(200, c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/nonce", """{"nonceE":"${b32()}","proofHash":"${sha256Hex(proof)}"}""", e.token).status.value)
         assertEquals(200, c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/reveal", """{"nonceN":"${b32()}","proof":"$proof"}""").status.value)
         assertEquals(200, c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/approve", """{"outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", approverToken).status.value)
@@ -112,7 +112,7 @@ class DeviceLinkRaceTest {
         assertEquals(201, c.call(HttpMethod.Post, "/api/v1/device-links", """{"linkId":"$linkId","expiresAt":${s.clock.now() + 60_000}}""", e.token).status.value)
         val codes = coroutineScope {
             (1..6).map {
-                async { c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/claim", """{"nPub":"${b32()}","name":"$name","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}""").status.value }
+                async { c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/claim", """{"nPub":"${b32()}","nKem":"${TestKit.nKem}","name":"$name","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}""").status.value }
             }.awaitAll()
         }
         assertEquals(1, codes.count { it == 200 }, codes.toString())

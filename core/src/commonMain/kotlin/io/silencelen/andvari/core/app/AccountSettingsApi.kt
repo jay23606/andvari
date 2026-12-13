@@ -20,7 +20,37 @@ class DeletionScreen internal constructor(
      * done or as failed; [AccountSettingsApi.checkDeletion] finds out.
      */
     val outcomeUnknown: Boolean,
-)
+    /**
+     * What deleting the account removes from this device and never sends, counted now as a sign-out counts it, and
+     * counted again at the confirm (a count that changed hands a new screen: the confirm of this one is STALE, and the
+     * question is asked again). The changes made on this device not sent yet; null where this device cannot tell.
+     * Additive.
+     */
+    val unsentChanges: Int? = 0,
+    /** The held copies (vaults this account no longer has, kept on this device) deleting removes; null: cannot tell. Additive. */
+    val heldCopies: Int? = 0,
+) {
+    /** The lines of the question that count what deleting removes from this device, in order; empty when nothing is lost. Additive. */
+    val countLines: List<CopyLine>
+        get() {
+            val out = ArrayList<CopyLine>()
+            when (val n = unsentChanges) {
+                null, 0 -> {}
+                1 -> out += CopyLine.of(CopyKey.DELETION_UNSENT_ONE, "1")
+                else -> out += CopyLine.of(CopyKey.DELETION_UNSENT, n.toString())
+            }
+            // The held count is the line's second value ({1}); the first is the unsent count, not said in it. A count that
+            // cannot be told has its own line in the same place, and the closing line always follows it.
+            when (val h = heldCopies) {
+                null -> out += CopyLine.of(CopyKey.DELETION_HELD_UNKNOWN)
+                0 -> {}
+                1 -> out += CopyLine.of(CopyKey.DELETION_HELD_ONE, unsentChanges?.toString() ?: "", "1")
+                else -> out += CopyLine.of(CopyKey.DELETION_HELD, unsentChanges?.toString() ?: "", h.toString())
+            }
+            if (out.isNotEmpty()) out += CopyLine.of(CopyKey.DELETION_COUNTS_CLOSE)
+            return out
+        }
+}
 
 /** What deleting the account would do now (the engine's `DeletionPreview`, with the vaults by name). */
 class DeletionPlan internal constructor(

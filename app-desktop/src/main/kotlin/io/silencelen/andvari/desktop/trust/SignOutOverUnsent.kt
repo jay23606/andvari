@@ -59,6 +59,9 @@ internal class SignOutAsk(private val model: TrustModel, val act: SignOutAct, pr
     /** The check's line: how many changes are lost, or that this computer cannot tell. Null when nothing waits. */
     val line: UiText? get() = check?.line?.let { UiText.of(it) }
 
+    /** The check's line of the vaults kept under Recently removed that the sign-out also removes; null when there are none. */
+    val heldLine: UiText? get() = check?.heldLine?.let { UiText.of(it) }
+
     /**
      * The question about a backup file, where the copy is stopped at a jump of the server's change counter (the shared
      * code's [SignOutCheck.restoredLine]): first in the question's text. Null otherwise.
@@ -134,7 +137,7 @@ internal class SignOutAsk(private val model: TrustModel, val act: SignOutAct, pr
         said = null
         val c = check
         if (c?.needsConfirmation == true) {
-            if (c.restoredLine != null && c.line == null) {
+            if (c.restoredLine != null && c.line == null && c.heldLine == null) {
                 go(c)
                 return
             }
@@ -200,9 +203,10 @@ internal fun unconfirmedLine(act: SignOutAct): UiText = when (act) {
 
 /**
  * What a first sign-out question says of its check, in the order it is drawn: the backup line of a stopped copy first
- * ([RestoredStopAsk]), then the count's line and what the last try said ([UnsentLines]).
+ * ([RestoredStopAsk]), then the count's line, the line of the vaults kept under Recently removed, and what the last try
+ * said ([UnsentLines]).
  */
-internal fun firstQuestionLines(ask: SignOutAsk): List<UiText> = listOfNotNull(ask.restoredLine, ask.line, ask.said)
+internal fun firstQuestionLines(ask: SignOutAsk): List<UiText> = listOfNotNull(ask.restoredLine, ask.line, ask.heldLine, ask.said)
 
 /**
  * The way to the backup screen is offered in a first sign-out question: where the copy is stopped (its backup line is
@@ -230,10 +234,11 @@ internal fun RestoredStopAsk(model: TrustModel, ask: SignOutAsk, s: AppSnapshot,
     }
 }
 
-/** The check's line and what the last try said, in the error tone, inside a confirmation. */
+/** The check's line, its line of the vaults kept under Recently removed, and what the last try said, in the error tone, inside a confirmation. */
 @Composable
 internal fun UnsentLines(ask: SignOutAsk) {
     ask.line?.let { Say(it, color = MaterialTheme.colorScheme.error) }
+    ask.heldLine?.let { Say(it, color = MaterialTheme.colorScheme.error) }
     ask.said?.let { Say(it, color = MaterialTheme.colorScheme.error) }
 }
 

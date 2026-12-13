@@ -706,8 +706,8 @@ final class AppModel: ObservableObject {
     }
 
     /// The CSV for the folder chosen, or nil (the export screen says why). Plaintext: written once there, then wiped.
-    func exportCsv(acknowledged: Bool) -> ExportData? {
-        controller.exportCsvData(acknowledged: acknowledged)
+    func exportCsv(acknowledged: Bool, plaintextAcknowledged: Bool) -> ExportData? {
+        controller.exportCsvData(acknowledged: acknowledged, plaintextAcknowledged: plaintextAcknowledged)
     }
 
     /// The backup for the folder chosen, made, opened again and checked by core; nil when nothing is to be written.

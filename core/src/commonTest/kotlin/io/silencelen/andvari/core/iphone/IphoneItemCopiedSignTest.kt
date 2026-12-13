@@ -465,7 +465,7 @@ class IphoneItemCopiedSignTest {
             for (t in given) {
                 assertFalse(held.copied.orEmpty().contains(t), "$mark: the mark holds no copied text")
                 assertFalse(held.toString().contains(t), "$mark: the item's text holds none")
-                for ((part, flow) in watchedOf(b.m)) assertFalse(flow.value.toString().contains(t), "$mark: $part holds none")
+                for ((part, flow) in watchedOf(b.m)) assertFalse(shownText(flow.value).contains(t), "$mark: $part holds none")
                 assertTrue(b.ids().none { it.contains(t) }, "$mark: no id holds one")
             }
         }

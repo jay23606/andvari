@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Base64
+import io.silencelen.andvari.core.client.autofill.AppFillGate
 import io.silencelen.andvari.core.client.autofill.BrowserCertPins
 import java.security.MessageDigest
 
@@ -49,8 +50,27 @@ object TrustedBrowsers {
         val signatures = signingCerts(context, pkg) ?: return false
         val md = MessageDigest.getInstance("SHA-256")
         val digests = signatures.map { Base64.encodeToString(md.digest(it.toByteArray()), Base64.NO_WRAP) }
-        return decide(pkg, digests, ApprovedBrowsers.approvedDigest(context, pkg))
+        val approved = ApprovedBrowsers.approvedDigest(context, pkg)
+        // An id with no pin is trusted only by an approval, and an approval counts only for an install the Play Store
+        // made or the phone shipped with. One kept from before that rule, for any other install, is removed here.
+        if (approved != null && PINS[pkg].isNullOrEmpty() && !installVouched(context, pkg)) {
+            ApprovedBrowsers.revoke(context, pkg)
+            return false
+        }
+        return decide(pkg, digests, approved)
     }
+
+    /**
+     * Whether the app installed under [pkg] may be approved as a browser: the Play Store installed it (the recorded
+     * installer is the Play package and that package is itself a system app, [AppFillGate.isPlayInstall]), or it is
+     * itself a system app. Read from PackageManager in this process at each question; a lookup that fails is false.
+     * Any other install (an APK opened from the downloads, another store, a debugging bridge) can take a browser's id
+     * on a phone without that browser, so it is never offered the trust card, never approved and never trusted.
+     */
+    fun installVouched(context: Context, pkg: String): Boolean = runCatching {
+        val id = AppIdentityLookup.lookup(context, pkg)
+        id.system == true || AppFillGate.isPlayInstall(id)
+    }.getOrDefault(false)
 
     /**
      * The trust rule over plain values: an id with a pinned certificate is trusted ONLY by

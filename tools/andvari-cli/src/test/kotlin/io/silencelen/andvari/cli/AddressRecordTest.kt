@@ -63,7 +63,7 @@ class AddressRecordTest {
             val r = w.run(a, "sign-in", "--email", me, "--trust-card", w.card0)
             assertEquals(1, r.code, r.out + r.err)
             assertTrue(r.err.contains("[$EARLIER_ACCOUNT_KNOWN]: " + fill(EARLIER_ACCOUNT_REFUSED_OPENED, s.origin, me, ACT_SIGN_IN)), r.err)
-            assertNull(CliHome(a).secureState().get("cli.session|${s.origin}|$me"), "nothing kept")
+            assertNull(CliRun.home(a).secureState().get("cli.session|${s.origin}|$me"), "nothing kept")
             assertEquals(sessionsBefore, liveSessions(s, v), "the session the server opened for this home is ended")
 
             val plan = w.run(a, "forget-earlier-account", "--email", me)
@@ -91,7 +91,7 @@ class AddressRecordTest {
             remade(w, me)
             val ended = w.run(a, "sync")
             assertEquals(1, ended.code, ended.out + ended.err)
-            assertNull(CliHome(a).secureState().get("cli.session|${s.origin}|$me"), "the server ended the session")
+            assertNull(CliRun.home(a).secureState().get("cli.session|${s.origin}|$me"), "the server ended the session")
             assertEquals(u, CliHome(a).deviceState().get("${Host.CLI_ADDRESS}${s.origin}|$me"), "the record outlives the server's end")
 
             val r = w.run(a, "sign-in", "--email", me, "--trust-card", w.card0)

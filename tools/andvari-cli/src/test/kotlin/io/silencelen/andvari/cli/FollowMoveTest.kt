@@ -33,7 +33,7 @@ class FollowMoveTest {
             assertTrue(CliRun.run(s, op, "card", "sign", "--move-to", moved).ok().contains("card 1 stored"))
 
             val state = CliHome(me).deviceState()
-            val secure = CliHome(me).secureState()
+            val secure = CliRun.home(me).secureState()
             val before = PinStore(state).get(s.origin)!!
             // Shown, and not followed without the person's word.
             val asked = CliRun.run(s, me, "card", "follow")

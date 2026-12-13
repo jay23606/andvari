@@ -33,8 +33,17 @@ async function newerItems(f: Opened, count: number): Promise<void> {
   await f.screen.bell();
 }
 
-/** The backup made from the panel: the done screen's text and the names of the file's items. */
-async function backUp(f: Opened): Promise<{ text: string; names: string[] }> {
+/** The page's text with its polite live regions taken out (what is drawn), and the text of those regions (what is said). */
+function drawnAndSaid(page: HTMLElement): { drawn: string; said: string } {
+  const polite = '[aria-live="polite"]';
+  const said = [...page.querySelectorAll(polite)].map((r) => r.textContent ?? "").join(" ");
+  const copy = page.cloneNode(true) as HTMLElement;
+  for (const r of [...copy.querySelectorAll(polite)]) r.remove();
+  return { drawn: copy.textContent ?? "", said };
+}
+
+/** The backup made from the panel: the done screen's text, drawn and said, and the names of the file's items. */
+async function backUp(f: Opened): Promise<{ text: string; drawn: string; said: string; names: string[] }> {
   await backupPanel(f.screen, PHRASE);
   const written = await filesWritten(f.screen, async () => {
     await click(buttonNamed(f.screen.page, "Create encrypted backup"));
@@ -42,21 +51,22 @@ async function backUp(f: Opened): Promise<{ text: string; names: string[] }> {
   });
   expect(written.length, f.screen.text().slice(0, 600)).toBe(1);
   const o = await openBackup(PHRASE, new Uint8Array(await written[0]!.arrayBuffer()));
-  return { text: f.screen.text(), names: o.payload.items.map((i) => i.doc.name).sort() };
+  return { text: f.screen.text(), ...drawnAndSaid(f.screen.page), names: o.payload.items.map((i) => i.doc.name).sort() };
 }
 
 async function unopenedCase(count: number, line: string | null): Promise<void> {
   const f = await opened();
   await newerItems(f, count);
-  const { text, names } = await backUp(f);
+  const { text, drawn, said, names } = await backUp(f);
   expect({ gate: names.includes("Garden gate"), newer: names.filter((n) => n.startsWith("Newer")) }).toEqual({ gate: true, newer: [] });
-  const saved = text.indexOf("Backup saved as “");
+  const saved = drawn.indexOf("Backup saved as " + String.fromCharCode(0x201c));
   expect(saved).toBeGreaterThanOrEqual(0);
   if (line === null) {
     expect(text.includes("Not in the backup")).toBe(false);
   } else {
-    expect(text.split(line).length - 1, text.slice(0, 800)).toBe(1);
-    expect(text.indexOf(line)).toBeGreaterThan(saved);
+    expect(drawn.split(line).length - 1, drawn.slice(0, 800)).toBe(1);
+    expect(drawn.indexOf(line)).toBeGreaterThan(saved);
+    expect(said.split(line).length - 1, said).toBe(1);
   }
   await f.screen.unmount();
 }

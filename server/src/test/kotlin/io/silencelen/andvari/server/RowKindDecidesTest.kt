@@ -75,7 +75,7 @@ class RowKindDecidesTest {
         val linkId = id()
         assertEquals(201, c.call(post, "/api/v1/device-links", """{"linkId":"$linkId","expiresAt":${clock.now() + 3_600_000}}""", e.token).status.value)
         val proof = b32()
-        assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/claim", """{"nPub":"${b32()}","name":"${Grammar.nameOf("Browser")!!}","platform":"web","commitN":"${"c".repeat(64)}","mac":"${b32()}"}""").status.value)
+        assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/claim", """{"nPub":"${b32()}","nKem":"${TestKit.nKem}","name":"${Grammar.nameOf("Browser")!!}","platform":"web","commitN":"${"c".repeat(64)}","mac":"${b32()}"}""").status.value)
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/nonce", """{"nonceE":"${b32()}","proofHash":"${sha256Hex(proof)}"}""", e.token).status.value)
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/reveal", """{"nonceN":"${b32()}","proof":"$proof"}""").status.value)
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/approve", """{"outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", e.token).status.value)

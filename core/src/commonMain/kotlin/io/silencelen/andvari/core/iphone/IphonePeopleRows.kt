@@ -65,7 +65,9 @@ internal object IphonePeopleRows {
             if (!seen.add(c.userId)) continue
             val userId = c.userId
             rows += IphoneRow.Line(personRowId(userId, LINE), contactLine(c), IphoneLineLook.PLAIN)
-            if (!c.currentHere) {
+            chip(c)?.let { rows += IphoneRow.Line(personRowId(userId, "chip"), it, IphoneLineLook.QUIET) }
+            detail(c)?.let { rows += IphoneRow.Line(personRowId(userId, "detail"), it, IphoneLineLook.QUIET) }
+            if (offersConfirm(c)) {
                 rows += form.press(personRowId(userId, CONFIRM), IphoneText.of(CopyKey.CONFIRM_ON_THIS_DEVICE), null, IphonePressStyle.SECOND, free, false, emptyList()) { _, run ->
                     actions.confirmOnThisDevice(userId) { run.done() }
                 }
@@ -98,4 +100,24 @@ internal object IphonePeopleRows {
     /** A person's line, as Android words it: their codes compared or not yet, their label as one safe line. */
     internal fun contactLine(c: ContactRow): IphoneText =
         IphoneText.ph(if (c.compared) IphonePlaceholder.CONTACT_COMPARED else IphonePlaceholder.CONTACT_NOT_COMPARED, ItemText.label(c.label))
+
+    /** Beside a contact no tap can make current here: how they stand (approved chip); null for any other contact. */
+    internal fun chip(c: ContactRow): IphoneText? = when (c.use) {
+        io.silencelen.andvari.core.client.link.ContactUse.NEEDS_NEWER -> IphoneText.Plain(io.silencelen.andvari.core.client.link.ContactWords.NEEDS_NEWER)
+        io.silencelen.andvari.core.client.link.ContactUse.LINK_AGAIN -> IphoneText.Plain(io.silencelen.andvari.core.client.link.ContactWords.LINK_AGAIN)
+        else -> null
+    }
+
+    /** Under such a contact: what it means and what to do (approved detail); null for any other contact. */
+    internal fun detail(c: ContactRow): IphoneText? = when (c.use) {
+        io.silencelen.andvari.core.client.link.ContactUse.NEEDS_NEWER -> IphoneText.Plain(io.silencelen.andvari.core.client.link.ContactWords.NEEDS_NEWER_DETAIL)
+        io.silencelen.andvari.core.client.link.ContactUse.LINK_AGAIN ->
+            IphoneText.Plain(io.silencelen.andvari.core.client.link.ContactWords.LINK_AGAIN_DETAIL.replace("{0}", c.label))
+        else -> null
+    }
+
+    /** The confirm press only where a tap can make the contact current. */
+    internal fun offersConfirm(c: ContactRow): Boolean =
+        !c.currentHere && c.use != io.silencelen.andvari.core.client.link.ContactUse.NEEDS_NEWER &&
+            c.use != io.silencelen.andvari.core.client.link.ContactUse.LINK_AGAIN
 }

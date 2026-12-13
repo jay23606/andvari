@@ -1,0 +1,544 @@
+{
+  "about": [
+    "Card fill skips passport and travel-document fields. For each form: the fields in page order, as the page",
+    "(html) or the app (android) declares them, the value typed into each, and per field the card kind it must",
+    "have after the form-level refinement (none = no card kind: card fill writes nothing into it) and whether a",
+    "save from it may touch the stored card's number, expiry or card code. capture = what a save of the",
+    "whole form must read as the card (the extension never reads a card code). The real card is always",
+    "4111111111111111, 11/2029, code 737; document fields carry other values, so a wrong capture shows.",
+    "html cases are graded on Android (as a browser page) and in the extension; android cases on Android only."
+  ],
+  "rule": [
+    "A field is a document field when its name, id, label, aria-label, placeholder or an autocomplete token holds",
+    "a document word as a whole run of tokens (the card keywords' tokenizer: split at non-letters, camelCase and",
+    "letter-digit boundaries, ASCII-folded, lower case). Words: passport, passeport, reisepass, pasaporte,",
+    "passaporte, passaporto, traveldocument, traveldoc, idcard, identitycard, identitydocument, nationalid,",
+    "nationalidentity, personalausweis, licence, license, driverslicense, driverslicence, driverlicense,",
+    "drivinglicence, drivinglicense, visa. visa alone does not count when the same string also holds card,",
+    "credit, debit, mastercard, amex or americanexpress. Inside a longer token a word does not count",
+    "(passportal, visage, prepaid)."
+  ],
+  "card": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737", "name": "Ada Lovelace"},
+  "cases": [
+    {
+      "case": "tel passport expiry beside a card",
+      "platform": "html",
+      "fields": [
+        {"key": "passport", "html": {"tag": "input", "type": "tel", "name": "passport_expiry", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "number passport expiry beside a card",
+      "platform": "html",
+      "fields": [
+        {"key": "passport", "html": {"tag": "input", "type": "number", "name": "passportExpiry", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "052031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "passport expiry month and year lists",
+      "platform": "html",
+      "fields": [
+        {"key": "passmonth", "html": {"tag": "select", "type": null, "name": "passport_expiry_month", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": ["", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]}, "value": "05", "card": "none", "save": false},
+        {"key": "passyear", "html": {"tag": "select", "type": null, "name": "passportExpiryYear", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": ["", "2026", "2027", "2028", "2029", "2030", "2031", "2032", "2033", "2034", "2035"]}, "value": "2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardmonth", "html": {"tag": "select", "type": null, "name": "cc_exp_month", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-exp-month", "maxlength": null, "inputmode": null, "options": ["", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]}, "value": "11", "card": "cc-exp-month", "save": true},
+        {"key": "cardyear", "html": {"tag": "select", "type": null, "name": "cc_exp_year", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-exp-year", "maxlength": null, "inputmode": null, "options": ["", "2026", "2027", "2028", "2029", "2030", "2031", "2032", "2033", "2034", "2035"]}, "value": "2029", "card": "cc-exp-year", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "one passport expiry list",
+      "platform": "html",
+      "fields": [
+        {"key": "passport", "html": {"tag": "select", "type": null, "name": "passport_expiry", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": ["", "11/2029", "05/2031"]}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "passport expiry known only by its label",
+      "platform": "html",
+      "fields": [
+        {"key": "passport", "html": {"tag": "input", "type": "text", "name": "field_12", "id": null, "label": "Passport expiry", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "passport expiry known only by its placeholder",
+      "platform": "html",
+      "fields": [
+        {"key": "passport", "html": {"tag": "input", "type": "text", "name": "field_4", "id": null, "label": null, "ariaLabel": null, "placeholder": "Passport expiry (MM/YY)", "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "passport expiry known only by its aria-label",
+      "platform": "html",
+      "fields": [
+        {"key": "passport", "html": {"tag": "input", "type": "tel", "name": "field_9", "id": null, "label": null, "ariaLabel": "Passport expiry date", "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "passport named only in the id",
+      "platform": "html",
+      "fields": [
+        {"key": "passport", "html": {"tag": "input", "type": "text", "name": "exp_date", "id": "passport_exp", "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "plain text passport_expiry stays out",
+      "platform": "html",
+      "fields": [
+        {"key": "passport", "html": {"tag": "input", "type": "text", "name": "passport_expiry", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "tel passport expiry year of four digits",
+      "platform": "html",
+      "fields": [
+        {"key": "passyear", "html": {"tag": "input", "type": "tel", "name": "passport_exp_year", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 4, "inputmode": null, "options": null}, "value": "2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardmonth", "html": {"tag": "select", "type": null, "name": "cc_exp_month", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-exp-month", "maxlength": null, "inputmode": null, "options": ["", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]}, "value": "11", "card": "cc-exp-month", "save": true},
+        {"key": "cardyear", "html": {"tag": "select", "type": null, "name": "cc_exp_year", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-exp-year", "maxlength": null, "inputmode": null, "options": ["", "2026", "2027", "2028", "2029", "2030", "2031", "2032", "2033", "2034", "2035"]}, "value": "2029", "card": "cc-exp-year", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "month input passport_expiry stays out",
+      "platform": "html",
+      "fields": [
+        {"key": "passport", "html": {"tag": "input", "type": "month", "name": "passport_expiry", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "2031-05", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "passport card number known by its aria-label",
+      "platform": "html",
+      "fields": [
+        {"key": "passcard", "html": {"tag": "input", "type": "tel", "name": "field_2", "id": null, "label": null, "ariaLabel": "Passport card number", "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "C123456", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "passport section in the autocomplete attribute",
+      "platform": "html",
+      "fields": [
+        {"key": "passport", "html": {"tag": "input", "type": "text", "name": "exp", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "section-passport cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "passport field the page marks cc-exp",
+      "platform": "html",
+      "fields": [
+        {"key": "passport", "html": {"tag": "input", "type": "text", "name": "passport_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "text passport year, four numeric digits, before the code box",
+      "platform": "html",
+      "fields": [
+        {"key": "passyear", "html": {"tag": "input", "type": "text", "name": "passportExpYear", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardmonth", "html": {"tag": "select", "type": null, "name": "cc_exp_month", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-exp-month", "maxlength": null, "inputmode": null, "options": ["", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]}, "value": "11", "card": "cc-exp-month", "save": true},
+        {"key": "cardyear", "html": {"tag": "select", "type": null, "name": "cc_exp_year", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-exp-year", "maxlength": null, "inputmode": null, "options": ["", "2026", "2027", "2028", "2029", "2030", "2031", "2032", "2033", "2034", "2035"]}, "value": "2029", "card": "cc-exp-year", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "text passport year, four numeric digits, no code box",
+      "platform": "html",
+      "fields": [
+        {"key": "passyear", "html": {"tag": "input", "type": "text", "name": "passport_exp_year", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardmonth", "html": {"tag": "select", "type": null, "name": "cc_exp_month", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-exp-month", "maxlength": null, "inputmode": null, "options": ["", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]}, "value": "11", "card": "cc-exp-month", "save": true},
+        {"key": "cardyear", "html": {"tag": "select", "type": null, "name": "cc_exp_year", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-exp-year", "maxlength": null, "inputmode": null, "options": ["", "2026", "2027", "2028", "2029", "2030", "2031", "2032", "2033", "2034", "2035"]}, "value": "2029", "card": "cc-exp-year", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": null}
+    },
+    {
+      "case": "app passport year, numeric, before the code box",
+      "platform": "android",
+      "fields": [
+        {"key": "passyear", "android": {"idEntry": "passport_exp_year", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 0, "maxTextLength": 4}, "value": "2031", "card": "none", "save": false},
+        {"key": "pan", "android": {"idEntry": "card_number", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 0, "maxTextLength": 19}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardmonth", "android": {"idEntry": "expiry_month", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 0, "maxTextLength": 2}, "value": "11", "card": "cc-exp-month", "save": true},
+        {"key": "cardyear", "android": {"idEntry": "expiry_year", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 0, "maxTextLength": 4}, "value": "2029", "card": "cc-exp-year", "save": true},
+        {"key": "cvc", "android": {"idEntry": "cvv", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 16, "maxTextLength": 4}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "app passport expiry known only by its hint",
+      "platform": "android",
+      "fields": [
+        {"key": "passport", "android": {"idEntry": "et_expiry", "hint": "Passport expiry", "autofillHints": [], "inputTypeClass": 1, "inputTypeVariation": 0, "maxTextLength": 5}, "value": "05/31", "card": "none", "save": false},
+        {"key": "pan", "android": {"idEntry": "card_number", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 0, "maxTextLength": 19}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "android": {"idEntry": "card_expiry", "hint": null, "autofillHints": [], "inputTypeClass": 1, "inputTypeVariation": 0, "maxTextLength": 5}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "android": {"idEntry": "cvv", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 16, "maxTextLength": 4}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "app id card number",
+      "platform": "android",
+      "fields": [
+        {"key": "idcard", "android": {"idEntry": "id_card_number", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 0, "maxTextLength": 12}, "value": "7654321", "card": "none", "save": false},
+        {"key": "pan", "android": {"idEntry": "card_number", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 0, "maxTextLength": 19}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "android": {"idEntry": "card_expiry", "hint": null, "autofillHints": [], "inputTypeClass": 1, "inputTypeVariation": 0, "maxTextLength": 5}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "android": {"idEntry": "cvv", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 16, "maxTextLength": 4}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "app visa expiry",
+      "platform": "android",
+      "fields": [
+        {"key": "visa", "android": {"idEntry": "visa_expiry", "hint": null, "autofillHints": [], "inputTypeClass": 1, "inputTypeVariation": 0, "maxTextLength": 5}, "value": "05/31", "card": "none", "save": false},
+        {"key": "pan", "android": {"idEntry": "card_number", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 0, "maxTextLength": 19}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "android": {"idEntry": "card_expiry", "hint": null, "autofillHints": [], "inputTypeClass": 1, "inputTypeVariation": 0, "maxTextLength": 5}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "android": {"idEntry": "cvv", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 16, "maxTextLength": 4}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "id card number",
+      "platform": "html",
+      "fields": [
+        {"key": "idcard", "html": {"tag": "input", "type": "text", "name": "id_card_number", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "D123456", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "id card expiry known by its label",
+      "platform": "html",
+      "fields": [
+        {"key": "idcard", "html": {"tag": "input", "type": "text", "name": "field_5", "id": null, "label": "ID card expiry", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "identity card expiry date",
+      "platform": "html",
+      "fields": [
+        {"key": "idcard", "html": {"tag": "input", "type": "text", "name": "identity_card_expiry_date", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "national id expiry",
+      "platform": "html",
+      "fields": [
+        {"key": "nationalid", "html": {"tag": "input", "type": "text", "name": "national_id_expiry", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "driving licence expiry",
+      "platform": "html",
+      "fields": [
+        {"key": "licence", "html": {"tag": "input", "type": "text", "name": "driving_licence_expiry", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "driver's license expiration known by its label",
+      "platform": "html",
+      "fields": [
+        {"key": "licence", "html": {"tag": "input", "type": "text", "name": "field_6", "id": null, "label": "Driver's license expiration", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "visa expiry",
+      "platform": "html",
+      "fields": [
+        {"key": "visa", "html": {"tag": "input", "type": "text", "name": "visa_expiry", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "visa expiry known by its placeholder",
+      "platform": "html",
+      "fields": [
+        {"key": "visa", "html": {"tag": "input", "type": "text", "name": "field_8", "id": null, "label": null, "ariaLabel": null, "placeholder": "Visa expiry date", "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "visa expiry month and year lists",
+      "platform": "html",
+      "fields": [
+        {"key": "visamonth", "html": {"tag": "select", "type": null, "name": "visa_exp_month", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": ["", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]}, "value": "05", "card": "none", "save": false},
+        {"key": "visayear", "html": {"tag": "select", "type": null, "name": "visa_exp_year", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": ["", "2026", "2027", "2028", "2029", "2030", "2031", "2032", "2033", "2034", "2035"]}, "value": "2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardmonth", "html": {"tag": "select", "type": null, "name": "cc_exp_month", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-exp-month", "maxlength": null, "inputmode": null, "options": ["", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]}, "value": "11", "card": "cc-exp-month", "save": true},
+        {"key": "cardyear", "html": {"tag": "select", "type": null, "name": "cc_exp_year", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-exp-year", "maxlength": null, "inputmode": null, "options": ["", "2026", "2027", "2028", "2029", "2030", "2031", "2032", "2033", "2034", "2035"]}, "value": "2029", "card": "cc-exp-year", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "travel document expiry",
+      "platform": "html",
+      "fields": [
+        {"key": "traveldoc", "html": {"tag": "input", "type": "text", "name": "travel_document_expiry", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "travel document expiry year list",
+      "platform": "html",
+      "fields": [
+        {"key": "traveldoc", "html": {"tag": "select", "type": null, "name": "travelDocExpiryYear", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": ["", "2026", "2027", "2028", "2029", "2030", "2031", "2032", "2033", "2034", "2035"]}, "value": "2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardmonth", "html": {"tag": "select", "type": null, "name": "cc_exp_month", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-exp-month", "maxlength": null, "inputmode": null, "options": ["", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]}, "value": "11", "card": "cc-exp-month", "save": true},
+        {"key": "cardyear", "html": {"tag": "select", "type": null, "name": "cc_exp_year", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-exp-year", "maxlength": null, "inputmode": null, "options": ["", "2026", "2027", "2028", "2029", "2030", "2031", "2032", "2033", "2034", "2035"]}, "value": "2029", "card": "cc-exp-year", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "French passport label",
+      "platform": "html",
+      "fields": [
+        {"key": "passport", "html": {"tag": "input", "type": "text", "name": "field_7", "id": null, "label": "Date d'expiration du passeport", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "Spanish passport label",
+      "platform": "html",
+      "fields": [
+        {"key": "passport", "html": {"tag": "input", "type": "text", "name": "field_3", "id": null, "label": "Vencimiento del pasaporte", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "German passport valid-until name",
+      "platform": "html",
+      "fields": [
+        {"key": "passport", "html": {"tag": "input", "type": "tel", "name": "reisepass_gueltig_bis", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "airline checkout: passenger and passport, then the card",
+      "platform": "html",
+      "fields": [
+        {"key": "passenger", "html": {"tag": "input", "type": "text", "name": "passenger_first_name", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "Ada", "card": "none", "save": false},
+        {"key": "passnumber", "html": {"tag": "input", "type": "text", "name": "passport_number", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "X123456", "card": "none", "save": false},
+        {"key": "passmonth", "html": {"tag": "select", "type": null, "name": "passport_expiry_month", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": ["", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]}, "value": "05", "card": "none", "save": false},
+        {"key": "passyear", "html": {"tag": "select", "type": null, "name": "passport_expiry_year", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": ["", "2026", "2027", "2028", "2029", "2030", "2031", "2032", "2033", "2034", "2035"]}, "value": "2031", "card": "none", "save": false},
+        {"key": "nationality", "html": {"tag": "select", "type": null, "name": "nationality", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": ["", "GB", "FR"]}, "value": "GB", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardmonth", "html": {"tag": "select", "type": null, "name": "cc_exp_month", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-exp-month", "maxlength": null, "inputmode": null, "options": ["", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]}, "value": "11", "card": "cc-exp-month", "save": true},
+        {"key": "cardyear", "html": {"tag": "select", "type": null, "name": "cc_exp_year", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-exp-year", "maxlength": null, "inputmode": null, "options": ["", "2026", "2027", "2028", "2029", "2030", "2031", "2032", "2033", "2034", "2035"]}, "value": "2029", "card": "cc-exp-year", "save": true},
+        {"key": "cardname", "html": {"tag": "input", "type": "text", "name": "cc_name", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-name", "maxlength": null, "inputmode": null, "options": null}, "value": "Ada Lovelace", "card": "cc-name", "save": false},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "airline checkout known by labels only",
+      "platform": "html",
+      "fields": [
+        {"key": "passnumber", "html": {"tag": "input", "type": "text", "name": "field_1", "id": null, "label": "Passport number", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "X123456", "card": "none", "save": false},
+        {"key": "passport", "html": {"tag": "input", "type": "text", "name": "field_2", "id": null, "label": "Passport expiry", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "05/2031", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "field_3", "id": null, "label": "Card number", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "field_4", "id": null, "label": "Expiry date", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "field_5", "id": null, "label": "Security code", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 4, "inputmode": null, "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "app checkout: passport year and expiry, then the card",
+      "platform": "android",
+      "fields": [
+        {"key": "passnumber", "android": {"idEntry": "passport_number", "hint": null, "autofillHints": [], "inputTypeClass": 1, "inputTypeVariation": 0, "maxTextLength": 0}, "value": "X123456", "card": "none", "save": false},
+        {"key": "passyear", "android": {"idEntry": "passport_exp_year", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 0, "maxTextLength": 4}, "value": "2031", "card": "none", "save": false},
+        {"key": "passport", "android": {"idEntry": "et_doc_expiry", "hint": "Passport expiry", "autofillHints": [], "inputTypeClass": 1, "inputTypeVariation": 0, "maxTextLength": 5}, "value": "05/31", "card": "none", "save": false},
+        {"key": "pan", "android": {"idEntry": "card_number", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 0, "maxTextLength": 19}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardmonth", "android": {"idEntry": "expiry_month", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 0, "maxTextLength": 2}, "value": "11", "card": "cc-exp-month", "save": true},
+        {"key": "cardyear", "android": {"idEntry": "expiry_year", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 0, "maxTextLength": 4}, "value": "2029", "card": "cc-exp-year", "save": true},
+        {"key": "cvc", "android": {"idEntry": "cvv", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 16, "maxTextLength": 4}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "control: card form by autocomplete only",
+      "platform": "html",
+      "fields": [
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "f1", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": null, "inputmode": null, "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "f2", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "f3", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": null, "options": null}, "value": "737", "card": "cc-csc", "save": true},
+        {"key": "cardname", "html": {"tag": "input", "type": "text", "name": "f4", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-name", "maxlength": null, "inputmode": null, "options": null}, "value": "Ada Lovelace", "card": "cc-name", "save": false}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "control: card form by labels only",
+      "platform": "html",
+      "fields": [
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "field_1", "id": null, "label": "Card number", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardmonth", "html": {"tag": "select", "type": null, "name": "field_2", "id": null, "label": "Expiry month", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": ["", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]}, "value": "11", "card": "cc-exp-month", "save": true},
+        {"key": "cardyear", "html": {"tag": "input", "type": "text", "name": "field_3", "id": null, "label": "Expiry year", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 4, "inputmode": null, "options": null}, "value": "2029", "card": "cc-exp-year", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "field_4", "id": null, "label": "Security code", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 4, "inputmode": null, "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "control: card form by names only",
+      "platform": "html",
+      "fields": [
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardNumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardmonth", "html": {"tag": "select", "type": null, "name": "expMonth", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": ["", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]}, "value": "11", "card": "cc-exp-month", "save": true},
+        {"key": "cardyear", "html": {"tag": "select", "type": null, "name": "expYear", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": ["", "2026", "2027", "2028", "2029", "2030", "2031", "2032", "2033", "2034", "2035"]}, "value": "2029", "card": "cc-exp-year", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvv", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 4, "inputmode": null, "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "control: masked code box named cvv",
+      "platform": "html",
+      "fields": [
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "password", "name": "cvv", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "control: app card screen with a masked numeric code",
+      "platform": "android",
+      "fields": [
+        {"key": "pan", "android": {"idEntry": "card_number", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 0, "maxTextLength": 19}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardmonth", "android": {"idEntry": "expiry_month", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 0, "maxTextLength": 2}, "value": "11", "card": "cc-exp-month", "save": true},
+        {"key": "cardyear", "android": {"idEntry": "expiry_year", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 0, "maxTextLength": 4}, "value": "2029", "card": "cc-exp-year", "save": true},
+        {"key": "cvc", "android": {"idEntry": "cvv", "hint": null, "autofillHints": [], "inputTypeClass": 2, "inputTypeVariation": 16, "maxTextLength": 4}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "control: Passportal store names its card fields",
+      "platform": "html",
+      "fields": [
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "passportal_card_number", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "field_2", "id": null, "label": null, "ariaLabel": "Passportal card expiry", "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "control: Visage shop names its card fields",
+      "platform": "html",
+      "fields": [
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "field_1", "id": null, "label": "Visage club card number", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "visage_card_expiry", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": "visageCvc", "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 4, "inputmode": null, "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "control: Visa named as a card brand",
+      "platform": "html",
+      "fields": [
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "field_1", "id": null, "label": "Card number (Visa, Mastercard)", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardtype", "html": {"tag": "select", "type": null, "name": "card_type", "id": null, "label": "Visa or Mastercard", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": ["", "Visa", "Mastercard"]}, "value": "Visa", "card": "cc-type", "save": false},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "field_3", "id": null, "label": "Visa card expiry", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "control: prepaid card number",
+      "platform": "html",
+      "fields": [
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "prepaid_card_number", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": null, "inputmode": null, "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    }
+  ]
+}

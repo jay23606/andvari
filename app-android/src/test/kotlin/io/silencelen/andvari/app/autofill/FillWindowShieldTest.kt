@@ -1,5 +1,6 @@
 package io.silencelen.andvari.app.autofill
 
+import io.silencelen.andvari.app.InProcessOverlays
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -15,12 +16,16 @@ import kotlin.test.assertTrue
  *   card's words and leave the button bare).
  */
 class FillWindowShieldTest {
-    private val windows = listOf(
-        "AutofillUnlockActivity", "AppFillConfirmActivity", "CardFillConfirmActivity", "TrustBrowserActivity", "FillChooserActivity",
-    )
+    /** The value gate shows no window and finishes before it is drawn; [theValueGateShowsNoWindowAndOnlyAndvariStartsIt] pins that. */
+    private val windowlessGate = "io.silencelen.andvari.app.autofill.FillValueGateActivity"
 
-    /** The retired save card finishes before it draws anything (OLD_SAVE_CONFIRM_RETIRED); its declaration is opaque too. */
-    private val declared = windows + "SaveConfirmActivity"
+    /** The autofill windows, from the one list of windows that are not andvari's own. */
+    private val declared = InProcessOverlays.OVERLAY_ACTIVITIES
+        .filter { it.startsWith("io.silencelen.andvari.app.autofill.") && it != windowlessGate }
+        .map { it.substringAfterLast('.') }
+
+    /** The retired save card finishes before it draws anything (OLD_SAVE_CONFIRM_RETIRED); only its declaration is checked. */
+    private val windows = declared - "SaveConfirmActivity"
 
     @Test
     fun onAndroid10And11ATouchWhileAnyPartOfTheWindowIsCoveredIsDropped() {
@@ -79,6 +84,22 @@ class FillWindowShieldTest {
         for (w in windows) {
             assertTrue(code("$w.kt").contains("Modifier.fillMaxSize()"), "$w lays its card out on the whole window")
         }
+    }
+
+    @Test
+    fun theValueGateShowsNoWindowAndOnlyAndvariStartsIt() {
+        assertTrue(windowlessGate in InProcessOverlays.OVERLAY_ACTIVITIES, "the exempt name is a real entry of the one list")
+        val manifest = File("src/main/AndroidManifest.xml").readText()
+        val entry = manifest.substringAfter("android:name=\"$windowlessGate\"", "").substringBefore(">")
+        assertTrue(entry.trimEnd().endsWith("/"), "the gate has no intent filter: $entry")
+        assertTrue(entry.contains("android:theme=\"@android:style/Theme.NoDisplay\""), "the gate shows no window: $entry")
+        assertTrue(entry.contains("android:exported=\"false\""), "only andvari can start the gate: $entry")
+        assertTrue(entry.contains("android:noHistory=\"true\""), "the gate keeps no history: $entry")
+        assertTrue(entry.contains("android:excludeFromRecents=\"true\""), "the gate stays out of recents: $entry")
+        val src = code("${windowlessGate.substringAfterLast('.')}.kt")
+        assertFalse(src.contains("setContent"), "the gate draws nothing")
+        val onCreate = src.substringAfter("override fun onCreate(").substringBefore("companion object")
+        assertTrue(onCreate.contains("finish()"), "the gate finishes in onCreate, before it is drawn")
     }
 
     private fun code(name: String): String = File("src/main/kotlin/io/silencelen/andvari/app/autofill/$name").readText()

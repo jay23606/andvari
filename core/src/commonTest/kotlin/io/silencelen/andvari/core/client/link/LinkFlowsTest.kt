@@ -11,7 +11,11 @@ import io.silencelen.andvari.core.client.onboard.RegistrationForm
 import io.silencelen.andvari.core.client.onboard.SessionSink
 import io.silencelen.andvari.core.client.onboard.WireOnboarding
 import io.silencelen.andvari.core.client.pin.GateEntry
+import io.silencelen.andvari.core.client.state.AccountDocument
+import io.silencelen.andvari.core.client.state.AccountMerge
+import io.silencelen.andvari.core.client.state.AccountStateWrite
 import io.silencelen.andvari.core.client.state.ContactRecord
+import io.silencelen.andvari.core.client.state.ContactTombstone
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.trust.CodeCommit
@@ -130,8 +134,12 @@ class LinkFlowsTest {
         assertTrue(b.store.doc.contacts.getValue(alice).compared)
         assertIs<CompareState.Matched>(b.flows.compareState(alice))
         // Both contacts are current on the device that made them (§6.9 (a)).
-        assertEquals(Currency.LINK, ContactCurrency(a.state, crypto, a.account.origin, alice).currency(bob, b.identityPubB64))
-        assertEquals(Currency.LINK, ContactCurrency(b.state, crypto, b.account.origin, bob).currency(alice, a.identityPubB64))
+        assertEquals(Currency.LINK, ContactCurrency(a.state, crypto, a.account.origin, alice).anchor(bob, b.identityPubB64)?.how)
+        assertEquals(Currency.LINK, ContactCurrency(b.state, crypto, b.account.origin, bob).anchor(alice, a.identityPubB64)?.how)
+        // And each anchor covers exactly the other's ML-KEM key, the one its seed makes.
+        val ekHashOf = { p: LinkPerson -> Bytes.toHexLower(crypto.sha256(io.silencelen.andvari.core.crypto.AccountKem.fromIdentitySeed(crypto, p.seed.copyOf()).also { it.privateKey.fill(0) }.publicKey)) }
+        assertEquals(ekHashOf(b), ContactCurrency(a.state, crypto, a.account.origin, alice).anchor(bob, b.identityPubB64)?.ekHash)
+        assertEquals(ekHashOf(a), ContactCurrency(b.state, crypto, b.account.origin, bob).anchor(alice, a.identityPubB64)?.ekHash)
     }
 
     private fun assertSame(a: Any, b: Any) = assertTrue(a === b)
@@ -617,7 +625,8 @@ class LinkFlowsTest {
         // A contact written into account state by another holder of the UVK is not current here.
         val eve = "55555555-5555-4555-8555-555555555555"
         val eveKey = Bytes.toB64(ByteArray(32) { 8 })
-        a.store.doc = a.store.doc.copy(contacts = a.store.doc.contacts + (eve to ContactRecord(eve, eveKey, TrustGrammar.encodeName("Eve")!!, verifiedAt = 2, compared = true, madeOn = "web")))
+        a.store.doc = a.store.doc.copy(contacts = a.store.doc.contacts + (eve to ContactRecord(eve, eveKey, TrustGrammar.encodeName("Eve")!!, verifiedAt = 2, compared = true, madeOn = "web",
+            kemKey = Bytes.toB64(io.silencelen.andvari.core.trust.GenesisFieldsRig.ekOfSeed(crypto, ByteArray(32) { 8 })), pqSig = ContactRecord.PQ_SIG_NONE)))
         val book = AccountContactBook(a.account, ContactCurrency(a.state, crypto, a.account.origin, alice), passwordOnly = true, clock = { a.server.instance.now })
         assertNotNull(book.currentFor(bob, b.identityPubB64))
         assertNull(book.currentFor(eve, eveKey))
@@ -640,5 +649,57 @@ class LinkFlowsTest {
         assertTrue(book.remove(eve))
         assertNull(a.store.doc.contacts[eve])
         assertNull(book.currentFor(eve, eveKey))
+    }
+
+    @Test fun anotherDevicesTombstoneMakesAContactConfirmedHereNotCurrent() = runBlocking<Unit> {
+        val (a, b) = pair()
+        connected(a, b)
+        val eve = "55555555-5555-4555-8555-555555555555"
+        val eveKey = Bytes.toB64(ByteArray(32) { 8 })
+        val record = ContactRecord(eve, eveKey, TrustGrammar.encodeName("Eve")!!, verifiedAt = 2, compared = true, madeOn = "web",
+            kemKey = Bytes.toB64(io.silencelen.andvari.core.trust.GenesisFieldsRig.ekOfSeed(crypto, ByteArray(32) { 8 })), pqSig = ContactRecord.PQ_SIG_NONE)
+        a.store.doc = a.store.doc.copy(contacts = a.store.doc.contacts + (eve to record))
+        val book = AccountContactBook(a.account, ContactCurrency(a.state, crypto, a.account.origin, alice), passwordOnly = false, clock = { a.server.instance.now })
+        assertTrue(book.confirmHere(book.prompts().single { it.record.userId == eve }))
+        assertEquals(Currency.CONFIRMED, book.currentFor(eve, eveKey)?.current)
+        // Another device of the account removed eve after the record was made; its account state is merged into this one.
+        val other = a.store.doc.copy(contacts = a.store.doc.contacts - eve, contactTombstones = mapOf(eve to ContactTombstone(eve, 3)))
+        assertIs<AccountStateWrite.Written>(a.store.update { AccountMerge.merge(it, other).document })
+        assertNull(a.store.doc.contacts[eve])
+        assertNull(book.currentFor(eve, eveKey), "this device's confirmation does not outlive the removal")
+        assertTrue(book.list().none { it.record.userId == eve })
+        assertTrue(book.prompts().none { it.record.userId == eve })
+        // A stale copy that still carries the record, merged afterwards, does not bring it back.
+        val stale = AccountDocument.EMPTY.copy(contacts = mapOf(eve to record))
+        a.store.update { AccountMerge.merge(it, stale).document }
+        assertNull(a.store.doc.contacts[eve])
+        assertNull(book.currentFor(eve, eveKey))
+        // The tombstone touches no one else.
+        assertNotNull(book.currentFor(bob, b.identityPubB64))
+    }
+
+    @Test fun reConfirmingAContactUnderANewKeyLeavesTheOldKeyNotCurrent() = runBlocking<Unit> {
+        val (a, _) = pair()
+        val eve = "55555555-5555-4555-8555-555555555555"
+        val keyA = Bytes.toB64(ByteArray(32) { 8 })
+        val keyB = Bytes.toB64(ByteArray(32) { 6 })
+        fun record(key: String) {
+            val r = ContactRecord(eve, key, TrustGrammar.encodeName("Eve")!!, verifiedAt = 2, compared = true, madeOn = "web",
+                kemKey = Bytes.toB64(io.silencelen.andvari.core.trust.GenesisFieldsRig.ekOfSeed(crypto, ByteArray(32) { if (key == keyA) 8 else 6 })), pqSig = ContactRecord.PQ_SIG_NONE)
+            a.store.doc = a.store.doc.copy(contacts = a.store.doc.contacts + (eve to r))
+        }
+        val book = AccountContactBook(a.account, ContactCurrency(a.state, crypto, a.account.origin, alice), passwordOnly = false, clock = { a.server.instance.now })
+        record(keyA)
+        assertTrue(book.confirmHere(book.prompts().single { it.record.userId == eve }))
+        assertEquals(Currency.CONFIRMED, book.currentFor(eve, keyA)?.current)
+        record(keyB)
+        assertNull(book.currentFor(eve, keyB), "a new key waits for its own confirmation")
+        assertTrue(book.confirmHere(book.prompts().single { it.record.userId == eve }))
+        assertEquals(Currency.CONFIRMED, book.currentFor(eve, keyB)?.current)
+        // A later record back to key A, written by another holder of the account key: not current, and it is asked again.
+        record(keyA)
+        assertNull(book.currentFor(eve, keyA), "the confirmation of key B replaced the one of key A")
+        assertNull(book.list().single { it.record.userId == eve }.current)
+        assertEquals(keyA, book.prompts().single { it.record.userId == eve }.record.identityPub)
     }
 }

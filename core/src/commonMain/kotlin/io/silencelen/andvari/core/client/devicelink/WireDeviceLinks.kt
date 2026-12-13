@@ -34,6 +34,7 @@ import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoException
 import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.Envelope
+import io.silencelen.andvari.core.crypto.HybridSeal
 import io.silencelen.andvari.core.crypto.KeyPairBytes
 import io.silencelen.andvari.core.model.wire.DeviceLinkApproveRequest
 import io.silencelen.andvari.core.model.wire.DeviceLinkClaim
@@ -119,6 +120,8 @@ class WireDeviceLinks(
      * server, a kept one's too. Null: [discard], as before.
      */
     private val endOne: (suspend (origin: String, refreshToken: String) -> Unit)? = null,
+    /** The new device's throwaway ML-KEM-768 pair, made beside [ephemeral]'s X25519 pair; the CSPRNG by default. */
+    private val ephemeralKem: () -> KeyPairBytes = { HybridSeal.freshRecipientPair(crypto) },
 ) : DeviceLinks {
     private val lock = Mutex()
     private var counter = 0L
@@ -159,6 +162,8 @@ class WireDeviceLinks(
         val origin: String get() = link.origin
         var pinMade: PinHandle? = null
         var pair: KeyPairBytes? = null
+        /** The throwaway ML-KEM-768 pair beside [pair]; its decapsulation key is zeroed by [wipe]. */
+        var kemPair: KeyPairBytes? = null
         var nPub: String = ""
         var nonceN: ByteArray? = null
         var nonceE: String? = null
@@ -194,6 +199,7 @@ class WireDeviceLinks(
             keys.wipe()
             link.wipe()
             pair?.privateKey?.fill(0)
+            kemPair?.privateKey?.fill(0)
             nonceN?.fill(0)
             pending?.wipe()
             pending = null
@@ -292,7 +298,7 @@ class WireDeviceLinks(
             is WireResult.NoAnswer -> return ExistingStep.Stopped(DeviceLinkStop.UNREACHABLE)
         }
         val fixed = flow.claim
-        val served = view.claim?.let { DeviceClaim(it.nPub, it.name, it.platform, it.commitN, it.mac) }
+        val served = view.claim?.let { DeviceClaim(it.nPub, it.nKem ?: "", it.name, it.platform, it.commitN, it.mac) }
         // T2-R-b: once E drew its nonce, the claim it verified is the only claim.
         if (fixed != null && (served == null || !fixed.claim.sameClaim(served))) return eStop(flow, DeviceLinkStop.CLAIM_CHANGED)
         return view
@@ -308,8 +314,12 @@ class WireDeviceLinks(
         val served = view.claim ?: return@withLock step
         var claim = flow.claim
         if (claim == null) {
+            // A claim with no ML-KEM key was stored before the server's update: ended here, before any check, with no
+            // nonce, no approval and nothing sealed; the link is cancelled.
+            val servedKem = served.nKem
+            if (servedKem == null) return@withLock eStop(flow, DeviceLinkStop.CLAIM_BEFORE_UPDATE)
             // Step 3: the claim's fields and MAC, then fix it and draw nonceE only now that commitN is seen.
-            claim = when (val c = DeviceLink.verifyClaim(crypto, flow.keys, DeviceClaim(served.nPub, served.name, served.platform, served.commitN, served.mac))) {
+            claim = when (val c = DeviceLink.verifyClaim(crypto, flow.keys, DeviceClaim(served.nPub, servedKem, served.name, served.platform, served.commitN, served.mac))) {
                 is Checked.Ok -> c.value
                 is Checked.Refused -> return@withLock eStop(flow, verdictStop(c.verdict))
             }
@@ -333,7 +343,7 @@ class WireDeviceLinks(
             val n = Bytes.fromB64Exact(nonceN, 32)!!
             val e = Bytes.fromB64Exact(flow.nonceE!!, 32)!!
             flow.nonceN = nonceN
-            flow.code = ComparisonCode.deviceLink(crypto, flow.linkId, claim.nPub, n, e)
+            flow.code = ComparisonCode.deviceLink(crypto, flow.linkId, claim.nPub, claim.nKem, n, e)
             n.fill(0)
             e.fill(0)
         }
@@ -369,11 +379,14 @@ class WireDeviceLinks(
         val personalVaultId = acct.personalVaultId ?: return@withLock eStop(flow, DeviceLinkStop.NO_SESSION)
         val bundle = fill(acct, personalVaultId, Checkpoint(pin.seq, pin.hash), pin.instanceId)
             ?: return@withLock eStop(flow, DeviceLinkStop.BAD_BUNDLE)
-        // A claimed key the box seal cannot use (a low-order point such as 32 zero bytes) throws; it ends the link as a bad
-        // claim, and nothing is sent.
+        // Sealed to the verified claim's two keys, with the SHA-256 of nKem its MAC covers as the anchor. A claimed key the
+        // seal cannot use (a low-order point such as 32 zero bytes, an ML-KEM key outside the modulus, a key that is not the
+        // anchored one) or a bad argument throws; it ends the link as a bad claim, and nothing is sent.
         val sealedOuter = try {
-            DeviceLink.sealOuter(crypto, claim.nPub, DeviceLinkOuter(acct.origin, acct.userId, acct.emailNorm))
+            DeviceLink.sealOuter(crypto, claim.nPub, claim.nKem, claim.nKemSha256, DeviceLinkOuter(acct.origin, acct.userId, acct.emailNorm))
         } catch (e: CryptoException) {
+            return@withLock eStop(flow, DeviceLinkStop.BAD_CLAIM)
+        } catch (e: IllegalArgumentException) {
             return@withLock eStop(flow, DeviceLinkStop.BAD_CLAIM)
         }
         // The bundle's key from the UVK under the account's guard: a lock that came since the check above refuses it here.
@@ -410,9 +423,13 @@ class WireDeviceLinks(
         val doc = acct.store.local()
         val currency = ContactCurrency(state, crypto, acct.origin, acct.userId)
         val contacts = doc.contacts.values
-            .filter { currency.currency(it.userId, it.identityPub) != null }
+            .filter { c -> currency.currency(c.userId, c.identityPub, c.kemKey?.let { Bytes.fromB64Canonical(it) }) != null }
             .sortedWith(compareByDescending<io.silencelen.andvari.core.client.state.ContactRecord> { it.verifiedAt }.thenBy { it.userId })
-            .mapNotNull { c -> currency.keyHash(c.identityPub)?.let { BundleContact(c.userId, it, c.verifiedAt) } }
+            .mapNotNull { c ->
+                // Only a contact current here under all its keys goes in, with the hash of the ML-KEM key its anchor covers.
+                val ek = c.kemKey?.let { Bytes.fromB64Canonical(it) } ?: return@mapNotNull null
+                currency.keyHash(c.identityPub)?.let { BundleContact(c.userId, it, c.verifiedAt, currency.ekHash(ek)) }
+            }
         // Each vault's checkpoint is the higher of the account's vault record and this device's own verified head of the
         // same log (same genesis): vault records are written in batches, so the record alone lags what this device verified.
         val vaults = doc.vaults.values.map { r ->
@@ -578,17 +595,36 @@ class WireDeviceLinks(
     private suspend fun claim(flow: NFlow): NewStep {
         val name = TrustGrammar.encodeName(deviceName) ?: return nStop(flow, DeviceLinkStop.BAD_NAME)
         if (!TrustGrammar.isPlatform(platform)) return nStop(flow, DeviceLinkStop.BAD_NAME)
-        val pair = ephemeral()
-        val nonceN = random(CodeCommit.NONCE_BYTES)
-        flow.pair = pair
-        flow.nonceN = nonceN
-        flow.nPub = Bytes.toB64(pair.publicKey)
-        val commitN = CodeCommit.commit(crypto, nonceN)
-        val mac = DeviceLink.claimMac(crypto, flow.keys, flow.nPub, name, platform, commitN)
-        val body = WireJson.json.encodeToString(DeviceLinkClaim.serializer(), DeviceLinkClaim(flow.nPub, name, platform, commitN, mac))
-        val r = clientFor(flow.origin).call(WireRoute.DEVICE_LINK_CLAIM, pathParams = mapOf("linkId" to flow.linkId), bodyJson = body, decode = { })
-        if (r !is WireResult.Ok) return nStop(flow, stopOf(r), retryAfterSeconds = waitOf(r))
-        return NewStep.Claimed(flow.origin, DeviceLinkToken(flow.id))
+        // A pair from an earlier claim on this link (its Trust Gate confirmed again on the same step) is wiped before it is
+        // replaced, with that claim's nonceN.
+        flow.pair?.privateKey?.fill(0)
+        flow.kemPair?.privateKey?.fill(0)
+        flow.nonceN?.fill(0)
+        flow.pair = null
+        flow.kemPair = null
+        flow.nonceN = null
+        try {
+            val pair = ephemeral()
+            flow.pair = pair
+            val kemPair = ephemeralKem()
+            flow.kemPair = kemPair
+            val nonceN = random(CodeCommit.NONCE_BYTES)
+            flow.nonceN = nonceN
+            flow.nPub = Bytes.toB64(pair.publicKey)
+            val nKem = Bytes.toB64(kemPair.publicKey)
+            val commitN = CodeCommit.commit(crypto, nonceN)
+            val mac = DeviceLink.claimMac(crypto, flow.keys, flow.nPub, nKem, name, platform, commitN)
+            val body = WireJson.json.encodeToString(DeviceLinkClaim.serializer(), DeviceLinkClaim(flow.nPub, nKem, name, platform, commitN, mac))
+            val r = clientFor(flow.origin).call(WireRoute.DEVICE_LINK_CLAIM, pathParams = mapOf("linkId" to flow.linkId), bodyJson = body, decode = { })
+            if (r !is WireResult.Ok) return nStop(flow, stopOf(r), retryAfterSeconds = waitOf(r))
+            return NewStep.Claimed(flow.origin, DeviceLinkToken(flow.id))
+        } catch (t: Throwable) {
+            // Any throw once a pair may be in the link (the claim request cancelled, a key maker or the MAC throwing): the
+            // link is dropped and wiped, and the same throwable goes on, so a cancellation stays a cancellation.
+            incoming.remove(flow.id)
+            flow.wipe()
+            throw t
+        }
     }
 
     private fun nToken(step: NewStep): DeviceLinkToken? = when (step) {
@@ -609,6 +645,9 @@ class WireDeviceLinks(
     override suspend fun advance(step: NewStep): NewStep = lock.withLock {
         if (step !is NewStep.Claimed && step !is NewStep.ShowCode) return@withLock step
         val flow = nToken(step)?.let { incoming[it.id] } ?: return@withLock NewStep.Stopped(DeviceLinkStop.STALE)
+        // The outer is already open (a step handed back after the open): the same password step, with nothing asked or
+        // opened again; the secrets the open used are wiped by then.
+        flow.outer?.let { o -> return@withLock NewStep.PasswordNeeded(o.email, flow.origin, trust.pinFor(flow.origin)?.name ?: "", DeviceLinkToken(flow.id)) }
         // The server asked this device to wait: the link is waiting ([waitingSeconds] says for how long), and nothing is
         // asked before the wait is over.
         if (clock() < flow.hold.until) return@withLock step
@@ -644,7 +683,7 @@ class WireDeviceLinks(
             }
             flow.revealed = true
             val e = Bytes.fromB64Exact(nonceE, 32)!!
-            flow.code = ComparisonCode.deviceLink(crypto, flow.linkId, flow.pair!!.publicKey, flow.nonceN!!, e)
+            flow.code = ComparisonCode.deviceLink(crypto, flow.linkId, flow.pair!!.publicKey, flow.kemPair!!.publicKey, flow.nonceN!!, e)
             e.fill(0)
         }
         val outer = poll.outer
@@ -653,11 +692,15 @@ class WireDeviceLinks(
         // Step 7, before any password prompt: approveMac first, then the seal, the strict decode, the origin.
         val sealed = Bytes.fromB64Canonical(outer) ?: return@withLock nStop(flow, DeviceLinkStop.OUTER_UNOPENABLE)
         val pair = flow.pair!!
-        val opened = when (val o = DeviceLink.openOuter(crypto, flow.keys, pair.publicKey, pair.privateKey, sealed, approveMac, flow.origin)) {
+        val kemPair = flow.kemPair!!
+        val opened = when (val o = DeviceLink.openOuter(crypto, flow.keys, pair.publicKey, pair.privateKey, kemPair.publicKey, kemPair.privateKey, sealed, approveMac, flow.origin)) {
             is Checked.Ok -> o.value
             is Checked.Refused -> return@withLock nStop(flow, verdictStop(o.verdict))
         }
         flow.outer = opened
+        // Nothing reads the X25519 secret or the ML-KEM decapsulation key after the open: both are wiped now.
+        pair.privateKey.fill(0)
+        kemPair.privateKey.fill(0)
         // The account is named now: asked before the password is, so that a device keeping another account says so before
         // the person types anything.
         keeperStop(flow, opened.email, opened.userId)?.let { return@withLock it }
@@ -893,8 +936,12 @@ class WireDeviceLinks(
         val doc = (store.read() as? AccountStateRead.Ok)?.document ?: store.local()
         val currency = ContactCurrency(state, crypto, session.origin, session.userId)
         for (c in bundle.contacts) {
-            val held = doc.contacts[c.userId]?.identityPub?.let { Bytes.fromB64Exact(it, 32) }
-            if (DeviceLink.confirmsContact(crypto, c, held)) currency.markHash(c.userId, c.keyHash, Currency.BUNDLE)
+            val record = doc.contacts[c.userId]
+            val held = record?.identityPub?.let { Bytes.fromB64Exact(it, 32) }
+            val heldEk = record?.kemKey?.let { Bytes.fromB64Canonical(it) }
+            // The anchor covers the bundle's kemHash: the account state's key is current here only when it hashes to that;
+            // another key, or a keyed record the bundle names no key for, is link again.
+            if (DeviceLink.confirmsContact(crypto, c, held)) currency.markHash(c.userId, c.keyHash, DeviceLink.anchorEkHash(c, heldEk), Currency.BUNDLE)
         }
         BundleCheckpoints(state).put(session.origin, session.userId, bundle.vaults)
     }

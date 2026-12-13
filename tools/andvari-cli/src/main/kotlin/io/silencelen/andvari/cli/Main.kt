@@ -106,8 +106,9 @@ object Cli {
         |    --name N: the name your account goes by in its links, kept on this device; needed where the account was not
         |    made here (this tool never reads it from the server), asked for at a terminal
         |  vault list | create NAME | add V CONTACT [--role writer|reader] [--uncompared] | role V M ROLE | remove V M
-        |        leave V | delete V | restore V | offer V TO [--days N] | cancel V | accept V | incoming V --accept|--decline
+        |        leave V | delete V | restore V | offer V TO [--days N] | cancel V | accept V | incoming V --accept [--uncompared]|--decline
         |        send-deletion V | keep V                                      a vault's deletion that got no answer waits: send it now, or keep the vault
+        |    --uncompared: add, or accept a vault from, a person whose codes you haven't compared. Compare them first: link compare CONTACT
         |  share V CONTACT [--role R]                                            the same as vault add
         |  item list V [--json] | item get V ID | item put V [--id ID] [--file F] (JSON on stdin) | item delete V ID
         |  link-device show [--code DIGITS] | link-device <url>                 the device-link flow, both roles
@@ -122,9 +123,10 @@ object Cli {
         |           and the server's audit row records reason=under_minimum_age)
         |           devices E | revoke-device ID | quota E [--bytes N] [--items N] [--vaults N] [--links N]
         |           escrow E --out FILE | fulfil REQUEST --sealed-file FILE
-        |           hand-over --to-user ID --to-key KEY [--confirm "HAND OVER <first 8 of ID>"]
-        |           (the next card names that account as the operator; ID and KEY from `account signing-key` on its own device)
+        |           hand-over --to-user ID --to-key KEY --accept TEXT [--confirm "HAND OVER <first 8 of ID>"]
+        |           (the next card names that account as the operator; all three come from its own device: ID and KEY from account signing-key, TEXT from account operator-accept)
         |  account signing-key                                                  this account's user id and signing key, for a hand-over
+        |  account operator-accept                                              this account's signed acceptance of becoming this server's operator at its next card, for the current operator's hand-over --accept
         |  seed [--items N] | check [--items N]                                  the demo accounts (design §9.5 R11)
         |
         |  --json: the command's list or state as ONE JSON document on standard output, nothing else there; every other
@@ -190,7 +192,15 @@ object Cli {
             if (a.has("help") || a.positional.isEmpty()) {
                 HELP.lines().forEach(Term(out)::say); if (a.positional.isEmpty() && !a.has("help")) 2 else 0
             } else {
-                val home = CliHome(File(a.opt("home") ?: env("ANDVARI_CLI_HOME") ?: (System.getProperty("user.home") + "/.andvari-cli")))
+                val homeDir = File(a.opt("home") ?: env("ANDVARI_CLI_HOME") ?: (System.getProperty("user.home") + "/.andvari-cli"))
+                val dials = a.positional.first() !in DIALS_NOTHING
+                // A home that is not there yet is made only once its key file is known not to be a link, so that refusal
+                // leaves nothing made: no home folder, no key folder, no file. An existing home keeps the order below.
+                if (dials && !java.nio.file.Files.exists(homeDir.toPath())) MachineKey.refuseLink(MachineKey.place(env))
+                val home = CliHome(homeDir, env)
+                // The key folder is judged as the home is before anything is sent or written, by every command that may
+                // send. `whoami` dials nothing; the key it may open is judged at that open, as every open is.
+                if (dials) home.keyPlaceReady()
                 val wait = HomeLock.waitMs(env)
                 lock = HomeLock.take(home.dir, wait) ?: throw homeBusyError(home.dir, wait)
                 val c = Ctx(a, home, out, env, stdin, clock, http, crypto).also { ctx = it }
@@ -231,6 +241,9 @@ object Cli {
             lock?.close()
         }
     }
+
+    /** The commands that never send a request (nor make the key): their key folder is judged only when they open a key. */
+    private val DIALS_NOTHING = setOf("whoami")
 
     /** A stopped command on standard error: `andvari-cli: <message>`, with the message key when it has one. */
     private fun report(e: CliError) {

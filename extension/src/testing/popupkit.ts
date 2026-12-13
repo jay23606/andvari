@@ -6,8 +6,11 @@ import * as esbuild from "esbuild";
 
 export type Answer = (msg: { type: string; [k: string]: unknown }) => unknown;
 
+/** What the stand-in page keeps: the focus, the elements placed beside another, and the document's own listeners. */
+type Page = { active: unknown; placed: Set<unknown>; docListeners: Record<string, ((e: unknown) => unknown)[]> };
+
 /** An element stand-in: it keeps what is set on it, its listeners, and the text of what is put in it. */
-function fakeElement(page: { active: unknown }, id = ""): Record<string, unknown> {
+function fakeElement(page: Page, id = ""): Record<string, unknown> {
   const listeners: Record<string, ((e: unknown) => unknown)[]> = {};
   const noop = (): undefined => undefined;
   const kids: Record<string, unknown>[] = [];
@@ -29,6 +32,19 @@ function fakeElement(page: { active: unknown }, id = ""): Record<string, unknown
     removeEventListener: noop,
     /** Fires [type] with [props] on the event (`repeat`, `key`), as the browser would. */
     fire: (type: string, props: Record<string, unknown> = {}) => Promise.all((listeners[type] ?? []).map((fn) => fn({ preventDefault: noop, stopPropagation: noop, target: proxy, ...props }))),
+    /**
+     * Fires [type] on this element and then, unless a listener stopped it, on the document, as a key press bubbles up
+     * in the browser. Says whether a listener prevented its default and whether one stopped it.
+     */
+    bubble: async (type: string, props: Record<string, unknown> = {}) => {
+      const said = { prevented: false, stopped: false };
+      const event = { target: proxy, ...props, preventDefault: () => void (said.prevented = true), stopPropagation: () => void (said.stopped = true) };
+      for (const fn of listeners[type] ?? []) await fn(event);
+      if (!said.stopped) for (const fn of page.docListeners[type] ?? []) await fn(event);
+      return said;
+    },
+    insertAdjacentElement: (_where: string, n: Record<string, unknown>) => (page.placed.add(n), n),
+    remove: () => void page.placed.delete(proxy),
     focus: () => void (page.active = proxy),
     blur: () => void (page.active === proxy ? (page.active = null) : undefined),
     append: (...n: Record<string, unknown>[]) => void kids.push(...n),
@@ -75,7 +91,7 @@ export async function drawPopup(answer: Answer, entry = "../popup.ts", build: { 
     define: { __ANDVARI_TARGET__: JSON.stringify("chrome"), ...build.define },
   });
   let manifestReads = 0;
-  const page = { active: null as unknown };
+  const page: Page = { active: null, placed: new Set(), docListeners: {} };
   const clock = { now: 1_000 };
   const elements = new Map<string, Record<string, unknown>>();
   /** Every element the page made, in order, also those it places where the stand-in keeps no tree. */
@@ -111,7 +127,8 @@ export async function drawPopup(answer: Answer, entry = "../popup.ts", build: { 
     }
   };
   const document = {
-    getElementById: (id: string) => (id === "server-details" || id === "other-site-confirm" ? null : byId(id)),
+    getElementById: (id: string) =>
+      id === "server-details" ? null : id === "other-site-confirm" ? ([...page.placed].find((n) => (n as { id?: string }).id === id) ?? null) : byId(id),
     createElement: () => {
       const made = fakeElement(page);
       created.push(made);
@@ -121,7 +138,7 @@ export async function drawPopup(answer: Answer, entry = "../popup.ts", build: { 
     createTextNode: (t: string) => Object.assign(fakeElement(page), { textContent: t }),
     querySelector: () => null,
     querySelectorAll: () => [],
-    addEventListener: () => undefined,
+    addEventListener: (type: string, fn: (e: unknown) => unknown) => void (page.docListeners[type] ??= []).push(fn),
     removeEventListener: () => undefined,
     visibilityState: "visible",
     body: fakeElement(page, "body"),
@@ -198,6 +215,8 @@ export async function drawPopup(answer: Answer, entry = "../popup.ts", build: { 
     reached: () => [...elements.keys()],
     /** Every element the page made, in order. */
     created: () => [...created],
+    /** The elements the page placed beside another and has not removed since. */
+    placed: () => [...page.placed] as Record<string, unknown>[],
     /** The page's intervals still running. */
     liveIntervals: () => intervals.filter((i) => !i.cleared),
     dispose: () => {

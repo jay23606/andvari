@@ -7,7 +7,8 @@ package io.silencelen.andvari.core.app
  * ([AppApi.dismissPolicyWipe]). It carries the server's name and numbers only, nothing of the content.
  *
  * Draw [lines] in order: the first says why the copy went and what was lost ("nothing", one, how many, or that it
- * cannot be told); a second, when there is one, says how many were sent with no answer in time. Logins the phone caught
+ * cannot be told); a second, when there is one, says how many were sent with no answer in time; the last ones, when held
+ * copies stayed, say how many and how many changes stay parked with them. Logins the phone caught
  * are not part of the copy and are not counted here: they stay until the person answers them.
  */
 class PolicyWipeNotice internal constructor(
@@ -31,6 +32,16 @@ class PolicyWipeNotice internal constructor(
      * server, and its record on this device went with the copy. The changes they had queued are in the other numbers.
      */
     val unfinishedMoves: Int = 0,
+    /**
+     * Held copies (vaults under "Recently removed") this device kept through the removal: sealed at rest, each with the
+     * day it already had, opened again only by an unlock that reaches the server. Never said as "nothing was lost".
+     */
+    val held: Int = 0,
+    /**
+     * Changes parked with those held copies: made here, never taken by the server, kept with their copy and not sent.
+     * Never in [notSent]. With no held copy, changes kept for vaults still served, each for an item deleted meanwhile.
+     */
+    val parked: Int = 0,
 ) {
     /**
      * What the notice says, in order. Each line's values are {0} [notSent], {1} [serverName], {2} [unsure]; the moves'
@@ -49,6 +60,13 @@ class PolicyWipeNotice internal constructor(
                 notSent == 1 -> CopyKey.POLICY_COPY_REMOVED_ONE_LOST
                 notSent > 1 -> CopyKey.POLICY_COPY_REMOVED_LOST
                 unsure > 0 -> CopyKey.POLICY_COPY_REMOVED_NONE_KNOWN_LOST
+                // Held copies stay: never "nothing was lost". With changes parked with them, those did not sync, so only every
+                // change for the vaults still served had; with none parked, every change of the removed copy had synced.
+                held > 0 && parked > 0 -> CopyKey.POLICY_COPY_REMOVED_SYNCED_FOR_YOUR_VAULTS
+                held > 0 -> CopyKey.POLICY_COPY_REMOVED_ALL_SYNCED
+                // No held copy, but changes stay parked for vaults still served (each for an item deleted meanwhile):
+                // never "nothing was lost", since those did not sync.
+                parked > 0 -> CopyKey.POLICY_COPY_REMOVED_SYNCED_EXCEPT_PARKED
                 else -> CopyKey.POLICY_COPY_REMOVED_NOTHING_LOST
             }
             val second = when {
@@ -61,13 +79,32 @@ class PolicyWipeNotice internal constructor(
                 unfinishedMoves > 1 -> CopyKey.POLICY_COPY_REMOVED_MOVES_UNFINISHED
                 else -> null
             }
+            // The held copies' lines come after every line above, each with its own number as {0}: the copies kept, then
+            // (only when there are any) the changes parked with them.
+            val kept = when {
+                held == 1 -> CopyKey.POLICY_COPY_HELD_KEPT_ONE
+                held > 1 -> CopyKey.POLICY_COPY_HELD_KEPT
+                else -> null
+            }
+            // With no held copy, the parked changes are kept for vaults still served, not with anything kept: their own
+            // lines, true after any first line.
+            val unsent = when {
+                held == 0 && parked == 1 -> CopyKey.POLICY_COPY_PARKED_DELETED_ONE
+                held == 0 && parked > 1 -> CopyKey.POLICY_COPY_PARKED_DELETED
+                parked == 1 -> CopyKey.POLICY_COPY_HELD_UNSENT_ONE
+                parked > 1 -> CopyKey.POLICY_COPY_HELD_UNSENT
+                else -> null
+            }
             // The moves' line alone carries the fourth value.
-            return listOfNotNull(first, second).map { CopyLine.of(it, *v) } + listOfNotNull(moves).map { CopyLine.of(it, *v, unfinishedMoves.toString()) }
+            return listOfNotNull(first, second).map { CopyLine.of(it, *v) } + listOfNotNull(moves).map { CopyLine.of(it, *v, unfinishedMoves.toString()) } +
+                listOfNotNull(kept).map { CopyLine.of(it, held.toString()) } + listOfNotNull(unsent).map { CopyLine.of(it, parked.toString()) }
         }
 
     internal companion object {
         /** For the fake and the tests of the apps' screens. */
-        fun of(origin: String, serverName: String, notSent: Int, unsure: Int, cannotTell: Boolean, unopened: Boolean = cannotTell, unfinishedMoves: Int = 0) =
-            PolicyWipeNotice(origin, serverName, notSent, unsure, cannotTell, unopened, unfinishedMoves)
+        fun of(
+            origin: String, serverName: String, notSent: Int, unsure: Int, cannotTell: Boolean, unopened: Boolean = cannotTell, unfinishedMoves: Int = 0,
+            held: Int = 0, parked: Int = 0,
+        ) = PolicyWipeNotice(origin, serverName, notSent, unsure, cannotTell, unopened, unfinishedMoves, held, parked)
     }
 }

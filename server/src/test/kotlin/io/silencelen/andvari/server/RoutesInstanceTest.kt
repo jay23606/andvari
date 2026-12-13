@@ -49,7 +49,7 @@ class RoutesInstanceTest {
         assertEquals(400, bad.status.value, bad.bodyAsText()); assertEquals("bad_card", bad.errorCode())
         assertEquals("operator", s.db.read { it.queryOne("SELECT role FROM users WHERE userId=?", op.userId) { x -> x.getString(1) } })
         // The real key: the handover lands.
-        val good = client.call(put, "/api/v1/instance/card", body(card(s, op, 1, sha256Hex(c0), next), op.authKey), tok)
+        val good = client.call(put, "/api/v1/instance/card", body(card(s, op, 1, sha256Hex(c0), next), op.authKey, TestKit.acceptance(s, next.identity, next.userId, 1, sha256Hex(c0))), tok)
         assertEquals(200, good.status.value, good.bodyAsText())
         assertEquals("operator", s.db.read { it.queryOne("SELECT role FROM users WHERE userId=?", next.userId) { x -> x.getString(1) } })
     }
@@ -64,7 +64,8 @@ class RoutesInstanceTest {
         assertEquals(400, r.status.value, r.bodyAsText()); assertEquals("bad_card", r.errorCode())
     }
 
-    private fun body(card: ByteArray, key: String) = """{"card":"${Bytes.toB64(card)}","currentAuthKey":"$key"}"""
+    private fun body(card: ByteArray, key: String, accept: String? = null) =
+        if (accept == null) """{"card":"${Bytes.toB64(card)}","currentAuthKey":"$key"}""" else """{"card":"${Bytes.toB64(card)}","currentAuthKey":"$key","accept":"$accept"}"""
 
     @Test
     fun row3_handoverToAnAccountThatIsNotActive_isRefused() = testApplication {
@@ -83,7 +84,7 @@ class RoutesInstanceTest {
         assertEquals(1L, s.db.read { it.count("SELECT COUNT(*) FROM instance_cards") })
         // Re-enabled, the same card is a handover.
         s.db.tx { it.exec("UPDATE users SET status='active', disabledAt=NULL WHERE userId=?", next.userId) }
-        assertEquals(200, client.call(put, "/api/v1/instance/card", body(c1, op.authKey), tok).status.value)
+        assertEquals(200, client.call(put, "/api/v1/instance/card", body(c1, op.authKey, TestKit.acceptance(s, next.identity, next.userId, 1, sha256Hex(c0))), tok).status.value)
     }
 
     /** A handover target with operator recovery on is refused (spec 03 §17.2). */
@@ -104,7 +105,7 @@ class RoutesInstanceTest {
         assertEquals(1L, s.db.read { it.count("SELECT COUNT(*) FROM instance_cards") })
         // With the posture back to private, the same card is a handover.
         s.db.tx { it.exec("UPDATE users SET recovery='private' WHERE userId=?", next.userId) }
-        assertEquals(200, client.call(put, "/api/v1/instance/card", body(c1, op.authKey), tok).status.value)
+        assertEquals(200, client.call(put, "/api/v1/instance/card", body(c1, op.authKey, TestKit.acceptance(s, next.identity, next.userId, 1, sha256Hex(c0))), tok).status.value)
     }
 
     @Test
@@ -125,7 +126,7 @@ class RoutesInstanceTest {
         val r = client.call(put, "/api/v1/instance/card", body(c1, op.authKey), tok)
         assertEquals(409, r.status.value, r.bodyAsText()); assertEquals("handover_target_invalid", r.errorCode())
         s.db.tx { it.exec("DELETE FROM grants WHERE vaultId=?", vid) }
-        assertEquals(200, client.call(put, "/api/v1/instance/card", body(c1, op.authKey), tok).status.value)
+        assertEquals(200, client.call(put, "/api/v1/instance/card", body(c1, op.authKey, TestKit.acceptance(s, next.identity, next.userId, 1, sha256Hex(c0))), tok).status.value)
     }
 
     @Test

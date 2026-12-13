@@ -6,7 +6,7 @@ import { initSodium } from "../crypto/sodium";
 import { SIGN_IN_ANSWER_COST_ENDED, signInAnswerRefusedText } from "../ui/copy";
 import { abandonSignIn, beginSignIn } from "../ui/tabsession";
 import { signIn } from "../vault/onboardflow";
-import { Browser } from "./browser";
+import { Browser, withJourneyRevokeWait } from "./browser";
 import { journeysUnavailable, TestInstance } from "./harness";
 import { HOOK } from "./wait";
 
@@ -90,7 +90,7 @@ describe.skipIf(skip !== null)("journey 17: a sign-in whose answer the browser r
         const r = await signIn({ wire: other.wire, pins: other.pins, origin: other.origin, email: EMAIL, password: PW, deviceName: other.deviceName, session: null, knownIdentityPub: null, installed: flow.installed });
         // The screen's way out of this result (Welcome's SignIn): the session is ended before the line is chosen.
         if (r.kind !== "answer_refused") return { kind: r.kind, line: null, ended: null };
-        const ended = (await abandonSignIn(other.client, flow)) === true;
+        const ended = (await withJourneyRevokeWait(() => abandonSignIn(other.client, flow))) === true; // the journeys' wait, not 5 s
         return { kind: r.kind, reason: r.reason, ended, line: signInAnswerRefusedText(r.reason, ended) };
       });
       return { ...value, sent };

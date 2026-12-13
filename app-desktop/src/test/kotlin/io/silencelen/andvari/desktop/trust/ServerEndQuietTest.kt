@@ -128,18 +128,33 @@ class ServerEndQuietTest {
             val file = "$name-${width}x$height-${mode.storeValue}"
             outDir.mkdirs()
             File(outDir, "$file.png").writeBytes(assertNotNull(surface.makeImageSnapshot().encodeToData(EncodedImageFormat.PNG)).bytes)
-            val lines = nodes(merged = false)
-                .filter { it.boundsInRoot.let { b -> b.width > 0f && b.height > 0f && b.top < height && b.bottom > 0f } }
-                .mapNotNull { n ->
-                    val text = textOf(n) ?: return@mapNotNull null
-                    val results = ArrayList<TextLayoutResult>()
-                    val style = n.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.let { get -> if (get(results)) results.firstOrNull()?.layoutInput?.style else null }
-                    Line(n.boundsInRoot.top.toInt(), text, style?.color, style?.textAlign)
-                }
-                .sortedBy { it.top }
+            val lines = linesNow()
             File(outDir, "$file.lines.tsv").writeText(lines.joinToString("") { "${it.top}\t${it.color}\t${it.align}\t${it.text.replace('\n', ' ')}\n" })
             return Shown(lines, assertNotNull(scheme, "the theme composed"))
         }
+
+        /** Every line of text the window shows now, top to bottom. */
+        private fun linesNow(): List<Line> = nodes(merged = false)
+            .filter { it.boundsInRoot.let { b -> b.width > 0f && b.height > 0f && b.top < height && b.bottom > 0f } }
+            .mapNotNull { n ->
+                val text = textOf(n) ?: return@mapNotNull null
+                val results = ArrayList<TextLayoutResult>()
+                val style = n.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.let { get -> if (get(results)) results.firstOrNull()?.layoutInput?.style else null }
+                Line(n.boundsInRoot.top.toInt(), text, style?.color, style?.textAlign)
+            }
+            .sortedBy { it.top }
+
+        /**
+         * Waits for the screen to settle after a change made outside it (the model's snapshot, a script call, a press).
+         * A change made on this thread reaches the drawing through Compose's global snapshot manager, which hands it on
+         * from the window's thread; under load that thread can have taken the change and not yet told the drawing, and
+         * the frames then draw the page as it was. So, as RestoreTestKit.Drawn.lines does, it first waits until the
+         * window's thread has done all it was given so far; then it draws frames until [ready] holds of the texts on
+         * show, for at most [Settle.SETTLE_MS], and fails with what was drawn if it never does; then a few more frames
+         * while the scene still has work waiting. The shared [Settle.screen] does it, as for the picture tests.
+         */
+        fun settle(what: String, ready: (List<String>) -> Boolean) =
+            Settle.screen(what, ::render, { linesNow().map { it.text } }, { scene.hasInvalidations() }, ready)
 
         /** Lets the window compose and lay out a few frames. */
         private fun render() {
@@ -238,6 +253,7 @@ class ServerEndQuietTest {
             Window(width, height, mode) { TrustApp(m, null, "log") }.use { w ->
                 w.draw("1-list")
                 w.press(ITEM)
+                w.settle("the item open") { ITEM_USERNAME_WORDS in it }
                 assertTrue(ITEM in w.draw("2-item-open").texts(), "the item is open")
 
                 api.script.sessionEndedByServer()
@@ -246,6 +262,7 @@ class ServerEndQuietTest {
                 assertTrue(locked.signedOutByServer)
                 val end = serverEndText(api.snapshot).shown()
                 val at = "${width}x$height ${mode.storeValue}"
+                w.settle("$at: the lock screen with the end's line") { end in it }
                 val lock = w.draw("3-locked-server-ended")
                 expectQuietAndCentred(lock, end, at)
                 expectPressesInOrder(lock, at)
@@ -256,6 +273,7 @@ class ServerEndQuietTest {
                 m.onSnapshot(api.snapshot)
                 assertEquals(AppPhase.LOCKED, api.snapshot.phase)
                 assertNotNull(m.saidOn(api.snapshot), "a wrong master password is answered")
+                w.settle("$at: the wrong password said on the lock screen") { WRONG_PASSWORD_WORDS in it }
                 val wrongShown = w.draw("4-locked-server-ended-wrong-password")
                 expectQuietAndCentred(wrongShown, serverEndText(api.snapshot).shown(), "$at, after a wrong password")
                 expectSaidUnderUnlock(wrongShown, WRONG_PASSWORD_WORDS, "$at, after a wrong password")
@@ -264,6 +282,7 @@ class ServerEndQuietTest {
                 m.run({ unlock(assertNotNull(snapshot.locked), FakeScenes.PASSWORD) })
                 m.onSnapshot(api.snapshot)
                 assertEquals(AppPhase.UNLOCKED, api.snapshot.phase)
+                w.settle("$at: the copy to read, the lock screen gone") { serverEndText(api.snapshot).shown() in it && UNLOCK_WORDS !in it }
                 val copy = w.draw("5-copy-to-read")
                 expectQuietAndStartAligned(copy, serverEndText(api.snapshot).shown(), "$at, the copy to read")
                 // One notice over the copy: the list's own line that the server is no longer used here is not drawn beside it.
@@ -366,6 +385,10 @@ class ServerEndQuietTest {
                     unlockOnScreen(w, if (forced == null) "pw-bad" else FakeScenes.PASSWORD)
                     m.onSnapshot(api.snapshot)
                     assertEquals(AppPhase.LOCKED, api.snapshot.phase, at)
+                    w.settle("$at: the unlock's answer said") { t ->
+                        val said = if (forced == null) WRONG_PASSWORD_WORDS else UiText.forResult(forced, api.retryAfterSeconds())?.shown()
+                        said != null && said in t
+                    }
                     val shown = w.draw("9-locked${if (ended) "-server-ended" else ""}-${forced?.name?.lowercase() ?: "wrong-password"}")
                     if (forced == null) {
                         expectSaidUnderUnlock(shown, WRONG_PASSWORD_WORDS, at)
@@ -434,6 +457,12 @@ class ServerEndQuietTest {
 
         /** The approved words of the lock screen's answer to a wrong master password. */
         const val WRONG_PASSWORD_WORDS = "That master password isn't right."
+
+        /** The open item's user name label: drawn only once an item is open, never on the list. */
+        val ITEM_USERNAME_WORDS = UiText.ph(Placeholder.ITEM_USERNAME).shown()
+
+        /** The lock screen's Unlock press: drawn only on the lock screen. */
+        val UNLOCK_WORDS = UiText.ph(Placeholder.UNLOCK_BUTTON).shown()
 
         /** The window at its smallest (its minimum size) and at a usual size. */
         val SIZES = listOf(480 to 600, 1280 to 800)

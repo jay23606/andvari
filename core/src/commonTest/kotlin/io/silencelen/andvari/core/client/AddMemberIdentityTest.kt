@@ -21,10 +21,7 @@ import io.silencelen.andvari.core.model.AccountStatePut
 import io.silencelen.andvari.core.model.AccountStateResponse
 import io.silencelen.andvari.core.model.CreateVaultRequest
 import io.silencelen.andvari.core.model.TransferRecord
-import io.silencelen.andvari.core.crypto.GrantOutcome
-import io.silencelen.andvari.core.crypto.GrantPin
 import io.silencelen.andvari.core.crypto.LifecycleProof
-import io.silencelen.andvari.core.crypto.SignedGrant
 import io.silencelen.andvari.core.crypto.SharedGrant
 import io.silencelen.andvari.core.model.GrantReissueRequest
 import io.silencelen.andvari.core.model.RegisterRequest
@@ -238,51 +235,6 @@ class AddMemberIdentityTest {
         assertTrue(legacy is ContactPin.AddIdentity.Legacy)
         assertEquals("Carl", legacy.pin.label, "the legacy confirm shows C's VERIFIED label")
         assertTrue(ContactPin.addIdentity(b, "bea@example.com", emptyList()) is ContactPin.AddIdentity.Unpinned)
-    }
-
-    @Test
-    fun `lookup of B's email answered with pinned C's account under B's name is REFUSED`() = runBlocking {
-        val owner = enroll("q00-owner")
-        val bea = enroll("q00-bea")
-        val carl = enroll("q00-carl")
-        val (engine, server, vaultId) = ownerWithCreatedVault(owner)
-        verify(engine, carl, "Carl", emailOf(carl))
-        assertEquals(SyncEngine.MemberPinState.PINNED, engine.memberPinState(carl.userId, carl.reg.identityPub), "the old gate passes")
-        assertTrue(engine.addMemberIdentity(emailOf(bea), carl.userId) is ContactPin.AddIdentity.Mismatch)
-        assertFailsWith<MemberIdentityMismatchException> { engine.addVaultMember(vaultId, carl.userId, "writer", emailOf(bea)) }
-        assertTrue(server.adds.isEmpty())
-    }
-
-    @Test
-    fun `legacy pin - add REFUSED with no override - re-verify with the typed email then match and add works`() = runBlocking {
-        val owner = enroll("q00-owner")
-        val bea = enroll("q00-bea")
-        val carl = enroll("q00-carl")
-        val (engine, server, vaultId) = ownerWithCreatedVault(owner)
-        verify(engine, bea, "Bea", null) // pre-A11 pins: the label was the server's display name at pin time
-        verify(engine, carl, "Carl", null)
-        assertTrue(engine.addMemberIdentity(emailOf(bea), carl.userId) is ContactPin.AddIdentity.Legacy)
-        assertFailsWith<LegacyPinReverifyRequiredException> { engine.addVaultMember(vaultId, carl.userId, "writer", emailOf(bea)) }
-        assertFailsWith<LegacyPinReverifyRequiredException> { engine.addVaultMember(vaultId, bea.userId, "writer", emailOf(bea)) }
-        assertTrue(server.adds.isEmpty())
-        verify(engine, bea, "Bea", emailOf(bea)) // the re-verification records the typed email
-        assertTrue(engine.addMemberIdentity(emailOf(bea), bea.userId) is ContactPin.AddIdentity.Match)
-        engine.addVaultMember(vaultId, bea.userId, "writer", emailOf(bea))
-        assertEquals(listOf(bea.userId), server.adds.map { it.second.userId })
-        assertTrue(engine.addMemberIdentity(emailOf(bea), carl.userId) is ContactPin.AddIdentity.Mismatch, "B's pin now claims the email")
-    }
-
-    @Test
-    fun `genuine B works - unpinned is still refused`() = runBlocking {
-        val owner = enroll("q00-owner")
-        val bea = enroll("q00-bea")
-        val carl = enroll("q00-carl")
-        val (engine, server, vaultId) = ownerWithCreatedVault(owner)
-        assertFailsWith<MemberNotVerifiedException> { engine.addVaultMember(vaultId, bea.userId, "writer", emailOf(bea)) }
-        verify(engine, bea, "Bea", emailOf(bea))
-        verify(engine, carl, "Carl", emailOf(carl))
-        engine.addVaultMember(vaultId, bea.userId, "writer", " " + emailOf(bea).uppercase())
-        assertEquals(listOf(bea.userId), server.adds.map { it.second.userId })
     }
 
     @Test

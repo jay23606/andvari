@@ -37,6 +37,7 @@ internal class StopAnsweredContacts(private val inner: ContactsApi) : ContactsAp
     override suspend fun usePeople(prompt: AccountPrompt.PeopleList, userIds: List<String>) = stopAnswered { inner.usePeople(prompt, userIds) }
     override suspend fun openCompare(contact: ContactRow) = stopAnswered { inner.openCompare(contact) }
     override suspend fun openCompareForNewKey(prompt: AccountPrompt.KeyChanged) = stopAnswered { inner.openCompareForNewKey(prompt) }
+    override suspend fun openCompareForIncoming(prompt: AccountPrompt.IncomingVault) = stopAnswered { inner.openCompareForIncoming(prompt) }
     override suspend fun submitComparison(screen: CompareScreen.Ready, digits: String) = stopAnswered { inner.submitComparison(screen, digits) }
 }
 

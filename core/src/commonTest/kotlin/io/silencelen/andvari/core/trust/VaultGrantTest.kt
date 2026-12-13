@@ -1,5 +1,6 @@
 package io.silencelen.andvari.core.trust
 
+import io.silencelen.andvari.core.crypto.AccountKem
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.crypto.withId01
@@ -36,10 +37,13 @@ class VaultGrantTest {
         vk: ByteArray,
     ) = GrantFields(from, to, toKey, vaultId, id, Ids.T0 + 5, vk)
 
-    private fun sealedFor(party: Party, frame: ByteArray): ByteArray = VaultGrant.seal(crypto, party.box.publicKey, frame)
+    private fun kemOf(party: Party) = AccountKem.fromIdentitySeed(crypto, party.seed)
+
+    private fun sealedFor(party: Party, frame: ByteArray): ByteArray =
+        kemOf(party).let { VaultGrant.seal(crypto, party.box.publicKey, it.publicKey, crypto.sha256(it.publicKey), frame) }
 
     private fun open(sealed: ByteArray, state: VaultState?, me: Party = bob, row: String = Ids.VAULT) =
-        VaultGrant.open(crypto, me.userId, me.box.publicKey, me.box.privateKey, row, sealed, state)
+        kemOf(me).let { VaultGrant.open(crypto, me.userId, me.box.publicKey, me.box.privateKey, it.publicKey, it.privateKey, row, sealed, state) }
 
     private fun verdict(sealed: ByteArray, state: VaultState?, me: Party = bob, row: String = Ids.VAULT): VaultGrantVerdict =
         assertIs<Checked.Refused<VaultGrantVerdict>>(open(sealed, state, me, row)).verdict
@@ -68,9 +72,9 @@ class VaultGrantTest {
 
         // 1. The seal does not open: sealed to someone else, or not a sealed box at all.
         assertEquals(VaultGrantVerdict.UNOPENABLE, verdict(sealedFor(carol, good), state))
-        // Bytes that are no seal, under the known algorithm id 0x01 (spec 01 §6.7): the id passes, the seal does not open.
-        assertEquals(VaultGrantVerdict.UNOPENABLE, verdict(withId01(ByteArray(10)), state))
-        assertEquals(VaultGrantVerdict.UNOPENABLE, verdict(withId01(ByteArray(200)), state))
+        // Bytes under the old algorithm id 0x01 (spec 01 §6.7) are an old-form grant: refused as old_seal before any open.
+        assertEquals(VaultGrantVerdict.OLD_SEAL, verdict(withId01(ByteArray(10)), state))
+        assertEquals(VaultGrantVerdict.OLD_SEAL, verdict(withId01(ByteArray(200)), state))
         // The same bytes without the id start with 0x00, an id this build does not open.
         assertEquals(VaultGrantVerdict.NEEDS_NEWER_ANDVARI, verdict(ByteArray(10), state))
         assertEquals(VaultGrantVerdict.NEEDS_NEWER_ANDVARI, verdict(ByteArray(200), state))
@@ -213,6 +217,6 @@ class VaultGrantTest {
         assertFailsWith<IllegalArgumentException> { VaultGrant.sign(crypto, alice.sign, grant(to = Ids.ALICE, toKey = alice.key, vk = vk)) } // from == to
         assertFailsWith<IllegalArgumentException> { VaultGrant.sign(crypto, alice.sign, grant(vk = ByteArray(31))) }
         assertFailsWith<IllegalArgumentException> { VaultGrant.sign(crypto, alice.sign, grant(id = Bytes.toB64(ByteArray(32)), vk = vk)) }
-        assertFailsWith<IllegalArgumentException> { VaultGrant.seal(crypto, ByteArray(31), ByteArray(120)) }
+        assertFailsWith<IllegalArgumentException> { VaultGrant.seal(crypto, ByteArray(31), kemOf(bob).publicKey, crypto.sha256(kemOf(bob).publicKey), ByteArray(120)) }
     }
 }

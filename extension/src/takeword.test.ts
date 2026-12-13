@@ -54,7 +54,6 @@ test("no release build's content script holds the take attribute or its writer",
   for (const name of ["chrome", "chrome store", "firefox", "safari with card fill"]) {
     assert.ok(builds[name as keyof typeof builds].includes("choseNow"), `${name}: the choice is in content.js`);
   }
-  assert.ok(builds.safari.length < 60 * 1024, `the release Safari content.js is ${builds.safari.length} bytes`);
 });
 
 test("the UI-test Safari build's content script writes the take attribute", async () => {

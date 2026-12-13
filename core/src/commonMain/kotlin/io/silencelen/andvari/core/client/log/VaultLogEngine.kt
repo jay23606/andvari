@@ -97,9 +97,10 @@ sealed class Adoption {
     /**
      * A grant from a current contact passed (a)–(c): the person must accept, once per account, naming the
      * owner ([ownerLabel] only where the owner's key equals a pinned contact key). The vault name is
-     * decrypted only now, as plain text. [addSeq] is the `add` the answer will bind to (FS-R6).
+     * decrypted only now, as plain text. [addSeq] is the `add` the answer will bind to (FS-R6). [compared]: this
+     * device's record of the owner is a current contact with that key whose comparison codes were compared (T12).
      */
-    class AskAccept internal constructor(override val vaultId: String, val owner: String, val ownerLabel: String, val vaultName: String, val addSeq: Long) : Adoption()
+    class AskAccept internal constructor(override val vaultId: String, val owner: String, val ownerLabel: String, val vaultName: String, val addSeq: Long, val compared: Boolean) : Adoption()
 
     /** The `add`'s actor is not a current contact with that key: "Connect with them first". Nothing decrypted. */
     data class ConnectFirst(override val vaultId: String, val serverName: String?) : Adoption()
@@ -136,6 +137,9 @@ enum class AdoptionRefusal(val code: String) {
     KEY_COMMIT_MISMATCH("vk_commit_mismatch"),
     WRAP_UNOPENABLE("wrap_unopenable"),
     GRANT_REFUSED("grant_refused"),
+
+    /** The grant row holds the older X25519-only form (id 0x01): kept as found and never opened. */
+    OLD_SEAL("old_seal"),
     RECORD_GENESIS_MISMATCH("record_genesis_mismatch"),
     RECORD_AHEAD("record_ahead"),
     RECORD_FORK("record_fork"),
@@ -505,6 +509,13 @@ enum class FoundKind {
      * read that finds it keeps a [MADE_AFTER_ALL] finding.
      */
     CONTACT_CHANGED,
+
+    /**
+     * An addition held to be sent again was not sent: its grant is in the older form (or its record was written before
+     * grants were sealed to the member's ML-KEM key), which no member opens. [HeldFinding.final] as for [CONTACT_CHANGED]:
+     * known not stored, so not made; otherwise an earlier send may have reached the server.
+     */
+    OLD_FORM,
 
     /**
      * A change sent again was refused for good ([HeldFinding.code]), where it was known not stored. A refusal about the

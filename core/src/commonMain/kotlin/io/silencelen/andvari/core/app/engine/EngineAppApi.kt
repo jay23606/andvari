@@ -718,8 +718,10 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      * [knownAfterItsEnd]): its signed changes waiting are then not counted, as they stay. Every end drops the moves kept to finish (each counted as one) and the unfinished
      * "Move everything" runs (each counted as one: its record holds what was copied, not what is left to copy), so they are
      * counted whatever [byIdToo] says. A part that cannot be read now makes the whole "cannot tell", never a smaller number.
+     * [heldStoreGoes]: false where the end leaves the account's held store as it is ("Keep me signed in" turned off): the
+     * changes parked in it that the open vault does not show stay, so they are not counted.
      */
-    internal fun unsentForForgetting(origin: String, userId: String, byIdToo: Boolean = true): Int? {
+    internal fun unsentForForgetting(origin: String, userId: String, byIdToo: Boolean = true, heldStoreGoes: Boolean = true): Int? {
         // A copy a followed move could not rename, held at a former address and deleted with this end, may still hold
         // changes the server does not have: what it holds cannot be told apart from what the move carried.
         if (leftBehindAt(origin, userId)) return null
@@ -732,10 +734,17 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
                 // Kept records of the account that lie at rest unread beside it (they could not be carried into it)
                 // cannot be counted without them: cannot tell.
                 if (!v.keptAtRest && stores.unreadAtRest(origin, userId)) return null
-                val queued = runCatching { unsentOf(joined(v.queued(), beside)!!) }.getOrNull() ?: return null
+                // With the changes parked in the held store that the opening's cache does not show (a vault kept in place,
+                // taken away; or the whole store, still kept beside a copy at rest or in memory): an end that removes the
+                // store removes them too. A store that cannot be read makes it "cannot tell".
+                val queued = runCatching {
+                    unsentOf(joined(v.queued(), beside)!!, if (heldStoreGoes) v.parkedOutOfSight() else emptyList())
+                }.getOrNull() ?: return null
                 queued + (v.content.keptSavesWaiting() ?: return null) + (v.content.movesWaiting() ?: return null)
             }
-            (origin to userId) !in held() -> 0
+            // No copy and no kept records: only the held copies a rule's removal kept apart ([EngineHeldStore]) may hold
+            // changes, each parked one counted as the holding area's are (read without the keys).
+            (origin to userId) !in held() -> EngineHeldStore.counts(this, origin, userId).second
             else -> return null
         }
         val moving = EngineSharedVaults.unfinishedMovesCounted(engine.state, origin, userId) ?: return null
@@ -906,7 +915,7 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      * every own act. Each end takes what its server's end takes ([dropHeld]: there and at its former addresses), with its
      * reason; an end an earlier build recorded without one is settled as a sign-out, as those builds settled every end.
      */
-    private fun settleOwnEnds() {
+    private fun settleOwnEnds(atStart: Boolean = false) {
         val kept = keeper.session
         val heldNow = held()
         for (e in keeper.ownEnds()) {
@@ -929,7 +938,9 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
             // of it): the same id kept at another server is that server's, and the end at [o] still takes what [o] held.
             val keptThere = kept != null && kept.userId == u && heldAtOriginOnly(o, kept.origin)
             // A record of an end is not the person's answer: a stopped copy stays ([deleteCopyAtRest]).
-            if (!keptThere && heldNow.any { it.second == u && heldAtOriginOnly(o, it.first) }) dropHeld(o, u, CopyRoad.Other(why, caught))
+            // A sign-out cut part-way may have let go of the held list already: what it left is taken all the same.
+            val underWay = atStart && e.why == io.silencelen.andvari.core.client.session.SessionKeeper.OWN_END_SIGNING_OUT
+            if (!keptThere && (underWay || heldNow.any { it.second == u && heldAtOriginOnly(o, it.first) })) dropHeld(o, u, CopyRoad.Other(why, caught))
             // The account's own end settles "the deletion's outcome is not known yet" too (design point 4).
             accountSettingsPart.setDeletionOutcomeUnknown(o, u, false)
             keeper.ownEndSettled(o, u)
@@ -1124,8 +1135,12 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
             noteHeld(origin, userId)
             return false
         }
-        // The person's own end takes the copy, and with it any wipe still owed for it.
-        if (why != CopyDeletion.POLICY_FORBIDS_OFFLINE_COPY) policyWipe.forget(origin, userId)
+        // The person's own end takes the copy, and with it any wipe still owed for it, and the held copies a rule's removal
+        // kept apart from the copy ([EngineHeldStore]): a policy's removal never takes them.
+        if (why != CopyDeletion.POLICY_FORBIDS_OFFLINE_COPY) {
+            policyWipe.forget(origin, userId)
+            EngineHeldStore.delete(this, origin, userId)
+        }
         // What was kept of the copy's stop goes with the copy, and so does a failed opening of it.
         forgetStopOf(origin, userId)
         forgetFailedOpeningOf(origin, userId)
@@ -1198,8 +1213,23 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      * cache file is gone. [counted]: the moves and departures that were there when the wipe was put aside to wait at a
      * start; only those go. Null: all of them go.
      */
-    internal fun dropCountedCopyLocked(origin: String, userId: String, counted: CountedRecords? = null): Boolean =
-        dropDataLocked(origin, userId, CopyRoad.Other(CopyDeletion.POLICY_FORBIDS_OFFLINE_COPY), memoryToo = false, counted = counted)
+    internal fun dropCountedCopyLocked(origin: String, userId: String, counted: CountedRecords? = null): Boolean {
+        // The held copies go to the held store first, as at the run's own count (a count kept by an earlier build did
+        // not carry them); a store that cannot be written keeps the copy and its mark, for the next start.
+        val files = engine.cacheFiles
+        if (files != null && copyStopRead(origin, userId) == false) {
+            val copy = runCatching { files.open(EngineVault.cacheName(this, origin, userId), userId) }.getOrNull()
+            if (copy != null) {
+                val carried = try {
+                    EngineHeldStore.carry(this, origin, userId, copy)
+                } finally {
+                    runCatching { copy.close() }
+                }
+                if (!carried) return false
+            }
+        }
+        return dropDataLocked(origin, userId, CopyRoad.Other(CopyDeletion.POLICY_FORBIDS_OFFLINE_COPY), memoryToo = false, counted = counted)
+    }
 
     /** A record of saves kept to be finished is there for the account (on disk or in memory), found without opening it. */
     internal fun mayHoldKeptRecords(origin: String, userId: String): Boolean = stores.mayHoldKeptSaves(origin, userId)
@@ -1816,6 +1846,7 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         // Every road that records a policy owes the wipe a forbidding one calls for (EnginePolicyWipe). The re-key's read
         // records on a worker thread: the marks are written there at once, under their own lock, so a process that ends
         // after the record keeps them; only the start of the run hops to the app's main thread.
+        policies.beforeRecord = { origin, forbids, lastJump, couldHoldCopy -> policyWipe.beforeRecord(origin, forbids, lastJump, couldHoldCopy) }
         policies.onRecorded = { origin, kept, couldHoldCopy -> policyWipe.recorded(origin, kept, couldHoldCopy) }
         // A rule against copies is acted on only where the server's card verifies in this run; one read while it does not
         // is read again once it does (EnginePolicyWipe.cardVerified).
@@ -1865,7 +1896,9 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         // What an end the person made left behind (a stop before its data was deleted) goes; nothing else does.
         // A wipe of the person's own act that waited behind a policy's run when the app stopped is made now.
         ownWipesAtStart()
-        settleOwnEnds()
+        // A sign-out a stop cut part-way is finished: its session ends here, and the settling below takes what it left.
+        keeper.signOutUnderWayAtStart()?.let { logout -> scope.launch { runCatching { logout() } } }
+        settleOwnEnds(atStart = true)
         settleForgettings()
         // A deletion the server confirmed and a stop cut part-way is finished by its own steps.
         accountSettingsPart.settleDeletions()
@@ -2711,11 +2744,12 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
     /**
      * What an opening's cache holds that the server does not have, as one count: the item changes waiting to be sent,
      * those the server refused that wait for a decision, and the changes parked with a vault kept in the holding area
-     * (each change counts; a held vault with none adds nothing). A sign-out of this device loses all of them.
+     * (each change counts; a held vault with none adds nothing), with [also] beside them. A sign-out of this device loses
+     * all of them.
      */
-    private fun unsentOf(q: QueuedCarry): Int =
+    private fun unsentOf(q: QueuedCarry, also: List<io.silencelen.andvari.core.model.Mutation> = emptyList()): Int =
         // Each change parked with a held vault counts, not the held vault: a held vault with none adds nothing.
-        (q.pending + q.staged + q.held.flatMap { it.parked }).distinctBy { it.mutationId }.size
+        (q.pending + q.staged + q.held.flatMap { it.parked } + also).distinctBy { it.mutationId }.size
 
     /** The check last handed out: the same object while what it says holds, so a confirmation of it stays valid. */
     private var checkShown: io.silencelen.andvari.core.app.SignOutCheck? = null
@@ -2747,13 +2781,50 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         val unopenable = unopenableCopyOf(kept.origin, kept.userId, v)
         // Locked, no keys are held: only the unlock can try the opening again.
         val unlockTries = unopenable && keeper.established == null
+        // The held copies the sign-out removes with the copy: counted too, so it asks first.
+        val heldLost = heldCopiesLost(kept.origin, kept.userId, v)
         val shown = checkShown
         if (shown != null && shown.origin == kept.origin && shown.userId == kept.userId && shown.unsentChanges == count && shown.canSendFirst == canSend &&
-            shown.restoredStop == restored && shown.unopenableCopy == unopenable && shown.unlockTriesAgain == unlockTries
+            shown.restoredStop == restored && shown.unopenableCopy == unopenable && shown.unlockTriesAgain == unlockTries && shown.heldCopies == heldLost
         ) {
             return shown
         }
-        return io.silencelen.andvari.core.app.SignOutCheck(count, canSend, kept.origin, kept.userId, restored, unopenable, unlockTries).also { checkShown = it }
+        return io.silencelen.andvari.core.app.SignOutCheck(count, canSend, kept.origin, kept.userId, restored, unopenable, unlockTries, heldLost).also { checkShown = it }
+    }
+
+    /**
+     * The held copies (vaults the account no longer has, kept on this device) an own end of [userId] at [origin] removes:
+     * those in the holding area of the vault [open] over the account and the vaults it keeps in place taken away, and those
+     * in the account's held store ([EngineHeldStore]), each vault once. With no vault open, a copy at rest is not opened to
+     * count them: null (cannot tell) where one may be there. Null where a part cannot be read.
+     */
+    internal fun heldCopiesLost(origin: String, userId: String, open: EngineVault?): Int? {
+        val ids = HashSet<String>()
+        try {
+            if (open != null) {
+                val c = open.copyForRun()
+                c.heldVaults().mapTo(ids) { it.vault.vaultId }
+                ids += EngineHeldStore.takenAway(c)
+            } else if ((origin to userId) in held() && engine.cacheFiles != null) {
+                return null
+            }
+            EngineHeldStore.using(this, origin, userId, make = false) { s -> s.heldVaults().mapTo(ids) { it.vault.vaultId } }
+            // A vault live again whose held record keeps only changes of items the server deleted is not kept under
+            // "Recently removed" (its changes are counted among the changes).
+            open?.copyForRun()?.let { c -> ids.removeAll { id -> io.silencelen.andvari.core.client.items.ItemStore.parkedOnlyIn(c, id) } }
+        } catch (e: Exception) {
+            return null
+        }
+        return ids.size
+    }
+
+    /** What the account's deletion removes from this device, counted now: its changes not sent and its held copies. */
+    internal fun endCounts(): Pair<Int?, Int?> {
+        val kept = keeper.session ?: return null to null
+        val v = vault?.takeIf { !it.closed && it.origin == kept.origin && it.userId == kept.userId }
+        val unread = unreadBesideMemory(kept.origin, kept.userId, v)
+        val unsent = if (unread) null else unsentForForgetting(kept.origin, kept.userId, byIdToo = false)
+        return unsent to heldCopiesLost(kept.origin, kept.userId, v)
     }
 
     /** For the sign-out's check: [failedOpening] holds the kept account, its copy is held here, and no vault [open] is over it. */
@@ -3074,6 +3145,10 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         if (policyWipe.lock.held) {
             policyWipe.lock.idle()
             if (!signOutPossible()) return PlainResult.STALE
+            // What the run, or a write while it ran, changed is counted again now that the lock is free, with nothing
+            // between this count and the removal below that lets another run in: a count that changed asks again.
+            val now = signOutCheck() ?: return PlainResult.STALE
+            if (now.needsConfirmation && now !== answered) return PlainResult.UNSENT_NOT_CONFIRMED
         }
         val kept = keeper.session ?: return PlainResult.STALE
         val road = answered?.takeIf { it === checkShown }?.let { CopyRoad.StopEnd.afterSignOutQuestion(it) } ?: CopyRoad.Other(CopyDeletion.SIGNED_OUT)
@@ -3098,6 +3173,8 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
             return PlainResult.UNSENT_NOT_CONFIRMED
         }
         checkShown = null
+        // Kept durably before the first deletion: a stop part-way leaves the sign-out found, and the next start finishes it.
+        keeper.signOutUnderWay()
         // The sign-out completes whatever the vault's close threw; that throw is thrown on at its end.
         var fault: Throwable? = null
         afterClose({ fault }) {
@@ -4219,7 +4296,7 @@ class EngineDesktopAppApi(engine: AppEngine) : EngineAppApi(engine), io.silencel
         } ?: return null
         // Whether it is asked locked, and what goes with the copy as the sign-out counts it.
         val locked = phase == AppPhase.LOCKED
-        val count = unsentForForgetting(origin, userId, byIdToo = false)
+        val count = unsentForForgetting(origin, userId, byIdToo = false, heldStoreGoes = false)
         keepOffShown?.takeIf { it.origin == origin && it.userId == userId && it.locked == locked && it.unsentChanges == count }?.let { return it }
         return io.silencelen.andvari.core.app.KeepOffCheck(origin, userId, locked, count).also { keepOffShown = it }
     }

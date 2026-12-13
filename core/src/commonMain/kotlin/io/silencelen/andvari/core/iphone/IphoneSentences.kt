@@ -293,6 +293,17 @@ internal object IphoneApproved {
     /** {0} the sender's name as the server reports it. */
     const val INCOMING_CONFIRM_FIRST = "{0} wants to share a vault with you. Confirm them on this device first."
 
+    /** {0} the sender's name as the server reports it. A contact whose keys can't be confirmed any more; no confirm button. */
+    const val INCOMING_LINK_AGAIN = "{0} wants to share a vault with you. Connect with them again first: andvari can't confirm their keys any more. Then you can accept it."
+
+    /** The same where the server names no sender. */
+    const val INCOMING_LINK_AGAIN_UNNAMED =
+        "Someone wants to share a vault with you, but andvari can't confirm their keys any more. Connect again with the person who shared it, then you can accept it."
+
+    /** Under a vault shared by a contact who must be connected again: the contact's detail with no name. */
+    const val LINK_AGAIN_DETAIL_NO_NAME =
+        "andvari can't confirm this person's keys any more. Until you connect again with a new connect link, andvari shares nothing new with them and accepts nothing from them as theirs. Vaults you already share with them stay as they are."
+
     /** Stands in for the vault's name, which nothing decrypted. */
     const val VAULT_KEY_MISSING_TITLE = "A shared vault andvari can't open"
 
@@ -351,6 +362,8 @@ enum class IphonePlaceholder(val gloss: String, val words: String? = null) {
         "your accept is saved: the vault opens here once this device has read its history",
         words = "You accepted. The vault opens here once it has synced. You don't need to do anything.",
     ),
+    // ---- under an offered vault whose sender's codes were not compared on this account (the short form of the line) ----
+    INCOMING_UNCOMPARED("codes not compared: compare them before you accept", words = "codes not compared: compare them before you accept"),
     REFUSAL("result without wording", words = "andvari couldn't do that."),
     WORKING("working", words = "Working…"),
 
@@ -574,7 +587,7 @@ enum class IphonePlaceholder(val gloss: String, val words: String? = null) {
     HELD_REMOVE_CONFIRM("remove this device's copy? the server is not told", words = "Remove this vault's copy from this device? Nothing is sent to the server."),
     HELD_REMOVE_CONFIRM_WAITING_ONE("remove this device's copy? one change made on this device has not reached the server and is lost with the copy; nothing is sent to the server", words = "Remove this vault's copy from this device? 1 change you made in it hasn't synced yet. If you continue, it's lost with the copy. Nothing is sent to the server."),
     HELD_REMOVE_CONFIRM_WAITING("remove this device's copy? this many changes made on this device have not reached the server and are lost with the copy; nothing is sent to the server (count)", words = "Remove this vault's copy from this device? {0} changes you made in it haven't synced yet. If you continue, they're lost with the copy. Nothing is sent to the server."),
-    RECENTLY_REMOVED("recently removed", words = "No longer shared with you"),
+    RECENTLY_REMOVED("recently removed", words = "Recently removed"),
     COPYING("copying items", words = "Copying {0} of {1}…"),
     HELD_ITEM_COUNT("items", words = "Items: {0}"),
     HELD_COPY_TO_PERSONAL("copy its items to your personal vault", words = "Copy its items to your personal vault"),
@@ -699,6 +712,7 @@ enum class IphonePlaceholder(val gloss: String, val words: String? = null) {
     DEVICE_LINK_DIGITS_DIFFERED("the digits typed here were not the ones the new device showed", words = "The digits typed here weren't the ones the new device showed."),
     DEVICE_LINK_EXPIRED("the link ran out of time; nothing was linked", words = "The link ran out of time, and nothing was linked. To add the device, start again."),
     DEVICE_LINK_DID_NOT_CHECK_OUT("the new device's answers did not check out, so the link was stopped; nothing was linked", words = "The new device's answer didn't check out, so andvari stopped the link. Nothing was linked."),
+    DEVICE_LINK_CLAIM_BEFORE_UPDATE("the request was made before an update; nothing was linked", words = "Nothing was linked: the new device's request was made before an update to andvari, so it can't be used. Make sure the new device has the latest andvari, then start a new link from this device."),
     DONE("done", words = "Done"),
     DEVICE_LINK_CLAIMED("a new device picked up the link (name, platform)", words = "A new device opened the link: {0} ({1})."),
     DEVICE_LINK_TIME_LEFT_ONE("one second left", words = "1 second left"),
@@ -1139,6 +1153,8 @@ internal object IphoneOutcomeWords {
         LinkDeviceEnd.ALREADY_CLAIMED -> IphoneText.Plain("Another device used this link first, so nothing was linked here. Start again on your other device.")
         LinkDeviceEnd.DID_NOT_CHECK_OUT -> IphoneText.Plain("Something in the link didn't pass andvari's checks, so nothing was linked, and this device signed out. Start again on your other device.")
         LinkDeviceEnd.NO_ANSWER -> IphoneText.Plain("The server didn't answer, so nothing was linked. Start a new link on your other device.")
+        LinkDeviceEnd.OLD_SEAL -> IphoneText.Plain("Nothing was linked: your other device has an older version of andvari. Update andvari there, then start again on your other device.")
+        LinkDeviceEnd.NEEDS_NEWER_ANDVARI -> IphoneText.Plain("Nothing was linked: your other device has a different version of andvari. Update andvari on both devices, then link again.")
         LinkDeviceEnd.CANCELLED,
         LinkDeviceEnd.WRONG_SERVER,
         LinkDeviceEnd.SERVER_KEYS_NOT_KNOWN_HERE,
@@ -1164,10 +1180,13 @@ internal object IphoneOutcomeWords {
         VaultLogState.NOT_CHECKED_YET -> IphoneText.Plain("andvari is still checking this shared vault, so it isn't open here yet.")
         VaultLogState.CONNECT_FIRST -> IphoneText.Plain("Someone wants to share a vault with you. Connect with them first.")
         VaultLogState.CONFIRM_FIRST -> IphoneText.Plain("Someone wants to share a vault with you. Confirm them on this device first.")
+        VaultLogState.LINK_AGAIN -> IphoneText.Plain(IphoneApproved.INCOMING_LINK_AGAIN_UNNAMED)
+        VaultLogState.NEEDS_NEWER -> IphoneText.Plain("Someone wants to share a vault with you, but they use something this version of andvari can't check yet, so it can't accept the vault. Update andvari.")
         VaultLogState.FAILED,
         VaultLogState.WITHHELD,
         VaultLogState.PURGED,
         VaultLogState.KEY_REFUSED,
+        VaultLogState.OLD_SEAL,
         -> s.sentence?.let { IphoneText.of(it) } ?: IphoneText.ph(IphonePlaceholder.REFUSAL)
     }
 
@@ -1282,6 +1301,8 @@ internal object IphoneOutcomeWords {
         VaultActionResult.OFFER_EXPIRED to "This offer has ended.",
         VaultActionResult.NOT_CONNECTED to "The server has no connection between you and this person. Connect with them again first.",
         VaultActionResult.NOT_A_CONTACT_HERE to "You can only add someone you've confirmed on this device. Confirm them in People first.",
+        VaultActionResult.LINK_AGAIN to io.silencelen.andvari.core.client.link.ContactWords.PICK_LINK_AGAIN,
+        VaultActionResult.NEEDS_NEWER to io.silencelen.andvari.core.client.link.ContactWords.PICK_NEEDS_NEWER,
         VaultActionResult.MEMBER_LIMIT to "They're already in 500 shared vaults, the most anyone can be in.",
     )
 
@@ -1436,6 +1457,8 @@ internal object IphoneOutcomeWords {
         VaultActionResult.OFFER_EXPIRED to "the offer has expired",
         VaultActionResult.NOT_CONNECTED to "the server does not know you two as connected",
         VaultActionResult.NOT_A_CONTACT_HERE to "this person is not confirmed on this device",
+        VaultActionResult.LINK_AGAIN to "connect with this person again first: their keys can't be confirmed any more",
+        VaultActionResult.NEEDS_NEWER to "update andvari first: this version can't check this person yet",
         VaultActionResult.MEMBER_LIMIT to "this person is in as many shared vaults as an account can be",
     )
 }

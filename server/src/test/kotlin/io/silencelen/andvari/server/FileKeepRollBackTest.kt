@@ -181,7 +181,13 @@ class FileKeepRollBackTest {
         raw(fresh).use { c ->
             c.createStatement().use { st -> for (ddl in versionBefore) st.executeUpdate(ddl) }
             assertEquals(emptyList(), BaselineCatchUp.differences(c, versionBefore))
-            assertEquals(listOf("table item_version_files is missing", "table attachment_released is missing"), BaselineCatchUp.differences(c))
+            assertEquals(
+                listOf(
+                    "table item_version_files is missing", "table item_version_sizes is missing", "table vault_log_cuts is missing", "table attachment_released is missing", "table item_purges is missing",
+                    "table instance_card_accepts is missing", "table device_link_kems is missing", "index idx_item_version_sizes_vault is missing", "index idx_item_purges_vault_rev is missing",
+                ),
+                BaselineCatchUp.differences(c),
+            )
         }
 
         val dir = TestKit.tempDir()

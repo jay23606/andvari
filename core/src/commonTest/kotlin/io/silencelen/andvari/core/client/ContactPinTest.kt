@@ -94,10 +94,13 @@ class ContactPinTest {
         val (vReg, victim) = Account.enroll("inv", "v@example.com", "v", "pw pw pw pw", kdf, rk.publicKey, Escrow.fingerprint(crypto, rk.publicKey), "d", crypto)
         val (_, owner) = Account.enroll("inv", "o@example.com", "o", "pw pw pw pw", kdf, rk.publicKey, Escrow.fingerprint(crypto, rk.publicKey), "d", crypto)
         val shared = owner.buildCreateSharedVault("Household")
+        // The member's row carries its own UVK self-wrap of the vault's key (the owner's wrap opened under the owner's UVK).
+        val vk = io.silencelen.andvari.core.crypto.Envelope.openB64(crypto, owner.uvkCopyForPlatformWrap(), shared.request.wrappedVk, io.silencelen.andvari.core.crypto.Ad.vk(shared.vaultId, owner.userId))
+        val selfWrap = io.silencelen.andvari.core.crypto.Envelope.sealB64(crypto, victim.uvkCopyForPlatformWrap(), vk, io.silencelen.andvari.core.crypto.Ad.vk(shared.vaultId, vReg.userId))
         val feed = SyncResponse(
             9, true,
             listOf(WireVault(shared.vaultId, "shared", 3, shared.request.metaBlob, 0)),
-            listOf(WireGrant(shared.vaultId, vReg.userId, "writer", "", 3, owner.wrapVkForMember(victim.identityPub, shared.vaultId))),
+            listOf(WireGrant(shared.vaultId, vReg.userId, "writer", selfWrap, 3, null)),
             emptyList(), emptyList(),
         )
         val json = Json { encodeDefaults = true }
@@ -122,7 +125,7 @@ class ContactPinTest {
         // device, the A9 personal-vault designation: never a contact.
         for (w in stateWrites) assertTrue(victim.openAccountState(w).contacts.isEmpty(), "nothing pinned: no human verified anyone")
         val last = victim.openAccountState(stateWrites.last())
-        assertEquals(setOf(shared.vaultId), last.memberReceived.keys, "the member provenance is recorded")
+        assertEquals(emptySet<String>(), last.memberReceived.keys, "no member provenance is recorded from a fresh row")
         assertEquals(victim.personalVaultId, last.personal?.vaultId, "and the registering device's designation")
     }
 }

@@ -61,18 +61,21 @@ fun TrustApp(model: TrustModel?, cryptoUnavailable: String?, diagnosticLogPath: 
         // Data an earlier version left that could not be removed blocks
         // nothing. This version never opens it; core tries again at every start; the person is told once, here.
         Column(Modifier.fillMaxSize()) {
-            // Above whatever is on show, in every phase, until the person dismisses it.
-            KitWipedBar(model, s)
-            KitWipedWayOut(model, s)
-            NewAccountRememberedBar(model, s)
-            PolicyWipeBar(model, s)
-            QuitQuestion(model)
-            KeepUnknownQuestion(model)
-            NoKeyStoreQuestion(model)
-            KeepOffQuestion(model, s)
-            KeptUnopenableNotice(model, s)
-            if (old != null && old.tellNow) OldDataNotice(model, old)
-            OldQueueKeptNotice(model)
+            // Above whatever is on show, in every phase, until the person dismisses it: in at most half the window, which
+            // scrolls, so no notice's Dismiss can be pushed off a short window.
+            NoticeStack {
+                KitWipedBar(model, s)
+                KitWipedWayOut(model, s)
+                NewAccountRememberedBar(model, s)
+                PolicyWipeBar(model, s)
+                QuitQuestion(model)
+                KeepUnknownQuestion(model)
+                NoKeyStoreQuestion(model)
+                KeepOffQuestion(model, s)
+                KeptUnopenableNotice(model, s)
+                if (old != null && old.tellNow) OldDataNotice(model, old)
+                OldQueueKeptNotice(model)
+            }
             Box(Modifier.weight(1f).escapeGoesBack(model, s)) {
                 when (s.phase) {
                     AppPhase.STARTING -> Centered {

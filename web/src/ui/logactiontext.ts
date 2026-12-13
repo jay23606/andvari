@@ -1,6 +1,7 @@
 import { ChangeNotStoredError, type LogActionError } from "../vault/store";
 import {
   MOVE_WAITING_REFUSED,
+  PICK_LINK_AGAIN,
   LOG_APPEND_UNCONFIRMED,
   LOG_APPEND_UNREAD,
   LOG_CLOCK_AHEAD,
@@ -11,6 +12,7 @@ import {
   LOG_LEAVE_FROZEN_TAKEN,
   LOG_LEAVE_FROZEN_UNKNOWN,
   LOG_NOT_COMPARED,
+  LOG_NEEDS_NEWER_CONTACT,
   LOG_NOT_CURRENT_CONTACT,
   LOG_NOT_MADE,
   LOG_NOT_SENT,
@@ -76,6 +78,8 @@ export function logActionText(e: LogActionError | ChangeNotStoredError): string 
       return LOG_NOT_TAKEN.replace("{0}", o.code);
     case "not_allowed":
       if (o.reason === "not_a_current_contact") return LOG_NOT_CURRENT_CONTACT;
+      if (o.reason === "link_again") return PICK_LINK_AGAIN;
+      if (o.reason === "needs_newer") return LOG_NEEDS_NEWER_CONTACT;
       if (o.reason === "not_compared") return LOG_NOT_COMPARED;
       if (o.reason === "move_delete_waiting") return MOVE_WAITING_REFUSED;
       if (o.reason === "append_pending") return LOG_APPEND_UNCONFIRMED;

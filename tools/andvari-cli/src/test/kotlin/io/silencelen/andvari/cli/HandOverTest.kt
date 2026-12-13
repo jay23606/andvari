@@ -28,10 +28,11 @@ class HandOverTest {
             }
             val (bobId, bobKey) = ownKey(bob)
             val (_, carolKey) = ownKey(carol)
+            val bobAccept = w.run(bob, "account", "operator-accept").ok().trim()
             assertTrue(w.run(bob, "account", "signing-key").ok().contains("not from the server"))
             fun operatorOnCard() = Regex("operator:\\s+(\\S+)").find(w.run(w.op, "card", "show").ok())!!.groupValues[1]
             val opId = operatorOnCard()
-            fun handOver(vararg extra: String, key: String = bobKey) = w.run(w.op, "operator", "hand-over", "--to-user", bobId, "--to-key", key, *extra)
+            fun handOver(vararg extra: String, key: String = bobKey) = w.run(w.op, "operator", "hand-over", "--to-user", bobId, "--to-key", key, "--accept", bobAccept, *extra)
 
             // Not a user id: refused before anything.
             assertEquals(2, w.run(w.op, "operator", "hand-over", "--to-user", "bob@example.org", "--to-key", bobKey).code)
@@ -43,10 +44,13 @@ class HandOverTest {
             assertEquals(1, handOver("--confirm", "yes").code)
             assertEquals(opId, operatorOnCard())
 
-            // Carol's key under Bob's id: the server refuses the card, and nothing changes.
+            // Carol's key under Bob's id: Bob's acceptance does not name that card, so this device refuses it before
+            // anything is signed or sent; no card reaches the server, and nothing changes.
+            val mark = s.record.mark()
             val wrongKey = handOver("--confirm", "HAND OVER ${bobId.take(8)}", key = carolKey)
-            assertEquals(1, wrongKey.code, wrongKey.out + wrongKey.err)
-            assertTrue(wrongKey.err.contains("bad_card"), wrongKey.err)
+            assertEquals(2, wrongKey.code, wrongKey.out + wrongKey.err)
+            assertTrue(wrongKey.err.contains(CardChanges.ACCEPT_DOES_NOT_FIT), wrongKey.err)
+            assertTrue(s.record.latest().none { it.seq >= mark && it.method == "PUT" && it.path.contains("/instance/") }, s.record.text(since = mark))
             assertEquals(opId, operatorOnCard())
 
             // Bob's own id and key: card 1 names him.

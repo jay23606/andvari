@@ -5530,6 +5530,32 @@
       }
     },
     {
+      "name": "answer-frame-without-its-key",
+      "why": "The envelope opens to bob's signed answer frame with no ML-KEM key after it: the plaintext starts with the frame magic but is shorter than 103 + 1,184 bytes, too short to hold a frame and a key, so bad_frame (the magic is judged first: a short plaintext without it is unknown_format).",
+      "me": "alice",
+      "now": 1763164980000,
+      "records": {
+        "8ElBe64m-Cn8baJhQoLwPg": {
+          "secretB64": "voLGY0Nus7ykfAHL0TVhhQZlA7gtyzqch2uwGX0JETA",
+          "nonceAB64": "z4HiZgP6kKBNJwj32TTBQVV71vraQTwa1XChAC5XxJA",
+          "kind": "connect",
+          "offerHash": "cb9a928c927114f038e403dda9e1d545de2158fdd37f09852cf9fab445915332",
+          "expiresAt": 1763165700000,
+          "shares": []
+        }
+      },
+      "served": {
+        "linkId": "8ElBe64m-Cn8baJhQoLwPg",
+        "answer": "AQFqaAwPj9r-xBF5Y_zwc1dYQQXyFsdT1LhoP7iIhRqYDReqhViVOG8GQSr5oEYfp6AIGceKCDkK6q6nWFcE33KUy8ul3N-MyRBwr7zqzQoYWpVFyiJqq2VRCDnuKm4Rj32HFLUgg3zL0gVVHNU8AcOzJtxbKZo-CbaPVVMKr1evg7N_dZT0BKaUaMr2y8icVh2o-EtNK5E9b0j9tSTyp9rza-x_WXD2haTolN-ktd7sAuj2CTCpgLEJl2aDpoLAhcg4uwGrRivfx0lCmHyHAJempvR-Tevqfkhs7lQmw35_h8gL6mRhf1L-tTlEV65705SHFtmfqVn6p5zPB0oQfpNg2zgA30HoK4NRjGf5R5JYahzNtn_dbpIavTRvUYEELOMwkZZhcwZ_QNbGBW8-te-VXASrbhMyslmL5JnK-kRBjHqa4SrvumaqE_trKCPNQcuhbHD21YvYym-NLAh5ap_uZlXFFTgge307pVwvlD2EnJ96vKRy-S3CNmpt2P7-AOm08uLRF8W_VWUxjM1NnHBSivMSSKGM1XsljxdPK0fFBQxaEFFVCATYliImO_bGs7YRRgsRbyrbGu-yMYswo6DzMuovDbxKJIedefijT0Th5HggzoUoNf9J-Fvns2HUWHwABLpNdf2FPGIFlfg-MSagdQJi8lj-0l5pPiGf-0SRpLV84EJMGtv8FykvpeVPGx9hfWasIcxAEzlcOQDCywfE4c3NkRd-tQa6KwK4xnAmN3Aqy7_mG_9iXJm_DYlaL3AZPrk68d9N9hylv9POXfdvbESfNhOdr8hr1-E0WStZ6GODLXX6BByf3crweRzee_aHdMm_Qdq6dXXiWGGvt_r0qBqebT9KIhyXgM8MH2gHYcYoV6BCUK-y7KxjfYj_eNMSplTUhLpeoeu82jZW9FwmtwdL5P3Vd8eawUxM-RQUiAIW68Xk2wuket8m9JNgq3mLQ5s7ZLVukdbb2Nfpt5vWxKL8dm5xzF8aPYQw2yGyXcqtMdNP4v_wQBniwEEZ",
+        "answererUserId": "22222222-2222-4222-8222-222222222222",
+        "answeredAt": 1763164920000
+      },
+      "contacts": {},
+      "expect": {
+        "verdict": "bad_frame"
+      }
+    },
+    {
       "name": "answer-signed-by-another-key",
       "why": "The answer names bob and his key, but eve signed it: the signer must map to the answer's own fromKey.",
       "me": "alice",

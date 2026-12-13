@@ -1,12 +1,15 @@
 import { ApiError, TrafficStoppedError } from "../api/client";
 import { isNilUserId } from "../api/wireids";
 import type { KeyValue } from "../api/devicesecret";
-import { type LogAppendRequest, type LogAppendResponse, type LogDeleted, type LogPage, readLogDeleted } from "../api/wire";
+import { grantWithinCap, type LogAppendRequest, type LogAppendResponse, type LogDeleted, type LogPage, readLogDeleted } from "../api/wire";
 import { adVkShared } from "../crypto/ad";
-import { fromB64, toB64, toHexLower } from "../crypto/bytes";
+import { ctEquals, fromB64, toB64, toHexLower, utf8 } from "../crypto/bytes";
 import { open, seal } from "../crypto/envelope";
+import { HybridKeyNotAnchoredError, HybridRecipientKeyRefusedError, HybridSeal } from "../crypto/hybridseal";
+import { KeysGoneError } from "../crypto/keyfloor";
+import { MlKem768, type MlKemKeyPair, MlKemRefusedError } from "../crypto/mlkem";
 import { type KeyPairBytes, randomBytes, sha256Sync } from "../crypto/provider";
-import { openVaultGrant, sealVaultGrant, signVaultGrant } from "../crypto/trust/grant";
+import { type OpenedGrant, openVaultGrant, sealVaultGrant, signVaultGrant } from "../crypto/trust/grant";
 import { fromB64Canonical } from "../crypto/trust/grammar";
 import {
   decodeVaultState,
@@ -89,14 +92,30 @@ export function memberAddOf(s: VaultState, userId: string): number {
   return m === undefined ? Number.NaN : (m.addSeq ?? 0);
 }
 
+/** A contact as the host hands it to an `add` (core `CurrentContact`). */
+export interface CurrentContact {
+  readonly key: string;
+  readonly compared: boolean;
+  /** The record's ML-KEM key, only where the contact is current here. */
+  readonly ek?: Uint8Array | null;
+  /** The SHA-256 of the ML-KEM key this browser's mark covers, only where the contact is current here. */
+  readonly anchorEkSha256?: Uint8Array | null;
+  readonly needsNewer?: true;
+}
+
 /** What the store asks of the session around it (the sync store and the contact book). */
 export interface LogHost {
   /** This account's own grant row for [vaultId] from the last sync, or null. */
   grantRow(vaultId: string): GrantRowView | null;
   /** True when [userId] is a contact CURRENT on this browser with exactly [identityPub] (§6.9, §8.5). */
   isCurrentContact(userId: string, identityPub: string): boolean;
-  /** The contact current on THIS browser for [userId]: its key and whether codes were compared; else null. */
-  currentContact(userId: string): { readonly key: string; readonly compared: boolean } | null;
+  /**
+   * The contact for [userId] as an `add` would use it, as core's host answers: its key and whether codes were compared,
+   * with the record's ML-KEM key and the SHA-256 this browser's mark covers where it is current here; with neither where
+   * it is to link again; with neither and [needsNewer] where it names a key this build cannot check. Null where there is
+   * no record or it is not current here.
+   */
+  currentContact(userId: string): CurrentContact | null;
   /** The label to show for a current contact with that key (plain text), or null. */
   labelFor(userId: string, identityPub: string): string | null;
   /** The vault's name, decrypted under [vk]; plain text, or null. Called only after §3.6 (a) to (c) passed. */
@@ -120,7 +139,7 @@ export interface VaultKeyRing {
 }
 
 /** Why a key was not taken; a failing (e) says how it failed ({@link recordRefusal}: ahead, fork, another genesis). */
-export type AdoptionRefusal = "log_not_verified" | "not_a_member" | "vk_commit_mismatch" | "grant_refused" | RecordRefusal | "no_key";
+export type AdoptionRefusal = "log_not_verified" | "not_a_member" | "vk_commit_mismatch" | "grant_refused" | "old_seal" | RecordRefusal | "no_key";
 
 /**
  * Whether this browser may start using a shared vault's key (design §3.6). A caller can only read the outcome: the
@@ -137,11 +156,15 @@ export type Adoption =
   /**
    * A grant from a current contact passed (a) to (c): the person must accept, once per account. [ownerLabel] is the
    * contact's label (it is shown only because the owner's key in the log equals the pinned key); [vaultName] was
-   * decrypted only now and is plain text; [addSeq] is the `add` the answer binds to (FS-R6).
+   * decrypted only now and is plain text; [addSeq] is the `add` the answer binds to (FS-R6). [uncompared] is true where
+   * this browser's record of the sender says the comparison codes were not compared (T12), and absent otherwise.
    */
-  | { readonly kind: "ask"; readonly vaultId: string; readonly owner: string; readonly ownerLabel: string; readonly vaultName: string; readonly addSeq: number }
-  /** The `add`'s actor is not a current contact with that key: "Connect with them first". Nothing was decrypted. */
-  | { readonly kind: "connect_first"; readonly vaultId: string; readonly serverName: string | null }
+  | { readonly kind: "ask"; readonly vaultId: string; readonly owner: string; readonly ownerLabel: string; readonly vaultName: string; readonly addSeq: number; readonly uncompared?: true }
+  /**
+   * The `add`'s actor is not a current contact with that key: "Connect with them first". Nothing was decrypted.
+   * [linkAgain]: the actor is a contact to link again here; no name is given and nothing is asked until they are.
+   */
+  | { readonly kind: "connect_first"; readonly vaultId: string; readonly serverName: string | null; readonly linkAgain?: true }
   /**
    * The person declined this `add`: hidden on every device of the account. [leave], only where the answer was just
    * given: what became of the `leave` that tells the owner (`waiting`: held, sent again at the next unlock;
@@ -251,12 +274,25 @@ export type AppendOutcome =
    * own refusal proves it) and nothing is held: the caller reads the vault again and decides afresh.
    */
   | { readonly kind: "items_moved"; readonly vaultId: string }
-  | { readonly kind: "not_allowed"; readonly reason: string };
+  /**
+   * [known]: only on a held addition let go at a re-send ({@link CONTACT_CHANGED}, {@link OLD_FORM_NOT_MADE},
+   * {@link OLD_FORM_MAY_BE_MADE}): `not_stored` where the server's own answer said it was not stored, `unknown` where an
+   * earlier try may have reached the server.
+   */
+  | { readonly kind: "not_allowed"; readonly reason: string; readonly known?: "not_stored" | "unknown" };
 
 interface Pending {
   readonly vaultId: string;
   readonly frame: string;
   readonly grant?: string;
+  /** An `add`'s: the lowercase hex SHA-256 of the ML-KEM key its grant was sealed to. */
+  readonly memberEkSha256?: string;
+  /**
+   * An `add` signed for a contact whose codes were not compared, at the person's word after the warning: sent again only
+   * while that contact is current here with the same keys, compared or not. Absent on every other record, one kept
+   * before this field included: an addition is then sent again only while its contact is still compared.
+   */
+  readonly uncompared?: true;
   readonly wrappedVk?: string;
   readonly metaBlob?: string;
   /**
@@ -308,6 +344,26 @@ interface Pending {
  * keeps it.
  */
 export const VAULT_META_MOVE_OF = "moveOf";
+
+/** An `add` refused because the contact is not current on this browser (core `not_a_current_contact`). */
+export const NOT_CURRENT = "not_a_current_contact";
+/** An `add` refused because the contact must be connected again first (core `LINK_AGAIN`). */
+export const LINK_AGAIN = "link_again";
+/** An `add` refused because the contact names a key this build cannot check (core `NEEDS_NEWER`). */
+export const NEEDS_NEWER = "needs_newer";
+/** An `add` whose seal failed in the engine, not over the contact's keys: the generic failure; nothing is held. */
+export const SEAL_FAILED = "seal_failed";
+/** A grant in the old form (0x01): never opened, no key used. */
+export const OLD_SEAL = "old_seal";
+/**
+ * A held addition let go at a re-send, never sent again (core `CONTACT_CHANGED`): its contact is gone, not current here,
+ * has another identity key or no ML-KEM key, or this browser now marks another ML-KEM key than the one it was sealed to.
+ */
+export const CONTACT_CHANGED = "contact_changed";
+/** A held addition whose grant is in the old form (0x01), let go at a re-send unsent: the server's answer said not stored. */
+export const OLD_FORM_NOT_MADE = "old_form_not_made";
+/** The same, where an earlier try may have reached the server. */
+export const OLD_FORM_MAY_BE_MADE = "old_form_may_be_made";
 
 /** How long a first request's mark ({@link Pending.firstOutAt}) can stand: longer than any request of this client lasts. */
 export const FIRST_POST_OUT_MAX_MS = 180_000;
@@ -517,6 +573,25 @@ function frozenLeave(out: AppendOutcome): AppendOutcome {
   if (out.kind !== "read_only" && out.kind !== "pending" && out.kind !== "refused") return out;
   const known = out.kind === "refused" ? "not_stored" : out.known;
   return { kind: "read_only", vaultId: out.vaultId, frozen: "sent", leave: known === "stored" ? "stored" : known === "not_stored" ? "refused" : "unknown" };
+}
+
+/** True when [p] carries an ML-KEM anchor and a grant whose first byte is the hybrid seal's id. */
+function heldGrantIsHybrid(p: Pending): boolean {
+  if (p.memberEkSha256 === undefined || p.grant === undefined) return false;
+  let first: number | undefined;
+  try {
+    first = fromB64(p.grant)[0];
+  } catch {
+    return false;
+  }
+  return first === HybridSeal.ID;
+}
+
+/** True when [c] still has an ML-KEM key and this browser's mark for it covers the key [p]'s grant was sealed to. */
+function sameAnchor(p: Pending, c: CurrentContact): boolean {
+  const now = c.ek != null ? c.anchorEkSha256 ?? null : null;
+  if (now === null || p.memberEkSha256 === undefined) return false;
+  return ctEquals(utf8(toHexLower(now)), utf8(p.memberEkSha256));
 }
 
 /** What a held record says is known of its frame ({@link HeldKnown}). */
@@ -740,6 +815,8 @@ export class VaultLogStore {
     /** The vault keys this session adopted; a verified removal drops the key. */
     private readonly keys: VaultKeyRing,
     private readonly clock: () => number = Date.now,
+    /** Borrowed: the account's ML-KEM-768 pair (a grant is sealed to its public key); without it no grant opens here. */
+    private readonly kem: MlKemKeyPair | null = null,
   ) {
     this.identityPub = identity.publicKey;
   }
@@ -1269,15 +1346,16 @@ export class VaultLogStore {
     const w = await checkWrap(this.me, this.uvk, s, served, row !== null && row.wrappedVk !== "" ? row.wrappedVk : null, record, accepted, log);
     if (w.adopt) return this.adopted(s, w.vk, w.source);
     if (row === null || row.signedGrant === null) return this.refusal(vaultId, w.failed, s, served, record, log);
-    // Served text: one that is not canonical base64url is a refused grant, never an exception.
-    const sealed = fromB64Canonical(row.signedGrant);
-    if (sealed === null) return { kind: "refused", vaultId, reason: "grant_refused" };
-    const g = await openVaultGrant({ userId: this.me, identityPub: this.identity.publicKey, identityPriv: this.identity.privateKey }, vaultId, sealed, s);
-    if (!g.ok) return { kind: "refused", vaultId, reason: "grant_refused" };
-    const opened = g.value;
+    const g = await this.openRowGrant(vaultId, row.signedGrant, s);
+    if (!g.ok) return { kind: "refused", vaultId, reason: g.reason };
+    const opened = g.opened;
     try {
       const actor = opened.add.actor;
-      if (!this.host.isCurrentContact(actor, opened.add.ownerKey)) return { kind: "connect_first", vaultId, serverName: this.host.serverOwnerName(vaultId) };
+      if (!this.host.isCurrentContact(actor, opened.add.ownerKey)) {
+        // A sender this browser must connect with again: the share waits, with no name, no question and no key.
+        if (this.isLinkAgain(actor, opened.add.ownerKey)) return { kind: "connect_first", vaultId, serverName: null, linkAgain: true };
+        return { kind: "connect_first", vaultId, serverName: this.host.serverOwnerName(vaultId) };
+      }
       const c = await checkGrant(this.me, s, served, opened, true, record, accepted, log);
       if (c.adopt) {
         // A key taken read-only (a log withheld or frozen here) posts no wrap: nothing is sent for such a vault.
@@ -1288,7 +1366,10 @@ export class VaultLogStore {
         if (accepted !== null && accepted.addSeq === opened.add.seq && accepted.decision === "decline") return { kind: "declined", vaultId };
         // (a) to (c) passed and the sender is a current contact: only now is the name decrypted, as plain text.
         const vaultName = this.host.vaultName(vaultId, opened.vk) ?? "";
-        return { kind: "ask", vaultId, owner: actor, ownerLabel: this.host.labelFor(actor, opened.add.ownerKey) ?? "", vaultName, addSeq: opened.add.seq };
+        // Whether codes were compared is this browser's record of the sender, as the owner's side reads it for an add.
+        const sender = this.host.currentContact(actor);
+        const compared = sender !== null && sender.key === opened.add.ownerKey && sender.compared;
+        return { kind: "ask", vaultId, owner: actor, ownerLabel: this.host.labelFor(actor, opened.add.ownerKey) ?? "", vaultName, addSeq: opened.add.seq, ...(compared ? {} : { uncompared: true }) };
       }
       return this.refusal(vaultId, c.failed, s, served, record, log);
     } finally {
@@ -1338,11 +1419,10 @@ export class VaultLogStore {
       return { kind: "adopted", vaultId, source: w.source };
     }
     if (!online || row === null || row.signedGrant === null) return null;
-    const sealed = fromB64Canonical(row.signedGrant);
-    if (sealed === null) return null;
-    const g = await openVaultGrant({ userId: this.me, identityPub: this.identity.publicKey, identityPriv: this.identity.privateKey }, vaultId, sealed, s);
+    // Over the cap, the old form and a fault all take no key; a sender to link again waits as one not current.
+    const g = await this.openRowGrant(vaultId, row.signedGrant, s);
     if (!g.ok) return null;
-    const opened = g.value;
+    const opened = g.opened;
     try {
       if (!this.host.isCurrentContact(opened.add.actor, opened.add.ownerKey)) return null;
       const c = await checkGrant(this.me, s, served, opened, true, record, accepted, st);
@@ -1350,6 +1430,42 @@ export class VaultLogStore {
     } finally {
       opened.vk.fill(0);
     }
+  }
+
+  /**
+   * The grant on this account's row, opened with both of the account's keys. Text over the client's cap, or not
+   * canonical base64url, is refused before any key is used; the old form (0x01) is `old_seal`, never opened; a fault of
+   * the engine is a refused grant, never an exception (a wiped key still is: a lock).
+   */
+  private async openRowGrant(
+    vaultId: string,
+    signedGrant: string,
+    s: VaultState,
+  ): Promise<{ readonly ok: true; readonly opened: OpenedGrant } | { readonly ok: false; readonly reason: "grant_refused" | "old_seal" }> {
+    if (!grantWithinCap(signedGrant)) return { ok: false, reason: "grant_refused" };
+    // Served text: one that is not canonical base64url is a refused grant, never an exception.
+    const sealed = fromB64Canonical(signedGrant);
+    if (sealed === null || this.kem === null) return { ok: false, reason: "grant_refused" };
+    let g: Awaited<ReturnType<typeof openVaultGrant>>;
+    try {
+      g = await openVaultGrant(
+        { userId: this.me, identityPub: this.identity.publicKey, identityPriv: this.identity.privateKey, ek: this.kem.publicKey, dk: this.kem.privateKey },
+        vaultId,
+        sealed,
+        s,
+      );
+    } catch (e) {
+      if (e instanceof KeysGoneError) throw e;
+      return { ok: false, reason: "grant_refused" };
+    }
+    if (!g.ok) return { ok: false, reason: g.verdict === OLD_SEAL ? "old_seal" : "grant_refused" };
+    return { ok: true, opened: g.value };
+  }
+
+  /** True when [userId] under [identityPub] is a contact to link again here (no ML-KEM key this browser marked). */
+  private isLinkAgain(userId: string, identityPub: string): boolean {
+    const c = this.host.currentContact(userId);
+    return c !== null && c.key === identityPub && (c.ek ?? null) === null && c.needsNewer !== true;
   }
 
   /** The hash of each entry of [s] this browser verified, from the genesis to its head ("" where one is missing). */
@@ -1430,9 +1546,10 @@ export class VaultLogStore {
    * for that `add`, reads the log once and adopts only after that read, or waits ({@link acceptWaits}); decline
    * records it and signs a `leave`, so the owner sees it and the server revokes the grant.
    */
-  async answerIncoming(ask: { readonly vaultId: string; readonly addSeq: number; readonly owner: string }, accept: boolean): Promise<Adoption> {
+  async answerIncoming(ask: { readonly vaultId: string; readonly addSeq: number; readonly owner: string; readonly uncompared?: true }, accept: boolean): Promise<Adoption> {
     const fresh = await this.adoption(ask.vaultId);
-    if (fresh.kind !== "ask" || fresh.addSeq !== ask.addSeq || fresh.owner !== ask.owner) return fresh;
+    // An answer counts only for the ask as it stands now: one shown before the sender's compared state changed answers nothing.
+    if (fresh.kind !== "ask" || fresh.addSeq !== ask.addSeq || fresh.owner !== ask.owner || (fresh.uncompared === true) !== (ask.uncompared === true)) return fresh;
     // §3.6 (a) "the log verifies": an accept adopts only from a log that is verified now. A vault that
     // turned withheld or frozen after the prompt was shown adopts nothing; a decline (a leave) is still signed.
     const unverified = (): Adoption | null => (accept && this.status(ask.vaultId).kind !== "verified" ? { kind: "refused", vaultId: ask.vaultId, reason: "log_not_verified" } : null);
@@ -1688,20 +1805,52 @@ export class VaultLogStore {
     const pos = logPosition(s, this.clock());
     const head = { vaultId, seq: pos.seq, prev: pos.prev, actor: this.me, at: pos.at };
     let grant: string | undefined;
+    let memberEkSha256: string | undefined;
+    let uncompared = false;
     let wrappedVk: string | undefined;
     let entry: LogEntry;
     switch (action.kind) {
       case "add": {
+        // Core StoredVaultLogs.append twin, in its order. A contact with no ML-KEM key this browser marked must be
+        // connected again first, and one naming a key this build cannot check is refused next: both before the
+        // current-contact gate. Nothing is signed, sealed or held for either.
         const c = this.host.currentContact(action.contactUserId);
-        if (c === null) return { kind: "not_allowed", reason: "not_a_current_contact" };
+        if (c === null) return { kind: "not_allowed", reason: NOT_CURRENT };
+        const memberEk = c.ek ?? null;
+        if (memberEk === null && c.needsNewer !== true) return { kind: "not_allowed", reason: LINK_AGAIN };
+        if (c.needsNewer === true || memberEk === null) return { kind: "not_allowed", reason: NEEDS_NEWER };
+        if (!this.host.isCurrentContact(action.contactUserId, c.key)) return { kind: "not_allowed", reason: NOT_CURRENT };
+        const anchor = c.anchorEkSha256 ?? null;
         if (!c.compared && !action.releaseUncompared) return { kind: "not_allowed", reason: "not_compared" };
+        uncompared = !c.compared;
         const vk = this.keys.get(vaultId);
         if (!vk) return { kind: "not_allowed", reason: "no_key" };
         const memberKey = fromB64Canonical(c.key);
         if (memberKey === null || memberKey.length !== 32) return { kind: "not_allowed", reason: "bad_contact_key" };
+        // A session that holds no ML-KEM pair of its own neither seals nor opens a grant: refused as a fault of the
+        // engine at the seal would be, before anything is signed, sent or held.
+        if (this.kem === null) return { kind: "not_allowed", reason: SEAL_FAILED };
         const grantId = toB64(randomBytes(16));
         const frame = signVaultGrant(this.signer, { from: this.me, to: action.contactUserId, toKey: c.key, vaultId, grantId, issuedAt: pos.at, vk });
-        grant = toB64(sealVaultGrant(memberKey, frame));
+        // The signed frame holds the vault key in the clear: wiped once sealed, or once the seal refused. A key the seal
+        // refuses (not covered by this browser's mark, refused by the FIPS 203 checks, or one no seal may go to) means the
+        // contact must be connected again; any other fault of the engine is a failure of its own. The engine's refusal
+        // and its faults are one error, so a key that passes the checks the seal makes before the engine means the
+        // engine failed. Nothing is held.
+        let sealed: Uint8Array;
+        try {
+          sealed = await sealVaultGrant(memberKey, memberEk, anchor ?? new Uint8Array(0), frame);
+        } catch (e) {
+          if (e instanceof HybridKeyNotAnchoredError || e instanceof HybridRecipientKeyRefusedError) return { kind: "not_allowed", reason: LINK_AGAIN };
+          if (e instanceof MlKemRefusedError) return { kind: "not_allowed", reason: MlKem768.ekPasses(memberEk) ? SEAL_FAILED : LINK_AGAIN };
+          return { kind: "not_allowed", reason: SEAL_FAILED };
+        } finally {
+          frame.fill(0);
+        }
+        grant = toB64(sealed);
+        // Longer than the largest grant a seal makes is a fault here: nothing is sent.
+        if (!grantWithinCap(grant)) return { kind: "not_allowed", reason: "grant_too_long" };
+        memberEkSha256 = anchor === null ? undefined : toHexLower(anchor);
         entry = { ...head, kind: "add", member: action.contactUserId, memberKey: c.key, role: action.role, grantId };
         break;
       }
@@ -1763,7 +1912,7 @@ export class VaultLogStore {
     const halfMade = opts.halfMade !== undefined && action.kind === "delete" ? { halfMade: { copies: opts.halfMade.copies === null ? null : [...opts.halfMade.copies] } } : {};
     const moveStep = opts.moveStep === true ? { moveStep: true as const } : {};
     const point = opts.itemsAtMost !== undefined && action.kind === "delete" ? { itemsAtMost: opts.itemsAtMost } : {};
-    const sent = await this.post({ vaultId, frame: toB64(signed.value.frame), ...(grant ? { grant } : {}), ...(wrappedVk ? { wrappedVk } : {}), ...forMove, ...halfMade, ...moveStep, ...point }, true);
+    const sent = await this.post({ vaultId, frame: toB64(signed.value.frame), ...(grant ? { grant } : {}), ...(memberEkSha256 ? { memberEkSha256 } : {}), ...(uncompared ? { uncompared: true as const } : {}), ...(wrappedVk ? { wrappedVk } : {}), ...forMove, ...halfMade, ...moveStep, ...point }, true);
     if (st.kind !== "frozen") return sent;
     const out = frozenLeave(sent);
     if (out.kind === "read_only" && out.leave === "stored") this.markOwnFrozenLeave(vaultId);
@@ -1837,6 +1986,14 @@ export class VaultLogStore {
    * about an earlier post whose answer was lost.
    */
   private async post(given: Pending, first: boolean): Promise<AppendOutcome> {
+    // Every road that sends a held change again comes here, as core's: an addition goes out again only to the contact it
+    // was signed for, as this browser holds it now, checked with no wait before the post; otherwise it is let go of here,
+    // unsent ({@link letGoForContact}).
+    if (!first) {
+      const atRest = this.pendingFor(given.vaultId);
+      const letGo = atRest !== null && atRest.frame === given.frame ? this.letGoForContact(atRest) : null;
+      if (letGo !== null) return letGo;
+    }
     try {
       return await this.postOnce(given, first);
     } finally {
@@ -2460,6 +2617,7 @@ export class VaultLogStore {
       // A vault's deletion is sent again only at the person's own word ({@link heldDeletionsToAsk}): never from here
       // within its day. After that it is given up like the others.
       if (change.kind === "delete" && change.known !== "stored" && !old) continue;
+      // An addition goes out again only to the contact it was signed for: the post itself checks that ({@link post}).
       const outcome = old ? await this.giveUp(p, change.known) : await this.post(p, false);
       // Withdrawn or replaced during the give-up's read: not this re-send's to tell (the withdrawal's watch says it). Or
       // the vault froze at this re-send's read: the change went with the freeze, and nothing is said of it.
@@ -2470,6 +2628,39 @@ export class VaultLogStore {
       out.push({ change, outcome });
     }
     return out;
+  }
+
+  /**
+   * A held addition about to be sent again ([p], the record at rest), as core's: a grant in the old form, or a record
+   * with no ML-KEM anchor (written before grants were sealed to that key), is let go under its own outcome, chosen by
+   * what is known of it ({@link OLD_FORM_NOT_MADE}, {@link OLD_FORM_MAY_BE_MADE}); nothing is opened or sealed. One
+   * whose contact is not current here with the identity key it was signed with, is no longer compared (one released
+   * uncompared at the person's word, {@link Pending.uncompared}, needs only the same keys), has no ML-KEM key (link again), or whose
+   * key this browser now marks is not the one the grant was sealed to ({@link Pending.memberEkSha256}, compared in
+   * constant time), is let go as {@link CONTACT_CHANGED}. Null where it may be sent.
+   */
+  private letGoForContact(p: Pending): AppendOutcome | null {
+    const parsed = parseLogEntry(fromB64(p.frame));
+    const e = parsed.ok ? parsed.value.entry : null;
+    if (e === null || e.kind !== "add") return null;
+    const known = knownOf(p) === "not_stored" ? "not_stored" : "unknown";
+    if (!heldGrantIsHybrid(p)) return this.letGoHeld(p, known === "not_stored" ? OLD_FORM_NOT_MADE : OLD_FORM_MAY_BE_MADE, known);
+    const c = this.host.currentContact(e.member);
+    if (c !== null && c.key === e.memberKey && this.host.isCurrentContact(e.member, c.key) && (c.compared || p.uncompared === true) && sameAnchor(p, c)) return null;
+    return this.letGoHeld(p, CONTACT_CHANGED, known);
+  }
+
+  /**
+   * Drops [p]'s held record unsent; where an earlier try may have stored it, its frame is remembered (the person was told
+   * at this notice), so that a log that later holds it says so ({@link checkWatched}).
+   */
+  private letGoHeld(p: Pending, reason: string, known: "not_stored" | "unknown"): AppendOutcome {
+    this.clearIfHeld(p);
+    if (knownOf(p) !== "not_stored") this.watch(p, "given_up", true);
+    const outcome: AppendOutcome = { kind: "not_allowed", reason, known };
+    // Kept as settled whichever road sent it again, so that the person is told (as core's finding).
+    this.keepSettled(p, outcome);
+    return outcome;
   }
 
   private settledIndexKey(): string {

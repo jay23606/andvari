@@ -173,7 +173,7 @@ class IphoneVaultRowsTest {
         assertTrue(b.ids(l).none { it.startsWith("vault.") }, "$what: the lock screen's list")
         assertTrue(b.ids(l).any { it.startsWith("lock.") }, "$what: the lock screen's list")
         holdsNothingSeeded(what, texts(b.all(l)))
-        val flows = watchedOf(b.m).map { it.second.value.toString() }
+        val flows = watchedTexts(b.m)
         holdsNothingSeeded("$what, the model's flows", flows)
     }
 
@@ -209,7 +209,7 @@ class IphoneVaultRowsTest {
         val l = b.screens.rows
         assertTrue(b.ids(l).none { it.startsWith("vault.") }, "$what: the vault's list is gone")
         holdsNothingSeeded(what, texts(b.all(l)))
-        holdsNothingSeeded("$what, the model's flows", watchedOf(b.m).map { it.second.value.toString() })
+        holdsNothingSeeded("$what, the model's flows", watchedTexts(b.m))
         assertEquals("", b.form().echoed(IphoneVaultRows.SEARCH), "$what: the form keeps no search")
         b.k.crashes.none()
     }
@@ -281,14 +281,14 @@ class IphoneVaultRowsTest {
         runCatching { m.onSnapshot(api.snapshot) }
         assertNull(m.content.value, "locked: no content")
         assertNull(m.contentState.value, "locked: no state although retiring threw")
-        holdsNothingSeeded("locked, the model's flows", watchedOf(m).map { it.second.value.toString() })
+        holdsNothingSeeded("locked, the model's flows", watchedTexts(m))
 
         val (api2, m2, _) = openFailing()
         assertNotNull(api2.content)
         runCatching { m2.close() }
         assertNull(m2.content.value, "closed: no content")
         assertNull(m2.contentState.value, "closed: no state although retiring threw")
-        holdsNothingSeeded("closed, the model's flows", watchedOf(m2).map { it.second.value.toString() })
+        holdsNothingSeeded("closed, the model's flows", watchedTexts(m2))
     }
 
     /** Attack: a search or a press of one opening reaches the next. */

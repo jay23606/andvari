@@ -140,4 +140,56 @@ object CardChanges {
         WireOperatorCards.NO_CHANGE -> "that is what the card says already: nothing was signed or sent"
         else -> "the change was refused on this device ($code): nothing was signed or sent"
     }
+
+    /** `operator hand-over --accept` is missing: said before the confirmation and the password, with nothing sent. */
+    const val ACCEPT_MISSING = "the hand-over needs --accept: the acceptance the new operator makes with andvari-cli account operator-accept on their own device. Nothing was signed or sent."
+
+    /** The hand-over's own refusal of an acceptance that does not name the card it would sign (nothing signed or sent). */
+    const val ACCEPT_DOES_NOT_FIT = "this acceptance doesn't fit the card this hand-over would sign: it names another account, key or server, was made before a newer card, has run out (it's good for 24 hours), or isn't an acceptance. Ask the new operator for a fresh one, made now. Nothing was signed or sent."
+
+    /** The server refused the acceptance sent with the card (`bad_accept`): nothing was stored. */
+    const val ACCEPT_REFUSED_BY_SERVER = "the server refused the acceptance (bad_accept), so nothing was stored. Ask the new operator for a fresh one, made now."
+
+    /** The note before the hand-over's confirmation: where the new operator's values and acceptance come from. */
+    const val ACCEPT_NOTE = "Both must come from the new operator's own device (andvari-cli account signing-key there), and so must the acceptance (andvari-cli account operator-accept there). An acceptance is good for 24 hours, and only for the next card."
+
+    /**
+     * What `account operator-accept` says on standard error beside the acceptance it printed: the server [name] at
+     * [origin], the card the acceptance is for, until when it is good (in UTC to the whole second, as `Instant.toString`
+     * writes a time cut to seconds; the cut errs early), and
+     * that the account's recovery must be this account's alone before the card is signed.
+     */
+    fun acceptMade(r: io.silencelen.andvari.core.client.account.OperatorAcceptResult.Made, name: String, origin: String): List<String> {
+        val n = r.fields.seq
+        val endTime = java.time.Instant.ofEpochMilli(r.fields.expiresAt).truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString()
+        return listOf(
+            "This is your acceptance of becoming the operator of ${name} (${origin}) at card ${n}. It's good until ${endTime}, and only for that card. It holds no secret: give it to the current operator for andvari-cli operator hand-over --accept.",
+            "Once they sign that card, this account is the server's operator account: it can then be used only in the andvari desktop app or andvari-cli, and your phones, the web vault and the browser extension stop working with it.",
+            "Before they sign it, make sure this account's recovery is Only me (andvari-cli recovery private): the server refuses to hand over to an account with operator recovery on.",
+        )
+    }
+
+    /** Why `account operator-accept` made no acceptance, one line per answer of the shared step. Nothing was signed. */
+    fun acceptRefused(r: io.silencelen.andvari.core.client.account.OperatorAcceptResult): String = when (r) {
+        is io.silencelen.andvari.core.client.account.OperatorAcceptResult.Made -> error("an acceptance was made")
+        io.silencelen.andvari.core.client.account.OperatorAcceptResult.AlreadyOperator -> "this account is already this server's operator: nothing was signed or sent."
+        io.silencelen.andvari.core.client.account.OperatorAcceptResult.OwnsSharedVaults -> "this account owns shared vaults, and the operator of a public server can't: give each one to another member or delete it first. Nothing was signed or sent."
+        is io.silencelen.andvari.core.client.account.OperatorAcceptResult.NotCurrent -> when (val st = r.status) {
+            is CardStatus.Fork -> "this server's identity changed in a way andvari can't verify, so no acceptance was made. Don't continue; if you trust the operator, ask them what happened. Nothing was signed or sent."
+            is CardStatus.Withheld -> "this server is showing an older version of its identity card than this device has seen, so no acceptance was made. Nothing was signed or sent."
+            // Only an ok refresh makes an acceptance, so a step that saw Ok made one; read here as a card that did not pass.
+            is CardStatus.Refused, is CardStatus.Ok -> "a card this server sent didn't pass andvari's checks, so no acceptance was made. Nothing was signed or sent."
+            CardStatus.Unreachable -> "the server didn't answer, so no acceptance was made. Try again. Nothing was signed or sent."
+            is CardStatus.Moved -> {
+                val toOrigin = st.newest.origin
+                "this server moved to ${toOrigin}, and this device hasn't followed it yet: run andvari-cli card follow first, then try again. Nothing was signed or sent."
+            }
+            is CardStatus.KindChanged -> {
+                val oldKind = st.pinned.kind
+                val newKind = st.newest.kind
+                "this server changed from ${oldKind} to ${newKind}, and andvari-cli can't confirm a change like that, so no acceptance can be made here. Nothing was signed or sent."
+            }
+            is CardStatus.PinConflict -> "this server moved to an address this device already keeps for another server, so no acceptance was made. Nothing was signed or sent."
+        }
+    }
 }

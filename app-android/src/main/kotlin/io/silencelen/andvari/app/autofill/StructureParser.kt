@@ -11,6 +11,7 @@ import io.silencelen.andvari.core.client.autofill.FieldClassifier
 import io.silencelen.andvari.core.client.autofill.FieldKind
 import io.silencelen.andvari.core.client.autofill.FieldSignal
 import io.silencelen.andvari.core.client.autofill.FormKind
+import io.silencelen.andvari.core.client.autofill.RefinedForm
 import io.silencelen.andvari.core.client.autofill.isCardKind
 
 /**
@@ -317,7 +318,7 @@ object StructureParser {
                 html = k.html,
             )
         }
-        val refined = CardForm.refine(candidates.map { it.signal })
+        val refined = refine(candidates.map { it.signal })
         val fields = ArrayList<ParsedField>()
         val ccFields = ArrayList<ParsedField>()
         for ((i, c) in candidates.withIndex()) {
@@ -527,30 +528,53 @@ object StructureParser {
     }
 
     internal fun signalOf(node: AssistStructure.ViewNode, frameDomain: String?): FieldSignal {
-        val hints = node.autofillHints?.toList() ?: emptyList()
-        val inputType = node.inputType
-        val html = node.htmlInfo
-        val attrs = html?.attributes
-        fun attr(name: String): String? = attrs?.firstOrNull { it.first == name }?.second
-        // Prefer HTML name/id (web forms); fall back to the Android resource id entry
-        // (native apps), which is only exposed from API 30.
+        val attrs = node.htmlInfo?.attributes
+        return signalFrom(
+            autofillHints = node.autofillHints?.toList() ?: emptyList(),
+            inputType = node.inputType,
+            htmlTag = node.htmlInfo?.tag,
+            attr = { name -> attrs?.firstOrNull { it.first == name }?.second },
+            // The Android resource id entry (native apps) is only exposed from API 30.
+            idEntry = if (Build.VERSION.SDK_INT >= 30) runCatching { node.idEntry }.getOrNull() else null,
+            maxTextLength = node.maxTextLength,
+            hint = node.hint,
+            frameDomain = frameDomain,
+        )
+    }
+
+    /**
+     * [signalOf]'s mapping over plain values, so it can be tested without a ViewNode. [attr] reads one html
+     * attribute of the field (null for a native view). The page's own `autocomplete` attribute is read too: a
+     * current-password or new-password token in it counts as that autofill hint even when the browser does not
+     * hand it over in autofillHints.
+     */
+    internal fun signalFrom(
+        autofillHints: List<String>,
+        inputType: Int,
+        htmlTag: String?,
+        attr: (String) -> String?,
+        idEntry: String?,
+        maxTextLength: Int,
+        hint: String?,
+        frameDomain: String?,
+    ): FieldSignal {
+        val hints = autofillHints + passwordTokensOf(attr("autocomplete")).filter { it !in autofillHints }
+        // Prefer HTML name/id (web forms); fall back to the Android resource id entry (native apps).
         val nameAttr = attr("name")
-        val nameOrId = nameAttr
-            ?: attr("id")
-            ?: (if (Build.VERSION.SDK_INT >= 30) runCatching { node.idEntry }.getOrNull() else null)
+        val nameOrId = nameAttr ?: attr("id") ?: idEntry
         val inputClass = inputType and CLASS_MASK
         return FieldSignal(
             hints = hints,
             inputTypeClass = inputClass,
             inputTypeVariation = inputType and VARIATION_MASK,
-            htmlTag = html?.tag,
+            htmlTag = htmlTag,
             htmlType = attr("type"),
             htmlNameOrId = nameOrId,
             // Declared max length: HTML maxlength attr, else the platform value (-1/0 =
             // undeclared → null). inputMode: the HTML attr, with numeric-class InputType as
             // the native-app equivalent (a numeric 3-4 char password field IS inputmode-numeric).
             maxLength = attr("maxlength")?.trim()?.toIntOrNull()?.takeIf { it > 0 }
-                ?: node.maxTextLength.takeIf { it > 0 },
+                ?: maxTextLength.takeIf { it > 0 },
             inputMode = attr("inputmode") ?: (if (inputClass == FieldSignal.CLASS_NUMBER) "numeric" else null),
             frameDomain = frameDomain,
             // The id rides htmlId ONLY when a name attr exists — even name="" counts (that is
@@ -560,7 +584,44 @@ object StructureParser {
             // Android's ONE label source (§1.2): the node's hint (floating label / placeholder
             // text) — the weakest signal, consulted only in classify()'s step-4 card gap.
             // signalOf never read a placeholder attr, so this is not a double-feed.
-            labelText = node.hint?.takeIf { it.isNotEmpty() },
+            labelText = hint?.takeIf { it.isNotEmpty() },
+            // Chrome also hands over the field's label text as the `label` attribute. It is read only to tell a
+            // passport or other travel document field, which never gets a card value (FieldClassifier.isDocumentField).
+            pageLabel = attr("label")?.takeIf { it.isNotEmpty() },
         )
     }
+
+    /** The password tokens (current-password, new-password) of an html `autocomplete` attribute, as written. */
+    private fun passwordTokensOf(autocomplete: String?): List<String> =
+        (autocomplete ?: "").trim().lowercase().split(Regex("\\s+"))
+            .filter { it.replace("-", "").replace("_", "") in PASSWORD_MARKS }
+
+    private val PASSWORD_MARKS = setOf("currentpassword", "newpassword")
+    private val PASSWORD_HINTS = setOf("password", "currentpassword", "newpassword")
+
+    /**
+     * True when the field says it holds a password: html type=password, a password input type, or a password
+     * autofill hint. Its name, id or label never makes it one: a plain text field named passport, passenger or
+     * even password is not a password field, so no stored password is filled into it and nothing typed in it is
+     * saved as one.
+     */
+    internal fun isPasswordField(s: FieldSignal): Boolean {
+        if (s.htmlType?.lowercase() == "password") return true
+        if (s.inputTypeClass == FieldSignal.CLASS_TEXT && s.inputTypeVariation in TEXT_PASSWORD_VARIATIONS) return true
+        if (s.inputTypeClass == FieldSignal.CLASS_NUMBER && s.inputTypeVariation == FieldSignal.NUMBER_VARIATION_PASSWORD) return true
+        return s.hints.any { it.lowercase().replace("_", "").replace("-", "") in PASSWORD_HINTS }
+    }
+
+    private val TEXT_PASSWORD_VARIATIONS = setOf(
+        FieldSignal.VARIATION_PASSWORD, FieldSignal.VARIATION_WEB_PASSWORD, FieldSignal.VARIATION_VISIBLE_PASSWORD,
+    )
+
+    /**
+     * The form's kinds as the fill walk and the save walk both use them: [CardForm.refine], where a field the
+     * classifier called a password only by its name, id or label is no field at all ([isPasswordField]). It is
+     * dropped before the card code demotion, so a short numeric passport year or passenger count beside a card number
+     * never becomes the card's code. A card form whose only login field was such a field is a card form, not a
+     * mixed one.
+     */
+    internal fun refine(signals: List<FieldSignal>): RefinedForm = CardForm.refine(signals) { isPasswordField(it) }
 }

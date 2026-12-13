@@ -105,7 +105,7 @@ class IphoneItemHiddenFieldsTest {
 
         /** Every text a list shows, its ids and its key, and every flow of the model as printed. */
         fun everything(list: IphoneRowList?): List<String> =
-            (list?.let { textsOf(rows(it)) + ids(it) + it.screenKey }.orEmpty()) + watchedOf(m).map { it.second.value.toString() }
+            (list?.let { textsOf(rows(it)) + ids(it) + it.screenKey }.orEmpty()) + watchedTexts(m)
     }
 
     private fun words(p: IphonePlaceholder): String = IphoneSentences.placeholder(p).shown()

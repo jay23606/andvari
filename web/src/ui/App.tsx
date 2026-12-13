@@ -9,12 +9,13 @@ import { wipeAtLock } from "../vault/lockwipe";
 import { dropHeldKit } from "../vault/kithold";
 import { cardNamesOperator } from "../vault/pinstore";
 import { ANOTHER_ACCOUNT_SIGNED_IN, fill, kdfRefusalText, LOCK_INTERRUPTED_WORK, OFFLINE_COPY_OFFER, OPERATOR_NOT_ON_WEB, policyWipeText, REMADE_ACCOUNT_REMEMBERED, RESTORED_STOPPED, SIGN_OUT_KEPT_NOT_REMOVED, SIGN_OUT_NOT_CONFIRMED } from "./copy";
+import { OFFLINE_COPY_OFF_ARMED_LABEL, OFFLINE_COPY_OFF_KEEP, offlineCopyOffAsk, offlineCopyOffSentLine } from "./copy";
 import { RESTORE_STOP } from "../vault/restorestop";
 import { dismissRemembered, REMEMBERED_NOTICES_KEY, rememberedNotices } from "../vault/selfidentity";
 import { onPolicyWipeMadeLater, type PolicyWipeNotice, retryHeldPolicyWipes, senderForCopy, serverNameOf, takePolicyWipeNotice } from "../vault/policywipe";
 import { bakedInstance } from "../vault/publicinstance";
 import { VaultStore } from "../vault/store";
-import { clientEndWaitsForStop, createWebContext, endedCopyHold, endRestoreStopAtSignOut, heldWithoutPin, listenForRestoreStop, readStopAtStart, serverEndStopWithin, stopSessionTraffic, type WebContext } from "./opensession";
+import { clientEndWaitsForStop, createWebContext, endedCopyHold, endRestoreStopAtSignOut, expireHeldCopies, heldWithoutPin, listenForRestoreStop, readStopAtStart, serverEndStopWithin, stopSessionTraffic, type WebContext } from "./opensession";
 import { endByClientDecision, endedUnconfirmed, endSessionByServer, heldEndNotice, keptChangesLine, lostChangesLine, sessionEndLine } from "./sessionend";
 import { Welcome, type LoginMeta } from "./Welcome";
 import { BrandSigil } from "./Sigil";
@@ -32,6 +33,10 @@ import {
 } from "./useAutoLock";
 import {
   applyOrgOfflineCachePolicy,
+  clearTurnOffWaits,
+  finishWaitingTurnOff,
+  type OwnCopyTab,
+  turnOwnOfflineCopyOff,
   policyWipeQuestion,
   claimTabTokens,
   clearLockRevoke,
@@ -49,8 +54,10 @@ import {
   unconfirmedRefresh,
   holdAccountOpen,
   makeClient,
+  keepCopyWithWaitingChanges,
   migrateCacheConsentOnce,
   migrateLegacySessionTokens,
+  pendingLostKeepingHeld,
   pendingSyncCount,
   recordLockRevoke,
   REVOKE_UNCONFIRMED,
@@ -134,6 +141,13 @@ export function App() {
   // After "Forget the earlier account on this device": the addresses whose new account this browser
   // now remembers, each said once and kept until dismissed, also across a reload, a lock and a closed tab.
   const [remembered, setRemembered] = useState<string[]>(() => rememberedNotices());
+  // A turn-off of the open account's own copy, asked while the server couldn't be reached, found at this opening: its
+  // send left changes unsent (the count ask, with the lead-in), or it sent them all and the copy went (said once).
+  const [copyOff, setCopyOff] = useState<
+    | { readonly kind: "ask"; readonly userId: string; readonly notSent: number | null; readonly busy: boolean }
+    | { readonly kind: "done"; readonly userId: string; readonly line: string }
+    | null
+  >(null);
   // A notice raised, or dismissed, in another tab is drawn here at once, not only at this tab's next unlock or reload.
   useEffect(() => {
     const onNoticesChanged = (e: StorageEvent) => {
@@ -242,6 +256,9 @@ export function App() {
       // A wipe owed from a tab closed while it waited (a sign-out during a policy's run) is made now, with or without a
       // session; it waits for the copy's lock in the background, so the start is not held up by it.
       void finishOwedWipes();
+      // The held copies a server's rule kept apart from a removed copy end on their day, for every account with some here,
+      // also an account no opening reads them for (opensession.ts expireHeldCopies); in the background, as the line above.
+      void expireHeldCopies();
       // A forgetting of an earlier account that was begun and stopped part-way (a tab closed while it ran) is finished
       // now, before any screen reads the address's record. One that fails again keeps its mark for the next start, or
       // for the person's next click on the same confirmation.
@@ -255,6 +272,8 @@ export function App() {
       // unlock consult the consent-keyed gate, so an existing member's offline copy survives
       // the flip without a beat where the gate reads "no consent".
       await migrateCacheConsentOnce(loadSession()?.userId ?? null);
+      // An earlier version's browser-wide no never hides this account's copy while changes in it wait to be sent.
+      await keepCopyWithWaitingChanges(loadSession()?.userId ?? null);
       // A14 (F5): with the gate settled, a pre-A14 pair on disk for a browser without the offline
       // copy moves into this tab now — nothing secret stays in localStorage past this line.
       migrateLegacySessionTokens();
@@ -312,9 +331,71 @@ export function App() {
     });
   }, []);
   const onCacheNudgeDecline = useCallback(() => {
-    declineCacheNudge(); // pins the device-wide opt-out — never asked again on this (origin, device)
-    setCacheNudge(null);
+    setCacheNudge((n) => {
+      // This account's own no — never asked again here; no other account's answer changes.
+      if (n) declineCacheNudge(n.userId);
+      return null;
+    });
   }, []);
+
+  /** What a turn-off of [account]'s own copy sends with: this tab's session and wire (as a server's policy wipe sends),
+   *  and the question the open store asks of each change before it is sent (policyWipeQuestion). Null before the start. */
+  const ownCopyTab = (account: Account, store: VaultStore): OwnCopyTab | null => {
+    const ctx = ctxRef.current;
+    if (ctx === null) return null;
+    const open = { userId: account.userId, personalVaultId: account.personalVaultId, pulled: () => store.pulledInThisSession(), mayWrite: (v: string) => store.mayWrite(v) };
+    return { client: ctx.client, wire: ctx.wire, mayWrite: policyWipeQuestion(open, account.userId) };
+  };
+
+  /** Whether [userId]'s vault is still the one open in this tab (a lock or a sign-out ends what was started for it). */
+  const stillOpen = (userId: string): boolean => {
+    const p = phaseRef.current;
+    return p.kind === "vault" && p.account.userId === userId;
+  };
+
+  /**
+   * The opening after a turn-off of this account's own copy that waited (asked while the server couldn't be reached):
+   * the store's own send of what waits, then the turn-off's one try for what is left, and the copy goes only when
+   * nothing is left unsent. Otherwise the count is asked again at the top of the vault. [before]: the ids of the changes
+   * that waited before this opening sent any. The line said once the copy is gone counts only the changes the server
+   * really took in this opening (the store's sends of those, and the turn-off's own), never one it refused.
+   */
+  const finishTurnOffAtOpening = async (account: Account, store: VaultStore, before: readonly string[] | null) => {
+    const userId = account.userId;
+    await store.sendBeforeDelete().catch(() => null);
+    const tab = ownCopyTab(account, store);
+    if (tab === null || !stillOpen(userId)) return;
+    const r = await finishWaitingTurnOff(userId, tab);
+    if (r === null || !r.tried) return;
+    if (r.gone) {
+      // CR-01: the copy the live store held is gone: sever the store from the dead handle now.
+      store.demoteCache();
+      const line = before !== null ? offlineCopyOffSentLine(store.sentOf(before) + r.sent) : undefined;
+      if (stillOpen(userId)) setCopyOff(line === undefined ? null : { kind: "done", userId, line });
+      return;
+    }
+    if (r.notSent === 0 || !stillOpen(userId)) return;
+    setCopyOff({ kind: "ask", userId, notSent: r.notSent, busy: false });
+  };
+
+  /** The bar's armed button: the copy goes at the count shown; a count that moved shows the new line instead. */
+  const copyOffArmed = async (account: Account, store: VaultStore, notSent: number | null) => {
+    const userId = account.userId;
+    const tab = ownCopyTab(account, store);
+    if (tab === null) return;
+    setCopyOff({ kind: "ask", userId, notSent, busy: true });
+    const r = await turnOwnOfflineCopyOff(userId, tab, { notSent });
+    if (!stillOpen(userId)) return;
+    // Not tried (no session of the account in this tab, or the run failed before it counted): the bar stays as it was.
+    if (!r.tried) {
+      setCopyOff({ kind: "ask", userId, notSent, busy: false });
+      return;
+    }
+    if (r.gone) store.demoteCache();
+    // Gone (the person's own second click, over the count the bar said): the bar closes. Still there with nothing left
+    // unsent: nothing more to ask. Otherwise the new count, and the button then removes at that one.
+    setCopyOff(r.gone || r.notSent === 0 ? null : { kind: "ask", userId, notSent: r.notSent, busy: false });
+  };
 
   const onUnlocked = (account: Account, store: VaultStore, meta: LoginMeta) => {
     deletedAccountRef.current = null; // a new session: a deletion this tab ran earlier owns no later landing
@@ -328,6 +409,7 @@ export function App() {
     setPhase({ kind: "vault", account, store, meta, readOnlyCopy: store.isReadOnlyCopy() });
     // The session just kept took the address's record afresh where a forgetting left it new: its notice is read now.
     setRemembered(rememberedNotices());
+    setCopyOff(null); // an earlier session's bar about the copy is not this one's
     // §4.4: a copy read under a forked pin asks nothing of the server: no nudge (it would write), no policy probe (the
     // last-known auto-lock window persisted for this user stands).
     if (store.isReadOnlyCopy()) {
@@ -335,6 +417,9 @@ export function App() {
       return;
     }
     setCacheNudge(shouldOfferCacheNudge(account.userId) ? { userId: account.userId, state: "offered" } : null);
+    // A turn-off of this account's own copy asked while the server couldn't be reached waits for an opening that sends:
+    // this one, where it reached the server. An opening from the copy without the server sends nothing; it waits on.
+    if (meta.waitingAtOpening !== undefined && meta.openedFrom === "online") void finishTurnOffAtOpening(account, store, meta.waitingAtOpening);
     // Refresh policy at unlock so the auto-lock/clipboard windows reflect the CURRENT
     // org policy — via loadPolicy so a success also clears a stale policyError from a
     // failed boot-time fetch (otherwise Enroll later shows a false "couldn't reach").
@@ -384,13 +469,18 @@ export function App() {
   };
 
   // `deletionUnknown` (account deletion): land on DeletionOutcomeUnknownCard for that account instead of the sign-in card.
-  const signOut = useCallback(async (notice?: string, kind: "user" | SessionEndKind = "user", deletionUnknown?: { userId: string; email: string }) => {
+  // `byBrowser`: an end this browser decided by itself (endByClient), which is not the person's own sign-out whatever its kind.
+  const signOut = useCallback(async (notice?: string, kind: "user" | SessionEndKind = "user", deletionUnknown?: { userId: string; email: string }, byBrowser = false) => {
     // A kit waiting at its check across locks ends with the sign-out.
     dropHeldKit();
     const uid = loadSession()?.userId ?? null;
     // A session the server ended: this profile still knows its account, so the first screen offers "Sign in" first.
     const knownEmail = kind === "user" ? undefined : loadSession()?.email || undefined;
-    const unsynced = uid ? await pendingSyncCount(uid) : 0;
+    // Only the person's own sign-out (asked at a count that includes the held store: SignOutLink) takes the held copies a
+    // server's rule kept apart, and the changes parked with them. An end the person did not ask for (the server's, or this
+    // browser's own) leaves them, sealed, to their day, and counts as lost only what goes with the copy.
+    const own = kind === "user" && !byBrowser;
+    const unsynced = uid ? await (own ? pendingSyncCount(uid) : pendingLostKeepingHeld(uid)) : 0;
     // Audit F07 kept the gate this comment describes — a fully-synced device still took the whole
     // destructive path (session cleared, offline copy deleteDatabase'd) off one click of a control
     // that reads like an account switcher — but implemented it as a native window.confirm right
@@ -425,7 +515,8 @@ export function App() {
     if (kind === "user" && uid !== null) tellSignedOut(uid);
     clearSession();
     clientRef.current?.setTokens(null);
-    if (uid) void wipeVaultCache(uid);
+    if (uid && !own) void wipeVaultCache(uid, { keepHeld: true });
+    else if (uid) void wipeVaultCache(uid);
     // The person's own sign-out ends a stop after a jump of the server's counter (vault/restorestop.ts): the copy's wipe
     // is owed from the line above (written before its first await), so the mark goes only once nothing of the copy can
     // be used again. Another end of the session (the server's, this browser's) never ends it.
@@ -615,7 +706,8 @@ export function App() {
   // Design §4.4: a sign-in, or an open session, that this browser ends by itself (the recovery kit
   // was not confirmed in time; the account is the operator's) says the number of unsent changes before anything is
   // deleted. The sign-in's own session is already ended by its token (Welcome's abandonSignIn); an open one is revoked
-  // here as at a sign-out ([kind] "user"). With nothing unsent this is the sign-out it always was. Otherwise the copy,
+  // here as at a sign-out ([kind] "user"). With nothing unsent this is the sign-out it always was, as an end this browser
+  // decided (the held store stays: signOut's `byBrowser`). Otherwise the copy,
   // its queue and the session record stay without a pair, and the unlock card says the reason, the number (or that it
   // cannot tell) and what stays; only the person's own "Sign out" there deletes it, after its own count and second click.
   const endByClient = useCallback(
@@ -631,14 +723,14 @@ export function App() {
       if (await clientEndWaitsForStop(uid, p.kind === "vault" ? p.store : null)) return;
       const unsent = uid === null ? 0 : await unsentChangeCount(uid);
       if (unsent === 0) {
-        await signOut(notice, kind);
+        await signOut(notice, kind, undefined, true);
         return;
       }
       const revoked = kind === "user" ? await revokeForSignOut(clientRef.current, lockRevokeRef.current, lockRevokeUnconfirmed(uid)) : true;
       lockRevokeRef.current = null;
       const end = endByClientDecision(clientRef.current, notice, unsent);
       if (end.kind === "sign_out") {
-        await signOut(notice, kind);
+        await signOut(notice, kind, undefined, true);
         return;
       }
       usageFlushRef.current = null;
@@ -899,6 +991,9 @@ export function App() {
   // caching between the unlock-time check and a fresh policy landing (§E.4 pin wins anyway).
   const cacheNudgeVisible = phase.kind === "vault" && cacheNudge !== null && policy?.offlineCacheAllowed !== false;
   const cacheNudgeText = cacheNudgeVisible ? (cacheNudge.state === "offered" ? CACHE_NUDGE_OFFER : CACHE_NUDGE_ACCEPTED) : "";
+  // The bar about a turn-off of the open account's own copy that waited: shown over that account's vault only.
+  const copyOffOpen = phase.kind === "vault" && copyOff !== null && copyOff.userId === phase.account.userId ? { copyOff, account: phase.account, store: phase.store } : null;
+  const copyOffText = copyOffOpen === null ? "" : copyOffOpen.copyOff.kind === "done" ? copyOffOpen.copyOff.line : offlineCopyOffAsk(copyOffOpen.copyOff.notSent, false, true).join(" ");
   const withUpgradeBar = (content: JSX.Element): JSX.Element => (
     <>
       {/* BL-1: PERSISTENT polite announcers — always mounted (present + empty at first
@@ -913,6 +1008,7 @@ export function App() {
       <Announcer text={cacheNudgeText} />
       <Announcer text={policyWipe ? policyWipeText(policyWipe) : ""} />
       <Announcer text={remembered.map((e) => fill(REMADE_ACCOUNT_REMEMBERED, e)).join(" ")} />
+      <Announcer text={copyOffText} />
       {/* H137: print-only line (display:none on screen) — it explains the blanks a printed page
           carries where a revealed password, one-time code, card number or health table was. */}
       <p className="print-note">Secrets are hidden when printing — passwords, one-time codes, card numbers and the health tables do not appear on paper.</p>
@@ -926,6 +1022,41 @@ export function App() {
         <div className="banner">
           <span>{policyWipeText(policyWipe)}</span>
           <button className="link" onClick={() => setPolicyWipe(null)}>OK</button>
+        </div>
+      )}
+      {/* A turn-off of this account's own copy asked while the server couldn't be reached, at this opening: the count
+          ask again, with the same buttons as Settings ("Keep the offline copy" withdraws the turn-off: the setting is on
+          again, and no bar comes at the next opening); or, where everything was sent and the copy went, that, once. */}
+      {copyOffOpen !== null && copyOffOpen.copyOff.kind === "ask" && (
+        <div className="banner">
+          <span>{copyOffText}</span>
+          <button
+            className="link"
+            style={{ color: "var(--danger)" }}
+            disabled={copyOffOpen.copyOff.busy}
+            onClick={() => {
+              const { account, store, copyOff: ask } = copyOffOpen;
+              if (ask.kind === "ask") void copyOffArmed(account, store, ask.notSent);
+            }}
+          >
+            {OFFLINE_COPY_OFF_ARMED_LABEL}
+          </button>
+          <button
+            className="link"
+            disabled={copyOffOpen.copyOff.busy}
+            onClick={() => {
+              clearTurnOffWaits(copyOffOpen.account.userId);
+              setCopyOff(null);
+            }}
+          >
+            {OFFLINE_COPY_OFF_KEEP}
+          </button>
+        </div>
+      )}
+      {copyOffOpen !== null && copyOffOpen.copyOff.kind === "done" && (
+        <div className="banner">
+          <span>{copyOffText}</span>
+          <button className="link" onClick={() => setCopyOff(null)}>OK</button>
         </div>
       )}
       {remembered.map((e) => (
@@ -1011,6 +1142,7 @@ export function App() {
         }}
         onAccountDeleted={(end) => onAccountDeleted(deletingUserId, vaultEmail, end)}
         onDeletionTrack={(event) => onDeletionTrack(event, { userId: deletingUserId, email: vaultEmail })}
+        ownCopyTab={() => ownCopyTab(phase.account, phase.store)}
       />
     );
   }

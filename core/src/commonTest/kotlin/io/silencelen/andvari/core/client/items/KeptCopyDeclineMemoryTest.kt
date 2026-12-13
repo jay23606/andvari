@@ -87,7 +87,7 @@ class KeptCopyDeclineMemoryTest {
         }
     }
 
-    private fun SyncGrant.thatDoesNotVerify(): SyncGrant = copy(signedGrant = Bytes.toB64(ByteArray(96) { 1 }))
+    private fun SyncGrant.thatDoesNotVerify(): SyncGrant = copy(signedGrant = Bytes.toB64(ByteArray(96) { 2 }))
 
     /**
      * Shared with `wifi`; the person is removed: the copy is kept, open, and the engine's gate allows a copy-out. Three

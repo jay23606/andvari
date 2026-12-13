@@ -1,0 +1,103 @@
+{
+  "about": [
+    "Two edges of the card and document-field rule, in the same shape as card-document-fields.json (the same card, the",
+    "same field rows, graded the same way on Android and in the extension). First: Django gives every form field the",
+    "id id_ followed by its name, so a field named card_number has the id id_card_number. That id only repeats the",
+    "name, so its leading id is never the first half of a document word: those card fields fill and save as the card.",
+    "A real ID card field still gets nothing, whether its name says so (id_card, idcard) or only its label does.",
+    "Only that exact repeat after id_ is skipped: an id_card... id that is not the name after id_ is still read, and",
+    "an id that repeats the name after id- (no form framework writes that) is read too.",
+    "Second: a masked field named like a card code that also names a document (passport_cvc, visa_security_code)",
+    "never becomes the card code."
+  ],
+  "card": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737", "name": "Ada Lovelace"},
+  "cases": [
+    {
+      "case": "control: Django checkout whose card ids repeat their names after id_",
+      "platform": "html",
+      "fields": [
+        {"key": "pan", "html": {"tag": "input", "type": "text", "name": "card_number", "id": "id_card_number", "label": "Card number", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 19, "inputmode": null, "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "card_expiry", "id": "id_card_expiry", "label": "Card expiry", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 7, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "card_cvc", "id": "id_card_cvc", "label": "Card cvc", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 4, "inputmode": null, "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "control: Django checkout with a masked card code whose id repeats its name after id_",
+      "platform": "html",
+      "fields": [
+        {"key": "pan", "html": {"tag": "input", "type": "text", "name": "card_number", "id": "id_card_number", "label": "Card number", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 19, "inputmode": null, "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "card_expiry", "id": "id_card_expiry", "label": "Card expiry", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 7, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "password", "name": "card_cvc", "id": "id_card_cvc", "label": "Card cvc", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "Django checkout: an ID card field named id_card beside the card",
+      "platform": "html",
+      "fields": [
+        {"key": "idcard", "html": {"tag": "input", "type": "text", "name": "id_card", "id": "id_id_card", "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 20, "inputmode": null, "options": null}, "value": "L01X00T47", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "text", "name": "card_number", "id": "id_card_number", "label": "Card number", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 19, "inputmode": null, "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "card_expiry", "id": "id_card_expiry", "label": "Card expiry", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 7, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "card_cvc", "id": "id_card_cvc", "label": "Card cvc", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 4, "inputmode": null, "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "Django checkout: an ID card number named idcard beside the card",
+      "platform": "html",
+      "fields": [
+        {"key": "idcard", "html": {"tag": "input", "type": "text", "name": "idcard", "id": "id_idcard", "label": "ID card number", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 20, "inputmode": null, "options": null}, "value": "L01X00T47", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "text", "name": "card_number", "id": "id_card_number", "label": "Card number", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 19, "inputmode": null, "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "card_expiry", "id": "id_card_expiry", "label": "Card expiry", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 7, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "card_cvc", "id": "id_card_cvc", "label": "Card cvc", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 4, "inputmode": null, "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "Django checkout: a field known as an ID card number only by its label, beside the card",
+      "platform": "html",
+      "fields": [
+        {"key": "idcard", "html": {"tag": "input", "type": "text", "name": "doc_no", "id": "id_doc_no", "label": "ID card number", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 20, "inputmode": null, "options": null}, "value": "L01X00T47", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "text", "name": "card_number", "id": "id_card_number", "label": "Card number", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 19, "inputmode": null, "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "card_expiry", "id": "id_card_expiry", "label": "Card expiry", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 7, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "card_cvc", "id": "id_card_cvc", "label": "Card cvc", "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 4, "inputmode": null, "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "masked passport and visa codes beside a card",
+      "platform": "html",
+      "fields": [
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true},
+        {"key": "passportcode", "html": {"tag": "input", "type": "password", "name": "passport_cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "4821", "card": "none", "save": false},
+        {"key": "visacode", "html": {"tag": "input", "type": "password", "name": "visa_security_code", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "5532", "card": "none", "save": false}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "an id_card id that does not repeat the field's name is read, beside the card",
+      "platform": "html",
+      "fields": [
+        {"key": "idcard", "html": {"tag": "input", "type": "text", "name": "number", "id": "id_card_number", "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 20, "inputmode": null, "options": null}, "value": "L01X00T47", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    },
+    {
+      "case": "an id that repeats the field's name after id- is read, beside the card",
+      "platform": "html",
+      "fields": [
+        {"key": "idcard", "html": {"tag": "input", "type": "text", "name": "card-number", "id": "id-card-number", "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": null, "maxlength": 20, "inputmode": null, "options": null}, "value": "L01X00T47", "card": "none", "save": false},
+        {"key": "pan", "html": {"tag": "input", "type": "tel", "name": "cardnumber", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-number", "maxlength": 19, "inputmode": "numeric", "options": null}, "value": "4111111111111111", "card": "cc-number", "save": true},
+        {"key": "cardexp", "html": {"tag": "input", "type": "text", "name": "cc_exp", "id": null, "label": null, "ariaLabel": null, "placeholder": "MM / YY", "autocomplete": "cc-exp", "maxlength": null, "inputmode": null, "options": null}, "value": "11/29", "card": "cc-exp", "save": true},
+        {"key": "cvc", "html": {"tag": "input", "type": "text", "name": "cvc", "id": null, "label": null, "ariaLabel": null, "placeholder": null, "autocomplete": "cc-csc", "maxlength": 4, "inputmode": "numeric", "options": null}, "value": "737", "card": "cc-csc", "save": true}
+      ],
+      "capture": {"number": "4111111111111111", "expMonth": "11", "expYear": "2029", "csc": "737"}
+    }
+  ]
+}

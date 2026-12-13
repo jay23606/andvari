@@ -79,8 +79,8 @@ describe("contrast tokens (parsed from styles.css) meet WCAG AA on both surfaces
   }
 
   it("pins the reviewed hex values (guards against a silent 'improvement' back below AA)", () => {
-    expect(dark["--ink-faint"]).toBe("#8d8370");
-    expect(light["--ink-faint"]).toBe("#786c50");
+    expect(dark["--ink-faint"]).toBe("#928875");
+    expect(light["--ink-faint"]).toBe("#72664c");
     expect(dark["--link"]).toBe("#d0a94a");
     expect(light["--link"]).toBe("#7d5e14");
   });
@@ -130,11 +130,9 @@ describe("Cut A tokens (focus / gold-text / danger-on-plate / button gradient)",
 
      What is and is not gated, honestly:
       · dark, both surfaces: full AA — the gate this file has always had, extended to every plate.
-      · light: the WASH invariant plus the 3:1 non-text floor, NOT AA — the light palette is at its
-        own ceiling before any plate exists (bare --danger on light --bg is already near AA), and a
-        12% wash of the text's own hue costs ~15% of any ratio, so no plate percentage could get it
-        there. That is a PALETTE matter, owned by token-lockstep.test.ts; gating it here would be
-        gating another file's decision through this one.
+      - light: the WASH invariant plus the 3:1 non-text floor here. The light red error strip is
+        held to AA by strip-colours-glow-checkbox.test.ts, with the darker light --danger and --ok
+        that token-lockstep.test.ts keeps in step across the five sources.
      The wash invariant is what a tint plate must actually satisfy: tinting a surface with the
      text's own hue always drags the surface toward the text, so a plate may READ as coloured but
      may not cost more than a fifth of the bare surface's contrast. */

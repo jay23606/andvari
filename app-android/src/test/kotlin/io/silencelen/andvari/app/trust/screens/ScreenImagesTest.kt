@@ -5,6 +5,8 @@ import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
 import androidx.core.app.ActivityOptionsCompat
 import app.cash.paparazzi.DeviceConfig
 import app.cash.paparazzi.Paparazzi
@@ -54,6 +56,12 @@ import app.cash.paparazzi.detectEnvironment
 
 /** The API level whose platform data the renderer draws with; see [ScreenDrawing.paparazzi]. */
 internal const val DRAWN_AT_API = 35
+
+/** The frames a drawing's act ([Drawn.act]) waits at most for what it acts on to be drawn and come to rest. */
+internal const val ACT_FRAMES = 16
+
+/** How long a drawing with an act lasts on the renderer's clock, in milliseconds (four frames a second). */
+internal const val ACT_DRAWING_MS = 6_000L
 
 /**
  * Every screen of the app drawn to an image, from the fake app interface's scenes (the same stand-in data the other
@@ -105,6 +113,9 @@ abstract class ScreenDrawing(fullResolution: Boolean) {
     private val outDir: File = File(System.getProperty("andvari.screens.dir") ?: "build/android-screens")
 
     private var variant: Variant = Variant.all.first()
+
+    /** Where the next drawing with an act starts on the renderer's clock ([Drawn.act]). */
+    private var actClockMs = 0L
 
     /**
      * Writes each frame as `<variant>/<shot>.png` (Paparazzi has already scaled it to 1000 pixels high). The frame is a
@@ -193,7 +204,7 @@ abstract class ScreenDrawing(fullResolution: Boolean) {
                 val drawn = shot.make()
                 val (m, page, view, sharingVault, ask, window) = drawn
                 val forced = Forced.set(paparazzi.context, drawn)
-                try { paparazzi.snapshot(name = shot.name) {
+                val screen: @androidx.compose.runtime.Composable () -> Unit = {
                     CompositionLocalProvider(
                         LocalDrawnAsk provides ask,
                         LocalFirstPage provides page,
@@ -210,7 +221,48 @@ abstract class ScreenDrawing(fullResolution: Boolean) {
                             }
                         }
                     }
-                } } finally { forced.putBack() }
+                }
+                val act = drawn.act
+                try {
+                    if (act == null) {
+                        paparazzi.snapshot(name = shot.name) { screen() }
+                    } else {
+                        // The screen is drawn over a few frames: the act is done once what it acts on is drawn, and
+                        // each frame overwrites the last, so the picture is the screen after it.
+                        var done = false
+                        var fault: Throwable? = null
+                        var tries = 0
+                        val host = androidx.compose.ui.platform.ComposeView(paparazzi.context)
+                        host.setContent {
+                            val root = androidx.compose.ui.platform.LocalView.current
+                            screen()
+                            androidx.compose.runtime.LaunchedEffect(Unit) {
+                                val owner = requireNotNull(root as? androidx.compose.ui.node.RootForTest) { "no semantics to act on" }.semanticsOwner
+                                try {
+                                    for (frame in 1..ACT_FRAMES) {
+                                        androidx.compose.runtime.withFrameNanos {}
+                                        tries++
+                                        if (act(owner)) {
+                                            done = true
+                                            break
+                                        }
+                                    }
+                                } catch (_: kotlinx.coroutines.CancellationException) {
+                                    // The drawing ended first: said below.
+                                } catch (t: Throwable) {
+                                    fault = t
+                                }
+                            }
+                        }
+                        // Each such drawing starts where the last one ended: the renderer's clock is set per frame and
+                        // its message queue is kept, so a drawing that started back at 0 would leave the messages
+                        // posted at a later time by the drawing before it unrun.
+                        paparazzi.gif(host, shot.name, actClockMs, actClockMs + ACT_DRAWING_MS, 4)
+                        actClockMs += ACT_DRAWING_MS
+                        fault?.let { throw it }
+                        check(done) { "what the act works on was never drawn at rest ($tries tries)" }
+                    }
+                } finally { forced.putBack() }
             } catch (t: Throwable) {
                 failed += "${variant.id}\t${shot.name}\t${t.javaClass.name}: ${t.message?.lineSequence()?.firstOrNull()}"
             }
@@ -243,6 +295,12 @@ internal data class Drawn(
     val passkeySwitchOn: Boolean = false,
     /** Android's version read as this for this drawing only ([Forced]); null keeps the renderer's. */
     val sdk: Int? = null,
+    /**
+     * Done at the drawn screen as a person does it there (a scroll), over the screen's semantics, once it is drawn:
+     * false while what it acts on is not drawn yet or not at rest. The picture is then the frame after; null: the first
+     * frame is the picture.
+     */
+    val act: ((androidx.compose.ui.semantics.SemanticsOwner) -> Boolean)? = null,
 )
 
 /**
@@ -611,6 +669,98 @@ internal object Shots {
                 dismissButton = { androidx.compose.material3.TextButton(onClick = {}) { androidx.compose.material3.Text(q.no.shown()) } },
             )
         }
+    }
+
+    /** The nodes of the drawn screen, unmerged. */
+    private fun nodesOf(owner: androidx.compose.ui.semantics.SemanticsOwner): List<androidx.compose.ui.semantics.SemanticsNode> =
+        owner.getAllSemanticsNodes(mergingEnabled = false)
+
+    private fun textOf(n: androidx.compose.ui.semantics.SemanticsNode): String =
+        n.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text).orEmpty().joinToString(" ") { it.text }
+
+    /** The page's own list: the vertical scroller with the most room, once it is laid out; null while it is not. */
+    private fun pageList(owner: androidx.compose.ui.semantics.SemanticsOwner): androidx.compose.ui.semantics.SemanticsNode? =
+        nodesOf(owner).filter { n ->
+            n.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.ScrollBy) != null &&
+                n.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.VerticalScrollAxisRange) != null &&
+                n.boundsInRoot.height > 0f
+        }.maxByOrNull { it.boundsInRoot.height }
+
+    /** Scrolls [list] down by [dy] pixels as a finger does (up when negative); false when the scroll was dropped. */
+    private fun scrollList(list: androidx.compose.ui.semantics.SemanticsNode, dy: Float): Boolean =
+        try {
+            list.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.ScrollBy)?.action?.invoke(0f, dy) ?: false
+        } catch (_: kotlinx.coroutines.CancellationException) {
+            false
+        }
+
+    /**
+     * Scrolls the vault list to its end, then, once the row whose first line is [header] stands still, leaves it there
+     * ([toEnd]: the row's presses in view) or scrolls back until that first line is at the list's top.
+     */
+    private fun rowInView(header: String, toEnd: Boolean): (androidx.compose.ui.semantics.SemanticsOwner) -> Boolean {
+        var scrolled = false
+        var lastTop: Float? = null
+        return act@{ owner ->
+            val list = pageList(owner) ?: return@act false
+            if (!scrolled) {
+                scrolled = scrollList(list, 20_000f)
+                return@act false
+            }
+            val row = nodesOf(owner).firstOrNull { textOf(it) == header } ?: return@act false
+            // Its own place, not its clipped bounds: a row partly above the list has its visible part's top there.
+            val top = row.positionInRoot.y
+            if (top != lastTop) {
+                lastTop = top
+                return@act false
+            }
+            if (toEnd) return@act true
+            val dy = top - list.positionInRoot.y
+            dy == 0f || scrollList(list, dy)
+        }
+    }
+
+    /** The fake app interface with [own] as its open vault's content. */
+    private class OwnContentApi(private val inner: FakeAppApi, private val own: VaultContent) :
+        io.silencelen.andvari.core.app.AppApi by inner, io.silencelen.andvari.core.app.AskAgainApi by inner {
+        override val content: VaultContent? get() = inner.content?.let { own }
+    }
+
+    /**
+     * The vault list over a vault whose save queue [queued] filled (it seeds the logins and queues one capture, as the
+     * phone's autofill does), read as the app reads it at unlock: the one capture waits in "Logins from autofill to
+     * check". The list is scrolled to that row ([rowInView]).
+     */
+    private fun pendingSave(
+        toEnd: Boolean,
+        queued: (io.silencelen.andvari.core.app.content.FakeVaultContent, io.silencelen.andvari.core.app.SaveQueueStore, io.silencelen.andvari.core.crypto.CryptoProvider) -> Unit,
+    ): () -> Drawn = {
+        val crypto = io.silencelen.andvari.core.crypto.createCryptoProvider()
+        val queue = io.silencelen.andvari.core.app.InMemorySaveQueue()
+        val c = io.silencelen.andvari.core.app.content.FakeVaultContent(crypto, queue)
+        check(runBlocking { c.readSaveQueue() } == ActionResult.Ok) { "the key the phone seals to is published" }
+        queued(c, queue, crypto)
+        check(runBlocking { c.readSaveQueue() } == ActionResult.Ok) { "the queue is read" }
+        val p = c.state.pendingSaves.singleOrNull() ?: error("one capture waits: ${c.state.pendingSaves}")
+        val header = p.host + (if (p.username.isEmpty()) "" else "  " + Char(0xB7) + "  " + p.username)
+        val api = OwnContentApi(api(FakeScene.VAULTS), c)
+        val m = TrustModel(api, CoroutineScope(Dispatchers.Unconfined), BuildConstants.JOIN_BASE, { 0L }).also { it.onSnapshot(api.snapshot) }
+        Drawn(m, SignedInPage.VAULT, act = rowInView(header, toEnd))
+    }
+
+    /** A login typed in [pkg] (labelled [label] when the phone read one), replacing the password of the saved login [login]. */
+    private fun appUpdate(pkg: String, label: String?, login: String, user: String, toEnd: Boolean): () -> Drawn = pendingSave(toEnd) { c, queue, crypto ->
+        c.seedLogin(io.silencelen.andvari.core.app.content.FakeVaultContent.PERSONAL_VAULT_ID, login, user, "pw-a1", "androidapp://$pkg")
+        c.nowMs += 60_000
+        io.silencelen.andvari.core.app.content.ContentCapture.queue(queue, crypto, "androidapp://$pkg", user, "pw-a2", c.nowMs, io.silencelen.andvari.core.app.content.ContentCapture.AppAtSave(io.silencelen.andvari.core.client.autofill.AppFillGate.Verdict.CONFIRM, label))
+    }
+
+    /** An ordinary capture on a web site that would replace a saved login's password, caught before that login last changed. */
+    private fun ordinaryCapture(toEnd: Boolean): () -> Drawn = pendingSave(toEnd) { c, queue, crypto ->
+        val caught = c.nowMs
+        c.nowMs += 60_000
+        c.seedLogin(io.silencelen.andvari.core.app.content.FakeVaultContent.PERSONAL_VAULT_ID, "Book club", "ada@example.com", "pw-b1", "https://club.example")
+        io.silencelen.andvari.core.app.content.ContentCapture.queue(queue, crypto, "https://club.example", "ada@example.com", "pw-b2", caught)
     }
 
     val all: List<Shot> = buildList {
@@ -1048,6 +1198,19 @@ internal object Shots {
         s(vault, "vault-empty", "The open vault with no items yet.", at(FakeScene.VAULTS, SignedInPage.VAULT))
         s(vault, "vault-list", "The vault with items: a favourite, a long name, a right-to-left name, a card and a note.", at(FakeScene.VAULTS, SignedInPage.VAULT, filled()))
         s(vault, "vault-search-none", "A search that finds nothing.", at(FakeScene.VAULTS, SignedInPage.VAULT) { _, m -> fill(content(m)); content(m).setQuery("zzz") })
+        val bankApp = "com.example.bank"
+        val longApp = "com.example.municipal.water.electricity.customerportal.northern"
+        val longLabel = "Municipal Water and Electricity Customer Portal of the Greater Northern District Council"
+        val longLogin = "The very long name of a login for a municipal water and electricity customer portal"
+        val longUser = "a.very.long.username.for.this.site@subdomain.example.com"
+        s(vault, "pending-save-app", "Logins from autofill to check: Example Bank asks to replace a saved password; its package beneath its name, the line that andvari can't confirm the app, Update password and Keep current password. The row's first line at the top.", appUpdate(bankApp, "Example Bank", "Example Bank", "ada@example.com", toEnd = false))
+        s(vault, "pending-save-app-end", "The same, scrolled to the end of the list: the two presses.", appUpdate(bankApp, "Example Bank", "Example Bank", "ada@example.com", toEnd = true))
+        s(vault, "pending-save-app-no-label", "The same from an app with no readable label: its package stands as its name, nothing beneath.", appUpdate("com.example.notes", null, "Notes", "ada", toEnd = false))
+        s(vault, "pending-save-app-no-label-end", "The same, scrolled to the end of the list.", appUpdate("com.example.notes", null, "Notes", "ada", toEnd = true))
+        s(vault, "pending-save-app-long", "The longest line: a label and a login name each past the 80 characters a line keeps (cut with an ellipsis), a long package and a long user name, wrapped.", appUpdate(longApp, longLabel, longLogin, longUser, toEnd = false))
+        s(vault, "pending-save-app-long-end", "The same, scrolled to the end of the list.", appUpdate(longApp, longLabel, longLogin, longUser, toEnd = true))
+        s(vault, "pending-save-ordinary", "An ordinary capture on a web site that would replace a saved password: its detail, what it replaces, why it waits, Show its password, Save it and Don't save it.", ordinaryCapture(toEnd = false))
+        s(vault, "pending-save-ordinary-end", "The same, scrolled to the end of the list.", ordinaryCapture(toEnd = true))
         s(vault, "item-login", "A login opened: user name, password hidden, web address, one-time code.", vaultView({ FirstVaultView(open = itemNamed(it, "Bank of the North")) }))
         s(vault, "item-login-long", "A login with a long name, user name and address.", vaultView({ FirstVaultView(open = itemNamed(it, "The very long name of a login for a municipal water and electricity customer portal")) }))
         s(vault, "item-login-rtl", "A login with a right-to-left name.", vaultView({ FirstVaultView(open = itemNamed(it, "بنك القاهرة")) }))

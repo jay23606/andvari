@@ -6,6 +6,7 @@ import { envelopeSeal, envelopeOpen } from '../prims.mjs';
 import { decodeAccountState, mergeAccountState, acceptance, extensionAccepts, accountStateAd, sealedChars, LIMITS } from '../accountstate.mjs';
 import { nameOf } from '../build.mjs';
 import { alice, bob, carol, dave, eve, ids, fixed, T0, describe } from '../cast.mjs';
+import { ekOfSeed } from '../accountkem.mjs';
 
 export const file = 'next/accountstate.json';
 
@@ -33,9 +34,22 @@ const accepted = (addSeq, decision, at = t(200), owner = bob.userId) => ({ owner
 const recovery = (posture, at, fp = posture === 'private' ? 'none' : h('recovery-fp')) => ({ posture, fp, at });
 const compact = (d) => JSON.stringify(d);
 
+// A contact's full ML-KEM-768 key (spec 02 §9): unpadded base64url of the 1,184-byte ek from the person's identity
+// seed, and the empty signature place. A record pinned before keys were bound holds neither (carol in the sample).
+const BOB_KEM = b64u(ekOfSeed(bob.seed));
+const OTHER_KEM = b64u(ekOfSeed(eve.seed));
+const keys = (kemKey, pqSig = 'none') => ({ kemKey, pqSig });
+// 1,579 characters whose last one carries a set spare bit: the right length, not canonical. 1,184 bytes leave two
+// spare bits in the last character, which a canonical writer leaves at zero.
+const range = (from, to) => Array.from({ length: to.charCodeAt(0) - from.charCodeAt(0) + 1 }, (_, i) => String.fromCharCode(from.charCodeAt(0) + i)).join('');
+const B64_ALPHABET = range('A', 'Z') + range('a', 'z') + range('0', '9') + '-_';
+const NON_CANONICAL_KEM = BOB_KEM.slice(0, -1) + B64_ALPHABET[B64_ALPHABET.indexOf(BOB_KEM[BOB_KEM.length - 1]) | 1];
+// 1,184 bytes of 0xFF: canonical and the right length, but every 12-bit coefficient is 4,095, not below q = 3,329.
+const FIPS_REFUSED_KEM = b64u(new Uint8Array(1184).fill(0xff));
+
 function sampleDoc() {
   return doc(7, {
-    contacts: contacts(contact(bob, { compared: true }), contact(carol, { verifiedAt: t(150), madeOn: LAPTOP })),
+    contacts: contacts(contact(bob, { compared: true, ...keys(BOB_KEM) }), contact(carol, { verifiedAt: t(150), madeOn: LAPTOP })),
     contactTombstones: { [dave.userId]: t(120) },
     vaults: { [ids.vault]: vaultRec(4, 'vault-head-4'), [ids.otherVault]: vaultRec(0, 'other-genesis', h('other-genesis')) },
     accepted: { [ids.vault]: accepted(1, 'accept'), [ids.otherVault]: { owner: USER, addSeq: 0, at: t(50), decision: 'accept' } },
@@ -89,6 +103,18 @@ function decodeRows(sample) {
   add('two-bad-records', 'Two bad records are both dropped and counted.',
     compact({ ...sample, contacts: contacts({ ...sample.contacts[bob.userId], method: 'setup' }, sample.contacts[carol.userId]), accepted: { ...sample.accepted, [ids.vault]: { ...sample.accepted[ids.vault], decision: 'maybe' } } }),
     { dropped: 2, doc: { ...dropBob, accepted: { [ids.otherVault]: sample.accepted[ids.otherVault] } } });
+
+  // ---- a contact's keys (spec 02 §9): kemKey and pqSig ----
+  const bobWith = (parts) => compact(withPart('contacts', contacts({ ...sample.contacts[bob.userId], ...parts }, sample.contacts[carol.userId])));
+  const filled = withPart('contacts', contacts({ ...sample.contacts[bob.userId], pqSig: 'ml-dsa-65:' + h('pq-sig-place').slice(0, 32) }, sample.contacts[carol.userId]));
+  add('contact-with-a-filled-signature-place', 'A signature place that is not "none" but is in the pqsig grammar is kept as found, with its key; a newer build fills it.', compact(filled), { dropped: 0, doc: filled });
+  add('contact-signature-place-empty', 'A pqSig of no characters is outside the pqsig grammar (1 to 200 printable ASCII): the record is dropped.', bobWith({ pqSig: '' }), { dropped: 1, doc: dropBob });
+  add('contact-signature-place-with-a-quote', 'A pqSig holding a quote is outside the pqsig grammar: the record is dropped.', bobWith({ pqSig: 'no"ne' }), { dropped: 1, doc: dropBob });
+  add('contact-kem-key-of-1183-bytes', 'A kemKey of 1,183 bytes (1,578 characters) is not a full ML-KEM-768 key: the record is dropped, never kept beside a record that would be used.', bobWith({ kemKey: b64u(mustUnb64u(BOB_KEM).slice(0, 1183)) }), { dropped: 1, doc: dropBob });
+  add('contact-kem-key-of-1185-bytes', 'A kemKey of 1,185 bytes: dropped.', bobWith({ kemKey: b64u(Uint8Array.from([...mustUnb64u(BOB_KEM), 0])) }), { dropped: 1, doc: dropBob });
+  add('contact-kem-key-not-canonical', 'A kemKey of the right length whose last character carries a set spare bit is not canonical base64url: dropped.', bobWith({ kemKey: NON_CANONICAL_KEM }), { dropped: 1, doc: dropBob });
+  add('contact-kem-key-refused-by-fips-203', 'A kemKey of 1,184 bytes of 0xFF fails FIPS 203\'s input check (every coefficient is 4,095, not below q): dropped.', bobWith({ kemKey: FIPS_REFUSED_KEM }), { dropped: 1, doc: dropBob });
+  add('contact-kem-key-is-a-number', 'A kemKey that is not a string: dropped.', bobWith({ kemKey: 1184 }), { dropped: 1, doc: dropBob });
 
   // ---- the edges ----
   const noted = withPart('contacts', contacts({ ...sample.contacts[bob.userId], nickname: 'Bobby' }, sample.contacts[carol.userId]));
@@ -159,6 +185,26 @@ function mergeRows() {
   add('key-change-is-not-merged', ['contacts'], 'The served copy holds ANOTHER key for bob, newer and marked compared. It is never merged silently: the record with the key this device already uses stays as it is (compared stays false, there is no OR across keys), and the other goes to the key-change prompt.',
     { local: doc(3, { contacts: contacts(B) }), served: doc(4, { contacts: contacts(otherKeyB) }), highWater: 3 },
     { doc: doc(4, { contacts: contacts(B) }), keyChange: [{ userId: bob.userId, identityPub: eve.key }] });
+  // ---- a contact's keys (spec 02 §9): "the key" is identityPub, kemKey and pqSig together ----
+  const keyedB = contact(bob, keys(BOB_KEM));
+  const otherKemB = contact(bob, { verifiedAt: t(300), compared: true, madeOn: LAPTOP, ...keys(OTHER_KEM) });
+  add('another-ml-kem-key-is-not-merged', ['contacts'], 'The same identity key with ANOTHER ML-KEM key, newer and marked compared: a different key, never merged silently. The local record stays whole and the served one goes to the key-change prompt.',
+    { local: doc(3, { contacts: contacts(keyedB) }), served: doc(4, { contacts: contacts(otherKemB) }), highWater: 3 },
+    { doc: doc(4, { contacts: contacts(keyedB) }), keyChange: [{ userId: bob.userId, identityPub: bob.key }] });
+  const otherPlaceB = contact(bob, { verifiedAt: t(300), ...keys(BOB_KEM, 'ml-dsa-65:' + h('pq-sig-place').slice(0, 32)) });
+  add('another-signature-place-is-not-merged', ['contacts'], 'The same identity key and ML-KEM key with another signature place: still another key, the local record stays and the served one is reported.',
+    { local: doc(3, { contacts: contacts(keyedB) }), served: doc(4, { contacts: contacts(otherPlaceB) }), highWater: 3 },
+    { doc: doc(4, { contacts: contacts(keyedB) }), keyChange: [{ userId: bob.userId, identityPub: bob.key }] });
+  const newerKeylessB = contact(bob, { verifiedAt: t(300), compared: true, madeOn: LAPTOP });
+  add('the-key-on-the-local-side-is-kept', ['contacts'], 'The local record holds the ML-KEM key and the served one, newer and compared, holds none: the keyed record wins whole with its own compared. Never a downgrade, never a key change.',
+    { local: doc(3, { contacts: contacts(keyedB) }), served: doc(4, { contacts: contacts(newerKeylessB) }), highWater: 3 },
+    { doc: doc(4, { contacts: contacts(keyedB) }) });
+  add('the-key-on-the-served-side-is-kept', ['contacts'], 'The served record holds the ML-KEM key and the local one, newer and compared, holds none: the keyed record wins whole with its own compared (the same answer in either order).',
+    { local: doc(3, { contacts: contacts(newerKeylessB) }), served: doc(4, { contacts: contacts(keyedB) }), highWater: 3 },
+    { doc: doc(4, { contacts: contacts(keyedB) }) });
+  add('the-same-keys-merge-as-before', ['contacts'], 'Both records hold the same three keys: the newest verifiedAt wins and compared is OR, as for any record.',
+    { local: doc(3, { contacts: contacts(contact(bob, { compared: true, ...keys(BOB_KEM) })) }), served: doc(4, { contacts: contacts(contact(bob, { verifiedAt: t(300), madeOn: LAPTOP, ...keys(BOB_KEM) })) }), highWater: 3 },
+    { doc: doc(4, { contacts: contacts(contact(bob, { verifiedAt: t(300), madeOn: LAPTOP, compared: true, ...keys(BOB_KEM) })) }) });
   add('tombstone-removes-a-pin', ['contacts'], 'A tombstone not older than a pin removes it: bob was removed on another device at the very millisecond of the pin.',
     { local: doc(3, { contacts: contacts(B, C) }), served: doc(4, { contacts: contacts(C), contactTombstones: { [bob.userId]: t(100) } }), highWater: 3 },
     { doc: doc(4, { contacts: contacts(C), contactTombstones: { [bob.userId]: t(100) } }) });

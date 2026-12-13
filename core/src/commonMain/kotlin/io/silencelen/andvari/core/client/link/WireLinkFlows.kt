@@ -19,6 +19,7 @@ import io.silencelen.andvari.core.client.pin.PinHandle
 import io.silencelen.andvari.core.client.pin.PinState
 import io.silencelen.andvari.core.client.pin.TrustGateWording
 import io.silencelen.andvari.core.client.state.AccountDocument
+import io.silencelen.andvari.core.client.state.AccountDocumentCodec
 import io.silencelen.andvari.core.client.state.AccountMerge
 import io.silencelen.andvari.core.client.state.AccountStateStore
 import io.silencelen.andvari.core.client.state.AccountStateWrite
@@ -56,6 +57,8 @@ import io.silencelen.andvari.core.trust.ParsedLink
 import io.silencelen.andvari.core.trust.ScanPayload
 import io.silencelen.andvari.core.trust.ServedLink
 import io.silencelen.andvari.core.trust.SignedFrame
+import io.silencelen.andvari.core.trust.StatementCodec
+import io.silencelen.andvari.core.trust.TrustPurpose
 import io.silencelen.andvari.core.trust.TrustGrammar
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -290,7 +293,7 @@ class WireLinkFlows(
             if (offer.fields.from == acct.userId) return RecipientStep.Stopped(LinkStop.OWN_LINK)
             // 6. The key-change check (T-R5): a prompt, never a verdict, and nothing replaced.
             val known = acct.store.local().contacts[offer.fields.from]
-            if (known != null && known.identityPub != offer.fields.fromKey && !flow.replacesKey) {
+            if (known != null && otherKeys(known, offer.fields.fromKey, offer.ek) && !flow.replacesKey) {
                 return RecipientStep.KeyChanged(flow.view, TrustGrammar.decodeName(known.label) ?: "", RecipientToken(flow.id))
             }
         }
@@ -341,7 +344,7 @@ class WireLinkFlows(
             val keys = Links.deriveKeys(crypto, flow.link.secret)
             val answerKey = keys.answerKey
             keys.wipe()
-            // Only the answer key (LinkAnswer.seal reads that and the link id): no offer key, no register token.
+            // Only the answer key (the keyed answer sealer reads that and the link id): no offer key, no register token.
             flow.answerKeys = LinkKeys(flow.linkId, ByteArray(32), answerKey, "")
             answerKey.fill(0)
             flow.link.wipe()
@@ -374,7 +377,8 @@ class WireLinkFlows(
         if (clock() >= f.expiresAt) return@withLock stop(flow, LinkStop.OFFER_EXPIRED)
         val doc = acct.store.local()
         val known = doc.contacts[f.from]
-        if (known != null && known.identityPub != f.fromKey && !flow.replacesKey) {
+        val offerEk = offer.ek
+        if (known != null && otherKeys(known, f.fromKey, offerEk) && !flow.replacesKey) {
             return@withLock RecipientStep.KeyChanged(flow.view, TrustGrammar.decodeName(known.label) ?: "", RecipientToken(flow.id))
         }
         if (known == null && doc.contacts.size >= AccountDocument.MAX_CONTACTS) return@withLock stop(flow, LinkStop.TOO_MANY_CONTACTS)
@@ -386,11 +390,11 @@ class WireLinkFlows(
             // Signed under the account's guard: the reads above were waits, and a lock in them signs nothing.
             val sealed = acct.signing.use { sealAnswer(flow, acct.userId, acct.identity.publicKey, acct.ek, it, acct.displayName) }
                 ?: return@withLock stop(flow, LinkStop.BAD_NAME)
-            val replaces = known != null && known.identityPub != f.fromKey
+            val replaces = known != null && otherKeys(known, f.fromKey, offerEk)
             SentAnswer(sealed.envelope, CodeRecord(
                 linkId = flow.linkId, role = CodeRecord.ANSWERER, contactUserId = f.from, contactKey = f.fromKey, label = label,
                 offerHash = offer.offerHash, answerHash = sealed.answerHash, nonceB = sealed.nonceB, commit = f.commit,
-                replacesKey = replaces, at = clock(),
+                replacesKey = replaces, at = clock(), contactKem = Bytes.toB64(offerEk), frame = Bytes.toB64(offer.frame),
             ))
         }
         val record = sent.record
@@ -474,24 +478,29 @@ class WireLinkFlows(
      */
     private suspend fun saveContact(acct: LinkAccount, record: CodeRecord): CodeRecord {
         if (record.replacesKey || record.contactSaved) return record
+        // Only the key the other side's signed frame carried, re-checked against the code's own inputs: else nothing.
+        val ek = verifiedEk(record) ?: return record
+        val kem = Bytes.toB64(ek)
         val now = clock()
         val w = acct.store.update { doc ->
             val known = doc.contacts[record.contactUserId]
             when {
-                // A contact pinned again after it was removed supersedes its tombstone (design §5.4).
-                known == null -> doc.copy(contacts = doc.contacts + (record.contactUserId to
+                // A contact pinned again after it was removed supersedes its tombstone (design §5.4); a record of the
+                // same identity key pinned before keys were bound takes the keys, uncompared until this device's match.
+                known == null || (known.identityPub == record.contactKey && !known.keyed) -> doc.copy(contacts = doc.contacts + (record.contactUserId to
                     ContactRecord(record.contactUserId, record.contactKey, record.label,
-                        verifiedAt = AccountMerge.supersedingContactAt(doc, record.contactUserId, now), compared = false, madeOn = acct.deviceId)))
+                        verifiedAt = AccountMerge.supersedingContactAt(doc, record.contactUserId, now), compared = false, madeOn = acct.deviceId,
+                        kemKey = kem, pqSig = ContactRecord.PQ_SIG_NONE)))
                 else -> doc
             }
         }
         val saved = when (w) {
-            is AccountStateWrite.Written -> w.document.contacts[record.contactUserId]?.identityPub == record.contactKey
-            is AccountStateWrite.Unchanged -> w.document.contacts[record.contactUserId]?.identityPub == record.contactKey
+            is AccountStateWrite.Written -> w.document.contacts[record.contactUserId]?.let { pinsKeys(it, record.contactKey, kem) } == true
+            is AccountStateWrite.Unchanged -> w.document.contacts[record.contactUserId]?.let { pinsKeys(it, record.contactKey, kem) } == true
             else -> false
         }
         if (!saved) return record
-        currency(acct).mark(record.contactUserId, record.contactKey, Currency.LINK)
+        currency(acct).mark(record.contactUserId, record.contactKey, ek, Currency.LINK)
         val next = record.copy(contactSaved = true)
         codes(acct).put(next)
         return next
@@ -568,6 +577,40 @@ class WireLinkFlows(
     private fun codes(acct: LinkAccount) = CodeRecordStore(state, acct.origin, acct.userId)
 
     private fun currency(acct: LinkAccount) = ContactCurrency(state, crypto, acct.origin, acct.userId)
+
+    /**
+     * True when the known record [known] is for other keys than [identityPub] and [ek]: another identity key, or the
+     * same identity key with another ML-KEM key (never legitimate; a key change, never a silent swap). A record
+     * pinned before keys were bound, under the same identity key, is not another key: a fresh link gives it its keys.
+     */
+    private fun otherKeys(known: ContactRecord, identityPub: String, ek: ByteArray): Boolean =
+        known.identityPub != identityPub || (known.keyed && known.kemKey != Bytes.toB64(ek))
+
+    /** [r] pins exactly the identity key [identityPub] and the ML-KEM key [kem], with an empty signature place. */
+    private fun pinsKeys(r: ContactRecord, identityPub: String, kem: String): Boolean =
+        r.identityPub == identityPub && r.kemKey == kem && r.pqSig == ContactRecord.PQ_SIG_NONE
+
+    /**
+     * The other side's ML-KEM key from [rec], only when the record's kept frame still hashes to the typed code's own
+     * input (the answer's hash for a creator, the offer's for an answerer), names this contact and identity key and the
+     * key's SHA-256 as `fromKem`, and FIPS 203 passes the key; else null, and nothing is pinned from the record.
+     */
+    private fun verifiedEk(rec: CodeRecord): ByteArray? {
+        val ek = rec.contactKem?.let { Bytes.fromB64Canonical(it) } ?: return null
+        val frame = rec.frame?.let { Bytes.fromB64Canonical(it) } ?: return null
+        if (!AccountDocumentCodec.ekInGrammar(ek)) return null
+        val (purpose, codeInput) = when (rec.side()) {
+            LinkSide.CREATOR -> TrustPurpose.LINK_ANSWER to rec.answerHash
+            LinkSide.ANSWERER -> TrustPurpose.LINK_OFFER to rec.offerHash
+            null -> return null
+        }
+        if (SignedFrame.hash(crypto, frame) != codeInput) return null
+        val raw = (StatementCodec.parseFrame(frame, purpose) as? Checked.Ok)?.value?.raw ?: return null
+        val named = runCatching { Triple(raw.str("from"), raw.str("fromKey"), raw.str("fromKem")) }.getOrNull() ?: return null
+        if (named.first != rec.contactUserId || named.second != rec.contactKey) return null
+        if (named.third != Bytes.toHexLower(crypto.sha256(ek))) return null
+        return ek
+    }
 
     override suspend fun create(kind: String, expiresInMs: Long, shares: List<LinkShare>): CreateOutcome = lock.withLock {
         val acct = account() ?: return@withLock CreateOutcome.Refused(NO_SESSION)
@@ -710,7 +753,8 @@ class WireLinkFlows(
         if (io.silencelen.andvari.core.client.UserIds.isNil(f.from)) return ignore(NIL_ANSWERER).also { ack(client, a.linkId) }
         // 6. The key-change check, from this side: nothing replaced without this device's own match.
         val known = acct.store.local().contacts[f.from]
-        val replaces = known != null && known.identityPub != f.fromKey
+        val answerEk = opened.ek
+        val replaces = known != null && otherKeys(known, f.fromKey, answerEk)
         // The code is fixed now, once, from the first answer accepted (T2-R-b).
         var rec = done
         if (rec != null && rec.answerHash != opened.answerHash) {
@@ -724,6 +768,7 @@ class WireLinkFlows(
                 // This side's own code, the one its screen shows (§6.11); the answerer's is never kept.
                 code = ComparisonCode.link(crypto, LinkSide.CREATOR, a.linkId, record.offerHash, opened.answerHash, nonceA, nonceB),
                 replacesKey = replaces, shares = record.shares, at = now,
+                contactKem = Bytes.toB64(answerEk), frame = Bytes.toB64(opened.frame),
             )
             codes.put(rec)
         }
@@ -800,26 +845,31 @@ class WireLinkFlows(
      * was for a new key, §6.8 step 6), current here, and the vaults attached to the link are shared (§6.10).
      */
     private suspend fun finishCompared(acct: LinkAccount, rec: CodeRecord): Boolean {
+        // Only the key the other side's signed frame carried, re-checked against the code's own inputs: a record whose
+        // key or frame was changed, or one kept from before keys were bound, pins nothing.
+        val ek = verifiedEk(rec) ?: return false
+        val kem = Bytes.toB64(ek)
         val now = clock()
         val w = acct.store.update { doc ->
             val known = doc.contacts[rec.contactUserId]
             val next = when {
-                // A new pin, or a matched new key replacing the old one: it supersedes the held pin and any tombstone (§5.4).
-                known == null || known.identityPub != rec.contactKey ->
+                // A new pin, or a matched new key replacing the old one (any of the three keys): it supersedes the held
+                // pin and any tombstone (§5.4).
+                known == null || !pinsKeys(known, rec.contactKey, kem) ->
                     ContactRecord(rec.contactUserId, rec.contactKey, rec.label, verifiedAt = AccountMerge.supersedingContactAt(doc, rec.contactUserId, now),
-                        compared = true, madeOn = acct.deviceId)
+                        compared = true, madeOn = acct.deviceId, kemKey = kem, pqSig = ContactRecord.PQ_SIG_NONE)
                 known.compared -> known
                 else -> known.copy(compared = true)
             }
             if (next == known) doc else doc.copy(contacts = doc.contacts + (rec.contactUserId to next))
         }
         val ok = when (w) {
-            is AccountStateWrite.Written -> w.document.contacts[rec.contactUserId]?.let { it.identityPub == rec.contactKey && it.compared } == true
-            is AccountStateWrite.Unchanged -> w.document.contacts[rec.contactUserId]?.let { it.identityPub == rec.contactKey && it.compared } == true
+            is AccountStateWrite.Written -> w.document.contacts[rec.contactUserId]?.let { pinsKeys(it, rec.contactKey, kem) && it.compared } == true
+            is AccountStateWrite.Unchanged -> w.document.contacts[rec.contactUserId]?.let { pinsKeys(it, rec.contactKey, kem) && it.compared } == true
             else -> false
         }
         if (!ok) return false
-        currency(acct).mark(rec.contactUserId, rec.contactKey, Currency.LINK)
+        currency(acct).mark(rec.contactUserId, rec.contactKey, ek, Currency.LINK)
         var left = rec.shares
         val release = shares
         if (release != null) {
@@ -844,7 +894,7 @@ class WireLinkFlows(
             .maxByOrNull { it.at } ?: return@withLock false
         // The contact must be the pinned one (an uncompared pin made by the link; a key change pins nothing).
         val pinned = acct.store.local().contacts[contactUserId]
-        if (pinned == null || pinned.identityPub != rec.contactKey) return@withLock false
+        if (pinned == null || pinned.identityPub != rec.contactKey || pinned.kemKey == null || pinned.kemKey != rec.contactKem) return@withLock false
         if (!release.release(contactUserId, share, uncompared = !rec.compared)) return@withLock false
         store.put(rec.copy(shares = rec.shares - stored))
         true
@@ -901,7 +951,7 @@ class WireLinkFlows(
             val record = CodeRecord(
                 linkId = flow.linkId, role = CodeRecord.ANSWERER, contactUserId = offer.fields.from, contactKey = offer.fields.fromKey,
                 label = label, offerHash = offer.offerHash, answerHash = answer.answerHash, nonceB = answer.nonceB, commit = offer.fields.commit,
-                at = answer.at,
+                at = answer.at, contactKem = Bytes.toB64(offer.ek), frame = Bytes.toB64(offer.frame),
             )
             val store: AccountStateStore = StoredAccountState(session.userId, session.account.uvk, clientFor(session.origin), crypto, state)
             val acct = LinkAccount(session.origin, session.emailNorm, session.userId, session.deviceId, "", session.account.uvk,

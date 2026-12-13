@@ -10,6 +10,7 @@ import { initSodium } from "../crypto/sodium";
 import { fromB64Canonical } from "../crypto/trust/grammar";
 import { logPosition, parseLogEntry, signLogEntry } from "../crypto/trust/vaultlog";
 import { type AccountDocument, EMPTY_DOCUMENT, withAccepted, withVaultHead } from "./accountdoc";
+import { contactKemOf, heldKemOf } from "./kemkey.testkit";
 import { type LogWire, VaultLogStore } from "./logstore";
 import { SHARE_DECLINE_NOT_STORED, SHARE_DECLINE_WAITING } from "../ui/copy";
 import { shareAnswerText } from "../ui/SharedPrompts";
@@ -83,7 +84,8 @@ class Account {
 
 function person(userId: string) {
   const seed = randomBytes(32);
-  return { userId, box: boxKeypairFromSeed(seed), sign: signKeypairFromSeed(seed), uvk: randomBytes(32) };
+  const box = boxKeypairFromSeed(seed);
+  return { userId, box, sign: signKeypairFromSeed(seed), uvk: randomBytes(32), kem: heldKemOf(toB64(box.publicKey), seed) };
 }
 
 const A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -96,7 +98,7 @@ function storeFor(p: ReturnType<typeof person>, server: LogServer, account: Acco
   return new VaultLogStore(p.userId, p.sign, p.box, p.uvk, server, storage, account, {
     grantRow: (vaultId) => server.grants.get(vaultId)?.get(p.userId) ?? null,
     isCurrentContact: (u, key) => contacts[u] === key,
-    currentContact: (u) => (contacts[u] ? { key: contacts[u]!, compared: true } : null),
+    currentContact: (u) => (contacts[u] ? { key: contacts[u]!, compared: true, ...contactKemOf(contacts[u]!) } : null),
     labelFor: (u, key) => (contacts[u] === key ? `label of ${u.slice(0, 1)}` : null),
     vaultName: (vaultId) => {
       namesAsked.push(vaultId);
@@ -104,7 +106,7 @@ function storeFor(p: ReturnType<typeof person>, server: LogServer, account: Acco
     },
     sealMeta: () => "meta",
     serverOwnerName: () => "Mallory (as the server says)",
-  }, keys, clock);
+  }, keys, clock, p.kem);
 }
 
 /** A creates a vault and adds B; answers the vault id and the two people. */

@@ -276,7 +276,7 @@ class VaultContentWiringTest {
 
         assertEquals(ActionResult.Ok, runBlocking { c.openExport(ExportKind.CSV) })
         assertNotNull(c.state.exporting)
-        val file = assertNotNull(c.csvFile(acknowledged = true))
+        val file = assertNotNull(c.csvFile(acknowledged = true, plaintextAcknowledged = true))
         assertTrue(String(file.bytes).contains("bank.example"))
         val src = src("VaultTransferScreens.kt")
         assertTrue(src.contains("back.contentEquals(bytes)"), "an export is read back and compared")

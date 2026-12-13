@@ -2,11 +2,13 @@ package io.silencelen.andvari.app.trust
 
 import android.content.Context
 import android.net.Uri
-import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -43,6 +45,8 @@ import io.silencelen.andvari.core.app.ImportBucketView
 import io.silencelen.andvari.core.app.content.ContentState
 import io.silencelen.andvari.core.app.content.VaultContent
 import io.silencelen.andvari.core.client.CsvImport
+import io.silencelen.andvari.core.client.Strength
+import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import io.silencelen.andvari.app.launchOvertakable
@@ -232,9 +236,10 @@ internal fun ImportView(c: VaultContent, state: ContentState, v: CsvImportView) 
     val scope = rememberCoroutineScope()
     Text(v.source, style = MaterialTheme.typography.bodyMedium)
     v.note?.let { Say(UiText.Plain(it), color = MaterialTheme.colorScheme.error) }
+    // Each vault is one radio, its row: the button is drawn inside it, so its name is read with it as one stop.
     v.vaultChoices.forEach { choice ->
-        Row(Modifier.fillMaxWidth().clickable(enabled = !v.busy) { scope.launchOvertakable { c.setImportVault(choice.vaultId) } }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(selected = v.vaultId == choice.vaultId, onClick = { scope.launchOvertakable { c.setImportVault(choice.vaultId) } }, enabled = !v.busy)
+        Row(Modifier.fillMaxWidth().selectable(selected = v.vaultId == choice.vaultId, enabled = !v.busy, role = Role.RadioButton) { scope.launchOvertakable { c.setImportVault(choice.vaultId) } }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(selected = v.vaultId == choice.vaultId, onClick = null, enabled = !v.busy, modifier = Modifier.minimumInteractiveComponentSize())
             Text(choice.name)
         }
     }
@@ -251,9 +256,10 @@ internal fun ImportView(c: VaultContent, state: ContentState, v: CsvImportView) 
 }
 
 /**
- * The export screen, while the content holds it open ([ContentState.exporting]). The file is made only after the
- * person picked where it goes, written there once, read back and compared, and its bytes zeroed; a file that did not
- * read back the same is removed.
+ * The export screen, while the content holds it open ([ContentState.exporting]). The checks that need no file run
+ * before the picker opens ([exportChoosePlace]); the file is made only after the person picked where it goes, and
+ * written only into an empty document ([exportToPicked]): a document the person picked that already holds something
+ * is left as it is.
  */
 @Composable
 internal fun ExportPanel(c: VaultContent, v: ExportView, copyStopped: Boolean = LocalRestoredStop.current) {
@@ -263,6 +269,10 @@ internal fun ExportPanel(c: VaultContent, v: ExportView, copyStopped: Boolean = 
     var passphrase by remember(c, v.kind) { mutableStateOf("") }
     var confirm by remember(c, v.kind) { mutableStateOf("") }
     var writing by remember(c, v.kind) { mutableStateOf(false) }
+    // The content's own line for a check that stopped the main action before the picker opened.
+    var refusedBeforePick by remember(c, v.kind) { mutableStateOf<String?>(null) }
+    // How the last export to a picked document ended, for the line that says so.
+    var ended by remember(c, v.kind) { mutableStateOf<ExportEnd?>(null) }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri == null) {
             c.exportNotSaved(false)
@@ -271,45 +281,18 @@ internal fun ExportPanel(c: VaultContent, v: ExportView, copyStopped: Boolean = 
         writing = true
         scope.launchOvertakable {
             try {
-                // The content is made on the content's own thread, as every content call is; a backup's heavy work
-                // (key derivation, encryption, its own check) already runs on the content's Default dispatcher.
                 // The backup passphrase goes as two CharArrays, which the content zeroes on every path; the fields are
                 // emptied once it has them, so the screen holds no copy past the file being made.
-                val file = if (v.kind == ExportKind.CSV) {
-                    c.csvFile(ack)
+                val typed = if (v.kind == ExportKind.CSV) {
+                    CharArray(0) to CharArray(0)
                 } else {
                     val p = passphrase.toCharArray()
                     val k = confirm.toCharArray()
                     passphrase = ""
                     confirm = ""
-                    c.backupFileChars(p, k)
+                    p to k
                 }
-                if (file == null) {
-                    // Nothing to write (the screen says why); the empty document the picker made goes.
-                    withContext(Dispatchers.IO) { runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) } }
-                    return@launchOvertakable
-                }
-                // Written once, read back and compared, removed if it differs, and its bytes zeroed: off the main
-                // thread, and finished even if the screen goes meanwhile, so a bad copy is never left behind.
-                val (outcome, name) = withContext(NonCancellable + Dispatchers.IO) {
-                    try {
-                        val o = writeAndCheck(
-                            open = { runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull() ?: context.contentResolver.openOutputStream(uri) },
-                            readBack = { context.contentResolver.openInputStream(uri) },
-                            delete = { runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) } },
-                            bytes = file.bytes,
-                        )
-                        o to (if (o == ExportWrite.SAVED) PickedFiles.queriedName(context, uri) else null)
-                    } finally {
-                        file.bytes.fill(0)
-                    }
-                }
-                when (outcome) {
-                    // The picker does not say which folder it was; the content's sentence names the file only.
-                    ExportWrite.SAVED -> c.exportSaved(name ?: file.fileName, "")
-                    ExportWrite.NOT_OPENED, ExportWrite.NOT_WRITTEN -> c.exportNotSaved(false)
-                    ExportWrite.DIFFERS -> c.exportNotSaved(true)
-                }
+                ended = exportToPicked(c, v.kind, ack, typed.first, typed.second, ResolverPickedDocument(context, uri))
             } finally {
                 writing = false
             }
@@ -318,18 +301,159 @@ internal fun ExportPanel(c: VaultContent, v: ExportView, copyStopped: Boolean = 
     // The current app's export is a dialog over the screen it was asked from: its title, what goes into the file, the
     // way out, and the main action, which picks where the file goes. While a file is being made, the way out waits.
     val idle = !v.busy && !writing
+    val stop = refusedBeforePick?.let { UiText.Plain(it) } ?: ended?.takeIf { v.error != null }?.let { exportEndLine(it, v.kind) }?.let { UiText.ph(it) }
     AlertDialog(
         onDismissRequest = { if (idle) c.closeExport() },
         title = { Say(UiText.ph(if (v.kind == ExportKind.CSV) Placeholder.EXPORT_CSV else Placeholder.EXPORT_BACKUP)) },
-        text = { Column(Modifier.verticalScroll(rememberScrollState())) { ExportBody(c, v, copyStopped, ack, { ack = it }, passphrase, { passphrase = it }, confirm, { confirm = it }, writing) } },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) { ExportBody(c, v, copyStopped, ack, { ack = it }, passphrase, { passphrase = it }, confirm, { confirm = it }, writing, stop) } },
         confirmButton = {
             TextButton(enabled = idle, onClick = {
-                ExternalExcursion.begin()
-                saver.launch(if (v.kind == ExportKind.CSV) "andvari-export.csv" else "andvari-backup.andvari")
+                ended = null
+                refusedBeforePick = exportChoosePlace(v, ack, passphrase, confirm) { name ->
+                    ExternalExcursion.begin()
+                    saver.launch(name)
+                }
             }) { Say(UiText.ph(Placeholder.EXPORT_CHOOSE_PLACE)) }
         },
         dismissButton = { TextButton(enabled = idle, onClick = { c.closeExport() }) { Say(CopyKey.CANCEL) } },
     )
+}
+
+/**
+ * The export dialog's main action. The checks that need no file run first (the formula cells shown are ticked; the
+ * backup passphrase is set, typed the same twice and strong enough), so the picker never opens for an export the
+ * content would refuse. Their refusal is the content's own line, returned for the dialog to show; nothing launches.
+ * Once they pass, the picker opens through [launch] with the file's dated name, and null is returned. While the export
+ * is busy nothing launches.
+ */
+internal fun exportChoosePlace(v: ExportView, ack: Boolean, passphrase: String, confirm: String, launch: (String) -> Unit): String? {
+    if (v.busy) return null
+    val refusal = when {
+        v.kind == ExportKind.CSV -> if (v.formulaCells.isNotEmpty() && !ack) ExportCopy.FORMULA_ACK_NEEDED else null
+        passphrase.isEmpty() -> ExportCopy.PASSPHRASE_REQUIRED
+        passphrase != confirm -> ExportCopy.PASSPHRASES_DIFFER
+        Strength.estimateStrength(passphrase) < Strength.BACKUP_FLOOR -> ExportCopy.PASSPHRASE_WEAK
+        else -> null
+    }
+    if (refusal == null) launch(exportSuggestedName(v.kind, LocalDate.now()))
+    return refusal
+}
+
+/** The name the picker suggests: the file's own dated name, so an earlier export is not the place offered by default. */
+internal fun exportSuggestedName(kind: ExportKind, day: LocalDate): String =
+    if (kind == ExportKind.CSV) "andvari-export-$day.csv" else "andvari-backup-$day.andvari"
+
+/** How an export into the document the person picked ended. */
+internal enum class ExportEnd {
+    /** Written once, read back the same, and kept. */
+    SAVED,
+
+    /** The content made no file (the screen says why). A picked document that is still empty is removed. */
+    NOT_MADE,
+
+    /** The document could not be opened for writing, or what it holds could not be read: nothing was written. */
+    NOT_OPENED,
+
+    /** The document already holds something: nothing is written into it, and it is left as it was. */
+    PICKED_NOT_EMPTY,
+
+    /** The write did not finish, or read back different: the new document was emptied and removed. */
+    FAILED_REMOVED,
+
+    /** As [FAILED_REMOVED], but the document is known to be still there: it is left emptied. */
+    FAILED_LEFT_EMPTY,
+
+    /** As [FAILED_REMOVED], but whether the emptied document was removed cannot be told. */
+    FAILED_REMOVAL_UNKNOWN,
+
+    /** The write did not finish, and the new document could not be emptied: it may still hold part of the file. */
+    FAILED_NOT_CLEARED,
+}
+
+/**
+ * The dialog's line for [end] of a [kind] export where it is not the content's own; null where the content's line is
+ * the one.
+ */
+internal fun exportEndLine(end: ExportEnd, kind: ExportKind): Placeholder? = when (end) {
+    ExportEnd.PICKED_NOT_EMPTY -> Placeholder.EXPORT_PICKED_NOT_EMPTY
+    ExportEnd.FAILED_REMOVED -> Placeholder.EXPORT_NEW_FILE_FAILED_REMOVED
+    ExportEnd.FAILED_LEFT_EMPTY -> Placeholder.EXPORT_NEW_FILE_FAILED_LEFT_EMPTY
+    ExportEnd.FAILED_REMOVAL_UNKNOWN -> Placeholder.EXPORT_NEW_FILE_FAILED_REMOVAL_UNKNOWN
+    ExportEnd.FAILED_NOT_CLEARED ->
+        if (kind == ExportKind.CSV) Placeholder.EXPORT_NEW_FILE_FAILED_NOT_CLEARED_CSV else Placeholder.EXPORT_NEW_FILE_FAILED_NOT_CLEARED
+    ExportEnd.SAVED, ExportEnd.NOT_MADE, ExportEnd.NOT_OPENED -> null
+}
+
+/**
+ * Everything the export does once the person picked [doc]: the content makes the file (every check first), then it is
+ * written only into an empty document, once, read back and compared, and its bytes zeroed, off the main thread and
+ * finished even if the screen goes meanwhile. A document that already holds something is never opened for writing and
+ * never removed. Only a document that holds nothing may be removed: the picker's new one, when the content made no
+ * file, or after a write that did not finish (emptied first). [p] and [k], the backup passphrase typed twice, are zeroed
+ * on every path.
+ */
+internal suspend fun exportToPicked(c: VaultContent, kind: ExportKind, ack: Boolean, p: CharArray, k: CharArray, doc: PickedDocument): ExportEnd {
+    // The content is made on the content's own thread, as every content call is; a backup's heavy work (key derivation,
+    // encryption, its own check) already runs on the content's Default dispatcher.
+    val file = if (kind == ExportKind.CSV) {
+        p.fill(0.toChar())
+        k.fill(0.toChar())
+        // The dialog's own plain-text tick replaces this constant when the Android screen gets its warning.
+        c.csvFile(ack, plaintextAcknowledged = true)
+    } else {
+        c.backupFileChars(p, k)
+    }
+    if (file == null) {
+        // Nothing to write (the screen says why); a document that is still empty is the picker's new one, and goes.
+        withContext(Dispatchers.IO) { runCatching { doc.removeIfStillEmpty() } }
+        return ExportEnd.NOT_MADE
+    }
+    val (end, name) = withContext(NonCancellable + Dispatchers.IO) {
+        try {
+            val e = when (runCatching { doc.holdsBytes() }.getOrNull()) {
+                null -> ExportEnd.NOT_OPENED
+                true -> ExportEnd.PICKED_NOT_EMPTY
+                false -> {
+                    var cleanUp = ExportEnd.FAILED_NOT_CLEARED
+                    when (writeAndCheck(
+                        open = { doc.openForWriting("wt") },
+                        readBack = { doc.openForReading() },
+                        delete = { cleanUp = emptyAndRemove(doc) },
+                        bytes = file.bytes,
+                    )) {
+                        ExportWrite.SAVED -> ExportEnd.SAVED
+                        ExportWrite.NOT_OPENED -> ExportEnd.NOT_OPENED
+                        ExportWrite.NOT_WRITTEN, ExportWrite.DIFFERS -> cleanUp
+                    }
+                }
+            }
+            e to (if (e == ExportEnd.SAVED) runCatching { doc.name() }.getOrNull() else null)
+        } finally {
+            file.bytes.fill(0)
+        }
+    }
+    when (end) {
+        // The picker does not say which folder it was; the content's sentence names the file only.
+        ExportEnd.SAVED -> c.exportSaved(name ?: file.fileName, "")
+        ExportEnd.FAILED_REMOVED, ExportEnd.FAILED_LEFT_EMPTY, ExportEnd.FAILED_REMOVAL_UNKNOWN, ExportEnd.FAILED_NOT_CLEARED -> c.exportNotSaved(true)
+        ExportEnd.NOT_MADE, ExportEnd.NOT_OPENED, ExportEnd.PICKED_NOT_EMPTY -> c.exportNotSaved(false)
+    }
+    return end
+}
+
+/**
+ * Empty a document whose write did not finish, then remove it if it now holds nothing, and say how that ended: not
+ * cleared unless it is known to hold nothing; once emptied, removed, known still there, or not known.
+ */
+private fun emptyAndRemove(doc: PickedDocument): ExportEnd {
+    val opened = runCatching { doc.openForWriting("wt")?.use { true } ?: false }.getOrDefault(false)
+    if (!opened || runCatching { doc.holdsBytes() }.getOrNull() != false) return ExportEnd.FAILED_NOT_CLEARED
+    if (runCatching { doc.removeIfStillEmpty() }.getOrDefault(false)) return ExportEnd.FAILED_REMOVED
+    return when (runCatching { doc.stillThere() }.getOrNull()) {
+        true -> ExportEnd.FAILED_LEFT_EMPTY
+        false -> ExportEnd.FAILED_REMOVED
+        null -> ExportEnd.FAILED_REMOVAL_UNKNOWN
+    }
 }
 
 /** What the export dialog shows: the vaults and their counts, the warnings, and the CSV's or the backup's own fields. */
@@ -346,11 +470,15 @@ private fun ExportBody(
     confirm: String,
     onConfirm: (String) -> Unit,
     writing: Boolean,
+    /** The dialog's own line for how the export stopped, said in place of the content's; null: the content's. */
+    stop: UiText? = null,
 ) {
     v.offlineNote?.let { Say(UiText.Plain(it)) }
+    // Each tick below is its whole row, the box drawn inside it, so its words are read with it as one stop.
     v.vaults.forEach { vault ->
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = vault.included, onCheckedChange = { c.setExportVault(vault.vaultId, it) }, enabled = !vault.personal && !v.busy)
+        val enabled = !vault.personal && !v.busy
+        Row(Modifier.fillMaxWidth().toggleable(value = vault.included, enabled = enabled, role = Role.Checkbox, onValueChange = { c.setExportVault(vault.vaultId, it) }), verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = vault.included, onCheckedChange = null, enabled = enabled, modifier = Modifier.minimumInteractiveComponentSize())
             Text(vault.name + " (" + vault.itemCount + ")")
         }
     }
@@ -358,15 +486,15 @@ private fun ExportBody(
     Buckets(v.warnings)
     if (v.kind == ExportKind.CSV && v.formulaCells.isNotEmpty()) {
         v.formulaCells.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = ack, onCheckedChange = onAck)
+        Row(Modifier.fillMaxWidth().toggleable(value = ack, role = Role.Checkbox, onValueChange = onAck), verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = ack, onCheckedChange = null, modifier = Modifier.minimumInteractiveComponentSize())
             Text(ExportCopy.FORMULA_ACK)
         }
     }
     if (v.kind == ExportKind.BACKUP) {
         if (backupFilesTickShown(v, copyStopped)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = v.includeAttachments, onCheckedChange = { c.setExportAttachments(it) }, enabled = !v.busy)
+            Row(Modifier.fillMaxWidth().toggleable(value = v.includeAttachments, enabled = !v.busy, role = Role.Checkbox, onValueChange = { c.setExportAttachments(it) }), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = v.includeAttachments, onCheckedChange = null, enabled = !v.busy, modifier = Modifier.minimumInteractiveComponentSize())
                 Say(Placeholder.EXPORT_FILES, sizeText(v.attachmentBytes))
             }
             if (v.attachmentsLeftOut.isNotEmpty()) Text(v.attachmentsLeftOut.joinToString(", "), style = MaterialTheme.typography.bodySmall)
@@ -374,7 +502,7 @@ private fun ExportBody(
         SecretField(UiText.ph(Placeholder.EXPORT_PASSPHRASE).shown(), passphrase) { onPassphrase(it) }
         SecretField(UiText.ph(Placeholder.EXPORT_PASSPHRASE_AGAIN).shown(), confirm) { onConfirm(it) }
     }
-    v.error?.let { Say(UiText.Plain(it), color = MaterialTheme.colorScheme.error) }
+    (stop ?: v.error?.let { UiText.Plain(it) })?.let { Say(it, color = MaterialTheme.colorScheme.error) }
     v.done?.let { Say(UiText.Plain(it)) }
     if (v.busy || writing) Say(Placeholder.WORKING)
 }
@@ -400,10 +528,10 @@ internal enum class ExportWrite {
     /** The place could not be opened for writing; nothing was written. */
     NOT_OPENED,
 
-    /** The write failed; what was there is removed. */
+    /** The write failed; the caller's clean-up ran. */
     NOT_WRITTEN,
 
-    /** It was written but did not read back the same (or could not be read back); it is removed. */
+    /** It was written but did not read back the same (or could not be read back); the caller's clean-up ran. */
     DIFFERS,
 
     /** Written once and read back the same. */
@@ -412,7 +540,9 @@ internal enum class ExportWrite {
 
 /**
  * Write [bytes] once through [open], read them back through [readBack] (never more than their own length plus one)
- * and compare; [delete] removes a file that failed the write or the comparison. Blocking: call it off the main thread.
+ * and compare; [delete] cleans up after a write or a comparison that failed (the export writes only into an empty
+ * document, and its clean-up empties that document and removes it only once it holds nothing). Blocking: call it off
+ * the main thread.
  * The read-back copy is zeroed; [bytes] are the caller's to zero.
  */
 internal fun writeAndCheck(open: () -> OutputStream?, readBack: () -> InputStream?, delete: () -> Unit, bytes: ByteArray): ExportWrite {

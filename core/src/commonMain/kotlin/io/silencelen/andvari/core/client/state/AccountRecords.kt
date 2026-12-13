@@ -27,9 +27,23 @@ data class ContactRecord(
     val madeOn: String,
     /** Fields this build does not know, as raw JSON by name, kept and written back as they came (design §5.4 "Edges"). */
     val extra: Map<String, String> = emptyMap(),
+    /**
+     * The contact's full ML-KEM-768 key as the document holds it (unpadded base64url of 1,184 bytes), or null for a
+     * record pinned before keys were bound (such a contact must be linked again).
+     */
+    val kemKey: String? = null,
+    /** The post-quantum signature place as written ("none" today), or null where the record has none. */
+    val pqSig: String? = null,
 ) {
+    /** The record holds an ML-KEM key. */
+    val keyed: Boolean get() = kemKey != null
+
+    /** The record's three keys (identity key, ML-KEM key, signature place) equal [other]'s. */
+    fun sameKeys(other: ContactRecord): Boolean = identityPub == other.identityPub && kemKey == other.kemKey && pqSig == other.pqSig
+
     companion object {
         const val METHOD_LINK = "link"
+        const val PQ_SIG_NONE = "none"
     }
 }
 
@@ -178,6 +192,11 @@ object AccountMerge {
                 l == null -> s!!
                 s == null -> l
                 l.identityPub != s.identityPub -> { anomalies += MergeAnomaly.ContactKeyChange(l, s); l }
+                // A record that holds an ML-KEM key beats one for the same identity key that holds none, in either
+                // order, and keeps its own `compared`: never a downgrade, never a key change.
+                l.keyed && !s.keyed -> l
+                s.keyed && !l.keyed -> s
+                !l.sameKeys(s) -> { anomalies += MergeAnomaly.ContactKeyChange(l, s); l }
                 else -> {
                     val newer = when {
                         l.verifiedAt != s.verifiedAt -> if (l.verifiedAt > s.verifiedAt) l else s

@@ -68,7 +68,7 @@ class IosKeptKitOutOfBackupsTest {
         val root = scratch()
         try {
             val layout = laidOut(root)
-            val seam = assertNotNull(IosAppSeam.build(layout, keyWrap = { null }, oldStores = NoOldStores(), bakedSpec = null, protectedDataAvailable = { true }, deviceName = "iPhone"))
+            val seam = assertNotNull(IosAppSeam.build(layout, keyWrap = { null }, oldStores = NoOldStores(), bakedSpec = null, protectedDataAvailable = { true }, deviceName = "iPhone", ownKeychainGroup = { PlantedKeychain.OWN_GROUP }))
             val file = "${layout.deviceStateDir}/device-state.json"
             try {
                 (seam.api as EngineAppApi).engine.state.set(kitKey, record)
@@ -89,10 +89,10 @@ class IosKeptKitOutOfBackupsTest {
         val root = scratch()
         try {
             val layout = laidOut(root)
-            assertNotNull(IosAppSeam.build(layout, keyWrap = { null }, oldStores = NoOldStores(), bakedSpec = null, protectedDataAvailable = { true }, deviceName = "iPhone")).api.close()
+            assertNotNull(IosAppSeam.build(layout, keyWrap = { null }, oldStores = NoOldStores(), bakedSpec = null, protectedDataAvailable = { true }, deviceName = "iPhone", ownKeychainGroup = { PlantedKeychain.OWN_GROUP })).api.close()
             NSURL.fileURLWithPath(layout.root).setResourceValue(false, forKey = NSURLIsExcludedFromBackupKey, error = null)
             assertFalse(excluded(layout.root), "the mark is cleared, as a restore or a move can leave it")
-            assertNotNull(IosAppSeam.build(layout, keyWrap = { null }, oldStores = NoOldStores(), bakedSpec = null, protectedDataAvailable = { true }, deviceName = "iPhone")).api.close()
+            assertNotNull(IosAppSeam.build(layout, keyWrap = { null }, oldStores = NoOldStores(), bakedSpec = null, protectedDataAvailable = { true }, deviceName = "iPhone", ownKeychainGroup = { PlantedKeychain.OWN_GROUP })).api.close()
             assertTrue(excluded(layout.root), "the next start marks the folder again")
         } finally {
             drop(root)
@@ -113,6 +113,7 @@ class IosKeptKitOutOfBackupsTest {
                     protectedDataAvailable = { true },
                     deviceName = "iPhone",
                     rootOutOfBackups = { false },
+                    ownKeychainGroup = { PlantedKeychain.OWN_GROUP },
                 ),
             )
             val file = "${layout.deviceStateDir}/device-state.json"

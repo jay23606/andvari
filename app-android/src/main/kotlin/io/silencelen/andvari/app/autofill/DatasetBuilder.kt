@@ -81,8 +81,9 @@ object DatasetBuilder {
     /**
      * [throughApp]: the response is an authentication RESULT, which travels through the requesting app's process
      * ([FillPlan.resultRows]); false only for the service's direct response, which stays with the system ([FillPlan.rows]).
-     * [items] are offers ([ContentFill.offersFor]); [release] asks the shared code for one item's values, and is called
-     * only for a row that carries them (item 6: offers are not releases).
+     * [items] are offers ([ContentFill.offersFor]); [release] asks the shared code for one item's values. No row carries
+     * them: a login's offer stands in (its value gate reads the login on a pick), so [release] is called only for a card,
+     * whose values give its masked line and the fields it fills.
      */
     fun buildUnlockedResponse(
         context: Context,
@@ -94,7 +95,11 @@ object DatasetBuilder {
         throughApp: Boolean,
         release: (String) -> VaultItem?,
     ): FillResponse? {
-        val datasets = buildDatasets(context, items, form, trusted, inlineRequest, throughApp, release)
+        // A login row the platform fills on a pick holds no value (its gate reads the login when it is picked), so a
+        // login's offer stands in for its values and nothing of it is released now. A card's values are read for its
+        // masked line and for which of the frame's fields it fills; they never ride the row either.
+        val standIn = { id: String -> items.firstOrNull { it.itemId == id && it.doc.type == "login" } ?: release(id) }
+        val datasets = buildDatasets(context, items, form, trusted, inlineRequest, throughApp, standIn)
         trace?.let { annotate(it, items, form, trusted, datasets.size) }
         // Only offer "Save to andvari?" where the saved login could actually FILL later: a native app
         // (matches by package) or a TRUSTED browser. In an UNTRUSTED known browser the fill path nulls
@@ -109,7 +114,10 @@ object DatasetBuilder {
             // of vanishing. Bitwarden/1Password convention; tapping launches the app.
             // A known-untrusted browser (== !fillCapable) gets the "Trust {browser}" onboarding row
             // instead of the generic "Open andvari" — surfaces the one-tap fix where the wall is.
-            val fallback = (if (!fillCapable) trustBrowserDataset(context, form, inlineRequest) else openAppDataset(context, form, inlineRequest)) ?: return null
+            // The trust row only where the trust card may be shown ([ApprovedBrowsers.offersCard]): any other app under a
+            // browser's id gets the generic row, which opens andvari and fills nothing.
+            val trustRow = !fillCapable && ApprovedBrowsers.offersCard(context, form.appPackage)
+            val fallback = (if (trustRow) trustBrowserDataset(context, form, inlineRequest) else openAppDataset(context, form, inlineRequest)) ?: return null
             val rb = FillResponse.Builder().addDataset(fallback)
             if (offerSave) saveInfoFor(form)?.let { rb.setSaveInfo(it) } // offer save even when nothing matched
             val response = runCatching { rb.build() }.getOrNull()
@@ -261,12 +269,7 @@ object DatasetBuilder {
     /** Item 6: a login row is built only from released values, never from an offer's stand-in ([ContentFill.UNRELEASED]). */
     internal fun <I> carriesOnlyReleasedValues(row: FillRow.Login<I>): Boolean = row.values.none { it.second == ContentFill.UNRELEASED }
 
-    /**
-     * Item 6: each row that carries values names its item as the dataset's id, so the platform's own record of what
-     * was picked ([android.service.autofill.FillEventHistory], read at the next request: [FillPicks]) says which.
-     */
-    private fun datasetId(row: FillRow<*>): String? = row.itemId.takeIf { it.isNotEmpty() }
-
+    /** [standIn] gives each row's item: a login's offer (its gate reads the values on a pick), or a card's values. */
     private fun buildDatasets(
         context: Context,
         items: List<VaultItem>,
@@ -274,7 +277,7 @@ object DatasetBuilder {
         trusted: Boolean,
         inlineRequest: InlineSuggestionsRequest?,
         throughApp: Boolean,
-        release: (String) -> VaultItem?,
+        standIn: (String) -> VaultItem?,
     ): List<Dataset> {
         val specs = inlineSpecs(inlineRequest)
         val maxInline = if (Build.VERSION.SDK_INT >= 30 && inlineRequest != null) inlineRequest.maxSuggestionCount else 0
@@ -285,19 +288,19 @@ object DatasetBuilder {
         // turns each row into a Dataset. A result that travels through the app gets
         // FillPlan.resultRows (generic rows for an app that is not a verified browser); the direct response FillPlan.rows.
         val asker = FillPlan.asker(form.appPackage, trusted, appGate?.verdict)
-        val rows = if (throughApp) FillPlan.resultRows(items, form, asker, release = release) else FillPlan.rows(items, form, asker, release = release)
+        val rows = if (throughApp) FillPlan.resultRows(items, form, asker, release = standIn) else FillPlan.rows(items, form, asker, release = standIn)
         val out = ArrayList<Dataset>()
         for (row in rows) {
             val spec = specForIndex(specs, out.size, maxInline)
             // Per-row rail: one row that fails to build is a skip, never a lost fill.
             val dataset = runCatching {
                 when (row) {
-                    // Item 6: an offer's stand-in is never a value; a row that still holds one is not built.
-                    is FillRow.Login -> if (carriesOnlyReleasedValues(row)) buildDataset(context, row, spec) else null
+                    // A row that fills on a pick: no value of its own, only andvari's value gate ([valueGateDataset]).
+                    is FillRow.Login -> valueGateDataset(context, row.itemId, row.title, row.subtitle, row.values.map { it.first }.distinct(), form, spec)
                     // Not a system app, not Play-installed, not a confirmed (package, signer), or a lookup
                     // failed: the row carries no credential; the tap opens the one-tap confirm.
                     is FillRow.LoginConfirm -> appGate?.let { confirmDataset(context, row, form, it, spec) }
-                    is FillRow.Card -> buildCardDataset(context, row, spec)
+                    is FillRow.Card -> valueGateDataset(context, row.itemId, row.title, row.subtitle, row.values.map { it.first }.distinct(), form, spec)
                     // Any app that is not a verified browser: no card value leaves until the card confirm.
                     is FillRow.CardConfirm -> appGate?.let { cardConfirmDataset(context, row, form, it, spec) }
                     // A result through an app: one row that names nothing, opening andvari's own chooser.
@@ -331,43 +334,6 @@ object DatasetBuilder {
     internal fun loginDatasetCap(builtCards: Int): Int = FillPlan.loginRowCap(builtCards, MAX_DATASETS)
 
     /**
-     * One card dataset. Presentation: [CardFill.presentationLine] — brand + masked last4
-     * ONLY, never the expiry, the holder, a full PAN or any CVV (test-pinned in core) —
-     * with the item name as the subtitle. HAZARD guard (type-pinned 1:1): forList on a TEXT
-     * node or forText on a LIST node crashes/no-ops the fill, so [CardFill.Value] is mapped
-     * MECHANICALLY — Text→forText, ListIndex→forList — never improvised.
-     */
-    @Suppress("DEPRECATION") // 2-arg setValue at 33 (Presentations ctor companion) + legacy overloads pre-33
-    private fun buildCardDataset(
-        context: Context,
-        row: FillRow.Card<AutofillId>,
-        inlineSpec: InlinePresentationSpec?,
-    ): Dataset? {
-        val title = row.title
-        val subtitle = row.subtitle
-        val menu = presentationRow(context, title, subtitle)
-        val inline = if (inlineSpec != null) buildInline(context, title, subtitle, inlineSpec) else null
-        val values = row.values.map { (id, v) -> id to autofillValue(v) }
-        if (values.isEmpty()) return null
-        return if (Build.VERSION.SDK_INT >= 33) {
-            val presBuilder = Presentations.Builder().setMenuPresentation(menu)
-            if (inline != null) presBuilder.setInlinePresentation(inline)
-            val b = Dataset.Builder(presBuilder.build())
-            datasetId(row)?.let { b.setId(it) }
-            for ((id, av) in values) b.setValue(id, av)
-            runCatching { b.build() }.getOrNull()
-        } else {
-            val b = Dataset.Builder(menu) // dataset-wide menu presentation (API 26+)
-            datasetId(row)?.let { b.setId(it) }
-            val useInline = Build.VERSION.SDK_INT >= 30 && inline != null
-            for ((id, av) in values) {
-                if (useInline) b.setValue(id, av, menu, inline!!) else b.setValue(id, av)
-            }
-            runCatching { b.build() }.getOrNull()
-        }
-    }
-
-    /**
      * H21 (audit 2026-09-13): the PASSWORD fields a stored password is written into. The dataset
      * used to broadcast one value to EVERY password-classified id — a change-password page's
      * new + confirm boxes included, so picking a login pre-filled the OLD password behind the
@@ -385,53 +351,52 @@ object DatasetBuilder {
         is CardFill.Value.DateMs -> AutofillValue.forDate(v.ms)
     }
 
-    private fun buildDataset(
+    /**
+     * A row the platform fills on a pick (a vetted app's own login, a verified browser's login or card), in the
+     * service's answer and in an unlock's result. The platform keeps a whole answer for its fill session and shows
+     * its rows again without asking andvari, so such a row holds NO value: it names its item ([datasetId], so the
+     * platform's record says which was picked) and covers [fields], and its tap fires [FillValueGateActivity],
+     * andvari's own window that shows nothing. The gate reads the vault again and hands back this one item's values
+     * only while the vault is open and the item is still there; after a lock, a sign-out or a wipe it hands back
+     * nothing. The presentation is the row's as before: the item's name and user name, or a card's masked line.
+     */
+    private fun valueGateDataset(
         context: Context,
-        row: FillRow.Login<AutofillId>,
+        itemId: String,
+        title: String,
+        subtitle: String?,
+        fields: List<AutofillId>,
+        form: ParsedForm,
         inlineSpec: InlinePresentationSpec?,
     ): Dataset? {
-        val menu = presentationRow(context, row.title, row.subtitle)
-        val inline = if (inlineSpec != null) buildInline(context, row.title, row.subtitle, inlineSpec) else null
-        return if (Build.VERSION.SDK_INT >= 33) {
-            buildDataset33(row.values, menu, inline, datasetId(row))
-        } else {
-            buildDatasetLegacy(row.values, menu, inline, datasetId(row))
-        }
+        if (itemId.isEmpty()) return null
+        return valuelessAuthDataset(context, title, subtitle, fields, inlineSpec, FillValueGateActivity.bake(context, form, itemId), datasetId = itemId)
     }
 
-    @RequiresApi(33)
-    @Suppress("DEPRECATION") // 2-arg setValue is the companion to the Presentations constructor
-    private fun buildDataset33(
-        values: List<Pair<AutofillId, String>>,
-        menu: RemoteViews,
-        inline: InlinePresentation?,
-        datasetId: String?,
-    ): Dataset? {
-        if (values.isEmpty()) return null
-        val presBuilder = Presentations.Builder().setMenuPresentation(menu)
-        if (inline != null) presBuilder.setInlinePresentation(inline)
-        // Dataset-wide presentations (menu + inline) via the constructor; there is no
-        // setValue(id, value, Presentations) overload — values use the 2-arg setValue.
-        val b = Dataset.Builder(presBuilder.build())
-        datasetId?.let { b.setId(it) }
-        for ((id, value) in values) b.setValue(id, AutofillValue.forText(value))
-        return runCatching { b.build() }.getOrNull()
-    }
-
-    @Suppress("DEPRECATION") // RemoteViews/inline setValue overloads deprecated at 33; guarded above
-    private fun buildDatasetLegacy(
-        values: List<Pair<AutofillId, String>>,
-        menu: RemoteViews,
-        inlinePresentation: InlinePresentation?,
-        datasetId: String?,
-    ): Dataset? {
-        val b = Dataset.Builder(menu) // dataset-wide menu presentation (API 26+)
-        datasetId?.let { b.setId(it) }
-        if (values.isEmpty()) return null
-        val useInline = Build.VERSION.SDK_INT >= 30 && inlinePresentation != null
-        for ((id, value) in values) {
-            val av = AutofillValue.forText(value)
-            if (useInline) b.setValue(id, av, menu, inlinePresentation!!) else b.setValue(id, av)
+    /**
+     * What a value gate hands back for [itemId] on the baked [form]: the row the service would build for that item
+     * now, with its values, as an authentication result; null unless the vault is open now and the item still fills
+     * a row that carries values here. The browser's trust and the app's verdict are read again live, so a browser
+     * no longer verified, or an app that must now confirm, gets nothing. [read] asks for the item's values.
+     */
+    @Suppress("DEPRECATION") // 2-arg setValue (Dataset.Field is API 33+)
+    internal fun valueGateResult(context: Context, form: ParsedForm, itemId: String, content: io.silencelen.andvari.core.app.content.VaultContent, read: (String) -> VaultItem?): Dataset? {
+        val trusted = TrustedBrowsers.isTrusted(context, form.appPackage)
+        val asker = FillPlan.asker(form.appPackage, trusted, appGateFor(context, form)?.verdict)
+        val offers = ContentFill.offersFor(content, form, trusted).filter { it.itemId == itemId }
+        if (offers.isEmpty()) return null
+        val row = FillPlan.rows(offers, form, asker) { id -> if (id == itemId) read(id) else null }.firstOrNull { it.itemId == itemId }
+        val b = Dataset.Builder()
+        when (row) {
+            is FillRow.Login -> {
+                if (!carriesOnlyReleasedValues(row) || row.values.isEmpty()) return null
+                for ((id, value) in row.values) b.setValue(id, AutofillValue.forText(value))
+            }
+            is FillRow.Card -> {
+                if (row.values.isEmpty()) return null
+                for ((id, v) in row.values) b.setValue(id, autofillValue(v))
+            }
+            else -> return null
         }
         return runCatching { b.build() }.getOrNull()
     }
@@ -459,7 +424,7 @@ object DatasetBuilder {
      * verdict (root cause G). Result-returning like the unlock row, so no NEW_TASK; MUTABLE for the
      * same platform reason as the other dataset-auth rows, while the activity reads only the bake.
      */
-    @Suppress("DEPRECATION") // legacy setValue overloads pre-33, as in buildDatasetLegacy
+    @Suppress("DEPRECATION") // legacy setValue overloads pre-33
     private fun confirmDataset(
         context: Context,
         row: FillRow.LoginConfirm<AutofillId>,
@@ -507,8 +472,10 @@ object DatasetBuilder {
     /**
      * A row that carries NO value for any of [fields] and whose tap fires [launch] (result-returning, so no NEW_TASK;
      * MUTABLE for the same platform reason as the other dataset-auth rows, while the activity reads only the bake).
+     * [datasetId] names the row's item, for a row the platform fills on a pick: the platform's own record of what was
+     * picked ([android.service.autofill.FillEventHistory], read at the next request: [FillPicks]) then says which.
      */
-    @Suppress("DEPRECATION") // legacy setValue overloads pre-33, as in buildDatasetLegacy
+    @Suppress("DEPRECATION") // legacy setValue overloads pre-33
     private fun valuelessAuthDataset(
         context: Context,
         title: String,
@@ -516,6 +483,7 @@ object DatasetBuilder {
         fields: List<AutofillId>,
         inlineSpec: InlinePresentationSpec?,
         launch: Intent,
+        datasetId: String? = null,
     ): Dataset? = runCatching {
         if (fields.isEmpty()) return null
         val menu = presentationRow(context, title, subtitle)
@@ -533,6 +501,7 @@ object DatasetBuilder {
         } else {
             Dataset.Builder(menu)
         }
+        datasetId?.let { b.setId(it) }
         for (id in fields) {
             when {
                 Build.VERSION.SDK_INT >= 33 -> b.setValue(id, null)
@@ -580,7 +549,7 @@ object DatasetBuilder {
      * MainActivity so the user can add/inspect the login instead of concluding autofill
      * is broken. Built under runCatching: a failure degrades to the old null response.
      */
-    @Suppress("DEPRECATION") // legacy setValue overloads pre-33, as in buildDatasetLegacy
+    @Suppress("DEPRECATION") // legacy setValue overloads pre-33
     private fun openAppDataset(context: Context, form: ParsedForm, inlineRequest: InlineSuggestionsRequest?): Dataset? =
         runCatching {
             val title = "Open andvari"
@@ -708,6 +677,12 @@ object DatasetBuilder {
         val rv = RemoteViews(context.packageName, R.layout.autofill_dataset)
         rv.setTextViewText(R.id.andvari_autofill_title, title)
         rv.setTextViewText(R.id.andvari_autofill_subtitle, subtitle ?: "")
+        // One line each at the ordinary text sizes (the layout's own); from the large sizes they wrap, as the app's rows do.
+        val lines = io.silencelen.andvari.app.trust.nameLines(context.resources.configuration.fontScale)
+        if (lines > 1) {
+            rv.setInt(R.id.andvari_autofill_title, "setMaxLines", lines)
+            rv.setInt(R.id.andvari_autofill_subtitle, "setMaxLines", lines)
+        }
         return rv
     }
 

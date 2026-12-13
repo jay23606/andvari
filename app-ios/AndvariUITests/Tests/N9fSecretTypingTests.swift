@@ -79,6 +79,7 @@ final class N9fSecretTypingTests: XCTestCase {
             live,
             "smart punctuation is not live on this keyboard (the plain input holds [\(hex(value))]), so this run proves nothing about secrets; \(describeScreen())"
         )
+        dismissKeyboard()
     }
 
     private func typeAndRead(_ id: String, reveal: Reveal, _ what: String) {
@@ -88,6 +89,7 @@ final class N9fSecretTypingTests: XCTestCase {
         let target = scrollTo(id, what)
         target.tap()
         typeOnKeys(typed)
+        dismissKeyboard()
         if reveal == .afterTyping {
             pressEye(of: id, what)
         }
@@ -127,6 +129,19 @@ final class N9fSecretTypingTests: XCTestCase {
         }
     }
 
+    /// Puts the on-screen keyboard away, so it covers no input or eye: its return or done key, else a tap on the page's
+    /// label. The test fails if the keyboard is still up after that.
+    private func dismissKeyboard() {
+        let keyboard = app.keyboards.firstMatch
+        guard keyboard.exists else { return }
+        if let key = ["return", "Return", "done", "Done"].lazy.compactMap({ self.keyOf($0, in: keyboard) }).first {
+            key.tap()
+        } else {
+            app.staticTexts["rows-gallery-page"].firstMatch.tap()
+        }
+        XCTAssertTrue(holds(NSPredicate(format: "exists == false"), keyboard, within: 10), "the on-screen keyboard did not go away; \(describeScreen())")
+    }
+
     private func keyOf(_ name: String, in keyboard: XCUIElement) -> XCUIElement? {
         for candidate in Set([name, name.uppercased()]) {
             let key = keyboard.keys.matching(NSPredicate(format: "label == %@ OR identifier == %@", candidate, candidate)).firstMatch
@@ -146,17 +161,17 @@ final class N9fSecretTypingTests: XCTestCase {
         text.utf8.map { String(format: "%02x", $0) }.joined(separator: " ")
     }
 
-    /// The element with this id, scrolled to: the screen is swiped up, at most twelve times, until the element is
-    /// there and can be tapped.
+    /// The element with this id, scrolled to: the screen is swiped up, at most eight times, and then down, at most
+    /// sixteen times, until the element is there and can be tapped (it may be below the view or above it).
     private func scrollTo(_ id: String, _ what: String) -> XCUIElement {
         let found = element(id)
         var swipes = 0
         while !(found.exists && found.isHittable) {
-            if swipes >= 12 {
-                XCTFail("no \(what) (\(id)) after \(swipes) swipes; \(describeScreen())")
+            if swipes >= 24 {
+                XCTFail("no \(what) (\(id)) after \(swipes) swipes up and down; \(describeScreen())")
                 break
             }
-            app.swipeUp()
+            if swipes < 8 { app.swipeUp() } else { app.swipeDown() }
             swipes += 1
         }
         return found

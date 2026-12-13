@@ -27,12 +27,9 @@ import platform.Foundation.NSURLIsExcludedFromBackupKey
 import platform.Foundation.NSUTF8StringEncoding
 import platform.Foundation.create
 import platform.Foundation.dataUsingEncoding
-import platform.Security.SecItemAdd
-import platform.Security.SecItemCopyMatching
-import platform.Security.SecItemDelete
-import platform.Security.SecItemUpdate
 import platform.Security.errSecItemNotFound
 import platform.Security.errSecSuccess
+import platform.Security.kSecAttrAccessGroup
 import platform.Security.kSecAttrAccessible
 import platform.Security.kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
 import platform.Security.kSecAttrAccount
@@ -58,13 +55,14 @@ import platform.posix.usleep
  * vault-key record ([io.silencelen.andvari.core.client.session.QuickUnlockKeeper]); none of it is shared with the
  * extensions (design 2026-11-09, "What is at rest").
  *
- * No access group is named, as the old path's tokens name none: the item goes to the app's DEFAULT group. Today the
- * app's only entitlement is `com.apple.security.application-groups`, and an App Group comes LAST in the default order
- * (Apple, "Sharing access to keychain items among a collection of apps"), so the default is the app's own
- * application-identifier group. MAC DAY: read the item back with `kSecReturnAttributes` and check that its
- * `kSecAttrAccessGroup` is the app's own `<team>.<app id>` (the new app id, `com.andvaripass.app`, decided on
- * 24 November 2026), not its App Group ([IosHostChoices.APP_GROUP]); and anyone who adds a
- * `keychain-access-groups` entitlement must keep the app's own group first.
+ * Every read, update and add names the app's OWN access group, [ownGroup] (`<team prefix>.com.andvaripass.app`; the
+ * new app id was decided on 24 November 2026), learned at run time by [KeychainOwnGroup] and never written in. A query
+ * with no group would span every group the app holds, the App Group both extensions hold included
+ * ([IosHostChoices.APP_GROUP]): an item an extension put there with the same service and account would be read as the
+ * app's and take every later token write. The delete names no group, so it also clears such an item. An update never
+ * changes the group. Anyone who adds a `keychain-access-groups` entitlement must keep the app's own group first (a JVM
+ * check reads the entitlements). Every call goes through [calls] (the Security framework in the app; tests pass a
+ * stand-in).
  *
  * **Unknown is never "no session"** (the rule the Android app keeps too, which this follows): the Keychain answers
  * "not found" for no item and something else when the item is there but cannot be read now. Only "not found" reads as
@@ -79,8 +77,10 @@ import platform.posix.usleep
 internal class KeychainStateFile(
     private val service: String,
     private val account: String,
+    private val ownGroup: String,
     private val tries: Int = 3,
     private val pause: (attempt: Int) -> Unit = { usleep((50_000 * it).convert()) },
+    private val calls: KeychainItemCalls = SystemKeychainItemCalls,
 ) : DeviceStateFile {
     /** The item is there but could not be read at the last read: the first screen says the saved sign-in can't be read now. */
     var unreadable: Boolean = false
@@ -125,11 +125,12 @@ internal class KeychainStateFile(
                 kSecClass to kSecClassGenericPassword,
                 kSecAttrService to owned.retain(service),
                 kSecAttrAccount to owned.retain(account),
+                kSecAttrAccessGroup to owned.retain(ownGroup),
                 kSecReturnData to kCFBooleanTrue,
                 kSecMatchLimit to kSecMatchLimitOne,
             )
             val out = alloc<CFTypeRefVar>()
-            val status = SecItemCopyMatching(query, out.ptr)
+            val status = calls.itemCopyMatching(query, out.ptr)
             if (status == errSecItemNotFound) return@memScoped Got.None
             if (status != errSecSuccess) return@memScoped Got.Status(status)
             val data = CFBridgingRelease(out.value) as? NSData ?: return@memScoped Got.Status(status)
@@ -150,19 +151,21 @@ internal class KeychainStateFile(
                 kSecClass to kSecClassGenericPassword,
                 kSecAttrService to owned.retain(service),
                 kSecAttrAccount to owned.retain(account),
+                kSecAttrAccessGroup to owned.retain(ownGroup),
             )
             // Update in place when the item exists, so a crash never leaves the store without a value.
-            val updated = SecItemUpdate(match, owned.dictionary(kSecValueData to owned.retain(data)))
+            val updated = calls.itemUpdate(match, owned.dictionary(kSecValueData to owned.retain(data)))
             if (updated == errSecSuccess) return
             check(updated == errSecItemNotFound) { "the Keychain refused to update the session-grade store ($updated)" }
             val add = owned.dictionary(
                 kSecClass to kSecClassGenericPassword,
                 kSecAttrService to owned.retain(service),
                 kSecAttrAccount to owned.retain(account),
+                kSecAttrAccessGroup to owned.retain(ownGroup),
                 kSecAttrAccessible to kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
                 kSecValueData to owned.retain(data),
             )
-            val added = SecItemAdd(add, null)
+            val added = calls.itemAdd(add, null)
             check(added == errSecSuccess) { "the Keychain refused to add the session-grade store ($added)" }
         } finally {
             owned.release()
@@ -173,7 +176,7 @@ internal class KeychainStateFile(
     fun delete(): Boolean {
         val owned = CfOwned()
         try {
-            val status = SecItemDelete(
+            val status = calls.itemDelete(
                 owned.dictionary(kSecClass to kSecClassGenericPassword, kSecAttrService to owned.retain(service), kSecAttrAccount to owned.retain(account)),
             )
             return status == errSecSuccess || status == errSecItemNotFound

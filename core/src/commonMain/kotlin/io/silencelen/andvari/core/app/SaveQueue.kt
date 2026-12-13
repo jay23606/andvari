@@ -6,6 +6,8 @@ import io.silencelen.andvari.core.client.Account
 import io.silencelen.andvari.core.client.OriginCanon
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -38,6 +40,19 @@ data class CapturedLogin(
     val capturedAtMs: Long,
     /** "safari" or "autofill". */
     val source: String,
+    /**
+     * For a login typed in an app (`androidapp://`): the fill gate's verdict for that app, read by the phone's own
+     * autofill service when the person saved (the name of an AppFillGate.Verdict). Null for every other capture, and
+     * for an app capture an earlier version queued: such a capture never replaces a saved password by itself.
+     * Omitted from the encoding while null, so every other capture stays byte-identical.
+     */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val appVerdict: String? = null,
+    /** The app's own label as the phone read it when the person saved; null when unknown. Omitted while null. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val appLabel: String? = null,
 )
 
 /**
@@ -219,6 +234,40 @@ object SaveQueue {
         nowMs: Long,
         source: String,
         mintId: () -> String = { newId(crypto) },
+    ): SaveNotQueued? = sealAndAdd(store, crypto, site, username, password, nowMs, source, mintId, null, null)
+
+    /**
+     * As [enqueue], for a login typed in an app: sealed with what the phone's own autofill service read of that app
+     * when the person saved, [appVerdict] (the fill gate's verdict, by name) and [appLabel] (the app's label; left out
+     * when it is longer than [MAX_FIELD_CHARS]).
+     */
+    fun enqueueFromApp(
+        store: SaveQueueStore,
+        crypto: CryptoProvider,
+        site: String,
+        username: String,
+        password: String,
+        nowMs: Long,
+        source: String,
+        appVerdict: String,
+        appLabel: String?,
+    ): SaveQueued = when (sealAndAdd(store, crypto, site, username, password, nowMs, source, { newId(crypto) }, appVerdict, appLabel?.takeIf { it.length <= MAX_FIELD_CHARS })) {
+        null -> SaveQueued.QUEUED
+        SaveNotQueued.NO_PUBLISHED_KEY -> SaveQueued.NO_ACCOUNT
+        SaveNotQueued.NOT_TAKEN, SaveNotQueued.QUEUE_FULL, SaveNotQueued.FAULT -> SaveQueued.REFUSED
+    }
+
+    private fun sealAndAdd(
+        store: SaveQueueStore,
+        crypto: CryptoProvider,
+        site: String,
+        username: String,
+        password: String,
+        nowMs: Long,
+        source: String,
+        mintId: () -> String,
+        appVerdict: String?,
+        appLabel: String?,
     ): SaveNotQueued? {
         val key = decodePublication(store.publication()) ?: return SaveNotQueued.NO_PUBLISHED_KEY
         if (password.isEmpty() || password.length > MAX_FIELD_CHARS || username.length > MAX_FIELD_CHARS || site.isBlank() || site.length > MAX_SITE_CHARS) {
@@ -228,7 +277,7 @@ object SaveQueue {
         val own = store.entries().values.count { b -> QueueEntries.decode(b)?.let { it.userId == key.userId && it.origin == key.origin } == true }
         if (own >= MAX_ENTRIES) return SaveNotQueued.QUEUE_FULL
         val bytes = runCatching {
-            val plain = json.encodeToString(CapturedLogin.serializer(), CapturedLogin(origin = key.origin, userId = key.userId, site = site, username = username, password = password, capturedAtMs = nowMs, source = source))
+            val plain = json.encodeToString(CapturedLogin.serializer(), CapturedLogin(origin = key.origin, userId = key.userId, site = site, username = username, password = password, capturedAtMs = nowMs, source = source, appVerdict = appVerdict, appLabel = appLabel))
             val sealed = crypto.sealTo(Bytes.fromB64(key.identityPub), plain.encodeToByteArray())
             json.encodeToString(QueuedSave.serializer(), QueuedSave(origin = key.origin, userId = key.userId, sealed = Bytes.toB64(sealed), caughtAtMs = nowMs)).encodeToByteArray()
         }.getOrNull() ?: return SaveNotQueued.FAULT

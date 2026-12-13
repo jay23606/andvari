@@ -7,7 +7,7 @@ import android.os.Bundle
 /**
  * The third lock-on-background exemption the 0.26.0 design ratified and the code never grew
  * (design 2026-08-23 §7: "Exempted, explicitly: … `AutofillUnlockActivity` / `SaveConfirmActivity`";
- * audit 2026-09-13 H09).
+ * later found missing in the code).
  *
  * The autofill overlays — the unlock prompt, the "Save to andvari?" confirm and the "Trust
  * {browser}" confirm — are Activities of THIS process, so their start/stop drives
@@ -39,31 +39,42 @@ import android.os.Bundle
  * without an Activity; [install] is the one Android seam.
  */
 object InProcessOverlays {
-    /** Fully-qualified names, kept as literals so the manifest pin can compare them verbatim. */
+    /**
+     * Fully-qualified names, kept as literals so the manifest pin can compare them verbatim: every window of this
+     * process that is not andvari's own window. The one list both readers use, the lock on leaving and the screen-off
+     * watch of a vault a fill or passkey window opened.
+     */
     val OVERLAY_ACTIVITIES: Set<String> = setOf(
         "io.silencelen.andvari.app.autofill.AutofillUnlockActivity",
         "io.silencelen.andvari.app.autofill.SaveConfirmActivity",
+        // The value gate behind a row that fills on a pick: it shows nothing, but it is a window of this process.
+        "io.silencelen.andvari.app.autofill.FillValueGateActivity",
         "io.silencelen.andvari.app.autofill.TrustBrowserActivity",
-        // A14 (F7): the one-tap confirm before a package-only app fill — another in-process overlay.
+        // The one-tap confirm before a package-only app fill: another in-process overlay.
         "io.silencelen.andvari.app.autofill.AppFillConfirmActivity",
         // The card confirm.
         "io.silencelen.andvari.app.autofill.CardFillConfirmActivity",
         // Andvari's own chooser behind the generic row.
         "io.silencelen.andvari.app.autofill.FillChooserActivity",
+        // The passkey windows the system's passkey sheet opens: the unlock, the sign-in and the creation. Their start
+        // never makes an open vault the person's, so a vault a fill or passkey window opened keeps its screen-off watch.
+        "io.silencelen.andvari.app.passkey.PasskeyUnlockActivity",
+        "io.silencelen.andvari.app.passkey.PasskeyGetActivity",
+        "io.silencelen.andvari.app.passkey.PasskeyCreateActivity",
     )
 
     @Volatile
     private var lastEventWasOverlayStop = false
 
-    /** R12: the start side. A process ON_START caused by an overlay coming forward is not "the
-     *  user is back in the app" either — a deferred background lock (H08) must survive it. */
+    /** The start side. A process ON_START caused by an overlay coming forward is not "the
+     *  user is back in the app" either: a deferred background lock must survive it. */
     @Volatile
     private var lastStartWasOverlay = false
 
     fun isOverlay(activity: Activity): Boolean = activity.javaClass.name in OVERLAY_ACTIVITIES
 
     /** Any activity started: whatever stops next decides the next process ON_STOP, and
-     *  [isOverlay] says whether the start itself was an overlay's (R12). Application callbacks
+     *  [isOverlay] says whether the start itself was an overlay's. Application callbacks
      *  run inside Activity.onStart, ahead of ProcessLifecycleOwner's ReportFragment / post-start
      *  dispatch, so the verdict is in place before the process ON_START observer reads it. */
     fun noteStarted(isOverlay: Boolean) {
@@ -86,6 +97,9 @@ object InProcessOverlays {
 
     /** The fill unlock opened the vault (never its fast path, which found it open). */
     fun noteVaultOpenedByFillWindow() { fillWindowOpenedVault = true }
+
+    /** Whether the vault open now was opened by an autofill window, with the person not in andvari's own window since. */
+    fun vaultOpenedByFillWindow(): Boolean = fillWindowOpenedVault
 
     /**
      * True when the process ON_STOP being handled was caused by an autofill window closing AND the vault was opened by

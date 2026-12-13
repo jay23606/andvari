@@ -195,9 +195,11 @@ class OffersAreNotReleasesTest {
     fun onlyThePathsWhereThePersonPicksInsideAndvariUseTheRecordingReads() {
         val dir = File("src/main/kotlin/io/silencelen/andvari/app/autofill")
         fun src(name: String) = File(dir, name).readText()
-        for (name in listOf("FillChooserActivity.kt", "AppFillConfirmActivity.kt", "CardFillConfirmActivity.kt")) {
+        for (name in listOf("FillChooserActivity.kt", "AppFillConfirmActivity.kt", "CardFillConfirmActivity.kt", "FillValueGateActivity.kt")) {
             assertFalse(src(name).contains("ContentFill.release("), "$name: a pick inside andvari is a use")
         }
+        // The value gate fires on the person's pick of a row: it reads that one item with the recording reads.
+        assertTrue(src("FillValueGateActivity.kt").contains("ContentFill.loginById(open.content, id) ?: ContentFill.cardById(open.content, id)"))
         assertTrue(src("FillChooserActivity.kt").contains("ContentFill.loginById(") && src("FillChooserActivity.kt").contains("ContentFill.cardById("))
         assertTrue(src("AppFillConfirmActivity.kt").contains("ContentFill.loginById("))
         assertTrue(src("CardFillConfirmActivity.kt").contains("ContentFill.cardById("))
@@ -233,6 +235,11 @@ class OffersAreNotReleasesTest {
         val src = File("src/main/kotlin/io/silencelen/andvari/app/autofill").listFiles()!!.joinToString("\n") { it.readText() }
         assertFalse(src.contains("ContentFill.itemsFor("), "nothing offers by releasing any more")
         val db = File("src/main/kotlin/io/silencelen/andvari/app/autofill/DatasetBuilder.kt").readText()
-        assertEquals(4, Regex("b\\.setId\\(").findAll(db).count(), "each row that carries values names its item")
+        // No row carries values any more: a row that fills on a pick is a gated row with none, built in one place, and
+        // it still names its item; no other row passes an item id.
+        assertEquals(1, Regex("b\\.setId\\(").findAll(db).count(), "one place names a row's item")
+        assertTrue(db.contains("datasetId?.let { b.setId(it) }"))
+        assertEquals(1, Regex("datasetId = ").findAll(db).count())
+        assertTrue(db.contains("FillValueGateActivity.bake(context, form, itemId), datasetId = itemId)"), "the gated row names its item")
     }
 }

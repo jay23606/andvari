@@ -266,7 +266,10 @@ class KeptCopyDeclineCoursesTest {
         private inner class Host(val user: String, val contacts: Map<String, String>) : VaultLogHost {
             override fun grantRow(vaultId: String) = logServer.grants[vaultId to user]
             override fun isCurrentContact(userId: String, identityPub: String) = contacts[userId] == identityPub
-            override fun currentContact(userId: String) = contacts[userId]?.let { it to true }
+            override fun currentContact(userId: String) = contacts[userId]?.let {
+                val ek = io.silencelen.andvari.core.crypto.AccountKem.fromIdentitySeed(crypto0, crypto0.sha256(Bytes.fromB64(it))).publicKey
+                io.silencelen.andvari.core.client.log.CurrentContact(it, true, ek, crypto0.sha256(ek))
+            }
             override fun labelFor(userId: String, identityPub: String) = if (contacts[userId] == identityPub) "Owner" else null
             override fun vaultName(vaultId: String, vk: ByteArray) = "Family"
             override fun sealMeta(vaultId: String, vk: ByteArray, name: String) = "meta"
@@ -294,7 +297,8 @@ class KeptCopyDeclineCoursesTest {
         lateinit var logs: StoredVaultLogs
         val rig: ItemRig = ItemRig(InMemoryVaultCache(), trust = { r -> keysFor(r) })
         val owner: StoredVaultLogs = StoredVaultLogs(
-            ownerP.userId, ownerP.sign, ownerP.box, ownerP.uvk, logServer.client(ownerP.userId), crypto0, MemoryDeviceState(), AccountStateStandIn(),
+            ownerP.userId, ownerP.sign, ownerP.box, io.silencelen.andvari.core.crypto.AccountKem.fromIdentitySeed(crypto0, ByteArray(32) { 3 }),
+            ownerP.uvk, logServer.client(ownerP.userId), crypto0, MemoryDeviceState(), AccountStateStandIn(),
             Host(ownerP.userId, mapOf(rig.userId to Bytes.toB64(crypto0.boxKeypairFromSeed(ByteArray(32) { meSeed }).publicKey))), { rig.now }, { null },
         )
         val content = EngineVaultContent(rig.engine, rig.crypto, Screen(rig))

@@ -1770,11 +1770,12 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
 
     /**
      * The export's save press, for a CSV ([IphoneTrustModel.exportCsvAnswering]): the engine makes the file once, with
-     * [acknowledged] as the cells' tick, for the export's opening [opening]; [answer] gets the one file to hand the phone,
-     * or null where nothing was made or nothing is to be handed. Its end is told to the engine by the file itself.
+     * [acknowledged] as the cells' tick and [plaintextAcknowledged] as the plain-text warning's tick, for the export's
+     * opening [opening]; [answer] gets the one file to hand the phone, or null where nothing was made or nothing is to be
+     * handed. Its end is told to the engine by the file itself.
      */
-    fun saveExportCsv(acknowledged: Boolean, opening: Int, answer: (IphoneFile?) -> Unit) =
-        answerOnce(answer) { after -> model.exportCsvAnswering(acknowledged, opening, after) }
+    fun saveExportCsv(acknowledged: Boolean, plaintextAcknowledged: Boolean, opening: Int, answer: (IphoneFile?) -> Unit) =
+        answerOnce(answer) { after -> model.exportCsvAnswering(acknowledged, plaintextAcknowledged, opening, after) }
 
     /** A backup's tick for attached files ([IphoneTrustModel.setExportAttachments]): [include] is whether they go in. */
     fun setExportAttachments(include: Boolean) = model.setExportAttachments(include)

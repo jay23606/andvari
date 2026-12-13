@@ -66,17 +66,31 @@ enum CameraStandIn {
     }
 }
 
-/// The stand-in for the camera's picture: a plain dark field with a camera symbol, the size the picture takes.
-struct CameraStandInPicture: View {
-    var body: some View {
-        ZStack {
-            Color.black
-            Image(systemName: "camera.viewfinder")
-                .font(.largeTitle)
-                .foregroundStyle(Color.gray)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+/// The stand-in for the camera's picture: a plain dark field with a camera symbol, the size the picture takes. It is a
+/// UIKit view hidden from accessibility with the same two properties as the real scanner's root view
+/// (RowScanHost.loadView); the UI tests read that hiding on this view, not VisionKit's own views, which no simulator
+/// has. Round 91 found a SwiftUI symbol listed, labelled Screenshot, under SwiftUI's `.accessibilityHidden(true)`.
+/// The symbol keeps the identifier the capture test looks for, so that test still sees it if the hiding ever fails.
+struct CameraStandInPicture: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView {
+        let field = UIView()
+        field.backgroundColor = .black
+        let symbol = UIImageView(image: UIImage(systemName: "camera.viewfinder"))
+        symbol.accessibilityIdentifier = "camera.viewfinder"
+        symbol.tintColor = .gray
+        symbol.preferredSymbolConfiguration = UIImage.SymbolConfiguration(textStyle: .largeTitle)
+        symbol.translatesAutoresizingMaskIntoConstraints = false
+        field.addSubview(symbol)
+        NSLayoutConstraint.activate([
+            symbol.centerXAnchor.constraint(equalTo: field.centerXAnchor),
+            symbol.centerYAnchor.constraint(equalTo: field.centerYAnchor),
+        ])
+        field.isAccessibilityElement = false
+        field.accessibilityElementsHidden = true
+        return field
     }
+
+    func updateUIView(_ field: UIView, context: Context) {}
 }
 #endif
 
@@ -371,6 +385,11 @@ final class RowScanHost: UIViewController, DataScannerViewControllerDelegate {
     override func loadView() {
         let frame = RowScanFrame()
         frame.host = self
+        // Nothing of the camera's picture is in the accessibility tree, whatever SwiftUI makes of a hidden flag above it
+        // (round 91: a picture under SwiftUI's `.accessibilityHidden(true)` was still listed). The sheet's one image
+        // element, laid over the picture while it is not covered, carries its spoken name.
+        frame.isAccessibilityElement = false
+        frame.accessibilityElementsHidden = true
         view = frame
     }
 

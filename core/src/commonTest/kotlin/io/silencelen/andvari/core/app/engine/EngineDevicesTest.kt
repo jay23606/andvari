@@ -173,7 +173,9 @@ class EngineDevicesTest {
         a.vault!!.store.update { doc ->
             doc.copy(contacts = doc.contacts + (carol to io.silencelen.andvari.core.client.state.ContactRecord(
                 carol, io.silencelen.andvari.core.crypto.Bytes.toB64(ByteArray(32) { 5 }), io.silencelen.andvari.core.trust.TrustGrammar.encodeName("Carol")!!,
-                verifiedAt = server.now, compared = false, madeOn = other)))
+                verifiedAt = server.now, compared = false, madeOn = other,
+                kemKey = io.silencelen.andvari.core.crypto.Bytes.toB64(io.silencelen.andvari.core.trust.GenesisFieldsRig.ekOfSeed(crypto, ByteArray(32) { 5 })),
+                pqSig = io.silencelen.andvari.core.client.state.ContactRecord.PQ_SIG_NONE)))
         }
         assertEquals(PlainResult.DONE, a.contacts.openContacts())
         val asked = assertIs<io.silencelen.andvari.core.app.AccountPrompt.NewPerson>(a.snapshot.account!!.prompts.single())

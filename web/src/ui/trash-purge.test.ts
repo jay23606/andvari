@@ -125,7 +125,7 @@ describe("F04 — deleting an item with attachments says the files are not comin
 
   it("the delete confirm warns BEFORE the delete, and only when the item actually has files", () => {
     const confirm = vaultTsx.slice(
-      vaultTsx.indexOf("Delete “{doc.name}” from every device?"),
+      vaultTsx.indexOf("Delete “{shownName(doc.name)}” from every device?"),
       vaultTsx.indexOf("Confirm delete"),
     );
     expect(confirm).toContain("(doc.attachments?.length ?? 0) > 0");

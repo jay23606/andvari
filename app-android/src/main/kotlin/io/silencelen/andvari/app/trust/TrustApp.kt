@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -261,13 +263,16 @@ internal fun KitWipedNoticeView(model: TrustModel, notice: io.silencelen.andvari
 
 /**
  * [AppSnapshot.policyWipe]: the server's policy forbids a copy of the vault on devices, this phone tried once to send what
- * waited and then removed its copy. Its lines as the shared code hands them ([policyWipeLines]), the first as the
- * warning it is, and one dismiss, the only thing that takes it away. Drawn in the app's own window, as the kit's notice.
+ * waited and then removed its copy. Its lines as the shared code hands them ([policyWipeLines]), every one in the plain
+ * ink, the first too (it says what happened, it is not a fault; the desktop draws it so as well), and one dismiss, the
+ * only thing that takes it away. Its column scrolls, so at the largest text on a small phone, where the longest notice
+ * is taller than the screen, the dismiss after its last line can still be reached. Drawn in the app's own window, as
+ * the kit's notice.
  */
 @Composable
 internal fun PolicyWipeNoticeView(model: TrustModel, notice: io.silencelen.andvari.core.app.PolicyWipeNotice) {
-    Column(Modifier.windowInsetsPadding(WindowInsets(16, 8, 16, 8))) {
-        policyWipeLines(notice).forEachIndexed { i, line -> Say(line, color = if (i == 0) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified) }
+    Column(Modifier.windowInsetsPadding(WindowInsets(16, 8, 16, 8)).verticalScroll(rememberScrollState())) {
+        policyWipeLines(notice).forEach { line -> Say(line) }
         Quieter(UiText.ph(Placeholder.DISMISS)) { model.dismissPolicyWipe(notice) }
     }
 }

@@ -5,6 +5,15 @@
 #   signandvari 0.24.0 -Commit <sha> -SkipDrop  # produce the bundle, deliver it by hand
 #   signandvari 0.24.0 -Commit <sha> -SkipReadBack  # ... and do not assert the channel afterwards (rare)
 #   signandvari 0.24.0 -Commit <sha> -Baseline <sha> # FIRST RUN ONLY, when this box holds no signed bundle
+#   signandvari 1.0.0 -Commit <sha> -MsiOnly           # public order, run A: build the MSI, sign nothing,
+#                                                      # drop andvari-<ver>-unsigned.msi for the public signature
+#   signandvari 1.0.0 -Commit <sha> -SignedMsi <src>   # public order, run C: the publicly signed MSI (a path or
+#                                                      # user@host:path) is checked against run A, then the
+#                                                      # ceremony signs the manifest over ITS bytes
+#
+# -MsiOnly and -SignedMsi are passed through to the tree's ceremony script, which does the work; the tag,
+# commit and baseline checks and the typed confirmation below run in front of both. Run A moves no
+# last-signed record (it signs nothing); run C does, like any signing run.
 #
 # -Commit is REQUIRED: the full 40-hex commit the build host cut the tag at, copied from the
 # handover line the build host prints. See "THE TAG IS NOT TRUSTED" and "THE LAST SIGNED COMMIT"
@@ -154,13 +163,27 @@ param(
     # Skip the post-publish read-back (step 9). Only for a run whose channel effect is
     # deliberately not being asserted - a re-drop of an already-published seq, or a network
     # that cannot reach the public origin from this box. A normal ceremony always reads back.
-    [switch]$SkipReadBack
+    [switch]$SkipReadBack,
+
+    # Public order, run A: build the MSI and drop it unsigned; nothing is signed (see the top).
+    [switch]$MsiOnly,
+
+    # Public order, run C: the publicly signed MSI, a local path or user@host:path (see the top).
+    [string]$SignedMsi,
+
+    # Public order, run A: where the unsigned MSI goes for the public signature, user@host:/path/.
+    # NEVER the bundle drop: the build host's watcher archives everything there with the next bundle.
+    # Unset, run A prints the local path and the scp line to use.
+    [string]$MsiDropTarget = $env:ANDVARI_MSI_SIGN_DROP
 )
 
 $ErrorActionPreference = 'Stop'
 
 $Tag = "v$Version"
 $Commit = $Commit.ToLowerInvariant()
+
+if ($MsiOnly -and $SignedMsi) { throw 'signandvari: -MsiOnly and -SignedMsi are two different runs; pass one of them' }
+if ($MsiOnly -and $DryRun)    { throw 'signandvari: -MsiOnly with -DryRun is refused: -MsiOnly already signs nothing, and a dry run builds no MSI' }
 
 # The public download origin - the same value clients pin and prestige-release.ps1 defaults to.
 # Public by design, but still overridable so nothing here is welded to one deployment.
@@ -290,6 +313,42 @@ function Limit-DisplayLine {
     if ([char]::IsHighSurrogate($Text[$cut - 1])) { $cut-- }
     return ('{0} <<CAPPED: {1} of {2} characters shown{3}>>' -f $Text.Substring(0, $cut), $cut, $Text.Length, $Where)
 }
+# A remote path as a POSIX shell word: `~/rest` becomes "$HOME"/'rest' so the far side expands it;
+# anything else is single-quoted. A path holding a single quote is refused.
+function ConvertTo-RemotePathWord {
+    param([string]$Path)
+    if ($Path.Contains("'")) { Die "a remote path may not hold a single quote (got '$(ConvertTo-Printable $Path)')." }
+    if ($Path -eq '~') { return '"$HOME"' }
+    if ($Path.StartsWith('~/')) { return ('"$HOME"/''' + $Path.Substring(2) + '''') }
+    if ($Path.StartsWith('~')) { Die "a remote path may start with ~/ but not with another ~ form (got '$(ConvertTo-Printable $Path)')." }
+    return ("'" + $Path + "'")
+}
+
+# The far side's machine id and the resolved form of a path there (realpath -m, so it need not exist).
+function Get-RemotePathFacts {
+    param([string]$RemoteHost, [string]$Path)
+    $word = ConvertTo-RemotePathWord -Path $Path
+    $out = Invoke-Native { & ssh -n -o BatchMode=yes -o RequestTTY=no -o ConnectTimeout=20 -- $RemoteHost "cat /etc/machine-id && realpath -m -- $word" 2>&1 }
+    if ($LASTEXITCODE -ne 0) { Die "could not read the machine id and path on $(ConvertTo-Printable $RemoteHost) (exit $LASTEXITCODE)." }
+    $lines = @(($out | Out-String) -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($lines.Count -ne 2 -or $lines[0] -notmatch '^[0-9a-f]{32}$' -or -not $lines[1].StartsWith('/')) {
+        Die "unexpected answer from $(ConvertTo-Printable $RemoteHost) about its machine id and path."
+    }
+    return [pscustomobject]@{ MachineId = $lines[0]; RealPath = $lines[1].TrimEnd('/') + '/' }
+}
+
+# Run A's target for the unsigned MSI must not be the bundle drop or inside it: the watcher archives
+# everything there with the next bundle. Compared as the far sides see them (same machine id, and the
+# resolved signing path at or under the resolved drop path), before anything is copied.
+function Assert-MsiSignTarget {
+    param([string]$SignHost, [string]$SignPath, [string]$DropHost, [string]$DropPath)
+    $s = Get-RemotePathFacts -RemoteHost $SignHost -Path $SignPath
+    $d = Get-RemotePathFacts -RemoteHost $DropHost -Path $DropPath
+    if ($s.MachineId -eq $d.MachineId -and $s.RealPath.StartsWith($d.RealPath, [System.StringComparison]::Ordinal)) {
+        Die '-MsiDropTarget is the bundle drop or inside it; the watcher would archive the unsigned MSI with the next bundle. Use a folder outside it.'
+    }
+}
+
 function Write-GitText {
     param([AllowNull()][AllowEmptyString()][string]$Text, [string]$Indent = '   ')
     if ($null -eq $Text) { return }
@@ -1208,8 +1267,11 @@ $ceremonyArgs = @(
     '-SignToolPath', $SignTool
 )
 if ($DryRun) { $ceremonyArgs += '-DryRun' }
+if ($MsiOnly) { $ceremonyArgs += '-MsiOnly' }
+if ($SignedMsi) { $ceremonyArgs += @('-SignedMsi', $SignedMsi) }
 
-Write-Info "scripts\prestige-release.ps1 -Version $Version -Ref $Tag -Commit $Commit -SignToolPath <resolved>$(if ($DryRun) { ' -DryRun' })"
+Write-Info ("scripts\$(Split-Path -Leaf $Ceremony) -Version $Version -Ref $Tag -Commit $Commit -SignToolPath <resolved>" +
+    "$(if ($DryRun) { ' -DryRun' })$(if ($MsiOnly) { ' -MsiOnly' })$(if ($SignedMsi) { ' -SignedMsi ' + (ConvertTo-Printable $SignedMsi) })")
 Write-Host ''
 
 # Streamed, not captured: this is a long build and the operator should see it happen. The ceremony
@@ -1259,6 +1321,41 @@ if ($DryRun) {
     Write-Info 'no MSI was built, nothing was signed, nothing was dropped; the last-signed record did not move.'
     Write-Host ''
     Write-Host "   repo is at $Tag (detached HEAD) - the expected state for the real run." -ForegroundColor Green
+    Write-Host ''
+    return
+}
+
+if ($MsiOnly) {
+    # Run A: one unsigned MSI goes to the build host for the public signature. Nothing was signed, so
+    # the last-signed record does not move and there is no channel to read back.
+    Write-Step 'Unsigned MSI for the public signature'
+    $UnsignedName = "andvari-$Version-unsigned.msi"
+    $UnsignedPath = Join-Path $Repo "dist\msi-only-$Version\$UnsignedName"
+    if (-not (Test-Path -LiteralPath $UnsignedPath -PathType Leaf)) { Die "the ceremony's -MsiOnly run reported success but left no $UnsignedPath" }
+    $want = Get-Sha256Lower -Path $UnsignedPath
+    Write-Info ("{0}  {1} bytes  sha256 {2}" -f $UnsignedName, (Get-Item -LiteralPath $UnsignedPath).Length, $want)
+    if ($SkipDrop -or -not $MsiDropTarget) {
+        Write-Info "local copy: $UnsignedPath"
+        Write-Info 'deliver it for the public signature (never into the bundle drop) with:'
+        Write-Info ("  scp -o BatchMode=yes -o ConnectTimeout=20 -- `"{0}`" <user>@<build-host>:<signing folder>/" -f $UnsignedPath)
+        Write-Info '(set -MsiDropTarget or $env:ANDVARI_MSI_SIGN_DROP to have this run copy it)'
+    }
+    else {
+        if ($MsiDropTarget -notmatch '^(?<hostspec>[^:]+):(?<path>.+)$') { Die "-MsiDropTarget must look like user@host:/path/ (got '$(ConvertTo-Printable $MsiDropTarget)')." }
+        $SignHost = $matches['hostspec']; $SignPath = $matches['path']
+        if (-not $SignPath.EndsWith('/')) { $SignPath += '/' }
+        Assert-MsiSignTarget -SignHost $SignHost -SignPath $SignPath -DropHost $DropHost -DropPath $DropPath
+        Invoke-Native { & scp -o BatchMode=yes -o ConnectTimeout=20 -- $UnsignedPath "${SignHost}:${SignPath}" }
+        if ($LASTEXITCODE -ne 0) { Die "scp of $UnsignedName to $(ConvertTo-Printable $MsiDropTarget) failed (exit $LASTEXITCODE)." }
+        $remoteWord = ConvertTo-RemotePathWord -Path "$SignPath$UnsignedName"
+        $out = Invoke-Native { & ssh -n -o BatchMode=yes -o RequestTTY=no -o ConnectTimeout=20 -- $SignHost "sha256sum -- $remoteWord" 2>&1 }
+        $got = ((($out | Out-String).Trim()) -split '\s+')[0].ToLowerInvariant()
+        if ($LASTEXITCODE -ne 0 -or $got -ne $want) { Die "$UnsignedName did not arrive intact (remote $(ConvertTo-Printable $got))." }
+        Write-Ok "copied and verified remotely: $(ConvertTo-Printable "${SignHost}:${SignPath}$UnsignedName")  $got"
+    }
+    Write-Host ''
+    Write-Host '   Next: on the build host, sign it with public-release-sign; then run C here:'
+    Write-Host "     signandvari $Version -Commit $Commit -SignedMsi <the signed MSI, a path or user@host:path>"
     Write-Host ''
     return
 }

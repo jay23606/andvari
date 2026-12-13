@@ -45,6 +45,7 @@ class MailTemplatesTest {
         "account_deleted" to "Your andvari account was deleted",
         "account_deleted_by_operator" to "Your andvari account was deleted by the operator",
         "require_link_cleared" to "New-device protection was turned off",
+        "operator_handover" to "Your andvari account is now a server's operator account",
     )
 
     @Test

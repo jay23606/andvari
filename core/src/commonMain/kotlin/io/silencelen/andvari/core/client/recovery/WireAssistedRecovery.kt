@@ -5,6 +5,7 @@ import io.silencelen.andvari.core.client.Strength
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
 import io.silencelen.andvari.core.client.onboard.KeptAccountCheck
+import io.silencelen.andvari.core.client.onboard.KitBeforeSend
 import io.silencelen.andvari.core.client.onboard.KnownDevices
 import io.silencelen.andvari.core.client.onboard.KnownKdf
 import io.silencelen.andvari.core.client.onboard.OpenedAccount
@@ -539,8 +540,8 @@ class WireAssistedRecovery(
                 // The server no longer knows this request (it lost the row, or lies): kept until its own lifetime ends.
                 r.status == 404 -> AssistedStep.Stopped(REQUEST_UNKNOWN)
                 r.status >= 500 -> AssistedStep.Stopped(UNREACHABLE)
-                // The right code for a request the account's owner cancelled before it was verified (a password change,
-                // recovery switched to private, or a recovery of the account): the server marks it vetoed. A final stop:
+                // The right code for a request cancelled before it was verified (a password change, recovery switched to
+                // private, or a recovery of the account, or the host's `andvari admin restored`): the server marks it vetoed. A final stop:
                 // the kept request is forgotten and the step does not stay.
                 r.status == 409 && r.code == REQUEST_STATE -> {
                     forget(k.origin)
@@ -869,7 +870,15 @@ class WireAssistedRecovery(
         return AssistedStep.ChoosePassword(handle(Ref(k.origin, Stage.CHOOSE, k.requestId)))
     }
 
-    override suspend fun commit(step: AssistedStep.ChoosePassword, newPassword: CharArray): AssistedStep {
+    override suspend fun commit(step: AssistedStep.ChoosePassword, newPassword: CharArray): AssistedStep = commit(step, newPassword) {}
+
+    /**
+     * [commit], handing the new kit to [beforeSend] just before `POST /recovery/requests/{id}/commit` is sent
+     * ([KitBeforeSend]: the groups, code and account ID of the kit a success makes the account's only one), so a device can
+     * keep it even when the answer never comes. A [beforeSend] that throws sends nothing: the request is kept and what was
+     * opened of the answer goes (the next poll opens it again).
+     */
+    suspend fun commit(step: AssistedStep.ChoosePassword, newPassword: CharArray, beforeSend: (KitBeforeSend) -> Unit): AssistedStep {
         try {
             val ref = refs[step.handle]?.takeIf { it.stage == Stage.CHOOSE } ?: return AssistedStep.Stopped(STALE)
             val (k, d) = deliveredFor(ref) ?: return AssistedStep.Stopped(STALE)
@@ -880,23 +889,23 @@ class WireAssistedRecovery(
             val pin = trust.pinFor(k.origin) ?: return AssistedStep.Stopped(TRUST_GATE_FIRST)
             notTheIssuer(k, pin)?.let { return it }
             if (!OperatorRecovery.offered(pin)) return AssistedStep.Stopped(NOT_OFFERED)
-            return send(k, d, pin, emailNorm, newPassword) { still(step.handle, ref) && delivered[k.origin] === d }
+            return send(k, d, pin, emailNorm, newPassword, beforeSend) { still(step.handle, ref) && delivered[k.origin] === d }
         } finally {
             newPassword.fill('\u0000')
         }
     }
 
-    private suspend fun send(k: KeptAssistRequest, d: Delivered, pin: CardPin, emailNorm: String, newPassword: CharArray, still: () -> Boolean): AssistedStep {
+    private suspend fun send(k: KeptAssistRequest, d: Delivered, pin: CardPin, emailNorm: String, newPassword: CharArray, beforeSend: (KitBeforeSend) -> Unit, still: () -> Boolean): AssistedStep {
         // A flow under way for the address until the commit is answered ([SessionSink.underWay]).
         val done = sink.underWay(k.origin, emailNorm)
         try {
-            return sendHeld(k, d, pin, emailNorm, newPassword, still)
+            return sendHeld(k, d, pin, emailNorm, newPassword, beforeSend, still)
         } finally {
             done()
         }
     }
 
-    private suspend fun sendHeld(k: KeptAssistRequest, d: Delivered, pin: CardPin, emailNorm: String, newPassword: CharArray, still: () -> Boolean): AssistedStep {
+    private suspend fun sendHeld(k: KeptAssistRequest, d: Delivered, pin: CardPin, emailNorm: String, newPassword: CharArray, beforeSend: (KitBeforeSend) -> Unit, still: () -> Boolean): AssistedStep {
         val userId = d.opened.userId
         val uvk = d.opened.uvk
         // Asked again before the commit is sent: what the device keeps may have changed since the pick-up (an account kept
@@ -943,6 +952,16 @@ class WireAssistedRecovery(
                 // replaced the answer) drops what was opened and keeps the request, so the next poll picks up the newer one.
                 commit = d.opened.commitB64,
             )
+            // The new kit goes to the hook before the request that makes it the account's only one: the same groups, code and
+            // account ID as the kit of a success below. A hook that throws sends nothing and keeps the request; a kit whose
+            // code cannot be made here cannot be handed over first, so nothing is sent either.
+            val qr = RecoveryKit.composeQr(k.origin, pin.card0Hash, emailNorm, piece.recoverySecret) ?: return AssistedStep.Stopped(BAD_RESPONSE)
+            try {
+                beforeSend(KitBeforeSend(RecoveryKit.groups(piece.recoverySecret), qr, d.accountId))
+            } catch (e: Throwable) {
+                dropDelivered(k.origin)
+                throw e
+            }
             val r = clientFor(k.origin).call(WireRoute.RECOVERY_REQUEST_COMMIT, pathParams = mapOf("requestId" to k.requestId),
                 bodyJson = WireJson.json.encodeToString(RecoveryRequestCommit.serializer(), body),
                 decode = { WireJson.json.decodeFromString(SessionResponse.serializer(), it) })
@@ -993,8 +1012,8 @@ class WireAssistedRecovery(
                 }
             }
             // A session the keeper refused all the same (what the device keeps changed while the commit was under way): the
-            // commit stands at the server and this kit is the only one, so it goes to the caller with the refusal.
-            val qr = RecoveryKit.composeQr(k.origin, pin.card0Hash, emailNorm, piece.recoverySecret) ?: return AssistedStep.Stopped(BAD_RESPONSE)
+            // commit stands at the server and this kit is the only one, so it goes to the caller with the refusal (its code
+            // was made before the commit).
             val kit = RevealedKit(RecoveryKit.groups(piece.recoverySecret), qr, pieceId, session.account.accountId(crypto), piece.recoverySecret.copyOf())
             return AssistedStep.Recovered(userId, kit, notKept)
         } finally {
@@ -1074,14 +1093,14 @@ class WireAssistedRecovery(
          */
         const val REQUEST_UNKNOWN = "request_unknown"
 
-        /** The server's `409` code at the emailed code's step for a request its account's owner cancelled (spec 03 §18.4). */
+        /** The server's `409` code at the emailed code's step for a request cancelled by its account's owner or by `andvari admin restored` (spec 03 section 18.4). */
         const val REQUEST_STATE = "request_state"
 
         /**
-         * The right code for a request the account's owner cancelled before it was verified: the account's password or
-         * recovery setting changed, or the account was recovered, after the request was made. A final stop: the kept
-         * request is forgotten. Suggested words: "This request was cancelled: the account's password or recovery setting
-         * changed, or the account was recovered, after you asked. If you still need help, start a new request."
+         * The right code for a request the server cancelled before it was verified: the account's password changed, its
+         * recovery setting was switched to private, or the account was recovered, after the request was made; or
+         * whoever runs the server marked it as restored, which cancels open requests whether or not a restore
+         * happened. A final stop: the kept request is forgotten.
          */
         const val REQUEST_CANCELLED = "request_cancelled"
         const val UNOPENABLE = "unopenable"

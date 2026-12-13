@@ -1,9 +1,18 @@
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { appFilesIntegrity } from "./src/appFilesIntegrity";
+import { BUILD_SALT_VARIABLE, saltedAssetNames, saltedChunkNames } from "./src/buildSalt";
+
+// The optional build salt (src/buildSalt.ts): read here only, and only by the hashes in the file names. Empty, every
+// setting below is exactly the one without it.
+const buildSalt = process.env[BUILD_SALT_VARIABLE] ?? "";
 
 export default defineConfig({
-  plugins: [react()],
+  // appFilesIntegrity: the built page names the SHA-384 of every script and stylesheet file it loads (spec 05 T6).
+  plugins: [react(), appFilesIntegrity(), ...saltedChunkNames(buildSalt)],
+  // The proof-of-work worker is built on its own; with the salt set, its name takes the salt too.
+  ...(buildSalt === "" ? {} : { worker: { plugins: () => saltedChunkNames(buildSalt) } }),
   resolve: {
     alias: {
       // libsodium-wrappers-sumo 0.7.16 shipped a broken ESM entry (it imported a file the
@@ -25,10 +34,10 @@ export default defineConfig({
     outDir: "dist",
     rollupOptions: {
       output: {
-        // Immutable versioned bundles (spec 05 T6 mitigation).
+        // Content-hashed names, served immutable; the page names each file's SHA-384 (spec 05 T6).
         entryFileNames: "assets/[name].[hash].js",
         chunkFileNames: "assets/[name].[hash].js",
-        assetFileNames: "assets/[name].[hash].[ext]",
+        assetFileNames: buildSalt === "" ? "assets/[name].[hash].[ext]" : saltedAssetNames(buildSalt),
         // quality-perf--2: the whole client shipped as ONE 1.44 MiB entry chunk, ~1.1 MiB of
         // which is vendored ballast that does not change between releases — libsodium-sumo (the
         // CJS build the alias above forces, with the wasm embedded as an escaped string) and

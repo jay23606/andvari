@@ -67,7 +67,7 @@ class RefreshLostInOneRunTest {
                 assertFalse(first.err.contains("session_refresh"), first.err)
                 assertEquals(2, sent.size, "sent once more inside the run, and no third time")
                 assertEquals(sent[0], sent[1], "the same token")
-                val saved = CliHome(me).secureState().get("cli.session|${s.origin}|me@example.org")!!
+                val saved = CliRun.home(me).secureState().get("cli.session|${s.origin}|me@example.org")!!
                 assertEquals(null, Json.parseToJsonElement(saved).jsonObject["refreshOutAt"]?.jsonPrimitive?.content?.toLongOrNull(), "the answer cleared the mark")
                 assertEquals(1, liveSessions(s, userId), "one session at the server")
                 assertEquals(reusesBefore, audits(s, "refresh_reuse"), "no reuse is recorded")

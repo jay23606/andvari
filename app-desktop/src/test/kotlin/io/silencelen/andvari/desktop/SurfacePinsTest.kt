@@ -68,7 +68,7 @@ class SurfacePinsTest {
         assertTrue(panel.contains("v.formulaCells.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }"), "every formula cell is listed")
         assertTrue(panel.contains("Tick(UiText.Plain(ExportCopy.FORMULA_ACK), ack) { ack = it }"), "in the shared canon's acknowledgement")
         // The content re-checks the tick against what it writes (a vault that changed writes nothing).
-        assertTrue(panel.contains("c.csvFile(ack)"))
+        assertTrue(panel.contains("c.csvFile(ack, plaintextAcknowledged = true)"))
     }
 
     // ---- F31 ----

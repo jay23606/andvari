@@ -902,6 +902,14 @@ class Host(
         io.silencelen.andvari.core.client.account.WireOperatorCards(h.session, client(h.origin), crypto, trust, reauth(h), clock)
 
     /**
+     * The accept step for the session [h] (spec 01 section 5.8): the shared code's own step, over this device's trust and the
+     * account's own keys, at this host's clock. The count of shared vaults the account owns is not passed (unknown), so
+     * on a public server the server's own refusal of such an account stands.
+     */
+    suspend fun operatorAccept(h: HeldSession): io.silencelen.andvari.core.client.account.OperatorAcceptResult =
+        io.silencelen.andvari.core.client.account.OperatorAcceptStep.make(crypto, h.session.account, trust, h.origin, clock)
+
+    /**
      * Spec 01 §7, "KDF upgrade": right after an opening of [h] that verified [password] (a reopen of a saved session, a
      * sign-in with the password), the engine's quiet re-key ([EstablishedSession.reKeyAfterOpening]) with that password,
      * wiped there whatever happens. Nothing of it is shown to the person: the opening already succeeded, and every
@@ -1371,6 +1379,25 @@ const val COMMITTED_KIT_WRITTEN = "written to {0}"
 /** Where the kit is, in those sentences, when no file was named. */
 const val COMMITTED_KIT_SHOWN = "shown above"
 
+/**
+ * The new kit could not be written to `--kit-out` just before the request that makes it the account's own, so that request
+ * was not sent. `{0}` the file, `{1}` what the system said.
+ */
+const val KIT_OUT_NOT_WRITTEN = "couldn't write the new recovery kit to {0} ({1}), so nothing was sent to the server and your account didn't change."
+
+/**
+ * The first line of a kit file whose kit the server refused to make the account's own: it is marked as not confirmed.
+ * Also the first line when the server took it but the device refused its answer (the kit may be in force).
+ */
+const val KIT_NOT_IN_FORCE_MARK = "NOT CONFIRMED: andvari couldn't confirm that this recovery kit works for your account. Don't rely on it alone, and keep your old kit too."
+
+/**
+ * No clear answer came to the request that makes a new kit the account's own (or the device refused an answer the server
+ * gave after taking it), after the kit was written to `{0}`: the kit there may be the account's kit now, so keep it (and
+ * the old one).
+ */
+const val KIT_MAY_BE_IN_FORCE = "andvari can't confirm whether the kit in {0} is now your account's recovery kit. Keep it, and keep your old kit too."
+
 /** Why the session was not kept: `{0}` the other account's address. */
 const val NOT_KEPT_ANOTHER = "it keeps {0} at that server now, and keeps one account per server"
 
@@ -1830,6 +1857,12 @@ const val FOUND_CONTACT_CHANGED = "{1} vault {0} was not sent again: the contact
 /** As [FOUND_CONTACT_CHANGED], where it was known not stored (key `found_contact_changed_not_made`). */
 const val FOUND_CONTACT_CHANGED_NOT_MADE = "{1} vault {0} was not sent again: the contact it names is gone from this device, has " +
     "another key now, or is no longer compared. It was not made."
+
+/** An addition held in the older grant form, let go unsent, where it was known not stored. {0} the vault. */
+const val FOUND_OLD_FORM_NOT_MADE = "Your addition to {0} wasn't sent: you made it in an early test version of andvari, in a form this version no longer sends. Nothing in {0} changed, and the person wasn't added. Add them again now to share it with them."
+
+/** As [FOUND_OLD_FORM_NOT_MADE], where an earlier send of it may have reached the server. {0} the vault. */
+const val FOUND_OLD_FORM = "Your addition to {0} wasn't sent: you made it in an early test version of andvari, in a form this version no longer sends. An earlier try may have reached the server, so the person may already be added, but in that older form, which they can't open. If they were added, they'll show in {0}'s members: remove them, then add them again. Its items haven't changed."
 
 /**
  * `vault keep` that could not withdraw it because its first request is still out, which ends (the tool's own sentence).

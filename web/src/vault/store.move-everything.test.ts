@@ -8,14 +8,16 @@ import type { AccountStateResponseV2, LogAppendRequest, LogAppendResponse, LogPa
 import { adAccountState } from "../crypto/ad";
 import { toB64, toHexLower, utf8 } from "../crypto/bytes";
 import { seal } from "../crypto/envelope";
+import { AccountKem } from "../crypto/identityf3";
 import { boxKeypairFromSeed, randomBytes, sha256Sync, signKeypairFromSeed } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { fromB64Canonical } from "../crypto/trust/grammar";
 import { parseLogEntry } from "../crypto/trust/vaultlog";
 import { Account } from "./account";
 import { accountIdOfSeed } from "./accountopen";
-import { type AccountDocument, type ContactRecord, EMPTY_DOCUMENT, encodeDocument } from "./accountdoc";
+import { type AccountDocument, type ContactRecord, EMPTY_DOCUMENT, encodeDocument, PQ_SIG_NONE } from "./accountdoc";
 import { openVaultCache, type VaultCache } from "./idbcache";
+import { kemKeyOfSeed } from "./kemkey.testkit";
 import { SharedLogSession } from "./sharedlogs";
 import { VAULT_META_MOVE_OF } from "./logstore";
 import { ChangeNotStoredError, HeldKeyGoneError, type ItemWire, LogActionError, MoveStoppedError, MoveWaitingError, OldVaultFrozenError, VaultStore } from "./store";
@@ -317,7 +319,7 @@ function person(userId: string) {
 }
 
 function contact(of: Person, name: string, compared = true): ContactRecord {
-  return { userId: of.userId, identityPub: toB64(of.identity.publicKey), label: toB64(utf8(name)), method: "link", verifiedAt: 1, compared, madeOn: "ffffffff-ffff-4fff-8fff-ffffffffffff", extra: new Map() };
+  return { userId: of.userId, identityPub: toB64(of.identity.publicKey), label: toB64(utf8(name)), method: "link", verifiedAt: 1, compared, madeOn: "ffffffff-ffff-4fff-8fff-ffffffffffff", extra: new Map(), kemKey: kemKeyOfSeed(of.seed), pqSig: PQ_SIG_NONE };
 }
 
 /** One person's browser: an Account, its sync store over the fake, and its shared-vault layer. */
@@ -338,9 +340,9 @@ async function browser(server: Server, p: Person, contacts: readonly ContactReco
     null,
   );
   const wire = server.wireFor(p.userId);
-  const shared = new SharedLogSession(p, wire, profile.storage, account.logKeyRing());
+  const shared = new SharedLogSession({ ...p, kem: await AccountKem.fromIdentitySeed(p.seed) }, wire, profile.storage, account.logKeyRing());
   await shared.refreshState();
-  for (const c of contacts) shared.currency.mark(c.userId, c.identityPub, "confirmed");
+  for (const c of contacts) shared.currency.mark(c.userId, c.identityPub, "confirmed", c.kemKey);
   const store = new VaultStore(wire as unknown as ApiClient, account, cache, undefined, wire as unknown as ItemWire);
   store.attachSharedLogs(shared);
   if (cache) await store.hydrate();
@@ -945,8 +947,8 @@ describe("Move everything to a new vault (design §3.13)", () => {
     expect(again.store.vaults().find((v) => v.vaultId === half)?.name).toBe("Family 2");
   });
 
-  it("a half-made vault's deletion dropped unsent after its answer was lost is remembered: a log that later holds it says the vault was deleted after all, with its restore (a day only where the server served it)", async () => {
-    for (const served of [true, false]) {
+  for (const served of [true, false]) {
+  it(`a half-made vault's deletion dropped unsent after its answer was lost is remembered: a log that later holds it says the vault was deleted after all, with its restore (a day only where the server served it; served: ${served})`, async () => {
     const { server, alice, bob, half } = await halfMadeDeleteHeld();
     server.graceOnRead = served;
     const frame = (JSON.parse(alice.profile.storage.get(`andvari.log2.${A}.${half}.pending`)!) as { frame: string }).frame;
@@ -976,8 +978,8 @@ describe("Move everything to a new vault (design §3.13)", () => {
     // Said once: the next sync says nothing more of it.
     await again.store.sync();
     expect(again.store.notices().filter((x) => x.kind === "held-found-made")).toHaveLength(1);
-    }
   });
+  }
 
   it("where the unlock cannot read the half-made vault, nothing is sent; it is read again at the next sync, and deleted there while it holds only copies", async () => {
     const { server, alice, half } = await halfMadeDeleteHeld();

@@ -554,9 +554,9 @@ class FakeVaultContentTest {
         val view = c.state.exporting!!
         assertEquals(1, view.count)
         assertEquals(1, view.formulaCells.size)
-        assertNull(c.csvFile(false))
+        assertNull(c.csvFile(false, true))
         assertEquals(io.silencelen.andvari.core.app.ExportCopy.FORMULA_ACK_NEEDED, c.state.exporting!!.error)
-        val file = c.csvFile(true)!!
+        val file = c.csvFile(true, true)!!
         assertTrue(file.bytes.decodeToString().contains("Calc"))
         c.exportSaved(file.fileName, "Downloads")
         assertTrue(c.state.exporting!!.done!!.contains("1 login"))

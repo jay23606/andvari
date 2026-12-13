@@ -22,7 +22,7 @@ import {
 import { ReuseCustody, shouldAskReuse } from "./reusealert.ts";
 import { deriveCardWrite, parseExpiryParts, radioIndexFor, splitPan, verifyLanded, verifySplitPanLanded, type CardTargetMeta, type CardWrite } from "./cardfill";
 import { digitsOnly, luhnValid, padMonth, yearTo4 } from "./card";
-import { bumpLabelGeneration, chooseEnteredCapture, demoteCsc, fieldWrapperOf, findCardForms, findLoginForms, isSubmitLike, labelSourcesOf, MIN_OPACITY, probeVisibility, proxiedAtFill, visibilityOf, type CardFieldKind, type CardForm, type CardFormFieldRef, type FillableControl, type LoginForm } from "./detect";
+import { bumpLabelGeneration, chooseEnteredCapture, fieldWrapperOf, findCardForms, findLoginForms, isMaskedCode, isSubmitLike, labelSourcesOf, MIN_OPACITY, probeVisibility, proxiedAtFill, visibilityOf, type CardFieldKind, type CardForm, type CardFormFieldRef, type FillableControl, type LoginForm } from "./detect";
 import { isCardEntryDocument, isCardProviderOrigin, providerAccountOf } from "./cardproviders";
 import { frameCounts } from "./cardrelease";
 import { ChoiceReport, choiceTaken, fieldHolds, fieldViewOf, noteTake, noteTakeWith, type FieldView } from "./choicereport";
@@ -1003,8 +1003,8 @@ function cardFormForInput(input: FillableControl): CardForm | null {
  *  reasons while its genuine password field is still a legitimate FILL target. The password anchor
  *  IS that distinction: a real password is not a card field; a CVV box is.
  *  Two ways to be a card field, matching core FieldClassifier's field-local CSC demotion:
- *  membership in a detected card form (the demoted CVV ref included), or — on a lone-CVV form no
- *  card form claims (no PAN anchor ⇒ no card form exists) — the demotion rule itself. A
+ *  membership in a detected card form (the demoted CVV ref included), or, on a lone-CVV form no
+ *  card form claims (no PAN anchor, so no card form exists), a masked box named like a code. A
  *  password-less form (username-step) on a card form has no credential destination worth the risk,
  *  so it stays fully blocked, as the shipped blunt gate had it. */
 function cardMisreadAsLogin(f: LoginForm): boolean {
@@ -1017,11 +1017,13 @@ function cardMisreadAsLogin(f: LoginForm): boolean {
 /** The FIELD-local half of the destination gate, shared by both consumers ([U12]: one resolver).
  *  True when this control is a card box rather than a credential slot — either a member of a
  *  detected card form (the demoted CVV ref included), or, on a lone-CVV form no card form claims
- *  (no PAN anchor ⇒ no card form exists), the CSC demotion rule itself.
+ *  (no PAN anchor, so no card form exists), a masked box named like a code (isMaskedCode: the rule
+ *  the CSC demotion starts from, so a document's code box, which the demotion refuses, is still
+ *  never a credential slot).
  *  cardMisreadAsLogin asks it about the form's password DESTINATION (should this form fill at
  *  all); fillForm asks it about every slot it is about to write (which of them may fill). */
 function isCardField(el: HTMLInputElement): boolean {
-  return cardFormForInput(el) !== null || demoteCsc(null, el.type, el.name, el.id) !== null;
+  return cardFormForInput(el) !== null || isMaskedCode(el.type, el.name, el.id);
 }
 
 /** The card form a submit-like control belongs to: its own (form ?? container), else — when the

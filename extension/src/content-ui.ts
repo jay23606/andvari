@@ -33,7 +33,7 @@ const UI_CSS = `
   --anv-edge-strong: #4a3f28;
   --anv-ink: #ede4d0;
   --anv-ink-dim: #a79c85;
-  --anv-ink-faint: #8d8370;
+  --anv-ink-faint: #928875;
   --anv-gold: #d0a94a;
   --anv-gold-bright: #e8c66a;
   /* Cut A (web parity): normal-size gold TEXT darkens in light for AA; dark equals gold. */
@@ -56,13 +56,13 @@ const UI_CSS = `
     --anv-edge-strong: #c9bfa2;
     --anv-ink: #2c2517;
     --anv-ink-dim: #6b6047;
-    --anv-ink-faint: #786c50;
+    --anv-ink-faint: #72664c;
     --anv-gold: #9a7420;
     --anv-gold-bright: #7d5e14;
     --anv-gold-text: #7d5e14;
     --anv-btn-ink: #fdf9f0;
-    --anv-danger: #b3402c;
-    --anv-ok: #4c7538;
+    --anv-danger: #a33a28;
+    --anv-ok: #42672f;
     --anv-shadow: 0 18px 50px -24px rgba(70, 55, 20, .35);
   }
 }
@@ -670,9 +670,9 @@ function sigilSpan(size: number): HTMLSpanElement {
   return s;
 }
 
-/** The panel's head: the rune, then the name in one color, the panel's text color. The name stays text here: the
- *  drawn outline (brand.ts) is 7 KB, and the content script stays under its packaging cap only without it
- *  (cardfillflag.test.ts). */
+/** The panel's head: the rune, then the name in one color, the panel's text color. The name stays text here, and the
+ *  drawn outline (brand.ts) stays out: content.js is injected into every page, and the project keeps it small by
+ *  trimming first. contentjs.test.ts holds every release build's content.js within CONTENT_JS_CAP. */
 function brandHeader(): HTMLElement {
   const hdr = document.createElement("div");
   hdr.className = "hdr";

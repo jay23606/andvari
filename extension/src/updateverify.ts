@@ -16,7 +16,10 @@ import nacl from "tweetnacl";
  *
  * SECONDARY control by design (§M-D1): the load-bearing H2 fix is store/OS installer signing. This
  * layer kills a FABRICATED nag + validly-signed downgrade-steering; it does not stop a user who
- * hand-downloads a trojan from a compromised server.
+ * hand-downloads a trojan from a compromised server. No client checks the installer hash the
+ * manifest carries (this entry has none). Before 1.0.0 the Windows MSI's household signature is
+ * verifiable only on machines that imported its certificate, so a hand install elsewhere is guarded
+ * only by SHA256SUMS and its GPG signature; from 1.0.0 the MSI carries a publicly trusted signature.
  */
 
 /** Placeholder sentinel — mirrors core `UpdateVerify.TEST_PUBKEY`. Pinning ONLY this disables updates. */

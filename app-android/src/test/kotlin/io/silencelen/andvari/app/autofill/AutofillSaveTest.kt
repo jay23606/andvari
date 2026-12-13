@@ -110,11 +110,14 @@ class AutofillSaveTest {
         assertEquals(null, AutofillSave.captureSite(creds("not a package", null), false))
 
         val svc = File("src/main/kotlin/io/silencelen/andvari/app/autofill/AutofillSave.kt").readText()
-        assertTrue(svc.contains("ContentCapture.queue(queue, crypto, site, creds.username.orEmpty(), password, nowMs)"))
+        assertTrue(svc.contains("ContentCapture.queue(queue, crypto, site, creds.username.orEmpty(), password, nowMs, app)"))
         assertFalse(svc.contains("SaveQueue.enqueue("), "the service no longer calls the queue itself")
         val service = File("src/main/kotlin/io/silencelen/andvari/app/autofill/AndvariAutofillService.kt").readText()
-        assertTrue(service.contains("val creds = launderUntrustedCapture(raw, verifiedBrowser)"))
-        assertTrue(service.contains("creds, verifiedBrowser, AutofillSave.session(this)"))
+        // The save sheet's lines after the extraction live in AutofillSave.fromSheet; the service only hands it the capture.
+        assertTrue(svc.contains("val creds = launderUntrustedCapture(raw, verifiedBrowser)"))
+        assertFalse(service.contains("launderUntrustedCapture("), "the service keeps no second path past the launder")
+        assertTrue(service.contains("AutofillSave.fromSheet(this, TrustSeam.saveQueue(this), TrustSeam.crypto(this), raw, AutofillSave.session(this), System.currentTimeMillis())"))
+        assertTrue(svc.contains("capture(queue, crypto, creds, verifiedBrowser, session, nowMs, app)"))
 
         // A bare domain is queued (the content asks the person before it saves it).
         val q = queue()
@@ -211,7 +214,12 @@ class AutofillSaveTest {
         val save = svc.substringAfter("override fun onSaveRequest(").substringBefore("private companion object")
         assertFalse(save.contains("SaveConfirmActivity"))
         assertFalse(save.contains("PendingIntent"))
-        assertTrue(save.contains("AutofillSave.capture("))
+        assertTrue(save.contains("AutofillSave.fromSheet("))
+        val helper = File("src/main/kotlin/io/silencelen/andvari/app/autofill/AutofillSave.kt").readText()
+        val fromSheet = helper.substringAfter("fun fromSheet(").substringBefore("fun ")
+        assertFalse(fromSheet.contains("SaveConfirmActivity"))
+        assertFalse(fromSheet.contains("PendingIntent"))
+        assertTrue(fromSheet.contains("capture(queue, crypto, creds"))
         assertTrue(OLD_SAVE_CONFIRM_RETIRED)
     }
 }

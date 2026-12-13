@@ -464,6 +464,13 @@ internal class IphoneForm(
         if (runHolds(of, keyOf)) putLine(line)
     }
 
+    internal fun runTick(of: Int, keyOf: String?, id: String, on: Boolean) {
+        if (runHolds(of, keyOf) && ticked(id) != on) {
+            ticks[id] = on
+            changed()
+        }
+    }
+
     /**
      * A run of form [of] started on [keyOf] may change the form: the form was not dropped since the run began, and the
      * screen on show now (where [keyNow] can tell it) is still the run's key.
@@ -1181,6 +1188,11 @@ internal class IphoneRun(private val form: IphoneForm, private val generation: I
     /** Choose [id] in [group], as [IphoneForm.choose] does inside a tap. */
     fun choose(group: String, id: String) {
         if (!over) form.runPick(generation, key, group, id)
+    }
+
+    /** Set the tick [id] on or off, as a tap of its row would ([IphoneForm.ticked] reads it so). */
+    fun tick(id: String, on: Boolean) {
+        if (!over) form.runTick(generation, key, id, on)
     }
 
     internal fun end(resetIds: List<String>, thrown: Boolean, file: IphoneFile? = null) {

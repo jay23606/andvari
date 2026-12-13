@@ -117,9 +117,12 @@ data class InstanceSetup(
     val recoveryFp: String,
 )
 
-/** `PUT /instance/card` (spec 03 §17.2), operator†. [card] is a 0x04 `frame`. */
+/**
+ * `PUT /instance/card` (spec 03 §17.2), operator†. [card] is a 0x04 `frame`. [accept] is the incoming account's 0x0D
+ * acceptance `frame` (spec 01 §5.8): required with a handover card, refused with any other; null is the same as absent.
+ */
 @Serializable
-data class InstanceCardPut(val card: String, val currentAuthKey: String)
+data class InstanceCardPut(val card: String, val currentAuthKey: String, val accept: String? = null)
 
 /** `PUT /instance/card` → `200 {seq, hash}`: the stored card's position and frame hash (`hex64`). */
 @Serializable

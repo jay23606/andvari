@@ -186,17 +186,17 @@ class BaselineCatchUpTest {
         beforeCommitColumns,
         expectBefore = listOf(
             "table session_chains is missing",
-            "table item_version_files is missing",
-            "table attachment_released is missing",
-            "recovery_requests.commitHash is missing", "recovery_requests.cancelledAt is missing", "table recovery_mailbox_values is missing",
+            "table item_version_files is missing", "table item_version_sizes is missing", "table vault_log_cuts is missing",
+            "table attachment_released is missing", "table item_purges is missing", "table instance_card_accepts is missing",
+            "recovery_requests.commitHash is missing", "recovery_requests.cancelledAt is missing", "table recovery_mailbox_values is missing", "table device_link_kems is missing",
             "index idx_session_chains_chain is missing",
-            "index idx_items_vault_live_size is missing", "index idx_recovery_mailbox_values_email is missing",
+            "index idx_items_vault_live_size is missing", "index idx_item_version_sizes_vault is missing", "index idx_item_purges_vault_rev is missing", "index idx_recovery_mailbox_values_email is missing",
         ),
         expectAdded = listOf(
             "created table session_chains",
-            "created table item_version_files",
-            "created table attachment_released",
-            "added recovery_requests.commitHash", "added recovery_requests.cancelledAt", "created table recovery_mailbox_values",
+            "created table item_version_files", "created table item_version_sizes", "created table vault_log_cuts",
+            "created table attachment_released", "created table item_purges", "created table instance_card_accepts",
+            "added recovery_requests.commitHash", "added recovery_requests.cancelledAt", "created table recovery_mailbox_values", "created table device_link_kems",
             "created index idx_items_vault_live_size",
         ),
     )
@@ -211,17 +211,17 @@ class BaselineCatchUpTest {
         withCommitAttempts,
         expectBefore = listOf(
             "table session_chains is missing",
-            "table item_version_files is missing",
-            "table attachment_released is missing",
-            "recovery_requests.cancelledAt is missing", "recovery_requests.commitAttempts is not in the baseline", "table recovery_mailbox_values is missing",
+            "table item_version_files is missing", "table item_version_sizes is missing", "table vault_log_cuts is missing",
+            "table attachment_released is missing", "table item_purges is missing", "table instance_card_accepts is missing",
+            "recovery_requests.cancelledAt is missing", "recovery_requests.commitAttempts is not in the baseline", "table recovery_mailbox_values is missing", "table device_link_kems is missing",
             "index idx_session_chains_chain is missing",
-            "index idx_items_vault_live_size is missing", "index idx_recovery_mailbox_values_email is missing",
+            "index idx_items_vault_live_size is missing", "index idx_item_version_sizes_vault is missing", "index idx_item_purges_vault_rev is missing", "index idx_recovery_mailbox_values_email is missing",
         ),
         expectAdded = listOf(
             "created table session_chains",
-            "created table item_version_files",
-            "created table attachment_released",
-            "rebuilt recovery_requests: dropping the retired commitAttempts; adding cancelledAt", "created table recovery_mailbox_values",
+            "created table item_version_files", "created table item_version_sizes", "created table vault_log_cuts",
+            "created table attachment_released", "created table item_purges", "created table instance_card_accepts",
+            "rebuilt recovery_requests: dropping the retired commitAttempts; adding cancelledAt", "created table recovery_mailbox_values", "created table device_link_kems",
             "created index idx_items_vault_live_size",
         ),
     )
@@ -256,9 +256,9 @@ class BaselineCatchUpTest {
             assertEquals(
                 listOf(
                     "created table session_chains",
-                    "created table item_version_files",
-                    "created table attachment_released",
-                    "added recovery_requests.commitHash", "added recovery_requests.cancelledAt", "created table recovery_mailbox_values",
+                    "created table item_version_files", "created table item_version_sizes", "created table vault_log_cuts",
+                    "created table attachment_released", "created table item_purges", "created table instance_card_accepts",
+                    "added recovery_requests.commitHash", "added recovery_requests.cancelledAt", "created table recovery_mailbox_values", "created table device_link_kems",
                     "created index idx_items_vault_live_size",
                     "returned 1 answered recovery request of the old form to waiting for the operator, the stored answer dropped",
                 ),
@@ -320,21 +320,22 @@ class BaselineCatchUpTest {
         beforeDecoys,
         expectBefore = listOf(
             "table session_chains is missing",
-            "table item_version_files is missing",
-            "table attachment_released is missing",
+            "table item_version_files is missing", "table item_version_sizes is missing", "table vault_log_cuts is missing",
+            "table attachment_released is missing", "table item_purges is missing", "table instance_card_accepts is missing",
             "recovery_requests.userId is 'userId TEXT NOT NULL REFERENCES users(userId)', the baseline has 'userId TEXT REFERENCES users(userId)'",
             "recovery_requests.commitHash is missing",
             "recovery_requests.cancelledAt is missing",
-            "table recovery_mailbox_values is missing",
+            "table recovery_mailbox_values is missing", "table device_link_kems is missing",
             "index idx_session_chains_chain is missing",
-            "index idx_items_vault_live_size is missing",
+            "index idx_items_vault_live_size is missing", "index idx_item_version_sizes_vault is missing",
+            "index idx_item_purges_vault_rev is missing",
             "index idx_recovery_mailbox_values_email is missing",
         ),
         expectAdded = listOf(
             "created table session_chains",
-            "created table item_version_files",
-            "created table attachment_released",
-            "rebuilt recovery_requests: its changed userId; adding commitHash, cancelledAt", "created table recovery_mailbox_values",
+            "created table item_version_files", "created table item_version_sizes", "created table vault_log_cuts",
+            "created table attachment_released", "created table item_purges", "created table instance_card_accepts",
+            "rebuilt recovery_requests: its changed userId; adding commitHash, cancelledAt", "created table recovery_mailbox_values", "created table device_link_kems",
             "created index idx_items_vault_live_size",
         ),
     )
@@ -351,6 +352,45 @@ class BaselineCatchUpTest {
         Db(old, durable = false).close()
         raw(old).use { c ->
             assertEquals(listOf("idx_recovery_requests_user"), c.queryAll("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='recovery_requests' AND sql IS NOT NULL") { it.getString(1) })
+        }
+    }
+
+    /**
+     * A database of the frozen onboarding-trust-1 baseline gains the table that keeps the "Delete forever" marks at its
+     * first start, with the columns a pull, a put and the janitor read and its index by vault and rev, and a second start
+     * adds nothing. A database that has the table but not the index (as the build before the index made it) gains the
+     * index alone, its marks kept.
+     */
+    @Test
+    fun aDatabaseOfTheOnboardingTrustBaseline_gainsTheDeleteForeverMarks() {
+        val path = File(TestKit.tempDir(), "andvari.db").path
+        val marksIndex = "SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_item_purges_vault_rev'"
+        raw(path).use { c -> c.createStatement().use { st -> st.execute("PRAGMA journal_mode=WAL"); for (ddl in statements(beforeDecoys)) st.executeUpdate(ddl) } }
+        raw(path).use { c ->
+            assertEquals(null, c.queryOne("SELECT name FROM sqlite_master WHERE type='table' AND name='item_purges'") { it.getString(1) })
+            assertTrue("table item_purges is missing" in BaselineCatchUp.differences(c))
+            assertTrue("index idx_item_purges_vault_rev is missing" in BaselineCatchUp.differences(c))
+        }
+        Db(path, durable = false).use { db ->
+            assertTrue("created table item_purges" in db.addedAtStart, db.addedAtStart.toString())
+            db.tx { c -> c.exec("INSERT INTO item_purges(itemId,vaultId,rev,purgedAt) VALUES('i','v',7,9)") }
+        }
+        raw(path).use { c ->
+            assertEquals(listOf("i", "v", "7", "9"), c.queryOne("SELECT itemId,vaultId,rev,purgedAt FROM item_purges") { rs -> (1..4).map { rs.getString(it) } })
+            assertEquals("CREATE INDEX idx_item_purges_vault_rev ON item_purges(vaultId, rev)", c.queryOne(marksIndex) { it.getString(1) })
+            assertTrue(BaselineCatchUp.differences(c).none { "item_purges" in it }, BaselineCatchUp.differences(c).toString())
+        }
+        Db(path, durable = false).use { db -> assertEquals(emptyList(), db.addedAtStart) }
+        // The table without its index: the next start creates the index and keeps the mark.
+        raw(path).use { c ->
+            c.createStatement().use { it.executeUpdate("DROP INDEX idx_item_purges_vault_rev") }
+            assertEquals(listOf("index idx_item_purges_vault_rev is missing"), BaselineCatchUp.differences(c))
+        }
+        Db(path, durable = false).use { db -> assertEquals(listOf("created index idx_item_purges_vault_rev"), db.addedAtStart) }
+        raw(path).use { c ->
+            assertEquals("CREATE INDEX idx_item_purges_vault_rev ON item_purges(vaultId, rev)", c.queryOne(marksIndex) { it.getString(1) })
+            assertEquals(1L, c.count("SELECT COUNT(*) FROM item_purges WHERE itemId='i'"))
+            assertEquals(emptyList(), BaselineCatchUp.differences(c))
         }
     }
 

@@ -1,5 +1,7 @@
 package io.silencelen.andvari.core.client.state
 
+import io.silencelen.andvari.core.crypto.Bytes
+import io.silencelen.andvari.core.crypto.MlKem768
 import io.silencelen.andvari.core.model.wire.WireGrammar
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -12,7 +14,8 @@ import kotlinx.serialization.json.buildJsonObject
  *
  * ```
  * {"v":2,"userId":…,"seq":…,
- *  "contacts":{<userId>:{"userId","identityPub","label","method":"link","verifiedAt","compared","madeOn"}},
+ *  "contacts":{<userId>:{"userId","identityPub","label","method":"link","verifiedAt","compared","madeOn","kemKey","pqSig"}},
+ *  ("kemKey" and "pqSig" absent on a record pinned before keys were bound)
  *  "contactTombstones":{<userId>:<removedAt>},
  *  "vaults":{<vaultId>:{"genesisHash","seq","hash","parted"}},   ("parted" absent until a device saw the histories part)
  *  "accepted":{<vaultId>:{"owner","addSeq","at","decision"}},
@@ -29,10 +32,22 @@ import kotlinx.serialization.json.buildJsonObject
 object AccountDocumentCodec {
     const val VERSION = 2L
     private val KNOWN = setOf("v", "userId", "seq", "contacts", "contactTombstones", "vaults", "accepted", "recovery")
-    private val CONTACT_FIELDS = setOf("userId", "identityPub", "label", "method", "verifiedAt", "compared", "madeOn")
+    private val CONTACT_FIELDS = setOf("userId", "identityPub", "label", "method", "verifiedAt", "compared", "madeOn", "kemKey", "pqSig")
     private val VAULT_FIELDS = setOf("genesisHash", "seq", "hash", "parted")
     private val ACCEPTED_FIELDS = setOf("owner", "addSeq", "at", "decision")
     private val RECOVERY_FIELDS = setOf("posture", "fp", "at")
+
+    /** A contact's `kemKey`: exactly the canonical unpadded base64url of 1,184 bytes that pass FIPS 203's input check. */
+    fun kemKeyInGrammar(text: String): Boolean {
+        val ek = Bytes.fromB64Canonical(text) ?: return false
+        return ekInGrammar(ek)
+    }
+
+    /** A contact's ML-KEM key as bytes: exactly 1,184 bytes that pass FIPS 203's input check. */
+    fun ekInGrammar(ek: ByteArray): Boolean = ek.size == MlKem768.EK_BYTES && MlKem768.ekPasses(ek)
+
+    /** A contact's `pqSig` (spec 01 §5.1): 1 to 200 printable ASCII characters, none a quote or a backslash. */
+    fun pqSigInGrammar(text: String): Boolean = text.length in 1..200 && text.all { it.code in 0x20..0x7E && it != '"' && it != '\\' }
 
     /** A decoded document and how many records were dropped as malformed. */
     data class Decoded(val document: AccountDocument, val droppedRecords: Int)
@@ -46,6 +61,8 @@ object AccountDocumentCodec {
                 put("userId", JsonPrimitive(c.userId)); put("identityPub", JsonPrimitive(c.identityPub)); put("label", JsonPrimitive(c.label))
                 put("method", JsonPrimitive(c.method)); put("verifiedAt", JsonPrimitive(c.verifiedAt)); put("compared", JsonPrimitive(c.compared))
                 put("madeOn", JsonPrimitive(c.madeOn))
+                c.kemKey?.let { put("kemKey", JsonPrimitive(it)) }
+                c.pqSig?.let { put("pqSig", JsonPrimitive(it)) }
                 putExtra(c.extra, CONTACT_FIELDS)
             }
         }))
@@ -121,7 +138,18 @@ object AccountDocumentCodec {
             val verifiedAt = WireGrammar.intOf(c["verifiedAt"]) ?: return@records null
             val compared = (c["compared"] as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toBooleanStrictOrNull() ?: return@records null
             val madeOn = WireGrammar.stringOf(c["madeOn"])?.takeIf(WireGrammar::isUuid) ?: return@records null
-            ContactRecord(uid, key, label, ContactRecord.METHOD_LINK, verifiedAt, compared, madeOn, extraOf(c, CONTACT_FIELDS))
+            // The ML-KEM key: absent, or the canonical unpadded base64url of 1,184 bytes that pass FIPS 203's input
+            // check. The signature place: absent, or its grammar ("none", or a filled place kept as found). Anything
+            // else drops the record: a malformed key is never kept beside a record that would be used.
+            val kemKey = when (val k = c["kemKey"]) {
+                null -> null
+                else -> WireGrammar.stringOf(k)?.takeIf(::kemKeyInGrammar) ?: return@records null
+            }
+            val pqSig = when (val p = c["pqSig"]) {
+                null -> null
+                else -> WireGrammar.stringOf(p)?.takeIf(::pqSigInGrammar) ?: return@records null
+            }
+            ContactRecord(uid, key, label, ContactRecord.METHOD_LINK, verifiedAt, compared, madeOn, extraOf(c, CONTACT_FIELDS), kemKey, pqSig)
         }
         val tombs = HashMap<String, ContactTombstone>()
         (o["contactTombstones"] as? JsonObject)?.forEach { (id, e) ->

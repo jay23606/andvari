@@ -1,6 +1,8 @@
 package io.silencelen.andvari.app.trust
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,6 +27,8 @@ import io.silencelen.andvari.app.copyToClipboard
 import io.silencelen.andvari.core.app.ItemDetail
 import io.silencelen.andvari.core.app.ItemSummary
 import io.silencelen.andvari.core.app.OneTimeCode
+import io.silencelen.andvari.core.app.PendingSaveView
+import io.silencelen.andvari.core.client.autofill.AppFillGate
 import io.silencelen.andvari.core.app.SecretField
 import io.silencelen.andvari.core.app.content.ContentCopy
 import io.silencelen.andvari.core.app.content.ContentState
@@ -78,6 +82,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
@@ -817,8 +823,9 @@ private fun ItemEditor(
     if (itemId == null && choices.size > 1) {
         Say(Placeholder.ITEM_VAULT, style = MaterialTheme.typography.labelMedium)
         choices.forEach { v ->
-            Row(Modifier.fillMaxWidth().clickable { vaultId = v.vaultId }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(selected = vaultId == v.vaultId, onClick = { vaultId = v.vaultId })
+            // The row is the one radio, the button drawn inside it, so the vault's name is read with it as one stop.
+            Row(Modifier.fillMaxWidth().selectable(selected = vaultId == v.vaultId, role = Role.RadioButton) { vaultId = v.vaultId }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = vaultId == v.vaultId, onClick = null, modifier = Modifier.minimumInteractiveComponentSize())
                 Text(v.name)
             }
         }
@@ -946,6 +953,40 @@ private fun VaultListLines(c: VaultContent, state: ContentState, endLineStands: 
 internal fun pendingSavesLines(listed: Int): List<UiText> =
     if (listed > 0) listOf(UiText.ph(Placeholder.PENDING_SAVES_HOW_LONG)) else emptyList()
 
+/**
+ * The lines one listed capture's row draws under its first line, in order. A login typed in an app the fill gate would
+ * not fill without asking, that would replace a saved password ([PendingSaveView.app]), is the update step: its title,
+ * the line naming the app (its label made safe as the fill confirm makes it, else its package) and the saved login, the
+ * app's package beneath when a label is shown, and the line saying andvari can't confirm the app. No other sentence.
+ * Any other capture: what it would replace, the plain-http line, and why it waits.
+ */
+internal fun pendingSaveLines(p: PendingSaveView): List<UiText> {
+    val app = p.app
+    if (app != null) {
+        val shownApp = AppFillGate.oneLine(app.label) ?: app.packageName
+        val login = AppFillGate.oneLine(app.login) ?: app.login
+        return buildList {
+            add(UiText.ph(Placeholder.APP_UPDATE_TITLE))
+            add(UiText.ph(Placeholder.APP_UPDATE_LINE, shownApp, login))
+            if (shownApp != app.packageName) add(UiText.Plain(app.packageName))
+            add(UiText.ph(Placeholder.APP_UPDATE_NOT_VERIFIED, shownApp))
+        }
+    }
+    return buildList {
+        p.replaces?.let { add(UiText.ph(Placeholder.PENDING_SAVE_REPLACES, it)) }
+        if (p.plainHttp) add(UiText.ph(Placeholder.PENDING_SAVE_HTTP))
+        p.reason?.let { add(UiText.Plain(it)) }
+    }
+}
+
+/** The controls one listed capture's row draws, in order: the update step's two, or show, save and discard. */
+internal fun pendingSaveControls(p: PendingSaveView): List<Placeholder> =
+    if (p.app != null) {
+        listOf(Placeholder.APP_UPDATE_CONFIRM, Placeholder.APP_UPDATE_KEEP)
+    } else {
+        listOf(Placeholder.PENDING_SAVE_SHOW, Placeholder.PENDING_SAVE_SAVE, Placeholder.PENDING_SAVE_DISCARD)
+    }
+
 @Composable
 private fun AutofillSavesSection(c: VaultContent, state: ContentState) {
     if (state.pendingSaves.isEmpty() && state.appliedSaves.isEmpty()) return
@@ -978,18 +1019,49 @@ private fun AutofillSavesSection(c: VaultContent, state: ContentState) {
         for (line in pendingSavesLines(state.pendingSaves.size)) Quiet(line)
         state.pendingSaves.forEach { p ->
             Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                Text(p.host + (if (p.username.isEmpty()) "" else "  ·  " + p.username), style = MaterialTheme.typography.bodyLarge)
-                Text(p.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                p.replaces?.let { Quiet(UiText.ph(Placeholder.PENDING_SAVE_REPLACES, it)) }
-                if (p.plainHttp) Say(UiText.ph(Placeholder.PENDING_SAVE_HTTP), color = MaterialTheme.colorScheme.error)
-                p.reason?.let { Say(UiText.Plain(it), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                // An app's package on the first line breaks only before its dots; the line is read aloud as it is.
+                val firstLine = p.host + (if (p.username.isEmpty()) "" else "  " + Char(0xB7) + "  " + p.username)
+                val drawnLine = if (p.app == null) firstLine else packageBreaks(p.host) + firstLine.substring(p.host.length)
+                Text(drawnLine, Modifier.readAloudAs(firstLine, drawnLine), style = MaterialTheme.typography.bodyLarge)
+                // The update step carries no sentence but its own.
+                if (p.app == null) Text(p.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                for (line in pendingSaveLines(p)) PendingSaveLine(line, step = p.app != null)
                 shown[p.id]?.let { Text(it, style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace)) }
                 ButtonRow {
-                    if (shown[p.id] == null) Quieter(UiText.ph(Placeholder.PENDING_SAVE_SHOW)) { c.pendingSavePassword(p.id)?.let { shown[p.id] = it } }
-                    Quieter(UiText.ph(Placeholder.PENDING_SAVE_SAVE), enabled = canSave(state) && !state.busy) { shown.remove(p.id); act { c.confirmPendingSave(p.id) } }
-                    Quieter(UiText.ph(Placeholder.PENDING_SAVE_DISCARD), enabled = !state.busy) { shown.remove(p.id); act { c.discardPendingSave(p.id) } }
+                    for (control in pendingSaveControls(p)) {
+                        when (control) {
+                            Placeholder.PENDING_SAVE_SHOW ->
+                                if (shown[p.id] == null) Quieter(UiText.ph(control)) { c.pendingSavePassword(p.id)?.let { shown[p.id] = it } }
+                            Placeholder.PENDING_SAVE_SAVE, Placeholder.APP_UPDATE_CONFIRM ->
+                                Quieter(UiText.ph(control), enabled = canSave(state) && !state.busy) { shown.remove(p.id); act { c.confirmPendingSave(p.id) } }
+                            Placeholder.PENDING_SAVE_DISCARD, Placeholder.APP_UPDATE_KEEP ->
+                                Quieter(UiText.ph(control), enabled = !state.busy) { shown.remove(p.id); act { c.discardPendingSave(p.id) } }
+                            else -> {}
+                        }
+                    }
                 }
             }
+        }
+    }
+}
+
+/** One line of a listed capture's row ([pendingSaveLines]), in the tone its kind takes. */
+@Composable
+private fun PendingSaveLine(line: UiText, step: Boolean) {
+    when ((line as? UiText.Ph)?.placeholder) {
+        Placeholder.APP_UPDATE_TITLE -> Say(line, style = MaterialTheme.typography.bodyLarge)
+        // What the update step asks, and why andvari can't confirm the app: what the person decides on, in plain ink.
+        Placeholder.APP_UPDATE_LINE, Placeholder.APP_UPDATE_NOT_VERIFIED -> Say(line)
+        // Another capture's replace line is an aside to the row's detail.
+        Placeholder.PENDING_SAVE_REPLACES -> Quiet(line)
+        Placeholder.PENDING_SAVE_HTTP -> Say(line, color = MaterialTheme.colorScheme.error)
+        // A plain line is the step's package beneath the app's name, or why another capture waits.
+        else -> if (step) {
+            val pkg = line.shown()
+            val drawn = packageBreaks(pkg)
+            Text(drawn, Modifier.readAloudAs(pkg, drawn), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            Say(line, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -1394,6 +1466,13 @@ internal fun kindLineSpoken(parts: List<String>, summary: String?): String? {
     val said = summary?.let(::cardIdentitySpoken) ?: return null
     return parts.joinToString(" · ") { if (it == summary) said else it }
 }
+
+/**
+ * A text drawn as [drawn] (its [words] with break marks added) is read aloud as [words], with no break mark in it, and
+ * keeps its own text's other properties; a text drawn as its words is left as it is.
+ */
+private fun Modifier.readAloudAs(words: String, drawn: String): Modifier =
+    if (drawn == words) this else semantics { text = AnnotatedString(words) }
 
 /** Reads a line as [spoken] where it has a reading of its own (a card's identity in words); otherwise as drawn. */
 internal fun Modifier.spokenAs(spoken: String?): Modifier =

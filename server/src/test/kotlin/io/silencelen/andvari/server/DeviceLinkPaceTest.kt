@@ -31,7 +31,7 @@ class DeviceLinkPaceTest {
         // The person carries the link to the new device for twenty seconds; E reads the link every two.
         repeat(10) { clock.advance(2_000); assertEquals(200, track(c.call(HttpMethod.Get, "/api/v1/device-links/$linkId", token = e.token)).status.value) }
         val proof = b32()
-        val claim = """{"nPub":"${b32()}","name":"${Grammar.nameOf("Pixel 9")!!}","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}"""
+        val claim = """{"nPub":"${b32()}","nKem":"${TestKit.nKem}","name":"${Grammar.nameOf("Pixel 9")!!}","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}"""
         assertEquals(200, track(c.call(post, "/api/v1/device-links/$linkId/claim", claim, ip = newDeviceIp)).status.value)
         clock.advance(2_000)
         assertEquals(200, track(c.call(post, "/api/v1/device-links/$linkId/poll", """{"proof":"$proof"}""", ip = newDeviceIp)).status.value)

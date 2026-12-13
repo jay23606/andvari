@@ -58,10 +58,7 @@ class AccountSession(val host: Host, val held: HeldSession) {
     private val logHost = object : VaultLogHost {
         override fun grantRow(vaultId: String): SyncGrant? = rows.grantRow(vaultId)
         override fun isCurrentContact(userId: String, identityPub: String): Boolean = contacts.currentFor(userId, identityPub) != null
-        override fun currentContact(userId: String): Pair<String, Boolean>? {
-            val r = store.local().contacts[userId] ?: return null
-            return if (contacts.currentFor(userId, r.identityPub) != null) r.identityPub to r.compared else null
-        }
+        override fun currentContact(userId: String): io.silencelen.andvari.core.client.log.CurrentContact? = contacts.currentContact(userId)
         override fun labelFor(userId: String, identityPub: String): String? = contacts.currentFor(userId, identityPub)?.labelText
         override fun vaultName(vaultId: String, vk: ByteArray): String? = rows.vaultName(vaultId, vk)
         override fun sealMeta(vaultId: String, vk: ByteArray, name: String): String = rows.sealMeta(vaultId, vk, name)

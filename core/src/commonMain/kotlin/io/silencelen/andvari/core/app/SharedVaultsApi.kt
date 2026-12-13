@@ -29,7 +29,7 @@ class SharedVaultRow internal constructor(
      * [VaultLogState.CONFIRM_FIRST]). It is what a [VaultLogState.KEY_MISSING] row has in place of a name.
      */
     val owner: PersonName?,
-    /** [VaultLogState.CONNECT_FIRST] and [VaultLogState.CONFIRM_FIRST]: who wants to share it, as the server reports them. Null otherwise. */
+    /** [VaultLogState.CONNECT_FIRST], [VaultLogState.CONFIRM_FIRST] and [VaultLogState.LINK_AGAIN]: who wants to share it, as the server reports them. Null otherwise. */
     val sharedBy: PersonName.Unverified?,
     /**
      * [VaultLogState.CONFIRM_FIRST]: the sender as a contact of this account that is not current on this device.
@@ -201,8 +201,29 @@ enum class VaultLogState(val sentence: CopyKey?) {
      */
     CONFIRM_FIRST(null),
 
+    /**
+     * `Adoption.ConnectFirst`, when the sender is a contact of this account whose keys this device can no longer
+     * confirm (their record holds no ML-KEM key, or one this device's anchor does not cover): nothing is decrypted,
+     * nothing is dropped, and no tap clears it, so there is no [SharedVaultRow.senderToConfirm] and no confirm button.
+     * Only a new connect link with them opens the way; the share then asks to be accepted as any other does.
+     */
+    LINK_AGAIN(null),
+
+    /**
+     * `Adoption.ConnectFirst`, when the sender is a contact of this account whose record names something this build
+     * can't check yet: nothing is decrypted, nothing is dropped, no tap clears it and no name is shown, so there is no
+     * [SharedVaultRow.senderToConfirm] and no confirm button. Only a newer andvari could check them.
+     */
+    NEEDS_NEWER(null),
+
     /** `Adoption.Refused` for the key's commitment (§3.4): nothing is decrypted or written under that key. */
     KEY_REFUSED(CopyKey.VAULT_KEY_REFUSED),
+
+    /**
+     * `Adoption.Refused` because this account's grant is in the older seal form (`old_seal`): it is never opened, so
+     * nothing is decrypted or written and the row has no name. Only the owner sharing the vault again opens the way.
+     */
+    OLD_SEAL(CopyKey.VAULT_OLD_SEAL),
 
     /**
      * `Adoption.Refused` because no key could be opened (a withheld or unreadable wrap). The log verified, so the
@@ -595,6 +616,18 @@ enum class VaultActionResult(override val trouble: Trouble? = null, override val
 
     /** The contact is not current on this device, or not a contact at all. */
     NOT_A_CONTACT_HERE,
+
+    /**
+     * The contact's keys can no longer be confirmed on this device (`link_again`): nothing was signed, sent or held, and
+     * no tap clears it. Only a new connect link with them opens the way.
+     */
+    LINK_AGAIN,
+
+    /**
+     * The contact's record names a key this build cannot check (`needs_newer`): nothing was signed, sent or held, and no
+     * tap clears it. Only an update of andvari opens the way.
+     */
+    NEEDS_NEWER,
 
     /** `409 member_limit`: they are in 500 shared vaults already. */
     MEMBER_LIMIT,

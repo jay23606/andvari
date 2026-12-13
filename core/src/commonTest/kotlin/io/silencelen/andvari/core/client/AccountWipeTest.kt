@@ -61,7 +61,6 @@ class AccountWipeTest {
             "the usage ledger seal" to { a.sealUsage(byteArrayOf(1, 2, 3)) },
             "the account-state seal" to { a.sealAccountState(AccountStateDoc(userId = a.userId, seq = 1)) },
             "a new shared vault's wrap" to { a.buildCreateSharedVault("shared") },
-            "a member's key seal" to { a.wrapVkForMember(member, vaultId) },
             "a lifecycle key" to { a.lifecycleKeyFor(vaultId) },
             "an owner wrap" to { a.buildOwnerWrap(vaultId) },
             "a personal wrap" to { a.buildPersonalWrap(vaultId) },

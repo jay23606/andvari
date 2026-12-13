@@ -215,8 +215,9 @@ class IosAppSeam internal constructor(
 
         /**
          * Build and start the app API over [layout], or null when this is the first start of an install and what an
-         * earlier install left in the Keychain could not be deleted yet (Swift asks again once the protected data can
-         * be read: `UIApplication.protectedDataDidBecomeAvailableNotification`, or the next foreground).
+         * earlier install left in the Keychain could not be deleted yet, or when the app's own Keychain group could not
+         * be learned ([ownKeychainGroup]) (Swift asks again once the protected data can be read:
+         * `UIApplication.protectedDataDidBecomeAvailableNotification`, or the next foreground).
          *
          * [keyWrap] makes quick unlock's platform key, called once with the engine's own [CryptoProvider] so that the
          * wrap and the engine share one provider. The app makes the Face ID key wrap ([faceIdKeyWrap]) with the words of
@@ -232,6 +233,10 @@ class IosAppSeam internal constructor(
          * ([GroupServerShare.follow]), on [shareContext] (the main thread in the app).
          *
          * [rootOutOfBackups] marks the device state's folder out of backups and answers whether the mark reads back.
+         *
+         * [ownKeychainGroup] answers the app's own Keychain access group, which the session-grade store names on every
+         * read, update and add ([KeychainOwnGroup.learn] in the app; tests pass a fixed group, since a test process has
+         * no Keychain). Null: nothing is built, and null is returned as for a first start that cannot be settled yet.
          */
         fun build(
             layout: IosAppLayout,
@@ -242,9 +247,13 @@ class IosAppSeam internal constructor(
             deviceName: String = UIDevice.currentDevice.model,
             shareContext: CoroutineContext = Dispatchers.Main.immediate,
             rootOutOfBackups: (String) -> Boolean = { IosFiles.outOfBackups(it) },
+            ownKeychainGroup: () -> String? = { KeychainOwnGroup.learn() },
         ): IosAppSeam? {
             IosFiles.dir(layout.root, FileClasses.OPEN_OR_NEW)
-            val secureFile = KeychainStateFile(layout.keychainService, IosAppLayout.SECURE_ACCOUNT)
+            // The session-grade store names the app's own Keychain group on every read, update and add; a group that
+            // cannot be learned now builds nothing, as an unsettled first start does (Swift asks again later).
+            val ownGroup = ownKeychainGroup() ?: return null
+            val secureFile = KeychainStateFile(layout.keychainService, IosAppLayout.SECURE_ACCOUNT, ownGroup = ownGroup)
             if (!firstStartSettled(layout, secureFile, protectedDataAvailable = protectedDataAvailable)) return null
             val spec = bakedSpec?.let(PublicInstanceSpec::parse)
             // The kept kit's record is kept in this file only while its folder is proven out of backups; else it is kept

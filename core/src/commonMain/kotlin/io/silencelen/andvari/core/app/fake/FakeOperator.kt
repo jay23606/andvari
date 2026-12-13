@@ -363,4 +363,43 @@ internal class FakeOperator(private val app: FakeAppApi) : OperatorApi {
         note("instance_card_update", s.account.userId)
         OperatorResult.DONE
     }
+
+    /**
+     * The fake's accept step: the card on show decides, as the shared step's refresh would. A made acceptance is the
+     * fake's stand-in text (no key signs it here) for the card after the one on show, good for 24 hours.
+     */
+    override suspend fun makeAcceptance(ownedSharedVaults: Long): io.silencelen.andvari.core.app.OperatorAcceptance {
+        fun no(why: io.silencelen.andvari.core.app.OperatorAcceptRefusal, to: String? = null) = io.silencelen.andvari.core.app.OperatorAcceptance.NotMade(why, to)
+        val s = app.session
+        val instance = app.snapshot.instance
+        if (s == null || app.phase != AppPhase.UNLOCKED || instance == null) return no(io.silencelen.andvari.core.app.OperatorAcceptRefusal.STALE)
+        // As the engine: a fork this computer knows of is said as the fork; any other server stopped here, or a copy
+        // stopped at a jump of its change counter, is sent nothing.
+        val shown = app.snapshot.account
+        val knownFork = instance.card is io.silencelen.andvari.core.app.InstanceCardState.Stopped || instance.card is io.silencelen.andvari.core.app.InstanceCardState.Damaged
+        if (shown != null && !knownFork && (shown.serverStopped || shown.restoredStop.isNotEmpty())) return no(io.silencelen.andvari.core.app.OperatorAcceptRefusal.SERVER_STOPPED)
+        return when (val card = instance.card) {
+            is io.silencelen.andvari.core.app.InstanceCardState.Stopped, is io.silencelen.andvari.core.app.InstanceCardState.Damaged -> no(io.silencelen.andvari.core.app.OperatorAcceptRefusal.FORK)
+            is io.silencelen.andvari.core.app.InstanceCardState.Withheld -> no(io.silencelen.andvari.core.app.OperatorAcceptRefusal.WITHHELD)
+            is io.silencelen.andvari.core.app.InstanceCardState.NotVerified -> no(io.silencelen.andvari.core.app.OperatorAcceptRefusal.REFUSED)
+            is io.silencelen.andvari.core.app.InstanceCardState.Moved ->
+                no(if (card.alreadyPinnedThere) io.silencelen.andvari.core.app.OperatorAcceptRefusal.PIN_CONFLICT else io.silencelen.andvari.core.app.OperatorAcceptRefusal.MOVED, card.toOrigin)
+            is io.silencelen.andvari.core.app.InstanceCardState.KindChanged -> no(io.silencelen.andvari.core.app.OperatorAcceptRefusal.KIND_CHANGED)
+            is io.silencelen.andvari.core.app.InstanceCardState.UpdateAndvari -> no(io.silencelen.andvari.core.app.OperatorAcceptRefusal.REFUSED)
+            is io.silencelen.andvari.core.app.InstanceCardState.Ok -> when {
+                s.account.isOperator -> no(io.silencelen.andvari.core.app.OperatorAcceptRefusal.ALREADY_OPERATOR)
+                instance.label.kind == io.silencelen.andvari.core.app.ServerKind.PUBLIC_SERVER && ownedSharedVaults > 0 ->
+                    no(io.silencelen.andvari.core.app.OperatorAcceptRefusal.OWNS_SHARED_VAULTS)
+                else -> io.silencelen.andvari.core.app.OperatorAcceptance.Made(
+                    text = FAKE_ACCEPTANCE, name = instance.label.name, origin = instance.label.origin,
+                    cardSeq = instance.details.cardSeq + 1, expiresAt = app.nowMs + 86_400_000L,
+                )
+            }
+        }
+    }
+
+    companion object {
+        /** The fake's stand-in for an acceptance's text (base64url, as the real one is written). */
+        const val FAKE_ACCEPTANCE = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk9Q"
+    }
 }

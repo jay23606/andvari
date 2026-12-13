@@ -12,7 +12,10 @@ import io.silencelen.andvari.core.crypto.CryptoProvider
  * SECONDARY control by design (§M-D1): the load-bearing H2 fix is OS/store installer signing
  * (Authenticode MSI / GPG deb / store-signed extension). This layer kills a FABRICATED "update
  * available" nag and validly-signed downgrade-steering; it does NOT by itself stop a user who
- * downloads a trojan out-of-band from a compromised server.
+ * downloads a trojan out-of-band from a compromised server. No client checks the installer hash the
+ * manifest carries. Before 1.0.0 the MSI's household Authenticode signature is verifiable only on
+ * machines that imported its certificate, so a hand install elsewhere is guarded only by SHA256SUMS
+ * and its GPG signature; from 1.0.0 the MSI carries a publicly trusted signature.
  */
 object UpdateVerify {
     /**

@@ -221,6 +221,12 @@ internal object Approved {
     /** {0} the sender's name as the server reports it. */
     const val INCOMING_CONFIRM_FIRST = "{0} wants to share a vault with you. Confirm them on this device first."
 
+    /** {0} the sender's name as the row names them. A contact whose keys can't be confirmed any more; no confirm button. */
+    const val INCOMING_LINK_AGAIN = "{0} wants to share a vault with you. Connect with them again first: andvari can't confirm their keys any more. Then you can accept it."
+
+    /** Under a vault shared by a contact who must be connected again: the contact's detail with no name. */
+    const val LINK_AGAIN_DETAIL_NO_NAME = "andvari can't confirm this person's keys any more. Until you connect again with a new connect link, andvari shares nothing new with them and accepts nothing from them as theirs. Vaults you already share with them stay as they are."
+
     /** {0} the contact's label. Beside this device's own code. */
     const val COMPARE_READ_THIS = "Read this to {0}."
 
@@ -402,6 +408,11 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     PENDING_SAVE_SAVE("save it", words = "Save it"),
     PENDING_SAVE_DISCARD("discard it", words = "Don't save it"),
     PENDING_SAVE_SHOW("show its password", words = "Show its password"),
+    APP_UPDATE_TITLE("update step title: an app not verified asks to replace a saved password", words = "Update this login's password?"),
+    APP_UPDATE_LINE("update step: {0} the app, {1} the saved login it would change", words = "{0} asks to replace the saved password of {1}."),
+    APP_UPDATE_NOT_VERIFIED("update step: {0} the app, which andvari cannot verify", words = "andvari can't confirm that this is the real {0}. Another app can use the same name, so update only if you just changed this password in that app yourself."),
+    APP_UPDATE_CONFIRM("update step: replace the saved password", words = "Update password"),
+    APP_UPDATE_KEEP("update step: keep the saved password, write nothing", words = "Keep current password"),
     APPLIED_SAVES("saved by itself from autofill", words = "Saved by autofill"),
     APPLIED_SAVE_REPLACED("replaced the password of", words = "Replaced the password of {0}."),
     APPLIED_SAVE_UNDO("take it back", words = "Undo"),
@@ -460,7 +471,7 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     ITEM_NEW("new", words = "New {0}"),
     TRASH("trash", words = "Trash"),
     HISTORY("earlier versions", words = "Earlier versions"),
-    RECENTLY_REMOVED("recently removed", words = "No longer shared with you"),
+    RECENTLY_REMOVED("recently removed", words = "Recently removed"),
     HEALTH("vault health", words = "Password health"),
     HEALTH_TAB_PASSWORDS("tab: passwords", words = "Passwords"),
     HEALTH_TAB_DUPLICATES("tab: duplicates", words = "Duplicates"),
@@ -525,6 +536,12 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     EXPORT_PASSPHRASE("backup passphrase", words = "Backup passphrase"),
     EXPORT_PASSPHRASE_AGAIN("backup passphrase again", words = "Type it again"),
     EXPORT_CHOOSE_PLACE("choose where to save it", words = "Choose where to save it"),
+    EXPORT_PICKED_NOT_EMPTY("the picked file already holds something, so nothing was written there", words = "That file already has something in it, so andvari didn't save over it. Nothing was saved, and the file is as it was. Choose where to save it again, under a new name."),
+    EXPORT_NEW_FILE_FAILED_REMOVED("the write did not finish; the new file was emptied and removed", words = "andvari couldn't finish writing the file, so nothing was saved, and the new file was removed. Choose where to save it again."),
+    EXPORT_NEW_FILE_FAILED_LEFT_EMPTY("the write did not finish; the new file could not be removed and is left empty", words = "andvari couldn't finish writing the file, so nothing was saved. The new file is left empty, and you can delete it. Choose where to save it again."),
+    EXPORT_NEW_FILE_FAILED_NOT_CLEARED("the write did not finish and the new backup file could not be emptied", words = "andvari couldn't finish writing the file, so nothing was saved. The new file may still hold part of the backup, and andvari couldn't clear it. Delete it, then choose where to save it again."),
+    EXPORT_NEW_FILE_FAILED_NOT_CLEARED_CSV("the write did not finish and the new CSV file could not be emptied", words = "andvari couldn't finish writing the file, so nothing was saved. The new file may still hold some of your passwords and other saved details, in plain text, and andvari couldn't clear it. Delete it now, then choose where to save it again."),
+    EXPORT_NEW_FILE_FAILED_REMOVAL_UNKNOWN("the write did not finish; the new file was emptied, its removal cannot be told", words = "andvari couldn't finish writing the file, so nothing was saved. andvari emptied the new file but can't tell whether it was removed. If it's still there, you can delete it. Choose where to save it again."),
     ATTACHMENTS("files", words = "Files"),
     ATTACHMENT_SAVE("save to device", words = "Save a copy"),
     ATTACHMENT_SAVE_COPY_STOPPED("a file cannot be fetched: this copy stopped using its server", words = "andvari can't fetch this file: it stopped using this server on this device."),

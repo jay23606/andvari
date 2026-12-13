@@ -301,7 +301,8 @@ describe("the name has one drawing: assets/brand/wordmark.svg", () => {
   });
 
   it("the in-page panel's head keeps the name as text, in one color: the content script has no room for the outline", () => {
-    // The outline is 7 KB and the release content script must stay under its packaging cap (cardfillflag.test.ts).
+    // content.js is injected into every page, and the project keeps it small by trimming first, so the outline stays
+    // out. contentjs.test.ts holds every release build's content.js within CONTENT_JS_CAP.
     const ui = read(`${ROOT}extension/src/content-ui.ts`);
     expect(ui).toContain('brand.textContent = "andvari";');
     expect(ui).toContain("hdr.append(sigilSpan(14), brand);");

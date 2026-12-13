@@ -3,6 +3,7 @@ package io.silencelen.andvari.core.app.content
 import io.silencelen.andvari.core.app.SaveQueue
 import io.silencelen.andvari.core.app.SaveQueueStore
 import io.silencelen.andvari.core.app.SaveQueued
+import io.silencelen.andvari.core.client.autofill.AppFillGate
 import io.silencelen.andvari.core.client.autofill.UriMatch
 import io.silencelen.andvari.core.crypto.CryptoProvider
 
@@ -52,11 +53,26 @@ object ContentCapture {
         }
     }
 
-    /** Queue one captured login (see the class). [site] is one [appSite] or [webSite] made. */
-    fun queue(store: SaveQueueStore, crypto: CryptoProvider, site: String, username: String, password: String, nowMs: Long): SaveQueued {
+    /**
+     * What the phone's autofill service read of the app a login was typed in, when the person saved it: the fill gate's
+     * [verdict] for that app (the same function the fill asks) and the app's [label] as the phone read it (null when
+     * it could not be read).
+     */
+    class AppAtSave(val verdict: AppFillGate.Verdict, val label: String?)
+
+    /**
+     * Queue one captured login (see the class). [site] is one [appSite] or [webSite] made. For an app's site, [app] is
+     * sealed with it; only a capture sealed with the gate's [AppFillGate.Verdict.SILENT] may replace a saved password
+     * by itself. [app] is never written for a web site.
+     */
+    fun queue(store: SaveQueueStore, crypto: CryptoProvider, site: String, username: String, password: String, nowMs: Long, app: AppAtSave? = null): SaveQueued {
         if (appPackage(site) == null && (isApp(site) || UriMatch.normalizeHost(site) == null)) return SaveQueued.REFUSED
+        if (app != null && appPackage(site) != null) return SaveQueue.enqueueFromApp(store, crypto, site, username, password, nowMs, SOURCE, app.verdict.name, app.label)
         return SaveQueue.enqueue(store, crypto, site, username, password, nowMs, SOURCE)
     }
+
+    /** True when [verdict] (a capture's sealed verdict, by name) is the gate's fill without asking. */
+    internal fun appVerified(verdict: String?): Boolean = verdict == AppFillGate.Verdict.SILENT.name
 
     /** True for a capture made in an app (`androidapp://`), valid or not: never read as a web address. */
     internal fun isApp(site: String): Boolean = site.trim().startsWith(UriMatch.ANDROID_APP_SCHEME, ignoreCase = true)

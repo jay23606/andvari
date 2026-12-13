@@ -45,6 +45,7 @@ import { logActionText } from "../ui/logactiontext";
 import { shareAnswerText } from "../ui/SharedPrompts";
 import { type AccountDocument, EMPTY_DOCUMENT, withAccepted } from "./accountdoc";
 import { AccountStateStore } from "./accountdocstore";
+import { contactKemOf, heldKemOf } from "./kemkey.testkit";
 import { type AppendOutcome, FIRST_POST_OUT_MAX_MS, type LogAction, VaultLogStore, WATCHES_PER_VAULT_MAX } from "./logstore";
 import { withdrawnText } from "../ui/Sharing";
 import { ChangeNotStoredError, LogActionError } from "./store";
@@ -234,7 +235,8 @@ class Account {
 
 function person(userId: string) {
   const seed = randomBytes(32);
-  return { userId, box: boxKeypairFromSeed(seed), sign: signKeypairFromSeed(seed), uvk: randomBytes(32) };
+  const box = boxKeypairFromSeed(seed);
+  return { userId, box, sign: signKeypairFromSeed(seed), uvk: randomBytes(32), kem: heldKemOf(toB64(box.publicKey), seed) };
 }
 
 function browser(server: LogServer, a = person(A), clock: () => number = () => 1_763_164_800_000, b = person(B), keys = new Map<string, Uint8Array>(), storage = memoryStorage()) {
@@ -246,12 +248,12 @@ function browser(server: LogServer, a = person(A), clock: () => number = () => 1
   const logs = new VaultLogStore(a.userId, a.sign, a.box, a.uvk, new WireApi(client), storage, new Account(), {
     grantRow: (vaultId) => server.grants.get(vaultId)?.get(a.userId) ?? null,
     isCurrentContact: (u, key) => contacts[u] === key,
-    currentContact: (u) => (contacts[u] ? { key: contacts[u]!, compared: true } : null),
+    currentContact: (u) => (contacts[u] ? { key: contacts[u]!, compared: true, ...contactKemOf(contacts[u]!) } : null),
     labelFor: (u) => (u === B ? "Bea" : null),
     vaultName: () => "Family",
     sealMeta: () => "meta",
     serverOwnerName: () => "the server's name",
-  }, keys, clock);
+  }, keys, clock, a.kem);
   return { logs, client, a, b, keys, storage };
 }
 

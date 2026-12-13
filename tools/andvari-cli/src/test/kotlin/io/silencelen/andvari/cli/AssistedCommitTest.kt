@@ -76,8 +76,8 @@ class AssistedCommitTest {
      * Section FF, third point: the home knows alice's key (she was signed in here and signed out, which keeps the record).
      * The operator's answer is under her own key, so it is taken up to the commit; the server takes the commit, and its
      * answer is rewritten to alice under another key Q (a new seed sealed under her account key, with a genesis Q signs).
-     * Refused after the commit, in the words that say the server took it; no session, no kit, the record unchanged, nothing
-     * offered.
+     * Refused after the commit, in the words that say the server took it; no session, the kit written before the commit kept
+     * but marked as not confirmed (with the line that it may be the kit in force), the record unchanged, nothing offered.
      */
     @Test fun anAssistedCommitAnsweredWithTheKnownAccountUnderAnotherKeyIsRefusedAndWritesNoKit() {
         TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(crypto.boxKeypairFromSeed(recoverySeed).publicKey))).use { s ->
@@ -123,9 +123,14 @@ class AssistedCommitTest {
                 assertTrue(r.err.contains("[$KEY_RECOVERY_KEY_REFUSED]: " + fill(RECOVERY_KEY_REFUSED_AFTER_COMMIT, s.origin, "alice@example.org")), r.err)
                 assertTrue(r.err.lines().contains(fill(RECOVERY_REFUSED_NEXT, s.origin)), "what comes next, on a line of its own: ${r.err}")
                 assertFalse(r.err.contains("before the server changed anything"), r.err)
-                assertFalse(kit.exists(), "no kit written for the other key")
+                // The kit written before the commit is kept (the server took the commit, so it may be in force), owner-only,
+                // and marked as not confirmed on its first line; the run says it may be the kit in force.
+                assertTrue(kit.isFile, "the kit written before the commit is kept")
+                assertEquals("rw-------", CliDiskRig.perms(kit), "the kept kit is owner-only")
+                assertEquals(KIT_NOT_IN_FORCE_MARK, kit.readLines().first(), "the kept kit is marked on its first line")
+                assertTrue(r.err.contains(fill(KIT_MAY_BE_IN_FORCE, kit.path)), r.err)
                 assertEquals(known, CliHome(d).deviceState().get(record), "the record of the key is unchanged")
-                assertNull(CliHome(d).secureState().get("cli.session|${s.origin}|alice@example.org"), "no session kept")
+                assertNull(CliRun.home(d).secureState().get("cli.session|${s.origin}|alice@example.org"), "no session kept")
                 val f = w.run(d, "forget-earlier-account", "--email", "alice@example.org")
                 assertTrue(f.err.contains("[$KEY_EARLIER_NOT_OFFERED]: " + fill(EARLIER_KEY_NOT_OFFERED, s.origin, "alice@example.org")), f.err)
             }

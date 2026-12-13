@@ -209,5 +209,6 @@ internal object IphoneDeviceLinkRows {
             DeviceLinkHostEnd.CODE_MISMATCH -> listOf(IphoneSentences.key(CopyKey.DEVICE_LINK_CANCELLED), IphoneSentences.placeholder(IphonePlaceholder.DEVICE_LINK_DIGITS_DIFFERED))
             DeviceLinkHostEnd.EXPIRED -> listOf(IphoneSentences.placeholder(IphonePlaceholder.DEVICE_LINK_EXPIRED))
             DeviceLinkHostEnd.DID_NOT_CHECK_OUT -> listOf(IphoneSentences.placeholder(IphonePlaceholder.DEVICE_LINK_DID_NOT_CHECK_OUT))
+            DeviceLinkHostEnd.CLAIM_BEFORE_UPDATE -> listOf(IphoneSentences.placeholder(IphonePlaceholder.DEVICE_LINK_CLAIM_BEFORE_UPDATE))
         }
 }

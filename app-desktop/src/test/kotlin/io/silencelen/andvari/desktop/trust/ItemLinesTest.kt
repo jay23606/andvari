@@ -84,7 +84,7 @@ class ItemLinesTest {
         // As the current app's row: the expiry, "expired" beside it only when it is over, then Copy of the short form.
         val row = body(items, "internal fun ExpiryRow(")
         assertTrue(row.indexOf("Text(e.label") < row.indexOf("if (e.expired)") && row.indexOf("if (e.expired)") < row.indexOf("Placeholder.ITEM_EXPIRED"), row)
-        assertTrue(row.contains("e.shortExpiry?.let { short -> TextButton(onClick = guarded(onClick = { copy(short) }))"), row)
+        assertTrue(row.contains("e.shortExpiry?.let { short -> CopyPress { copy(short) } }"), row)
         val view = body(items, "private fun ItemDetailView(")
         assertTrue(view.contains("c.cardExpiry(d.itemId)") && view.contains("ExpiryRow(expiry, ::copy)"), view)
     }

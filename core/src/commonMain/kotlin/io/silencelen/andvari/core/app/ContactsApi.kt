@@ -49,6 +49,13 @@ class ContactRow internal constructor(
      * not open it shows [CompareScreen.LinkFailed]. No code is shown before it is the right one. Additive.
      */
     val canCompare: Boolean = codesReady,
+    /**
+     * How the contact stands on this device. NEEDS_NEWER (this build can't check them) and LINK_AGAIN (they must be
+     * connected again with a new connect link) are not current and no tap makes them so: offer no
+     * [ContactsApi.confirmOnThisDevice] for them. Additive.
+     */
+    val use: io.silencelen.andvari.core.client.link.ContactUse =
+        if (currentHere) io.silencelen.andvari.core.client.link.ContactUse.CURRENT else io.silencelen.andvari.core.client.link.ContactUse.NOT_CURRENT,
 )
 
 /**
@@ -137,6 +144,9 @@ interface ContactsApi {
 
     /** Open the comparison that would accept a contact's new key. */
     suspend fun openCompareForNewKey(prompt: AccountPrompt.KeyChanged): PlainResult
+
+    /** Open the comparison of codes with the sender of a shared vault, from that very prompt while it stands. */
+    suspend fun openCompareForIncoming(prompt: AccountPrompt.IncomingVault): PlainResult
 
     fun closeCompare()
 

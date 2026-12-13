@@ -548,7 +548,7 @@ class EngineAssistedRecoveryTest {
 
     /**
      * The right code for a request the server cancelled (its owner changed the password or the recovery setting, or the
-     * account was recovered): a result of its own with its sentence, the request forgotten, and the first screen again.
+     * account was recovered, or the host ran `andvari admin restored`): a result of its own with its sentence, the request forgotten, and the first screen again.
      * Before, it answered FAILED and the code screen stayed for a request that no longer exists.
      */
     @Test fun aCodeForARequestTheServerCancelledIsSaidAndTheRequestIsForgotten() = runBlocking<Unit> {

@@ -5,6 +5,8 @@ import io.silencelen.andvari.core.app.CopyKey
 import io.silencelen.andvari.core.app.IntentResult
 import io.silencelen.andvari.core.app.LinkDeviceEnd
 import io.silencelen.andvari.core.app.MoveStage
+import io.silencelen.andvari.core.app.OperatorAcceptRefusal
+import io.silencelen.andvari.core.app.OperatorAcceptance
 import io.silencelen.andvari.core.app.OperatorHelpStage
 import io.silencelen.andvari.core.app.OperatorResult
 import io.silencelen.andvari.core.app.Trouble
@@ -160,8 +162,9 @@ class OutcomeWordsTest {
         assertNotEquals(UiText.ph(Placeholder.TROUBLE_FAILED).shown(), line, "the stopped copy's line is not the failure's")
         val withMember = appInterfaceEnums().filter { c -> c.enumConstants.any { (it as Enum<*>).name == "SERVER_STOPPED" } }
         // Not results of an intent: the trouble itself and the live updates' trouble.
+        // OperatorAcceptRefusal is the reason inside OperatorAcceptance.NotMade, not a result of its own (walked below).
         val notResults = withMember.filter { !IntentResult::class.java.isAssignableFrom(it) }.map { it.simpleName }
-        assertEquals(listOf("LiveUpdatesTrouble", "Trouble"), notResults.sorted())
+        assertEquals(listOf("LiveUpdatesTrouble", "OperatorAcceptRefusal", "Trouble"), notResults.sorted())
         val results = withMember.filter { IntentResult::class.java.isAssignableFrom(it) }
         // The walk finds every declaration of the source (a broken walk would pass vacuously).
         assertEquals(sourceEnumsWithStoppedMember().sorted(), withMember.map { it.simpleName }.sorted())
@@ -175,6 +178,11 @@ class OutcomeWordsTest {
             walked++
         }
         assertEquals(results.size, walked)
+        // The result that carries OperatorAcceptRefusal, checked as the walk checks a result (made as only the shared code makes one).
+        val notMade = OperatorAcceptance.NotMade::class.java.getDeclaredConstructor(OperatorAcceptRefusal::class.java, String::class.java)
+            .also { it.isAccessible = true }.newInstance(OperatorAcceptRefusal.SERVER_STOPPED, null)
+        assertEquals(Trouble.SERVER_STOPPED, notMade.trouble, "OperatorAcceptance.NotMade: the member is the stopped copy's trouble")
+        assertEquals(line, UiText.forResult(notMade, 30)?.shown(), "OperatorAcceptance.NotMade(SERVER_STOPPED)")
         assertEquals(line, OutcomeWords.trouble(Trouble.SERVER_STOPPED, 30).shown())
     }
 

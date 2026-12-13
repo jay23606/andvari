@@ -196,11 +196,43 @@ internal class ItemStore(private val cache: VaultCache) {
     fun getHeld(vaultId: String): HeldVault? = cache.getHeld(vaultId)?.wire()
     fun heldVaults(): List<HeldVault> = cache.heldVaults().map { it.wire() }
 
-    /** Remove [vaultId]'s held copy, and with it its record of served deletions ([heldDeleted]) and of copies made ([heldCopied]). */
+    /**
+     * [vaultId]'s held copy keeps, of its parked changes, only those named in [mutationIds], and none of its items (they
+     * came back); the rest of its record (its day, its proof, its record of served deletions) stays as it was.
+     */
+    fun keepParkedOnly(vaultId: String, mutationIds: Set<String>) {
+        val r = cache.getHeld(vaultId) ?: return
+        cache.putHeld(r.copy(items = emptyList(), parked = r.parked.filter { it.mutationId in mutationIds }))
+        markParkedOnly(vaultId)
+    }
+
+    /** [vaultId]'s held record is kept only for its parked changes while the vault is live again ([parkedOnly]). */
+    fun markParkedOnly(vaultId: String) = cache.setClientState(HELD_PARKED_ONLY_PREFIX + vaultId, "1")
+
+    /** [vaultId] is held again as a whole (it left once more): its record is no longer kept only for parked changes. */
+    fun clearParkedOnly(vaultId: String) {
+        if (cache.clientState(HELD_PARKED_ONLY_PREFIX + vaultId) != null) cache.setClientState(HELD_PARKED_ONLY_PREFIX + vaultId, null)
+    }
+
+    /** [parkedOnlyIn] this store's cache. */
+    fun parkedOnly(vaultId: String): Boolean = parkedOnlyIn(cache, vaultId)
+
+    /**
+     * [vaultId]'s held copy, unless its record is kept only for changes parked for items the server deleted while the
+     * vault is live again ([parkedOnly]): then null, and the vault is read as the live vault it is.
+     */
+    fun heldNow(vaultId: String): HeldVault? = getHeld(vaultId)?.takeIf { !parkedOnly(vaultId) }
+
+    /**
+     * Remove [vaultId]'s held copy, and with it its record of served deletions ([heldDeleted]), of copies made
+     * ([heldCopied]), its mark to open again ([HELD_REOPENS_PREFIX]) and its mark of a record kept only for parked changes.
+     */
     fun removeHeld(vaultId: String) {
         cache.removeHeld(vaultId)
         setHeldDeleted(vaultId, emptyList())
         setHeldCopied(vaultId, null)
+        cache.setClientState(HELD_REOPENS_PREFIX + vaultId, null)
+        clearParkedOnly(vaultId)
     }
 
     // ---- the items of a held copy already copied into the personal vault ----
@@ -292,6 +324,30 @@ internal class ItemStore(private val cache: VaultCache) {
         const val WRITE_CLOSED = "vault.writeclosed"
         const val HELD_DELETED_PREFIX = "held.deleted."
         const val HELD_COPIED_PREFIX = "held.copied."
+
+        /** Beside a held copy a copy at rest took back from the account's held store: it opens through its stored rows. */
+        const val HELD_REOPENS_PREFIX = "held.reopens."
+
+        /**
+         * Beside a held record a take-back kept only for changes parked for items the server deleted, while its vault is
+         * live again ([keepParkedOnly]): the vault is read as live, and the record only keeps those changes, counted and
+         * never sent.
+         */
+        const val HELD_PARKED_ONLY_PREFIX = "held.parkedonly."
+
+        /**
+         * [vaultId]'s held record in [cache] is kept only for changes parked for items the server deleted, while the vault
+         * is live again: marked so, the vault served in [cache], no items held, and every parked change of an item whose
+         * deletion was served. A mark left where that no longer holds (the vault left again, a change of another kind
+         * parked with it) is not one.
+         */
+        fun parkedOnlyIn(cache: VaultCache, vaultId: String): Boolean {
+            if (cache.clientState(HELD_PARKED_ONLY_PREFIX + vaultId) != "1") return false
+            if (cache.vaults().none { it.vaultId == vaultId }) return false
+            val r = cache.getHeld(vaultId) ?: return false
+            val deleted = cache.clientState(HELD_DELETED_PREFIX + vaultId)?.split(',')?.toSet().orEmpty()
+            return r.items.isEmpty() && r.parked.isNotEmpty() && r.parked.all { it.itemId in deleted }
+        }
 
         /** The most trash actions kept for their check. */
         const val TRASH_DONE_MAX = 200

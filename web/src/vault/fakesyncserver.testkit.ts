@@ -13,12 +13,14 @@ import { adAccountState, adIdkey } from "../crypto/ad";
 import { fromB64, toB64, toHexLower, utf8 } from "../crypto/bytes";
 import { openKey, seal } from "../crypto/envelope";
 import { boxKeypairFromSeed, randomBytes, sha256Sync, signKeypairFromSeed } from "../crypto/provider";
+import { AccountKem } from "../crypto/identityf3";
 import { fromB64Canonical } from "../crypto/trust/grammar";
 import { parseLogEntry } from "../crypto/trust/vaultlog";
 import { Account } from "./account";
 import { accountIdOfSeed } from "./accountopen";
-import { type AccountDocument, type ContactRecord, EMPTY_DOCUMENT, encodeDocument } from "./accountdoc";
+import { type AccountDocument, type ContactRecord, EMPTY_DOCUMENT, encodeDocument, PQ_SIG_NONE } from "./accountdoc";
 import type { VaultCache } from "./idbcache";
+import { kemKeyOfSeed } from "./kemkey.testkit";
 import { SharedLogSession } from "./sharedlogs";
 import { type ItemWire, VaultStore } from "./store";
 
@@ -276,7 +278,7 @@ export class FakeSyncServer {
       },
       async downloadAttachment(id: string): Promise<Uint8Array> {
         const a = s.attachments.get(id);
-        if (!a || s.grants.get(a.vaultId)?.get(userId)?.revoked !== false) throw new ApiError(404, "not_found", "no attachment");
+        if (!a || (s.personals.get(a.vaultId) !== userId && s.grants.get(a.vaultId)?.get(userId)?.revoked !== false)) throw new ApiError(404, "not_found", "no attachment");
         return a.body.slice();
       },
       async deletedVaults(): Promise<never[]> {
@@ -347,7 +349,7 @@ export function seedOfKeys(userId: string, uvk: Uint8Array, keys: AccountKeysV2)
 export type Person = ReturnType<typeof person>;
 
 export function contact(of: Person, name: string): ContactRecord {
-  return { userId: of.userId, identityPub: toB64(of.identity.publicKey), label: toB64(utf8(name)), method: "link", verifiedAt: 1, compared: true, madeOn: "ffffffff-ffff-4fff-8fff-ffffffffffff", extra: new Map() };
+  return { userId: of.userId, identityPub: toB64(of.identity.publicKey), label: toB64(utf8(name)), method: "link", verifiedAt: 1, compared: true, madeOn: "ffffffff-ffff-4fff-8fff-ffffffffffff", extra: new Map(), kemKey: kemKeyOfSeed(of.seed), pqSig: PQ_SIG_NONE };
 }
 
 export interface Profile {
@@ -370,9 +372,9 @@ export async function browser(server: FakeSyncServer, p: Person, contacts: reado
     null,
   );
   const wire = server.wireFor(p.userId);
-  const shared = new SharedLogSession(p, wire, profile.storage, account.logKeyRing());
+  const shared = new SharedLogSession({ ...p, kem: await AccountKem.fromIdentitySeed(p.seed) }, wire, profile.storage, account.logKeyRing());
   await shared.refreshState();
-  for (const c of contacts) shared.currency.mark(c.userId, c.identityPub, "confirmed");
+  for (const c of contacts) shared.currency.mark(c.userId, c.identityPub, "confirmed", c.kemKey);
   const store = new VaultStore(wire as unknown as ApiClient, account, cache, undefined, wire as unknown as ItemWire);
   store.attachSharedLogs(shared);
   if (cache) await store.hydrate();

@@ -128,13 +128,13 @@ class ReadsAtOnceNeverGoBackTest : SentPlaceBed() {
         val host = object : VaultLogHost {
             override fun grantRow(vaultId: String) = server.grants[vaultId to bob.userId]
             override fun isCurrentContact(userId: String, identityPub: String) = userId == alice.userId && identityPub == alice.pub
-            override fun currentContact(userId: String) = if (userId == alice.userId) alice.pub to true else null
+            override fun currentContact(userId: String) = if (userId == alice.userId) io.silencelen.andvari.core.client.log.CurrentContact(alice.pub, true) else null
             override fun labelFor(userId: String, identityPub: String) = if (isCurrentContact(userId, identityPub)) "Alice" else null
             override fun vaultName(vaultId: String, vk: ByteArray) = "Family"
             override fun sealMeta(vaultId: String, vk: ByteArray, name: String) = "meta"
             override fun serverOwnerName(vaultId: String) = "someone"
         }
-        return StoredVaultLogs(bob.userId, bob.sign, bob.box, bob.uvk, tap, crypto, device, account, host, { now }, { null }) to tap
+        return StoredVaultLogs(bob.userId, bob.sign, bob.box, bob.kem, bob.uvk, tap, crypto, device, account, host, { now }, { null }) to tap
     }
 
     private inner class Two(val server: Server, val v: String, val owner: StoredVaultLogs, val one: StoredVaultLogs, val ask1: Adoption.AskAccept,

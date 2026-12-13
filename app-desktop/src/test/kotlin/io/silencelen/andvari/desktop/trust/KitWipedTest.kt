@@ -170,7 +170,9 @@ class KitWipedTest {
     fun theNoticeIsDrawnAboveEveryPhaseInTheOneWindowAndGoesOnlyByItsDismiss() {
         val app = body("TrustApp.kt", "fun TrustApp(")
         val column = app.substringAfter("Column(Modifier.fillMaxSize()) {")
-        assertTrue(column.trimStart().lines().first { !it.trim().startsWith("//") }.trim() == "KitWipedBar(model, s)", "first, above everything")
+        // The notices stand in their own stack, first in the column; this notice is the stack's first.
+        assertTrue(column.trimStart().lines().first { !it.trim().startsWith("//") }.trim() == "NoticeStack {", "the notices first, above everything")
+        assertTrue(column.substringAfter("NoticeStack {").trimStart().lines().first().trim() == "KitWipedBar(model, s)", "first, above everything")
         assertTrue(column.indexOf("KitWipedBar(model, s)") < column.indexOf("when (s.phase)"), "outside the phases")
         val bar = body("TrustApp.kt", "private fun KitWipedBar(")
         assertTrue(bar.contains("val notice = s.kitWiped ?: return"))

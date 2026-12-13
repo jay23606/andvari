@@ -27,6 +27,7 @@ object WireErrors {
     const val BAD_CARD = "bad_card"
     const val CARD_HEAD_MOVED = "card_head_moved"
     const val HANDOVER_TARGET_INVALID = "handover_target_invalid"
+    const val BAD_ACCEPT = "bad_accept"
     const val BAD_ROTATION = "bad_rotation"
 
     // ---- sign-up and registration (§14) ----
@@ -190,4 +191,7 @@ object WireErrors {
 
     /** `502 hibp_upstream_<status>` (spec 03 §0.2 row 87). */
     fun hibpUpstream(status: Int): String = "hibp_upstream_$status"
+
+    /** section 5: a push `put` of an item that was deleted forever, while the server keeps that deletion's mark: stored nothing. */
+    const val ITEM_PURGED = "item_purged"
 }

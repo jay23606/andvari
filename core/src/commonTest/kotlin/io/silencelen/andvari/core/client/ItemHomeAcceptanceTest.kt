@@ -10,6 +10,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.silencelen.andvari.core.crypto.Ad
 import io.silencelen.andvari.core.crypto.Bytes
+import io.silencelen.andvari.core.crypto.CryptoException
 import io.silencelen.andvari.core.crypto.Envelope
 import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
@@ -31,6 +32,7 @@ import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -42,7 +44,7 @@ import kotlin.test.assertTrue
  *  1. no push carries an envelope under S whose plaintext is P's doc for X (every pushed S envelope is decrypted);
  *  2. `item(X).vaultId == P` and P's doc is unchanged;
  *  3. exactly one "the server sent an item under the wrong vault" anomaly;
- *  4. in-window, a v1-only S is legacy-read-only and INV-WRITE-KEY blocks any seal under it on its own.
+ *  4. a v1-only S is not held at all (no key is kept from an old grant form), so any seal under it is refused.
  * Plus INV-HOME for a served tombstone and across a resync, and INV-EDIT on the editor save. Web twin:
  * `web/src/vault/store.itemhome.test.ts`.
  */
@@ -192,10 +194,10 @@ class ItemHomeAcceptanceTest {
         assertEquals(1, engine.items().count { it.itemId == w.x }, "$label: exactly one live X")
         // 3. Exactly one wrong-vault anomaly.
         assertEquals(1, engine.notices().count { it.kind == "wrong-vault" }, "$label: one 'wrong vault' anomaly: ${engine.notices().map { it.kind }}")
-        // 4. In-window a v1-only S is legacy-read-only, and INV-WRITE-KEY refuses any seal under it on its own.
+        // 4. A v1-only S is not held at all, so a seal under it finds no key.
         if (!w.writable) {
-            assertTrue(acct.isLegacyReadOnly(w.s), "$label: a v1-only S is legacy-read-only")
-            assertFailsWith<VaultKeyNotVerifiedException> { acct.encryptItem(w.s, acct.newItemId(), w.docP) }
+            assertFalse(acct.hasVault(w.s), "$label: a v1-only S is not held")
+            assertFailsWith<CryptoException> { acct.encryptItem(w.s, acct.newItemId(), w.docP) }
         }
     }
 
@@ -299,13 +301,13 @@ class ItemHomeAcceptanceTest {
         val (acct, engine) = client(w, server, cold = false)
         server.queue.add(SyncResponse(9, false, listOf(w.sRow), listOf(w.sGrant), emptyList(), emptyList()))
         engine.sync()
-        assertTrue(acct.isLegacyReadOnly(w.s))
+        assertFalse(acct.hasVault(w.s))
         server.pushed.clear()
-        assertFailsWith<VaultKeyNotVerifiedException> { engine.save(null, w.docP.copy(name = "new in S"), w.s) }
+        assertFailsWith<CryptoException> { engine.save(null, w.docP.copy(name = "new in S"), w.s) }
         val g = engine.newMoveGesture(w.x, w.s, del = false)
-        assertFailsWith<VaultKeyNotVerifiedException> { engine.runGesture(g) }
-        assertFailsWith<VaultKeyNotVerifiedException> { engine.importAll(listOf(CsvImport.PlannedItem(acct.newItemId(), w.docP)), vaultId = w.s) }
-        assertFailsWith<VaultKeyNotVerifiedException> { engine.restoreDeleted(acct.newItemId(), w.s, w.docP) }
+        assertFailsWith<CryptoException> { engine.runGesture(g) }
+        assertFailsWith<CryptoException> { engine.importAll(listOf(CsvImport.PlannedItem(acct.newItemId(), w.docP)), vaultId = w.s) }
+        assertFailsWith<CryptoException> { engine.restoreDeleted(acct.newItemId(), w.s, w.docP) }
         assertTrue(server.pushed.none { it.vaultId == w.s }, "nothing was pushed under S")
     }
 

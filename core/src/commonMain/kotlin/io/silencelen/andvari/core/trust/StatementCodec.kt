@@ -222,6 +222,15 @@ internal object StatementCodec {
     /** §9.3 step 2 (N3). */
     private val VETO = t(*HEAD, "requestId" to FieldType.B64_16, "userId" to FieldType.UUID, "issuedAt" to FieldType.MS)
 
+    /** Spec 01 §5.8, version 3 only: an account's acceptance of the operator role at one card's position ([OperatorAccept]). */
+    private val OPERATOR_ACCEPT = t(
+        *HEAD, "instanceId" to FieldType.UUID, "seq" to FieldType.INT, "prev" to FieldType.HEX64, "operator" to FieldType.UUID,
+        "operatorSignKey" to FieldType.B64_32, "issuedAt" to FieldType.MS, "expiresAt" to FieldType.MS,
+    )
+
+    /** The literals a `purpose` field may hold in an operator acceptance's template walk: every framed purpose's, and its own. */
+    private val ACCEPT_LITERALS: Set<String> = TrustPurpose.LITERALS + OperatorAccept.LITERAL
+
     // ---- §6.4 host-minted offers (canonical JSON, no frame) -----------------------------------------
 
     const val SETUP_OFFER = "setup-offer"
@@ -467,6 +476,34 @@ internal object StatementCodec {
         if (raw.str("v") != "3" || raw.str("purpose") != purpose.literal) return Checked.Refused(FrameVerdict.BAD_STATEMENT)
         if (!sectionRulesHold(purpose, raw)) return Checked.Refused(FrameVerdict.BAD_STATEMENT)
         return Checked.Ok(raw)
+    }
+
+    /**
+     * Spec 01 §5.1 and §5.8 for an operator acceptance (purpose 0x0D, outside [TrustPurpose]): `bad_frame` for a length
+     * outside 2..1024; `non_canonical` when the statement is not printable ASCII or not the canonical rendering of the
+     * version-3 template with every value in its grammar; `bad_statement` when `v` is not 3, the `purpose` literal is
+     * another's, or the window rule fails (`expiresAt > issuedAt` and `expiresAt - issuedAt <= 604800000`).
+     */
+    fun parseOperatorAccept(statement: ByteArray): Checked<RawStatement, FrameVerdict> {
+        if (statement.size !in SignedFrame.MIN_STATEMENT_BYTES..SignedFrame.MAX_STATEMENT_BYTES) return Checked.Refused(FrameVerdict.BAD_FRAME)
+        if (!isPrintableAscii(statement)) return Checked.Refused(FrameVerdict.NON_CANONICAL)
+        val raw = matchWhole(statement, OPERATOR_ACCEPT, ACCEPT_LITERALS) ?: return Checked.Refused(FrameVerdict.NON_CANONICAL)
+        if (raw.str("v") != OperatorAccept.VERSION.toString() || raw.str("purpose") != OperatorAccept.LITERAL) return Checked.Refused(FrameVerdict.BAD_STATEMENT)
+        val issuedAt = raw.long("issuedAt")
+        val expiresAt = raw.long("expiresAt")
+        if (expiresAt <= issuedAt || expiresAt - issuedAt > OperatorAccept.WINDOW_MAX_MS) return Checked.Refused(FrameVerdict.BAD_STATEMENT)
+        return Checked.Ok(raw)
+    }
+
+    /**
+     * The canonical bytes of an operator acceptance with [fields] (every field but `v` and `purpose`, as its statement
+     * text). Refuses (`IllegalArgumentException`) whatever [parseOperatorAccept] would refuse.
+     */
+    fun encodeOperatorAccept(fields: Map<String, String>): ByteArray {
+        val bytes = render(OPERATOR_ACCEPT, OperatorAccept.LITERAL, fields, emptyMap(), OperatorAccept.VERSION)
+        val back = parseOperatorAccept(bytes)
+        require(back is Checked.Ok) { "${OperatorAccept.LITERAL} statement is outside its grammar (${back.verdictOrNull()?.code})" }
+        return bytes
     }
 
     /** The §2 parse of a STORED genesis frame that also takes version 2; for [AccountGenesis.signerOf] only. */

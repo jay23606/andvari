@@ -14,6 +14,9 @@ import io.silencelen.andvari.core.client.state.AccountStateRead
 import io.silencelen.andvari.core.client.state.AccountStateWrite
 import io.silencelen.andvari.core.client.state.ContactRecord
 import io.silencelen.andvari.core.client.state.MergeAnomaly
+import io.silencelen.andvari.core.crypto.AccountKem
+import io.silencelen.andvari.core.crypto.Bytes
+import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.WireRoute
 import io.silencelen.andvari.hostile.proxy.Frames
 import io.silencelen.andvari.hostile.proxy.Resp
@@ -168,7 +171,10 @@ class AccountStateTest {
         val m = account(mh)
         val malloryKey = proxy.last(WireRoute.REGISTER, "mallory")!!.upstream!!.json!!.obj("accountKeys")!!.str("identityPub")!!
         // The plant: written with the account's own key, marked compared, as if a device of the account had made it.
-        val planted = ContactRecord(m.userId, malloryKey, Frames.b64("your sister".encodeToByteArray()), verifiedAt = server.now(), compared = true, madeOn = ah.session(origin)!!.session.deviceId)
+        // Keyed, as every record a device makes is: a valid ML-KEM key made from her identity key's bytes.
+        val malloryEk = AccountKem.fromIdentitySeed(createCryptoProvider(), Bytes.fromB64(malloryKey)).let { kem -> kem.privateKey.fill(0); kem.publicKey }
+        val planted = ContactRecord(m.userId, malloryKey, Frames.b64("your sister".encodeToByteArray()), verifiedAt = server.now(), compared = true, madeOn = ah.session(origin)!!.session.deviceId,
+            kemKey = Bytes.toB64(malloryEk), pqSig = ContactRecord.PQ_SIG_NONE)
         assertIs<AccountStateWrite.Written>(a.store.update { it.copy(contacts = it.contacts + (m.userId to planted)) })
 
         assertNull(a.contacts.currentFor(m.userId, malloryKey), "a record alone makes nothing current")

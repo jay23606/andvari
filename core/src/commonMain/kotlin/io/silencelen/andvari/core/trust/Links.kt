@@ -188,8 +188,12 @@ object Links {
      * a frame that is not a version-3 frame of [purpose], a frame whose `fromPqSig` (and, for an answer,
      * `toPqSig`) is not `none`, as the readers refuse it, an [ek] that is not the one its `kemField`
      * names or that FIPS 203 refuses, and a result above [MAX_ENVELOPE_BYTES]. Nothing is sealed on a refusal.
+     * The frame and the key are copied first; the copies are checked and the same copies sealed, so nothing the
+     * caller does to its arrays during or after the check reaches the envelope.
      */
-    internal fun sealKeyed(crypto: CryptoProvider, key: ByteArray, purpose: TrustPurpose, frame: ByteArray, ek: ByteArray, ad: ByteArray): ByteArray {
+    internal fun sealKeyed(crypto: CryptoProvider, key: ByteArray, purpose: TrustPurpose, callerFrame: ByteArray, callerEk: ByteArray, ad: ByteArray): ByteArray {
+        val frame = callerFrame.copyOf()
+        val ek = callerEk.copyOf()
         try {
             val parsed = StatementCodec.parseFrame(frame, purpose)
             require(parsed is Checked.Ok) { "a link frame is a version-3 frame of its own purpose" }
@@ -206,6 +210,7 @@ object Links {
             }
         } finally {
             key.fill(0)
+            frame.fill(0)
         }
     }
 
@@ -325,14 +330,17 @@ object ComparisonCode {
     }
 
     /**
-     * `u32be(SHA-256("andvari/v2|device-link|code|" + linkId + "|" + nPub + "|" + b64url(nonceN) + "|"
-     * + b64url(nonceE))[0..4]) mod 10^6`, zero-padded to 6 digits. [nPub] is the new device's 32-byte
-     * key (it enters the string as its 43-character base64url).
+     * `u32be(SHA-256("andvari/v2|device-link|code|" + linkId + "|" + nPub + "|" + nKemHash + "|" + b64url(nonceN)
+     * + "|" + b64url(nonceE))[0..4]) mod 10^6`, zero-padded to 6 digits. [nPub] is the new device's 32-byte
+     * key (it enters the string as its 43-character base64url); `nKemHash` is the lowercase hex SHA-256 of
+     * [nKem], the new device's 1,184-byte ML-KEM-768 key.
      */
-    fun deviceLink(crypto: CryptoProvider, linkId: String, nPub: ByteArray, nonceN: ByteArray, nonceE: ByteArray): String {
+    fun deviceLink(crypto: CryptoProvider, linkId: String, nPub: ByteArray, nKem: ByteArray, nonceN: ByteArray, nonceE: ByteArray): String {
         require(TrustGrammar.isB64_16(linkId)) { "linkId is not a b64_16" }
         require(nPub.size == 32 && nonceN.size == 32 && nonceE.size == 32) { "the key and the code nonces are 32 bytes" }
-        return sixDigits(crypto, "andvari/v2|device-link|code|$linkId|${Bytes.toB64(nPub)}|${Bytes.toB64(nonceN)}|${Bytes.toB64(nonceE)}")
+        require(nKem.size == DeviceLink.NKEM_BYTES) { "nKem is 1,184 bytes" }
+        val nKemHash = Bytes.toHexLower(crypto.sha256(nKem))
+        return sixDigits(crypto, "andvari/v2|device-link|code|$linkId|${Bytes.toB64(nPub)}|$nKemHash|${Bytes.toB64(nonceN)}|${Bytes.toB64(nonceE)}")
     }
 
     /**
@@ -435,11 +443,13 @@ sealed class OpenedOffer {
     /**
      * A connect or register offer, signed by its creator. [offerHash] is `H(offer frame)` over the frame
      * alone, which the answer repeats; [ek] is the creator's ML-KEM-768 key the offer carried, handed out
-     * as a copy.
+     * as a copy; [frame] is the signed offer frame as opened (`H(frame)` is [offerHash]), handed out as a copy.
      */
-    class Signed internal constructor(val fields: LinkOfferFields, val offerHash: String, ek: ByteArray) : OpenedOffer() {
+    class Signed internal constructor(val fields: LinkOfferFields, val offerHash: String, ek: ByteArray, frame: ByteArray) : OpenedOffer() {
         private val ekBytes = ek.copyOf()
+        private val frameBytes = frame.copyOf()
         val ek: ByteArray get() = ekBytes.copyOf()
+        val frame: ByteArray get() = frameBytes.copyOf()
         override val kind get() = fields.kind
         override val linkId get() = fields.linkId
         override val origin get() = fields.origin
@@ -731,7 +741,7 @@ object LinkOffer {
             cardHash = raw.str("cardHash"), from = raw.str("from"), fromKey = raw.str("fromKey"), fromKem = raw.str("fromKem"),
             name = name, commit = raw.str("commit"), expiresAt = raw.long("expiresAt"), issuedAt = raw.long("issuedAt"),
         )
-        return Checked.Ok(OpenedOffer.Signed(fields, SignedFrame.hash(crypto, frame), ek))
+        return Checked.Ok(OpenedOffer.Signed(fields, SignedFrame.hash(crypto, frame), ek, frame))
     }
 
     private fun openHost(link: ParsedLink, linkId: String, json: ByteArray, servedKind: LinkKind, nowMs: Long): Checked<OpenedOffer, LinkVerdict> {
@@ -809,9 +819,13 @@ data class LinkAnswerFields(
  * frame alone, an input of the comparison code; [ek] is the answerer's ML-KEM-768 key the answer
  * carried, handed out as a copy.
  */
-class OpenedAnswer internal constructor(val fields: LinkAnswerFields, val answerHash: String, ek: ByteArray) {
+class OpenedAnswer internal constructor(val fields: LinkAnswerFields, val answerHash: String, ek: ByteArray, frame: ByteArray) {
     private val ekBytes = ek.copyOf()
+    private val frameBytes = frame.copyOf()
     val ek: ByteArray get() = ekBytes.copyOf()
+
+    /** The signed answer frame as opened (`H(frame)` is [answerHash]), handed out as a copy. */
+    val frame: ByteArray get() = frameBytes.copyOf()
 }
 
 /** Answers (§6.5) and the creator's checks on them (§6.8). */
@@ -916,7 +930,7 @@ object LinkAnswer {
                 toKem = raw.str("toKem"), from = raw.str("from"), fromKey = raw.str("fromKey"), fromKem = raw.str("fromKem"),
                 name = name, nonce = raw.str("nonce"), issuedAt = raw.long("issuedAt"),
             )
-            return Checked.Ok(OpenedAnswer(fields, SignedFrame.hash(crypto, frame), ek))
+            return Checked.Ok(OpenedAnswer(fields, SignedFrame.hash(crypto, frame), ek, frame))
         } finally {
             answerKey.fill(0)
             keys.wipe()

@@ -8,11 +8,12 @@ import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Envelope
 import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.EscrowOpenException
-import io.silencelen.andvari.core.crypto.GrantOutcome
+import io.silencelen.andvari.core.crypto.AccountKem
+import io.silencelen.andvari.core.crypto.HybridSeal
 import io.silencelen.andvari.core.crypto.IdentityCheck
+import io.silencelen.andvari.core.crypto.MlKem768
 import io.silencelen.andvari.core.crypto.SealedAlgorithmUnknownException
 import io.silencelen.andvari.core.crypto.SharedGrant
-import io.silencelen.andvari.core.crypto.SignedGrant
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -33,18 +34,21 @@ class SealedAlgorithmTest {
     private val crypto = createCryptoProvider()
     private val alice = Party(crypto, Ids.ALICE, 1)
     private val bob = Party(crypto, Ids.BOB, 2)
+    private val bobKem = AccountKem.fromIdentitySeed(crypto, bob.seed)
+    private val bobAnchor = crypto.sha256(bobKem.publicKey)
     private val needsNewer = "needs_newer_andvari"
 
     /** What a seal of [plainSize] bytes is with its id: the id, then `crypto_box_seal`'s 48 bytes and the plaintext. */
     private fun prefixedSize(plainSize: Int) = 1 + 48 + plainSize
 
-    /** A bare `crypto_box_seal` whose first byte is not 0x01, so no reader could take it for an id it knows. */
+    /** A bare `crypto_box_seal` whose first byte is not an id it knows (0x01 or 0x02), so no reader could take it for one. */
     private fun bare(pub: ByteArray, plain: ByteArray): ByteArray {
         repeat(64) {
             val b = crypto.sealTo(pub, plain)
-            if (b[0].toInt() != 0x01) return b
+            val first = b[0].toInt() and 0xff
+            if (first != 0x01 && first != 0x02) return b
         }
-        error("every one of 64 bare seals started with 0x01")
+        error("every one of 64 bare seals started with an id it knows (0x01 or 0x02)")
     }
 
     /** [good] with its first byte replaced by [id]: the same seal under another algorithm's name. */
@@ -64,14 +68,15 @@ class SealedAlgorithmTest {
     }
 
     private fun openGrant(sealed: ByteArray, log: LogBuilder) =
-        VaultGrant.open(crypto, bob.userId, bob.box.publicKey, bob.box.privateKey, Ids.VAULT, sealed, log.state)
+        VaultGrant.open(crypto, bob.userId, bob.box.publicKey, bob.box.privateKey, bobKem.publicKey, bobKem.privateKey, Ids.VAULT, sealed, log.state)
 
     @Test
     fun aGrantIsWrittenWithId01AndOpens() {
         val (log, frame) = grantWorld()
-        val sealed = VaultGrant.seal(crypto, bob.box.publicKey, frame)
-        assertEquals(0x01, sealed[0].toInt())
-        assertEquals(prefixedSize(frame.size), sealed.size)
+        val sealed = VaultGrant.seal(crypto, bob.box.publicKey, bobKem.publicKey, bobAnchor, frame)
+        assertEquals(0x02, sealed[0].toInt())
+        assertEquals(1 + 32 + 1088 + 16, HybridSeal.OVERHEAD)
+        assertEquals(HybridSeal.OVERHEAD + frame.size, sealed.size)
         val opened = assertIs<Checked.Ok<OpenedGrant>>(openGrant(sealed, log)).value
         assertContentEquals(log.vk, opened.vk)
         opened.wipe()
@@ -80,14 +85,16 @@ class SealedAlgorithmTest {
     @Test
     fun aGrantUnderAnUnknownIdOrWithoutTheByteNeedsANewerAndvari() {
         val (log, frame) = grantWorld()
-        val good = VaultGrant.seal(crypto, bob.box.publicKey, frame)
-        for (id in unknownIds) {
+        val good = VaultGrant.seal(crypto, bob.box.publicKey, bobKem.publicKey, bobAnchor, frame)
+        for (id in unknownIds.filter { it != 0x02 }) {
             assertEquals(needsNewer, assertIs<Checked.Refused<VaultGrantVerdict>>(openGrant(renamed(good, id), log)).verdict.code, "id $id")
         }
         assertEquals(needsNewer, assertIs<Checked.Refused<VaultGrantVerdict>>(openGrant(ByteArray(0), log)).verdict.code, "empty")
         assertEquals(needsNewer, assertIs<Checked.Refused<VaultGrantVerdict>>(openGrant(bare(bob.box.publicKey, frame), log)).verdict.code, "bare")
         // A known id whose seal does not open is still unopenable: the id is read first, the seal second.
-        val toCarol = VaultGrant.seal(crypto, Party(crypto, Ids.CAROL, 3).box.publicKey, frame)
+        val carol = Party(crypto, Ids.CAROL, 3)
+        val carolEk = AccountKem.fromIdentitySeed(crypto, carol.seed).publicKey
+        val toCarol = VaultGrant.seal(crypto, carol.box.publicKey, carolEk, crypto.sha256(carolEk), frame)
         assertEquals("unopenable", assertIs<Checked.Refused<VaultGrantVerdict>>(openGrant(toCarol, log)).verdict.code)
     }
 
@@ -95,18 +102,14 @@ class SealedAlgorithmTest {
 
     @Test
     fun theSignedGrantFormIsWrittenWithId01AndRefusesOthers() {
-        val (_, frame) = grantWorld()
-        val sealed = SignedGrant.seal(crypto, bob.box.publicKey, frame)
-        assertEquals(0x01, sealed[0].toInt())
-        assertEquals(prefixedSize(frame.size), sealed.size)
-        fun outcomeOf(blob: ByteArray) =
-            SignedGrant.open(crypto, bob.userId, bob.box.publicKey, bob.box.privateKey, Ids.VAULT, blob, { null }, null)
-        fun verdictOf(blob: ByteArray) = assertIs<GrantOutcome.Refused>(outcomeOf(blob)).verdict.code
-        for (id in unknownIds) assertEquals(needsNewer, verdictOf(renamed(sealed, id)), "id $id")
+        val (log, frame) = grantWorld()
+        val sealed = VaultGrant.seal(crypto, bob.box.publicKey, bobKem.publicKey, bobAnchor, frame)
+        assertEquals(0x02, sealed[0].toInt())
+        fun verdictOf(blob: ByteArray) = assertIs<Checked.Refused<VaultGrantVerdict>>(openGrant(blob, log)).verdict.code
+        for (id in unknownIds.filter { it != 0x02 }) assertEquals(needsNewer, verdictOf(renamed(sealed, id)), "id $id")
         assertEquals(needsNewer, verdictOf(bare(bob.box.publicKey, frame)), "bare")
-        // With id 0x01 the seal opens and the frame is read: from a sender this account has not pinned, it is a pending
-        // invitation, never the id's or the seal's refusal.
-        assertEquals(Ids.ALICE, assertIs<GrantOutcome.Pending>(outcomeOf(sealed)).from)
+        // The older 0x01 form is never opened: it is old_seal, whatever follows the byte.
+        assertEquals("old_seal", verdictOf(renamed(sealed, 0x01)))
     }
 
     @Test
@@ -170,19 +173,26 @@ class SealedAlgorithmTest {
     private val origin = "https://vault.example.org"
     private val keys = DeviceLink.deriveKeys(crypto, ByteArray(32) { (0x21 + it).toByte() })
     private val device = crypto.boxKeypairFromSeed(ByteArray(32) { (0x61 + it).toByte() })
+    private val deviceKem = MlKem768.keypairFromSeed(crypto, ByteArray(64) { (0x71 + it).toByte() })
+    private val anchor = crypto.sha256(deviceKem.publicKey)
 
     private fun openOuter(blob: ByteArray) =
-        DeviceLink.openOuter(crypto, keys, device.publicKey, device.privateKey, blob, DeviceLink.approveMac(crypto, keys, blob), origin)
+        DeviceLink.openOuter(
+            crypto, keys, device.publicKey, device.privateKey, deviceKem.publicKey, deviceKem.privateKey,
+            blob, DeviceLink.approveMac(crypto, keys, blob), origin,
+        )
 
     @Test
     fun theDeviceLinkOuterIsWrittenWithId01AndRefusesOthers() {
         val outer = DeviceLinkOuter(origin, Ids.ALICE, "alice@example.com")
-        val sealed = DeviceLink.sealOuter(crypto, device.publicKey, outer)
-        assertEquals(0x01, sealed[0].toInt())
+        val sealed = DeviceLink.sealOuter(crypto, device.publicKey, deviceKem.publicKey, anchor, outer)
+        assertEquals(0x02, sealed[0].toInt())
         assertEquals("alice@example.com", assertIs<Checked.Ok<DeviceLinkOuter>>(openOuter(sealed)).value.email)
-        for (id in unknownIds) {
+        for (id in unknownIds.filter { it != 0x02 }) {
             assertEquals(needsNewer, assertIs<Checked.Refused<DeviceLinkVerdict>>(openOuter(renamed(sealed, id))).verdict.code, "id $id")
         }
+        assertEquals("old_seal", assertIs<Checked.Refused<DeviceLinkVerdict>>(openOuter(renamed(sealed, 0x01))).verdict.code)
+        assertEquals(needsNewer, assertIs<Checked.Refused<DeviceLinkVerdict>>(openOuter(ByteArray(0))).verdict.code, "empty")
         val plain = """{"v":2,"origin":"$origin","userId":"${Ids.ALICE}","email":"alice@example.com"}""".encodeToByteArray()
         assertEquals(needsNewer, assertIs<Checked.Refused<DeviceLinkVerdict>>(openOuter(bare(device.publicKey, plain))).verdict.code, "bare")
     }

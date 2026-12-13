@@ -192,11 +192,8 @@ class AndvariAutofillService : AutofillService() {
         val outcome = runCatching {
             val structure = request.fillContexts.lastOrNull()?.structure ?: return@runCatching null
             val raw = SaveExtractor.extract(structure)
-            if (raw.appPackage == packageName) return@runCatching null // never our own screens
-            // An untrusted caller's domain claim never names the capture (the fill's rule): androidapp://<pkg> instead.
-            val verifiedBrowser = TrustedBrowsers.isTrusted(this, raw.appPackage)
-            val creds = launderUntrustedCapture(raw, verifiedBrowser)
-            AutofillSave.capture(TrustSeam.saveQueue(this), TrustSeam.crypto(this), creds, verifiedBrowser, AutofillSave.session(this), System.currentTimeMillis())
+            // Never our own screens; the launder; the fill gate's verdict read now (AutofillSave.fromSheet).
+            AutofillSave.fromSheet(this, TrustSeam.saveQueue(this), TrustSeam.crypto(this), raw, AutofillSave.session(this), System.currentTimeMillis())
         }.getOrNull()
         runCatching { callback.onSuccess() }
         outcome?.let { o -> runCatching { android.widget.Toast.makeText(applicationContext, caughtWords(o, copyIsStopped(this)).shown(), android.widget.Toast.LENGTH_SHORT).show() } }

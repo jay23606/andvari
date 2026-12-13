@@ -26,6 +26,8 @@ class OneReadOfALeaveAndALaterAddTest : SentPlaceBed() {
 
     private val carol = Person(crypto, "33333333-3333-4333-8333-333333333333", 7)
 
+    override val people: List<Person> get() = super.people + carol
+
     private val fromAlice get() = mapOf(alice.userId to alice.pub)
 
     private fun hashOf(frame: String) = Bytes.toHexLower(crypto.sha256(Bytes.fromB64(frame)))

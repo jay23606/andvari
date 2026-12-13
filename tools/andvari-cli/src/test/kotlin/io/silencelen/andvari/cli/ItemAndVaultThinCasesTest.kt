@@ -43,7 +43,7 @@ class ItemAndVaultThinCasesTest {
      * names another genesis, as a served history that does not continue the one this device holds would.
      */
     private fun freeze(s: TestServer, home: File, email: String, vaultId: String) = runBlocking {
-        val secure = CliHome(home).secureState()
+        val secure = CliRun.home(home).secureState()
         val host = Host(CliHome(home).deviceState(), secure, s::now, http = s.httpFor())
         assertEquals(SavedSessions.Reopen.Reopened, SavedSessions(secure).reopen(host, s.origin, email, Steps.PASSWORD.toCharArray()))
         val held = host.session(s.origin)!!

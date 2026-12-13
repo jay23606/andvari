@@ -189,7 +189,10 @@ class AcceptSeenElsewhereOneReadInThePassTest {
         val host = object : VaultLogHost {
             override fun grantRow(vaultId: String) = rows.grantRow(vaultId)
             override fun isCurrentContact(userId: String, identityPub: String) = contacts[userId] == identityPub
-            override fun currentContact(userId: String) = contacts[userId]?.let { it to true }
+            override fun currentContact(userId: String) = contacts[userId]?.let {
+                val ek = io.silencelen.andvari.core.crypto.AccountKem.fromIdentitySeed(crypto, crypto.sha256(Bytes.fromB64(it))).publicKey
+                io.silencelen.andvari.core.client.log.CurrentContact(it, true, ek, crypto.sha256(ek))
+            }
             override fun labelFor(userId: String, identityPub: String) = if (contacts[userId] == identityPub) "Alice" else null
             override fun vaultName(vaultId: String, vk: ByteArray) = "Family"
             override fun sealMeta(vaultId: String, vk: ByteArray, name: String) = "meta"

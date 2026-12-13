@@ -8002,13 +8002,14 @@ class IphoneTrustModel(
 
     /**
      * The save press of a CSV export: the engine makes the file once ([VaultContent.csvFile]) with [acknowledged] as the
-     * cells' tick, only for the opening [opening] of a CSV export that stands, is not busy and has no file being made or
-     * with the phone; otherwise nothing is launched and null is answered. A null file hands nothing and tells nothing (the
-     * view says why). A file made while the same opening still stands goes to [after] once, with the engine's name; its
-     * end is told to the engine once ([exportFileEnded]). A file not handed has its bytes zeroed.
+     * cells' tick and [plaintextAcknowledged] as the plain-text warning's tick (without it the engine makes nothing), only
+     * for the opening [opening] of a CSV export that stands, is not busy and has no file being made or with the phone;
+     * otherwise nothing is launched and null is answered. A null file hands nothing and tells nothing (the view says why).
+     * A file made while the same opening still stands goes to [after] once, with the engine's name; its end is told to the
+     * engine once ([exportFileEnded]). A file not handed has its bytes zeroed.
      */
-    internal fun exportCsvAnswering(acknowledged: Boolean, opening: Int, after: (IphoneFile) -> Unit): Job? =
-        exportFileAnswering(io.silencelen.andvari.core.app.ExportKind.CSV, opening, after) { shown -> shown.csvFile(acknowledged) }
+    internal fun exportCsvAnswering(acknowledged: Boolean, plaintextAcknowledged: Boolean, opening: Int, after: (IphoneFile) -> Unit): Job? =
+        exportFileAnswering(io.silencelen.andvari.core.app.ExportKind.CSV, opening, after) { shown -> shown.csvFile(acknowledged, plaintextAcknowledged) }
 
     /**
      * The file of an export of [kind], made once by [make] in the content on show, for the opening [opening] of such an

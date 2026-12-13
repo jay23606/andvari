@@ -27,12 +27,12 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * Canonical-key precedence, engine leg (security review 2026-10, root cause A, §3.1–§3.2): the rule
- * must hold on the path a real client takes, a `sync()` and then a cold-start `hydrate()` off the
- * durable cache, and it must be SURFACED: a seal that disagrees with our own wrap raises the
- * "vault key mismatch" notice, and a damaged wrap raises "key unreadable" instead of quietly
- * opening the seal. [VaultKeyPrecedenceTest] pins the Account rule; this pins the wiring, and that a
- * key from a server-mintable v1 seal is never auto-wrapped under the UVK.
+ * Canonical-key precedence, engine leg: the rule must hold on the path a real client takes, a `sync()`
+ * and then a cold-start `hydrate()` off the durable cache. A row gives a key only through this account's
+ * own wrap: a v1 seal beside our wrap is never opened, so it changes nothing and raises no notice, a
+ * seal-only row gives no key, and a damaged wrap raises "key unreadable" instead of falling back to the
+ * seal. [VaultKeyPrecedenceTest] pins the Account rule; this pins the wiring, and that nothing a
+ * server-mintable v1 seal carries is ever wrapped under the UVK.
  */
 class SyncEngineVaultKeyPrecedenceTest {
 
@@ -89,7 +89,7 @@ class SyncEngineVaultKeyPrecedenceTest {
     }
 
     @Test
-    fun aSwappedSealIsRefusedAndSurfacedOnSyncAndOnColdStart() = runBlocking<Unit> {
+    fun aForgedOldSealBesideTheWrapIsIgnoredOnSyncAndOnColdStart() = runBlocking<Unit> {
         val owner = enroll("engine-owner@example.com")
         val shared = owner.account.buildCreateSharedVault("Household")
         val serverVk = crypto.randomBytes(32)
@@ -108,9 +108,7 @@ class SyncEngineVaultKeyPrecedenceTest {
         val liveEngine = SyncEngine(api(server), live, cache)
         liveEngine.sync()
         assertEquals("Household", live.decryptVaultName(shared.vaultId, shared.request.metaBlob), "the UVK-wrapped key is the one held")
-        val notice = liveEngine.notices().single { it.vaultId == shared.vaultId }
-        assertEquals("vk-mismatch", notice.kind)
-        assertEquals("Household", notice.vaultName)
+        assertTrue(liveEngine.notices().none { it.vaultId == shared.vaultId }, "an old seal beside our wrap is never opened, so nothing is noticed")
         assertTrue(server.selfWraps.isEmpty(), "an owner row already carries our wrap — nothing to post")
 
         // Cold start off the cache: the replayed row must resolve the same way (the A-1 vector).
@@ -118,7 +116,7 @@ class SyncEngineVaultKeyPrecedenceTest {
         val coldEngine = SyncEngine(api(server), restarted, cache)
         coldEngine.hydrate()
         assertEquals("Household", restarted.decryptVaultName(shared.vaultId, shared.request.metaBlob))
-        assertEquals(listOf("vk-mismatch"), coldEngine.notices().map { it.kind })
+        assertEquals(emptyList(), coldEngine.notices().map { it.kind })
     }
 
     @Test
@@ -155,7 +153,8 @@ class SyncEngineVaultKeyPrecedenceTest {
         val owner = enroll("engine-sw-owner@example.com")
         val member = enroll("engine-sw-member@example.com")
         val shared = owner.account.buildCreateSharedVault("Household")
-        val seal = owner.account.wrapVkForMember(member.account.identityPub, shared.vaultId)
+        val vk = io.silencelen.andvari.core.crypto.Envelope.openB64(crypto, owner.account.uvkCopyForPlatformWrap(), shared.request.wrappedVk, io.silencelen.andvari.core.crypto.Ad.vk(shared.vaultId, owner.reg.userId))
+        val seal = Bytes.toB64(SharedGrant.seal(crypto, member.account.identityPub, shared.vaultId, vk))
         val vaultRow = WireVault(shared.vaultId, "shared", 3, shared.request.metaBlob, 0)
         val server = FakeServer(
             SyncResponse(
@@ -169,19 +168,22 @@ class SyncEngineVaultKeyPrecedenceTest {
         val firstEngine = SyncEngine(api(server), first, InMemoryVaultCache())
         firstEngine.sync()
         firstEngine.sync()
-        assertTrue(first.hasVault(shared.vaultId), "v1 seal still adopted for a vault with no wrap (legacy, read-only)")
+        assertFalse(first.hasVault(shared.vaultId), "a member row carrying only an old seal gives no key")
         assertTrue(server.selfWraps.isEmpty(), "a seal-derived key must never be auto-wrapped under the UVK")
 
         // A row that carries our wrap (as A6 posts once the grant is verified or accepted): read from it, seal absent.
-        assertTrue(first.isLegacyReadOnly(shared.vaultId), "A6: the v1-only key is read-only until vouched for")
-        first.authorizeLegacyKey(shared.vaultId)
-        val wrap = first.buildSelfWrap(shared.vaultId)
+        assertFalse(first.isLegacyReadOnly(shared.vaultId), "no key is held, so there is no read-only key either")
+        // Built directly (no key is held from the seal): the vault's key sealed under the member's own UVK.
+        val wrap = io.silencelen.andvari.core.crypto.Envelope.sealB64(crypto, member.account.uvkCopyForPlatformWrap(), vk, io.silencelen.andvari.core.crypto.Ad.vk(shared.vaultId, member.reg.userId))
         server.feed = server.feed.copy(
             rev = 8,
             grants = listOf(WireGrant(shared.vaultId, member.reg.userId, "writer", wrap, 8, null)),
         )
         val second = Account.unlock(member.reg.userId, password, member.keys, crypto)
-        val secondEngine = SyncEngine(api(server), second, InMemoryVaultCache())
+        // A member from before: this device persisted that the vault came to it as a member.
+        val secondCache = InMemoryVaultCache()
+        secondCache.setClientState(SyncEngine.MEMBER_GRANTED_KEY, TrustRecords.encodeIdSet(listOf(shared.vaultId)))
+        val secondEngine = SyncEngine(api(server), second, secondCache)
         secondEngine.sync()
         assertEquals("Household", second.decryptVaultName(shared.vaultId, shared.request.metaBlob), "VK read from the UVK wrap")
         assertTrue(server.selfWraps.isEmpty())

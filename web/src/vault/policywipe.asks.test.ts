@@ -88,7 +88,7 @@ describe("the one attempt before a policy's wipe asks mayWrite for every change"
     expect({ writes: server.writes.slice(before), deletedOnServer: server.items.get(bankId)?.deleted, notice }).toEqual({
       writes: [],
       deletedOnServer: false,
-      notice: { server: "srv", unsent: 1, unsure: 0 },
+      notice: { server: "srv", unsent: 1, unsure: 0, held: 0, parked: 0 },
     });
   });
 
@@ -116,7 +116,7 @@ describe("the one attempt before a policy's wipe asks mayWrite for every change"
     const mayWrite = policyWipeQuestion(null, BOB);
     const send = senderForCopy(client, wireOf(bob) as never, BOB, mayWrite);
     const notice = await applyOrgOfflineCachePolicy(false, BOB, { send, server: "srv", mayWrite }, { deleteWaitMs: 50 });
-    expect({ writes: server.writes.slice(before), notice }).toEqual({ writes: [`push:${personal}`], notice: { server: "srv", unsent: 1, unsure: 0 } });
+    expect({ writes: server.writes.slice(before), notice }).toEqual({ writes: [`push:${personal}`], notice: { server: "srv", unsent: 1, unsure: 0, held: 0, parked: 0 } });
   });
 
   it("at an unlock, before the first pull: the open store answers no for a shared vault (its key not yet taken), yes for the personal vault, and the numbers say so", async () => {
@@ -139,7 +139,7 @@ describe("the one attempt before a policy's wipe asks mayWrite for every change"
     expect({ asked, writes: server.writes.slice(before), notice }).toEqual({
       asked: { store: true, pulled: false, shared: false, personal: true },
       writes: [`push:${personal}`],
-      notice: { server: "srv", unsent: 1, unsure: 0 },
+      notice: { server: "srv", unsent: 1, unsure: 0, held: 0, parked: 0 },
     });
   });
 
@@ -159,7 +159,7 @@ describe("the one attempt before a policy's wipe asks mayWrite for every change"
       asked: false,
       writes: [],
       deletedOnServer: false,
-      notice: { server: "srv", unsent: 1, unsure: 0 },
+      notice: { server: "srv", unsent: 1, unsure: 0, held: 0, parked: 0 },
     });
   });
 

@@ -42,6 +42,8 @@ import io.silencelen.andvari.core.trust.CardFields
 import io.silencelen.andvari.core.trust.Checked
 import io.silencelen.andvari.core.trust.InstanceCard
 import io.silencelen.andvari.core.trust.InstanceKind
+import io.silencelen.andvari.core.trust.OperatorAccept
+import io.silencelen.andvari.core.trust.OperatorAcceptFields
 import io.silencelen.andvari.core.trust.RecoveryRotation
 import io.silencelen.andvari.core.trust.RotationFields
 import io.silencelen.andvari.core.trust.SignedFrame
@@ -305,16 +307,17 @@ class OperatorCardsTest {
         val heirSign = crypto.signKeypairFromSeed(ByteArray(32) { 42 })
         val heirIdentity = Bytes.toB64(crypto.ed25519PkToCurve25519(heirSign.publicKey))
         e.server.members[heir] = heirIdentity to true
+        val accept = OperatorAccept.sign(crypto, heirSign, OperatorAcceptFields(e.instance.instanceId, 1, SignedFrame.hash(crypto, e.instance.cards[0]), heir, Bytes.toB64(heirSign.publicKey), e.instance.now, e.instance.now + 86_400_000L))
         // The key must be the person's own (when this account holds their identity key), and a real Ed25519 key.
         assertEquals(CardChangeResult.Invalid(WireOperatorCards.HANDOVER_KEY_MISMATCH),
-            e.cards.handOver(heir, Bytes.toB64(heirSign.publicKey), Bytes.toB64(ByteArray(32) { 9 }), pw()))
-        assertEquals(CardChangeResult.Invalid(WireOperatorCards.BAD_KEY), e.cards.handOver("not-a-uuid", Bytes.toB64(heirSign.publicKey), null, pw()))
+            e.cards.handOver(heir, Bytes.toB64(heirSign.publicKey), Bytes.toB64(ByteArray(32) { 9 }), accept, pw()))
+        assertEquals(CardChangeResult.Invalid(WireOperatorCards.BAD_KEY), e.cards.handOver("not-a-uuid", Bytes.toB64(heirSign.publicKey), null, accept, pw()))
         assertEquals(1, e.instance.cards.size)
         // An inactive target is the server's refusal.
         e.server.members[heir] = heirIdentity to false
-        assertEquals(CardChangeResult.HandoverTargetInvalid, e.cards.handOver(heir, Bytes.toB64(heirSign.publicKey), heirIdentity, pw()))
+        assertEquals(CardChangeResult.HandoverTargetInvalid, e.cards.handOver(heir, Bytes.toB64(heirSign.publicKey), heirIdentity, accept, pw()))
         e.server.members[heir] = heirIdentity to true
-        val done = assertIs<CardChangeResult.Changed>(e.cards.handOver(heir, Bytes.toB64(heirSign.publicKey), heirIdentity, pw()))
+        val done = assertIs<CardChangeResult.Changed>(e.cards.handOver(heir, Bytes.toB64(heirSign.publicKey), heirIdentity, accept, pw()))
         val card = newest(e)
         assertEquals(heir, card.operator)
         assertEquals(Bytes.toB64(heirSign.publicKey), card.operatorSignKey)

@@ -2,6 +2,7 @@
 // read again after the seal and its check, and a backup that lost a vault or an item is sealed again from the new read (at
 // most three seals). A lock during the seal writes no file. The card shown after a backup names files of items still
 // handed out only.
+import { act } from "react";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initSodium } from "../crypto/sodium";
 import type { ItemDoc } from "../api/types";
@@ -63,10 +64,26 @@ const removalBySync = (f: Opened, alice: Browser, vaultId: string) => async () =
   await f.bob.store.sync();
 };
 
+/**
+ * A bound for a run that never ends, never a pace: 10 s under the smallest limit of a test here that backs up, so such a
+ * run fails at the test's own check of the screen, not at the cut-off.
+ */
+const RUN_BOUND_MS = 110_000;
+
+/**
+ * Presses "Create encrypted backup" and draws as the run goes until the panel says Done or that no backup was made, then
+ * lets what is left settle. It waits on the panel's answer, not on settle: a run of seals is one stretch of crypto and
+ * storage work that settle would count whole against its bound, and that stretch grows with the host's load.
+ */
 async function backUp(f: Opened): Promise<Blob[]> {
+  // The panel's three endings: Done, no backup made because what can be read changed, and the backup failed. Both of the
+  // last two say no file was saved.
+  const ended = () => f.screen.text().includes("Done") || f.screen.text().includes("no file was saved");
   return filesWritten(f.screen, async () => {
-    await click(buttonNamed(f.screen.page, "Create encrypted backup"));
-    for (let i = 0; i < 80 && !f.screen.text().includes("Done") && !f.screen.text().includes(BACKUP_NOT_MADE_CHANGED); i++) await settle(20);
+    const end = performance.now() + RUN_BOUND_MS;
+    await act(async () => buttonNamed(f.screen.page, "Create encrypted backup").click());
+    while (!ended() && performance.now() < end) await act(async () => new Promise((r) => setTimeout(r, 5)));
+    await settle(20);
   });
 }
 

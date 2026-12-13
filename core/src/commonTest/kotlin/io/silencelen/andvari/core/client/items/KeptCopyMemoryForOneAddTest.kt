@@ -81,7 +81,7 @@ class KeptCopyMemoryForOneAddTest {
         if (grant == null) bed.logServer.grants.remove(v to r.userId) else bed.logServer.grants[v to r.userId] = grant
     }
 
-    private fun SyncGrant.thatDoesNotVerify(): SyncGrant = copy(signedGrant = Bytes.toB64(ByteArray(96) { 1 }))
+    private fun SyncGrant.thatDoesNotVerify(): SyncGrant = copy(signedGrant = Bytes.toB64(ByteArray(96) { 2 }))
 
     /**
      * After an answer that the server refused, the copy stays open for that add, whatever the syncs after it bring: an

@@ -51,6 +51,8 @@ internal object KeysAccountIdTestSeam {
         "core/src/commonMain/kotlin/io/silencelen/andvari/core/app/content/FakeVaultContent.kt",
         // The assisted recovery's account check: the ML-KEM key of the delivered seed, for the account ID it shows.
         "core/src/commonMain/kotlin/io/silencelen/andvari/core/client/recovery/WireAssistedRecovery.kt",
+        // the recovered seed's ML-KEM key, for the new kit's account ID before the commit
+        "core/src/commonMain/kotlin/io/silencelen/andvari/core/client/recovery/WireKitRecovery.kt",
         // EK_BYTES and ekPasses only, public key.
         "core/src/commonMain/kotlin/io/silencelen/andvari/core/trust/Links.kt",
     )
@@ -63,10 +65,17 @@ internal object KeysAccountIdTestSeam {
     val DECAPSULATION_SITES: List<String> = emptyList()
 
     /**
-     * Files, besides `AccountOpen.kt`, that may read [KEM_FIELD] of an account. Closed. Each entry names why it may read
-     * the account's KEM pair; a new entry needs a written security review.
+     * Files, besides `AccountOpen.kt`, that may read [KEM_FIELD] of an account, each with the one exact expression it may
+     * read it by: that file holds that expression exactly once and no other read of [KEM_FIELD]. Closed. Each entry names
+     * why it may read the account's KEM pair; a new entry needs a written security review.
      */
-    val KEM_FIELD_SITES: List<String> = emptyList()
+    val KEM_FIELD_SITES: Map<String, String> = mapOf(
+        // The engine hands the account's guarded pair, as the object, to the vault logs that open grants sealed to it: the
+        // constructor argument of StoredVaultLogs.
+        "core/src/commonMain/kotlin/io/silencelen/andvari/core/app/engine/EngineVault.kt" to "account.$KEM_FIELD",
+        // StoredVaultLogs.forAccount: the same hand-over, as the object (no key bytes, no copy).
+        "core/src/commonMain/kotlin/io/silencelen/andvari/core/client/log/StoredVaultLogs.kt" to "account.$KEM_FIELD",
+    )
 
     /**
      * PLACEHOLDER N2: the names of public members of [OpenedAccount] that the change adds and that return a `ByteArray`.

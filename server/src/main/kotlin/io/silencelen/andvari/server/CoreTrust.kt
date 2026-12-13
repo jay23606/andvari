@@ -5,6 +5,7 @@ import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.trust.AccountGenesis
 import io.silencelen.andvari.core.trust.CardHead
 import io.silencelen.andvari.core.trust.InstanceCard
+import io.silencelen.andvari.core.trust.OperatorAccept
 import io.silencelen.andvari.core.trust.OperatorKeys
 import io.silencelen.andvari.core.trust.RecoveryRotation
 import io.silencelen.andvari.core.trust.RecoveryVerdict
@@ -59,4 +60,7 @@ class CoreTrust : TrustVerifiers {
 
     override fun edToCurve(ed25519Pub: ByteArray): ByteArray? =
         if (ed25519Pub.size != 32) null else runCatching { crypto.ed25519PkToCurve25519(ed25519Pub) }.getOrNull()
+
+    override fun checkAccept(frame: ByteArray, instanceId: String, card: ParsedCard, genesisSignKey: ByteArray?, nowMs: Long): String? =
+        OperatorAccept.verify(crypto, frame, instanceId, card.seq, card.prev, card.operator, card.operatorSignKey, genesisSignKey, nowMs).verdictOrNull()?.code
 }

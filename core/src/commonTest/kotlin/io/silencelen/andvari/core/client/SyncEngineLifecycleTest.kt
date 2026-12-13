@@ -10,7 +10,9 @@ import io.ktor.client.engine.mock.toByteArray
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.silencelen.andvari.core.crypto.Ad
 import io.silencelen.andvari.core.crypto.Bytes
+import io.silencelen.andvari.core.crypto.Envelope
 import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.LifecycleProof
@@ -256,26 +258,30 @@ class SyncEngineLifecycleTest {
         val item: WireItem,
     )
 
-    /** A member holding a shared vault (owner-created, VK sealed to the member) at cursor 5. */
-    private fun seededMember(role: String = "writer", accept: Boolean = true): Seed {
+    /** The member's own UVK self-wrap of an owner-created vault's key: the owner's wrap opened under the owner's
+     *  UVK, then sealed under the member's UVK for the member's row. */
+    private fun memberSelfWrap(owner: Account, member: Account, vaultId: String, ownerWrappedVk: String): String {
+        val vk = Envelope.openB64(crypto, owner.uvkCopyForPlatformWrap(), ownerWrappedVk, Ad.vk(vaultId, owner.userId))
+        return Envelope.sealB64(crypto, member.uvkCopyForPlatformWrap(), vk, Ad.vk(vaultId, member.userId))
+    }
+
+    /** A member holding a shared vault (owner-created, the member's row carrying its own UVK self-wrap) at cursor 5. */
+    private fun seededMember(role: String = "writer"): Seed {
         val owner = enroll("owner@example.com")
         val member = enroll("member@example.com")
         val nv = owner.buildCreateSharedVault("Family")
         val vaultId = nv.vaultId
-        val sealedVk = owner.wrapVkForMember(member.identityPub, vaultId)
         val itemId = owner.newItemId()
         val vault = WireVault(vaultId, "shared", 2, nv.request.metaBlob, 0)
-        val grant = WireGrant(vaultId, member.userId, role, "", 3, sealedVk)
+        val grant = WireGrant(vaultId, member.userId, role, memberSelfWrap(owner, member, vaultId, nv.request.wrappedVk), 3, null)
         val item = WireItem(itemId, vaultId, 4, 0, 0, false, false, 1, emptyList(), owner.encryptItem(vaultId, itemId, doc).blob)
         val server = FakeServer()
         val cache = InMemoryVaultCache()
+        // A member from before: this device persisted that the vault came to it as a member.
+        cache.setClientState(SyncEngine.MEMBER_GRANTED_KEY, TrustRecords.encodeIdSet(listOf(vaultId)))
         val engine = SyncEngine(server.api(), member, cache)
         server.queue.add(SyncResponse(5, true, listOf(vault), listOf(grant), listOf(item), emptyList()))
         runBlocking { engine.sync() }
-        // Root cause A §8.2 (A6): a key only a v1 seal vouches for is read-only until the member accepts it (or a
-        // verified v2 grant / pre-upgrade evidence vouches for it). These lifecycle tests model an accepted vault, unless
-        // [accept] is false (a vault awaiting review).
-        if (accept) runBlocking { engine.acceptLegacyVault(vaultId) }
         return Seed(owner, member, engine, server, cache, vaultId, itemId, vault, grant, item)
     }
 
@@ -876,40 +882,6 @@ class SyncEngineLifecycleTest {
         assertFailsWith<ApiException> { s2.engine.acceptTransfer(s2.vaultId, stale.offerId) }
     }
 
-    @Test
-    fun underAKeyAwaitingReviewNoOfferIsListedAndNoProofVerifies() = runBlocking<Unit> {
-        // Item 3: a vault awaiting review holds a key only an unconfirmed v1 seal vouches for: proofs under it prove nothing.
-        val s = seededMember(accept = false)
-        val expiresAt = testNowMs() + 14L * 86_400_000
-        val offerId = uuid()
-        val pt = PendingTransfer(s.member.userId, offerId, LifecycleProof.offer(crypto, s.key(), s.vaultId, offerId, s.member.userId, expiresAt, 1), expiresAt, 1)
-        s.server.queue.add(SyncResponse(6, false, listOf(s.vault.copy(rev = 6, pendingTransfer = pt)), emptyList(), emptyList(), emptyList()))
-        s.engine.sync()
-        assertTrue(s.engine.incomingTransfers().isEmpty(), "no offer listed")
-        assertFailsWith<ApiException> { s.engine.acceptTransfer(s.vaultId, offerId) }
-
-        s.completed(uuid(), uuid(), rev = 7)
-        s.engine.sync()
-        assertEquals("transfer-anomaly", s.engine.notices().single { it.vaultId == s.vaultId }.kind, "a completion is not verified")
-        assertNull(s.engine.notices().single { it.vaultId == s.vaultId }.reason)
-        assertEquals(0L, s.cache.lastVerifiedTransferSeq(s.vaultId))
-
-        // A delete proof that would check is not taken as the owner's either.
-        val deleteId = uuid()
-        s.server.queue.add(
-            SyncResponse(
-                9, false, emptyList(), emptyList(), emptyList(), listOf(s.vaultId),
-                listOf(RemovedGrantInfo(s.vaultId, "deleted", purgeAt = testNowMs() + 1000, deleteId = deleteId, deleteProof = LifecycleProof.delete(crypto, s.key(), s.vaultId, deleteId))),
-            ),
-        )
-        s.engine.sync()
-        assertEquals("anomaly", s.engine.notices().last { it.vaultId == s.vaultId }.kind)
-        val held = assertNotNull(s.engine.heldVaultInfos().singleOrNull { it.vaultId == s.vaultId })
-        assertFalse(held.verified)
-        assertEquals(SyncEngine.PROOF_ANOMALY, held.proof)
-        assertTrue(HeldVaultCopy.sentence(held).second, "Recently removed warns")
-    }
-
     // ==== transfer actions on the DURABLE cache (v3 wireJson row) ====
 
     @Test
@@ -925,7 +897,7 @@ class SyncEngineLifecycleTest {
         val nv = owner.buildCreateSharedVault("Family")
         val vaultId = nv.vaultId
         val vault = WireVault(vaultId, "shared", 2, nv.request.metaBlob, 0)
-        val grant = WireGrant(vaultId, member.userId, "writer", "", 3, owner.wrapVkForMember(member.identityPub, vaultId))
+        val grant = WireGrant(vaultId, member.userId, "writer", memberSelfWrap(owner, member, vaultId, nv.request.wrappedVk), 3, null)
         val server = FakeServer()
         val key = owner.lifecycleKeyFor(vaultId)
 
@@ -933,6 +905,8 @@ class SyncEngineLifecycleTest {
         val expiresAt = testNowMs() + 14L * 86_400_000
         val proof = LifecycleProof.offer(crypto, key, vaultId, offerId, member.userId, expiresAt, 1)
         val cache1 = sqliteVaultCache(dbPath, member.userId)
+        // A member from before: this device persisted that the vault came to it as a member.
+        cache1.setClientState(SyncEngine.MEMBER_GRANTED_KEY, TrustRecords.encodeIdSet(listOf(vaultId)))
         val engine1 = SyncEngine(server.api(), member, cache1)
         server.queue.add(
             SyncResponse(
@@ -941,7 +915,6 @@ class SyncEngineLifecycleTest {
             ),
         )
         engine1.sync()
-        engine1.acceptLegacyVault(vaultId) // A6 §8.2: the member vouches for the v1-only key (persisted in the cache)
         assertNotNull(engine1.pendingTransferFor(vaultId), "the owner-chip surface reads through the durable cache")
         assertEquals(listOf(vaultId), engine1.incomingTransfers().map { it.vaultId })
         engine1.close() // "process death" mid-offer
@@ -969,7 +942,7 @@ class SyncEngineLifecycleTest {
         val nv = owner.buildCreateSharedVault("Family")
         val vaultId = nv.vaultId
         val vault = WireVault(vaultId, "shared", 2, nv.request.metaBlob, 0)
-        val grant = WireGrant(vaultId, member.userId, "writer", "", 3, owner.wrapVkForMember(member.identityPub, vaultId))
+        val grant = WireGrant(vaultId, member.userId, "writer", memberSelfWrap(owner, member, vaultId, nv.request.wrappedVk), 3, null)
         val server = FakeServer()
         val key = owner.lifecycleKeyFor(vaultId)
 
@@ -978,6 +951,8 @@ class SyncEngineLifecycleTest {
         val wrapHash = "00".repeat(32)
         val acceptProof = LifecycleProof.acceptFromHash(crypto, key, vaultId, doneOffer, member.userId, 1, wrapHash)
         val cache = sqliteVaultCache(dbPath, member.userId)
+        // A member from before: this device persisted that the vault came to it as a member.
+        cache.setClientState(SyncEngine.MEMBER_GRANTED_KEY, TrustRecords.encodeIdSet(listOf(vaultId)))
         val engine = SyncEngine(server.api(), member, cache)
         server.queue.add(
             SyncResponse(
@@ -1182,15 +1157,16 @@ class SyncEngineLifecycleTest {
         val vaultId = nv.vaultId
         val itemId = owner.newItemId()
         val vault = WireVault(vaultId, "shared", 2, nv.request.metaBlob, 0)
-        val grant = WireGrant(vaultId, member.userId, "writer", "", 3, owner.wrapVkForMember(member.identityPub, vaultId))
+        val grant = WireGrant(vaultId, member.userId, "writer", memberSelfWrap(owner, member, vaultId, nv.request.wrappedVk), 3, null)
         val item = WireItem(itemId, vaultId, 4, 0, 0, false, false, 1, emptyList(), owner.encryptItem(vaultId, itemId, doc).blob)
         val server = FakeServer()
 
         val cache1 = sqliteVaultCache(dbPath, member.userId)
+        // A member from before: this device persisted that the vault came to it as a member.
+        cache1.setClientState(SyncEngine.MEMBER_GRANTED_KEY, TrustRecords.encodeIdSet(listOf(vaultId)))
         val engine1 = SyncEngine(server.api(), member, cache1)
         server.queue.add(SyncResponse(5, true, listOf(vault), listOf(grant), listOf(item), emptyList()))
         engine1.sync()
-        engine1.acceptLegacyVault(vaultId) // A6 §8.2: an accepted (vouched-for) v1 vault, so the edit is attempted
 
         // The denial lands, but its classifying pull FAILS — then the process dies.
         server.denyVaults.add(vaultId)
@@ -1272,9 +1248,15 @@ class SyncEngineLifecycleTest {
         s.server.queue.add(SyncResponse(8, false, listOf(s.vault.copy(rev = 8)), listOf(s.grant.copy(rev = 8)), listOf(s.item.copy(rev = 8)), emptyList()))
         s.engine.sync()
         assertNotNull(s.engine.item(s.itemId))
-        // Re-added under the older kind of sharing, the vault awaits review again: accepted, its key's proofs count
-        // (sharing review 2026-11, item 3: under a key awaiting review no proof verifies).
-        s.engine.acceptLegacyVault(s.vaultId)
+        // Re-added by the account's own wrap, the vault never awaits review: "Accept" is refused, typed, and nothing
+        // changes (no vouch recorded, no notice, the key still opens it).
+        val vouchesBefore = s.cache.clientState(SyncEngine.LEGACY_AUTHORIZED_KEY)
+        val noticesBefore = s.engine.notices()
+        assertFailsWith<VaultNotAwaitingReviewException> { s.engine.acceptLegacyVault(s.vaultId) }
+        assertFalse(s.member.isLegacyReadOnly(s.vaultId))
+        assertTrue(s.member.hasVault(s.vaultId))
+        assertEquals(vouchesBefore, s.cache.clientState(SyncEngine.LEGACY_AUTHORIZED_KEY))
+        assertEquals(noticesBefore, s.engine.notices())
 
         // A LATER genuine delete must park + notice — never a silent self-initiated drop.
         val deleteId = uuid()

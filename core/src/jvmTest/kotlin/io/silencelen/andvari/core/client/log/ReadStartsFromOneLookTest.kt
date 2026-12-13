@@ -100,7 +100,7 @@ class ReadStartsFromOneLookTest : SentPlaceBed() {
     private fun hostOf(server: Server) = object : VaultLogHost {
         override fun grantRow(vaultId: String) = server.grants[vaultId to alice.userId]
         override fun isCurrentContact(userId: String, identityPub: String) = userId == bob.userId && identityPub == bob.pub
-        override fun currentContact(userId: String) = if (userId == bob.userId) bob.pub to true else null
+        override fun currentContact(userId: String) = if (userId == bob.userId) io.silencelen.andvari.core.client.log.CurrentContact(bob.pub, true) else null
         override fun labelFor(userId: String, identityPub: String) = if (isCurrentContact(userId, identityPub)) "Bob" else null
         override fun vaultName(vaultId: String, vk: ByteArray) = "Family"
         override fun sealMeta(vaultId: String, vk: ByteArray, name: String) = "meta"
@@ -109,7 +109,7 @@ class ReadStartsFromOneLookTest : SentPlaceBed() {
 
     /** Alice's engine of the device over [device] and [account], talking to [server] through [client]. */
     private fun over(server: Server, device: DeviceState, account: AccountStateStore, client: WireClient = server.client(alice.userId)) =
-        StoredVaultLogs(alice.userId, alice.sign, alice.box, alice.uvk, client, crypto, device, account, hostOf(server), { now }, { null })
+        StoredVaultLogs(alice.userId, alice.sign, alice.box, alice.kem, alice.uvk, client, crypto, device, account, hostOf(server), { now }, { null })
 
     /** A body run on a thread of its own, its result or its failure kept. */
     private class Run<T>(name: String, body: suspend () -> T) {

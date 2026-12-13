@@ -557,6 +557,65 @@ internal class EngineOperator(private val app: EngineAppApi) : OperatorApi {
 
     override suspend fun removeRecoveryKey(password: String): OperatorResult = card(password) { c, pw -> c.removeRecoveryKey(pw) }
 
+    // ---- the incoming side of a hand-over ----
+
+    override suspend fun makeAcceptance(ownedSharedVaults: Long): io.silencelen.andvari.core.app.OperatorAcceptance {
+        val stale = io.silencelen.andvari.core.app.OperatorAcceptance.NotMade(io.silencelen.andvari.core.app.OperatorAcceptRefusal.STALE)
+        // Any account open on this computer, at a server this device may dial; the operator's own is refused by the step.
+        val est = app.keeper.established?.takeIf { app.phase == AppPhase.UNLOCKED && app.mayDial(it.origin) } ?: return stale
+        // A server stopped on this computer, or a copy stopped at a jump of the server's change counter, is sent nothing:
+        // a fork this computer knows of is said as the fork, anything else as the stop.
+        val shown = app.snapshot.account ?: return stale
+        if (shown.serverStopped || shown.restoredStop.isNotEmpty()) {
+            val card = app.snapshot.instance?.card
+            val fork = card is io.silencelen.andvari.core.app.InstanceCardState.Stopped || card is io.silencelen.andvari.core.app.InstanceCardState.Damaged
+            return io.silencelen.andvari.core.app.OperatorAcceptance.NotMade(
+                if (fork) io.silencelen.andvari.core.app.OperatorAcceptRefusal.FORK else io.silencelen.andvari.core.app.OperatorAcceptRefusal.SERVER_STOPPED,
+            )
+        }
+        val o = est.origin
+        // The shared step alone: its refresh moves the pin, and only an ok chain makes a frame. A lock that wiped the
+        // key it signs with is this intent's own STALE.
+        val r = app.unlessLocked<io.silencelen.andvari.core.client.account.OperatorAcceptResult?>(null) {
+            app.working { io.silencelen.andvari.core.client.account.OperatorAcceptStep.make(app.crypto, est.account, app.trust, o, app.engine.clock, ownedSharedVaults) }
+        } ?: return stale
+        if (app.keeper.established !== est) return stale
+        return acceptanceOf(r, o)
+    }
+
+    private fun acceptanceOf(r: io.silencelen.andvari.core.client.account.OperatorAcceptResult, o: String): io.silencelen.andvari.core.app.OperatorAcceptance {
+        fun no(why: io.silencelen.andvari.core.app.OperatorAcceptRefusal, to: String? = null) = io.silencelen.andvari.core.app.OperatorAcceptance.NotMade(why, to)
+        return when (r) {
+            is io.silencelen.andvari.core.client.account.OperatorAcceptResult.Made -> {
+                val pin = app.trust.pinFor(o)
+                io.silencelen.andvari.core.app.OperatorAcceptance.Made(
+                    text = io.silencelen.andvari.core.crypto.Bytes.toB64(r.frame), name = pin?.name.orEmpty(), origin = o,
+                    cardSeq = r.fields.seq, expiresAt = r.fields.expiresAt,
+                )
+            }
+            io.silencelen.andvari.core.client.account.OperatorAcceptResult.AlreadyOperator -> no(io.silencelen.andvari.core.app.OperatorAcceptRefusal.ALREADY_OPERATOR)
+            io.silencelen.andvari.core.client.account.OperatorAcceptResult.OwnsSharedVaults -> no(io.silencelen.andvari.core.app.OperatorAcceptRefusal.OWNS_SHARED_VAULTS)
+            is io.silencelen.andvari.core.client.account.OperatorAcceptResult.NotCurrent -> {
+                val st = r.status
+                // What the refresh found is kept for the card on show, as every check of the chain does: a move or a
+                // change of kind then shows its own way on there. No answer changes nothing.
+                if (st != io.silencelen.andvari.core.client.pin.CardStatus.Unreachable) {
+                    app.cardStatuses[o] = st
+                    app.publish()
+                }
+                when (st) {
+                    is io.silencelen.andvari.core.client.pin.CardStatus.Fork -> no(io.silencelen.andvari.core.app.OperatorAcceptRefusal.FORK)
+                    is io.silencelen.andvari.core.client.pin.CardStatus.Withheld -> no(io.silencelen.andvari.core.app.OperatorAcceptRefusal.WITHHELD)
+                    is io.silencelen.andvari.core.client.pin.CardStatus.Refused, is io.silencelen.andvari.core.client.pin.CardStatus.Ok -> no(io.silencelen.andvari.core.app.OperatorAcceptRefusal.REFUSED)
+                    io.silencelen.andvari.core.client.pin.CardStatus.Unreachable -> no(io.silencelen.andvari.core.app.OperatorAcceptRefusal.UNREACHABLE)
+                    is io.silencelen.andvari.core.client.pin.CardStatus.Moved -> no(io.silencelen.andvari.core.app.OperatorAcceptRefusal.MOVED, st.newest.origin)
+                    is io.silencelen.andvari.core.client.pin.CardStatus.KindChanged -> no(io.silencelen.andvari.core.app.OperatorAcceptRefusal.KIND_CHANGED)
+                    is io.silencelen.andvari.core.client.pin.CardStatus.PinConflict -> no(io.silencelen.andvari.core.app.OperatorAcceptRefusal.PIN_CONFLICT, st.newest.origin)
+                }
+            }
+        }
+    }
+
     // ---- results ----
 
     private fun reauthed(r: Reauthed<*>): OperatorResult = when (r) {

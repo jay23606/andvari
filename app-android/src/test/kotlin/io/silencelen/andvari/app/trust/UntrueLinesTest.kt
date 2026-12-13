@@ -113,7 +113,7 @@ class UntrueLinesTest {
         // Every row of every state: the sentence is never the name.
         for (row in assertNotNull(states.snapshot.account).vaults) {
             assertNotEquals(UiText.ph(Placeholder.VAULT_NAME_NOT_KNOWN).shown(), vaultRowName(row), row.log.name)
-            if (row.log != VaultLogState.CONNECT_FIRST && row.log != VaultLogState.CONFIRM_FIRST) assertNull(nameOnceAcceptedLine(row), row.log.name)
+            if (row.log != VaultLogState.CONNECT_FIRST && row.log != VaultLogState.CONFIRM_FIRST && row.log != VaultLogState.LINK_AGAIN) assertNull(nameOnceAcceptedLine(row), row.log.name)
         }
         // The three places that show a vault's name read it from vaultRowName.
         val screens = File("src/main/kotlin/io/silencelen/andvari/app/trust/VaultScreens.kt").readText()

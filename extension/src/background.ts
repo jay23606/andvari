@@ -1,7 +1,7 @@
 import { decodeItemHomes, decodePersonalWrap, encodeItemHomes } from "./trustrecords";
 import { otherSiteConfirmation, otherSiteQuestion } from "./othersite";
 import { adoptVaultKeys, type HeldKey, vaultNameFromMeta, waitingGrantCount } from "./grantkeys";
-import { applyServedState, decodeStateMemory, openAccountState, type AcceptedRecord, type StateMemory, type VaultRecord } from "./accountstate";
+import { applyServedState, decodeStateMemory, openAccountState, type AcceptedRecord, type OwnerContact, type StateMemory, type VaultRecord } from "./accountstate";
 import type { RecordStanding } from "./adoption";
 import { firstPin, MAX_FIRST_PIN_CARDS, verifyChain, verifyForward, type Card } from "./instancecard";
 import { confirmKindChange, confirmMove, decodeStoredPin, newStoredPin, PIN_KEY, refreshPinForward, type StoredPin } from "./pinstore";
@@ -91,7 +91,7 @@ import { canonicalizeServerUrl, NO_SERVER_ORIGIN, nsKey, originKeyFor, originMat
 import { idbKv, openBoundedIdb, trustedStore, type KvArea } from "./trustedkv";
 import { type HeldJudgement, heldLogJudgement, type LogStanding, vaultLogRecordsOf } from "./vaultloghold";
 import { sharedWriteHead, stampLogHead, type GateStanding, type ItemLogHead } from "./writegate";
-import { CHECK_SETTLES, choosable, type RowReason, type SaveVaultRow, shownVaultName, vaultRowReason } from "./savevault";
+import { CHECK_SETTLES, choosable, type ListedVault, type RowOwner, rowOwner, type RowReason, type SaveVaultRow, shownVaultName, vaultRowReason } from "./savevault";
 import { updateOfferVault } from "./vaultname";
 import { oneRunAtATime, vaultLogTurnName } from "./vaultlogwake";
 import { AcceptWaits } from "./acceptwait";
@@ -424,10 +424,17 @@ interface Session {
   /** The account state's `accepted` records read at this session's unlock, MEMORY-ONLY like the UVK: a new shared key
    *  is judged with them at a later wake. Absent on a snapshot-restored session (nothing new opens then). */
   accepted?: Readonly<Record<string, AcceptedRecord>> | null;
+  /** The account's own contact records read at this session's unlock (accountstate.ts OwnerContact), by user id: only to
+   *  name a shared vault's owner in the save switch, matched by the owner key its verified log names (savevault.ts
+   *  rowOwner). Kept with the session's snapshot beside the vault keys, so a restored worker names owners too. */
+  ownerContacts?: Readonly<Record<string, OwnerContact>>;
   personalVaultId: string;
   /** Security review 2026-10, branch A11 (q14): vaultId → the vault's meta CIPHERTEXT from the last full sync, so the
    *  save banner can name the destination vault (decrypted on demand under a HELD key, never a server label). */
   vaultMeta?: Map<string, string>;
+  /** vaultId → when the server says the vault was made (ms), from the last full sync: drawn only to tell apart two rows
+   *  of the save switch whose names read the same (savevault.ts rowLines). */
+  vaultMade?: Map<string, number>;
   /** UVK custody, MEMORY-ONLY (breaker B1) — retained for the unlocked lifetime so quick-unlock enroll
    *  can wrap it; NEVER written to storage.session/local. Absent on a snapshot-restored session (SW was
    *  evicted) → enroll must trigger a fresh full unlock. */
@@ -502,6 +509,11 @@ interface SessionSnapshot {
   wrongVault?: number;
   /** A11 (q14): vault meta ciphertext (no key material); absent in an older snapshot = names refill at the next sync. */
   vaultMeta?: Record<string, string>;
+  /** When the server says each vault was made (ms), from the last full sync; absent in an older snapshot = refilled at
+   *  the next sync. Drawn only to tell apart two vaults in the save switch whose names read the same. */
+  vaultMade?: Record<string, number>;
+  /** Session.ownerContacts; absent in an older snapshot = owners read as not connected until the next full unlock. */
+  ownerContacts?: Record<string, OwnerContact>;
   /** Session.serverEnded: the snapshot then carries no tokens, and a worker restart keeps the session ended. */
   serverEnded?: true;
   /** Session.endedUnconfirmed, kept across a worker restart with the end itself. */
@@ -2481,6 +2493,8 @@ function ensureLoaded(): Promise<void> {
         homesKnown: snap.homesUnknown !== true,
         wrongVault: typeof snap.wrongVault === "number" ? snap.wrongVault : 0,
         vaultMeta: new Map(Object.entries(snap.vaultMeta ?? {}).filter(([, b]) => typeof b === "string")),
+        vaultMade: new Map(Object.entries(snap.vaultMade ?? {}).filter(([, t]) => typeof t === "number" && Number.isFinite(t) && t > 0)),
+        ownerContacts: snapOwnerContacts(snap.ownerContacts),
         // formatVersion joined the snapshot in 0.7.0 — a session persisted by ≤0.6.1 lacks it,
         // and that client's read gate only admitted fv≤1, so defaulting 1 is exact, not a guess.
         // spec 02 §3.2: a snapshot persisted by a pre-check build may hold a malformed doc — the
@@ -2575,6 +2589,8 @@ function persistSession(): Promise<void> {
     ...(session.homesKnown ? {} : { homesUnknown: true as const }),
     wrongVault: session.wrongVault ?? 0,
     vaultMeta: Object.fromEntries(session.vaultMeta ?? []),
+    vaultMade: Object.fromEntries(session.vaultMade ?? []),
+    ...(session.ownerContacts ? { ownerContacts: { ...session.ownerContacts } } : {}),
     ...(session.serverEnded ? { serverEnded: true as const } : {}),
     ...(session.endedUnconfirmed ? { endedUnconfirmed: true as const } : {}),
     lockAt: session.lockAt, // the deadline is kept with the session; a worker that restores it checks it
@@ -3211,6 +3227,7 @@ async function resync(): Promise<void> {
     session.items = itemsUnderHeldKeys(homed.items, session.vaultKeys);
     session.wrongVault = homed.wrongVault;
     session.vaultMeta = vaultMetaOf(sync.vaults); // A11 (q14)
+    session.vaultMade = vaultMadeOf(sync.vaults);
     // A6 (§1.7): a new grant waits for a full client; the count needs no UVK, so it stays honest after an eviction.
     session.waitingGrants = waitingGrantCount(sync.grants, new Set(session.vaultKeys.keys()), session.personalVaultId);
     persistSession();
@@ -4168,6 +4185,8 @@ interface UnlockKeys {
   waiting: number;
   /** The account state's `accepted` records, or null when no usable account state was read (no shared key opens). */
   accepted: Readonly<Record<string, AcceptedRecord>> | null;
+  /** The account state's contact records that can stand as a contact (accountstate.ts OwnerContact), or null as above. */
+  contacts: Readonly<Record<string, OwnerContact>> | null;
 }
 
 /**
@@ -4232,7 +4251,7 @@ async function buildUnlockKeys(
     const records = await readAccountStateRecords(uvk, userId);
     const waiting = waitingGrantCount(grants, new Set(vaultKeys.keys()), personalVaultId);
     if (waiting > 0) console.info(`andvari: ${waiting} shared vault(s) wait for their log to be verified here`);
-    const keys = { vaultKeys, vaultRoles, personalVaultId: personalVk === null ? "" : personalVaultId, waiting, accepted: records?.accepted ?? null };
+    const keys = { vaultKeys, vaultRoles, personalVaultId: personalVk === null ? "" : personalVaultId, waiting, accepted: records?.accepted ?? null, contacts: records?.contacts ?? null };
     built = true;
     return keys;
   } finally {
@@ -4246,7 +4265,7 @@ async function buildUnlockKeys(
  * and null — no shared-vault wrap opens — when nothing usable is served, the served copy is below the mark, the memory
  * record is damaged, or the state cannot be read. The memory is written back; a rollback is logged.
  */
-async function readAccountStateRecords(uvk: Uint8Array, userId: string): Promise<WrapRecords | null> {
+async function readAccountStateRecords(uvk: Uint8Array, userId: string): Promise<(WrapRecords & { readonly contacts: Readonly<Record<string, OwnerContact>> }) | null> {
   const memKey = nsk(`accountStateMemory:${userId}`);
   let memory: StateMemory | null = null;
   try {
@@ -4631,7 +4650,7 @@ async function hydrateSession(
       return { ok: false, code: "aborted" };
     }
     // §12.2: the genesis verified, the personal wrap, the account state, the shared-vault wraps (buildUnlockKeys).
-    const { vaultKeys, vaultRoles, personalVaultId, waiting, accepted } = await buildUnlockKeys(s.accountKeys, uvk, seed, s.userId, sync.grants);
+    const { vaultKeys, vaultRoles, personalVaultId, waiting, accepted, contacts } = await buildUnlockKeys(s.accountKeys, uvk, seed, s.userId, sync.grants);
     // Until the install below, only this unlock holds the keys: a throw on the way wipes them (finally).
     let keysInstalled = false;
     try {
@@ -4650,6 +4669,7 @@ async function hydrateSession(
         vaultKeys,
         vaultRoles,
         accepted,
+        ownerContacts: contacts ?? undefined,
         personalVaultId,
         uvk,
         waitingGrants: waiting,
@@ -4657,6 +4677,7 @@ async function hydrateSession(
         homesKnown: homed.known,
         wrongVault: homed.wrongVault,
         vaultMeta: vaultMetaOf(sync.vaults),
+        vaultMade: vaultMadeOf(sync.vaults),
         provenance: "PASSWORD",
         lastFullUnlockAt: Date.now(),
         lockAt: Date.now() + lockWindowMs(), // the deadline starts at the install; armAutoLock below moves it
@@ -5114,7 +5135,7 @@ async function finishRedeem(begin: BeginRedeemOk, gen: number): Promise<RedeemDa
           await fetchPolicyInto(() => gen === redeemGen); // breaker B6: re-fetch autoLockSeconds — done BEFORE the final owns-check so
           if (gen !== redeemGen) return { ok: false, code: "aborted" };
           // §12.2: the same reduced rule as the full unlock — the genesis verified at every unlock (buildUnlockKeys).
-          const { vaultKeys, vaultRoles, personalVaultId, waiting, accepted } = await buildUnlockKeys(keys, begin.uvk, seed, begin.userId, sync.grants);
+          const { vaultKeys, vaultRoles, personalVaultId, waiting, accepted, contacts } = await buildUnlockKeys(keys, begin.uvk, seed, begin.userId, sync.grants);
           // Until the install below, only this redeem holds the keys: a throw on the way wipes them (finally).
           let keysInstalled = false;
           try {
@@ -5133,6 +5154,7 @@ async function finishRedeem(begin: BeginRedeemOk, gen: number): Promise<RedeemDa
               vaultKeys,
               vaultRoles,
               accepted,
+              ownerContacts: contacts ?? undefined,
               personalVaultId,
               uvk: begin.uvk, // UVK retained in memory (breaker B1) so a re-enroll from this QUICK session works
               waitingGrants: waiting,
@@ -5140,6 +5162,7 @@ async function finishRedeem(begin: BeginRedeemOk, gen: number): Promise<RedeemDa
               homesKnown: homed.known,
               wrongVault: homed.wrongVault,
               vaultMeta: vaultMetaOf(sync.vaults),
+              vaultMade: vaultMadeOf(sync.vaults),
               provenance: "QUICK",
               lastFullUnlockAt: begin.blob.lastFullUnlockAt,
               lockAt: Date.now() + lockWindowMs(), // the deadline starts at the install; armAutoLock moves it
@@ -6892,6 +6915,26 @@ function vaultMetaOf(vaults: readonly { vaultId: string; metaBlob?: string }[] |
   return m;
 }
 
+/** vaultId → when the server says the vault was made (ms), from a full sync's vault rows (only a positive whole time kept;
+ *  shown only to tell apart two save-switch rows whose names read the same). */
+/** A snapshot's owner contacts, each record kept only in its own shape (two strings); anything else is left out. */
+function snapOwnerContacts(raw: unknown): Record<string, OwnerContact> | undefined {
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const out: Record<string, OwnerContact> = {};
+  for (const [userId, r] of Object.entries(raw as Record<string, unknown>)) {
+    if (r === null || typeof r !== "object") continue;
+    const { identityPub, label } = r as Record<string, unknown>;
+    if (typeof identityPub === "string" && identityPub !== "" && typeof label === "string") out[userId] = { identityPub, label };
+  }
+  return out;
+}
+
+function vaultMadeOf(vaults: readonly { vaultId: string; createdAt?: unknown }[] | undefined): Map<string, number> {
+  const m = new Map<string, number>();
+  for (const v of vaults ?? []) if (typeof v.createdAt === "number" && Number.isSafeInteger(v.createdAt) && v.createdAt > 0) m.set(v.vaultId, v.createdAt);
+  return m;
+}
+
 /** A11 (q14): the destination vault as the banner names it — its name decrypted under a key this session HOLDS (null
  *  otherwise; never a server label), and whether it is anything but the in-force personal vault. */
 function destinationOf(vaultId: string): { vaultName: string | null; vaultShared: boolean } {
@@ -7589,13 +7632,15 @@ function sharedVaultName(s: Session, vaultId: string): string | null {
 }
 
 /** Each of [ids]' rows, from the gate's facts on the logs held NOW (savevault.ts vaultRowReason); null when [s] ended. */
-async function rowReasonsNow(s: Session, ids: readonly string[]): Promise<Map<string, RowReason | null> | null> {
+async function rowReasonsNow(s: Session, ids: readonly string[], owners?: Map<string, RowOwner>): Promise<Map<string, RowReason | null> | null> {
   const want = ids.filter((id) => id !== "" && id !== s.personalVaultId);
   const judged = want.length === 0 ? null : await heldJudgements(s.userId, want);
   if (session !== s) return null;
   const out = new Map<string, RowReason | null>();
   for (const id of want) {
     const j = judged?.logs.get(id);
+    // [owners]: each vault's owner from the same held verified state the row is judged on (savevault.ts rowOwner).
+    if (owners !== undefined) owners.set(id, rowOwner(j !== undefined && "state" in j.standing ? j.standing.state : null, s.userId, s.ownerContacts));
     // No held log could be read at all: the extension's own "unavailable", never "still checking".
     const standing: GateStanding | undefined = judged === null ? { kind: "unavailable" } : j?.standing;
     out.set(id, vaultRowReason({ ...writeGateFacts(s, id, standing), partRead: j?.partRead ?? false, checkOpen: (s.checkSettles?.get(id) ?? 0) < CHECK_SETTLES }));
@@ -7645,13 +7690,23 @@ async function saveVaultsAnswer(): Promise<Res<"saveVaults">> {
   if (!s || !s.personalVaultId) return none;
   const chosen = newLoginVault(s);
   const defaultId = saveDefaults[s.userId] ?? s.personalVaultId;
-  const reasons = await rowReasonsNow(s, sharedVaultIds(s, [chosen, defaultId]));
+  const owners = new Map<string, RowOwner>();
+  const reasons = await rowReasonsNow(s, sharedVaultIds(s, [chosen, defaultId]), owners);
   if (reasons === null) return none;
   const rows: SaveVaultRow[] = [{ vaultId: s.personalVaultId, personal: true, name: shownVaultName(null, true), reason: "owner" }];
-  for (const [vaultId, reason] of reasons) if (reason !== null) rows.push({ vaultId, personal: false, name: sharedVaultName(s, vaultId), reason });
+  // A listed shared vault the gate gives no row is still compared against, by its name, so a drawn row whose name reads
+  // like it is told apart (savevault.ts rowLines); it is never drawn. A name not readable here reads like nothing.
+  const listed: ListedVault[] = [];
+  for (const [vaultId, reason] of reasons) {
+    const made = s.vaultMade?.get(vaultId);
+    const name = sharedVaultName(s, vaultId);
+    const createdAt = made === undefined ? {} : { createdAt: made };
+    if (reason !== null) rows.push({ vaultId, personal: false, name, reason, ...createdAt, owner: owners.get(vaultId) ?? { kind: "stranger" } });
+    else if (name !== null) listed.push({ vaultId, personal: false, name, ...createdAt });
+  }
   // The default is never swapped for another without a word: the vault the gate refuses is named, by its own name.
   const refusedOf = (id: string) => (id !== s.personalVaultId && !choosable(reasons.get(id) ?? null) ? { vaultId: id, name: sharedVaultName(s, id) } : null);
-  return { locked: false, offered, rows, chosen, defaultId, refused: refusedOf(chosen) ?? refusedOf(defaultId) };
+  return { locked: false, offered, rows, chosen, defaultId, refused: refusedOf(chosen) ?? refusedOf(defaultId), listed };
 }
 
 /** The popup's switch to [vaultId]; with [asDefault] (the options page) the default too, which also sets the switch.

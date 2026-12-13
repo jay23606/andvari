@@ -1,6 +1,7 @@
 import type { AccountKeys, Mutation, WireGrant, WireItem, WireVault } from "../api/types";
 import type { AccountKeysV2 } from "../api/wire";
 import { assertServerKdfParams } from "../crypto/keys";
+import { copySealed } from "./copyseal";
 import { type RestoreStopMark, restoreStopped } from "./restorestop";
 
 /**
@@ -665,17 +666,23 @@ export async function readCopyAsItIs(userId: string): Promise<CopyAsItIs> {
 }
 
 /** How a wipe of a copy ended (see {@link deleteCopy}). */
-export type CopyDeletion = "gone" | "blocked" | "failed";
+export type CopyDeletion = "gone" | "blocked" | "failed" | "not_carried";
 
 /**
  * Deletes [userId]'s copy and says whether it is gone: `gone` only when the browser said the database was deleted (or
  * there is no IndexedDB at all, so no copy); `failed` when it refused; `blocked` when it was not done within [waitMs]
  * (a connection that does not close holds it). A blocked deletion stays asked: when what blocked it ends, the browser
  * completes it and [later] is called with whether it is gone then.
+ *
+ * The copy's held copies (its holding area: removed, left, deleted or withheld vaults' copies, and items set aside) are
+ * not deleted with it: right before the deletion they are kept in the account's held store apart from the copy
+ * ({@link carryHeld}), as sealed as they were, with their days. Where they cannot be kept there, nothing is deleted
+ * (`not_carried`: the caller seals the copy until its removal is made). [carry] false: a deletion of the copy this tab asked for earlier still waits, so they were kept then (an open of the copy would wait behind that deletion).
  */
-export function deleteCopy(userId: string, waitMs: number, later?: (gone: boolean) => void): Promise<CopyDeletion> {
+export async function deleteCopy(userId: string, waitMs: number, later?: (gone: boolean) => void, carry = true): Promise<CopyDeletion> {
   const f = factory();
-  if (!f) return Promise.resolve("gone");
+  if (!f) return "gone";
+  if (carry && (await carryHeld(userId, null)) === null) return "not_carried";
   return new Promise((resolve) => {
     let settled = false;
     const settle = (d: CopyDeletion): void => {
@@ -695,6 +702,416 @@ export function deleteCopy(userId: string, waitMs: number, later?: (gone: boolea
     r.onsuccess = () => (settled ? later?.(true) : settle("gone"));
     r.onerror = () => (settled ? later?.(false) : settle("failed"));
   });
+}
+
+// ---- the held store: held copies kept apart from a copy a server's rule removed ----
+
+/**
+ * The database where [userId]'s held copies are kept once a server's rule that forbids the offline copy removed the
+ * copy itself: the held copies only (ciphertext, as the copy's holding area keeps them), never the account keys, the
+ * live rows or the queue. It goes with the account's own ends (a sign-out, a deletion, a forgetting).
+ */
+export const heldDbName = (userId: string): string => `andvari-held-${userId}`;
+
+const HELD_DB_VERSION = 1;
+
+/** Opens [userId]'s held store: as it is ([make] false: null where there is none, nothing made), or made where missing. */
+async function openHeldDb(f: IDBFactory, userId: string, make: boolean): Promise<IDBDatabase | null> {
+  const db = make
+    ? await new Promise<IDBDatabase>((resolve, reject) => {
+        let r: IDBOpenDBRequest;
+        try {
+          r = f.open(heldDbName(userId), HELD_DB_VERSION);
+        } catch (e) {
+          reject(e instanceof Error ? e : new Error("IndexedDB open failed"));
+          return;
+        }
+        r.onupgradeneeded = () => {
+          const d = r.result;
+          if (!d.objectStoreNames.contains(STORE_KV)) d.createObjectStore(STORE_KV, { keyPath: "key" });
+          if (!d.objectStoreNames.contains(STORE_HELD)) d.createObjectStore(STORE_HELD, { keyPath: "vaultId" });
+          r.transaction?.objectStore(STORE_KV).put({ key: "userId", value: userId } satisfies KvRow);
+        };
+        r.onsuccess = () => {
+          r.result.onversionchange = () => r.result.close();
+          resolve(r.result);
+        };
+        r.onerror = () => reject(r.error ?? new Error("IndexedDB open failed"));
+      })
+    : await openExisting(f, heldDbName(userId));
+  if (db === null) return null;
+  try {
+    if (db.version !== HELD_DB_VERSION || !db.objectStoreNames.contains(STORE_KV) || !db.objectStoreNames.contains(STORE_HELD)) throw new Error("andvari held store: not this schema");
+    const owner = kvValue(await req(db.transaction([STORE_KV], "readonly").objectStore(STORE_KV).get("userId")));
+    if (owner !== userId) throw new Error("andvari held store: not this account's");
+    return db;
+  } catch (e) {
+    db.close();
+    throw e;
+  }
+}
+
+function closeQuietly(db: IDBDatabase | null): void {
+  try {
+    db?.close();
+  } catch {
+    /* already closed */
+  }
+}
+
+/** The records of [userId]'s held store; none where there is no store. Nothing is made. Rejects where it cannot be read. */
+async function readHeldStore(userId: string): Promise<HeldVaultRecord[]> {
+  const f = factory();
+  if (!f) return [];
+  const db = await openHeldDb(f, userId, false);
+  if (db === null) return [];
+  try {
+    return ((await req(db.transaction([STORE_HELD], "readonly").objectStore(STORE_HELD).getAll())) as HeldRow[]).map(fromHeldRow);
+  } finally {
+    closeQuietly(db);
+  }
+}
+
+/** One write to [userId]'s held store, made where missing for a record put; whether it landed. */
+async function writeHeldStore(userId: string, ops: readonly ({ put: HeldVaultRecord & { cachedName?: string } } | { remove: string })[]): Promise<boolean> {
+  if (ops.length === 0) return true;
+  const f = factory();
+  if (!f) return false;
+  const db = await openHeldDb(f, userId, ops.some((o) => "put" in o));
+  if (db === null) return true; // only removals, and no store: nothing to remove
+  try {
+    const tx = db.transaction([STORE_HELD], "readwrite");
+    const st = tx.objectStore(STORE_HELD);
+    for (const o of ops) {
+      if ("remove" in o) {
+        st.delete(o.remove);
+        continue;
+      }
+      const row = toHeldRow(o.put);
+      // A record kept here already never loses days.
+      const was = (await req(st.get(row.vaultId))) as HeldRow | undefined;
+      st.put(was !== undefined && was.expungeAt > row.expungeAt ? { ...row, expungeAt: was.expungeAt } : row);
+    }
+    await txDone(tx);
+    return true;
+  } finally {
+    closeQuietly(db);
+  }
+}
+
+/** Whether [userId] has a held store here. Nothing is made; one that cannot be opened counts as there. */
+export async function heldStoreExists(userId: string): Promise<boolean> {
+  const f = factory();
+  if (!f) return false;
+  try {
+    const db = await openExisting(f, heldDbName(userId));
+    closeQuietly(db);
+    return db !== null;
+  } catch {
+    return true;
+  }
+}
+
+/** Deletes [userId]'s held store (an account's own end). Never rejects. */
+export async function deleteHeldStore(userId: string): Promise<void> {
+  const f = factory();
+  if (f) await deleteDb(f, heldDbName(userId));
+}
+
+/**
+ * Every held copy of [userId] at rest in this browser, wherever it is kept: the copy's holding area and the held store
+ * apart from it. Read without the account's keys and without making anything. Never rejects (what cannot be read is
+ * left out).
+ */
+export async function heldCopiesAtRest(userId: string): Promise<HeldVaultRecord[]> {
+  const out: HeldVaultRecord[] = [];
+  const f = factory();
+  if (!f) return out;
+  let db: IDBDatabase | null = null;
+  try {
+    db = await openExisting(f, vaultDbName(userId));
+    if (db !== null && db.version === DB_VERSION && hasAllStores(db)) {
+      const tx = db.transaction([STORE_KV, STORE_HELD], "readonly");
+      const [owner, rows] = await Promise.all([req(tx.objectStore(STORE_KV).get("userId")), req(tx.objectStore(STORE_HELD).getAll()) as Promise<HeldRow[]>]);
+      if (kvValue(owner) === userId) out.push(...rows.map(fromHeldRow));
+    }
+  } catch {
+    /* the copy cannot be read: what it holds is not listed */
+  } finally {
+    closeQuietly(db);
+  }
+  try {
+    out.push(...(await readHeldStore(userId)));
+  } catch {
+    /* the held store cannot be read */
+  }
+  return out;
+}
+
+/** Whether [userId]'s copy holds a shared vault's row at rest. Nothing is made; a copy that cannot be read holds none. */
+export async function sharedVaultAtRest(userId: string): Promise<boolean> {
+  const f = factory();
+  if (!f) return false;
+  let db: IDBDatabase | null = null;
+  try {
+    db = await openExisting(f, vaultDbName(userId));
+    if (db === null || db.version !== DB_VERSION || !hasAllStores(db)) return false;
+    const tx = db.transaction([STORE_KV, STORE_VAULTS], "readonly");
+    const [owner, vaults] = await Promise.all([req(tx.objectStore(STORE_KV).get("userId")), req(tx.objectStore(STORE_VAULTS).getAll()) as Promise<WireVault[]>]);
+    return kvValue(owner) === userId && vaults.some((v) => v.type !== "personal");
+  } catch {
+    return false;
+  } finally {
+    closeQuietly(db);
+  }
+}
+
+/** The vaults a server no longer serves to the account, as a policy's run learned it before the copy is removed. */
+export interface HoldAtWipe {
+  /** Whether the server named [vaultId] as no longer served to the account. */
+  readonly gone: (vaultId: string) => boolean;
+  /** The day a copy held from now on is kept until. */
+  readonly expungeAt: number;
+}
+
+/** What {@link carryHeld} kept in the held store: how many held copies, the changes parked in them, and which queued changes went with them. */
+export interface HeldCarried {
+  readonly held: number;
+  readonly parked: number;
+  readonly moved: ReadonlySet<string>;
+}
+
+/**
+ * Keeps [userId]'s held copies in the held store apart from the copy, before a server's rule removes the copy: every
+ * record of the copy's holding area as it is, and, with [hold], each shared vault of the copy the server named as no
+ * longer served that is not held yet, as the copy keeps it (its sealed rows, its grant, and its queued changes parked
+ * with it, never sent), for the days [hold] gives. A copy that is not there, or is not this account's copy of this
+ * schema, keeps nothing (as before), and so does a copy that cannot be opened at all. Null where a read inside the copy
+ * that opened fails, or the held store could not be written: then the copy must not be removed.
+ */
+export async function carryHeld(userId: string, hold: HoldAtWipe | null): Promise<HeldCarried | null> {
+  const none: HeldCarried = { held: 0, parked: 0, moved: new Set() };
+  const f = factory();
+  if (!f) return none;
+  let db: IDBDatabase | null;
+  try {
+    db = await openExisting(f, vaultDbName(userId));
+  } catch {
+    return none; // a copy that cannot be opened at all keeps nothing apart, as before
+  }
+  if (db === null) return none;
+  const records: HeldVaultRecord[] = [];
+  const moved = new Set<string>();
+  try {
+    if (db.version !== DB_VERSION || !hasAllStores(db)) return none;
+    const tx = db.transaction([STORE_KV, STORE_HELD, STORE_VAULTS, STORE_GRANTS, STORE_ITEMS, STORE_QUEUE], "readonly");
+    if (kvValue(await req(tx.objectStore(STORE_KV).get("userId"))) !== userId) return none;
+    const rows = ((await req(tx.objectStore(STORE_HELD).getAll())) as HeldRow[]).map(fromHeldRow);
+    records.push(...rows);
+    if (hold !== null) {
+      const heldIds = new Set(rows.filter((r) => r.setAside !== true).map((r) => r.vault.vaultId));
+      for (const vault of (await req(tx.objectStore(STORE_VAULTS).getAll())) as WireVault[]) {
+        if (vault.type === "personal" || heldIds.has(vault.vaultId) || !hold.gone(vault.vaultId)) continue;
+        const grant = ((await req(tx.objectStore(STORE_GRANTS).get(vault.vaultId))) as WireGrant | undefined) ?? null;
+        const items = ((await req(tx.objectStore(STORE_ITEMS).index("vaultId").getAll(vault.vaultId))) as WireItem[]).filter((i) => !i.deleted);
+        const queued = (await req(tx.objectStore(STORE_QUEUE).index("vaultId").getAll(vault.vaultId))) as QueueRow[];
+        const parked = queued.map((q) => q.mutation);
+        for (const m of parked) moved.add(m.mutationId);
+        records.push({ vault, grant, items, reason: "removed", verified: false, parked, expungeAt: hold.expungeAt });
+      }
+    }
+  } catch {
+    return null; // a read inside the copy that opened failed: nothing is kept apart, so nothing may be removed
+  } finally {
+    closeQuietly(db);
+  }
+  try {
+    // A held copy the held store keeps already under the same key is kept as one with the copy's: no parked change and no
+    // item of either is dropped (as at bringing them back). A held store that cannot be read is not written over.
+    const there = records.length === 0 ? new Map<string, HeldVaultRecord>() : new Map((await readHeldStore(userId)).map((h) => [heldRowKey(h.vault.vaultId, h.setAside === true), h] as const));
+    const puts = records.map((r) => {
+      const was = there.get(heldRowKey(r.vault.vaultId, r.setAside === true));
+      return { put: was === undefined ? r : mergeHeld(r, was) };
+    });
+    if (!(await writeHeldStore(userId, puts))) return null;
+  } catch {
+    return null;
+  }
+  return { held: records.length, parked: records.reduce((n, r) => n + r.parked.length, 0), moved };
+}
+
+/**
+ * The copy opened while it is on brings back the held copies kept apart while a server's rule had removed it: each is
+ * put into the copy's holding area. Where the copy already holds one under the same key, the two are merged: no parked
+ * change and no item of either is dropped (one change is kept once, by its id; one item once, at its newer rev), and the
+ * later day stays. A held copy leaves the held store only once the copy reads it back with every item (at its rev or a
+ * newer one) and every change parked in it; the held store goes once all of them did. Never rejects; what is not
+ * brought back stays in the held store.
+ */
+export async function bringHeldBack(userId: string, cache: VaultCache): Promise<void> {
+  let kept: HeldVaultRecord[];
+  try {
+    kept = await readHeldStore(userId);
+    if (kept.length === 0) {
+      if (await heldStoreExists(userId)) await deleteHeldStore(userId);
+      return;
+    }
+  } catch {
+    return; // the held store cannot be read: it stays as it is
+  }
+  const key = (h: HeldVaultRecord): string => heldRowKey(h.vault.vaultId, h.setAside === true);
+  const back: string[] = [];
+  try {
+    const there = new Map((await cache.heldVaults()).map((h) => [key(h), h] as const));
+    for (const h of kept) {
+      const own = there.get(key(h));
+      try {
+        await cache.putHeld(own === undefined ? h : mergeHeld(own, h));
+      } catch {
+        /* not brought back: it stays in the held store */
+      }
+    }
+    const now = new Map((await cache.heldVaults()).map((h) => [key(h), h] as const));
+    for (const h of kept) {
+      const read = now.get(key(h));
+      if (read !== undefined && h.parked.every((m) => read.parked.some((p) => p.mutationId === m.mutationId)) && h.items.every((i) => read.items.some((r) => r.itemId === i.itemId && r.rev >= i.rev))) back.push(key(h));
+    }
+  } catch {
+    /* what was not read back stays in the held store */
+  }
+  try {
+    if (back.length === kept.length) await deleteHeldStore(userId);
+    else if (back.length > 0) await writeHeldStore(userId, back.map((remove) => ({ remove })));
+  } catch {
+    /* kept in the held store */
+  }
+}
+
+/**
+ * One held copy of a vault kept in two places, as one: [own]'s record, with every parked change and item of [other] it
+ * lacks, an item both hold at its newer rev ([own]'s where the revs are equal), and the later day.
+ */
+function mergeHeld(own: HeldVaultRecord, other: HeldVaultRecord): HeldVaultRecord {
+  const changes = new Set(own.parked.map((m) => m.mutationId));
+  const newer = new Map(other.items.map((i) => [i.itemId, i] as const));
+  const items = new Set(own.items.map((i) => i.itemId));
+  return {
+    ...own,
+    parked: [...own.parked, ...other.parked.filter((m) => !changes.has(m.mutationId))],
+    items: [...own.items.map((i) => ((newer.get(i.itemId)?.rev ?? -Infinity) > i.rev ? newer.get(i.itemId)! : i)), ...other.items.filter((i) => !items.has(i.itemId))],
+    expungeAt: Math.max(own.expungeAt, other.expungeAt),
+  };
+}
+
+/** Every row of [userId]'s held store as it is at rest; null where there is none. Nothing is made. Rejects where it cannot be read. */
+async function heldStoreRows(f: IDBFactory, userId: string): Promise<HeldRow[] | null> {
+  const db = await openHeldDb(f, userId, false);
+  if (db === null) return null;
+  try {
+    return (await req(db.transaction([STORE_HELD], "readonly").objectStore(STORE_HELD).getAll())) as HeldRow[];
+  } finally {
+    closeQuietly(db);
+  }
+}
+
+/**
+ * The ids of the changes [userId]'s copy holds itself: those waiting in its queue and those parked in its own holding
+ * area; none where there is no copy or it cannot be read.
+ */
+async function copyChangeIds(userId: string): Promise<Set<string>> {
+  const out = new Set<string>();
+  const f = factory();
+  if (!f) return out;
+  let db: IDBDatabase | null = null;
+  try {
+    db = await openExisting(f, vaultDbName(userId));
+    if (db === null || db.version !== DB_VERSION || !hasAllStores(db)) return out;
+    const tx = db.transaction([STORE_KV, STORE_HELD, STORE_QUEUE], "readonly");
+    const [owner, rows, queued] = await Promise.all([
+      req(tx.objectStore(STORE_KV).get("userId")),
+      req(tx.objectStore(STORE_HELD).getAll()) as Promise<HeldRow[]>,
+      req(tx.objectStore(STORE_QUEUE).getAll()) as Promise<Partial<QueueRow>[]>,
+    ]);
+    if (kvValue(owner) !== userId) return out;
+    for (const r of rows) for (const m of Array.isArray(r.parked) ? r.parked : []) out.add(m.mutationId);
+    for (const q of queued) if (typeof q?.mutation?.mutationId === "string") out.add(q.mutation.mutationId);
+  } catch {
+    /* the copy cannot be read: its own count says so (readWaiting) */
+  } finally {
+    closeQuietly(db);
+  }
+  return out;
+}
+
+/**
+ * What [userId]'s held store keeps at rest: how many held copies, and how many changes parked with them that the copy
+ * does not hold too, in its queue or its own holding area (one change is counted once, wherever it is kept). Null where
+ * there is no held store. Nothing is made. Rejects where the held store cannot be read. The held store and the copy are
+ * read side by side, not one after the other.
+ */
+export async function heldStoreCount(userId: string): Promise<{ readonly held: number; readonly parked: number } | null> {
+  const f = factory();
+  if (!f) return null;
+  const [rows, inCopy] = await Promise.all([heldStoreRows(f, userId), copyChangeIds(userId)]);
+  if (rows === null) return null;
+  const parked = new Set<string>();
+  for (const r of rows) {
+    if (!Array.isArray(r.parked)) throw new Error("andvari held store: not this schema");
+    for (const m of r.parked) if (!inCopy.has(m.mutationId)) parked.add(m.mutationId);
+  }
+  return { held: rows.length, parked: parked.size };
+}
+
+/**
+ * The ids of the changes parked in [userId]'s held store; none where there is no held store, or it cannot be read (then
+ * nothing is taken as kept there). Nothing is made. Never rejects.
+ */
+export async function heldStoreParkedIds(userId: string): Promise<Set<string>> {
+  const out = new Set<string>();
+  const f = factory();
+  if (!f) return out;
+  try {
+    for (const r of (await heldStoreRows(f, userId)) ?? []) for (const m of Array.isArray(r.parked) ? r.parked : []) out.add(m.mutationId);
+  } catch {
+    /* the held store cannot be read: nothing is taken as kept there */
+  }
+  return out;
+}
+
+/**
+ * Removes from [userId]'s held store every held copy [ended] says has ended, and the held store itself once it holds
+ * nothing. Nothing is made; a held store that is not there, or cannot be read, is left as it is. Never rejects.
+ */
+export async function endHeldCopies(userId: string, ended: (h: HeldVaultRecord) => boolean): Promise<void> {
+  try {
+    const all = await readHeldStore(userId);
+    const gone = all.filter(ended);
+    // A held store left with nothing in it (a run that ended its last held copy and stopped before deleting the store)
+    // goes now.
+    if (gone.length === 0) {
+      if (all.length === 0 && (await heldStoreExists(userId))) await deleteHeldStore(userId);
+      return;
+    }
+    if (!(await writeHeldStore(userId, gone.map((h) => ({ remove: heldRowKey(h.vault.vaultId, h.setAside === true) }))))) return;
+    if ((await readHeldStore(userId)).length === 0) await deleteHeldStore(userId);
+  } catch {
+    /* left as it is */
+  }
+}
+
+/** The accounts that have a held store in this browser, where the browser can list its databases (none where it cannot). Never rejects. */
+export async function heldStoreOwners(): Promise<string[]> {
+  const f = factory();
+  if (!f || typeof f.databases !== "function") return [];
+  const prefix = heldDbName("");
+  try {
+    return (await f.databases())
+      .map((d) => d.name ?? "")
+      .filter((n) => n.startsWith(prefix) && n.length > prefix.length)
+      .map((n) => n.slice(prefix.length));
+  } catch {
+    return [];
+  }
 }
 
 /** Open (creating v1 with the FULL §B.2 schema + owner stamp on fresh create). */
@@ -932,6 +1349,8 @@ export class IdbVaultCache implements VaultCache {
     private readonly db: IDBDatabase,
     private readonly f: IDBFactory,
     private readonly name: string,
+    /** The account whose copy this is: while its copy is sealed (vault/copyseal.ts), nothing is written into it. */
+    private readonly userId: string,
   ) {
     // §D.5.3: a sibling tab's wipe() (deleteDatabase) fires versionchange here —
     // self-close so the wipe completes promptly; §D.2a turns our in-flight and
@@ -982,7 +1401,7 @@ export class IdbVaultCache implements VaultCache {
       db.close();
       throw e;
     }
-    return new IdbVaultCache(db, f, name);
+    return new IdbVaultCache(db, f, name, userId);
   }
 
   /**
@@ -1002,7 +1421,7 @@ export class IdbVaultCache implements VaultCache {
       db.close();
       throw e;
     }
-    return new IdbVaultCache(db, f, name);
+    return new IdbVaultCache(db, f, name, userId);
   }
 
   /** §B.4 (i) in ONE readwrite tx over every store: read kv:userId; a missing
@@ -1045,6 +1464,10 @@ export class IdbVaultCache implements VaultCache {
 
   private async write(stores: string[], body: (tx: IDBTransaction) => void | Promise<void>): Promise<void> {
     if (this.closed) return; // §D.2a: caught no-op once close has begun
+    // A sealed copy (its removal could not move the held copies out first, and is owed: vault/copyseal.ts) takes no
+    // write from any store of the account, in any tab: the write is a no-op, as on a closed copy, and a queueing says it
+    // did not land (enqueue), so the store sends the change or refuses it instead of keeping it in a copy that goes.
+    if (copySealed(this.userId)) return;
     let tx: IDBTransaction;
     try {
       tx = this.db.transaction(stores, "readwrite");
@@ -1707,6 +2130,40 @@ export class NullCache implements VaultCache {
 
   async wipe(): Promise<void> {}
   close(): void {}
+}
+
+/**
+ * What the vault's opening runs on while a server's rule forbids the offline copy of an account that chose one here:
+ * nothing of the live copy is kept (no rows, no queue, no account keys: an unlock without the server finds nothing), and
+ * the held copies are read from and written to the account's held store, sealed as the copy's holding area keeps them.
+ * A held copy made while the rule stands is at rest at once. Nothing is made by reading.
+ */
+export class HeldOnlyCache extends NullCache {
+  constructor(private readonly userId: string) {
+    super();
+  }
+
+  override async putHeld(held: HeldVaultRecord & { cachedName?: string }): Promise<void> {
+    if (!(await writeHeldStore(this.userId, [{ put: held }]))) throw new Error("andvari held store: not written");
+  }
+  override async getHeld(vaultId: string): Promise<HeldVaultRecord | null> {
+    return (await this.heldVaults()).find((h) => heldRowKey(h.vault.vaultId, h.setAside === true) === vaultId) ?? null;
+  }
+  override async heldVaults(): Promise<HeldVaultRecord[]> {
+    try {
+      return await readHeldStore(this.userId);
+    } catch {
+      return [];
+    }
+  }
+  override async removeHeld(vaultId: string): Promise<void> {
+    await writeHeldStore(this.userId, [{ remove: vaultId }]);
+  }
+  override async applyPull(fn: (batch: PullBatch) => void): Promise<void> {
+    const ops: ({ put: HeldVaultRecord & { cachedName?: string } } | { remove: string })[] = [];
+    fn({ ...NOOP_BATCH, putHeld: (held) => void ops.push({ put: held }), removeHeld: (vaultId) => void ops.push({ remove: vaultId }) });
+    if (!(await writeHeldStore(this.userId, ops))) throw new Error("andvari held store: not written");
+  }
 }
 
 /**

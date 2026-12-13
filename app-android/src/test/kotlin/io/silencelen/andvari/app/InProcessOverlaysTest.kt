@@ -6,9 +6,9 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
- * Audit 2026-09-13 H09 — the lock-on-background exemption for the three in-process autofill
- * overlays (design 2026-08-23 §7, ratified in 0.26.0, never built). The state machine is pure
- * ([InProcessOverlays.noteStarted] / [InProcessOverlays.noteStopped]); the manifest pin below
+ * The lock-on-background exemption for the in-process autofill and passkey windows, which the 0.26.0 design
+ * ratified and the code never grew. The state machine is pure
+ * ([InProcessOverlays.noteStarted] / [InProcessOverlays.noteStopped]); the manifest scan below
  * keeps the exemption list honest against the activities the app actually declares.
  */
 class InProcessOverlaysTest {
@@ -48,7 +48,7 @@ class InProcessOverlaysTest {
         assertFalse(InProcessOverlays.lastStopWasOverlay())
     }
 
-    /** R12: the start side — an overlay coming forward is a process ON_START that is NOT the user
+    /** The start side: an overlay coming forward is a process ON_START that is NOT the user
      *  returning to the app (the deferred background lock reads this). */
     @Test
     fun anOverlayStartingIsNotReturningToTheApp() {
@@ -74,6 +74,7 @@ class InProcessOverlaysTest {
         val declared = Regex("android:name=\"(io\\.silencelen\\.andvari\\.app\\.autofill\\.\\w+Activity)\"")
             .findAll(manifest).map { it.groupValues[1] }.toSet()
         assertTrue(declared.isNotEmpty(), "the manifest declares no autofill activities?")
-        kotlin.test.assertEquals(declared, InProcessOverlays.OVERLAY_ACTIVITIES, "exemption list vs manifest")
+        val listed = InProcessOverlays.OVERLAY_ACTIVITIES.filter { it.startsWith("io.silencelen.andvari.app.autofill.") }.toSet()
+        kotlin.test.assertEquals(declared, listed, "exemption list vs manifest")
     }
 }

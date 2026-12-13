@@ -527,13 +527,27 @@ export interface SyncVaultV2 {
   logHead: SyncLogHead | null;
 }
 
+/**
+ * The client's one cap of a grant's text, served and posted: unpadded base64url characters of the largest 0x02 grant
+ * (the hybrid seal's overhead on the largest grant frame), the same number as the server's.
+ */
+export const GRANT_SEALED_MAX_CHARS = 3551;
+
+/**
+ * Whether a grant's text is within {@link GRANT_SEALED_MAX_CHARS}: the same cap for a grant served (the sync decode) and
+ * a grant posted (an `add`, which posts nothing over it: core's `grant_too_long`).
+ */
+export function grantWithinCap(grant: string): boolean {
+  return grant.length <= GRANT_SEALED_MAX_CHARS;
+}
+
 export interface SyncGrantV2 {
   vaultId: string;
   userId: string;
   role: string;
   wrappedVk: string;
   rev: number;
-  /** A sealed 0x01 grant (design §3.5), present on a member's row until it adopts the vault. */
+  /** A sealed grant (design §3.5; 0x02, an older row 0x01), present on a member's row until it adopts the vault. */
   signedGrant: string | null;
 }
 
@@ -663,7 +677,7 @@ export function decodeSync(body: Json): { value: SyncResponseV2; refused: Reader
     role: r.str(g.role, `grants[${i}].role`),
     wrappedVk: r.str(g.wrappedVk, `grants[${i}].wrappedVk`),
     rev: r.int(g.rev, `grants[${i}].rev`),
-    signedGrant: g.signedGrant === undefined || g.signedGrant === null ? null : r.b64(g.signedGrant, `grants[${i}].signedGrant`, 2100),
+    signedGrant: g.signedGrant === undefined || g.signedGrant === null ? null : r.b64(g.signedGrant, `grants[${i}].signedGrant`, GRANT_SEALED_MAX_CHARS),
   }));
   const items = r.rows(o.items, "items", ["itemId", "vaultId"], (it, i) => decodeItem(r, it, `items[${i}]`));
   const removedGrants: string[] = [];
@@ -806,6 +820,7 @@ export function decodeUsage(body: Json): UsageResponseV2 {
 /** `POST /vaults/{id}/log` (spec 03 §10.3). The side data each kind needs is in §10.2. */
 export interface LogAppendRequest {
   entry: string;
+  /** An `add`'s sealed grant: at most {@link GRANT_SEALED_MAX_CHARS} characters ({@link grantWithinCap}). */
   grant?: string;
   wrappedVk?: string;
   metaBlob?: string;

@@ -55,6 +55,7 @@ internal object IphoneSharingRows {
     /** The title over the shared vaults offered to this account, and what a row of one offer carries before its vault's id. */
     private const val INCOMING = "vault.sharing.incoming"
     const val INCOMING_LINE = "line"
+    const val INCOMING_UNCOMPARED = "uncompared"
     const val INCOMING_ACCEPT = "accept"
     const val INCOMING_DECLINE = "decline"
 
@@ -63,6 +64,7 @@ internal object IphoneSharingRows {
     const val OWNER = "owner"
     const val NAME_ONCE_ACCEPTED = "nameOnceAccepted"
     const val LOG = "log"
+    const val LINK_AGAIN_DETAIL = "linkAgainDetail"
     const val HISTORY_HINT = "historyHint"
     const val OUT_OF_SPACE = "outOfSpace"
     const val OUT_OF_SPACE_WHOSE = "outOfSpace.whose"
@@ -377,6 +379,8 @@ internal object IphoneSharingRows {
         // The prompt object's own number follows its asking: a renewed prompt of the same asking gets new ids.
         val at = "$INCOMING.${idPart(p.vaultId)}.${p.addSeq}.${actions.incomingNumber(p)}"
         rows += IphoneRow.Line("$at.$INCOMING_LINE", line(p.line), IphoneLineLook.PLAIN)
+        // A sender whose codes were not compared on this account: said under the line, before Accept.
+        if (!p.compared) rows += IphoneRow.Line("$at.$INCOMING_UNCOMPARED", IphoneText.ph(IphonePlaceholder.INCOMING_UNCOMPARED), IphoneLineLook.CAUTION)
         rows += form.press("$at.$INCOMING_ACCEPT", IphoneText.of(CopyKey.INCOMING_ACCEPT), null, IphonePressStyle.SECOND, free, false, emptyList()) { _, run ->
             actions.acceptIncomingVault(p) { run.done() }
         }
@@ -1026,12 +1030,13 @@ internal object IphoneSharingRows {
             rows += IphoneRow.Line(vaultRowId(v.vaultId, part), text, look)
         }
         v.owner?.let { add(OWNER, IphoneText.ph(IphonePlaceholder.VAULT_OWNER, personLine(it))) }
-        if (v.name == null && (v.log == VaultLogState.CONNECT_FIRST || v.log == VaultLogState.CONFIRM_FIRST)) {
+        if (v.name == null && (v.log == VaultLogState.CONNECT_FIRST || v.log == VaultLogState.CONFIRM_FIRST || v.log == VaultLogState.LINK_AGAIN)) {
             add(NAME_ONCE_ACCEPTED, IphoneText.ph(IphonePlaceholder.VAULT_NAME_NOT_KNOWN))
         }
         logStateLine(v)?.let {
             add(LOG, it, if (v.log == VaultLogState.FAILED || v.log == VaultLogState.KEY_REFUSED) IphoneLineLook.ERROR else IphoneLineLook.PLAIN)
         }
+        if (v.log == VaultLogState.LINK_AGAIN) add(LINK_AGAIN_DETAIL, IphoneText.Plain(IphoneApproved.LINK_AGAIN_DETAIL_NO_NAME))
         if (v.historyHint) add(HISTORY_HINT, IphoneText.of(CopyKey.VAULT_HISTORY_HINT))
         if (v.ownerOutOfSpace) {
             add(OUT_OF_SPACE, IphoneText.of(CopyKey.OWNER_OUT_OF_SPACE))
@@ -1057,10 +1062,14 @@ internal object IphoneSharingRows {
      * A history state's line: the row's own line where it carries more (the sender to connect with or to confirm, who
      * removed this account), else the state's sentence ([IphoneSentences.vaultLogState]).
      */
-    private fun logStateLine(v: SharedVaultRow): IphoneText? = when (v.log) {
+    internal fun logStateLine(v: SharedVaultRow): IphoneText? = when (v.log) {
         VaultLogState.VERIFIED -> null
         VaultLogState.CONNECT_FIRST -> v.connectFirstLine?.let { line(it) }
         VaultLogState.CONFIRM_FIRST -> IphoneText.approved(IphoneApproved.INCOMING_CONFIRM_FIRST, label(v.sharedBy?.serverName.orEmpty()))
+        // Never named: a name beside keys andvari can no longer confirm is no one's word (INCOMING_LINK_AGAIN stays unused).
+        VaultLogState.LINK_AGAIN -> IphoneSentences.vaultLogState(v.log)
+        // A sender this build can't check yet: never named, no confirm press.
+        VaultLogState.NEEDS_NEWER -> IphoneSentences.vaultLogState(v.log)
         VaultLogState.FROZEN -> IphoneText.Plain(IphoneApproved.VAULT_HISTORY_FORKED)
         VaultLogState.KEY_MISSING -> IphoneText.Plain(IphoneApproved.VAULT_KEY_MISSING)
         VaultLogState.REMOVED -> IphoneText.ph(if (v.removedByOwner) IphonePlaceholder.VAULT_REMOVED_BY_OWNER else IphonePlaceholder.VAULT_REMOVED_UNVERIFIED)

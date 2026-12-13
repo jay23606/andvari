@@ -138,7 +138,7 @@ describe.skipIf(skip !== null)("journey 13: a policy that forbids the offline co
       spy.mockRestore();
     }
     expect(pushes, "tried once").toEqual(["push"]);
-    expect(kept).toEqual({ server: serverNameOf(browser.pins, browser.origin), unsent: 0, unsure: 0 });
+    expect(kept).toEqual({ server: serverNameOf(browser.pins, browser.origin), unsent: 0, unsure: 0, held: 0, parked: 0 });
     expect(await copyExists(userId), "the copy is gone").toBe(false);
     expect(await namesAtTheServer(EMAIL, PW), "the change arrived").toEqual(["Written while away"]);
     const notice = takePolicyWipeNotice();
@@ -169,7 +169,7 @@ describe.skipIf(skip !== null)("journey 13: a policy that forbids the offline co
       spy.mockRestore();
     }
     expect(pushes, "tried once, no second try").toEqual(["push"]);
-    expect(kept).toEqual({ server: serverNameOf(browser.pins, browser.origin), unsent: 0, unsure: 1 });
+    expect(kept).toEqual({ server: serverNameOf(browser.pins, browser.origin), unsent: 0, unsure: 1, held: 0, parked: 0 });
     expect(await copyExists(userId), "the copy is gone").toBe(false);
     expect(await namesAtTheServer(EMAIL, PW), "here it never arrived: the notice did not say it had").toEqual([]);
     const notice = takePolicyWipeNotice();
@@ -203,7 +203,7 @@ describe.skipIf(skip !== null)("journey 13: a policy that forbids the offline co
       spy.mockRestore();
     }
     expect(pushes, "one push, and the server answered it (too late)").toEqual([200]);
-    expect(kept).toEqual({ server: serverNameOf(browser.pins, browser.origin), unsent: 0, unsure: 1 });
+    expect(kept).toEqual({ server: serverNameOf(browser.pins, browser.origin), unsent: 0, unsure: 1, held: 0, parked: 0 });
     expect(await copyExists(userId), "the copy is gone").toBe(false);
     expect(await namesAtTheServer(EMAIL, PW), "the server holds the change").toEqual(["Written while away"]);
     const notice = takePolicyWipeNotice();

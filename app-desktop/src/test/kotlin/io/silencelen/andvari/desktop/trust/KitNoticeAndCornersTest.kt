@@ -458,7 +458,7 @@ class KitNoticeAndCornersTest {
         assertNull(kitWipedWayOut(real.snapshot))
         // Drawn in the window right under the notice, apart from it (the notice keeps only its dismiss).
         val column = body("TrustApp.kt", "fun TrustApp(").substringAfter("Column(Modifier.fillMaxSize()) {")
-        assertTrue(column.indexOf("KitWipedWayOut(model, s)") == column.indexOf("KitWipedBar(model, s)") + "KitWipedBar(model, s)\n            ".length)
+        assertTrue(column.indexOf("KitWipedWayOut(model, s)") == column.indexOf("KitWipedBar(model, s)") + "KitWipedBar(model, s)\n                ".length)
         val bar = body("TrustApp.kt", "private fun KitWipedBar(")
         assertFalse(bar.contains("KeptAccountRefusal") || bar.contains("SignOut"))
         assertTrue(body("TrustApp.kt", "private fun KitWipedWayOut(").contains("KeptAccountRefusal(model, s, way)"))

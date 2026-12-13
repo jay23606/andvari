@@ -4,6 +4,8 @@
 // Where the two texts leave something open this module throws, so no vector row can rest on it.
 
 import { isUuid, isB64_32, isHex64, isHex64n, isMs, isInt, isName } from './grammar.mjs';
+import { unb64u } from './bytes.mjs';
+import { ekPasses } from './accountkem.mjs';
 
 class Undefined extends Error {}
 
@@ -17,7 +19,17 @@ const sortKeys = (map) => Object.fromEntries(Object.keys(map).sort().map((k) => 
 
 const CONTACT_KEYS = ['userId', 'identityPub', 'label', 'method', 'verifiedAt', 'compared', 'madeOn'];
 const contactOk = (key, c) => hasAll(c, CONTACT_KEYS) && isUuid(key) && c.userId === key && isB64_32(c.identityPub) && isName(c.label)
-  && c.method === 'link' && isMs(c.verifiedAt) && typeof c.compared === 'boolean' && isUuid(c.madeOn);
+  && c.method === 'link' && isMs(c.verifiedAt) && typeof c.compared === 'boolean' && isUuid(c.madeOn)
+  && (!Object.hasOwn(c, 'kemKey') || kemKeyOk(c.kemKey)) && (!Object.hasOwn(c, 'pqSig') || pqSigOk(c.pqSig));
+// spec 02 §9: a contact's kemKey is absent (pinned before keys were bound) or the canonical unpadded base64url of
+// the full 1,184-byte ML-KEM-768 key that passes FIPS 203's input check; its pqSig is absent or in spec 01 §5.1's
+// `pqsig` grammar ("none" today; a filled place is kept as found). Anything else drops the record.
+function kemKeyOk(text) {
+  const ek = unb64u(text);
+  return ek !== null && ek.length === 1184 && ekPasses(ek);
+}
+const pqSigOk = (text) => typeof text === 'string' && text.length >= 1 && text.length <= 200
+  && [...text].every((ch) => ch.charCodeAt(0) >= 0x20 && ch.charCodeAt(0) <= 0x7e && ch !== '"' && ch !== '\\');
 const vaultOk = (key, r) => isUuid(key) && hasAll(r, ['genesisHash', 'seq', 'hash']) && isHex64(r.genesisHash) && isInt(r.seq) && isHex64(r.hash);
 const acceptedOk = (key, r) => isUuid(key) && hasAll(r, ['owner', 'addSeq', 'at', 'decision']) && isUuid(r.owner) && isInt(r.addSeq) && isMs(r.at)
   && (r.decision === 'accept' || r.decision === 'decline');
@@ -81,6 +93,16 @@ function mergeContact(a, b, out) {
   if (a.identityPub !== b.identityPub) {
     // Never merged silently: the record with the key this device already uses stays, and the other
     // goes to the key-change prompt.
+    out.keyChange.push({ userId: b.userId, identityPub: b.identityPub });
+    return a;
+  }
+  // A record that holds an ML-KEM key beats one for the same identity key that holds none, in either order, and
+  // keeps its own `compared` (spec 02 §9): never a downgrade, never a key change.
+  const keyed = (r) => Object.hasOwn(r, 'kemKey');
+  if (keyed(a) && !keyed(b)) return a;
+  if (keyed(b) && !keyed(a)) return b;
+  // Two records whose kemKey or pqSig differ are two keys: never merged silently, as for the identity key.
+  if (a.kemKey !== b.kemKey || a.pqSig !== b.pqSig) {
     out.keyChange.push({ userId: b.userId, identityPub: b.identityPub });
     return a;
   }

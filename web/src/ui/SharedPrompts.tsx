@@ -13,6 +13,7 @@ import {
   SHARE_ACCEPT_WAITS,
   SHARE_ASK,
   SHARE_ASK_WAITING,
+  SHARE_ASK_UNCOMPARED,
   SHARE_ASK_WAITING_ONE,
   SHARE_CONNECT_FIRST,
   SHARE_CONNECT_FIRST_UNNAMED,
@@ -80,7 +81,9 @@ export function SharedPrompts({ shared, onChanged }: { shared: SharedLogSession 
   };
 
   const oneTapDue = shared.contacts.oneTapListDue();
-  const listed = oneTapDue && !oneTapLater ? shared.contacts.list().filter((c) => c.current === null) : [];
+  // Only a contact one tap can make current: never one to link again (no ML-KEM key, or another than the one marked
+  // here) nor one that needs a newer andvari, as the apps' list.
+  const listed = oneTapDue && !oneTapLater ? shared.contacts.list().filter((c) => c.current === null && c.use !== "link_again" && c.use !== "needs_newer") : [];
   const prompts = shared.contacts.prompts();
   const asks = shared.pendingAsks();
   // §3.6: one line per such vault, naming the sender as the server reports it (the vault's name is not shown).
@@ -121,7 +124,15 @@ export function SharedPrompts({ shared, onChanged }: { shared: SharedLogSession 
       ))}
       {asks.map((a) => (
         <div key={a.vaultId} className="msg info" style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <span style={{ flex: 1 }}>{askText(a)}{a.waiting > 0 && <> {a.waiting === 1 ? fill(SHARE_ASK_WAITING_ONE, a.vaultName) : fill(SHARE_ASK_WAITING, String(a.waiting), a.vaultName)}</>}</span>
+          <span style={{ flex: 1 }}>
+            {askText(a)}
+            {a.waiting > 0 && <> {a.waiting === 1 ? fill(SHARE_ASK_WAITING_ONE, a.vaultName) : fill(SHARE_ASK_WAITING, String(a.waiting), a.vaultName)}</>}
+            {a.uncompared === true && (
+              <span data-uncompared="true" style={{ display: "block", marginTop: 4 }}>
+                {SHARE_ASK_UNCOMPARED}
+              </span>
+            )}
+          </span>
           <button type="button" className="ghost" disabled={busy} onClick={() => void answer(a, true)}>{SHARE_ACCEPT}</button>
           <button type="button" className="link" disabled={busy} onClick={() => void answer(a, false)}>{SHARE_DECLINE}</button>
         </div>

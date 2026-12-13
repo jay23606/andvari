@@ -134,9 +134,9 @@ internal class EngineContacts(private val app: EngineAppApi) : ContactsApi {
         // The account's record names the device that made it by id only; the account's device list names it.
         val madeOn = app.devicesFlow.nameOf(r.madeOn)
         if (before != null && before.label == e.labelText && before.connectedAtMs == r.verifiedAt && before.compared == r.compared &&
-            before.currentHere == current && before.codesReady == ready && before.canCompare == canCompare && before.madeOn == madeOn
+            before.currentHere == current && before.codesReady == ready && before.canCompare == canCompare && before.madeOn == madeOn && before.use == e.use
         ) return before
-        return ContactRow(r.userId, e.labelText, r.verifiedAt, r.compared, current, madeOn, ready, canCompare).also { rows[r.userId] = it }
+        return ContactRow(r.userId, e.labelText, r.verifiedAt, r.compared, current, madeOn, ready, canCompare, e.use).also { rows[r.userId] = it }
     }
 
     /** [userId]'s contact row as the contacts screen shows it (the same object while nothing in it changed); null when there is none. */
@@ -310,6 +310,13 @@ internal class EngineContacts(private val app: EngineAppApi) : ContactsApi {
         val v = vault() ?: return PlainResult.STALE
         if (app.snapshot.account?.prompts?.none { it === prompt } != false) return PlainResult.STALE
         return openCompareFor(v, prompt.userId)
+    }
+
+    override suspend fun openCompareForIncoming(prompt: AccountPrompt.IncomingVault): PlainResult {
+        val v = vault() ?: return PlainResult.STALE
+        val sender = app.vaultsFlow.incomingSender(prompt) ?: return PlainResult.STALE
+        if (recordOf(v, sender) == null) return PlainResult.STALE
+        return openCompareFor(v, sender)
     }
 
     private suspend fun openCompareFor(v: EngineVault, userId: String): PlainResult {

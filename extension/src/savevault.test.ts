@@ -89,7 +89,7 @@ test("each row's second line is its approved line, and the personal row is writt
     assert.deepEqual(rowLines({ vaultId: "v", personal: false, name: "Team", reason: reason as never }), { first: "Team", second: line });
     assert.deepEqual(rowLines({ vaultId: "v", personal: false, name: null, reason: reason as never }), { first: T.VAULT_ROW_NAME_UNKNOWN, second: line });
   }
-  assert.deepEqual(rowLines({ vaultId: "p", personal: true, name: "My stuff", reason: "owner" }), { first: T.VAULT_ROW_PERSONAL, second: null });
+  assert.deepEqual(rowLines({ vaultId: "p", personal: true, name: "My stuff", reason: "owner" }), { first: T.VAULT_ROW_PERSONAL, second: "Yours" });
 });
 
 test("a shared vault NAMED Personal never reads as the personal one", () => {
@@ -120,4 +120,17 @@ test("a writable shared vault's banner offers Save, naming the vault as a shared
   assert.equal(c.parts.map((p) => p.text).join(""), String(T.SAVE_LOGIN_OFFER_IN_SHARED).replace("{0}", "shop.example").replace("{1}", "Team"));
   assert.equal(c.primary, T.SAVE);
   assert.equal(c.action, "save");
+});
+
+test("rows whose names read alike keep their numbers when the list comes in another order", () => {
+  // No made time, so the rows are told apart by place: ordered by vault id, never by the order the rows arrived in.
+  const a = { vaultId: "vault-a", personal: false, name: "Family", reason: "writer" as const };
+  const b = { vaultId: "vault-b", personal: false, name: "Family\u200b", reason: "writer" as const };
+  const c = { vaultId: "vault-c", personal: false, name: "Ｆamily", reason: "writer" as const };
+  const nth = (place: number) => String(T.VAULT_ROW_SAME_NAME_NTH).replace("{0}", T.VAULT_ROW_WRITER).replace("{1}", String(place)).replace("{2}", "3");
+  for (const order of [[a, b, c], [c, b, a], [b, c, a], [c, a, b]]) {
+    assert.equal(rowLines(a, order).second, nth(1));
+    assert.equal(rowLines(b, order).second, nth(2));
+    assert.equal(rowLines(c, order).second, nth(3));
+  }
 });

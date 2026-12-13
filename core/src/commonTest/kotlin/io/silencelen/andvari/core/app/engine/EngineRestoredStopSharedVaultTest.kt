@@ -242,12 +242,15 @@ class EngineRestoredStopSharedVaultTest {
         assertEquals(AppPhase.UNLOCKED, a.snapshot.phase)
     }
 
-    private fun EngineAppApi.me(): Pair<String, String> = keeper.established!!.let { it.userId to Bytes.toB64(it.account.identity.publicKey) }
+    private fun EngineAppApi.me(): Triple<String, String, String> = keeper.established!!.let {
+        Triple(it.userId, Bytes.toB64(it.account.identity.publicKey), Bytes.toB64(it.account.kemPublicKeyCopy()))
+    }
 
-    private suspend fun knows(a: EngineAppApi, server: Server, userId: String, key: String, label: String): ContactRow {
+    private suspend fun knows(a: EngineAppApi, server: Server, userId: String, key: String, ek: String, label: String): ContactRow {
         a.vault!!.store.update { doc ->
             doc.copy(contacts = doc.contacts + (userId to ContactRecord(userId, key, TrustGrammar.encodeName(label)!!, verifiedAt = server.instance.now, compared = true,
-                madeOn = "44444444-4444-4444-8444-444444444444")))
+                madeOn = "44444444-4444-4444-8444-444444444444",
+                kemKey = ek, pqSig = ContactRecord.PQ_SIG_NONE)))
         }
         assertEquals(PlainResult.DONE, a.contacts.openContacts())
         assertEquals(PlainResult.DONE, a.contacts.confirmOnThisDevice(a.snapshot.account!!.contacts!!.contacts.single { it.userId == userId }))
@@ -285,10 +288,10 @@ class EngineRestoredStopSharedVaultTest {
         alice.lock()
         assertEquals(VaultUnlockResult.DONE, alice.unlock(alice.snapshot.locked!!, strong))
         assertTrue(alice.vault!!.keptAtRest, "the copy is a file")
-        val (aliceId, aliceKey) = alice.me()
-        val (bobId, bobKey) = bob.me()
-        val aliceRow = knows(bob, server, aliceId, aliceKey, "Alice")
-        val bobRow = knows(alice, server, bobId, bobKey, "Bob")
+        val (aliceId, aliceKey, aliceEk) = alice.me()
+        val (bobId, bobKey, bobEk) = bob.me()
+        val aliceRow = knows(bob, server, aliceId, aliceKey, aliceEk, "Alice")
+        val bobRow = knows(alice, server, bobId, bobKey, bobEk, "Bob")
         suspend fun share(name: String): String {
             assertEquals(VaultActionResult.DONE, bob.vaults.createVault(name))
             val vaultId = assertNotNull(bob.named(name)).vaultId

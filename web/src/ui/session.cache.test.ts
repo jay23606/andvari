@@ -20,9 +20,9 @@ import {
  * S5 unit suite (design 2026-07-13-web-offline-cache §E.3/§E.4/§B.5) as amended by the
  * endpoint-agnostic pivot (design 2026-07-15 §5.4.1 — origin.ts deleted): the settings-surface
  * seams in session.ts —
- *  - the CONSENT-KEYED webCacheEnabled(userId) gate: `idbUsable && !orgCacheOff && !deviceOptOut
- *    && deviceOptIn(userId)` — default OFF on every origin, per-(device, user) opt-in only;
- *  - setOfflineCopyEnabled (§E.3.2 toggle): OFF wipes immediately + pins the opt-out marker
+ *  - the CONSENT-KEYED webCacheEnabled(userId) gate: `idbUsable && !orgCacheOff && deviceOptIn(userId)
+ *    && ownChoice(userId) != no && (ownChoice(userId) == yes || !oldBrowserWideNo)` — default OFF on every origin, per-(device, user) answers only;
+ *  - setOfflineCopyEnabled (§E.3.2 toggle): OFF writes the account's own no and wipes immediately
  *    (the gate blocks re-creation); ON pins the opt-in UNCONDITIONALLY (no origin guard) +
  *    requests persist();
  *  - migrateCacheConsentOnce (§5.4.1 continuity): the one-time boot migration adopting a
@@ -67,6 +67,7 @@ const mut = (id: string): Mutation => ({ mutationId: id, op: "put", itemId: `ite
 const UID = "user-s5";
 const OPT_IN = `andvari.cacheOptIn.${UID}`;
 const OPT_OUT = "andvari.cacheOptOut";
+const CHOICE = `andvari.cacheChoice.${UID}`; // this user's own answer, "yes" or "no"
 const ORG_OFF = "andvari.orgCacheOff";
 const MIGRATED = "andvari.cacheConsentMigrated"; // PREFIX — the live flag is per-user: `${MIGRATED}.${userId}`
 const migratedKey = (uid: string): string => `${MIGRATED}.${uid}`;
@@ -130,7 +131,7 @@ describe("webCacheEnabled — the consent-keyed §F.1 gate (§5.4.1: org bit > o
 });
 
 describe("setOfflineCopyEnabled — the §E.3.2 per-device toggle (consent-keyed, origin-free)", () => {
-  it("OFF wipes the cache DB immediately, pins the opt-out, drops this user's opt-in, and the gate blocks re-creation", async () => {
+  it("OFF wipes the cache DB immediately, writes this user's own no, drops this user's opt-in, and the gate blocks re-creation", async () => {
     localStorage.setItem(OPT_IN, "1"); // an opted-in device with a standing cache
     await seedCache();
     expect(await dbExists(UID)).toBe(true);
@@ -138,19 +139,20 @@ describe("setOfflineCopyEnabled — the §E.3.2 per-device toggle (consent-keyed
     await setOfflineCopyEnabled(UID, false);
 
     expect(await dbExists(UID)).toBe(false); // wiped — envelopes, queue, accountKeys, everything
-    expect(localStorage.getItem(OPT_OUT)).not.toBeNull(); // pinned for the gate
+    expect(localStorage.getItem(CHOICE)).toBe("no"); // this user's own no, for the gate
     expect(localStorage.getItem(OPT_IN)).toBeNull(); // no stale opt-in survives the round-trip
     expect(webCacheEnabled(UID)).toBe(false); // the next unlock's gated factory returns NullCache
   });
 
-  it("ON pins the opt-in UNCONDITIONALLY (the old !isPrivateOrigin guard is gone), clears the opt-out, requests persist()", async () => {
+  it("ON pins the opt-in UNCONDITIONALLY (the old !isPrivateOrigin guard is gone), writes this user's own yes and leaves the older browser-wide no, requests persist()", async () => {
     localStorage.setItem(OPT_OUT, "1");
     const persist = vi.fn(async () => true);
     vi.stubGlobal("navigator", { storage: { persist } });
 
     await setOfflineCopyEnabled(UID, true);
 
-    expect(localStorage.getItem(OPT_OUT)).toBeNull();
+    expect(localStorage.getItem(CHOICE)).toBe("yes"); // this user's own yes
+    expect(localStorage.getItem(OPT_OUT)).not.toBeNull(); // the older no stays for accounts with no copy
     expect(localStorage.getItem(OPT_IN)).not.toBeNull(); // written on EVERY origin — §5.4.1
     expect(webCacheEnabled(UID)).toBe(true);
     expect(persist).toHaveBeenCalledTimes(1); // an explicit gesture — always re-requests
@@ -237,9 +239,9 @@ describe("shouldOfferCacheNudge / declineCacheNudge — the B2-11 one-time origi
     expect(shouldOfferCacheNudge(UID)).toBe(false);
   });
 
-  it("never fires on a device that declined (opt-out marker) — asked once, answered once", () => {
-    declineCacheNudge();
-    expect(localStorage.getItem(OPT_OUT)).not.toBeNull();
+  it("never fires for a user who declined (that user's own no) — asked once, answered once", () => {
+    declineCacheNudge(UID);
+    expect(localStorage.getItem(CHOICE)).toBe("no");
     expect(shouldOfferCacheNudge(UID)).toBe(false);
     expect(webCacheEnabled(UID)).toBe(false); // and the gate stays closed
   });
@@ -251,8 +253,8 @@ describe("shouldOfferCacheNudge / declineCacheNudge — the B2-11 one-time origi
   });
 
   it("accept ⇒ gate ON; the settings toggle remains the way back after a decline", async () => {
-    declineCacheNudge();
-    await setOfflineCopyEnabled(UID, true); // toggle ON clears the opt-out (§E.3.2)
+    declineCacheNudge(UID);
+    await setOfflineCopyEnabled(UID, true); // toggle ON writes this user's yes over the no (§E.3.2)
     expect(webCacheEnabled(UID)).toBe(true);
     expect(shouldOfferCacheNudge(UID)).toBe(false);
   });

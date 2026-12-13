@@ -33,7 +33,7 @@ class ForgetServerTest {
         val oldErr = System.err
         System.setErr(PrintStream(err, true))
         val code = try {
-            Cli.runWith(listOf("--home", home.path, "--origin", s.origin) + args, PrintStream(buf), { if (it == "ANDVARI_PASSWORD") Steps.PASSWORD else null },
+            Cli.runWith(listOf("--home", home.path, "--origin", s.origin) + args, PrintStream(buf), CliRun.withKeyPlace { if (it == "ANDVARI_PASSWORD") Steps.PASSWORD else null },
                 { if (lines.hasNext()) lines.next() else null }, s::now, dial?.let { d -> { Redirect.client(s.origin, d) } })
         } finally {
             System.setErr(oldErr)
@@ -69,7 +69,7 @@ class ForgetServerTest {
 
             // Another server's and another account's records, and a look-alike origin's (the same address with one more digit).
             val state = CliHome(me).deviceState()
-            val secure = CliHome(me).secureState()
+            val secure = CliRun.home(me).secureState()
             val other = "https://other.example"
             val lookAlike = s.origin + "9"
             val otherUser = "44444444-4444-4444-8444-444444444444"

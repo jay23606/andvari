@@ -600,7 +600,7 @@ object MailTemplates {
         "signup_code", "signup_existing", "new_device", "password_changed", "two_step_off", "two_step_on", "two_step_replaced",
         "recovery_changed", "device_removed", "operator_escrow_read", "recovery_request_code", "recovery_request_open",
         "recovery_request_cancelled", "recovery_request_private", "recovery_applied", "account_disabled",
-        "account_enabled", "account_deleted", "account_deleted_by_operator", "require_link_cleared",
+        "account_enabled", "account_deleted", "account_deleted_by_operator", "require_link_cleared", "operator_handover",
     )
 
     /** Which help page each template links to (spec 03 §14.5); templates absent here carry no link. */
@@ -608,7 +608,7 @@ object MailTemplates {
         "new_device" to "compromised", "device_removed" to "compromised", "password_changed" to "compromised",
         "two_step_off" to "compromised", "two_step_on" to "compromised", "two_step_replaced" to "compromised",
         "recovery_changed" to "compromised", "operator_escrow_read" to "compromised",
-        "recovery_request_open" to "compromised", "require_link_cleared" to "compromised",
+        "recovery_request_open" to "compromised", "require_link_cleared" to "compromised", "operator_handover" to "compromised",
         "signup_existing" to "lost-password", "recovery_request_private" to "lost-password",
         "recovery_applied" to "recovery-kit",
         "account_deleted" to "delete-account", "account_deleted_by_operator" to "delete-account",
@@ -768,7 +768,7 @@ object MailTemplates {
         val reach = oneLine(contact).ifEmpty { Mail.NO_CONTACT }
         val id = ctx.accountId?.let(::oneLine)?.ifEmpty { "unknown" }
         val time = oneLine(Mail.utc(ctx.at))
-        val s = slotsOf(template, v, "$name ($site)", address, reach, time)
+        val s = slotsOf(template, v, "$name ($site)", site, address, reach, time)
         // The sign-up code mail goes out before any account exists: it never carries an ID.
         val facts = s.facts + if (template != "signup_code" && carriesAccountId(template, v) && id != null) listOf(Fact("Your account ID", id, FactKind.ID)) else emptyList()
         val help = HELP_PAGE[template]?.let { "$HELP/$it/" }
@@ -809,12 +809,12 @@ object MailTemplates {
 
     /**
      * The slots of [template], in the approved design's order, with today's sentences and labels word for word. [v] are
-     * the template's values, [inst] is "name (origin)", [to] the recipient, [contact] the instance's contact and [time]
-     * the time of the event, every one of them already one line ([oneLine]). A value of [all] of which nothing is left is
-     * read as missing, so its row shows the template's own words for a missing value; a device row given an empty value
-     * says "unknown".
+     * the template's values, [inst] is "name (origin)", [site] the origin alone, [to] the recipient, [contact] the
+     * instance's contact and [time] the time of the event, every one of them already one line ([oneLine]). A value of
+     * [all] of which nothing is left is read as missing, so its row shows the template's own words for a missing value; a
+     * device row given an empty value says "unknown".
      */
-    private fun slotsOf(template: String, all: Map<String, String>, inst: String, to: String, contact: String, time: String): Slots {
+    private fun slotsOf(template: String, all: Map<String, String>, inst: String, site: String, to: String, contact: String, time: String): Slots {
         val v = all.filterValues { it.isNotEmpty() }
         val at = Fact("Time", time, FactKind.TIME)
         val device = if ("device" in all) listOf(Fact("Device", v["device"] ?: "unknown")) else emptyList()
@@ -915,6 +915,17 @@ object MailTemplates {
                 "New-device protection was turned off",
                 listOf("You recovered your account on $inst, so andvari turned off 'New devices must be linked'. Turn it on again in Settings if you want it."),
                 facts = listOf(at),
+            )
+            "operator_handover" -> Slots(
+                "Your andvari account is now a server's operator account",
+                listOf(
+                    "Your account on $inst is now the server's operator account. It was accepted with your account's own signature.",
+                    "The operator account can only be used in the andvari desktop app or in andvari-cli. Your phones, the web vault and the browser extension no longer work with it.",
+                ),
+                facts = listOf(Fact("Server", site), at),
+                todo = listOf(
+                    "If you didn't accept this, open the andvari desktop app on a computer you trust → Settings → Your devices, and change your master password. If no device is left, use your recovery kit. Either way, your account stays the server's operator account.",
+                ),
             )
             else -> error("unreachable")
         }

@@ -35,6 +35,23 @@ class CliRun(val code: Int, val out: String, val err: String, private val record
         private val errLock = Any()
 
         /**
+         * The folder of the key that seals the secure store for every run of the tests in this JVM that names none of its
+         * own ([MachineKey.ENV]), never the key folder of the user who runs the tests: the one the test task names in the
+         * environment (so a tool this JVM starts as a process of its own, which inherits it, is the same machine), else a
+         * temporary folder. One per JVM, so every such run is on the same machine.
+         */
+        val KEY_PLACE: File by lazy {
+            System.getenv(MachineKey.ENV)?.takeIf { it.isNotBlank() }?.let(::File)
+                ?: File(java.nio.file.Files.createTempDirectory("andvari-cli-keys").toFile(), "machine")
+        }
+
+        /** [env], with [KEY_PLACE] as the key folder when [env] names none. */
+        fun withKeyPlace(env: (String) -> String?): (String) -> String? = { k -> env(k) ?: if (k == MachineKey.ENV) KEY_PLACE.path else null }
+
+        /** The home [dir] as a test reads it directly, on the same machine as the runs ([KEY_PLACE]). */
+        fun home(dir: File): CliHome = CliHome(dir, withKeyPlace { null })
+
+        /**
          * Runs the tool on the device [home] against [s] (its test clock); [origin] is passed as `--origin` unless null. The
          * master password comes from the environment, [stdin] answers line by line, and standard error is captured
          * unless [captureErr] is false (one run at a time captures it, so runs that wait on each other pass false; [out]
@@ -52,11 +69,11 @@ class CliRun(val code: Int, val out: String, val err: String, private val record
             val err = ByteArrayOutputStream()
             val mark = s.record.mark()
             val record = { s.record.text(since = mark) }
-            if (!captureErr) return CliRun(Cli.runWith(global + args, PrintStream(out, true), env, stdin, clock, http, view), out.toString(), "", record)
+            if (!captureErr) return CliRun(Cli.runWith(global + args, PrintStream(out, true), withKeyPlace(env), stdin, clock, http, view), out.toString(), "", record)
             val code = synchronized(errLock) {
                 val old = System.err
                 System.setErr(PrintStream(err, true))
-                try { Cli.runWith(global + args, PrintStream(out, true), env, stdin, clock, http, view) } finally { System.setErr(old) }
+                try { Cli.runWith(global + args, PrintStream(out, true), withKeyPlace(env), stdin, clock, http, view) } finally { System.setErr(old) }
             }
             return CliRun(code, out.toString(), err.toString(), record)
         }

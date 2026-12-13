@@ -497,8 +497,8 @@ class IphoneVaultNoticeEveryPageTest {
                 "vault.import.cancel", "vault.lock",
             ),
             "export" to listOf(
-                "vault.export.title", "vault.export.vault.<vault>", "vault.export.count", "vault.export.save", "vault.export.cancel",
-                "vault.lock",
+                "vault.export.title", "vault.export.vault.<vault>", "vault.export.count", "vault.export.plain", "vault.export.plain.ack",
+                "vault.export.save", "vault.export.cancel", "vault.lock",
             ),
         )
         val LIST_PAGE_IDS = listOf(

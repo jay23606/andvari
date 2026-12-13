@@ -134,6 +134,9 @@ class Janitor(private val s: Services) {
                 purgeMs, purgeMs - DeviceLinks.STATE_TTL_MS,
             )
         }
+        // A key row whose link is gone: pruned just above, or deleted by a server of the version before, which does not
+        // know the key table. Never served (the view joins on a live link), and removed here in the same pass.
+        step("device link keys") { prune(DeviceLinks.KEM_TABLE, "linkId NOT IN (SELECT linkId FROM device_links)") }
         step("recovery requests") {
             prune(
                 "recovery_requests",
@@ -151,12 +154,15 @@ class Janitor(private val s: Services) {
                     s.attachments.tracking(c, itemId, now) {
                         c.exec("DELETE FROM item_versions WHERE itemId=?", itemId)
                         c.exec("DELETE FROM item_version_files WHERE itemId=?", itemId)
+                        c.exec("DELETE FROM item_version_sizes WHERE itemId=?", itemId)
                         c.exec("DELETE FROM items WHERE itemId=?", itemId)
                     }
                 }
                 gone.size.toLong()
             }
         }
+        // A "Delete forever" mark is not pruned with the changes: the fence guards only a pull, so a push from behind it, or
+        // a grant that comes back, would put the item back once its mark was gone. The mark goes with its vault's purge.
         step("changes fence") { pruneChanges(purgeMs) }
         step("sessions") { prune("sessions", "(revokedAt IS NOT NULL AND revokedAt<?1) OR refreshExpiresAt<?1", purgeMs - SESSION_RETENTION_MS) }
         // A chain row whose session is gone: pruned above, or deleted by a server of the version before, which does not

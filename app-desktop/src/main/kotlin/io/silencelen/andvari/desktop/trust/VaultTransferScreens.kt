@@ -1,6 +1,10 @@
 package io.silencelen.andvari.desktop.trust
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -144,9 +148,12 @@ internal fun ImportView(c: VaultContent, state: ContentState, v: CsvImportView) 
     PageHeader(UiText.ph(Placeholder.IMPORT_CSV), enabled = !v.busy) { c.closeImport() }
     Text(v.source, style = MaterialTheme.typography.bodyMedium)
     v.note?.let { Say(UiText.Plain(it), color = MaterialTheme.colorScheme.error) }
+    // Each vault is one radio, its row: the button is drawn inside it, so its name is read with it as one stop.
     v.vaultChoices.forEach { choice ->
-        Row(Modifier.fillMaxWidth().clickable(enabled = !v.busy) { scope.launch { c.setImportVault(choice.vaultId) } }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(selected = v.vaultId == choice.vaultId, onClick = { scope.launch { c.setImportVault(choice.vaultId) } }, enabled = !v.busy)
+        val selected = v.vaultId == choice.vaultId
+        val (source, mark) = focusMark(choice.name, MaterialTheme.shapes.small)
+        Row(Modifier.fillMaxWidth().then(mark).selectable(selected, source, LocalIndication.current, enabled = !v.busy, role = Role.RadioButton) { scope.launch { c.setImportVault(choice.vaultId) } }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            RadioButton(selected = selected, onClick = null, enabled = !v.busy, modifier = Modifier.minimumInteractiveComponentSize())
             Text(choice.name)
         }
     }
@@ -229,7 +236,8 @@ internal fun ExportPanel(model: TrustModel, c: VaultContent, v: ExportView) {
             try {
                 // Made on the content's own thread, as every content call is; a backup's heavy work (key derivation,
                 // encryption, its own check) already runs on the content's Default dispatcher.
-                val file = if (v.kind == ExportKind.CSV) c.csvFile(ack) else c.backupFileChars(pass, again)
+                // The screen's own plain-text tick replaces this constant when the desktop screen gets its warning.
+                val file = if (v.kind == ExportKind.CSV) c.csvFile(ack, plaintextAcknowledged = true) else c.backupFileChars(pass, again)
                 // Nothing to write: the screen says why.
                 file ?: return@launch
                 // Written once, read back and compared, removed if it differs, and its bytes zeroed: off the UI thread,
@@ -258,10 +266,17 @@ internal fun ExportPanel(model: TrustModel, c: VaultContent, v: ExportView) {
     ReplaceFileDialog(overwrite)
     PageHeader(UiText.ph(if (v.kind == ExportKind.CSV) Placeholder.EXPORT_CSV else Placeholder.EXPORT_BACKUP), enabled = !v.busy && !writing) { c.closeExport() }
     v.offlineNote?.let { Say(UiText.Plain(it)) }
+    // Each vault is one tick, its row: the box is drawn inside it, so its name is read with it as one stop.
     v.vaults.forEach { vault ->
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = vault.included, onCheckedChange = { c.setExportVault(vault.vaultId, it) }, enabled = !vault.personal && !v.busy)
-            Text(vault.name + " (" + vault.itemCount + ")")
+        val words = vault.name + " (" + vault.itemCount + ")"
+        val enabled = !vault.personal && !v.busy
+        val (source, mark) = focusMark(words, MaterialTheme.shapes.small)
+        Row(
+            Modifier.fillMaxWidth().then(mark).toggleable(vault.included, source, LocalIndication.current, enabled = enabled, role = Role.Checkbox) { c.setExportVault(vault.vaultId, it) },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Checkbox(checked = vault.included, onCheckedChange = null, enabled = enabled, modifier = Modifier.minimumInteractiveComponentSize())
+            Text(words)
         }
     }
     Say(exportCountWords(v.count))

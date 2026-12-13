@@ -3,7 +3,7 @@ package io.silencelen.andvari.app.trust
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -123,7 +123,8 @@ internal fun QuickUnlockOfferBody(onTurnOn: () -> Unit, onNotNow: () -> Unit) {
             style = MaterialTheme.typography.bodyMedium.copy(textAlign = TextAlign.Center),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Button(onClick = onTurnOn, modifier = Modifier.fillMaxWidth().height(48.dp)) { Say(UiText.ph(Placeholder.TURN_ON)) }
+        // At least 48 dp, and taller where the words need it: at the largest text a fixed height clipped them.
+        Button(onClick = onTurnOn, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Say(UiText.ph(Placeholder.TURN_ON)) }
         TextButton(onClick = onNotNow, modifier = Modifier.fillMaxWidth()) { Say(UiText.ph(Placeholder.NOT_NOW)) }
     }
 }

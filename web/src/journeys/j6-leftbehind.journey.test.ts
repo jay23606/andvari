@@ -30,7 +30,7 @@ import { writePersistedAutoLockSeconds } from "../ui/useAutoLock";
 import { THEME_STORAGE_KEY } from "../ui/useTheme";
 import { openFromCopy } from "../vault/onboardflow";
 import { deleteAccount } from "../vault/settingsflow";
-import { Browser } from "./browser";
+import { Browser, withJourneyRevokeWait } from "./browser";
 import { journeysUnavailable, TestInstance } from "./harness";
 import { HOOK } from "./wait";
 
@@ -180,9 +180,9 @@ async function signedIn(inst: TestInstance, name: string, offlineCopy: boolean) 
   const email = `${name}@example.org`;
   const signed = await p.browser.signUp(email, PASSWORD, name);
   const userId = signed.session.userId;
-  // The one-time question after the first unlock (B2-11): yes keeps the copy, no pins the browser's opt-out.
+  // The one-time question after the first unlock (B2-11): yes keeps the copy, no is the account's own answer.
   if (offlineCopy) await setOfflineCopyEnabled(userId, true);
-  else declineCacheNudge();
+  else declineCacheNudge(userId);
   const entered = await enterVault(p.browser.ctx, { opened: signed.opened, keys: signed.session.accountKeys, wrap: signed.wrap, email, pin: signed.pin, cardNotice: null, how: "registered" });
   await entered.store.sync();
   await entered.store.save(null, { type: "login", name: "Bank", login: { username: name, password: "s3cret" } });
@@ -233,10 +233,10 @@ const ACCOUNT = [
   "local:andvari.selfIdentityPub.<userId>",
   "local:andvari.theme",
 ];
-/** The offline copy's own settings: the account's opt-in, and the browser's once-asked request for lasting storage. */
-const COPY_ON = ["local:andvari.cacheOptIn.<userId>", "local:andvari.persistRequested"];
-/** No offline copy: the browser's opt-out. */
-const COPY_OFF = ["local:andvari.cacheOptOut"];
+/** The offline copy's own settings: the account's opt-in and its answer, and the browser's once-asked request for lasting storage. */
+const COPY_ON = ["local:andvari.cacheChoice.<userId>", "local:andvari.cacheOptIn.<userId>", "local:andvari.persistRequested"];
+/** No offline copy: the account's own answer. */
+const COPY_OFF = ["local:andvari.cacheChoice.<userId>"];
 /** The offline copy: one database for the account (the account keys it unlocks with, the vault, its grant, the item, the item's home,
  *  and the mark that the item's kept file list is the one a pull served). */
 const COPY = [
@@ -284,8 +284,9 @@ describe.skipIf(skip !== null)("journey 6: what the browser keeps after each end
   it("a lock without it ends the tab's pair at the server and drops it; the session record stays without a pair", async () => {
     const { p, who, entered, devices } = await signedIn(inst, "lockoff", false);
     expect(await dump(p, who, devices)).toEqual(sorted(ACCOUNT, COPY_OFF, SESSION, TAB_PAIR));
-    // App.lockPerTab: the pair is ended at the server and dropped; the revocation's record follows the server's answer.
-    const { revoked } = await lockTabTokens(p.browser.client, { flush: null, flushWaitMs: 0, revoke: true });
+    // App.lockPerTab: the pair is ended at the server and dropped; the revocation's record follows the server's answer
+    // (read with the journeys' wait for that answer, not the product's 5 s).
+    const { revoked } = await withJourneyRevokeWait(() => lockTabTokens(p.browser.client, { flush: null, flushWaitMs: 0, revoke: true }));
     if (revoked) recordLockRevoke(who.userId, "pending");
     clearTabTokens();
     entered.store.close();
@@ -300,8 +301,8 @@ describe.skipIf(skip !== null)("journey 6: what the browser keeps after each end
   it("a sign-out removes the session record, its pair and the offline copy, and nothing else", async () => {
     const { p, who, entered, devices } = await signedIn(inst, "signout", true);
     entered.store.close(); // the sign-out is offered on the unlock card: the vault is locked first
-    // App.signOut, kind "user".
-    expect(await revokeForSignOut(p.browser.client, null, lockRevokeUnconfirmed(who.userId))).toBe(true);
+    // App.signOut, kind "user" (read with the journeys' wait for the server's answer, not the product's 5 s).
+    expect(await withJourneyRevokeWait(() => revokeForSignOut(p.browser.client, null, lockRevokeUnconfirmed(who.userId)))).toBe(true);
     clearSession();
     p.browser.client.setTokens(null);
     await wipeVaultCache(who.userId);

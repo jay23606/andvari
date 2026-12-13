@@ -29,7 +29,7 @@ class EarlierOfferMarkTest {
             assertTrue(r.err.contains("[$EARLIER_ACCOUNT_KNOWN]: " + fill(EARLIER_ACCOUNT_REFUSED_NEW, s.origin, me)), r.err)
             val plan = w.run(a, "forget-earlier-account", "--email", me)
             assertEquals(2, plan.code, plan.out + plan.err)
-            val h = CliHome(a)
+            val h = CliRun.home(a)
             val goes = (h.deviceState().keys()!! + h.secureState().keys()!!).filter { k ->
                 (u in k.split('|') && !k.startsWith(Host.CLI_IDENTITY)) || k == "cli.session|${s.origin}|$me" || k == "ovh.dev|${s.origin}|$me" ||
                     k == "cli.email|${s.origin}" || k == "${Host.CLI_EARLIER}${s.origin}|$me" || k == "${Host.CLI_ADDRESS}${s.origin}|$me"

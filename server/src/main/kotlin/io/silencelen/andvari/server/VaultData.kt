@@ -61,6 +61,17 @@ object Items {
     const val ACCOUNT_STATE_SEALED_MAX = 4_194_304
     const val USAGE_SEALED_MAX = 512 * 1024
 
+    /**
+     * The marks "Delete forever" left that a pull serves ([pull]); its arguments are the user, the cursor, the user, the
+     * cursor and the cursor. Each branch finds a granted vault's marks by `idx_item_purges_vault_rev`.
+     */
+    const val PULL_MARKS_SQL =
+        """SELECT p.* FROM item_purges p JOIN grants g ON g.vaultId=p.vaultId WHERE g.userId=? AND g.revokedAt IS NULL AND p.rev>?
+                 AND NOT EXISTS (SELECT 1 FROM items i WHERE i.itemId=p.itemId)
+               UNION ALL
+               SELECT p.* FROM item_purges p JOIN grants g ON g.vaultId=p.vaultId WHERE g.userId=? AND g.revokedAt IS NULL AND g.rev>? AND p.rev<=?
+                 AND NOT EXISTS (SELECT 1 FROM items i WHERE i.itemId=p.itemId)"""
+
     fun item(rs: ResultSet) = SyncItem(
         itemId = rs.getString("itemId"), vaultId = rs.getString("vaultId"), rev = rs.getLong("rev"),
         createdAt = rs.getLong("createdAt"), updatedAt = rs.getLong("updatedAt"), deleted = rs.bool("deleted"),
@@ -71,6 +82,30 @@ object Items {
     fun byId(c: Connection, itemId: String): SyncItem? = c.queryOne("SELECT * FROM items WHERE itemId=?", itemId) { item(it) }
 
     /**
+     * The mark "Delete forever" left for [itemId] is kept (`item_purges`, spec 03 section 5.1): as long as its vault is
+     * not purged, a put of that id stores nothing. Read by id alone, in whichever vault the mark is.
+     */
+    fun purged(c: Connection, itemId: String): Boolean = c.queryOne("SELECT 1 FROM item_purges WHERE itemId=?", itemId) { 1 } != null
+
+    /**
+     * Keep the mark of [itemId], deleted forever at [rev] and [nowMs]. The caller has just removed the item's row and
+     * versions in the same transaction.
+     */
+    fun markPurged(c: Connection, itemId: String, vaultId: String, rev: Long, nowMs: Long) {
+        c.exec("INSERT OR REPLACE INTO item_purges(itemId,vaultId,rev,purgedAt) VALUES(?,?,?,?)", itemId, vaultId, rev, nowMs)
+    }
+
+    /** A mark as a pull serves it: a deletion at the purge's rev, with no content, no file and no conflict mark. */
+    private fun purgeRow(rs: ResultSet): SyncItem {
+        val at = rs.getLong("purgedAt")
+        return SyncItem(
+            itemId = rs.getString("itemId"), vaultId = rs.getString("vaultId"), rev = rs.getLong("rev"),
+            createdAt = at, updatedAt = at, deleted = true, conflict = false, formatVersion = 1,
+            attachmentIds = emptyList(), blob = null,
+        )
+    }
+
+    /**
      * Keep [it] as a version, with the attachment ids it named in `item_version_files` (spec 02 §7): a kept version
      * keeps its files. Versions with no such row (archived before the ids were kept, or by a build that does not keep
      * them) name no files. The oldest past [VERSIONS_KEPT] leaves the history, and its file list with it.
@@ -79,11 +114,78 @@ object Items {
         val blob = it.blob ?: return
         c.exec("INSERT OR REPLACE INTO item_versions(itemId,rev,blob,formatVersion,archivedAt) VALUES(?,?,?,?,?)", it.itemId, it.rev, blob, it.formatVersion, nowMs)
         c.exec("INSERT OR REPLACE INTO item_version_files(itemId,rev,attachmentIds) VALUES(?,?,?)", it.itemId, it.rev, encodeIds(it.attachmentIds))
+        c.exec("INSERT OR REPLACE INTO item_version_sizes(itemId,rev,vaultId,size) VALUES(?,?,?,?)", it.itemId, it.rev, it.vaultId, blob.length.toLong())
         c.exec(
             "DELETE FROM item_versions WHERE itemId=? AND rev NOT IN (SELECT rev FROM item_versions WHERE itemId=? ORDER BY rev DESC LIMIT ?)",
             it.itemId, it.itemId, VERSIONS_KEPT,
         )
         AttachmentStore.dropStaleVersionFiles(c, it.itemId)
+        dropStaleVersionSizes(c, it.itemId)
+    }
+
+    /** Remove the stored lengths of [itemId]'s versions that are no longer in `item_versions`. */
+    fun dropStaleVersionSizes(c: Connection, itemId: String) {
+        c.exec("DELETE FROM item_version_sizes WHERE itemId=? AND rev NOT IN (SELECT rev FROM item_versions WHERE itemId=?)", itemId, itemId)
+    }
+
+    /**
+     * At every start: the stored length of every kept version that has none (one a server of the version before kept,
+     * or one kept before lengths were stored), and no length of a version that is gone. Each start passes once over
+     * every kept version to find those with no length, so its cost grows with the kept versions on the server.
+     */
+    fun fillVersionSizes(c: Connection) {
+        c.exec(
+            "DELETE FROM item_version_sizes WHERE NOT EXISTS " +
+                "(SELECT 1 FROM item_versions v WHERE v.itemId=item_version_sizes.itemId AND v.rev=item_version_sizes.rev)",
+        )
+        c.exec(
+            """INSERT INTO item_version_sizes(itemId,rev,vaultId,size)
+               SELECT v.itemId, v.rev, i.vaultId, LENGTH(v.blob) FROM item_versions v JOIN items i ON i.itemId=v.itemId
+               WHERE NOT EXISTS (SELECT 1 FROM item_version_sizes s WHERE s.itemId=v.itemId AND s.rev=v.rev)""",
+        )
+    }
+
+    /** [itemId]'s kept versions as (rev, stored length), oldest first. */
+    fun keptSizes(c: Connection, itemId: String): List<Pair<Long, Long>> =
+        c.queryAll(
+            "SELECT s.rev, s.size FROM item_version_sizes s JOIN item_versions v ON v.itemId=s.itemId AND v.rev=s.rev WHERE s.itemId=? ORDER BY s.rev",
+            itemId,
+        ) { it.getLong(1) to it.getLong(2) }
+
+    /** What keeping a stored item as a version ([archive]) leaves: its kept versions after it, oldest first, and how their total length changes. */
+    class Keeping(val after: List<Pair<Long, Long>>, val delta: Long)
+
+    /** What [archive] of [existing] would do to its item's kept versions, read before it is done. */
+    fun keeping(c: Connection, existing: SyncItem): Keeping {
+        val before = keptSizes(c, existing.itemId)
+        val blob = existing.blob ?: return Keeping(before, 0)
+        val after = (before.filter { it.first != existing.rev } + (existing.rev to blob.length.toLong())).sortedBy { it.first }.takeLast(VERSIONS_KEPT)
+        return Keeping(after, after.sumOf { it.second } - before.sumOf { it.second })
+    }
+
+    /**
+     * The revs of the kept versions an edit that does not grow its item removes to bring the owner [excess] bytes back
+     * toward the limit: the item's own oldest first, as many as that takes, and never the newest of [after] (the content
+     * the edit replaces). Where even all of them do not make room, all of them go and the edit is taken all the same.
+     */
+    fun oldestToRemove(after: List<Pair<Long, Long>>, excess: Long): List<Pair<Long, Long>> {
+        if (excess <= 0) return emptyList()
+        val out = ArrayList<Pair<Long, Long>>()
+        var freed = 0L
+        for (v in after.dropLast(1)) {
+            if (freed >= excess) break
+            out += v
+            freed += v.second
+        }
+        return out
+    }
+
+    /** Remove [itemId]'s kept versions at [revs], with their file lists and stored lengths. */
+    fun dropVersions(c: Connection, itemId: String, revs: List<Long>) {
+        if (revs.isEmpty()) return
+        for (rev in revs) c.exec("DELETE FROM item_versions WHERE itemId=? AND rev=?", itemId, rev)
+        AttachmentStore.dropStaleVersionFiles(c, itemId)
+        dropStaleVersionSizes(c, itemId)
     }
 
     fun members(c: Connection, vaultId: String): Set<String> =
@@ -112,7 +214,7 @@ object Items {
 
     /**
      * The owner-quota ledger of one push batch (spec 03 §14.4): the owner's bytes and item count are read
-     * once per owner, and the batch's own growth is added on top, so 200 puts cannot each see the
+     * once per owner, and the batch's own changes are added on top, so 200 puts cannot each see the
      * pre-batch total. A put that shrinks or keeps an item, and every delete, is never refused.
      */
     class Ledger(private val s: Services, private val c: Connection) {
@@ -130,6 +232,22 @@ object Items {
             bytes[owner] = b + deltaBytes
             items[owner] = n + deltaItems
             return null
+        }
+
+        /** How many bytes past the owner's limit [deltaBytes] on top of the batch so far would take it; 0 when it fits. */
+        fun past(vaultId: String, deltaBytes: Long): Long {
+            val owner = Quotas.ownerOf(c, vaultId) ?: return 0
+            val b = bytes.getOrPut(owner) { Quotas.ownedBytes(c, owner) }
+            return maxOf(0L, b + deltaBytes - s.policy.quotaOf(c, owner).accountBytes)
+        }
+
+        /**
+         * Add [deltaBytes] without a check, for a write that is never refused (an edit that does not grow its item, a
+         * delete). Only an owner already read is changed: one read later sees the write itself.
+         */
+        fun take(vaultId: String, deltaBytes: Long) {
+            val owner = Quotas.ownerOf(c, vaultId) ?: return
+            bytes.computeIfPresent(owner) { _, b -> b + deltaBytes }
         }
     }
 
@@ -204,6 +322,12 @@ object Items {
                SELECT i.* FROM items i JOIN grants g ON g.vaultId=i.vaultId WHERE g.userId=? AND g.revokedAt IS NULL AND g.rev>? AND i.rev<=?""",
             userId, since, userId, since, since,
         ) { item(it) }
+        // A pull also serves the marks "Delete forever" left after its cursor, so a device that still holds the item
+        // drops it, and, like the items above, a grant renewed after the cursor serves the vault's marks at or below it
+        // too. A full pull serves every mark of a granted vault: a device that starts again after a 410 may still hold
+        // the item aside. A mark whose item has a row in `items` again (put back by a server of the version before) is
+        // left out: the row is the item.
+        val purges = c.queryAll(PULL_MARKS_SQL, userId, since, userId, since, since) { purgeRow(it) }
         val removed = c.queryAll(
             """SELECT g.vaultId, g.revokedReason, v.deletedAt, v.purgeAt FROM grants g JOIN vaults v ON v.vaultId=g.vaultId
                WHERE g.userId=? AND g.revokedAt IS NOT NULL AND g.rev>?""",
@@ -218,7 +342,7 @@ object Items {
         val linkAnswers = c.count("SELECT COUNT(*) FROM links WHERE creatorUserId=? AND state='answered' AND deliveredAt IS NULL AND answer IS NOT NULL", userId)
         // The same rows `GET /account/recovery-requests` lists (pending, `ready` included), so the two never disagree.
         val recoveryRequests = if (s.config.isPublic) 0L else Assisted.pendingOf(c, userId, s.clock.now()).size.toLong()
-        return SyncResponse(rev, since == 0L, vaults, grants, items, removed.map { it.vaultId }, removed, linkAnswers.toInt(), recoveryRequests.toInt())
+        return SyncResponse(rev, since == 0L, vaults, grants, items + purges, removed.map { it.vaultId }, removed, linkAnswers.toInt(), recoveryRequests.toInt())
     }
 }
 
@@ -359,7 +483,7 @@ fun Route.vaultDataRoutes(s: Services) {
     api(WireRoute.ITEM_PURGE, s, Bucket.devicePerHour("item_destructive", 200)) {
         val itemId = param("itemId").takeIf { WireGrammar.isUuid(it) } ?: forbidden(WireErrors.NO_GRANT)
         val principal = p
-        s.db.tx { c ->
+        val rev = s.db.tx { c ->
             val existing = Items.byId(c, itemId) ?: forbidden(WireErrors.NO_GRANT)
             val role = Quotas.role(c, principal.userId, existing.vaultId)
             if (role == null || role == "reader") forbidden(WireErrors.NO_GRANT)
@@ -368,11 +492,18 @@ fun Route.vaultDataRoutes(s: Services) {
             s.attachments.tracking(c, itemId, now) {
                 c.exec("DELETE FROM item_versions WHERE itemId=?", itemId)
                 c.exec("DELETE FROM item_version_files WHERE itemId=?", itemId)
+                c.exec("DELETE FROM item_version_sizes WHERE itemId=?", itemId)
                 c.exec("DELETE FROM items WHERE itemId=?", itemId)
             }
+            // The mark takes a rev of its own, so every member's next pull from an older cursor serves the deletion.
+            val rev = nextRev(c, "item", itemId, existing.vaultId, now)
+            Items.markPurged(c, itemId, existing.vaultId, rev, now)
             s.audit.on(c, "item_purge", principal.userId, principal.deviceId, ip, "${existing.vaultId}:$itemId")
+            val ring = Items.members(c, existing.vaultId)
+            afterCommit(c) { s.notifier.notifyRev(ring, rev) }
+            rev
         }
-        respond(RevResponse(s.db.read { currentRev(it) }))
+        respond(RevResponse(rev))
     }
 
     /** `POST /attachments/{attachmentId}?vaultId=&itemId=` (spec 03 §9): streamed, writer/owner only. */
@@ -639,9 +770,11 @@ private fun applyMutation(
             denied += "vault_mismatch:${m.vaultId}:${m.itemId}"
             Decided(result(m, MutationStatus.DENIED))
         }
+        // An item deleted forever does not come back while its mark is kept: the put stores nothing (spec 03 section 5).
+        m.op == "put" && existing == null && Items.purged(c, m.itemId) -> Decided(result(m, MutationStatus.REJECTED, reason = WireErrors.ITEM_PURGED))
         // The files the item names before and after: a file it stops naming starts its day, one it names again keeps.
         m.op == "put" -> s.attachments.tracking(c, m.itemId, nowMs) { applyPut(s, c, m, existing, ring, denied, ledger, nowMs) }
-        else -> s.attachments.tracking(c, m.itemId, nowMs) { applyDelete(c, m, existing, ring, nowMs) }
+        else -> s.attachments.tracking(c, m.itemId, nowMs) { applyDelete(c, m, existing, ring, ledger, nowMs) }
     }
     val r = decided.result
     // Journaled: an applied or conflicting outcome on an item that exists now or existed before; a delete of
@@ -698,8 +831,22 @@ private fun applyPut(
         denied += "fv_downgrade:${m.vaultId}:${m.itemId}"
         return Decided(result(m, MutationStatus.DENIED))
     }
+    // The stored content is kept as a version (spec 03 section 14.4: kept versions count), so the put adds its whole new
+    // length, less any version that leaves the history past the ten kept.
     val oldSize = existing.blob?.length?.toLong() ?: 0L
-    if (ledger.admit(m.vaultId, size - oldSize, if (existing.deleted) 1 else 0) != null) return reject(WireErrors.QUOTA_EXCEEDED)
+    val keeping = Items.keeping(c, existing)
+    val delta = size - oldSize + keeping.delta
+    val removed: List<Pair<Long, Long>>
+    if (existing.deleted || size > oldSize) {
+        // It grows the item's live content, or brings it back from the trash: refused past the limit.
+        if (ledger.admit(m.vaultId, delta, if (existing.deleted) 1 else 0) != null) return reject(WireErrors.QUOTA_EXCEEDED)
+        removed = emptyList()
+    } else {
+        // It does not grow the item: never refused for the limit. To fit, the item's own oldest kept versions go, never
+        // the content it replaces (the newest kept version) and nothing of another item.
+        removed = Items.oldestToRemove(keeping.after, ledger.past(m.vaultId, delta))
+        ledger.take(m.vaultId, delta - removed.sumOf { it.second })
+    }
     ring += Items.members(c, m.vaultId)
     val conflict = m.baseItemRev < existing.rev || existing.deleted
     // The stored row's conflict mark asks a client to keep the displaced version as a copy. A deletion has no version to
@@ -707,6 +854,7 @@ private fun applyPut(
     // put that brings a deleted item back is answered `conflict` (with the deletion's mark) and stored unmarked.
     val marked = conflict && !existing.deleted
     Items.archive(c, existing, nowMs)
+    Items.dropVersions(c, m.itemId, removed.map { it.first })
     val rev = nextRev(c, "item", m.itemId, m.vaultId, nowMs)
     c.exec(
         "UPDATE items SET rev=?, updatedAt=?, deleted=0, conflict=?, formatVersion=?, attachmentIds=?, blob=?, blobSize=? WHERE itemId=?",
@@ -722,11 +870,14 @@ private fun applyPut(
  * release them.
  */
 private fun applyDelete(
-    c: Connection, m: Mutation, existing: SyncItem?, ring: MutableSet<String>, nowMs: Long,
+    c: Connection, m: Mutation, existing: SyncItem?, ring: MutableSet<String>, ledger: Items.Ledger, nowMs: Long,
 ): Decided {
     if (existing == null || existing.deleted) return Decided(result(m, MutationStatus.APPLIED))
     ring += Items.members(c, m.vaultId)
     if (m.baseItemRev < existing.rev) return Decided(result(m, MutationStatus.CONFLICT, existing.rev), existing)
+    // Never refused. The content moves from the item to its kept versions, so the count falls only by a version that
+    // leaves the history past the ten kept; the batch's later writes are checked on top of that.
+    ledger.take(m.vaultId, Items.keeping(c, existing).delta - (existing.blob?.length?.toLong() ?: 0L))
     Items.archive(c, existing, nowMs)
     val rev = nextRev(c, "item", m.itemId, m.vaultId, nowMs)
     c.exec("UPDATE items SET rev=?, updatedAt=?, deleted=1, conflict=0, blob=NULL, blobSize=0, attachmentIds='[]' WHERE itemId=?", rev, nowMs, m.itemId)

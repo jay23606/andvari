@@ -11,8 +11,9 @@ import { fromB64Canonical } from "../crypto/trust/grammar";
 import { parseLogEntry } from "../crypto/trust/vaultlog";
 import { Account } from "./account";
 import { accountIdOfSeed } from "./accountopen";
-import { type AccountDocument, type ContactRecord, EMPTY_DOCUMENT, encodeDocument } from "./accountdoc";
+import { type AccountDocument, type ContactRecord, EMPTY_DOCUMENT, encodeDocument, PQ_SIG_NONE } from "./accountdoc";
 import { stateMayHaveMoved } from "./accountdocstore";
+import { kemKeyOfSeed, kemPairOfSeed } from "./kemkey.testkit";
 import { SharedLogSession, vaultNameUnder } from "./sharedlogs";
 
 /**
@@ -79,11 +80,11 @@ const B = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 
 function person(userId: string) {
   const seed = randomBytes(32);
-  return { userId, identity: boxKeypairFromSeed(seed), signing: signKeypairFromSeed(seed), uvk: randomBytes(32), seed };
+  return { userId, identity: boxKeypairFromSeed(seed), signing: signKeypairFromSeed(seed), uvk: randomBytes(32), seed, kem: kemPairOfSeed(seed) };
 }
 
 function contact(of: ReturnType<typeof person>, name: string): ContactRecord {
-  return { userId: of.userId, identityPub: toB64(of.identity.publicKey), label: toB64(utf8(name)), method: "link", verifiedAt: 1, compared: true, madeOn: "ffffffff-ffff-4fff-8fff-ffffffffffff", extra: new Map() };
+  return { userId: of.userId, identityPub: toB64(of.identity.publicKey), label: toB64(utf8(name)), method: "link", verifiedAt: 1, compared: true, madeOn: "ffffffff-ffff-4fff-8fff-ffffffffffff", extra: new Map(), kemKey: kemKeyOfSeed(of.seed), pqSig: PQ_SIG_NONE };
 }
 
 function withContact(c: ContactRecord): AccountDocument {
@@ -143,7 +144,7 @@ describe("the session's shared-vault layer", () => {
     const aAcct = await accountFor(a, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
     const aSide = new SharedLogSession(a, server.wireFor(A), memoryStorage(), aAcct.logKeyRing(), NOW);
     await aSide.refreshState();
-    aSide.currency.mark(B, toB64(b.identity.publicKey), "confirmed");
+    aSide.currency.mark(B, toB64(b.identity.publicKey), "confirmed", kemKeyOfSeed(b.seed));
     const created = await aSide.logs.append(null, { kind: "create", name: "Family" });
     if (created.kind !== "appended") throw new Error(`create: ${created.kind}`);
     const v = created.vaultId;
@@ -156,7 +157,7 @@ describe("the session's shared-vault layer", () => {
     const bSide = new SharedLogSession(b, server.wireFor(B), memoryStorage(), bAcct.logKeyRing(), NOW);
     bAcct.attachLogRoles((id) => bSide.logs.roleOf(id));
     expect(await bSide.refreshState()).not.toBe("unreachable");
-    bSide.currency.mark(A, toB64(a.identity.publicKey), "confirmed");
+    bSide.currency.mark(A, toB64(a.identity.publicKey), "confirmed", kemKeyOfSeed(a.seed));
     bSide.noteGrantRow(v, server.grants.get(v)!.get(B)!);
     bSide.noteVaultMeta(v, server.metas.get(v)!);
 
@@ -186,7 +187,7 @@ describe("the session's shared-vault layer", () => {
     const aAcct = await accountFor(a, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee");
     const aSide = new SharedLogSession(a, server.wireFor(A), memoryStorage(), aAcct.logKeyRing(), NOW);
     await aSide.refreshState();
-    aSide.currency.mark(B, toB64(b.identity.publicKey), "confirmed");
+    aSide.currency.mark(B, toB64(b.identity.publicKey), "confirmed", kemKeyOfSeed(b.seed));
     const created = await aSide.logs.append(null, { kind: "create", name: "Family" });
     if (created.kind !== "appended") throw new Error(`create: ${created.kind}`);
     const v = created.vaultId;
@@ -196,7 +197,7 @@ describe("the session's shared-vault layer", () => {
     const bAcct = await accountFor(b, PV);
     const bSide = new SharedLogSession(b, server.wireFor(B), storage, bAcct.logKeyRing(), NOW);
     await bSide.refreshState();
-    bSide.currency.mark(A, toB64(a.identity.publicKey), "confirmed");
+    bSide.currency.mark(A, toB64(a.identity.publicKey), "confirmed", kemKeyOfSeed(a.seed));
     bSide.noteGrantRow(v, server.grants.get(v)!.get(B)!);
     bSide.noteVaultMeta(v, server.metas.get(v)!);
     await bSide.onSharedVault(v, null);
@@ -225,7 +226,7 @@ describe("the session's shared-vault layer", () => {
     server.seedState(A, a.uvk, withContact(contact(b, "Bob")));
     const aSide = new SharedLogSession(a, server.wireFor(A), memoryStorage(), (await accountFor(a, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee")).logKeyRing(), NOW);
     await aSide.refreshState();
-    aSide.currency.mark(B, toB64(b.identity.publicKey), "confirmed");
+    aSide.currency.mark(B, toB64(b.identity.publicKey), "confirmed", kemKeyOfSeed(b.seed));
     const created = await aSide.logs.append(null, { kind: "create", name: "Family" });
     if (created.kind !== "appended") throw new Error("create");
     expect((await aSide.logs.append(created.vaultId, { kind: "add", contactUserId: B, role: "reader", releaseUncompared: false })).kind).toBe("appended");
@@ -252,8 +253,8 @@ describe("the session's shared-vault layer", () => {
     const aSide = new SharedLogSession(a, server.wireFor(A), memoryStorage(), aAcct.logKeyRing(), NOW);
     expect(aSide.roster("ffffffff-0000-4000-8000-000000000000", A)).toBeNull();
     await aSide.refreshState();
-    aSide.currency.mark(B, toB64(b.identity.publicKey), "confirmed");
-    aSide.currency.mark(c.userId, toB64(c.identity.publicKey), "confirmed");
+    aSide.currency.mark(B, toB64(b.identity.publicKey), "confirmed", kemKeyOfSeed(b.seed));
+    aSide.currency.mark(c.userId, toB64(c.identity.publicKey), "confirmed", kemKeyOfSeed(c.seed));
     const created = await aSide.logs.append(null, { kind: "create", name: "Family" });
     if (created.kind !== "appended") throw new Error("create");
     const v = created.vaultId;

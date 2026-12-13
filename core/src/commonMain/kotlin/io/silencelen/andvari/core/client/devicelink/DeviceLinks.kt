@@ -80,11 +80,22 @@ enum class DeviceLinkStop(val code: String) {
     BAD_CLAIM("bad_claim"),
     BAD_MAC("bad_mac"),
     BAD_REVEAL("bad_reveal"),
+    /**
+     * The served claim carries no ML-KEM key (absent or null): a link request the server stored before its own update.
+     * Ended at once, before the claim is checked: no nonce, no approval, nothing sealed; the link is cancelled. An nKem
+     * that is there but empty is a malformed claim and ends [BAD_CLAIM].
+     */
+    CLAIM_BEFORE_UPDATE("claim_before_update"),
 
     // ---- N before any password prompt (the shared verifiers'), in §2.4's order: BAD_MAC above FIRST (the approveMac over the raw
     // sealed bytes, before anything is opened or parsed), then these three ----
     /** `outer` names an algorithm this build does not open, or none: a newer andvari's form. */
     NEEDS_NEWER_ANDVARI("needs_newer_andvari"),
+    /**
+     * `outer` is in the form before the hybrid seal (id 0x01) under a right approveMac: the existing device's build is older.
+     * Nothing was linked, and the trust pin made at the start stays, as after other stops.
+     */
+    OLD_SEAL("old_seal"),
     OUTER_UNOPENABLE("outer_unopenable"),
     BAD_OUTER("bad_outer"),
     ORIGIN_MISMATCH("origin_mismatch"),
