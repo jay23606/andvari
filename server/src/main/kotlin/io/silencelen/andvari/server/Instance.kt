@@ -125,7 +125,7 @@ fun frameBytesOrNull(b64: String?): ByteArray? = b64?.let { Grammar.b64Bytes(it,
 
 fun Route.instanceRoutes(s: Services) {
     /** `GET /instance` (spec 03 §17.1): the chain, or the setup block before card 0; ETag honoured. */
-    api(WireRoute.INSTANCE, s, Bucket.ipPerMinute("instance", 60)) {
+    api(WireRoute.INSTANCE, s, SharedBuckets.INSTANCE) {
         val (text, etag) = s.db.read { c -> s.instance.served(c) }
         call.response.headers.append(HttpHeaders.ETag, etag, false)
         call.response.headers.append(HttpHeaders.CacheControl, "no-cache", false)
@@ -141,7 +141,7 @@ fun Route.instanceRoutes(s: Services) {
      * `GET /recovery-pubkey` (spec 03 §17.4), **R**: the configured key as bare base64url, only while the
      * newest card's `recoveryFp` names that very key; `404 not_found` otherwise.
      */
-    api(WireRoute.RECOVERY_PUBKEY, s, Bucket.ipPerMinute("recovery_pubkey", 60)) {
+    api(WireRoute.RECOVERY_PUBKEY, s, SharedBuckets.RECOVERY_PUBKEY) {
         val fp = s.db.read { c -> s.instance.recoveryFp(c) }
         if (!s.config.recoveryConfigured || (fp != null && fp != s.config.recoveryFingerprint) || fp == "none") notFound()
         call.respondText(Bytes.toB64(s.config.recoveryPublicKey), ContentType.Text.Plain)

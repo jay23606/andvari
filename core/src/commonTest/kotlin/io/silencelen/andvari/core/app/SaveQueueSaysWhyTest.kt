@@ -163,10 +163,10 @@ class SaveQueueSaysWhyTest {
         assertEquals(SaveQueue.MAX_ENTRIES + 1, held.map.size)
     }
 
-    @Test fun theFourReasonsHaveFourKeysOfTheirOwnSaysWhy() {
+    @Test fun theFiveReasonsHaveFiveKeysOfTheirOwnSaysWhy() {
         val keys = SaveNotQueued.entries.map { IosExtensionWords.key(it) }
-        assertEquals(4, keys.size)
-        assertEquals(4, keys.toSet().size, "a key of its own for each reason")
+        assertEquals(5, keys.size)
+        assertEquals(5, keys.toSet().size, "a key of its own for each reason")
         for (reason in SaveNotQueued.entries) {
             val drawn = IphoneSentences.key(IosExtensionWords.key(reason))
             assertEquals(drawn.shown(), IosExtensionWords.of(reason), "$reason: said as the iPhone draws its key")

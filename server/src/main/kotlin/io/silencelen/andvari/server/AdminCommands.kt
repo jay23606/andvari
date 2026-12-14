@@ -23,6 +23,7 @@ class AdminCommands(private val s: Services, private val envFile: File, private 
             "setup-link" -> setupLink()
             "reset-instance-identity" -> resetIdentity(a)
             "disable", "enable" -> setStatus(cmd, a)
+            "wipe-old-accounts" -> wipeOldAccounts(s, a.positional.drop(1), a.has("yes"), out)
             else -> throw HostCli.Usage("unknown admin command '$cmd'")
         }
     }

@@ -479,6 +479,42 @@ enum class CopyKey(
     SAVE_NOT_KEPT_FAULT("This login wasn't saved, because something went wrong on this phone. Open andvari and add it there."),
 
     /**
+     * The iPhone's AutoFill part, for a password an app offered for saving that names no website, only its App ID
+     * ([SaveNotQueued.APP_ID_NOT_A_SITE]): refused, and nothing was written.
+     */
+    SAVE_NOT_KEPT_APP_ID("andvari didn't save this password: this app didn't say which website it's for. To keep it, add it in the andvari app."),
+
+    /**
+     * The iPhone's AutoFill part: the title of the confirm before it fills a login that is not for the website asking, or
+     * any login when the request names no website ([FillPickAsk]). One title for every line below.
+     */
+    FILL_OTHER_SITE_TITLE("Fill this login?"),
+
+    /** The confirm's line for a login of another website: {0} the website asking, {1} the login's website. */
+    FILL_OTHER_SITE_LINE("This login is saved for {1}, not for {0}. Fill it only if you know {0} belongs to {1}."),
+
+    /** The confirm's line when the request names no website (only an App ID, or none): {0} the login's website. */
+    FILL_OTHER_SITE_LINE_NO_SITE("This login is saved for {0}, but andvari can't tell which website is asking. Fill it only if you're signing in to {0}."),
+
+    /** The confirm's line for a login saved for no website (an Android app's address only, or none): {0} the website asking. */
+    FILL_OTHER_SITE_LINE_NO_LOGIN_SITE("This login isn't saved for a website, so andvari can't check it against {0}. Fill it only if you use this login on {0}."),
+
+    /** The confirm's line for a login saved for no website, when the request names no website either. */
+    FILL_OTHER_SITE_LINE_NEITHER_SITE("andvari can't tell which website is asking, and this login isn't saved for a website. Fill it only if you're sure it belongs here."),
+
+    /**
+     * The confirm's line for a plain-http page and a login saved for the secure version of its site: {0} the page with
+     * its http:// scheme, {1} the host of the login's address that would be for the page if the page were secure.
+     */
+    FILL_OTHER_SITE_LINE_NOT_SECURE("This login is for the secure version of {1}, and this page isn't secure ({0}), so others could see what you fill in. Fill it only if you trust this connection."),
+
+    /** The confirm's press that fills: the only press that releases the login. */
+    FILL_OTHER_SITE_FILL("Fill anyway"),
+
+    /** The confirm's press that fills nothing. */
+    FILL_OTHER_SITE_CANCEL("Cancel"),
+
+    /**
      * The iPhone's AutoFill part, the Face ID reason shown before it makes a passkey for a site: {0} is the site id, cut
      * to one short line as a prompt cuts a name ([io.silencelen.andvari.core.ios.IosHostChoices.makePasskeyReason]).
      */

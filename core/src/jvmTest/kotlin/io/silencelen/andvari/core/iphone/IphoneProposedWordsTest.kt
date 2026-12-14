@@ -504,6 +504,7 @@ class IphoneProposedWordsTest {
         val said = assertIs<IphoneRow.Line>(drawn(screens.rows).single { it.id == IphoneKitRows.ENTRY + "screenshot" }, "the line after a screenshot")
         assertWhole(said.text.shown(), "the line after a screenshot")
         assertEquals(words9(KIT_SCREENSHOT), said.text.shown(), "the line after a screenshot")
+        assertEquals(IphoneKitRows.SCREENSHOT_ANNOUNCED, said.announceKey, "the line after a screenshot is a status line")
         m.screenCaptured(true)
         val hidden = assertIs<IphoneRow.Line>(drawn(screens.rows).single { it.id == IphoneKitRows.ENTRY + "hiddenWhileCaptured" }, "the line while captured")
         assertWhole(hidden.text.shown(), "the line while captured")

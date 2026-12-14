@@ -52,8 +52,7 @@ import io.silencelen.andvari.core.client.SyncEngine
 import io.silencelen.andvari.core.client.UpgradeRequiredException
 import io.silencelen.andvari.core.client.VaultItem
 import io.silencelen.andvari.core.client.autofill.CardNormalize
-import io.silencelen.andvari.core.client.autofill.SavedUri
-import io.silencelen.andvari.core.client.autofill.UriMatch
+import io.silencelen.andvari.core.app.content.FillRules
 import io.silencelen.andvari.core.client.session.BoundedOps
 import io.silencelen.andvari.core.client.session.recoveryLockout
 import io.silencelen.andvari.core.client.session.requireCurrentPolicy
@@ -4254,8 +4253,9 @@ open class SessionController(
     }
 
     /**
-     * What the system's AutoFill suggestions may know (iOS `ASCredentialIdentityStore`): one entry per web address of
-     * each login that has a username. Empty while locked, and when the policy forbids an offline cache, so the host
+     * What the system's AutoFill suggestions may know (iOS `ASCredentialIdentityStore`): one entry per host of each
+     * login that has a username, as [FillRules.storeHosts] keeps them (no plain-http, IP literal, bare public suffix or
+     * private-section host). Empty while locked, and when the policy forbids an offline cache, so the host
      * then clears the system's copy. No password leaves through here.
      */
     fun credentialIdentities(): List<CredentialIdentity> = guarded({ emptyList() }) {
@@ -4263,10 +4263,11 @@ open class SessionController(
         val originKey = store.baseUrl?.let(OriginCanon::originKey) ?: return@guarded emptyList()
         if (!coordinator.cacheAllowed(originKey)) return@guarded emptyList()
         live.engine.items().flatMap { item ->
-            val login = item.doc.login?.takeIf { item.doc.type == "login" && !it.username.isNullOrEmpty() } ?: return@flatMap emptyList()
-            // Web addresses only: an app-package address (androidapp://…) names an Android app, never a domain.
-            login.uris.mapNotNull { (UriMatch.parseSavedUri(it) as? SavedUri.Web)?.host }.distinct()
-                .map { CredentialIdentity(item.itemId, it, login.username!!, io.silencelen.andvari.core.client.ItemClosed.hasTotp(item.doc)) }
+            val login = item.doc.login?.takeIf { item.doc.type == "login" } ?: return@flatMap emptyList()
+            val username = login.username?.takeIf { it.isNotEmpty() } ?: return@flatMap emptyList()
+            // Web addresses only (an app-package address names an Android app, never a domain), and only hosts whose
+            // core rule the system's own matching applies alike: the content's rule ([FillRules.storeHosts]).
+            FillRules.storeHosts(login).map { CredentialIdentity(item.itemId, it, username, io.silencelen.andvari.core.client.ItemClosed.hasTotp(item.doc)) }
         }
     }
 

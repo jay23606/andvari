@@ -47,7 +47,6 @@ import io.silencelen.andvari.core.client.PasskeyRecord
 import io.silencelen.andvari.core.client.VaultItem
 import io.silencelen.andvari.core.client.autofill.CardNormalize
 import io.silencelen.andvari.core.client.net.NoAnswerKind
-import io.silencelen.andvari.core.client.autofill.SavedUri
 import io.silencelen.andvari.core.client.autofill.UriMatch
 import io.silencelen.andvari.core.client.passkey.isPlainSiteId
 import io.silencelen.andvari.core.app.CredentialIdentity
@@ -1864,10 +1863,11 @@ internal class ContentController(
     override fun credentialIdentities(): List<CredentialIdentity> {
         if (closed || !host.offlineCacheAllowed()) return emptyList()
         return workingSet().flatMap { item ->
-            val login = item.doc.login?.takeIf { item.doc.type == "login" && !it.username.isNullOrEmpty() } ?: return@flatMap emptyList()
-            // Web addresses only: an app-package address (androidapp://…) names an Android app, never a domain.
-            FillRules.addresses(login).mapNotNull { (UriMatch.parseSavedUri(it) as? SavedUri.Web)?.host }.distinct()
-                .map { CredentialIdentity(item.itemId, it, login.username!!, ItemClosed.hasTotp(item.doc)) }
+            val login = item.doc.login?.takeIf { item.doc.type == "login" } ?: return@flatMap emptyList()
+            val username = login.username?.takeIf { it.isNotEmpty() } ?: return@flatMap emptyList()
+            // Web addresses only (an app-package address names an Android app, never a domain), and only hosts whose
+            // core rule the system's own matching applies alike ([FillRules.storeHosts]).
+            FillRules.storeHosts(login).map { CredentialIdentity(item.itemId, it, username, ItemClosed.hasTotp(item.doc)) }
         }
     }
 

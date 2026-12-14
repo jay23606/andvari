@@ -221,7 +221,7 @@ index is a defect.
 | 44 | `POST /events/ticket` | session | — | `200 {ticket, expiresInSeconds}` | — | `ws_ticket` 60/min | §6 |
 | 45 | `GET /events` (WebSocket upgrade) | `?ticket=` or bearer | — | `101`, then frames | close `1008` (unauthorized; or the device's oldest socket, past 8), `1009` (frame too big), `1013` (bearer upgrade over its bucket) | a bearer upgrade: `ws_bearer` 60/min per device; a ticket: none (the ticket is single-use; `ws_ticket` bounds minting) | §6 |
 | **Shared vaults and the vault log** |
-| 46 | `POST /vaults/{vaultId}/log` | session, V | `{entry, grant?, wrappedVk?, metaBlob?}` | `200 {rev, head, deleted?}` | §10.4's table: `400 bad_frame`, `400 non_canonical`, `400 bad_statement`, `400 wrong_vault`, `400 bad_signer`, `400 bad_signature`, `403 no_grant`, `403 not_vault_owner`, `400 not_shared_vault`, `409 vault_id_taken`, `409 log_head_moved {seq, hash, at}`, `409 log_full`, `400 precondition`, `400 at_ahead`, `400 bad_expiry`, `409 member_limit`, `409 not_connected`, `409 offer_expired`, `413 quota_exceeded {quota}` | by kind (§10.5): `vault_create` 10/h, `vault_destructive` 10/h, `vault_membership` 60/h, `vault_recovery` 30/h | §10.3 |
+| 46 | `POST /vaults/{vaultId}/log` | session, V | `{entry, grant?, wrappedVk?, metaBlob?}` | `200 {rev, head, deleted?}` | §10.4's table: `400 bad_frame`, `400 non_canonical`, `400 bad_statement`, `400 wrong_vault`, `400 bad_signer`, `400 bad_signature`, `403 no_grant`, `403 not_vault_owner`, `400 not_shared_vault`, `409 vault_id_taken`, `409 log_head_moved {seq, hash, at}`, `409 log_full`, `400 precondition`, `400 at_ahead`, `400 bad_expiry`, `409 member_limit`, `409 not_connected`, `400 bad_member_key`, `409 offer_expired`, `413 quota_exceeded {quota}` | by kind (§10.5): `vault_create` 10/h, `vault_destructive` 10/h, `vault_membership` 60/h, `vault_recovery` 30/h | §10.3 |
 | 47 | `GET /vaults/{vaultId}/log?after=<seq>` | session, V | — | `200 {entries, head, purged?, deleted?}` | `403 no_grant`; `400 bad_after` | read 60/min | §10.6 |
 | 48 | `GET /vaults/{vaultId}/members` | session, V | — | `200 [VaultMemberSummary]` | `403 no_grant` | read 60/min | §10.7 |
 | 49 | `GET /vaults/deleted` | session, V | — | `200 [DeletedVaultSummary]` | — | read 60/min | §11.2 |
@@ -471,7 +471,10 @@ names): `ANDVARI_SIGNUP_MODE` and the other sign-up variables of §14.4, `ANDVAR
 floor ANDed over the operator-set policy value, default true), `ANDVARI_INSTANCE_NAME`,
 `ANDVARI_CANONICAL_ORIGIN` (must satisfy the `origin` grammar of spec 01 §5.1; the server refuses to
 start otherwise), `ANDVARI_SELFHOST_DOCS_URL`, `ANDVARI_FORCE_HSTS` (mandatory `1` whenever the
-origin is https), `ANDVARI_LOGIN_RATE_PER_MIN` (default 5), `ANDVARI_STRICT_ENV` (the server
+origin is https), `ANDVARI_LOGIN_RATE_PER_MIN` (default 5), `ANDVARI_AUDIT_LOG_IDS` (default 0:
+each audit row (§7.3) is printed to the server's log as `{"audit":true,"type":...}` alone, whatever
+its type; `1` prints it whole, as before, with its `userId`, `deviceId`, `ip` and `meta`; the stored
+row keeps them all either way), `ANDVARI_STRICT_ENV` (the server
 boot-warns on unknown/invalid `ANDVARI_*`; under strict mode it **exits**). **A setting the server
 cannot read stops it at its start, whatever the setting** (rule of 2026-11-17): a value that is
 present and cannot be read (a number that is not a whole number or is out of its range, a switch
@@ -1100,8 +1103,8 @@ M = ASCII("andvari/v2|auth-proof") ‖ 0x00 ‖ ASCII(purpose) ‖ 0x00 ‖ ASCI
   :ticketVerifier AND status = 'active'` (0 rows: `401 invalid_credentials`, audited `credential_changed`); every other session of the account ends
   (revoked as at a password change: their next request is the uniform `401 invalid_credentials`, sockets told); the device and its session are created as at a sign-in; audited `proof_upgrade`;
   mail `sign_in_upgraded` (facts only: the account ID, the time, the device and its name, "the sign-in was changed to the
-  new form by the operator's command"; it mails like `password_changed`). Answer: `200 SessionResponse`. Where the account has `requireLink` on, the
-  swap and the ending of sessions stand, no device or session is made, and the answer is `403 link_required`. Both answers carry
+  new form by the operator's command"; it mails like `password_changed`). Answer: `200 SessionResponse`. Where the account has `requireLink` on and
+  the device is not a known one (§16.8), the swap and the ending of sessions stand, no device or session is made, and the answer is `403 link_required`. Both answers carry
   `kitRetired: true` when this commit retired an old-form kit row (below), and leave the field out otherwise (no kit, or a kit in the signing form);
   the command says the new-kit line only on `true`.
 - **After the swap** `authKey` is refused for that account on every route: row 95 answers as for an unknown account, row 10 refuses the field.
@@ -1232,8 +1235,9 @@ posture (spec 04 §2).
   then `accountState.baseSeq` against the stored counter (`409 stale_state`; nothing changes, and the
   client merges and retries).
 - **Effect, in one transaction:** the escrow change (`private` deletes the escrow row with secure
-  delete and a WAL truncate, and cancels the account's assisted-recovery requests, §18.4; `operator`
+  delete, and cancels the account's assisted-recovery requests, §18.4; `operator`
   stores the new escrow), the mirror, and `sealedState` with a new counter. It sends `recovery_changed` and writes an `account_recovery_change` audit row.
+  Every change, `private` or `operator`, is followed by a WAL truncate (spec 04 §3).
 
 ### 3.2 Escrow re-seal after a signed rotation
 
@@ -1950,8 +1954,9 @@ itemAttachmentsMaxBytes, quotaDefaults: Quota, signup: { mode, cap } }`.
 ### 7.3 Audit and status
 
 - `GET /admin/audit?since=<ms>&type=<type>&userId=<uuid>&after=<id>` → `[{ id, at, type, userId?, deviceId?,
-  ip?, meta? }]`: the filterable event log (also shipped to Loki via journald). Audit rows carry ids
-  only, never an email. The audit types are spec 02 §5's list.
+  ip?, meta? }]`: the filterable event log (also shipped to Loki via journald: by default each row's
+  `type` alone, and with `ANDVARI_AUDIT_LOG_IDS` on (§1.1) its `type`, `userId`, `deviceId`, `ip` and
+  `meta`). Audit rows carry ids only, never an email. The audit types are spec 02 §5's list.
   **The filters are the server's.** Each one given narrows the rows the server answers: `since` to rows
   with `at >= since`, `type` to that type, `userId` to rows naming that account. A malformed one is
   refused (`400 bad_since`, `400 bad_type` for a `type` that is not 1 to 64 of `a`–`z` and `_`,
@@ -2164,11 +2169,18 @@ setup link the same way (§15.1). The operator's runbook is `docs/self-hosting.m
   `/metrics` never trusts forwarded headers.
   **IPv6:** every per-IP rate key uses the client's /64 when the client IP is an
   IPv6 address (an IPv4-mapped IPv6 address counts as its IPv4 address), because one subscriber
-  is routinely handed a whole /64; audit rows keep the full address.
+  is routinely handed a whole /64. Beside it, every per-IP bucket keeps a budget per /48 under the
+  same name: 32 times the bucket's limit, in the bucket's own window. An IPv6 request draws its /64
+  budget, then its /48 budget, at the one place its bucket is drawn; when either is spent it is refused
+  `429 rate_limited` with `Retry-After`, and a /48 refusal gives the /64 draw back. Different /48s
+  never share a budget; an IPv4 client draws only its per-address budget. Audit rows keep the full
+  address, except a counted failure row (spec 02), which keeps the /48 or the IPv4 address.
 - Errors: `{ "error": "<machine_code>", "message": "<human>" }`, with any extra fields beside them
   (§0.1); 401 uniform for auth, 403 role, 404 hidden-as-403 for cross-tenant probes, 409 never used
   for sync (conflicts are 200-with-status), 410 resync or an expired link, 413 size and quota,
-  426 upgrade, 429 rate, 503 mail stalled (§14.5).
+  426 upgrade, 429 rate, 503 mail stalled (§14.5). A request that needs an Argon2id hash while the
+  server's hashing queue is full is refused at once with `429 rate_limited` and a short `Retry-After`,
+  on every route that hashes, never with `503`.
 
 ## 9. Attachments (data model: spec 02 §6)
 
@@ -2329,11 +2341,18 @@ client that does not know the field ignores it.
    the stored chain plus the new entry under spec 02 §10.3's rules. Its verdicts reach the wire as
    §10.4 says. The server never keeps a second implementation of those rules.
 8. **Kind-specific checks:**
+   - `add`, first: a `connections` row exists for the owner and `member` (`409 not_connected`, §15.8).
+     Nothing else about `member` is answered before this, so an owner with no connection learns neither
+     whether an account id exists or is active nor its key;
+   - `add`, then (since 2026-12-10): `memberKey` is the stored identity key of `member`, compared as
+     decoded bytes (`400 bad_member_key`); a `member` with no account row has no key and gets the same
+     answer. The verifier takes any key for an `add`, while the member's own later entries must be
+     signed by the key named here, so an add under another key would leave a member who can never leave.
+     Nothing is stored;
    - every kind: `at` is at most 10 minutes ahead of the server's clock (`400 at_ahead`). The verifier
      itself is clock-free; this ceiling is the server's;
    - `add`: `member` is an `active` account with fewer than 500 shared-vault memberships
-     (`409 member_limit`), and a `connections` row exists for the owner and `member`
-     (`409 not_connected`, §15.8);
+     (`409 member_limit`);
    - `genesis`: the caller is under its owned-shared-vault and storage quotas
      (`413 quota_exceeded {quota}`, §14.4);
    - `offer`: by the server's clock, `now < expiresAt <= now + 14 d + 10 min` (`400 bad_expiry`);
@@ -2775,6 +2794,7 @@ Every verifier verdict (spec 02 §10.3) and every server check maps to exactly o
 | `at` more than 10 minutes ahead | `400 at_ahead` |
 | an offer's `expiresAt` outside the server's window | `400 bad_expiry` |
 | `add` limits | `409 member_limit`; `409 not_connected` |
+| `add` whose `memberKey` is not the member's stored identity key (section 10.3 step 8) | `400 bad_member_key` |
 | `accept` at or after `expiresAt` by the server's clock | `409 offer_expired` |
 | `delete` with `itemsAtMost`: an item row of the vault with a newer `rev` (§10.3 step 8) | `409 vault_items_moved`, with no other field |
 | the log is full (section 10.2), after the verifier | `409 log_full`, with no other field |
@@ -3046,7 +3066,9 @@ then delete) and version-checked. Table `retired_ids` (below; spec 02 §5).
   deletion re-checks everything inside its own transaction. No rate bucket (a read, like the members GET).
   `memberships` lists exactly the vaults that need a leave: every shared vault where the account holds a **non-owner
   grant row** that is active or revoked with reason `vault_delete` (a vault in its grace), whether or not the deleting
-  device ever adopted it, each with its stored log `head` `{seq, hash, at}`.
+  device ever adopted it, each with its stored log `head` `{seq, hash, at}`. `memberships` leaves out a vault whose
+  log lists the account under a key that is not its own stored identity key: no leave can be signed there, so the
+  deletion appends nothing to that log and drops only the grant. `leftVaults` still names that vault.
 - **`POST /account/delete { confirmEmail, totp?, leaves: [frame…] }` + a `reauth|POST|/api/v1/account/delete`
   proof (§2.1)** → `200 { deletedAt }`.
   `leaves` holds exactly one `leave` entry (purpose 0x03, spec 02 §10) for every vault in the preview's `memberships`,
@@ -3354,21 +3376,23 @@ deletion include `login_wait`, `reauth_wait`, `totp_verify_wait` and `account_de
   send starts without end; the at-most-one-a-day notice to an existing account is spent only when
   the start's transaction commits. The server keeps this since 2026-11-18.
 - **What the records keep of an address is keyed** (rule of 2026-11-17): the prefix in the audit
-  rows of the sign-up's first steps (and in the system's journal), and the hash a decoy recovery
+  rows of the sign-up's first step (and in the system's journal with `ANDVARI_AUDIT_LOG_IDS` on, §1.1;
+  by default a journal line carries only the row's `type`), and the hash a decoy recovery
   request keeps for its day (§18.1), are of a hash keyed with a secret of the server's, so that
   they still tie rows together and tell an outsider nothing. A plain hash lets whoever reads them
   confirm a guessed address, of people with no account too. **Kept since 2026-11-18:** every record
   the server keeps of a typed address, other than an account's own address and a queued mail's
   recipient, is the address's keyed hash, `hexLower(HMAC-SHA-256(K, "andvari/v2|address|" +
   emailNorm))` with `K = HMAC-SHA-256(enumSecret, "andvari/v2|address-record-key")` (spec 02 §5):
-  the sign-up's audit rows and their journal lines, sign-up codes and tickets, recovery requests
-  real and decoy, mailbox values, and enrol links bound to an address. The key is derived under a
-  label of its own from the secret the instance already holds for its decoy answers, so it shares
-  nothing with the values that secret serves to anyone. Rows written under an earlier enumeration
-  secret (after a restore beside another env file, or a changed secret) no longer tie to new rows.
-  The plain hash is written nowhere; it keys the limits in memory only. A sign-up code or ticket
-  from before the upgrade no longer matches (they live minutes; the person asks for a new code);
-  a mailbox value and an enrol link from before it are still found in their earlier form until
+  the `signup_start` and `login_wait` audit rows and their journal lines (whole only with
+  `ANDVARI_AUDIT_LOG_IDS` on; by default a line carries only the row's `type`), sign-up codes and
+  tickets, recovery requests real and decoy, mailbox values, and enrol links bound to an address. The
+  key is derived under a label of its own from the secret the instance already holds for its decoy
+  answers, so it shares nothing with the values that secret serves to anyone. Rows written under an
+  earlier enumeration secret (after a restore beside another env file, or a changed secret) no longer
+  tie to new rows. The plain hash is written nowhere; it keys the limits in memory only. A sign-up code
+  or ticket from before the upgrade no longer matches (they live minutes; the person asks for a new
+  code); a mailbox value and an enrol link from before it are still found in their earlier form until
   they expire.
 
 ### 14.2 Sign-up: verify
@@ -4445,9 +4469,9 @@ own must not use up the owner's, and guesses stay bounded because opening reques
 per address and window (§18.1). The route also has a bucket per caller address of its own name,
 `recovery_request_verify`, 20 an hour, as `POST /signup/verify` has (rules of 2026-11-16 and
 2026-11-17; the kit's verify, row 32, is `recovery_verify`, a budget of its own). Every refused code is
-audited `recovery_request_verify_fail`, naming the account only for a real request; a decoy, an
-unknown and a malformed `requestId` do the same work and write a row of the same shape, so they answer
-exactly like a real request. A request its owner cancelled before its code was entered
+counted under `recovery_request_verify_fail`, a counted row that names no account (spec 02, counted
+failure rows); a decoy, an unknown and a malformed `requestId` do the same work and are counted the
+same way, so they answer exactly like a real request. A request its owner cancelled before its code was entered
 (§18.4) answers the right code with `409 request_state` and becomes `vetoed`; a wrong code is the
 uniform `400 bad_code`. On success the request becomes `verified` and its **hold of 7 days** starts
 (`holdEndsAt = now + 7 d`); every signed-in device of the account gets a bell, the account's email gets

@@ -36,8 +36,10 @@ boundary rather than papering over it: R3 (the org recovery-key holder CAN decry
 anchor).
 
 **Explicit non-goals** (record once, cite forever):
-- **SOC 2 / ISO 27001** — attest an *operator's* org controls; we don't operate a service for
-  strangers. Dead unless andvari is ever sold to businesses.
+- **SOC 2 / ISO 27001** — attest an *operator's* org controls. andvari does now host
+  strangers (the public server), but these certificates are for selling to businesses, which
+  andvari doesn't do, and an audit of the code is the evidence that matters. Dead unless
+  andvari is ever sold to businesses.
 - **PCI DSS** — binds merchants/service providers in the card-*processing* chain. A user storing
   their own card in an E2E-encrypted vault the publisher cannot decrypt puts the publisher
   outside the cardholder-data environment (the 1Password/Bitwarden posture). The public

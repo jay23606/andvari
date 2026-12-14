@@ -195,6 +195,9 @@ object WireErrors {
     const val BAD_PREFIX = "bad_prefix"
     const val HIBP_TIMEOUT = "hibp_timeout"
 
+    // ---- vault log, step 8 (section 10.3): an `add` whose memberKey is not the added account's stored identity key ----
+    const val BAD_MEMBER_KEY = "bad_member_key"
+
     /** `400 bad_<field>` for a field that fails its type or limit (spec 03 §0.1): `bad_vault_id` for `vaultId`. */
     fun badField(lowerCamelField: String): String {
         val sb = StringBuilder("bad_")

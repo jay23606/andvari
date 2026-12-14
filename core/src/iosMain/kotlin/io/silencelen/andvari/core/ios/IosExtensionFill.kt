@@ -7,6 +7,9 @@ import io.silencelen.andvari.core.app.ExtensionUnlock
 import io.silencelen.andvari.core.app.FillCard
 import io.silencelen.andvari.core.app.FillCredential
 import io.silencelen.andvari.core.app.FillLogin
+import io.silencelen.andvari.core.app.FillPick
+import io.silencelen.andvari.core.app.FillRelease
+import io.silencelen.andvari.core.app.FillSite
 import io.silencelen.andvari.core.app.PasskeyAnswer
 import io.silencelen.andvari.core.app.PasskeyMade
 import io.silencelen.andvari.core.app.SaveNotQueued
@@ -84,11 +87,34 @@ class IosExtensionFill internal constructor(private val fill: ExtensionFill) {
     /** The sentence to say for an availability; null while a fill may start ([IosExtensionWords]). */
     fun wordsForAvailability(availability: ExtensionAvailability): String? = IosExtensionWords.of(availability)
 
-    /** The logins, those matching one of [hosts] first; empty while not open. */
-    fun logins(hosts: List<String>): List<FillLogin> = fill.logins(hosts)
+    /**
+     * The logins, those for one of the request's [sites] first, each site with the kind the system gave it
+     * ([ExtensionFill.loginsFor]): an App ID marks no login for this site. Empty while not open.
+     */
+    fun logins(sites: List<FillSite>): List<FillLogin> = fill.loginsFor(sites)
 
-    /** Whether [itemId] is a login for one of the service [identifiers]: asked before a suggestion's record is filled. False while not open. */
-    fun matches(itemId: String, identifiers: List<String>): Boolean = fill.matches(itemId, identifiers)
+    /** Whether [itemId] is a login for one of the request's [sites] ([ExtensionFill.matchesFor]). False while not open. */
+    fun matches(itemId: String, sites: List<FillSite>): Boolean = fill.matchesFor(itemId, sites)
+
+    /**
+     * What a tap on login [itemId] in the list of a request for [sites] leads to ([ExtensionFill.pick]): released on the
+     * tap alone ([FillPick.ask] null), a confirm first, or nothing ([FillPick.offered] false). [oneTimeCode] for the list
+     * of one-time codes.
+     */
+    fun pick(itemId: String, sites: List<FillSite>, oneTimeCode: Boolean): FillPick = fill.pick(itemId, sites, oneTimeCode)
+
+    /**
+     * The list's gated release ([ExtensionFill.release]): login [itemId]'s user name with its password, or with its
+     * current one-time code when [oneTimeCode]; [confirmed] is whether the person said yes on the confirm. Null for
+     * nothing released, a confirm with no yes included.
+     */
+    fun release(itemId: String, sites: List<FillSite>, oneTimeCode: Boolean, confirmed: Boolean): FillRelease? = fill.release(itemId, sites, oneTimeCode, confirmed)
+
+    /**
+     * Whether the suggestion the person chose above the keyboard ([identity], with its kind) may fill login [itemId]
+     * without the list ([ExtensionFill.quickTypeFillable]). False while not open.
+     */
+    fun quickTypeFillable(itemId: String, identity: FillSite): Boolean = fill.quickTypeFillable(itemId, identity)
 
     /** The user name and password of login [itemId]; null while not open or when there is no such login. */
     fun credential(itemId: String): FillCredential? = fill.credential(itemId)
@@ -186,14 +212,17 @@ class IosExtensionFill internal constructor(private val fill: ExtensionFill) {
     /**
      * Queue a login the system asked this extension to save: sealed to the account's published key, an entry of its own,
      * for the app to show and import at its next unlock ([ExtensionFill.queueSave]). Needs no unlock and sends nothing.
+     * [site] is the request's site with the kind the system gave it: one named only by an App ID is refused.
      */
-    fun queueSave(site: String, username: String, password: String): SaveQueued = fill.queueSave(site, username, password, SOURCE)
+    fun queueSave(site: FillSite, displayName: String?, username: String, password: String): SaveQueued = fill.queueSave(site, displayName, username, password, SOURCE)
 
     /**
      * As [queueSave], answering why nothing was queued ([ExtensionFill.queueSaveOrWhy]): null once queued, else the
-     * reason, whose sentence is [IosExtensionWords.of].
+     * reason, whose sentence is [IosExtensionWords.of]. A site the system named only by an App ID is refused
+     * ([SaveNotQueued.APP_ID_NOT_A_SITE]); [displayName] is the request's display name.
      */
-    fun queueSaveOrWhy(site: String, username: String, password: String): SaveNotQueued? = fill.queueSaveOrWhy(site, username, password, SOURCE)
+    fun queueSaveOrWhy(site: FillSite, displayName: String?, username: String, password: String): SaveNotQueued? =
+        fill.queueSaveOrWhy(site, displayName, username, password, SOURCE)
 
     /**
      * Queue a use of [itemId], filled now, for the app to record at its next read of the queues ([ExtensionFill.queueUse]):

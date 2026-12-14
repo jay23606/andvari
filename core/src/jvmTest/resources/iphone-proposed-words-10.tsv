@@ -1,0 +1,10 @@
+name	words
+FILL_OTHER_SITE_TITLE	Fill this login?
+FILL_OTHER_SITE_LINE	This login is saved for {1}, not for {0}. Fill it only if you know {0} belongs to {1}.
+FILL_OTHER_SITE_LINE_NO_SITE	This login is saved for {0}, but andvari can't tell which website is asking. Fill it only if you're signing in to {0}.
+FILL_OTHER_SITE_FILL	Fill anyway
+FILL_OTHER_SITE_CANCEL	Cancel
+SAVE_NOT_KEPT_APP_ID	andvari didn't save this password: this app didn't say which website it's for. To keep it, add it in the andvari app.
+FILL_OTHER_SITE_LINE_NO_LOGIN_SITE	This login isn't saved for a website, so andvari can't check it against {0}. Fill it only if you use this login on {0}.
+FILL_OTHER_SITE_LINE_NEITHER_SITE	andvari can't tell which website is asking, and this login isn't saved for a website. Fill it only if you're sure it belongs here.
+FILL_OTHER_SITE_LINE_NOT_SECURE	This login is for the secure version of {1}, and this page isn't secure ({0}), so others could see what you fill in. Fill it only if you trust this connection.

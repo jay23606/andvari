@@ -142,7 +142,15 @@ class Janitor(private val s: Services) {
                 "recovery_requests",
                 """(state='unverified' AND createdAt<=?1) OR (state IN ('verified','fulfilled') AND holdEndsAt<=?2) OR (state='vetoed' AND createdAt<=?3)""",
                 purgeMs - Assisted.UNVERIFIED_TTL_MS, purgeMs - Assisted.AFTER_HOLD_TTL_MS, purgeMs - Assisted.AFTER_HOLD_TTL_MS,
-            )
+            ).also { n ->
+                // Spec 04 §3: an answered request that ran out goes with its sealed answer, and the write-ahead file may
+                // still hold that answer and any one a repeated upload replaced, so a removal is followed by the
+                // write-ahead truncate, as a vault's purge is. A failed truncate logs a line of its own, since the rows
+                // are gone by then.
+                if (n > 0 && !dry) runCatching { s.db.checkpointTruncate() }.onFailure {
+                    System.err.println("[andvari] janitor: recovery requests: write-ahead truncate failed: $it")
+                }
+            }
         }
         step("item tombstones") {
             if (dry) 0 else s.db.tx { c ->

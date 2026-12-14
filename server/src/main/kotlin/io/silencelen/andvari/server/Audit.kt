@@ -7,8 +7,9 @@ import java.sql.Connection
  * The audit table (spec 02 §5, spec 03 §7.3). Rows carry ids, the IP and coarse metadata only — never an
  * email, a name, a code, a token, a key or any decrypted content. Each row is also printed to the
  * `andvari.audit` logger (journald → Loki).
+ * The printed line is the row's type alone, unless [printWhole] (`ANDVARI_AUDIT_LOG_IDS`) prints it whole ([AuditLog.log]).
  */
-class Audit(private val clock: Clock) {
+class Audit(private val clock: Clock, private val printWhole: Boolean = false) {
     /**
      * Write one row inside [c]. A row naming a userId that no longer exists (a request racing an account
      * deletion, spec 03 §13) is stored without anything that names the account: userId, deviceId and ip
@@ -38,7 +39,7 @@ class Audit(private val clock: Clock) {
 
     private fun insert(c: Connection, type: String, userId: String?, deviceId: String?, ip: String?, meta: String?) {
         c.exec("INSERT INTO audit(at,type,userId,deviceId,ip,meta) VALUES(?,?,?,?,?,?)", clock.now(), type, userId, deviceId, ip, meta)
-        AuditLog.log(type, userId, deviceId, ip, meta)
+        AuditLog.log(type, userId, deviceId, ip, meta, printWhole)
     }
 
     /**
@@ -75,7 +76,7 @@ class Audit(private val clock: Clock) {
  */
 object AuditKinds {
     val ALL: List<String> = listOf(
-        "account_delete", "account_delete_denied", "account_delete_reauth_fail", "account_delete_stale", "account_device_revoke", "account_recovery_change",
+        "account_delete", "account_delete_denied", "account_delete_reauth_fail", "account_delete_stale", "account_device_revoke", "account_recovery_change", "account_wipe",
         "attachment_cross_vault", "attachment_upload",
         "device_link_approve", "device_link_claim", "device_link_create", "device_link_pickup", "device_link_pickup_denied", "device_link_reveal",
         "device_revoke_denied",
@@ -85,6 +86,7 @@ object AuditKinds {
         "item_purge", "item_restore",
         "link_answer", "link_create", "link_revoke",
         "login", "login_fail", "login_wait", "logout",
+        "mail_cap_reached",
         "operator_delete", "operator_delete_denied", "operator_device_revoke", "operator_disable", "operator_disable_denied", "operator_enable",
         "operator_escrow_read", "operator_policy", "operator_quota", "operator_recovery_fulfil",
         "password_change", "password_change_fail", "proof_upgrade", "push_denied", "reauth_fail", "reauth_wait",

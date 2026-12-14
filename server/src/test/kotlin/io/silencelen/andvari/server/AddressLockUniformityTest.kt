@@ -66,6 +66,8 @@ class AddressLockUniformityTest {
             for ((j, subject) in subjects.withIndex()) {
                 val id0 = k.lastAuditId(s)
                 val (answer, cost) = k.measured { k.answer(subject.send()) }
+                // A failure of a caller who proved nothing is counted in memory; written out here, each try's record shows.
+                s.failureRows.flush()
                 seen[j] += Seen(answer, cost, k.lastAuditId(s) - id0)
             }
         }

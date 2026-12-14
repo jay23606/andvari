@@ -13,6 +13,7 @@ plus a `$PROFILE` function) because step 3 checks out the release tag and would 
 the script underneath its own execution.
 
 ```powershell
+$env:ANDVARI_BASE_URL = 'https://vault.andvaripass.com'
 signandvari 0.25.0 -Commit <sha> -DryRun     # signs nothing; still stops at the typed confirm, then runs the tree's prestige-release.ps1
 signandvari 0.25.0 -Commit <sha>             # verify tag -> review -> checkout -> typed confirm -> ceremony -> ordered drop
 signandvari 0.25.0 -Commit <sha> -SkipDrop   # produce the bundle, deliver it by hand
@@ -23,6 +24,7 @@ public Authenticode signature replaces the MSI's bytes, so the manifest's `windo
 taken AFTER that signature, from the file that ships:
 
 ```powershell
+$env:ANDVARI_BASE_URL = 'https://vault.andvaripass.com'
 signandvari 1.0.0 -Commit <sha> -MsiOnly                 # A (signing box): build, prove ProductVersion, sign nothing, drop andvari-1.0.0-unsigned.msi
 public-release-sign --name andvari --url <home page> <msi>   # B (build host): one public signature, chain checked to Microsoft's pinned root
 signandvari 1.0.0 -Commit <sha> -SignedMsi <path or user@host:path>   # C (signing box): check, then sign the manifest over the final bytes
@@ -278,11 +280,14 @@ tested off Windows):
 - No `scripts\*.ps1` in the release tree holds a byte above 0x7F any more (the gate enforces it);
   a refusal naming one of the repo's own scripts means the tree is not what the gate passed.
 
-Configuration is **environment-only**, so nothing instance-specific lives in this public repo:
-`ANDVARI_REPO` (the checkout), `ANDVARI_RELEASE_DROP` (`user@host:/path/`), optionally
-`ANDVARI_SIGNTOOL`. It reimplements none of the ceremony — `prestige-release.ps1` remains the
-single source of truth for signing, `seq` arithmetic and manifest assembly. What it adds is the
-handling *around* those, every step of which had cost a release at least once.
+Configuration is **environment-only**, so no private setting lives in this public repo:
+`ANDVARI_BASE_URL` (the public download origin, `https://vault.andvaripass.com` for 1.0; from 1.0
+the run stops without it), `ANDVARI_REPO` (the checkout), `ANDVARI_RELEASE_DROP`
+(`user@host:/path/`), and optionally `ANDVARI_SIGNTOOL` and `ANDVARI_MSI_SIGN_DROP` (where run A
+copies the unsigned MSI, `user@host:/path/`). It reimplements none of the ceremony — the release
+tree's ceremony script remains the single source of truth for signing, `seq` arithmetic and manifest
+assembly. What it adds is the handling *around* those, every step of which had cost a release at
+least once.
 
 The delivery order is the part worth understanding: **payload files first, then every payload
 re-hashed by `ssh sha256sum` on the build host, and only then `manifest.json.sig`, alone, last.**
@@ -426,7 +431,7 @@ commit the build host says it cut, before the signing box runs a line of the tre
   every install fail with "invalid or corrupted package (PGP signature)". The `.asc` is for a human
   running `gpg --verify`, exactly like the deb's; installing stays `sudo pacman -U <file>` by hand,
   as `dpkg -i` is for the deb (no Linux client runs an installer).
-- **Key:** `andvari releases <releases@monahanhosting.com>` (ed25519, sign-only)
+- **Key:** `andvari releases <support@andvaripass.com>` (ed25519, sign-only)
 - **CURRENT key (rotated 2026-07-23):** **Fingerprint `741CF143A5E1EDF3B9CBE923D1CC699A598417FC`** ·
   **Expires 2028-07-22** · machine-local, no passphrase, plus an offline-keyring backup so a keyring
   reset can't lose it again (the 2026-07-14 key was lost exactly that way — see rotation note).
@@ -439,31 +444,16 @@ commit the build host says it cut, before the signing box runs a line of the tre
 -----BEGIN PGP PUBLIC KEY BLOCK-----
 
 mDMEamKObhYJKwYBBAHaRw8BAQdAfCGQuARf7aOAXl8V53q0fWcSh+Fvk20iAqWU
-gB0QhJ60LmFuZHZhcmkgcmVsZWFzZXMgPHJlbGVhc2VzQG1vbmFoYW5ob3N0aW5n
-LmNvbT6ImQQTFgoAQRYhBHQc8UOl4e3zucvpI9HMaZpZhBf8BQJqYo5uAhsDBQkD
-wmcABQsJCAcCAiICBhUKCQgLAgQWAgMBAh4HAheAAAoJENHMaZpZhBf8MtcA/jWH
-9GMDbm9s8MfTLi/Cr/U57aIsdZp5swZI2X7Ja4zbAP9G2+wLeFWkIvv+8u74hAKw
-qW2MjPc7z9lVeWr3ilciCQ==
-=j6ly
+gB0QhJ60KmFuZHZhcmkgcmVsZWFzZXMgPHN1cHBvcnRAYW5kdmFyaXBhc3MuY29t
+PoicBBMWCgBEAhsDBQkDwmcABQsJCAcCAiICBhUKCQgLAgQWAgMBAh4HAheAFiEE
+dBzxQ6Xh7fO5y+kj0cxpmlmEF/wFAmsfetoCGQEACgkQ0cxpmlmEF/wWdQEAvtUd
+mvD0qxsdpJ1xVIsDEu15k1fenz1Sr2gQDMpT5V0A/2Fl0ktVm983ujcFCyBj3fFT
+JkdzLqoKA2unJV7Xr3AP
+=BK91
 -----END PGP PUBLIC KEY BLOCK-----
 ```
-- **ROTATION NOTE (2026-07-23):** the 2026-07-14 key (`03B3437A126C5C534CA0E9687514033356FDB4BF`)
-  was lost in a build-host keyring reset (~2026-07-16) with no backup — it signed only
-  `andvari-0.16.0.deb.asc`, which stays verifiable against its block below. No compromise is
-  suspected (loss, not leak); the old key simply can't sign again.
-- **Public key block (RETIRED 2026-07-23, 03B3437A… — verifies 0.16.0 only):**
-```
------BEGIN PGP PUBLIC KEY BLOCK-----
-
-mDMEalWpyRYJKwYBBAHaRw8BAQdAKTzFOgMaG1MOH2khZ6h/5UK0fXBjnjEIx+ku
-sDHZMeW0LmFuZHZhcmkgcmVsZWFzZXMgPHJlbGVhc2VzQG1vbmFoYW5ob3N0aW5n
-LmNvbT6IlgQTFgoAPhYhBAOzQ3oSbFxTTKDpaHUUAzNW/bS/BQJqVanJAhsDBQkD
-wmcABQsJCAcCBhUKCQgLAgQWAgMBAh4BAheAAAoJEHUUAzNW/bS/xYgA/2C8gliT
-gNwuByi91u4o7pgD/VoZzh/N/hSiYNzHBX9UAP9JXVBhYc5GOokigvadNSG+olfm
-7AVDYZbgQ42FROmTBw==
-=mgP5
------END PGP PUBLIC KEY BLOCK-----
-```
+- **ROTATION NOTE (2026-07-23):** the key made on 2026-07-14 (`03B3437A126C5C534CA0E9687514033356FDB4BF`, expiring 2028-07-13) was lost in a build-host keyring reset (~2026-07-16) with no backup. No leak is suspected; it simply can't sign again. It signed only 0.16.0's deb, whose signature is `andvari-0.16.0.deb.asc`.
+- **The retired key's public block** is no longer printed here: its secret is lost, so the project can't revoke or update that key. To verify the 0.16.0 signature, take the block from this file at tag `v0.30.0` and make sure its fingerprint matches the one above.
 
 ## 4. The GitHub release — `scripts/gh-release.sh` (added 2026-09-13, audit H102/H104)
 
@@ -606,7 +596,7 @@ would hurt most — an old `.xpi` that `firefox-updates.json` still points at mu
   wire:
 
   ```
-  curl -s 'https://andvari.monahanhosting.com/downloads/manifest.json?cb=1' \
+  curl -s 'https://vault.andvaripass.com/downloads/manifest.json?cb=1' \
     | jq '{seq, signedAt, linux: .linux.version, windows: .windows.version, ext: .browserExtension.version}'
   ```
 

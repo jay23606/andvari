@@ -21,7 +21,8 @@
 # `gradle :server:shadowJar` + web `npm run build`.
 # NOTE :core is Kotlin Multiplatform with an androidTarget(), so Gradle
 # CONFIGURATION needs an Android SDK even though only JVM jars are built here —
-# the jar stage installs cmdline-tools + platform android-35 (core compileSdk).
+# the sdk stage installs cmdline-tools + platform android-35 (core compileSdk),
+# and the jar stage and the wording check's stage are built on it.
 
 # ---------- web assets (tsc + vite) ----------
 FROM --platform=$BUILDPLATFORM node:22-bookworm-slim@sha256:6c74791e557ce11fc957704f6d4fe134a7bc8d6f5ca4403205b2966bd488f6b3 AS web
@@ -45,11 +46,12 @@ COPY extension/ /src/extension/
 COPY spec/test-vectors/ /src/spec/test-vectors/
 RUN npm run build   # → dist/
 
-# ---------- server + recovery-cli shadowJars ----------
-FROM --platform=$BUILDPLATFORM eclipse-temurin:17-jdk-jammy@sha256:723151f3fc88ca2060153ee08ab8dbbea7983d6ed6f2622fe440acf178737c94 AS jars
-# Android SDK: needed only so AGP can configure :core's androidTarget. No
-# Android compile task runs. Licenses are accepted so AGP may fetch any extra
-# component it wants at configuration time.
+# ---------- Android SDK: the base of the jar stage and the wording check's stage ----------
+FROM --platform=$BUILDPLATFORM eclipse-temurin:17-jdk-jammy@sha256:723151f3fc88ca2060153ee08ab8dbbea7983d6ed6f2622fe440acf178737c94 AS sdk
+# Android SDK: needed only so AGP can configure :core's androidTarget (and, in
+# the wording stage, the whole build, Android app included). No Android compile
+# task runs. Licenses are accepted so AGP may fetch any extra component it wants
+# at configuration time.
 ARG ANDROID_CLT=commandlinetools-linux-11076708_latest.zip
 ENV ANDROID_HOME=/opt/android-sdk
 RUN apt-get update && apt-get install -y --no-install-recommends curl unzip \
@@ -62,6 +64,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl unzip \
     && yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null \
     && "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
          "platforms;android-35" "build-tools;35.0.0" >/dev/null
+
+# ---------- server + recovery-cli shadowJars ----------
+# Built on the sdk stage, so it keeps that stage's $BUILDPLATFORM and ANDROID_HOME.
+FROM sdk AS jars
 WORKDIR /src
 # Gradle wrapper + build grammar first (layer-cache friendly).
 COPY gradlew gradle.properties settings.gradle.kts build.gradle.kts ./
@@ -85,6 +91,19 @@ RUN sed -i -e '/":app-android"/d' -e '/":app-desktop"/d' \
     && ! grep -q 'app-android' settings.gradle.kts \
     && rm -f local.properties \
     && ./gradlew --no-daemon :server:shadowJar :tools:recovery-cli:shadowJar
+
+# ---------- the release wording check (scripts/publish-image.sh builds it alone, with --target wording) ----------
+# No part of the image: no stage copies from it or builds on it, and it is not the last stage, so a build without
+# --target (a self-hoster's docker build or docker compose build) never runs it. publish-image.sh builds this stage
+# alone before it locks, logs in, looks at the registry or builds the image, with the build cache as the only output
+# (no image made or loaded, nothing pushed), so its build host needs only docker. The check is the one a host run of
+# ./gradlew checkReleaseWording makes, on the same tree: the whole build context (.dockerignore as it is) and
+# settings.gradle.kts as committed, no module dropped. It reads the modules' source sets and the files named in
+# gradle/release-wording.gradle.kts, and no .git.
+FROM sdk AS wording
+WORKDIR /src
+COPY . .
+RUN ./gradlew --no-daemon checkReleaseWording
 
 # ---------- runtime ----------
 FROM eclipse-temurin:17-jre-jammy@sha256:475d8e96b4b2bfe08999e5e854755c773af1581acdf959a4545d88f0696a2339

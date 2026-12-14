@@ -22,7 +22,8 @@ import kotlin.test.fail
  * What the source scan counts as a write: every call of the audit's writers (`audit.on`, `audit.denied`,
  * `audit.pseudonymOn`) with a literal kind, or with `if (…) "a" else "b"`; and the kinds handed to the helpers
  * that pass a kind on to a writer (the `auditType` of `reauthProof` and `proofBody` and its default, the `failAudit`
- * of `proofGate` and of `passwordGate`, and `OperatorRules.target`'s `deniedType`). A writer called with any other expression fails the test, so a new way of
+ * of `proofGate` and of `passwordGate`, `OperatorRules.target`'s `deniedType`, and the kind of a counted failure,
+ * `failureRows.note`). A writer called with any other expression fails the test, so a new way of
  * passing a kind cannot slip past it unseen.
  */
 class AuditKindsTest {
@@ -64,6 +65,8 @@ class AuditKindsTest {
             Regex("""\bproofGate\([^)]*?\bip,\s*$kind""").findAll(text).forEach { kinds += it.groupValues[1] }
             // OperatorRules.target(s, c, id, op, ip, "kind" | null, …).
             Regex("""\btarget\(s, c, [^\n]*?, ip, $kind""").findAll(text).forEach { kinds += it.groupValues[1] }
+            // failureRows.note("kind", ip): a counted failure, written by FailureRows.flush.
+            Regex("""\bfailureRows\.note\(\s*$kind""").findAll(text).forEach { kinds += it.groupValues[1] }
             // The audit table is written by Audit alone.
             if (f.name != "Audit.kt") assertTrue("INSERT INTO audit" !in text, "${f.name} writes the audit table itself")
         }

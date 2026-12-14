@@ -134,7 +134,7 @@ fun Route.registerRoutes(s: Services) {
      * ticket or moves the link to `answered` (a register link also stores the answer and writes the
      * `connections` row), and creates the first device and its session. Audited `register` with the kind.
      */
-    api(WireRoute.REGISTER, s, Bucket.ipPerHour("register", 10)) {
+    api(WireRoute.REGISTER, s, SharedBuckets.REGISTER) {
         val raw = rawBody()
         // An old sign-in key named anywhere in the body is refused before anything else is read (spec 03 row 8).
         refuseOldSignInKeys(jsonOf(raw))

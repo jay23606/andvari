@@ -149,7 +149,8 @@ class ProposedWordsInPlaceTest {
 
     @Test
     fun eachReasonASafariSaveWasNotKeptSaysThePageWordsByteForByte() {
-        val reasons = SaveNotQueued.entries
+        // A Safari save names a web page, never an App ID: that reason's line is pinned in IphoneFillOtherSiteWordsTest.
+        val reasons = SaveNotQueued.entries.filter { it != SaveNotQueued.APP_ID_NOT_A_SITE }
         assertEquals(4, reasons.size, "one line for each reason")
         assertEquals(reasons.size, reasons.map { IosExtensionWords.key(it) }.toSet().size, "each reason its own line")
         for (reason in reasons) {

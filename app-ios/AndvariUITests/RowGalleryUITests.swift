@@ -90,11 +90,15 @@ final class RowGalleryUITests: XCTestCase {
         let manyLines = require("inputs.lines", "the input of many lines")
         XCTAssertTrue(holds(NSPredicate(format: "value == %@", galleryLinesText), manyLines), "the input of many lines holds another value; \(describeScreen())")
 
-        // A tick changes the line that follows it.
+        // A tick changes the line that follows it. To a screen reader the tick is a switch (the toggle trait): what the
+        // system reports for it before and after the tap is printed for the round's reader and held to nothing here.
         let tickLine = require("inputs.tick.line", "the line that follows the tick")
         let tickBefore = tickLine.label
-        require("inputs.tick", "the tick").tap()
+        let tick = require("inputs.tick", "the tick")
+        let tickSeenBefore = "element type \(tick.elementType.rawValue), value \(String(describing: tick.value))"
+        tick.tap()
         changes(tickLine, from: tickBefore, "the line that follows the tick")
+        print("RowGalleryUITests: the tick before its tap: \(tickSeenBefore); after: element type \(tick.elementType.rawValue), value \(String(describing: tick.value))")
         require("inputs.scan", "the camera's stand-in")
         require("inputs.picture", "the picture to scan")
         next()

@@ -25,7 +25,11 @@
 # build from source either way.
 #
 # Requirements on the build host:
-#   * docker with buildx: every real run needs it for the look at the registry; --single-arch then builds and pushes with plain docker
+#   * docker with buildx, and nothing else for the build: no JDK, Android SDK or Gradle cache. The words check (below)
+#     runs in the Dockerfile's own `wording` stage, built with docker buildx on every run but --probe-only, a dry run
+#     too: a dry run therefore needs docker and the network, and builds only the check's stage (and the SDK stage it
+#     stands on), no image. Every real run needs buildx for the look at the registry too; --single-arch then builds
+#     and pushes with plain docker
 #   * auth: GHCR_TOKEN env (a PAT with write:packages), or a logged-in `gh` CLI
 #     (gh auth token is used), or an already-authenticated docker login ghcr.io
 #   * run from the repo root (top-level Dockerfile)
@@ -245,12 +249,16 @@ fi
 
 # --- the wording: the image carries the server and the web app, and no release is made while any line a person reads
 # still waits for its approved words. Before anything else, a dry run too: the build's own check
-# (gradle/release-wording.gradle.kts) reads the tree and names every such line. ANDVARI_GRADLEW may name a wrapper of
-# ./gradlew that takes the same arguments (a build host's lock), run from the repo root.
-GRADLEW="${ANDVARI_GRADLEW:-./gradlew}"
-echo "==> the wording: $GRADLEW --offline checkReleaseWording"
-"$GRADLEW" --offline checkReleaseWording \
-  || { echo "ERROR: checkReleaseWording refused (above): a line a person reads still waits for its approved words, or the check could not run. Nothing was built or pushed." >&2; exit 1; }
+# (gradle/release-wording.gradle.kts) reads the tree and names every such line. It runs inside the image build, as the
+# Dockerfile's `wording` stage, which holds the Android SDK that Gradle's configuration needs, so this host needs no
+# JDK, SDK or Gradle cache. That stage alone is built, over the whole build context, with the build cache as its only
+# output: no image is made or loaded, nothing is tagged and nothing is pushed. buildx takes type=cacheonly as no output
+# at all, on its docker driver too (where a build given no --output would load an image). --progress=plain shows the
+# check's own words in full.
+WORDING_CHECK=(docker buildx build --target wording --output type=cacheonly --progress=plain .)
+echo "==> the wording: ${WORDING_CHECK[*]}"
+"${WORDING_CHECK[@]}" \
+  || { echo "ERROR: checkReleaseWording refused (above): a line a person reads still waits for its approved words, or the check could not run. No image was built or pushed." >&2; exit 1; }
 
 # --- one real run at a time: two runs that both looked before either pushed would both push ---
 # The lock is held on a file that is never removed, from here (before the look at the registry) until the process

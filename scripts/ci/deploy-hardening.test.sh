@@ -43,7 +43,13 @@
 #   6. scripts/publish-image.sh takes only a version of three numbers without leading zeros, and its
 #      plan pushes the image under that one tag: no `latest`, no shorter or second tag. Before it
 #      locks, logs in, looks at the registry or builds, it runs the build's checkReleaseWording, a dry
-#      run too, and a refusal of that check stops it there (a stand-in Gradle answers for the check).
+#      run too, inside the image build: its first docker call builds the Dockerfile's wording stage alone,
+#      with the build cache as its only output, so no image is made or loaded and nothing is pushed (a
+#      stand-in docker answers for it), and the build host runs no Gradle. A refusal of that check stops it
+#      there, with the refusal line last and status 1: no other docker call, no lock, no login. The wording
+#      stage copies the whole build context, leaves settings.gradle.kts as it is and runs the check, and a
+#      build without --target never runs it: it is not the last stage, and no stage builds on it or takes
+#      files from it (a self-check proves the reading of the Dockerfile on small ones of its own).
 #      Before any push it checks the version floor on the image it built: a throwaway server from that image (a
 #      stand-in docker plays the container, a stand-in curl its answers) must answer the table, 426 upgrade_required
 #      for clients of the major before and for no client, 200 for this version's clients and the open paths (the server
@@ -52,7 +58,8 @@
 #      a setup that refuses or a health check that never answers ends the run non-zero with nothing pushed; the
 #      container, the temp folder and the image built for the check are removed on every path; the setup link never
 #      reaches the run's output; the port is bound to 127.0.0.1 only. --probe-only runs the same table against an
-#      image already on the host, building and pushing nothing and leaving that image where it was.
+#      image already on the host, building and pushing nothing, running no wording check and leaving that image
+#      where it was.
 #   7. The Dockerfile's licence label names the licences of what the image holds, as LICENSING.md
 #      splits them: AGPL-3.0-or-later AND GPL-3.0-or-later.
 #   8. The image's runtime stage installs no HTTP client (it names no curl); the base image may carry
@@ -499,17 +506,61 @@ grep -qE '^[[:space:]]*-[[:space:]]*"?'"${settings_mount//./\\.}"'"?[[:space:]]*
 # ============================== 6. publish-image.sh publishes only a version, never a moving tag ===
 echo "==> deploy: publish-image.sh refuses anything but a version of three numbers, before it logs in or builds, and plans its one tag only"
 PUB="$ROOT/scripts/publish-image.sh"
-# The script's wording check is the build's own (./gradlew checkReleaseWording, tested with the build). Here a stand-in
-# Gradle answers it: every run below passes it unless WORDING says it refuses, and each call is logged.
+# The script runs no Gradle on the build host: its wording check (the build's own checkReleaseWording, tested with the
+# build) runs inside the image build, as a docker build of the Dockerfile's wording stage that the stand-in dockers
+# below answer. ANDVARI_GRADLEW named the host's Gradle while the check ran on the host; it stays set to a recorder that
+# logs any call and answers as a passing check, so a script that still runs a Gradle on the host calls the recorder,
+# never the tree's own ./gradlew, and the runs below fail on its log.
 GW="$W/fakegradlew"
 cat > "$GW" <<'EOF'
 #!/bin/sh
 echo "$*" >> "$FAKE_GRADLE_LOG"
-[ "${WORDING:-}" = refused ] && { echo "1 line(s) a person reads still wait for their approved words" >&2; exit 1; }
 exit 0
 EOF
 chmod 755 "$GW"
 export ANDVARI_GRADLEW="$GW" FAKE_GRADLE_LOG="$W/gradle.log"
+# A stand-in docker first in PATH for the dry runs that get past the version checks: it answers the script's own
+# questions to docker (whether buildx is there, the builder, the host's architecture), passes the wording stage's build
+# (a dry run makes that one for real) and logs every call; any other call is not expected in a dry run.
+FD="$W/fakedocker"; mkdir -p "$FD"
+cat > "$FD/docker" <<'EOF'
+#!/bin/sh
+echo "$*" >> "$FAKE_DOCKER_LOG"
+case "$1 ${2:-}" in
+  "buildx version" | "buildx inspect") exit 0 ;;
+  "buildx imagetools") echo "ERROR: $4: not found" >&2; exit 1 ;;
+  "buildx build") case " $* " in *" --target wording "* | *" --target=wording "*) exit 0 ;; esac ;;
+  "version -f") echo amd64; exit 0 ;;
+esac
+echo "stand-in docker: not expected in a dry run: $*" >&2; exit 3
+EOF
+chmod 755 "$FD/docker"
+# wording_first <case>: the first docker call in $W/docker.log is the wording check, and the log holds no other build of
+# the wording stage: a `buildx build` of that stage over the repo root (".") whose one output is the build cache
+# (type=cacheonly), with no --push, --load or tag, so it makes no image, loads none and pushes nothing.
+WORDING_ARG='--target(=|[[:space:]]+)wording([[:space:]]|$)'
+wording_first() {
+  local first target="" i n
+  local -a w outs=() odd=()
+  first="$(head -n 1 "$W/docker.log")"
+  read -ra w <<< "$first"
+  n="${#w[@]}"
+  for ((i = 2; i < n; i++)); do
+    case "${w[i]}" in
+      --target) i=$((i + 1)); target="${w[i]:-}" ;;
+      --target=*) target="${w[i]#--target=}" ;;
+      --output | -o) i=$((i + 1)); outs+=("${w[i]:-}") ;;
+      --output=*) outs+=("${w[i]#--output=}") ;;
+      --push | --load | --tag | --tag=* | -t*) odd+=("${w[i]}") ;;
+    esac
+  done
+  if [ "$n" -lt 3 ] || [ "${w[0]} ${w[1]}" != "buildx build" ] || [ "$target" != wording ] \
+    || [ "${outs[*]-}" != type=cacheonly ] || [ "${#odd[@]}" != 0 ] || [ "${w[n - 1]}" != . ]; then
+    fail "publish-image.sh ($1): the first docker call is not the wording stage's build over the repo root with the build cache as its only output (no --push, --load or tag): ${first:-no docker call}"
+  fi
+  [ "$(grep -cE -- "$WORDING_ARG" "$W/docker.log")" = 1 ] \
+    || fail "publish-image.sh ($1) built the wording stage $(grep -cE -- "$WORDING_ARG" "$W/docker.log") times, want once: $(tr '\n' ' ' < "$W/docker.log")"
+}
 # A part with a leading zero is refused too: 01.0.0 would be a second tag of the version 1.0.0.
 for v in latest --latest 1.0 1.0.0-rc1 1.0.0.1 'v1.0.0 ' 01.0.0 v01.0.0 1.00.0 1.0.01; do
   prc=0; bash "$PUB" "$v" --dry-run > "$W/pub.out" 2> "$W/pub.err" || prc=$?
@@ -524,43 +575,23 @@ for v in 0.30.0 0.31.0 v0.1.0; do
   [ -s "$W/pub.out" ] && fail "publish-image.sh went on after refusing '$v': $(tr '\n' ' ' < "$W/pub.out")"
 done
 for v in v1.0.0 1.10.0 10.0.0; do
-  prc=0; bash "$PUB" "$v" --dry-run > "$W/pub.out" 2> "$W/pub.err" || prc=$?
+  : > "$W/docker.log"
+  prc=0; PATH="$FD:$PATH" FAKE_DOCKER_LOG="$W/docker.log" bash "$PUB" "$v" --dry-run > "$W/pub.out" 2> "$W/pub.err" || prc=$?
   { [ "$prc" = 0 ] && grep -q "andvari-server:${v#v}" "$W/pub.out"; } || fail "publish-image.sh $v --dry-run did not plan the push of andvari-server:${v#v} (status $prc): $(tr '\n' ' ' < "$W/pub.err")"
 done
-# One tag, on both paths of the script: a dry run with a stand-in docker first in PATH, which answers the
-# script's own questions to docker (whether buildx is there, the builder, the host's architecture) and logs
-# every call. The planned build carries exactly one -t, the version's own; no other tag of the image is named;
-# and the dry run asks docker nothing else but the look at the registry, which changes nothing.
-FD="$W/fakedocker"; mkdir -p "$FD"
-cat > "$FD/docker" <<'EOF'
-#!/bin/sh
-echo "$*" >> "$FAKE_DOCKER_LOG"
-case "$1 ${2:-}" in
-  "buildx version" | "buildx inspect") exit 0 ;;
-  "buildx imagetools") echo "ERROR: $4: not found" >&2; exit 1 ;;
-  "version -f") echo amd64; exit 0 ;;
-  *) echo "stand-in docker: not expected in a dry run: $*" >&2; exit 3 ;;
-esac
-EOF
-chmod 755 "$FD/docker"
-# The wording check runs first, with --offline, on a dry run and on a real run alike; where it refuses, the script stops
-# there: no lock taken, no login, no look, no build, and it says that nothing was built or pushed.
-for dry in dry real; do
-  : > "$W/docker.log"; : > "$W/gradle.log"
-  set -- 1.0.0; [ "$dry" = dry ] && set -- 1.0.0 --dry-run
-  prc=0; PATH="$FD:$PATH" FAKE_DOCKER_LOG="$W/docker.log" TMPDIR="$W" GHCR_TOKEN='' WORDING=refused bash "$PUB" "$@" > "$W/pub.out" 2> "$W/pub.err" || prc=$?
-  [ "$prc" != 0 ] || fail "publish-image.sh ($dry run) went on although the wording check refused"
-  [ "$(cat "$W/gradle.log")" = "--offline checkReleaseWording" ] || fail "publish-image.sh ($dry run) did not run the wording check once, offline: $(tr '\n' ' ' < "$W/gradle.log")"
-  [ -s "$W/docker.log" ] && fail "publish-image.sh ($dry run) called docker after the wording check refused: $(tr '\n' ' ' < "$W/docker.log")"
-  grep -q 'checkReleaseWording refused' "$W/pub.err" && grep -q 'Nothing was built or pushed' "$W/pub.err" \
-    || fail "publish-image.sh ($dry run) did not say the wording check refused and nothing was built or pushed: $(tr '\n' ' ' < "$W/pub.err")"
-  [ -e "$W/andvari-publish-image.lock" ] && fail "publish-image.sh ($dry run) took its lock before the wording check"
-done
+# One tag, on both paths of the script: a dry run with the stand-in docker. Its first docker call is the wording
+# check, made for real and not printed as a plan, and the host runs no Gradle. The planned build carries exactly one -t,
+# the version's own; no other tag of the image is named; and besides the wording check, the dry run asks docker nothing
+# else but the look at the registry, which changes nothing.
 for path in buildx single-arch; do
-  : > "$W/docker.log"
+  : > "$W/docker.log"; : > "$W/gradle.log"
   set -- 1.0.0 --dry-run; [ "$path" = single-arch ] && set -- 1.0.0 --dry-run --single-arch
   prc=0; PATH="$FD:$PATH" FAKE_DOCKER_LOG="$W/docker.log" bash "$PUB" "$@" > "$W/pub.out" 2> "$W/pub.err" || prc=$?
   [ "$prc" = 0 ] || fail "publish-image.sh 1.0.0 --dry-run ($path) ended with status $prc: $(tr '\n' ' ' < "$W/pub.err")"
+  wording_first "dry run, $path"
+  grep -qE "^DRY-RUN: .*$WORDING_ARG" "$W/pub.out" \
+    && fail "publish-image.sh ($path) printed the wording check as a plan instead of running it: $(grep -E "$WORDING_ARG" "$W/pub.out")"
+  [ -s "$W/gradle.log" ] && fail "publish-image.sh ($path) ran Gradle on the build host: $(tr '\n' ' ' < "$W/gradle.log")"
   # The build for the version floor check loads a local image (--load) and pushes nothing; the one other build is the
   # build that is pushed.
   builds="$(grep -E '^DRY-RUN: docker (buildx )?build ' "$W/pub.out" | grep -cv -- ' --load ')"
@@ -587,7 +618,7 @@ for path in buildx single-arch; do
   [ "$tags" = "ghcr.io/silencelen/andvari-server:1.0.0 " ] || fail "publish-image.sh ($path) tags the image as: ${tags:-nothing}(want ghcr.io/silencelen/andvari-server:1.0.0 alone)"
   others="$(grep -oE 'andvari-server:[^[:space:]@)]+' "$W/pub.out" | sort -u | grep -vxF 'andvari-server:1.0.0' | tr '\n' ' ')"
   [ -z "$others" ] || fail "publish-image.sh ($path) names another tag of the image: $others"
-  asked="$(grep -vE '^(buildx version|buildx inspect andvari-builder|buildx imagetools inspect ghcr\.io/silencelen/andvari-server:1\.0\.0|version -f .*)$' "$W/docker.log" | tr '\n' ' ')"
+  asked="$(grep -vE '^(buildx version|buildx inspect andvari-builder|buildx imagetools inspect ghcr\.io/silencelen/andvari-server:1\.0\.0|version -f .*)$' "$W/docker.log" | grep -vE -- "$WORDING_ARG" | tr '\n' ' ')"
   [ -z "$asked" ] || fail "publish-image.sh ($path) asked docker more than a dry run needs: $asked"
   tail -n 1 "$W/pub.out" | grep -q 'nothing was pushed' || fail "publish-image.sh ($path) dry run's last line does not say that nothing was pushed: $(tail -n 1 "$W/pub.out")"
   grep -q '^==> published:' "$W/pub.out" && fail "publish-image.sh ($path) dry run says it published: $(grep '^==> published:' "$W/pub.out")"
@@ -596,7 +627,8 @@ done
 # The look at the registry before a real run pushes anything: `docker buildx imagetools inspect <image>:<version>`.
 # Only its clear answer that the tag does not exist lets the run go on; a tag that answers stops it, and so does any
 # other outcome (no login, no network, words the script does not know) and a host without buildx. A stand-in docker
-# answers the look as LOOK says and logs every call; a stand-in gh that fails keeps a real login out of the run.
+# answers the look as LOOK says and logs every call; a stand-in gh that fails keeps a real login out of the run. It
+# passes the wording stage's build, or refuses it with the check's own words where WORDING=refused.
 LD="$W/lookdocker"; mkdir -p "$LD"
 cat > "$LD/docker" <<'EOF'
 #!/bin/sh
@@ -606,6 +638,9 @@ case "$*" in
   "buildx inspect andvari-builder") exit 0 ;;
   "version -f "*) echo amd64; exit 0 ;;
   "login "*) cat > /dev/null; exit 0 ;;
+  "buildx build "*"--target wording"* | "buildx build "*"--target=wording"*)
+    [ "${WORDING:-}" = refused ] && { echo "1 line(s) a person reads still wait for their approved words" >&2; exit 1; }
+    exit 0 ;;
   *"imagetools inspect"*"--format"*) [ -n "${PUSHED_DIGEST:-}" ] && { echo "$PUSHED_DIGEST"; exit 0; }; exit 1 ;;
   "buildx imagetools inspect "*)
     case "$LOOK" in
@@ -714,12 +749,110 @@ export FAKE_SERVER_DL="$W/server-dl"
 REF=ghcr.io/silencelen/andvari-server:1.0.0
 # The pushed index's digest the registry names after a push (a run that finds none ends non-zero, tested below).
 DIGEST_9="sha256:$(printf '%064d' 9)"
+# The Dockerfile's wording stage, read as docker reads it (continuation lines joined, comment lines dropped, keywords and
+# stage names in any case). wording_stage_faults <Dockerfile> prints one line per fault, nothing when the stage is
+# right: it exists, once; it copies the whole build context in one `COPY . <dir>` with no flags and runs ./gradlew
+# --no-daemon checkReleaseWording, leaving no task out; no line of it names settings.gradle, so the tree's settings stay
+# as they are, no module dropped; and a build without --target never runs it. BuildKit builds the last stage and only
+# the stages that one builds on (FROM) or takes files from (COPY --from, RUN --mount from=), so the wording stage is not
+# the last stage and no other stage builds on it or takes files from it.
+wording_stage_faults() {
+  awk '
+    function take(s,    w, n, i, k, low) {
+      sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s)
+      if (s == "") return
+      n = split(s, w, /[[:space:]]+/); k = toupper(w[1]); low = tolower(s)
+      if (k == "FROM") {
+        st++; i = 2
+        while (i < n && w[i] ~ /^--/) i++
+        base[st] = tolower(w[i]); name[st] = ""
+        if (i + 2 <= n && tolower(w[i + 1]) == "as") name[st] = tolower(w[i + 2])
+        return
+      }
+      if (low ~ /(^|[[:space:],])(--)?from=wording([[:space:],]|$)/) took = took "\n    " s
+      if (st == 0) return
+      if (k == "COPY") { copies[st]++; if (n == 3 && w[2] == ".") whole[st]++ }
+      if (low ~ /settings\.gradle/) settings[st] = settings[st] "\n    " s
+      if (k == "RUN" && s ~ /\.\/gradlew/ && s ~ /(^|[[:space:]])--no-daemon([[:space:]]|$)/ \
+          && s ~ /(^|[[:space:]])checkReleaseWording([[:space:]]|$)/ && s !~ /(^|[[:space:]])(-x|--exclude-task)([[:space:]=]|$)/) runs[st] = 1
+    }
+    { line = $0; sub(/\r$/, "", line) }
+    line ~ /^[[:space:]]*#/ { next }
+    line ~ /\\[[:space:]]*$/ { sub(/\\[[:space:]]*$/, "", line); cont = cont line " "; next }
+    { take(cont line); cont = "" }
+    END {
+      take(cont)
+      for (i = 1; i <= st; i++) if (name[i] == "wording") { found++; ws = i }
+      if (found != 1) { print (found ? found " stages are named wording" : "no stage is named wording"); if (!found) exit }
+      if (ws == st) print "the wording stage is the last stage, so a build without --target builds it"
+      for (i = 1; i <= st; i++) if (i != ws && base[i] == "wording") print "stage " i " builds on the wording stage (FROM wording)"
+      if (took != "") print "an instruction takes files from the wording stage:" took
+      if (copies[ws] != 1 || whole[ws] != 1) print "the wording stage does not copy the whole build context in one COPY . <dir>, and nothing else"
+      if (settings[ws] != "") print "the wording stage names settings.gradle:" settings[ws]
+      if (!runs[ws]) print "the wording stage does not run ./gradlew --no-daemon checkReleaseWording with no task left out"
+    }
+  ' "$1"
+}
+# The reading's own self-check, so a narrowed reading cannot pass the image's Dockerfile vacuously: a small Dockerfile
+# laid out as the image's (an SDK stage, jars and wording built on it, the runtime last) passes, and each fault is found.
+DF_SDK=('FROM --platform=$BUILDPLATFORM jdk@sha256:aa AS sdk' 'RUN sdkmanager "platforms;android-35"')
+DF_JARS=('FROM sdk AS jars' 'WORKDIR /src' 'COPY core/ core/' "RUN sed -i -e '/\":app-android\"/d' settings.gradle.kts \\"
+         '    && ./gradlew --no-daemon :server:shadowJar')
+DF_WORDING=('FROM sdk AS wording' 'WORKDIR /src' 'COPY . .' 'RUN ./gradlew --no-daemon checkReleaseWording')
+DF_RUN=('FROM jre@sha256:bb' 'COPY --from=jars /src/server/build/libs/a.jar /opt/a.jar')
+df_faults() { printf '%s\n' "$@" > "$W/Dockerfile.case"; wording_stage_faults "$W/Dockerfile.case"; }
+got="$(df_faults "${DF_SDK[@]}" "${DF_JARS[@]}" "${DF_WORDING[@]}" "${DF_RUN[@]}")"
+[ -z "$got" ] || fail "the reading of the wording stage found a fault in a right Dockerfile: $(printf '%s' "$got" | tr '\n' ' ')"
+for bad in nostage last copied mounted based settings part norun; do
+  case "$bad" in
+    nostage) set -- "${DF_SDK[@]}" "${DF_JARS[@]}" 'FROM sdk AS check' 'COPY . .' 'RUN ./gradlew --no-daemon checkReleaseWording' "${DF_RUN[@]}" ;;
+    last) set -- "${DF_SDK[@]}" "${DF_JARS[@]}" "${DF_RUN[@]}" "${DF_WORDING[@]}" ;;
+    copied) set -- "${DF_SDK[@]}" "${DF_JARS[@]}" "${DF_WORDING[@]}" "${DF_RUN[@]}" 'COPY --from=Wording /src/x /x' ;;
+    mounted) set -- "${DF_SDK[@]}" "${DF_JARS[@]}" "${DF_WORDING[@]}" "${DF_RUN[@]}" 'RUN --mount=type=bind,from=wording,target=/w true' ;;
+    based) set -- "${DF_SDK[@]}" "${DF_JARS[@]}" "${DF_WORDING[@]}" 'FROM wording AS more' "${DF_RUN[@]}" ;;
+    settings) set -- "${DF_SDK[@]}" "${DF_JARS[@]}" "${DF_WORDING[@]:0:3}" "RUN sed -i '/\":app-android\"/d' settings.gradle.kts" \
+                "${DF_WORDING[@]:3}" "${DF_RUN[@]}" ;;
+    part) set -- "${DF_SDK[@]}" "${DF_JARS[@]}" 'FROM sdk AS wording' 'COPY core/ core/' 'RUN ./gradlew --no-daemon checkReleaseWording' "${DF_RUN[@]}" ;;
+    norun) set -- "${DF_SDK[@]}" "${DF_JARS[@]}" 'FROM sdk AS wording' 'COPY . .' "${DF_RUN[@]}" ;;
+  esac
+  [ -n "$(df_faults "$@")" ] || fail "the reading of the wording stage took a Dockerfile whose wording stage is wrong ($bad)"
+done
+# The image's own Dockerfile.
+while IFS= read -r fault; do
+  fail "the Dockerfile's wording stage: $fault"
+done < <(wording_stage_faults "$ROOT/Dockerfile")
+# The wording check where it refuses, on a dry run and on a real run alike: the stand-in docker refuses the wording
+# stage's build with the check's own words, and GHCR_TOKEN is set, so a login would be a docker call too. The run ends
+# with status 1, the check's words above the refusal line and that line last, word for word; it makes no other docker
+# call (no login, no look, no build), takes no lock, runs no Gradle on the host and prints nothing after the check's
+# heading.
+WORDING_REFUSAL="ERROR: checkReleaseWording refused (above): a line a person reads still waits for its approved words, or the check could not run. No image was built or pushed."
+for dry in dry real; do
+  : > "$W/docker.log"; : > "$W/gradle.log"; rm -f "$W/andvari-publish-image.lock"
+  set -- 1.0.0; [ "$dry" = dry ] && set -- 1.0.0 --dry-run
+  prc=0; PATH="$LD:$PATH" TMPDIR="$W" FAKE_DOCKER_LOG="$W/docker.log" LOOK=absent GHCR_TOKEN=pw-a1 WORDING=refused \
+    bash "$PUB" "$@" > "$W/pub.out" 2> "$W/pub.err" || prc=$?
+  wording_first "$dry run, the check refuses"
+  [ "$prc" = 1 ] || fail "publish-image.sh ($dry run) ended with status $prc where the wording check refused, want 1"
+  again="$(tail -n +2 "$W/docker.log" | tr '\n' ' ')"
+  [ -z "$again" ] || fail "publish-image.sh ($dry run) called docker again after the wording check refused: $again"
+  [ -e "$W/andvari-publish-image.lock" ] && fail "publish-image.sh ($dry run) took its lock although the wording check refused"
+  [ -s "$W/gradle.log" ] && fail "publish-image.sh ($dry run) ran Gradle on the build host: $(tr '\n' ' ' < "$W/gradle.log")"
+  [ "$(tail -n 1 "$W/pub.err")" = "$WORDING_REFUSAL" ] \
+    || fail "publish-image.sh ($dry run) did not end with the refusal line, word for word: $(tr '\n' ' ' < "$W/pub.err")"
+  said="$(grep -nxF '1 line(s) a person reads still wait for their approved words' "$W/pub.err" | head -n 1 | cut -d: -f1)"
+  { [ -n "$said" ] && [ "$said" -lt "$(wc -l < "$W/pub.err")" ]; } \
+    || fail "publish-image.sh ($dry run) did not show the check's own words above the refusal: $(tr '\n' ' ' < "$W/pub.err")"
+  after="$(grep -v '^==> the wording: ' "$W/pub.out" | tr '\n' ' ')"
+  [ -z "$after" ] || fail "publish-image.sh ($dry run) printed more than the check's heading although the check refused: $after"
+done
 for look in exists absent denied ranout nobuildx; do
   for dry in real dry; do
     : > "$W/docker.log"
     set -- 1.0.0; [ "$dry" = dry ] && set -- 1.0.0 --dry-run
     prc=0; PATH="$LD:$PATH" TMPDIR="$W" FAKE_DOCKER_LOG="$W/docker.log" LOOK="$look" PUSHED_DIGEST="$DIGEST_9" GHCR_TOKEN='' bash "$PUB" "$@" > "$W/pub.out" 2> "$W/pub.err" || prc=$?
-    pushed="$(grep -E '^(buildx build |build |push )' "$W/docker.log" | tr '\n' ' ')"
+    # The image's builds and pushes; the wording check's build of its own stage comes before the look (tested above).
+    pushed="$(grep -E '^(buildx build |build |push )' "$W/docker.log" | grep -vE -- "$WORDING_ARG" | tr '\n' ' ')"
     looked="$(grep -cE '^buildx imagetools inspect [^ ]+$' "$W/docker.log")"
     if [ "$dry" = dry ]; then
       # A dry run makes the same look (a look changes nothing), pushes nothing and says what a real run would do.
@@ -744,7 +877,7 @@ for look in exists absent denied ranout nobuildx; do
       [ "$prc" = 0 ] || fail "publish-image.sh (look: tag not found) ended with status $prc: $(tr '\n' ' ' < "$W/pub.err")"
       grep -qE "^buildx build .*-t $REF .*--push" "$W/docker.log" || fail "publish-image.sh (look: tag not found) did not push: $(tr '\n' ' ' < "$W/docker.log")"
       first="$(grep -nE '^buildx imagetools inspect [^ ]+$' "$W/docker.log" | head -n 1 | cut -d: -f1)"
-      build="$(grep -nE '^buildx build ' "$W/docker.log" | head -n 1 | cut -d: -f1)"
+      build="$(grep -nE '^buildx build ' "$W/docker.log" | grep -vE -- "$WORDING_ARG" | head -n 1 | cut -d: -f1)"
       { [ -n "$first" ] && [ -n "$build" ] && [ "$first" -lt "$build" ]; } || fail "publish-image.sh (look: tag not found) did not look before the push: $(tr '\n' ' ' < "$W/docker.log")"
     else
       [ "$prc" != 0 ] || fail "publish-image.sh (look: $look) ended with status 0"
@@ -829,10 +962,13 @@ for wrong in '/api/v1/auth/prelogin android/0.30.0' '/api/v1/auth/prelogin web/0
   floor_cleaned "wrong: $wrong"
 done
 export PROBE_WRONG="" PROBE_WRONG_KIND=status SETUP_STATUS=0 NO_DL_DIR=0
-# Every row right: the table is printed, the push is reached after the check, and the check cleaned up first.
+# Every row right: the table is printed, the push is reached after the check, and the check cleaned up first. As on a
+# dry run, the real run's first docker call is the wording check, and the host runs no Gradle.
 export PUSHED_DIGEST="$DIGEST_9"
 floor_run 1.0.0
 [ "$prc" = 0 ] || fail "the floor check (all right) ended the run with status $prc: $(tr '\n' ' ' < "$W/pub.err")"
+wording_first "real run"
+[ -s "$W/gradle.log" ] && fail "publish-image.sh (real run) ran Gradle on the build host: $(tr '\n' ' ' < "$W/gradle.log")"
 grep -qE "^buildx build .*-t $REF .*--push" "$W/docker.log" || fail "the floor check (all right) did not reach the push"
 [ "$(grep -cE '^ +ok ' "$W/pub.out")" = 10 ] || fail "the floor check (all right) did not print ten ok rows: $(tr '\n' ' ' < "$W/pub.out")"
 grep -q ' MISS ' "$W/pub.out" && fail "the floor check (all right) printed a MISS row"
@@ -874,6 +1010,7 @@ floor_cleaned "single-arch, wrong row"
 export PROBE_WRONG=""
 floor_run 1.0.0 --single-arch
 [ "$prc" = 0 ] || fail "the floor check (single-arch, all right) ended the run with status $prc: $(tr '\n' ' ' < "$W/pub.err")"
+wording_first "real run, single-arch"
 grep -qxF "push $REF" "$W/docker.log" || fail "the floor check (single-arch, all right) did not reach the push"
 grep -q '^rmi ' "$W/docker.log" && fail "the floor check (single-arch, all right) removed the image it is to push"
 floor_cleaned "single-arch, all right"
@@ -884,7 +1021,8 @@ for wrong in none '/api/v1/auth/prelogin android/0.30.0' '/healthz NONE'; do
   floor_run 1.0.0 --probe-only "$REF"
   others="$(grep -vE '^(run |rm -f andvari-probe-|logs )' "$W/docker.log" | tr '\n' ' ')"
   [ -z "$others" ] || fail "--probe-only (wrong: $wrong) asked docker for more than the check: $others"
-  [ -s "$W/gradle.log" ] && fail "--probe-only (wrong: $wrong) ran the wording check"
+  grep -qE -- "$WORDING_ARG" "$W/docker.log" && fail "--probe-only (wrong: $wrong) ran the wording check: $(grep -E -- "$WORDING_ARG" "$W/docker.log")"
+  [ -s "$W/gradle.log" ] && fail "--probe-only (wrong: $wrong) ran Gradle on the build host"
   grep -q "^run -d .* $REF$" "$W/docker.log" || fail "--probe-only (wrong: $wrong) did not start the server from $REF: $(tr '\n' ' ' < "$W/docker.log")"
   if [ "$wrong" = none ]; then
     [ "$prc" = 0 ] || fail "--probe-only (all right) ended with status $prc: $(tr '\n' ' ' < "$W/pub.err")"
@@ -935,7 +1073,8 @@ prc=0; PATH="$LD:$PATH" TMPDIR="$TWO" FAKE_DOCKER_LOG="$W/docker.log" LOOK=regis
 if [ "$prc" = 0 ] || ! grep -q 'is already published' "$TWO/c.err"; then
   fail "a run after the push was not refused as already published (status $prc): $(tr '\n' ' ' < "$TWO/c.err")"
 fi
-grep -qE '^(buildx build |build |push )' "$W/docker.log" && fail "a run after the push built or pushed: $(tr '\n' ' ' < "$W/docker.log")"
+grep -E '^(buildx build |build |push )' "$W/docker.log" | grep -qvE -- "$WORDING_ARG" \
+  && fail "a run after the push built or pushed: $(tr '\n' ' ' < "$W/docker.log")"
 
 # ============================== 7. the image's licence label ===
 # The image holds the server (AGPL-3.0-or-later) and the web app, the shared core and the recovery tool

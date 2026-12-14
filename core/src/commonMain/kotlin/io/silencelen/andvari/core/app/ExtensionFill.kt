@@ -295,6 +295,51 @@ class ExtensionFill(
     /** The current one-time code of [itemId] on this process's wall clock; null while not open or when it has none. */
     fun oneTimeCode(itemId: String): String? = vault()?.oneTimeCode(itemId, clocks.wallMs())
 
+    // ---- a request's sites with their kind (the iPhone's AutoFill extension) ----
+
+    /**
+     * The logins, those for one of [sites] first. Each site keeps its kind, so an App ID ([FillSiteKind.APP]) marks no
+     * login "for this site": it is never read as a web host. Empty while not open.
+     */
+    fun loginsFor(sites: List<FillSite>): List<FillLogin> = vault()?.loginsFor(sites).orEmpty()
+
+    /** Whether [itemId] is a login for one of [sites]; an App ID matches nothing. False while not open. */
+    fun matchesFor(itemId: String, sites: List<FillSite>): Boolean = vault()?.matchesFor(itemId, sites) ?: false
+
+    /**
+     * What a tap on login [itemId] in the list of a request for [sites] leads to ([FillPick]); [oneTimeCode] for the list
+     * of one-time codes, where a login with no code is not offered. A login for one of the request's web sites is
+     * released on the tap alone; every other login asks first, with a confirm drawn from keys of the shared copy: a login
+     * of another site names the request's site and its own; a request with no web site (only App IDs, or none) names the
+     * login's site alone; a login saved for no web site (an Android app's address only, or none) names the request's site
+     * alone, or nothing. Core tells such a login by its addresses only. Not offered while not open, or for a row that is
+     * not a login the open copy holds. The same answer stands for every section of the list and every search result.
+     */
+    fun pick(itemId: String, sites: List<FillSite>, oneTimeCode: Boolean): FillPick = vault()?.pick(itemId, sites, oneTimeCode) ?: FILL_NOT_OFFERED
+
+    /**
+     * The list's gated release for a tap on login [itemId] in a request for [sites]: its user name with its password, or
+     * with its current one-time code when [oneTimeCode]. [confirmed] is whether the person said yes on the confirm: a
+     * login that is not for one of the request's web sites ([pick] asks first) is released only with [confirmed] true,
+     * so a declined or unanswered confirm releases nothing. Null for nothing released: not open, not a login the open
+     * copy holds, no yes where one is needed, or no code.
+     */
+    fun release(itemId: String, sites: List<FillSite>, oneTimeCode: Boolean, confirmed: Boolean): FillRelease? {
+        val v = vault() ?: return null
+        val picked = v.pick(itemId, sites, oneTimeCode)
+        if (!picked.offered || (picked.ask != null && !confirmed)) return null
+        val credential = v.credential(itemId) ?: return null
+        val secret = if (oneTimeCode) v.oneTimeCode(itemId, clocks.wallMs()) ?: return null else credential.password
+        return FillRelease(credential.username, secret)
+    }
+
+    /**
+     * Whether a suggestion the person chose above the keyboard ([identity]: the chosen identity's site, with its kind) may
+     * fill login [itemId] without the list: only when it is one the suggestion store may hold for that login now. The
+     * request names no page, so nothing is compared with a page; false sends the person to the list. False while not open.
+     */
+    fun quickTypeFillable(itemId: String, identity: FillSite): Boolean = vault()?.quickTypeFillable(itemId, identity) ?: false
+
     /**
      * The passkeys the open copy offers for exactly the site id [rpId], newest record first, one per credential id; they
      * name the item, the site, the user name, the credential id and the user handle, never the key. Empty while not open.
@@ -425,6 +470,29 @@ class ExtensionFill(
      */
     fun queueSaveOrWhy(site: String, username: String, password: String, source: String): SaveNotQueued? =
         runCatching { SaveQueue.enqueueOrWhy(saves, crypto, site, username, password, clocks.wallMs(), source) }.getOrDefault(SaveNotQueued.FAULT)
+
+    /**
+     * [queueSave] for a save request whose site is [site], kind and value as the system gave them. A site the system
+     * named only by an App ID is refused ([SaveQueued.REFUSED]) and nothing is queued: an App ID names an app, never a web
+     * site, and every client would read it as one. [displayName] is the request's display name, which the system sets
+     * for an App ID; nothing reads it yet.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun queueSave(site: FillSite, displayName: String?, username: String, password: String, source: String): SaveQueued {
+        val web = site.web ?: return SaveQueued.REFUSED
+        return queueSave(web, username, password, source)
+    }
+
+    /**
+     * As [queueSave] with a typed [site], answering why nothing was queued: [SaveNotQueued.APP_ID_NOT_A_SITE] for a site
+     * the system named only by an App ID (nothing is queued and nothing is written), otherwise [queueSaveOrWhy]'s answer
+     * for the domain or web address. [displayName] as in [queueSave].
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun queueSaveOrWhy(site: FillSite, displayName: String?, username: String, password: String, source: String): SaveNotQueued? {
+        val web = site.web ?: return SaveNotQueued.APP_ID_NOT_A_SITE
+        return queueSaveOrWhy(web, username, password, source)
+    }
 
     /**
      * Queue a use of [itemId], filled now, for the app to record ([UseQueue.enqueue]): sealed to the account's published

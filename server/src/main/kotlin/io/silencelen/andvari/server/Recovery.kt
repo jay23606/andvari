@@ -158,11 +158,13 @@ fun Route.recoveryRoutes(s: Services) {
         val principal = p
         s.raceHook?.invoke("password.afterGate")
         val r = s.db.tx { c ->
+            // The session first: a session revoked since the check refuses with nothing written, so a refusal never keeps the change.
+            if (!s.sessions.sessionLive(c, principal.sessionId)) return@tx false
             val n = c.exec(
                 "UPDATE users SET verifier=?, kdfSalt=?, kdfParams=?, wrappedUvk=? WHERE userId=? AND verifier=? AND status='active'",
                 newVerifier, req.newKdfSalt, encodeParams(req.newKdfParams), req.newWrappedUvk, principal.userId, verifier,
             )
-            if (n != 1 || !s.sessions.sessionLive(c, principal.sessionId)) return@tx false
+            if (n != 1) return@tx false
             s.sessions.revokeAllOf(c, principal.userId, exceptSessionId = principal.sessionId)
             Assisted.cancelPending(c, principal.userId, now)
             s.audit.on(c, "password_change", principal.userId, principal.deviceId, ip)
@@ -172,6 +174,10 @@ fun Route.recoveryRoutes(s: Services) {
             true
         }
         if (!r) unauthorized(WireErrors.CREDENTIAL_CHANGED)
+        // Spec 04 §3: the committed UPDATE replaced the password wrap of the account key (and the change dropped the sealed
+        // answer of any request it voided), so the write-ahead file is flushed and truncated before the answer. A refusal
+        // above wrote nothing, so it needs none.
+        s.db.checkpointTruncate()
         ok()
     }
 
@@ -179,13 +185,13 @@ fun Route.recoveryRoutes(s: Services) {
      * `PUT /account/recovery` (spec 03 §3.1), session†. Checks, in order: the password proof; the posture
      * (`escrow_not_allowed`, `operator_recovery_unavailable`, `bad_escrow`); the account state's
      * compare-and-set (`409 stale_state`). Then one transaction: the escrow change (`private` deletes it,
-     * with secure delete and a WAL truncate), the mirror, and the sealed state. `recovery_changed`; audited.
+     * `operator` stores or replaces it), the mirror, and the sealed state; after every change, the WAL truncate of
+     * spec 04 §3. `recovery_changed`; audited.
      */
     api(WireRoute.ACCOUNT_RECOVERY_PUT, s) {
         val req = decodeOf<AccountRecoveryPut>(proofBody().body)
         checkSealedState(req.accountState.sealedState)
         val principal = p
-        var deleted = false
         val resp: AccountStateResponse = s.db.tx { c ->
             val (old, role, email) = c.queryOne("SELECT recovery,role,email FROM users WHERE userId=?", principal.userId) {
                 Triple(it.getString(1), it.getString(2), it.getString(3))
@@ -193,7 +199,7 @@ fun Route.recoveryRoutes(s: Services) {
             checkPosture(s, c, req.posture, req.escrow, isOperatorAccount = role == "operator", emailNorm = email)
             val st = putAccountState(c, principal.userId, req.accountState, now)
             if (req.posture == RecoveryPosture.PRIVATE) {
-                deleted = c.exec("DELETE FROM escrow WHERE userId=?", principal.userId) > 0
+                c.exec("DELETE FROM escrow WHERE userId=?", principal.userId)
                 Assisted.cancelPending(c, principal.userId, now)
                 // The address's mailbox values open requests the operator can take, and in this posture there are none
                 // (spec 03 §18.1): they are forgotten. A password change keeps them (they open nothing but one more request).
@@ -210,7 +216,9 @@ fun Route.recoveryRoutes(s: Services) {
             notify(s, c, principal.userId, "recovery_changed", MailDevices.of(c, principal.deviceId), mapOf("old" to old, "new" to req.posture))
             st
         }
-        if (deleted) s.db.checkpointTruncate()
+        // Spec 04 §3: every change is followed by the write-ahead truncate, so that neither a replaced or deleted recovery
+        // copy nor a sealed answer that a switch to private dropped stays in the write-ahead file.
+        s.db.checkpointTruncate()
         respond(resp)
     }
 
@@ -253,7 +261,7 @@ fun Route.recoveryRoutes(s: Services) {
      * runs against the kit's stored key (the dummy key for every other case). A body that sends `recoveryAuthKey` takes
      * the old road, which opens only a legacy kit row of a legacy account; it never opens a kit in the signing form.
      */
-    api(WireRoute.RECOVERY_SELF_VERIFY, s, Bucket.ipPerMinute("recovery_verify", 5)) {
+    api(WireRoute.RECOVERY_SELF_VERIFY, s, SharedBuckets.RECOVERY_VERIFY) {
         val raw = rawBody()
         val tree = jsonOf(raw) as? JsonObject ?: badRequest(WireErrors.BAD_REQUEST)
         val typed = (tree["email"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: badRequest(WireErrors.BAD_REQUEST)
@@ -276,8 +284,14 @@ fun Route.recoveryRoutes(s: Services) {
         // once the account signs with a key, its old kit stops; a kit row in the signing form never takes the key.
         val ok = if (oldKey != null) {
             val legacyKit = row != null && VerifierForm.of(row[4]) == VerifierForm.LEGACY && VerifierForm.of(row[5]) == VerifierForm.LEGACY
-            val opened = withContext(Dispatchers.IO) {
-                runCatching { ServerCrypto.verify(if (legacyKit) row!![4] else DUMMY_RECOVERY, oldKey) }.getOrDefault(false)
+            // A place in the hashing queue, or the same refusal for every address while the queue is full.
+            val place = ServerCrypto.enterQueue() ?: hashQueueFull()
+            val opened = try {
+                withContext(Dispatchers.IO) {
+                    runCatching { place.verify(if (legacyKit) row!![4] else DUMMY_RECOVERY, oldKey) }.getOrDefault(false)
+                }
+            } finally {
+                place.close()
             }
             legacyKit && opened
         } else {
@@ -288,7 +302,7 @@ fun Route.recoveryRoutes(s: Services) {
             )
         }
         if (row == null || !ok) {
-            s.db.tx { c -> s.audit.on(c, "recovery_self_verify_fail", null, null, ip) }
+            s.failureRows.note("recovery_self_verify_fail", ip)
             unauthorized()
         }
         val ticket = s.recoveryTickets.mint(row[0], row[4], row[5])
@@ -339,6 +353,9 @@ fun Route.recoveryRoutes(s: Services) {
             s.audit.on(c, "recovery_self_commit", userId, r.deviceId, ip)
             r
         }
+        // Spec 04 §3: the commit replaced the password wrap and the kit's wrap of the account key (and dropped the sealed
+        // answer of any request it voided), so the write-ahead file is flushed and truncated before the answer.
+        s.db.checkpointTruncate()
         respond(SessionResponse.serializer(), resp)
     }
 
@@ -366,6 +383,9 @@ fun Route.recoveryRoutes(s: Services) {
             c.exec("UPDATE users SET recoveryConfirmed=0 WHERE userId=?", principal.userId)
             s.audit.on(c, "recovery_self_setup", principal.userId, principal.deviceId, ip)
         }
+        // Spec 04 §3: the new kit replaced the old kit's wrap of the account key, so the write-ahead file is flushed and
+        // truncated before the answer.
+        s.db.checkpointTruncate()
         respond(RecoverySelfSetupResponse(pieceId))
     }
 

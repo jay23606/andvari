@@ -1,11 +1,12 @@
 // The server's side of a vault-log append (design §3.7, spec 03 §10.3 and §10.4): which wire answer
 // a posted frame gets, from the stored chain, the grant table and the caller.
 //
-// Steps 1 and 2 (the session, the body caps and the side data) and step 8 (the clock ceiling, the
-// offer window, the add limits and the quotas) are outside this model: a row is built so that they
-// pass. Steps 3 to 7 are modelled, in the design's order.
+// Steps 1 and 2 (the session, the body caps and the side data) and the rest of step 8 (the clock
+// ceiling, the offer window, the add limits and the quotas) are outside this model: a row is built so
+// that they pass. Steps 3 to 7 are modelled, in the design's order, and so is step 8's first check
+// for an add: its memberKey must be the added account's stored identity key.
 
-import { bytesEqual } from './bytes.mjs';
+import { bytesEqual, mustUnb64u } from './bytes.mjs';
 import { parseFrame, signerMapsTo, signatureValid, PURPOSE_CODES } from './frame.mjs';
 import { verifyLog } from './vaultlog.mjs';
 
@@ -65,10 +66,11 @@ export const describeGrants = (grants) => [...grants.entries()].map(([userId, g]
  * POST /vaults/{vaultId}/log with `frame`, by the account `caller` = { userId, identityPub }, against
  * the `stored` chain of that vault (an empty array when no vault has this id). `purged` says that
  * the vault's grace period ended and the server purged it: the log is kept, and every append other
- * than a genesis is refused with no_grant, the owner's restore included.
+ * than a genesis is refused with no_grant, the owner's restore included. `keys` maps each account's
+ * userId to its stored identity key bytes (the cast), for step 8's member-key check.
  * Returns { status: 200, appended } or { status, error } (with seq, hash and at for log_head_moved).
  */
-export function appendAnswer({ vaultId, stored, purged = false, caller, frame }) {
+export function appendAnswer({ vaultId, stored, purged = false, caller, frame, keys }) {
   const log = verifyLog({ vaultId, frames: stored });
   if (log.verdict !== 'ok') throw new Error('appendAnswer: the stored chain does not verify');
   if (purged && (stored.length === 0 || log.states[log.states.length - 1].deleted === null)) throw new Error('appendAnswer: only a deleted vault can be purged');
@@ -112,7 +114,15 @@ export function appendAnswer({ vaultId, stored, purged = false, caller, frame })
 
   // Step 7: the shared verifier over the stored chain plus the new entry.
   const next = verifyLog({ vaultId, frames: [...stored, frame] });
-  if (next.verdict === 'ok') return { status: 200, appended: true };
+  if (next.verdict === 'ok') {
+    // Step 8, first for an add: the verifier takes any key, so the server compares memberKey, as
+    // decoded bytes, with the added account's stored identity key. No stored key is no match.
+    if (e.kind === 'add') {
+      const storedKey = keys[e.member];
+      if (storedKey === undefined || !bytesEqual(storedKey, mustUnb64u(e.memberKey))) return { status: 400, error: 'bad_member_key' };
+    }
+    return { status: 200, appended: true };
+  }
   if (next.failedAt !== stored.length) throw new Error('appendAnswer: the verifier stopped inside the stored chain');
   if (next.verdict === 'not_authorized') return { status: 403, error: 'not_vault_owner' };
   if (next.verdict === 'precondition') return { status: 400, error: 'precondition' };

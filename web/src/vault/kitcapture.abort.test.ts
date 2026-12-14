@@ -117,6 +117,8 @@ describe("quiet re-key: the entry's signal", () => {
     expect({ r: await running, policy: w.policyCalls(), changes: sent.changes }).toEqual({ r: "stopped", policy: 1, changes: 0 });
   });
 
+  // This one derives with Argon2id at 64 MiB for real: it took 33 s in a whole web run at a load of about 50 on a busy machine,
+  // past the suite's 30 s, so it has a limit of its own.
   it("a lock after the server took the real change, its answer on the way: the change runs to its end (session wrap and copy take the new keys), nothing more is sent, then the keys are not given and the hold is wiped", async () => {
     await initSodium();
     sent.real = true;
@@ -172,7 +174,7 @@ describe("quiet re-key: the entry's signal", () => {
       wrapNow: took.keys, pending: [], settled: [took.keys], proofZeroed: true,
       handed: false, ended: "lock", password: null, signCopyZeroed: true,
     });
-  });
+  }, 120_000);
 
   it("no signal, as every caller but a kit capture's entry: the re-key runs as before", async () => {
     const w = due();

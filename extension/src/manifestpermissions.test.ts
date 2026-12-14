@@ -65,10 +65,12 @@ test("the Firefox add-on installs only on Firefox 140 or later, where every fram
 // sends the server what signs a person in, and their email address.
 test("the Firefox add-on declares the data it sends: what signs a person in, and what names them", () => {
   const gecko = (manifest("manifest.firefox.json").browser_specific_settings as { gecko: Record<string, unknown> }).gecko;
-  // The add-on's id never changes (a changed id is a new add-on: every install would stop updating). It is pinned by its
-  // SHA-256, so the test holds it without repeating it; every other key is pinned as it is.
+  // The add-on's id never changes after 1.0's public listing: a changed id is a new add-on, and installs stop updating.
+  // 1.0 took a new id because the old one named a household domain, and 1.0 installs fresh, so no install updates
+  // across the change. The id is pinned by its SHA-256, so the test holds it without repeating it; every other key is
+  // pinned as it is.
   const { id, ...rest } = gecko;
-  assert.equal(createHash("sha256").update(String(id)).digest("hex"), "51ec53fecef6afdbc359301e6c0e77960cd109e1e69dce3bc09b13b1aba2f3fb");
+  assert.equal(createHash("sha256").update(String(id)).digest("hex"), "99369c6dea7a4b4a02344a33f0578b76becc6dfded5b4dbc5365dd3497dc5180");
   assert.deepEqual(rest, {
     strict_min_version: "140.0",
     update_url: "https://vault.andvaripass.com/downloads/firefox-updates.json",
@@ -76,6 +78,27 @@ test("the Firefox add-on declares the data it sends: what signs a person in, and
   });
   for (const file of ["manifest.json", "manifest.safari.json"]) {
     assert.ok(!JSON.stringify(manifest(file)).includes("data_collection_permissions"), `${file}: a Firefox key only`);
+  }
+});
+
+// No manifest names the old household domain: not in the add-on's id, not in an address, nowhere. Each is read as text
+// and as parsed JSON, so an escaped letter cannot hide the name. The test holds the name only as its length and
+// SHA-256, as the test above holds the add-on's id, and hashes every stretch of that length in the lower-cased text, so
+// it finds the name anywhere without spelling it.
+const OLD_DOMAIN_NAME = { length: 14, sha256: "614340570933b166225b13a2ad12f9966b7e3dc28af97943cdb1a67c02d45189" };
+const namesOldDomain = (form: string): boolean => {
+  const lower = form.toLowerCase();
+  for (let i = 0; i + OLD_DOMAIN_NAME.length <= lower.length; i++) {
+    if (createHash("sha256").update(lower.slice(i, i + OLD_DOMAIN_NAME.length)).digest("hex") === OLD_DOMAIN_NAME.sha256) return true;
+  }
+  return false;
+};
+test("no extension manifest names the old household domain anywhere", () => {
+  for (const file of ["manifest.json", "manifest.firefox.json", "manifest.safari.json"]) {
+    const text = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+    for (const form of [text, JSON.stringify(manifest(file))]) {
+      assert.ok(!namesOldDomain(form), `${file} names the old household domain`);
+    }
   }
 });
 

@@ -18,6 +18,8 @@ const at = (minutes) => T0 + minutes * MINUTE;
 /** The server's clock in every row. Every stored entry is before it; every posted entry is at it unless the row says otherwise. */
 const NOW = T0 + 2 * HOUR;
 const CAST = { alice, bob, carol, dave, eve };
+/** Each account's stored identity key, by userId: the server's users rows. */
+const KEYS = Object.fromEntries(Object.values(CAST).map((a) => [a.userId, a.identityPub]));
 
 const genesis = (owner, when) => ({ kind: 'genesis', actor: owner.userId, at: when, ownerKey: owner.key, vkCommit: COMMIT });
 const add = (actor, when, member, role, label = member.name) => ({ kind: 'add', actor: actor.userId, at: when, member: member.userId, memberKey: member.key, role, grantId: id16('grant/' + label) });
@@ -75,7 +77,7 @@ function buildRows(chains) {
   const post = (name, chainName, caller, entry, expected, why) => {
     const stored = chains[chainName].log.frames;
     const frame = entry.frame;
-    const got = appendAnswer({ vaultId: ids.vault, stored, purged: chains[chainName].purged, caller: { userId: caller.userId, identityPub: caller.identityPub }, frame });
+    const got = appendAnswer({ vaultId: ids.vault, stored, purged: chains[chainName].purged, caller: { userId: caller.userId, identityPub: caller.identityPub }, frame, keys: KEYS });
     if (JSON.stringify(got) !== JSON.stringify(expected)) throw new Error(`logappend "${name}": the design says ${JSON.stringify(expected)}, the oracle says ${JSON.stringify(got)}`);
     if (names.has(name)) throw new Error('logappend: duplicate row ' + name);
     names.add(name);
@@ -190,6 +192,12 @@ function buildRows(chains) {
   post('genesis-naming-another-owner-key', 'none', alice, draft('none', alice, { ...genesis(alice, NOW), ownerKey: bob.key }), refuse(403, 'not_vault_owner'),
     'A genesis signed by the caller that names another account\'s key as ownerKey. Steps 4 to 6 pass; the verifier wants the genesis signed by its own ownerKey: not_authorized, as not_vault_owner.');
 
+  // ---- step 8: the member's key ----
+  post('add-under-another-key', 'live', alice, draft('live', alice, { ...add(alice, NOW, dave, 'reader'), memberKey: eve.key }), refuse(400, 'bad_member_key'),
+    'The owner adds dave under eve\'s key. Steps 3 to 7 pass (the verifier takes any key); the server checks memberKey against dave\'s stored identity key and stores nothing.');
+  post('add-under-the-owners-key', 'live', alice, draft('live', alice, { ...add(alice, NOW, dave, 'reader'), memberKey: alice.key }), refuse(400, 'bad_member_key'),
+    'The owner adds dave under the owner\'s own key: refused the same way.');
+
   // ---- steps 3 and 4, and their place before step 5 ----
   const next = draft('live', alice, add(alice, NOW, dave, 'reader'));
   post('frame-of-another-purpose', 'live', alice, { frame: signedRaw(PURPOSE_CODES['instance-card'], alice, next.statement).frame, note: 'the vault-log statement framed and signed under purpose 0x04' }, refuse(400, 'bad_frame'), 'A frame of another purpose than 0x03.');
@@ -219,8 +227,8 @@ export function build() {
       'A row: the vault `vaultId` holds the chain `chains[stored]` (frames in order; `none` is a vault id nobody has used); the server\'s grant table is `chains[stored].grants`; `chains[stored].purged` says whether the vault\'s grace period has ended and the server purged it (the log is kept with the tombstone); the account `caller` posts `frameB64` as `entry`; `expect` is the wire answer. `entry`, where present, is the parsed statement, for reading.',
       'expect: { status, error } for a refusal. A log_head_moved answer carries the stored head as seq, hash and at; NO other answer carries a head, and no_grant in particular never does. { status: 200, appended } for a success: appended true means the entry was stored at the head plus one, and `grantsAfter` is then the grant table after its effect; appended false is the retry answer, a 200 that changes nothing.',
       'grants: one row per account that has ever held a grant: { userId, role, revokedBy }. revokedBy is null for an active grant, or the kind of the entry that revoked it: "delete" (the revocation the design calls reason vault_delete), "leave" or "remove". The server\'s own reason names are not graded. A harness that builds the state by posting the chain\'s frames in order, each as its actor, can assert this table.',
-      'The checks, in the design\'s order. Step 3: the strict parse and purpose 0x03 (bad_frame, also for unknown_format; non_canonical; bad_statement), then the frame\'s vaultId against the path (wrong_vault). Step 4: the actor is the caller and the signer maps to the caller\'s stored identity key (bad_signer), then the signature (bad_signature). Step 5: a frame byte-identical to a stored one answers 200 before any grant check; a genesis needs an unused vault id (409 vault_id_taken); every other kind needs the caller\'s grant (403 no_grant, also for an unknown vault), where a grant revoked by the vault\'s delete counts for restore and delete by the owner and for leave, a grant revoked for any other reason never counts, and after the purge no grant counts at all (every append but a genesis is 403 no_grant, the owner\'s restore included; the retry of a stored frame is still 200); then the role must allow the kind (403 not_vault_owner: add, role, remove, offer, delete and restore need owner). Step 6: seq and prev are the stored head plus one (409 log_head_moved). Step 7: the shared verifier, whose not_authorized is 403 not_vault_owner and whose precondition is 400 precondition.',
-      'Outside this file: the session and the body caps with the side data a kind takes (the harness sends well-formed metaBlob, wrappedVk and grant where the kind needs them), the rate buckets, and step 8. Every row is built to pass step 8: the server\'s clock is `now`, every stored `at` is before it, every posted `at` is at it or earlier, the stored offer expires after it, and every account of the cast is active, connected to the owner and under its limits.',
+      'The checks, in the design\'s order. Step 3: the strict parse and purpose 0x03 (bad_frame, also for unknown_format; non_canonical; bad_statement), then the frame\'s vaultId against the path (wrong_vault). Step 4: the actor is the caller and the signer maps to the caller\'s stored identity key (bad_signer), then the signature (bad_signature). Step 5: a frame byte-identical to a stored one answers 200 before any grant check; a genesis needs an unused vault id (409 vault_id_taken); every other kind needs the caller\'s grant (403 no_grant, also for an unknown vault), where a grant revoked by the vault\'s delete counts for restore and delete by the owner and for leave, a grant revoked for any other reason never counts, and after the purge no grant counts at all (every append but a genesis is 403 no_grant, the owner\'s restore included; the retry of a stored frame is still 200); then the role must allow the kind (403 not_vault_owner: add, role, remove, offer, delete and restore need owner). Step 6: seq and prev are the stored head plus one (409 log_head_moved). Step 7: the shared verifier, whose not_authorized is 403 not_vault_owner and whose precondition is 400 precondition. Step 8, the member\'s key: an add\'s memberKey must be the added account\'s stored identity key (400 bad_member_key).',
+      'Outside this file: the session and the body caps with the side data a kind takes (the harness sends well-formed metaBlob, wrappedVk and grant where the kind needs them), the rate buckets, and the rest of step 8; the member-key rule of step 8 IS graded here (rows add-under-another-key, add-under-the-owners-key). Every row is built to pass the rest of step 8: the server\'s clock is `now`, every stored `at` is before it, every posted `at` is at it or earlier, the stored offer expires after it, and every account of the cast is active, connected to the owner and under its limits.',
     ],
     vaultId: ids.vault,
     otherVaultId: ids.otherVault,
@@ -259,7 +267,8 @@ export function grade(doc) {
     const stored = doc.chains[row.stored].frames.map(mustUnb64u);
     const account = doc.accounts[row.caller];
     const frame = mustUnb64u(row.frameB64);
-    const got = appendAnswer({ vaultId: doc.vaultId, stored, purged: doc.chains[row.stored].purged, caller: { userId: account.userId, identityPub: mustUnb64u(account.identityPubB64) }, frame });
+    const keys = Object.fromEntries(Object.values(doc.accounts).map((a) => [a.userId, mustUnb64u(a.identityPubB64)]));
+    const got = appendAnswer({ vaultId: doc.vaultId, stored, purged: doc.chains[row.stored].purged, caller: { userId: account.userId, identityPub: mustUnb64u(account.identityPubB64) }, frame, keys });
     expect(same(got, row.expect), `row ${row.name}: oracle says ${JSON.stringify(got)}`);
     if (row.grantsAfter !== undefined) expect(same(describeGrants(grantsAfter([...stored, frame])), row.grantsAfter), `row ${row.name}: grantsAfter`);
     expect((row.grantsAfter !== undefined) === (row.expect.status === 200 && row.expect.appended === true), `row ${row.name}: grantsAfter only on an append`);

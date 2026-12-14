@@ -266,7 +266,7 @@ enum AppVaultSession {
                 body["ticket"] = ticket
                 if let ready = vault.availability() as? ExtensionAvailability.Ready { body["email"] = ready.emailNorm }
                 // Names, usernames and addresses only.
-                body["items"] = vault.logins(hosts: []).map { login -> [String: Any] in
+                body["items"] = vault.logins(sites: []).map { login -> [String: Any] in
                     ["itemId": login.itemId, "name": login.name, "username": login.username, "uris": login.uris, "hasTotp": login.hasTotp]
                 }
                 // Cards: the name and a masked line. No number, date or code.
@@ -353,7 +353,7 @@ enum AppVaultSession {
                 done(body)
                 return
             }
-            guard let login = vault.logins(hosts: []).first(where: { $0.itemId == itemId }), !ownUnlock || login.name == name else {
+            guard let login = vault.logins(sites: []).first(where: { $0.itemId == itemId }), !ownUnlock || login.name == name else {
                 done(["ok": true, "type": "vaultSecret", "state": "refused"])
                 return
             }

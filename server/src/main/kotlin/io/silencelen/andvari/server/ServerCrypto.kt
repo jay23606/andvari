@@ -24,26 +24,86 @@ object ServerCrypto {
      */
     const val ARGON2_PERMITS = 4
 
+    /**
+     * At most this many Argon2id operations of requests wait for one of the [ARGON2_PERMITS] slots, server-wide. A
+     * request that needs a hash while this many already wait is refused at once ([enterQueue]) and runs none, instead of
+     * parking one of the server's threads behind a stranger's work: sixteen waiting is about four rounds of hashing, a
+     * second or two, and leaves most of the server's threads for the requests that need no hash.
+     */
+    const val ARGON2_QUEUE_MAX = 16
+
+    /** The wait a refusal by a full queue names: about as long as the queue takes to move on. */
+    const val QUEUE_FULL_RETRY_MS = 2_000L
+
     private val argon2 = java.util.concurrent.Semaphore(ARGON2_PERMITS, true)
     private val inFlight = java.util.concurrent.atomic.AtomicInteger()
+
+    /** Operations holding a slot or waiting for one: requests with a place ([HashPlace]) and the server's own calls. */
+    private val placed = java.util.concurrent.atomic.AtomicInteger()
 
     /** Tests only: Argon2 operations run so far, and the most that ever ran at once. */
     internal val argon2Calls = java.util.concurrent.atomic.AtomicLong()
     internal val argon2MaxInFlight = java.util.concurrent.atomic.AtomicInteger()
 
-    private inline fun <T> argon2Work(block: () -> T): T {
-        argon2.acquireUninterruptibly()
+    /** Tests only: while set, an operation that holds a slot waits for this gate before it hashes. Null in production. */
+    @Volatile internal var holdForTests: java.util.concurrent.CountDownLatch? = null
+
+    /** Operations holding a slot right now. */
+    internal fun runningNow(): Int = inFlight.get()
+
+    /** Operations waiting for a slot right now, not counting those that hold one. */
+    internal fun waitingNow(): Int = (placed.get() - inFlight.get()).coerceAtLeast(0)
+
+    /**
+     * A place for one request's hash among the slots and the queue behind them, taken before the request does anything
+     * that a refusal would have to undo ([enterQueue]). [verify] uses it; [close] gives it up, and is safe to call more
+     * than once, so a route closes it in a `finally` whether it hashed or not.
+     */
+    class HashPlace internal constructor() : AutoCloseable {
+        private val open = java.util.concurrent.atomic.AtomicBoolean(true)
+
+        /** [ServerCrypto.verify] in this place. */
+        fun verify(storedVerifier: String, authKeyB64: String): Boolean = argon2Work(placedAlready = true) {
+            ls.cryptoPwHashStrVerify(storedVerifier, authKeyB64)
+        }
+
+        override fun close() {
+            if (open.compareAndSet(true, false)) placed.decrementAndGet()
+        }
+    }
+
+    /**
+     * A place for one hash of a request, or null when [ARGON2_QUEUE_MAX] operations already wait behind every slot: the
+     * route then refuses the request at once (`429 rate_limited` with `Retry-After`, [hashQueueFull]) and runs no hash.
+     * The server's own calls ([hashVerifier], [verify]) take no place and always wait their turn.
+     */
+    fun enterQueue(): HashPlace? {
+        while (true) {
+            val n = placed.get()
+            if (n >= ARGON2_PERMITS + ARGON2_QUEUE_MAX) return null
+            if (placed.compareAndSet(n, n + 1)) return HashPlace()
+        }
+    }
+
+    private inline fun <T> argon2Work(placedAlready: Boolean = false, block: () -> T): T {
+        if (!placedAlready) placed.incrementAndGet()
         try {
-            argon2Calls.incrementAndGet()
-            val n = inFlight.incrementAndGet()
-            argon2MaxInFlight.accumulateAndGet(n, ::maxOf)
+            argon2.acquireUninterruptibly()
             try {
-                return block()
+                argon2Calls.incrementAndGet()
+                val n = inFlight.incrementAndGet()
+                argon2MaxInFlight.accumulateAndGet(n, ::maxOf)
+                try {
+                    holdForTests?.await()
+                    return block()
+                } finally {
+                    inFlight.decrementAndGet()
+                }
             } finally {
-                inFlight.decrementAndGet()
+                argon2.release()
             }
         } finally {
-            argon2.release()
+            if (!placedAlready) placed.decrementAndGet()
         }
     }
 

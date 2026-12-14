@@ -63,16 +63,21 @@ class AddressRecordHashTest {
             journal.detachAppender(lines)
         }
         fun metas(type: String) = s.db.read { db -> db.queryAll("SELECT meta FROM audit WHERE type=? ORDER BY id", type) { it.getString(1) } }.map { addrOf(it) }
-        for (type in listOf("signup_start", "signup_verify_fail")) {
+        // A wrong code is counted per caller and its record keeps nothing of the address, so no journal line of it
+        // carries one either.
+        s.failureRows.flush()
+        val failMetas = s.db.read { db -> db.queryAll("SELECT meta FROM audit WHERE type='signup_verify_fail'") { it.getString(1) } }
+        assertTrue(failMetas.isNotEmpty() && failMetas.all { it.startsWith("count=") }, failMetas.toString())
+        for (type in listOf("signup_start")) {
             val (a1, a2, b1) = metas(type)
             for (v in listOf(a1, a2, b1)) assertNotPlain(v, both, "$type audit row")
             assertEquals(a1, a2, "$type: two rows of one address tie together")
             assertNotEquals(a1, b1, "$type: two addresses differ")
-            // The journal's lines carry what the rows carry, and nothing of the plain hash.
+            // The journal's lines carry the row's type alone, and nothing of the address.
             val logged = lines.list.map { WireJson.json.parseToJsonElement(it.formattedMessage).jsonObject }
                 .filter { it["type"]?.jsonPrimitive?.content == type }
-                .map { addrOf(it["meta"]?.jsonPrimitive?.content) }
-            assertEquals(listOf(a1, a2, b1), logged, "$type: the journal's lines")
+                .map { it.toString() }
+            assertEquals(List(3) { """{"audit":true,"type":"$type"}""" }, logged, "$type: the journal's lines")
         }
         // The code rows: one per address, keyed, and tied to the audit rows of that address.
         fun codeHash(email: String) = s.db.read { db -> db.queryAll("SELECT emailHash FROM signup_codes") { it.getString(1) } }

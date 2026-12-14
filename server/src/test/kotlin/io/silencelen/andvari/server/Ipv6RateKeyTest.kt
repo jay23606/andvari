@@ -5,7 +5,7 @@ import io.ktor.server.testing.testApplication
 import kotlin.test.Test
 import kotlin.test.assertEquals
 
-/** Spec 03 §8: per-IP buckets key an IPv6 client on its /64; audit keeps the full address. */
+/** Spec 03 §8: per-IP buckets key an IPv6 client on its /64; audit keeps the full address, a counted failure row the /48. */
 class Ipv6RateKeyTest {
     @Test
     fun theRateKey() {
@@ -27,9 +27,12 @@ class Ipv6RateKeyTest {
         assertEquals(List(10) { 200 } + 429, statuses)
         assertEquals(429, prelogin("2001:db8:7:7:ffff:ffff:ffff:ffff"))
         assertEquals(200, prelogin("2001:db8:7:8::1"), "the next /64 is another bucket")
-        // Audit rows keep the full address.
+        // Audit rows keep the full address; a counted failure row keeps the caller's /48.
         val me = Flow.member(c, s, "me@example.com")
+        assertEquals(200, c.signIn(me.loginBody(), s, ip = "2001:db8:9:9::abcd").status.value)
+        assertEquals("2001:db8:9:9::abcd", s.db.read { db -> db.queryOne("SELECT ip FROM audit WHERE type='login' ORDER BY id DESC LIMIT 1") { it.getString(1) } })
         c.signIn(me.loginBody(secret = b32(), authKey = b32()), ip = "2001:db8:9:9::abcd")
-        assertEquals("2001:db8:9:9::abcd", s.db.read { db -> db.queryOne("SELECT ip FROM audit WHERE type='login_fail'") { it.getString(1) } })
+        s.failureRows.flush()
+        assertEquals("2001:db8:9:0::/48", s.db.read { db -> db.queryOne("SELECT ip FROM audit WHERE type='login_fail'") { it.getString(1) } })
     }
 }

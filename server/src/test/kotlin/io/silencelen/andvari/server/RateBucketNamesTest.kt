@@ -102,6 +102,12 @@ class RateBucketNamesTest {
             "SharedBuckets.TOTP_VERIFY" to SharedBuckets.TOTP_VERIFY, "SharedBuckets.DEVICE_LINK_POLL" to SharedBuckets.DEVICE_LINK_POLL,
             "SharedBuckets.VAULT_DESTRUCTIVE" to SharedBuckets.VAULT_DESTRUCTIVE, "SharedBuckets.RECOVERY_COMMIT" to SharedBuckets.RECOVERY_COMMIT,
             "SharedBuckets.login(s.config)" to SharedBuckets.login(TestKit.config()), "Assisted.VERIFY_BUCKET" to Assisted.VERIFY_BUCKET,
+            "SharedBuckets.PRELOGIN" to SharedBuckets.PRELOGIN, "SharedBuckets.INSTANCE" to SharedBuckets.INSTANCE,
+            "SharedBuckets.RECOVERY_PUBKEY" to SharedBuckets.RECOVERY_PUBKEY, "SharedBuckets.CLIENT_POLICY" to SharedBuckets.CLIENT_POLICY,
+            "SharedBuckets.LINK_FETCH" to SharedBuckets.LINK_FETCH, "SharedBuckets.REGISTER" to SharedBuckets.REGISTER,
+            "SharedBuckets.DEVICE_LINK_CLAIM" to SharedBuckets.DEVICE_LINK_CLAIM, "SharedBuckets.RECOVERY_VERIFY" to SharedBuckets.RECOVERY_VERIFY,
+            "SharedBuckets.SIGNUP_VERIFY" to SharedBuckets.SIGNUP_VERIFY, "SharedBuckets.RECOVERY_REQUEST" to SharedBuckets.RECOVERY_REQUEST,
+            "SharedBuckets.RECOVERY_POLL" to SharedBuckets.RECOVERY_POLL, "SharedBuckets.UPGRADE_COMMIT" to SharedBuckets.UPGRADE_COMMIT,
         )
         for (b in named.values + WS_BEARER_BUCKET + REFRESH_SESSION_BUCKET + REFRESH_ADDRESS_BUCKET + WireRoute.entries.map { defaultBucket(it) }) {
             assertEquals(if (b.key == BucketKey.DEVICE) b.limit * 4 else null, b.accountCeiling, "${b.name}: its ceiling per account")

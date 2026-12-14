@@ -108,7 +108,7 @@ internal fun Route.endSessionRoute(s: Services) {
             enforceMinVersion(s, call, policyPin = false)
             val ip = call.clientIp(s.config)
             val b = END_SESSION_BUCKET
-            fun limit() = s.limiter.retryAfterMs("${b.name}:${rateKeyOf(ip)}", b.limit, b.windowMs)?.let { rateLimited(it) }
+            fun limit() = s.limiter.drawCaller(b, ip).second?.let { rateLimited(it) }
             val req = try {
                 WireJson.json.decodeFromString(RefreshRequest.serializer(), call.receiveText())
             } catch (_: Throwable) {
@@ -296,7 +296,9 @@ suspend fun proofGate(
     }
     val ok = SignInProof.check(s.proofNonces, now, header, purpose, s.config.canonicalOrigin, email, user?.userId, pub, null, body, takeOnCounter)
     if (!ok) {
-        s.db.tx { c -> s.audit.on(c, failAudit, user?.userId, null, ip, if (user != null && !live) "inactive" else null) }
+        // The caller proved nothing: counted per caller and period, naming no account, so that a member's address and
+        // an unknown one leave the same record ([FailureRows]).
+        s.failureRows.note(failAudit, ip)
         unauthorized()
     }
     val u = user!!
@@ -329,6 +331,31 @@ fun knownDeviceOf(s: Services, email: String, deviceId: String?, secretHash: Str
         ) { it.getString(1) }
     } ?: return null
     return deviceId.takeIf { MessageDigest.isEqual(stored.encodeToByteArray(), secretHash.encodeToByteArray()) }
+}
+
+/**
+ * The known device that [deviceId] names for [userId], read on [c] in the caller's transaction: the row's id and the kind
+ * it was made as (`devices.platform`), when the row is the account's, not revoked, and its kept secret hash is
+ * [secretHash] (one constant-time compare). Null for no id, a made-up id, another account's row, a revoked row, a row
+ * whose secret was cleared (a recovery's commit clears every earlier row's) and a wrong secret. The sign-in and the
+ * upgrade's commit both read it here, so the two cannot drift apart on what a known device is.
+ */
+internal fun knownRowOf(c: Connection, userId: String, deviceId: String?, secretHash: String): Pair<String, String>? =
+    deviceId?.let { did ->
+        c.queryOne("SELECT deviceSecretHash,platform FROM devices WHERE deviceId=? AND userId=? AND revokedAt IS NULL AND deviceSecretHash IS NOT NULL", did, userId) {
+            it.getString(1) to it.getString(2)
+        }
+            ?.takeIf { (stored, _) -> MessageDigest.isEqual(stored.encodeToByteArray(), secretHash.encodeToByteArray()) }
+            ?.let { (_, platform) -> did to platform }
+    }
+
+/**
+ * A session lands on the known device [deviceId] ([knownRowOf]), in the caller's transaction: the row was seen at [now], is
+ * no longer signed out, and keeps [clientVersion] when the request declared one. The sign-in and the upgrade's commit
+ * both do it here.
+ */
+internal fun landOnKnownRow(c: Connection, deviceId: String, now: Long, clientVersion: String?) {
+    c.exec("UPDATE devices SET lastSeenAt=?, signedOutAt=NULL, clientVersion=COALESCE(?,clientVersion) WHERE deviceId=?", now, clientVersion, deviceId)
 }
 
 /** One failed sign-in, counted where its attempt was reserved: the proven caller's [counter], else the address. */
@@ -415,7 +442,7 @@ fun Route.authRoutes(s: Services) {
      * the floor), so an address without an account is answered with the cost a new account would be made at. Both
      * branches read the policy, so neither is measurably heavier.
      */
-    api(WireRoute.PRELOGIN, s, Bucket.ipPerMinute("prelogin", 10)) {
+    api(WireRoute.PRELOGIN, s, SharedBuckets.PRELOGIN) {
         val req = body<PreloginRequest>()
         val email = Grammar.requireEmail(req.email)
         val purpose = req.purpose ?: PreloginPurpose.LOGIN
@@ -514,14 +541,7 @@ fun Route.authRoutes(s: Services) {
                 return@tx Result.failure(ApiException(401, WireErrors.INVALID_CREDENTIALS))
             }
             // The known row and the kind it was made as (`devices.platform`).
-            val knownRow = req.device.deviceId?.let { did ->
-                // A row whose secret was cleared (a recovery's commit clears every earlier row's) is never known.
-                c.queryOne("SELECT deviceSecretHash,platform FROM devices WHERE deviceId=? AND userId=? AND revokedAt IS NULL AND deviceSecretHash IS NOT NULL", did, u.userId) {
-                    it.getString(1) to it.getString(2)
-                }
-                    ?.takeIf { (stored, _) -> MessageDigest.isEqual(stored.encodeToByteArray(), secretHash.encodeToByteArray()) }
-                    ?.let { (_, platform) -> did to platform }
-            }
+            val knownRow = knownRowOf(c, u.userId, req.device.deviceId, secretHash)
             val known = knownRow?.first
             if (known == null && still.third) {
                 s.audit.on(c, "login_fail", u.userId, null, ip, "link_required")
@@ -536,7 +556,7 @@ fun Route.authRoutes(s: Services) {
             // Not on a browser's row: the web client keeps one device row per account in a browser, and each tab without
             // the offline copy signs in and holds its own pair on that row (spec 03 §2), so a sign-in in one tab must not
             // end the others. There only the session the sign-in names ends ([Sessions.endNamed]).
-            if (known != null) c.exec("UPDATE devices SET lastSeenAt=?, signedOutAt=NULL, clientVersion=COALESCE(?,clientVersion) WHERE deviceId=?", now, clientVersion, deviceId)
+            if (known != null) landOnKnownRow(c, deviceId, now, clientVersion)
             val named = if (known != null && replacesHash != null) s.sessions.endNamed(c, u.userId, known, replacesHash) else null
             val namedLive = named?.liveSessionIds.orEmpty()
             val ended = if (known != null && !browserRow) s.sessions.endEarlierOf(c, deviceId) else 0
@@ -674,6 +694,7 @@ fun Route.authRoutes(s: Services) {
             s.audit.on(c, "logout", principal.userId, principal.deviceId, ip)
             afterCommit(c) { s.notifier.notifyRevokedDevice(principal.userId, principal.deviceId) }
         }
+        call.clearBrowserCache()
         ok()
     }
 

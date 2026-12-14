@@ -44,6 +44,10 @@ fun Route.upgradeRoutes(s: Services) {
     api(WireRoute.AUTH_UPGRADE_VERIFY, s, SharedBuckets.login(s.config)) {
         val req = body<UpgradeVerifyRequest>()
         val email = Grammar.requireEmail(req.email)
+        // The place in the hashing queue comes BEFORE the address's back-off is reserved: a full queue refuses at once and
+        // arms nothing, so a flood that fills the queue can never put a member's address into its back-off.
+        val place = ServerCrypto.enterQueue() ?: hashQueueFull()
+        try {
         if (!s.loginBackoff.reserve(email)) {
             recordLoginWait(s, email, null, ip, "upgrade")
             rateLimited(60_000)
@@ -64,10 +68,11 @@ fun Route.upgradeRoutes(s: Services) {
         }
         val legacy = row != null && row.status == "active" && VerifierForm.of(row.verifier) == VerifierForm.LEGACY
         val ok = withContext(Dispatchers.IO) {
-            runCatching { ServerCrypto.verify(if (legacy) row!!.verifier else DUMMY_VERIFIER, req.authKey) }.getOrDefault(false)
+            runCatching { place.verify(if (legacy) row!!.verifier else DUMMY_VERIFIER, req.authKey) }.getOrDefault(false)
         }
         if (!legacy || !ok) {
-            s.db.tx { c -> s.audit.on(c, "login_fail", row?.userId, null, ip, "upgrade") }
+            // The caller proved nothing: counted per caller and period, naming no account ([FailureRows]).
+            s.failureRows.note("login_fail", ip)
             unauthorized()
         }
         val r = row!!
@@ -76,6 +81,9 @@ fun Route.upgradeRoutes(s: Services) {
         if (!r.twoStep) s.loginBackoff.success(email)
         val ticket = s.upgradeTickets.mint(r.userId, r.verifier)
         respond(UpgradeVerifyResponse(B64Url.encode(ticket), r.userId, r.wrappedUvk, r.seed, r.identityPub, r.salt, decodeParams(r.params)))
+        } finally {
+            place.close()
+        }
     }
 
     /**
@@ -88,12 +96,15 @@ fun Route.upgradeRoutes(s: Services) {
      * the one `401 invalid_credentials`. Then one transaction: the verifier swaps to the signing form only while it is
      * still the one the ticket passed (`401 invalid_credentials` otherwise, audited `credential_changed`); every other
      * session of the account ends; the account's kit tickets are dropped and an old-form kit row is retired (a value
-     * that never matches); where the account asks new devices to be linked, the answer is `403 link_required`
-     * and no device or session is made; else a new device and its session; audited `proof_upgrade`; mail
-     * [SIGN_IN_UPGRADED]. Both answers carry `kitRetired: true` when an old-form kit was retired, and leave it out
-     * otherwise.
+     * that never matches); then the device, as at a sign-in ([knownRowOf]): a `deviceId` that names a known device of
+     * the account (its row, not revoked, whose kept secret hash is `SHA-256(deviceSecret)`) keeps that row and the
+     * session lands on it, with no new row and no link rule (the row's own earlier sessions ended with every other);
+     * for any other device, where the account asks new devices to be linked, the answer is `403 link_required` and no
+     * device or session is made, else a new device and its session. A session on a browser's row is a web session (the
+     * row's kind decides, as at a sign-in). Audited `proof_upgrade`; mail [SIGN_IN_UPGRADED], which names the device as
+     * known or new. Both answers carry `kitRetired: true` when an old-form kit was retired, and leave it out otherwise.
      */
-    api(WireRoute.AUTH_UPGRADE_COMMIT, s, Bucket.ipPerMinute("upgrade_commit", 5)) {
+    api(WireRoute.AUTH_UPGRADE_COMMIT, s, SharedBuckets.UPGRADE_COMMIT) {
         val raw = rawBody()
         val tree = jsonOf(raw) as? JsonObject ?: badRequest(WireErrors.BAD_REQUEST)
         // The ticket is taken first, so a refused attempt of any kind spends it.
@@ -146,7 +157,7 @@ fun Route.upgradeRoutes(s: Services) {
             s.loginBackoff.success(a.email)
         }
         val clientVersion = call.declaredClientVersion()
-        val sessionPlatform = if (req.device.platform == WirePlatform.WEB) WirePlatform.WEB else headerPlatform ?: req.device.platform
+        val clientPlatform = headerPlatform ?: req.device.platform
         val result = s.db.tx { c ->
             val swapped = c.exec(
                 "UPDATE users SET verifier=? WHERE userId=? AND verifier=? AND status='active'",
@@ -175,9 +186,14 @@ fun Route.upgradeRoutes(s: Services) {
             }
             // The mail names the old kit only when this commit retired one.
             val kitVars = if (kitRetired) mapOf(KIT_RETIRED to "1") else emptyMap()
+            // The device, as at a sign-in ([knownRowOf]): a known device of the account keeps its row, so no row is made
+            // and the link rule does not hold it; its own earlier sessions ended above with every other.
+            val knownRow = knownRowOf(c, userId, req.device.deviceId, secretHash)
+            val known = knownRow?.first
             // The commit hands out a session, so it keeps the account's rule that new devices are linked, as a sign-in
-            // does: the swap stands, every session has ended, and the answer is the link-required one with no session.
-            val linkRequired = c.queryOne("SELECT requireLink FROM users WHERE userId=?", userId) { it.bool("requireLink") } == true
+            // does: for any device that is not a known one, the swap stands, every session has ended, and the answer is
+            // the link-required one with no session.
+            val linkRequired = known == null && c.queryOne("SELECT requireLink FROM users WHERE userId=?", userId) { it.bool("requireLink") } == true
             if (linkRequired) {
                 s.audit.on(c, "proof_upgrade", userId, null, ip)
                 s.audit.on(c, "login_fail", userId, null, ip, "link_required")
@@ -187,10 +203,14 @@ fun Route.upgradeRoutes(s: Services) {
                     ApiException(403, WireError(WireErrors.LINK_REQUIRED, ApiException.defaultMessage(403), kitRetired = true.takeIf { kitRetired })),
                 )
             }
-            val deviceId = s.sessions.createDevice(c, userId, req.device.platform, req.device.name, DeviceHow.PASSWORD, secretHash, clientVersion)
+            val deviceId = known ?: s.sessions.createDevice(c, userId, req.device.platform, req.device.name, DeviceHow.PASSWORD, secretHash, clientVersion)
+            // The row's kind decides, not the caller's word, as at a sign-in: a browser's row is one made as `web`.
+            val browserRow = (knownRow?.second ?: req.device.platform) == WirePlatform.WEB
+            val sessionPlatform = if (browserRow) WirePlatform.WEB else clientPlatform
+            if (known != null) landOnKnownRow(c, deviceId, now, clientVersion)
             val issued = s.sessions.issue(c, userId, deviceId, sessionPlatform, passwordLogin = true)
             s.audit.on(c, "proof_upgrade", userId, deviceId, ip)
-            notify(s, c, userId, SIGN_IN_UPGRADED, MailDevices.of(c, deviceId, isNew = true), kitVars)
+            notify(s, c, userId, SIGN_IN_UPGRADED, MailDevices.of(c, deviceId, isNew = known == null), kitVars)
             afterCommit(c) { s.notifier.notifyRevokedUserExceptSession(userId, issued.sessionId) }
             Result.success(sessionResponse(c, s.config, userId, issued).copy(kitRetired = true.takeIf { kitRetired }))
         }

@@ -155,6 +155,12 @@ enum class SaveNotQueued {
 
     /** The seal or its encoding failed, no write succeeded, a minted id was not valid, or something threw. */
     FAULT,
+
+    /**
+     * The system named the save's site only by an app's App ID (`TEAMID.bundle.id`): an App ID names an app, never a web
+     * site, and every client would read it as one, so nothing is queued and nothing is written.
+     */
+    APP_ID_NOT_A_SITE,
 }
 
 /**
@@ -218,7 +224,7 @@ object SaveQueue {
     ): SaveQueued = when (enqueueOrWhy(store, crypto, site, username, password, nowMs, source, mintId)) {
         null -> SaveQueued.QUEUED
         SaveNotQueued.NO_PUBLISHED_KEY -> SaveQueued.NO_ACCOUNT
-        SaveNotQueued.NOT_TAKEN, SaveNotQueued.QUEUE_FULL, SaveNotQueued.FAULT -> SaveQueued.REFUSED
+        SaveNotQueued.NOT_TAKEN, SaveNotQueued.QUEUE_FULL, SaveNotQueued.FAULT, SaveNotQueued.APP_ID_NOT_A_SITE -> SaveQueued.REFUSED
     }
 
     /**
@@ -254,7 +260,7 @@ object SaveQueue {
     ): SaveQueued = when (sealAndAdd(store, crypto, site, username, password, nowMs, source, { newId(crypto) }, appVerdict, appLabel?.takeIf { it.length <= MAX_FIELD_CHARS })) {
         null -> SaveQueued.QUEUED
         SaveNotQueued.NO_PUBLISHED_KEY -> SaveQueued.NO_ACCOUNT
-        SaveNotQueued.NOT_TAKEN, SaveNotQueued.QUEUE_FULL, SaveNotQueued.FAULT -> SaveQueued.REFUSED
+        SaveNotQueued.NOT_TAKEN, SaveNotQueued.QUEUE_FULL, SaveNotQueued.FAULT, SaveNotQueued.APP_ID_NOT_A_SITE -> SaveQueued.REFUSED
     }
 
     private fun sealAndAdd(

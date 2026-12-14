@@ -1097,7 +1097,9 @@ function typedAllSites(sources: Map<string, Source>, list: Outside[]): { sites: 
 
 describe("the typed guard: TypeScript type info over every main source of web/src", () => {
   const APP = join("ui", "App.tsx");
-  // One program over the whole tree: measured 13 to 16 s here, alone; its own limit stays well inside the suite's budget.
+  // One program over the whole tree: 13 to 16 s alone, and 133 s and 340 s in whole web runs on a busy machine. The body
+  // never yields, so vitest checks this limit only once it has ended, and only a run that passed but ended late fails
+  // on it; the limit is set well above the slowest seen.
   it("every step site is listed, App's roads end the captures first, every refused form is listed, and each narrowed site holds only its one call", () => {
     const sources = typedSources(SRC, [...mainSources(SRC), [APP, appText]]);
     const app = sources.get(APP)!;
@@ -1110,7 +1112,7 @@ describe("the typed guard: TypeScript type info over every main source of web/sr
       refused: refusals(sources, all, firstEnderDecls(app, all)),
       narrowed: NARROWED.map((x) => outside.get(x.at.split(" :: ")[0]!)!.stepCallsAt(names, x.at.split(" :: ")[1]!)),
     }).toEqual({ sites: OUTSIDE.map((o) => o.at).sort(), app: [], refused: REFUSED.map((r) => r.at).sort(), narrowed: NARROWED.map((x) => [x.call]) });
-  }, 90_000);
+  }, 1_200_000);
 });
 
 describe("the typed guard's holes closed, each shown with a sample (re-check 11 (a)-(f))", () => {

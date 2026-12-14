@@ -399,14 +399,17 @@ class EngineKitCheckKeptOnDeviceTest {
         val parts = record.split('|')
         assertEquals(4, parts.size, "form, piece, time made, sealed")
         assertNotEquals("1", parts[0], "not the check's form")
+        // The readable fields are exactly the reveal's form, the kit's piece at the server and the time it was made, so no
+        // group of the kit and no address can be in them. The sealed part is checked as its bytes: its base64 text is no
+        // plaintext, and a group of the kit, itself four characters of base64, can turn up in such text by chance.
+        assertEquals("r1", parts[0], "the reveal's form")
+        assertEquals(server.accounts.values.single().pieceId, parts[1], "the kit's piece at the server")
+        assertTrue(parts[2].isNotEmpty() && parts[2].all { it in '0'..'9' }, "the time the kit was made")
         val sealed = Bytes.fromB64(parts[3])
-        for (g in groups) {
-            assertFalse(record.contains(g), "a group of the kit in the record")
-            assertFalse(contains(sealed, g.encodeToByteArray()), "a group of the kit in the sealed bytes")
-        }
+        for (g in groups) assertFalse(contains(sealed, g.encodeToByteArray()), "a group of the kit in the sealed bytes")
         assertFalse(record.contains("andvari-kit:"), "the kit's QR text in the record")
         assertFalse(contains(sealed, doc.qrPayload.encodeToByteArray()), "the kit's QR text in the sealed bytes")
-        assertFalse(record.contains("alice"), "the address in the record")
+        assertFalse(contains(sealed, "alice".encodeToByteArray()), "the address in the sealed bytes")
         // The same sealed bytes under the check's form do not open: the unlock makes a fresh kit.
         a.lock()
         val locked = assertNotNull(device.state.get(key(a))).split('|')

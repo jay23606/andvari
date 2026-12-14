@@ -3,6 +3,8 @@ package io.silencelen.andvari.core.app.content
 import io.silencelen.andvari.core.app.FillCard
 import io.silencelen.andvari.core.app.FillCredential
 import io.silencelen.andvari.core.app.FillLogin
+import io.silencelen.andvari.core.app.FillPick
+import io.silencelen.andvari.core.app.FillSite
 import io.silencelen.andvari.core.app.FillSnapshotStore
 import io.silencelen.andvari.core.app.PasskeyOffer
 import io.silencelen.andvari.core.client.AccountWipedException
@@ -170,6 +172,18 @@ class FillSnapshotVault private constructor(private var items: List<VaultItem>, 
     fun matches(itemId: String, identifiers: List<String>): Boolean = FillRules.matches(byId[itemId], identifiers)
 
     fun credential(itemId: String): FillCredential? = FillRules.credential(byId[itemId])
+
+    /** The logins, those for one of [sites] first: each site with its kind, so an App ID marks no login for this site. */
+    fun loginsFor(sites: List<FillSite>): List<FillLogin> = FillRules.loginsFor(items, sites)
+
+    /** Whether [itemId] is a login for one of [sites]: an App ID matches nothing. */
+    fun matchesFor(itemId: String, sites: List<FillSite>): Boolean = FillRules.matchesFor(byId[itemId], sites)
+
+    /** What a tap on [itemId] in the list of a request for [sites] leads to ([FillRules.pick]). */
+    fun pick(itemId: String, sites: List<FillSite>, oneTimeCode: Boolean): FillPick = FillRules.pick(byId[itemId], sites, oneTimeCode)
+
+    /** Whether the chosen suggestion [identity] may fill [itemId] without the list ([FillRules.quickTypeFillable]). */
+    fun quickTypeFillable(itemId: String, identity: FillSite): Boolean = FillRules.quickTypeFillable(byId[itemId], identity)
 
     /** Whether this copy holds an item [itemId]. False once closed. */
     fun holds(itemId: String): Boolean = items.any { it.itemId == itemId }

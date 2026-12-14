@@ -337,7 +337,7 @@ object RestoredStart {
             val d = apply(c, nowMs) { tx ->
                 verdict = InstanceTie.judge(tx, config, CoreTrust()).also { v -> v.refusal?.let { throw HostCli.Refused(it) } }
             }
-            d.moved = InstanceTie.keep(c, config, Audit(Clock { nowMs }), verdict ?: error("the database was not judged"))
+            d.moved = InstanceTie.keep(c, config, Audit(Clock { nowMs }, config.auditLogIds), verdict ?: error("the database was not judged"))
             // Before the act is kept: every file in the blobs folder that no attachment row of the put-back database
             // names (one attached after the backup was taken) is set aside, out of the sweep's reach. Where that fails,
             // the act is rolled back and the database stays as it was, still refused, so no sweep runs on those files.

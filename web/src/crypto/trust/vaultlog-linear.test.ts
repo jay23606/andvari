@@ -88,17 +88,18 @@ class Log {
   }
 }
 
-/** The fastest of `runs` replays of `frames`, in milliseconds; each must verify every frame. */
-function replayMs(frames: readonly Uint8Array[], runs: number): number {
-  let best = Infinity;
-  for (let i = 0; i < runs; i++) {
-    const t0 = performance.now();
+/**
+ * The time of one replay of `frames`, in milliseconds: `times` replays back to back, timed together and divided by
+ * `times`. Each must verify every frame.
+ */
+function replayMs(frames: readonly Uint8Array[], times: number): number {
+  const t0 = performance.now();
+  for (let i = 0; i < times; i++) {
     const result = replay(frames);
-    best = Math.min(best, performance.now() - t0);
     expect(result.verdict).toBeNull();
     expect(result.accepted).toBe(frames.length);
   }
-  return best;
+  return (performance.now() - t0) / times;
 }
 
 describe("replaying a long log", () => {
@@ -109,8 +110,14 @@ describe("replaying a long log", () => {
     for (let i = 1; i <= 20_000; i++) big.add(uuid(i));
 
     replayMs(small.frames, 2); // warm up
-    const smallMs = replayMs(small.frames, 3);
-    const bigMs = replayMs(big.frames, 2);
+    // Each sample of the small log is ten replays timed together, so it spans about the wall time of one replay of the
+    // big log, and a busy machine weighs on both alike. The samples alternate, and the fastest of each counts.
+    let smallMs = Infinity;
+    let bigMs = Infinity;
+    for (let round = 0; round < 3; round++) {
+      smallMs = Math.min(smallMs, replayMs(small.frames, 10));
+      bigMs = Math.min(bigMs, replayMs(big.frames, 1));
+    }
     // Ten times the entries: about ten times the work when a replay is linear, about a hundred when every entry
     // copies the state. The bound sits between the two with room on each side.
     expect(bigMs / smallMs, `2,000 entries in ${smallMs.toFixed(1)} ms, 20,000 in ${bigMs.toFixed(1)} ms`).toBeLessThan(30);
@@ -118,7 +125,10 @@ describe("replaying a long log", () => {
     const state = replay(big.frames.slice(0, 5_001)).state!;
     expect(Object.keys(state.members).length).toBe(5_001);
     expect(latestAddOf(state, uuid(5_000))?.seq).toBe(5_000);
-  }, 120_000);
+    // The body never yields, so vitest checks this limit only once it has ended. A replay that copies the state per
+    // entry still fails at the bound above, however long it runs; the limit is high so that, on a busy machine, the
+    // test of a linear replay does not fail on time alone.
+  }, 300_000);
 
   it("add and leave cycles do not grow the state: one latest add per account", () => {
     const log = new Log();

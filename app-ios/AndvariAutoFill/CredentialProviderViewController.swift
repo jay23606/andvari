@@ -34,7 +34,11 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     /// password or a one-time code is read.
     private var open = false
     private var mode: Mode = .list
-    private var hosts: [String] = []
+    /// The request's sites, each with the kind iOS gave it: the list marks "For this site" by these alone, and an App ID
+    /// marks nothing. Empty for a chosen suggestion, whose request names no page.
+    private var hosts: [FillSite] = []
+    /// The identity the person chose above the keyboard, with its kind; nil for every other request.
+    private var chosen: FillSite?
     private var logins: [FillLogin] = []
     private var shown: [FillLogin] = []
     /// The passkeys for the site id of a passkey request, shown above the logins; empty for every other request.
@@ -56,9 +60,25 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     // MARK: - Requests from iOS
 
+    /// The one place a service identifier's value is read: each with its kind, as the shared code's typed site. An App
+    /// ID names an app, never a web site, whatever its labels look like; a kind this build does not know is read the
+    /// same way, so nothing unknown is ever taken for a web address.
+    private static func fillSites(_ ids: [ASCredentialServiceIdentifier]) -> [FillSite] {
+        ids.map { (id) -> FillSite in
+            if #available(iOS 26.2, *), id.type == ASCredentialServiceIdentifier.IdentifierType.app {
+                return FillSite.companion.app(value: id.identifier)
+            }
+            switch id.type {
+            case ASCredentialServiceIdentifier.IdentifierType.domain: return FillSite.companion.domain(value: id.identifier)
+            case ASCredentialServiceIdentifier.IdentifierType.URL: return FillSite.companion.url(value: id.identifier)
+            default: return FillSite.companion.app(value: id.identifier)
+            }
+        }
+    }
+
     override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
         mode = .list
-        hosts = serviceIdentifiers.map(\.identifier)
+        hosts = Self.fillSites(serviceIdentifiers)
     }
 
     /// A passkey request is active: the list as for `prepareCredentialList(for:)`, with the site's passkeys above it.
@@ -70,13 +90,13 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             clientDataHash: requestParameters.clientDataHash,
             allowed: requestParameters.allowedCredentials
         )
-        hosts = serviceIdentifiers.map(\.identifier)
+        hosts = Self.fillSites(serviceIdentifiers)
     }
 
     @available(iOS 18.0, *)
     override func prepareOneTimeCodeCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
         mode = .oneTimeCodeList
-        hosts = serviceIdentifiers.map(\.identifier)
+        hosts = Self.fillSites(serviceIdentifiers)
     }
 
     /// Every fill needs Face ID, so there is never a credential without interaction.
@@ -85,8 +105,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     override func prepareInterfaceToProvideCredential(for credentialRequest: any ASCredentialRequest) {
-        // The site iOS is filling for: the record is completed only if it is still a login for that site.
-        hosts = [credentialRequest.credentialIdentity.serviceIdentifier.identifier]
+        // The request names no page, only the suggestion the person chose: the list names no site for it, and the
+        // chosen identity fills without the list only when the shared code vouches for it.
+        hosts = []
+        chosen = Self.fillSites([credentialRequest.credentialIdentity.serviceIdentifier]).first
         if credentialRequest.type == .passkeyAssertion {
             // The record is the login's item id; a passkey request without one is never answered with a password.
             guard let request = credentialRequest as? ASPasskeyCredentialRequest,
@@ -178,13 +200,15 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
     }
 
     /// One try at queueing the login of a save request: nil once queued, else why not. With no fill entry nothing can
-    /// be queued, which is the fault reason. The login is read from the request and kept nowhere.
+    /// be queued, which is the fault reason. The login is read from the request and kept nowhere. The site goes with its
+    /// kind: the shared code refuses a save named only by an App ID.
     @available(iOS 26.2, *)
     private static func queueOrWhy(_ request: ASSavePasswordRequest, into vault: IosExtensionFill?) -> SaveNotQueued? {
-        guard let vault else { return SaveNotQueued.fault }
+        guard let vault, let site = fillSites([request.serviceIdentifier]).first else { return SaveNotQueued.fault }
         let credential = request.credential
         return vault.queueSaveOrWhy(
-            site: request.serviceIdentifier.identifier,
+            site: site,
+            displayName: request.serviceIdentifier.displayName,
             username: credential.user,
             password: credential.password
         )
@@ -337,22 +361,23 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         }
         switch mode {
         case let .single(record, oneTimeCode):
-            // The suggestion named a record; fill it only if it is a login for the site being filled. Otherwise the
-            // person picks from the list, where what matches this site is marked.
-            if vault.matches(itemId: record, identifiers: hosts) {
-                complete(itemId: record, oneTimeCode: oneTimeCode)
+            // The suggestion named a record and no page: it fills without the list only when the shared code vouches
+            // for the chosen identity as one the suggestion store may hold for that login now. Otherwise the person
+            // picks from the list, which names no site for this request, so every pick asks first.
+            if let chosen, vault.quickTypeFillable(itemId: record, identity: chosen) {
+                complete(itemId: record, sites: [chosen], oneTimeCode: oneTimeCode, confirmed: false)
             } else {
                 mode = oneTimeCode ? .oneTimeCodeList : .list
                 unlocked()
             }
         case .oneTimeCodeList:
-            // The logins for these hosts before those without a code are left out: whether any stood says what an
+            // The logins for these sites before those without a code are left out: whether any stood says what an
             // empty list lacks.
-            let found = vault.logins(hosts: hosts)
+            let found = vault.logins(sites: hosts)
             logins = found.filter(\.hasTotp)
             showList(anyLogin: !found.isEmpty)
         case .list, .configuration:
-            logins = vault.logins(hosts: hosts)
+            logins = vault.logins(sites: hosts)
             showList(anyLogin: !logins.isEmpty)
         case let .passkey(itemId, credentialId, rpId, _, _):
             if let itemId, let credentialId {
@@ -360,7 +385,7 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
             } else {
                 // Only the passkeys whose own site id is this one; the signing call checks it again.
                 passkeyRows = vault.passkeys(rpId: rpId)
-                logins = vault.logins(hosts: hosts)
+                logins = vault.logins(sites: hosts)
                 showList(anyLogin: !logins.isEmpty)
             }
         case .passkeyRegistration:
@@ -401,7 +426,10 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
 
     // MARK: - Completing
 
-    private func complete(itemId: String, oneTimeCode: Bool) {
+    /// Hand iOS login `itemId` through the shared code's gated release for a request of `sites`. `confirmed` says
+    /// whether the person said yes on the confirm: the shared code releases a login that is not for the request's site
+    /// only with that yes, and only `releaseAfterYes` passes it.
+    private func complete(itemId: String, sites: [FillSite], oneTimeCode: Bool, confirmed: Bool) {
         guard !finished else { return }
         guard open, let vault else {
             fail(.credentialIdentityNotFound)
@@ -409,23 +437,40 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         }
         defer { end() }
         if oneTimeCode {
-            guard #available(iOS 18.0, *), let code = vault.oneTimeCode(itemId: itemId) else {
+            guard #available(iOS 18.0, *), let released = vault.release(itemId: itemId, sites: sites, oneTimeCode: true, confirmed: confirmed) else {
                 fail(.credentialIdentityNotFound)
                 return
             }
             // The fill is one use of the item: queued for the app to record, and nothing here waits on it.
             _ = vault.queueUse(itemId: itemId)
             finished = true
-            extensionContext.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: code))
+            extensionContext.completeOneTimeCodeRequest(using: ASOneTimeCodeCredential(code: released.secret))
             return
         }
-        guard let credential = vault.credential(itemId: itemId) else {
+        guard let released = vault.release(itemId: itemId, sites: sites, oneTimeCode: false, confirmed: confirmed) else {
             fail(.credentialIdentityNotFound)
             return
         }
         _ = vault.queueUse(itemId: itemId)
         finished = true
-        extensionContext.completeRequest(withSelectedCredential: ASPasswordCredential(user: credential.username, password: credential.password))
+        extensionContext.completeRequest(withSelectedCredential: ASPasswordCredential(user: released.username, password: released.secret))
+    }
+
+    /// The confirm before a login that is not for the request's site is filled: the shared code's words for `ask`, the
+    /// press that fills nothing as the cancel, and no preferred action. Only its yes reaches `releaseAfterYes`.
+    private func askBeforeOtherSite(_ login: FillLogin, _ ask: FillPickAsk, oneTimeCode: Bool) {
+        let words = IosExtensionWords.shared.of(ask: ask)
+        let alert = UIAlertController(title: words.title, message: words.line, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: words.cancel, style: .cancel) { _ in })
+        alert.addAction(UIAlertAction(title: words.fill, style: .default) { [weak self] _ in
+            self?.releaseAfterYes(login, oneTimeCode: oneTimeCode)
+        })
+        present(alert, animated: true)
+    }
+
+    /// The confirm's yes: the one place a release says the person said yes.
+    private func releaseAfterYes(_ login: FillLogin, oneTimeCode: Bool) {
+        complete(itemId: login.itemId, sites: hosts, oneTimeCode: oneTimeCode, confirmed: true)
     }
 
     /// Answer the passkey request with login `itemId`'s passkey `credentialId` (standard base64). The core signs only for
@@ -584,7 +629,23 @@ final class CredentialProviderViewController: ASCredentialProviderViewController
         let login = rows(loginSection(indexPath.section))[indexPath.row]
         var oneTimeCode = false
         if case .oneTimeCodeList = mode { oneTimeCode = true }
-        complete(itemId: login.itemId, oneTimeCode: oneTimeCode)
+        // Every section and every search result asks the shared code what the pick leads to: a login for the request's
+        // site fills on the tap, any other login asks first, and a row it does not offer fills nothing.
+        guard open, let vault else {
+            fail(.credentialIdentityNotFound)
+            return
+        }
+        let pick = vault.pick(itemId: login.itemId, sites: hosts, oneTimeCode: oneTimeCode)
+        guard pick.offered else {
+            tableView.deselectRow(at: indexPath, animated: true)
+            return
+        }
+        if let ask = pick.ask {
+            tableView.deselectRow(at: indexPath, animated: true)
+            askBeforeOtherSite(login, ask, oneTimeCode: oneTimeCode)
+        } else {
+            complete(itemId: login.itemId, sites: hosts, oneTimeCode: oneTimeCode, confirmed: false)
+        }
     }
 
     func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {

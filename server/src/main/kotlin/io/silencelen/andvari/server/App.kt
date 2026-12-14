@@ -100,7 +100,10 @@ class Services(
     /** This server's release version; [builtInFloor] of it is the lowest client version any API route serves. */
     val serverVersion: String = SERVER_VERSION,
 ) {
-    val audit = Audit(clock)
+    val audit = Audit(clock, config.auditLogIds)
+
+    /** The failures of callers who proved nothing, counted per caller and period instead of one audit row each. */
+    val failureRows = FailureRows(db, audit, clock)
     val policy = PolicyStore(config, db)
     val sessions = Sessions(config, policy, clock)
     val instance = InstanceStore(config, db, clock)
@@ -212,7 +215,14 @@ class Services(
 
     init { instance.ensureSetup() }
 
-    fun close() = db.close()
+    /** Writes the failure counts not yet on record, then closes the database. */
+    fun close() {
+        try {
+            failureRows.flush()
+        } finally {
+            db.close()
+        }
+    }
 }
 
 /** The clock [config] asks for: the test clock file in test mode, else the wall clock. */
@@ -265,6 +275,8 @@ fun Application.andvariModule(s: Services) {
         context.response.headers.append("X-Robots-Tag", "noindex, nofollow", false)
         if (config.forceHsts) context.response.headers.append("Strict-Transport-Security", "max-age=31536000; includeSubDomains", false)
     }
+    // Every API answer is no-store, set before the body cap so its 413 carries it too.
+    installApiNoStore()
 
     // Body cap, layer 1: a declared Content-Length over the route's cap, before any routing or parsing.
     intercept(ApplicationCallPipeline.Plugins) {
@@ -290,6 +302,25 @@ fun Application.andvariModule(s: Services) {
             runCatching { s.mail.drain() }.onFailure { environment.log.warn("mail worker pass failed", it) }
             delay(15.seconds)
         }
+    }
+
+    // The counted failures of callers who proved nothing go on record once a period, or sooner when a note asks ([FailureRows]).
+    if (s.backgroundWorkers) launch(Dispatchers.IO) {
+        while (true) {
+            s.failureRows.awaitDue(FailureRows.PERIOD_MS)
+            runCatching { s.failureRows.flush() }.onFailure { environment.log.warn(
+                    "the audit record's count of failed sign-in, sign-up and recovery attempts, from callers who " +
+                        "hadn't proved who they are, couldn't be written, so this period's counts are lost. Nothing else is " +
+                        "affected; the next count is tried within 10 minutes, sooner if the count fills up.",
+                    it,
+                ) }
+        }
+    }
+    // And when the server stops (its stop signal stops the engine, which raises this event): the counts it holds go on
+    // record, once, and a failure to write them never holds up or breaks the stop.
+    val countsWrittenAtStop = java.util.concurrent.atomic.AtomicBoolean(false)
+    monitor.subscribe(io.ktor.server.application.ApplicationStopped) {
+        if (countsWrittenAtStop.compareAndSet(false, true)) runCatching { s.failureRows.flush() }
     }
 
     // The refresh grace's pairs are dropped once their minute has passed ([RefreshGrace.sweepExpired]), every second.
@@ -356,8 +387,7 @@ fun Route.miscRoutes(s: Services) {
      * `GET /client-policy` (spec 03 §1.1), bucket `client_policy` 60/min per IP. Served `no-store`: the answer carries
      * the number of the last restore jump, and a proxy that kept it could serve an old rule with an old number.
      */
-    api(WireRoute.CLIENT_POLICY, s, Bucket.ipPerMinute("client_policy", 60)) {
-        call.response.headers.append(HttpHeaders.CacheControl, "no-store", false)
+    api(WireRoute.CLIENT_POLICY, s, SharedBuckets.CLIENT_POLICY) {
         respond(ClientPolicy.serializer(), s.policy.clientPolicy(now))
     }
 

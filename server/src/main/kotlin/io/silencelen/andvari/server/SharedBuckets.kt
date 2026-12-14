@@ -21,4 +21,29 @@ object SharedBuckets {
 
     /** `login` per IP at the configured rate: sign-in (row 10) and device-link pickup (row 66). */
     fun login(config: Config): Bucket = Bucket.ipPerMinute("login", config.loginRatePerMin)
+
+    // The buckets per caller address that one route draws on alone, defined here so that [perCaller] can name them.
+    val PRELOGIN = Bucket.ipPerMinute("prelogin", 10)
+    val INSTANCE = Bucket.ipPerMinute("instance", 60)
+    val RECOVERY_PUBKEY = Bucket.ipPerMinute("recovery_pubkey", 60)
+    val CLIENT_POLICY = Bucket.ipPerMinute("client_policy", 60)
+    val LINK_FETCH = Bucket.ipPerMinute("link_fetch", 30)
+    val REGISTER = Bucket.ipPerHour("register", 10)
+    val DEVICE_LINK_CLAIM = Bucket.ipPerMinute("device_link_claim", 10)
+    val RECOVERY_VERIFY = Bucket.ipPerMinute("recovery_verify", 5)
+    val SIGNUP_VERIFY = Bucket.ipPerHour("signup_verify", 20)
+    val RECOVERY_REQUEST = Bucket.ipPerHour("recovery_request", 5)
+    val RECOVERY_POLL = Bucket.ipPerMinute("recovery_poll", 60)
+    val UPGRADE_COMMIT = Bucket.ipPerMinute("upgrade_commit", 5)
+
+    /**
+     * Every bucket kept per caller address ([BucketKey.IP]) on a server configured by [config]: the ones by which
+     * [WideBuckets.of] finds a bucket's budget per /48 by its name. `WideBudgetSourceTest` fails when the sources define
+     * one that has no such budget.
+     */
+    fun perCaller(config: Config): List<Bucket> = listOf(
+        PRELOGIN, INSTANCE, RECOVERY_PUBKEY, CLIENT_POLICY, LINK_FETCH, REGISTER, DEVICE_LINK_CLAIM, RECOVERY_VERIFY, SIGNUP_VERIFY,
+        RECOVERY_REQUEST, RECOVERY_POLL, UPGRADE_COMMIT, DEVICE_LINK_POLL, RECOVERY_COMMIT, login(config), END_SESSION_BUCKET,
+        REFRESH_ADDRESS_BUCKET, SIGNUP_START_HOUR, SIGNUP_START_DAY, SIGNUP_START_CEILING, Assisted.VERIFY_BUCKET,
+    )
 }

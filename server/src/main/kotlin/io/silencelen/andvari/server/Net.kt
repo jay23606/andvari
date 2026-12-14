@@ -200,6 +200,22 @@ internal fun rateKeyOf(ip: String): String {
     return (0 until 4).joinToString(":") { g -> Integer.toHexString(((bytes[2 * g].toInt() and 0xff) shl 8) or (bytes[2 * g + 1].toInt() and 0xff)) } + "::/64"
 }
 
+/**
+ * The rate key of the wider IPv6 prefix of /[prefixBits] that holds [ip] ([WideBuckets.PREFIX_BITS], the only one the
+ * server keeps): its first [prefixBits] bits, the rest zero, written with `/[prefixBits]`. Null for a caller that has
+ * none: an IPv4 address, an IPv4-mapped IPv6 address (kept per address as before) or anything that is not an address.
+ */
+internal fun rateKeyOf(ip: String, prefixBits: Int): String? {
+    require(prefixBits % 8 == 0 && prefixBits in 8..56) { "a wide prefix of /$prefixBits" }
+    if (!ip.contains(':') || !isIpLiteral(ip)) return null
+    val bytes = runCatching { java.net.InetAddress.getByName(ip).address }.getOrNull() ?: return null
+    if (bytes.size != 16) return null
+    val kept = bytes.copyOf()
+    for (i in prefixBits / 8 until 16) kept[i] = 0
+    val groups = (0 until 4).joinToString(":") { g -> Integer.toHexString(((kept[2 * g].toInt() and 0xff) shl 8) or (kept[2 * g + 1].toInt() and 0xff)) }
+    return "$groups::/$prefixBits"
+}
+
 fun ApplicationCall.clientIp(config: Config): String =
     pickClientIp(peerIsTrustedProxy(config), { request.headers.getAll(it) }, config.trustedIpHeaders, peerAddress())
 

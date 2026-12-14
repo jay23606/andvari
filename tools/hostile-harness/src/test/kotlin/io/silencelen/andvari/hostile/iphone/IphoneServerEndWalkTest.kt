@@ -57,12 +57,15 @@ class IphoneServerEndWalkTest {
         val save = p.scope.screenCall { before.saveLogin(null, login("Bank"), null) }
         withContext(Dispatchers.IO) { gate.awaitArrival() }
         val device = p.onMain { keptId(p.engineApi) }
-        assertIs<Reauthed.Done<*>>(op.operator(op.session(origin)!!).revokeDevice(device, Steps.PASSWORD.toCharArray()), "the operator revokes the iPhone")
+        // The mark comes before the revoke: whichever request first meets the revoked session asks the refresh, and in
+        // this harness that may be the event bell's own ticket (re-minted while its socket never opens), not the push.
         val mark = proxy.mark()
+        assertIs<Reauthed.Done<*>>(op.operator(op.session(origin)!!).revokeDevice(device, Steps.PASSWORD.toCharArray()), "the operator revokes the iPhone")
         gate.release()
         val answer = runCatching { withTimeout(30_000) { save.await() } }
         p.draw()
-        assertTrue(proxy.requests(WireRoute.REFRESH, "iphone", mark).isNotEmpty(), "the refresh was asked: ${proxy.tail()}")
+        val refreshes = proxy.since(mark).filter { it.req.tag == "iphone" && it.req.route == WireRoute.REFRESH }
+        assertTrue(refreshes.any { it.upstream?.status == 401 }, "the refresh was asked and refused: ${proxy.tail()}")
         val ended = p.snapshot()
         assertTrue(ended.phase != AppPhase.UNLOCKED, "the session ended: ${ended.phase}")
         assertNull(p.contentFlow(), "no content is handed after the end")

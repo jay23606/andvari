@@ -76,7 +76,9 @@ class SignupLoginTest {
         val wrong = if (code == "123456") "654321" else "123456"
         repeat(5) { assertEquals("bad_code", c.call(HttpMethod.Post, "/api/v1/signup/verify", """{"email":"a@example.com","code":"$wrong"}""").errorCode()) }
         assertEquals("bad_code", c.call(HttpMethod.Post, "/api/v1/signup/verify", """{"email":"a@example.com","code":"$code"}""").errorCode())
-        assertEquals(6L, s.db.read { it.count("SELECT COUNT(*) FROM audit WHERE type='signup_verify_fail'") })
+        s.failureRows.flush()
+        val failMetas = s.db.read { it.queryAll("SELECT meta FROM audit WHERE type='signup_verify_fail'") { r -> r.getString(1) } }
+        assertEquals(6L, failMetas.sumOf { FailureRows.countOf(it) })
 
         val closed = TestKit.services(TestKit.config(mode = "links"))
         assertEquals("links", closed.policy.effectiveMode())

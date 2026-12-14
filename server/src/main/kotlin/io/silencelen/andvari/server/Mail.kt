@@ -241,13 +241,28 @@ class Mail(
         val cls = capClass ?: capClassOf(template, codeExpiresAt != null)
         val key = "mailcap_${cls.name.lowercase()}:" + sha256Hex(to)
         val t = at ?: clock.now()
+        // A mail a stranger can cause first takes a place under the server-wide hourly cap; the code mail of a request taken
+        // by a mailbox value does not, since only a reader of the mailbox has the value.
+        val strangerPlace = if (template !in STRANGER_TEMPLATES || cls == CapClass.MAILBOX_CODE) null else {
+            caps.draw(STRANGER_KEY, config.strangerMailPerHour, Clock.HOUR_MS, t).admitted ?: run {
+                // Over the cap nothing is queued, and the operator is told once an hour, by a record naming nobody.
+                if (caps.allow(STRANGER_TRACE_KEY, 1, Clock.HOUR_MS, t)) {
+                    audit.on(c, "mail_cap_reached", null, null, null, "perHour=${config.strangerMailPerHour}")
+                }
+                return false
+            }
+        }
         val drawn = caps.draw(key, cls.perWindow, cls.windowMs, t)
         val admitted = drawn.admitted ?: run {
+            strangerPlace?.let { caps.refund(it) }
             audit.on(c, "email_dropped", null, null, null, "template=$template")
             return false
         }
-        // A mail whose transaction rolls back is never queued, so it gives its place under the cap back.
-        onRollback(c) { caps.refund(admitted) }
+        // A mail whose transaction rolls back is never queued, so it gives its places under the caps back.
+        onRollback(c) {
+            caps.refund(admitted)
+            strangerPlace?.let { caps.refund(it) }
+        }
         val m = MailTemplates.render(template, to, instanceName(c), config.canonicalOrigin, contact, ctx)
         c.exec(
             "INSERT INTO mail_outbox(template,recipient,subject,text,html,createdAt,attempts,nextAttemptAt,discardAt) VALUES(?,?,?,?,?,?,0,?,?)",
@@ -324,6 +339,15 @@ class Mail(
         /** Notices an unauthenticated request can trigger (see [CapClass]). */
         val UNSOLICITED_TEMPLATES = setOf("signup_existing", "recovery_request_private")
         const val UNSOLICITED_PER_DAY = 5
+
+        /**
+         * The mails a request with no proof can cause, to an address its sender only typed: they share the server-wide
+         * hourly cap [Config.strangerMailPerHour]. A member's security mails follow something the member or the operator
+         * did and are never held back by it.
+         */
+        val STRANGER_TEMPLATES = setOf("signup_code", "signup_existing", "recovery_request_code", "recovery_request_private")
+        private const val STRANGER_KEY = "mailcap_stranger"
+        private const val STRANGER_TRACE_KEY = "trace_mail_cap_reached"
         val BACKOFF_MS = longArrayOf(60_000L, 5 * 60_000L, 30 * 60_000L, 2 * 3_600_000L, 12 * 3_600_000L)
 
         fun transportFor(config: Config, http: () -> HttpClient): MailTransport? = when {

@@ -276,7 +276,7 @@ export const SETTLE_TOTAL_MS = 25_000;
  * counted jobs restart the bound, never turns or timers. However often they complete, a settle still running
  * {@link SETTLE_TOTAL_MS} after its first turns fails with its own message.
  */
-export async function settle(times = 3): Promise<void> {
+export async function settle(times = 3, totalMs = SETTLE_TOTAL_MS): Promise<void> {
   watchCrypto();
   watchIdb();
   let turns = 0;
@@ -295,7 +295,7 @@ export async function settle(times = 3): Promise<void> {
       end = performance.now() + SETTLE_BOUND_MS;
     }
     if (performance.now() > end) throw new Error(`settle: storage or crypto work still running after ${SETTLE_BOUND_MS} ms (${inFlight.n} in flight)`);
-    if (performance.now() > began + SETTLE_TOTAL_MS) throw new Error(`settle: storage or crypto work still running after ${SETTLE_TOTAL_MS} ms in all, though some of it completes (${inFlight.n} in flight)`);
+    if (performance.now() > began + totalMs) throw new Error(`settle: storage or crypto work still running after ${totalMs} ms in all, though some of it completes (${inFlight.n} in flight)`);
     await act(async () => new Promise((r) => setTimeout(r, 0)));
     quiet = inFlight.n === 0 ? quiet + 1 : 0;
   }
@@ -313,9 +313,9 @@ export async function drawnWhen(done: () => boolean, what: string): Promise<void
   }
 }
 
-export async function click(el: Element): Promise<void> {
+export async function click(el: Element, totalMs = SETTLE_TOTAL_MS): Promise<void> {
   await act(async () => (el as HTMLElement).click());
-  await settle();
+  await settle(3, totalMs);
 }
 
 /** Types [text] into [input] as a person does: the field gets focus, then its value changes with an `input` event. */

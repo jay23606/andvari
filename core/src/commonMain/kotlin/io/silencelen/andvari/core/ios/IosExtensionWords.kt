@@ -5,9 +5,17 @@ import io.silencelen.andvari.core.app.CopyKey
 import io.silencelen.andvari.core.app.ExtensionAvailability
 import io.silencelen.andvari.core.app.ExtensionGate
 import io.silencelen.andvari.core.app.ExtensionUnlock
+import io.silencelen.andvari.core.app.FillPickAsk
 import io.silencelen.andvari.core.app.PasskeyAnswer
 import io.silencelen.andvari.core.app.SaveNotQueued
 import io.silencelen.andvari.core.iphone.IphoneSentences
+import io.silencelen.andvari.core.iphone.IphoneText
+
+/**
+ * The words of the confirm the AutoFill list shows before it releases a login of another website
+ * ([IosExtensionWords.of]): its [title], its [line], the press that fills ([fill]) and the one that does not ([cancel]).
+ */
+class IosFillAskWords internal constructor(val title: String, val line: String, val fill: String, val cancel: String)
 
 /**
  * The sentence the iPhone's filling extension says for each answer of the new fill that is not a fill. The sentences of
@@ -75,7 +83,20 @@ object IosExtensionWords {
         SaveNotQueued.NOT_TAKEN -> CopyKey.SAVE_NOT_KEPT_NOT_TAKEN
         SaveNotQueued.QUEUE_FULL -> CopyKey.SAVE_NOT_KEPT_QUEUE_FULL
         SaveNotQueued.FAULT -> CopyKey.SAVE_NOT_KEPT_FAULT
+        SaveNotQueued.APP_ID_NOT_A_SITE -> CopyKey.SAVE_NOT_KEPT_APP_ID
     }
+
+    /**
+     * The words of the confirm the list shows before it releases a login that is not for the website asking ([ask]),
+     * drawn as the iPhone draws a key: its title, its line with the sites in its slots (core's host form), and its two
+     * controls.
+     */
+    fun of(ask: FillPickAsk): IosFillAskWords = IosFillAskWords(
+        title = IphoneSentences.key(ask.title).shown(),
+        line = IphoneText.of(ask.line, *ask.values.toTypedArray()).shown(),
+        fill = IphoneSentences.key(ask.fill).shown(),
+        cancel = IphoneSentences.key(ask.cancel).shown(),
+    )
 
     /**
      * The sentence for how making a passkey ended, by its [answer]: an excluded, an unsupported and a not kept passkey

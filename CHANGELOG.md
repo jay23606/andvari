@@ -4,13 +4,15 @@
 Those were never in this repository — they are the reference instance's private, out-of-tree
 operational area. Read them as "recorded elsewhere", not as broken links.</sub>
 
+<sub>Every review these notes mention is our own; none of them is an outside audit.</sub>
+
 ## 0.30.0 (2026-11-14) — account deletion, and a card goes only where the card belongs · fleet 0.30.0, extension 0.30.0
 
 *This release adds account deletion on the web, Android and desktop, changes where the browser extension fills a
 payment card, and moves the Android app's sign-in, unlock and session handling onto shared code that the coming iPhone
-app also uses. It also closes four weaknesses a security review found in the server, two that a review of the
-Android app found in its autofill and seven that reviews found in the browser extension, and stops a lost answer from
-signing a device out. Nothing in it lets the server read your passwords. The changes you will see are listed first.*
+app also uses. It also closes weaknesses our own reviews found, four in the server, two in the Android app's autofill
+and seven in the browser extension, and stops a lost answer from signing a device out. Nothing in it lets the server
+read your passwords. The changes you will see are listed first.*
 
 **What you will notice**
 - **Browser extension (Chrome, Firefox): a card is filled only into a payment provider's own card form, and only after
@@ -90,7 +92,7 @@ signing a device out. Nothing in it lets the server read your passwords. The cha
   program shown as a document). Those characters are no longer shown, and are not used in the suggested save name.
 - **Android:** the account's keys are wiped from memory when the vault locks or the account is replaced, and a sign-in
   that the app never stores is ended at the server instead of being left open until it expires.
-- **Android autofill, found by a security review on 2026-11-15:**
+- **Android autofill, found by our own security review on 2026-11-15:**
   - **Payment cards:** any app that is not a browser could receive every saved card (number, expiry, security code,
     cardholder name and postal code) after one unlock, without the person picking one. An app could show card fields
     nobody sees on a sign-in screen, and could later ask andvari again for the same answer, without a prompt while the
@@ -100,7 +102,7 @@ signing a device out. Nothing in it lets the server read your passwords. The cha
   - **An app's login on a web page:** a login saved for an app was offered to any web page that app showed, so a link
     opened in the app's own browser could collect it. It is now offered there only for a page of the same login's own
     web addresses.
-- **Browser extension, found by two reviews on 2026-11-16.** Three were found first (1 to 3); the other four are in
+- **Browser extension, found by two of our own reviews on 2026-11-16.** Three were found first (1 to 3); the other four are in
   quick unlock (4 to 7). Fixes 1, 2 and 4 to 7 were in 0.29.1 too, in Chrome and Firefox. Fix 3 is in the Safari build
   only, which is new since 0.29.1 and is not among this release's downloads. None of the four quick-unlock faults lets
   a web page or an outside attacker read a password.
@@ -142,7 +144,7 @@ signing a device out. Nothing in it lets the server read your passwords. The cha
      for example typing the PIN and then using "Use your master password instead" while the PIN unlock was slow; a
      slow server widens that window. Nothing was disclosed. Fixed: the unlock that finishes last stays open, on its
      own sign-in.
-- **Server, found by a security review on 2026-11-15** (none of these lets anyone read a vault; they are about keeping the
+- **Server, found by our own security review on 2026-11-15** (none of these lets anyone read a vault; they are about keeping the
   server up and the guessing limits real):
   - A sync request could make the server build a very large answer in memory, and store copies of an item's encrypted
     content in its sync journal for 180 days outside every quota. An answer now carries each stored item at most once
@@ -191,7 +193,7 @@ signing a device out. Nothing in it lets the server read your passwords. The cha
 
 ## 0.29.1 (2026-10-26) — the server keeps its own bounds · fleet 0.29.1, extension 0.29.1
 
-*Security review 2026-10 continued with a scan of the server alone, at 0.28.1, and an adversarial
+*Our own security review 2026-10 continued with a scan of the server alone, at 0.28.1, and an adversarial
 review of every fix. Nothing in it changes what the server can read: it still holds only ciphertext.
 What it found is a set of places where the server trusted a well-behaved client to stay within
 bounds it never enforced, two places where a correct answer said more than it should, and one where
@@ -245,7 +247,7 @@ notice nothing, except the two items listed first.*
 
 ## 0.29.0 (2026-10-23) — what a web page can reach · fleet 0.29.0, extension 0.29.0
 
-*Security review 2026-10 scanned the whole repository at 0.28.1, then reviewed every fix adversarially
+*Our own security review 2026-10 scanned the whole repository at 0.28.1, then reviewed every fix adversarially
 until the reviews came back clean. Most of what it found is about one question: what can a hostile or
 compromised web page reach inside the browser extension? Before this release, a compromised page
 could write the extension's ordinary storage, which held the chosen server and the update offer. The
@@ -348,7 +350,7 @@ listed first.*
 
 ## 0.28.1 (2026-10-19) — who you add is who you verified · fleet 0.28.1, extension 0.28.1
 
-*A follow-up pass of security review 2026-10 went over the 0.28.0 fixes, again assuming the vault
+*A follow-up pass of our own security review 2026-10 went over the 0.28.0 fixes, again assuming the vault
 server is hostile. It found no way for the server to read your passwords. It found a few places
 where the server could still steer a decision you make: whom you add to a vault, which vault the
 browser extension saves into, and which server the desktop and Android apps go back to after an
@@ -425,7 +427,7 @@ invite link. All of it is fixed. The changes you will see are listed first.*
 
 ## 0.28.0 (2026-10-15) — the server is no longer trusted with your keys · fleet 0.28.0, extension 0.28.0
 
-*Security review 2026-10 checked every platform again, this time assuming the vault server itself
+*Our own security review 2026-10 checked every platform again, this time assuming the vault server itself
 is hostile. It still found no way for the server to read your passwords. But it found several
 places where a hostile server could hand your app a key or a label and have it believed: a shared
 vault's key, the recovery copy of your account, which vault counts as "personal", and the notice

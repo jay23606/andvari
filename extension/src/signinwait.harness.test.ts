@@ -18,6 +18,17 @@ test("a sign-in the server holds back reads the sign-in's own wait line, at the 
   assert.notEqual(E.unlockErrorCopy(r.code), E.SIGN_IN_SERVER_ERROR);
 });
 
+test("an HTML 429 from a proxy in front of the server (a Cloudflare-style page) reads the same wait line", async () => {
+  const { server, acct, w } = await signedInWorld({ signIn: false });
+  const page = "<!DOCTYPE html><html><head><title>Too many requests</title></head><body><h1>Error 1015</h1><p>You are being rate limited.</p></body></html>";
+  server.override = (method: string, path: string) =>
+    method === "POST" && path === "/api/v1/auth/login" ? new Response(page, { status: 429, headers: { "content-type": "text/html; charset=UTF-8", "retry-after": "60" } }) : null;
+  const r = await w.popup({ type: "unlock", email: acct.email, password: acct.password });
+  assert.equal(r.ok, false);
+  assert.equal(r.code, "rate_limited", "an answer outside the server's envelope still reads as too many tries");
+  assert.equal(E.unlockErrorCopy(r.code), E.SIGN_IN_TOO_MANY_TRIES);
+});
+
 test("the line names no cause: the server answers too many tries from one network address the same way (the wording page's PQ1)", () => {
   assert.equal(E.SIGN_IN_TOO_MANY_TRIES, "Too many tries to sign in. Wait at least a minute, then try again.");
   assert.doesNotMatch(E.SIGN_IN_TOO_MANY_TRIES, /email/i);

@@ -39,6 +39,8 @@
 #     selectors, soft hyphen) print escaped;
 #   * the clean-filter belt: no git command signandvari runs calls an LFS clean filter, and from the checkout on the
 #     release tree's .gitattributes cannot name a filter this box defines (--attr-source, where git has it).
+# Since 1.0 there is no default download origin: with ANDVARI_BASE_URL unset or empty the script refuses before
+# anything else runs, with one line, no request and no file written.
 #
 # This drives the real script under pwsh against a scratch "remote" and a scratch "workstation" clone. The ceremony
 # itself needs Windows, signtool and the key, so the scratch tree carries a stub prestige-release.ps1 (it writes a
@@ -248,9 +250,23 @@ no_record() { rm -rf "$LAD"; mkdir -p "$LAD"; }
 recorded() { grep -oE '"commit": *"[0-9a-f]{40}"' "$REC" 2>/dev/null | grep -oE '[0-9a-f]{40}' || echo none; }
 
 EXTRA_PATH=""
+ORIGIN=""
 envs() {
-  env ANDVARI_REPO="$W/ws" ANDVARI_RELEASE_DROP='drop@host.invalid:/drop/' ANDVARI_SIGNTOOL="$W/signtool.exe" \
-      ANDVARI_BASE_URL="http://127.0.0.1:$PORT" LOCALAPPDATA="$LAD" PATH="${EXTRA_PATH:+$EXTRA_PATH:}$W/bin:$PATH" \
+  local opts=() origin=(ANDVARI_BASE_URL="http://127.0.0.1:$PORT")
+  # ORIGIN=unset runs with no ANDVARI_BASE_URL at all, ORIGIN=empty with it set to nothing (the download-origin runs).
+  # Both also send every HTTP(S) request through the stand-in server as a proxy, where it is logged and goes no further.
+  if [ -n "${ORIGIN:-}" ]; then
+    case "$ORIGIN" in
+      unset) opts=(-u ANDVARI_BASE_URL); origin=() ;;
+      empty) origin=(ANDVARI_BASE_URL=) ;;
+      *) echo "    envs: ORIGIN is unset or empty, not '$ORIGIN'" >&2; return 1 ;;
+    esac
+    local proxy="http://127.0.0.1:$PORT"
+    opts+=(-u no_proxy -u NO_PROXY)
+    origin+=(http_proxy="$proxy" HTTP_PROXY="$proxy" https_proxy="$proxy" HTTPS_PROXY="$proxy" all_proxy="$proxy" ALL_PROXY="$proxy")
+  fi
+  env "${opts[@]}" "${origin[@]}" ANDVARI_REPO="$W/ws" ANDVARI_RELEASE_DROP='drop@host.invalid:/drop/' \
+      ANDVARI_SIGNTOOL="$W/signtool.exe" LOCALAPPDATA="$LAD" PATH="${EXTRA_PATH:+$EXTRA_PATH:}$W/bin:$PATH" \
       HOOK_MARKER="$W/hook-ran" GIT_TERMINAL_PROMPT=0 NO_COLOR=1 TERM=dumb COLUMNS=4000 SHELL=/bin/bash "$@"
 }
 # pwsh word-wraps an error record to the console width behind a "     | " gutter, and a pty adds CRs and escape
@@ -286,6 +302,29 @@ no_raw() { # no_raw <what> <byte sequences...> - none of them reached the consol
 }
 head_of() { git -C "$W/ws" rev-parse HEAD; }
 tag_of()  { git -C "$W/ws" rev-parse -q --verify "refs/tags/$1^{commit}" 2>/dev/null || echo none; }
+
+# ===================================================================== the download origin (1.0) ====================
+# No default origin: with ANDVARI_BASE_URL unset, or set but empty, signandvari refuses before anything else runs, with
+# one line that says what to set. Each run is a console session that types the confirmation, so a script that did not
+# refuse here would go on to fetch, check out, build and sign. With no origin set the script has no address for the
+# stand-in server, so these runs send every HTTP(S) request through it as a proxy: it would log a request to any host.
+NO_ORIGIN='signandvari: ANDVARI_BASE_URL is not set. Set it to the public download origin (https://vault.andvaripass.com for 1.0) and run again. Nothing was downloaded or signed.'
+requests() { wc -l < "$W/srv.log"; }   # the stand-in server logs every request it gets, a line or more each
+listing() { find "$W" ! -path "$W/srv.log" -printf '%y %s %T@ %P\n' | sort; }   # every path under the scratch dir
+for how in unset empty; do
+  echo "==> signandvari origin: ANDVARI_BASE_URL $how is refused first, with no request and no file written"
+  fresh_ws; record "$C0" 9.9.8
+  reqs="$(requests)"; files="$(listing)"
+  ORIGIN="$how" runpty 9.9.9 9.9.9 -Commit "$C1"
+  [ "$RC" -ne 0 ] || fail "a run with ANDVARI_BASE_URL $how exited 0"
+  has "$NO_ORIGIN" || fail "a run with ANDVARI_BASE_URL $how did not refuse with the line \"$NO_ORIGIN\":
+$OUT"
+  has "== 1. Environment" && fail "a run with ANDVARI_BASE_URL $how ran step 1 before it refused:
+$OUT"
+  [ "$(requests)" = "$reqs" ] || fail "a run with ANDVARI_BASE_URL $how made a request: $(tail -n "+$((reqs + 1))" "$W/srv.log")"
+  [ "$(listing)" = "$files" ] || fail "a run with ANDVARI_BASE_URL $how wrote under the scratch dir:
+$(diff <(printf '%s\n' "$files") <(listing) | head -20)"
+done
 
 # ===================================================================== the pin (c03) =================================
 fresh_ws; record "$C0" 9.9.8

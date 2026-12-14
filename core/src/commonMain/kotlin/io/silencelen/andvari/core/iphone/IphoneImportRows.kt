@@ -41,6 +41,9 @@ internal object IphoneImportRows {
     const val CANCEL = "$ROOT.cancel"
     const val CLOSE = "$ROOT.close"
 
+    /** The announce key of the closing line on the done step ([closingLine]): it has one appearance. */
+    const val CLOSING_ANNOUNCED = "importClosing"
+
     const val SOURCE_PAGE = "$ROOT.source"
     const val SOURCE_BACK = "$SOURCE_PAGE.back"
     const val SOURCE_TITLE = "$SOURCE_PAGE.title"
@@ -117,7 +120,7 @@ internal object IphoneImportRows {
         v.progress?.let { rows += IphoneRow.Line(PROGRESS, IphoneText.ph(IphonePlaceholder.IMPORT_PROGRESS, it.done.toString(), it.total.toString()), IphoneLineLook.PLAIN) }
         v.error?.let { rows += IphoneRow.Line(STOP, IphoneText.Plain(it), if (stopIsFailure(v)) IphoneLineLook.ERROR else IphoneLineLook.PLAIN) }
         v.done?.let { rows += IphoneRow.Line(DONE, IphoneText.Plain(it), IphoneLineLook.PLAIN) }
-        closingLine(v)?.let { rows += IphoneRow.Line(CLOSING, IphoneText.Plain(it), IphoneLineLook.PLAIN) }
+        closingLine(v)?.let { rows += IphoneRow.Line(CLOSING, IphoneText.Plain(it), IphoneLineLook.PLAIN, announceKey = CLOSING_ANNOUNCED) }
         if (canRun(v)) {
             rows += form.press(RUN, IphoneSentences.placeholder(runLabel(v)), null, IphonePressStyle.SECOND, runEnabled(state, v), false, emptyList()) { _, run ->
                 actions.confirmImport { run.done() }
@@ -161,7 +164,9 @@ internal object IphoneImportRows {
     /**
      * The page's last line on the done step, as Android's: when a row of the file that may hold something was not
      * imported (the view lists it in [CsvImportView.skipped] and withholds the delete advice, [CsvImportView.advisesDelete]
-     * false), the content's line that says to check those rows in the file before deleting it; null otherwise.
+     * false), the content's line that says to check those rows in the file before deleting it; null otherwise. It is a
+     * status line ([CLOSING_ANNOUNCED]): a screen reader says it once when the done step shows it, so that a person who
+     * hears the import end also hears that rows were left out.
      */
     fun closingLine(v: CsvImportView): String? =
         if (v.done != null && !v.advisesDelete && v.skipped.isNotEmpty()) CsvImportView.NOT_IMPORTED_CLOSING else null

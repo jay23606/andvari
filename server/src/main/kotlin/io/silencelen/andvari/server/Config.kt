@@ -62,6 +62,8 @@ class Config(
     /** `ANDVARI_VAULT_LOG_MAX_ENTRIES`: the most entries a shared vault's log holds (spec 03 section 10.2). */
     vaultLogMaxEntries: Long = VAULT_LOG_MAX_ENTRIES,
     val janitorDryRun: Boolean = false,
+    /** `ANDVARI_AUDIT_LOG_IDS`: each audit record is printed whole, as before; off (the default), its type alone ([AuditLog.log]). */
+    val auditLogIds: Boolean = false,
     /** Production KDF floor (spec 01 §9); 0/0 = off, for fast-parameter tests. */
     val minKdfMemBytes: Long = 0,
     val minKdfOps: Long = 0,
@@ -106,6 +108,22 @@ class Config(
      */
     var vaultLogMaxEntries: Long = vaultLogMaxEntries
         internal set
+
+    /**
+     * The server-wide cap, per window of an hour, on the mails a request with no proof can cause to an address its sender
+     * only typed (a sign-up code, the notice to an existing account, a plain recovery request's code, the notice to a
+     * private-posture account; [Mail.STRANGER_TEMPLATES]), all of them together. It keeps a flood from many addresses
+     * from sending through the operator's mail account until the provider suspends it.
+     */
+    var strangerMailPerHour: Int = STRANGER_MAIL_PER_HOUR
+        private set
+
+    /** This configuration with the stranger-mail cap set to [perHour] (tests set a small one). */
+    internal fun withStrangerMailPerHour(perHour: Int): Config {
+        require(perHour > 0) { "a stranger-mail cap must be positive" }
+        strangerMailPerHour = perHour
+        return this
+    }
 
     /**
      * The keyed hash of a typed address that the server's records keep ([ServerCrypto.addressHash]), keyed from
@@ -199,6 +217,9 @@ class Config(
          */
         const val VAULT_LOG_MAX_ENTRIES: Long = 25_000L
 
+        /** [strangerMailPerHour] of every server: far above an honest instance's sign-ups and recoveries in an hour. */
+        const val STRANGER_MAIL_PER_HOUR = 200
+
         /** Every `ANDVARI_*` variable the server reads; anything else is an env problem (spec 03 §1.1). */
         val KNOWN_ENV: Set<String> = setOf(
             "ANDVARI_HOST", "ANDVARI_PORT", "ANDVARI_DB", "ANDVARI_BLOB_DIR", "ANDVARI_WEB_DIR", "ANDVARI_DOWNLOADS_DIR",
@@ -213,7 +234,7 @@ class Config(
             "ANDVARI_REQUEST_READ_TIMEOUT_S", "ANDVARI_RESPONSE_WRITE_TIMEOUT_S", "ANDVARI_SMTP_HOST", "ANDVARI_SMTP_PORT",
             "ANDVARI_SMTP_USER", "ANDVARI_SMTP_PASS", "ANDVARI_SMTP_FROM", "ANDVARI_GRAPH_TENANT", "ANDVARI_GRAPH_CLIENT_ID",
             "ANDVARI_GRAPH_CLIENT_SECRET", "ANDVARI_GRAPH_SENDER", "ANDVARI_TEST_MODE", "ANDVARI_MAIL_SINK",
-            "ANDVARI_TEST_CLOCK", "ANDVARI_STRICT_ENV",
+            "ANDVARI_TEST_CLOCK", "ANDVARI_STRICT_ENV", "ANDVARI_AUDIT_LOG_IDS",
         )
 
         internal val NUM_RANGES: Map<String, LongRange> = mapOf(
@@ -239,7 +260,7 @@ class Config(
         )
         internal val BOOL_ENV = setOf(
             "ANDVARI_REQUIRE_AGE_CONFIRM", "ANDVARI_TOTP_REQUIRED", "ANDVARI_OFFLINE_CACHE_ALLOWED", "ANDVARI_FORCE_HSTS",
-            "ANDVARI_JANITOR_DRYRUN", "ANDVARI_TEST_MODE", "ANDVARI_STRICT_ENV",
+            "ANDVARI_JANITOR_DRYRUN", "ANDVARI_TEST_MODE", "ANDVARI_STRICT_ENV", "ANDVARI_AUDIT_LOG_IDS",
         )
         internal val ENUM_ENV: Map<String, Set<String>> = mapOf(
             "ANDVARI_SIGNUP_MODE" to setOf("open", "links", "closed"),
@@ -400,6 +421,7 @@ class Config(
                 vaultGraceDays = num(env, "ANDVARI_VAULT_GRACE_DAYS", 7).toInt(),
                 vaultLogMaxEntries = num(env, "ANDVARI_VAULT_LOG_MAX_ENTRIES", VAULT_LOG_MAX_ENTRIES),
                 janitorDryRun = bool(env, "ANDVARI_JANITOR_DRYRUN", false),
+                auditLogIds = bool(env, "ANDVARI_AUDIT_LOG_IDS", false),
                 minKdfMemBytes = floor(env, "ANDVARI_MIN_KDF_MEM", 67_108_864L, "bytes"),
                 minKdfOps = floor(env, "ANDVARI_MIN_KDF_OPS", 3L, "passes"),
                 trustedIpHeaders = list(env, "ANDVARI_TRUSTED_IP_HEADERS", listOf("X-Forwarded-For")),

@@ -187,8 +187,14 @@ address, inside what the account's own key signs:
   (the old form); the version-3 form's vectors are added in files of their own.
 - **No copy is retained.** A replaced or deleted blob is gone. Every path that destroys or replaces key
   material (an escrow change, a re-seal, a password change, a kit or assisted recovery, a kit rotation,
-  a vault purge, an account deletion) runs with `PRAGMA secure_delete=ON` and is followed by
+  a vault purge, an account deletion, a member's removal from or leave of a shared vault, a veto of an
+  assisted recovery, the janitor's removal of an expired assisted-recovery request, the drop of old-form
+  answers at the server's start) runs with
+  `PRAGMA secure_delete=ON` and is followed by
   `PRAGMA wal_checkpoint(TRUNCATE)`, so old bytes are not carvable from the live file or its WAL.
+  An operator's repeated upload of an answer replaces the stored one with no truncate of its own: the
+  replaced copy is sealed to the same one-time request key and leaves the live files at the next truncate,
+  which the request's commit, veto, void or removal by the janitor each bring.
   **Backups taken before a change still hold the old blob**: the response to a stolen recovery sheet
   includes rotating those backups out.
 

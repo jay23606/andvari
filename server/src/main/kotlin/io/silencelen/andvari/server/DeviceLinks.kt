@@ -188,7 +188,7 @@ fun Route.deviceRoutes(s: Services) {
      * `POST /device-links/{linkId}/claim` (spec 03 §16.4), unauthenticated: stored as sent (the server
      * cannot check `mac`). The first claim wins: a link not `open` is `409 link_claimed`. Audited.
      */
-    api(WireRoute.DEVICE_LINK_CLAIM, s, Bucket.ipPerMinute("device_link_claim", 10)) {
+    api(WireRoute.DEVICE_LINK_CLAIM, s, SharedBuckets.DEVICE_LINK_CLAIM) {
         val linkId = DeviceLinks.pathId(param("linkId"))
         val req = body<DeviceLinkClaim>()
         Grammar.requireB64_32(req.nPub, "nPub")

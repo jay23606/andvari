@@ -14,6 +14,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** [s] with [view] as the import it holds open. */
@@ -133,6 +134,26 @@ class IphoneImportDoneStepTest {
         assertEquals(closing, b.line(CLOSING).text.shown())
         assertEquals(IphoneLineLook.PLAIN, b.line(CLOSING).look)
         assertEquals(listOf(DONE, CLOSING, CLOSE), b.page().takeLast(3), "the closing line stands last")
+        b.crashes.none()
+    }
+
+    /**
+     * Attack: a person who uses a screen reader deletes a file that still holds rows that were never imported, because
+     * the closing line appears on the done step and nothing says it. It is a status line: it carries its announce key,
+     * and a drawing again keeps that key, so the row list says it once. Its own words say that rows were left out; the
+     * done line above it stays a plain line, so the two are not said over each other.
+     */
+    @Test
+    fun theClosingLineIsAStatusLineSaidOnce() {
+        val v = realView(BW + GOOD + GOOD)
+        assertFalse(v.advisesDelete, "the bed: a row was left out")
+        val b = Bed()
+        b.show(v)
+        val first = b.line(CLOSING).announceKey
+        assertEquals(IphoneImportRows.CLOSING_ANNOUNCED, first, "the closing line is a status line")
+        assertNull(b.line(DONE).announceKey, "the done line is not a status line")
+        b.show(v)
+        assertEquals(first, b.line(CLOSING).announceKey, "a drawing again keeps the first drawing's key: said once")
         b.crashes.none()
     }
 

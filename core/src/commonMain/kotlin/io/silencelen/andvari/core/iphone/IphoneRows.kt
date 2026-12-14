@@ -140,8 +140,9 @@ sealed class IphoneRow(val id: String) {
      * reader the line's [text].
      *
      * [announceKey]: null for every line but a status line, one that appears because of what the person just did (the
-     * kit's line above a new kit after three wrong entries, the lock screen's line after five wrong answers, the ask's
-     * line after a wrong answer). A screen reader says a status line once when it appears, at a polite priority that
+     * kit's line above a new kit after three wrong entries, the kit's line after a screenshot of it, the lock screen's
+     * line after five wrong answers, the ask's line after a wrong answer, the import's closing line when rows were left
+     * out). A screen reader says a status line once when it appears, at a polite priority that
      * does not cut off what it is reading, and not again while the list is drawn again with the same key under the same
      * id: the key names one appearance, so a line whose words change while it stands (the seconds of a wait) is not said
      * again, and a new appearance (a new wrong answer) gets a new key and is said. A line that goes and comes back is a

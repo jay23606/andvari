@@ -185,9 +185,13 @@ $Commit = $Commit.ToLowerInvariant()
 if ($MsiOnly -and $SignedMsi) { throw 'signandvari: -MsiOnly and -SignedMsi are two different runs; pass one of them' }
 if ($MsiOnly -and $DryRun)    { throw 'signandvari: -MsiOnly with -DryRun is refused: -MsiOnly already signs nothing, and a dry run builds no MSI' }
 
-# The public download origin - the same value clients pin and prestige-release.ps1 defaults to.
-# Public by design, but still overridable so nothing here is welded to one deployment.
-$BaseUrl = if ($env:ANDVARI_BASE_URL) { $env:ANDVARI_BASE_URL.TrimEnd('/') } else { 'https://andvari.monahanhosting.com' }
+# The public download origin: step 5 reads /downloads/manifest.json there, and step 9 polls it after the drop.
+# There is no default any more (1.0; the old default named a retired host). The operator sets ANDVARI_BASE_URL, for
+# 1.0 to https://vault.andvaripass.com, the origin the clients pin and the tree's ceremony script defaults to (this
+# script does not hand it on: the ceremony script takes its own -BaseUrl). With it unset or empty, the run stops
+# here, before anything else runs: nothing is fetched, checked out, built or signed.
+if (-not $env:ANDVARI_BASE_URL) { throw 'signandvari: ANDVARI_BASE_URL is not set. Set it to the public download origin (https://vault.andvaripass.com for 1.0) and run again. Nothing was downloaded or signed.' }
+$BaseUrl = $env:ANDVARI_BASE_URL.TrimEnd('/')
 
 # The bundle contract: four PAYLOAD files, then the signature that signals completion.
 $PayloadNames = @("andvari-$Version.msi", 'manifest.json', 'release-spec.json', 'bundle.json')

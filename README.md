@@ -64,7 +64,7 @@ vault, to recover it for you.
 | Windows | the `.msi` from Releases |
 | Linux | the `.deb` (Debian, Ubuntu) or the Arch package from Releases |
 | Chrome, Edge | the Chrome Web Store |
-| Firefox | the signed add-on from Releases |
+| Firefox | the signed add-on from [vault.andvaripass.com](https://vault.andvaripass.com/downloads/andvari-extension-firefox-1.0.0.xpi) (Firefox 140 or later) |
 | The web | [vault.andvaripass.com](https://vault.andvaripass.com), or your own server's address |
 | iPhone | coming |
 

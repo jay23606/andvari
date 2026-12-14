@@ -181,8 +181,8 @@ struct LoginEditorView: View {
             ForEach($draft.uris) { $entry in
                 TextField("example.com", text: $entry.value)
                     .font(.body.monospaced())
-                    .keyboardType(.URL)
-                    .textContentType(.URL)
+                    .keyboardType(UIKeyboardType.URL)
+                    .textContentType(UITextContentType.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
             }

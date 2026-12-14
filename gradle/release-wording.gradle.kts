@@ -19,8 +19,10 @@
 // `checkReleaseWording` (applied at the root) is the refusal: a text scan of the tree, no compiled code. The release
 // tasks depend on it: Android's preReleaseBuild, the desktop's installers and distributables, the command-line tool's
 // jar and distribution archives; scripts/publish-image.sh runs it before it builds the server image, which carries the
-// web app. The server's own jar task is not guarded: only publish-image.sh ships it, and the drills and test suites
-// build it. Ordinary builds and tests never run it, as the tree carries placeholders until the words come.
+// web app, inside the image build: the Dockerfile's `wording` stage (docker buildx build --target wording) runs it over
+// the whole build context with this tree's settings, exporting nothing, so the image's build host needs only docker.
+// The server's own jar task is not guarded: only publish-image.sh ships it, and the drills and test suites build it.
+// Ordinary builds and tests never run it, as the tree carries placeholders until the words come.
 // `checkReleaseWordingScan` proves the scan on a tree of its own making first, every time the refusal runs.
 
 import java.io.File

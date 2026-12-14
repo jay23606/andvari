@@ -295,7 +295,7 @@ fun Route.assistedRecoveryRoutes(s: Services) {
      * stored only beside a real request's code. The audit row's meta says when the request named a value
      * (`mailbox=used` when it took the request past the cap, `mailbox=not_used` otherwise).
      */
-    api(WireRoute.RECOVERY_REQUEST_CREATE, s, Bucket.ipPerHour("recovery_request", 5)) {
+    api(WireRoute.RECOVERY_REQUEST_CREATE, s, SharedBuckets.RECOVERY_REQUEST) {
         // `mailboxValue` is read from the tree: absent or null is none, a string of at most 64 characters is a value as
         // typed, anything else is `400 bad_mailbox_value`. The rest decodes as the route's body.
         val tree = jsonBody() as? kotlinx.serialization.json.JsonObject ?: badRequest(WireErrors.BAD_REQUEST)
@@ -412,10 +412,10 @@ fun Route.assistedRecoveryRoutes(s: Services) {
      * `recovery_request_open` goes out. Audited `recovery_request_verify`.
      *
      * The route has a bucket per caller address ([Assisted.VERIFY_BUCKET], as the sign-up code's route has), and every
-     * refused code is recorded as `recovery_request_verify_fail`, naming the account only when the request is real. A
-     * refusal does the same work whatever it refuses (a real request, a decoy, an unknown or malformed requestId): the
+     * refused code is counted as `recovery_request_verify_fail`, per caller and period, naming no account ([FailureRows]).
+     * A refusal does the same work whatever it refuses (a real request, a decoy, an unknown or malformed requestId): the
      * code's MAC is computed and compared, one attempts update is run (it matches no row for a decoy or an unknown
-     * id) and one audit row is written with the same columns, so a decoy answers
+     * id) and the failure is counted the same way, so a decoy answers
      * exactly like a real request in body, status, timing class and audit shape.
      */
     api(WireRoute.RECOVERY_REQUEST_VERIFY, s, Assisted.VERIFY_BUCKET) {
@@ -431,7 +431,7 @@ fun Route.assistedRecoveryRoutes(s: Services) {
             val match = MessageDigest.isEqual(candidate.encodeToByteArray(), stored.encodeToByteArray()) && usable && ok
             if (!match) {
                 c.exec("UPDATE recovery_requests SET attempts=attempts+1 WHERE requestId=? AND userId IS NOT NULL AND state='unverified'", requestId ?: Assisted.NO_REQUEST)
-                s.audit.on(c, "recovery_request_verify_fail", r?.userId, null, ip)
+                s.failureRows.note("recovery_request_verify_fail", ip)
                 return@tx null
             }
             val real = checkNotNull(r) // a match needs a usable row
@@ -471,6 +471,9 @@ fun Route.assistedRecoveryRoutes(s: Services) {
             s.audit.on(c, "recovery_request_veto", principal.userId, principal.deviceId, ip)
             notify(s, c, principal.userId, "recovery_request_cancelled", MailDevices.of(c, principal.deviceId))
         }
+        // Spec 04 §3: the veto dropped any sealed answer the operator stored, so the write-ahead file is flushed and
+        // truncated before the answer.
+        s.db.checkpointTruncate()
         ok()
     }
 
@@ -480,7 +483,7 @@ fun Route.assistedRecoveryRoutes(s: Services) {
      * tell, before it asks its person for anything, that the answer on the server is not the one it opened. It is
      * served only past the poll secret, like `sealed`.
      */
-    api(WireRoute.RECOVERY_REQUEST_POLL, s, Bucket.ipPerMinute("recovery_poll", 60)) {
+    api(WireRoute.RECOVERY_REQUEST_POLL, s, SharedBuckets.RECOVERY_POLL) {
         val requestId = Assisted.pathId(param("requestId"))
         val req = body<RecoveryPollRequest>()
         val (resp, commitHash) = s.db.read { c ->
@@ -552,6 +555,10 @@ fun Route.assistedRecoveryRoutes(s: Services) {
             s.db.tx { c -> s.audit.on(c, "recovery_request_commit_mismatch", r0.account, null, ip, "at=commit") }
             forbidden(WireErrors.COMMIT_MISMATCH)
         }
+        // Spec 04 §3: the commit replaced the password wrap and the kit's wrap of the account key and deleted the request
+        // with its sealed answer (and dropped that of any other request it voided), so the write-ahead file is flushed
+        // and truncated before the answer.
+        s.db.checkpointTruncate()
         respond(SessionResponse.serializer(), resp)
     }
 

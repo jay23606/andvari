@@ -95,7 +95,7 @@ fun Route.linkRoutes(s: Services) {
      * `{kind, state, reveal}` whatever its expiry. Open past expiry, or expired: `410 link_expired`;
      * revoked or unknown: `404 link_unknown`.
      */
-    api(WireRoute.LINK_FETCH, s, Bucket.ipPerMinute("link_fetch", 30)) {
+    api(WireRoute.LINK_FETCH, s, SharedBuckets.LINK_FETCH) {
         val linkId = LinkRules.pathLinkId(param("linkId"))
         val nowMs = now
         val (row, creatorPub) = s.db.read { c ->

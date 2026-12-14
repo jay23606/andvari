@@ -194,7 +194,7 @@ class AttachmentStore(private val s: Services) {
      * Release [aid] at [nowMs]: it was named until now. A release row left from before (a build that does not keep the
      * table may have named the file again since) is replaced, so a file never goes earlier than a day after now.
      */
-    private fun release(c: Connection, aid: String, nowMs: Long) {
+    internal fun release(c: Connection, aid: String, nowMs: Long) {
         c.exec("INSERT OR REPLACE INTO attachment_released(attachmentId,releasedAt) SELECT attachmentId, ? FROM attachments WHERE attachmentId=?", nowMs, aid)
     }
 

@@ -65,7 +65,7 @@ private fun serve() {
         // existed: the database's opening is then followed at once by its check and the services.
         val clock = clockFor(config)
         val trust = CoreTrust()
-        val audit = Audit(clock)
+        val audit = Audit(clock, config.auditLogIds)
         val refuseOrPass = { c: java.sql.Connection ->
             InstanceTie.judge(c, config, trust).also { v -> v.refusal?.let { throw IncompatibleDatabase(it) } }
         }

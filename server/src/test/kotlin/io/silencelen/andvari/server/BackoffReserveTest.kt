@@ -48,7 +48,9 @@ class BackoffReserveTest {
         }
         assertEquals(5, statuses.count { it == 401 }, "statuses $statuses")
         assertEquals(4, statuses.count { it == 429 }, "statuses $statuses")
-        assertEquals(5L, s.db.read { it.count("SELECT COUNT(*) FROM audit WHERE type='login_fail'") })
+        s.failureRows.flush()
+        val failMetas = s.db.read { it.queryAll("SELECT meta FROM audit WHERE type='login_fail'") { r -> r.getString(1) } }
+        assertEquals(5L, failMetas.sumOf { FailureRows.countOf(it) })
         // A correct password is then refused until the lock lapses, as before.
         assertEquals(429, c.signIn(me.loginBody()).status.value)
     }

@@ -71,7 +71,7 @@ Privacy · Distribution** (plus one-time Account items). Everything below is pas
 - **Category:** **Privacy & Security** (what 1Password/Bitwarden use; the old "Productivity" draft
   predates the CWS category rework).
 - **Language:** English (United States)
-- **Detailed description** (paste verbatim):
+- **Detailed description:** the block below is the 0.x listing as it was submitted, kept as a record. Don't paste it for 1.0: its account and privacy lines are out of date. 1.0's text is in the store kit, outside this repository.
 
 ```
 andvari is the browser companion for the andvari password manager — a zero-knowledge vault for one household. The extension connects ONLY to the andvari server you point it at: the public reference instance by default, or your own self-hosted one, set in Options. There is no account to create here and no cloud service behind it: without an andvari server, the extension does nothing.
@@ -139,8 +139,7 @@ andvari is a password manager. Its single purpose is giving the user access to t
 - **Certifications — check all three:** not sold to third parties; not used/transferred for
   purposes unrelated to the single purpose; not used/transferred to determine creditworthiness or
   for lending.
-- **Privacy policy URL:** `https://monahanhosting.com/andvari/privacy/` (the hosted copy of
-  `docs/legal/privacy-extension.md` — deployed to monahanhosting.com's static docroot).
+- **Privacy policy URL:** `https://andvaripass.com/privacy/` (the product site's privacy page; see C).
 
 ### Test instructions tab (fill it — credentials NO, instructions YES)
 
@@ -180,12 +179,9 @@ The listing screenshots show the unlocked experience.
 
 ---
 
-## C. Privacy policy — **LIVE** at `https://monahanhosting.com/andvari/privacy/`
+## C. Privacy policy — **LIVE** at `https://andvaripass.com/privacy/`
 
-Deployed 2026-07-14: `docs/legal/privacy-extension.md` rendered as a static, theme-aware HTML page
-on monahanhosting.com (served from the maintainer's web host at `/var/www/monahanhosting.com/andvari/privacy/index.html`;
-mirrored in the deployment's own tooling). Verified 200
-through Cloudflare. If the markdown policy changes, re-render + redeploy both copies.
+From 1.0, the extension's Chrome and Edge listings link to the product site's privacy page. It covers the browser extension in Chrome and Edge and carries the Chrome Web Store's Limited Use statement. Its source is the site's own page, kept with the site outside this repository, so a change to the policy is made there. `docs/legal/privacy-extension.md` is the extension-only policy the 0.x listings linked to; no 1.0 listing links to it.
 
 ## D. Store assets (outside this repository)
 
@@ -201,7 +197,7 @@ is kept there too.
 - Record the CWS item id + the AMO listing in this runbook for future releases.
   - **CWS item id:** `ndhkgfgkbnfieehncjgegcjhfdbhmmbn` (unlisted) — https://chromewebstore.google.com/detail/andvari/ndhkgfgkbnfieehncjgegcjhfdbhmmbn
   - **CWS visibility:** unlisted before 1.0.0, public from the 1.0.0 submission.
-  - **AMO addon id:** `andvari@monahanhosting.com` (self-distribution / unlisted)
+  - **AMO addon id:** `andvari@andvaripass.com` (self-distribution / unlisted), from 1.0 on. The 0.30.0 add-on keeps its old id; 1.0's first signing upload creates the new add-on in the same AMO account.
 
 ---
 
@@ -253,15 +249,16 @@ auto-updates via the baked `update_url`.
 **Then RE-SIGN the downloads manifest (H2 — armed 2026-07-18).** Any release that changes
 `/downloads/manifest.json` (new ext version/urls, new deb/msi) must bump `seq` to max(published)+1,
 refresh `signedAt` (ISO-8601 UTC), and sign the EXACT final bytes with the ceremony key on the owner
-workstation. **Since 2026-08-20 that is one command — `signandvari <version> -Commit <sha>` (the pin is
-required since the 2026-10 security review) — which mints the
-manifest at the next `seq`, signs it, and delivers the bundle in the only order the build host
-tolerates;** see `docs/runbooks/release-signing-keys.md` §0, with the key locations in its §1.
-Publish `manifest.json` + `manifest.json.sig` together, byte-identical to what was signed. Skipping
-this leaves armed (0.18+) reference-origin installs showing the muted "update listing couldn't be
-verified" line — fielded sentinel builds (≤0.17.0 ext / ≤0.19.0 desktop) never fetch and don't care.
-It also leaves the channel **behind** rather than broken: clients keep reporting the last signed
-version as latest, which is exactly the state the reference instance is in at 0.25.0 (seq 7).
+workstation. **Since 2026-08-20 that is one command — `signandvari <version> -Commit <sha>` (the pin
+is required since the 2026-10 security review; from 1.0, `ANDVARI_BASE_URL` must also be set, to the
+public download origin) — which mints the manifest at the next `seq`, signs it, and delivers the
+bundle in the only order the build host tolerates;** see `docs/runbooks/release-signing-keys.md` §0,
+with the key locations in its §1. Publish `manifest.json` + `manifest.json.sig` together,
+byte-identical to what was signed. Skipping this leaves armed (0.18+) reference-origin installs
+showing the muted "update listing couldn't be verified" line — fielded sentinel builds (≤0.17.0 ext
+/ ≤0.19.0 desktop) never fetch and don't care. It also leaves the channel **behind** rather than
+broken: clients keep reporting the last signed version as latest, which is exactly the state the
+reference instance is in at 0.25.0 (seq 7).
 
 ### Releases faster than Chrome reviews — the push queue (standard process 2026-07-17)
 

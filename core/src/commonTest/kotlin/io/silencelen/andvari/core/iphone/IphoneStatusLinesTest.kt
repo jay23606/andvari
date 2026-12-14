@@ -6,16 +6,20 @@ import kotlin.test.assertTrue
 
 /**
  * A status line ([IphoneRow.Line.announceKey]) is one that appears because of what the person just did, and a screen
- * reader says it once. Only three lines are: the kit's line above a new kit after three wrong entries, the lock screen's
- * line after five wrong answers, and the ask's line after a wrong answer. Their own tests prove each one is; this one
- * proves that no other line of any drawn screen is.
+ * reader says it once. Five lines are: the kit's line above a new kit after three wrong entries, the kit's line after a
+ * screenshot of it, the lock screen's line after five wrong answers, the ask's line after a wrong answer, and the
+ * import's closing line on the done step when rows were left out. Their own tests prove each one is; this one proves
+ * that no other line of any drawn screen is.
  */
 class IphoneStatusLinesTest {
     private val statusIds = setOf(
         IphoneKitRows.ENTRY + "void",
         IphoneKitRows.VAULT + "void",
+        IphoneKitRows.ENTRY + "screenshot",
+        IphoneKitRows.VAULT + "screenshot",
         "lock.askLocked",
         IphoneAskAgainRows.SAID,
+        IphoneImportRows.CLOSING,
     )
 
     private fun others(place: String, list: IphoneRowList, b: RowsBed): List<String> =

@@ -6,6 +6,7 @@ import io.silencelen.andvari.core.app.ExtensionAvailability
 import io.silencelen.andvari.core.app.ExtensionFill
 import io.silencelen.andvari.core.app.ExtensionGate
 import io.silencelen.andvari.core.app.ExtensionUnlock
+import io.silencelen.andvari.core.app.FillSite
 import io.silencelen.andvari.core.app.FillUnlockRecord
 import io.silencelen.andvari.core.app.SaveKeyPublication
 import io.silencelen.andvari.core.app.SaveQueued
@@ -95,8 +96,8 @@ class IosExtensionFillTest {
     }
 
     private fun IosExtensionFill.fillsNothing(why: String) {
-        assertEquals(emptyList(), logins(listOf("bank.test")), why)
-        assertFalse(matches(loginId, listOf("bank.test")), why)
+        assertEquals(emptyList(), logins(listOf(FillSite.domain("bank.test"))), why)
+        assertFalse(matches(loginId, listOf(FillSite.domain("bank.test"))), why)
         assertNull(credential(loginId), why)
         assertEquals(emptyList(), cards(), why)
         assertNull(cardField(cardId, "number"), why)
@@ -104,8 +105,8 @@ class IosExtensionFillTest {
     }
 
     private fun IosExtensionFill.fillsTheBed(why: String) {
-        assertEquals(listOf("Bank"), logins(listOf("bank.test")).map { it.name }, why)
-        assertTrue(matches(loginId, listOf("bank.test")), why)
+        assertEquals(listOf("Bank"), logins(listOf(FillSite.domain("bank.test"))).map { it.name }, why)
+        assertTrue(matches(loginId, listOf(FillSite.domain("bank.test"))), why)
         assertEquals("ana", credential(loginId)?.username, why)
         assertEquals(listOf("Visa"), cards().map { it.name }, why)
         assertEquals("4242424242424242", cardField(cardId, "number"), why)
@@ -180,7 +181,7 @@ class IosExtensionFillTest {
         val savesBefore = names(assertNotNull(b.layout.saveQueueDir))
 
         val entry = b.entry()
-        assertEquals(SaveQueued.QUEUED, entry.queueSave("https://bank.test", "ana", "pw-new"))
+        assertEquals(SaveQueued.QUEUED, entry.queueSave(FillSite.url("https://bank.test"), null, "ana", "pw-new"))
         assertEquals(prompts, wrap.prompts, "no prompt: nothing was unlocked")
         assertEquals(groupBefore, names(b.group), "nothing new beside the saves folder")
         val added = names(assertNotNull(b.layout.saveQueueDir)) - savesBefore

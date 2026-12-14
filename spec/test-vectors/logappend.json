@@ -5,8 +5,8 @@
     "A row: the vault `vaultId` holds the chain `chains[stored]` (frames in order; `none` is a vault id nobody has used); the server's grant table is `chains[stored].grants`; `chains[stored].purged` says whether the vault's grace period has ended and the server purged it (the log is kept with the tombstone); the account `caller` posts `frameB64` as `entry`; `expect` is the wire answer. `entry`, where present, is the parsed statement, for reading.",
     "expect: { status, error } for a refusal. A log_head_moved answer carries the stored head as seq, hash and at; NO other answer carries a head, and no_grant in particular never does. { status: 200, appended } for a success: appended true means the entry was stored at the head plus one, and `grantsAfter` is then the grant table after its effect; appended false is the retry answer, a 200 that changes nothing.",
     "grants: one row per account that has ever held a grant: { userId, role, revokedBy }. revokedBy is null for an active grant, or the kind of the entry that revoked it: \"delete\" (the revocation the design calls reason vault_delete), \"leave\" or \"remove\". The server's own reason names are not graded. A harness that builds the state by posting the chain's frames in order, each as its actor, can assert this table.",
-    "The checks, in the design's order. Step 3: the strict parse and purpose 0x03 (bad_frame, also for unknown_format; non_canonical; bad_statement), then the frame's vaultId against the path (wrong_vault). Step 4: the actor is the caller and the signer maps to the caller's stored identity key (bad_signer), then the signature (bad_signature). Step 5: a frame byte-identical to a stored one answers 200 before any grant check; a genesis needs an unused vault id (409 vault_id_taken); every other kind needs the caller's grant (403 no_grant, also for an unknown vault), where a grant revoked by the vault's delete counts for restore and delete by the owner and for leave, a grant revoked for any other reason never counts, and after the purge no grant counts at all (every append but a genesis is 403 no_grant, the owner's restore included; the retry of a stored frame is still 200); then the role must allow the kind (403 not_vault_owner: add, role, remove, offer, delete and restore need owner). Step 6: seq and prev are the stored head plus one (409 log_head_moved). Step 7: the shared verifier, whose not_authorized is 403 not_vault_owner and whose precondition is 400 precondition.",
-    "Outside this file: the session and the body caps with the side data a kind takes (the harness sends well-formed metaBlob, wrappedVk and grant where the kind needs them), the rate buckets, and step 8. Every row is built to pass step 8: the server's clock is `now`, every stored `at` is before it, every posted `at` is at it or earlier, the stored offer expires after it, and every account of the cast is active, connected to the owner and under its limits."
+    "The checks, in the design's order. Step 3: the strict parse and purpose 0x03 (bad_frame, also for unknown_format; non_canonical; bad_statement), then the frame's vaultId against the path (wrong_vault). Step 4: the actor is the caller and the signer maps to the caller's stored identity key (bad_signer), then the signature (bad_signature). Step 5: a frame byte-identical to a stored one answers 200 before any grant check; a genesis needs an unused vault id (409 vault_id_taken); every other kind needs the caller's grant (403 no_grant, also for an unknown vault), where a grant revoked by the vault's delete counts for restore and delete by the owner and for leave, a grant revoked for any other reason never counts, and after the purge no grant counts at all (every append but a genesis is 403 no_grant, the owner's restore included; the retry of a stored frame is still 200); then the role must allow the kind (403 not_vault_owner: add, role, remove, offer, delete and restore need owner). Step 6: seq and prev are the stored head plus one (409 log_head_moved). Step 7: the shared verifier, whose not_authorized is 403 not_vault_owner and whose precondition is 400 precondition. Step 8, the member's key: an add's memberKey must be the added account's stored identity key (400 bad_member_key).",
+    "Outside this file: the session and the body caps with the side data a kind takes (the harness sends well-formed metaBlob, wrappedVk and grant where the kind needs them), the rate buckets, and the rest of step 8; the member-key rule of step 8 IS graded here (rows add-under-another-key, add-under-the-owners-key). Every row is built to pass the rest of step 8: the server's clock is `now`, every stored `at` is before it, every posted `at` is at it or earlier, the stored offer expires after it, and every account of the cast is active, connected to the owner and under its limits."
   ],
   "vaultId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
   "otherVaultId": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
@@ -2175,6 +2175,52 @@
       "expect": {
         "status": 403,
         "error": "not_vault_owner"
+      }
+    },
+    {
+      "name": "add-under-another-key",
+      "why": "The owner adds dave under eve's key. Steps 3 to 7 pass (the verifier takes any key); the server checks memberKey against dave's stored identity key and stores nothing.",
+      "stored": "live",
+      "caller": "alice",
+      "entry": {
+        "vaultId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "seq": 3,
+        "prev": "eb6cbd73384d9c611dc4c2bbe966c55bbe8df9383ae1ec177e0638f20f129ec3",
+        "kind": "add",
+        "actor": "11111111-1111-4111-8111-111111111111",
+        "at": 1763172000000,
+        "member": "44444444-4444-4444-8444-444444444444",
+        "memberKey": "idcWup4jpVd3IG-tizczj0Ynp5ZcLkT0zu190dJ3L30",
+        "role": "reader",
+        "grantId": "sjNsfAde3v70hrOToXwGvA"
+      },
+      "frameB64": "YXZzAgOcerokfUuai3m1bqsYJXTl-M2VQCiaH4laBp4AW1izyjwgjplnljLuyN74L3CxYb2ambZsV9w2z6TVZzid_hLyXI_2UVNMS5gFmbWayCxhRwj1qcy1uMa3IMIqW25FQAV7InYiOjIsInB1cnBvc2UiOiJ2YXVsdC1sb2ciLCJ2YXVsdElkIjoiYWFhYWFhYWEtYWFhYS00YWFhLThhYWEtYWFhYWFhYWFhYWFhIiwic2VxIjozLCJwcmV2IjoiZWI2Y2JkNzMzODRkOWM2MTFkYzRjMmJiZTk2NmM1NWJiZThkZjkzODNhZTFlYzE3N2UwNjM4ZjIwZjEyOWVjMyIsImtpbmQiOiJhZGQiLCJhY3RvciI6IjExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMSIsImF0IjoxNzYzMTcyMDAwMDAwLCJtZW1iZXIiOiI0NDQ0NDQ0NC00NDQ0LTQ0NDQtODQ0NC00NDQ0NDQ0NDQ0NDQiLCJtZW1iZXJLZXkiOiJpZGNXdXA0anBWZDNJRy10aXpjemowWW5wNVpjTGtUMHp1MTkwZEozTDMwIiwicm9sZSI6InJlYWRlciIsImdyYW50SWQiOiJzak5zZkFkZTN2NzBock9Ub1h3R3ZBIn0",
+      "expect": {
+        "status": 400,
+        "error": "bad_member_key"
+      }
+    },
+    {
+      "name": "add-under-the-owners-key",
+      "why": "The owner adds dave under the owner's own key: refused the same way.",
+      "stored": "live",
+      "caller": "alice",
+      "entry": {
+        "vaultId": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "seq": 3,
+        "prev": "eb6cbd73384d9c611dc4c2bbe966c55bbe8df9383ae1ec177e0638f20f129ec3",
+        "kind": "add",
+        "actor": "11111111-1111-4111-8111-111111111111",
+        "at": 1763172000000,
+        "member": "44444444-4444-4444-8444-444444444444",
+        "memberKey": "dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio",
+        "role": "reader",
+        "grantId": "sjNsfAde3v70hrOToXwGvA"
+      },
+      "frameB64": "YXZzAgOcerokfUuai3m1bqsYJXTl-M2VQCiaH4laBp4AW1izygYX_gfaCA2SRJS4cvnVziMdZvl8O9kUxiZMWzLW9YD20Nf1QvrVSmzMQOlznJLhuZHXh93dyyz82kJKLfaDAAd7InYiOjIsInB1cnBvc2UiOiJ2YXVsdC1sb2ciLCJ2YXVsdElkIjoiYWFhYWFhYWEtYWFhYS00YWFhLThhYWEtYWFhYWFhYWFhYWFhIiwic2VxIjozLCJwcmV2IjoiZWI2Y2JkNzMzODRkOWM2MTFkYzRjMmJiZTk2NmM1NWJiZThkZjkzODNhZTFlYzE3N2UwNjM4ZjIwZjEyOWVjMyIsImtpbmQiOiJhZGQiLCJhY3RvciI6IjExMTExMTExLTExMTEtNDExMS04MTExLTExMTExMTExMTExMSIsImF0IjoxNzYzMTcyMDAwMDAwLCJtZW1iZXIiOiI0NDQ0NDQ0NC00NDQ0LTQ0NDQtODQ0NC00NDQ0NDQ0NDQ0NDQiLCJtZW1iZXJLZXkiOiJkbW41VEkxLWp0RVJkUlZNWm9XRzVRRnIzTFhQR3JlVkpjSERheU1uR2lvIiwicm9sZSI6InJlYWRlciIsImdyYW50SWQiOiJzak5zZkFkZTN2NzBock9Ub1h3R3ZBIn0",
+      "expect": {
+        "status": 400,
+        "error": "bad_member_key"
       }
     },
     {

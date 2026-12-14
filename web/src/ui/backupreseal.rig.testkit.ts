@@ -141,20 +141,27 @@ export async function panelWithFiles(w: World): Promise<void> {
 /** Has the panel ended its run, with a backup made or not made? */
 export const runEnded = (w: World): boolean => Seam.madeShown(w.f.screen.text()) || Seam.notMadeShown(w.f.screen.text());
 
+/**
+ * The longest one wait for a backup run may last in all: a run of the most seals on a busy host keeps completing seals
+ * for longer than a settle's usual total, and that is pace, not a fault. Under the longest test's own limit (300 s). The
+ * other bound of a settle stays as it is for every wait here: work that completes nothing for its bound still fails.
+ */
+const RUN_TOTAL_MS = 240_000;
+
 /** Presses "Create encrypted backup" and waits until the panel says the backup was made or not made: the files written. */
 export async function backUp(w: World): Promise<Blob[]> {
   return filesWritten(w.f.screen, async () => {
-    await click(buttonNamed(w.f.screen.page, "Create encrypted backup"));
-    for (let i = 0; i < 200 && !runEnded(w); i++) await settle(20);
+    await click(buttonNamed(w.f.screen.page, "Create encrypted backup"), RUN_TOTAL_MS);
+    for (let i = 0; i < 200 && !runEnded(w); i++) await settle(20, RUN_TOTAL_MS);
   });
 }
 
 /** As [backUp], for a run a lock ends (the panel is gone): waits until [seals] seals have ended, then lets the run finish. */
 export async function backUpLocked(w: World, seals: number): Promise<Blob[]> {
   return filesWritten(w.f.screen, async () => {
-    await click(buttonNamed(w.f.screen.page, "Create encrypted backup"));
-    for (let i = 0; i < 200 && sealing.ended < seals; i++) await settle(20);
-    await settle(40);
+    await click(buttonNamed(w.f.screen.page, "Create encrypted backup"), RUN_TOTAL_MS);
+    for (let i = 0; i < 200 && sealing.ended < seals; i++) await settle(20, RUN_TOTAL_MS);
+    await settle(40, RUN_TOTAL_MS);
   });
 }
 

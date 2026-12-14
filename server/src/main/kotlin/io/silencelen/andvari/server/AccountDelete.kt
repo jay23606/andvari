@@ -23,14 +23,20 @@ object Purge {
      * become ciphertext-free tombstones (no rev bump), every grant's key material is blanked, the vault row
      * becomes a tombstone `{finalHead, purgedAt}`. The log rows stay with it when [keepLog] (other accounts
      * may still fetch and verify the owner's `delete`), else they go now. Returns the attachment ids to unlink.
+     * With [releaseFiles] the attachment rows stay instead, each released at [nowMs], so the hourly file sweep
+     * removes row and file after its grace; the list returned is then empty.
      */
-    fun vault(s: Services, c: Connection, vaultId: String, nowMs: Long, keepLog: Boolean): List<String> {
+    fun vault(s: Services, c: Connection, vaultId: String, nowMs: Long, keepLog: Boolean, releaseFiles: Boolean = false): List<String> {
         c.exec("DELETE FROM item_versions WHERE itemId IN (SELECT itemId FROM items WHERE vaultId=?)", vaultId)
         c.exec("DELETE FROM item_version_files WHERE itemId IN (SELECT itemId FROM items WHERE vaultId=?)", vaultId)
         c.exec("DELETE FROM item_version_sizes WHERE vaultId=?", vaultId)
         val files = c.queryAll("SELECT attachmentId FROM attachments WHERE vaultId=?", vaultId) { it.getString(1) }
-        c.exec("DELETE FROM attachment_released WHERE attachmentId IN (SELECT attachmentId FROM attachments WHERE vaultId=?)", vaultId)
-        c.exec("DELETE FROM attachments WHERE vaultId=?", vaultId)
+        if (releaseFiles) {
+            for (aid in files) s.attachments.release(c, aid, nowMs)
+        } else {
+            c.exec("DELETE FROM attachment_released WHERE attachmentId IN (SELECT attachmentId FROM attachments WHERE vaultId=?)", vaultId)
+            c.exec("DELETE FROM attachments WHERE vaultId=?", vaultId)
+        }
         c.exec("UPDATE items SET deleted=1, conflict=0, blob=NULL, blobSize=0, attachmentIds='[]', updatedAt=? WHERE vaultId=?", nowMs, vaultId)
         // The marks "Delete forever" left in the vault are kept as long as the vault is, and go with its purge.
         c.exec(DROP_MARKS_SQL, vaultId)
@@ -43,7 +49,7 @@ object Purge {
         )
         if (!keepLog) c.exec("DELETE FROM vault_log WHERE vaultId=?", vaultId)
         s.audit.on(c, "vault_purge", null, null, null, "vault=$vaultId")
-        return files
+        return if (releaseFiles) emptyList() else files
     }
 }
 
@@ -103,20 +109,53 @@ object AccountDeletion {
         userId,
     ) { it.getString(1) }
 
-    /** The vaults that need a leave: a non-owner grant, active or revoked by `vault_delete` (§13). */
-    fun memberships(c: Connection, userId: String): List<String> = c.queryAll(
+    /** The shared vaults whose grant the deletion drops: a non-owner grant, active or revoked by `vault_delete` (section 13). */
+    internal fun leftGrants(c: Connection, userId: String): List<String> = c.queryAll(
         """SELECT g.vaultId FROM grants g JOIN vaults v ON v.vaultId=g.vaultId
            WHERE g.userId=? AND g.role<>'owner' AND v.type='shared' AND v.purgedAt IS NULL AND (g.revokedAt IS NULL OR g.revokedReason='vault_delete')
            ORDER BY g.vaultId""",
         userId,
     ) { it.getString(1) }
 
-    fun preview(c: Connection, userId: String): AccountDeletePreview {
-        val m = memberships(c, userId)
+    /**
+     * Does [vaultId]'s verified log list [userId] under a key that is not the account's stored identity key? Reads only
+     * the vault's log columns. When the stored state cannot be decoded or verified the answer is no, so that vault stays
+     * an ordinary membership that needs a leave, and the preview never fails on it. A database error is not caught: it
+     * ends the read or the deletion's transaction as any other would.
+     */
+    private fun listedUnderAnotherKey(s: Services, c: Connection, userId: String, vaultId: String): Boolean = try {
+        val row = c.queryOne("SELECT logSeq,logState FROM vaults WHERE vaultId=?", vaultId) { rs ->
+            VaultLogs.VaultRow(
+                vaultId = vaultId, type = "shared", rev = 0, logSeq = rs.longOrNull("logSeq"), logHash = null, logAt = null,
+                deletedAt = null, purgeAt = null, purgedAt = null, pendingOfferId = null, pendingOwnerId = null,
+                pendingOfferExpiresAt = null, logState = rs.getString("logState"), metaBlob = "",
+            )
+        }
+        val listed = row?.let { VaultLogs.state(s, c, it) }?.members?.get(userId)?.key
+        listed != null && !VaultLogs.memberKeyIsStored(c, userId, listed)
+    } catch (_: IllegalStateException) {
+        false
+    } catch (_: IllegalArgumentException) {
+        false
+    } catch (_: io.silencelen.andvari.core.crypto.CryptoException) {
+        false
+    }
+
+    /**
+     * The vaults that need a leave: those of [leftGrants], except a vault whose verified log lists the account under a
+     * key that is not its stored identity key. No leave of the account can be signed there, so the deletion appends
+     * nothing to that log and only drops the grant with the account's other rows; the preview's `leftVaults` still
+     * names it.
+     */
+    fun memberships(s: Services, c: Connection, userId: String): List<String> =
+        leftGrants(c, userId).filterNot { listedUnderAnotherKey(s, c, userId, it) }
+
+    fun preview(s: Services, c: Connection, userId: String): AccountDeletePreview {
+        val m = memberships(s, c, userId)
         return AccountDeletePreview(
             blockers = blockers(c, userId),
             deletedVaults = ownedVaults(c, userId).sorted(),
-            leftVaults = m.sorted(),
+            leftVaults = leftGrants(c, userId).sorted(),
             memberships = m.map { v -> DeleteMembership(v, VaultLogs.headAt(c, v, VaultLogs.vault(c, v)!!.logSeq!!)!!) },
             totpRequired = c.queryOne("SELECT totpSecret FROM users WHERE userId=?", userId) { it.getString(1) != null } ?: false,
         )
@@ -128,8 +167,10 @@ object AccountDeletion {
      * Delete [userId] inside [c], after the refusal rules and (for a self-deletion) the leaves. Every row that
      * names the account goes; vaults it alone held are purged now; the audit rows are re-keyed to a fresh
      * pseudonym as §13 says; both ids are retired; the user row goes last. [email] is queued by the caller.
+     * [alsoPurged] names vaults the caller purged in the same transaction: their rows count as the account's purged vaults.
+     * [purgedOwn] is how many of them the account owned, counted in its deletion row beside the vaults purged here.
      */
-    fun deleteRows(s: Services, c: Connection, userId: String, deviceId: String?, ip: String?, nowMs: Long): Outcome {
+    fun deleteRows(s: Services, c: Connection, userId: String, deviceId: String?, ip: String?, nowMs: Long, alsoPurged: Set<String> = emptySet(), purgedOwn: Int = 0): Outcome {
         val ring = HashSet<String>()
         // Memberships elsewhere: their grants go (an operator deletion leaves the account in those logs' members).
         for (v in c.queryAll("SELECT vaultId FROM grants WHERE userId=? AND role<>'owner'", userId) { it.getString(1) }) {
@@ -189,7 +230,7 @@ object AccountDeletion {
         // ---- the audit (§13): pseudonymise the kept rows, drop the rest, rename the device ids ----
         val pseudonym = uuid()
         c.exec("UPDATE audit SET meta=replace(meta, ?, ?) WHERE instr(meta, ?) > 0", userId, pseudonym, userId)
-        val purged = owned.toSet()
+        val purged = owned.toSet() + alsoPurged
         val keep = ArrayList<Long>()
         val drop = ArrayList<Long>()
         c.queryAll("SELECT id,type,meta FROM audit WHERE userId=?", userId) { Triple(it.getLong(1), it.getString(2), it.getString(3)) }.forEach { (id, type, meta) ->
@@ -216,7 +257,7 @@ object AccountDeletion {
             }
 
         check(c.exec("DELETE FROM users WHERE userId=?", userId) == 1) { "account row vanished mid-deletion" }
-        s.audit.pseudonymOn(c, "account_delete", pseudonym, deviceId?.let { devicePseudonyms[it] }, ip, "vaults=${owned.size}")
+        s.audit.pseudonymOn(c, "account_delete", pseudonym, deviceId?.let { devicePseudonyms[it] }, ip, "vaults=${owned.size + purgedOwn}")
         for (id in listOf(userId, pseudonym)) c.exec("INSERT OR IGNORE INTO retired_ids(idHash) VALUES(?)", sha256Hex(id))
         ring -= userId
         return Outcome(pseudonym, files, ring)
@@ -238,7 +279,7 @@ fun Route.accountDeleteRoutes(s: Services) {
     /** `GET /account/delete/preview` (spec 03 §13): a snapshot; the deletion re-checks everything. */
     api(WireRoute.ACCOUNT_DELETE_PREVIEW, s) {
         val principal = p
-        respond(s.db.read { c -> AccountDeletion.preview(c, principal.userId) })
+        respond(s.db.read { c -> AccountDeletion.preview(s, c, principal.userId) })
     }
 
     /**
@@ -311,7 +352,7 @@ fun Route.accountDeleteRoutes(s: Services) {
                 return@tx Result.failure(ApiException(409, io.silencelen.andvari.core.model.wire.WireError(WireErrors.ACCOUNT_DELETE_BLOCKED, "account deletion is blocked", blockers = blockers)))
             }
             // The leaves: exactly one per membership, each appended under §10.3's rules, bucket-exempt.
-            val needed = AccountDeletion.memberships(c, principal.userId).toSet()
+            val needed = AccountDeletion.memberships(s, c, principal.userId).toSet()
             val byVault = HashMap<String, String>()
             val stale = sortedSetOf<String>()
             for (leaf in req.leaves) {
@@ -349,6 +390,7 @@ fun Route.accountDeleteRoutes(s: Services) {
         }
         val out = result.getOrThrow()
         finishDeletion(s, principal.userId, out)
+        call.clearBrowserCache()
         respond(DeletedAtResponse(nowMs))
     }
 }

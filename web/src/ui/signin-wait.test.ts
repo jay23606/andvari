@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
-import { ApiError } from "../api/client";
+import { describe, expect, it, vi } from "vitest";
+import { ApiClient, ApiError } from "../api/client";
 import { fill, SIGN_IN_WAIT, SIGNIN_BACKOFF, TOTP_OFF_WAIT, TOTP_WAIT_MINUTES } from "./copy";
 import { waitText } from "./reauthtext";
 import { refusalText, signInRefusalText } from "./Welcome";
@@ -22,6 +22,21 @@ describe("the sign-in's wait and a session's wait are two lines", () => {
     // Every other refusal of a sign-in reads as before.
     const other = new ApiError(500, "server_error", "x");
     expect(signInRefusalText(other)).toBe(refusalText(other));
+  });
+
+  it("an HTML 429 from a proxy in front of the server (a Cloudflare-style page) reads the sign-in's own wait line", async () => {
+    const page = "<!DOCTYPE html><html><head><title>Too many requests</title></head><body><h1>Error 1015</h1><p>You are being rate limited.</p></body></html>";
+    vi.stubGlobal("fetch", async () => new Response(page, { status: 429, headers: { "Content-Type": "text/html; charset=UTF-8", "Retry-After": "60" } }));
+    try {
+      const refused = await new ApiClient("http://server", null)
+        .sendRequest("POST", "/api/v1/auth/prelogin", { email: "a@example.com" }, { auth: false })
+        .then(() => null, (e: unknown) => e);
+      expect(refused).toBeInstanceOf(ApiError);
+      expect((refused as ApiError).status).toBe(429);
+      expect(signInRefusalText(refused)).toBe(SIGN_IN_WAIT);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it("a signed-in session's wait still shows the number the server names", () => {

@@ -357,10 +357,12 @@ gives 7 days without saying so. Open it in the app you use every day. The link i
 secret like the setup link, so this line keeps it out of Docker's logs too. The command is
 refused until card 0 is signed.
 
-Keep `--log-driver none` on every line that prints a link or a secret: Docker copies what
-a container prints to its log driver (a file on disk, the journal, or a log shipper) even
-while you watch it in your terminal, and `docker compose run` cannot turn that off for one
-run.
+Keep `--log-driver none` on every line that prints a link or a secret, and on every line
+that runs `admin accounts`, `admin operator` or `admin audit`: the first two print account
+ids and email addresses, and `admin audit` prints account ids, device ids and IP
+addresses. Docker copies what a container prints to its log driver (a file on disk, the
+journal, or a log shipper) even while you watch it in your terminal, and
+`docker compose run` cannot turn that off for one run.
 
 **Changing `andvari.env` later.** Edit it as root, then give it back to the container's
 user and apply it:
@@ -420,6 +422,7 @@ given, and setup's test mode `ANDVARI_CLI`.
 | `ANDVARI_SELFHOST_DOCS_URL` | Where clients link "run your own server". Defaults to `<canonical-origin>/selfhost` — this very page, served by your own instance. |
 | `ANDVARI_FORCE_HSTS` | `1` ⇒ every answer carries `Strict-Transport-Security: max-age=31536000; includeSubDomains`. Required for an https address: setup writes `1`, and the server refuses to start with an https address without it. |
 | `ANDVARI_LOGIN_RATE_PER_MIN` | Per-IP login attempts/min (default 5; an IPv6 caller counts by its /64). An email-keyed exponential backoff after repeated failures is always on. |
+| `ANDVARI_AUDIT_LOG_IDS` | Off by default, so each security record (sign-ins, device changes and the like) is printed to the log output without its IP address, account id and device id: only the database copy keeps them, for 365 days at most, and it replaces the account with a random identifier when the account is deleted. `1` (or `true`) ⇒ the printed lines carry all three again, and they're kept for as long as your own logs keep them. Errors are printed either way. |
 | `ANDVARI_STRICT_ENV` | `1` ⇒ the start also stops on an `ANDVARI_*` name the server does not know, and on a number, switch or choice left blank, instead of printing a warning and going on. Setup writes `1`. In a settings file without this line, the start only warns about them. |
 
 **A wrong value stops the start, and under `ANDVARI_STRICT_ENV=1` a wrong name does
@@ -1077,7 +1080,7 @@ that fails leaves no line in the server's log: a mail given up shows as `email_f
 the server's audit log, which this line prints:
 
 ```sh
-docker run --rm -v "$PWD/data:/data" -v "$PWD/andvari.env:/andvari.env:ro" \
+docker run --rm --log-driver none -v "$PWD/data:/data" -v "$PWD/andvari.env:/andvari.env:ro" \
     ghcr.io/silencelen/andvari-server:1.0.0 admin audit --type email_failed --env-file /andvari.env
 ```
 
@@ -1210,7 +1213,8 @@ set `ANDVARI_DOWNLOADS_DIR` to a folder of files you put there, for example
   download the member's recovery copy (the member is mailed when you do) and carry it to
   an **offline** computer with your recovery sheet. There `recovery-cli assist` takes the
   request's id and key from the desktop app, the member's user id (`--user`: the UUID that
-  `andvari admin accounts` prints first on the member's line, not the account ID, the
+  `andvari admin accounts`, run with `--log-driver none`, prints first on the member's
+  line, not the account ID, the
   32-character identity fingerprint, which goes to `--identity-fp`), the
   server's instance id (`--instance`, which `andvari admin status` prints), the downloaded
   recovery copy (`--identity-file`), the request code from the member, the member's address

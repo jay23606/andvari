@@ -126,6 +126,18 @@ object VaultLogs {
         return c.queryOne("SELECT 1 FROM connections WHERE a=? AND b=?", a, b) { 1 } != null
     }
 
+    /**
+     * Is [memberKey] (base64url, as a log entry names it) the stored identity key of [userId] (spec 03 section 10.3 step 8)?
+     * Compared as decoded bytes, so no second spelling of a key passes; a key that is not strict base64url, or an
+     * account with no row, is never a match.
+     */
+    fun memberKeyIsStored(c: Connection, userId: String, memberKey: String): Boolean {
+        val named = Bytes.fromB64Canonical(memberKey) ?: return false
+        val stored = c.queryOne("SELECT identityPub FROM users WHERE userId=?", userId) { it.getString(1) } ?: return false
+        val storedBytes = try { Bytes.fromB64(stored) } catch (_: Exception) { return false }
+        return storedBytes.contentEquals(named)
+    }
+
     /** Map a verifier verdict to the wire (spec 03 §10.4). */
     fun refuse(v: VaultLogVerdict, c: Connection, row: VaultRow?): Nothing = when (v) {
         VaultLogVerdict.BAD_FRAME, VaultLogVerdict.UNKNOWN_FORMAT -> badRequest(WireErrors.BAD_FRAME)
@@ -140,6 +152,10 @@ object VaultLogs {
             logHeadMoved(h.seq, h.hash, h.at)
         }
     }
+
+    /** True when [frameB64] is a member's removal or leave: the entries whose append blanks that member's key texts. */
+    fun isMemberExit(frameB64: String): Boolean =
+        parse(frameBytes(frameB64, WireErrors.BAD_FRAME)).entry.let { it is LogEntry.Remove || it is LogEntry.Leave }
 
     fun parse(frame: ByteArray): UnverifiedLogEntry = when (val r = VaultLog.parse(crypto, frame)) {
         is io.silencelen.andvari.core.trust.Checked.Ok -> r.value
@@ -288,6 +304,14 @@ object VaultLogs {
         // ---- the log's bound (spec 03 section 10.2): counted from the head's seq, the genesis included ----
         if (row != null && row.logSeq!! + 2 > roomFor(kind, s.config.vaultLogMaxEntries)) conflict(LOG_FULL)
         // ---- step 8: the kind's checks ----
+        // First for an `add`: the owner and the member must be connected. Nothing else about the member is told before
+        // that, so an owner with no connection learns neither whether an account id exists or is active nor its key.
+        if (e is LogEntry.Add && !connected(c, userId, e.member)) conflict(WireErrors.NOT_CONNECTED)
+        // Then the key it names must be the added account's own stored identity key, compared as decoded bytes. The
+        // shared verifier takes any key, and from then on the member's own entries must be signed by the key named
+        // here, so an add under another key would leave a member who can never leave. An account with no row has no
+        // key and is refused the same way. Nothing is stored.
+        if (e is LogEntry.Add && !memberKeyIsStored(c, e.member, e.memberKey)) badRequest(WireErrors.BAD_MEMBER_KEY)
         if (e.at > nowMs + AT_AHEAD_MS) badRequest(WireErrors.AT_AHEAD)
         when (e) {
             is LogEntry.Add -> {
@@ -296,7 +320,6 @@ object VaultLogs {
                     "SELECT COUNT(*) FROM grants g JOIN vaults v ON v.vaultId=g.vaultId WHERE g.userId=? AND v.type='shared' AND g.revokedAt IS NULL", e.member,
                 )
                 if (!active || memberships >= MEMBERSHIP_LIMIT) conflict(WireErrors.MEMBER_LIMIT)
-                if (!connected(c, userId, e.member)) conflict(WireErrors.NOT_CONNECTED)
             }
             is LogEntry.Genesis -> {
                 val q = s.policy.quotaOf(c, userId)
@@ -356,14 +379,14 @@ object VaultLogs {
                 clearPendingIf(e.member)
             }
             is LogEntry.Remove -> {
-                c.exec("UPDATE grants SET revokedAt=?, revokedReason='member_remove', rev=? WHERE vaultId=? AND userId=? AND revokedAt IS NULL", nowMs, rev, vaultId, e.member)
+                c.exec("UPDATE grants SET revokedAt=?, revokedReason='member_remove', wrappedVk='', signedGrant=NULL, rev=? WHERE vaultId=? AND userId=? AND revokedAt IS NULL", nowMs, rev, vaultId, e.member)
                 VaultLogCuts.store(c, vaultId, e.member, e.seq)
                 clearPendingIf(e.member)
                 ring += e.member
             }
             is LogEntry.Leave -> {
                 c.exec(
-                    "UPDATE grants SET revokedAt=COALESCE(revokedAt,?), revokedReason='member_leave', rev=? WHERE vaultId=? AND userId=? AND (revokedAt IS NULL OR revokedReason='vault_delete')",
+                    "UPDATE grants SET revokedAt=COALESCE(revokedAt,?), revokedReason='member_leave', wrappedVk='', signedGrant=NULL, rev=? WHERE vaultId=? AND userId=? AND (revokedAt IS NULL OR revokedReason='vault_delete')",
                     nowMs, rev, vaultId, userId,
                 )
                 VaultLogCuts.store(c, vaultId, userId, e.seq)
@@ -421,15 +444,20 @@ fun Route.vaultLogRoutes(s: Services) {
         val itemsAtMost = VaultLogs.itemsAtMostOf(tree)
         if (req.entry.length > VaultLogs.ENTRY_MAX) badRequest(WireErrors.BAD_FRAME)
         val principal = p
-        val (head, grace) = s.db.tx { c ->
-            val head = VaultLogs.append(s, c, this, principal.userId, principal.deviceId, ip, vaultId, req.entry, req.grant, req.wrappedVk, req.metaBlob, false, itemsAtMost)
+        val (head, grace, memberExit) = s.db.tx { c ->
+            val applied = VaultLogs.append(s, c, this, principal.userId, principal.deviceId, ip, vaultId, req.entry, req.grant, req.wrappedVk, req.metaBlob, false, itemsAtMost)
+            val head = applied
                 ?: run {
                     val v = VaultLogs.vault(c, vaultId)!!
                     val upto = VaultLogs.visibleUpto(s, c, principal.userId, v) ?: v.logSeq!!
                     VaultLogs.headAt(c, vaultId, upto)!!
                 }
-            head to VaultLogs.graceOf(VaultLogs.vault(c, vaultId)!!, head.seq)
+            // A byte-identical repost (null) applies nothing, so only a newly applied removal or leave counts.
+            Triple(head, VaultLogs.graceOf(VaultLogs.vault(c, vaultId)!!, head.seq), applied != null && VaultLogs.isMemberExit(req.entry))
         }
+        // Spec 04 §3: the removal or leave destroyed the member's copy of the vault key and their grant, so the
+        // write-ahead file is flushed and truncated, as after a vault's purge or an account deletion.
+        if (memberExit) s.db.checkpointTruncate()
         respond(LogAppendResponse(s.db.read { currentRev(it) }, head, grace))
     }
 

@@ -47,6 +47,12 @@ fun unavailable(code: String): Nothing = throw ApiException(503, code)
 fun rateLimited(retryAfterMs: Long): Nothing =
     throw ApiException(429, WireError(WireErrors.RATE_LIMITED, "slow down"), retryAfterSeconds = ((retryAfterMs + 999) / 1000).coerceAtLeast(1))
 
+/**
+ * A request that needs a hash while the hashing queue is full ([ServerCrypto.enterQueue]): `429 rate_limited` with a
+ * short `Retry-After`, as every route answers a limit (spec 03 §8), never a wait behind strangers' hashes.
+ */
+fun hashQueueFull(): Nothing = rateLimited(ServerCrypto.QUEUE_FULL_RETRY_MS)
+
 /** `413 quota_exceeded {quota}` (spec 03 §14.4). */
 fun quotaExceeded(quota: String): Nothing =
     throw ApiException(413, WireError(WireErrors.QUOTA_EXCEEDED, "this vault's owner is out of space on this server", quota = quota))

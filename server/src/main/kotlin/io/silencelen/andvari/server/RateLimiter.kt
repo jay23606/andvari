@@ -18,9 +18,10 @@ class RateLimiter(private val clock: () -> Long = ::now) {
 
     /**
      * A call [draw] admitted, with the very window it was counted in, so [refund] gives it back there and nowhere else, and
-     * at most once ([givenBack]).
+     * at most once ([givenBack]). [key] and [created] (the draw started that window) let [refund] take away a window that
+     * only this call had put there.
      */
-    class Admitted internal constructor(internal val window: Window) {
+    class Admitted internal constructor(internal val window: Window, internal val key: String, internal val created: Boolean) {
         internal val givenBack = java.util.concurrent.atomic.AtomicBoolean(false)
     }
 
@@ -42,18 +43,29 @@ class RateLimiter(private val clock: () -> Long = ::now) {
      */
     fun retryAfterMs(key: String, limit: Int, windowMs: Long, at: Long = clock()): Long? = draw(key, limit, windowMs, at).waitMs
 
-    /** [retryAfterMs], and for an admitted call the window it was counted in, which [refund] takes. */
+    /**
+     * [retryAfterMs], and for an admitted call the window it was counted in, which [refund] takes. A refused call adds no
+     * window: the window is created, counted and kept in one step under the key, and only when the call is admitted.
+     */
     fun draw(key: String, limit: Int, windowMs: Long, at: Long = clock()): Draw {
         prune()
         val now = at
-        val w = windows.compute(key) { _, existing ->
-            if (existing == null || now - existing.windowStart >= windowMs) Window(now, 0, windowMs) else existing
-        }!!
-        synchronized(w) {
-            if (w.count >= limit) return Draw(null, (w.windowStart + windowMs - now).coerceAtLeast(1))
-            w.count++
-            return Draw(Admitted(w), null)
+        var drawn: Draw? = null
+        windows.compute(key) { _, existing ->
+            val live = existing != null && now - existing.windowStart < windowMs
+            val w = if (live) existing!! else Window(now, 0, windowMs)
+            synchronized(w) {
+                if (w.count >= limit) {
+                    drawn = Draw(null, (w.windowStart + windowMs - now).coerceAtLeast(1))
+                    existing
+                } else {
+                    w.count++
+                    drawn = Draw(Admitted(w, key, created = !live), null)
+                    w
+                }
+            }
         }
+        return drawn!!
     }
 
     /**
@@ -64,13 +76,23 @@ class RateLimiter(private val clock: () -> Long = ::now) {
      * absent already ([allow] resets it in place), so dropping one changes no admission decision;
      * the worst race (removeIf vs a concurrent same-key reset) fails open for at most one window —
      * the trade EmailBackoff documents. Between sweeps at most [PRUNE_EVERY] entries can be
-     * inserted, so the map stays bounded by live-window keys + PRUNE_EVERY.
+     * inserted.
+     *
+     * Live windows are bounded too: a day-long budget kept per typed address or per caller stayed for its whole day, so
+     * one flood of fresh keys left millions of windows in memory. When more than [MAX_KEYS] are live after the expired
+     * ones went, the oldest live windows go (by when they started) until [MAX_KEYS] are left, never the newest; the map
+     * holds at most [MAX_KEYS] + [PRUNE_EVERY] windows at any moment. An evicted window admits its key afresh, a limit
+     * given back under a flood; the budgets per /48 ([WideBuckets]) keep a flood that evicts the /64 windows in check.
      */
     private fun prune() {
         if (callsSincePrune.incrementAndGet() < PRUNE_EVERY) return
         callsSincePrune.set(0)
         val now = clock()
         windows.entries.removeIf { now - it.value.windowStart >= it.value.windowMs }
+        val over = windows.size - MAX_KEYS
+        if (over <= 0) return
+        val oldest = windows.entries.map { it.key to it.value.windowStart }.sortedBy { it.second }.take(over)
+        for ((key, _) in oldest) windows.remove(key)
     }
 
     /**
@@ -95,11 +117,20 @@ class RateLimiter(private val clock: () -> Long = ::now) {
      *
      * A give-back is good for one use: a second give-back of the same draw does nothing, so no
      * caller, present or future, can give one call back twice and so admit more than the limit.
+     *
+     * When the draw started its window and the window holds no other call after the give-back, the window goes too, so a
+     * refused call leaves no window behind: a flood of calls that a second budget refuses (fresh /64s of a /48 that spent
+     * its budget, [drawCaller]) cannot fill the limiter and push out older windows, the /48's own among them.
      */
     fun refund(admitted: Admitted) {
         if (!admitted.givenBack.compareAndSet(false, true)) return
         val w = admitted.window
-        synchronized(w) { if (w.count > 0) w.count-- }
+        windows.compute(admitted.key) { _, current ->
+            synchronized(w) {
+                if (w.count > 0) w.count--
+                if (admitted.created && current === w && w.count == 0) null else current
+            }
+        }
     }
 
     /**
@@ -132,6 +163,9 @@ class RateLimiter(private val clock: () -> Long = ::now) {
 
     internal companion object {
         const val PRUNE_EVERY = 4096
+
+        /** The most windows a sweep leaves ([prune]): past it the oldest live windows go, never the newest. */
+        const val MAX_KEYS = 100_000
     }
 }
 

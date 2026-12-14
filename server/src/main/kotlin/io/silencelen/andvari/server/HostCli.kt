@@ -488,7 +488,7 @@ object HostCli {
         val cmd = a.positional.firstOrNull() ?: throw Usage(
             "usage: andvari admin status|accounts|disable <email>|enable <email>|signup open|links|close|cap <n>|" +
                 "quota --account <email> [--bytes N] [--items N] [--vaults N] [--links N]|enrol-link [--email E] [--expires D] [--count N]|" +
-                "setup-link|operator|reset-instance-identity|audit|restored|backup [--keep N]",
+                "setup-link|operator|reset-instance-identity|audit|restored|backup [--keep N]|wipe-old-accounts <email>... [--yes]",
         )
         // Reads its own settings and opens the database its own way, and says every failure in one line (ServerBackup).
         if (cmd == "backup") return ServerBackup.command(a, envFile)

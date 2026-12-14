@@ -43,4 +43,48 @@ class AccountDeletePreviewTest {
         assertEquals(listOf(gone.vaultId), recentlyDeleted)
         assertEquals(listOf(me.personalVaultId, solo.vaultId).sorted(), p.deletedVaults - recentlyDeleted.toSet())
     }
+
+    /**
+     * A vault whose log lists the account under a key that is not its own needs no leave, so it is not in `memberships`,
+     * but the deletion still drops the account's grant there: `leftVaults` names it beside the ordinary membership.
+     */
+    @Test
+    fun aVaultListingTheAccountUnderAnotherKey_needsNoLeave_butIsStillInLeftVaults() = memberKeyTest {
+        val owner = member("owner@example.com")
+        val bob = member("bob@example.com")
+        val alice = member("alice@example.com")
+        val planted = sharedVault(owner)
+        plantAdd(planted, alice, owner.identity.identityPubB64)
+        val plantedInGrace = sharedVault(owner)
+        plantAdd(plantedInGrace, alice, owner.identity.identityPubB64)
+        plantedInGrace.ok(owner, LogEntry.Delete(plantedInGrace.vaultId, plantedInGrace.next, plantedInGrace.head, owner.userId, plantedInGrace.at, grantId()))
+        val honest = sharedVault(bob)
+        honest.add(alice)
+
+        val p = preview(alice)
+        assertEquals(listOf(honest.vaultId), p.memberships.map { it.vaultId })
+        assertEquals(listOf(planted.vaultId, plantedInGrace.vaultId, honest.vaultId).sorted(), p.leftVaults)
+    }
+
+    /**
+     * When a vault's stored log cannot be verified, the preview still answers: that vault counts as an ordinary
+     * membership that needs a leave, as it did before the key was looked at.
+     */
+    @Test
+    fun aVaultWhoseStoredLogDoesNotVerify_countsAsAnOrdinaryMembership_andThePreviewStillAnswers() = memberKeyTest {
+        val owner = member("owner@example.com")
+        val alice = member("alice@example.com")
+        val planted = sharedVault(owner)
+        plantAdd(planted, alice, owner.identity.identityPubB64)
+        s.db.tx { db ->
+            db.exec("UPDATE vaults SET logState=NULL WHERE vaultId=?", planted.vaultId)
+            db.exec("UPDATE vault_log SET frame='AAAA' WHERE vaultId=? AND kind='add'", planted.vaultId)
+        }
+
+        val r = c.call(HttpMethod.Get, "/api/v1/account/delete/preview", token = alice.token)
+        assertEquals(200, r.status.value, r.bodyAsText())
+        val p = WireJson.json.decodeFromString(AccountDeletePreview.serializer(), r.bodyAsText())
+        assertEquals(listOf(planted.vaultId), p.memberships.map { it.vaultId })
+        assertEquals(listOf(planted.vaultId), p.leftVaults)
+    }
 }

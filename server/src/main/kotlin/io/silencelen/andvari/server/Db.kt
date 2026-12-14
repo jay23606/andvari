@@ -43,8 +43,9 @@ class IncompatibleDatabase(message: String) : Exception(message)
  * PRAGMAs (kept from the pre-cut-over server, each pinned by DbDurabilityTest):
  *  - `synchronous=FULL` (spec 02 §7.1): a push is answered `applied` only when durable.
  *  - `secure_delete=ON` (since 26 October 2026): freed cells are zeroed, so destroyed key
- *    material (a replaced verifier, a deleted escrow, purged grants) does not survive in free space;
- *    [checkpointTruncate] flushes the WAL after each key-destruction path.
+ *    material does not survive in free space; [checkpointTruncate] then flushes and truncates the WAL
+ *    after each key-destruction path that spec 04 §3 lists, so what those paths destroy does not survive
+ *    in the WAL either.
  */
 class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)? = null) : AutoCloseable {
     // Before anything opens the file: SQLite would apply the write-ahead file it finds beside it.
@@ -99,7 +100,7 @@ class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)?
         }
     }
 
-    /** Flush the WAL into the main file and truncate it (spec 04 §3: every key-destruction path). */
+    /** Flush the WAL into the main file and truncate it (spec 04 §3: after each path that section lists). */
     fun checkpointTruncate() = lock.withLock {
         conn.createStatement().use { st ->
             st.executeQuery("PRAGMA wal_checkpoint(TRUNCATE)").use { rs ->
@@ -170,16 +171,22 @@ class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)?
      * inside the start-up's transaction, and one log line when either did anything. The same transaction brings the
      * stored lengths of kept versions up to the versions kept ([Items.fillVersionSizes]) and the stored cut-offs of the
      * vault logs up to the logs ([VaultLogCuts.fill]), and drops the handover acceptances whose cards are gone
-     * ([InstanceStore.dropAcceptsWithoutCards]).
+     * ([InstanceStore.dropAcceptsWithoutCards]). When the return dropped any stored answer, the WAL is then flushed and
+     * truncated ([checkpointTruncate], spec 04 §3).
      */
     private fun catchUp() {
+        var dropped = false
         addedAtStart = tx { c ->
-            (SessionChains.carryFromRetiredColumn(c) + BaselineCatchUp.run(c) + Assisted.returnOldFormAnswers(c)).also {
+            (SessionChains.carryFromRetiredColumn(c) + BaselineCatchUp.run(c) +
+                Assisted.returnOldFormAnswers(c).also { dropped = it.isNotEmpty() }).also {
                 Items.fillVersionSizes(c)
                 VaultLogCuts.fill(c)
                 InstanceStore.dropAcceptsWithoutCards(c)
             }
         }
+        // Spec 04 §3: the committed return dropped the stored answer of each old-form request, so the write-ahead file is
+        // flushed and truncated before the database is used.
+        if (dropped) checkpointTruncate()
         if (addedAtStart.isNotEmpty()) System.err.println("[andvari] ${broughtUp(addedAtStart)}")
     }
 

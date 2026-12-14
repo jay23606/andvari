@@ -78,6 +78,65 @@ data class Bucket(val name: String, val limit: Int, val windowMs: Long, val key:
 }
 
 /**
+ * The budgets per wide IPv6 prefix (spec 03 §8). An IPv6 caller is kept per /64, and one routed /48 (common at hosting
+ * providers) holds 65,536 of those, so beside every bucket kept per caller address ([BucketKey.IP]) the server keeps a
+ * budget per /48: [TIMES] times the bucket's limit, in the bucket's own window, under the bucket's own name. A request
+ * from an IPv6 caller draws its /64 budget and then its /48 budget ([drawCaller]); different /48s never share one. An
+ * IPv4 caller, an IPv4-mapped IPv6 address included, draws only its budget per address, as before. No /56 budget is kept.
+ */
+object WideBuckets {
+    /** The one wide prefix the server keeps a budget for. */
+    const val PREFIX_BITS = 48
+
+    /** A /48's budget as a multiple of one /64's: thirty-two subscribers' worth of any bucket. */
+    const val TIMES = 32
+
+    /** [limit] calls per [windowMs] for one wide prefix. */
+    class Budget(val limit: Int, val windowMs: Long)
+
+    /** The /[prefixBits] budget beside the bucket [b], or null when it has none (a bucket not kept per caller address). */
+    fun forBucket(b: Bucket, prefixBits: Int = PREFIX_BITS): Budget? =
+        if (b.key != BucketKey.IP || prefixBits != PREFIX_BITS) null else Budget(b.limit * TIMES, b.windowMs)
+
+    /** The /[prefixBits] budget beside the per-caller bucket named [name] on a server configured by [config], or null. */
+    fun of(config: Config, name: String, prefixBits: Int): Budget? =
+        SharedBuckets.perCaller(config).firstOrNull { it.name == name }?.let { forBucket(it, prefixBits) }
+}
+
+/** A caller's widest rate key: the /48 of an IPv6 caller ([WideBuckets.PREFIX_BITS]), else its key per address. */
+internal fun widestCallerKey(ip: String): String = rateKeyOf(ip, WideBuckets.PREFIX_BITS) ?: rateKeyOf(ip)
+
+/**
+ * One call admitted on a bucket kept per caller address: its draw on the caller's own key and on its wide prefix, given
+ * back together ([giveBack]) when the route refuses before anything was sent.
+ */
+class CallerDraw internal constructor(private val limiter: RateLimiter, private val drawn: List<RateLimiter.Admitted>) {
+    fun giveBack() = drawn.forEach { limiter.refund(it) }
+}
+
+/**
+ * The one draw on a bucket kept per caller address, [b], for the caller [ip]: its own budget (an IPv6 caller by its /64,
+ * [rateKeyOf]) first, then its /48 budget ([WideBuckets]). A call either budget refuses spends nothing on the other: a
+ * /64 that spent its own budget never reaches the /48's, and a call the /48 refuses is given back to the /64, whose window
+ * goes too when this call started it and it holds no other call ([RateLimiter.refund]): refused calls from fresh /64s add
+ * no window to the limiter. Returns the admitted call, or the milliseconds until the refusing budget's window resets.
+ */
+internal fun RateLimiter.drawCaller(b: Bucket, ip: String): Pair<CallerDraw?, Long?> {
+    require(b.key == BucketKey.IP) { "bucket ${b.name} is not kept per address" }
+    val own = draw("${b.name}:${rateKeyOf(ip)}", b.limit, b.windowMs)
+    val ownAdmitted = own.admitted ?: return null to own.waitMs
+    val wide = WideBuckets.forBucket(b)
+    val wideKey = rateKeyOf(ip, WideBuckets.PREFIX_BITS)
+    if (wide == null || wideKey == null) return CallerDraw(this, listOf(ownAdmitted)) to null
+    val w = draw("${b.name}:$wideKey", wide.limit, wide.windowMs)
+    val wideAdmitted = w.admitted ?: run {
+        refund(ownAdmitted)
+        return null to w.waitMs
+    }
+    return CallerDraw(this, listOf(ownAdmitted, wideAdmitted)) to null
+}
+
+/**
  * Draw once on the [BucketKey.DEVICE] bucket [b] for [deviceId] of [userId]: the device's own budget first, and the
  * account's ceiling only when the device's admitted the call; when the ceiling refuses it, the device's is given back,
  * so a refused call spends nothing. Null when admitted, else the milliseconds to wait.
@@ -166,7 +225,7 @@ class Req(val call: ApplicationCall, val s: Services, val route: WireRoute) {
     fun take(b: Bucket, keySuffix: String? = null) {
         require((b.key == BucketKey.GIVEN) == (keySuffix != null)) { "bucket ${b.name}: a key of its own is for given buckets only" }
         val wait = when (b.key) {
-            BucketKey.IP -> s.limiter.retryAfterMs("${b.name}:${rateKeyOf(ip)}", b.limit, b.windowMs)
+            BucketKey.IP -> s.limiter.drawCaller(b, ip).second
             BucketKey.GIVEN -> s.limiter.retryAfterMs("${b.name}:$keySuffix", b.limit, b.windowMs)
             BucketKey.DEVICE -> p.let { pr -> s.limiter.drawDevice(b, pr.userId, pr.deviceId) }
         }
@@ -175,12 +234,11 @@ class Req(val call: ApplicationCall, val s: Services, val route: WireRoute) {
 
     /**
      * [take] for a [BucketKey.IP] bucket, returning the admitted call so that the route can give it back
-     * ([RateLimiter.refund]) when it refuses before anything was sent.
+     * ([CallerDraw.giveBack]) when it refuses before anything was sent.
      */
-    fun takeHeldAddress(b: Bucket): RateLimiter.Admitted {
-        require(b.key == BucketKey.IP) { "bucket ${b.name} is not kept per address" }
-        val d = s.limiter.draw("${b.name}:${rateKeyOf(ip)}", b.limit, b.windowMs)
-        return d.admitted ?: rateLimited(d.waitMs!!)
+    fun takeHeldAddress(b: Bucket): CallerDraw {
+        val (d, wait) = s.limiter.drawCaller(b, ip)
+        return d ?: rateLimited(wait!!)
     }
 
     /** [take] for a [BucketKey.DEVICE] bucket, keeping the admitted call so that the route can give it back. */

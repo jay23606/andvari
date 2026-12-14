@@ -500,7 +500,8 @@ is `hexLower(HMAC-SHA-256(K, "andvari/v2|address|" + emailNorm))` with
 `K = HMAC-SHA-256(enumSecret, "andvari/v2|address-record-key")` and `enumSecret` the bytes of
 `ANDVARI_ENUM_SECRET` (the 0600 env file `andvari host init` writes): the `emailHash` of `signup_codes`,
 `signup_tickets`, `recovery_requests` and `recovery_mailbox_values`, the `boundEmailHash` of `links`, and the
-`addr=` prefix of the `signup_start`, `signup_verify_fail` and `login_wait` audit rows and their journal lines. The same
+`addr=` prefix of the `signup_start` and `login_wait` audit rows and their journal lines (whole
+only with `ANDVARI_AUDIT_LOG_IDS` on, spec 03 §1.1; by default a journal line carries only the row's `type`). The same
 address gives the same value, so rows still tie together; without the secret, a guessed address
 confirms nothing. K is a key of its own, so the value shares nothing with the fake salts the same secret
 makes for `prelogin`, which anyone can ask for. Rows written under an earlier secret (a restore beside
@@ -535,19 +536,31 @@ device's back-off; meta: where, as `totp_verify_fail`'s); credentials and the se
 `recovery_rotation_stored`, `instance_identity_reset`, `instance_tie_moved` (the database's
 `instanceTie` moved to a new origin after a move of the server's address; meta `seq=` and the number
 of the card that named the old origin); sign-up and links: `signup_start` (meta
-`addr=` and the first 8 hex characters of the address's keyed hash), `signup_verify_fail` (the same meta), `enrol_link_mint`, `link_create`, `link_answer`,
+`addr=` and the first 8 hex characters of the address's keyed hash), `signup_verify_fail` (a counted row, see below), `enrol_link_mint`, `link_create`, `link_answer`,
 `link_revoke`, `device_link_create`, `device_link_claim`, `device_link_reveal`,
 `device_link_approve`, `device_link_pickup`, `device_link_pickup_denied`; assisted recovery:
 `recovery_request_create` (every accepted request, a decoy included; the account only for a real
 request, so a decoy's row has the same shape; meta `mailbox=used` when the request named a mailbox value
 that took it past the address's five of its window, which only an account in the operator posture can have, `mailbox=not_used` when it named one that did not, and none when it
 named none, spec 03 §18.1), `recovery_request_verify` (meta `cancelled` when the right
-code came after the owner cancelled the request), `recovery_request_verify_fail` (every refused
-code; the account only for a real request, so a decoy's row has the same shape), `recovery_request_veto`,
+code came after the owner cancelled the request), `recovery_request_verify_fail` (a counted row, see
+below), `recovery_request_veto`,
 `recovery_request_commit`, `recovery_request_commit_mismatch` (meta `at=check` or `at=commit`);
 vaults and items: `vault_log_append` (meta: the kind), `vault_rename`, `vault_grant_self_wrap`,
 `vault_purge`, `item_restore`, `item_purge`, `attachment_upload`, `attachment_cross_vault`; mail:
-`email_sent` (meta: the template name), `email_failed`, `email_dropped`.
+`email_sent` (meta: the template name), `email_failed`, `email_dropped`, `mail_cap_reached` (the server-wide
+hourly cap on the mails a request with no proof can cause was reached; at most one row an hour, no account
+and no address, meta `perHour=` and the cap).
+**Counted failure rows.** The failures of a caller who proved nothing are not written one row each:
+`signup_verify_fail`, `recovery_self_verify_fail`, `recovery_request_verify_fail`, and `login_fail` and
+`device_link_pickup_denied` when the caller proved nothing (no valid sign-in proof, or a wrong key on the old
+sign-in's upgrade, spec 03 section 2.2). The server counts them in memory per
+kind and per caller, the caller being its /48 for an IPv6 address and its address for IPv4, and writes one row
+per kind and caller every ten minutes (and sooner when it holds 10,000 callers or a count is older than ten
+minutes). Such a row names no account, its address is the caller's /48 or IPv4 address, and its meta is `count=`
+and the number of failures it stands for. While it holds 10,000 callers, the failures of any further caller are
+added to one count per kind, written the same way but with no address. The server writes the counts it holds
+when it shuts down; a crash loses them.
 Retention: 365 days, and a deleted account's pseudonymised rows 90 days (spec 03 §13).
 
 Traffic analysis (who syncs when, item counts, sizes) is visible to the server by

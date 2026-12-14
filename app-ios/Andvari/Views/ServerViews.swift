@@ -24,8 +24,8 @@ struct ChooseServerView: View {
                     field: .address,
                     prompt: "https://vault.example.com",
                     monospaced: true,
-                    contentType: .URL,
-                    keyboard: .URL,
+                    contentType: UITextContentType.URL,
+                    keyboard: UIKeyboardType.URL,
                     submitLabel: .go,
                     onSubmit: submit
                 )

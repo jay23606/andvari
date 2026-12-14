@@ -1,9 +1,12 @@
 # Security policy
 
-andvari is a zero-knowledge password manager: the client trusts no server, including
-the reference one. Cryptographic soundness and client-side confidentiality are the
-whole product, so security reports are taken seriously and we'd genuinely rather hear
-from you.
+andvari is an open-source password manager. Your vault is locked and unlocked on your
+devices with your master password, and the server keeps it encrypted and can't open
+it, unless you chose to let a family server's operator restore your account. The apps
+check the server's signatures; the web version is sent by the server each time, so on
+the web you trust the server to send honest code. Cryptographic soundness and
+client-side confidentiality are the whole product, so security reports are taken
+seriously and we'd genuinely rather hear from you.
 
 ## Reporting a vulnerability
 

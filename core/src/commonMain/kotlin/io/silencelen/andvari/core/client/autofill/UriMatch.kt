@@ -129,7 +129,8 @@ object UriMatch {
         return s
     }
 
-    private fun isIpLiteral(host: String): Boolean {
+    /** Whether a normalized [host] is an IP literal: IPv6 (any colon), or IPv4 as four ASCII-digit parts of 0 to 255. */
+    internal fun isIpLiteral(host: String): Boolean {
         if (host.contains(':')) return true // IPv6 (brackets already stripped)
         val parts = host.split('.')
         // ASCII digits ONLY: Char.isDigit()/toIntOrNull() accept any Unicode Nd digit

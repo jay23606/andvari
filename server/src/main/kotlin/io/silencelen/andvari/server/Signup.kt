@@ -86,7 +86,7 @@ fun Route.signupRoutes(s: Services) {
     api(WireRoute.SIGNUP_START, s, bucket = null) {
         take(SIGNUP_START_CEILING)
         val hour = takeHeldAddress(SIGNUP_START_HOUR)
-        val day = try { takeHeldAddress(SIGNUP_START_DAY) } catch (e: ApiException) { s.limiter.refund(hour); throw e }
+        val day = try { takeHeldAddress(SIGNUP_START_DAY) } catch (e: ApiException) { hour.giveBack(); throw e }
         val req = body<SignupStartRequest>()
         val policy = s.policy.get()
         if (s.policy.effectiveMode(policy) != SignupMode.OPEN) forbidden(WireErrors.SIGNUP_CLOSED)
@@ -104,7 +104,7 @@ fun Route.signupRoutes(s: Services) {
         // No mail can be sent: found before the address's draw, and the caller's draws are given back.
         val secret = s.config.signupSecret
         if (secret == null || s.db.read { c -> s.mail.stalled(c) }) {
-            s.limiter.refund(hour); s.limiter.refund(day)
+            hour.giveBack(); day.giveBack()
             unavailable(WireErrors.MAIL_UNAVAILABLE)
         }
         take(Bucket.givenPerDay("signup_start_address", 5), keySuffix = emailHash)
@@ -138,7 +138,7 @@ fun Route.signupRoutes(s: Services) {
      * consumed and a 256-bit ticket is minted, stored as its SHA-256, bound to the address, valid 30
      * minutes, single use.
      */
-    api(WireRoute.SIGNUP_VERIFY, s, Bucket.ipPerHour("signup_verify", 20)) {
+    api(WireRoute.SIGNUP_VERIFY, s, SharedBuckets.SIGNUP_VERIFY) {
         val req = body<SignupVerifyRequest>()
         val email = Grammar.emailOrNull(req.email) ?: badRequest(WireErrors.BAD_CODE)
         val secret = s.config.signupSecret ?: badRequest(WireErrors.BAD_CODE)
@@ -153,7 +153,7 @@ fun Route.signupRoutes(s: Services) {
             val match = live && MessageDigest.isEqual(row!!.first.encodeToByteArray(), candidate.encodeToByteArray())
             if (!match) {
                 if (live) c.exec("UPDATE signup_codes SET attempts=attempts+1 WHERE emailHash=?", emailHash)
-                s.audit.on(c, "signup_verify_fail", null, null, ip, "addr=${emailHash.take(8)}")
+                s.failureRows.note("signup_verify_fail", ip)
                 return@tx null
             }
             c.exec("DELETE FROM signup_codes WHERE emailHash=?", emailHash)

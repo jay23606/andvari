@@ -9,9 +9,15 @@ import UIKit
 /// mark at the right, centred on the row's words, and the others have nothing there. Where the row is a lone on/off,
 /// the right holds the system's switch tinted gold as a picture of the state, on or off, taking no touch and not read
 /// on its own. The section draws the row's background; the view pads its own row, so that a tap anywhere on the row
-/// chooses.
+/// chooses. To a screen reader a lone on/off is a switch, as a tick is ([RowTickView]); a choice among several is a
+/// button, selected when it is the chosen one.
 struct RowPickView: View {
     let row: IphoneRow.Pick
+
+    private var traits: AccessibilityTraits {
+        let chosen: AccessibilityTraits = row.chosen ? .isSelected : []
+        return row.onOff ? chosen.union(.isToggle) : chosen
+    }
 
     var body: some View {
         Button {
@@ -52,7 +58,7 @@ struct RowPickView: View {
         }
         .buttonStyle(.plain)
         .disabled(!row.enabled)
-        .accessibilityAddTraits(row.chosen ? .isSelected : [])
+        .accessibilityAddTraits(traits)
         .accessibilityIdentifier(RowNames.id(row))
     }
 }
@@ -60,7 +66,8 @@ struct RowPickView: View {
 /// A row of its section with words and, at the right, the system's switch tinted gold as a picture of the state. The
 /// whole row is one button: a tap anywhere on it hands the other state to the shared code, and the next list shows it.
 /// The switch takes no touch and is not read on its own. The row carries no sign of being a step's acknowledgment, so
-/// every tick shows the switch.
+/// every tick shows the switch. To a screen reader the row is a switch, not a plain button: it carries the toggle trait
+/// (iOS 17), and the selected trait while it is on, the two traits the system's own switch carries.
 struct RowTickView: View {
     let row: IphoneRow.Tick
     let ctx: RowContext
@@ -89,7 +96,7 @@ struct RowTickView: View {
         }
         .buttonStyle(.plain)
         .disabled(!row.enabled)
-        .accessibilityAddTraits(row.on ? .isSelected : [])
+        .accessibilityAddTraits(row.on ? [.isToggle, .isSelected] : [.isToggle])
         .accessibilityIdentifier(RowNames.id(row))
     }
 }
