@@ -313,7 +313,7 @@ class DeviceNamesInMailsTest {
         s.db.tx { c -> s.sessions.issue(c, userId, deviceId, "linux", passwordLogin = true).accessToken }
 
     private suspend fun signIn(c: HttpClient, me: Me, authKey: String, name: String, platform: String): SessionResponse {
-        val r = c.call(post, "/api/v1/auth/login", """{"email":"${me.email}","authKey":"$authKey","device":{"platform":"$platform","name":${json(name)},"deviceSecret":"${b32()}"}}""")
+        val r = c.signIn("""{"email":"${me.email}","authKey":"$authKey","device":{"platform":"$platform","name":${json(name)},"deviceSecret":"${b32()}"}}""")
         assertEquals(200, r.status.value, r.bodyAsText())
         return WireJson.json.decodeFromString(SessionResponse.serializer(), r.bodyAsText())
     }
@@ -360,17 +360,17 @@ class DeviceNamesInMailsTest {
             assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/nonce", """{"nonceE":"${b32()}","proofHash":"${sha256Hex(proof)}"}""", me.token).status.value)
             assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/reveal", """{"nonceN":"${b32()}","proof":"$proof"}""").status.value)
             assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/approve", """{"outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", me.token).status.value)
-            val pk = c.call(post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${me.authKey}","device":{"deviceSecret":"${b32()}"}}""")
+            val pk = c.pickUp(post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${me.authKey}","device":{"deviceSecret":"${b32()}"}}""")
             assertEquals(200, pk.status.value, pk.bodyAsText())
             val linked = WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.DeviceLinkPickupResponse.serializer(), pk.bodyAsText()).session.deviceId
 
             // The first device removes the linked one; the operator removes the Mac.
             nameEveryDevice()
             clock.advance(13_000)
-            assertEquals(200, c.call(post, "/api/v1/account/devices/$linked/revoke", """{"currentAuthKey":"${me.authKey}"}""", fresh(s, me.userId, first)).status.value)
+            assertEquals(200, c.proved(post, "/api/v1/account/devices/$linked/revoke", """{"currentAuthKey":"${me.authKey}"}""", fresh(s, me.userId, first)).status.value)
             nameEveryDevice()
             clock.advance(13_000)
-            assertEquals(200, c.call(post, "/api/v1/admin/devices/${second.deviceId}/revoke", """{"currentAuthKey":"${op.authKey}"}""", fresh(s, op.userId, op.deviceId)).status.value)
+            assertEquals(200, c.proved(post, "/api/v1/admin/devices/${second.deviceId}/revoke", """{"currentAuthKey":"${op.authKey}"}""", fresh(s, op.userId, op.deviceId)).status.value)
 
             // A recovery request opened (as the browser extension) and cancelled by the first device.
             suspend fun openVerified(platform: String): Triple<String, String, String> {
@@ -394,13 +394,13 @@ class DeviceNamesInMailsTest {
             val commit = TestKit.crypto.randomBytes(32)
             val sealed = Bytes.toB64(TestKit.crypto.randomBytes(io.silencelen.andvari.core.trust.AnswerToken.sealedBytes(me.email)))
             val commitHash = io.silencelen.andvari.core.trust.AssistedRecovery.commitHash(TestKit.crypto, commit)
-            val fulfil = c.call(post, "/api/v1/admin/recovery-requests/$reqId/fulfil", """{"sealed":"$sealed","requestKey":"$rPub","commitHash":"$commitHash","currentAuthKey":"${op.authKey}"}""", fresh(s, op.userId, op.deviceId))
+            val fulfil = c.proved(post, "/api/v1/admin/recovery-requests/$reqId/fulfil", """{"sealed":"$sealed","requestKey":"$rPub","commitHash":"$commitHash","currentAuthKey":"${op.authKey}"}""", fresh(s, op.userId, op.deviceId))
             assertEquals(200, fulfil.status.value, fulfil.bodyAsText())
             val key1 = b32()
             val kitKey = b32()
             val assisted = c.call(
                 post, "/api/v1/recovery/requests/$reqId/commit",
-                """{"pollSecret":"$poll","commit":"${Bytes.toB64(commit)}","newAuthKey":"$key1",$kdf,"newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"$kitKey"},"device":{"platform":"ios","name":${json(asked)},"deviceSecret":"${b32()}"}}""",
+                ProofKit.withPubs("""{"pollSecret":"$poll","commit":"${Bytes.toB64(commit)}","newAuthKey":"$key1",$kdf,"newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"$kitKey"},"device":{"platform":"ios","name":${json(asked)},"deviceSecret":"${b32()}"}}"""),
             )
             assertEquals(200, assisted.status.value, assisted.bodyAsText())
             val recovered = WireJson.json.decodeFromString(SessionResponse.serializer(), assisted.bodyAsText()).deviceId
@@ -408,17 +408,17 @@ class DeviceNamesInMailsTest {
             // The recovered device changes the recovery settings, the master password, and turns two-step sign-in off.
             nameEveryDevice()
             clock.advance(13_000)
-            val posture = c.call(HttpMethod.Put, "/api/v1/account/recovery", """{"posture":"private","currentAuthKey":"$key1","accountState":{"sealedState":"AAAA","baseSeq":0}}""", fresh(s, me.userId, recovered))
+            val posture = c.proved(HttpMethod.Put, "/api/v1/account/recovery", """{"posture":"private","currentAuthKey":"$key1","accountState":{"sealedState":"AAAA","baseSeq":0}}""", fresh(s, me.userId, recovered))
             assertEquals(200, posture.status.value, posture.bodyAsText())
             nameEveryDevice()
             clock.advance(13_000)
             val key2 = b32()
-            assertEquals(200, c.call(HttpMethod.Put, "/api/v1/account/password", """{"currentAuthKey":"$key1","newAuthKey":"$key2",$kdf}""", fresh(s, me.userId, recovered)).status.value)
+            assertEquals(200, c.proved(HttpMethod.Put, "/api/v1/account/password", ProofKit.withPubs("""{"currentAuthKey":"$key1","newAuthKey":"$key2",$kdf}"""), fresh(s, me.userId, recovered)).status.value)
             nameEveryDevice()
             val totp = "JBSWY3DPEHPK3PXP"
             s.db.tx { it.exec("UPDATE users SET totpSecret=?, totpEnrolledAt=1, totpLastStep=0 WHERE userId=?", totp, me.userId) }
             clock.advance(13_000)
-            val off = c.call(post, "/api/v1/account/totp/disable", """{"code":"${Flow.totp(totp, clock.now())}","currentAuthKey":"$key2"}""", fresh(s, me.userId, recovered))
+            val off = c.proved(post, "/api/v1/account/totp/disable", """{"code":"${Flow.totp(totp, clock.now())}","currentAuthKey":"$key2"}""", fresh(s, me.userId, recovered))
             assertEquals(200, off.status.value, off.bodyAsText())
 
             // A kit recovery by a new device that names itself (Windows), two-step sign-in and "New devices must be linked" on.
@@ -426,11 +426,11 @@ class DeviceNamesInMailsTest {
             s.db.tx { it.exec("UPDATE users SET totpSecret=?, totpEnrolledAt=1, totpLastStep=0, requireLink=1 WHERE userId=?", totp, me.userId) }
             val v = WireJson.json.decodeFromString(
                 RecoveryVerifyResponse.serializer(),
-                c.call(post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"$kitKey"}""").bodyAsText(),
+                c.kitProved(post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"$kitKey"}""").bodyAsText(),
             )
-            val kit = c.call(
+            val kit = c.kitProved(
                 post, "/api/v1/recovery/self/commit",
-                """{"recoveryTicket":"${v.recoveryTicket}","newAuthKey":"${b32()}",$kdf,"newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"windows","name":${json(asked)},"deviceSecret":"${b32()}"}}""",
+                ProofKit.withPubs("""{"recoveryTicket":"${v.recoveryTicket}","newAuthKey":"${b32()}",$kdf,"newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"windows","name":${json(asked)},"deviceSecret":"${b32()}"}}"""),
             )
             assertEquals(200, kit.status.value, kit.bodyAsText())
             box.sink()
@@ -548,7 +548,7 @@ class DeviceNamesInMailsTest {
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/nonce", """{"nonceE":"${b32()}","proofHash":"${sha256Hex(proof)}"}""", me.token).status.value)
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/reveal", """{"nonceN":"${b32()}","proof":"$proof"}""").status.value)
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/approve", """{"outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", me.token).status.value)
-        val pk = c.call(post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${me.authKey}","device":{"deviceSecret":"${b32()}"}}""")
+        val pk = c.pickUp(post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${me.authKey}","device":{"deviceSecret":"${b32()}"}}""")
         assertEquals(200, pk.status.value, pk.bodyAsText())
         box.collect()
         val m = box.mails.single { it.template == "new_device" }

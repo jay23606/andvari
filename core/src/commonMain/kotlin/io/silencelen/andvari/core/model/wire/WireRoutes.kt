@@ -8,11 +8,11 @@ enum class Caller {
     NONE,
     /** A live session of an `active` account. */
     SESSION,
-    /** A session plus a fresh `currentAuthKey` in the body (†): a wrong one is `403 reauth_failed`. */
+    /** A session plus a fresh signed reauth proof in the header (†): a wrong one is `403 reauth_failed`. */
     SESSION_REAUTH,
     /** A session of the operator account, not minted by the web client. */
     OPERATOR,
-    /** An operator session plus a fresh `currentAuthKey` (†). */
+    /** An operator session plus a fresh signed reauth proof (†). */
     OPERATOR_REAUTH,
     /** A `?ticket=` or a bearer on the WebSocket upgrade (§6). */
     TICKET_OR_BEARER,
@@ -37,7 +37,7 @@ enum class BodyShape {
 }
 
 /**
- * Spec 03 §0.2's route index as data: 95 HTTP routes (row 20 is retired; rows 91 and 92 hold three and
+ * Spec 03 §0.2's route index as data: 98 HTTP routes (row 20 is retired; rows 91 and 92 hold three and
  * two routes). [row] is the index row, [path] the full path with `{param}` segments, [success] the
  * success status. [request] / [response] name the body type when the shape is [BodyShape.JSON].
  *
@@ -73,11 +73,20 @@ enum class WireRoute(
 
     // ---- sessions ----
     PRELOGIN(9, "POST", "/api/v1/auth/prelogin", Caller.NONE, false, false, 200, BodyShape.JSON, PreloginRequest::class, BodyShape.JSON, PreloginResponse::class),
-    LOGIN(10, "POST", "/api/v1/auth/login", Caller.NONE, true, false, 200, BodyShape.JSON, LoginRequest::class, BodyShape.JSON, SessionResponse::class),
+    LOGIN(10, "POST", "/api/v1/auth/login", Caller.NONE, true, false, 200, BodyShape.JSON, SignInLoginRequest::class, BodyShape.JSON, SessionResponse::class),
     REFRESH(11, "POST", "/api/v1/auth/refresh", Caller.NONE, false, false, 200, BodyShape.JSON, RefreshRequest::class, BodyShape.JSON, TokenPair::class),
     LOGOUT(12, "POST", "/api/v1/auth/logout", Caller.SESSION, false, false, 200, BodyShape.NONE, null, BodyShape.OK, null),
     /** Ends exactly the session that issued `refreshToken` (spec 03 §2; a consumed token ends its whole device row). `200 ok` whatever the token. */
     END_SESSION(93, "POST", "/api/v1/auth/end-session", Caller.NONE, false, false, 200, BodyShape.JSON, RefreshRequest::class, BodyShape.OK, null),
+    /** A nonce for the proof of one † route or row 14 (spec 03 §2.1), bound to the session's device. */
+    ACCOUNT_CHALLENGE(94, "POST", "/api/v1/account/challenge", Caller.SESSION, false, false, 200, BodyShape.JSON, ChallengeRequest::class, BodyShape.JSON, ChallengeResponse::class),
+    /**
+     * The operator command's first step for a legacy account (spec 03 §2.2). Its request type is the command-line tool's own
+     * (`{email, authKey}`): the shared code names none, so no app can build it.
+     */
+    AUTH_UPGRADE_VERIFY(95, "POST", "/api/v1/auth/upgrade/verify", Caller.NONE, true, false, 200, BodyShape.JSON, null, BodyShape.JSON, UpgradeVerifyResponse::class),
+    /** The second step: the 0x0C statement and a proof by the new sign-in key (spec 03 §2.2). */
+    AUTH_UPGRADE_COMMIT(96, "POST", "/api/v1/auth/upgrade/commit", Caller.NONE, true, false, 200, BodyShape.JSON, UpgradeCommitRequest::class, BodyShape.JSON, SessionResponse::class),
     TOTP_STATUS(13, "GET", "/api/v1/account/totp", Caller.SESSION, false, false, 200, BodyShape.NONE, null, BodyShape.JSON, TotpStatus::class),
     TOTP_SETUP(14, "POST", "/api/v1/account/totp/setup", Caller.SESSION, false, false, 200, BodyShape.JSON, TotpSetupRequest::class, BodyShape.JSON, TotpSetupResponse::class),
     TOTP_CONFIRM(15, "POST", "/api/v1/account/totp/confirm", Caller.SESSION, false, false, 200, BodyShape.JSON, TotpCodeRequest::class, BodyShape.OK, null),
@@ -179,7 +188,7 @@ enum class WireRoute(
     SELFHOST(92, "GET", "/selfhost", Caller.NONE, false, false, 200, BodyShape.NONE, null, BodyShape.BYTES, null),
     SELFHOST_FILE(92, "GET", "/selfhost/{file}", Caller.NONE, false, false, 200, BodyShape.NONE, null, BodyShape.BYTES, null);
 
-    /** True for the † routes (a fresh `currentAuthKey` in the body). */
+    /** True for the † routes (a fresh signed reauth proof). */
     val reauth: Boolean get() = caller == Caller.SESSION_REAUTH || caller == Caller.OPERATOR_REAUTH
 
     /**

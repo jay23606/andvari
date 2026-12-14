@@ -37,7 +37,7 @@ class RefusalTraceTest {
         Flow.finishSetup(c, s)
         val me = Flow.member(c, s, "me@example.com")
         val stranger = Me("nobody@example.com")
-        suspend fun signIn(who: Me) = c.call(post, "/api/v1/auth/login", who.loginBody(secret = b32()))
+        suspend fun signIn(who: Me) = c.signIn(who.loginBody(secret = b32()))
         // Five wrong sign-ins arm each address's lock; fifty sign-ins with the right password are then refused.
         for (who in listOf(me, stranger)) repeat(5) { s.loginBackoff.fail(who.email) }
         repeat(50) {
@@ -76,7 +76,7 @@ class RefusalTraceTest {
         val link = """{"enabled":false,"currentAuthKey":"${me.authKey}"}"""
         // The proofs: the lock armed, and every try the route's own budget lets through (five a minute) refused.
         repeat(5) { s.proofBackoff.fail(counter) }
-        repeat(5) { assertEquals("rate_limited", c.call(put, "/api/v1/account/require-link", link, me.token).errorCode()) }
+        repeat(5) { assertEquals("rate_limited", c.proved(put, "/api/v1/account/require-link", link, me.token).errorCode()) }
         val proofs = rows(s, "reauth_wait")
         assertEquals(1, proofs.size)
         assertEquals(me.userId, proofs[0].userId)
@@ -84,15 +84,15 @@ class RefusalTraceTest {
         assertTrue(proofs[0].meta!!.startsWith("route="), proofs[0].meta)
         clock.advance(2 * 60_000)
         s.proofBackoff.fail(counter)
-        repeat(5) { assertEquals("rate_limited", c.call(put, "/api/v1/account/require-link", link, me.token).errorCode()) }
+        repeat(5) { assertEquals("rate_limited", c.proved(put, "/api/v1/account/require-link", link, me.token).errorCode()) }
         assertEquals(1, rows(s, "reauth_wait").size, "inside the period")
         clock.advance(RefusalTrace.BACKOFF_PERIOD_MS)
         s.proofBackoff.fail(counter)
-        assertEquals("rate_limited", c.call(put, "/api/v1/account/require-link", link, me.token).errorCode())
+        assertEquals("rate_limited", c.proved(put, "/api/v1/account/require-link", link, me.token).errorCode())
         assertEquals(2, rows(s, "reauth_wait").size, "the next period")
         // The codes: a two-step setup waiting for its code, the codes' lock armed, every code refused: one record.
         s.proofBackoff.success(counter)
-        val setup = c.call(post, "/api/v1/account/totp/setup", """{"currentAuthKey":"${me.authKey}"}""", me.token)
+        val setup = c.proved(post, "/api/v1/account/totp/setup", """{"currentAuthKey":"${me.authKey}"}""", me.token)
         assertEquals(200, setup.status.value, setup.bodyAsText())
         repeat(5) { s.codeBackoff.fail(counter) }
         repeat(5) { assertEquals("rate_limited", c.call(post, "/api/v1/account/totp/confirm", """{"code":"000000"}""", me.token).errorCode()) }
@@ -114,7 +114,7 @@ class RefusalTraceTest {
         SharedVault(c, s, owner).create().add(me, MemberRole.WRITER)
         val body = """{"confirmEmail":"${me.email}","currentAuthKey":"${me.authKey}","leaves":[]}"""
         repeat(20) {
-            val r = c.call(post, "/api/v1/account/delete", body, me.token)
+            val r = c.proved(post, "/api/v1/account/delete", body, me.token)
             assertEquals("account_delete_log_stale", r.errorCode(), r.bodyAsText())
         }
         val first = rows(s, "account_delete_stale")
@@ -124,7 +124,7 @@ class RefusalTraceTest {
         assertEquals("vaults=1", first[0].meta)
         clock.advance(RefusalTrace.DELETE_STALE_PERIOD_MS + 1)
         me.session = c.login(me) // the hour outlived the session's access token
-        assertEquals("account_delete_log_stale", c.call(post, "/api/v1/account/delete", body, me.token).errorCode())
+        assertEquals("account_delete_log_stale", c.proved(post, "/api/v1/account/delete", body, me.token).errorCode())
         assertEquals(2, rows(s, "account_delete_stale").size)
     }
 }

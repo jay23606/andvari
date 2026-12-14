@@ -138,7 +138,7 @@ const PLACES: Record<string, Record<string, Place>> = {
     putVaultMeta: [1, "exempt", `${ROUTE}; it has no caller`],
     putSelfWrap: [1, "exempt", ROUTE],
     deleteAccountWithLeaves: [1, "exempt", ROUTE],
-    sendRequest: [3, "exempt", "the wire client's own calls of its transport (`callKeeping`, `ok`, `recoveryPubkey`): every route above goes through them"],
+    sendRequest: [4, "exempt", "the wire client's own calls of its transport (`callKeeping`, `ok`, `recoveryPubkey`, `sendProved`): every route above goes through them"],
     requestBytes: [2, "exempt", "the wire client's two attachment routes (an upload, asked through the store's uploadInto; a download, a read)"],
   },
   "vault/store.ts": {

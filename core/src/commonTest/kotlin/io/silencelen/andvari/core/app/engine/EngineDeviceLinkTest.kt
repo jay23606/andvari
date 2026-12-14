@@ -16,6 +16,7 @@ import io.silencelen.andvari.core.client.devicelink.ExistingStep
 import io.silencelen.andvari.core.client.devicelink.WireDeviceLinks
 import io.silencelen.andvari.core.client.items.copyOut
 import io.silencelen.andvari.core.client.link.LinkAccount
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.EstablishedSession
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.onboard.KnownDevices
@@ -70,10 +71,16 @@ class EngineDeviceLinkTest {
         private val meanwhile: MutableMap<WireRoute, () -> Unit> = HashMap(),
     ) : io.silencelen.andvari.core.client.net.WireClient {
         override val origin: String get() = inner.origin
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
             meanwhile.remove(route)?.invoke()
             return if (route in silent) io.silencelen.andvari.core.client.net.WireResult.NoAnswer(io.silencelen.andvari.core.client.net.NoAnswerKind.TRANSPORT)
-            else inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+            else inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
     }
 
@@ -517,12 +524,18 @@ class EngineDeviceLinkTest {
         /** The step that waits for the approval ran out at the server: the approval is refused as the real server does. */
         var approvalStepRanOut = false
         override val origin: String get() = server.instance.origin
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
             if (route == WireRoute.DEVICE_LINK_APPROVE && approvalStepRanOut) {
                 server.calls += origin to route
                 return io.silencelen.andvari.core.client.net.WireResult.Refused(410, io.silencelen.andvari.core.model.wire.WireError("link_expired", "m"))
             }
-            return server.client(caller).call(route, pathParams, query, bodyJson, authenticated, decode)
+            return server.client(caller).passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
     }
 
@@ -805,6 +818,7 @@ class EngineDeviceLinkTest {
             account.kdfParams = io.silencelen.andvari.core.crypto.KdfParams.DEFAULT
             account.wrappedUvk = io.silencelen.andvari.core.crypto.Envelope.sealB64(crypto, keys.wrapKey, key, io.silencelen.andvari.core.crypto.Ad.uvk(account.userId))
             account.authKey = keys.authKeyB64
+            account.authPub = keys.authPubB64
         } finally {
             keys.wipe()
         }

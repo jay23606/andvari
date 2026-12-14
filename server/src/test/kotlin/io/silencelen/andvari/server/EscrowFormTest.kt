@@ -151,7 +151,7 @@ class EscrowFormTest {
             val me = Flow.member(c, s, address)
             val one = EscrowCopy.sealedBytes(address)
             suspend fun put(e: EscrowUpload, base: Long) = s.limiter.clear().let {
-                c.call(
+                c.proved(
                     HttpMethod.Put, "/api/v1/account/recovery",
                     """{"posture":"operator","escrow":{"sealed":"${e.sealed}","fingerprint":"${e.fingerprint}"},"currentAuthKey":"${me.authKey}","accountState":{"sealedState":"AAAA","baseSeq":$base}}""",
                     me.token,
@@ -246,7 +246,7 @@ class EscrowFormTest {
             assertEquals(445, Bytes.fromB64(old).size)
             assertEquals("operator", s.db.read { it.queryOne("SELECT recovery FROM users WHERE userId=?", userId) { r -> r.getString(1) } })
             // The operator's download serves it unchanged (the offline tool then says the truth about it).
-            val r = client.call(HttpMethod.Post, "/api/v1/admin/accounts/$userId/escrow", """{"currentAuthKey":"${op!!.authKey}"}""", op!!.token)
+            val r = client.proved(HttpMethod.Post, "/api/v1/admin/accounts/$userId/escrow", """{"currentAuthKey":"${op!!.authKey}"}""", op!!.token)
             assertEquals(200, r.status.value, r.bodyAsText())
             assertTrue("\"sealed\":\"$old\"" in r.bodyAsText(), r.bodyAsText())
             assertEquals(old to fp, storedCopy(s, userId))

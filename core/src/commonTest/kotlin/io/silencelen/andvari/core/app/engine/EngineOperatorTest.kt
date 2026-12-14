@@ -16,6 +16,7 @@ import io.silencelen.andvari.core.app.SignInAnswer
 import io.silencelen.andvari.core.app.SignUpStartResult
 import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.account.CardServer
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.KeyPairBytes
 import io.silencelen.andvari.core.trust.CardFields
@@ -101,7 +102,13 @@ class EngineOperatorTest {
 
         private fun <T> ok(text: String, decode: (String) -> T): WireResult<T> = WireResult.Ok(decode(text), 200)
 
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             if (route == hold) {
                 hold = null
                 reached.complete(Unit)
@@ -109,22 +116,26 @@ class EngineOperatorTest {
             }
             if (route == WireRoute.INSTANCE && hidden > 0) {
                 // The cards stored since [hideStored] was set are kept, and not served.
-                val raw = next.call(route, pathParams, query, bodyJson, authenticated) { it }
-                if (raw !is WireResult.Ok) return next.call(route, pathParams, query, bodyJson, authenticated, decode)
+                val raw = next.passOn(route, pathParams, query, bodyJson, proof, authenticated) { it }
+                if (raw !is WireResult.Ok) return next.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 val served = WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.InstanceResponse.serializer(), raw.value)
                 val cut = served.copy(cards = served.cards.dropLast(hidden))
                 return ok(WireJson.json.encodeToString(io.silencelen.andvari.core.model.wire.InstanceResponse.serializer(), cut), decode)
             }
             if (route == WireRoute.INSTANCE_CARD_PUT && hideStored) {
-                val r = next.call(route, pathParams, query, bodyJson, authenticated, decode)
+                val r = next.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 if (r is WireResult.Ok) hidden++
                 return r
             }
-            if (!route.name.startsWith("ADMIN_")) return next.call(route, pathParams, query, bodyJson, authenticated, decode)
+            if (!route.name.startsWith("ADMIN_")) return next.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             calls += route to (bodyJson ?: query.orEmpty())
-            if (bodyJson != null) {
-                val key = (WireJson.json.parseToJsonElement(bodyJson) as JsonObject)["currentAuthKey"]?.jsonPrimitive?.content
-                if (inner.accounts.values.none { it.authKey == key }) return WireResult.Refused(403, WireError("reauth_failed", "x"))
+            // Every † route (each one that is not a read) as the server: the signed proof of an account's sign-in key over
+            // the route's purpose and the exact body, and no password key in the body.
+            if (route.method != "GET") {
+                val carriesKey = bodyJson != null && "currentAuthKey" in (WireJson.json.parseToJsonElement(bodyJson) as JsonObject)
+                val purpose = io.silencelen.andvari.core.crypto.AuthProof.reauthPurpose(route.method, io.silencelen.andvari.core.client.net.ProvedCalls.path(route, pathParams))
+                val signer = if (carriesKey) null else inner.proofs.signer(proof, purpose, bodyJson, inner.accounts.values.map { it.userId to it.authPub })
+                if (signer == null) return WireResult.Refused(403, WireError("reauth_failed", "x"))
             }
             val j = WireJson.json
             if (route == WireRoute.ADMIN_POLICY_PUT) refusePolicy?.let { code ->

@@ -59,7 +59,7 @@ class PasswordChangeSocketsTest {
         // A second session on the changing device's row (a second web tab: a sign-in on any other kind of row ends the
         // row's earlier sessions), and another device.
         val sibling = WireJson.json.decodeFromString(
-            SessionResponse.serializer(), c.call(post, "/api/v1/auth/login", me.loginBody(deviceId = me.deviceId), client = "web/1.0.0").bodyAsText(),
+            SessionResponse.serializer(), c.signIn(me.loginBody(deviceId = me.deviceId), client = "web/1.0.0").bodyAsText(),
         )
         assertEquals(me.deviceId, sibling.deviceId)
         val other = c.login(me)
@@ -77,9 +77,9 @@ class PasswordChangeSocketsTest {
         val siblingSocket = open(sibling.accessToken)
         val otherSocket = open(other.accessToken)
 
-        val body = """{"currentAuthKey":"${me.authKey}","newAuthKey":"${b32()}","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}",""" +
+        val body = ProofKit.withPubs("""{"currentAuthKey":"${me.authKey}","newAuthKey":"${b32()}","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}",""") +
             """"newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA"}"""
-        val r = c.call(HttpMethod.Put, "/api/v1/account/password", body, rotated.accessToken)
+        val r = c.proved(HttpMethod.Put, "/api/v1/account/password", body, rotated.accessToken)
         assertEquals(200, r.status.value, r.bodyAsText())
 
         // The ended sessions' sockets are told and closed: the second session on the changing device, and the other device.

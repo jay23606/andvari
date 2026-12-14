@@ -113,7 +113,7 @@ class FileKeepPurgeTest {
         delete(me, pv, deleted, deadRev)
         later(hour)
 
-        val r = c.call(
+        val r = c.proved(
             HttpMethod.Post, "/api/v1/account/delete",
             """{"confirmEmail":"${me.email}","currentAuthKey":"${me.authKey}","leaves":[]}""", me.token,
         )

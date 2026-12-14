@@ -1,10 +1,15 @@
 # Test vectors — provenance manifest
 
-These 35 files are the shared corpus every implementation is graded against: the Kotlin
-reference (`core/`, jvmTest), the web TypeScript engine (`web/`, vitest), and the
-extension's @noble engine (`extension/`, `node --test`). `scripts/verify.sh` greens all
-three suites off *these* bytes, so a divergence in any engine reds that engine rather
-than quietly forking the fleet.
+These 59 files (the 35 of the two tables just below, and those of the sections after them)
+are the shared corpus the implementations are graded against. Not every engine grades every
+file: each row or section names the engines that grade it. The Kotlin reference (`core/`,
+commonTest on the JVM) reads 58 of them, every file but `logappend.json`, which only the
+server's JVM suite reads, and of some it grades only one side (`auth-proof.json`: the
+signing side; the server grades the verify side). The web TypeScript engine (`web/`,
+vitest) and the extension's @noble engine (`extension/`, `node --test`) grade only the
+files their rows name. `scripts/verify.sh` runs the three suites off *these* bytes, so a
+divergence in an engine that grades a file reds that engine rather than quietly forking
+the fleet.
 
 **The corpus has two provenances**, and an auditor should be able to tell them apart.
 `tools/vector-gen` emits 17 of the files from the Kotlin reference implementation — those
@@ -87,6 +92,7 @@ behaviour it pins, and reviewed as a fleet-wide behaviour change.
 |---|---|---|---|
 | `urimatch-etld1.json` | eTLD+1 / PSL registrable-domain matching (spec 02 §3) | pins a `snapshotHash` over the *vendored PSL artifacts*, which each runner recomputes at load — the fixture is about a third-party dataset, not about a derivation | core `autofill/PslVectorTest` / `UriMatchIdnaVectorTest`, web `vault/urimatch.test.ts`, ext `urimatch.vectors.test.ts` |
 | `urimatch-idna.json` | IDN / A-label host canonicalization (spec 02 §3.1, 2026-09-13, audit H22): `normalize` pins normalizeHost's output, `match` the outcome with the real PSL resolver; `limits` (2026-10, security review) pins RFC 1035's label/host length rule | expected A-labels were produced by an **independent oracle** (WHATWG `new URL().hostname`, non-transitional UTS46), so it pins "correct", not "the engines agree". The `limits` section is the exception: WHATWG's non-strict parser does not enforce DNS lengths, so those cases are written from the spec text | core `autofill/UriMatchIdnaVectorTest`, web `vault/urimatch.test.ts`, ext `urimatch.vectors.test.ts` |
+| `urimatch-scheme.json` | Which saved addresses are web addresses (spec 02 section 3.1, 2026-12): only `http`, `https` (any letter case) or no scheme; `iosapp://`, `android://`, `ftp://`, `chrome://` and other schemes, with or without slashes (`mailto:`, `android:`), never match a site (`parse` and `match`) | written from the spec text, so it pins the rule, not what the engines happen to do; `urimatch.json` is generated and byte-frozen | core `autofill/UriMatchSchemeVectorTest`, web `vault/urimatch.scheme.test.ts`, ext `urimatch.scheme.vectors.test.ts` |
 | `import-foreign.json` | Bitwarden / 1Password / LastPass CSV adapters (spec 06) | real exported-file fixtures from the foreign managers; there is nothing in the reference implementation to derive them *from* | core `ImportForeignVectorsTest`, web `import/csv.test.ts` |
 | `enrolllink.json` | the enroll-link encoding `<origin>/enroll#a1.<payload>`; since security review 2026-10 (root cause A, A5) the in-person fields `rfp` / `ifp` (FULL 64 lowercase hex) and `iu` (lowercase uuid, with `ifp`), the rejection of any shorter `rfp` (16 or 32 hex), and the `checkCodes` in-person code | a hand-picked adversarial corpus (malformed, mangled, over-long links) whose point is inputs the composer would never emit; the check codes come from an **independent oracle** (Node SHA-256) | core `EnrollLinkVectorTest`, web `enroll/enrolllink.test.ts` |
 | `fingerprint.json` | the 128-bit (32-hex) HUMAN short-form fingerprint matcher + display grouping (spec 04 §2 / spec 01 §5, security review 2026-10 §7) | table-shaped accept/reject decisions (separators, case, 16/31/33-digit rejection) and the full-vs-short machine-compare invariant, written from the spec text; no engine derives them | core `crypto/FingerprintTest`, web `crypto/fingerprint.test.ts` |
@@ -326,6 +332,66 @@ product build: core's JVM and Android targets, with the jar pinned by its SHA-25
 
 The C library (libsodium 1.0.22 for the iPhone) reads the same file: `crypto_kem_mlkem768_seed_keypair`,
 `crypto_kem_mlkem768_enc_deterministic` and `crypto_kem_mlkem768_dec` take its inputs as they stand.
+
+## The signing sign-in (`auth-proof.json`)
+
+`auth-proof.json` pins the signing sign-in of spec 01 §2, §2.1, §3 and §5.1 (0x0C) and spec 03
+§2.1 and §2.2 before any product code makes or checks a proof. It is written by
+`tools/signin-vectors/jvm/SigninVectors.java` (`emit`, Bouncy Castle 1.87), which writes nothing
+unless Bouncy Castle meets RFC 8032 TEST 1 and gives the `mk` that `kdf.json` pins for the same
+Argon2id inputs. `tools/signin-vectors/node/check.mjs` then recomputes every key and signature
+row from the file's inputs with libsodium.js (named by the folder it is installed in; see the
+comments at its top) and must get the same bytes; it also verifies every refusal row with
+libsodium's strict `crypto_sign_verify_detached`, the verify the server runs. Neither tool is part
+of a product build.
+
+- `anchor`: RFC 8032 section 7.1, TEST 1 (seed, public key, empty message, signature), copied
+  from the RFC: every engine's Ed25519 is checked against an outside source.
+- `keys`: `chain` (kdf.json's production row, ops 3 and 64 MiB: `mk` → `authSignSeed` →
+  `authSignPub`, and the legacy `authKey`); two rows from a fixed `mk`; `kit`
+  (`recoverySecret` → `recoverySignSeed` → `recoverySignPub`, plus the legacy `recoveryAuthKey`
+  from the same secret); `identity` (a seed, its joint Ed25519 key and its X25519 `identityPub`).
+- `proofs` (7): `login`, `device-link-pickup|<linkId>`, `reauth|PUT|/api/v1/account/password`,
+  `reauth|POST|/api/v1/admin/devices/{deviceId}/revoke` with an empty body (its body hash is
+  SHA-256 of nothing), `recovery-verify` and `recovery-commit` (kit key, the commit's nonce is
+  the ticket) and `auth-key-upgrade` (the new key, the nonce is the upgrade ticket): the body,
+  its hash, the message `M` and the signature.
+- `upgrade`: the 0x0C frames of the operator's upgrade: `good` (accepted), and refused rows for
+  no statement, a statement by the sign-in key, and statements naming another userId, origin,
+  `newAuthPub` or nonce, each beside a valid `authKey`.
+- `canonical`: origins (a trailing slash, an uppercase host or `:443` refused), purposes built
+  from a route template and its parameters, and raw paths that must never yield a template's
+  purpose (`%2D`, uppercase hex, `//`, a trailing slash).
+- `refuse` (15): each row one presented key, message and signature that the server refuses:
+  another purpose, origin, subject or nonce; one body byte changed; 32 zero bytes in place of
+  SHA-256 of the empty body; a flipped signature bit; a 31- or 33-byte key; a 63-byte signature;
+  the kit key or the identity joint key on `login`; and, refused by strict verification only, a
+  non-canonical S (S + L), a small-order R and a small-order key, each of which satisfies the
+  cofactorless equation by construction. Bouncy Castle 1.87's own Ed25519 verify ACCEPTS the
+  small-order R row (it refuses the other 14), which is why only libsodium's strict verify may
+  check a proof.
+- `verifierForm`: stored strings and the form the server reads (`signing`, `legacy`, `never`);
+  the legacy rows are real `crypto_pwhash_str` buffers that libsodium verifies.
+- `nonceStore`: the nonce store's rules as steps on the test clock, for the server's tests.
+
+Who grades what (the file's `graders` says the same): **core** commonTest (on the JVM, Android
+and iOS) grades `anchor`, `keys`, `proofs`, `canonical` and the `refuse` rows marked `all` by the
+message side only: it rebuilds `M` and the signature from the row's inputs and asserts the pair
+is not the base row's, never by a client verify. The `upgrade` rows' **signing side** is graded
+for the **CLI only**, the one 0x0C signer: it signs through core's `AuthKeyUpgrade.sign`, which
+core's `AuthProofVectorTest` grades on the JVM (the good frame byte for byte, every row through
+`AuthKeyUpgrade.check`). The **web** (vitest, `web/src/crypto/authproof.vectors.test.ts`) grades
+`anchor`, `keys` (`chain`, `mk`, `kit`, `identity`), the `verifierForm` row named `signing` (the
+stored form only), `proofs`, `canonical` and the `refuse` rows marked `all`, by the message side as
+core does. The **extension** (`node --test`, `extension/src/authproof.vectors.test.ts`) grades
+`anchor`, `keys.chain`, `keys.mk`, `proofs`, `canonical` and the `refuse` rows marked `all`, the
+same way. **Neither reads `upgrade`, and neither verifies a 0x0C statement anywhere** (checked by
+grep at this tip): `web/src/crypto/trust/frame.ts` and `extension/src/statement.ts` end their
+purpose tables at 0x0A, and a frame with any other code is refused as `bad_frame`. The **server** (libsodium, strict) grades every
+`refuse` row, `upgrade` (verify side), `verifierForm`, `nonceStore` and `canonical`.
+Here, before any of those suites reads the file: Bouncy Castle 1.87 computed every value, and
+libsodium.js 0.8.4 (libsodium 1.0.22) and 0.7.16 (libsodium 1.0.20, as the web app ships it)
+recomputed every key and signature row and refused every `refuse` row.
 
 ## Hybrid seal and F3 (planned)
 

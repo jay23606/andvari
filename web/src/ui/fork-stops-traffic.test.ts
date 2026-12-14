@@ -22,6 +22,7 @@ import { UsageTracker } from "../vault/usage";
 import { CARD_FORK, SESSION_ENDED_COPY } from "./copy";
 import { createWebContext, endedCopyHold, enterVault, heldWithoutPin, NO_PIN_STOP, noPinInForce, pinRefreshFor, stopSessionTraffic, type WebContext } from "./opensession";
 import { Vault } from "./Vault";
+import { signedLoginAs } from "../testing/signedaccount.testkit";
 
 /**
  * Design §4.4 "a fork stops traffic, not reading": under a forked (or damaged) pin nothing is sent to the origin,
@@ -337,7 +338,7 @@ describe("design §4.4: no credential goes to an origin without a pin in force",
     expect(reasons).toEqual(new Set([NO_PIN_STOP]));
     expect(server.sockets, "the events socket (its ticket is minted with the bearer token)").toEqual([]);
     await expect(ctx.client.logout()).rejects.toBeInstanceOf(TrafficStoppedError);
-    await expect(ctx.wire.login("alice@example.org", "authKey", "x")).rejects.toBeInstanceOf(TrafficStoppedError);
+    await expect(signedLoginAs(ctx.wire, "alice@example.org", "x")).rejects.toBeInstanceOf(TrafficStoppedError);
     expect(server.credentialed).toEqual([]);
   }
 

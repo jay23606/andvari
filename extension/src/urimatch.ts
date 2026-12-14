@@ -200,6 +200,12 @@ export function parseSavedUri(raw: string): SavedUri | null {
     const pkg = s.slice(ANDROID_APP_SCHEME.length).trim();
     return pkg ? { kind: "app", pkg } : null;
   }
+  // Only http, https (any letter case) or no scheme is a web address. Any other scheme (iosapp://, android://, ftp://,
+  // chrome://, mailto:, android:h@pkg, …) is kept as written and never matches a site: stripping it read
+  // "iosapp://com.acme.app" as the host com.acme.app, whose registrable domain acme.app is not the app's. A scheme may
+  // be written without slashes; a colon followed by a numeric port (digits up to /, ?, # or the end) is a host's port.
+  const scheme = /^([A-Za-z][A-Za-z0-9+.-]*):(?![0-9]+(?:[/?#]|$))/.exec(s);
+  if (scheme && !["http", "https"].includes(scheme[1]!.toLowerCase())) return null;
   const host = normalizeHost(s);
   return host ? { kind: "web", host } : null;
 }

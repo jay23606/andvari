@@ -38,12 +38,12 @@ class KdfFloorServedTest {
     private suspend fun recover(c: HttpClient, me: Me, k: KdfParams, newRecoveryAuthKey: String) = run {
         val ticket = json.decodeFromString(
             RecoveryVerifyResponse.serializer(),
-            c.call(post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"${me.recoveryAuthKey}"}""").bodyAsText(),
+            c.kitProved(post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"${me.recoveryAuthKey}"}""").bodyAsText(),
         ).recoveryTicket
-        c.call(
+        c.kitProved(
             post, "/api/v1/recovery/self/commit",
-            """{"recoveryTicket":"$ticket","newAuthKey":"${b32()}","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 4 })}","newKdfParams":${kdfJson(k)},""" +
-                """"newWrappedUvk":"AAAA","newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"$newRecoveryAuthKey"},""" +
+            ProofKit.withPubs("""{"recoveryTicket":"$ticket","newAuthKey":"${b32()}","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 4 })}","newKdfParams":${kdfJson(k)},""") +
+                ProofKit.withPubs(""""newWrappedUvk":"AAAA","newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"$newRecoveryAuthKey"},""") +
                 """"device":{"platform":"android","name":"phone","deviceSecret":"${b32()}"}}""",
         )
     }
@@ -109,9 +109,9 @@ class KdfFloorServedTest {
         suspend fun change(k: KdfParams) = run {
             s.limiter.clear()
             val next = b32()
-            val r = c.call(
+            val r = c.proved(
                 HttpMethod.Put, "/api/v1/account/password",
-                """{"currentAuthKey":"$current","newAuthKey":"$next","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 6 })}","newKdfParams":${kdfJson(k)},"newWrappedUvk":"AAAA"}""",
+                ProofKit.withPubs("""{"currentAuthKey":"$current","newAuthKey":"$next","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 6 })}","newKdfParams":${kdfJson(k)},"newWrappedUvk":"AAAA"}"""),
                 me.token,
             )
             if (r.status.value == 200) current = next
@@ -121,7 +121,7 @@ class KdfFloorServedTest {
             clock.advance(Clock.MINUTE_MS)
             s.limiter.clear()
             val p = json.decodeFromString(AdminPolicy.serializer(), c.call(HttpMethod.Get, "/api/v1/admin/policy", token = op.token).bodyAsText())
-            val r = c.call(HttpMethod.Put, "/api/v1/admin/policy", json.encodeToString(AdminPolicyPut.serializer(), AdminPolicyPut.of(p.copy(kdfParams = k), op.authKey)), op.token)
+            val r = c.proved(HttpMethod.Put, "/api/v1/admin/policy", json.encodeToString(AdminPolicyPut.serializer(), AdminPolicyPut.of(p.copy(kdfParams = k)).copy(currentAuthKey = op.authKey)), op.token)
             assertEquals(200, r.status.value, r.bodyAsText())
         }
         suspend fun stored() = prelogin(c, me.email)
@@ -182,7 +182,7 @@ class KdfFloorServedTest {
         )
         for ((k, line) in refused) {
             s.limiter.clear()
-            val r = c.call(HttpMethod.Put, "/api/v1/admin/policy", json.encodeToString(AdminPolicyPut.serializer(), AdminPolicyPut.of(p.copy(kdfParams = k), op.authKey)), op.token)
+            val r = c.proved(HttpMethod.Put, "/api/v1/admin/policy", json.encodeToString(AdminPolicyPut.serializer(), AdminPolicyPut.of(p.copy(kdfParams = k)).copy(currentAuthKey = op.authKey)), op.token)
             val text = r.bodyAsText()
             assertEquals(400, r.status.value, "$k $text")
             assertEquals("kdf_too_weak", r.errorCode())
@@ -192,7 +192,7 @@ class KdfFloorServedTest {
         // The clients' own limits are taken.
         s.limiter.clear()
         val top = KdfParams(ops = 10, memBytes = gib)
-        val ok = c.call(HttpMethod.Put, "/api/v1/admin/policy", json.encodeToString(AdminPolicyPut.serializer(), AdminPolicyPut.of(p.copy(kdfParams = top), op.authKey)), op.token)
+        val ok = c.proved(HttpMethod.Put, "/api/v1/admin/policy", json.encodeToString(AdminPolicyPut.serializer(), AdminPolicyPut.of(p.copy(kdfParams = top)).copy(currentAuthKey = op.authKey)), op.token)
         assertEquals(200, ok.status.value, ok.bodyAsText())
         assertEquals(top, policy(c))
     }
@@ -208,7 +208,7 @@ class KdfFloorServedTest {
             application { andvariModule(before) }
             op = Flow.finishSetup(client, before)
             val p = json.decodeFromString(AdminPolicy.serializer(), client.call(HttpMethod.Get, "/api/v1/admin/policy", token = op.token).bodyAsText())
-            val r = client.call(HttpMethod.Put, "/api/v1/admin/policy", json.encodeToString(AdminPolicyPut.serializer(), AdminPolicyPut.of(p.copy(kdfParams = stored, autoLockSeconds = 120), op.authKey)), op.token)
+            val r = client.proved(HttpMethod.Put, "/api/v1/admin/policy", json.encodeToString(AdminPolicyPut.serializer(), AdminPolicyPut.of(p.copy(kdfParams = stored, autoLockSeconds = 120)).copy(currentAuthKey = op.authKey)), op.token)
             assertEquals(200, r.status.value, r.bodyAsText())
         }
         before.db.close()
@@ -225,11 +225,11 @@ class KdfFloorServedTest {
             assertEquals(raised, seen.kdfParams)
             assertEquals(120L, seen.autoLockSeconds)
             clock.advance(Clock.MINUTE_MS)
-            val r = c.call(HttpMethod.Put, "/api/v1/admin/policy", json.encodeToString(AdminPolicyPut.serializer(), AdminPolicyPut.of(seen.copy(autoLockSeconds = 60), op.authKey)), op.token)
+            val r = c.proved(HttpMethod.Put, "/api/v1/admin/policy", json.encodeToString(AdminPolicyPut.serializer(), AdminPolicyPut.of(seen.copy(autoLockSeconds = 60)).copy(currentAuthKey = op.authKey)), op.token)
             assertEquals(200, r.status.value, r.bodyAsText())
             // A policy below the floor is still refused at the operator's write.
             clock.advance(Clock.MINUTE_MS)
-            val low = c.call(HttpMethod.Put, "/api/v1/admin/policy", json.encodeToString(AdminPolicyPut.serializer(), AdminPolicyPut.of(seen.copy(kdfParams = stored), op.authKey)), op.token)
+            val low = c.proved(HttpMethod.Put, "/api/v1/admin/policy", json.encodeToString(AdminPolicyPut.serializer(), AdminPolicyPut.of(seen.copy(kdfParams = stored)).copy(currentAuthKey = op.authKey)), op.token)
             assertEquals("kdf_too_weak", low.errorCode())
             assertEquals(raised, policy(c))
         }

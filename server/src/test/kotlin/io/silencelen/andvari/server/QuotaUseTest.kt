@@ -223,10 +223,10 @@ class QuotaUseTest {
 
         // The operator's per-account override, then back to the default.
         fun put(v: String) = """{"accountBytes":$v,"items":null,"ownedSharedVaults":${if (v == "null") "null" else "2"},"openLinks":null,"currentAuthKey":"${op.authKey}"}"""
-        assertEquals(200, c.call(HttpMethod.Put, "/api/v1/admin/accounts/${a.userId}/quota", put("1000"), op.token).status.value)
+        assertEquals(200, c.proved(HttpMethod.Put, "/api/v1/admin/accounts/${a.userId}/quota", put("1000"), op.token).status.value)
         assertEquals(QuotaUse(QuotaMeter(12, 1_000), QuotaMeter(1, 5_000), QuotaMeter(1, 2), QuotaMeter(1, 20)), c.meters(a))
         assertEquals(defaults, c.meters(b))
-        assertEquals(200, c.call(HttpMethod.Put, "/api/v1/admin/accounts/${a.userId}/quota", put("null"), op.token).status.value)
+        assertEquals(200, c.proved(HttpMethod.Put, "/api/v1/admin/accounts/${a.userId}/quota", put("null"), op.token).status.value)
         assertEquals(QuotaMeter(12, 104_857_600), c.meters(a).accountBytes)
 
         // A change of the instance default shows for every account without an override.

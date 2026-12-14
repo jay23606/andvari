@@ -43,7 +43,7 @@ class PolicyCoordinatorWiringTest {
     @Test
     fun aRejectedSessionLandsOnTheSignInSurfaceAndDropsItsSecrets() {
         val end = span(vm, "private fun endRejectedSession()", "// ---- settings / server TOTP ----")
-        for (secret in listOf("zeroPendingRecovery()", "zeroPendingRecover()", "pendingCaptureAuthKey = null", "closeEditor()", "importDismiss()")) {
+        for (secret in listOf("zeroPendingRecovery()", "zeroPendingRecover()", "dropCaptureSign()", "closeEditor()", "importDismiss()")) {
             assertTrue(end.contains(secret), "$secret must die with the session")
         }
         assertTrue(end.contains("sessionCleared(REASON_SESSION_ENDED)"), "the F26 reason says why")

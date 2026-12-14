@@ -600,15 +600,23 @@ object MailTemplates {
         "signup_code", "signup_existing", "new_device", "password_changed", "two_step_off", "two_step_on", "two_step_replaced",
         "recovery_changed", "device_removed", "operator_escrow_read", "recovery_request_code", "recovery_request_open",
         "recovery_request_cancelled", "recovery_request_private", "recovery_applied", "account_disabled",
-        "account_enabled", "account_deleted", "account_deleted_by_operator", "require_link_cleared", "operator_handover",
+        "account_enabled", "account_deleted", "account_deleted_by_operator", "require_link_cleared", SIGN_IN_UPGRADED,
+        "operator_handover",
     )
+
+    /**
+     * The templates whose sentences are not written yet: they carry their facts only, under the template's name as the
+     * subject, until their words are approved. A test names them by this set, never by their text.
+     */
+    val AWAITING_WORDS: Set<String> = emptySet()
 
     /** Which help page each template links to (spec 03 §14.5); templates absent here carry no link. */
     val HELP_PAGE: Map<String, String> = mapOf(
         "new_device" to "compromised", "device_removed" to "compromised", "password_changed" to "compromised",
         "two_step_off" to "compromised", "two_step_on" to "compromised", "two_step_replaced" to "compromised",
         "recovery_changed" to "compromised", "operator_escrow_read" to "compromised",
-        "recovery_request_open" to "compromised", "require_link_cleared" to "compromised", "operator_handover" to "compromised",
+        "recovery_request_open" to "compromised", "require_link_cleared" to "compromised", SIGN_IN_UPGRADED to "compromised",
+        "operator_handover" to "compromised",
         "signup_existing" to "lost-password", "recovery_request_private" to "lost-password",
         "recovery_applied" to "recovery-kit",
         "account_deleted" to "delete-account", "account_deleted_by_operator" to "delete-account",
@@ -915,6 +923,22 @@ object MailTemplates {
                 "New-device protection was turned off",
                 listOf("You recovered your account on $inst, so andvari turned off 'New devices must be linked'. Turn it on again in Settings if you want it."),
                 facts = listOf(at),
+            )
+            // Its own next step, not NEXT_STEP. With no device value the commit made no device and no session (the account
+            // asks new devices to be linked), so every device was signed out. The old recovery kit is named only with the
+            // KIT_RETIRED value, when the commit retired an old-form kit; otherwise nothing is said of a kit.
+            SIGN_IN_UPGRADED -> Slots(
+                "Your andvari sign-in was upgraded",
+                listOf(
+                    when {
+                        "device" in all && KIT_RETIRED in all -> "The sign-in of your account on $inst was moved to the new form with andvari-cli's upgrade-sign-in command. Your other devices were signed out, and your old recovery kit no longer works: make a new one now."
+                        "device" in all -> "The sign-in of your account on $inst was moved to the new form with andvari-cli's upgrade-sign-in command. Your other devices were signed out."
+                        KIT_RETIRED in all -> "The sign-in of your account on $inst was moved to the new form with andvari-cli's upgrade-sign-in command. Every device was signed out, and your old recovery kit no longer works: sign in again on one of your devices, then make a new one."
+                        else -> "The sign-in of your account on $inst was moved to the new form with andvari-cli's upgrade-sign-in command. Every device was signed out: sign in again on one of your devices."
+                    },
+                ),
+                facts = device + at,
+                todo = listOf("If this wasn't you, someone may have your master password or your recovery kit. Sign in on a device you trust, change your master password, then make a new recovery kit."),
             )
             "operator_handover" -> Slots(
                 "Your andvari account is now a server's operator account",

@@ -131,7 +131,7 @@ describe("keys on the server this browser does not know (spec 01 §7)", () => {
     expect(w).toMatch(/case "keys_not_this_account":[\s\S]{0,200}void abandonSignIn\(ctx\.client, flow\);\s*setErr\(SIGN_IN_KEYS_NOT_THIS_ACCOUNT\);\s*return;/);
     // The flag rides to enterVault on both ways in (straight in, and through the kit gate's capture).
     expect(w).toContain("await enter({ opened: r.opened, keys, wrap: r.wrap, email, pin: r.pin, cardNotice: r.notice, password, copySealedElsewhere, flow });");
-    expect(w).toContain("setCapture({ opened: r.opened, keys, wrap: r.wrap, email, pin: r.pin, cardNotice: r.notice, kit, password, copySealedElsewhere, flow });");
+    expect(w).toContain("setCapture({ opened: r.opened, keys, wrap: r.wrap, email, pin: r.pin, cardNotice: r.notice, kit, hold, copySealedElsewhere, flow });");
     expect(src("App.tsx")).toContain("copySealedElsewhere={phase.meta.copySealedElsewhere === true}");
     const html = (flag: boolean) => unescape(renderVault(false, flag));
     expect(html(true)).toContain(COPY_FOLLOWS_SERVER);

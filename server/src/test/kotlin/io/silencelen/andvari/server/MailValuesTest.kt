@@ -202,13 +202,13 @@ class MailValuesTest {
     }
 
     /**
-     * All 20 mails with the approved design's example data, on the public instance (whose mails are sent from the product's
+     * All 21 mails with the approved design's example data, on the public instance (whose mails are sent from the product's
      * support address), written as one `.txt` and one `.html` file per template into the folder `MAIL_RENDER_DIR` names, or
      * into a new folder of its own, for a comparison by eye with the design's samples. The new-device mail's plain text is
      * the approved sample's, character for character, but for its rows that speak of a device, which hold the server's
      * own words for it and, since 22 November 2026, the device's own name in quotation marks with its mark ([MailDevices]).
      */
-    @Test fun theEighteenMailsWithTheDesignsExampleData() {
+    @Test fun theTwentyOneMailsWithTheDesignsExampleData() {
         val at = Instant.parse("2026-11-21T21:14:00Z").toEpochMilli()
         val public = Instance(
             config(kind = InstanceKind.PUBLIC, origin = "https://vault.andvaripass.com", graphSender = "support@andvaripass.com"), name = "andvari", at = at,
@@ -243,6 +243,7 @@ class MailValuesTest {
             "account_deleted" to (id to emptyMap()),
             "account_deleted_by_operator" to (id to mapOf("disabledSince" to "2026-10-30 09:02 UTC")),
             "require_link_cleared" to (id to emptyMap()),
+            SIGN_IN_UPGRADED to (id to mapOf("device" to device("linux", "cli", "2026-11-21", isNew = true))),
             "operator_handover" to (id to emptyMap()),
         )
         assertEquals(MailTemplates.ALL, example.keys)
@@ -252,7 +253,7 @@ class MailValuesTest {
             File(out, "$t.txt").writeText(m.text)
             File(out, "$t.html").writeText(m.html)
         }
-        println("The 20 mails are in ${out.path}")
+        println("The 21 mails are in ${out.path}")
         val approved = listOf(
             "andvari · vault.andvaripass.com", "", "A new device was added to your andvari account", "==============================================", "",
             "A new device was added to your account on andvari (https://vault.andvaripass.com).", "",

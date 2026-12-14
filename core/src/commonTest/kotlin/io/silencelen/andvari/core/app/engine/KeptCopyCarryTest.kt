@@ -20,6 +20,7 @@ import io.silencelen.andvari.core.client.VaultCache
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.session.BearerTransport
 import io.silencelen.andvari.core.client.state.ContactRecord
@@ -147,8 +148,14 @@ class KeptCopyCarryTest {
             override suspend fun fetchBytes(route: WireRoute, pathParams: Map<String, String>, query: String?, authenticated: Boolean): WireResult<ByteArray> =
                 instance.fetchBytes(route, pathParams, query, authenticated)
 
+            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+            override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
             @Suppress("UNCHECKED_CAST")
-            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+            private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                 override[route]?.let { o -> return if (o is WireResult.Ok) WireResult.Ok(decode(o.value), o.status) else o as WireResult<T> }
                 val user = caller()
                 fun ok(text: String): WireResult<T> = WireResult.Ok(decode(text), 200)
@@ -233,7 +240,7 @@ class KeptCopyCarryTest {
                     }
                     WireRoute.VAULTS_DELETED -> ok("[]")
                     WireRoute.VAULT_META -> WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
-                    else -> instance.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    else -> instance.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }

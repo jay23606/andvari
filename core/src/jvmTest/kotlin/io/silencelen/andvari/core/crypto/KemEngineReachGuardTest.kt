@@ -29,7 +29,7 @@ import kotlin.test.fail
  * that is caught by review. Out of its reach, among others: a class or algorithm name built as a string at run time
  * (by concatenation or a string template) or held in a constant and passed on; reflection; a provider or a service
  * loader's class asked for under another name; a comment put between the parts of a name; a literal name or object
- * identifier inside the other source guard's string literals or comments (see [otherGuard]); and code in other languages (the
+ * identifier inside the other source guards' string literals or comments (see [otherGuards]); and code in other languages (the
  * iPhone app's Swift and the web's TypeScript are left to guards of their own).
  *
  * The names are put together below, so that this file does not name them itself.
@@ -102,14 +102,19 @@ class KemEngineReachGuardTest {
     private val crypto = "io/silencelen/andvari/core/crypto/"
 
     /**
-     * Another source guard, whose planted texts name the engine, its accessor, Bouncy Castle's engine object and
-     * Bouncy Castle's classes on purpose, and whose comments describe them. First, a `getInstance(` asked by a
+     * Other source guards, whose planted texts name the engine, its accessor, Bouncy Castle's engine object and
+     * Bouncy Castle's classes on purpose, and whose comments describe them: the hybrid seal's guard in core's JVM tests
+     * and the sign-in verify guard in the server's tests. Each is read the same way. First, a `getInstance(` asked by a
      * literal (an unescaped quote) for ML-KEM anywhere in its text is refused, even inside one of its literals. Then
      * its string and character literals and its comments are left out before the other rules are applied, so its own
-     * code is read like any other file's. What else it holds inside a literal or a comment is not read: a test-only
-     * file of core's JVM tests, never shipped, whose planted texts must be free to name what it guards against.
+     * code is read like any other file's: a real Bouncy Castle import there is still refused. What else it holds
+     * inside a literal or a comment is not read: test-only files, never shipped, whose planted texts must be free to
+     * name what they guard against.
      */
-    private val otherGuard = "core/src/jvmTest/kotlin/${crypto}HybridSealSourceGuardTest.kt"
+    private val otherGuards = setOf(
+        "core/src/jvmTest/kotlin/${crypto}HybridSealSourceGuardTest.kt",
+        "server/src/test/kotlin/io/silencelen/andvari/server/Ed25519VerifySourceGuardTest.kt",
+    )
     private val allowedFolders = listOf(
         "core/src/commonMain/kotlin/$crypto",
         "core/src/jvmShared/kotlin/$crypto",
@@ -135,12 +140,14 @@ class KemEngineReachGuardTest {
 
     /**
      * The only files that may name Bouncy Castle at all: the engine's own file, its test, and the separate Java
-     * program that makes the test vectors, which no module of the build compiles or links.
+     * programs that make the test vectors (the ML-KEM ones and the sign-in ones), which no module of the build
+     * compiles or links.
      */
     private val bcAllowedFiles = setOf(
         "core/src/jvmShared/kotlin/$crypto$bcEngine.kt",
         "core/src/jvmTest/kotlin/$crypto${bcEngine}WipeTest.kt",
         "tools/pq-vectors/jvm/PqVectors.java",
+        "tools/signin-vectors/jvm/SigninVectors.java",
     )
 
     /** Whether [path] (from the repository's root, with `/`) may name the engine or its accessor. */
@@ -157,8 +164,8 @@ class KemEngineReachGuardTest {
     /** The guard's matcher: true when [source], the content of the file at [path], names the engine where it may not. */
     private fun refused(path: String, source: String): Boolean {
         val decoded = javaUnicodeDecoded(source)
-        if (path == otherGuard && jcaCall.containsMatchIn(decoded)) return true
-        val text = if (path == otherGuard) decoded.replace(literalOrComment, "\"\"") else decoded
+        if (path in otherGuards && jcaCall.containsMatchIn(decoded)) return true
+        val text = if (path in otherGuards) decoded.replace(literalOrComment, "\"\"") else decoded
         if (!allowed(path) && reference.containsMatchIn(text)) return true
         if (path !in bcEngineFiles && bcEngineReference.containsMatchIn(text)) return true
         if (path in bcAllowedFiles) return false
@@ -371,6 +378,52 @@ class KemEngineReachGuardTest {
             assertFalse(refused(guard, t), "the other source guard: $t")
             assertTrue(refused(sibling, t), "a sibling file of that guard: $t")
         }
+    }
+
+    @Test
+    fun theSignInVerifySourceGuardIsReadOutsideItsLiteralsAndComments() {
+        val guard = "server/src/test/kotlin/io/silencelen/andvari/server/Ed25519VerifySourceGuardTest.kt"
+        val sibling = "server/src/test/kotlin/io/silencelen/andvari/server/Ed25519VerifyPlanted.kt"
+        // Its planted texts and its comments name Bouncy Castle on purpose.
+        val texts = listOf(
+            "val p = \"import $bcPackage.crypto.signers.Ed25519Signer\\nval v = Ed25519Signer()\"",
+            "val p = \"val ok = $bcPackage.math.ec.rfc8032.Ed25519 . verifyPrehash(sig, 0, pk, 0, null, ph)\"",
+            "/** No product source may verify with Bouncy Castle (`$bcPackage.math.ec.rfc8032.Ed25519.verify*`). */\nval x = 1",
+            "// never $bcPackage.crypto.signers.Ed25519Signer\nval x = 1",
+        )
+        // A real Bouncy Castle import or call in its own code is still refused: the file is no blanket allow.
+        val code = listOf(
+            "import $bcPackage.crypto.signers.Ed25519Signer",
+            "val v = $bcPackage.crypto.signers.Ed25519Signer()",
+            "val p = \"a literal\"\nimport $bcPackage.crypto.params.Ed25519PublicKeyParameters",
+            "/* a comment */ val kem = crypto.$accessorName()",
+            "val g = KeyPairGenerator$get\"ML-KEM-768\")",
+        )
+        assertEquals(emptyList(), code.filterNot { refused(guard, it) }, "code of the sign-in verify guard not refused")
+        for (t in texts) {
+            assertFalse(refused(guard, t), "the sign-in verify guard: $t")
+            assertTrue(refused(sibling, t), "a sibling file of that guard: $t")
+        }
+    }
+
+    @Test
+    fun theSignInVectorMakerMayNameBouncyCastleAndNoProductFileMay() {
+        val maker = "tools/signin-vectors/jvm/SigninVectors.java"
+        val texts = listOf(
+            "import $bcPackage.crypto.signers.Ed25519Signer;",
+            "import $bcPackage.crypto.generators.Argon2BytesGenerator;",
+            "Ed25519PrivateKeyParameters k = new $bcPackage.crypto.params.Ed25519PrivateKeyParameters(seed, 0);",
+        )
+        for (t in texts) {
+            assertFalse(refused(maker, t), "the sign-in vector maker: $t")
+            assertTrue(refused("core/src/jvmMain/java/io/silencelen/andvari/core/client/SigninVectors.java", t), "core main: $t")
+            assertTrue(refused("core/src/jvmShared/kotlin/io/silencelen/andvari/core/client/SigninVectors.java", t), "core shared: $t")
+            assertTrue(refused("server/src/main/java/io/silencelen/andvari/server/SigninVectors.java", t), "server main: $t")
+            assertTrue(refused("tools/signin-vectors/jvm/Other.java", t), "another file beside it: $t")
+        }
+        // The engine and its accessor stay refused in that file too.
+        assertTrue(refused(maker, "var kem = crypto.$accessorName();"))
+        assertTrue(refused(maker, "var e = $bcEngine.INSTANCE;"))
     }
 
     @Test

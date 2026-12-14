@@ -47,6 +47,7 @@ import io.silencelen.andvari.core.client.JsonDeviceState
 import io.silencelen.andvari.core.client.LoginData
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.session.BearerTransport
 import io.silencelen.andvari.core.crypto.Bytes
@@ -135,6 +136,12 @@ class RestoreScreensTest {
         var holdPolicy: CompletableDeferred<Unit>? = null
 
         override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
             when (route) {
                 WireRoute.CLIENT_POLICY -> {
                     holdPolicy?.let { held ->
@@ -188,7 +195,7 @@ class RestoreScreensTest {
                         }
                     }
                 }
-                else -> instance.call(route, pathParams, query, bodyJson, authenticated, decode)
+                else -> instance.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             }
 
         override suspend fun <T> callBytes(route: WireRoute, pathParams: Map<String, String>, query: String?, body: ByteArray, authenticated: Boolean, decode: (String) -> T): WireResult<T> {

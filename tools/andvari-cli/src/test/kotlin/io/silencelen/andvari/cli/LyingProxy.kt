@@ -40,6 +40,9 @@ class LyingProxy(private val s: TestServer) : AutoCloseable {
     /** Every request that passed, in order, as `METHOD /path?query`: what a test counts, and what a [lie] may read. */
     val seen: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
 
+    /** Every `X-Andvari-Proof` header that passed, in order, as the tool sent it: what a test looks for in the tool's output. */
+    val proofs: MutableList<String> = java.util.Collections.synchronizedList(ArrayList())
+
     /** For each request of [seen], at the same place: true when it carried an `Authorization` header or a body. */
     val carried: MutableList<Boolean> = java.util.Collections.synchronizedList(ArrayList())
 
@@ -54,10 +57,12 @@ class LyingProxy(private val s: TestServer) : AutoCloseable {
     private fun ms(): Long = (System.nanoTime() - born) / 1_000_000
 
     /**
-     * How many of the next requests that carry a password proof (`currentAuthKey`) go on with that proof changed (one
-     * character, so it stays well formed and is wrong). The tool proves a password on the device first and sends nothing
-     * for a wrong one, so a test that needs wrong proofs to reach the server on the account's own session (the server's
-     * proof back-off, spec 03 §8, counts only those) makes them here, from the right one on its way.
+     * How many of the next requests that carry a password proof on the account's own session go on with that proof
+     * changed, so it stays well formed and is wrong: a signed proof (an `X-Andvari-Proof` header on a request with a
+     * session) has one bit of its signature flipped, an old body proof (`currentAuthKey`) one character changed. The tool
+     * proves a password on the device first and sends nothing for a wrong one, so a test that needs wrong proofs to reach
+     * the server on the account's own session (the server's proof back-off, spec 03 §8, counts only those) makes them
+     * here, from the right one on its way. A sign-in's proof (no session) is never changed.
      */
     @Volatile var wrongProofs: Int = 0
 
@@ -69,6 +74,23 @@ class LyingProxy(private val s: TestServer) : AutoCloseable {
 
     /** When set, the `Retry-After` the tool receives is this function of the server's own (which [retryAfters] keeps). */
     @Volatile var retryAfterAs: ((String) -> String)? = null
+
+    /**
+     * The proof header to send on in place of [header] ([wrongProofs]): the same nonce with one bit of the signature
+     * flipped; null to send the request's own. Only a request with a session ([withSession]) has its proof changed.
+     */
+    private fun wrongProofHeader(header: String?, withSession: Boolean): String? {
+        synchronized(this) {
+            if (wrongProofs <= 0 || header == null || !withSession) return null
+            val parts = header.split('.')
+            if (parts.size != 2) return null
+            val sig = io.silencelen.andvari.core.crypto.Bytes.fromB64Canonical(parts[1])?.takeIf { it.size == 64 } ?: return null
+            sig[0] = (sig[0].toInt() xor 1).toByte()
+            wrongProofs--
+            proofsChanged.incrementAndGet()
+            return parts[0] + "." + io.silencelen.andvari.core.crypto.Bytes.toB64(sig)
+        }
+    }
 
     private fun withWrongProof(body: ByteArray): ByteArray {
         synchronized(this) {
@@ -93,10 +115,15 @@ class LyingProxy(private val s: TestServer) : AutoCloseable {
                     seen += "${ex.requestMethod} ${ex.requestURI}"
                     carried += ex.requestHeaders.containsKey("Authorization") || sentBody.isNotEmpty()
                 }
-                val body = withWrongProof(sentBody)
+                ex.requestHeaders.getFirst(PROOF_HEADER)?.let { proofs += it }
+                val wrongHeader = wrongProofHeader(ex.requestHeaders.getFirst(PROOF_HEADER), ex.requestHeaders.containsKey("Authorization"))
+                val body = if (wrongHeader != null) sentBody else withWrongProof(sentBody)
                 val path = ex.requestURI.rawPath
                 val req = HttpRequest.newBuilder(URI.create(s.origin + ex.requestURI.toString())).method(ex.requestMethod, HttpRequest.BodyPublishers.ofByteArray(body))
-                for ((k, vs) in ex.requestHeaders) if (k.lowercase() !in RESTRICTED) vs.forEach { req.header(k, it) }
+                for ((k, vs) in ex.requestHeaders) if (k.lowercase() !in RESTRICTED) {
+                    if (wrongHeader != null && k.equals(PROOF_HEADER, ignoreCase = true)) req.header(PROOF_HEADER, wrongHeader)
+                    else vs.forEach { req.header(k, it) }
+                }
                 val route = WireRoute.entries.firstOrNull { it.method == ex.requestMethod && pathOf(it).matches(path) }
                 if (route != null && route in cut) {
                     // The connection is closed with nothing sent: a handler that throws before it answers has its
@@ -141,6 +168,7 @@ class LyingProxy(private val s: TestServer) : AutoCloseable {
     override fun close() = server.stop(0)
 
     companion object {
+        private const val PROOF_HEADER = io.silencelen.andvari.core.crypto.AuthProof.HEADER
         private val RESTRICTED = setOf("host", "content-length", "connection", "transfer-encoding", "upgrade", "expect", "keep-alive")
 
         /** [route]'s path with each `{param}` matching one path segment. */

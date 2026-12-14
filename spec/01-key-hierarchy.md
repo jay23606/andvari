@@ -63,6 +63,79 @@ the KDF step; authKey and wrapKey MUST NOT be persisted (only re-derived) — wi
 exception: quick-unlock (§8) persists a wrapped **UVK** — **(Android) hardware-wrapped**
 (§8.1) or **(extension) PIN-wrapped, session-scoped** (§8.4) — never authKey/wrapKey/MK.
 
+```
+authSignSeed                    = HKDF-SHA-256(ikm = MK, salt = empty, info = "andvari/v2|auth-sign", L = 32)
+(authSignPub, authSignSecret)   = crypto_sign_seed_keypair(authSignSeed)          # Ed25519, RFC 8032
+```
+- **The sign-in key (since 1.0.0).** `MK` is the Argon2id output of §1, the same input `authKey` is made from today. The account proves the password by
+  signing a one-time server nonce (§3, spec 03 §2.1) with `authSignSecret`; the server keeps only `authSignPub`. The shared core still DERIVES
+  `authKey` in the same pass as the sign-in key (`PasswordKeys.derive`, zeroed with the other derived keys), and no client sends it, whatever a
+  server answers, with one exception: the command-line tool's one-time upgrade (`andvari-cli upgrade-sign-in`, spec 03 §2.2 row 95, once, for an
+  account still in the legacy form). The desktop, Android and iPhone apps, the web vault and the browser extension send none of the old keys
+  (`authKey`, `newAuthKey`, `currentAuthKey`, `recoveryAuthKey`): sign-in (row 10), register (row 8), every † re-authentication, two-step setup
+  (row 14), the password change and the KDF re-key (row 21) and the kit's verify, setup and commit (rows 32 to 34) all carry the signed proof or
+  the signing public key. Spec 03 gives the server's answer to a request that still carries an old key, row by row.
+- **One key, one use.** `authSignSecret` signs only the proof message of spec 03 §2.1 (label `andvari/v2|auth-proof`). It is never the identity key (§5),
+  the kit key (§2.1), a device key or a vault key, and no other key signs that message.
+- **Engines derive and sign; only the server verifies.** libsodium `crypto_sign_seed_keypair` / `crypto_sign_detached` (JVM, Android, iOS through the
+  shared core; web libsodium.js); the extension's tweetnacl `sign.keyPair.fromSeed` / `sign.detached`. Ed25519 signing is deterministic, so every engine
+  gives the same bytes (`auth-proof.json`). **Local self-check**: before any request that stores a new public key (register, password change, KDF
+  re-key, kit setup and both commits, the upgrade), the client signs a fixed local message with the new secret and verifies it with its own engine;
+  a failure stops before anything is sent, so a faulty engine cannot lock a new key in.
+- **Zeroization**: `MK`, `authSignSeed` and `authSignSecret` are zeroed once the proof is signed. A held proof fetches its nonce only when used
+  (120 s, spec 03 §2.1). The kit capture gate's held proof, in the shared core, is a copy of the 64-byte `authSignSecret` (libsodium's secret-key
+  layout, `authSignSeed` ‖ `authSignPub`), taken from the sign-in's one derivation before the login is sent; the sign-in zeroes it at once when the
+  server says the recovery piece is confirmed, on a two-step refusal, and on any failure before the session lands; otherwise the gate holds it until
+  it is resolved (the kit confirmed or failed), and zeroes it there, when a new gate starts, and when the client's secrets are zeroed.
+- **The web vault's kit capture** (at sign-in and at unlock, `KitCaptureHold`) takes its copy after the session lands instead: the typed password is
+  derived once more through the session's own wrap (the password rule asked first, then `SessionWrap.prove`), the first kit is proved with that
+  `authSignSecret`, and the hold keeps a copy of it, for a second kit without the password, and the typed password string, for the quiet re-key at
+  the entry, until the entry has finished. The hold ends, its copy zeroed and its reference to the password dropped, at the vault's entry, at a
+  sign-out of this browser, at any lock, and when its screen goes (the gate unmounted, or the screen gone while the first kit was being made); a
+  failed first kit ends it too. A JavaScript string cannot be zeroed: dropping the reference is all the web can do for the password.
+- **One hold from the first secret (web).** From the first secret of a kit capture (the opened keys, the kit secret, the sign copy, the typed
+  password; at a sign-up or a kit recovery from before the registration or the commit is sent) until either the vault opens in this tab with those
+  keys handed over or every one of them is zeroed, exactly one `KitCaptureHold` owns them. Every end (a lock, a sign-out, the session ended or
+  switched, an idle limit, the kit's time limit, Back or the screen going) reaches that hold first. On the web the session is switched when
+  another tab writes a session record naming another account, or one this build refuses to read (counted as another account); every write
+  of the session record carries a value of its own, so that a write repeating the record's text still reaches every other tab. Before the hand-over an end zeroes the opened
+  keys, the sign copy and the kit secret, drops the typed password (dropped, not zeroed, as above), ends the flow's own server session once,
+  removes any session record the entry saved, and stops the entry at its next safe point: before a request that starts a step and before a
+  derivation from the typed password. It never stops between a request the server accepted and the follow-up that state needs (a commit, the
+  quiet re-key's password change, section 7, the sign-up's recovery record after the registration): that step runs to its end first. The
+  sign-up's record is written with the opened keys alone (no password); one whose write fails is written again at the next unlock in this
+  browser where the account state has none (the sign-up's own answer, kept as a fast path only: a private sign-up sealed no escrow, an
+  operator one sealed it to the offered key). **No write of the sign-up's choice replaces a record (web).** The sign-up's own write, the
+  record step's Try again and the stash at the next unlock each write only where the account state holds no recovery record, at the first
+  read and at every read again after a `409 stale_state`: a record found there (another browser's answer given meanwhile, whatever it says)
+  is left as it is and nothing is written; a record that says the sign-up's own choice is taken as that choice in force. A recovery record
+  that fails its shape (a posture value of a newer build, say) is never acted on or written back, but it counts as a record for each of
+  these writes. Every write of the account state is sent against the compare-and-set token of the read it was built on, never a token
+  another tab of the same browser kept since. **The record missing (web).** Wherever the account state holds no recovery record and the
+  stash above has not written it (another browser, a sign-up whose record and stash never landed, a stash storage refused), every
+  browser's unlock asks the recovery question through the posture flow (Only me, or, on a private card, the person who runs the server),
+  and decides nothing from what the server serves (the card's recovery key, the key itself, any escrow it says it holds or not); the
+  Settings posture card shows the same question with no answer chosen, and never shows Only me while the record is missing. Only me goes
+  out as the one `PUT /account/recovery` with posture `private` (spec 03 §3.1), which deletes the escrow and writes the record in one
+  transaction; the card says Only me only once it has succeeded. The operator answer seals the escrow and writes the record in the same
+  request. A refused or unanswered PUT leaves the question up and the escrow as it was; a `409 stale_state` is not sent again: the
+  account state is read again and the question (or the record now in force) shown again. A public card asks too, at the unlock as in
+  Settings: a pinned card can change kind, so an escrow sealed under an earlier private card may stand. It offers no operator choice
+  (variant R): its one answer is Only me, the same `PUT` with posture `private`. A public card whose record says operator (written under an
+  earlier private card) is asked the same way, at the unlock and in Settings, with Only me its one answer; a public card whose record says
+  Only me asks nothing. After a successful Save the card shows its saved line (it does not vanish). A stopped entry does not hand the keys over and starts no new request: the first sync it
+  started (held changes sent again, the pull, the card check the pull asks for, the leaves sent again) refuses its next send; what still
+  goes out is only a request already on its way when the end landed (it finishes) and a step that runs to its end as above (the quiet
+  re-key's password change once begun: its challenge, its two derivations and its one change request). After the hand-over the vault's own lock path (section 8, "Keys in memory and the lock") owns the keys.
+- **The two-step hold.** When the server asks for a two-step code, the sign-in keeps what the password derived for the retry with the code, so that
+  the retry takes a fresh prelogin nonce and makes no second derivation: the web keeps the 64-byte `authSignSecret` and the wrap key (`TwoStepHold`),
+  the extension keeps `authSignSeed` and the wrap key in its service worker's memory only (never in storage). Each is held for at most 5 minutes,
+  and a timer zeroes it at that limit, whether or not anything reads it (the extension's timer clears the waiting challenge, its `authSignSeed`
+  and wrap key filled with zeros); every read checks the wall clock as well, so a timer held back (a sleeping machine, a throttled tab) hands
+  nothing on past the limit and the read zeroes it there. Before the limit it is zeroed when the retry has taken it and ends, when the person leaves the code step or starts over, on the
+  web when the sign-in screen goes, and in the extension at a sign-out, a lock, a server switch and a new sign-in; the extension zeroes both arrays at every one of these ends. On the web, a code sent after the limit signs in again from the typed
+  password, which the form still holds; the extension then asks for a full sign-in.
+
 **Zeroization.** MK, authKey, wrapKey and the identity seed (§5) are zeroed (`fill(0)`)
 once their consumers return, on all platforms — the same rule spec 07 §2.3 states for
 MKx, exportKey and the export payload buffer, and for the same reason: these are the
@@ -94,7 +167,8 @@ password and never typed:
 ```
 recoverySecret  = randomBytes(32)                                                       # 256-bit CSPRNG (≥128 required, 256 recommended)
 recoveryWrapKey = HKDF-SHA-256(ikm = recoverySecret, salt = empty, info = "andvari/v1/recovery-wrap", L = 32)   # the KEK
-recoveryAuthKey = HKDF-SHA-256(ikm = recoverySecret, salt = empty, info = "andvari/v1/recovery-auth", L = 32)   # login-proof analogue
+recoverySignSeed                       = HKDF-SHA-256(ikm = recoverySecret, salt = empty, info = "andvari/v2|recovery-sign", L = 32)
+(recoverySignPub, recoverySignSecret)  = crypto_sign_seed_keypair(recoverySignSeed)
 ```
 
 - `recoverySecret` = `CryptoProvider.randomBytes(32)` (libsodium `randombytes_buf`) —
@@ -115,24 +189,27 @@ recoveryAuthKey = HKDF-SHA-256(ikm = recoverySecret, salt = empty, info = "andva
   ad = "andvari/v1|recovery-uvk|{userId}")` (envelope format: spec 02 §2). This AD is a
   new domain string, **distinct** from the `andvari/v1|uvk|{userId}` MK-wrap AD (§4), so
   a recovery blob and a UVK-wrap blob can never be cross-substituted between slots.
-- `recoveryAuthKey` is the login-verifier analogue: the server stores only
-  `recoveryVerifier = crypto_pwhash_str(recoveryAuthKey)` (one-way, exactly like the §3
-  login verifier), never the raw key — so the `member_recovery` row is zero-knowledge
-  (ciphertext + a one-way hash; spec 02 §5).
+- The kit's proof is a signature like the sign-in's (spec 03 §12): the server keeps only `recoverySignPub`, in `member_recovery.recoveryVerifier`
+  (§3's encoding). **The printed kit does not change**: it carries `recoverySecret` as before, and both keys come from it.
+- `andvari/v1/recovery-auth` (`recoveryAuthKey`) is legacy. The server opens it only while both the kit row and the account are still in the old
+  form (spec 03 §12, row 32); once either is in signing form it is refused. No client sends it (§2, the sign-in key), and no client on the
+  shared core derives it (only the test-vector generators and the engines' vector tests do). A leaked `member_recovery`
+  row now holds a public key: no replay and, the secret being 256-bit random, no guessing.
 
-## 3. Login verifier
+## 3. Login verifier and the sign-in key
 
-- Client → server at login: `authKey` (base64url) over TLS. The server never sees the
-  master password or wrapKey; authKey cannot decrypt anything.
-- Server stores `verifier = crypto_pwhash_str(authKey, ops = 2, memBytes = 67108864)`
-  (libsodium `OPSLIMIT_INTERACTIVE`/`MEMLIMIT_INTERACTIVE` = 2 ops / 64 MiB)
-  (libsodium's argon2id string format) and verifies with
-  `crypto_pwhash_str_verify`. A leaked server DB therefore does not allow login
-  replay. Server-side only — not vector-pinned across implementations.
-- `POST /auth/prelogin { email }` returns `{ kdfSalt, kdfParams }`. For unknown
-  emails it MUST return a deterministic fake salt
-  `HMAC-SHA-256(serverEnumSecret, lowercase(email))[0..15]` with current default
-  params (anti-enumeration), and the endpoint is rate-limited.
+- Client → server: never the password, `MK` or `wrapKey`; a signature over the proof message (spec 03 §2.1). `authKey` is sent only by the
+  upgrade command (spec 03 row 95; §2, the sign-in key).
+- **Stored form** (`users.verifier`, no new column): the ASCII string `ed25519:v1:` followed by the unpadded base64url of `authSignPub` (43 characters),
+  54 characters in all. The server refuses at write any key that does not decode to exactly 32 bytes, re-encode identically, and pass
+  `crypto_core_ed25519_is_valid_point` (`400 bad_auth_pub`; the kit's `400 bad_recovery_pub`).
+- **Legacy form**: rows written before 1.0.0 hold libsodium's `crypto_pwhash_str` buffer (Argon2id, ops 2, 64 MiB) as lazysodium writes it: UPPERCASE hex
+  of the 128-byte buffer, so it starts `246172676F6E32696424` (hex of `$argon2id$`). The server tells the forms by prefix: `ed25519:v1:` = signing;
+  `246172676F6E32696424` = legacy; anything else is a row that never matches. A legacy row is accepted only by the upgrade routes (spec 03 §2.2).
+- **What a stolen database gives**: the public key and the salt allow offline guessing of the master password at the client KDF's cost
+  (§1), without the server's Argon2id layer that the legacy verifier added. Accepted: the client KDF is the strong part. No replay.
+- `POST /auth/prelogin` (spec 03 §2): unknown emails get the deterministic fake salt as before, `HMAC-SHA-256(serverEnumSecret, lowercase(email))[0..15]`,
+  and a nonce of the same shape that is not stored. No userId is returned to anyone.
 
 ## 4. User Vault Key (UVK)
 
@@ -273,6 +350,7 @@ through statement); no prefix is added.
 | 0x09 | `assisted-recovery` | `crypto_box_seal` to the request key | the recovery-key signing key | spec 04 §7 |
 | 0x0A | `recovery-veto` | in the clear, posted to the server | the account | spec 04 §7 |
 | 0x0B | `identity-step` | in the clear, served with the account keys | the account | §5.7 |
+| 0x0C | `auth-key-upgrade` | in the clear, posted to the server | the account | spec 03 §2.2 |
 | 0x0D | `operator-accept` | in the clear, sent with the handover card | the incoming operator account | §5.8 |
 | others | — | — | — | reserved: `bad_frame` |
 
@@ -315,7 +393,13 @@ link-answer:        {"v":2,"purpose":"link-answer","linkId":<b64_16>,"offerHash"
 recovery-rotation:  {"v":2,"purpose":"recovery-rotation","instanceId":<uuid>,"fromFp":<hex64>,"toFp":<hex64>,"issuedAt":<ms>}
 assisted-recovery:  {"v":2,"purpose":"assisted-recovery","instanceId":<uuid>,"userId":<uuid>,"requestId":<b64_16>,"requestKey":<b64_32>,"uvk":<b64_32>,"issuedAt":<ms>}
 recovery-veto:      {"v":2,"purpose":"recovery-veto","requestId":<b64_16>,"userId":<uuid>,"issuedAt":<ms>}
+auth-key-upgrade:   {"v":2,"purpose":"auth-key-upgrade","userId":<uuid>,"origin":<origin>,"newAuthPub":<b64_32>,"nonce":<b64_32>,"issuedAt":<ms>}
 ```
+
+**`auth-key-upgrade` (0x0C)** is signed by the account's Ed25519 joint key (§5), which only the master password reaches (MK → wrapKey → UVK →
+identitySeed) and which no TLS edge has seen. `nonce` is the upgrade ticket (spec 03 §2.2). Version 2, like the 0x0A veto it is checked as: it
+names no identity for a reader to pin. Reserved codes start at 0x0D. The operator's 0x0B step (§5.7) does not change the account's keys, so that
+step and the upgrade may happen in either order.
 
 **Version-3 templates** (2026-11-16). Two purposes have a second template, version
 3, which carries the account's address and is the only one a client produces (spec 04 §3, §7):
@@ -592,7 +676,9 @@ chain, a pass makes the pin's root `baked`, and a pinned chain whose card 0 is n
 `card0_mismatch` (the instance is not used until the person forgets the server).
 
 **Password rule.** A client sends a value derived from an account's secrets — prelogin for its email,
-`authKey` or `currentAuthKey`, `recoveryAuthKey`, a TOTP code — only to:
+a proof signed by the sign-in key or by the kit's key (spec 03 §2.1), a new sign-in key's public half
+(`authPub`, `newAuthPub`), a TOTP code; and, once, the old `authKey` of the command-line tool's
+one-time upgrade (§2) — only to:
 
 - the origin of a session this device already holds **for that account** (re-authentication, password
   change, recovery settings); or
@@ -679,6 +765,20 @@ All new labels live in the `andvari/v2|` namespace. Every HKDF is HKDF-SHA-256 w
 | Recovery-key signing key | `crypto_sign_seed_keypair(recovery seed)`: the seed that yields the instance recovery X25519 key (spec 04 §1), held only offline in `recovery-cli` |
 | Recovery request code | `hexLower(SHA-256("andvari/v2\|recovery-request\|code\|" + b64url(rPub)))[0..24]`, shown as six groups of four (96 bits) |
 | Assisted-recovery commit hash | `commitHash = hexLower(SHA-256("andvari/v2\|recovery-request\|commit\|" + b64url(commit)))`, `commit` 32 CSPRNG bytes the offline tool puts in the answer (spec 04 §7 step 3) |
+| Sign-in key | `crypto_sign_seed_keypair(HKDF(ikm = MK, info = "andvari/v2\|auth-sign", L = 32))` (§2) |
+| Kit sign key | `crypto_sign_seed_keypair(HKDF(ikm = recoverySecret, info = "andvari/v2\|recovery-sign", L = 32))` (§2.1) |
+| Proof message label | the ASCII bytes `andvari/v2\|auth-proof` (spec 03 §2.1) |
+
+No clash (every info and label, grouped by input): MK → `andvari/v1/auth`, `andvari/v1/wrap`, `andvari/v2|auth-sign`. recoverySecret →
+`andvari/v1/recovery-wrap`, `andvari/v1/recovery-auth`, `andvari/v2|recovery-sign`. identitySeed → libsodium's SHA-512 seed path (X25519 + joint
+Ed25519), `andvari/v2|account-mlkem768`. Recovery seed (spec 04) → `andvari/v2|recovery-mlkem768`, `andvari/v2|recovery-f3`. Hash/sign domains:
+`andvari/v2|signed-statement` (0x01-0x0C), `identity-f3`, `seal|x25519mlkem768`, `vk-commit|`, `link|{id,offer,answer,register,code|}`,
+`device-link|{id,mac,code|,bundle|,claim|,approve|,pickup|}`, `code-commit|`, `signup-code|`, `signup-pow|`, `recovery-request|{code|,commit|}`,
+`recovery-request-code|`, `address|`, `address-record-key`, `vault-key-seal|`, `link-records|` (all under `andvari/v2|`); ADs `andvari/v1|{uvk,idkey,
+recovery-uvk,vk,item,vaultmeta,account-state,usage,quick-unlock,ext-quick-unlock,export,lifecycle}|…`, `andvari/v1/export`. The three new strings
+(`andvari/v2|auth-sign`, `andvari/v2|recovery-sign`, `andvari/v2|auth-proof`) equal none of these. Each new key comes from its own label of its own
+input; only these two keys sign the proof message, with disjoint purposes (spec 03 §2.1); the identity key signs only statements (0x0C included,
+§5.1).
 
 **Encoding rules for every input above:**
 
@@ -1147,9 +1247,12 @@ database (spec 02 section 5.1):
 ## 7. Password change and KDF upgrade
 
 - **Password change** (client, atomic server call `PUT /account/password`):
-  derive MK′/authKey′/wrapKey′ from the new password (fresh 16-byte salt), re-wrap
-  UVK → wrappedUvk′, send `{newSalt, newKdfParams, newAuthKey, newWrappedUvk}` with
-  the CURRENT authKey as proof. UVK, identity keys, vault keys, items: unchanged.
+  derive MK′ from the new password (fresh 16-byte salt) and from it the new sign-in key
+  (authSignPub′, self-checked, §2) and wrapKey′, re-wrap UVK → wrappedUvk′, send
+  `{newAuthPub, newKdfSalt, newKdfParams, newWrappedUvk}` (spec 03, row 21) on the
+  signed proof of the CURRENT sign-in key (spec 03 §2.1, a † re-authentication with a
+  fresh challenge nonce). No old key is sent (`newAuthKey`, `currentAuthKey`, §2). UVK,
+  identity keys, vault keys, items: unchanged.
   Server revokes all other sessions on success.
   - **The new password's cost.** The new password is derived, figure by figure, at the
     higher of the account's present cost and the policy's, inside the client-side sanity
@@ -2381,8 +2484,10 @@ offered only while the vault is unlocked (the UVK is in memory). It REQUIRES:
   authenticator — a 4-digit screen PIN is routinely weaker than the master password
   and shoulder-surfed far more often.
 
-**Construction.** A dedicated AES-256-GCM key is generated inside Android Keystore
-(alias `andvari-qu-<userId>`) with:
+**Construction.** A dedicated AES-256-GCM key is generated inside Android Keystore, anew
+at every enrolment, one per (origin, account), under the alias `andvari.ovh.qk.<slot>` with
+`slot = "andvari.ovh." ‖ the first 32 characters of hexLower(SHA-256(UTF-8(origin ‖ "|" ‖ userId))) ‖ ".qk"`
+(`AndroidKeyWrap.alias`, `quickUnlockSlot`), with:
 
 - purposes ENCRYPT|DECRYPT, GCM, no padding, 256-bit;
 - `setUserAuthenticationRequired(true)` with **auth-per-use** binding
@@ -2400,15 +2505,20 @@ offered only while the vault is unlocked (the UVK is in memory). It REQUIRES:
   Keystore is not a supported target (minSdk 29 devices ship a TEE).
 
 The UVK is sealed as `ct = AES-GCM(key, iv = Keystore-generated, aad =
-UTF-8("andvari/v1|quick-unlock|{userId}"), plaintext = UVK)`. The AAD binds the
-blob to the account so a blob copied between profiles/users cannot open (and a
-tampered file fails the tag). The blob lives in a versioned JSON file
-`quick-unlock-<userId>.json` under **`noBackupFilesDir`** (same posture as the
-offline cache DB): `{ "v": 1, "alias", "iv", "ct", "createdAt" }` — all base64url
-where binary. The `lastFullPasswordUnlockAt` stamp (plus its monotonic
-elapsed/boot-ref companions) lives OUTSIDE the blob, in app SharedPreferences
-(`qu_stampWall_<userId>` etc.), so it survives blob wipes and cannot be edited via
-the blob; it is cleared on sign-out/revocation. The app already sets
+UTF-8("andvari/ovh|quick-unlock|{origin}|{userId}"), plaintext = UVK)` and kept in the form
+`[0x01, ivLength, iv…, ct‖tag…]` (`AndroidKeyWrap.Sealer`). An origin outside the pinned-origin
+grammar (§5.1, which allows no `|`) or a `userId` that is not a uuid has no slot and no AAD and is
+never enrolled (`quickUnlockAad`). The AAD binds the blob to the server and the account, so a blob
+copied between servers, profiles or users cannot open (and a tampered one fails the tag). The
+sealed bytes live as base64url in the record `{ origin, userId, slot, sealed }` under the key
+`ovh.quick` of the session-grade store, the file `ovh/secure-state.bin` under
+**`noBackupFilesDir`**, which is itself sealed under a Keystore key of its own (the same store as
+the session's tokens). The `lastFullPasswordUnlockAt` stamp lives OUTSIDE that record, so it cannot
+be edited through it: in the device-state file `ovh/device-state.json` beside it, under the key
+`ovh.quick.stamp` (`{ origin, userId, wallMs, monotonicMs, bootRefMs, bootId }`, `bootId` being
+`Settings.Global.BOOT_COUNT`), with the wall-clock high-water mark under `ovh.quick.hw`. Every
+wipe below (sign-out and revocation included) removes the stamp together with the sealed record
+and the Keystore key (`QuickUnlockKeeper.wipe`); the next full-password use writes it again. The app already sets
 `android:allowBackup="false"`; `noBackupFilesDir` is belt-and-suspenders so no
 future backup-config change can exfiltrate the blob via `adb backup`/cloud backup.
 

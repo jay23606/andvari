@@ -44,7 +44,6 @@ export interface LoginDevice extends NewDevice {
 
 export interface MemberRecoveryBlock {
   recoveryWrappedUvk: string;
-  recoveryAuthKey: string;
 }
 
 export interface EscrowUpload {
@@ -206,14 +205,15 @@ export interface RegisterRequestV2 {
   userId: string;
   kdfSalt: string;
   kdfParams: KdfParams;
-  authKey: string;
+  /** The sign-in public key (plain base64url, 32 bytes), self-checked before it is sent. */
+  authPub: string;
   wrappedUvk: string;
   identityPub: string;
   encryptedIdentitySeed: string;
   genesis: string;
   personalVault: { vaultId: string; wrappedVk: string; metaBlob: string };
   personalWrap: { vaultId: string; wrappedVk: string };
-  memberRecovery: MemberRecoveryBlock;
+  memberRecovery: SignedMemberRecoveryBlock;
   recovery: { posture: "private" } | { posture: "operator"; escrow: EscrowUpload };
   ageConfirmed: boolean;
   device: NewDevice;
@@ -222,20 +222,44 @@ export interface RegisterRequestV2 {
 // ---------------------------------------------------------------------------------------------------
 // Sessions (rows 9–16)
 
+/**
+ * The prelogin answer (row 9) with the nonce a signed proof is made over (spec 03 §2.1) and the time it ends. A server
+ * that sends no nonce leaves both null; a nonce that is not 32 bytes is refused where it is signed (api/wireclient.ts
+ * BAD_NONCE), never here, so the answer's cost is still read.
+ */
 export interface PreloginResponseV2 {
   kdfSalt: string;
   kdfParams: KdfParams;
+  /** Always set by [decodePrelogin]; optional only for stand-in servers of the flows that do not sign yet. */
+  nonce?: string | null;
+  expiresAt?: number | null;
 }
 
 export function decodePrelogin(body: Json): PreloginResponseV2 {
   const r = new Reader("prelogin");
   const o = r.obj(body, "body");
-  return { kdfSalt: r.b64(o.kdfSalt, "kdfSalt", 64), kdfParams: kdf(r, o.kdfParams, "kdfParams") };
+  return {
+    kdfSalt: r.b64(o.kdfSalt, "kdfSalt", 64),
+    kdfParams: kdf(r, o.kdfParams, "kdfParams"),
+    nonce: o.nonce === undefined || o.nonce === null ? null : r.b64(o.nonce, "nonce", 64),
+    expiresAt: o.expiresAt === undefined || o.expiresAt === null ? null : r.ms(o.expiresAt, "expiresAt"),
+  };
+}
+
+/** `POST /account/challenge` (row 94): the nonce of one † call's proof and the time it ends. */
+export interface ChallengeResponseV2 {
+  nonce: string;
+  expiresAt: number;
+}
+
+export function decodeChallenge(body: Json): ChallengeResponseV2 {
+  const r = new Reader("account/challenge");
+  const o = r.obj(body, "body");
+  return { nonce: r.b64(o.nonce, "nonce", 64), expiresAt: r.ms(o.expiresAt, "expiresAt") };
 }
 
 export interface LoginRequestV2 {
   email: string;
-  authKey: string;
   device: LoginDevice;
   totp?: string;
 }
@@ -329,8 +353,8 @@ export function decodeAccountState(endpoint: string, body: Json): AccountStateRe
 }
 
 export interface PasswordChangeRequestV2 {
-  currentAuthKey: string;
-  newAuthKey: string;
+  /** The new sign-in public key (plain base64url, 43 chars), self-checked before it is sent; the proof is by the old one. */
+  newAuthPub: string;
   newKdfSalt: string;
   newKdfParams: KdfParams;
   newWrappedUvk: string;
@@ -339,7 +363,6 @@ export interface PasswordChangeRequestV2 {
 export interface AccountRecoveryPut {
   posture: "private" | "operator";
   escrow?: EscrowUpload;
-  currentAuthKey: string;
   accountState: AccountStatePut;
 }
 
@@ -470,7 +493,6 @@ export function decodeDeletePreview(body: Json): AccountDeletePreviewV2 {
 
 export interface AccountDeleteRequestV2 {
   confirmEmail: string;
-  currentAuthKey: string;
   totp?: string;
   /** One 0x03 `leave` frame per shared vault where the account holds a non-owner grant (design §3.11). */
   leaves: string[];
@@ -501,17 +523,23 @@ export function decodeRecoveryVerify(body: Json): RecoveryVerifyResponseV2 {
 
 export interface RecoveryCommitRequestV2 {
   recoveryTicket: string;
-  newAuthKey: string;
+  /** `b64_32`: the new public sign-in key, self-checked. */
+  newAuthPub: string;
   newKdfSalt: string;
   newKdfParams: KdfParams;
   newWrappedUvk: string;
-  newMemberRecovery: MemberRecoveryBlock;
+  newMemberRecovery: SignedMemberRecoveryBlock;
   device: NewDevice;
 }
 
+/** A kit piece as row 34 stores it: the wrap, and the kit's public sign key (plain base64url), self-checked. */
+export interface SignedMemberRecoveryBlock {
+  recoveryWrappedUvk: string;
+  recoverySignPub: string;
+}
+
 export interface RecoverySelfSetupRequestV2 {
-  currentAuthKey: string;
-  memberRecovery: MemberRecoveryBlock;
+  memberRecovery: SignedMemberRecoveryBlock;
 }
 
 // ---------------------------------------------------------------------------------------------------

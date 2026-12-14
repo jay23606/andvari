@@ -238,6 +238,9 @@ class Commands(private val c: Ctx) {
             "enrol" -> enrol(linkArg(1, "the link"), setup = false)
             "sign-up" -> signUp()
             "sign-in" -> signedIn { s -> say("signed in: ${s.held.emailNorm} (${s.held.session.role}) on $origin") }
+            "upgrade-sign-in" -> UpgradeSignIn(c, { passwordPin(it, signingIn = true) }) { code ->
+                if (code == RATE_LIMITED) tooManySignIns() else CliError(refusal("sign-in refused", code))
+            }.run()
             "sign-out" -> signOut()
             "whoami" -> whoami()
             "forget-server" -> forgetServer()
@@ -1337,8 +1340,8 @@ class Commands(private val c: Ctx) {
             })) else for (id in s.vaultIds()) {
                 val st = s.logs.status(id)
                 val what = when {
-                    id == s.personalVaultId -> "personal"
-                    st is VaultLogStatus.Verified -> "shared, owner ${st.state.owner}, ${st.state.members.size} members, seq ${st.state.headSeq}"
+                    id == s.personalVaultId -> "personal, ${vaultListOwner(s.vaultOwner(id, null))}"
+                    st is VaultLogStatus.Verified -> "shared, ${vaultListOwner(s.vaultOwner(id, st.state))}, ${st.state.members.size} members, seq ${st.state.headSeq}"
                     else -> st::class.simpleName?.lowercase() ?: "?"
                 }
                 say("${arg(id)}  ${s.vaultName(id) ?: "(not open here)"}  $what")

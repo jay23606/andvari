@@ -5,6 +5,7 @@
 import { strict as assert } from "node:assert";
 import { afterEach, test } from "node:test";
 import { AndvariApi, ApiError } from "./api.ts";
+import { authSignKeypair } from "./crypto.ts";
 import { isUuid, type Refusal } from "./wireids.ts";
 
 const good = "0f8e2c1a-3b4d-4e5f-8a9b-0c1d2e3f4a5b";
@@ -22,7 +23,7 @@ afterEach(() => {
 
 function served(body: unknown): { api: AndvariApi; refused: { endpoint: string; refused: Refusal[] }[] } {
   globalThis.fetch = (async () => jsonResp(body)) as unknown as typeof fetch;
-  const api = new AndvariApi("https://x", "1.2.3");
+  const api = new AndvariApi("https://x.example", "1.2.3");
   api.setTokens("a1", "r1");
   const refused: { endpoint: string; refused: Refusal[] }[] = [];
   api.onRefusedIds = (endpoint, r) => refused.push({ endpoint, refused: r });
@@ -33,6 +34,9 @@ const vault = (vaultId: string) => ({ vaultId, type: "shared" });
 const grant = (vaultId: string, userId: string) => ({ vaultId, userId, role: "writer", wrappedVk: "" });
 const item = (itemId: string, vaultId: string) => ({ itemId, vaultId, rev: 1, deleted: false, formatVersion: 1, blob: "b" });
 const sync = (p: Partial<{ vaults: unknown[]; grants: unknown[]; items: unknown[] }>) => ({ rev: 9, vaults: [], grants: [], items: [], ...p });
+/** A signed sign-in over a served nonce, with a throwaway sign-in key. */
+const signIn = (api: AndvariApi) => api.signedLogin("e@x.example", "A".repeat(43), authSignKeypair(new Uint8Array(32).fill(1)).secretKey, undefined as never);
+
 const KEYS = { kdfSalt: "s", kdfParams: { v: 1, alg: "argon2id13", ops: 3, memBytes: 67_108_864 }, wrappedUvk: "w", encryptedIdentitySeed: "e", identityPub: "p" };
 
 test("A10: the grammar is lowercase UUID only", () => {
@@ -84,7 +88,7 @@ test("A10: a served personal wrap with a hostile vault id is dropped (keys and l
   assert.equal((await keys.api.getAccountKeys()).personalWrap, null);
   assert.equal(keys.refused[0]!.endpoint, "accountKeys");
   const login = served({ userId: good, deviceId: other, accessToken: "a", refreshToken: "r", accountKeys: { ...KEYS, personalWrap: { vaultId: h, wrappedVk: "w" } } });
-  assert.equal((await login.api.login("e@x", "a")).accountKeys.personalWrap, null);
+  assert.equal((await signIn(login.api)).accountKeys.personalWrap, null);
   assert.equal(login.refused[0]!.endpoint, "login");
 });
 
@@ -93,8 +97,8 @@ test("A10: a session with a hostile userId or deviceId is refused", async () => 
   const session = (userId: string, deviceId: string) => ({ userId, deviceId, accessToken: "a", refreshToken: "r", accountKeys: KEYS });
   for (const [u, d] of [[h, good], [good, h]] as const) {
     const { api, refused } = served(session(u, d));
-    await assert.rejects(api.login("e@x", "a"), (e: unknown) => e instanceof ApiError && e.code === "bad_wire_id");
+    await assert.rejects(signIn(api), (e: unknown) => e instanceof ApiError && e.code === "bad_wire_id");
     assert.equal(refused.length, 1);
   }
-  assert.equal((await served(session(good, other)).api.login("e@x", "a")).userId, good);
+  assert.equal((await signIn(served(session(good, other)).api)).userId, good);
 });

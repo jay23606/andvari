@@ -83,7 +83,8 @@ describe("design §4.4: the pin is refreshed during a session, on every sync and
   });
 
   it("the session attaches it, and the policy probe refreshes the pin too", () => {
-    expect(readFileSync(here("../ui/opensession.ts"), "utf8")).toContain("store.attachPinRefresh(pinRefreshFor(ctx, store));");
+    // Attached as it is, or behind a kit capture entry's signal (refused once that entry is stopped).
+    expect(readFileSync(here("../ui/opensession.ts"), "utf8")).toContain("const refresh = pinRefreshFor(ctx, store);\n    store.attachPinRefresh(signal === undefined ? refresh : async () => {\n      if (signal.aborted) throw new SessionClosedError();\n      return refresh();\n    });");
     expect(readFileSync(here("../ui/App.tsx"), "utf8")).toContain("void ctx.pins.refresh(ctx.origin).catch(() => {});");
   });
 });

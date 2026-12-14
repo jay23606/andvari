@@ -43,7 +43,7 @@ import kotlinx.coroutines.sync.withLock
  * it by signed rotations, the served key hashes to it at full length; a SILENT re-seal (`PUT /escrow/self`) happens only
  * when this device's own mirror agrees ([EscrowRules]); otherwise the person is asked, with the password. Operator
  * recovery is turned ON only through [setPosture] with the offer this device made from the pinned card and the explicit
- * consent box, and never for a `public` card (variant R). Every `PUT /account/recovery` derives `currentAuthKey` through
+ * consent box, and never for a `public` card (variant R). Every `PUT /account/recovery` derives the reauth sign key through
  * the one [Reauth] path, and every password array handed in is wiped.
  *
  * [account] is borrowed from the session; [kit] serves [rotateKit].
@@ -163,18 +163,18 @@ class WireRecoverySettings(
      * `PUT /account/recovery`† with [record] in the sealed account state and, for `operator`, an escrow sealed to
      * [recoveryPub] (checked against the card at full length by the caller). On success this device's own mirror is set.
      */
-    private suspend fun put(record: RecoveryRecord, recoveryPub: ByteArray?, password: CharArray): Reauthed<RecoveryRecord> {
-        val key = try {
-            reauth.currentAuthKey(password)
-        } finally {
-            password.fill('\u0000')
+    private suspend fun put(record: RecoveryRecord, recoveryPub: ByteArray?, password: CharArray): Reauthed<RecoveryRecord> =
+        reauth.proven(password) { key ->
+            when (key) {
+                is ReauthKey.Key -> putProved(record, recoveryPub, key)
+                ReauthKey.Refused -> Reauthed.NoSession
+                ReauthKey.Unreachable -> Reauthed.Unknown
+                ReauthKey.WrongPassword -> Reauthed.WrongPassword
+            }
         }
-        val current = when (key) {
-            is ReauthKey.Key -> key.currentAuthKey
-            ReauthKey.Refused -> return Reauthed.NoSession
-            ReauthKey.Unreachable -> return Reauthed.Unknown
-            ReauthKey.WrongPassword -> return Reauthed.WrongPassword
-        }
+
+    /** [put] on [key]'s signed proof (spec 03 §2.1): each send fetches its own nonce, and no body names `currentAuthKey`. */
+    private suspend fun putProved(record: RecoveryRecord, recoveryPub: ByteArray?, key: ReauthKey.Key): Reauthed<RecoveryRecord> {
         val escrow = recoveryPub?.let {
             // Under the account's guard, after the re-authentication's wait.
             val sealed = account.signing.use { s -> account.uvk.use { u -> Escrow.sealUvkV3(crypto, it, record.fp, account.userId, kit.emailNorm, account.identity.publicKey, s, u, clock()) } }
@@ -186,7 +186,7 @@ class WireRecoverySettings(
         val w = store.updateVia({ doc -> written = AccountMerge.supersedingRecovery(record, doc.recovery); doc.copy(recovery = written) }) { put ->
             // The escrow was sealed before the account-state read's wait: never sent once the keys are wiped.
             account.guard.check()
-            client.call(WireRoute.ACCOUNT_RECOVERY_PUT, bodyJson = WireJson.json.encodeToString(AccountRecoveryPut.serializer(), AccountRecoveryPut(record.posture, escrow, current, put)),
+            key.proved(client, crypto, WireRoute.ACCOUNT_RECOVERY_PUT, WireJson.json.encodeToString(AccountRecoveryPut.serializer(), AccountRecoveryPut(record.posture, escrow, null, put)),
                 decode = { WireJson.json.decodeFromString(AccountStateResponse.serializer(), it) })
         }
         return when (w) {

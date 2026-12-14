@@ -157,11 +157,18 @@
                         "password": "p",
                         "uri": "https://a.test",
                         "notes": ""
+                    },
+                    {
+                        "name": "junk",
+                        "username": "",
+                        "password": "",
+                        "uri": "https://b.test",
+                        "notes": ""
                     }
                 ],
                 "report": {
-                    "imported": 1,
-                    "skippedEmpty": 1,
+                    "imported": 2,
+                    "skippedEmpty": 0,
                     "collapsed": 0,
                     "flagged": []
                 }

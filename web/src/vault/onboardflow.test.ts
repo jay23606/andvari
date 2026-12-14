@@ -1,10 +1,39 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api/client";
 import { memoryStorage } from "../api/devicesecret";
 import { AnsweredCostRefusedError, UnreadableAnswerError } from "../api/wireclient";
 import type { AccountKeysV2, ClientPolicyV2, NewDevice, RegisterRequestV2, SessionResponseV2, SignupStartRequest } from "../api/wire";
 import { KdfPolicyError } from "../crypto/keys";
-import { deriveAuthKey as recoveryAuthKeyOf } from "../crypto/member-recovery";
+import { recoverySignKeypair } from "../crypto/member-recovery";
+import { fromB64, toB64 } from "../crypto/bytes";
+import { randomBytes } from "../crypto/provider";
+import { allZero } from "../crypto/keyfloor";
+import { namesOldKey, signPubFor, signsFor } from "../api/fakeproofs.testkit";
+import * as keys from "../crypto/keys";
+
+/** Every 64-byte sign secret and wrap key derived from a password through crypto/keys, the arrays themselves. */
+const derived = vi.hoisted(() => ({ signSecrets: [] as Uint8Array[], wrapKeys: [] as Uint8Array[] }));
+vi.mock("../crypto/keys", async (orig) => {
+  const real = await orig<typeof import("../crypto/keys")>();
+  return {
+    ...real,
+    masterKey: vi.fn(real.masterKey),
+    authSignKeypair: async (mk: Uint8Array) => {
+      const kp = await real.authSignKeypair(mk);
+      derived.signSecrets.push(kp.privateKey);
+      return kp;
+    },
+    wrapKey: async (mk: Uint8Array) => {
+      const w = await real.wrapKey(mk);
+      derived.wrapKeys.push(w);
+      return w;
+    },
+  };
+});
+/** The kit's public sign key as a registration carries it, for a handed-on kit secret. */
+const kitPubOf = async (secret: Uint8Array) => toB64((await recoverySignKeypair(secret)).publicKey);
+/** How many times a master key was derived from a password so far. */
+const derivations = () => (keys.masterKey as unknown as { mock: { calls: unknown[] } }).mock.calls.length;
 import { initSodium } from "../crypto/sodium";
 import { vector } from "../crypto/trust/vectors";
 import { completeSignup, type OnboardWire, signIn, startSignup, unlockSession } from "./onboardflow";
@@ -35,10 +64,18 @@ class FakeServer implements OnboardWire {
   newDevice(name: string): NewDevice {
     return { platform: "web", name, deviceSecret: "A".repeat(43) };
   }
+  /** Every prelogin nonce handed out, in order; a login spends its own. */
+  nonces: string[] = [];
+  private live = new Set<string>();
+  /** Every sign secret a login was handed, and the nonce it was sent over. */
+  logins: { secret: Uint8Array; nonce: string | null; totp: string | undefined; origin: string }[] = [];
   async prelogin(email: string) {
     this.sent.push("prelogin");
     void email;
-    return { kdfSalt: this.reg!.kdfSalt, kdfParams: this.reg!.kdfParams };
+    const nonce = toB64(randomBytes(32));
+    this.nonces.push(nonce);
+    this.live.add(nonce);
+    return { kdfSalt: this.reg!.kdfSalt, kdfParams: this.reg!.kdfParams, nonce, expiresAt: 4_102_444_800_000 };
   }
   private keys(): AccountKeysV2 {
     const r = this.reg!;
@@ -53,9 +90,12 @@ class FakeServer implements OnboardWire {
   private session(): SessionResponseV2 {
     return { userId: this.userIdOverride ?? this.reg!.userId, deviceId: "d0000000-0000-4000-8000-000000000001", accessToken: "a", refreshToken: "r", accountKeys: this.keys(), role: this.role, totpEnrolled: false, mustEnrollTotp: false, recoveryPieceId: "piece" };
   }
-  async login(email: string, authKey: string, _name: string, totp?: string) {
+  async signedLogin(email: string, nonce: string | null, signSecret: Uint8Array, origin: string, _name: string, totp?: string) {
     this.sent.push("login");
-    if (email !== this.reg!.email || authKey !== this.reg!.authKey) throw new ApiError(401, "invalid_credentials", "x");
+    this.logins.push({ secret: signSecret, nonce, totp, origin });
+    // The nonce is the last prelogin's and single use; the key signs for the account's public key.
+    if (nonce === null || !this.live.delete(nonce)) throw new ApiError(401, "invalid_credentials", "x");
+    if (email !== this.reg!.email || !signsFor(signSecret, fromB64(this.reg!.authPub))) throw new ApiError(401, "invalid_credentials", "x");
     if (this.totp && !totp) throw new ApiError(401, "totp_required", "x");
     return this.session();
   }
@@ -127,6 +167,155 @@ describe("onboarding flows", () => {
     server.totp = true;
     const two = await signIn({ wire: server, pins, origin: ORIGIN, email: "alice@example.com", password: "correct horse", deviceName: "x", session: null, knownIdentityPub: null });
     expect(two.kind).toBe("totp_required");
+    if (two.kind === "totp_required") two.twoStep.drop();
+  }, 60_000);
+
+  it("a sign-in signs the login over the prelogin's own nonce for this origin, and every sign secret is zeroed after", async () => {
+    const server = new FakeServer();
+    const pins = await pinned();
+    await signedUp(server, pins);
+    const ok = await signIn({ wire: server, pins, origin: ORIGIN, email: "alice@example.com", password: "correct horse", deviceName: "x", session: null, knownIdentityPub: null });
+    expect(ok.kind).toBe("opened");
+    expect(server.sent.slice(-2)).toEqual(["prelogin", "login"]);
+    const last = server.logins.at(-1)!;
+    expect(last.nonce).toBe(server.nonces.at(-1));
+    expect(last.origin).toBe(ORIGIN);
+    expect(server.logins.every((l) => allZero(l.secret))).toBe(true);
+    const wrong = await signIn({ wire: server, pins, origin: ORIGIN, email: "alice@example.com", password: "wrong", deviceName: "x", session: null, knownIdentityPub: null });
+    expect(wrong.kind).toBe("invalid_credentials");
+    expect(server.logins.every((l) => allZero(l.secret))).toBe(true);
+  }, 60_000);
+
+  it("two-step: the code goes over a fresh prelogin's nonce with no second derivation, and the held keys are zeroed at every exit", async () => {
+    const server = new FakeServer();
+    const pins = await pinned();
+    await signedUp(server, pins);
+    server.totp = true;
+    const base = { wire: server, pins, origin: ORIGIN, email: "alice@example.com", password: "correct horse", deviceName: "x", session: null, knownIdentityPub: null };
+    const first = await signIn(base);
+    expect(first.kind).toBe("totp_required");
+    if (first.kind !== "totp_required") return;
+    const before = derivations();
+    const prelogins = server.sent.filter((s) => s === "prelogin").length;
+    const r = await signIn({ ...base, totp: "123456", twoStep: first.twoStep });
+    expect(r.kind).toBe("opened");
+    expect(derivations()).toBe(before);
+    expect(server.sent.filter((s) => s === "prelogin").length).toBe(prelogins + 1);
+    const [a, b] = server.logins.slice(-2);
+    expect(b!.nonce).toBe(server.nonces.at(-1));
+    expect(b!.nonce).not.toBe(a!.nonce);
+    expect(b!.totp).toBe("123456");
+    expect(server.logins.every((l) => allZero(l.secret))).toBe(true);
+    expect(first.twoStep.held).toBe(false);
+    // Spent: a second retry with the same hold derives nothing and sends nothing.
+    const sentBefore = server.sent.length;
+    const again = await signIn({ ...base, totp: "123456", twoStep: first.twoStep });
+    expect(again.kind).toBe("failed");
+    expect(server.sent.length).toBe(sentBefore);
+
+    // Abandoned: the hold is zeroed by drop.
+    const third = await signIn(base);
+    if (third.kind !== "totp_required") throw new Error(third.kind);
+    third.twoStep.drop();
+    expect(third.twoStep.held).toBe(false);
+    // A wrong code: the retry's keys are zeroed too.
+    server.totp = true;
+    const fourth = await signIn(base);
+    if (fourth.kind !== "totp_required") throw new Error(fourth.kind);
+    server.reg = { ...server.reg!, authPub: toB64(randomBytes(32)) };
+    const refused = await signIn({ ...base, totp: "000000", twoStep: fourth.twoStep });
+    expect(refused.kind).toBe("invalid_credentials");
+    expect(fourth.twoStep.held).toBe(false);
+    expect(server.logins.every((l) => allZero(l.secret))).toBe(true);
+  }, 120_000);
+
+  it("signIn zeroes the sign secret and the wrap key it derived itself on every exit it owns; a totp_required hands them to its new hold instead", async () => {
+    const server = new FakeServer();
+    const pins = await pinned();
+    const up = await signedUp(server, pins);
+    if (up.kind !== "registered") throw new Error(up.kind);
+    const base = { wire: server, pins, origin: ORIGIN, email: "alice@example.com", password: "correct horse", deviceName: "x", session: null, knownIdentityPub: null };
+    // The arrays the one sign-in derived from the password, not the copies it handed to the login.
+    type Result = Awaited<ReturnType<typeof signIn>>;
+    const own = async (how: string, run: () => Promise<Result>, kind: Result["kind"]) => {
+      derived.signSecrets.length = 0;
+      derived.wrapKeys.length = 0;
+      const r = await run();
+      expect(r.kind, how).toBe(kind);
+      expect(derived.signSecrets, how).toHaveLength(1);
+      expect(derived.wrapKeys, how).toHaveLength(1);
+      return { r, s: derived.signSecrets[0]!, w: derived.wrapKeys[0]! };
+    };
+    const zeroedAt = async (how: string, run: () => Promise<Result>, kind: Result["kind"]) => {
+      const { s, w } = await own(how, run, kind);
+      expect(s, how).toHaveLength(64);
+      expect(allZero(s), `${how}: the sign secret`).toBe(true);
+      expect(allZero(w), `${how}: the wrap key`).toBe(true);
+    };
+
+    await zeroedAt("opened (the session keeps only the salt, the cost and the wrapped key)", () => signIn(base), "opened");
+    await zeroedAt("a wrong password", () => signIn({ ...base, password: "wrong" }), "invalid_credentials");
+    await zeroedAt("another identity key known here", () => signIn({ ...base, knownIdentityPub: randomBytes(32) }), "identity_fault");
+    server.role = "operator";
+    await zeroedAt("the operator account answered", () => signIn(base), "operator");
+    server.role = "member";
+    server.tamper = (k) => ({ ...k, kdfSalt: toB64(randomBytes(16)) });
+    await zeroedAt("another salt answered", () => signIn(base), "answer_refused");
+    server.tamper = (k) => ({ ...k, wrappedUvk: "AAAA" });
+    await zeroedAt("a wrap that does not open", () => signIn(base), "identity_fault");
+    server.tamper = null;
+    const login = server.signedLogin.bind(server);
+    server.signedLogin = async () => {
+      throw new ApiError(429, "rate_limited", "x");
+    };
+    await zeroedAt("a refused login", () => signIn(base), "refused");
+    server.signedLogin = async () => {
+      throw new AnsweredCostRefusedError(COST_REFUSED, true, {});
+    };
+    await zeroedAt("an answered cost refused", () => signIn(base), "answer_refused");
+    server.signedLogin = async () => {
+      throw new TypeError("Failed to fetch");
+    };
+    await zeroedAt("a login that failed", () => signIn(base), "failed");
+    server.signedLogin = login;
+
+    // The one hand-over: a totp_required gives both arrays to the new hold, live, and the hold zeroes them.
+    server.totp = true;
+    const { r, s, w } = await own("totp_required", () => signIn(base), "totp_required");
+    expect(allZero(s) || allZero(w), "handed to the hold, not zeroed").toBe(false);
+    if (r.kind !== "totp_required") throw new Error(r.kind);
+    r.twoStep.drop();
+    expect(allZero(s) && allZero(w), "the hold zeroes them at its end").toBe(true);
+    // A retry derives nothing: the arrays it takes from a hold are zeroed when it ends, opened or refused.
+    for (const [how, code, kind] of [["the retry opened", "123456", "opened"], ["the retry refused", "000000", "invalid_credentials"]] as const) {
+      const held = await own(`${how}: the first sign-in`, () => signIn(base), "totp_required");
+      if (held.r.kind !== "totp_required") throw new Error(held.r.kind);
+      const twoStep = held.r.twoStep;
+      const authPub = server.reg!.authPub;
+      if (kind === "invalid_credentials") server.reg = { ...server.reg!, authPub: toB64(randomBytes(32)) };
+      derived.signSecrets.length = 0;
+      derived.wrapKeys.length = 0;
+      const retry = await signIn({ ...base, totp: code, twoStep });
+      server.reg = { ...server.reg!, authPub };
+      expect(retry.kind, how).toBe(kind);
+      expect(derived.signSecrets.length + derived.wrapKeys.length, `${how}: nothing derived`).toBe(0);
+      expect(allZero(held.s), `${how}: the sign secret`).toBe(true);
+      expect(allZero(held.w), `${how}: the wrap key`).toBe(true);
+    }
+  }, 120_000);
+
+  it("the registration carries the sign-in public key and the kit's public sign key, each self-checked, and no old key anywhere", async () => {
+    const server = new FakeServer();
+    const pins = await pinned();
+    const up = await signedUp(server, pins);
+    expect(up.kind).toBe("registered");
+    if (up.kind !== "registered") return;
+    const req = server.reg!;
+    expect(namesOldKey(req)).toBe(false);
+    expect(fromB64(req.authPub)).toEqual(await signPubFor("correct horse", req.kdfSalt, req.kdfParams));
+    expect(req.authPub).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(req.memberRecovery.recoverySignPub).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(fromB64(req.memberRecovery.recoverySignPub)).toEqual((await recoverySignKeypair(up.recoverySecret)).publicKey);
   }, 60_000);
 
   it("check W3: a registration the server stored and then answered with another salt, cost or wrapped key hands on the account's kit", async () => {
@@ -147,7 +336,7 @@ describe("onboarding flows", () => {
       expect(r.reason, what).toBe("bad_response");
       // No keys, no session, nothing to be written; only the kit the server registered, whole, to be shown.
       expect(Object.keys(r).sort(), what).toEqual(["accountId", "kind", "kit", "reason"]);
-      expect(await recoveryAuthKeyOf(r.kit.secret), what).toBe(server.reg!.memberRecovery.recoveryAuthKey);
+      expect(await kitPubOf(r.kit.secret), what).toBe(server.reg!.memberRecovery.recoverySignPub);
     }
     // The honest road: registered, the answer's keys the ones sent.
     const server = new FakeServer();
@@ -173,7 +362,7 @@ describe("onboarding flows", () => {
       arrange(server);
       const r = await signedUp(server, pins);
       expect(r.kind, what).toBe(kind);
-      if (r.kind === "stored_unchecked" || r.kind === "unknown") expect(await recoveryAuthKeyOf(r.kit.secret), what).toBe(server.reg!.memberRecovery.recoveryAuthKey);
+      if (r.kind === "stored_unchecked" || r.kind === "unknown") expect(await kitPubOf(r.kit.secret), what).toBe(server.reg!.memberRecovery.recoverySignPub);
       else expect("kit" in r, what).toBe(false);
       if (r.kind === "unknown") expect(r.why, what).toBe(why);
     }
@@ -186,7 +375,7 @@ describe("onboarding flows", () => {
     // At a registration the server already stored the account: its kit is handed on with the refusal.
     const up = await signedUp(server, pins);
     expect(up.kind === "stored_unchecked" && up.reason).toBe("no_genesis");
-    expect(up.kind === "stored_unchecked" && (await recoveryAuthKeyOf(up.kit.secret))).toBe(server.reg!.memberRecovery.recoveryAuthKey);
+    expect(up.kind === "stored_unchecked" && (await kitPubOf(up.kit.secret))).toBe(server.reg!.memberRecovery.recoverySignPub);
     server.tamper = (k) => ({ ...k, identityPub: "dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio" });
     const r = await signIn({ wire: server, pins, origin: ORIGIN, email: "alice@example.com", password: "correct horse", deviceName: "x", session: null, knownIdentityPub: null });
     expect(r).toEqual({ kind: "identity_fault", reason: "identity_pub_mismatch" });

@@ -3,6 +3,7 @@ package io.silencelen.andvari.core.client.session
 import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.onboard.KnownDevices
 import io.silencelen.andvari.core.client.onboard.RecoveryChoiceKind
@@ -48,9 +49,15 @@ class KeptAnotherAccountTest {
 
     /** A client that runs [meanwhile] once, when [route] is called, before the call goes on (what changes while it is under way). */
     private class Racing(private val inner: WireClient, private val route: WireRoute, private var meanwhile: (suspend () -> Unit)?) : WireClient by inner {
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             if (route == this.route) meanwhile?.let { meanwhile = null; it() }
-            return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+            return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
     }
 

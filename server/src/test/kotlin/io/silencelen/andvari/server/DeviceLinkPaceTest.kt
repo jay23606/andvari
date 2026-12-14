@@ -67,7 +67,7 @@ class DeviceLinkPaceTest {
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/approve", """{"outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", e.token).status.value)
         clock.advance(2_000)
         assertTrue(c.call(post, "/api/v1/device-links/$linkId/poll", """{"proof":"$proof"}""", ip = newDeviceIp).bodyAsText().contains("\"outer\""))
-        val pk = c.call(post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${e.authKey}","device":{"deviceSecret":"${b32()}"}}""", ip = newDeviceIp)
+        val pk = c.pickUp(post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${e.authKey}","device":{"deviceSecret":"${b32()}"}}""", ip = newDeviceIp)
         assertEquals(200, pk.status.value, pk.bodyAsText())
         assertTrue(seen.size > 180, "both sides asked all along")
         assertEquals(setOf(200, 201), seen.toSet(), "no request of the link was refused")

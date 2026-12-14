@@ -5,6 +5,7 @@ import io.silencelen.andvari.core.client.items.copyOut
 import io.silencelen.andvari.core.client.link.LinkAccount
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.AccountOpen
 import io.silencelen.andvari.core.client.onboard.AccountOpenResult
 import io.silencelen.andvari.core.client.onboard.EstablishedSession
@@ -205,12 +206,22 @@ class DeviceLinkKeptKeysTest {
             object : WireClient by inner {
                 override suspend fun <T> call(
                     route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T,
+                ): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(
+                    route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T,
+                ): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(
+                    route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T,
                 ): WireResult<T> {
                     if (armed && route == WireRoute.INSTANCE) {
                         entered.complete(Unit)
                         awaitCancellation()
                     }
-                    return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }

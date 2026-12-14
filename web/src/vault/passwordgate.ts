@@ -2,8 +2,8 @@ import type { PinRoot, PinState } from "./pinstore";
 
 /**
  * The password rule (design §4.4, T2-B1) for the web client: the one decision every web flow asks before it
- * sends a value derived from an account's secrets (prelogin for its email, `authKey`, `currentAuthKey`, a
- * two-step code, a kit's `recoveryAuthKey`) to an origin. Only `proceed` lets the value go. Behaviour twin of
+ * sends a value tied to an account's secrets (prelogin for its email, a proof signed by the sign-in key or by a
+ * kit's key, a two-step code) to an origin. Only `proceed` lets the value go. Behaviour twin of
  * core `PasswordGate` restricted to the purposes the web has (§13): sign-in, creating an account,
  * re-authenticating inside a session, and recovering its own account with the kit from "Forgot your master
  * password?". The web opens no link and links no device, so the device-link and assisted-recovery purposes do

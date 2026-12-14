@@ -6,6 +6,7 @@ import io.silencelen.andvari.core.client.link.Currency
 import io.silencelen.andvari.core.client.link.LinkAccount
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.EstablishedSession
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.onboard.KnownDevices
@@ -80,8 +81,14 @@ class DeviceLinkServer(val instance: FakeInstance) {
 
     fun client(caller: String?, origin: String = instance.origin): WireClient = object : WireClient {
         override val origin: String = origin
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
         @Suppress("UNCHECKED_CAST")
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             calls += origin to route
             fun <R> ok(text: String): WireResult<R> = WireResult.Ok(decode(text) as R, 200)
             val id = pathParams["linkId"]
@@ -148,8 +155,12 @@ class DeviceLinkServer(val instance: FakeInstance) {
                     val b = WireJson.json.decodeFromString(DeviceLinkPickupRequest.serializer(), bodyJson!!)
                     if (!proofOk(b.proof)) return refuse(403, "bad_proof")
                     if (r.state != "approved") return refuse(409, "link_state")
-                    val a = instance.accounts.values.firstOrNull { it.userId == r.owner } ?: return refuse(401, "invalid_credentials")
-                    if (a.authKey != b.authKey) return refuse(401, "invalid_credentials")
+                    val (norm, a) = instance.accounts.entries.firstOrNull { it.value.userId == r.owner } ?: return refuse(401, "invalid_credentials")
+                    // The sign-in proof over this link's pickup purpose, as at a sign-in: a body that still names the old
+                    // key, or no proof, is refused alike.
+                    if (b.authKey != null || instance.proofs.signer(proof, io.silencelen.andvari.core.crypto.AuthProof.pickupPurpose(r.linkId), bodyJson, listOf(norm to a.authPub)) == null) {
+                        return refuse(401, "invalid_credentials")
+                    }
                     if (a.totp != null && b.totp != a.totp) return refuse(401, if (b.totp == null) "totp_required" else "invalid_credentials")
                     val deviceId = "00000000-0000-4000-8000-0000000000d" + (a.devices.size % 10)
                     a.devices[deviceId] = b.device.deviceSecret
@@ -158,7 +169,7 @@ class DeviceLinkServer(val instance: FakeInstance) {
                         DeviceLinkPickupResponse(swapInner ?: r.approve!!.inner, SessionResponse(a.userId, deviceId, "at-$deviceId", "rt-$deviceId",
                             instance.keys(a), pickupRole, a.totp != null, pickupMustEnrollTotp))))
                 }
-                else -> instance.call(route, pathParams, query, bodyJson, authenticated, decode)
+                else -> instance.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             }
         }
     }
@@ -671,8 +682,14 @@ class DeviceLinkFlowsTest {
             val n = WireDeviceLinks({ origin ->
                 val inner = w.server.client(null, origin)
                 object : io.silencelen.andvari.core.client.net.WireClient by inner {
-                    override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
-                        if (route != WireRoute.PRELOGIN) return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+                        callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                    override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+                        callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                    private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
+                        if (route != WireRoute.PRELOGIN) return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                         prelogins++
                         return io.silencelen.andvari.core.client.net.WireResult.NoAnswer(kind)
                     }
@@ -706,8 +723,14 @@ class DeviceLinkFlowsTest {
             val inner = w.server.client(null, origin)
             object : io.silencelen.andvari.core.client.net.WireClient by inner {
                 override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
-                    if (route != WireRoute.DEVICE_LINK_PICKUP) inner.call(route, pathParams, query, bodyJson, authenticated, decode)
-                    else inner.call(route, pathParams, query, bodyJson, authenticated) { decode(it.replace(real, "00000000-0000-0000-0000-000000000000")) }
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+                    if (route != WireRoute.DEVICE_LINK_PICKUP) inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
+                    else inner.passOn(route, pathParams, query, bodyJson, proof, authenticated) { decode(it.replace(real, "00000000-0000-0000-0000-000000000000")) }
             }
         }, w.nTrust, w.nState, crypto, { w.instance.now }, { null }, KnownDevices(w.nState, crypto), w.nSink,
             { _, token -> w.discarded += token }, "Pixel 9", "android")

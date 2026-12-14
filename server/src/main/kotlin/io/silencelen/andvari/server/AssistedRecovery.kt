@@ -501,13 +501,17 @@ fun Route.assistedRecoveryRoutes(s: Services) {
     /**
      * `POST /recovery/requests/{requestId}/commit` (spec 03 §18.5), **R**: the poll secret (`404`); fulfilled,
      * not vetoed and not expired, the expiry checked here at commit time (`409 request_state`); the KDF and kit checks; then the kit commit's transaction with
-     * `how = recovered`, and the request deleted. Audited `recovery_request_commit`.
+     * `how = recovered`, and the request deleted. Audited `recovery_request_commit`. A body that names an old sign-in
+     * key anywhere is `400 old_sign_in_key` before the request is looked up.
      */
     api(WireRoute.RECOVERY_REQUEST_COMMIT, s, SharedBuckets.RECOVERY_COMMIT) {
         val requestId = Assisted.pathId(param("requestId"))
         // `commit` is read from the tree, so absent, null, a number or another non-string is `bad_commit`;
         // the rest decodes as the route's body.
-        val tree = jsonBody() as? kotlinx.serialization.json.JsonObject ?: badRequest(WireErrors.BAD_REQUEST)
+        val sent = jsonBody()
+        // Before the request is looked up: an old sign-in key named anywhere in the body is refused, nothing stored.
+        refuseOldSignInKeys(sent)
+        val tree = sent as? kotlinx.serialization.json.JsonObject ?: badRequest(WireErrors.BAD_REQUEST)
         val commitText = (tree["commit"] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
         val req = try {
             io.silencelen.andvari.core.model.wire.WireJson.json.decodeFromJsonElement(RecoveryRequestCommit.serializer(), kotlinx.serialization.json.JsonObject(tree - "commit"))
@@ -528,7 +532,8 @@ fun Route.assistedRecoveryRoutes(s: Services) {
         // As the kit commit (spec 03 §12, §18.5): a disabled account is re-enabled by the operator first.
         val active = s.db.read { c -> c.queryOne("SELECT status FROM users WHERE userId=?", r0.account) { it.getString(1) } } == "active"
         if (!active) badRequest(WireErrors.RECOVERY_ACCOUNT_NOT_ACTIVE)
-        val (kit, secretHash) = checkResetBody(s, req.newAuthKey, req.newKdfSalt, req.newKdfParams, req.newWrappedUvk, req.newMemberRecovery, req.device)
+        // The new sign-in key and the new kit in the signing form only (spec 03 row 72): bad_auth_pub, bad_recovery_pub.
+        val reset = checkResetBody(s, req.newAuthPub, req.newKdfSalt, req.newKdfParams, req.newWrappedUvk, req.newMemberRecovery, req.device)
         val clientVersion = call.declaredClientVersion()
         s.raceHook?.invoke("assistedCommit.afterCheck")
         val resp = s.db.tx { c ->
@@ -536,7 +541,7 @@ fun Route.assistedRecoveryRoutes(s: Services) {
             // Again inside the transaction: an upload that replaced the answer meanwhile refuses the older answer's value.
             // The refusal leaves this transaction with nothing written, so its audit row is written after it (below).
             if (!Assisted.commitMatches(presented, r.commitHash)) return@tx null
-            val out = commitRecovery(s, c, r.account, req.newAuthKey, req.newKdfSalt, req.newKdfParams, req.newWrappedUvk, kit, req.device, secretHash,
+            val out = commitRecovery(s, c, r.account, reset, req.newKdfSalt, req.newKdfParams, req.newWrappedUvk, req.device,
                 headerPlatform ?: req.device.platform, clientVersion, MailTemplates.HOW_ASSISTED)
             c.exec("DELETE FROM recovery_requests WHERE requestId=?", requestId)
             s.audit.on(c, "recovery_request_commit", r.account, out.deviceId, ip)

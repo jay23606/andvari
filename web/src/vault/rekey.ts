@@ -33,7 +33,9 @@ export type QuietReKey =
   | "not_due"
   | "rekeyed"
   /** The change was refused or got no answer: nothing a person sees changes; the next unlock checks again. */
-  | "failed";
+  | "failed"
+  /** An end stopped the entry first (a kit capture's [signal]): nothing more was fetched, derived or sent. */
+  | "stopped";
 
 export interface QuietReKeyInputs {
   readonly settings: SettingsSession;
@@ -43,12 +45,22 @@ export interface QuietReKeyInputs {
   readonly unlock: "full_password_online" | "offline_copy" | "read_only_copy";
   /** `GET /client-policy`, fetched now (never a value kept from earlier). */
   readonly policy: () => Promise<{ readonly kdfParams: KdfParams }>;
+  /**
+   * A kit capture's entry (spec 01 §2): aborted by any end before the hand-over. It is read only where stopping leaves
+   * the account whole: before the policy is fetched, and before anything is derived from the password. The change
+   * itself, once begun, runs to its end: its new wrap is kept pending before the request goes, and after the server's
+   * answer the session's wrap and the copy take it (or drop it); stopping between the two would leave them apart.
+   */
+  readonly signal?: AbortSignal;
 }
 
 export async function quietReKey(i: QuietReKeyInputs): Promise<QuietReKey> {
   if (i.unlock !== "full_password_online") return "not_counted";
   const own = i.settings.wrap.current;
   if (own === null) return "not_counted";
+  // Read anew at each point: an end may land while the policy is fetched.
+  const stopped = (): boolean => i.signal?.aborted === true;
+  if (stopped()) return "stopped";
   let policy: KdfParams;
   try {
     policy = (await i.policy()).kdfParams;
@@ -56,6 +68,7 @@ export async function quietReKey(i: QuietReKeyInputs): Promise<QuietReKey> {
     return "no_policy";
   }
   if (!shouldUpgrade(own.kdfParams, policy)) return "not_due";
+  if (stopped()) return "stopped";
   try {
     const r = await changePassword(i.settings, i.password, i.password, policy, { onlyIfUpgrade: true });
     if (r.kind === "done") return "rekeyed";

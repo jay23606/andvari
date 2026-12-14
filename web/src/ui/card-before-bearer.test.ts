@@ -6,6 +6,7 @@ import { vector } from "../crypto/trust/vectors";
 import { ALICE } from "../vault/fakesyncserver.testkit";
 import { markRestoreStop } from "../vault/restorestop";
 import { createWebContext, type WebContext } from "./opensession";
+import { signedLoginAs } from "../testing/signedaccount.testkit";
 import { webStorage } from "./restorestop.testkit";
 
 /**
@@ -91,7 +92,7 @@ describe("design §4.4: the card verifies before the first credential of a page 
     server.served = OTHER;
     await expect(ctx.wire.devices()).rejects.toBeInstanceOf(TrafficStoppedError);
     await expect(ctx.wire.prelogin("alice@example.org")).rejects.toBeInstanceOf(TrafficStoppedError);
-    await expect(ctx.wire.login("alice@example.org", "authKey", "x")).rejects.toBeInstanceOf(TrafficStoppedError);
+    await expect(signedLoginAs(ctx.wire, "alice@example.org", "x")).rejects.toBeInstanceOf(TrafficStoppedError);
     expect(server.credentialed).toEqual([]);
     expect(server.requests).toEqual([CARD]);
     expect(ctx.pins.state(ORIGIN).kind).toBe("forked");
@@ -107,7 +108,7 @@ describe("design §4.4: the card verifies before the first credential of a page 
       server.served = served === null ? null : [...served];
       const refused = await ctx.wire.devices().catch((e: unknown) => e);
       expect(refused, "answered as no answer: a change waits as it does offline").toBeInstanceOf(TypeError);
-      await expect(ctx.wire.login("alice@example.org", "authKey", "x")).rejects.toBeInstanceOf(TypeError);
+      await expect(signedLoginAs(ctx.wire, "alice@example.org", "x")).rejects.toBeInstanceOf(TypeError);
       await expect(ctx.client.logout()).rejects.toBeInstanceOf(TypeError);
       expect(server.credentialed).toEqual([]);
       expect(server.requests.every((r) => r === CARD)).toBe(true);

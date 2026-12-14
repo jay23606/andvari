@@ -11,6 +11,7 @@ import { duplicateClusters } from "../ui/duplicates";
 import { Account } from "./account";
 import { NOTES_KEPT_FOR_SEARCH, closeItemDoc, isClosedDoc } from "./itemclosed";
 import { type ItemWire, VaultStore, type VaultItem } from "./store";
+import { signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * The store keeps every item closed: after an unlock and a full read of the list, no hidden field of any item is held
@@ -163,7 +164,7 @@ class FakeApi {
 
 async function unlocked(): Promise<{ store: VaultStore; account: Account; ids: Record<string, string> }> {
   const recovery = boxKeypairFromSeed(randomBytes(32));
-  const { account } = await Account.enroll({
+  const { account } = await signedEnroll({
     inviteToken: "clsd-t1",
     email: "closed@example.com",
     displayName: "closed",

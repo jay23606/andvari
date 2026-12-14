@@ -92,9 +92,9 @@ class CsvImportTest {
         assertEquals("Imported login", CsvImport.nameFallback("   "))
     }
 
-    @Test fun skipEmpty_whenUserAndPassBothEmpty() {
-        val p = plan("name,url,username,password,note\nkeep,https://a,u,p,\njunk,https://b,,,\n")
-        assertEquals(1, p.items.size); assertEquals(1, p.report.skippedEmpty)
+    @Test fun skipEmpty_onlyWhenEveryCarriedFieldIsBlank() {
+        val p = plan("name,url,username,password,note\nkeep,https://a,u,p,\njunk,https://b,,,\n,,,,\n")
+        assertEquals(2, p.items.size); assertEquals(1, p.report.skippedEmpty)
     }
 
     @Test fun dedupe_collapseExact_renameDistinctPasswords() {

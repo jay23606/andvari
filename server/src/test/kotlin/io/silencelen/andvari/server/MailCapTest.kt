@@ -31,9 +31,9 @@ class MailCapTest {
         val privates = Flow.sink(s).count { it.first == "recovery_request_private" }
         assertEquals(5, privates)
         // The security notices still go out.
-        assertEquals(200, c.call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody()).status.value)
-        val pw = """{"currentAuthKey":"${me.authKey}","newAuthKey":"${b32()}","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA"}"""
-        assertEquals(200, c.call(HttpMethod.Put, "/api/v1/account/password", pw, me.token).status.value)
+        assertEquals(200, c.signIn(me.loginBody()).status.value)
+        val pw = ProofKit.withPubs("""{"currentAuthKey":"${me.authKey}","newAuthKey":"${b32()}","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA"}""")
+        assertEquals(200, c.proved(HttpMethod.Put, "/api/v1/account/password", pw, me.token).status.value)
         val after = Flow.sink(s).map { it.first }
         assertTrue(after.containsAll(listOf("new_device", "password_changed")), after.toString())
     }
@@ -69,14 +69,14 @@ class MailCapTest {
         // Twenty security notices fill the day (queued directly: twenty password logins are slow on a busy host)...
         repeat(20) { s.db.tx { db -> notify(s, db, me.userId, "password_changed") } }
         // ...so a real login's new_device notice is dropped and audited, and the unsolicited cap is untouched.
-        assertEquals(200, c.call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody(secret = b32())).status.value)
+        assertEquals(200, c.signIn(me.loginBody(secret = b32())).status.value)
         assertEquals(0, Flow.sink(s).count { it.first == "new_device" })
         assertEquals(1L, s.db.read { it.count("SELECT COUNT(*) FROM audit WHERE type='email_dropped' AND meta='template=new_device'") })
         assertEquals(202, c.call(HttpMethod.Post, "/api/v1/recovery/requests", create(me.email)).status.value)
         assertEquals(1, Flow.sink(s).count { it.first == "recovery_request_private" })
         // The next day the budget is back.
         clock.advance(Clock.DAY_MS)
-        assertEquals(200, c.call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody(secret = b32())).status.value)
+        assertEquals(200, c.signIn(me.loginBody(secret = b32())).status.value)
         assertEquals(1, Flow.sink(s).count { it.first == "new_device" })
     }
 }

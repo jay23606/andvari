@@ -57,7 +57,7 @@ object DemoVault {
         val c = requireNotNull(api.fakeContent) { "the vault did not open" }
         // The vault content keeps a clock of its own (health's ages and one-time codes read it): the demo's instant too.
         c.nowMs = now
-        c.addSharedVault(home.vaultId, HOME, VaultAccess.ROLE_OWNER, VaultStanding.VERIFIED)
+        c.addSharedVault(home.vaultId, HOME, VaultAccess.ROLE_OWNER, VaultStanding.VERIFIED, FakeVaultContent.Owner.Me)
         val personal = FakeVaultContent.PERSONAL_VAULT_ID
 
         fun login(vault: String, name: String, user: String, password: String, uri: String, changedDaysAgo: Int, checkedDaysAgo: Int?, totp: String? = null, favorite: Boolean = false, passkey: PasskeyRecord? = null) {

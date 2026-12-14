@@ -278,6 +278,21 @@ function tokensIn(raw: string | null): Tokens | null {
 }
 
 /**
+ * True when the record was written again and now names an account that is not the account live in this tab: another
+ * account wrote it elsewhere. It counts whatever the record named before, the same account included (that account signed
+ * in again in another document, on a new device or with a new pair), and with or without a pair: without the offline copy
+ * (the default) the other document keeps its pair in its own sessionStorage and the record it writes carries none. A kit
+ * capture's entry here would write its own session record over that one, so App ends the capture first. A record of this
+ * tab's own account written again is not counted here. A record written there that this build refuses to read ([after]
+ * null while the record is there) names an account this tab cannot tell: it counts as another account.
+ */
+export function anotherSignedInElsewhere(e: { key: string | null; oldValue: string | null; newValue?: string | null }, activeUserId: string | null, after: Session | null): boolean {
+  if (e.key !== SESSION_STORAGE_KEY) return false;
+  if (after === null) return e.newValue != null;
+  return after.userId !== activeUserId;
+}
+
+/**
  * The listener's decision. [after] is the session as this tab reads it now (loadSession()), [have]
  * the pair this tab's client holds, [activeUserId] the account live in this tab.
  *  - removal: drop this tab's pair; without the offline copy that pair is this tab's OWN device

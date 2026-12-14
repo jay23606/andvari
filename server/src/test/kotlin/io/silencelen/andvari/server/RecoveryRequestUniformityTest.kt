@@ -45,7 +45,7 @@ class RecoveryRequestUniformityTest {
     private suspend fun open(f: Fix, email: String): Opened {
         val poll = TestKit.crypto.randomBytes(32)
         val body = """{"email":"$email","rPub":"${b32()}","pollHash":"${sha256Hex(poll)}","platform":"android"}"""
-        val r = f.c.call(post, "/api/v1/recovery/requests", body)
+        val r = f.c.proved(post, "/api/v1/recovery/requests", body)
         val text = r.bodyAsText()
         assertEquals(202, r.status.value, text)
         return Opened(WireJson.json.decodeFromString(RecoveryRequestCreated.serializer(), text).requestId, Bytes.toB64(poll))
@@ -96,14 +96,14 @@ class RecoveryRequestUniformityTest {
 
     @Test
     fun aPasswordChange_doesNotChangeAnUnverifiedRequestsPoll() = ownerActs { f ->
-        val pw = """{"currentAuthKey":"${f.real.authKey}","newAuthKey":"${b32()}","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA"}"""
-        assertEquals(200, f.c.call(HttpMethod.Put, "/api/v1/account/password", pw, f.real.token).status.value)
+        val pw = ProofKit.withPubs("""{"currentAuthKey":"${f.real.authKey}","newAuthKey":"${b32()}","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA"}""")
+        assertEquals(200, f.c.proved(HttpMethod.Put, "/api/v1/account/password", pw, f.real.token).status.value)
     }
 
     @Test
     fun switchingTheRecoverySettingToPrivate_doesNotChangeAnUnverifiedRequestsPoll() = ownerActs { f ->
         val body = """{"posture":"private","currentAuthKey":"${f.real.authKey}","accountState":{"sealedState":"AAAA","baseSeq":0}}"""
-        val r = f.c.call(HttpMethod.Put, "/api/v1/account/recovery", body, f.real.token)
+        val r = f.c.proved(HttpMethod.Put, "/api/v1/account/recovery", body, f.real.token)
         assertEquals(200, r.status.value, r.bodyAsText())
     }
 
@@ -111,16 +111,16 @@ class RecoveryRequestUniformityTest {
     fun aKitRecovery_doesNotChangeAnUnverifiedRequestsPoll() = ownerActs { f ->
         val v = WireJson.json.decodeFromString(
             RecoveryVerifyResponse.serializer(),
-            f.c.call(post, "/api/v1/recovery/self/verify", """{"email":"${f.real.email}","recoveryAuthKey":"${f.real.recoveryAuthKey}"}""").bodyAsText(),
+            f.c.kitProved(post, "/api/v1/recovery/self/verify", """{"email":"${f.real.email}","recoveryAuthKey":"${f.real.recoveryAuthKey}"}""").bodyAsText(),
         )
-        val tail = """"newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA","newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"ios","name":"x","deviceSecret":"${b32()}"}"""
-        val kc = f.c.call(post, "/api/v1/recovery/self/commit", """{"recoveryTicket":"${v.recoveryTicket}","newAuthKey":"${b32()}",$tail}""")
+        val tail = ProofKit.withPubs(""""newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA","newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"ios","name":"x","deviceSecret":"${b32()}"}""")
+        val kc = f.c.kitProved(post, "/api/v1/recovery/self/commit", ProofKit.withPubs("""{"recoveryTicket":"${v.recoveryTicket}","newAuthKey":"${b32()}",$tail}"""))
         assertEquals(200, kc.status.value, kc.bodyAsText())
     }
 
     @Test
     fun deletingTheAccount_doesNotChangeAnUnverifiedRequestsPoll_whichBecomesADecoy() = ownerActs(toldAtCode = false) { f ->
-        val r = f.c.call(post, "/api/v1/account/delete", """{"confirmEmail":"${f.real.email}","currentAuthKey":"${f.real.authKey}","leaves":[]}""", f.real.token)
+        val r = f.c.proved(post, "/api/v1/account/delete", """{"confirmEmail":"${f.real.email}","currentAuthKey":"${f.real.authKey}","leaves":[]}""", f.real.token)
         assertEquals(200, r.status.value, r.bodyAsText())
         // The row no longer names the account.
         assertEquals(0L, f.s.db.read { it.count("SELECT COUNT(*) FROM recovery_requests WHERE userId=?", f.real.userId) })

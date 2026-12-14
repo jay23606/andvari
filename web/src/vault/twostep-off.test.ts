@@ -2,6 +2,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ApiClient, ApiError, retryAfterSeconds } from "../api/client";
 import { readFileSync } from "node:fs";
 import { DeviceIdentity, memoryStorage } from "../api/devicesecret";
+import { FakeProofs, signPubFor } from "../api/fakeproofs.testkit";
 import { WireApi } from "../api/wireclient";
 import { initSodium } from "../crypto/sodium";
 import { fromB64Canonical } from "../crypto/trust/grammar";
@@ -47,7 +48,8 @@ class TotpServer {
   sessionLive = true;
   /** Answer every request with this status instead (a 5xx, or 0 for no answer at all). */
   down: number | null = null;
-  authKey = "";
+  /** The server's side of the proofs; set by the setup once the account's key is known. */
+  proofs: FakeProofs | null = null;
   minute: number[] = [];
   proofFails = 0;
   proofLockUntil = 0;
@@ -64,25 +66,27 @@ class TotpServer {
   handle(url: string, init: RequestInit): Response {
     const path = new URL(url).pathname;
     const body = typeof init.body === "string" ? (JSON.parse(init.body) as unknown) : null;
-    this.seen.push({ path, body });
+    // The row-94 nonces are counted by the proofs' own list (`issued`); `seen` keeps the routes' calls.
+    if (path !== "/api/v1/account/challenge") this.seen.push({ path, body });
     if (this.down === 0) throw new TypeError("Failed to fetch");
     if (this.down !== null) return reply(this.down, "<html>bad gateway</html>");
     if (path === "/api/v1/auth/refresh") return reply(401, { error: "invalid_refresh", message: "no" });
-    if (path === "/api/v1/account/totp/setup") return this.setup(body);
+    if (path === "/api/v1/account/challenge") return this.proofs!.challenge(init);
+    if (path === "/api/v1/account/totp/setup") return this.setup(body, init);
     if (path !== "/api/v1/account/totp/disable") return reply(404, { error: "not_found", message: "no" });
     if (!this.sessionLive) return reply(401, { error: "unauthorized", message: "no" });
     const window = Math.floor(this.now / 60_000) * 60_000;
     this.minute = this.minute.filter((t) => t >= window);
     if (this.minute.length >= 5) return reply(429, { error: "rate_limited", message: "slow down" }, { "Retry-After": String(Math.ceil((window + 60_000 - this.now) / 1000)) });
     this.minute.push(this.now);
-    const b = body as { code?: unknown; currentAuthKey?: unknown } | null;
+    const b = body as { code?: unknown } | null;
     if (b === null || typeof b.code !== "string") return reply(400, { error: "bad_request", message: "no" });
     if (!this.enrolled) return reply(400, { error: "totp_not_enrolled", message: "no" });
-    if (typeof b.currentAuthKey !== "string") return reply(403, { error: "reauth_required", message: "no" });
     if (this.now < this.proofLockUntil) return reply(429, { error: "rate_limited", message: "slow down" }, { "Retry-After": "60" });
-    if (b.currentAuthKey !== this.authKey) {
-      this.proofLockUntil = TotpServer.lock(++this.proofFails, this.now);
-      return reply(403, { error: "reauth_failed", message: "no" });
+    const v = this.proofs!.check("POST", path, init);
+    if (!v.ok) {
+      if (v.error === "reauth_failed") this.proofLockUntil = TotpServer.lock(++this.proofFails, this.now);
+      return reply(v.status, { error: v.error, message: "no" });
     }
     this.proofFails = 0;
     if (this.now < this.codeLockUntil) return reply(429, { error: "rate_limited", message: "slow down" }, { "Retry-After": "60" });
@@ -105,18 +109,18 @@ class TotpServer {
    * asked at every setup (no exemption for a fresh session). The session, its own per-minute bucket (5), the proof
    * (missing, its back-off, wrong), then a new pending secret.
    */
-  private setup(body: unknown): Response {
+  private setup(body: unknown, init: RequestInit): Response {
     if (!this.sessionLive) return reply(401, { error: "unauthorized", message: "no" });
     const window = Math.floor(this.now / 60_000) * 60_000;
     this.setupMinute = this.setupMinute.filter((t) => t >= window);
     if (this.setupMinute.length >= 5) return reply(429, { error: "rate_limited", message: "slow down" }, { "Retry-After": String(Math.ceil((window + 60_000 - this.now) / 1000)) });
     this.setupMinute.push(this.now);
-    const b = body as { currentAuthKey?: unknown } | null;
-    if (b === null || typeof b.currentAuthKey !== "string") return reply(403, { error: "reauth_required", message: "no" });
+    if (body === null || typeof body !== "object") return reply(400, { error: "bad_request", message: "no" });
     if (this.now < this.proofLockUntil) return reply(429, { error: "rate_limited", message: "slow down" }, { "Retry-After": "60" });
-    if (b.currentAuthKey !== this.authKey) {
-      this.proofLockUntil = TotpServer.lock(++this.proofFails, this.now);
-      return reply(403, { error: "reauth_failed", message: "no" });
+    const v = this.proofs!.check("POST", "/api/v1/account/totp/setup", init);
+    if (!v.ok) {
+      if (v.error === "reauth_failed") this.proofLockUntil = TotpServer.lock(++this.proofFails, this.now);
+      return reply(v.status, { error: v.error, message: "no" });
     }
     this.proofFails = 0;
     this.pendingSecret = "JBSWY3DPEHPK3PXP";
@@ -140,7 +144,7 @@ async function setup(): Promise<{ server: TotpServer; s: SettingsSession }> {
   const o = await openAccount(reg.userId, reg.uvk.slice(), keys, pin.instanceId, null);
   if (o.kind !== "opened") throw new Error(o.reason);
   const server = new TotpServer();
-  server.authKey = r.authKey;
+  server.proofs = new FakeProofs(ORIGIN, reg.userId, await signPubFor(PASSWORD, r.kdfSalt, r.kdfParams));
   vi.stubGlobal("fetch", vi.fn(async (url: string | URL, init?: RequestInit) => server.handle(String(url), init ?? {})));
   const wire = new WireApi(new ApiClient("http://server.test", { accessToken: "acc", refreshToken: "ref" }), new DeviceIdentity(memoryStorage()));
   const s: SettingsSession = { wire, pins, origin: ORIGIN, account: EMAIL, opened: o.account, wrap: new SessionWrap({ kdfSalt: r.kdfSalt, kdfParams: r.kdfParams, wrappedUvk: r.wrappedUvk }) };
@@ -161,6 +165,7 @@ describe("turning two-step sign-in off asks for the master password", () => {
     const r = await turnOffTwoStep(s, RIGHT, "not the password");
     expect(r).toEqual({ kind: "wrong_password" });
     expect(server.seen).toEqual([]);
+    expect(server.proofs!.issued).toEqual([]);
     expect(text(r)).toBe(TOTP_WRONG_PASSWORD);
     expect(server.enrolled).toBe(true);
   }, 120_000);
@@ -171,7 +176,9 @@ describe("turning two-step sign-in off asks for the master password", () => {
     expect(wrong).toEqual({ kind: "wrong_code" });
     expect(text(wrong)).toBe(TOTP_WRONG_CODE);
     // The old code sent `{code}` alone, which the server now answers `403 reauth_required` whatever the code.
-    expect(server.seen).toEqual([{ path: "/api/v1/account/totp/disable", body: { code: "111111", currentAuthKey: server.authKey } }]);
+    expect(server.seen).toEqual([{ path: "/api/v1/account/totp/disable", body: { code: "111111" } }]);
+    expect(server.proofs!.issued).toEqual(["reauth|POST|/api/v1/account/totp/disable"]);
+    expect(server.proofs!.accepted).toEqual(["reauth|POST|/api/v1/account/totp/disable"]);
     const done = await turnOffTwoStep(s, RIGHT, PASSWORD);
     expect(done).toEqual({ kind: "done" });
     expect(server.enrolled).toBe(false);
@@ -183,7 +190,7 @@ describe("turning two-step sign-in off asks for the master password", () => {
 
   it("a proof the server still refuses (its wrap changed elsewhere) is the server's refusal of a proof made here: never a wrong password, nor a wrong code", async () => {
     const { server, s } = await setup();
-    server.authKey = "another-key";
+    server.proofs!.pub = await signPubFor("another password", s.wrap.current!.kdfSalt, KDF);
     const r = await turnOffTwoStep(s, RIGHT, PASSWORD);
     expect(r).toEqual({ kind: "refused", code: PROOF_REFUSED });
     expect(text(r)).toBe(SERVER_REFUSED_PROOF);
@@ -291,6 +298,7 @@ describe("setting two-step sign-in up sends the password proof (server rule of 2
     expect(r).toEqual({ kind: "wrong_password" });
     expect(setupText(r)).toBe(TOTP_WRONG_PASSWORD);
     expect(server.seen).toEqual([]);
+    expect(server.proofs!.issued).toEqual([]);
     expect(server.pendingSecret).toBeNull();
   }, 120_000);
 
@@ -301,12 +309,13 @@ describe("setting two-step sign-in up sends the password proof (server rule of 2
     expect(r.kind === "setup" && r.setup.secretBase32).toBe("JBSWY3DPEHPK3PXP");
     expect(r.kind === "setup" && r.setup.otpauthUri).toContain("secret=JBSWY3DPEHPK3PXP");
     // The old card's bare setup is what the server now answers `403 reauth_required`.
-    expect(server.seen).toEqual([{ path: "/api/v1/account/totp/setup", body: { currentAuthKey: server.authKey } }]);
+    expect(server.seen).toEqual([{ path: "/api/v1/account/totp/setup", body: {} }]);
+    expect(server.proofs!.accepted).toEqual(["reauth|POST|/api/v1/account/totp/setup"]);
   }, 120_000);
 
   it("a proof the server refuses is the server's refusal of a proof made here; its back-off is a wait with the server's time; neither is a wrong password", async () => {
     const { server, s } = await fresh();
-    server.authKey = "another-key";
+    server.proofs!.pub = await signPubFor("another password", s.wrap.current!.kdfSalt, KDF);
     const r = await setUpTwoStep(s, PASSWORD);
     expect(r).toEqual({ kind: "refused", code: PROOF_REFUSED });
     expect(setupText(r as Exclude<TwoStepSetup, { kind: "setup" }>)).toBe(SERVER_REFUSED_PROOF);

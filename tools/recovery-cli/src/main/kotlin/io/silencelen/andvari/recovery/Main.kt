@@ -663,7 +663,7 @@ private fun rotate(args: List<String>) {
     println("Rotation for instance ${fields.instanceId}")
     println("  from ${Fingerprint.groupedShort(fields.fromFp).replace("\n", " ")}")
     println("  to   ${Fingerprint.groupedShort(fields.toFp).replace("\n", " ")}")
-    println("Store it with PUT /api/v1/instance/rotation {statement, currentAuthKey}, THEN sign the card with recoveryFp = ${fields.toFp}:")
+    println("Save this whole output to a file and run `andvari-cli card rotation --file <that file>` as the operator: it stores the statement below, then signs the card with recoveryFp = ${fields.toFp}:")
     println()
     println(Bytes.toB64(frame))
 }

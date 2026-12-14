@@ -113,6 +113,9 @@ class MoveGuideSentencesTest {
         assertTrue(proxy.requests(WireRoute.PUSH, "new", mark).isNotEmpty(), "the save went to the new address")
         assertTrue(proxy.requests(tag = "old", since = mark).isEmpty(), "and nothing to the old one")
 
+        // The guide's next step after the signed move: the server's canonical origin is set to the new address and the
+        // server restarts, so a sign-in signed over the new address is checked against it.
+        server.restart(mapOf("ANDVARI_CANONICAL_ORIGIN" to to))
         val bh = directDevice("alice2")
         val gate = assertIs<FirstPin.NeedsTrustGate>(bh.trust.beginTrustGate(to, TrustGateWording.TYPED_ADDRESS), "the new address passes the Trust Gate")
         assertIs<FirstPin.Pinned>(bh.trust.confirmTrustGate(gate.confirm))

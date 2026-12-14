@@ -39,7 +39,7 @@ export type ImportFormat = "chrome" | "firefox" | "bitwarden" | "1password" | "l
 /** Kotlin enum RowKind LOGIN/NOTE — the vectors encode these lowercase strings. */
 export type RowKind = "login" | "note";
 
-/** too_large | too_many_rows | unrecognized_header — thrown by parseCsvImport. */
+/** too_large | not_utf8 | too_many_rows | unrecognized_header — thrown by parseCsvImport. */
 export class ImportError extends Error {
   readonly code: string;
   constructor(code: string) {
@@ -69,7 +69,27 @@ export interface ParsedRow {
   /** The totp cell was rejected → kept as text in [notes]; the report enumerates the
    *  row (by its FINAL planned name) under totpUnsupported. */
   totpUnsupported: boolean;
+  /** The row's first physical line in the file. */
+  line: number;
+  /** Every field the import carries for this row's format and kind is blank after the pinned trim (§9.4). */
+  blank: boolean;
 }
+
+/**
+ * A data row of the file the import does not bring in as an item of its own (spec 06 §4.9): `line` is the 1-based
+ * physical line of the row's first character, `reason` one of SKIP_REASONS. Every data row is either an item of the
+ * plan or one of these (core twin: CsvImport.SkippedRow).
+ */
+export interface SkippedRow {
+  line: number;
+  reason: string;
+}
+
+/**
+ * empty: every field the import carries is blank (§9.4); archived: archived in the export; unknown_type: of a kind the
+ * import does not read; unreadable: a row error; already_in_vault: vault rule 1; duplicate_in_file: the same row again.
+ */
+export const SKIP_REASONS = ["empty", "archived", "unknown_type", "unreadable", "already_in_vault", "duplicate_in_file"];
 
 /** wrong_field_count | bad_quote, at the 1-based physical line of the row's first char. */
 export interface RowError {
@@ -87,6 +107,8 @@ export interface Parsed {
   archivedSkipped: string[];
   /** Bitwarden non-login/note rows, by name — skipped at parse + enumerated. */
   unknownTypeSkipped: string[];
+  /** The rows left out while reading (archived, unknown_type), by line; row errors stay in `errors`. */
+  skipped: SkippedRow[];
 }
 
 /**
@@ -124,6 +146,8 @@ export interface ImportReport {
   /** Imported note items, by (final) name — a LIST, not a count (A9). */
   noteItems: string[];
   errors: RowError[];
+  /** Every data row not imported as an item of its own, by line and reason, in line order (§4.9). */
+  skipped: SkippedRow[];
 }
 
 /** itemId minted ONCE at plan time so a retried import replays idempotently (spec 06 §4). */
@@ -147,9 +171,23 @@ function decodeCsvText(bytes: Uint8Array): string {
   return text;
 }
 
+/** Strict UTF-8 after one optional BOM (spec 06 §4.2): a file saved in another encoding is refused whole with
+ *  not_utf8, before header detection, so nothing is imported with its characters changed. The fatal decoder refuses
+ *  bad bytes, overlong forms, encoded surrogates and a sequence cut short at the end (core twin: isValidUtf8). */
+function decodeCsvTextStrict(bytes: Uint8Array): string {
+  let text: string;
+  try {
+    text = new TextDecoder("utf-8", { ignoreBOM: true, fatal: true }).decode(bytes);
+  } catch {
+    throw new ImportError("not_utf8");
+  }
+  if (text.length > 0 && text.charCodeAt(0) === 0xfeff) text = text.slice(1);
+  return text;
+}
+
 export function parseCsvImport(bytes: Uint8Array): Parsed {
   if (bytes.length > MAX_BYTES) throw new ImportError("too_large");
-  const text = decodeCsvText(bytes);
+  const text = decodeCsvTextStrict(bytes);
 
   const records = parseRecords(text);
   if (records.length === 0) throw new ImportError("unrecognized_header");
@@ -198,7 +236,7 @@ const ONE_PASSWORD_REQUIRED = ["title", "url", "username", "password", "otpauth"
 
 /** Per-record guard shared by every format loop: bad quoting and field-count mismatches
  *  keep the existing RowError taxonomy; good rows reach [body]. */
-function eachRow(dataRecords: RawRecord[], headerSize: number, errors: RowError[], body: (f: string[]) => void): void {
+function eachRow(dataRecords: RawRecord[], headerSize: number, errors: RowError[], body: (f: string[], line: number) => void): void {
   for (const rec of dataRecords) {
     if (rec.badQuote) {
       errors.push({ line: rec.line, code: "bad_quote" });
@@ -208,8 +246,24 @@ function eachRow(dataRecords: RawRecord[], headerSize: number, errors: RowError[
       errors.push({ line: rec.line, code: "wrong_field_count" });
       continue;
     }
-    body(rec.fields);
+    body(rec.fields, rec.line);
   }
+}
+
+/** True when every cell at `cols` (a missing column, -1, counts as blank) is blank after the pinned trim. */
+function allBlank(f: string[], ...cols: number[]): boolean {
+  return cols.every((c) => c < 0 || csvTrim(getOr(f, c)).length === 0);
+}
+
+/**
+ * Chrome and Firefox write an Android app's login as `android://<hash>@<package>/`; in every adapter that carries
+ * addresses it is stored as `androidapp://<package>`.
+ */
+const ANDROID_APP_ADDRESS = /^android:\/\/[A-Za-z0-9_=+-]*@([A-Za-z0-9_.]+)\/?$/;
+
+function appAddress(url: string): string {
+  const m = ANDROID_APP_ADDRESS.exec(csvTrim(url));
+  return m ? `androidapp://${m[1]}` : url;
 }
 
 /** Chrome/Edge + Firefox — the original (vector-frozen) mapping, unchanged. */
@@ -226,8 +280,10 @@ function parseBrowser(format: "chrome" | "firefox", header: string[], dataRecord
 
   const rows: ParsedRow[] = [];
   const errors: RowError[] = [];
-  eachRow(dataRecords, header.length, errors, (f) => {
-    const url = getOr(f, iUrl);
+  eachRow(dataRecords, header.length, errors, (f, line) => {
+    const rawUrl = getOr(f, iUrl);
+    const url = appAddress(rawUrl);
+    const blank = format === "chrome" ? allBlank(f, iName, iUrl, iUser, iPass, iNote, iTotp) : allBlank(f, iUrl, iUser, iPass, iRealm, iNote, iTotp);
     const username = getOr(f, iUser);
     const password = getOr(f, iPass);
     let notes = iNote >= 0 ? getOr(f, iNote) : "";
@@ -251,9 +307,11 @@ function parseBrowser(format: "chrome" | "firefox", header: string[], dataRecord
       timePasswordChangedMs: pwChanged,
       totp,
       totpUnsupported: false,
+      line,
+      blank,
     });
   });
-  return { format, rows, errors, totpColumn: iTotp >= 0, archivedSkipped: [], unknownTypeSkipped: [] };
+  return { format, rows, errors, totpColumn: iTotp >= 0, archivedSkipped: [], unknownTypeSkipped: [], skipped: [] };
 }
 
 /** Bitwarden personal/org CSV (spec 06 §6): type=login|note rows; `fields` append (A2),
@@ -273,7 +331,8 @@ function parseBitwarden(header: string[], dataRecords: RawRecord[]): Parsed {
   const rows: ParsedRow[] = [];
   const errors: RowError[] = [];
   const unknownTypeSkipped: string[] = [];
-  eachRow(dataRecords, header.length, errors, (f) => {
+  const skipped: SkippedRow[] = [];
+  eachRow(dataRecords, header.length, errors, (f, line) => {
     const name = getOr(f, iName);
     const favorite = truthy(getOr(f, iFav));
     const notesCell = getOr(f, iNotes);
@@ -292,9 +351,11 @@ function parseBitwarden(header: string[], dataRecords: RawRecord[]): Parsed {
         timePasswordChangedMs: null,
         totp: null,
         totpUnsupported: false,
+        line,
+        blank: allBlank(f, iName, iNotes, iFields),
       });
     } else if (type === "login") {
-      const uris = splitUris(getOr(f, iUri));
+      const uris = splitUris(getOr(f, iUri)).map(appAddress);
       const url = uris[0] ?? "";
       const t = adaptTotp(getOr(f, iTotp));
       rows.push({
@@ -309,12 +370,15 @@ function parseBitwarden(header: string[], dataRecords: RawRecord[]): Parsed {
         timePasswordChangedMs: null,
         totp: t.totp,
         totpUnsupported: t.unsupported,
+        line,
+        blank: allBlank(f, iName, iNotes, iFields, iUri, iUser, iPass, iTotp),
       });
     } else {
       unknownTypeSkipped.push(name); // cards/identities/…: skipped + enumerated
+      skipped.push({ line, reason: "unknown_type" });
     }
   });
-  return { format: "bitwarden", rows, errors, totpColumn: iTotp >= 0, archivedSkipped: [], unknownTypeSkipped };
+  return { format: "bitwarden", rows, errors, totpColumn: iTotp >= 0, archivedSkipped: [], unknownTypeSkipped, skipped };
 }
 
 /** LastPass CSV (spec 06 §7): url=="http://sn" rows are secure notes (extra = the body,
@@ -331,8 +395,8 @@ function parseLastPass(header: string[], dataRecords: RawRecord[]): Parsed {
 
   const rows: ParsedRow[] = [];
   const errors: RowError[] = [];
-  eachRow(dataRecords, header.length, errors, (f) => {
-    const url = getOr(f, iUrl);
+  eachRow(dataRecords, header.length, errors, (f, line) => {
+    const url = appAddress(getOr(f, iUrl));
     const name = getOr(f, iName);
     const extra = getOr(f, iExtra);
     const favorite = truthy(getOr(f, iFav));
@@ -349,6 +413,8 @@ function parseLastPass(header: string[], dataRecords: RawRecord[]): Parsed {
         timePasswordChangedMs: null,
         totp: null,
         totpUnsupported: false,
+        line,
+        blank: allBlank(f, iName, iExtra),
       });
     } else {
       const t = adaptTotp(getOr(f, iTotp));
@@ -364,10 +430,12 @@ function parseLastPass(header: string[], dataRecords: RawRecord[]): Parsed {
         timePasswordChangedMs: null,
         totp: t.totp,
         totpUnsupported: t.unsupported,
+        line,
+        blank: allBlank(f, iUrl, iUser, iPass, iTotp, iExtra, iName),
       });
     }
   });
-  return { format: "lastpass", rows, errors, totpColumn: iTotp >= 0, archivedSkipped: [], unknownTypeSkipped: [] };
+  return { format: "lastpass", rows, errors, totpColumn: iTotp >= 0, archivedSkipped: [], unknownTypeSkipped: [], skipped: [] };
 }
 
 /** 1Password-8 CSV (spec 06 §8) — also matches Apple/Safari exports (pinned free win).
@@ -386,12 +454,14 @@ function parseOnePassword(header: string[], dataRecords: RawRecord[]): Parsed {
   const rows: ParsedRow[] = [];
   const errors: RowError[] = [];
   const archivedSkipped: string[] = [];
-  eachRow(dataRecords, header.length, errors, (f) => {
-    const url = getOr(f, iUrl);
+  const skipped: SkippedRow[] = [];
+  eachRow(dataRecords, header.length, errors, (f, line) => {
+    const url = appAddress(getOr(f, iUrl));
     const rawName = getOr(f, iTitle);
     const name = rawName.length > 0 ? rawName : nameFallback(url);
     if (truthy(getOr(f, iArch))) {
       archivedSkipped.push(name);
+      skipped.push({ line, reason: "archived" });
       return;
     }
     const t = adaptTotp(getOr(f, iOtp));
@@ -407,9 +477,11 @@ function parseOnePassword(header: string[], dataRecords: RawRecord[]): Parsed {
       timePasswordChangedMs: null,
       totp: t.totp,
       totpUnsupported: t.unsupported,
+      line,
+      blank: allBlank(f, iTitle, iUrl, iUser, iPass, iOtp, iNotes),
     });
   });
-  return { format: "1password", rows, errors, totpColumn: iOtp >= 0, archivedSkipped, unknownTypeSkipped: [] };
+  return { format: "1password", rows, errors, totpColumn: iOtp >= 0, archivedSkipped, unknownTypeSkipped: [], skipped };
 }
 
 // ---- adapter helpers (spec 06 §9) ----
@@ -591,6 +663,7 @@ export function planImport(parsed: Parsed, existing: ImportProjections, newId: (
   const totpDiffers: string[] = [];
   const totpUnsupported: string[] = [];
   const noteItems: string[] = [];
+  const skipped: SkippedRow[] = [...parsed.skipped, ...parsed.errors.map((e) => ({ line: e.line, reason: "unreadable" }))];
   const loginExactSeen = new Set<string>(); // uris,user,pass,totp,name,notes — a row differing ONLY
   //                                           by its TOTP seed, name or notes is not dropped as an exact dup
   const loginContentSeen = new Set<string>(); // uris,user,pass,totp — an earlier row with the same login
@@ -619,18 +692,21 @@ export function planImport(parsed: Parsed, existing: ImportProjections, newId: (
 
   for (const row of parsed.rows) {
     if (row.kind === "note") {
-      // A1 kind-scoped emptiness: a note is empty only when name AND notes both are.
-      if (row.name.length === 0 && row.notes.length === 0) {
+      // A1 kind-scoped emptiness: a note is empty only when its carried fields (name, body) all are (§9.4).
+      if (row.blank) {
         skippedEmpty++;
+        skipped.push({ line: row.line, reason: "empty" });
         continue;
       }
       const key = `${row.name}\u0000${row.notes}`;
       if (noteExact.has(key)) {
         alreadyInVault.push(row.name); // vault rule 1 (notes)
+        skipped.push({ line: row.line, reason: "already_in_vault" });
         continue;
       }
       if (noteExactSeen.has(key)) {
         collapsed++;
+        skipped.push({ line: row.line, reason: "duplicate_in_file" });
         continue;
       }
       noteExactSeen.add(key);
@@ -658,8 +734,11 @@ export function planImport(parsed: Parsed, existing: ImportProjections, newId: (
     }
 
     // ---- kind = login ----
-    if (row.username.length === 0 && row.password.length === 0) {
+    // Skipped only when every carried field is blank (§9.4): a row holding a two-step key, notes, custom fields, an
+    // address or only a name is kept, whatever the format.
+    if (row.blank) {
       skippedEmpty++;
+      skipped.push({ line: row.line, reason: "empty" });
       continue;
     }
     const rowClass = uriClass(row.url) ?? NO_URI;
@@ -678,6 +757,7 @@ export function planImport(parsed: Parsed, existing: ImportProjections, newId: (
     // and notes included.
     if (matches(fullSet)) {
       alreadyInVault.push(row.name);
+      skipped.push({ line: row.line, reason: "already_in_vault" });
       continue;
     }
     // The same login as a vault item, but another name or other notes.
@@ -695,6 +775,7 @@ export function planImport(parsed: Parsed, existing: ImportProjections, newId: (
     const exactKey = `${contentKey}\u0000${row.name}\u0000${row.notes}`;
     if (loginExactSeen.has(exactKey)) {
       collapsed++;
+      skipped.push({ line: row.line, reason: "duplicate_in_file" });
       continue;
     }
     loginExactSeen.add(exactKey);
@@ -749,6 +830,7 @@ export function planImport(parsed: Parsed, existing: ImportProjections, newId: (
       totpUnsupported,
       noteItems,
       errors: parsed.errors,
+      skipped: skipped.sort((a, b) => a.line - b.line),
     },
   };
 }

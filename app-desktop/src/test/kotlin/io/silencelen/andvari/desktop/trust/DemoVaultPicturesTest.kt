@@ -390,7 +390,7 @@ private object DemoVault {
         home.itemCount = 3
         api.script.signedInAs(me)
         val c = requireNotNull(api.fakeContent) { "the vault did not open" }
-        c.addSharedVault(home.vaultId, HOME, VaultAccess.ROLE_OWNER, VaultStanding.VERIFIED)
+        c.addSharedVault(home.vaultId, HOME, VaultAccess.ROLE_OWNER, VaultStanding.VERIFIED, FakeVaultContent.Owner.Me)
         val personal = FakeVaultContent.PERSONAL_VAULT_ID
         val now = 1_800_000_000_000L
 

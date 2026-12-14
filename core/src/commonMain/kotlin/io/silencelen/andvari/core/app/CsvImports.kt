@@ -38,7 +38,24 @@ data class CsvImportView(
      * says so, it is not a failure, and no Retry is offered. Drawn in the plain colour, never as an error.
      */
     val kept: Boolean = false,
-)
+    /**
+     * Every row of the file the import does not bring in as an item of its own, by line and reason, on the plan step
+     * and the done step: the complete list (the buckets above cap what they name).
+     */
+    val skipped: List<CsvImport.SkippedRow> = emptyList(),
+    /**
+     * The done step tells the person to delete the file: set only on the done step, and only when every row in [skipped]
+     * was empty. When a row that may hold something was not imported, [done] carries no delete advice and the screen
+     * ends with [NOT_IMPORTED_CLOSING], once, last. The apps draw both from this flag and [skipped].
+     */
+    val advisesDelete: Boolean = false,
+) {
+    companion object {
+        /** The screen's last line on the done step when a row that may hold something was not imported (voice's words). */
+        const val NOT_IMPORTED_CLOSING =
+            "Some rows weren't imported, as shown above. Check them in the file and add any you need by hand, then delete the file: it holds your passwords in plain text."
+    }
+}
 
 data class ImportBucketView(
     /** What happened to these rows, as a sentence start ("Already in the vault, not imported"). */
@@ -75,6 +92,10 @@ internal class CsvSession(val parsed: CsvImport.Parsed, val rowOrdinals: Map<Int
 internal fun csvImportView(s: CsvSession, vaultName: (String) -> String, choices: List<VaultChoiceView>): CsvImportView {
     val report = s.plan?.report
     val locked = s.busy || s.error != null || s.done
+    // One structure: the rows not imported that the screen lists, and whether the done step advises deleting the file.
+    val skipped = report?.skipped.orEmpty()
+    val advisesDelete = s.done && skipped.all { it.reason == "empty" }
+    val errorCodes = report?.errors.orEmpty().associate { it.line to it.code }
     return CsvImportView(
         source = ImportCopy.source(s.parsed.format),
         vaultId = s.vaultId,
@@ -94,14 +115,19 @@ internal fun csvImportView(s: CsvSession, vaultName: (String) -> String, choices
             ImportCopy.RENAMED to report.flagged,
             ImportCopy.ARCHIVED to report.archivedSkipped,
             ImportCopy.UNKNOWN_TYPE to report.unknownTypeSkipped,
+            ImportCopy.EMPTY_SKIPPED to skipped.filter { it.reason == "empty" }.map { rowWhere(s, it.line) },
+            // On the done screen only (the plan step lists them under errors): the rows that could not be read.
+            ImportCopy.UNREADABLE_SKIPPED to if (s.done) {
+                skipped.filter { it.reason == "unreadable" }.map { "${rowWhere(s, it.line)}: " + ImportCopy.rowError(errorCodes[it.line] ?: "") }
+            } else emptyList(),
             ImportCopy.TOTP_UNSUPPORTED to report.totpUnsupported,
             // On the done screen only: the rows the server did not take, which are not in the vault.
             ImportCopy.REFUSED to if (s.done) s.refusedNames else emptyList(),
         ).filter { it.second.isNotEmpty() }.map { (title, names) -> ImportBucketView(title, names.size, names.take(ImportCopy.NAMES_SHOWN)) },
-        errors = report?.errors.orEmpty().let { errors ->
+        // The done step lists the unreadable rows in their own group above, capped like the others.
+        errors = if (s.done) emptyList() else report?.errors.orEmpty().let { errors ->
             errors.take(ImportCopy.ERRORS_SHOWN).map { e ->
-                val where = s.rowOrdinals[e.line]?.let { "Row $it (line ${e.line} of the file)" } ?: "Line ${e.line} of the file"
-                "$where: " + ImportCopy.rowError(e.code)
+                "${rowWhere(s, e.line)}: " + ImportCopy.rowError(e.code)
             } + if (errors.size > ImportCopy.ERRORS_SHOWN) listOf(ImportCopy.moreErrors(errors.size - ImportCopy.ERRORS_SHOWN)) else emptyList()
         },
         note = if (s.mangled) ImportCopy.MANGLED else null,
@@ -117,12 +143,21 @@ internal fun csvImportView(s: CsvSession, vaultName: (String) -> String, choices
                 else ImportCopy.doneSomeRefused(taken, vaultName(s.vaultId))
                 added + " " + ImportCopy.refusedRows(s.refusedNames.size)
             }
+            // A row that may hold something was not imported: the done line without the delete advice (voice's forms).
+            !advisesDelete && s.listedLater -> io.silencelen.andvari.core.app.content.ContentCopy.importDoneListedLaterSomeRefused(report?.imported ?: 0, vaultName(s.vaultId))
+            !advisesDelete -> ImportCopy.doneNoAdvice(report?.imported ?: 0, vaultName(s.vaultId))
             s.listedLater -> io.silencelen.andvari.core.app.content.ContentCopy.importDoneListedLater(report?.imported ?: 0, vaultName(s.vaultId))
             else -> ImportCopy.done(report?.imported ?: 0, vaultName(s.vaultId))
         },
         kept = s.kept,
+        skipped = skipped,
+        advisesDelete = advisesDelete,
     )
 }
+
+/** Where a row is in the file, as the person reads it: "Row 7 (line 9 of the file)". */
+private fun rowWhere(s: CsvSession, line: Int): String =
+    s.rowOrdinals[line]?.let { "Row $it (line $line of the file)" } ?: "Line $line of the file"
 
 /** What the import says (the Android app's sentences, in this app's words). */
 internal object ImportCopy {
@@ -147,6 +182,16 @@ internal object ImportCopy {
     const val UNKNOWN_TYPE = "Of a kind this import doesn't read, not imported"
     const val TOTP_UNSUPPORTED = "With a two-step key andvari can't use, kept as text in the item's notes"
 
+    /** The title over the rows skipped because every field was empty; each is named by where it is in the file. */
+    const val EMPTY_SKIPPED = "Empty in the file, skipped"
+
+    /** The title over the rows that could not be read, on the done step; each reads "Row N (line M of the file): ...". */
+    const val UNREADABLE_SKIPPED = "Couldn't be read, not imported"
+
+    /** The file is not UTF-8 text: refused whole, nothing imported. */
+    const val NOT_UTF8 =
+        "This file isn't saved as UTF-8 text, so andvari can't read its accented and other special characters correctly, in passwords too. Nothing was imported. Export it again from your password manager, or if you saved it from a spreadsheet, choose “CSV UTF-8” when you save it."
+
     fun source(format: CsvImport.ImportFormat): String = when (format) {
         CsvImport.ImportFormat.CHROME -> "Chrome or another Chromium browser"
         CsvImport.ImportFormat.FIREFOX -> "Firefox"
@@ -157,6 +202,7 @@ internal object ImportCopy {
 
     fun forCode(code: String): String = when (code) {
         "too_large" -> TOO_LARGE
+        "not_utf8" -> NOT_UTF8
         "too_many_rows" -> TOO_MANY_ROWS
         "unrecognized_header" -> UNRECOGNIZED
         else -> "That file could not be read."
@@ -202,6 +248,13 @@ internal object ImportCopy {
         1 -> filled(DONE_SOME_REFUSED_ONE, vault)
         else -> filled(DONE_SOME_REFUSED, taken.toString(), vault)
     }
+
+    /**
+     * The done line when a row that may hold something was not imported: no delete advice, as the screen ends with
+     * [CsvImportView.NOT_IMPORTED_CLOSING]. Voice's forms are the [DONE_SOME_REFUSED] lines, byte for byte.
+     */
+    fun doneNoAdvice(n: Int, vault: String): String =
+        if (n == 1) filled(DONE_SOME_REFUSED_ONE, vault) else filled(DONE_SOME_REFUSED, n.toString(), vault)
 
     fun refusedRows(n: Int): String = if (n == 1) REFUSED_ROWS_ONE else filled(REFUSED_ROWS, n.toString())
 

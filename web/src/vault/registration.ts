@@ -2,9 +2,10 @@ import type { EscrowUpload, NewDevice, RegisterRequestV2 } from "../api/wire";
 import { adIdkey, adUvk, adVaultMeta, adVk, adVkPersonal } from "../crypto/ad";
 import { toB64, utf8 } from "../crypto/bytes";
 import { seal } from "../crypto/envelope";
-import { assertServerKdfParams, authKey as deriveAuthKey, type KdfParams, masterKey, wrapKey as deriveWrapKey } from "../crypto/keys";
+import { assertServerKdfParams, authSignKeypair, type KdfParams, masterKey, wrapKey as deriveWrapKey } from "../crypto/keys";
+import { selfCheck } from "../crypto/authproof";
 import { sealUvkV3 } from "../crypto/escrow";
-import { generate as generateMemberRecovery } from "../crypto/member-recovery";
+import { checkedSignPubB64, generate as generateMemberRecovery } from "../crypto/member-recovery";
 import { boxKeypairFromSeed, randomBytes, signKeypairFromSeed } from "../crypto/provider";
 import { AccountKem } from "../crypto/identityf3";
 import { kemKeyOf, signGenesis } from "../crypto/trust/genesis";
@@ -68,16 +69,18 @@ export async function buildRegistration(params: {
   const personalVaultId = uuidv4();
   const kdfSalt = randomBytes(16);
   const mk = masterKey(params.password, kdfSalt, params.kdfParams);
-  let authKey: Uint8Array;
+  let authPub: string;
   let wrapKey: Uint8Array;
   try {
-    authKey = await deriveAuthKey(mk);
+    // Spec 01 §2: the sign-in key signs and verifies a local message before its public key may be stored.
+    const sign = await authSignKeypair(mk);
     try {
-      wrapKey = await deriveWrapKey(mk);
-    } catch (e) {
-      authKey.fill(0);
-      throw e;
+      if (!selfCheck(sign)) throw new RegistrationSelfCheckError();
+      authPub = toB64(sign.publicKey);
+    } finally {
+      sign.privateKey.fill(0);
     }
+    wrapKey = await deriveWrapKey(mk);
   } finally {
     mk.fill(0);
   }
@@ -113,6 +116,13 @@ export async function buildRegistration(params: {
     });
     const recovery = await generateMemberRecovery(userId, uvk);
     recoverySecret = recovery.recoverySecret;
+    // The kit's sign key passes the same self-check before its public key is stored.
+    const recoverySignPub = await checkedSignPubB64(recovery.recoverySecret);
+    if (recoverySignPub === null) {
+      uvk.fill(0);
+      recovery.recoverySecret.fill(0);
+      throw new RegistrationSelfCheckError();
+    }
     let escrow: EscrowUpload | null = null;
     if (params.operatorEscrow) {
       try {
@@ -142,7 +152,7 @@ export async function buildRegistration(params: {
       userId,
       kdfSalt: toB64(kdfSalt),
       kdfParams: params.kdfParams,
-      authKey: toB64(authKey),
+      authPub,
       wrappedUvk: toB64(seal(wrapKey, uvk, adUvk(userId))),
       identityPub: toB64(identity.publicKey),
       encryptedIdentitySeed: toB64(seal(uvk, seed, adIdkey(userId))),
@@ -153,7 +163,7 @@ export async function buildRegistration(params: {
         metaBlob: toB64(seal(vk, utf8(JSON.stringify({ name: "Personal" })), adVaultMeta(personalVaultId))),
       },
       personalWrap: { vaultId: personalVaultId, wrappedVk: toB64(seal(uvk, vk, adVkPersonal(personalVaultId, userId))) },
-      memberRecovery: { recoveryWrappedUvk: recovery.recoveryWrappedUvk, recoveryAuthKey: recovery.recoveryAuthKey },
+      memberRecovery: { recoveryWrappedUvk: recovery.recoveryWrappedUvk, recoverySignPub },
       recovery: escrow ? { posture: "operator", escrow } : { posture: "private" },
       ageConfirmed: params.ageConfirmed,
       device: params.device,
@@ -167,10 +177,17 @@ export async function buildRegistration(params: {
     }
     identitySecret?.fill(0);
     signingSecret?.fill(0);
-    authKey.fill(0);
     wrapKey.fill(0);
     seed?.fill(0);
     vk?.fill(0);
+  }
+}
+
+/** A new key failed its local self-check (spec 01 §2): no registration body was built, nothing was sent; carries no secret. */
+export class RegistrationSelfCheckError extends Error {
+  constructor() {
+    super("a new key failed its self-check");
+    this.name = "RegistrationSelfCheckError";
   }
 }
 

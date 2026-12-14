@@ -40,7 +40,7 @@ class TotpNeedsPasswordTest {
         listOfNotNull(code?.let { "\"code\":\"$it\"" }, key?.let { "\"currentAuthKey\":\"$it\"" }).joinToString(",", "{", "}")
 
     private suspend fun enrol(c: HttpClient, clock: MutableClock, me: Me): String {
-        val setup = c.call(post, SETUP, body(null, me.authKey), me.token)
+        val setup = c.proved(post, SETUP, body(null, me.authKey), me.token)
         assertEquals(200, setup.status.value, setup.bodyAsText())
         val secret = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), setup.bodyAsText()).secretBase32
         assertEquals(200, c.call(post, CONFIRM, """{"code":"${code(secret, clock)}"}""", me.token).status.value)
@@ -67,9 +67,9 @@ class TotpNeedsPasswordTest {
         val before = totpRow(s, me.userId)
         // No proof, on the fresh session registration gave: the code is not looked at, whether right or wrong.
         for (k in listOf(null, b32())) {
-            val right = c.call(post, path, body(code(a, clock), k), me.token)
+            val right = c.proved(post, path, body(code(a, clock), k), me.token)
             s.limiter.clear()
-            val wrongOne = c.call(post, path, body(wrong(a, clock), k), me.token)
+            val wrongOne = c.proved(post, path, body(wrong(a, clock), k), me.token)
             s.limiter.clear()
             val expect = if (k == null) "reauth_required" else "reauth_failed"
             assertEquals(403, right.status.value, "$path, proof $k: ${right.bodyAsText()}"); assertEquals(expect, right.errorCode())
@@ -83,11 +83,11 @@ class TotpNeedsPasswordTest {
         assertEquals(2L, rows(s, failKind, me.userId))
         // With the right proof, a wrong code is refused as a wrong code (and a missing one: disable's body requires it),
         // and the right one is served.
-        assertEquals("bad_totp_code", c.call(post, path, body(wrong(a, clock), me.authKey), me.token).errorCode())
-        assertEquals(if (path == DISABLE) "bad_request" else "bad_totp_code", c.call(post, path, body(null, me.authKey), me.token).errorCode())
+        assertEquals("bad_totp_code", c.proved(post, path, body(wrong(a, clock), me.authKey), me.token).errorCode())
+        assertEquals(if (path == DISABLE) "bad_request" else "bad_totp_code", c.proved(post, path, body(null, me.authKey), me.token).errorCode())
         assertEquals(if (path == DISABLE) 1L else 2L, rows(s, "totp_verify_fail", me.userId))
         s.limiter.clear()
-        val ok = c.call(post, path, body(code(a, clock), me.authKey), me.token)
+        val ok = c.proved(post, path, body(code(a, clock), me.authKey), me.token)
         assertEquals(200, ok.status.value, ok.bodyAsText())
         val after = totpRow(s, me.userId)
         if (path == DISABLE) {
@@ -120,13 +120,13 @@ class TotpNeedsPasswordTest {
         val answers = ArrayList<String>()
         for (n in 1..5) {
             s.limiter.clear()
-            val r = c.call(post, if (n % 2 == 0) SETUP else DISABLE, body(code(a, clock), b32()), me.token)
+            val r = c.proved(post, if (n % 2 == 0) SETUP else DISABLE, body(code(a, clock), b32()), me.token)
             answers += "${r.status.value}:${r.errorCode()}"
         }
         assertEquals(List(5) { "403:reauth_failed" }, answers)
         // Now even the right proof with the right code is refused by the proofs' back-off, before either is looked at.
         s.limiter.clear()
-        val locked = c.call(post, DISABLE, body(code(a, clock), me.authKey), me.token)
+        val locked = c.proved(post, DISABLE, body(code(a, clock), me.authKey), me.token)
         // The lock's real wait: one second after the fifth wrong proof (spec 03 §8, since 2026-11-17).
         assertEquals(429, locked.status.value, locked.bodyAsText()); assertEquals("1", locked.headers["Retry-After"])
         assertEquals(before, totpRow(s, me.userId))
@@ -135,7 +135,7 @@ class TotpNeedsPasswordTest {
         // When it lapses, the right proof and the right code turn two-step sign-in off.
         clock.advance(1_000)
         s.limiter.clear()
-        assertEquals(200, c.call(post, DISABLE, body(code(a, clock), me.authKey), me.token).status.value)
+        assertEquals(200, c.proved(post, DISABLE, body(code(a, clock), me.authKey), me.token).status.value)
         assertEquals(null, totpRow(s, me.userId).first)
     }
 
@@ -152,7 +152,7 @@ class TotpNeedsPasswordTest {
         // The registration's session is a minute old, and a sign-in on another device is a minute old too: neither
         // sets up a first factor without the password (until 2026-11-17 both could, for ten minutes).
         clock.advance(60_000)
-        val signIn = c.call(post, "/api/v1/auth/login", me.loginBody(secret = b32()))
+        val signIn = c.signIn(me.loginBody(secret = b32()), s)
         assertEquals(200, signIn.status.value, signIn.bodyAsText())
         val other = WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.SessionResponse.serializer(), signIn.bodyAsText()).accessToken
         clock.advance(60_000)
@@ -168,19 +168,19 @@ class TotpNeedsPasswordTest {
         // changes nothing.
         for (b in listOf(body(null, b32()), body("123456", b32()))) {
             s.limiter.clear()
-            assertEquals("reauth_failed", c.call(post, SETUP, b, me.token).errorCode(), b)
+            assertEquals("reauth_failed", c.proved(post, SETUP, b, me.token).errorCode(), b)
         }
         assertEquals(2L, rows(s, "totp_setup_reauth_fail", me.userId))
         assertEquals(null, totpRow(s, me.userId).second)
-        repeat(3) { s.limiter.clear(); assertEquals("reauth_failed", c.call(post, SETUP, body(null, b32()), me.token).errorCode()) }
+        repeat(3) { s.limiter.clear(); assertEquals("reauth_failed", c.proved(post, SETUP, body(null, b32()), me.token).errorCode()) }
         s.limiter.clear()
-        val locked = c.call(post, SETUP, body(null, me.authKey), me.token)
+        val locked = c.proved(post, SETUP, body(null, me.authKey), me.token)
         assertEquals(429, locked.status.value, locked.bodyAsText()); assertEquals("1", locked.headers["Retry-After"])
         assertEquals(null, totpRow(s, me.userId).second)
         // Once the lock lapses the right proof sets it up; confirming the first secret takes the code alone.
         clock.advance(1_000)
         s.limiter.clear()
-        val setup = c.call(post, SETUP, body(null, me.authKey), me.token)
+        val setup = c.proved(post, SETUP, body(null, me.authKey), me.token)
         assertEquals(200, setup.status.value, setup.bodyAsText())
         val secret = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), setup.bodyAsText()).secretBase32
         assertEquals(200, c.call(post, CONFIRM, """{"code":"${code(secret, clock)}"}""", me.token).status.value)

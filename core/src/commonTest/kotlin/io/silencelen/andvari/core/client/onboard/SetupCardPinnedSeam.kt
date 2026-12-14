@@ -11,17 +11,11 @@ import io.silencelen.andvari.core.client.account.Reauth
 import io.silencelen.andvari.core.client.account.ReauthSession
 import io.silencelen.andvari.core.client.account.Reauthed
 import io.silencelen.andvari.core.client.net.WireClient
-import io.silencelen.andvari.core.client.net.WireResult
 import io.silencelen.andvari.core.client.pin.GatePin
 import io.silencelen.andvari.core.client.pin.InstanceTrust
 import io.silencelen.andvari.core.client.pin.PinRoot
 import io.silencelen.andvari.core.client.session.WireTransport
-import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
-import io.silencelen.andvari.core.model.wire.PreloginRequest
-import io.silencelen.andvari.core.model.wire.PreloginResponse
-import io.silencelen.andvari.core.model.wire.WireJson
-import io.silencelen.andvari.core.model.wire.WireRoute
 import kotlinx.coroutines.Dispatchers
 
 /*
@@ -98,12 +92,8 @@ internal object SetupCardPinnedSeam {
     fun reauthFor(crypto: CryptoProvider, server: FakeInstance, email: String): Reauth = Reauth(object : ReauthSession {
         override val origin = server.origin
         override val emailNorm = email
-        override suspend fun deriveCurrentAuthKey(password: CharArray): String? {
-            val p = (server.call(WireRoute.PRELOGIN, bodyJson = WireJson.json.encodeToString(PreloginRequest.serializer(), PreloginRequest(emailNorm)),
-                decode = { WireJson.json.decodeFromString(PreloginResponse.serializer(), it) }) as WireResult.Ok).value
-            val k = PasswordKeys.derive(crypto, password.copyOf(), Bytes.fromB64(p.kdfSalt), p.kdfParams, served = true) ?: return null
-            return k.authKeyB64.also { k.wipe() }
-        }
+        override suspend fun proveCurrentAuthKey(password: CharArray) = io.silencelen.andvari.core.client.account.TestReauthKeys.served(
+            server, crypto, emailNorm, { server.account(emailNorm).userId }, password)
     }) { listOf(GatePin(server.origin, PinRoot.TRUST_GATE)) }
 
     /**
@@ -136,4 +126,13 @@ internal object SetupCardPinnedSeam {
      */
     const val FINISH: String = "fun finish("
     const val VALUES: String = "fun values("
+
+    /**
+     * PLACEHOLDER.
+     * MEANING: the start of the one function [FINISH] hands its proven password key to, where card 0 is signed and
+     *   uploaded, when [FINISH] does neither inline; empty when there is none.
+     * NOW: `fun finishProven(`, the signed-proof form.
+     * MUST BECOME: its name, if renamed.
+     */
+    const val FINISH_PROVEN: String = "fun finishProven("
 }

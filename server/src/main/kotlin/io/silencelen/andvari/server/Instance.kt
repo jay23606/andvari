@@ -157,8 +157,7 @@ fun Route.instanceRoutes(s: Services) {
      * `instance_card_update` (a handover's meta names both accounts); a handover mails the new operator.
      */
     api(WireRoute.INSTANCE_CARD_PUT, s) {
-        val req = body<InstanceCardPut>()
-        reauth(req.currentAuthKey)
+        val req = decodeOf<InstanceCardPut>(proofBody().body)
         val frame = frameBytes(req.card, WireErrors.BAD_CARD)
         val card = s.trust.parseCard(frame) ?: badRequest(WireErrors.BAD_CARD)
         val caller = p
@@ -245,8 +244,7 @@ fun Route.instanceRoutes(s: Services) {
      * byte-identical stored statement answers `ok`. Audited `recovery_rotation_stored`.
      */
     api(WireRoute.INSTANCE_ROTATION_PUT, s) {
-        val req = body<InstanceRotationPut>()
-        reauth(req.currentAuthKey)
+        val req = decodeOf<InstanceRotationPut>(proofBody().body)
         val frame = frameBytes(req.statement, WireErrors.BAD_ROTATION)
         val caller = p
         s.db.tx { c ->

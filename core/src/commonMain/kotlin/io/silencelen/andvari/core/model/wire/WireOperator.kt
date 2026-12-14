@@ -1,6 +1,8 @@
 package io.silencelen.andvari.core.model.wire
 
 import io.silencelen.andvari.core.crypto.KdfParams
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.builtins.serializer
@@ -94,7 +96,9 @@ data class RecoveryPollResponse(
 @Serializable
 data class RecoveryRequestCommit(
     val pollSecret: String,
-    val newAuthKey: String,
+    /** The legacy sign-in key, optional beside [newAuthPub]. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val newAuthKey: String? = null,
     val newKdfSalt: String,
     val newKdfParams: KdfParams,
     val newWrappedUvk: String,
@@ -105,6 +109,8 @@ data class RecoveryRequestCommit(
      * `b64_32`. Nullable only for the precise `400 bad_commit` of a body without it.
      */
     val commit: String? = null,
+    /** `b64_32`: the new public sign-in key. */
+    val newAuthPub: String? = null,
 )
 
 // =====================================================================================================
@@ -147,7 +153,12 @@ object AccountStatus {
 
 /** `POST /admin/accounts/{userId}/disable` (spec 03 §7.1): [reason] a [DisableReason] value. */
 @Serializable
-data class AccountDisableRequest(val reason: String, val currentAuthKey: String)
+data class AccountDisableRequest(
+    val reason: String,
+    /** Ignored by the server since the signing sign-in (the proof is the `X-Andvari-Proof` header); a body that still carries it is refused `403 reauth_failed`. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val currentAuthKey: String? = null,
+)
 
 /** `AccountDisableRequest.reason` values. */
 object DisableReason {
@@ -157,14 +168,15 @@ object DisableReason {
 }
 
 /**
- * `POST /admin/accounts/{userId}/delete { currentAuthKey, reason? }` (spec 03 §7.1). [reason] is absent (the
+ * `POST /admin/accounts/{userId}/delete { reason? }` on a signed reauth proof (spec 03 §7.1). [reason] is absent (the
  * 30-day rule) or [OperatorDeleteReason.UNDER_MINIMUM_AGE]; any other value is `400 bad_reason`. With no reason
  * the body is byte-for-byte a [ReauthRequest]'s (`encodeDefaults = false` leaves the null out).
  */
 @Serializable
 data class OperatorDeleteRequest(
-    /** `b64`: a fresh master-password proof (spec 03 §0.1). */
-    val currentAuthKey: String,
+    /** Ignored by the server since the signing sign-in (the proof is the `X-Andvari-Proof` header); a body that still carries it is refused `403 reauth_failed`. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val currentAuthKey: String? = null,
     val reason: String? = null,
 )
 
@@ -184,7 +196,9 @@ data class QuotaPut(
     val items: Long?,
     val ownedSharedVaults: Long?,
     val openLinks: Long?,
-    val currentAuthKey: String,
+    /** Ignored by the server since the signing sign-in (the proof is the `X-Andvari-Proof` header); a body that still carries it is refused `403 reauth_failed`. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val currentAuthKey: String? = null,
 )
 
 /** An account's effective quota, and `AdminPolicy.quotaDefaults` (spec 03 §7.1, §14.4). */
@@ -214,7 +228,7 @@ data class AdminPolicy(
 @Serializable
 data class AdminSignupPolicy(val mode: String?, val cap: Long?)
 
-/** `PUT /admin/policy` (spec 03 §7.2): an [AdminPolicy] plus `currentAuthKey`, flat in one object. */
+/** `PUT /admin/policy` (spec 03 §7.2): an [AdminPolicy], flat in one object, on a signed reauth proof (`currentAuthKey` stays unset). */
 @Serializable
 data class AdminPolicyPut(
     val minVersion: Map<String, String>,
@@ -228,7 +242,9 @@ data class AdminPolicyPut(
     val itemAttachmentsMaxBytes: Long,
     val quotaDefaults: Quota,
     val signup: AdminSignupPolicy,
-    val currentAuthKey: String,
+    /** Ignored by the server since the signing sign-in (the proof is the `X-Andvari-Proof` header); a body that still carries it is refused `403 reauth_failed`. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val currentAuthKey: String? = null,
 ) {
     fun policy(): AdminPolicy = AdminPolicy(
         minVersion, kdfParams, autoLockSeconds, clipboardClearSeconds, offlineCacheAllowed,
@@ -237,10 +253,11 @@ data class AdminPolicyPut(
     )
 
     companion object {
-        fun of(p: AdminPolicy, currentAuthKey: String) = AdminPolicyPut(
+        /** [p] as the PUT's body, without the old key (the proof rides in the header). */
+        fun of(p: AdminPolicy) = AdminPolicyPut(
             p.minVersion, p.kdfParams, p.autoLockSeconds, p.clipboardClearSeconds, p.offlineCacheAllowed,
             p.sessionAccessTtlSeconds, p.sessionRefreshTtlDays, p.attachmentMaxBytes, p.itemAttachmentsMaxBytes,
-            p.quotaDefaults, p.signup, currentAuthKey,
+            p.quotaDefaults, p.signup,
         )
     }
 }
@@ -365,4 +382,11 @@ data class AdminEscrowResponse(
  * that a body without them gets its precise refusal (`400 bad_request_key`, `400 bad_commit_hash`).
  */
 @Serializable
-data class RecoveryFulfilRequest(val sealed: String, val currentAuthKey: String, val requestKey: String? = null, val commitHash: String? = null)
+data class RecoveryFulfilRequest(
+    val sealed: String,
+    /** Ignored by the server since the signing sign-in (the proof is the `X-Andvari-Proof` header); a body that still carries it is refused `403 reauth_failed`. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val currentAuthKey: String? = null,
+    val requestKey: String? = null,
+    val commitHash: String? = null,
+)

@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { type KeyValue, memoryStorage } from "../api/devicesecret";
+import { ApiError } from "../api/client";
 import type { AccountStateResponseV2 } from "../api/wire";
 import { adAccountState } from "../crypto/ad";
 import { toB64, utf8 } from "../crypto/bytes";
@@ -7,7 +8,7 @@ import { seal } from "../crypto/envelope";
 import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { type AccountDocument, EMPTY_DOCUMENT, encodeDocument, withVaultHead } from "./accountdoc";
-import { AccountStateStore, type AccountStateWire } from "./accountdocstore";
+import { AccountStateStore, type AccountStateWire, openAccountBlob } from "./accountdocstore";
 
 /**
  * Another tab of the same profile writes the account's sealed copy while this store holds a document of its own: a
@@ -123,5 +124,45 @@ describe("the account's document beside another tab's write", () => {
     const rest = atRest(uvk, storage);
     expect(rest.vaults.get(OTHER)?.seq).toBe(1);
     expect(rest.vaults.get(VAULT)?.seq).toBe(4);
+  });
+
+  it("another tab's write landing between this store's read and its write: the write is sent against the token of its own read, so the server refuses it as stale and the other tab's record is kept", async () => {
+    const storage = memoryStorage();
+    const casKey = `andvari.as2.${USER}.cas`;
+    const server = { sealed: sealFor(uvk, docOf(1, [[VAULT, 2, "aa".repeat(32)]])), seq: 7, puts: 0 };
+    let otherTabWrote = false;
+    // Right after this store keeps its read's token, another tab of the profile writes: the server takes its record,
+    // and its sealed copy and token land in the shared storage.
+    const shared: KeyValue = {
+      get: (k) => storage.get(k),
+      set: (k, v) => {
+        storage.set(k, v);
+        if (k === casKey && v === "7" && !otherTabWrote) {
+          otherTabWrote = true;
+          const theirs = docOf(2, [[VAULT, 2, "aa".repeat(32)], [OTHER, 1, "cc".repeat(32)]]);
+          server.sealed = sealFor(uvk, theirs);
+          server.seq = 8;
+          storage.set(sealedKey, server.sealed);
+          storage.set(casKey, "8");
+        }
+      },
+      remove: (k) => storage.remove(k),
+    };
+    const wire: AccountStateWire = {
+      accountState: async () => ({ sealedState: server.sealed, seq: server.seq }),
+      putAccountState: async (sealedState, baseSeq) => {
+        if (baseSeq !== server.seq) throw new ApiError(409, "stale_state", "stale");
+        server.sealed = sealedState;
+        server.seq++;
+        server.puts++;
+        return { sealedState, seq: server.seq };
+      },
+    };
+    const store = new AccountStateStore(USER, uvk, wire, shared);
+    const w = await store.update((d) => withVaultHead(d, VAULT, GENESIS, 3, "dd".repeat(32)));
+    const on = openAccountBlob(uvk, USER, server.sealed) ?? "";
+    expect({ otherTabWrote, kind: w.kind, puts: server.puts, keepsTheirs: on.includes(OTHER), mine: w.kind === "written" ? w.document.vaults.get(VAULT)?.seq : null }).toEqual({
+      otherTabWrote: true, kind: "written", puts: 1, keepsTheirs: true, mine: 3,
+    });
   });
 });

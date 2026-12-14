@@ -1,19 +1,26 @@
 // @ts-nocheck -- drives routes the cut-over deleted (invites, lookup, typed pins); design §15 has the tests and CI rewrite this
-// file on `andvari setup --test`. Until then it is skipped (no ANDVARI_E2E) and no longer type-checked.
+// file on `andvari setup --test`. Until then it is skipped (no ANDVARI_E2E) and no longer type-checked. Its sign-up and
+// sign-in already go through the live flows (onboardflow startSignup / completeSignup / signIn), never the old roads.
 import "fake-indexeddb/auto";
 import { IDBFactory as FakeIDBFactory } from "fake-indexeddb";
 import { readFileSync, writeFileSync } from "node:fs";
 import { beforeAll, describe, expect, it } from "vitest";
-import { ApiClient, CLIENT_VERSION } from "../api/client";
+import { ApiClient } from "../api/client";
+import { DeviceIdentity, memoryStorage } from "../api/devicesecret";
 import type { ItemDoc, Mutation, WireItem } from "../api/types";
 import { fromB64, toB64 } from "../crypto/bytes";
 import { assertServerKdfParams } from "../crypto/keys";
 import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
+import { MailSink } from "../journeys/harness";
+import { createWebContext, type WebContext, writeSignupRecovery } from "../ui/opensession";
 import { Account, deviceName } from "../vault/account";
 import { shortIdentityFingerprint } from "../crypto/fingerprint";
 import { NullCache, openVaultCache, vaultDbName } from "../vault/idbcache";
 import { isClosedDoc } from "../vault/itemclosed";
+import { confirmKit } from "../vault/kitflow";
+import { completeSignup, settlePin, signIn, startSignup } from "../vault/onboardflow";
+import { runPow } from "../vault/pow";
 import { VaultStore } from "../vault/store";
 import { memoryClientState } from "../vault/accountstatesync";
 
@@ -31,6 +38,61 @@ function newPut(account: Account, itemId: string, doc: ItemDoc): Mutation {
   return { mutationId: crypto.randomUUID(), op: "put", itemId, vaultId: account.personalVaultId, baseItemRev: 0, item: { formatVersion: up.formatVersion, attachmentIds: [], blob: up.blob } };
 }
 
+/** One browser profile on BASE as the app builds it (ui/opensession.ts): its own device storage, transport, wire client and pins. */
+function browserOn(): WebContext {
+  const storage = memoryStorage();
+  return createWebContext(new ApiClient(BASE!), BASE!, storage, null, new DeviceIdentity(storage));
+}
+
+/** The first screen: settle the pin; a browser with none confirms the Trust Gate for exactly the chain shown (journeys/browser.ts). */
+async function settle(ctx: WebContext) {
+  const s = await settlePin(ctx.pins, ctx.origin);
+  if (s.kind === "pinned") return s.pin;
+  if (s.first.kind !== "needs_trust_gate") throw new Error(`the pin did not settle: ${JSON.stringify(s.first)}`);
+  const r = ctx.pins.confirmTrustGate(s.first.ticket);
+  if (r.kind !== "pinned") throw new Error(`the Trust Gate did not pin: ${r.kind}`);
+  return r.pin;
+}
+
+/**
+ * Sign-up through the live flow, as the screens run it (journeys/browser.ts signUp): the emailed code read from the test
+ * server's mail sink (ANDVARI_E2E_MAIL), the proof of work the policy asks for, register with the sign-in public key, the
+ * recovery record, and the kit confirmed. Returns the flow's outcome and the sign-up ticket it spent.
+ */
+async function signUp(ctx: WebContext, email: string, password: string, displayName: string, device: string) {
+  const pin = await settle(ctx);
+  const policy = await ctx.wire.clientPolicy();
+  const sink = new MailSink(MAIL_DIR);
+  const seen = sink.count(email, "signup_code");
+  const started = await startSignup({
+    wire: ctx.wire, pins: ctx.pins, origin: ctx.origin, email, ageConfirmed: true, powBits: policy.signup.powBits,
+    pow: (e, bits) => runPow(e, bits, Date.now()),
+  });
+  if (started.kind !== "sent") throw new Error(`sign-up did not start: ${JSON.stringify(started)}`);
+  const text = (await sink.awaitMail(email, "signup_code", seen)).text;
+  const code = /(?<![0-9])([0-9]{6})(?![0-9])/.exec(text)?.[1];
+  if (!code) throw new Error(`no code in ${text}`);
+  const ticket = (await ctx.wire.signupVerify(email, code)).signupTicket;
+  const done = await completeSignup({
+    wire: ctx.wire, pins: ctx.pins, origin: ctx.origin, pin, policy, email, displayName, password,
+    signupTicket: ticket, ageConfirmed: true, deviceName: device, nowMs: Date.now(),
+  });
+  if (done.kind !== "registered") throw new Error(`registration failed: ${JSON.stringify(done)}`);
+  const w = await writeSignupRecovery(ctx, done.opened, Date.now());
+  if (w !== "written") throw new Error(`the recovery record was not written: ${w}`);
+  const k = await confirmKit(ctx.wire, done.recoveryPieceId);
+  if (k.kind !== "confirmed") throw new Error(`the kit confirmation was not recorded: ${k.kind}`);
+  return { done, ticket, pin, policy };
+}
+
+/** Password sign-in from the first screen through the live flow (onboardflow signIn: the signed login, then the unlock checks). */
+async function signInOn(ctx: WebContext, email: string, password: string, device: string) {
+  await settle(ctx);
+  const r = await signIn({ wire: ctx.wire, pins: ctx.pins, origin: ctx.origin, email, password, deviceName: device, session: null, knownIdentityPub: null });
+  if (r.kind !== "opened") throw new Error(`sign-in did not open the vault: ${r.kind === "refused" ? r.error.code : r.kind}`);
+  return r;
+}
+
 /**
  * Live end-to-end against a running andvari server (the real shadowJar), reusing the
  * actual web client code paths (Account crypto, VaultStore sync, ApiClient + real
@@ -42,8 +104,6 @@ function newPut(account: Account, itemId: string, doc: ItemDoc): Mutation {
  * Skipped entirely unless ANDVARI_E2E (base URL) is set.
  */
 const BASE = process.env.ANDVARI_E2E;
-/** The header the web client sends with every call; a server with a version floor refuses a call without it. */
-const CLIENT = { "X-Andvari-Client": `web/${CLIENT_VERSION}` };
 const PHASE = process.env.ANDVARI_E2E_PHASE ?? "a";
 /**
  * Phase selection used to be an early `return` inside each test body, so
@@ -64,7 +124,8 @@ if (!(PHASES as readonly string[]).includes(PHASE)) {
   );
 }
 const STATE = process.env.ANDVARI_E2E_STATE ?? "/tmp/andvari-e2e-state.json";
-const BOOTSTRAP = process.env.ANDVARI_E2E_BOOTSTRAP ?? "";
+/** The mail sink folder of the test server (`andvari setup --test`), where the sign-up codes land. */
+const MAIL_DIR = process.env.ANDVARI_E2E_MAIL ?? "";
 
 interface State {
   email: string;
@@ -185,33 +246,22 @@ describe.skipIf(!BASE)("live server e2e", () => {
   });
 
   it.runIf(PHASE === "a")("phase A: enroll, push, second client sees it over WebSocket < 2s", async () => {
-    const policyResp = await fetch(`${BASE}/api/v1/client-policy`, { headers: CLIENT });
-    const policy = await policyResp.json();
-    const recoveryPub = fromB64((await (await fetch(`${BASE}/api/v1/recovery-pubkey`, { headers: CLIENT })).text()).trim());
-
     const email = "e2e-admin@monahanhosting.com";
     const password = "correct horse battery staple e2e";
-    const clientA = new ApiClient(BASE!);
-    const { request, account } = await Account.enroll({
-      inviteToken: BOOTSTRAP,
-      email,
-      displayName: "E2E Admin",
-      password,
-      kdfParams: policy.kdfParams,
-      recoveryPublicKey: recoveryPub,
-      recoveryFingerprint: policy.recoveryFingerprint,
-    });
-    const session = await clientA.register(request);
-    clientA.setTokens({ accessToken: session.accessToken, refreshToken: session.refreshToken });
+    // Sign-up through the live flow (the signed registration), on a browser profile of its own.
+    const a = browserOn();
+    const signedUp = await signUp(a, email, password, "E2E Admin", "e2e-client-a");
+    const session = signedUp.done.session;
+    const account = Account.fromOpened(signedUp.done.opened, signedUp.done.wrap);
+    const clientA = a.client;
     const storeA = new VaultStore(clientA, account);
     await storeA.sync();
 
-    // Second client (same account, fresh device) with a real WebSocket dirty-bell.
-    const clientB = new ApiClient(BASE!);
-    const pre = await clientB.prelogin(email);
-    const authKey = await Account.deriveAuthKey(password, pre.kdfSalt, pre.kdfParams);
-    const sessionB = await clientB.login(email, authKey, "e2e-client-b");
-    const accountB = await Account.unlock(sessionB.userId, password, sessionB.accountKeys);
+    // Second client (same account, fresh device) with a real WebSocket dirty-bell; signed in through the live flow.
+    const b = browserOn();
+    const signedB = await signInOn(b, email, password, "e2e-client-b");
+    const clientB = b.client;
+    const accountB = Account.fromOpened(signedB.opened, signedB.wrap);
     const storeB = new VaultStore(clientB, accountB);
     await storeB.sync();
 
@@ -269,37 +319,34 @@ describe.skipIf(!BASE)("live server e2e", () => {
     expect(invite.email).toBe(inviteEmail);
 
     const inviteePw = "invitee master password e2e";
-    const clientC = new ApiClient(BASE!);
-    const enrolled = await Account.enroll({
-      inviteToken: invite.inviteToken,
-      email: inviteEmail,
-      displayName: "E2E Invitee",
-      password: inviteePw,
-      kdfParams: policy.kdfParams,
-      recoveryPublicKey: recoveryPub,
-      recoveryFingerprint: policy.recoveryFingerprint,
-    });
-    const sessionC = await clientC.register(enrolled.request);
+    // The invitee signs up through the live flow (the signed registration on an emailed sign-up ticket).
+    const c = browserOn();
+    const enrolled = await signUp(c, inviteEmail, inviteePw, "E2E Invitee", "invitee-device-1");
+    const sessionC = enrolled.done.session;
     expect(sessionC.userId, "invitee enrolled a fresh account").toBeTruthy();
-    expect(sessionC.isAdmin, "invitee is NOT an admin").toBe(false);
+    expect(sessionC.role, "invitee is NOT an admin").toBe("member");
 
-    // Reusing the same invite must fail (one-time).
-    const clientDup = new ApiClient(BASE!);
-    const dup = await Account.enroll({
-      inviteToken: invite.inviteToken, email: inviteEmail, displayName: "dup", password: "x",
-      kdfParams: policy.kdfParams, recoveryPublicKey: recoveryPub, recoveryFingerprint: policy.recoveryFingerprint,
-    });
+    // Reusing the same sign-up ticket must fail (one-time), through the live registration on a fresh browser.
+    const dupCtx = browserOn();
+    const dupPin = await settle(dupCtx);
     let inviteReused = false;
-    try { await clientDup.register(dup.request); } catch { inviteReused = true; }
-    expect(inviteReused, "a consumed invite cannot be reused").toBe(true);
+    try {
+      const dup = await completeSignup({
+        wire: dupCtx.wire, pins: dupCtx.pins, origin: dupCtx.origin, pin: dupPin, policy: enrolled.policy, email: inviteEmail,
+        displayName: "dup", password: "dup master password e2e", signupTicket: enrolled.ticket, ageConfirmed: true,
+        deviceName: "dup-device", nowMs: Date.now(),
+      });
+      inviteReused = dup.kind !== "registered";
+    } catch { inviteReused = true; }
+    expect(inviteReused, "a consumed sign-up ticket cannot be reused").toBe(true);
 
-    // The invitee's SECOND device: email + password only, no invite. Vault syncs.
-    const clientC2 = new ApiClient(BASE!);
-    const preC = await clientC2.prelogin(inviteEmail);
-    const authKeyC = await Account.deriveAuthKey(inviteePw, preC.kdfSalt, preC.kdfParams);
-    const sessionC2 = await clientC2.login(inviteEmail, authKeyC, "invitee-device-2");
+    // The invitee's SECOND device: email + password only, no invite. Vault syncs. Signed in through the live flow.
+    const c2 = browserOn();
+    const signedC2 = await signInOn(c2, inviteEmail, inviteePw, "invitee-device-2");
+    const sessionC2 = signedC2.session;
     expect(sessionC2.userId, "invitee's 2nd device signs in with just email+password").toBe(sessionC.userId);
-    const accountC2 = await Account.unlock(sessionC2.userId, inviteePw, sessionC2.accountKeys);
+    const clientC2 = c2.client;
+    const accountC2 = Account.fromOpened(signedC2.opened, signedC2.wrap);
     const storeC2 = new VaultStore(clientC2, accountC2);
     await storeC2.sync(); // proves the fresh device can pull + decrypt its own (empty) vault
 

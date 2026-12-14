@@ -36,7 +36,7 @@ test("digest: deterministic, 16-byte truncation, key-dependent", () => {
 });
 
 test("digest: username normalizes (trim + lowercase) — display strings never split a pair", () => {
-  assert.equal(knownLoginDigest(key, "login.com", "  Alice@X.com "), knownLoginDigest(key, "login.com", "alice@x.com"));
+  assert.equal(knownLoginDigest(key, "login.com", "  Alice@X.example "), knownLoginDigest(key, "login.com", "alice@x.example"));
 });
 
 test("digest: the NUL separator keeps (site, user) pairs unforgeable across the boundary", () => {

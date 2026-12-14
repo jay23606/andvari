@@ -6,6 +6,7 @@ import type { KdfParams } from "../crypto/keys";
 import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { CryptoError, initSodium } from "../crypto/sodium";
 import { Account, IdentityMismatchError, VAULT_KEYS_DAMAGED, VaultKeyDamagedError } from "./account";
+import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * F31 (spec 01 §5 MUST, core Account.unlock parity): after deriving the identity
@@ -22,7 +23,7 @@ const PASSWORD = "correct horse battery";
 /** Enroll for real and reshape the register request into the server's AccountKeys. */
 async function enrolledKeys(): Promise<{ userId: string; keys: AccountKeys }> {
   const recovery = boxKeypairFromSeed(randomBytes(32));
-  const { request } = await Account.enroll({
+  const { request } = await signedEnroll({
     inviteToken: "test-invite",
     email: "u@example.com",
     displayName: "u",
@@ -39,7 +40,7 @@ async function enrolledKeys(): Promise<{ userId: string; keys: AccountKeys }> {
       wrappedUvk: request.wrappedUvk,
       encryptedIdentitySeed: request.encryptedIdentitySeed,
       identityPub: request.identityPub,
-      escrowFingerprint: request.escrow!.fingerprint, // required-path enroll always seals escrow
+      escrowFingerprint: escrowOf(request).fingerprint, // required-path enroll always seals escrow
     },
   };
 }

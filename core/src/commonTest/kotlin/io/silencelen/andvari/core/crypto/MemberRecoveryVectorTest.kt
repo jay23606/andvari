@@ -29,8 +29,8 @@ class MemberRecoveryVectorTest {
         // The two severed HKDF outputs pin byte-for-byte.
         assertContentEquals(v.b("recoveryWrapKeyB64"), MemberRecovery.wrapKey(crypto, secret), "recoveryWrapKey")
         assertContentEquals(v.b("recoveryAuthKeyB64"), MemberRecovery.authKey(crypto, secret), "recoveryAuthKey")
-        // deriveAuthKey emits the same value as base64url (the wire form the server verifies).
-        assertEquals(v.s("recoveryAuthKeyB64"), MemberRecovery.deriveAuthKey(crypto, secret), "deriveAuthKey b64")
+        // Its base64url form is the old wire form, pinned too (the kit code itself never makes it).
+        assertEquals(v.s("recoveryAuthKeyB64"), Bytes.toB64(MemberRecovery.authKey(crypto, secret)), "recoveryAuthKey b64")
         // The AD string is pinned so a twin can't drift the domain separation.
         assertEquals(v.s("adUtf8"), Ad.recovery(v.s("userId")).decodeToString(), "Ad.recovery")
     }

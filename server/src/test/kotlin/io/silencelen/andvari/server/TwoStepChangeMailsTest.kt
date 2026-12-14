@@ -47,7 +47,7 @@ class TwoStepChangeMailsTest {
     /** Starts a setup (with the current code when two-step sign-in is on) and returns the seed it handed out. */
     private suspend fun start(c: HttpClient, s: Services, me: Me, code: String? = null): String {
         s.limiter.clear()
-        val r = c.call(post, SETUP, body(code, me.authKey), me.token)
+        val r = c.proved(post, SETUP, body(code, me.authKey), me.token, s = s)
         assertEquals(200, r.status.value, r.bodyAsText())
         return WireJson.json.decodeFromString(TotpSetupResponse.serializer(), r.bodyAsText()).secretBase32
     }

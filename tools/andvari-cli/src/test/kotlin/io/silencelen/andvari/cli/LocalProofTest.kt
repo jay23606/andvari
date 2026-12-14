@@ -10,6 +10,7 @@ import io.silencelen.andvari.core.client.account.Fetched
 import io.silencelen.andvari.core.client.deletion.DeletionOutcome
 import io.silencelen.andvari.core.client.onboard.PasswordKeys
 import io.silencelen.andvari.core.client.onboard.RecoveryChoiceKind
+import io.silencelen.andvari.core.crypto.AuthProof
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.PreloginResponse
@@ -20,7 +21,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.URI
@@ -29,7 +29,9 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -43,8 +45,8 @@ class LocalProofTest {
     private val second = "a Second master password 22"
     private val third = "a Third master password 333"
 
-    /** A request the proxy saw: method, path and body. */
-    private data class Seen(val method: String, val path: String, val body: String) {
+    /** A request the proxy saw: method, path, body and its proof header, if any. */
+    private data class Seen(val method: String, val path: String, val body: String, val proof: String? = null) {
         fun isRoute(r: WireRoute) = method == r.method && path == r.path
         override fun toString() = "$method $path"
     }
@@ -63,7 +65,7 @@ class LocalProofTest {
                 try {
                     val body = ex.requestBody.readBytes()
                     val path = ex.requestURI.rawPath
-                    seen += Seen(ex.requestMethod, path, String(body))
+                    seen += Seen(ex.requestMethod, path, String(body), ex.requestHeaders.getFirst(AuthProof.HEADER))
                     val req = HttpRequest.newBuilder(URI.create(s.origin + ex.requestURI.toString())).method(ex.requestMethod, HttpRequest.BodyPublishers.ofByteArray(body))
                     for ((k, vs) in ex.requestHeaders) if (k.lowercase() !in RESTRICTED) vs.forEach { req.header(k, it) }
                     val r = http.send(req.build(), HttpResponse.BodyHandlers.ofByteArray())
@@ -103,14 +105,29 @@ class LocalProofTest {
         return WireJson.json.decodeFromString(PreloginResponse.serializer(), r.body())
     }
 
-    /** `currentAuthKey` for [password] under the account's honest salt and cost. */
-    private fun honestKey(s: TestServer, email: String, password: String): String {
+    /** The public sign-in key [password] derives under the account's honest salt and cost. */
+    private fun honestPub(s: TestServer, email: String, password: String): ByteArray {
         val p = honestPrelogin(s, email)
         val k = PasswordKeys.derive(createCryptoProvider(), password.toCharArray(), Bytes.fromB64Canonical(p.kdfSalt)!!, p.kdfParams, served = true)!!
-        try { return k.authKeyB64 } finally { k.wipe() }
+        try { return k.authSign.publicKey.copyOf() } finally { k.wipe() }
     }
 
-    private fun currentAuthKeyOf(seen: Seen): String = Json.parseToJsonElement(seen.body).jsonObject["currentAuthKey"]!!.jsonPrimitive.content
+    /**
+     * [seen] went on a signed proof (spec 03 §2.1) that verifies under the sign-in key [password] derives under the
+     * account's honest salt and cost: for its own route's purpose, this origin and the account [userId], over the exact
+     * body sent, and that body names no `currentAuthKey`.
+     */
+    private fun assertProvedBy(s: TestServer, email: String, password: String, userId: String, seen: Seen, what: String = "") {
+        val crypto = createCryptoProvider()
+        val header = assertNotNull(seen.proof, "$what: the proof header was sent")
+        val parts = header.split('.')
+        assertEquals(2, parts.size, "$what: the proof header's form")
+        val nonce = assertNotNull(Bytes.fromB64Canonical(parts[0]), "$what: the nonce")
+        val signature = assertNotNull(Bytes.fromB64Canonical(parts[1]), "$what: the signature")
+        val message = AuthProof.message(crypto, AuthProof.reauthPurpose(seen.method, seen.path), s.origin, userId, nonce, seen.body.encodeToByteArray())
+        assertTrue(crypto.signVerifyDetached(honestPub(s, email, password), signature, message), "$what: the proof verifies under the key the password derives")
+        assertFalse("currentAuthKey" in Json.parseToJsonElement(seen.body).jsonObject, "$what: the body names no currentAuthKey")
+    }
 
     @Test fun aWrongPasswordSendsNothingAtAllFromAnyReauthenticatedActionOfTheTool() {
         TestServer().use { srv -> Proxy(srv).use { p -> srv.journey { val s = this
@@ -168,11 +185,11 @@ class LocalProofTest {
                 assertTrue(p.since(mark).all { it.method == "GET" && it.path == WireRoute.INSTANCE.path }, "$what: only the public card is read: ${p.since(mark)}")
             }
 
-            // The right password works as before, and goes as one request.
+            // The right password works as before, and goes as one request on its own nonce.
             val mark = p.mark()
             assertEquals(Reauthed.Done(true), me.settings(h).setRequireLink(true, Steps.PASSWORD.toCharArray()))
-            assertEquals(listOf(WireRoute.REQUIRE_LINK.path), p.since(mark).map { it.path })
-            assertEquals(honestKey(s, "me@example.org", Steps.PASSWORD), currentAuthKeyOf(p.since(mark).single()))
+            assertEquals(listOf(WireRoute.ACCOUNT_CHALLENGE.path, WireRoute.REQUIRE_LINK.path), p.since(mark).map { it.path })
+            assertProvedBy(s, "me@example.org", Steps.PASSWORD, meId, p.since(mark).single { it.isRoute(WireRoute.REQUIRE_LINK) })
             assertIs<Reauthed.Done<Unit>>(ops.disable(meId, "other", Steps.PASSWORD.toCharArray()))
             assertIs<Reauthed.Done<Unit>>(ops.enable(meId, Steps.PASSWORD.toCharArray()))
         } } }
@@ -202,9 +219,8 @@ class LocalProofTest {
         TestServer().use { srv -> Proxy(srv).use { p -> srv.journey { val s = this
             Steps.registerThrough(s.device("operator", dial = p.address), s.origin, s.setupLink, "op@example.org")
             val me = s.device("me", dial = p.address)
-            Steps.registerThrough(me, s.origin, Steps.enrolLink(s), "me@example.org", trustGate = true)
+            val meId = Steps.registerThrough(me, s.origin, Steps.enrolLink(s), "me@example.org", trustGate = true).userId
             val h = me.session(s.origin)!!
-            val honest = honestKey(s, "me@example.org", Steps.PASSWORD)
 
             val otherSalt = Bytes.toB64(ByteArray(16) { (it * 7 + 1).toByte() })
             val weak = buildJsonObject {
@@ -223,8 +239,9 @@ class LocalProofTest {
                 val mark = p.mark()
                 assertEquals(Reauthed.Done(on), me.settings(h).setRequireLink(on, Steps.PASSWORD.toCharArray()), what)
                 val sent = p.since(mark)
-                assertEquals(listOf(WireRoute.REQUIRE_LINK.path), sent.map { it.path }, "$what: only the action's own request goes: $sent")
-                assertEquals(honest, currentAuthKeyOf(sent.single()), "$what: the proof is derived under the session's own salt and cost")
+                assertEquals(listOf(WireRoute.ACCOUNT_CHALLENGE.path, WireRoute.REQUIRE_LINK.path), sent.map { it.path }, "$what: only the action's own nonce and request go: $sent")
+                // The proof is made under the session's own salt and cost.
+                assertProvedBy(s, "me@example.org", Steps.PASSWORD, meId, sent.single { it.isRoute(WireRoute.REQUIRE_LINK) }, what)
             }
             p.lie = emptyMap()
         } } }
@@ -234,7 +251,7 @@ class LocalProofTest {
         TestServer().use { srv -> Proxy(srv).use { p -> srv.journey { val s = this
             Steps.registerThrough(s.device("operator", dial = p.address), s.origin, s.setupLink, "op@example.org")
             val me = s.device("me", dial = p.address)
-            Steps.registerThrough(me, s.origin, Steps.enrolLink(s), "me@example.org", trustGate = true)
+            val meId = Steps.registerThrough(me, s.origin, Steps.enrolLink(s), "me@example.org", trustGate = true).userId
             val h = me.session(s.origin)!!
 
             // The server takes the change: the session's own wrap is now the new one.
@@ -244,7 +261,7 @@ class LocalProofTest {
             assertEquals(emptyList(), p.since(mark), "the old password sends nothing")
             mark = p.mark()
             assertEquals(Reauthed.Done(true), me.settings(h).setRequireLink(true, second.toCharArray()), "the new password")
-            assertEquals(honestKey(s, "me@example.org", second), currentAuthKeyOf(p.since(mark).single()))
+            assertProvedBy(s, "me@example.org", second, meId, p.since(mark).single { it.isRoute(WireRoute.REQUIRE_LINK) })
 
             // The server takes the next change but its answer is lost: the pending wrap's password proves, and is the one in force.
             p.lose = WireRoute.PASSWORD_CHANGE
@@ -252,7 +269,7 @@ class LocalProofTest {
             p.lose = null
             mark = p.mark()
             assertEquals(Reauthed.Done(false), me.settings(h).setRequireLink(false, third.toCharArray()), "the password the server holds now")
-            assertEquals(honestKey(s, "me@example.org", third), currentAuthKeyOf(p.since(mark).single()))
+            assertProvedBy(s, "me@example.org", third, meId, p.since(mark).single { it.isRoute(WireRoute.REQUIRE_LINK) })
             mark = p.mark()
             assertEquals(Reauthed.WrongPassword, me.settings(h).setRequireLink(false, wrong.toCharArray()))
             assertEquals(emptyList(), p.since(mark), "a password that opens neither wrap sends nothing")

@@ -16,7 +16,10 @@ import io.silencelen.andvari.core.crypto.Keys
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.AccountKeys
 import io.silencelen.andvari.core.model.ClientPolicy
-import io.silencelen.andvari.core.model.PasswordChangeRequest
+import io.silencelen.andvari.core.client.onboard.FakeProofs
+import io.silencelen.andvari.core.crypto.AuthProof
+import io.silencelen.andvari.core.model.wire.ChallengeRequest
+import io.silencelen.andvari.core.model.wire.PasswordChangeRequest
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlin.test.Test
@@ -71,21 +74,43 @@ class KdfReKeyCoreTest {
         escrowFingerprint = "",
     )
 
-    /** Captures what the client actually PUT, and answers with [status]. */
+    private val base = "https://home.example"
+    private val authPub = enrolled.request.authPub ?: error("enrolment registers the password's public sign key")
+    private val changePurpose = AuthProof.reauthPurpose("PUT", "/api/v1/account/password")
+
+    /** The proof side of the mock server: row-94 nonces, and a strict check of each proof header. */
+    private val proofs = FakeProofs(real, OriginCanon.canonicalOrigin(base))
+
+    /**
+     * Captures what the client actually PUT, and answers with [status] only when its proof verifies strictly (an issued
+     * nonce for the change, the exact body bytes, this origin, the account's enrolled public sign key); `403` otherwise.
+     */
     private class Server(val status: HttpStatusCode = HttpStatusCode.NoContent) {
+        var requests = 0
         var puts = 0
         var lastPath: String? = null
         var lastBody: String? = null
+        var provedBy: String? = null
     }
 
     private fun apiFor(server: Server): AndvariApi {
+        val ct = headersOf(HttpHeaders.ContentType, "application/json")
         val engine = MockEngine { request ->
+            server.requests++
+            val path = request.url.encodedPath
+            val body = request.body.toByteArray().decodeToString()
+            if (path.endsWith("/account/challenge")) {
+                val asked = json.decodeFromString(ChallengeRequest.serializer(), body)
+                return@MockEngine respond("{\"nonce\":\"${proofs.issue(asked.purpose)}\",\"expiresAt\":1000000}", HttpStatusCode.OK, ct)
+            }
             server.puts++
-            server.lastPath = request.url.encodedPath
-            server.lastBody = request.body.toByteArray().decodeToString()
-            respond("", server.status, headersOf(HttpHeaders.ContentType, "application/json"))
+            server.lastPath = path
+            server.lastBody = body
+            server.provedBy = proofs.signer(request.headers[AuthProof.HEADER], changePurpose, body, listOf(userId to authPub))
+            if (server.provedBy == null) respond("""{"error":"reauth_failed","message":"no"}""", HttpStatusCode.Forbidden, ct)
+            else respond("", server.status, ct)
         }
-        return AndvariApi("http://fake", HttpClient(engine))
+        return AndvariApi(base, HttpClient(engine))
     }
 
     private fun policy(p: KdfParams) = ClientPolicy(kdfParams = p)
@@ -118,12 +143,18 @@ class KdfReKeyCoreTest {
         rekey(server) { persisted = it }
 
         assertEquals(1, server.puts, "exactly one write — the re-key is a single PUT")
+        assertEquals(2, server.requests, "the nonce for the change, then the change")
         assertEquals("/api/v1/account/password", server.lastPath)
         val req = json.decodeFromString(PasswordChangeRequest.serializer(), server.lastBody!!)
 
         // Possession of the CURRENT password is proved with the CURRENT salt/params — a re-key is
-        // an authenticated change, not a takeover the server has to take on trust.
-        assertEquals(Account.deriveAuthKey(password, keys.kdfSalt, keys.kdfParams, real), req.currentAuthKey)
+        // an authenticated change, not a takeover the server has to take on trust. The proof is a
+        // signature by the password's enrolled sign key over the exact bytes sent, for this change's
+        // purpose, at this origin, on a nonce the server issued; no password key is in the body.
+        assertEquals(userId, server.provedBy, "the change is signed by the current password's key")
+        proofs.assertNoAuthKeyField(server.lastBody)
+        assertNull(req.currentAuthKey)
+        assertNull(req.newAuthKey)
 
         // The move is to the policy's params under a FRESH salt (reusing the old salt would leave
         // the pre-upgrade authKey derivable from a captured MK).
@@ -131,16 +162,13 @@ class KdfReKeyCoreTest {
         assertNotEquals(keys.kdfSalt, req.newKdfSalt, "a re-key must mint a new salt")
         assertEquals(KdfParams.SALT_BYTES, Bytes.fromB64(req.newKdfSalt).size)
 
-        // The new authKey is exactly what the new password/salt/params derive — i.e. the server can
-        // authenticate the next sign-in against it.
-        assertEquals(
-            Account.deriveAuthKey(password, req.newKdfSalt, req.newKdfParams, real),
-            req.newAuthKey,
-        )
+        // The new public sign key is exactly what the new password/salt/params derive — i.e. the
+        // server can check the next sign-in's signature against it.
+        val mkNew = Keys.masterKey(real, password, Bytes.fromB64(req.newKdfSalt), req.newKdfParams)
+        assertEquals(Bytes.toB64(Keys.authSignKeypair(real, mkNew).publicKey), req.newAuthPub)
 
         // spec 01 §4/§7: the UVK is RE-WRAPPED, never re-derived — every sealed grant and vault key
         // hangs off it. Open the new envelope under the new wrapKey and compare to the live UVK.
-        val mkNew = Keys.masterKey(real, password, Bytes.fromB64(req.newKdfSalt), req.newKdfParams)
         val unwrapped = Envelope.openB64(real, Keys.wrapKey(real, mkNew), req.newWrappedUvk, Ad.uvk(userId))
         assertContentEquals(account.uvkCopyForPlatformWrap(), unwrapped, "the UVK must survive a KDF upgrade unchanged")
 
@@ -185,6 +213,7 @@ class KdfReKeyCoreTest {
             var persisted: AccountKeys? = null
             rekey(server, policyKdf = p, accountKeys = k) { persisted = it }
             assertEquals(0, server.puts, "no upgrade must mean no request (policy=$p, account=${k.kdfParams})")
+            assertEquals(0, server.requests, "no upgrade must not even ask for a nonce (policy=$p, account=${k.kdfParams})")
             assertNull(persisted, "no upgrade must mean no cache write (policy=$p, account=${k.kdfParams})")
         }
     }
@@ -197,6 +226,7 @@ class KdfReKeyCoreTest {
         var persisted: AccountKeys? = null
         rekey(server) { persisted = it } // must NOT throw — the unlock already succeeded
         assertEquals(1, server.puts)
+        assertEquals(userId, server.provedBy, "the refusal is the server's answer to a signed change, not a bad proof")
         assertNull(
             persisted,
             "caching params the server refused would break the NEXT offline unlock — persist is " +
@@ -209,6 +239,7 @@ class KdfReKeyCoreTest {
         val server = Server()
         rekey(server) { throw IllegalStateException("disk full") }
         assertEquals(1, server.puts, "the server change stands; a local cache failure is not the user's problem")
+        assertEquals(userId, server.provedBy, "the change the server took was signed")
     }
 
     // ---- H80 zeroization ----
@@ -221,7 +252,7 @@ class KdfReKeyCoreTest {
         assertEquals(1, server.puts, "guard: the zeroization claim is only meaningful if the re-key ran")
 
         // One derivation through the injected provider: the NEW master key. (A9: the possession proof is the account's
-        // own fenced reauthAuthKey, on the account's provider; AccountZeroizationTest.deriveAuthKey_wipesTheMk covers it.)
+        // own fenced reauthSignSecret, on the account's provider.)
         assertEquals(1, rec.argon.size)
         rec.argon.forEachIndexed { i, s -> assertWiped(s, "master key #$i") }
         // The wrapKey is the AEAD key of the UVK seal; the UVK egress copy is its plaintext.

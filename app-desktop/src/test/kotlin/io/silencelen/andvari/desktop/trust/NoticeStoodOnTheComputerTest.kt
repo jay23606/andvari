@@ -28,6 +28,7 @@ import io.silencelen.andvari.core.client.VaultCache
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.session.BearerTransport
 import io.silencelen.andvari.core.crypto.createCryptoProvider
@@ -85,7 +86,13 @@ class NoticeStoodOnTheComputerTest {
         var holdAt: WireRoute? = null
         val hold = CompletableDeferred<Unit>()
 
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             if (holdAt != null && route == holdAt) {
                 holdAt = null
                 hold.await()
@@ -127,7 +134,7 @@ class NoticeStoodOnTheComputerTest {
                 }
                 WireRoute.VAULTS_DELETED -> ok("[]")
                 WireRoute.VAULT_META -> WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
-                else -> instance.call(route, pathParams, query, bodyJson, authenticated, decode)
+                else -> instance.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             }
         }
     }

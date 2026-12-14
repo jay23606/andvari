@@ -92,12 +92,12 @@ class SignupLoginTest {
         val me = Flow.member(c, s, "me@example.com")
         Flow.sink(s)
         // A known device: the registered device's id and secret.
-        val known = c.call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody(deviceId = me.deviceId))
+        val known = c.signIn(me.loginBody(deviceId = me.deviceId))
         assertEquals(200, known.status.value, known.bodyAsText())
         assertEquals(me.deviceId, WireJson.json.decodeFromString(SessionResponse.serializer(), known.bodyAsText()).deviceId)
         assertTrue(Flow.sink(s).none { it.first == "new_device" })
         // The right id with a wrong secret is a new device, and so is no id at all.
-        val other = c.call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody(deviceId = me.deviceId, secret = io.silencelen.andvari.core.crypto.Bytes.toB64(ByteArray(32))))
+        val other = c.signIn(me.loginBody(deviceId = me.deviceId, secret = io.silencelen.andvari.core.crypto.Bytes.toB64(ByteArray(32))))
         val otherSession = WireJson.json.decodeFromString(SessionResponse.serializer(), other.bodyAsText())
         assertNotEquals(me.deviceId, otherSession.deviceId)
         val mails = Flow.sink(s)
@@ -105,9 +105,9 @@ class SignupLoginTest {
         assertTrue(mails.last().third.contains("Your account ID: "))
         // requireLink: a new device is refused, but only after the password verified.
         s.db.tx { it.exec("UPDATE users SET requireLink=1 WHERE userId=?", me.userId) }
-        assertEquals("invalid_credentials", c.call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody(authKey = io.silencelen.andvari.core.crypto.Bytes.toB64(ByteArray(32)))).errorCode())
-        assertEquals("link_required", c.call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody()).errorCode())
-        val again = c.call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody(deviceId = me.deviceId))
+        assertEquals("invalid_credentials", c.signIn(me.loginBody(authKey = io.silencelen.andvari.core.crypto.Bytes.toB64(ByteArray(32)))).errorCode())
+        assertEquals("link_required", c.signIn(me.loginBody()).errorCode())
+        val again = c.signIn(me.loginBody(deviceId = me.deviceId))
         assertEquals(200, again.status.value)
         val latest = WireJson.json.decodeFromString(SessionResponse.serializer(), again.bodyAsText())
         // A device has one live session: each sign-in on the known device ended the one before it.
@@ -134,26 +134,26 @@ class SignupLoginTest {
         Flow.finishSetup(c, s)
         val me = Flow.member(c, s, "me@example.com")
         // A first setup always needs the password proof, inside or outside ten minutes of the password (since 2026-11-17).
-        assertEquals("reauth_required", c.call(HttpMethod.Post, "/api/v1/account/totp/setup", "{}", me.token).errorCode())
+        assertEquals("reauth_required", c.proved(HttpMethod.Post, "/api/v1/account/totp/setup", "{}", me.token).errorCode())
         clock.advance(11 * 60_000L)
-        assertEquals("reauth_required", c.call(HttpMethod.Post, "/api/v1/account/totp/setup", "{}", me.token).errorCode())
-        assertEquals("reauth_failed", c.call(HttpMethod.Post, "/api/v1/account/totp/setup", """{"currentAuthKey":"AAAA"}""", me.token).errorCode())
-        val setup = c.call(HttpMethod.Post, "/api/v1/account/totp/setup", """{"currentAuthKey":"${me.authKey}"}""", me.token)
+        assertEquals("reauth_required", c.proved(HttpMethod.Post, "/api/v1/account/totp/setup", "{}", me.token).errorCode())
+        assertEquals("reauth_failed", c.proved(HttpMethod.Post, "/api/v1/account/totp/setup", """{"currentAuthKey":"AAAA"}""", me.token).errorCode())
+        val setup = c.proved(HttpMethod.Post, "/api/v1/account/totp/setup", """{"currentAuthKey":"${me.authKey}"}""", me.token)
         assertEquals(200, setup.status.value, setup.bodyAsText())
         val secret = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), setup.bodyAsText()).secretBase32
         assertEquals(200, c.call(HttpMethod.Post, "/api/v1/account/totp/confirm", """{"code":"${Flow.totp(secret, clock.now())}"}""", me.token).status.value)
         clock.advance(30_000)
-        assertEquals("totp_required", c.call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody(deviceId = me.deviceId)).errorCode())
-        assertEquals("invalid_credentials", c.call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody(deviceId = me.deviceId, totp = "000000".takeIf { it != Flow.totp(secret, clock.now()) } ?: "111111")).errorCode())
+        assertEquals("totp_required", c.signIn(me.loginBody(deviceId = me.deviceId)).errorCode())
+        assertEquals("invalid_credentials", c.signIn(me.loginBody(deviceId = me.deviceId, totp = "000000".takeIf { it != Flow.totp(secret, clock.now()) } ?: "111111")).errorCode())
         val code = Flow.totp(secret, clock.now())
-        val signedIn = c.call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody(deviceId = me.deviceId, totp = code))
+        val signedIn = c.signIn(me.loginBody(deviceId = me.deviceId, totp = code))
         assertEquals(200, signedIn.status.value)
         // The sign-in on the known device ended its earlier session (a device has one live session): the new one goes on.
         val token = WireJson.json.decodeFromString(SessionResponse.serializer(), signedIn.bodyAsText()).accessToken
         // The same step again is a replay: the uniform 401.
-        assertEquals("invalid_credentials", c.call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody(deviceId = me.deviceId, totp = code)).errorCode())
+        assertEquals("invalid_credentials", c.signIn(me.loginBody(deviceId = me.deviceId, totp = code)).errorCode())
         clock.advance(30_000)
-        assertEquals(200, c.call(HttpMethod.Post, "/api/v1/account/totp/disable", """{"code":"${Flow.totp(secret, clock.now())}","currentAuthKey":"${me.authKey}"}""", token).status.value)
+        assertEquals(200, c.proved(HttpMethod.Post, "/api/v1/account/totp/disable", """{"code":"${Flow.totp(secret, clock.now())}","currentAuthKey":"${me.authKey}"}""", token).status.value)
         assertEquals("two_step_off", Flow.sink(s).last().first)
     }
 
@@ -172,7 +172,7 @@ class SignupLoginTest {
         assertTrue(me.session!!.mustEnrollTotp)
         assertEquals("totp_enrollment_required", c.call(HttpMethod.Get, "/api/v1/account/keys", token = me.token).errorCode())
         // A restricted session gets no fresh-login exemption at setup.
-        assertEquals("reauth_required", c.call(HttpMethod.Post, "/api/v1/account/totp/setup", "{}", me.token).errorCode())
-        assertEquals(200, c.call(HttpMethod.Post, "/api/v1/account/totp/setup", """{"currentAuthKey":"${me.authKey}"}""", me.token).status.value)
+        assertEquals("reauth_required", c.proved(HttpMethod.Post, "/api/v1/account/totp/setup", "{}", me.token).errorCode())
+        assertEquals(200, c.proved(HttpMethod.Post, "/api/v1/account/totp/setup", """{"currentAuthKey":"${me.authKey}"}""", me.token).status.value)
     }
 }

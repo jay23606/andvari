@@ -928,14 +928,23 @@ class SyncEngine(
     /**
      * Step 2: the human confirmed [proposal] (after reading its name and co-holders). Only the pending proposal
      * this engine issued is accepted, once; anything else throws [IllegalStateException] and mints nothing.
-     * [currentAuthKey] (from a FRESH full-password entry) is required by the server to REPLACE an existing
-     * wrap (re-designation, Q9); a first designation may omit it.
+     * A first designation passes a null [signSecret] and sends no proof. A non-null [signSecret] asks for a
+     * proved REPLACEMENT of an existing wrap, a road that is closed: [AndvariApi.putPersonalWrapProved] refuses it
+     * before anything is sent, so nothing is installed. No password key is ever in the body.
      */
-    suspend fun confirmPersonalVault(proposal: PersonalVaultProposal, currentAuthKey: String?) {
+    suspend fun confirmPersonalVault(proposal: PersonalVaultProposal, signSecret: ByteArray?) {
         check(proposal === pendingProposal) { "that personal-vault choice was not confirmed here (or is stale)" }
-        pendingProposal = null
+        // The plain road uses the choice up at once; the proved road only once its own check has passed, so its
+        // refusal leaves the choice pending.
+        if (signSecret == null) pendingProposal = null
         val wrap = account.buildPersonalWrap(proposal.vaultId)
-        api.putPersonalWrap(io.silencelen.andvari.core.model.PersonalWrapPut(wrap.vaultId, wrap.wrappedVk, currentAuthKey))
+        val put = io.silencelen.andvari.core.model.PersonalWrapPut(wrap.vaultId, wrap.wrappedVk)
+        if (signSecret == null) {
+            api.putPersonalWrap(put)
+        } else {
+            api.putPersonalWrapProved(put, signSecret, account.userId)
+            pendingProposal = null
+        }
         rememberPersonalWrap(wrap) // before applying, so the new wrap is never mistaken for a change
         account.installDesignatedPersonalWrap(wrap) // the human named it: in force now, whatever was before
         // A9 (M-2): the human's choice is the account's designation, for every device (local first; the refresh writes it).
@@ -948,17 +957,13 @@ class SyncEngine(
     fun redesignationChoices(): List<VaultInfo> = vaultInfos().filter { account.keyFromOwnUvkWrap(it.vaultId) && !receivedAsMember(it.vaultId) }
 
     /**
-     * Settings → "This is my personal vault", confirmed: re-designation with a FRESH
-     * master-password reauth. The authKey is derived here from [password] and the account's own salt/params,
-     * and the server refuses the replacement without it.
+     * The old Settings road "This is my personal vault" with a master-password reauth. The road is closed: it refuses
+     * with [UnsupportedOperationException] before the account keys are fetched or any key is derived, sends nothing,
+     * and leaves the designation, the pending proposal and everything stored as they were. [password] is not read.
      */
+    @Suppress("UNUSED_PARAMETER")
     suspend fun redesignatePersonalVault(proposal: PersonalVaultProposal, password: String) {
-        check(proposal === pendingProposal) { "that personal-vault choice was not confirmed here (or is stale)" }
-        val keys = api.accountKeys()
-        // A9 (M-1): the ONE fenced in-session derivation: the unlock KDF floor/ceiling (KdfPolicyViolationException) and
-        // only the salt this session unlocked with (ReauthStaleSessionException); nothing else is ever derived or sent.
-        val authKey = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { account.reauthAuthKey(password, keys) }
-        confirmPersonalVault(proposal, authKey)
+        throw UnsupportedOperationException("the personal-vault re-designation road is closed")
     }
 
     /**

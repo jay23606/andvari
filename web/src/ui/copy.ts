@@ -511,6 +511,7 @@ export const POW_PROGRESS = "Getting ready to send your code…";
 // §7.7: recovery at sign-up (the only choice the web offers there; operator recovery is turned on in Settings).
 export const RECOVERY_KIT_ONLY = "You'll save a recovery kit now. If you lose both your master password and your recovery kit, nobody can get your vault back.";
 export const RECOVERY_ONLY_ME_DETAIL = "You'll save a recovery kit now. If you lose both your master password and your recovery kit, nobody can get your vault back, not even the people who run this server.";
+export const RECOVERY_ONLY_ME_DETAIL_HAS_KIT = "Your recovery kit is your way back if you forget your master password. If you lose both, nobody can get your vault back, not even the people who run this server.";
 
 // §10: the kit.
 export const KIT_TITLE = "andvari recovery kit";
@@ -627,6 +628,8 @@ export const SIGNUP_NOT_SENT =
  * (useAutoLock counts a click, a tap or a key: moving the pointer does not).
  */
 export const KIT_IDLE_WARNING = "This recovery kit leaves the screen in 30 seconds unless you click, tap, or press a key.";
+/** The kit's "Try again" view, 30 seconds before its idle limit takes it away and brings back the form. */
+export const KIT_RETRY_IDLE_WARNING = "This screen closes in 30 seconds unless you click, tap, or press a key. Then you'll need to sign in again.";
 /**
  * PLACEHOLDER: what stays after the idle limit took the new kit off the screen, after a kit recovery the server stored and
  * whose answer this browser refused. Must say: the kit was taken off the screen; the new master password is set; the

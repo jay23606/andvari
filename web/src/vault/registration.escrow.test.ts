@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import type { NewDevice } from "../api/wire";
 import { fromB64, toB64, toHexLower } from "../crypto/bytes";
 import { copyOf } from "../crypto/escrow-v3.testkit";
-import type { KdfParams } from "../crypto/keys";
+import { KDF_MIN_MEM_BYTES, KDF_MIN_OPS, type KdfParams, KdfPolicyError } from "../crypto/keys";
 import { boxKeypairFromSeed, randomBytes, sha256Sync } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import type { WebPin } from "./pinstore";
@@ -59,4 +59,19 @@ describe("buildRegistration and the operator-recovery choice", () => {
     const other = toHexLower(sha256Sync(randomBytes(32)));
     await expect(buildRegistration({ ...base(), operatorEscrow: { recoveryPub: key, fp: other } })).rejects.toThrow();
   }, 60_000);
+
+  it("a cost below the client fence registers nothing: the live builder refuses it before any key is derived", async () => {
+    for (const low of [
+      { ...KDF, memBytes: 8192, ops: 1 },
+      { ...KDF, memBytes: KDF_MIN_MEM_BYTES - 1024 },
+      { ...KDF, ops: KDF_MIN_OPS - 1 },
+    ]) {
+      const refused = await buildRegistration({ ...base(), kdfParams: low as KdfParams }).then(
+        () => null,
+        (e: unknown) => e,
+      );
+      expect(refused).toBeInstanceOf(KdfPolicyError);
+      expect((refused as KdfPolicyError).code).toBe("kdf_below_floor");
+    }
+  });
 });

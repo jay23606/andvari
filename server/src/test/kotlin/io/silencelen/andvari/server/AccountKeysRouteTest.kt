@@ -76,7 +76,7 @@ class AccountKeysRouteTest {
         val op = Flow.finishSetup(c, s)
         val me = Flow.member(c, s, "me@example.com")
         val second = c.login(me)
-        val webLogin = c.call(post, "/api/v1/auth/login", me.loginBody(secret = b32(), platform = "web"), client = "web/1.0.0")
+        val webLogin = c.signIn(me.loginBody(secret = b32(), platform = "web"), client = "web/1.0.0")
         assertEquals(200, webLogin.status.value, webLogin.bodyAsText())
         val web = WireJson.json.decodeFromString(SessionResponse.serializer(), webLogin.bodyAsText())
         for ((what, token) in listOf("second device" to second.accessToken, "web" to web.accessToken)) {
@@ -141,7 +141,7 @@ class AccountKeysRouteTest {
         // The device removed by the account's owner, from another device.
         val removed = c.login(me)
         assertEquals(200, c.call(get, path, token = removed.accessToken).status.value)
-        val rv = c.call(post, "/api/v1/account/devices/${removed.deviceId}/revoke", """{"currentAuthKey":"${me.authKey}"}""", me.token)
+        val rv = c.proved(post, "/api/v1/account/devices/${removed.deviceId}/revoke", """{"currentAuthKey":"${me.authKey}"}""", me.token)
         assertEquals(200, rv.status.value, rv.bodyAsText())
         c.refused("removed device", removed.accessToken)
         // Past the access token's lifetime (an hour by default); its refresh gives a token that is served again.
@@ -156,7 +156,7 @@ class AccountKeysRouteTest {
         val opRefresh = c.call(post, "/api/v1/auth/refresh", """{"refreshToken":"${op.session!!.refreshToken}"}""")
         assertEquals(200, opRefresh.status.value, opRefresh.bodyAsText())
         val opNow = WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.TokenPair.serializer(), opRefresh.bodyAsText())
-        val d = c.call(post, "/api/v1/admin/accounts/${me.userId}/disable", """{"reason":"abuse","currentAuthKey":"${op.authKey}"}""", opNow.accessToken)
+        val d = c.proved(post, "/api/v1/admin/accounts/${me.userId}/disable", """{"reason":"abuse","currentAuthKey":"${op.authKey}"}""", opNow.accessToken)
         assertEquals(200, d.status.value, d.bodyAsText())
         c.refused("disabled account", fresh.accessToken)
     }
@@ -253,7 +253,7 @@ class AccountKeysRouteTest {
         // Removed by the account's owner.
         val removed = c.login(me)
         val removedSeen = lastSeenOf(s, removed.deviceId)
-        assertEquals(200, c.call(post, "/api/v1/account/devices/${removed.deviceId}/revoke", """{"currentAuthKey":"${me.authKey}"}""", me.token).status.value)
+        assertEquals(200, c.proved(post, "/api/v1/account/devices/${removed.deviceId}/revoke", """{"currentAuthKey":"${me.authKey}"}""", me.token).status.value)
         clock.advance(Clock.MINUTE_MS)
         assertEquals(401, c.call(get, path, token = removed.accessToken).status.value)
         assertEquals(removedSeen, lastSeenOf(s, removed.deviceId), "removed device")

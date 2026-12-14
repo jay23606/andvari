@@ -59,7 +59,7 @@ class KeysRoadEndTest {
         val unknown = c.unknownTokensAnswer()
         val held = c.login(me)
         assertEquals(200, c.call(get, keys, token = held.accessToken).status.value)
-        val rv = c.call(post, "/api/v1/account/devices/${held.deviceId}/revoke", """{"currentAuthKey":"${me.authKey}"}""", me.token)
+        val rv = c.proved(post, "/api/v1/account/devices/${held.deviceId}/revoke", """{"currentAuthKey":"${me.authKey}"}""", me.token)
         assertEquals(200, rv.status.value, rv.bodyAsText())
         c.refusedAtOnce("removed device", held.accessToken, unknown)
         val r = c.refresh(held.refreshToken)
@@ -85,7 +85,8 @@ class KeysRoadEndTest {
         val me = Flow.member(c, s, "me@example.com")
         val authRoutes = WireRoute.entries.filter { it.path.startsWith("/api/v1/auth/") }.map { it.path }.toSet()
         assertEquals(
-            setOf("/api/v1/auth/register", "/api/v1/auth/prelogin", "/api/v1/auth/login", "/api/v1/auth/refresh", "/api/v1/auth/logout", "/api/v1/auth/end-session"),
+            setOf("/api/v1/auth/register", "/api/v1/auth/prelogin", "/api/v1/auth/login", "/api/v1/auth/refresh", "/api/v1/auth/logout", "/api/v1/auth/end-session",
+                "/api/v1/auth/upgrade/verify", "/api/v1/auth/upgrade/commit"),
             authRoutes,
         )
         val held = c.login(me)
@@ -118,9 +119,9 @@ class KeysRoadEndTest {
         val newKey = b32()
         val newSalt = Bytes.toB64(ByteArray(16) { 9 })
         val newWrap = "BBBBBBBBBBBBBBBB"
-        val change = c.call(
+        val change = c.proved(
             put, "/api/v1/account/password",
-            """{"currentAuthKey":"${me.authKey}","newAuthKey":"$newKey","newKdfSalt":"$newSalt","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"$newWrap"}""",
+            ProofKit.withPubs("""{"currentAuthKey":"${me.authKey}","newAuthKey":"$newKey","newKdfSalt":"$newSalt","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"$newWrap"}"""),
             me.token,
         )
         assertEquals(200, change.status.value, change.bodyAsText())
@@ -136,7 +137,7 @@ class KeysRoadEndTest {
         assertEquals(before.encryptedIdentitySeed, after.encryptedIdentitySeed)
         // The device's row stays (not removed); the old password no longer signs in.
         assertEquals(1L, s.db.read { it.count("SELECT COUNT(*) FROM devices WHERE deviceId=? AND revokedAt IS NULL", held.deviceId) })
-        assertEquals(401, c.call(post, "/api/v1/auth/login", me.loginBody(secret = b32())).status.value)
+        assertEquals(401, c.signIn(me.loginBody(secret = b32())).status.value)
     }
 
     /**
@@ -154,12 +155,12 @@ class KeysRoadEndTest {
         val unknown = c.unknownTokensAnswer()
         val held = c.login(me)
         assertEquals(200, c.call(get, keys, token = held.accessToken).status.value)
-        val d = c.call(post, "/api/v1/admin/accounts/${me.userId}/disable", """{"reason":"abuse","currentAuthKey":"${op.authKey}"}""", op.token)
+        val d = c.proved(post, "/api/v1/admin/accounts/${me.userId}/disable", """{"reason":"abuse","currentAuthKey":"${op.authKey}"}""", op.token)
         assertEquals(200, d.status.value, d.bodyAsText())
         c.refusedAtOnce("disabled account", held.accessToken, unknown)
         val r = c.refresh(held.refreshToken)
         assertEquals(401, r.status.value); assertEquals("session_revoked", r.errorCode())
-        val e = c.call(post, "/api/v1/admin/accounts/${me.userId}/enable", """{"currentAuthKey":"${op.authKey}"}""", op.token)
+        val e = c.proved(post, "/api/v1/admin/accounts/${me.userId}/enable", """{"currentAuthKey":"${op.authKey}"}""", op.token)
         assertEquals(200, e.status.value, e.bodyAsText())
         c.refusedAtOnce("enabled again: the old access token", held.accessToken, unknown)
         val r2 = c.refresh(held.refreshToken)
@@ -183,7 +184,7 @@ class KeysRoadEndTest {
         val unknownRefresh = c.refresh(b32())
         assertEquals(401, unknownRefresh.status.value)
         val held = c.login(me)
-        val del = c.call(post, "/api/v1/account/delete", """{"confirmEmail":"${me.email}","currentAuthKey":"${me.authKey}","leaves":[]}""", me.token)
+        val del = c.proved(post, "/api/v1/account/delete", """{"confirmEmail":"${me.email}","currentAuthKey":"${me.authKey}","leaves":[]}""", me.token)
         assertEquals(200, del.status.value, del.bodyAsText())
         c.refusedAtOnce("deleted account", held.accessToken, unknown)
         val r = c.refresh(held.refreshToken)

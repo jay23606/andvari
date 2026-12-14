@@ -16,6 +16,7 @@ import io.silencelen.andvari.core.client.link.LinkPerson
 import io.silencelen.andvari.core.client.link.LinkServer
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.pin.PinStore
 import io.silencelen.andvari.core.client.session.BearerTransport
@@ -57,7 +58,13 @@ class EngineEntryJourneyTest {
         fun asApp(server: LinkServer) = object : WireClient {
             override val origin: String = server.instance.origin
             override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
-                server.client(null).call(route, pathParams, query, bodyJson, authenticated, decode)
+                callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+            override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+            private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                server.client(null).passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
         val app = EngineAppApi(
             AppEngine(AppPlatform.ANDROID, "Pixel",

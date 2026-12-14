@@ -48,15 +48,46 @@ class OperatorRoutesTest {
         io.silencelen.andvari.core.trust.AnswerRead.Ok(forRequest, Bytes.toB64(ByteArray(32) { 3 }), "ab".repeat(32), Bytes.toB64(ByteArray(548) { 9 }))
     private val key = "k".repeat(43)
 
-    private class Call(val route: WireRoute, val params: Map<String, String>, val query: String?, val body: String?)
+    /** [proved]: the request came with a proof the operator's sign-in key made over its route's path, as sent, and exact body. */
+    private class Call(val route: WireRoute, val params: Map<String, String>, val query: String?, val body: String?, val proved: Boolean)
 
-    /** Answers each route with [answers]' text (an `ok` body when absent), or a refusal from [refusals]. */
-    private class Script(override val origin: String) : WireClient {
+    /** The operator's sign-in key: what the session's re-authentication signs with. */
+    private val signKey = crypto.signKeypairFromSeed(crypto.sha256("operator-sign-in".encodeToByteArray()))
+
+    /**
+     * Answers each route with [answers]' text (an `ok` body when absent), or a refusal from [refusals]. A nonce request
+     * is answered with a nonce for its purpose and kept apart in [challenges]; every other request is in [calls].
+     */
+    private inner class Script(override val origin: String) : WireClient {
         val calls = ArrayList<Call>()
+        val challenges = ArrayList<String>()
         val answers = HashMap<WireRoute, String>()
         val refusals = HashMap<WireRoute, WireResult<Nothing>>()
+        private val proofs = io.silencelen.andvari.core.client.onboard.FakeProofs(crypto, origin)
+        private var proof: String? = null
+
+        override suspend fun <T> callProved(
+            route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String,
+            authenticated: Boolean, decode: (String) -> T,
+        ): WireResult<T> {
+            this.proof = proof
+            try {
+                return call(route, pathParams, query, bodyJson, authenticated, decode)
+            } finally {
+                this.proof = null
+            }
+        }
+
         override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
-            calls += Call(route, pathParams, query, bodyJson)
+            if (route == WireRoute.ACCOUNT_CHALLENGE) {
+                val purpose = WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.ChallengeRequest.serializer(), bodyJson!!).purpose
+                challenges += purpose
+                return WireResult.Ok(decode(WireJson.json.encodeToString(io.silencelen.andvari.core.model.wire.ChallengeResponse.serializer(),
+                    io.silencelen.andvari.core.model.wire.ChallengeResponse(proofs.issue(purpose), 1_900_000_000_000L))), 200)
+            }
+            val purpose = io.silencelen.andvari.core.crypto.AuthProof.reauthPurpose(route.method, io.silencelen.andvari.core.client.net.ProvedCalls.path(route, pathParams))
+            val proved = proof != null && proofs.signer(proof, purpose, bodyJson, listOf(me to Bytes.toB64(signKey.publicKey))) == me
+            calls += Call(route, pathParams, query, bodyJson, proved)
             refusals[route]?.let { return it }
             return WireResult.Ok(decode(answers[route] ?: "ok"), 200)
         }
@@ -75,7 +106,10 @@ class OperatorRoutesTest {
         val reauth = Reauth(object : ReauthSession {
             override val origin = this@OperatorRoutesTest.origin
             override val emailNorm = "op@example.com"
-            override suspend fun deriveCurrentAuthKey(password: CharArray): String? { derived++; return key }
+            override suspend fun proveCurrentAuthKey(password: CharArray): ReauthKey {
+                derived++
+                return ReauthKey.Key(signKey.privateKey.copyOf(), me)
+            }
         }) { pins }
         return Env(WireOperatorRoutes(me, role, server, trust, reauth), server, { derived }, pins)
     }
@@ -122,7 +156,14 @@ class OperatorRoutesTest {
         assertEquals(mapOf("userId" to bob), c[1].params)
         assertEquals("since=5&type=operator_disable&userId=$bob", c[2].query)
         assertEquals(null, c[3].query, "no filter, no query")
-        for (w in c.drop(5)) assertEquals(key, body(w)["currentAuthKey"]!!.jsonPrimitive.content, "${w.route}: a fresh key in the body")
+        for (w in c.drop(5)) {
+            assertTrue(w.proved, "${w.route}: sent on the operator's proof over its own path and its exact body")
+            assertTrue(w.body == null || "currentAuthKey" !in body(w), "${w.route}: no password key in the body")
+        }
+        assertTrue(c.take(5).none { it.proved }, "a read carries no proof")
+        assertEquals(c.drop(5).map { io.silencelen.andvari.core.crypto.AuthProof.reauthPurpose(it.route.method, io.silencelen.andvari.core.client.net.ProvedCalls.path(it.route, it.params)) },
+            e.server.challenges, "one nonce for each change, asked for its own route and target")
+        assertEquals(listOf<String?>(null, null, null), listOf(c[6], c[8], c[11]).map { it.body }, "enable, revoke and escrow send no body")
         assertEquals("abuse", body(c[5])["reason"]!!.jsonPrimitive.content)
         assertEquals(mapOf("deviceId" to device), c[8].params)
         val quota = body(c[9])
@@ -200,7 +241,7 @@ class OperatorRoutesTest {
         assertEquals(OperatorDelete.Other(Reauthed.Refused(WireOperatorRoutes.CANNOT_TARGET_SELF)), e.routes.deleteChecked(me, pw()))
     }
 
-    @Test fun theDeleteCarriesItsReasonAndNoReasonIsTheOldBodyByteForByte() = runBlocking<Unit> {
+    @Test fun theDeleteCarriesItsReasonAndNoReasonIsAnEmptyObjectOnTheProof() = runBlocking<Unit> {
         assertEquals(OperatorDeleteRequest::class, WireRoute.ADMIN_ACCOUNT_DELETE.request, "the route has its own request type")
         assertEquals("under_minimum_age", OperatorDeleteReason.UNDER_MINIMUM_AGE)
         val e = env()
@@ -212,13 +253,15 @@ class OperatorRoutesTest {
         assertEquals(Reauthed.Done(77L), e.routes.deleteAccount(bob, pw()))
         assertEquals(OperatorDelete.Deleted(77L), e.routes.deleteChecked(bob, pw()))
         assertEquals(Reauthed.Done(77L), e.routes.deleteAccount(bob, pw(), null))
-        assertEquals(List(3) { plain }, e.server.calls.map { it.body }, "no reason: the body is unchanged, byte for byte")
+        assertEquals(List(3) { "{}" }, e.server.calls.map { it.body }, "no reason: an empty object, the proof in the header")
+        assertTrue(e.server.calls.all { it.proved }, "each delete went on the operator's proof")
 
         e.server.calls.clear()
         assertEquals(Reauthed.Done(77L), e.routes.deleteAccount(bob, pw(), OperatorDeleteReason.UNDER_MINIMUM_AGE))
         assertEquals(OperatorDelete.Deleted(77L), e.routes.deleteChecked(bob, pw(), OperatorDeleteReason.UNDER_MINIMUM_AGE))
-        val under = """{"currentAuthKey":"$key","reason":"under_minimum_age"}"""
+        val under = """{"reason":"under_minimum_age"}"""
         assertEquals(listOf(under, under), e.server.calls.map { it.body })
+        assertTrue(e.server.calls.all { it.proved }, "each delete went on the operator's proof")
 
         // Any other reason is a closed-set refusal here: nothing derived, nothing sent, the password wiped.
         e.server.calls.clear()

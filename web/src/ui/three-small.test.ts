@@ -76,8 +76,8 @@ describe("after a refusal at the unlock or the sign-in the typed password does n
     const signIn = fn("SignIn");
     expect(signIn).toContain("let keepPassword = false;");
     expect(signIn.match(/keepPassword = true;/g)).toHaveLength(1);
-    expect(signIn).toMatch(/case "totp_required":\s*keepPassword = true;\s*setNeedTotp\(true\);\s*return;/);
-    expect(signIn).toMatch(/\} finally \{\s*setBusy\(false\);\s*if \(!keepPassword\) \{\s*setPassword\(""\);\s*setTotp\(""\);\s*setNeedTotp\(false\);\s*\}/);
+    expect(signIn).toMatch(/case "totp_required":\s*keepPassword = true;\s*twoStep\.current = r\.twoStep;\s*setNeedTotp\(true\);\s*return;/);
+    expect(signIn).toMatch(/\} finally \{\s*setBusy\(false\);\s*if \(!keepPassword\) \{\s*setPassword\(""\);\s*setTotp\(""\);\s*setNeedTotp\(false\);\s*twoStep\.current\?\.drop\(\);\s*twoStep\.current = null;\s*\}/);
   });
 
   it("the unlock card and the read-only open of the kept copy empty it after every answer", () => {

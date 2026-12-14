@@ -86,7 +86,7 @@ class RecoveryV3RoutesVectorTest {
             for (row in fulfil) {
                 val body = JsonObject(row["body"]!!.jsonObject + ("currentAuthKey" to kotlinx.serialization.json.JsonPrimitive(f.op.authKey)))
                 f.clock.advance(13_000) // a † route takes 5 a minute per account
-                val r = f.c.call(HttpMethod.Post, "/api/v1/admin/recovery-requests/${f.reqId}/fulfil", body.toString(), token(s, f.op))
+                val r = f.c.proved(HttpMethod.Post, "/api/v1/admin/recovery-requests/${f.reqId}/fulfil", body.toString(), token(s, f.op))
                 results += Triple("fulfil/" + row["name"]!!.jsonPrimitive.content, expected(row), answer(r))
             }
             // The commit: each row's stored hash on the (answered) request, then its value as sent. The row that
@@ -97,9 +97,9 @@ class RecoveryV3RoutesVectorTest {
                 s.db.tx { c -> c.exec("UPDATE recovery_requests SET state='fulfilled', sealed=COALESCE(sealed,'AAAA'), commitHash=? WHERE requestId=?", stored, f.reqId) }
                 val commit: JsonElement? = row["commit"]
                 val field = if (row.containsKey("commit")) """"commit":${commit.toString()},""" else ""
-                val body = """{"pollSecret":"${f.poll}",$field"newAuthKey":"${b32()}","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}",""" +
+                val body = ProofKit.withPubs("""{"pollSecret":"${f.poll}",$field"newAuthKey":"${b32()}","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}",""") +
                     """"newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA",""" +
-                    """"newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"ios","name":"x","deviceSecret":"${b32()}"}}"""
+                    ProofKit.withPubs(""""newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"ios","name":"x","deviceSecret":"${b32()}"}}""")
                 val r = f.c.call(HttpMethod.Post, "/api/v1/recovery/requests/${f.reqId}/commit", body)
                 results += Triple("commitCheck/" + row["name"]!!.jsonPrimitive.content, expected(row), answer(r))
             }

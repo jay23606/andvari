@@ -1126,6 +1126,18 @@ sealed class PersonName {
 
     /** This account. */
     class You internal constructor() : PersonName()
+
+    internal companion object {
+        /**
+         * How a user a vault's verified log names, with the identity key [key], is named on this device: this account
+         * where [userId] is [me]; a contact by its label where [labelFor] gives this device's label for a current contact
+         * with that very key; otherwise only the server could name them, and it is not asked.
+         */
+        fun ofLogged(userId: String, key: String, me: String, labelFor: (userId: String, key: String) -> String?): PersonName = when {
+            userId == me -> You()
+            else -> labelFor(userId, key)?.let { Contact(it) } ?: Unverified(null)
+        }
+    }
 }
 
 /** A device's platform, as §2.3 lists them ([wireName]). A device reports its own; no screen treats it as verified. */

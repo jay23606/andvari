@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SyncResponse } from "./types";
 import { ApiClient } from "./client";
-import { WireApi } from "./wireclient";
+import { BAD_RESPONSE, WireApi } from "./wireclient";
+import { DeviceIdentity, memoryStorage } from "./devicesecret";
+import { signedLoginAs } from "../testing/signedaccount.testkit";
 import { isUuid, NIL_USER_ID, type Refusal, refusedSession, sanitizeSync } from "./wireids";
 import type { SessionResponse } from "./types";
 import { WireShapeError } from "./decode";
@@ -45,6 +47,8 @@ const sync = (p: Partial<{ vaults: unknown[]; grants: unknown[]; items: unknown[
   rev: 9, full: true, vaults: [], grants: [], items: [], removedGrants: [], removedGrantsInfo: [], ...p,
 });
 const KEYS = { kdfSalt: "s", kdfParams: { v: 1, alg: "argon2id13", ops: 3, memBytes: 67_108_864 }, wrappedUvk: "w", encryptedIdentitySeed: "e", identityPub: "p", escrowFingerprint: "f" };
+/** The account keys of a live sign-in answer, in the shape its strict decoder reads. */
+const KEYS_V2 = { kdfSalt: "c2FsdHNhbHRzYWx0c2FsdA", kdfParams: KEYS.kdfParams, wrappedUvk: "AQEAAA", encryptedIdentitySeed: "AQEAAA", identityPub: "dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio", recoveryConfirmed: true, personalWrap: null, genesis: "YXZzAg" };
 
 describe("wire-boundary ids (A10)", () => {
   afterEach(() => vi.unstubAllGlobals());
@@ -132,12 +136,15 @@ describe("wire-boundary ids (A10)", () => {
 
   it("a session with a hostile userId or deviceId is refused", async () => {
     const h = `${good}\nx`;
-    const session = (userId: string, deviceId: string) => ({ userId, deviceId, accessToken: "a", refreshToken: "r", isAdmin: false, accountKeys: KEYS });
-    await expect(served(session(h, good)).client.login("e@x", "a", "d")).rejects.toMatchObject({ code: "bad_wire_id" });
-    await expect(served(session(good, h)).client.login("e@x", "a", "d")).rejects.toMatchObject({ code: "bad_wire_id" });
-    expect((await served(session(good, other)).client.login("e@x", "a", "d")).userId).toBe(good);
+    // The live sign-in reads its answer through the strict decoder: an id that is not a plain UUID makes the whole
+    // answer unreadable.
+    const session = (userId: string, deviceId: string) => ({ userId, deviceId, accessToken: "a", refreshToken: "r", role: "member", totpEnrolled: false, mustEnrollTotp: false, accountKeys: KEYS_V2 });
+    const login = (body: unknown) => signedLoginAs(new WireApi(served(body).client, new DeviceIdentity(memoryStorage())), "e@x.example", "d");
+    await expect(login(session(h, good))).rejects.toMatchObject({ code: BAD_RESPONSE });
+    await expect(login(session(good, h))).rejects.toMatchObject({ code: BAD_RESPONSE });
+    expect((await login(session(good, other))).userId).toBe(good);
     // The shared code's rule: the all-zero user id is never an account.
-    await expect(served(session(NIL_USER_ID, other)).client.login("e@x", "a", "d")).rejects.toMatchObject({ code: "bad_wire_id" });
+    await expect(login(session(NIL_USER_ID, other))).rejects.toMatchObject({ code: BAD_RESPONSE });
     expect(refusedSession({ userId: NIL_USER_ID, deviceId: other } as SessionResponse)).toEqual({ field: "userId", value: NIL_USER_ID });
   });
 

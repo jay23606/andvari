@@ -25,6 +25,7 @@ import io.silencelen.andvari.core.client.link.LinkPerson
 import io.silencelen.andvari.core.client.link.LinkServer
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.EstablishedSession
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.onboard.KnownDevices
@@ -62,9 +63,15 @@ class EngineEntryLateScreenTest {
     /** [inner]; while [gate] is set, every call waits for it (a hostile server chooses when to answer). */
     private class Held(private val inner: () -> WireClient, override val origin: String) : WireClient {
         var gate: CompletableDeferred<Unit>? = null
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             gate?.await()
-            return inner().call(route, pathParams, query, bodyJson, authenticated, decode)
+            return inner().passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
     }
 

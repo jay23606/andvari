@@ -45,8 +45,8 @@ test("nothing is named after a lock that stashed nothing, nor for another accoun
 
 test("the second step of a two-step sign-in names what its first step named", () => {
   const bg = readFileSync(new URL("./background.ts", import.meta.url), "utf8");
-  assert.ok(bg.includes("pendingTotp = { origin: serverUrl, email, authKey: ak, wrapKey: wk, device, replaces, expiresAt"), "the challenge keeps the name");
-  assert.ok(bg.includes("api.login(p.email, toB64(p.authKey), deviceObject(p.device.rec), code, p.replaces)"), "the code's login sends it");
+  assert.ok(bg.includes("pendingTotp = { origin: serverUrl, email, authSignSeed: seed, wrapKey: wk, device, replaces, expiresAt"), "the challenge keeps the name");
+  assert.ok(bg.includes("api.signedLogin(p.email, pre.nonce, authSignKeypair(p.authSignSeed).secretKey, deviceObject(p.device.rec), code, p.replaces)"), "the code's login sends it");
   const api = readFileSync(new URL("./api.ts", import.meta.url), "utf8");
   assert.ok(api.includes("...(replaces && device.deviceId !== undefined ? { replacesRefreshToken: replaces } : {})"), "only from a known row");
 });

@@ -3,6 +3,7 @@ package io.silencelen.andvari.core.client.session
 import io.silencelen.andvari.core.client.net.TokenSource
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.model.wire.Caller
 import io.silencelen.andvari.core.model.wire.RefreshRequest
 import io.silencelen.andvari.core.model.wire.TokenPair
@@ -82,6 +83,26 @@ class BearerTransport(private val servers: Map<String, WireClient>) : WireTransp
             bodyJson: String?,
             authenticated: Boolean,
             decode: (String) -> T,
+        ): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(
+            route: WireRoute,
+            pathParams: Map<String, String>,
+            query: String?,
+            bodyJson: String?,
+            proof: String, authenticated: Boolean,
+            decode: (String) -> T,
+        ): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(
+            route: WireRoute,
+            pathParams: Map<String, String>,
+            query: String?,
+            bodyJson: String?,
+            proof: String?, authenticated: Boolean,
+            decode: (String) -> T,
         ): WireResult<T> {
             val bearer = if (authenticated) tokens?.accessToken() else null
             sent += Sent(origin, route, bearer)
@@ -106,7 +127,7 @@ class BearerTransport(private val servers: Map<String, WireClient>) : WireTransp
                     (servers[origin] as? io.silencelen.andvari.core.client.onboard.FakeInstance)?.loggedOut(used)
                     WireResult.Ok(decode("{}"), 200)
                 }
-                else -> servers[origin]?.call(route, pathParams, query, bodyJson, authenticated, decode)
+                else -> servers[origin]?.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                     ?: WireResult.NoAnswer(io.silencelen.andvari.core.client.net.NoAnswerKind.TRANSPORT)
             }
         }

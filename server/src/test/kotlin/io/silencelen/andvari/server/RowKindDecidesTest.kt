@@ -50,12 +50,12 @@ class RowKindDecidesTest {
         val me = Flow.member(client, s, "me@example.com")
         val ticket = WireJson.json.decodeFromString(
             RecoveryVerifyResponse.serializer(),
-            client.call(post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"${me.recoveryAuthKey}"}""").bodyAsText(),
+            client.kitProved(post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"${me.recoveryAuthKey}"}""").bodyAsText(),
         ).recoveryTicket
-        val r = client.call(
+        val r = client.kitProved(
             post, "/api/v1/recovery/self/commit",
-            """{"recoveryTicket":"$ticket","newAuthKey":"${b32()}","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 4 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},""" +
-                """"newWrappedUvk":"AAAA","newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},""" +
+            ProofKit.withPubs("""{"recoveryTicket":"$ticket","newAuthKey":"${b32()}","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 4 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},""") +
+                ProofKit.withPubs(""""newWrappedUvk":"AAAA","newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},""") +
                 """"device":{"platform":"web","name":"browser","deviceSecret":"${b32()}"}}""",
         )
         assertEquals(200, r.status.value, r.bodyAsText())
@@ -79,7 +79,7 @@ class RowKindDecidesTest {
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/nonce", """{"nonceE":"${b32()}","proofHash":"${sha256Hex(proof)}"}""", e.token).status.value)
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/reveal", """{"nonceN":"${b32()}","proof":"$proof"}""").status.value)
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/approve", """{"outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", e.token).status.value)
-        val pk = c.call(post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${e.authKey}","device":{"deviceSecret":"${b32()}"}}""")
+        val pk = c.pickUp(post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${e.authKey}","device":{"deviceSecret":"${b32()}"}}""")
         assertEquals(200, pk.status.value, pk.bodyAsText())
         val session = WireJson.json.decodeFromString(DeviceLinkPickupResponse.serializer(), pk.bodyAsText()).session
         assertEquals("web", rowOf(s, session.deviceId))

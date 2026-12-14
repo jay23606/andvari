@@ -54,7 +54,7 @@ class OneSessionPerDeviceTest {
         assertEquals(1L, live(s, me.deviceId))
 
         // The person signs in again on the same device.
-        val r = c.call(post, "/api/v1/auth/login", me.loginBody(deviceId = me.deviceId))
+        val r = c.signIn(me.loginBody(deviceId = me.deviceId))
         assertEquals(200, r.status.value, r.bodyAsText())
         val fresh = json.decodeFromString(SessionResponse.serializer(), r.bodyAsText())
         assertEquals(me.deviceId, fresh.deviceId)
@@ -103,7 +103,7 @@ class OneSessionPerDeviceTest {
         val ended = open(me.token)
         val otherSocket = open(other.accessToken)
 
-        val fresh = json.decodeFromString(SessionResponse.serializer(), c.call(post, "/api/v1/auth/login", me.loginBody(deviceId = me.deviceId)).bodyAsText())
+        val fresh = json.decodeFromString(SessionResponse.serializer(), c.signIn(me.loginBody(deviceId = me.deviceId)).bodyAsText())
         // The ended session's socket is told and closed, as after a password change.
         assertEquals("""{"type":"revoked"}""", (withTimeout(5_000) { ended.incoming.receive() } as Frame.Text).readText())
         val end = withTimeout(5_000) { ended.incoming.receiveCatching() }
@@ -132,7 +132,7 @@ class OneSessionPerDeviceTest {
         val c = client
         Flow.finishSetup(c, s)
         val app = Flow.member(c, s, "app@example.com")
-        val claimed = c.call(post, "/api/v1/auth/login", app.loginBody(deviceId = app.deviceId, platform = "web"), client = "web/1.0.0")
+        val claimed = c.signIn(app.loginBody(deviceId = app.deviceId, platform = "web"), client = "web/1.0.0")
         assertEquals(200, claimed.status.value, claimed.bodyAsText())
         val claimedSession = json.decodeFromString(SessionResponse.serializer(), claimed.bodyAsText())
         assertEquals(app.deviceId, claimedSession.deviceId)
@@ -141,7 +141,7 @@ class OneSessionPerDeviceTest {
         assertEquals(1L, audits(s, "session_end", "sign_in"))
 
         val browser = Flow.member(c, s, "browser@example.com", platform = "web")
-        val tab = json.decodeFromString(SessionResponse.serializer(), c.call(post, "/api/v1/auth/login", browser.loginBody(deviceId = browser.deviceId)).bodyAsText())
+        val tab = json.decodeFromString(SessionResponse.serializer(), c.signIn(browser.loginBody(deviceId = browser.deviceId)).bodyAsText())
         assertEquals(browser.deviceId, tab.deviceId)
         assertEquals(200, c.keys(browser.token).status.value)
         assertEquals(2L, live(s, browser.deviceId))

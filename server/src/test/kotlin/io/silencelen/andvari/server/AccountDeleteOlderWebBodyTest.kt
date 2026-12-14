@@ -37,7 +37,7 @@ class AccountDeleteOlderWebBodyTest {
 
         for ((name, me) in listOf("a member of a shared vault" to member, "an account with no shared vault" to alone)) {
             s.limiter.clear()
-            val r = c.call(post, "/api/v1/account/delete", olderWebBody(me), me.token)
+            val r = c.proved(post, "/api/v1/account/delete", olderWebBody(me), me.token)
             assertEquals(400, r.status.value, "$name: ${r.bodyAsText()}")
             assertEquals("bad_request", r.errorCode(), name)
             assertNotNull(exists(s, me.userId), "$name: the account is still there")

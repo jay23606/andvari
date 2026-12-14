@@ -763,10 +763,14 @@ internal class EngineSharedVaults(private val app: EngineAppApi) : SharedVaultsA
 
     private fun me(v: EngineVault) = v.userId
 
-    private fun personName(v: EngineVault, userId: String, key: String): PersonName = when {
-        userId == me(v) -> PersonName.You()
-        else -> v.contacts.currentFor(userId, key)?.labelText?.let { PersonName.Contact(it) } ?: PersonName.Unverified(null)
-    }
+    private fun personName(v: EngineVault, userId: String, key: String): PersonName =
+        PersonName.ofLogged(userId, key, me(v)) { u, k -> v.contacts.currentFor(u, k)?.labelText }
+
+    /**
+     * The owner [vaultId]'s verified log names (its owner and owner key), named as every Sharing row names it
+     * ([personName]); null where no verified log of the vault is held on [v].
+     */
+    internal fun ownerOf(v: EngineVault, vaultId: String): PersonName? = verifiedState(v.logs.status(vaultId))?.let { personName(v, it.owner, it.ownerKey) }
 
     private fun roleOf(literal: String?): RoleInVault? = when (literal) {
         "owner" -> RoleInVault.OWNER
@@ -828,7 +832,7 @@ internal class EngineSharedVaults(private val app: EngineAppApi) : SharedVaultsA
         val held = content.held.firstOrNull { it.vaultId == id }
         var log = logState(st)
         var name: String? = content.vaults.firstOrNull { it.vaultId == id }?.name ?: held?.name?.ifEmpty { null }
-        var owner: PersonName? = s?.let { personName(v, it.owner, it.ownerKey) }
+        var owner: PersonName? = ownerOf(v, id)
         var sharedBy: PersonName.Unverified? = null
         var senderToConfirm: ContactRow? = null
         when (adoption) {

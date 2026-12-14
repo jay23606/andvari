@@ -146,6 +146,16 @@ class AccountSession(val host: Host, val held: HeldSession) {
     /** The vault's name, when this device may read it. */
     fun vaultName(vaultId: String): String? = items.vaults().firstOrNull { it.vaultId == vaultId }?.name
 
+    /**
+     * Who owns [vaultId], as every app's vault choice says it: the owner [state] (the vault's verified log) names, by
+     * this account's label for a current contact with that very key; "yours" on the personal vault and on a vault this
+     * account owns; else the words for someone not connected. Never the server's word.
+     */
+    fun vaultOwner(vaultId: String, state: io.silencelen.andvari.core.client.log.VerifiedVaultState?): io.silencelen.andvari.core.app.VaultChoiceOwner {
+        val book = contacts
+        return io.silencelen.andvari.core.app.VaultChoiceOwner.ofLog(vaultId == personalVaultId, state, userId) { u, k -> book.currentFor(u, k)?.labelText }
+    }
+
     /** The live items of [vaultId] this device can open, queued writes included, each opened whole for this read. */
     fun items(vaultId: String): List<PlainItem> = items.items().filter { it.vaultId == vaultId }.sortedBy { it.itemId }.mapNotNull { items.open(it.itemId) }.map {
         PlainItem(it.itemId, it.vaultId, it.rev, ItemCodec.docFloor(it.doc), json.encodeToJsonElement(ItemDoc.serializer(), it.doc).jsonObject)

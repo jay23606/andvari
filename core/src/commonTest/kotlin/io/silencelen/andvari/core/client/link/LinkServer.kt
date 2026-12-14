@@ -4,6 +4,7 @@ import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.pin.CardTrust
 import io.silencelen.andvari.core.client.state.AccountDocument
@@ -70,14 +71,20 @@ class LinkServer(val crypto: CryptoProvider, val instance: FakeInstance = FakeIn
 
     fun client(caller: String?): WireClient = object : WireClient {
         override val origin: String = instance.origin
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
-            val r = handle(caller, route, pathParams, query, bodyJson, authenticated, decode)
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+            val r = handle(caller, route, pathParams, query, bodyJson, proof, authenticated, decode)
             return if (route in loseReply) WireResult.NoAnswer(NoAnswerKind.TIMEOUT) else r
         }
     }
 
     @Suppress("UNCHECKED_CAST")
-    private suspend fun <T> handle(caller: String?, route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+    private suspend fun <T> handle(caller: String?, route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
         calls += route
         override[route]?.let { o -> return if (o is WireResult.Ok) WireResult.Ok(decode(o.value), o.status) else o as WireResult<T> }
         val now = instance.now
@@ -146,7 +153,7 @@ class LinkServer(val crypto: CryptoProvider, val instance: FakeInstance = FakeIn
                     auth as RegisterAuth.Link
                     if (row.tokenHash != Links.tokenHash(crypto, auth.registerToken) || row.state != "open" || now >= row.expiresAt) return refuse(409, "link_used")
                 }
-                val r = instance.call(route, pathParams, query, bodyJson, authenticated, decode)
+                val r = instance.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 if (r is WireResult.Ok && row != null) {
                     row.answer = (auth as RegisterAuth.Link).answer
                     row.answerer = b.userId
@@ -155,7 +162,7 @@ class LinkServer(val crypto: CryptoProvider, val instance: FakeInstance = FakeIn
                 }
                 r
             }
-            else -> if (route.name.startsWith("LINK")) WireResult.NoAnswer(NoAnswerKind.TRANSPORT) else instance.call(route, pathParams, query, bodyJson, authenticated, decode)
+            else -> if (route.name.startsWith("LINK")) WireResult.NoAnswer(NoAnswerKind.TRANSPORT) else instance.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
     }
 }

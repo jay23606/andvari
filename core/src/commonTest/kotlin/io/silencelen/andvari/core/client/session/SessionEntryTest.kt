@@ -13,6 +13,9 @@ import io.ktor.http.headersOf
 import io.silencelen.andvari.core.client.Account
 import io.silencelen.andvari.core.client.OriginCanon
 import io.silencelen.andvari.core.client.OriginProbeFence
+import io.silencelen.andvari.core.client.onboard.PasswordKeys
+import io.silencelen.andvari.core.crypto.AuthProof
+import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.createCryptoProvider
@@ -24,6 +27,8 @@ import io.silencelen.andvari.core.model.RegisterRequest
 import io.silencelen.andvari.core.model.SessionResponse
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -60,7 +65,7 @@ class SessionEntryTest {
     private fun HttpRequestData.text(): String = (body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
 
     /** What the server answers, per route; a test swaps them. */
-    private var prelogin = ok(json.encodeToString(PreloginResponse.serializer(), PreloginResponse(reg.kdfSalt, reg.kdfParams)))
+    private var prelogin = ok(json.encodeToString(PreloginResponse.serializer(), PreloginResponse(reg.kdfSalt, reg.kdfParams, Bytes.toB64(ByteArray(AuthProof.NONCE_BYTES) { 1 }))))
     private var login: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData = { respond(sessionJson(keys), HttpStatusCode.OK, headers) }
     private var register: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData = { request ->
         val req = json.decodeFromString(RegisterRequest.serializer(), request.text())
@@ -123,6 +128,47 @@ class SessionEntryTest {
         SessionResponse(userId, DEVICE, "a1", "r1", k, isAdmin = false, mustChangePassword = mustChange, recoveryPieceId = pieceId),
     )
 
+    // ---- the signed sign-in and the signing registration ----
+
+    @Test
+    fun theSignInSendsNoAuthKeyAndSignsItsBodyOnThePreloginsNonce() = runBlocking<Unit> {
+        val nonce = ByteArray(AuthProof.NONCE_BYTES) { (it + 7).toByte() }
+        prelogin = ok("""{"kdfSalt":"${reg.kdfSalt}","kdfParams":${json.encodeToString(KdfParams.serializer(), reg.kdfParams)},"nonce":"${Bytes.toB64(nonce)}"}""")
+        var proof: String? = null
+        var body: String? = null
+        login = { request ->
+            proof = request.headers[AuthProof.HEADER]
+            body = request.text()
+            respond(sessionJson(keys), HttpStatusCode.OK, headers)
+        }
+        assertIs<SignInResult.SignedIn>(entry.signIn(EMAIL, PASSWORD, null, engineSync))
+        val sent = assertNotNull(body)
+        assertFalse(sent.contains("authKey"), "no password-derived key is sent at the sign-in")
+        val header = assertNotNull(proof, "the sign-in carries its proof")
+        assertEquals(Bytes.toB64(nonce), header.substringBefore('.'), "on the prelogin's nonce")
+        val salt = assertNotNull(Bytes.fromB64Canonical(reg.kdfSalt))
+        val pk = assertNotNull(PasswordKeys.derive(crypto, PASSWORD.toCharArray(), salt, reg.kdfParams, served = true))
+        val signature = assertNotNull(Bytes.fromB64Canonical(header.substringAfter('.')))
+        val m = AuthProof.message(crypto, AuthProof.LOGIN, home, EMAIL, nonce, sent.encodeToByteArray())
+        assertTrue(crypto.signVerifyDetached(pk.authSign.publicKey, signature, m), "signed by the password's sign key over the exact body")
+        pk.wipe()
+    }
+
+    @Test
+    fun theEnrollRegistersBothSigningKeys() = runBlocking<Unit> {
+        var text: String? = null
+        val inner = register
+        register = { request ->
+            text = request.text()
+            inner(request)
+        }
+        assertIs<EnrollOutcome.Enrolled>(entry.enroll(waived(), engineSync))
+        val sent = Json.parseToJsonElement(assertNotNull(text)).jsonObject
+        assertTrue(sent["authPub"]?.jsonPrimitive?.content.orEmpty().isNotEmpty(), "the password's sign key is registered")
+        val block = assertNotNull(sent["memberRecovery"]).jsonObject
+        assertTrue(block["recoverySignPub"]?.jsonPrimitive?.content.orEmpty().isNotEmpty(), "the kit's sign key is registered")
+    }
+
     // ---- sign-in ----
 
     @Test
@@ -167,7 +213,10 @@ class SessionEntryTest {
     fun anUnconfirmedRecoveryPieceHandsTheCaptureItsProof() = runBlocking<Unit> {
         login = { respond(sessionJson(keysOf(reg, confirmed = false)), HttpStatusCode.OK, headers) }
         val r = assertIs<SignInResult.SignedIn>(entry.signIn(EMAIL, PASSWORD, null, engineSync))
-        assertEquals(Account.deriveAuthKey(PASSWORD, reg.kdfSalt, reg.kdfParams), r.captureProof, "§F.9: the login authKey is the fresh reauth")
+        // §F.9: the fresh reauth is signed by the password's sign key, the one whose public half the server holds.
+        val keys = assertNotNull(PasswordKeys.derive(crypto, PASSWORD.toCharArray(), Bytes.fromB64(reg.kdfSalt), reg.kdfParams, served = false))
+        assertEquals(reg.authPub, keys.authPubB64, "the account's registered sign key")
+        kotlin.test.assertContentEquals(keys.authSignSecret, assertNotNull(r.captureProof), "§F.9: the password's sign key is the fresh reauth")
     }
 
     @Test

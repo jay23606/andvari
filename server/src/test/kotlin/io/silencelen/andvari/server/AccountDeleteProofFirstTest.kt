@@ -40,7 +40,7 @@ class AccountDeleteProofFirstTest {
     ).joinToString(",", "{", "}")
 
     private suspend fun enrol(c: HttpClient, clock: MutableClock, me: Me): String {
-        val setup = c.call(post, "/api/v1/account/totp/setup", """{"currentAuthKey":"${me.authKey}"}""", me.token)
+        val setup = c.proved(post, "/api/v1/account/totp/setup", """{"currentAuthKey":"${me.authKey}"}""", me.token)
         assertEquals(200, setup.status.value, setup.bodyAsText())
         val secret = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), setup.bodyAsText()).secretBase32
         assertEquals(200, c.call(post, "/api/v1/account/totp/confirm", """{"code":"${code(secret, clock)}"}""", me.token).status.value)
@@ -72,11 +72,11 @@ class AccountDeleteProofFirstTest {
         for (k in listOf(b32(), null)) {
             val answers = listOf(code(a, clock), wrong(a, clock), null).map { t ->
                 s.limiter.clear()
-                c.call(post, DELETE, body(me, t, k), me.token).let { it.status.value to it.bodyAsText() }
+                c.proved(post, DELETE, body(me, t, k), me.token).let { it.status.value to it.bodyAsText() }
             }
             if (k != null) wrongProofs += answers.size
-            val expect = if (k == null) "bad_request" else "reauth_failed"
-            assertEquals(if (k == null) 400 else 403, answers[0].first, "proof $k: ${answers[0].second}")
+            val expect = if (k == null) "reauth_required" else "reauth_failed"
+            assertEquals(403, answers[0].first, "proof $k: ${answers[0].second}")
             assertEquals(expect, WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.WireError.serializer(), answers[0].second).error)
             assertEquals(1, answers.toSet().size, "proof $k: the answer tells nothing of the code: $answers")
         }
@@ -86,16 +86,23 @@ class AccountDeleteProofFirstTest {
         assertEquals(0L, s.codeLock(me))
         assertEquals(wrongProofs, rows(s, "account_delete_reauth_fail", me.userId))
         assertNotNull(exists(s, me.userId))
+        // With the right proof the body's shape is looked at: a body without its leaves is a bad request, and the
+        // code it carries is not looked at.
+        s.limiter.clear()
+        val shapeless = c.proved(post, DELETE, """{"confirmEmail":"${me.email}","currentAuthKey":"${me.authKey}","totp":"${wrong(a, clock)}"}""", me.token)
+        assertEquals(400, shapeless.status.value, shapeless.bodyAsText())
+        assertEquals("bad_request", shapeless.errorCode())
+        assertEquals(0L, rows(s, "totp_verify_fail", me.userId))
         // With the right proof the code is looked at: none is asked for, a wrong one is a wrong code (recorded) ...
         s.limiter.clear()
-        assertEquals("totp_code_required", c.call(post, DELETE, body(me, null, me.authKey), me.token).errorCode())
+        assertEquals("totp_code_required", c.proved(post, DELETE, body(me, null, me.authKey), me.token).errorCode())
         s.limiter.clear()
-        assertEquals("bad_totp_code", c.call(post, DELETE, body(me, wrong(a, clock), me.authKey), me.token).errorCode())
+        assertEquals("bad_totp_code", c.proved(post, DELETE, body(me, wrong(a, clock), me.authKey), me.token).errorCode())
         assertEquals(1L, rows(s, "totp_verify_fail", me.userId))
         assertEquals(step, lastStep(s, me.userId))
         // ... and the very code the refused requests carried, still unspent, deletes the account.
         s.limiter.clear()
-        val ok = c.call(post, DELETE, body(me, code(a, clock), me.authKey), me.token)
+        val ok = c.proved(post, DELETE, body(me, code(a, clock), me.authKey), me.token)
         assertEquals(200, ok.status.value, ok.bodyAsText())
         assertNull(exists(s, me.userId))
     }
@@ -113,7 +120,7 @@ class AccountDeleteProofFirstTest {
         // Five wrong proofs, with right and wrong codes in turn: five reauth_failed, and the proofs' lock.
         val answers = (1..5).map { n ->
             s.limiter.clear()
-            val r = c.call(post, DELETE, body(me, if (n % 2 == 0) code(a, clock) else wrong(a, clock), b32()), me.token)
+            val r = c.proved(post, DELETE, body(me, if (n % 2 == 0) code(a, clock) else wrong(a, clock), b32()), me.token)
             "${r.status.value}:${r.errorCode()}"
         }
         assertEquals(List(5) { "403:reauth_failed" }, answers)
@@ -122,11 +129,11 @@ class AccountDeleteProofFirstTest {
         // Now the right proof with the right code is refused by the proofs' back-off before either is looked at,
         // and so is the right proof with a wrong code, with the same bytes.
         s.limiter.clear()
-        val locked = c.call(post, DELETE, body(me, code(a, clock), me.authKey), me.token)
+        val locked = c.proved(post, DELETE, body(me, code(a, clock), me.authKey), me.token)
         // The wait named is the lock's real one: one second after the fifth wrong proof (spec 03 §8, since 2026-11-17).
         assertEquals(429, locked.status.value, locked.bodyAsText()); assertEquals("1", locked.headers["Retry-After"])
         s.limiter.clear()
-        val lockedWrong = c.call(post, DELETE, body(me, wrong(a, clock), me.authKey), me.token)
+        val lockedWrong = c.proved(post, DELETE, body(me, wrong(a, clock), me.authKey), me.token)
         assertEquals(locked.status.value, lockedWrong.status.value); assertEquals(locked.bodyAsText(), lockedWrong.bodyAsText())
         assertEquals(step, lastStep(s, me.userId))
         assertEquals(0L, rows(s, "totp_verify_fail", me.userId))
@@ -135,7 +142,7 @@ class AccountDeleteProofFirstTest {
         // When it lapses, the right proof and the right code delete the account.
         clock.advance(1_000)
         s.limiter.clear()
-        val ok = c.call(post, DELETE, body(me, code(a, clock), me.authKey), me.token)
+        val ok = c.proved(post, DELETE, body(me, code(a, clock), me.authKey), me.token)
         assertEquals(200, ok.status.value, ok.bodyAsText())
         assertNull(exists(s, me.userId))
     }

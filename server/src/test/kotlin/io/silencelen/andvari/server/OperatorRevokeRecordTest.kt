@@ -60,7 +60,7 @@ class OperatorRevokeRecordTest {
         val m = Flow.member(c, s, "m@example.com")
         val kept = c.login(m)
         withSocket(m.token) {
-            assertEquals(200, c.call(post, "/api/v1/admin/devices/${m.deviceId}/revoke", reauth(op), op.token).status.value)
+            assertEquals(200, c.proved(post, "/api/v1/admin/devices/${m.deviceId}/revoke", reauth(op), op.token).status.value)
             // The removed device's socket is told exactly that its session ended, and is closed.
             val f = withTimeout(5_000) { incoming.receive() }
             assertEquals("""{"type":"revoked"}""", (f as Frame.Text).readText())
@@ -105,7 +105,7 @@ class OperatorRevokeRecordTest {
         s.db.tx { s.audit.on(it, "operator_device_revoke", op.userId, m.deviceId, "10.0.0.1", "target=${m.userId}") }
         assertNull(operatorRevokeBy("target=${m.userId}"))
         val second = c.login(m)
-        assertEquals(200, c.call(post, "/api/v1/admin/devices/${second.deviceId}/revoke", reauth(op), op.token).status.value)
+        assertEquals(200, c.proved(post, "/api/v1/admin/devices/${second.deviceId}/revoke", reauth(op), op.token).status.value)
         val listed = WireJson.json.decodeFromString(
             ListSerializer(AuditRow.serializer()),
             c.call(get, "/api/v1/admin/audit?type=operator_device_revoke", token = op.token).bodyAsText(),
@@ -121,7 +121,7 @@ class OperatorRevokeRecordTest {
             s.audit.on(it, "operator_device_revoke", former.userId, m.deviceId, "10.0.0.2", "target=${m.userId}")
             s.audit.on(it, "operator_device_revoke", former.userId, m.deviceId, "10.0.0.2", operatorRevokeMeta(m.userId, former.deviceId))
         }
-        val gone = c.call(post, "/api/v1/account/delete", """{"confirmEmail":"${former.email}","currentAuthKey":"${former.authKey}","leaves":[]}""", former.token)
+        val gone = c.proved(post, "/api/v1/account/delete", """{"confirmEmail":"${former.email}","currentAuthKey":"${former.authKey}","leaves":[]}""", former.token)
         assertEquals(200, gone.status.value, gone.bodyAsText())
         val alias = s.db.read { db -> db.queryOne("SELECT deviceId FROM audit WHERE type='register' AND userId<>? AND userId<>? ", op.userId, m.userId) { it.getString(1) } }!!
         assertNotEquals(former.deviceId, alias)

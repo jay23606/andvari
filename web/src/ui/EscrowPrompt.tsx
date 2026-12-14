@@ -21,6 +21,7 @@ import {
 } from "./copy";
 import { Field } from "./Field";
 import { Announcer, Msg } from "./Msg";
+import { RecoveryPostureCard } from "./RecoveryPostureCard";
 import { passwordChangeText } from "./reauthtext";
 
 type Prompt = Extract<EscrowDecision, { kind: "ask" | "unsigned_change" }>;
@@ -47,6 +48,8 @@ export function EscrowPrompt({ settings, shared, storage = browserStorage }: { s
   const [err, setErr] = useState("");
   const [msg, setMsg] = useState("");
   const [sealErr, setSealErr] = useState("");
+  // The account state holds no recovery record: the posture question is put (RecoveryPostureCard), whatever the server serves.
+  const [choose, setChoose] = useState(false);
 
   useEffect(() => {
     if (!settings || shared === null) return;
@@ -59,6 +62,7 @@ export function EscrowPrompt({ settings, shared, storage = browserStorage }: { s
         }
         // The silent re-seal was refused as a form the server no longer stores: said, never kept quiet or shown raw.
         else if (r.kind === "unavailable" && r.reason === ESCROW_WRONG_FORM) setSealErr(ESCROW_WRONG_FORM_TEXT);
+        else if (r.kind === "choose" && escrowQuestionOffered(settings)) setChoose(true);
       },
       () => {},
     );
@@ -66,6 +70,7 @@ export function EscrowPrompt({ settings, shared, storage = browserStorage }: { s
   }, [settings, shared, storage]);
 
   if (!settings || shared === null) return null;
+  if (choose && escrowQuestionOffered(settings)) return <RecoveryPostureCard settings={settings} shared={shared} storage={storage} onLater={() => setChoose(false)} />;
   if (prompt === null || !escrowQuestionOffered(settings)) {
     return (
       <>

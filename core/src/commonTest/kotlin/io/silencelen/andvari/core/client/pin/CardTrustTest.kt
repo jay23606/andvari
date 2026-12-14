@@ -4,6 +4,7 @@ import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.InstanceResponse
@@ -925,9 +926,15 @@ class CardTrustTest {
             val inner = servers.getOrPut(o) { FakeClient(o, null) }
             object : WireClient {
                 override val origin: String = o
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                     dialed += o
-                    return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }, crypto, null, false, onMoved = mover)

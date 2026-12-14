@@ -189,13 +189,13 @@ function holdNext(server: { override: unknown; handle: (...a: unknown[]) => Prom
   const held = new Promise<void>((r) => (release = r));
   let seen = false;
   let holding = true;
-  server.override = (method: string, p: string, body: unknown, headers: unknown) => {
+  server.override = (method: string, p: string, body: unknown, headers: unknown, ...sent: unknown[]) => {
     if (holding && method === "POST" && p === path) {
       holding = false;
       seen = true;
-      return held.then(() => server.handle(method, p, body, headers));
+      return held.then(() => server.handle(method, p, body, headers, ...sent)); // the bytes sent and the origin reached
     }
-    return before?.(method, p, body, headers) ?? null;
+    return before?.(method, p, body, headers, ...sent) ?? null;
   };
   return { release, seen: () => seen };
 }

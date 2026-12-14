@@ -15,6 +15,7 @@ import io.silencelen.andvari.core.client.devicelink.DeviceLinkServer
 import io.silencelen.andvari.core.client.devicelink.ExistingStep
 import io.silencelen.andvari.core.client.devicelink.WireDeviceLinks
 import io.silencelen.andvari.core.client.link.LinkAccount
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.EstablishedSession
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.onboard.KnownDevices
@@ -66,9 +67,15 @@ class EngineDeviceLinkJoinTest {
         private val inner: io.silencelen.andvari.core.client.net.WireClient, val meanwhile: MutableMap<WireRoute, () -> Unit>,
     ) : io.silencelen.andvari.core.client.net.WireClient {
         override val origin: String get() = inner.origin
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
             meanwhile.remove(route)?.invoke()
-            return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+            return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
     }
 

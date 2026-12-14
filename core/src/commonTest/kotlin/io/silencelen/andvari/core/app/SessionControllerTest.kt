@@ -159,6 +159,31 @@ open class SessionControllerTest {
         /** Route answers by path prefix (an attachment's path names it), tried after [routes]. */
         val prefixRoutes = mutableMapOf<String, suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData>()
 
+        /** The proof side of the mock server: it issues the row-94 nonces and checks each proof header strictly. */
+        val proofs = io.silencelen.andvari.core.client.onboard.FakeProofs(crypto, OriginCanon.canonicalOrigin(HOME))
+
+        /** The public sign key the server holds for the password at the keys it serves ([twoStepServer] sets it). */
+        var reauthPub: String? = null
+
+        init {
+            routes["/account/challenge"] = { request ->
+                val asked = json.decodeFromString(io.silencelen.andvari.core.model.wire.ChallengeRequest.serializer(), (request.body as OutgoingContent.ByteArrayContent).bytes().decodeToString())
+                val answer = io.silencelen.andvari.core.model.wire.ChallengeResponse(proofs.issue(asked.purpose), 1_000_000)
+                respond(json.encodeToString(io.silencelen.andvari.core.model.wire.ChallengeResponse.serializer(), answer), HttpStatusCode.OK, headers)
+            }
+        }
+
+        /** The proof header and the exact body bytes [request] carried. */
+        fun provedOf(request: HttpRequestData): Pair<String?, String> =
+            request.headers[io.silencelen.andvari.core.crypto.AuthProof.HEADER] to (request.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
+
+        /** True when [request]'s proof verifies strictly for [purpose] as this account's, under [reauthPub]. */
+        fun provedByAccount(request: HttpRequestData, purpose: String): Boolean {
+            val (header, body) = provedOf(request)
+            val pub = reauthPub ?: return false
+            return proofs.signer(header, purpose, body, listOf(reg.userId to pub)) == reg.userId
+        }
+
         val moveMemoLog = InMemoryFillSnapshots()
         val pendingLog = InMemoryFillSnapshots()
         val pendingFiles = InMemoryBlobs()
@@ -1461,7 +1486,9 @@ open class SessionControllerTest {
         routes["/account/totp"] = {
             respond(json.encodeToString(io.silencelen.andvari.core.model.TotpStatus.serializer(), io.silencelen.andvari.core.model.TotpStatus(enrolled, false)), HttpStatusCode.OK, headers)
         }
+        var disableProof: Pair<String?, String>? = null
         routes["/account/totp/disable"] = { request ->
+            disableProof = provedOf(request)
             disabledWith = json.decodeFromString(io.silencelen.andvari.core.model.wire.TotpDisableRequest.serializer(), (request.body as OutgoingContent.ByteArrayContent).bytes().decodeToString())
             enrolled = false
             respond(json.encodeToString(io.silencelen.andvari.core.model.TotpStatus.serializer(), io.silencelen.andvari.core.model.TotpStatus(false, false)), HttpStatusCode.OK, headers)
@@ -1475,8 +1502,9 @@ open class SessionControllerTest {
         assertNull(disabledWith, "nothing was sent")
         assertEquals(ActionResult.Ok, controller.disableTwoStep(" 123456 ", PASSWORD))
         assertEquals("123456", disabledWith?.code)
-        assertTrue(disabledWith?.currentAuthKey.orEmpty().isNotEmpty(), "the password's proof beside the code")
-        assertFalse(disabledWith?.currentAuthKey.orEmpty().contains(PASSWORD), "never the password itself")
+        val (disableHeader, disableBody) = assertNotNull(disableProof)
+        proofs.assertProvedBy(disableHeader, "reauth|POST|/api/v1/account/totp/disable", disableBody, reg.userId, assertNotNull(reauthPub)) // the password's proof beside the code
+        assertFalse(disableBody.contains(PASSWORD) || disableHeader.orEmpty().contains(PASSWORD), "never the password itself")
         assertEquals(TwoStepView(enrolled = false, settingUp = false), controller.state.twoStep)
         assertEquals(ItemCopy.TWO_STEP_OFF, controller.state.notice)
         controller.closeTwoStep()
@@ -1494,10 +1522,14 @@ open class SessionControllerTest {
         val wrap = io.silencelen.andvari.core.crypto.Keys.wrapKey(crypto, mk)
         val uvk = enrolled.account.uvkCopyForPlatformWrap()
         val wrapped = io.silencelen.andvari.core.crypto.Envelope.sealB64(crypto, wrap, uvk, io.silencelen.andvari.core.crypto.Ad.uvk(reg.userId))
+        reauthPub = Bytes.toB64(io.silencelen.andvari.core.crypto.Keys.authSignKeypair(crypto, mk).publicKey)
         routes["/account/keys"] = { respond(json.encodeToString(AccountKeys.serializer(), cached.copy(kdfParams = floor, wrappedUvk = wrapped)), HttpStatusCode.OK, headers) }
         routes["/account/totp"] = { respond("""{"enrolled":false,"pendingSetup":false}""", HttpStatusCode.OK, headers) }
-        routes["/account/totp/setup"] = {
-            respond("""{"secretBase32":"JBSWY3DPEHPK3PXP","otpauthUri":"otpauth://totp/andvari:${EMAIL}?secret=JBSWY3DPEHPK3PXP&issuer=andvari&digits=8"}""", HttpStatusCode.OK, headers)
+        routes["/account/totp/setup"] = { request ->
+            // The server's check: a first enrolment is signed by the account's password sign key, and the body names no authKey.
+            val signed = provedByAccount(request, "reauth|POST|/api/v1/account/totp/setup")
+            proofs.assertNoAuthKeyField(provedOf(request).second)
+            if (!signed) respond("""{"error":"reauth_failed","message":"no"}""", HttpStatusCode.Forbidden, headers) else respond("""{"secretBase32":"JBSWY3DPEHPK3PXP","otpauthUri":"otpauth://totp/andvari:${EMAIL}?secret=JBSWY3DPEHPK3PXP&issuer=andvari&digits=8"}""", HttpStatusCode.OK, headers)
         }
         routes["/account/totp/confirm"] = {
             confirmed()
@@ -2380,7 +2412,11 @@ open class SessionControllerTest {
         routes["/account/delete"] = { request ->
             val req = json.decodeFromString(io.silencelen.andvari.core.model.AccountDeleteRequest.serializer(), (request.body as OutgoingContent.ByteArrayContent).bytes().decodeToString())
             sent += req
+            // The server's check first: the deletion is signed by the account's password sign key, and the body names no authKey.
+            val signed = provedByAccount(request, "reauth|POST|/api/v1/account/delete")
+            proofs.assertNoAuthKeyField(provedOf(request).second)
             when {
+                !signed -> respond("""{"error":"reauth_failed","message":"no"}""", HttpStatusCode.Forbidden, headers)
                 fail502 -> respond("bad gateway", HttpStatusCode.BadGateway, headersOf(HttpHeaders.ContentType, "text/plain"))
                 blockers.isNotEmpty() -> respond(
                     json.encodeToString(io.silencelen.andvari.core.model.AccountDeleteBlockedError.serializer(), io.silencelen.andvari.core.model.AccountDeleteBlockedError("account_delete_blocked", "blocked", blockers)),
@@ -2444,9 +2480,12 @@ open class SessionControllerTest {
             val p = io.silencelen.andvari.core.model.AccountDeletePreview(emptyList(), deletedVaults = listOf(reg.personalVault.vaultId), leftVaults = emptyList(), totpRequired = true)
             respond(json.encodeToString(io.silencelen.andvari.core.model.AccountDeletePreview.serializer(), p), HttpStatusCode.OK, headers)
         }
-        routes["/account/delete"] = {
+        routes["/account/delete"] = { request ->
+            val signed = provedByAccount(request, "reauth|POST|/api/v1/account/delete")
+            proofs.assertNoAuthKeyField(provedOf(request).second)
             during()
-            respond("""{"deletedAt":5000}""", HttpStatusCode.OK, headers)
+            if (!signed) respond("""{"error":"reauth_failed","message":"no"}""", HttpStatusCode.Forbidden, headers)
+            else respond("""{"deletedAt":5000}""", HttpStatusCode.OK, headers)
         }
     }
 
@@ -4331,7 +4370,7 @@ open class SessionControllerTest {
     @Test
     fun aSignInThatNeedsAnAuthenticatorCodeAsksForIt() = test {
         controller.startAndLand()
-        routes["/auth/prelogin"] = { respond("""{"kdfSalt":"${reg.kdfSalt}","kdfParams":{"v":1,"alg":"argon2id13","ops":3,"memBytes":67108864}}""", HttpStatusCode.OK, headers) }
+        routes["/auth/prelogin"] = { respond("""{"kdfSalt":"${reg.kdfSalt}","kdfParams":{"v":1,"alg":"argon2id13","ops":3,"memBytes":67108864},"nonce":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"}""", HttpStatusCode.OK, headers) }
         routes["/auth/login"] = { respond("""{"error":"totp_required","message":"code"}""", HttpStatusCode.Forbidden, headers) }
         assertEquals(ActionResult.NeedsCode(wrongCode = false), controller.signIn(EMAIL, PASSWORD, null))
         assertTrue(controller.state.totpRequired)
@@ -4424,207 +4463,49 @@ open class SessionControllerTest {
     private val phrase get() = MemberRecovery.displayForm(enrolled.recoverySecret)
     private val serverPolicy = ClientPolicy()
 
-    /** A server that verifies [EMAIL] with the enrolled phrase and takes a commit; what it was sent lands in [commits]. */
-    private fun Rig.recoveryServer(commits: MutableList<RecoveryCommitRequest>) {
+    /** A server that would answer the old kit road; every request either step sends lands in [seen]. */
+    private fun Rig.recoveryServer(seen: MutableList<String>) {
         routes["/client-policy"] = { respond(json.encodeToString(ClientPolicy.serializer(), serverPolicy), HttpStatusCode.OK, headers) }
-        val piece = reg.memberRecovery!!
         routes["/recovery/self/verify"] = { request ->
-            val body = (request.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
-            if (body.contains(MemberRecovery.deriveAuthKey(crypto, enrolled.recoverySecret)) && body.contains(EMAIL)) {
-                respond(json.encodeToString(RecoveryVerifyResponse.serializer(), RecoveryVerifyResponse(reg.userId, "ticket-1", piece.recoveryWrappedUvk, reg.encryptedIdentitySeed, reg.identityPub)), HttpStatusCode.OK, headers)
-            } else {
-                respond("""{"error":"unauthorized","message":"no"}""", HttpStatusCode.Unauthorized, headers)
-            }
+            seen += "verify " + (request.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
+            respond("""{"error":"unauthorized","message":"no"}""", HttpStatusCode.Unauthorized, headers)
         }
         routes["/recovery/self/commit"] = { request ->
-            commits += json.decodeFromString(RecoveryCommitRequest.serializer(), (request.body as OutgoingContent.ByteArrayContent).bytes().decodeToString())
+            seen += "commit " + (request.body as OutgoingContent.ByteArrayContent).bytes().decodeToString()
             respond("{}", HttpStatusCode.OK, headers)
         }
     }
 
     @Test
-    fun recoveryResetsThePasswordOverTheSameKeysAndEndsThisDevicesSession() = test {
-        val commits = mutableListOf<RecoveryCommitRequest>()
-        recoveryServer(commits)
+    fun theOldKitRoadRefusesItsFirstStepBeforeAnythingIsReadOrSent() = test {
+        val seen = mutableListOf<String>()
+        recoveryServer(seen)
         seedSession()
         controller.startAndLand()
         controller.openRecover()
         assertEquals(AppScreen.RECOVER, controller.state.screen)
+        assertEquals(ActionResult.NotDone(null), controller.recoverVerify(EMAIL, phrase), "a true phrase is refused")
+        assertEquals(ActionResult.NotDone(null), controller.recoverVerify(EMAIL, "not a phrase !!"), "before the phrase is read")
+        assertTrue(seen.isEmpty(), "the server saw no request: $seen")
         assertFalse(controller.state.recoverVerified)
-        assertEquals(ActionResult.Ok, controller.recoverVerify(" $EMAIL ", phrase.chunked(4).joinToString(" ")))
-        assertTrue(controller.state.recoverVerified)
-        assertEquals(ActionResult.Failed(RecoverCopy.WEAK_PASSWORD), controller.recoverCommit("short"))
-        assertTrue(commits.isEmpty())
-        val fresh = "a brand new master password 77!"
-        assertEquals(ActionResult.Ok, controller.recoverCommit(fresh))
-        val sent = commits.single()
-        assertEquals("ticket-1", sent.recoveryTicket)
-        assertEquals(serverPolicy.kdfParams, sent.newKdfParams, "the server policy's parameters, not a default")
-        // The same UVK under the new password: the commit's wrap opens the account the enrolment made.
-        val keys = cached.copy(kdfSalt = sent.newKdfSalt, kdfParams = sent.newKdfParams, wrappedUvk = sent.newWrappedUvk)
-        assertEquals(enrolled.account.identityFingerprintFull(), Account.unlock(reg.userId, fresh, keys, crypto).identityFingerprintFull())
-        // Every session of the account is revoked server-side: this device forgets its own.
-        assertNull(store.load())
-        assertEquals(AppScreen.WELCOME, controller.state.screen)
-        assertEquals(RecoverCopy.DONE, controller.state.notice)
-        assertFalse(controller.state.recoverVerified)
-        assertNull(snapshots.read(), "nothing shared with the extensions outlives the session")
-    }
-
-    @Test
-    fun aRefusedPhraseSaysOneThingWhicheverPartWasWrong() = test {
-        recoveryServer(mutableListOf())
-        controller.startAndLand()
-        controller.openRecover()
-        val wrong = MemberRecovery.displayForm(crypto.randomBytes(32))
-        val refusal = ActionResult.Failed("We couldn't verify that email and recovery phrase.")
-        assertEquals(refusal, controller.recoverVerify(EMAIL, wrong))
-        assertEquals(refusal, controller.recoverVerify("other@example.com", phrase))
-        assertFalse(controller.state.recoverVerified)
-        assertEquals(ActionResult.Failed(RecoverCopy.NOT_A_PHRASE), controller.recoverVerify(EMAIL, "not a phrase !!"))
-        assertEquals(ActionResult.Failed(RecoverCopy.EXPIRED), controller.recoverCommit("a brand new master password 77!"))
-    }
-
-    @Test
-    fun cancellingRecoveryForgetsWhatWasVerified() = test {
-        val commits = mutableListOf<RecoveryCommitRequest>()
-        recoveryServer(commits)
-        seedSession()
-        controller.startAndLand()
-        controller.openRecover()
-        assertEquals(ActionResult.Ok, controller.recoverVerify(EMAIL, phrase))
-        controller.cancelRecover()
-        assertEquals(AppScreen.UNLOCK, controller.state.screen)
-        assertEquals(ActionResult.NotDone(null), controller.recoverCommit("a brand new master password 77!"))
-        controller.openRecover()
-        assertFalse(controller.state.recoverVerified, "a fresh entry starts at the first step")
-        assertEquals(ActionResult.Failed(RecoverCopy.EXPIRED), controller.recoverCommit("a brand new master password 77!"))
-        assertTrue(commits.isEmpty())
-        assertNotNull(store.load(), "nothing was reset, so nothing is forgotten")
-    }
-
-    @Test
-    fun theNewPasswordStepDoesNotOutliveIdleOrTheBackground() = test {
-        val commits = mutableListOf<RecoveryCommitRequest>()
-        recoveryServer(commits)
-        controller.startAndLand()
-        controller.openRecover()
-        assertEquals(ActionResult.Ok, controller.recoverVerify(EMAIL, phrase))
-        clocks.mono += RecoverCopy.IDLE_MS - 1
-        controller.tick()
         assertEquals(AppScreen.RECOVER, controller.state.screen)
-        clocks.mono += 1
-        controller.tick()
-        assertEquals(AppScreen.WELCOME, controller.state.screen)
-        assertEquals(RecoverCopy.TIMEOUT, controller.state.notice)
-
-        controller.openRecover()
-        controller.onBackground()
-        assertEquals(AppScreen.WELCOME, controller.state.screen, "the first step does not survive the background either")
-        controller.openRecover()
-        assertEquals(ActionResult.Ok, controller.recoverVerify(EMAIL, phrase))
-        controller.onBackground()
-        assertEquals(AppScreen.WELCOME, controller.state.screen)
-        assertEquals(ActionResult.NotDone(null), controller.recoverCommit("a brand new master password 77!"))
-        assertTrue(commits.isEmpty())
+        assertNotNull(store.load(), "nothing stored changed")
     }
 
     @Test
-    fun aVerifyInFlightWhenTheAppLeavesTheForegroundLandsNowhere() = test {
-        recoveryServer(mutableListOf())
-        val asked = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        val verify = routes.getValue("/recovery/self/verify")
-        routes["/recovery/self/verify"] = { request ->
-            asked.complete(Unit)
-            release.await()
-            verify(request)
-        }
-        controller.startAndLand()
-        controller.openRecover()
-        kotlinx.coroutines.coroutineScope {
-            val result = async { controller.recoverVerify(EMAIL, phrase) }
-            withTimeout(10_000) { asked.await() }
-            controller.onBackground()
-            assertEquals(AppScreen.WELCOME, controller.state.screen)
-            release.complete(Unit)
-            assertEquals(ActionResult.NotDone(null), result.await())
-        }
-        assertFalse(controller.state.recoverVerified, "the answer of a verify the person left is not kept")
-        assertEquals(AppScreen.WELCOME, controller.state.screen)
-    }
-
-    @Test
-    fun aResetThatLandsAfterTheAppLeftTheForegroundSaysItIsDone() = test {
-        val commits = mutableListOf<RecoveryCommitRequest>()
-        recoveryServer(commits)
-        val committing = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        val commit = routes.getValue("/recovery/self/commit")
-        routes["/recovery/self/commit"] = { request ->
-            committing.complete(Unit)
-            release.await()
-            commit(request)
-        }
+    fun theOldKitRoadRefusesItsSecondStepBeforeAnythingIsDerivedOrSent() = test {
+        val seen = mutableListOf<String>()
+        recoveryServer(seen)
         seedSession()
         controller.startAndLand()
         controller.openRecover()
-        assertEquals(ActionResult.Ok, controller.recoverVerify(EMAIL, phrase))
-        kotlinx.coroutines.coroutineScope {
-            val result = async { controller.recoverCommit("a brand new master password 77!") }
-            withTimeout(10_000) { committing.await() }
-            controller.onBackground()
-            assertEquals(RecoverCopy.TIMEOUT, controller.state.notice)
-            release.complete(Unit)
-            result.await()
-        }
-        assertEquals(1, commits.size, "the server took the reset")
-        assertEquals(RecoverCopy.DONE, controller.state.notice, "so the person is told it is done, not that it timed out")
-        assertNull(store.load(), "and this device's session, revoked by the reset, is gone")
-        assertEquals(AppScreen.WELCOME, controller.state.screen)
-    }
-
-    @Test
-    fun aFailedCommitKeepsTheVerifiedStepForARetry() = test {
-        val commits = mutableListOf<RecoveryCommitRequest>()
-        recoveryServer(commits)
-        controller.startAndLand()
-        controller.openRecover()
-        assertEquals(ActionResult.Ok, controller.recoverVerify(EMAIL, phrase))
-        routes["/recovery/self/commit"] = { throw IOException("unreachable") }
-        assertEquals(ActionResult.Failed(HouseholdCopy.UNREACHABLE), controller.recoverCommit("a brand new master password 77!"))
-        assertTrue(controller.state.recoverVerified)
-        recoveryServer(commits)
-        assertEquals(ActionResult.Ok, controller.recoverCommit("a brand new master password 77!"))
-        assertEquals(1, commits.size)
-    }
-
-    @Test
-    fun aSubstitutedIdentityKeyStopsTheResetBeforeAnythingIsSent() = test {
-        val commits = mutableListOf<RecoveryCommitRequest>()
-        recoveryServer(commits)
-        val piece = reg.memberRecovery!!
-        val other = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        routes["/recovery/self/verify"] = {
-            respond(json.encodeToString(RecoveryVerifyResponse.serializer(), RecoveryVerifyResponse(reg.userId, "ticket-1", piece.recoveryWrappedUvk, reg.encryptedIdentitySeed, Bytes.toB64(other.publicKey))), HttpStatusCode.OK, headers)
-        }
-        controller.startAndLand()
-        controller.openRecover()
-        assertEquals(ActionResult.Ok, controller.recoverVerify(EMAIL, phrase))
-        assertEquals(ActionResult.Failed(HouseholdCopy.IDENTITY_MISMATCH), controller.recoverCommit("a brand new master password 77!"))
-        assertTrue(commits.isEmpty())
-    }
-
-    @Test
-    fun aServerOfferingWeakenedKeyDerivationCannotTakeTheReset() = test {
-        val commits = mutableListOf<RecoveryCommitRequest>()
-        recoveryServer(commits)
-        routes["/client-policy"] = { respond(json.encodeToString(ClientPolicy.serializer(), ClientPolicy(kdfParams = KdfParams(ops = 1, memBytes = 8192))), HttpStatusCode.OK, headers) }
-        controller.startAndLand()
-        controller.openRecover()
-        assertEquals(ActionResult.Ok, controller.recoverVerify(EMAIL, phrase))
-        assertEquals(ActionResult.Failed(HouseholdCopy.WEAK_KDF_ACTION), controller.recoverCommit("a brand new master password 77!"))
-        assertTrue(commits.isEmpty())
+        controller.recoverVerify(EMAIL, phrase)
+        assertEquals(ActionResult.NotDone(null), controller.recoverCommit("a brand new master password 77!"))
+        assertEquals(ActionResult.NotDone(null), controller.recoverCommit("short"))
+        assertTrue(seen.isEmpty(), "the server saw no request: $seen")
+        assertFalse(controller.state.recoverVerified)
+        assertEquals(AppScreen.RECOVER, controller.state.screen)
+        assertNotNull(store.load(), "nothing stored changed")
     }
 
     @Test

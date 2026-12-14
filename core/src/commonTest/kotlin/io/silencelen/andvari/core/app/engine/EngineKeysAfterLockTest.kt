@@ -27,6 +27,7 @@ import io.silencelen.andvari.core.client.items.ItemCodec
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.AccountOpen
 import io.silencelen.andvari.core.client.onboard.EstablishedSession
 import io.silencelen.andvari.core.client.onboard.FakeInstance
@@ -142,15 +143,21 @@ class EngineKeysAfterLockTest {
 
         private fun personalVault(): String? = instance.accounts.values.lastOrNull()?.personalWrap?.vaultId
 
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
         @Suppress("UNCHECKED_CAST")
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             // What was sent before the lock is "before the lock", however late its answer.
             val lockedWhenSent = locked
             arrive(route)
             return when (route) {
                 WireRoute.CLIENT_POLICY -> {
                     // Room for a small file (the onboarding fake allows one byte).
-                    val p = WireJson.json.decodeFromString(ClientPolicy.serializer(), (inner.call(route, pathParams, query, bodyJson, authenticated) { it } as WireResult.Ok).value)
+                    val p = WireJson.json.decodeFromString(ClientPolicy.serializer(), (inner.passOn(route, pathParams, query, bodyJson, proof, authenticated) { it } as WireResult.Ok).value)
                     WireResult.Ok(decode(WireJson.json.encodeToString(ClientPolicy.serializer(), p.copy(attachmentMaxBytes = 1_048_576, itemAttachmentsMaxBytes = 4_194_304))), 200)
                 }
                 WireRoute.SYNC -> {
@@ -179,7 +186,7 @@ class EngineKeysAfterLockTest {
                     usagePuts++
                     WireResult.Ok(decode(""), 200)
                 }
-                else -> inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                else -> inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             }
         }
 
@@ -217,7 +224,13 @@ class EngineKeysAfterLockTest {
         val inner: WireClient = if (links == null) instance else object : WireClient {
             override val origin: String get() = instance.origin
             override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
-                links.client(instance.accounts.values.lastOrNull()?.userId).call(route, pathParams, query, bodyJson, authenticated, decode)
+                callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+            override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+            private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                links.client(instance.accounts.values.lastOrNull()?.userId).passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
         val server = ProbeServer(inner, instance)
         val transport = BearerTransport(mapOf(instance.origin to server))

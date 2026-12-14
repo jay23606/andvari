@@ -91,18 +91,18 @@ test("(c) forget this server removes everything of that server, the remembered e
 });
 
 /** Holds the server's answer to the next login until `release()`; [answer] replaces it when given (a 401 totp_required). */
-function holdLogin(server: { override: unknown; handle: (m: string, p: string, b: unknown, h: unknown) => Promise<Response> }, answer?: () => Response) {
+function holdLogin(server: { override: unknown; handle: (m: string, p: string, b: unknown, h: unknown, ...sent: unknown[]) => Promise<Response> }, answer?: () => Response) {
   let hit = false;
   let open: () => void = () => {};
   const opened = new Promise<void>((r) => (open = r));
-  server.override = (method: string, path: string, body: unknown, headers: unknown) => {
+  server.override = (method: string, path: string, body: unknown, headers: unknown, ...sent: unknown[]) => {
     if (method !== "POST" || path !== "/api/v1/auth/login" || hit) return null;
     hit = true;
     return opened.then(() => {
       if (answer) return answer();
       const o = server.override;
       server.override = null;
-      const r = server.handle(method, path, body, headers);
+      const r = server.handle(method, path, body, headers, ...sent); // the bytes sent and the origin reached, for the proof
       server.override = o;
       return r;
     });

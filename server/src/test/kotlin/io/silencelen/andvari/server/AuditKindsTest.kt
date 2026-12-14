@@ -20,9 +20,9 @@ import kotlin.test.fail
  * and none is listed that nothing writes.
  *
  * What the source scan counts as a write: every call of the audit's writers (`audit.on`, `audit.denied`,
- * `audit.pseudonymOn`) with a literal kind, or with `if (…) "a" else "b"`; and the kinds handed to the three helpers
- * that pass a kind on to a writer (`reauth`'s `auditType` and its default, `passwordGate`'s `failAudit`, and
- * `OperatorRules.target`'s `deniedType`). A writer called with any other expression fails the test, so a new way of
+ * `audit.pseudonymOn`) with a literal kind, or with `if (…) "a" else "b"`; and the kinds handed to the helpers
+ * that pass a kind on to a writer (the `auditType` of `reauthProof` and `proofBody` and its default, the `failAudit`
+ * of `proofGate` and of `passwordGate`, and `OperatorRules.target`'s `deniedType`). A writer called with any other expression fails the test, so a new way of
  * passing a kind cannot slip past it unseen.
  */
 class AuditKindsTest {
@@ -56,8 +56,12 @@ class AuditKindsTest {
             // reauth(…, "kind") and its default.
             Regex("""\breauth\([^()\n]*(?:\([^()\n]*\)[^()\n]*)*,\s*$kind""").findAll(text).forEach { kinds += it.groupValues[1] }
             Regex("""auditType: String = $kind""").findAll(text).forEach { kinds += it.groupValues[1] }
+            // reauthProof(…, auditType = "kind") and proofBody(auditType = "kind").
+            Regex("""\b(?:reauthProof|proofBody)\([^\n]*?auditType = $kind""").findAll(text).forEach { kinds += it.groupValues[1] }
             // passwordGate(s, email, authKey, totp, ip, "kind").
             Regex("""\bpasswordGate\([^\n]*,\s*$kind\)""").findAll(text).forEach { kinds += it.groupValues[1] }
+            // proofGate(s, email, header, body, purpose, totp, ip, "kind", …), on one line or several.
+            Regex("""\bproofGate\([^)]*?\bip,\s*$kind""").findAll(text).forEach { kinds += it.groupValues[1] }
             // OperatorRules.target(s, c, id, op, ip, "kind" | null, …).
             Regex("""\btarget\(s, c, [^\n]*?, ip, $kind""").findAll(text).forEach { kinds += it.groupValues[1] }
             // The audit table is written by Audit alone.
@@ -83,9 +87,10 @@ class AuditKindsTest {
     /** The scan itself: each form it reads, and a writer it cannot read. */
     @Test
     fun theScan_readsEachFormOfWrite() {
-        assertTrue("reauth_fail" in written().first, "reauth's default")
-        assertTrue("totp_setup_reauth_fail" in written().first, "a kind handed to reauth")
-        assertTrue("device_link_pickup_denied" in written().first, "a kind handed to passwordGate")
+        assertTrue("reauth_fail" in written().first, "reauthProof's default")
+        assertTrue("totp_setup_reauth_fail" in written().first, "a kind handed to reauthProof")
+        assertTrue("password_change_fail" in written().first, "a kind handed to proofBody and reauthProof")
+        assertTrue("device_link_pickup_denied" in written().first, "a kind handed to proofGate")
         assertTrue("operator_delete_denied" in written().first, "a kind handed to target")
         assertTrue("recovery_self_confirm_unbound" in written().first && "totp_enroll" in written().first, "if … else")
         assertTrue("email_sent" in written().first, "a writer outside the routes")

@@ -166,7 +166,7 @@ class DeviceLinkKemStoreTest {
         assertEquals(200, c.call(post, "/api/v1/device-links/$picked/reveal", """{"nonceN":"${b32()}","proof":"$proof"}""").status.value)
         assertEquals(200, c.call(post, "/api/v1/device-links/$picked/approve", approval(), p.token).status.value)
         assertTrue(picked in kemRows(s), "an approved link keeps its key row until it ends")
-        val pk = c.call(post, "/api/v1/device-links/$picked/pickup", """{"proof":"$proof","authKey":"${p.authKey}","device":{"deviceSecret":"${b32()}"}}""")
+        val pk = c.pickUp(post, "/api/v1/device-links/$picked/pickup","""{"proof":"$proof","authKey":"${p.authKey}","device":{"deviceSecret":"${b32()}"}}""")
         assertEquals(200, pk.status.value, pk.bodyAsText())
         assertFalse(linkRowExists(s, picked))
         assertFalse(picked in kemRows(s), "the pickup removes the key row")
@@ -174,15 +174,15 @@ class DeviceLinkKemStoreTest {
         // A revoke, from another device of the account, of the device that made the link.
         val r = Flow.member(c, s, "r@example.com")
         val (revoked, _) = claimed(c, s, clock, r)
-        val second = WireJson.json.decodeFromString(SessionResponse.serializer(), c.call(post, "/api/v1/auth/login", r.loginBody()).bodyAsText())
-        assertEquals(200, c.call(post, "/api/v1/account/devices/${r.deviceId}/revoke", """{"currentAuthKey":"${r.authKey}"}""", second.accessToken).status.value)
+        val second = WireJson.json.decodeFromString(SessionResponse.serializer(), c.signIn(r.loginBody(), s).bodyAsText())
+        assertEquals(200, c.proved(post, "/api/v1/account/devices/${r.deviceId}/revoke", """{"currentAuthKey":"${r.authKey}"}""", second.accessToken).status.value)
         assertFalse(linkRowExists(s, revoked))
         assertFalse(revoked in kemRows(s), "revoking the link's device removes the key row")
 
         // The account's deletion.
         val d = Flow.member(c, s, "d@example.com")
         val (deleted, _) = claimed(c, s, clock, d)
-        val del = c.call(post, "/api/v1/account/delete", """{"confirmEmail":"${d.email}","currentAuthKey":"${d.authKey}","leaves":[]}""", d.token)
+        val del = c.proved(post, "/api/v1/account/delete", """{"confirmEmail":"${d.email}","currentAuthKey":"${d.authKey}","leaves":[]}""", d.token)
         assertEquals(200, del.status.value, del.bodyAsText())
         assertFalse(linkRowExists(s, deleted))
         assertFalse(deleted in kemRows(s), "an account's deletion removes the key row")

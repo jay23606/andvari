@@ -13,11 +13,20 @@ import io.silencelen.andvari.core.app.engine.EngineDesktopAppApi
 import io.silencelen.andvari.core.app.engine.dialingTransport
 import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.ProvedCalls
+import io.silencelen.andvari.core.client.onboard.PasswordKeys
 import io.silencelen.andvari.core.client.onboard.SignIn
 import io.silencelen.andvari.core.client.session.SessionEndReason
+import io.silencelen.andvari.core.crypto.AuthProof
+import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.createCryptoProvider
+import io.silencelen.andvari.core.model.wire.PreloginResponse
+import io.silencelen.andvari.core.model.wire.WireJson
 import io.silencelen.andvari.core.model.wire.WireRoute
+import io.silencelen.andvari.core.trust.TrustGrammar
+import io.silencelen.andvari.hostile.proxy.Ctx
 import io.silencelen.andvari.hostile.proxy.Handler
+import io.silencelen.andvari.hostile.proxy.Req
 import io.silencelen.andvari.hostile.proxy.Resp
 import io.silencelen.andvari.hostile.proxy.set
 import io.silencelen.andvari.hostile.proxy.str
@@ -54,6 +63,28 @@ class RefreshNotConfirmedTest {
         val engine = AppEngine(AppPlatform.LINUX, "Desk", dialingTransport(state, server.httpFor(proxy.dial(tag)), AppPlatform.LINUX), state, MemoryDeviceState(),
             crypto, server::now, baked = null, storeBuild = false, stores = null, main = Dispatchers.Unconfined, work = Dispatchers.IO)
         return kept(EngineDesktopAppApi(engine)).also { it.start() }
+    }
+
+    /**
+     * The device's sign-in with the name of the session it replaces taken out, signed again as a device that does not
+     * name it signs: by the sign key from the password (derived over the salt and parameters the server served), over
+     * the device's own nonce (never spent: the device's request did not reach the server), at the canonical origin,
+     * over the changed bytes. The server's proof check then judges the changed request as an honest one.
+     */
+    private fun World.withoutTheName(x: Ctx): Resp {
+        val changed = x.req.withJson { it.set("replacesRefreshToken", null as JsonElement?) }
+        val served = WireJson.json.decodeFromString(PreloginResponse.serializer(),
+            assertNotNull(proxy.last(WireRoute.PRELOGIN, x.req.tag)?.upstream?.text, "the prelogin was answered"))
+        val nonce = assertNotNull(ProvedCalls.nonceOf(x.req.header(AuthProof.HEADER)?.substringBefore('.')), "the sign-in carries its proof")
+        val salt = assertNotNull(Bytes.fromB64Canonical(served.kdfSalt), "the served salt")
+        val keys = assertNotNull(PasswordKeys.derive(crypto, Steps.PASSWORD.toCharArray(), salt, served.kdfParams, served = true), "the password keys")
+        val proof = try {
+            AuthProof.sign(crypto, keys.authSignSecret, AuthProof.LOGIN, origin, assertNotNull(TrustGrammar.emailNorm(email)), nonce, changed.body)
+        } finally {
+            keys.wipe()
+        }
+        val headers = x.req.headers.filterKeys { !it.equals(AuthProof.HEADER, ignoreCase = true) } + (AuthProof.HEADER to listOf(proof))
+        return x.forward(Req(changed.seq, changed.tag, changed.method, changed.path, changed.query, headers, changed.body))
     }
 
     private inline fun <reified T : EntryScreen> EngineDesktopAppApi.at(): T = assertIs<T>(snapshot.entry, "on ${snapshot.entry}")
@@ -163,7 +194,7 @@ class RefreshNotConfirmedTest {
         val plainBefore = audits("session_end", "sign_in")
         val (_, lostAccess) = noTryLeft(app, "desk")
 
-        val strip = proxy.on(WireRoute.LOGIN, "desk", times = 1, handler = Handler { x -> x.forward(x.req.withJson { it.set("replacesRefreshToken", null as JsonElement?) }) })
+        val strip = proxy.on(WireRoute.LOGIN, "desk", times = 1, handler = Handler { x -> withoutTheName(x) })
         assertIs<SignIn.SignedIn>(app.onboardingFor(origin).signIn(email, Steps.PASSWORD.toCharArray()))
         strip.remove()
         assertEquals(401, statusWith(lostAccess), "the old chain is ended by the sign-in on the same row")

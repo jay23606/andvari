@@ -116,6 +116,14 @@ interface ContentHost {
     fun openInvitationName(vaultId: String): String? = null
 
     /**
+     * The owner of the shared vault [vaultId] as the vault's verified log names them, named by this device's own records
+     * (the same as the Sharing rows' owner): a current contact for that very owner key, this account, or someone this
+     * device cannot name. Null where no verified log of the vault is held here (the default), which a choice shows as
+     * an owner who is not a contact.
+     */
+    fun vaultOwner(vaultId: String): io.silencelen.andvari.core.app.PersonName? = null
+
+    /**
      * The key of this unlock's notes word index ([io.silencelen.andvari.core.client.NoteWords.key] of the account's
      * UVK), a fresh copy the content wipes at the lock; null when the host has none, and search then finds nothing
      * inside notes.
@@ -163,3 +171,12 @@ interface ContentHost {
      */
     fun diagnose(event: String, detail: String) {}
 }
+
+/**
+ * The owner core hands with the vault [vaultId] wherever the vault is chosen or listed to choose from (a new item, a move
+ * or copy, an import, the vaults an export holds): [ContentHost.vaultOwner] for a shared vault, as
+ * [io.silencelen.andvari.core.app.VaultChoiceOwner.of] names it; the [personal] vault is the person's own. The one
+ * lookup every such place uses, so each names the same owner the same way.
+ */
+internal fun ContentHost.vaultChoiceOwner(vaultId: String, personal: Boolean): io.silencelen.andvari.core.app.VaultChoiceOwner =
+    io.silencelen.andvari.core.app.VaultChoiceOwner.of(personal, if (personal) null else vaultOwner(vaultId))

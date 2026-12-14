@@ -6,7 +6,9 @@ import io.silencelen.andvari.core.client.link.ContactCurrency
 import io.silencelen.andvari.core.client.link.Currency
 import io.silencelen.andvari.core.client.link.LinkAccount
 import io.silencelen.andvari.core.client.net.WireClient
+import io.silencelen.andvari.core.client.net.ProvedCalls
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.crypto.AuthProof
 import io.silencelen.andvari.core.client.onboard.AccountOpen
 import io.silencelen.andvari.core.client.onboard.AccountOpenResult
 import io.silencelen.andvari.core.client.onboard.EstablishedSession
@@ -87,7 +89,7 @@ import kotlinx.serialization.builtins.ListSerializer
  *   passes the device-link Trust Gate; nothing goes to the origin before that.
  * - N keeps the first `nonceE` it was served (`nonce_changed`), and shows the code only once it holds it and revealed.
  * - Before any password prompt it checks `approveMac`, then opens and strictly decodes `outer`, then its origin (the shared verifiers'
- *   [DeviceLink.openOuter], in §2.4's order). Prelogin and `authKey` go only to the pinned origin, after the gate again.
+ *   [DeviceLink.openOuter], in §2.4's order). Prelogin and the signed proof go only to the pinned origin, after the gate again.
  * - After the pickup it opens the account through every identity check (the genesis first), then the bundle
  *   (`bundle_unopenable`, `bad_bundle`, `identity_mismatch`, `pin_mismatch`); any failure discards the session at once
  *   ([discard]) before it reaches [sink], and `pin_mismatch` also drops the pin this link made in step 0, never another.
@@ -723,12 +725,17 @@ class WireDeviceLinks(
             if (step !is NewStep.PasswordNeeded && step !is NewStep.TotpNeeded && step !is NewStep.WrongPassword) return@withLock step
             val flow = nToken(step)?.let { incoming[it.id] } ?: return@withLock NewStep.Stopped(DeviceLinkStop.STALE)
             val outer = flow.outer ?: return@withLock NewStep.Stopped(DeviceLinkStop.STALE)
-            // The password rule again: prelogin and authKey go only to a password pin for this origin.
+            // The password rule again: prelogin and the signed proof go only to a password pin for this origin.
             if (gate(flow) != GateDecision.PROCEED || trust.pinFor(flow.origin) == null) return@withLock nStop(flow, DeviceLinkStop.INSTANCE_BLOCKED)
             val client = clientFor(flow.origin)
+            // Spec 03 §2.1: the pickup is a proof by the password's sign-in key over its body, on a prelogin nonce for this
+            // link's `device-link-pickup` purpose (each nonce is good once: a pickup after a code request fetches its own).
+            val purpose = AuthProof.pickupPurpose(flow.linkId)
+            var nonce: ByteArray? = null
             val keys = flow.pending ?: run {
-                val pre = client.call(WireRoute.PRELOGIN, bodyJson = WireJson.json.encodeToString(PreloginRequest.serializer(), PreloginRequest(outer.email)),
+                val pre = client.call(WireRoute.PRELOGIN, bodyJson = WireJson.json.encodeToString(PreloginRequest.serializer(), PreloginRequest(outer.email, purpose)),
                     decode = { WireJson.json.decodeFromString(PreloginResponse.serializer(), it) })
+                nonce = ProvedCalls.nonceOf((pre as? WireResult.Ok)?.value?.nonce)
                 // A first exchange with no usable answer ends the pickup with what is so, never with the same step handed
                 // back (a caller that asks for the password on that step would ask again without end). A prelogin carries
                 // only the salt and the cost: an answer that cannot be read is the server's fault, as a cost outside the
@@ -759,8 +766,19 @@ class WireDeviceLinks(
                 // since the password was asked for).
                 keeperStop(flow, outer.email, outer.userId)?.let { return@withLock it }
                 val secret = devices.secret(flow.origin, outer.email)
-                val body = DeviceLinkPickupRequest(DeviceLink.pickupProof(crypto, flow.keys, flow.nPub), keys.authKeyB64, totp, PickupDevice(secret))
-                val r = client.call(WireRoute.DEVICE_LINK_PICKUP, pathParams = mapOf("linkId" to flow.linkId),
+                val emailNorm = TrustGrammar.emailNorm(outer.email) ?: return@withLock nStop(flow, DeviceLinkStop.UNREACHABLE)
+                val n = nonce ?: run {
+                    val pre = client.call(WireRoute.PRELOGIN, bodyJson = WireJson.json.encodeToString(PreloginRequest.serializer(), PreloginRequest(outer.email, purpose)),
+                        decode = { WireJson.json.decodeFromString(PreloginResponse.serializer(), it) })
+                    when (pre) {
+                        is WireResult.Ok -> ProvedCalls.nonceOf(pre.value.nonce)
+                        is WireResult.Refused -> return@withLock nStop(flow, stopOf(pre), retryAfterSeconds = waitOf(pre))
+                        is WireResult.NoAnswer -> null
+                    }
+                } ?: return@withLock nStop(flow, DeviceLinkStop.UNREACHABLE)
+                val body = DeviceLinkPickupRequest(DeviceLink.pickupProof(crypto, flow.keys, flow.nPub), null, totp, PickupDevice(secret))
+                val r = ProvedCalls.withNonce(client, crypto, keys.authSignSecret, purpose, emailNorm, n, WireRoute.DEVICE_LINK_PICKUP,
+                    pathParams = mapOf("linkId" to flow.linkId),
                     bodyJson = WireJson.json.encodeToString(DeviceLinkPickupRequest.serializer(), body),
                     decode = { WireJson.json.decodeFromString(DeviceLinkPickupResponse.serializer(), it) })
                 val resp = when (r) {

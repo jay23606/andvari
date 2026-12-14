@@ -86,7 +86,10 @@ struct ImportView: View {
     @ViewBuilder
     private func preview(_ plan: CsvImportView) -> some View {
         Section {
-            Text("This file holds every password in plain text. Nothing is sent as it is: each item is encrypted on this iPhone before it goes to your server. When you're done, delete the file.")
+            // The delete advice goes when the finished import withholds it (a row that may hold something was not imported).
+            Text(plan.done != nil && !plan.advisesDelete
+                ? "This file holds every password in plain text. Nothing is sent as it is: each item is encrypted on this iPhone before it goes to your server."
+                : "This file holds every password in plain text. Nothing is sent as it is: each item is encrypted on this iPhone before it goes to your server. When you're done, delete the file.")
                 .font(.footnote)
                 .foregroundStyle(Palette.danger)
                 .fixedSize(horizontal: false, vertical: true)
@@ -124,20 +127,18 @@ struct ImportView: View {
                     .font(.footnote)
             }
             ForEach(plan.buckets, id: \.title) { bucket in
-                DisclosureGroup {
-                    ForEach(bucket.names, id: \.self) { name in
-                        Text(name)
-                            .font(.footnote)
-                    }
-                    if Int(bucket.count) > bucket.names.count {
-                        Text("And \(Int(bucket.count) - bucket.names.count) more.")
-                            .font(.footnote)
-                            .foregroundStyle(Palette.inkDim)
-                    }
-                } label: {
-                    Text("\(bucket.title): \(bucket.count)")
+                // Open, never collapsed: every row named here is one the person may need to check in the file.
+                Text("\(bucket.title): \(bucket.count)")
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(bucket.names, id: \.self) { name in
+                    Text(name)
                         .font(.footnote)
-                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if Int(bucket.count) > bucket.names.count {
+                    Text("And \(Int(bucket.count) - bucket.names.count) more.")
+                        .font(.footnote)
+                        .foregroundStyle(Palette.inkDim)
                 }
             }
             ForEach(plan.errors, id: \.self) { line in
@@ -164,6 +165,11 @@ struct ImportView: View {
                 Text(done)
                     .font(.subheadline)
                     .fixedSize(horizontal: false, vertical: true)
+                if !plan.advisesDelete && !plan.skipped.isEmpty {
+                    Text(CsvImportView.companion.NOT_IMPORTED_CLOSING)
+                        .font(.subheadline)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Button("Done") {
                     model.closeImport()
                 }

@@ -27,6 +27,12 @@ data class FillTarget(val webHost: String?, val packageName: String)
 object UriMatch {
     const val ANDROID_APP_SCHEME = "androidapp://"
 
+    /**
+     * A leading scheme and colon, with or without slashes (`https://`, `mailto:`, `android:`), unless what follows the
+     * colon is a numeric port (digits up to `/`, `?`, `#` or the end): `example.com:8443/path` is a host and port.
+     */
+    private val WEB_SCHEME = Regex("^([A-Za-z][A-Za-z0-9+.\\-]*):(?![0-9]+(?:[/?#]|$))")
+
     /** Normalize a saved URI string → SavedUri, or null if unparseable (null never matches). */
     fun parseSavedUri(raw: String): SavedUri? {
         val s = raw.trim()
@@ -35,6 +41,10 @@ object UriMatch {
             val pkg = s.substring(ANDROID_APP_SCHEME.length).trim()
             return if (pkg.isNotEmpty()) SavedUri.AndroidApp(pkg) else null
         }
+        // Only http, https (any letter case) or no scheme is a web address. Any other scheme (iosapp://, android://,
+        // ftp://, chrome://, mailto:, android:h@pkg, …) is kept as written and never matches a site: stripping it read
+        // "iosapp://com.acme.app" as the host com.acme.app, whose registrable domain acme.app is not the app's.
+        WEB_SCHEME.find(s)?.let { if (it.groupValues[1].lowercase() !in setOf("http", "https")) return null }
         val host = normalizeHost(s) ?: return null
         return SavedUri.Web(host)
     }

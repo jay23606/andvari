@@ -30,6 +30,7 @@ import io.silencelen.andvari.core.client.pin.PinState
 import io.silencelen.andvari.core.client.pin.TrustGateWording
 import io.silencelen.andvari.core.crypto.AccountKem
 import io.silencelen.andvari.core.crypto.Ad
+import io.silencelen.andvari.core.crypto.AuthProof
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoException
 import io.silencelen.andvari.core.crypto.CryptoProvider
@@ -50,6 +51,7 @@ import io.silencelen.andvari.core.model.wire.RecoveryRequestVerified
 import io.silencelen.andvari.core.model.wire.RecoveryRequestVerify
 import io.silencelen.andvari.core.model.wire.RecoveryVetoRequest
 import io.silencelen.andvari.core.model.wire.SessionResponse
+import io.silencelen.andvari.core.model.wire.WireErrors
 import io.silencelen.andvari.core.model.wire.WireJson
 import io.silencelen.andvari.core.model.wire.WireRoute
 import io.silencelen.andvari.core.trust.AssistedRecovery as Assisted
@@ -943,11 +945,15 @@ class WireAssistedRecovery(
         }
         val piece = MemberRecovery.generate(crypto, userId, uvk)
         try {
+            // Spec 01 §2: both new public keys are checked before they are sent, as at registration.
+            val kitPub = MemberRecovery.checkedSignPubB64(crypto, piece.recoverySecret)
+            if (kitPub == null || !AuthProof.selfCheck(crypto, keys.authSign)) return AssistedStep.Stopped(WireErrors.BAD_AUTH_PUB)
             val device = devices.newDevice(k.origin, emailNorm, platform, deviceName)
             val body = RecoveryRequestCommit(
-                pollSecret = k.pollSecret, newAuthKey = keys.authKeyB64, newKdfSalt = Bytes.toB64(keys.salt), newKdfParams = keys.params,
+                pollSecret = k.pollSecret, newKdfSalt = Bytes.toB64(keys.salt), newKdfParams = keys.params,
                 newWrappedUvk = Envelope.sealB64(crypto, keys.wrapKey, uvk, Ad.uvk(userId)),
-                newMemberRecovery = MemberRecoveryBlock(piece.recoveryWrappedUvk, piece.recoveryAuthKey), device = device,
+                newMemberRecovery = MemberRecoveryBlock(piece.recoveryWrappedUvk, recoverySignPub = kitPub),
+                device = device, newAuthPub = keys.authPubB64,
                 // Only a device that opened the answer holds this (spec 03 §18.5): a `403 commit_mismatch` (a newer upload
                 // replaced the answer) drops what was opened and keeps the request, so the next poll picks up the newer one.
                 commit = d.opened.commitB64,

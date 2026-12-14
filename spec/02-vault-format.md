@@ -194,7 +194,13 @@ otpauth URI overrides.
 ### 3.1 login.uris — semantics & client match rules (autofill / browser fill)
 
 `login.uris` entries are either web URIs (scheme optional, default `https`) or the
-native-app convention **`androidapp://<packageName>`** (Bitwarden-compatible).
+native-app convention **`androidapp://<packageName>`** (Bitwarden-compatible). A web URI
+has the scheme `http` or `https` (any letter case) or none. Any other scheme
+(`iosapp://`, `android://`, `ftp://`, `chrome://`, ...) is not a web URI: it is kept as
+written and never matches a site. A scheme may be written without slashes (`mailto:`,
+`android:`): a leading `[A-Za-z][A-Za-z0-9+.-]*:` is a scheme unless what follows the
+colon is a numeric port (digits up to `/`, `?`, `#` or the end), so `example.com:8443/path`
+is a host and port. Vectors: `spec/test-vectors/urimatch-scheme.json`.
 
 **Normalization** (all impls, identical): lowercase the host; strip every leading
 `www.`; strip a trailing dot; **path, query, fragment, userinfo, and port are ignored
@@ -449,7 +455,7 @@ spec violation.
 
 | Surface | Fields |
 |---|---|
-| users | userId, email (`emailNorm`), displayName, kdfSalt, kdfParams, verifier(argon2id str), **wrappedUvk** (UVK ciphertext under the master key — opaque to the server, stored so a fresh device can unlock), identityPub, **encryptedIdentitySeed** (identity-seed ciphertext under the UVK — same story), **genesis** (the account genesis frame, spec 01 §5.4: public, signed), **personalVaultId** (the account's one personal vault, copied at register from the verified genesis, spec 03 §14.3: a mirror for the server's own use, as `recovery` is, and public in the genesis anyway), role (`operator`\|`member`, the operator unique), status (`active`\|`disabled`), disabledAt, **recovery** (`private`\|`operator`: the server's mirror of the posture, spec 03 §3.1), requireLink, **recoveryConfirmed** (boolean flag, plaintext metadata — the durable, cross-device capture-confirmation signal; not a secret), quota overrides, ageConfirmed (a boolean, nothing more), createdAt, **registeredVia** (`ticket`\|`link`\|`enrol`\|`setup`: the `auth` kind the account registered with; the daily account maximum of spec 03 §14.4 counts from it, not from audit rows), server-TOTP columns (totpSecret, totpPendingSecret, totpEnrolledAt, totpLastStep — a server-side authenticator secret by design, never vault data; spec 03 §2). An account deletion (spec 03 §13) deletes the row, after every row that references it |
+| users | userId, email (`emailNorm`), displayName, kdfSalt, kdfParams, verifier (`ed25519:v1:` + the sign-in public key, spec 01 §3; a legacy row holds the hex `crypto_pwhash_str` until its upgrade, spec 03 §2.2), **wrappedUvk** (UVK ciphertext under the master key — opaque to the server, stored so a fresh device can unlock), identityPub, **encryptedIdentitySeed** (identity-seed ciphertext under the UVK — same story), **genesis** (the account genesis frame, spec 01 §5.4: public, signed), **personalVaultId** (the account's one personal vault, copied at register from the verified genesis, spec 03 §14.3: a mirror for the server's own use, as `recovery` is, and public in the genesis anyway), role (`operator`\|`member`, the operator unique), status (`active`\|`disabled`), disabledAt, **recovery** (`private`\|`operator`: the server's mirror of the posture, spec 03 §3.1), requireLink, **recoveryConfirmed** (boolean flag, plaintext metadata — the durable, cross-device capture-confirmation signal; not a secret), quota overrides, ageConfirmed (a boolean, nothing more), createdAt, **registeredVia** (`ticket`\|`link`\|`enrol`\|`setup`: the `auth` kind the account registered with; the daily account maximum of spec 03 §14.4 counts from it, not from audit rows), server-TOTP columns (totpSecret, totpPendingSecret, totpEnrolledAt, totpLastStep — a server-side authenticator secret by design, never vault data; spec 03 §2). An account deletion (spec 03 §13) deletes the row, after every row that references it |
 | devices | deviceId, userId, platform (the kind the row was made as, set once when the row is made and never changed; a row made as `web` is a browser's row, whose tabs each hold a session of their own, and the one-session rule of a sign-in reads this, not what the caller says, spec 03 §2), **name (user-chosen device label, plaintext)**, clientVersion, how (`registered`\|`password`\|`linked`\|`recovered`), linkedFrom, **deviceSecretHash** (hex SHA-256 of the device's own secret, spec 03 §16.8; cleared by a revoke), createdAt, lastSeenAt, revokedAt, signedOutAt |
 | sessions | sessionId, userId, deviceId, hashed access+refresh tokens, access/refresh expiries, refreshConsumedAt, **clientPlatform** (the `X-Andvari-Client` platform of the request that minted the session: every operator route refuses a `web` session, spec 03 §1), **passwordAt** (set when a password login minted the session, and carried over by a refresh; until 2026-11-17 it opened a ten-minute window in which a first two-step setup needed no password proof, and since then no rule reads it: every setup carries the proof, spec 03 §2), createdAt, revokedAt |
 | session_chains | sessionId, chainId: the refresh chain a session a refresh made belongs to, named by the id of the session a sign-in, registration, recovery commit or pickup minted at the chain's start, so that a sign-in naming the session it replaces by an older token of that chain ends the chain as it stands now (spec 03 §2). A session with no row is a chain of its own (every chain's first session, and one made before 2026-11-17 or by a server that does not keep the table). No reference to `sessions`; a row whose session is gone is removed by the janitor, and an account deletion removes its sessions' rows |
@@ -483,7 +489,7 @@ spec violation.
 | account_state | userId, sealedState (UVK ciphertext, §9), seq (the compare-and-set counter), **updatedAt** (when the blob was last written: an operational timestamp like `escrow.updatedAt`, served by no route; the server sees each write as it happens anyway) |
 | personal_wrap | userId, vaultId, wrappedVk (UVK ciphertext) |
 | usage_ledger | userId, **sealedUsage** (the per-user "last used" map sealed under the VK(personal)-derived usageKey (§2/§8.2) — ciphertext, opaque; AD `andvari/v1\|usage\|{userId}`, §2), updatedAt — the staleness-ranking input (§8.2). ONE aggregate blob by design, never per-item rows: the server sees THAT a user's ledger changed and its size, never WHICH login |
-| member_recovery | userId, **recoveryWrappedUvk** (the UVK sealed under the member's recovery-secret-derived wrap key — ciphertext, opaque; AD `andvari/v1\|recovery-uvk\|{userId}`, §2), **recoveryVerifier** (one-way `crypto_pwhash_str(recoveryAuthKey)` — a DB leak is not a replayable recovery, exactly as the login verifier), **pieceId** (opaque random id of the current kit, spec 03 §12; not a secret), **setupDeviceId**, updatedAt — the recovery-kit row (spec 04 §6); ZK-clean |
+| member_recovery | userId, **recoveryWrappedUvk** (the UVK sealed under the member's recovery-secret-derived wrap key — ciphertext, opaque; AD `andvari/v1\|recovery-uvk\|{userId}`, §2), **recoveryVerifier** (`ed25519:v1:` + `recoverySignPub`; a legacy row: hex `crypto_pwhash_str(recoveryAuthKey)`, only while the account is legacy), **pieceId** (opaque random id of the current kit, spec 03 §12; not a secret), **setupDeviceId**, updatedAt — the recovery-kit row (spec 04 §6); ZK-clean |
 | audit | event type, userId, deviceId, ip, timestamp, coarse metadata (never names, URIs, emails, or any decrypted content). After an account deletion (spec 03 §13) the account's retained security rows, and its activity rows about vaults that outlive the deletion, carry a random **pseudonym** in place of its userId (a UUIDv4 naming no user, not derived from the userId or email, its mapping stored nowhere; purged 90 days after the deletion), its rows about vaults the deletion purged are gone, other rows' meta names the pseudonym, and a row written later for the gone userId carries no userId (meta prefixed `deleted_account`) |
 | policies | the operator policy JSON (min versions, KDF policy, lock timeouts, quota defaults, the tightened sign-up values) |
 | meta | key/value operational markers (schemaVersion…); `instanceTie` = hex HMAC-SHA-256(`ANDVARI_ENUM_SECRET`, "andvari instance tie" ‖ `ANDVARI_CANONICAL_ORIGIN`), written by setup (or by the first start or `andvari admin restored` that accepts a database without one); it reveals neither value |
@@ -869,10 +875,16 @@ and relaunch drop all key material.
 - Clients MUST honor `ClientPolicy.offlineCacheAllowed`: when false, no durable cache
   is created and any existing cache file for the account is deleted (re-evaluated on
   every successful policy fetch).
-- The cache is deleted on **sign-out** and on any **definitive server rejection**
-  (device revoked, or an invalid-session 401 that survives a refresh) — the latter
-  also drops the cached `accountKeys`. It is **retained on lock** (spec 05 T3 already
-  accepts ciphertext-at-rest on a stolen locked device).
+- The cache is deleted on **sign-out**, when the person forgets the server or deletes
+  the account, and when the policy forbids it (above). A **definitive server
+  rejection** (device revoked, or an invalid-session 401 that survives a refresh)
+  ends the session, not the copy: the cache, its cached `accountKeys` and its queue
+  of unsent changes are **kept**, the copy opens read-only with the master password
+  it is wrapped under, and what waits in it is sent once the person signs in to the
+  same account again (spec 05 T3; design §4.4, "A session the server ends does not
+  delete the device's copy"). The iPhone app, still on the older client code, deletes
+  them (spec 05 T3). It is **retained on lock** (spec 05 T3 already accepts
+  ciphertext-at-rest on a stolen locked device).
 - **Offline unlock** accepts the master password that was current at the last online
   contact; a remote revocation or password change only takes effect at next
   connectivity (spec 05 T3).
@@ -889,7 +901,7 @@ per-account IndexedDB database (`andvari-vault-<userId>`); as built, the policy 
 live device-locally in localStorage (see the origin-gated bullet below) — the DB's
 `kv:policy` slot is reserved, with no production writer yet. Design, schema, and
 consistency rules: `docs/design/2026-07-13-web-offline-cache.md`. The MUST NOT
-list, the `offlineCacheAllowed` rule, the sign-out/definitive-rejection wipe rule,
+list, the `offlineCacheAllowed` rule, the sign-out wipe and keep-on-definitive-rejection rule,
 retained-on-lock, the no-extra-encryption-in-v1 posture, and the offline-unlock
 freshness posture above apply to the web cache **verbatim**. Web-specific deltas:
 

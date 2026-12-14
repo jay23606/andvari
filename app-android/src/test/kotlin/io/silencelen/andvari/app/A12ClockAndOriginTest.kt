@@ -132,10 +132,13 @@ class A12ClockAndOriginTest {
     @Test
     fun recoverVerifyAndResetCheckTheLockoutBeforeAnyRequest() {
         for (fn in listOf("recoverVerify", "recoverCommit")) {
-            val b = body(fn)
+            val b = vm.substringAfter("    fun $fn(").substringBefore("\n    }\n")
             val guard = b.indexOf("recoveryLockout(store.pendingServer)")
             assertTrue(guard >= 0, "$fn must check the pending-switch lockout")
-            assertTrue(guard < b.indexOf("newApi()"), "$fn checks the lockout before building any client (nothing is sent)")
+            // The old kit road is closed: it builds no client at all, so nothing is sent, before or after the lockout.
+            for (step in listOf("newApi()", "parseSecret(", "deriveAuthKey(", "Account.recover(", "recoverySelf")) {
+                assertFalse(step in b, "$fn reads, derives and sends nothing: $step")
+            }
         }
     }
 
@@ -150,8 +153,9 @@ class A12ClockAndOriginTest {
 
     @Test
     fun theResetFallbackFetchIsFenced() {
-        val b = body("recoverCommit")
-        assertTrue(b.contains("requireCurrentPolicy(it, applyPolicy(it, policyTag))"), "the reset refuses a policy from an origin it has left")
+        val b = vm.substringAfter("    fun recoverCommit(").substringBefore("\n    }\n")
+        // The old kit road is closed: its reset fetches no policy at all, so none can go unfenced.
+        assertFalse(b.contains("boundedPolicy(") || b.contains("clientPolicy("), "the closed reset fetches no policy")
         assertFalse(b.contains("a.clientPolicy().also { applyPolicy(it, policyTag) }"), "an unchecked applyPolicy result is the LOW-2 regression")
     }
 }

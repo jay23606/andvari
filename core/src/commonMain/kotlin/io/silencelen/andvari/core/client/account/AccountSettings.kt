@@ -20,7 +20,7 @@ import io.silencelen.andvari.core.model.wire.Quota
  *
  * **Re-authentication.** Every action that takes a `password` is a `†` route: the engine first runs
  * [io.silencelen.andvari.core.client.pin.PasswordGate] with purpose `reauth` for this session's account and
- * origin, and only on `proceed` derives `currentAuthKey` (prelogin at the session's origin, then the KDF).
+ * origin, and only on `proceed` derives the reauth sign key (prelogin at the session's origin, then the KDF).
  * A refused entry derives and sends nothing ([Reauthed.NoSession]). The engine wipes nothing the caller
  * owns: the caller wipes each `password` array after the call returns.
  */

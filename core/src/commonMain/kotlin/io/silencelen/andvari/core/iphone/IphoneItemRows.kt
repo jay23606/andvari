@@ -213,7 +213,8 @@ internal object IphoneItemRows {
      * them ([IphoneActions.openMoveChoices]), only where something can be saved ([IphoneVaultRows.canAdd]) and not while
      * the Delete question stands. While it holds them: the engine's message of a try that was not done, in the error
      * look; the quiet Back ([IphoneActions.closeMoveChoices]); the line that says no vault can take the item where the
-     * engine offers none; else per vault the engine offers, in its order, its name, the line that everyone in it will
+     * engine offers none; else per vault the engine offers, in its order, its name, straight under it the quiet line of
+     * who owns it where the choice carries an owner ([IphoneSentences.vaultOwner]), the line that everyone in it will
      * see the item where it is not the personal vault, Copy and, where the engine allows the item to move out, Move
      * ([IphoneActions.moveOrCopyItem]). Every press of the choices carries the token of their opening and is enabled only
      * while nothing is busy and no try of theirs runs; a target's ids carry the vault's id.
@@ -249,6 +250,7 @@ internal object IphoneItemRows {
             val root = "$MOVE_TO.${t.vaultId}"
             val vaultId = t.vaultId
             rows += IphoneRow.Line("$root.name", IphoneText.Plain(t.name), IphoneLineLook.PLAIN)
+            IphoneSentences.vaultOwner(t.owner)?.let { rows += IphoneRow.Line("$root.owner", it, IphoneLineLook.QUIET) }
             if (!t.personal) rows += IphoneRow.Line("$root.shared", IphoneSentences.placeholder(IphonePlaceholder.ITEM_SHARED_VAULT_SEES), IphoneLineLook.QUIET)
             rows += form.press("$root.copy", IphoneSentences.placeholder(IphonePlaceholder.COPY_TO_VAULT), null, IphonePressStyle.QUIET, idle, false, emptyList()) { _, run ->
                 actions.moveOrCopyItem(itemId, choices, vaultId, move = false) { run.done() }

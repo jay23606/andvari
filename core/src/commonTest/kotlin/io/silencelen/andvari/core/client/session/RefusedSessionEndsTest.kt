@@ -78,6 +78,7 @@ class RefusedSessionEndsTest {
         val k = assertNotNull(PasswordKeys.derive(plain, password.toCharArray(), salt, KdfParams.DEFAULT, served = false))
         try {
             account.authKey = k.authKeyB64
+            account.authPub = k.authPubB64
             account.kdfSalt = Bytes.toB64(salt)
             account.kdfParams = k.params
             account.wrappedUvk = Envelope.sealB64(plain, k.wrapKey, key, Ad.uvk(account.userId))

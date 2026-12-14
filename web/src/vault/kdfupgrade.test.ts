@@ -7,7 +7,10 @@ import type { AccountKeysV2, PasswordChangeRequestV2 } from "../api/wire";
 import { adUvk } from "../crypto/ad";
 import { fromB64, toB64 } from "../crypto/bytes";
 import { open } from "../crypto/envelope";
-import { assertServerKdfParams, authKey, type KdfParams, masterKey, wrapKey } from "../crypto/keys";
+import { assertServerKdfParams, authSignKeypair, type KdfParams, masterKey, wrapKey } from "../crypto/keys";
+import { allZero } from "../crypto/keyfloor";
+import { namesOldKey, signPubFor } from "../api/fakeproofs.testkit";
+import type { Prover } from "../api/wireclient";
 import { initSodium } from "../crypto/sodium";
 import { fromB64Canonical } from "../crypto/trust/grammar";
 import { verifyCardChain } from "../crypto/trust/instancecard";
@@ -107,6 +110,8 @@ let ORIGIN = "";
 interface World {
   calls: string[];
   puts: PasswordChangeRequestV2[];
+  /** The proof key of each change as the flow handed it over, and a copy of its secret taken at the send. */
+  provers: { prover: Prover; atSend: Uint8Array }[];
   /** What the server holds: the wrap a sign-in would serve. */
   held: SessionKeys;
   /** How `PUT /account/password` is answered: made, refused (an answer that it was not made), or no answer (with or without storing it). */
@@ -135,7 +140,7 @@ async function world(own: KdfParams = FLOOR, policy: KdfParams = OPS_UP): Promis
   const keys: AccountKeysV2 = { kdfSalt: r.kdfSalt, kdfParams: r.kdfParams, wrappedUvk: r.wrappedUvk, encryptedIdentitySeed: r.encryptedIdentitySeed, identityPub: r.identityPub, recoveryConfirmed: true, personalWrap: r.personalWrap, genesis: r.genesis };
   const o = await openAccount(reg.userId, reg.uvk.slice(), keys, pin.instanceId, null);
   if (o.kind !== "opened") throw new Error(o.reason);
-  const w = { calls: [] as string[], puts: [] as PasswordChangeRequestV2[], held: { kdfSalt: r.kdfSalt, kdfParams: r.kdfParams, wrappedUvk: r.wrappedUvk }, answer: "made", copyLog: [] as string[], copyPending: [] as readonly SessionKeys[], copyOwn: null as SessionKeys | null } as World;
+  const w = { calls: [] as string[], puts: [] as PasswordChangeRequestV2[], provers: [] as World["provers"], held: { kdfSalt: r.kdfSalt, kdfParams: r.kdfParams, wrappedUvk: r.wrappedUvk }, answer: "made", copyLog: [] as string[], copyPending: [] as readonly SessionKeys[], copyOwn: null as SessionKeys | null } as World;
   w.policy = async () => {
     w.calls.push("clientPolicy");
     assertServerKdfParams(policy); // the wire's own fence (api/wireclient.ts clientPolicy)
@@ -144,11 +149,12 @@ async function world(own: KdfParams = FLOOR, policy: KdfParams = OPS_UP): Promis
   const wire = new Proxy({} as SettingsWire, {
     get: (_t, name) => {
       if (typeof name !== "string" || name === "then") return undefined;
-      return async (req: PasswordChangeRequestV2) => {
+      return async (req: PasswordChangeRequestV2, prover: Prover) => {
         w.calls.push(name);
         if (name === "accountKeys") return w.held;
         if (name !== "changePassword") throw new Error(`an unexpected route: ${name}`);
         w.puts.push(req);
+        w.provers.push({ prover, atSend: prover.signSecret.slice() });
         const next = { kdfSalt: req.newKdfSalt, kdfParams: req.newKdfParams, wrappedUvk: req.newWrappedUvk };
         if (w.answer === "refused") throw new ApiError(409, "concurrent_change", "refused");
         if (w.answer === "made" || w.answer === "no_answer_stored") w.held = next;
@@ -187,8 +193,15 @@ describe("the quiet re-key after a full-password unlock (spec 01 §7, F61)", () 
     // The policy, then the change: no prelogin, no GET /account/keys (nothing pending), no other route.
     expect(w.calls).toEqual(["clientPolicy", "changePassword"]);
     const put = w.puts[0]!;
-    // The in-session proof: the current password's auth key under the salt and cost of the wrap this session keeps.
-    expect(put.currentAuthKey).toBe(toB64(await authKey(masterKey(PASSWORD, fromB64(before.kdfSalt), before.kdfParams))));
+    // The in-session proof: the current password's sign key under the salt and cost of the wrap this session keeps,
+    // zeroed once the change is over; the body names no old sign-in key, and the new public key is the new password's.
+    const signed = w.provers[0]!;
+    expect(toB64(signed.atSend)).toBe(toB64((await authSignKeypair(masterKey(PASSWORD, fromB64(before.kdfSalt), before.kdfParams))).privateKey));
+    expect(signed.prover.userId).toBe(w.opened.userId);
+    expect(signed.prover.origin).toBe(ORIGIN);
+    expect(allZero(signed.prover.signSecret)).toBe(true);
+    expect(namesOldKey(put)).toBe(false);
+    expect(put.newAuthPub).toBe(toB64(await signPubFor(PASSWORD, put.newKdfSalt, put.newKdfParams)));
     expect(put.newKdfParams).toEqual(OPS_UP);
     expect(put.newKdfSalt).not.toBe(before.kdfSalt);
     expect(await opens(PASSWORD, { kdfSalt: put.newKdfSalt, kdfParams: put.newKdfParams, wrappedUvk: put.newWrappedUvk }, w.opened.userId)).toBe(uvk);

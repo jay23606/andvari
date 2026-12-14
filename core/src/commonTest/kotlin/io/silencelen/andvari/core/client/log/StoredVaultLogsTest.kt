@@ -4380,7 +4380,8 @@ class StoredVaultLogsTest {
         val reauth = io.silencelen.andvari.core.client.account.Reauth(object : io.silencelen.andvari.core.client.account.ReauthSession {
             override val origin = "https://a.example"
             override val emailNorm = "alice@x.example"
-            override suspend fun deriveCurrentAuthKey(password: CharArray): String = "K".repeat(43)
+            override suspend fun proveCurrentAuthKey(password: CharArray): io.silencelen.andvari.core.client.account.ReauthKey =
+                io.silencelen.andvari.core.client.account.TestReauthKeys.unchecked()
         }, { emptyList() })
         fun deletion() = io.silencelen.andvari.core.client.deletion.WireAccountDeletion(
             alice.userId, "alice@x.example", alice.sign, server.client(alice.userId), crypto, reauth, a, { now }, {},

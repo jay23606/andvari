@@ -7,8 +7,16 @@ import type { AccountStateResponseV2 } from "../api/wire";
 import type { WireApi } from "../api/wireclient";
 import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
+import { NONE } from "../crypto/trust/grammar";
+import { adAccountState } from "../crypto/ad";
+import { toB64, utf8 } from "../crypto/bytes";
+import { seal } from "../crypto/envelope";
+import { EMPTY_DOCUMENT, encodeDocument } from "../vault/accountdoc";
+import { AccountStateStore, openAccountBlob } from "../vault/accountdocstore";
 import type { OpenedAccount } from "../vault/accountopen";
 import type { PinStore } from "../vault/pinstore";
+import { readMirror, recordRecoveryChoice } from "../vault/recoverymirror";
+import { escrowAtUnlock, readEscrowSeen, type SettingsSession, writeOwedRecord } from "../vault/settingsflow";
 import { CREATE_ACCOUNT_HERE, KIT_TITLE } from "./copy";
 import { buttonNamed, click, closePage, draw, type Drawn, openPage, pressEnter, settle, type } from "./dom.testkit";
 import { browserStorages, KDF, ORIGIN, pinnedStore, RemakeServer } from "./forget-earlier.testkit";
@@ -29,12 +37,20 @@ class StateServer extends RemakeServer {
   sealedState: string | null = null;
   seq = 0;
   puts = 0;
+  /** How many writes to come get no answer and are not taken (the request never reached the server), and how many did. */
+  lose = 0;
+  lost = 0;
   /** Run once the server has taken a write of the account state, before its answer reaches the browser. */
   afterPut: () => void = () => {};
   async accountState(): Promise<AccountStateResponseV2> {
     return { sealedState: this.sealedState, seq: this.seq };
   }
   async putAccountState(sealedState: string, baseSeq: number): Promise<AccountStateResponseV2> {
+    if (this.lose > 0) {
+      this.lose--;
+      this.lost++;
+      throw new Error("no answer");
+    }
     if (baseSeq !== this.seq) throw new Error("stale");
     this.sealedState = sealedState;
     this.seq++;
@@ -117,7 +133,7 @@ describe("the sign-up's recovery record, kept by the server and refused by this 
     await type(pw!, PASSWORD);
     await type(again!, PASSWORD);
     await pressEnter(again);
-    await until("the record's write", () => server.puts > 0, 120_000);
+    await until("the record's write", () => server.puts + server.lost > 0, 120_000);
     await turns();
     return page;
   }
@@ -149,7 +165,7 @@ describe("the sign-up's recovery record, kept by the server and refused by this 
     await turns();
   }
 
-  it("drawn: the record's step with its button to try again shows, not the kit; a try with storage writing again writes the record, and the kit shows with no line of the record step", async () => {
+  it("drawn: the record's step with its button to try again shows, not the kit; a try with storage writing again finds the record the server took (writing nothing) and keeps it here, and the kit shows with no line of the record step", async () => {
     const server = new StateServer();
     const keeps = refusingStorage();
     server.afterPut = keeps.refuse;
@@ -161,21 +177,22 @@ describe("the sign-up's recovery record, kept by the server and refused by this 
     await tryAgain(page, server, 1);
     expect({ first, retried: { puts: server.puts, mirrored: mirrored(keeps), screen: screen(page, line) } }).toEqual({
       first: { sent: true, puts: 1, screen: { kit: false, errors: 1, recordLine: true, primary: 1, fields: 0 } },
-      retried: { puts: 2, mirrored: true, screen: expect.objectContaining({ kit: true, errors: 0, recordLine: false }) },
+      retried: { puts: 1, mirrored: true, screen: expect.objectContaining({ kit: true, errors: 0, recordLine: false }) },
     });
   }, 180_000);
 
   it("drawn: a try whose write is again not known stays on the record step with its line, and no kit shows", async () => {
     const server = new StateServer();
     const keeps = refusingStorage();
-    server.afterPut = keeps.refuse;
+    // The first write gets no answer and never reached the server, so the try finds no record and writes it.
+    server.lose = 1;
     const page = await signedUp(server, keeps);
     const line = page.querySelector(".msg.err")?.textContent ?? null;
-    // Storage writes again for the try's read, and refuses again once the server has taken the try's write.
-    keeps.writeAgain();
-    await tryAgain(page, server, 1);
+    // Storage writes for the try's read, and refuses once the server has taken the try's write.
+    server.afterPut = keeps.refuse;
+    await tryAgain(page, server, 0);
     expect({ puts: server.puts, mirrored: mirrored(keeps), screen: screen(page, line) }).toEqual({
-      puts: 2,
+      puts: 1,
       mirrored: false,
       screen: { kit: false, errors: 1, recordLine: true, primary: 1, fields: 0 },
     });
@@ -202,6 +219,110 @@ describe("the sign-up's recovery record, kept by the server and refused by this 
     keeps.writeAgain();
     server.afterPut = () => {};
     const retried = await writeSignupRecovery(ctx, opened, 1_763_164_800_000).catch((e: unknown) => `threw: ${String(e)}`);
-    expect({ kind, retried, puts: server.puts }).toEqual({ kind: "unknown", retried: "written", puts: 2 });
+    expect({ kind, retried, puts: server.puts, mirrored: readMirror(keeps.storage, U) !== null }).toEqual({ kind: "unknown", retried: "unchanged", puts: 1, mirrored: true });
+  });
+});
+
+/**
+ * A sign-up's recovery record whose write failed (the server unreachable, an end that took the session's tokens): the
+ * next sign-in on this browser finds the record missing and writes the same choice again, once; a record that is there
+ * at the next sign-in is left as it is.
+ */
+describe("the sign-up's recovery record missing at the next sign-in", () => {
+  beforeAll(async () => {
+    await initSodium();
+  });
+  const NOW = 1_763_164_800_000;
+  const sessionOf = (opened: OpenedAccount) => ({ opened, pins: { pinFor: () => null } }) as unknown as SettingsSession;
+
+  it("a failed write: the next sign-in writes the record again with the same choice, and the one after writes nothing", async () => {
+    const server = new StateServer();
+    const storage = memoryStorage();
+    const opened = { userId: U, uvk: randomBytes(32) } as unknown as OpenedAccount;
+    const put = server.putAccountState.bind(server);
+    server.putAccountState = async () => {
+      throw new Error("unreachable");
+    };
+    const first = await writeSignupRecovery({ wire: server as unknown as WireApi, storage }, opened, NOW).catch(() => "threw");
+    server.putAccountState = put;
+    const store = new AccountStateStore(U, opened.uvk, server as unknown as WireApi, storage);
+    await escrowAtUnlock(sessionOf(opened), store, storage, NOW + 10);
+    const read = await new AccountStateStore(U, opened.uvk, server as unknown as WireApi, memoryStorage()).read();
+    const recovery = read.kind === "ok" ? read.document.recovery : null;
+    await escrowAtUnlock(sessionOf(opened), store, storage, NOW + 20);
+    expect({ first, puts: server.puts, posture: recovery?.posture, fp: recovery?.fp }).toEqual({ first: "unknown", puts: 1, posture: "private", fp: NONE });
+  });
+
+  it("a write that went through: the next sign-in writes nothing", async () => {
+    const server = new StateServer();
+    const storage = memoryStorage();
+    const opened = { userId: U, uvk: randomBytes(32) } as unknown as OpenedAccount;
+    const first = await writeSignupRecovery({ wire: server as unknown as WireApi, storage }, opened, NOW);
+    await escrowAtUnlock(sessionOf(opened), new AccountStateStore(U, opened.uvk, server as unknown as WireApi, storage), storage, NOW + 10);
+    expect({ first, puts: server.puts }).toEqual({ first: "written", puts: 1 });
+  });
+});
+
+/**
+ * The sign-up's record write whose outcome was not known, and another browser of the account asked at its unlock in the
+ * meantime: the record step's try never writes over the record the other browser wrote, whatever either chose. A record
+ * this build cannot read (a newer posture value) counts as a record for every write that never replaces one.
+ */
+describe("the sign-up's record step beside a record written since", () => {
+  beforeAll(async () => {
+    await initSodium();
+  });
+  const NOW = 1_763_164_800_000;
+  const FP = "ab".repeat(32);
+  const sessionOf = (opened: OpenedAccount) => ({ opened, pins: { pinFor: () => null } }) as unknown as SettingsSession;
+  const recordOn = async (server: StateServer, uvk: Uint8Array) => {
+    const read = await new AccountStateStore(U, uvk, server as unknown as WireApi, memoryStorage()).read();
+    const r = read.kind === "ok" ? read.document.recovery : null;
+    return r === null ? null : { posture: r.posture, fp: r.fp };
+  };
+
+  for (const [mine, theirs] of [
+    [{ posture: "private", fp: NONE }, { posture: "operator", fp: FP }],
+    [{ posture: "operator", fp: FP }, { posture: "private", fp: NONE }],
+  ] as const) {
+    it(`a try after the other browser wrote ${theirs.posture} (this one chose ${mine.posture}) leaves that record and writes nothing`, async () => {
+      const server = new StateServer();
+      const mineKeeps = memoryStorage();
+      const opened = { userId: U, uvk: randomBytes(32) } as unknown as OpenedAccount;
+      const put = server.putAccountState.bind(server);
+      server.putAccountState = async () => {
+        throw new Error("no answer");
+      };
+      const first = await writeSignupRecovery({ wire: server as unknown as WireApi, storage: mineKeeps }, opened, NOW, mine);
+      server.putAccountState = put;
+      const elsewhere = memoryStorage();
+      const other = new AccountStateStore(U, opened.uvk, server as unknown as WireApi, elsewhere);
+      const theirsWrite = (await recordRecoveryChoice(other, elsewhere, U, theirs, NOW + 5)).kind;
+      const retried = await writeSignupRecovery({ wire: server as unknown as WireApi, storage: mineKeeps }, opened, NOW + 10, mine);
+      expect({
+        first, theirsWrite, retried, puts: server.puts, record: await recordOn(server, opened.uvk),
+        mirror: readMirror(mineKeeps, U), escrowSeen: readEscrowSeen(mineKeeps, U),
+      }).toEqual({ first: "unknown", theirsWrite: "written", retried: "unchanged", puts: 1, record: theirs, mirror: null, escrowSeen: null });
+    });
+  }
+
+  it("a record this build cannot read is left as it is by the sign-up's write, its try and the next sign-in's stash", async () => {
+    const server = new StateServer();
+    const uvk = randomBytes(32);
+    const unreadable = '"recovery":{"posture":"trusted","fp":"none","at":5}';
+    const text = encodeDocument(U, { ...EMPTY_DOCUMENT, seq: 1 }).slice(0, -1) + "," + unreadable + "}";
+    server.sealedState = toB64(seal(uvk, utf8(text), adAccountState(U)));
+    server.seq = 1;
+    const storage = memoryStorage();
+    const opened = { userId: U, uvk } as unknown as OpenedAccount;
+    const ctx = { wire: server as unknown as WireApi, storage };
+    const first = await writeSignupRecovery(ctx, opened, NOW);
+    const retried = await writeSignupRecovery(ctx, opened, NOW + 5, { posture: "operator", fp: FP });
+    writeOwedRecord(storage, U, { posture: "private", fp: NONE });
+    await escrowAtUnlock(sessionOf(opened), new AccountStateStore(U, uvk, server as unknown as WireApi, storage), storage, NOW + 10);
+    const kept = openAccountBlob(uvk, U, server.sealedState) ?? "";
+    expect({ first, retried, puts: server.puts, kept: kept.includes(unreadable), mirror: readMirror(storage, U) }).toEqual({
+      first: "unchanged", retried: "unchanged", puts: 0, kept: true, mirror: null,
+    });
   });
 });

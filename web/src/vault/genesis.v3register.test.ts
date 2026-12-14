@@ -53,7 +53,7 @@ class SignupServer implements OnboardWire {
   async prelogin() {
     return { kdfSalt: this.reg!.kdfSalt, kdfParams: this.reg!.kdfParams };
   }
-  async login(): Promise<SessionResponseV2> {
+  async signedLogin(): Promise<SessionResponseV2> {
     throw new ApiError(401, "invalid_credentials", "x");
   }
   async signupStart(req: SignupStartRequest) {

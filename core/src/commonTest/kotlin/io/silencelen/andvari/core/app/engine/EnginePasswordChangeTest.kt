@@ -15,6 +15,7 @@ import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.session.BearerTransport
 import io.silencelen.andvari.core.crypto.KdfParams
@@ -41,12 +42,18 @@ class EnginePasswordChangeTest {
     private class LostAnswer(private val inner: FakeInstance) : WireClient by inner {
         var lose = false
         var applied = true
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             if (route == WireRoute.PASSWORD_CHANGE && lose) {
-                if (applied) inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                if (applied) inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 return WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
             }
-            return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+            return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
     }
 

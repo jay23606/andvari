@@ -86,17 +86,17 @@ class SettleServedTest {
     private fun Env.served(salt: String, params: KdfParams, wrapped: String): AccountKeys =
         session.accountKeys.copy(kdfSalt = salt, kdfParams = params, wrappedUvk = wrapped)
 
-    /** The session's proof now: the auth key it derives, and the cost it derived at. */
+    /** The session's proof now: the public half of the sign-in key it derives, and the cost it derived at. */
     private fun Env.proof(): Pair<String, List<Pair<Long, Long>>> {
         crypto.costs.clear()
-        val k = assertIs<ReauthKey.Key>(session.proveAuthKey(crypto, pw())).currentAuthKey
+        val k = io.silencelen.andvari.core.client.account.TestReauthKeys.publicHalf(assertIs<ReauthKey.Key>(session.proveAuthKey(crypto, pw())))
         return k to crypto.costs.toList()
     }
 
     /** The session still proves against its own wrap: the server's verifier takes it, at the session's own cost. */
     private fun Env.unchanged(what: String) {
         val (key, costs) = proof()
-        assertEquals(account.authKey, key, "the session's own wrap still proves: $what")
+        assertEquals(account.authPub, key, "the session's own wrap still proves: $what")
         assertEquals(listOf(KdfParams.DEFAULT.ops to KdfParams.DEFAULT.memBytes), costs, what)
     }
 
@@ -184,7 +184,7 @@ class SettleServedTest {
 
         // The session proves against the adopted wrap: its salt and its cost.
         val expected = assertNotNull(PasswordKeys.derive(plain, pw(), Bytes.fromB64(raised.first), up, served = false))
-        val want = try { expected.authKeyB64 } finally { expected.wipe() }
+        val want = try { expected.authPubB64 } finally { expected.wipe() }
         val (key, proofCosts) = e.proof()
         assertEquals(want, key)
         assertEquals(listOf(up.ops to up.memBytes), proofCosts)

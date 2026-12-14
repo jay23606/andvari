@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -21,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import io.silencelen.andvari.app.copyToClipboard
@@ -30,6 +32,8 @@ import io.silencelen.andvari.core.app.OneTimeCode
 import io.silencelen.andvari.core.app.PendingSaveView
 import io.silencelen.andvari.core.client.autofill.AppFillGate
 import io.silencelen.andvari.core.app.SecretField
+import io.silencelen.andvari.core.app.VaultChoiceOwner
+import io.silencelen.andvari.core.app.VaultChoiceView
 import io.silencelen.andvari.core.app.content.ContentCopy
 import io.silencelen.andvari.core.app.content.ContentState
 import io.silencelen.andvari.core.app.content.emptyLine
@@ -528,13 +532,13 @@ private fun MoveOrCopy(c: VaultContent, state: ContentState, d: ItemDetail, onMo
     val canMove = c.canMoveOut(d.itemId)
     Quieter(UiText.ph(Placeholder.ITEM_BACK)) { c.cancelMove(d.itemId); open = false; answer = null }
     if (targets.isEmpty()) Say(Placeholder.MOVE_NO_TARGETS)
-    targets.forEach { t ->
-        Text(t.name, style = MaterialTheme.typography.bodyLarge)
-        if (!t.personal) Say(Placeholder.ITEM_SHARED_VAULT_SEES)
+    targets.forEach { choice ->
+        ChoiceLines(vaultChoiceLines(choice), nameStyle = MaterialTheme.typography.bodyLarge)
+        if (!choice.personal) Say(Placeholder.ITEM_SHARED_VAULT_SEES)
         ButtonRow {
             Quieter(UiText.ph(Placeholder.COPY_TO_VAULT), enabled = !state.busy) {
                 scope.launchOvertakable {
-                    val r = c.moveOrCopyItem(d.itemId, t.vaultId, move = false)
+                    val r = c.moveOrCopyItem(d.itemId, choice.vaultId, move = false)
                     answer = sentence(r)
                     if (r is ActionResult.Ok) open = false
                 }
@@ -542,7 +546,7 @@ private fun MoveOrCopy(c: VaultContent, state: ContentState, d: ItemDetail, onMo
             if (canMove) {
                 Quieter(UiText.ph(Placeholder.MOVE_TO_VAULT), enabled = !state.busy) {
                     scope.launchOvertakable {
-                        val r = c.moveOrCopyItem(d.itemId, t.vaultId, move = true)
+                        val r = c.moveOrCopyItem(d.itemId, choice.vaultId, move = true)
                         answer = sentence(r)
                         if (r is ActionResult.Ok) onMoved()
                     }
@@ -760,6 +764,31 @@ internal fun itemEditorTitle(itemId: String?, kind: String): UiText =
 internal fun canSave(state: ContentState): Boolean = !state.serverStopped && state.sync != VaultSyncState.STOPPED
 
 /**
+ * What a vault choice's row draws, in order: the vault's name, then, on the line under it, who owns the vault ("Yours"
+ * alone on the person's own vaults, else "Owned by" and the owner core hands with the choice). The new item's vault
+ * choice, the move and copy targets and the import's vault choice all draw these lines, so a vault another person named
+ * like one of the person's own still reads as theirs.
+ */
+internal fun vaultChoiceLines(c: VaultChoiceView): List<String> = listOfNotNull(c.name, vaultOwnerLine(c.owner))
+
+/** The owner's line under a vault's name: "Yours" alone on the person's own vaults, else "Owned by" and the owner. */
+internal fun vaultOwnerLine(owner: VaultChoiceOwner?): String? =
+    owner?.let { o -> if (o.yours) o.text else UiText.ph(Placeholder.VAULT_OWNED_BY, o.text).shown() }
+
+/**
+ * [lines] ([vaultChoiceLines]) as a vault choice's row draws them: the name in [nameStyle], then the owner's line small and
+ * quiet, as the Sharing rows draw their owner. Each line wraps and none is cut short: the owner is what tells two vaults
+ * apart.
+ */
+@Composable
+internal fun ChoiceLines(lines: List<String>, modifier: Modifier = Modifier, nameStyle: TextStyle = LocalTextStyle.current) {
+    Column(modifier) {
+        lines.firstOrNull()?.let { Text(it, style = nameStyle) }
+        lines.drop(1).forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+    }
+}
+
+/**
  * Adds or edits a login, a card or a note. An edit is bound to the vault the editor opened on (the content refuses an
  * item that changed vaults meanwhile); a new item goes to the vault picked here, the personal vault first.
  */
@@ -822,11 +851,12 @@ private fun ItemEditor(
     if (itemId == null && choices.isEmpty()) state.removingLine?.let { Say(UiText.Plain(it), color = MaterialTheme.colorScheme.onSurfaceVariant) }
     if (itemId == null && choices.size > 1) {
         Say(Placeholder.ITEM_VAULT, style = MaterialTheme.typography.labelMedium)
-        choices.forEach { v ->
-            // The row is the one radio, the button drawn inside it, so the vault's name is read with it as one stop.
-            Row(Modifier.fillMaxWidth().selectable(selected = vaultId == v.vaultId, role = Role.RadioButton) { vaultId = v.vaultId }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(selected = vaultId == v.vaultId, onClick = null, modifier = Modifier.minimumInteractiveComponentSize())
-                Text(v.name)
+        choices.forEach { choice ->
+            // The row is the one radio, the button drawn inside it, so the vault's name and its owner's line are read
+            // with it as one stop.
+            Row(Modifier.fillMaxWidth().selectable(selected = vaultId == choice.vaultId, role = Role.RadioButton) { vaultId = choice.vaultId }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(selected = vaultId == choice.vaultId, onClick = null, modifier = Modifier.minimumInteractiveComponentSize())
+                ChoiceLines(vaultChoiceLines(choice), Modifier.weight(1f))
             }
         }
         // Everyone in a shared vault sees what is put there.

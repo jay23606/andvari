@@ -1,6 +1,7 @@
 package io.silencelen.andvari.core.client.recovery
 
 import io.silencelen.andvari.core.client.Strength
+import io.silencelen.andvari.core.client.net.ProvedCalls
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
 import io.silencelen.andvari.core.client.onboard.KeptAccountCheck
@@ -24,6 +25,7 @@ import io.silencelen.andvari.core.client.pin.PasswordGate
 import io.silencelen.andvari.core.client.pin.PinHandle
 import io.silencelen.andvari.core.client.pin.TrustGateWording
 import io.silencelen.andvari.core.crypto.Ad
+import io.silencelen.andvari.core.crypto.AuthProof
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoException
 import io.silencelen.andvari.core.crypto.CryptoProvider
@@ -31,10 +33,13 @@ import io.silencelen.andvari.core.crypto.Envelope
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.MemberRecovery
 import io.silencelen.andvari.core.model.wire.MemberRecoveryBlock
+import io.silencelen.andvari.core.model.wire.PreloginRequest
+import io.silencelen.andvari.core.model.wire.PreloginResponse
 import io.silencelen.andvari.core.model.wire.RecoveryCommitRequest
 import io.silencelen.andvari.core.model.wire.RecoveryVerifyRequest
 import io.silencelen.andvari.core.model.wire.RecoveryVerifyResponse
 import io.silencelen.andvari.core.model.wire.SessionResponse
+import io.silencelen.andvari.core.model.wire.WireErrors
 import io.silencelen.andvari.core.model.wire.WireJson
 import io.silencelen.andvari.core.model.wire.WireRoute
 import io.silencelen.andvari.core.trust.RecoveryKit
@@ -262,11 +267,28 @@ class WireKitRecovery(
             // A wait: the kit secret may have been wiped by a leave meanwhile.
             if (!still(step.handle, p)) return left()
         }
-        // The rule itself, asked again now: only `proceed` lets recoveryAuthKey go to this origin.
+        // The rule itself, asked again now: only `proceed` lets the kit's proof go to this origin.
         if (gate(p.origin, p.emailNorm) != GateDecision.PROCEED) return stop(step.handle, TRUST_GATE_FIRST)
         val client = clientFor(p.origin)
-        val body = WireJson.json.encodeToString(RecoveryVerifyRequest.serializer(), RecoveryVerifyRequest(p.email, MemberRecovery.deriveAuthKey(crypto, p.secret)))
-        val verified = client.call(WireRoute.RECOVERY_SELF_VERIFY, bodyJson = body, decode = { WireJson.json.decodeFromString(RecoveryVerifyResponse.serializer(), it) })
+        // Spec 03 §12: a nonce for the `recovery-verify` purpose, then the address alone with a proof by the kit's sign key
+        // over exactly that body, the address as its subject. The kit's old key is never sent.
+        val pre = client.call(WireRoute.PRELOGIN, bodyJson = WireJson.json.encodeToString(PreloginRequest.serializer(), PreloginRequest(p.email, AuthProof.RECOVERY_VERIFY)),
+            decode = { WireJson.json.decodeFromString(PreloginResponse.serializer(), it) })
+        // A wait: a leave meanwhile wiped the kit secret; nothing is signed with it.
+        if (!still(step.handle, p)) return left()
+        val nonce = when (pre) {
+            is WireResult.Ok -> ProvedCalls.nonceOf(pre.value.nonce) ?: return stop(step.handle, BAD_RESPONSE)
+            is WireResult.Refused -> return if (pre.status >= 500) stop(step.handle, UNREACHABLE) else stop(step.handle, pre.code)
+            is WireResult.NoAnswer -> return stop(step.handle, UNREACHABLE)
+        }
+        val body = WireJson.json.encodeToString(RecoveryVerifyRequest.serializer(), RecoveryVerifyRequest(p.email))
+        val kitSign = MemberRecovery.signKeypair(crypto, p.secret)
+        val verified = try {
+            ProvedCalls.withNonce(client, crypto, kitSign.privateKey, AuthProof.RECOVERY_VERIFY, p.emailNorm, nonce, WireRoute.RECOVERY_SELF_VERIFY,
+                bodyJson = body, decode = { WireJson.json.decodeFromString(RecoveryVerifyResponse.serializer(), it) })
+        } finally {
+            kitSign.privateKey.fill(0)
+        }
         // Left while the verify was in flight: the kit secret is zeros now; nothing is opened from it, and the flow is not
         // handed on (it would come back as a new step of a flow the person ended).
         if (!still(step.handle, p)) return left()
@@ -372,7 +394,7 @@ class WireKitRecovery(
             newPassword.fill('\u0000')
             return KitRecoveryStep.Stopped(PASSWORD_TOO_WEAK) // the step stays: choose another
         }
-        // The rule asked again before newAuthKey goes out: a pin that became forked or damaged (or was forgotten) since
+        // The rule asked again before the new sign-in key goes out: a pin that became forked or damaged (or was forgotten) since
         // the verify step stops the commit here, before anything is derived or sent.
         when (gate(p.origin, p.emailNorm)) {
             GateDecision.PROCEED -> {}
@@ -405,21 +427,36 @@ class WireKitRecovery(
             ?: return stop(step.handle, BAD_RESPONSE)
         val piece = MemberRecovery.generate(crypto, userId, uvk)
         try {
+            // Spec 01 §2: both new public keys are checked before they are sent, as at registration.
+            val kitPub = MemberRecovery.checkedSignPubB64(crypto, piece.recoverySecret)
+            if (kitPub == null || !AuthProof.selfCheck(crypto, keys.authSign)) return stop(step.handle, WireErrors.BAD_AUTH_PUB)
             // The new kit as a success hands it out, made before anything is sent: a kit with no account ID or no code
             // cannot be handed over first, so nothing is committed (the old kit still works).
             val accountId = p.accountId ?: return stop(step.handle, BAD_RESPONSE)
             val qr = RecoveryKit.composeQr(p.origin, pin.card0Hash, p.emailNorm, piece.recoverySecret) ?: return stop(step.handle, BAD_RESPONSE)
             val device = devices.newDevice(p.origin, p.emailNorm, platform, deviceName)
             val body = RecoveryCommitRequest(
-                recoveryTicket = p.ticket!!, newAuthKey = keys.authKeyB64, newKdfSalt = Bytes.toB64(keys.salt), newKdfParams = keys.params,
+                recoveryTicket = p.ticket!!, newKdfSalt = Bytes.toB64(keys.salt), newKdfParams = keys.params,
                 newWrappedUvk = Envelope.sealB64(crypto, keys.wrapKey, uvk, Ad.uvk(userId)),
-                newMemberRecovery = MemberRecoveryBlock(piece.recoveryWrappedUvk, piece.recoveryAuthKey), device = device,
+                newMemberRecovery = MemberRecoveryBlock(piece.recoveryWrappedUvk, recoverySignPub = kitPub),
+                device = device, newAuthPub = keys.authPubB64,
             )
+            // Spec 03 §12: the commit goes on a proof by the kit's sign key (purpose `recovery-commit`, the address as its
+            // subject) whose nonce is the ticket's own 32 bytes, so a ticket seen on its way is no use without the kit.
+            val ticketNonce = ProvedCalls.nonceOf(p.ticket) ?: return stop(step.handle, BAD_RESPONSE)
+            // A leave meanwhile wiped the kit secret: nothing is signed with it, nothing is sent.
+            if (!still(step.handle, p)) return KitRecoveryStep.Stopped(STALE)
             // The new kit goes to the hook before the request that makes it the account's only one: the same groups, code and
-            // account ID as the kit of a success below. A hook that throws sends nothing.
+            // account ID as the kit of a success below. A hook that throws sends nothing (nothing is signed yet).
             beforeSend(KitBeforeSend(RecoveryKit.groups(piece.recoverySecret), qr, accountId))
-            val r = clientFor(p.origin).call(WireRoute.RECOVERY_SELF_COMMIT, bodyJson = WireJson.json.encodeToString(RecoveryCommitRequest.serializer(), body),
-                decode = { WireJson.json.decodeFromString(SessionResponse.serializer(), it) })
+            val kitSign = MemberRecovery.signKeypair(crypto, p.secret)
+            val r = try {
+                ProvedCalls.withNonce(clientFor(p.origin), crypto, kitSign.privateKey, AuthProof.RECOVERY_COMMIT, p.emailNorm, ticketNonce,
+                    WireRoute.RECOVERY_SELF_COMMIT, bodyJson = WireJson.json.encodeToString(RecoveryCommitRequest.serializer(), body),
+                    decode = { WireJson.json.decodeFromString(SessionResponse.serializer(), it) })
+            } finally {
+                kitSign.privateKey.fill(0)
+            }
             // Left while the commit was in flight: the UVK copy this flow held is zeros now, and the
             // session would be opened under it. Only the shared floor stopped that before. Nothing is opened, kept or sent:
             // STALE, and what the answer came to is published once for the first screen (LateRecoveryOutcome).

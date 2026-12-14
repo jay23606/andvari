@@ -333,7 +333,7 @@ sealed class KeptUnlock {
  *   pin step refused, §8.2 step 8).
  * - **Re-authentication.** [reauth] is the engine's [Reauth] over the session's origin and account: the password
  *   gate first, then the proof on this device (spec 01 §7): the KDF under the session's own kept salt and cost opens
- *   this device's wrap of the account's key, and `currentAuthKey` comes from that same pass. No prelogin is sent, and
+ *   this device's wrap of the account's key, and the reauth sign key comes from that same pass. No prelogin is sent, and
  *   a wrong password sends no request at all.
  *
  * Identity records ([knownIdentity]): the first identity key this device opened for a user id, kept in [state] for
@@ -1782,7 +1782,6 @@ class SessionKeeper(
         return object : ReauthSession {
             override val origin: String = s.origin
             override val emailNorm: String = s.emailNorm
-            override suspend fun deriveCurrentAuthKey(password: CharArray): String? = (proveAuthKey(s, password) as? ReauthKey.Key)?.currentAuthKey
             override suspend fun proveCurrentAuthKey(password: CharArray): ReauthKey = proveAuthKey(s, password)
         }
     }
@@ -1793,7 +1792,7 @@ class SessionKeeper(
     /**
      * Spec 01 §7 ("In-session password proofs", normative): [password] is proven against this
      * device's own wrap of the account's key, under the session's own salt and KDF cost as kept in [s], and
-     * `currentAuthKey` comes from that same derivation. Nothing is dialed: no value a server names now (a prelogin's
+     * the reauth sign key comes from that same derivation. Nothing is dialed: no value a server names now (a prelogin's
      * salt or cost) goes into it, and a password that does not open the wrap is [ReauthKey.WrongPassword] with nothing
      * sent. The key opened for the proof is wiped at once; it is never used. [password] is wiped.
      */
@@ -1841,7 +1840,8 @@ class SessionKeeper(
             if (opened == null) ReauthKey.WrongPassword
             else {
                 opened.fill(0)
-                ReauthKey.Key(keys.authKeyB64)
+                // The sign-in key is copied before the derivation's keys are wiped: the answered key owns that copy.
+                ReauthKey.Key(keys.authSignSecret.copyOf(), userId)
             }
         } finally {
             keys.wipe()
@@ -2112,13 +2112,13 @@ class SessionKeeper(
         // settles; no answer there leaves the pending change unsettled here too. Nothing is read twice.
         override suspend fun settle(): Boolean = mine() != null && !hasPending()
 
-        override suspend fun prove(password: CharArray): ReauthKey {
+        override suspend fun <R> proven(password: CharArray, use: suspend (ReauthKey) -> R): R {
             val r = reauth()
             if (r == null || mine() == null) {
                 password.fill('\u0000')
-                return ReauthKey.Refused
+                return use(ReauthKey.Refused)
             }
-            return r.currentAuthKey(password)
+            return r.proven(password, use)
         }
 
         override fun current(): Boolean =
@@ -2324,6 +2324,11 @@ private class AnswerWatch(private val inner: WireClient, private val seen: (Wire
     override suspend fun <T> call(
         route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T,
     ): WireResult<T> = inner.call(route, pathParams, query, bodyJson, authenticated, decode).also { seen(route, it) }
+
+    override suspend fun <T> callProved(
+        route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean,
+        decode: (String) -> T,
+    ): WireResult<T> = inner.callProved(route, pathParams, query, bodyJson, proof, authenticated, decode).also { seen(route, it) }
 
     override suspend fun <T> callBytes(
         route: WireRoute, pathParams: Map<String, String>, query: String?, body: ByteArray, authenticated: Boolean, decode: (String) -> T,

@@ -113,6 +113,7 @@ object ResponseCaps {
         WireRoute.CLIENT_POLICY, WireRoute.INSTANCE_CARD_PUT, WireRoute.INSTANCE_ROTATION_PUT, WireRoute.RECOVERY_PUBKEY,
         WireRoute.SIGNUP_START, WireRoute.SIGNUP_VERIFY, WireRoute.REGISTER,
         WireRoute.PRELOGIN, WireRoute.LOGIN, WireRoute.REFRESH, WireRoute.LOGOUT, WireRoute.END_SESSION,
+        WireRoute.ACCOUNT_CHALLENGE, WireRoute.AUTH_UPGRADE_VERIFY, WireRoute.AUTH_UPGRADE_COMMIT,
         WireRoute.TOTP_STATUS, WireRoute.TOTP_SETUP, WireRoute.TOTP_CONFIRM, WireRoute.TOTP_DISABLE,
         WireRoute.ACCOUNT_KEYS, WireRoute.PASSWORD_CHANGE, WireRoute.ESCROW_SELF, WireRoute.USAGE_PUT,
         WireRoute.DEVICE_REVOKE, WireRoute.REQUIRE_LINK, WireRoute.ACCOUNT_DELETE,

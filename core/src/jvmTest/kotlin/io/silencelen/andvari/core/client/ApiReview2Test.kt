@@ -10,6 +10,7 @@ import io.ktor.http.content.OutgoingContent
 import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
 import io.silencelen.andvari.core.crypto.Ad
+import io.silencelen.andvari.core.crypto.AuthProof
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.Envelope
@@ -75,6 +76,7 @@ class ApiReview2Test {
     private val weak = KdfParams(ops = 1, memBytes = 8192)
     private val password = "correct horse battery staple"
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val PERSONAL_WRAP_PURPOSE = "reauth|PUT|/api/v1/account/personal-wrap"
 
     private class Enrolled(val reg: RegisterRequest, val account: Account, val keys: AccountKeys, val recoverySecret: ByteArray) {
         val userId get() = reg.userId
@@ -110,11 +112,16 @@ class ApiReview2Test {
         Bytes.toB64(Keys.authKey(crypto, Keys.masterKey(crypto, password, Bytes.fromB64(e.keys.kdfSalt), e.keys.kdfParams)))
 
     /** A scripted hostile-capable server. */
-    private class FakeServer(var feed: SyncResponse, var keys: AccountKeys? = null, val selfUserId: String? = null) {
+    private class FakeServer(var feed: SyncResponse, var keys: AccountKeys? = null, val selfUserId: String? = null, val authPub: String? = null) {
         val adds = mutableListOf<Pair<String, VaultMemberAdd>>()
         val reissues = mutableListOf<Triple<String, String, String>>()
         val removals = mutableListOf<Pair<String, String>>()
+        /** Every personal-wrap PUT the server accepted: only one whose proof verified strictly as [selfUserId]'s. */
         val personalWrapPuts = mutableListOf<PersonalWrapPut>()
+        /** The exact body bytes of each accepted personal-wrap PUT, as text. */
+        val personalWrapBodies = mutableListOf<String>()
+        /** The subject each personal-wrap PUT's proof verified as (null: it did not, and the PUT was refused). */
+        val personalWrapProvedBy = mutableListOf<String?>()
         val pushed = mutableListOf<io.silencelen.andvari.core.model.Mutation>()
         val members = HashMap<String, List<VaultMemberSummary>>()
         var accountState: String? = null
@@ -123,6 +130,8 @@ class ApiReview2Test {
         var withholdState = false
         /** Every PUT /account/state fails with 500 while set. */
         var failStatePut = false
+        /** Every request the server saw, as method and path. */
+        val requests = mutableListOf<String>()
     }
 
     private fun body(req: io.ktor.client.request.HttpRequestData): String = when (val b = req.body) {
@@ -132,11 +141,13 @@ class ApiReview2Test {
     }
 
     private fun api(server: FakeServer): AndvariApi {
+        val proofs = io.silencelen.andvari.core.client.onboard.FakeProofs(crypto, "http://fake")
         val engine = MockEngine { req ->
             val path = req.url.encodedPath
+            server.requests.add("${req.method.value} $path")
             val ct = headersOf(HttpHeaders.ContentType, "application/json")
             val members = Regex("^/api/v1/vaults/([^/]+)/members$").find(path)
-            val member = Regex("^/api/v1/vaults/([^/]+)/members/([^/]+)$").find(path)
+            val member =Regex("^/api/v1/vaults/([^/]+)/members/([^/]+)$").find(path)
             val reissue = Regex("^/api/v1/vaults/([^/]+)/members/([^/]+)/grant$").find(path)
             when {
                 path == "/api/v1/sync" -> {
@@ -156,9 +167,23 @@ class ApiReview2Test {
                 }
                 path == "/api/v1/account/keys" && server.keys != null ->
                     respond(json.encodeToString(AccountKeys.serializer(), server.keys!!), HttpStatusCode.OK, ct)
+                path == "/api/v1/account/challenge" && req.method == HttpMethod.Post -> {
+                    val c = json.decodeFromString(io.silencelen.andvari.core.model.wire.ChallengeRequest.serializer(), body(req))
+                    val answer = io.silencelen.andvari.core.model.wire.ChallengeResponse(proofs.issue(c.purpose), 0)
+                    respond(json.encodeToString(io.silencelen.andvari.core.model.wire.ChallengeResponse.serializer(), answer), HttpStatusCode.OK, ct)
+                }
                 path == "/api/v1/account/personal-wrap" && req.method == HttpMethod.Put -> {
-                    server.personalWrapPuts.add(json.decodeFromString(PersonalWrapPut.serializer(), body(req)))
-                    respond("ok", HttpStatusCode.OK)
+                    // A replacement must carry the account's proof over the exact bytes sent; anything else is refused.
+                    val raw = body(req)
+                    val by = proofs.signer(req.headers[AuthProof.HEADER], PERSONAL_WRAP_PURPOSE, raw, listOf(server.selfUserId.orEmpty() to server.authPub))
+                    server.personalWrapProvedBy.add(by)
+                    if (by == null || by != server.selfUserId) {
+                        respond("""{"error":"reauth_failed","message":"no"}""", HttpStatusCode.Forbidden, ct)
+                    } else {
+                        server.personalWrapBodies.add(raw)
+                        server.personalWrapPuts.add(json.decodeFromString(PersonalWrapPut.serializer(), raw))
+                        respond("ok", HttpStatusCode.OK)
+                    }
                 }
                 path == "/api/v1/account/state" && req.method == HttpMethod.Get -> {
                     val blob = if (server.withholdState) null else server.accountState
@@ -228,7 +253,7 @@ class ApiReview2Test {
         return World(owner, shared.vaultId, shared.request.metaBlob, shared.request.wrappedVk, feed)
     }
 
-    private fun serverOf(w: World, keys: AccountKeys? = w.owner.keys) = FakeServer(w.feed, keys, w.owner.userId).also {
+    private fun serverOf(w: World, keys: AccountKeys? = w.owner.keys) = FakeServer(w.feed, keys, w.owner.userId, w.owner.reg.authPub).also {
         it.members[w.sharedId] = listOf(summary(w.owner, "Owner", "owner"))
         it.members[w.owner.personalId] = listOf(summary(w.owner, "Owner", "owner"))
     }
@@ -239,28 +264,24 @@ class ApiReview2Test {
     // ---- M-1: the re-designation reauth derives only through the fence ----
 
     @Test
-    fun m1_theRedesignationReauthRefusesWeakenedParamsAndAReplayedSalt() = runBlocking<Unit> {
+    fun m1_theRedesignationRoadIsClosedWhateverKeysTheServerServes() = runBlocking<Unit> {
         val w = world(floor)
         val server = serverOf(w)
         val engine = SyncEngine(api(server), unlock(w.owner), InMemoryVaultCache(), deviceState = MemoryDeviceState())
         engine.sync()
         val proposal = engine.proposePersonalVault(w.sharedId)
+        val seenBefore = server.requests.size
+        val stateBefore = server.accountState to server.accountSeq
 
-        // The server answers GET /account/keys with its own, weakened KDF parameters on the real salt.
-        server.keys = w.owner.keys.copy(kdfParams = weak)
-        assertFailsWith<KdfPolicyViolationException> { engine.redesignatePersonalVault(proposal, password) }
-        assertTrue(server.personalWrapPuts.isEmpty(), "nothing derived from weakened params ever leaves the device")
-
-        // The server replays an older AccountKeys: another salt (before a password change). Nothing is derived.
-        server.keys = w.owner.keys.copy(kdfSalt = Bytes.toB64(crypto.randomBytes(16)))
-        assertFailsWith<ReauthStaleSessionException> { engine.redesignatePersonalVault(proposal, password) }
-        assertTrue(server.personalWrapPuts.isEmpty(), "a salt this session did not unlock with derives nothing")
-
-        // The real keys pass, and the uploaded proof is the login authKey under the session's salt and params.
-        server.keys = w.owner.keys
-        engine.redesignatePersonalVault(proposal, password)
-        assertEquals(expectedAuthKey(w.owner), server.personalWrapPuts.single().currentAuthKey)
-        assertEquals(w.sharedId, server.personalWrapPuts.single().vaultId)
+        // Weakened KDF parameters on the real salt, a replayed older salt, and the real keys: the road refuses each time
+        // before it asks for the keys, so nothing is derived and nothing is sent.
+        for (keys in listOf(w.owner.keys.copy(kdfParams = weak), w.owner.keys.copy(kdfSalt = Bytes.toB64(crypto.randomBytes(16))), w.owner.keys)) {
+            server.keys = keys
+            assertFailsWith<UnsupportedOperationException> { engine.redesignatePersonalVault(proposal, password) }
+            assertEquals(seenBefore, server.requests.size, "the closed road sends no request at all")
+            assertTrue(server.personalWrapPuts.isEmpty() && server.personalWrapProvedBy.isEmpty(), "no replacement wrap is sent")
+        }
+        assertEquals(stateBefore, server.accountState to server.accountSeq, "the stored designation is unchanged")
     }
 
     @Test
@@ -323,7 +344,7 @@ class ApiReview2Test {
             signInSites.any { path.endsWith(it) } && "pre.kdfSalt" in code && "pre.kdfParams" in code
         }
         assertEquals(emptyList(), offenders.map { "${it.first}:${it.second}: ${it.third}" }, "derive an in-session password proof through Account.reauthAuthKey(password, keys)")
-        assertEquals(1, loginDerivations.size, "exactly the shared sign-in site derives the pre-session login authKey")
+        assertEquals(0, loginDerivations.size, "no product site derives the pre-session login authKey: the sign-in signs, and its capture gate keeps the sign key")
     }
 
     // ---- M-2: the designation in account state; a fresh device never adopts a served wrap silently ----
@@ -368,15 +389,15 @@ class ApiReview2Test {
     fun m2_aFreshDeviceServedASupersededWrapAgainstTheDesignationAsksInsteadOfAdopting() = runBlocking<Unit> {
         val w = world(floor)
         val server = serverOf(w)
-        // Device A registers (designation = the personal vault), then re-designates the co-held "Household".
+        // Device A registers (designation = the personal vault). Its re-designation road is closed and sends nothing, so
+        // the newer designation of the co-held "Household" is written as account state, as an older device's would be.
         val a = SyncEngine(api(server), w.owner.account, InMemoryVaultCache(), deviceState = MemoryDeviceState())
         a.sync()
-        a.redesignatePersonalVault(a.proposePersonalVault(w.sharedId), password)
+        assertFailsWith<UnsupportedOperationException> { a.redesignatePersonalVault(a.proposePersonalVault(w.sharedId), password) }
+        assertTrue(server.personalWrapProvedBy.isEmpty(), "the closed road sends no wrap")
+        a.accountState.update { AccountState.withPersonal(it, w.sharedId, System.currentTimeMillis()) }
         assertEquals(w.sharedId, designationOn(server, w.owner), "the re-designation is the newest designation")
-        assertEquals(1, server.personalWrapPuts.size)
-        a.sync()
-        assertEquals(Account.PersonalStatus.CONFIRMED, w.owner.account.personalStatus, "the established device is unchanged")
-        assertEquals(w.sharedId, w.owner.account.personalVaultId)
+        assertEquals(0, server.personalWrapPuts.size)
 
         // Device B is fresh (no cache, no device state). The server serves it the SUPERSEDED wrap for the personal vault.
         val b = unlock(w.owner, w.owner.reg.personalWrap)
@@ -388,7 +409,7 @@ class ApiReview2Test {
         assertEquals(PersonalChange(w.sharedId, w.owner.personalId), engineB.personalChange(), "the ask names the designation and the served vault")
         assertNull(dsB.get("personal.wrap"), "the unconfirmed wrap is not cached")
         assertTrue(engineB.vaultInfos().none { it.type == "personal" })
-        assertEquals(1, server.personalWrapPuts.size, "nothing minted")
+        assertEquals(0, server.personalWrapPuts.size, "nothing minted")
         assertEquals(w.sharedId, designationOn(server, w.owner), "the designation is untouched")
 
         // The human confirms the served vault after seeing its co-holders: it is in force, cached and designated.
@@ -399,7 +420,7 @@ class ApiReview2Test {
         assertTrue(dsB.get("personal.wrap")!!.contains(w.owner.personalId))
         engineB.sync()
         assertEquals(w.owner.personalId, designationOn(server, w.owner), "accepting a change writes the newest designation")
-        assertEquals(1, server.personalWrapPuts.size, "accepting a served wrap mints nothing")
+        assertEquals(0, server.personalWrapPuts.size, "accepting a served wrap mints nothing")
     }
 
     @Test
@@ -594,7 +615,10 @@ class ApiReview2Test {
         val a = SyncEngine(api(server), w.owner.account, InMemoryVaultCache(), deviceState = MemoryDeviceState())
         a.sync()
         val olderState = server.accountState to server.accountSeq // designation = the personal vault, wrap = the personal wrap
-        a.redesignatePersonalVault(a.proposePersonalVault(w.sharedId), password)
+        // The re-designation road is closed and sends nothing; the newer designation is written as account state.
+        assertFailsWith<UnsupportedOperationException> { a.redesignatePersonalVault(a.proposePersonalVault(w.sharedId), password) }
+        assertTrue(server.personalWrapProvedBy.isEmpty(), "the closed road sends no wrap")
+        a.accountState.update { AccountState.withPersonal(it, w.sharedId, System.currentTimeMillis()) }
         assertEquals(w.sharedId, designationOn(server, w.owner))
         // The server replays the older pair to a fresh device: the blob is authentic and its designation names the wrap.
         server.accountState = olderState.first
@@ -604,7 +628,7 @@ class ApiReview2Test {
         engineB.sync()
         assertEquals(Account.PersonalStatus.PROPOSED, b.personalStatus, "a matching designation does not auto-confirm on a device with no high-water mark of its own")
         assertEquals("", b.personalVaultId)
-        assertTrue(server.personalWrapPuts.size == 1 && engineB.vaultInfos().none { it.type == "personal" })
+        assertTrue(server.personalWrapPuts.isEmpty() && engineB.vaultInfos().none { it.type == "personal" })
     }
 
     /** LOW-1: the reauth derivation PROVES the password against the session UVK, so a quick-unlock session whose served salt
@@ -670,7 +694,7 @@ class ApiReview2Test {
         val rec = RecordingKeys(crypto)
         val commit = Account.recover(r.recoverySecret, verify, "a brand new master password", kdf, rec)
         assertTrue(commit.newWrappedUvk.isNotEmpty())
-        assertEquals(2, rec.privates.size, "the probe derives one identity keypair and one signing keypair")
+        assertEquals(3, rec.privates.size, "the probe derives one identity keypair and one signing keypair, the new password its sign key")
         for ((live, at) in rec.privates) {
             assertTrue(at.any { it != 0.toByte() }, "captured non-zero")
             assertTrue(live.all { it == 0.toByte() }, "the probe account's secret key was not wiped")

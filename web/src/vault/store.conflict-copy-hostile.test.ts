@@ -14,6 +14,7 @@ import { Account } from "./account";
 import { type FakeRole, FakeSharedLogs } from "./fakesharedlogs.testkit";
 import { IdbVaultCache, openVaultCache, type VaultCache } from "./idbcache";
 import { conflictCopyId, type ItemWire, VaultStore } from "./store";
+import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
 
 // Hostile and racing servers against the queue of waiting changes: a value that a conflict displaced is never lost, it
 // is kept as a conflict copy, and the sends of one sync stay bounded.
@@ -107,7 +108,7 @@ interface Enrolled { account: Account; password: string; keys: AccountKeys; pers
 async function enroll(email: string): Promise<Enrolled> {
   const recovery = boxKeypairFromSeed(randomBytes(32));
   const password = `pw ${email}`;
-  const { request, account } = await Account.enroll({
+  const { request, account } = await signedEnroll({
     inviteToken: "test-invite", email, displayName: email, password, kdfParams: KDF,
     recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey),
   });
@@ -116,7 +117,7 @@ async function enroll(email: string): Promise<Enrolled> {
     keys: {
       kdfSalt: request.kdfSalt, kdfParams: request.kdfParams, wrappedUvk: request.wrappedUvk,
       encryptedIdentitySeed: request.encryptedIdentitySeed, identityPub: request.identityPub,
-      escrowFingerprint: request.escrow!.fingerprint, personalWrap: request.personalWrap,
+      escrowFingerprint: escrowOf(request).fingerprint, personalWrap: request.personalWrap,
     },
     personalVault: { vaultId: request.personalVault.vaultId, type: "personal", rev: 1, metaBlob: request.personalVault.metaBlob, createdAt: 0 },
     personalGrant: { vaultId: request.personalVault.vaultId, userId: request.userId, role: "owner", wrappedVk: request.personalVault.wrappedVk, rev: 1 },

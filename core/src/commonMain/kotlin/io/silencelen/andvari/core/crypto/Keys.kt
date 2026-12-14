@@ -46,4 +46,23 @@ object Keys {
 
     fun wrapKey(crypto: CryptoProvider, masterKey: ByteArray): ByteArray =
         Hkdf.sha256(crypto, masterKey, ByteArray(0), INFO_WRAP, KEY_BYTES)
+
+    /** The sign-in key's seed (spec 01 §2): HKDF-SHA-256 of the master key under its own label. Zero it after use. */
+    fun authSignSeed(crypto: CryptoProvider, masterKey: ByteArray): ByteArray =
+        Hkdf.sha256(crypto, masterKey, ByteArray(0), INFO_AUTH_SIGN, KEY_BYTES)
+
+    /**
+     * The sign-in key (spec 01 §2): the Ed25519 keypair of [authSignSeed]. It signs only the proof message
+     * ([AuthProof]); the seed is zeroed here, the secret is the caller's to zero once the proof is signed.
+     */
+    fun authSignKeypair(crypto: CryptoProvider, masterKey: ByteArray): KeyPairBytes {
+        val seed = authSignSeed(crypto, masterKey)
+        try {
+            return crypto.signKeypairFromSeed(seed)
+        } finally {
+            seed.fill(0)
+        }
+    }
+
+    private val INFO_AUTH_SIGN = "andvari/v2|auth-sign".encodeToByteArray()
 }

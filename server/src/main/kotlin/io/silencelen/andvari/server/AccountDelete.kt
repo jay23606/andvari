@@ -242,9 +242,10 @@ fun Route.accountDeleteRoutes(s: Services) {
     }
 
     /**
-     * `POST /account/delete` (spec 03 §13). The gate, outside the writer lock: the typed address
-     * (`400 confirm_email_mismatch`); the password before the TOTP code (`429` from the proofs' back-off,
-     * `403 reauth_failed`, `401 credential_changed`); then the code (`400 totp_code_required`, `429` from the
+     * `POST /account/delete` (spec 03 §13). The gate, outside the writer lock, in the order the code runs: the proof
+     * first (`403 reauth_required`, `429` from the proofs' back-off, `403 reauth_failed`); then the body's shape and its
+     * leaves (`400 bad_leaves`); then the typed address (`400 confirm_email_mismatch`); then the credential the proof
+     * matched (`401 credential_changed`); then the code (`400 totp_code_required`, `429` from the
      * `totp_verify` bucket or the codes' back-off, `400 bad_totp_code`). Then one transaction: the credential and the
      * session must still be live (`401 credential_changed`), the TOTP step is consumed, the refusal rules
      * (`409 account_delete_blocked`, committed with its audit row), the leaves through §10.3's checks exempt
@@ -265,7 +266,11 @@ fun Route.accountDeleteRoutes(s: Services) {
      */
     api(WireRoute.ACCOUNT_DELETE, s, bucket = null) {
         val deleteDraw = takeHeld(ACCOUNT_DELETE_BUCKET)
-        val req = body<AccountDeleteRequest>()
+        // The proof first, on the proofs' back-off like every † route's (Req.proofBody), and only then the body's shape
+        // and the code: a wrong or missing proof never tells whether the code was right (the code is neither counted,
+        // recorded nor consumed).
+        val proved = proofBody(auditType = "account_delete_reauth_fail", auditMeta = null)
+        val req = decodeOf<AccountDeleteRequest>(proved.body)
         if (req.leaves.size > AccountDeletion.MAX_LEAVES || req.leaves.any { it.length > VaultLogs.ENTRY_MAX }) badRequest(WireErrors.BAD_LEAVES)
         val principal = p
         val (email, totpSecret, lastStep, verifier) = s.db.read { c ->
@@ -274,11 +279,9 @@ fun Route.accountDeleteRoutes(s: Services) {
             }
         } ?: unauthorized()
         if (Grammar.emailOrNull(req.confirmEmail) != email) badRequest(WireErrors.CONFIRM_EMAIL_MISMATCH)
-        // The proof first, on the proofs' back-off like every † route's (Req.reauth), and only then the code: a wrong
-        // or missing proof never tells whether the code was right (the code is neither counted, recorded nor consumed).
-        // The CAS below is on the verifier it matched, which a change between the two reads makes stale
+        // The CAS below is on the verifier the proof matched, which a change between the two reads makes stale
         // (401 credential_changed).
-        val matched = reauth(req.currentAuthKey, "account_delete_reauth_fail", auditMeta = null)
+        val matched = proved.verifier
         if (matched != verifier) {
             s.db.tx { c -> s.audit.on(c, "account_delete_reauth_fail", principal.userId, principal.deviceId, ip, "credential_changed") }
             unauthorized(WireErrors.CREDENTIAL_CHANGED)

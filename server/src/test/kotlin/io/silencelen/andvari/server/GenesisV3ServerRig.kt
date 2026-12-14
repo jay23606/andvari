@@ -118,7 +118,7 @@ internal class V3Account(
     fun v2Genesis(instanceId: String, signer: TestKit.Identity = identity): String =
         genesisOf(G3Server.render(G3Server.v2Fields(userId, identityPubB64, instanceId, personalVaultId)), signer)
 
-    fun registerBody(auth: RegisterAuth, genesisB64: String, posture: String = "private", escrow: EscrowUpload? = null): String =
+    fun registerBody(auth: RegisterAuth, genesisB64: String, posture: String = "private", escrow: EscrowUpload? = null): String = ProofKit.withPubs(
         WireJson.json.encodeToString(
             RegisterRequest.serializer(),
             RegisterRequest(
@@ -131,7 +131,8 @@ internal class V3Account(
                 memberRecovery = MemberRecoveryBlock("AAAAAAAAAAAAAAAA", recoveryAuthKey), recovery = RecoveryChoice(posture, escrow),
                 ageConfirmed = true, device = NewDevice("linux", "my laptop", deviceSecret),
             ),
-        )
+        ),
+    )
 
     fun loginBody(): String =
         """{"email":"$email","authKey":"$authKey","device":{"platform":"linux","name":"other laptop","deviceSecret":"${Bytes.toB64(TestKit.crypto.randomBytes(32))}"}}"""
@@ -142,7 +143,8 @@ internal object G3Flow {
 
     /** Register [a] with its honest version-3 genesis through [auth]; the response must be 200. */
     suspend fun registered(c: HttpClient, s: Services, a: V3Account, auth: RegisterAuth, posture: String = "private", escrow: EscrowUpload? = null): V3Account {
-        val r = register(c, a.registerBody(auth, a.v3Genesis(G3Server.instanceId(s)), posture, escrow))
+        ProofKit.knowKey(a.authKey, s, a.userId)
+        val r =register(c, a.registerBody(auth, a.v3Genesis(G3Server.instanceId(s)), posture, escrow))
         assertEquals(200, r.status.value, r.bodyAsText())
         a.session = WireJson.json.decodeFromString(SessionResponse.serializer(), r.bodyAsText())
         return a
@@ -161,7 +163,7 @@ internal object G3Flow {
     private const val CREATED_CARD = 1_800_000_000_000L
 
     suspend fun putCard(c: HttpClient, op: V3Account, frame: ByteArray): HttpResponse =
-        c.call(HttpMethod.Put, "/api/v1/instance/card", """{"card":"${Bytes.toB64(frame)}","currentAuthKey":"${op.authKey}"}""", op.token)
+        c.proved(HttpMethod.Put, "/api/v1/instance/card", """{"card":"${Bytes.toB64(frame)}","currentAuthKey":"${op.authKey}"}""", op.token)
 
     /** The stored hash of card [seq]. */
     fun cardHash(s: Services, seq: Long): String = s.db.read { db -> db.queryOne("SELECT hash FROM instance_cards WHERE seq=?", seq) { it.getString(1) }!! }

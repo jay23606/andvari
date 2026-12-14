@@ -22,14 +22,43 @@ import kotlin.test.assertTrue
 class TwoStepTest {
     private val origin = "https://home.example"
 
-    private class Sent(val route: WireRoute, val body: String?)
+    private val crypto = io.silencelen.andvari.core.crypto.createCryptoProvider()
+    private val userId = "33333333-3333-4333-8333-333333333333"
+
+    /** The sign-in key a typed password gives here: only the one of "pw" is the account's. */
+    private fun signKeyOf(password: String) = crypto.signKeypairFromSeed(crypto.sha256("sign-in-key-of-$password".encodeToByteArray()))
+
+    /** [proved]: the request came with a proof the account's sign-in key made over its route's purpose and exact body. */
+    private class Sent(val route: WireRoute, val body: String?, val proved: Boolean)
 
     private inner class Server : WireClient {
         override val origin = this@TwoStepTest.origin
         val sent = ArrayList<Sent>()
         var answer: (WireRoute, String?) -> WireResult<String> = { _, _ -> WireResult.NoAnswer(NoAnswerKind.TRANSPORT) }
+        private val proofs = io.silencelen.andvari.core.client.onboard.FakeProofs(crypto, origin)
+        private var proof: String? = null
+
+        override suspend fun <T> callProved(
+            route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String,
+            authenticated: Boolean, decode: (String) -> T,
+        ): WireResult<T> {
+            this.proof = proof
+            try {
+                return call(route, pathParams, query, bodyJson, authenticated, decode)
+            } finally {
+                this.proof = null
+            }
+        }
+
         override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
-            sent += Sent(route, bodyJson)
+            val purpose = io.silencelen.andvari.core.crypto.AuthProof.reauthPurpose(route.method, route.path)
+            val proved = proof != null && proofs.signer(proof, purpose, bodyJson, listOf(userId to io.silencelen.andvari.core.crypto.Bytes.toB64(signKeyOf("pw").publicKey))) == userId
+            sent += Sent(route, bodyJson, proved)
+            if (route == WireRoute.ACCOUNT_CHALLENGE) {
+                val b = WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.ChallengeRequest.serializer(), bodyJson!!)
+                return WireResult.Ok(decode(WireJson.json.encodeToString(io.silencelen.andvari.core.model.wire.ChallengeResponse.serializer(),
+                    io.silencelen.andvari.core.model.wire.ChallengeResponse(proofs.issue(b.purpose), 1_900_000_000_000L))), 200)
+            }
             return when (val a = answer(route, bodyJson)) {
                 is WireResult.Ok -> WireResult.Ok(decode(a.value), a.status)
                 is WireResult.Refused -> a
@@ -48,7 +77,8 @@ class TwoStepTest {
         val reauth = Reauth(object : ReauthSession {
             override val origin = this@TwoStepTest.origin
             override val emailNorm = "alice@example.com"
-            override suspend fun deriveCurrentAuthKey(password: CharArray): String? = "key-of-" + password.concatToString()
+            override suspend fun proveCurrentAuthKey(password: CharArray): ReauthKey =
+                ReauthKey.Key(signKeyOf(password.concatToString()).privateKey.copyOf(), userId)
         }) { pins }
         return Env(server, WireTwoStep(server, reauth), pins)
     }
@@ -65,7 +95,7 @@ class TwoStepTest {
                 WireRoute.TOTP_DISABLE -> {
                     val b = WireJson.json.decodeFromString(TotpDisableRequest.serializer(), body!!)
                     when {
-                        b.currentAuthKey != "key-of-pw" -> refused(403, "reauth_failed")
+                        b.currentAuthKey != null || !e.server.sent.last().proved -> refused(403, "reauth_failed")
                         b.code != "123456" -> refused(400, "bad_totp_code")
                         else -> WireResult.Ok("", 200)
                     }
@@ -79,7 +109,8 @@ class TwoStepTest {
         assertTrue(password.all { it == '\u0000' }, "the password is wiped")
         assertEquals("JBSWY3DPEHPK3PXP", ready.secret.secretBase32)
         val setupBody = WireJson.json.decodeFromString(TotpSetupRequest.serializer(), e.server.sent.last().body!!)
-        assertEquals("key-of-pw", setupBody.currentAuthKey)
+        assertNull(setupBody.currentAuthKey, "the body names no currentAuthKey")
+        assertTrue(e.server.sent.last().proved, "the setup went on the account's verified proof")
         assertNull(setupBody.code)
         assertEquals(TwoStepAnswer.BadCode, e.twoStep.confirm("654321"))
         assertEquals(TwoStepAnswer.Ok, e.twoStep.confirm("123456"))
@@ -100,7 +131,8 @@ class TwoStepTest {
         assertTrue(pw.all { it == '\u0000' })
         assertEquals(WireRoute.TOTP_DISABLE, e.server.sent.last().route)
         val disableBody = WireJson.json.decodeFromString(TotpDisableRequest.serializer(), e.server.sent.last().body!!)
-        assertEquals("key-of-pw", disableBody.currentAuthKey)
+        assertNull(disableBody.currentAuthKey, "the body names no currentAuthKey")
+        assertTrue(e.server.sent.last().proved, "the disable went on the account's verified proof")
         assertEquals("123456", disableBody.code)
     }
 
@@ -154,7 +186,8 @@ class TwoStepTest {
         assertEquals(TwoStepSetup.BadCode, e.twoStep.rotate("111111", "pw".toCharArray()))
         val rotateBody = WireJson.json.decodeFromString(TotpSetupRequest.serializer(), e.server.sent.last().body!!)
         assertEquals("111111", rotateBody.code)
-        assertEquals("key-of-pw", rotateBody.currentAuthKey, "a rotation carries the password's proof too")
+        assertNull(rotateBody.currentAuthKey, "the body names no currentAuthKey")
+        assertTrue(e.server.sent.last().proved, "a rotation carries the password's proof too")
         setupAnswer = refused(403, "reauth_failed")
         assertEquals(TwoStepSetup.Refused(Reauthed.PROOF_REFUSED), e.twoStep.rotate("111111", "pw".toCharArray()), "the server's refusal of the proof")
         setupAnswer = refused(429, "rate_limited")

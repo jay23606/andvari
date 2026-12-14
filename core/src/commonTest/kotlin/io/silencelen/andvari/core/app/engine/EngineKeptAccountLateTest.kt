@@ -34,6 +34,7 @@ import io.silencelen.andvari.core.client.items.ItemCacheNames
 import io.silencelen.andvari.core.client.link.LinkAccount
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.EstablishedSession
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.onboard.KnownDevices
@@ -76,9 +77,15 @@ class EngineKeptAccountLateTest {
         val held = HashSet<WireRoute>()
         var gate: CompletableDeferred<Unit>? = null
         override val origin: String get() = inner.origin
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             if (route in held) gate?.await()
-            return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+            return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
     }
 

@@ -99,7 +99,7 @@ class EventsSocketTest {
         application { andvariModule(s) }
         Flow.finishSetup(client, s)
         val me = Flow.member(client, s, "me@example.com")
-        val sess = WireJson.json.decodeFromString(SessionResponse.serializer(), client.call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody()).bodyAsText())
+        val sess = WireJson.json.decodeFromString(SessionResponse.serializer(), client.signIn(me.loginBody()).bodyAsText())
         val rotated = WireJson.json.decodeFromString(TokenPair.serializer(), client.call(HttpMethod.Post, "/api/v1/auth/refresh", """{"refreshToken":"${sess.refreshToken}"}""").bodyAsText())
         withSocket(rotated.accessToken) {
             // The consumed refresh token comes back: theft is assumed and the device's sessions die.
@@ -189,7 +189,7 @@ class EventsSocketTest {
         application { andvariModule(s) }
         Flow.finishSetup(client, s)
         val me = Flow.member(client, s, "me@example.com")
-        val other = WireJson.json.decodeFromString(SessionResponse.serializer(), client.call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody()).bodyAsText())
+        val other = WireJson.json.decodeFromString(SessionResponse.serializer(), client.signIn(me.loginBody()).bodyAsText())
         withSocket(me.token) {
             assertEquals(200, client.call(HttpMethod.Post, "/api/v1/auth/logout", token = other.accessToken).status.value)
             // This socket still answers.

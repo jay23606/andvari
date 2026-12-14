@@ -1,0 +1,564 @@
+{
+  "about": "The signing sign-in (spec 01 \u00a72, \u00a72.1, \u00a73, \u00a75.1 0x0C; spec 03 \u00a72.1, \u00a72.2). Unpadded base64url throughout (names ending B64), hex where named. M = ASCII(\"andvari/v2|auth-proof\") || 0x00 || purpose || 0x00 || origin || 0x00 || subject || 0x00 || nonce (32) || SHA-256(body) (32), signed with Ed25519.",
+  "sources": [
+    "anchor: RFC 8032 section 7.1, TEST 1, copied from the RFC.",
+    "keys, proofs, upgrade, refuse, verifierForm: computed by Bouncy Castle 1.87 (tools/signin-vectors/jvm/SigninVectors.java) after it met the anchor and gave kdf.json's mk for keys.chain; every key and signature recomputed byte for byte by libsodium.js (tools/signin-vectors/node/check.mjs).",
+    "nonces, tickets, link ids and other fixed bytes are SHA-256 of an ASCII label, fixed for these vectors; the mk of the keys.mk row named mk-b is kdf.json's hkdf ikm.",
+    "nonceStore and canonical: written from the spec text."
+  ],
+  "graders": {
+    "clients": "core commonTest on the JVM, Android and iOS: anchor, keys, proofs, canonical and refuse rows whose graders is all (the message side: rebuild M and the signature from the row's inputs and assert both are not the base row's; never a client verify). upgrade (signing side): the CLI only, the one 0x0C signer; it signs through core AuthKeyUpgrade.sign, which core AuthProofVectorTest grades on the JVM. The web (vitest, web/src/crypto/authproof.vectors.test.ts): anchor, keys (chain, mk, kit, identity), the verifierForm row named signing (the stored form), proofs, canonical and the refuse rows whose graders is all, by the message side as core. The extension (node --test, extension/src/authproof.vectors.test.ts): anchor, keys.chain, keys.mk, proofs, canonical and the refuse rows whose graders is all, the same way. Neither grades upgrade or verifies a 0x0C statement: their purpose tables end at 0x0A.",
+    "server": "libsodium crypto_sign_verify_detached, strict: refuse (every row, expect refused), upgrade (verify side), verifierForm, nonceStore, canonical."
+  },
+  "anchor": {
+    "seedHex": "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+    "publicKeyHex": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    "messageHex": "",
+    "signatureHex": "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+  },
+  "keys": {
+    "chain": {
+      "passwordUtf8": "production default params",
+      "saltB64": "LDM6QUhPVl1ka3J5gIeOlQ",
+      "kdfParams": {
+        "v": 1,
+        "alg": "argon2id13",
+        "ops": 3,
+        "memBytes": 67108864
+      },
+      "mkB64": "w1iuj89NXkicFv8FX5ZC2ifV0UWtqVaVfdoleXJjaos",
+      "authSignSeedB64": "8h_sk2QQRe3pC-c7xq1VB8yxtyAE9Y0JS89NDjDlaAw",
+      "authSignPubB64": "1xCi4jKbcFaBG_5ydbC7-s1Ia9Yku_4zQ2k1OPCJ75g",
+      "authKeyB64": "FDN205sd6NI08LWveFy-iKMP_RK2wM7QDCbVI-MXHQ0"
+    },
+    "mk": [
+      {
+        "name": "mk-a",
+        "mkB64": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+        "authSignSeedB64": "EjD4HsJXA9zOOxyKwaLYx_QeyyPdQ64X8JAWMuMfcCw",
+        "authSignPubB64": "A0Ty5q9qeHGIpht9NPBxl02NUJKeEd3ZxgE0_-2Nnjo",
+        "authKeyB64": "nXAwgcg0s3DlImQp6tcJQjDl5E8Z5I6NLYV34B2Q4o0"
+      },
+      {
+        "name": "mk-b",
+        "mkB64": "OUBHTlVcY2pxeH-GjZSboqmwt77FzNPa4ejv9v0ECxI",
+        "authSignSeedB64": "0h-7joBZpcRZTume4SOWtLFp82IhpmvEeoc4aHD_NJc",
+        "authSignPubB64": "VPSSzK7awWThOezJPpaT-S8y9c0fwK0DgnbVWKJp56g",
+        "authKeyB64": "Ptks6K11YNW5spIPxjYPRwh-TbMB0FwDpfCYXI66GM0"
+      }
+    ],
+    "kit": {
+      "recoverySecretB64": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+      "recoverySignSeedB64": "PIHD3UpDBRP3u_kwOocu44zXo9bf3jVIwXyFhCEGN9U",
+      "recoverySignPubB64": "jLK1XZLpOeyLO9neGFzcArf8NAHm5375c6GAjR940h8",
+      "recoveryAuthKeyB64": "7kpw-H7LvLq0H73da2SOd2fkSGk52RUvJYUIQNdOe80"
+    },
+    "identity": {
+      "identitySeedB64": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+      "signPubB64": "JUO5L_EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ0",
+      "identityPubB64": "8UtRcxMKG4Bofyc9Sej0dAp5OpSbg7EFg38qYej-4U8"
+    }
+  },
+  "proofs": [
+    {
+      "name": "login",
+      "key": "chain",
+      "purpose": "login",
+      "origin": "https://vault.example.org",
+      "subject": "person@example.org",
+      "nonceB64": "JccKsv21gQ9zClK4FiC7hlIscMuLGZIU1oo-L_jx978",
+      "bodyB64": "eyJlbWFpbCI6InBlcnNvbkBleGFtcGxlLm9yZyIsImRldmljZSI6eyJwbGF0Zm9ybSI6IndlYiIsIm5hbWUiOiJMYXB0b3AiLCJkZXZpY2VTZWNyZXQiOiJETlVjZVNNd0RsZjREMHFWaTJfNEdDR0lHaGFuMXFSOUVMSWlqZk84VWI0IiwiZGV2aWNlSWQiOiIwYjllOGQ3Yy02ZjVhLTRiM2MtOWQyZS0xZjBhOWI4YzdkNmUifSwidG90cCI6IjEyMzQ1NiJ9",
+      "bodySha256B64": "--e8Y0TheiJWGptkWC5Cdx-QiK43PZvLkjAzJPcgxF0",
+      "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAGxvZ2luAGh0dHBzOi8vdmF1bHQuZXhhbXBsZS5vcmcAcGVyc29uQGV4YW1wbGUub3JnACXHCrL9tYEPcwpSuBYgu4ZSLHDLixmSFNaKPi_48fe_--e8Y0TheiJWGptkWC5Cdx-QiK43PZvLkjAzJPcgxF0",
+      "signatureB64": "XIA00sUgzEBzQnTRoN3tNIAiovwv8Jj5VHfmn117SLpN-Yw8qipOAex5Lknp_PyIHkr4A82Tor5-2PjYORwXCg"
+    },
+    {
+      "name": "device-link-pickup",
+      "key": "chain",
+      "purpose": "device-link-pickup|QcgLyTcUOB0AzHU3B8H82Q",
+      "origin": "https://vault.example.org",
+      "subject": "person@example.org",
+      "nonceB64": "On78JsAl9cFuABr4vqAUFGr55F4OzrdI0pidL7xClgc",
+      "bodyB64": "eyJwcm9vZiI6InBUUnlYWEpvRzU1a1ZMX045MU5semZ2aVlEcldGSmFubFZWay1sQ0d5dmMiLCJ0b3RwIjoiMTIzNDU2IiwiZGV2aWNlIjp7InBsYXRmb3JtIjoiYW5kcm9pZCIsIm5hbWUiOiJQaG9uZSIsImRldmljZVNlY3JldCI6Im9zRnh5cE1MQ1NCT0JhcVRCdVFIZUt1TUxITVEwbkNpdVJrTFN5anh0WEkifX0",
+      "bodySha256B64": "8HfhTNIwlQdbrKUWohxyiq5IQis-7jTQz7amfY_iL2w",
+      "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAGRldmljZS1saW5rLXBpY2t1cHxRY2dMeVRjVU9CMEF6SFUzQjhIODJRAGh0dHBzOi8vdmF1bHQuZXhhbXBsZS5vcmcAcGVyc29uQGV4YW1wbGUub3JnADp-_CbAJfXBbgAa-L6gFBRq-eReDs63SNKYnS-8QpYH8HfhTNIwlQdbrKUWohxyiq5IQis-7jTQz7amfY_iL2w",
+      "signatureB64": "IQ5u2fXYl_mT3MoT-9gw3TsnGv5dIBxCJR2vNGAIxol0TKMGmAdrq_jydBhrR2KW6S60ioT1Hgbo9Whish4ZDA"
+    },
+    {
+      "name": "reauth-password",
+      "key": "chain",
+      "purpose": "reauth|PUT|/api/v1/account/password",
+      "origin": "https://vault.example.org",
+      "subject": "3f1c2b4a-5d6e-4f70-8a91-b2c3d4e5f607",
+      "nonceB64": "a7rRW6Z6jDu8pZapuzgyTU7u_v2j89BDXZqHe_lvwH0",
+      "bodyB64": "eyJuZXdBdXRoUHViIjoiVlBTU3pLN2F3V1RoT2V6SlBwYVQtUzh5OWMwZndLMERnbmJWV0tKcDU2ZyIsIm5ld0tkZlNhbHQiOiJIQ0U4d1BTcTdQMzNseVFBNGRYM013IiwibmV3S2RmUGFyYW1zIjp7InYiOjEsImFsZyI6ImFyZ29uMmlkMTMiLCJvcHMiOjMsIm1lbUJ5dGVzIjo2NzEwODg2NH0sIm5ld1dyYXBwZWRVdmsiOiJDWmRnUEVCOWxnU0s0eGxQLXZFZVNwUVVFNHlrZUFpWm5KNVpjZC1oeE84In0",
+      "bodySha256B64": "M6amzLuxdyQnW12iAGQltG4CGwzZsOcBlkAJ54HeD8c",
+      "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAHJlYXV0aHxQVVR8L2FwaS92MS9hY2NvdW50L3Bhc3N3b3JkAGh0dHBzOi8vdmF1bHQuZXhhbXBsZS5vcmcAM2YxYzJiNGEtNWQ2ZS00ZjcwLThhOTEtYjJjM2Q0ZTVmNjA3AGu60Vumeow7vKWWqbs4Mk1O7v79o_PQQ12ah3v5b8B9M6amzLuxdyQnW12iAGQltG4CGwzZsOcBlkAJ54HeD8c",
+      "signatureB64": "CKWE4YJYKs5117Tdg_YWIfVUt3BpPofJ22BfHeAnPebnBRZxx3UaP5l5DRZCK1TX1fWTKJnKG1enQVbBYyIYCQ"
+    },
+    {
+      "name": "reauth-admin-revoke-empty-body",
+      "key": "chain",
+      "purpose": "reauth|POST|/api/v1/admin/devices/0b9e8d7c-6f5a-4b3c-9d2e-1f0a9b8c7d6e/revoke",
+      "origin": "https://vault.example.org",
+      "subject": "3f1c2b4a-5d6e-4f70-8a91-b2c3d4e5f607",
+      "nonceB64": "KnXYl9wzn7GagTaF87Km81ejUJ4LLsQ0F8rWN4OSka4",
+      "bodyB64": "",
+      "bodySha256B64": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+      "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAHJlYXV0aHxQT1NUfC9hcGkvdjEvYWRtaW4vZGV2aWNlcy8wYjllOGQ3Yy02ZjVhLTRiM2MtOWQyZS0xZjBhOWI4YzdkNmUvcmV2b2tlAGh0dHBzOi8vdmF1bHQuZXhhbXBsZS5vcmcAM2YxYzJiNGEtNWQ2ZS00ZjcwLThhOTEtYjJjM2Q0ZTVmNjA3ACp12JfcM5-xmoE2hfOypvNXo1CeCy7ENBfK1jeDkpGu47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+      "signatureB64": "SI3FrYdEq2CuGq1lkcrjO9mfzaWwX9_upwJUyA-Fx8PMMVudpSncgDkGXNrQjto7rRiVjYcnM38YLrtHapfVBQ"
+    },
+    {
+      "name": "recovery-verify",
+      "key": "kit",
+      "purpose": "recovery-verify",
+      "origin": "https://vault.example.org",
+      "subject": "person@example.org",
+      "nonceB64": "6A2_-xiJsKbFPVxX27sYn3P0XtJeE-JEShWU99uXmFM",
+      "bodyB64": "eyJlbWFpbCI6InBlcnNvbkBleGFtcGxlLm9yZyJ9",
+      "bodySha256B64": "COY3YgkkX15y-7NeqEyRmJEXDczDLaCxSFboKChDbsU",
+      "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAHJlY292ZXJ5LXZlcmlmeQBodHRwczovL3ZhdWx0LmV4YW1wbGUub3JnAHBlcnNvbkBleGFtcGxlLm9yZwDoDb_7GImwpsU9XFfbuxifc_Re0l4T4kRKFZT325eYUwjmN2IJJF9ecvuzXqhMkZiRFw3Mwy2gsUhW6CgoQ27F",
+      "signatureB64": "VIX9L7Xz-ZlNt5RzAEeeNwZb3DEP6LwM4hSFlRKL4ByM9R_RAgWwGCz-ArDvqGIYMPX7mwq_O5OMEfqM2A-qBA"
+    },
+    {
+      "name": "recovery-commit",
+      "key": "kit",
+      "purpose": "recovery-commit",
+      "origin": "https://vault.example.org",
+      "subject": "person@example.org",
+      "nonceB64": "IfS5MHnuxnTJdecpYc9qRu1bdNIxjqBXXT5F_h-0Lw4",
+      "bodyB64": "eyJyZWNvdmVyeVRpY2tldCI6IklmUzVNSG51eG5USmRlY3BZYzlxUnUxYmROSXhqcUJYWFQ1Rl9oLTBMdzQiLCJuZXdBdXRoUHViIjoiVlBTU3pLN2F3V1RoT2V6SlBwYVQtUzh5OWMwZndLMERnbmJWV0tKcDU2ZyIsIm5ld0tkZlNhbHQiOiJIQ0U4d1BTcTdQMzNseVFBNGRYM013IiwibmV3S2RmUGFyYW1zIjp7InYiOjEsImFsZyI6ImFyZ29uMmlkMTMiLCJvcHMiOjMsIm1lbUJ5dGVzIjo2NzEwODg2NH0sIm5ld1dyYXBwZWRVdmsiOiJDWmRnUEVCOWxnU0s0eGxQLXZFZVNwUVVFNHlrZUFpWm5KNVpjZC1oeE84IiwibmV3TWVtYmVyUmVjb3ZlcnkiOnsicmVjb3ZlcnlXcmFwcGVkVXZrIjoibkQtZ2VNbnRQMjVLLVFnU0g3a05adVlRcjZ6VmtxOHJ6VWI5enpUZW93ayIsInJlY292ZXJ5U2lnblB1YiI6ImpMSzFYWkxwT2V5TE85bmVHRnpjQXJmOE5BSG01Mzc1YzZHQWpSOTQwaDgifSwiZGV2aWNlIjp7InBsYXRmb3JtIjoiYW5kcm9pZCIsIm5hbWUiOiJQaG9uZSIsImRldmljZVNlY3JldCI6Im9zRnh5cE1MQ1NCT0JhcVRCdVFIZUt1TUxITVEwbkNpdVJrTFN5anh0WEkifX0",
+      "bodySha256B64": "dHb8lsRsyhU5LZrkirt76PR6B2UQHgLAdtriVb2eRU0",
+      "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAHJlY292ZXJ5LWNvbW1pdABodHRwczovL3ZhdWx0LmV4YW1wbGUub3JnAHBlcnNvbkBleGFtcGxlLm9yZwAh9Lkwee7GdMl15ylhz2pG7Vt00jGOoFddPkX-H7QvDnR2_JbEbMoVOS2a5Iq7e-j0egdlEB4CwHba4lW9nkVN",
+      "signatureB64": "5aVmyXiKfKJp1gYAutzM1itiDe4MNO0Jxdi5tI_XtiYKlFwe3Dkx5Dw2LyKsQSy0Gnjwc6Vnakyk1-gHw3MDCw"
+    },
+    {
+      "name": "auth-key-upgrade",
+      "key": "mk-a",
+      "purpose": "auth-key-upgrade",
+      "origin": "https://vault.example.org",
+      "subject": "person@example.org",
+      "nonceB64": "04QpRAk8UU8LZImvXEAFdALo7oWzpTV45FSmmOanu4s",
+      "bodyB64": "eyJ1cGdyYWRlVGlja2V0IjoiMDRRcFJBazhVVThMWkltdlhFQUZkQUxvN29XenBUVjQ1RlNtbU9hbnU0cyIsIm5ld0F1dGhQdWIiOiJBMFR5NXE5cWVIR0lwaHQ5TlBCeGwwMk5VSktlRWQzWnhnRTBfLTJObmpvIiwic3RhdGVtZW50IjoiWVhaekFnd2xRN2t2OFFsVkVVZHEzSU5wMjIzY2t6WmxvUmw0M2FGQVR1RUdiS2xWblhwbGh4YjFzaHBlWHEzSDZXazdrZ1V3ZlRiTlh2Rm1CNXJjV25rRjB2ZlhUQWstU1FtZnBpWWJ6V0R1c19aVGU4U20wczR4dTlpWjFEUDJ1eF9mSHdGN0luWWlPaklzSW5CMWNuQnZjMlVpT2lKaGRYUm9MV3RsZVMxMWNHZHlZV1JsSWl3aWRYTmxja2xrSWpvaU0yWXhZekppTkdFdE5XUTJaUzAwWmpjd0xUaGhPVEV0WWpKak0yUTBaVFZtTmpBM0lpd2liM0pwWjJsdUlqb2lhSFIwY0hNNkx5OTJZWFZzZEM1bGVHRnRjR3hsTG05eVp5SXNJbTVsZDBGMWRHaFFkV0lpT2lKQk1GUjVOWEU1Y1dWSVIwbHdhSFE1VGxCQ2VHd3dNazVWU2t0bFJXUXpXbmhuUlRCZkxUSk9ibXB2SWl3aWJtOXVZMlVpT2lJd05GRndVa0ZyT0ZWVk9FeGFTVzEyV0VWQlJtUkJURzgzYjFkNmNGUldORFZHVTIxdFQyRnVkVFJ6SWl3aWFYTnpkV1ZrUVhRaU9qRTNOalV5TURBd01EQXdNREI5IiwiZGV2aWNlIjp7InBsYXRmb3JtIjoiYW5kcm9pZCIsIm5hbWUiOiJQaG9uZSIsImRldmljZVNlY3JldCI6Im9zRnh5cE1MQ1NCT0JhcVRCdVFIZUt1TUxITVEwbkNpdVJrTFN5anh0WEkifX0",
+      "bodySha256B64": "yLDZNxwS89VsDiWHhnoQACnSCWwVSorHp4gZhn4m3Pc",
+      "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAGF1dGgta2V5LXVwZ3JhZGUAaHR0cHM6Ly92YXVsdC5leGFtcGxlLm9yZwBwZXJzb25AZXhhbXBsZS5vcmcA04QpRAk8UU8LZImvXEAFdALo7oWzpTV45FSmmOanu4vIsNk3HBLz1WwOJYeGehAAKdIJbBVKiseniBmGfibc9w",
+      "signatureB64": "XFY9F5-G8WjWQt64FyYFRYnilAUyT4ns8qkwIXHVpCf6xcA4kOS2ftLT-Q8R40sb4aV-GX0FF3iuER0I37xqAQ"
+    }
+  ],
+  "upgrade": {
+    "about": "The operator's upgrade of a legacy account (spec 03 \u00a72.2). The joint key is crypto_sign_seed_keypair(identitySeed) of keys.identity; its X25519 image is identityPub, the key the server stores. The account's userId is 3f1c2b4a-5d6e-4f70-8a91-b2c3d4e5f607, the canonical origin is https://vault.example.org, newAuthPub is the authSignPub of the keys.mk row named mk-a and the ticket is the nonce of the proofs row auth-key-upgrade. Each row is phase 2 with that proof and the row's statement (no statementFrameB64: none sent); authKeyB64 is the legacy authKey phase 1 accepted. Every refused row writes nothing.",
+    "userId": "3f1c2b4a-5d6e-4f70-8a91-b2c3d4e5f607",
+    "issuedAt": 1765200000000,
+    "statementUtf8": "{\"v\":2,\"purpose\":\"auth-key-upgrade\",\"userId\":\"3f1c2b4a-5d6e-4f70-8a91-b2c3d4e5f607\",\"origin\":\"https://vault.example.org\",\"newAuthPub\":\"A0Ty5q9qeHGIpht9NPBxl02NUJKeEd3ZxgE0_-2Nnjo\",\"nonce\":\"04QpRAk8UU8LZImvXEAFdALo7oWzpTV45FSmmOanu4s\",\"issuedAt\":1765200000000}",
+    "signedMessageB64": "YW5kdmFyaS92MnxzaWduZWQtc3RhdGVtZW50AGF2cwIMJUO5L_EJVRFHatyDadtt3JM2ZaEZeN2hQE7hBmypVZ17InYiOjIsInB1cnBvc2UiOiJhdXRoLWtleS11cGdyYWRlIiwidXNlcklkIjoiM2YxYzJiNGEtNWQ2ZS00ZjcwLThhOTEtYjJjM2Q0ZTVmNjA3Iiwib3JpZ2luIjoiaHR0cHM6Ly92YXVsdC5leGFtcGxlLm9yZyIsIm5ld0F1dGhQdWIiOiJBMFR5NXE5cWVIR0lwaHQ5TlBCeGwwMk5VSktlRWQzWnhnRTBfLTJObmpvIiwibm9uY2UiOiIwNFFwUkFrOFVVOExaSW12WEVBRmRBTG83b1d6cFRWNDVGU21tT2FudTRzIiwiaXNzdWVkQXQiOjE3NjUyMDAwMDAwMDB9",
+    "proof": "auth-key-upgrade",
+    "rows": [
+      {
+        "name": "good",
+        "authKeyB64": "nXAwgcg0s3DlImQp6tcJQjDl5E8Z5I6NLYV34B2Q4o0",
+        "statementFrameB64": "YXZzAgwlQ7kv8QlVEUdq3INp223ckzZloRl43aFATuEGbKlVnXplhxb1shpeXq3H6Wk7kgUwfTbNXvFmB5rcWnkF0vfXTAk-SQmfpiYbzWDus_ZTe8Sm0s4xu9iZ1DP2ux_fHwF7InYiOjIsInB1cnBvc2UiOiJhdXRoLWtleS11cGdyYWRlIiwidXNlcklkIjoiM2YxYzJiNGEtNWQ2ZS00ZjcwLThhOTEtYjJjM2Q0ZTVmNjA3Iiwib3JpZ2luIjoiaHR0cHM6Ly92YXVsdC5leGFtcGxlLm9yZyIsIm5ld0F1dGhQdWIiOiJBMFR5NXE5cWVIR0lwaHQ5TlBCeGwwMk5VSktlRWQzWnhnRTBfLTJObmpvIiwibm9uY2UiOiIwNFFwUkFrOFVVOExaSW12WEVBRmRBTG83b1d6cFRWNDVGU21tT2FudTRzIiwiaXNzdWVkQXQiOjE3NjUyMDAwMDAwMDB9",
+        "expect": "accepted"
+      },
+      {
+        "name": "no_statement",
+        "authKeyB64": "nXAwgcg0s3DlImQp6tcJQjDl5E8Z5I6NLYV34B2Q4o0",
+        "expect": "refused"
+      },
+      {
+        "name": "statement_by_auth_sign_key",
+        "authKeyB64": "nXAwgcg0s3DlImQp6tcJQjDl5E8Z5I6NLYV34B2Q4o0",
+        "statementFrameB64": "YXZzAgwDRPLmr2p4cYimG3008HGXTY1Qkp4R3dnGATT_7Y2eOh9snJGwjU0QVssrJJfckYegJ1ehic8N_kw1vRpxcy1I7IGQyVNVM4aPV7rH5njISYmaqzb9Gn9ghdBNzZJdvAV7InYiOjIsInB1cnBvc2UiOiJhdXRoLWtleS11cGdyYWRlIiwidXNlcklkIjoiM2YxYzJiNGEtNWQ2ZS00ZjcwLThhOTEtYjJjM2Q0ZTVmNjA3Iiwib3JpZ2luIjoiaHR0cHM6Ly92YXVsdC5leGFtcGxlLm9yZyIsIm5ld0F1dGhQdWIiOiJBMFR5NXE5cWVIR0lwaHQ5TlBCeGwwMk5VSktlRWQzWnhnRTBfLTJObmpvIiwibm9uY2UiOiIwNFFwUkFrOFVVOExaSW12WEVBRmRBTG83b1d6cFRWNDVGU21tT2FudTRzIiwiaXNzdWVkQXQiOjE3NjUyMDAwMDAwMDB9",
+        "expect": "refused"
+      },
+      {
+        "name": "statement_other_userId",
+        "authKeyB64": "nXAwgcg0s3DlImQp6tcJQjDl5E8Z5I6NLYV34B2Q4o0",
+        "statementFrameB64": "YXZzAgwlQ7kv8QlVEUdq3INp223ckzZloRl43aFATuEGbKlVnWy3JKlCksMPu9FSbC71huPpBL1gsA0Xaah4k5JXEhQcXptWecSeSxvk-jY1ToPsU703U3MUkkuXAXfcUiGlBgR7InYiOjIsInB1cnBvc2UiOiJhdXRoLWtleS11cGdyYWRlIiwidXNlcklkIjoiM2YxYzJiNGEtNWQ2ZS00ZjcwLThhOTEtYjJjM2Q0ZTVmNjA4Iiwib3JpZ2luIjoiaHR0cHM6Ly92YXVsdC5leGFtcGxlLm9yZyIsIm5ld0F1dGhQdWIiOiJBMFR5NXE5cWVIR0lwaHQ5TlBCeGwwMk5VSktlRWQzWnhnRTBfLTJObmpvIiwibm9uY2UiOiIwNFFwUkFrOFVVOExaSW12WEVBRmRBTG83b1d6cFRWNDVGU21tT2FudTRzIiwiaXNzdWVkQXQiOjE3NjUyMDAwMDAwMDB9",
+        "expect": "refused"
+      },
+      {
+        "name": "statement_other_origin",
+        "authKeyB64": "nXAwgcg0s3DlImQp6tcJQjDl5E8Z5I6NLYV34B2Q4o0",
+        "statementFrameB64": "YXZzAgwlQ7kv8QlVEUdq3INp223ckzZloRl43aFATuEGbKlVnfEMrf-Dnfmi-qM4k3M8uC-65T4oklPmSAvm0yAYXMIKYoISnqF29sBXWoaym5Xcx3E2i3LT-6NhOCdyiKPMCwp7InYiOjIsInB1cnBvc2UiOiJhdXRoLWtleS11cGdyYWRlIiwidXNlcklkIjoiM2YxYzJiNGEtNWQ2ZS00ZjcwLThhOTEtYjJjM2Q0ZTVmNjA3Iiwib3JpZ2luIjoiaHR0cHM6Ly9vdGhlci5leGFtcGxlLm9yZyIsIm5ld0F1dGhQdWIiOiJBMFR5NXE5cWVIR0lwaHQ5TlBCeGwwMk5VSktlRWQzWnhnRTBfLTJObmpvIiwibm9uY2UiOiIwNFFwUkFrOFVVOExaSW12WEVBRmRBTG83b1d6cFRWNDVGU21tT2FudTRzIiwiaXNzdWVkQXQiOjE3NjUyMDAwMDAwMDB9",
+        "expect": "refused"
+      },
+      {
+        "name": "statement_other_newAuthPub",
+        "authKeyB64": "nXAwgcg0s3DlImQp6tcJQjDl5E8Z5I6NLYV34B2Q4o0",
+        "statementFrameB64": "YXZzAgwlQ7kv8QlVEUdq3INp223ckzZloRl43aFATuEGbKlVnb7XXHPLqmpryruJFGvnsmcxxmp9ZA4GkyRiK7m0eIay75xWvd-SvTQQkpFa8eXmtWyFJyRYc56e25AtHzgfgwZ7InYiOjIsInB1cnBvc2UiOiJhdXRoLWtleS11cGdyYWRlIiwidXNlcklkIjoiM2YxYzJiNGEtNWQ2ZS00ZjcwLThhOTEtYjJjM2Q0ZTVmNjA3Iiwib3JpZ2luIjoiaHR0cHM6Ly92YXVsdC5leGFtcGxlLm9yZyIsIm5ld0F1dGhQdWIiOiJWUFNTeks3YXdXVGhPZXpKUHBhVC1TOHk5YzBmd0swRGduYlZXS0pwNTZnIiwibm9uY2UiOiIwNFFwUkFrOFVVOExaSW12WEVBRmRBTG83b1d6cFRWNDVGU21tT2FudTRzIiwiaXNzdWVkQXQiOjE3NjUyMDAwMDAwMDB9",
+        "expect": "refused"
+      },
+      {
+        "name": "statement_other_nonce",
+        "authKeyB64": "nXAwgcg0s3DlImQp6tcJQjDl5E8Z5I6NLYV34B2Q4o0",
+        "statementFrameB64": "YXZzAgwlQ7kv8QlVEUdq3INp223ckzZloRl43aFATuEGbKlVnbRhrneJlbv0VVYl2fJyaESWocBfrN_VR7W3H0fSaVArz2XAYWJ4UESu1YyxRNlFp2khMfIPJsLN5zl9fjB__QZ7InYiOjIsInB1cnBvc2UiOiJhdXRoLWtleS11cGdyYWRlIiwidXNlcklkIjoiM2YxYzJiNGEtNWQ2ZS00ZjcwLThhOTEtYjJjM2Q0ZTVmNjA3Iiwib3JpZ2luIjoiaHR0cHM6Ly92YXVsdC5leGFtcGxlLm9yZyIsIm5ld0F1dGhQdWIiOiJBMFR5NXE5cWVIR0lwaHQ5TlBCeGwwMk5VSktlRWQzWnhnRTBfLTJObmpvIiwibm9uY2UiOiJSeUkteGNIMUpWTi02WGdKblNGRWxEaXBzUDVIZmF5V1VkdTlKa2R4VlJBIiwiaXNzdWVkQXQiOjE3NjUyMDAwMDAwMDB9",
+        "expect": "refused"
+      }
+    ]
+  },
+  "canonical": {
+    "origins": [
+      {
+        "origin": "https://vault.example.org",
+        "expect": "ok"
+      },
+      {
+        "origin": "https://vault.example.org/",
+        "expect": "refused"
+      },
+      {
+        "origin": "https://Vault.example.org",
+        "expect": "refused"
+      },
+      {
+        "origin": "https://vault.example.org:443",
+        "expect": "refused"
+      }
+    ],
+    "purposes": [
+      {
+        "method": "POST",
+        "template": "/api/v1/admin/devices/{deviceId}/revoke",
+        "params": {
+          "deviceId": "0b9e8d7c-6f5a-4b3c-9d2e-1f0a9b8c7d6e"
+        },
+        "purpose": "reauth|POST|/api/v1/admin/devices/0b9e8d7c-6f5a-4b3c-9d2e-1f0a9b8c7d6e/revoke"
+      },
+      {
+        "method": "PUT",
+        "template": "/api/v1/account/password",
+        "params": {},
+        "purpose": "reauth|PUT|/api/v1/account/password"
+      },
+      {
+        "method": "POST",
+        "template": "/api/v1/device-links/{linkId}/pickup",
+        "params": {
+          "linkId": "QcgLyTcUOB0AzHU3B8H82Q"
+        },
+        "purpose": "device-link-pickup|QcgLyTcUOB0AzHU3B8H82Q"
+      }
+    ],
+    "rawPaths": [
+      {
+        "method": "POST",
+        "path": "/api/v1/admin/devices/0b9e8d7c%2D6f5a%2D4b3c%2D9d2e%2D1f0a9b8c7d6e/revoke",
+        "expect": "refused"
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/admin/devices/0B9E8D7C-6F5A-4B3C-9D2E-1F0A9B8C7D6E/revoke",
+        "expect": "refused"
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/admin//devices/0b9e8d7c-6f5a-4b3c-9d2e-1f0a9b8c7d6e/revoke",
+        "expect": "refused"
+      },
+      {
+        "method": "POST",
+        "path": "/api/v1/admin/devices/0b9e8d7c-6f5a-4b3c-9d2e-1f0a9b8c7d6e/revoke/",
+        "expect": "refused"
+      }
+    ]
+  },
+  "refuse": {
+    "about": "Each row is one presented (publicKeyB64, messageB64, signatureB64) where messageB64 is M as the server builds it from the row's inputs; base names the proofs row it changes. The server verifies each and must refuse it. Rows with graders server are refused by strict verification only: each satisfies the cofactorless equation by construction. The 32-zero-bytes row's signature was made over signedMessageB64, a client's wrong hash of the empty body.",
+    "rows": [
+      {
+        "name": "other purpose",
+        "base": "login",
+        "publicKeyB64": "1xCi4jKbcFaBG_5ydbC7-s1Ia9Yku_4zQ2k1OPCJ75g",
+        "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAHJlY292ZXJ5LXZlcmlmeQBodHRwczovL3ZhdWx0LmV4YW1wbGUub3JnAHBlcnNvbkBleGFtcGxlLm9yZwAlxwqy_bWBD3MKUrgWILuGUixwy4sZkhTWij4v-PH3v_vnvGNE4XoiVhqbZFguQncfkIiuNz2by5IwMyT3IMRd",
+        "signatureB64": "XIA00sUgzEBzQnTRoN3tNIAiovwv8Jj5VHfmn117SLpN-Yw8qipOAex5Lknp_PyIHkr4A82Tor5-2PjYORwXCg",
+        "graders": "all",
+        "expect": "refused"
+      },
+      {
+        "name": "other origin",
+        "base": "login",
+        "publicKeyB64": "1xCi4jKbcFaBG_5ydbC7-s1Ia9Yku_4zQ2k1OPCJ75g",
+        "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAGxvZ2luAGh0dHBzOi8vb3RoZXIuZXhhbXBsZS5vcmcAcGVyc29uQGV4YW1wbGUub3JnACXHCrL9tYEPcwpSuBYgu4ZSLHDLixmSFNaKPi_48fe_--e8Y0TheiJWGptkWC5Cdx-QiK43PZvLkjAzJPcgxF0",
+        "signatureB64": "XIA00sUgzEBzQnTRoN3tNIAiovwv8Jj5VHfmn117SLpN-Yw8qipOAex5Lknp_PyIHkr4A82Tor5-2PjYORwXCg",
+        "graders": "all",
+        "expect": "refused"
+      },
+      {
+        "name": "other subject",
+        "base": "login",
+        "publicKeyB64": "1xCi4jKbcFaBG_5ydbC7-s1Ia9Yku_4zQ2k1OPCJ75g",
+        "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAGxvZ2luAGh0dHBzOi8vdmF1bHQuZXhhbXBsZS5vcmcAb3RoZXJAZXhhbXBsZS5vcmcAJccKsv21gQ9zClK4FiC7hlIscMuLGZIU1oo-L_jx97_757xjROF6IlYam2RYLkJ3H5CIrjc9m8uSMDMk9yDEXQ",
+        "signatureB64": "XIA00sUgzEBzQnTRoN3tNIAiovwv8Jj5VHfmn117SLpN-Yw8qipOAex5Lknp_PyIHkr4A82Tor5-2PjYORwXCg",
+        "graders": "all",
+        "expect": "refused"
+      },
+      {
+        "name": "other nonce",
+        "base": "login",
+        "publicKeyB64": "1xCi4jKbcFaBG_5ydbC7-s1Ia9Yku_4zQ2k1OPCJ75g",
+        "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAGxvZ2luAGh0dHBzOi8vdmF1bHQuZXhhbXBsZS5vcmcAcGVyc29uQGV4YW1wbGUub3JnADp-_CbAJfXBbgAa-L6gFBRq-eReDs63SNKYnS-8QpYH--e8Y0TheiJWGptkWC5Cdx-QiK43PZvLkjAzJPcgxF0",
+        "signatureB64": "XIA00sUgzEBzQnTRoN3tNIAiovwv8Jj5VHfmn117SLpN-Yw8qipOAex5Lknp_PyIHkr4A82Tor5-2PjYORwXCg",
+        "graders": "all",
+        "expect": "refused"
+      },
+      {
+        "name": "one body byte changed",
+        "base": "login",
+        "publicKeyB64": "1xCi4jKbcFaBG_5ydbC7-s1Ia9Yku_4zQ2k1OPCJ75g",
+        "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAGxvZ2luAGh0dHBzOi8vdmF1bHQuZXhhbXBsZS5vcmcAcGVyc29uQGV4YW1wbGUub3JnACXHCrL9tYEPcwpSuBYgu4ZSLHDLixmSFNaKPi_48fe_4pSTRoa78UH_xLwqnmUaGaHbCwEzBGsCr_mhZD3WAHc",
+        "signatureB64": "XIA00sUgzEBzQnTRoN3tNIAiovwv8Jj5VHfmn117SLpN-Yw8qipOAex5Lknp_PyIHkr4A82Tor5-2PjYORwXCg",
+        "graders": "all",
+        "expect": "refused",
+        "bodyB64": "eyJlbWFpbCI6InBlcnNvbkBleGFtcGxlLm9yZyIsImRldmljZSI6eyJwbGF0Zm9ybSI6IndlYiIsIm5hbWUiOiJMYXB0b3AiLCJkZXZpY2VTZWNyZXQiOiJETlVjZVNNd0RsZjREMHFWaTJfNEdDR0lHaGFuMXFSOUVMSWlqZk84VWI0IiwiZGV2aWNlSWQiOiIwYjllOGQ3Yy02ZjVhLTRiM2MtOWQyZS0xZjBhOWI4YzdkNmUifSwidG90cCI6IjEyMzQ1NyJ9"
+      },
+      {
+        "name": "empty body hashed as 32 zero bytes",
+        "base": "reauth-admin-revoke-empty-body",
+        "publicKeyB64": "1xCi4jKbcFaBG_5ydbC7-s1Ia9Yku_4zQ2k1OPCJ75g",
+        "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAHJlYXV0aHxQT1NUfC9hcGkvdjEvYWRtaW4vZGV2aWNlcy8wYjllOGQ3Yy02ZjVhLTRiM2MtOWQyZS0xZjBhOWI4YzdkNmUvcmV2b2tlAGh0dHBzOi8vdmF1bHQuZXhhbXBsZS5vcmcAM2YxYzJiNGEtNWQ2ZS00ZjcwLThhOTEtYjJjM2Q0ZTVmNjA3ACp12JfcM5-xmoE2hfOypvNXo1CeCy7ENBfK1jeDkpGu47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU",
+        "signatureB64": "_pg3CwRCkXCf2u8fqvoIGFwk94y2nOvU-PYRHwfRy0diQ4FI59bqlvFFpc-5pfBiOWnh-yH8kqz77C2g9FuQCA",
+        "graders": "all",
+        "expect": "refused",
+        "signedMessageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAHJlYXV0aHxQT1NUfC9hcGkvdjEvYWRtaW4vZGV2aWNlcy8wYjllOGQ3Yy02ZjVhLTRiM2MtOWQyZS0xZjBhOWI4YzdkNmUvcmV2b2tlAGh0dHBzOi8vdmF1bHQuZXhhbXBsZS5vcmcAM2YxYzJiNGEtNWQ2ZS00ZjcwLThhOTEtYjJjM2Q0ZTVmNjA3ACp12JfcM5-xmoE2hfOypvNXo1CeCy7ENBfK1jeDkpGuAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "signedBy": "chain"
+      },
+      {
+        "name": "flipped signature bit",
+        "base": "login",
+        "publicKeyB64": "1xCi4jKbcFaBG_5ydbC7-s1Ia9Yku_4zQ2k1OPCJ75g",
+        "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAGxvZ2luAGh0dHBzOi8vdmF1bHQuZXhhbXBsZS5vcmcAcGVyc29uQGV4YW1wbGUub3JnACXHCrL9tYEPcwpSuBYgu4ZSLHDLixmSFNaKPi_48fe_--e8Y0TheiJWGptkWC5Cdx-QiK43PZvLkjAzJPcgxF0",
+        "signatureB64": "XIA00sUgzEBzQnDRoN3tNIAiovwv8Jj5VHfmn117SLpN-Yw8qipOAex5Lknp_PyIHkr4A82Tor5-2PjYORwXCg",
+        "graders": "all",
+        "expect": "refused"
+      },
+      {
+        "name": "public key of 31 bytes",
+        "base": "login",
+        "publicKeyB64": "1xCi4jKbcFaBG_5ydbC7-s1Ia9Yku_4zQ2k1OPCJ7w",
+        "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAGxvZ2luAGh0dHBzOi8vdmF1bHQuZXhhbXBsZS5vcmcAcGVyc29uQGV4YW1wbGUub3JnACXHCrL9tYEPcwpSuBYgu4ZSLHDLixmSFNaKPi_48fe_--e8Y0TheiJWGptkWC5Cdx-QiK43PZvLkjAzJPcgxF0",
+        "signatureB64": "XIA00sUgzEBzQnTRoN3tNIAiovwv8Jj5VHfmn117SLpN-Yw8qipOAex5Lknp_PyIHkr4A82Tor5-2PjYORwXCg",
+        "graders": "all",
+        "expect": "refused"
+      },
+      {
+        "name": "public key of 33 bytes",
+        "base": "login",
+        "publicKeyB64": "1xCi4jKbcFaBG_5ydbC7-s1Ia9Yku_4zQ2k1OPCJ75gA",
+        "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAGxvZ2luAGh0dHBzOi8vdmF1bHQuZXhhbXBsZS5vcmcAcGVyc29uQGV4YW1wbGUub3JnACXHCrL9tYEPcwpSuBYgu4ZSLHDLixmSFNaKPi_48fe_--e8Y0TheiJWGptkWC5Cdx-QiK43PZvLkjAzJPcgxF0",
+        "signatureB64": "XIA00sUgzEBzQnTRoN3tNIAiovwv8Jj5VHfmn117SLpN-Yw8qipOAex5Lknp_PyIHkr4A82Tor5-2PjYORwXCg",
+        "graders": "all",
+        "expect": "refused"
+      },
+      {
+        "name": "signature of 63 bytes",
+        "base": "login",
+        "publicKeyB64": "1xCi4jKbcFaBG_5ydbC7-s1Ia9Yku_4zQ2k1OPCJ75g",
+        "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAGxvZ2luAGh0dHBzOi8vdmF1bHQuZXhhbXBsZS5vcmcAcGVyc29uQGV4YW1wbGUub3JnACXHCrL9tYEPcwpSuBYgu4ZSLHDLixmSFNaKPi_48fe_--e8Y0TheiJWGptkWC5Cdx-QiK43PZvLkjAzJPcgxF0",
+        "signatureB64": "XIA00sUgzEBzQnTRoN3tNIAiovwv8Jj5VHfmn117SLpN-Yw8qipOAex5Lknp_PyIHkr4A82Tor5-2PjYORwX",
+        "graders": "all",
+        "expect": "refused"
+      },
+      {
+        "name": "kit key signs the sign-in purpose",
+        "base": "login",
+        "publicKeyB64": "1xCi4jKbcFaBG_5ydbC7-s1Ia9Yku_4zQ2k1OPCJ75g",
+        "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAGxvZ2luAGh0dHBzOi8vdmF1bHQuZXhhbXBsZS5vcmcAcGVyc29uQGV4YW1wbGUub3JnACXHCrL9tYEPcwpSuBYgu4ZSLHDLixmSFNaKPi_48fe_--e8Y0TheiJWGptkWC5Cdx-QiK43PZvLkjAzJPcgxF0",
+        "signatureB64": "Yl1TutUO5pS3BCUzB_hzi91ARpneRg5CmIFItYlQBNExr4BGp4Ksd5axlisneVcCnsWvtJjEROU0v4KAvTEABg",
+        "graders": "all",
+        "expect": "refused",
+        "signedBy": "kit"
+      },
+      {
+        "name": "identity joint key on login",
+        "base": "login",
+        "publicKeyB64": "1xCi4jKbcFaBG_5ydbC7-s1Ia9Yku_4zQ2k1OPCJ75g",
+        "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAGxvZ2luAGh0dHBzOi8vdmF1bHQuZXhhbXBsZS5vcmcAcGVyc29uQGV4YW1wbGUub3JnACXHCrL9tYEPcwpSuBYgu4ZSLHDLixmSFNaKPi_48fe_--e8Y0TheiJWGptkWC5Cdx-QiK43PZvLkjAzJPcgxF0",
+        "signatureB64": "3dWvFD8C99Cys0SCLRTdAyHI6LsV3YAac9aCMEyBdM4YDVe0vBEK6mJbB2Knj6vTNCK9C2HMKhZ2HRUIznBFDw",
+        "graders": "all",
+        "expect": "refused",
+        "signedBy": "identity"
+      },
+      {
+        "name": "non-canonical S (S + L)",
+        "base": "login",
+        "publicKeyB64": "1xCi4jKbcFaBG_5ydbC7-s1Ia9Yku_4zQ2k1OPCJ75g",
+        "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAGxvZ2luAGh0dHBzOi8vdmF1bHQuZXhhbXBsZS5vcmcAcGVyc29uQGV4YW1wbGUub3JnACXHCrL9tYEPcwpSuBYgu4ZSLHDLixmSFNaKPi_48fe_--e8Y0TheiJWGptkWC5Cdx-QiK43PZvLkjAzJPcgxF0",
+        "signatureB64": "XIA00sUgzEBzQnTRoN3tNIAiovwv8Jj5VHfmn117SLo6zYKZxI1gWcIWJuzH9tudHkr4A82Tor5-2PjYORwXGg",
+        "graders": "server",
+        "expect": "refused"
+      },
+      {
+        "name": "small-order R (the neutral point)",
+        "base": "login",
+        "publicKeyB64": "1xCi4jKbcFaBG_5ydbC7-s1Ia9Yku_4zQ2k1OPCJ75g",
+        "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAGxvZ2luAGh0dHBzOi8vdmF1bHQuZXhhbXBsZS5vcmcAcGVyc29uQGV4YW1wbGUub3JnACXHCrL9tYEPcwpSuBYgu4ZSLHDLixmSFNaKPi_48fe_--e8Y0TheiJWGptkWC5Cdx-QiK43PZvLkjAzJPcgxF0",
+        "signatureB64": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB5VxVy1Z5uR3jX3xv3BignnDq4UkNVdMpWKAr7WAOABA",
+        "graders": "server",
+        "expect": "refused"
+      },
+      {
+        "name": "small-order public key (the neutral point)",
+        "base": "login",
+        "publicKeyB64": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "messageB64": "YW5kdmFyaS92MnxhdXRoLXByb29mAGxvZ2luAGh0dHBzOi8vdmF1bHQuZXhhbXBsZS5vcmcAcGVyc29uQGV4YW1wbGUub3JnACXHCrL9tYEPcwpSuBYgu4ZSLHDLixmSFNaKPi_48fe_--e8Y0TheiJWGptkWC5Cdx-QiK43PZvLkjAzJPcgxF0",
+        "signatureB64": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "graders": "server",
+        "expect": "refused"
+      }
+    ]
+  },
+  "verifierForm": {
+    "about": "Stored users.verifier (and member_recovery.recoveryVerifier) strings and the form the server reads (spec 01 \u00a73). legacy rows are the uppercase hex of the 128-byte crypto_pwhash_str buffer of keys.chain's authKey (Argon2id, ops 2, 64 MiB, NUL padded), as lazysodium writes it; hex is read case-insensitively. A 43-character key must also decode to 32 bytes, re-encode identically and be a valid point.",
+    "rows": [
+      {
+        "name": "signing",
+        "verifier": "ed25519:v1:1xCi4jKbcFaBG_5ydbC7-s1Ia9Yku_4zQ2k1OPCJ75g",
+        "expect": "signing"
+      },
+      {
+        "name": "legacy uppercase hex",
+        "verifier": "246172676F6E32696424763D3139246D3D36353533362C743D322C703D31246451433261534E44695231684D6B41464C713259675124567A37616E4C337A694C624B6450336865387A5A7944425A56326C4F6D59324A716F70513369624B767A7300000000000000000000000000000000000000000000000000000000000000",
+        "authKeyB64": "FDN205sd6NI08LWveFy-iKMP_RK2wM7QDCbVI-MXHQ0",
+        "expect": "legacy"
+      },
+      {
+        "name": "legacy lowercase hex",
+        "verifier": "246172676f6e32696424763d3139246d3d36353533362c743d322c703d31246451433261534e44695231684d6b41464c713259675124567a37616e4c337a694c624b6450336865387a5a7944425a56326c4f6d59324a716f70513369624b767a7300000000000000000000000000000000000000000000000000000000000000",
+        "authKeyB64": "FDN205sd6NI08LWveFy-iKMP_RK2wM7QDCbVI-MXHQ0",
+        "expect": "legacy"
+      },
+      {
+        "name": "42 characters",
+        "verifier": "ed25519:v1:1xCi4jKbcFaBG_5ydbC7-s1Ia9Yku_4zQ2k1OPCJ75",
+        "expect": "never"
+      },
+      {
+        "name": "44 characters",
+        "verifier": "ed25519:v1:1xCi4jKbcFaBG_5ydbC7-s1Ia9Yku_4zQ2k1OPCJ75gA",
+        "expect": "never"
+      },
+      {
+        "name": "uppercase prefix",
+        "verifier": "ED25519:V1:1xCi4jKbcFaBG_5ydbC7-s1Ia9Yku_4zQ2k1OPCJ75g",
+        "expect": "never"
+      },
+      {
+        "name": "version 2 prefix",
+        "verifier": "ed25519:v2:1xCi4jKbcFaBG_5ydbC7-s1Ia9Yku_4zQ2k1OPCJ75g",
+        "expect": "never"
+      },
+      {
+        "name": "key not a valid point (the neutral point)",
+        "verifier": "ed25519:v1:AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "expect": "never"
+      }
+    ]
+  },
+  "nonceStore": {
+    "about": "Symbolic, server only, on the test clock (ms). Nonces of spec 03 \u00a72.1: single use, removed at the first check whatever its outcome, valid while now < issuedAt + 120000, at most 8 live per (account, purpose).",
+    "rows": [
+      {
+        "name": "issue then use passes",
+        "steps": [
+          "t=0 issue n1 (A, login)",
+          "t=1000 use n1 (A, login): pass"
+        ]
+      },
+      {
+        "name": "a second use fails",
+        "steps": [
+          "t=0 issue n1 (A, login)",
+          "t=1000 use n1 (A, login): pass",
+          "t=2000 use n1 (A, login): fail"
+        ]
+      },
+      {
+        "name": "use at 119999 passes",
+        "steps": [
+          "t=0 issue n1 (A, login)",
+          "t=119999 use n1 (A, login): pass"
+        ]
+      },
+      {
+        "name": "use at 120000 fails",
+        "steps": [
+          "t=0 issue n1 (A, login)",
+          "t=120000 use n1 (A, login): fail"
+        ]
+      },
+      {
+        "name": "a failed check consumes it",
+        "steps": [
+          "t=0 issue n1 (A, login)",
+          "t=1000 use n1 (A, login) with a wrong signature: fail",
+          "t=2000 use n1 (A, login): fail"
+        ]
+      },
+      {
+        "name": "another purpose fails",
+        "steps": [
+          "t=0 issue n1 (A, login)",
+          "t=1000 use n1 (A, recovery-verify): fail"
+        ]
+      },
+      {
+        "name": "another account fails",
+        "steps": [
+          "t=0 issue n1 (A, login)",
+          "t=1000 use n1 (B, login): fail"
+        ]
+      },
+      {
+        "name": "another device fails (row 94)",
+        "steps": [
+          "t=0 issue n1 (A, reauth|PUT|/api/v1/account/password, device D1)",
+          "t=1000 use n1 (A, the same purpose, device D2): fail"
+        ]
+      },
+      {
+        "name": "an unknown email's nonce is not stored",
+        "steps": [
+          "t=0 prelogin for an unknown email answers n1; the store is unchanged",
+          "t=1000 use n1 for that email: fail, the same refusal as a wrong signature"
+        ]
+      },
+      {
+        "name": "the 9th live issue drops the 1st",
+        "steps": [
+          "t=0..8 issue n1..n9 (A, login)",
+          "t=10 use n1 (A, login): fail",
+          "t=11 use n2..n9 (A, login): each passes"
+        ]
+      },
+      {
+        "name": "issues for one account never touch another's",
+        "steps": [
+          "t=0 issue m1 (B, login)",
+          "t=1..9 issue n1..n9 (A, login)",
+          "t=10 use m1 (B, login): pass"
+        ]
+      },
+      {
+        "name": "after the upgrade the replayed phase 1 fails",
+        "steps": [
+          "upgrade rows good: commit passes",
+          "replay phase 1 (email, the same authKey): fail"
+        ]
+      },
+      {
+        "name": "after the upgrade the replayed phase 2 fails",
+        "steps": [
+          "upgrade rows good: commit passes",
+          "replay the same phase 2 body and proof: fail"
+        ]
+      },
+      {
+        "name": "after the upgrade the legacy kit fails",
+        "steps": [
+          "upgrade rows good: commit passes",
+          "row 32 with the legacy kit's recoveryAuthKey: fail"
+        ]
+      }
+    ]
+  }
+}

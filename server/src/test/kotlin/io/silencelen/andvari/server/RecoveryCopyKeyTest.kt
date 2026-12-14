@@ -66,12 +66,12 @@ class RecoveryCopyKeyTest {
         val card0 = s.db.read { db -> db.queryOne("SELECT frame FROM instance_cards WHERE seq=0") { Bytes.fromB64(it.getString(1)) }!! }
         val rotation = Bytes.toB64(recovery.frame(8, """{"v":2,"purpose":"recovery-rotation","instanceId":"${setup.instanceId}","fromFp":"$fp","toFp":"$nextFp","issuedAt":1800000000000}"""))
         s.limiter.clear()
-        assertEquals(200, c.call(HttpMethod.Put, "/api/v1/instance/rotation", """{"statement":"$rotation","currentAuthKey":"${op.authKey}"}""", op.token).status.value)
+        assertEquals(200, c.proved(HttpMethod.Put, "/api/v1/instance/rotation", """{"statement":"$rotation","currentAuthKey":"${op.authKey}"}""", op.token).status.value)
         val card1 = op.identity.frame(
             4, TestKit.cardStatement(setup.instanceId, 1, sha256Hex(card0), s.config.canonicalOrigin, setup.name, s.config.instanceKind, op.userId, op.identity.edPub, nextFp, 1_800_000_000_001),
         )
         s.limiter.clear()
-        val put = c.call(HttpMethod.Put, "/api/v1/instance/card", """{"card":"${Bytes.toB64(card1)}","currentAuthKey":"${op.authKey}"}""", op.token)
+        val put = c.proved(HttpMethod.Put, "/api/v1/instance/card", """{"card":"${Bytes.toB64(card1)}","currentAuthKey":"${op.authKey}"}""", op.token)
         assertEquals(200, put.status.value, put.bodyAsText())
         // After it: a new account stores its copy on the current key.
         val fresh = Me("fresh@example.com")
@@ -96,7 +96,7 @@ class RecoveryCopyKeyTest {
         assertEquals(setOf(old.userId, fresh.userId, gone.userId), decoded.map { it.userId }.toSet())
 
         // The download carries the same word.
-        suspend fun download(me: Me) = s.limiter.clear().let { c.call(post, "/api/v1/admin/accounts/${me.userId}/escrow", """{"currentAuthKey":"${op.authKey}"}""", op.token) }
+        suspend fun download(me: Me) = s.limiter.clear().let { c.proved(post, "/api/v1/admin/accounts/${me.userId}/escrow", """{"currentAuthKey":"${op.authKey}"}""", op.token) }
         for ((me, key) in listOf(old to fp, fresh to nextFp)) {
             val r = download(me)
             assertEquals(200, r.status.value, r.bodyAsText())
@@ -124,7 +124,7 @@ class RecoveryCopyKeyTest {
         val list = c.call(get, "/api/v1/admin/recovery-requests", token = me.token)
         assertEquals(403, list.status.value, list.bodyAsText())
         s.limiter.clear()
-        val dl = c.call(post, "/api/v1/admin/accounts/${me.userId}/escrow", """{"currentAuthKey":"${me.authKey}"}""", me.token)
+        val dl = c.proved(post, "/api/v1/admin/accounts/${me.userId}/escrow", """{"currentAuthKey":"${me.authKey}"}""", me.token)
         assertEquals(403, dl.status.value, dl.bodyAsText())
         // The member's own list of its requests names the request and never the copy's key.
         s.limiter.clear()

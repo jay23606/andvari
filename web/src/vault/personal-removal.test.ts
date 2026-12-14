@@ -11,6 +11,7 @@ import { memoryClientState } from "./accountstatesync";
 import { FakeSharedLogs } from "./fakesharedlogs.testkit";
 import { type IdbVaultCache, openVaultCache } from "./idbcache";
 import { type ItemWire, VaultStore } from "./store";
+import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * Before 2026-11-16, one sync answer naming the personal vault as removed took it away (its items left the list,
@@ -53,8 +54,8 @@ describe("a sync answer can never take the personal vault away", () => {
   it("the items stay listed, the key stays, saves go on, and the offline copy keeps its rows across a reload", async () => {
     const recovery = boxKeypairFromSeed(randomBytes(32));
     const password = "pw personal-removal";
-    const { request } = await Account.enroll({ inviteToken: "t", email: "pv@example.com", displayName: "pv", password, kdfParams: KDF, recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey) });
-    const keys = { kdfSalt: request.kdfSalt, kdfParams: request.kdfParams, wrappedUvk: request.wrappedUvk, encryptedIdentitySeed: request.encryptedIdentitySeed, identityPub: request.identityPub, escrowFingerprint: request.escrow!.fingerprint, personalWrap: request.personalWrap! };
+    const { request } = await signedEnroll({ inviteToken: "t", email: "pv@example.com", displayName: "pv", password, kdfParams: KDF, recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey) });
+    const keys = { kdfSalt: request.kdfSalt, kdfParams: request.kdfParams, wrappedUvk: request.wrappedUvk, encryptedIdentitySeed: request.encryptedIdentitySeed, identityPub: request.identityPub, escrowFingerprint: escrowOf(request).fingerprint, personalWrap: request.personalWrap! };
     const pv = request.personalVault.vaultId;
     const row: WireVault = { vaultId: pv, type: "personal", rev: 2, metaBlob: request.personalVault.metaBlob, createdAt: 0 };
     const grant: WireGrant = { vaultId: pv, userId: request.userId, role: "owner", wrappedVk: request.personalVault.wrappedVk, rev: 2 };

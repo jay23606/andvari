@@ -661,6 +661,8 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     DEVICE_LINK_APPROVED("approved, waiting for the new device's password", words = "Approved. Now enter your master password on {0}."),
     VAULT_YOU("you", words = "You"),
     VAULT_OWNER("owner", words = "Owner: {0}"),
+    /** Under a vault's name wherever a vault is chosen, for a vault another person owns: {0} is the owner core hands. */
+    VAULT_OWNED_BY("who owns a vault another person owns", words = "Owned by {0}"),
     VAULT_LOG_STATE("history state without wording", words = "andvari hasn't checked this vault yet, so it can't show who is in it."),
     VAULT_REMOVED_BY_OWNER("the owner removed you from this vault", words = "The owner removed you from this vault."),
     VAULT_REMOVED_UNVERIFIED("you no longer have this vault (not verified as the owner's act)", words = "You no longer have this vault, and andvari couldn't confirm that its owner removed you."),

@@ -117,12 +117,12 @@ test("H90 — the locked capture path consults the digest before it banners", ()
 });
 
 test("H90 — the TOTP challenge stays MEMORY-ONLY: no part of it reaches the session snapshot", () => {
-  // pendingTotp holds authKey + wrapKey. Persisting the snapshot puts it in storage.session, the
+  // pendingTotp holds the sign-in seed + wrapKey. Persisting the snapshot puts it in storage.session, the
   // locked compartment — breaker B1 territory, and the exact change ("persist the challenge so a
   // popup reopen survives SW death") that would look harmless in review. The comment at the
   // pendingTotp declaration argues against it; this is the tripwire that argues back in CI.
   const snap = spanOf(bg, "function persistSession(): Promise<void> {", 'return sessionSeal.set("session", currentOriginKey, snap)');
-  for (const forbidden of ["pendingTotp", "authKey", "wrapKey"]) {
+  for (const forbidden of ["pendingTotp", "authKey", "authSignSeed", "wrapKey"]) {
     assert.ok(!snap.includes(forbidden), `the session snapshot must never carry ${forbidden}`);
   }
 });
@@ -301,7 +301,7 @@ test("an unlock never installs over a live session: both roads refuse at their l
 test("§4.4 — the card chain is checked before anything password-derived leaves, at sign-in and at a quick redeem", () => {
   const unlockFn = spanOf(bg, "async function unlock(email: string, password: string)", "\n}\n");
   assert.ok(unlockFn.indexOf("await ensureCardFresh();") > -1 && unlockFn.indexOf("await ensureCardFresh();") < unlockFn.indexOf("dialer.prelogin(email)"), "the card before prelogin");
-  assert.ok(unlockFn.includes("dialer.login(email, toB64(ak), deviceObject(device.rec), undefined, replaces)"), "the device object rides the login, with the session it replaces");
+  assert.ok(unlockFn.includes("dialer.signedLogin(email, pre.nonce, authSignKeypair(seed).secretKey, deviceObject(device.rec), undefined, replaces)"), "the device object rides the login, with the session it replaces");
   const redeem = spanOf(bg, "async function finishRedeem(", "\n}\n");
   assert.ok(redeem.indexOf("await ensureCardFresh();") < redeem.indexOf("api.forceRefresh()"), "the card before the refresh token is spent");
   const fresh = spanOf(bg, "async function readCardAgainstPin(): Promise<void> {", "\n}\n");

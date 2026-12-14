@@ -64,7 +64,7 @@ class BoundedOpWiringTest {
         assertTrue(signIn.contains("timeoutMs = null)"), "no whole-op bound: it would fire after bind()")
         val coreSignIn = coreSpan(entry, "suspend fun signIn(", "\n    }\n")
         assertTrue(coreSignIn.contains("runBounded(BoundedOps.FLAT_MS) { a.prelogin(email) }"))
-        assertTrue(coreSignIn.contains("runBounded(BoundedOps.FLAT_MS) { a.login(LoginRequest("))
+        assertTrue(coreSignIn.contains("runBounded(BoundedOps.FLAT_MS) { a.signedLogin(LoginRequest("))
         assertEntryLandsAfterTheFirstSync(coreSignIn, "return SignInResult.EndedBeforeLanding", "return SignInResult.SignedIn(")
         assertLandsOnTheEntrysVerdict(signIn, "SignInResult.EndedBeforeLanding -> ", "if (proof != null) startRecoveryCapture(proof) else toVault()")
 
@@ -75,7 +75,7 @@ class BoundedOpWiringTest {
         val keys = held.indexOf("runBounded(BoundedOps.FLAT_MS) { api.accountKeys() }")
         assertTrue(keys > -1, "a stall reads as offline")
         assertTrue(held.indexOf("} catch (e: IOException) {", keys) > keys && held.contains(".loadAccountKeys(stored.userId)"), "and opens on the cached keys")
-        assertLandsOnTheLaddersVerdict(unlock, "startRecoveryCapture(authKey)")
+        assertLandsOnTheLaddersVerdict(unlock, "startRecoveryCapture(sign)")
 
         val quick = span("fun unlockWithBiometric(activity: FragmentActivity) = op(", "\n    }\n")
         assertLandsOnTheLaddersVerdict(quick, "toVault()\n                showFirstSync")
@@ -171,18 +171,16 @@ class BoundedOpWiringTest {
             "runBounded(BoundedOps.rescueCopyMs(bytes, count))",
             // Small JSON under busy.
             "runBounded(BoundedOps.FLAT_MS) { block() }",
-            // The pre-session legs that hold busy too: the manual switch probe (below) and both recovery steps.
-            "runBounded(BoundedOps.RECOVERY_CALL_MS) { a.recoverySelfVerify(email.trim(), authKey) }",
-            "boundedPolicy(a).let { requireCurrentPolicy(it, applyPolicy(it, policyTag)) }",
-            "runBounded(BoundedOps.RECOVERY_CALL_MS) { a.recoverySelfCommit(commit) }",
         )) {
             assertTrue(vm.contains(pin), "must stay bounded: $pin")
         }
+        // The old kit road's two steps are closed and send nothing, so they hold no call to bound.
+        assertTrue(!vm.contains("a.recoverySelfVerify(") && !vm.contains("a.recoverySelfCommit("), "the old kit road sends nothing")
         // The §F.9 capture's commit and confirm hold busy too; they moved to core with the capture (step 7).
         val capture = File("../core/src/commonMain/kotlin/io/silencelen/andvari/core/client/session/RecoveryCapture.kt").readText()
-        assertTrue(capture.contains("runBounded(BoundedOps.RECOVERY_CALL_MS) { live.api.recoverySelfSetup(setup.request) }"), "must stay bounded: the capture's commit")
+        assertTrue(capture.contains("runBounded(BoundedOps.RECOVERY_CALL_MS) { live.api.recoverySelfSetup(setup.request, signSecret, live.account.userId) }"), "must stay bounded: the capture's commit")
         assertTrue(capture.contains("runBounded(BoundedOps.RECOVERY_CALL_MS) { live.api.recoverySelfConfirm(pieceId) }"), "must stay bounded: the capture's confirm")
-        assertTrue(vm.contains("when (val r = capture.setup(live, authKey))") && vm.contains("when (capture.confirm(live, pieceId))"), "the app's capture is core's")
+        assertTrue(vm.contains("when (val r = capture.setup(live, sign))") && vm.contains("when (capture.confirm(live, pieceId))"), "the app's capture is core's")
         // The manual switch's probe holds busy too; it moved to core with the switch (step 5).
         assertTrue(vm.contains("when (val r = serverSwitch.connect(target))"), "the app's Connect is core's")
         val switch = File("../core/src/commonMain/kotlin/io/silencelen/andvari/core/client/session/ServerSwitch.kt").readText()

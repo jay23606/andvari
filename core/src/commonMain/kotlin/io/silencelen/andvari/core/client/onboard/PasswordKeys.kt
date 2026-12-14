@@ -5,22 +5,43 @@ import io.silencelen.andvari.core.client.KdfUpgrade
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.KdfParams
+import io.silencelen.andvari.core.crypto.KeyPairBytes
 import io.silencelen.andvari.core.crypto.Keys
 
 /**
  * The master password's two keys (spec 01 §§1–2), derived from a [CharArray] without ever making a `String`
- * of it: the UTF-8 bytes are written by hand and wiped once Argon2id has read them. [authKey] is what goes to
- * the server; [wrapKey] wraps the UVK and never leaves the device. Both are owned by this object: [wipe] them.
+ * of it: the UTF-8 bytes are written by hand and wiped once Argon2id has read them. The legacy auth key is derived
+ * here but leaves the device only by [authKeyB64] (the upgrade command); [authSignSecret] signs the sign-in proofs and
+ * [wrapKey] wraps the UVK, and neither leaves the device. All are owned by this object: [wipe] them.
  */
-class PasswordKeys private constructor(val salt: ByteArray, val params: KdfParams, private val auth: ByteArray, private val wrap: ByteArray) {
-    /** The `authKey` (or `currentAuthKey`) as the wire carries it. */
+class PasswordKeys private constructor(
+    val salt: ByteArray,
+    val params: KdfParams,
+    private val auth: ByteArray,
+    private val wrap: ByteArray,
+    private val sign: KeyPairBytes,
+) {
+    /**
+     * The legacy `authKey` (spec 01 §2). No app sends it: only the operator's upgrade command (spec 03 §2.2, row 95)
+     * proves a legacy account by it, once.
+     */
     val authKeyB64: String get() = Bytes.toB64(auth)
+
+    /** The sign-in key's public half (spec 01 §2, `andvari/v2|auth-sign`), as the wire carries `authPub`. */
+    val authPubB64: String get() = Bytes.toB64(sign.publicKey)
+
+    /** The sign-in key's secret half (libsodium's 64-byte layout): it signs proofs and never leaves the device. */
+    val authSignSecret: ByteArray get() = sign.privateKey
+
+    /** The sign-in key pair, for the local self-check before a new key is stored. */
+    val authSign: KeyPairBytes get() = sign
 
     internal val wrapKey: ByteArray get() = wrap
 
     fun wipe() {
         auth.fill(0)
         wrap.fill(0)
+        sign.privateKey.fill(0)
     }
 
     companion object {
@@ -46,7 +67,7 @@ class PasswordKeys private constructor(val salt: ByteArray, val params: KdfParam
                     utf8.fill(0)
                 }
                 try {
-                    return PasswordKeys(salt.copyOf(), params, Keys.authKey(crypto, mk), Keys.wrapKey(crypto, mk))
+                    return PasswordKeys(salt.copyOf(), params, Keys.authKey(crypto, mk), Keys.wrapKey(crypto, mk), Keys.authSignKeypair(crypto, mk))
                 } finally {
                     mk.fill(0)
                 }

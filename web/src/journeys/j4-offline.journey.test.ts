@@ -154,9 +154,9 @@ describe.skipIf(skip !== null)("journey 4: the offline unlock", () => {
         get: (t, name) => {
           const f = (t as unknown as Record<string | symbol, unknown>)[name];
           if (name !== "changePassword" || typeof f !== "function") return typeof f === "function" ? f.bind(t) : f;
-          return async (req: Parameters<SettingsSession["wire"]["changePassword"]>[0]) => {
+          return async (req: Parameters<SettingsSession["wire"]["changePassword"]>[0], p: Parameters<SettingsSession["wire"]["changePassword"]>[1]) => {
             changesSent.push(req.newKdfSalt);
-            await (f as SettingsSession["wire"]["changePassword"]).call(t, req);
+            await (f as SettingsSession["wire"]["changePassword"]).call(t, req, p);
             throw new TypeError("fetch failed"); // the server made it; its answer never arrived
           };
         },

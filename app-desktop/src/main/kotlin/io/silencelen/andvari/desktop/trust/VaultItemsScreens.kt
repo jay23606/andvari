@@ -39,6 +39,7 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,6 +51,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -84,6 +86,8 @@ import java.io.File
 import io.silencelen.andvari.core.app.CardInput
 import io.silencelen.andvari.core.app.GeneratorSettings
 import io.silencelen.andvari.core.app.ItemDetail
+import io.silencelen.andvari.core.app.VaultChoiceOwner
+import io.silencelen.andvari.core.app.VaultChoiceView
 import io.silencelen.andvari.core.app.ItemSummary
 import io.silencelen.andvari.core.app.LoginInput
 import io.silencelen.andvari.core.app.NoteInput
@@ -753,13 +757,13 @@ private fun MoveOrCopy(c: VaultContent, state: ContentState, d: ItemDetail, onMo
     val targets = guardedRead(vault, emptyList()) { c.moveTargets(d.itemId) }
     Quieter(UiText.ph(Placeholder.BACK)) { c.cancelMove(d.itemId); open = false; answer = null }
     if (targets.isEmpty()) Say(Placeholder.MOVE_NO_TARGETS)
-    targets.forEach { t ->
-        Text(t.name, style = MaterialTheme.typography.bodyLarge)
-        if (!t.personal) Say(Placeholder.ITEM_SHARED_VAULT_SEES)
+    targets.forEach { choice ->
+        ChoiceLines(vaultChoiceLines(choice), nameStyle = MaterialTheme.typography.bodyLarge)
+        if (!choice.personal) Say(Placeholder.ITEM_SHARED_VAULT_SEES)
         Actions {
             Quieter(UiText.ph(Placeholder.COPY_TO_VAULT), enabled = !state.busy) {
                 scope.launch(vault) {
-                    val r = c.moveOrCopyItem(d.itemId, t.vaultId, move = false)
+                    val r = c.moveOrCopyItem(d.itemId, choice.vaultId, move = false)
                     answer = sentence(r)
                     if (r is ActionResult.Ok) open = false
                 }
@@ -767,7 +771,7 @@ private fun MoveOrCopy(c: VaultContent, state: ContentState, d: ItemDetail, onMo
             if (canMove) {
                 Quieter(UiText.ph(Placeholder.MOVE_TO_VAULT), enabled = !state.busy) {
                     scope.launch(vault) {
-                        val r = c.moveOrCopyItem(d.itemId, t.vaultId, move = true)
+                        val r = c.moveOrCopyItem(d.itemId, choice.vaultId, move = true)
                         answer = sentence(r)
                         if (r is ActionResult.Ok) onMoved()
                     }
@@ -1302,15 +1306,45 @@ private fun VaultChoice(choices: List<io.silencelen.andvari.core.app.VaultChoice
     var open by remember { mutableStateOf(false) }
     Say(UiText.ph(Placeholder.ITEM_VAULT), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     Box {
-        val chosen = choices.firstOrNull { it.vaultId == selected }?.name ?: ""
-        val (source, mark) = focusMark(UiText.ph(Placeholder.ITEM_VAULT).shown() + " " + chosen)
+        // The button holds the chosen vault's two lines too, so the owner reads before and after the choice; its words
+        // in the focus walk, and each menu entry's, are both lines, so the owner is heard as well as seen.
+        val chosen = choices.firstOrNull { it.vaultId == selected }?.let { choice -> vaultChoiceLines(choice) } ?: emptyList()
+        val (source, mark) = focusMark((listOf(UiText.ph(Placeholder.ITEM_VAULT).shown()) + chosen).joinToString(" "))
         OutlinedButton(onClick = { open = true }, modifier = mark, interactionSource = source) {
-            Text(chosen)
+            if (chosen.isNotEmpty()) ChoiceLines(chosen, Modifier.weight(1f, fill = false))
             Icon(Icons.Default.ArrowDropDown, null)
         }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
-            choices.forEach { v -> MarkedMenuItem(v.name, onClick = { open = false; onPick(v.vaultId) }) { Text(v.name) } }
+            choices.forEach { choice ->
+                val lines = vaultChoiceLines(choice)
+                MarkedMenuItem(lines.joinToString(" "), onClick = { open = false; onPick(choice.vaultId) }) { ChoiceLines(lines, Modifier.padding(vertical = 4.dp)) }
+            }
         }
+    }
+}
+
+/**
+ * What a vault choice's row draws, in order: the vault's name, then, on the line under it, who owns the vault ("Yours"
+ * alone on the person's own vaults, else "Owned by" and the owner core hands with the choice). The new item's vault
+ * choice (its button and its menu), the move and copy targets and the import's vault choice all draw these lines, so a
+ * vault another person named like one of the person's own still reads as theirs.
+ */
+internal fun vaultChoiceLines(c: VaultChoiceView): List<String> = listOfNotNull(c.name, vaultOwnerLine(c.owner))
+
+/** The owner's line under a vault's name: "Yours" alone on the person's own vaults, else "Owned by" and the owner. */
+internal fun vaultOwnerLine(owner: VaultChoiceOwner?): String? =
+    owner?.let { o -> if (o.yours) o.text else UiText.ph(Placeholder.VAULT_OWNED_BY, o.text).shown() }
+
+/**
+ * [lines] ([vaultChoiceLines]) as a vault choice's row draws them: the name in [nameStyle], then the owner's line small and
+ * quiet, as the Sharing rows draw their owner. Each line wraps and none is cut short: the owner is what tells two vaults
+ * apart.
+ */
+@Composable
+internal fun ChoiceLines(lines: List<String>, modifier: Modifier = Modifier, nameStyle: TextStyle = LocalTextStyle.current) {
+    Column(modifier) {
+        lines.firstOrNull()?.let { Text(it, style = nameStyle) }
+        lines.drop(1).forEach { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 

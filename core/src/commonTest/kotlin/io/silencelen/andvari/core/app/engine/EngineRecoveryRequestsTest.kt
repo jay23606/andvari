@@ -17,6 +17,7 @@ import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.session.BearerTransport
 import io.silencelen.andvari.core.crypto.Bytes
@@ -71,7 +72,13 @@ class EngineRecoveryRequestsTest {
 
         val client: WireClient = object : WireClient {
             override val origin: String = instance.origin
-            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+            override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+            private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                 fun ok(text: String): WireResult<T> = WireResult.Ok(decode(text), 200)
                 return when (route) {
                     WireRoute.SYNC -> ok(WireJson.json.encodeToString(SyncResponse.serializer(),
@@ -92,7 +99,7 @@ class EngineRecoveryRequestsTest {
                         ok("{}")
                     }
                     WireRoute.PUSH, WireRoute.VAULT_META -> WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
-                    else -> instance.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    else -> instance.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }
@@ -324,12 +331,18 @@ class EngineRecoveryRequestsTest {
      * pin.
      */
     @Test fun aSignInWhoseServerSwapsTheUserIdUnderTheSameAddressIsTheIdentityFault() = runBlocking<Unit> {
-        val server = Server(FakeInstance(crypto))
+        val server = Server(FakeInstance(crypto, takesAnySignIn = true))
         var swap = false
         val front = object : WireClient by server.client {
-            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+            override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+            private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                 val body = if (swap && (route == WireRoute.PRELOGIN || route == WireRoute.LOGIN)) bodyJson?.replace("alice@example.com", "bob@example.com") else bodyJson
-                return server.client.call(route, pathParams, query, body, authenticated, decode)
+                return server.client.passOn(route, pathParams, query, body, proof, authenticated, decode)
             }
         }
         val bob = appOver(server.instance.origin, server.client) { server.instance.now }

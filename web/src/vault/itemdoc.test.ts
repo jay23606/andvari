@@ -7,6 +7,7 @@ import type { KdfParams } from "../crypto/keys";
 import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { Account } from "./account";
+import { signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * Consumes spec/test-vectors/itemdoc.json — the SAME file the Kotlin twin
@@ -108,7 +109,7 @@ const KDF: KdfParams = { v: 1, alg: "argon2id13", ops: 1, memBytes: 8192 };
 
 async function enroll(): Promise<Account> {
   const recovery = boxKeypairFromSeed(randomBytes(32));
-  const { account } = await Account.enroll({
+  const { account } = await signedEnroll({
     inviteToken: "itemdoc-test",
     email: "itemdoc@example.com",
     displayName: "itemdoc",

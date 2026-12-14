@@ -138,7 +138,7 @@ class DevicePagesTest {
         val reauth = Reauth(object : ReauthSession {
             override val origin = this@DevicePagesTest.origin
             override val emailNorm = "op@example.com"
-            override suspend fun deriveCurrentAuthKey(password: CharArray): String? = null
+            override suspend fun proveCurrentAuthKey(password: CharArray): ReauthKey = ReauthKey.Unreachable
         }) { listOf(GatePin(origin, PinRoot.TRUST_GATE)) }
         val routes = WireOperatorRoutes(me, "operator", server, trust, reauth)
         val r = routes.accountDevices(bob)

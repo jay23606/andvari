@@ -30,11 +30,14 @@ sealed class CardWrite {
 class CardOps(private val host: Host, private val held: HeldSession) {
     private val origin get() = held.origin
 
-    private suspend fun currentKey(password: CharArray): Pair<String?, String> =
-        when (val k = host.reauth(held).currentAuthKey(password)) {
-            is ReauthKey.Key -> k.currentAuthKey to ""
-            ReauthKey.WrongPassword -> null to WRONG_PASSWORD
-            else -> null to REAUTH_REFUSED
+    /** [use] with the re-authentication's key, whose sign-in key signs each upload's proof; wiped when [use] ends. */
+    private suspend fun withKey(password: CharArray, use: suspend (ReauthKey.Key) -> CardWrite): CardWrite =
+        host.reauth(held).proven(password) { k ->
+            when (k) {
+                is ReauthKey.Key -> use(k)
+                ReauthKey.WrongPassword -> CardWrite.Refused(WRONG_PASSWORD)
+                else -> CardWrite.Refused(REAUTH_REFUSED)
+            }
         }
 
     companion object {
@@ -43,9 +46,10 @@ class CardOps(private val host: Host, private val held: HeldSession) {
     }
 
     /** Sign and store the next card. [name], [newOrigin] and [recoveryFp] (`"none"` for none) default to the pinned card's. */
-    suspend fun sign(password: CharArray, name: String? = null, newOrigin: String? = null, recoveryFp: String? = null): CardWrite {
-        val (key, why) = currentKey(password)
-        if (key == null) return CardWrite.Refused(why)
+    suspend fun sign(password: CharArray, name: String? = null, newOrigin: String? = null, recoveryFp: String? = null): CardWrite =
+        withKey(password) { key -> signWith(key, name, newOrigin, recoveryFp) }
+
+    private suspend fun signWith(key: ReauthKey.Key, name: String?, newOrigin: String?, recoveryFp: String?): CardWrite {
         val status = host.trust.refresh(origin)
         val pin = (status as? CardStatus.Ok)?.pin ?: return CardWrite.Refused("pin_not_ok: $status")
         if (pin.operator != held.userId) return CardWrite.Refused("not_operator")
@@ -60,8 +64,8 @@ class CardOps(private val host: Host, private val held: HeldSession) {
         } catch (e: IllegalArgumentException) {
             return CardWrite.Refused("bad_card_fields")
         }
-        val body = WireJson.json.encodeToString(InstanceCardPut.serializer(), InstanceCardPut(Bytes.toB64(frame), key))
-        return when (val r = host.client(origin).call(WireRoute.INSTANCE_CARD_PUT, bodyJson = body, decode = { WireJson.json.decodeFromString(InstanceCardPutResponse.serializer(), it) })) {
+        val body = WireJson.json.encodeToString(InstanceCardPut.serializer(), InstanceCardPut(Bytes.toB64(frame)))
+        return when (val r = key.proved(host.client(origin), host.crypto, WireRoute.INSTANCE_CARD_PUT, body, decode = { WireJson.json.decodeFromString(InstanceCardPutResponse.serializer(), it) })) {
             is WireResult.Ok -> {
                 if (r.value.hash != SignedFrame.hash(host.crypto, frame)) return CardWrite.Refused("bad_response")
                 host.trust.refresh(origin)
@@ -73,11 +77,9 @@ class CardOps(private val host: Host, private val held: HeldSession) {
     }
 
     /** Store a 0x08 rotation statement, unchecked here (the server and every reader check it). */
-    suspend fun storeRotation(statementB64: String, password: CharArray): CardWrite {
-        val (key, why) = currentKey(password)
-        if (key == null) return CardWrite.Refused(why)
-        val body = WireJson.json.encodeToString(InstanceRotationPut.serializer(), InstanceRotationPut(statementB64.trim(), key))
-        return when (val r = host.client(origin).call(WireRoute.INSTANCE_ROTATION_PUT, bodyJson = body, decode = { })) {
+    suspend fun storeRotation(statementB64: String, password: CharArray): CardWrite = withKey(password) { key ->
+        val body = WireJson.json.encodeToString(InstanceRotationPut.serializer(), InstanceRotationPut(statementB64.trim()))
+        when (val r = key.proved(host.client(origin), host.crypto, WireRoute.INSTANCE_ROTATION_PUT, body, decode = { })) {
             is WireResult.Ok -> CardWrite.Stored(-1, "")
             is WireResult.Refused -> CardWrite.Refused(r.code)
             is WireResult.NoAnswer -> CardWrite.Refused("unreachable")

@@ -18,7 +18,6 @@ import type {
   RecoverySelfConfirmRequest,
   RecoverySelfSetupRequest,
   RecoverySelfSetupResponse,
-  RecoveryVerifyRequest,
   RecoveryVerifyResponse,
   RegisterRequest,
   SessionResponse,
@@ -40,6 +39,7 @@ import type {
   VaultRestoreRequest,
   WsTicketResponse,
 } from "./types";
+import { PROOF_HEADER } from "../crypto/authproof";
 import { assertServerKdfParams } from "../crypto/keys";
 import { decodeErrorExtras, type ErrorExtras } from "./wire";
 import { SAFE_ID } from "../vault/itemdoc-shape";
@@ -61,6 +61,12 @@ const CLIENT_HEADER = `web/${CLIENT_VERSION}`;
 export function pathSeg(id: string): string {
   if (!SAFE_ID.test(id)) throw new ApiError(0, "bad_path_segment", "not an id path segment");
   return encodeURIComponent(id);
+}
+
+/** The refusal of an old road whose body would carry a key of the old sign-in form: made before anything is sent. */
+export const OLD_SIGN_IN_KEY = "old_sign_in_key";
+function oldSignInKeyRefused(): ApiError {
+  return new ApiError(0, OLD_SIGN_IN_KEY, OLD_SIGN_IN_KEY);
 }
 
 export class ApiError extends Error {
@@ -232,9 +238,9 @@ export function isJsonContentType(contentType: string | null | undefined): boole
 
 /**
  * Design §4.4 "No credential goes to an origin without a pin in force": true for a request that carries a bearer
- * token, or goes to a route whose body is a credential: every `/auth/` route (prelogin, login with its `authKey` and
- * TOTP code, register's `authKey`, refresh's token, logout) and the kit recovery's `/recovery/self/` routes (the
- * `recoveryAuthKey`). The other routes without a session (the card chain, the client policy, the recovery public key,
+ * token, or goes to a route that carries a credential: every `/auth/` route (prelogin, login with its signed proof and
+ * TOTP code, register, refresh's token, logout) and the kit recovery's `/recovery/self/` routes (a proof signed by
+ * the kit's key). The other routes without a session (the card chain, the client policy, the recovery public key,
  * the sign-up email and its code, static files) carry none.
  */
 export function carriesCredential(url: string, init: RequestInit): boolean {
@@ -297,6 +303,12 @@ const EVENT_SOCKET: SentRoute = { route: "GET /events", behind: null };
 function refuseOverStoppedCopy(client: ApiClient, sent: SentRoute, wasSent: boolean): void {
   const why = client.stoppedCopyGate?.(sent) ?? null;
   if (why !== null) throw new StoppedCopyRefusalError(why, wasSent);
+}
+
+/** A request body serialised once, and the proof header signed over exactly those bytes (crypto/authproof.ts). */
+export interface ProvedBody {
+  readonly text: string;
+  readonly proof: string;
 }
 
 /** A served answer as the v2 routes read it (api/wireclient.ts): the status and the body text, unparsed. */
@@ -1115,13 +1127,19 @@ export class ApiClient {
     return watched(resp, watch);
   }
 
-  private raw(method: string, path: string, body?: unknown, auth = true, attempt = 0, signal?: AbortSignal, size: AnswerSize = "small"): Promise<Response> {
-    return this.limited(signal, size, (s) => this.rawSend(method, path, body, auth, attempt, s));
+  private raw(method: string, path: string, body?: unknown, auth = true, attempt = 0, signal?: AbortSignal, size: AnswerSize = "small", proved: ProvedBody | null = null): Promise<Response> {
+    return this.limited(signal, size, (s) => this.rawSend(method, path, body, auth, attempt, s, proved));
   }
 
-  private async rawSend(method: string, path: string, body: unknown, auth: boolean, attempt: number, signal: AbortSignal | undefined): Promise<Response> {
+  /**
+   * [proved]: a body serialised once with its proof (spec 03 §2.1). Its text is sent as it is, never serialised again, and
+   * a re-send after a refreshed token carries the same text and the same proof header (the server spends a nonce only on
+   * a request whose bearer it took).
+   */
+  private async rawSend(method: string, path: string, body: unknown, auth: boolean, attempt: number, signal: AbortSignal | undefined, proved: ProvedBody | null = null): Promise<Response> {
     const headers: Record<string, string> = { "X-Andvari-Client": CLIENT_HEADER };
-    if (body !== undefined) headers["Content-Type"] = "application/json";
+    if (body !== undefined || proved !== null) headers["Content-Type"] = "application/json";
+    if (proved !== null) headers[PROOF_HEADER] = proved.proof;
     const used = auth && this.tokens ? this.tokens.accessToken : null;
     if (used) headers["Authorization"] = `Bearer ${used}`;
     // The account this request was made for. A 401 is retried, or the pair refreshed for it, only while
@@ -1131,7 +1149,7 @@ export class ApiClient {
     const resp = await this.send(this.baseUrl + path, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: proved !== null ? proved.text : body === undefined ? undefined : JSON.stringify(body),
       // Optional deadline (account deletion): one signal for the request and its re-send, so the whole call is bounded.
       ...(signal ? { signal } : {}),
     });
@@ -1140,12 +1158,12 @@ export class ApiClient {
       // A refresh that completed while this request was in flight (another caller's
       // single-flight refresh, or a pair adopted from another tab) already replaced
       // the tokens — retry with the fresh access token instead of rotating again.
-      if (this.tokens.accessToken !== used) return this.rawSend(method, path, body, auth, attempt + 1, signal);
+      if (this.tokens.accessToken !== used) return this.rawSend(method, path, body, auth, attempt + 1, signal, proved);
       // The refresh awaits: a sign-out and a sign-in as another account can happen meanwhile, and the re-send would then
       // carry that account's token. It goes out only while the tab is still bound to the account it was made for.
       // The window paused here runs again when the answer in hand is handed on without a re-send ([watched]).
       if (signal) this.watches.get(signal)?.waiting();
-      if ((await this.afterRefresh(resp, route)) === "resend" && this.boundUserId === bound) return this.rawSend(method, path, body, auth, attempt + 1, signal);
+      if ((await this.afterRefresh(resp, route)) === "resend" && this.boundUserId === bound) return this.rawSend(method, path, body, auth, attempt + 1, signal, proved);
     }
     return resp;
   }
@@ -1538,8 +1556,9 @@ export class ApiClient {
    * other call, a refusal thrown as an [ApiError] with its extras, and a success handed back as text for the
    * caller's own strict decoder. `auth = false` for the routes that run without a session.
    */
-  async sendRequest(method: string, path: string, body?: unknown, opts: { auth?: boolean; signal?: AbortSignal; size?: AnswerSize } = {}): Promise<RawAnswer> {
-    const resp = await this.raw(method, path, body, opts.auth ?? true, 0, opts.signal, opts.size ?? "small");
+  async sendRequest(method: string, path: string, body?: unknown, opts: { auth?: boolean; signal?: AbortSignal; size?: AnswerSize; proved?: ProvedBody } = {}): Promise<RawAnswer> {
+    const proved = opts.proved ?? null;
+    const resp = await this.raw(method, path, proved === null ? body : undefined, opts.auth ?? true, 0, opts.signal, opts.size ?? "small", proved);
     if (!resp.ok) await this.throwApiError(resp);
     return { status: resp.status, text: await readAnswerText(resp), contentType: resp.headers?.get("Content-Type") ?? null };
   }
@@ -1588,27 +1607,15 @@ export class ApiClient {
    * additive and safely dropped); once the server upserts devices on it, clients already
    * in the field start deduplicating with no further change here.
    */
+  // Old road: its body carries a key of the old sign-in form, so it is refused before anything is sent and no token
+  // is held. The live sign-in is the signed login of WireApi (api/wireclient.ts).
   async login(
-    email: string,
-    authKey: string,
-    deviceName: string,
-    opts: { totp?: string; installId?: string } = {},
+    _email: string,
+    _key: string,
+    _deviceName: string,
+    _opts: { totp?: string; installId?: string } = {},
   ): Promise<SessionResponse> {
-    const s = await this.json<SessionResponse>(
-      "POST",
-      "/api/v1/auth/login",
-      {
-        email,
-        authKey,
-        device: { platform: "web", name: deviceName, installId: opts.installId },
-        ...(opts.totp ? { totp: opts.totp } : {}),
-      },
-      false,
-    );
-    const session = this.session("login", s);
-    // A14 review W3: held in memory only; the caller's saveSession writes it, with this account's metadata.
-    this.useSessionTokens({ accessToken: s.accessToken, refreshToken: s.refreshToken });
-    return session;
+    throw oldSignInKeyRefused();
   }
 
   /**
@@ -1788,32 +1795,27 @@ export class ApiClient {
    *  password). On success the server mints a single-use, short-TTL, userId-bound recoveryTicket and
    *  returns the material the client needs to open the UVK + run the identity-pubkey hard-fail. A bad
    *  phrase / unknown email / no-recovery-row all return a uniform 401 (`ApiError`, anti-enumeration). */
-  recoverySelfVerify(email: string, recoveryAuthKey: string) {
-    // quality-deadcode--3: the body literal carries its wire type instead of being an untyped
-    // object beside an exported-but-uncalled RecoveryVerifyRequest (the "half-alive" state).
-    const body: RecoveryVerifyRequest = { email, recoveryAuthKey };
-    return this.json<RecoveryVerifyResponse>("POST", "/api/v1/recovery/self/verify", body, false);
+  // Old road: its body carries a key of the old sign-in form, so it is refused before anything is sent.
+  // The live kit road is WireApi.recoverySelfVerify (api/wireclient.ts), signed by the kit's key.
+  async recoverySelfVerify(_email: string, _kitKey: string): Promise<RecoveryVerifyResponse> {
+    throw oldSignInKeyRefused();
   }
 
-  /** Phase 2 (§F.3): commit the reset. Unauthenticated — the `recoveryTicket` from phase 1 is the
-   *  credential. Overwrites verifier/wrappedUvk/kdf and revokes all sessions, so the user signs in
-   *  fresh with the new password afterward. Answers plain text. */
-  recoverySelfCommit(req: RecoveryCommitRequest) {
-    return this.text("POST", "/api/v1/recovery/self/commit", req, false);
+  /** Phase 2 (§F.3): commit the reset. Old road: its body carries a new key of the old sign-in form, so it is
+   *  refused before anything is sent; the live road is WireApi.recoverySelfCommit, signed by the kit's key. */
+  async recoverySelfCommit(_req: RecoveryCommitRequest): Promise<string> {
+    throw oldSignInKeyRefused();
   }
 
   /** Migration/rotation (§F.3): add or rotate THIS account's recovery piece over the in-memory UVK.
-   *  Authenticated; the server re-verifies `currentAuthKey` (fresh master-password reauth) before
+   *  Authenticated; the server checks a fresh proof signed by the sign-in key (spec 03, section 2.1) before
    *  storing the block. Answers `{ pieceId }` (design 2026-07-13 piece-binding) — the opaque id the
    *  capture gate presents at confirm. A pre-binding server answered plain "ok": a non-JSON 2xx body
    *  yields `{ pieceId: null }` (legacy, unbound confirm) — never a throw on body shape alone. */
-  async recoverySelfSetup(req: RecoverySelfSetupRequest): Promise<RecoverySelfSetupResponse> {
-    const body = await this.text("PUT", "/api/v1/recovery/self-setup", req);
-    try {
-      return { pieceId: (JSON.parse(body) as RecoverySelfSetupResponse)?.pieceId ?? null };
-    } catch {
-      return { pieceId: null }; // pre-binding server rollback: plain "ok"
-    }
+  // Old road: its body carries keys of the old sign-in form, so it is refused before anything is sent. The live
+  // road is WireApi.recoverySelfSetup over a proof (vault/kitflow.ts rotateKit).
+  async recoverySelfSetup(_req: RecoverySelfSetupRequest): Promise<RecoverySelfSetupResponse> {
+    throw oldSignInKeyRefused();
   }
 
   /** design §F.9: flip this account's durable `recoveryConfirmed` flag after the revealed phrase was
@@ -1846,8 +1848,10 @@ export class ApiClient {
   // Turning two-step sign-in off carries the password proof beside the code (spec 03 §0.1 row 16): it goes through the
   // Settings flows (vault/settingsflow.ts turnOffTwoStep), which prove the password on this device first.
 
-  changePassword(req: PasswordChangeRequest) {
-    return this.text("PUT", "/api/v1/account/password", req);
+  // Old road: its body carries keys of the old sign-in form, so it is refused before anything is sent. The live
+  // road is WireApi.changePassword over a proof (vault/settingsflow.ts changePassword).
+  async changePassword(_req: PasswordChangeRequest): Promise<string> {
+    throw oldSignInKeyRefused();
   }
 
   // ---- account deletion (spec 03 §13) — refused on the public break-glass origin ----

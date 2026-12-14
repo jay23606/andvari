@@ -33,21 +33,65 @@ object MemberRecovery {
     fun wrapKey(crypto: CryptoProvider, recoverySecret: ByteArray): ByteArray =
         Hkdf.sha256(crypto, recoverySecret, ByteArray(0), INFO_WRAP, KEY_BYTES)
 
-    /** HKDF-SHA-256(recoverySecret, "andvari/v1/recovery-auth", 32) — the server-verified proof.
-     *  The server stores `crypto_pwhash_str(recoveryAuthKey)`; severed from [wrapKey], it opens nothing. */
+    /** HKDF-SHA-256(recoverySecret, "andvari/v1/recovery-auth", 32): the kit's OLD key, which an old-form kit row
+     *  proved by itself. A fresh array each call, the caller's to wipe; it is never held as text. No client sends it:
+     *  the kit proves itself by its sign key ([signKeypair]). Severed from [wrapKey], it opens nothing. */
     fun authKey(crypto: CryptoProvider, recoverySecret: ByteArray): ByteArray =
         Hkdf.sha256(crypto, recoverySecret, ByteArray(0), INFO_AUTH, KEY_BYTES)
 
+    /** The kit's sign seed (spec 01 §2.1): HKDF-SHA-256(recoverySecret, "andvari/v2|recovery-sign", 32). Zero it after use. */
+    fun signSeed(crypto: CryptoProvider, recoverySecret: ByteArray): ByteArray =
+        Hkdf.sha256(crypto, recoverySecret, ByteArray(0), INFO_SIGN, KEY_BYTES)
+
     /**
-     * The generated piece: the raw [recoverySecret] to display ONCE, plus the two wire fields
-     * ([recoveryWrappedUvk] + [recoveryAuthKey], both base64url) that go into the register /
-     * self-setup request. Mirrors org escrow's split of "secret stays with the holder, ciphertext +
-     * one-way verifier go to the server."
+     * The kit's sign key (spec 01 §2.1): the Ed25519 keypair of [signSeed]. The server keeps only its public key; the
+     * kit's proofs (`recovery-verify`, `recovery-commit`) are signed with it. The seed is zeroed here, the secret is the
+     * caller's to zero once the proof is signed.
+     */
+    fun signKeypair(crypto: CryptoProvider, recoverySecret: ByteArray): KeyPairBytes {
+        val seed = signSeed(crypto, recoverySecret)
+        try {
+            return crypto.signKeypairFromSeed(seed)
+        } finally {
+            seed.fill(0)
+        }
+    }
+
+    /** The kit's public sign key as the wire carries `recoverySignPub`; the secret half is zeroed here. */
+    fun signPubB64(crypto: CryptoProvider, recoverySecret: ByteArray): String {
+        val kp = signKeypair(crypto, recoverySecret)
+        try {
+            return Bytes.toB64(kp.publicKey)
+        } finally {
+            kp.privateKey.fill(0)
+        }
+    }
+
+    /**
+     * [signPubB64] after the self-check of spec 01 §2 ([AuthProof.selfCheck]): null when the kit's sign key does not
+     * verify its own signature, so a request that would store it is stopped before anything is sent. The secret half
+     * is zeroed here.
+     */
+    fun checkedSignPubB64(crypto: CryptoProvider, recoverySecret: ByteArray): String? {
+        val kp = signKeypair(crypto, recoverySecret)
+        try {
+            return if (AuthProof.selfCheck(crypto, kp)) Bytes.toB64(kp.publicKey) else null
+        } finally {
+            kp.privateKey.fill(0)
+        }
+    }
+
+    private val INFO_SIGN = "andvari/v2|recovery-sign".encodeToByteArray()
+
+    /**
+     * The generated piece: the raw [recoverySecret] to display ONCE, plus the wrapped key
+     * ([recoveryWrappedUvk], base64url) that goes into the register / self-setup request beside the kit's
+     * public sign key ([signPubB64]). The kit's old key is not part of a piece: it is derived only as bytes
+     * ([authKey]) that the caller wipes.
      */
     class Piece(
         val recoverySecret: ByteArray,
         val recoveryWrappedUvk: String,
-        val recoveryAuthKey: String,
     )
 
     /**
@@ -57,13 +101,8 @@ object MemberRecovery {
     fun generate(crypto: CryptoProvider, userId: String, uvk: ByteArray): Piece {
         val recoverySecret = crypto.randomBytes(SECRET_BYTES)
         val recoveryWrappedUvk = Envelope.sealB64(crypto, wrapKey(crypto, recoverySecret), uvk, Ad.recovery(userId))
-        val recoveryAuthKey = Bytes.toB64(authKey(crypto, recoverySecret))
-        return Piece(recoverySecret, recoveryWrappedUvk, recoveryAuthKey)
+        return Piece(recoverySecret, recoveryWrappedUvk)
     }
-
-    /** Recompute the base64url `recoveryAuthKey` the server verifies for a given secret (recovery path). */
-    fun deriveAuthKey(crypto: CryptoProvider, recoverySecret: ByteArray): String =
-        Bytes.toB64(authKey(crypto, recoverySecret))
 
     /**
      * Open the UVK from a `recoveryWrappedUvk` (recovery path). A wrong secret or a wrong/tampered

@@ -81,7 +81,7 @@ function redeemServer(server: Srv, hold: (method: string, path: string, auth: st
     }
     return g;
   };
-  server.override = (method: string, path: string, body: unknown, headers: Record<string, string> | undefined) => {
+  server.override = (method: string, path: string, body: unknown, headers: Record<string, string> | undefined, ...sent: unknown[]) => {
     const name = hold(method, path, headers?.authorization);
     const held = name !== null && !gate(name).hit;
     if (method === "POST" && path === "/api/v1/auth/refresh") {
@@ -97,7 +97,7 @@ function redeemServer(server: Srv, hold: (method: string, path: string, auth: st
     return g.opened.then(() => {
       const o = server.override;
       server.override = null; // answered as usual (handle reads the override once, synchronously)
-      const r = server.handle(method, path, body, headers);
+      const r = server.handle(method, path, body, headers, ...sent); // the bytes sent and the origin reached, for a login's proof
       server.override = o;
       return r;
     });

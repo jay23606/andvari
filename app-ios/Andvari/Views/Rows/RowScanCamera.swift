@@ -66,14 +66,15 @@ enum CameraStandIn {
     }
 }
 
-/// The stand-in for the camera's picture: a plain dark field with a camera symbol, the size the picture takes. It is a
-/// UIKit view hidden from accessibility with the same two properties as the real scanner's root view
-/// (RowScanHost.loadView); the UI tests read that hiding on this view, not VisionKit's own views, which no simulator
-/// has. Round 91 found a SwiftUI symbol listed, labelled Screenshot, under SwiftUI's `.accessibilityHidden(true)`.
-/// The symbol keeps the identifier the capture test looks for, so that test still sees it if the hiding ever fails.
+/// The stand-in for the camera's picture: a plain dark field with a camera symbol, the size the picture takes. Its field
+/// is the same kind of view as the real scanner's root view, a `RowUnreadView`, whose whole subtree stays out of the
+/// accessibility tree; the UI tests read that on this view, not on VisionKit's own views, which no simulator has. Round 91
+/// found the symbol listed, labelled Screenshot, under SwiftUI's `.accessibilityHidden(true)`, and round 92 found it
+/// still listed under a plain UIView's two hiding flags. The symbol keeps the identifier the capture test looks for, so
+/// that test still sees it if the hiding ever fails.
 struct CameraStandInPicture: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
-        let field = UIView()
+        let field = RowUnreadView()
         field.backgroundColor = .black
         let symbol = UIImageView(image: UIImage(systemName: "camera.viewfinder"))
         symbol.accessibilityIdentifier = "camera.viewfinder"
@@ -85,8 +86,6 @@ struct CameraStandInPicture: UIViewRepresentable {
             symbol.centerXAnchor.constraint(equalTo: field.centerXAnchor),
             symbol.centerYAnchor.constraint(equalTo: field.centerYAnchor),
         ])
-        field.isAccessibilityElement = false
-        field.accessibilityElementsHidden = true
         return field
     }
 
@@ -386,10 +385,10 @@ final class RowScanHost: UIViewController, DataScannerViewControllerDelegate {
         let frame = RowScanFrame()
         frame.host = self
         // Nothing of the camera's picture is in the accessibility tree, whatever SwiftUI makes of a hidden flag above it
-        // (round 91: a picture under SwiftUI's `.accessibilityHidden(true)` was still listed). The sheet's one image
-        // element, laid over the picture while it is not covered, carries its spoken name.
-        frame.isAccessibilityElement = false
-        frame.accessibilityElementsHidden = true
+        // (round 91: a picture under SwiftUI's `.accessibilityHidden(true)` was still listed) and whatever VisionKit puts
+        // inside: the frame is a `RowUnreadView`, which reports no element and no child at all (round 92: a plain view's
+        // two hiding flags still let a child be listed). The sheet's one image element, laid over the picture while it is
+        // not covered, carries its spoken name.
         view = frame
     }
 
@@ -459,12 +458,45 @@ final class RowScanHost: UIViewController, DataScannerViewControllerDelegate {
 }
 
 /// The host's own view. UIKit tells every view when it enters or leaves a window; this one passes that on to its host,
-/// which it does not keep alive.
-final class RowScanFrame: UIView {
+/// which it does not keep alive. Nothing in it is ever read out (`RowUnreadView`).
+final class RowScanFrame: RowUnreadView {
     weak var host: RowScanHost?
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         host?.placed(inWindow: window != nil)
+    }
+}
+
+/// A view whose whole subtree stays out of the accessibility tree, as the camera's picture must: it is no element itself,
+/// hides its children, and, as an accessibility container, reports none at all, so neither a screen reader nor UI tests
+/// can reach a view inside it, whatever sets its flags (SwiftUI's bridge for a UIKit view reads the container's answers;
+/// round 92 found a child of a plain view with both hiding flags still listed). Setting either flag changes nothing.
+class RowUnreadView: UIView {
+    override var isAccessibilityElement: Bool {
+        get { false }
+        set {}
+    }
+
+    override var accessibilityElementsHidden: Bool {
+        get { true }
+        set {}
+    }
+
+    override var accessibilityElements: [Any]? {
+        get { [] }
+        set {}
+    }
+
+    override func accessibilityElementCount() -> Int {
+        0
+    }
+
+    override func accessibilityElement(at index: Int) -> Any? {
+        nil
+    }
+
+    override func index(ofAccessibilityElement element: Any) -> Int {
+        NSNotFound
     }
 }

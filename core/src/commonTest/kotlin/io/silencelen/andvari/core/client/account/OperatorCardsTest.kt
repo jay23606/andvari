@@ -5,8 +5,10 @@ import io.silencelen.andvari.core.client.link.OfferView
 import io.silencelen.andvari.core.client.link.RecipientStep
 import io.silencelen.andvari.core.client.link.RecipientToken
 import io.silencelen.andvari.core.client.net.NoAnswerKind
+import io.silencelen.andvari.core.client.net.ProvedCalls
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.EstablishedSession
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.onboard.KeptSetup
@@ -26,6 +28,7 @@ import io.silencelen.andvari.core.client.pin.CardTrust
 import io.silencelen.andvari.core.client.pin.PinRoot
 import io.silencelen.andvari.core.client.pin.PinStore
 import io.silencelen.andvari.core.client.pin.TrustCardChainVerifier
+import io.silencelen.andvari.core.crypto.AuthProof
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.KeyPairBytes
@@ -85,18 +88,32 @@ class CardServer(val crypto: CryptoProvider, val instance: FakeInstance) : WireC
     private fun identityPubOf(userId: String): String? =
         members[userId]?.first ?: instance.accounts.values.firstOrNull { it.userId == userId }?.identityPub
 
-    private fun reauthed(key: String) = instance.accounts.values.any { it.authKey == key }
+    /**
+     * Whether a card or rotation upload proves an account (spec 03 §2.1): a signed header for this route's purpose over
+     * the exact body, by a sign-in key the instance holds. No header, or a body that still names the old key, proves none.
+     */
+    private fun reauthed(route: WireRoute, pathParams: Map<String, String>, bodyJson: String, legacy: String?, proof: String?): Boolean {
+        if (proof == null || legacy != null) return false
+        val purpose = AuthProof.reauthPurpose(route.method, ProvedCalls.path(route, pathParams))
+        return instance.proofs.signer(proof, purpose, bodyJson, instance.accounts.values.map { it.userId to it.authPub }) != null
+    }
+
+    override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+        callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+    override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+        callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
 
     @Suppress("UNCHECKED_CAST")
-    override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+    private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
         calls += route
-        instance.override[route]?.let { return instance.call(route, pathParams, query, bodyJson, authenticated, decode) }
+        instance.override[route]?.let { return instance.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode) }
         return when (route) {
             WireRoute.INSTANCE_CARD_PUT -> {
                 val b = WireJson.json.decodeFromString(InstanceCardPut.serializer(), bodyJson!!)
                 val who = caller ?: instance.operatorUserId
                 if (who != instance.operatorUserId) return refuse(403, "not_operator")
-                if (!reauthed(b.currentAuthKey)) return refuse(403, "reauth_failed")
+                if (!reauthed(route, pathParams, bodyJson, b.currentAuthKey, proof)) return refuse(403, "reauth_failed")
                 beforeCardPut?.let { beforeCardPut = null; it() }
                 val frame = Bytes.fromB64(b.card)
                 val card = (InstanceCard.parse(crypto, frame) as? Checked.Ok)?.value?.fields ?: return refuse(400, "bad_card")
@@ -125,7 +142,7 @@ class CardServer(val crypto: CryptoProvider, val instance: FakeInstance) : WireC
                 duringRotationPut?.also { duringRotationPut = null }?.invoke()
                 val b = WireJson.json.decodeFromString(InstanceRotationPut.serializer(), bodyJson!!)
                 if ((caller ?: instance.operatorUserId) != instance.operatorUserId) return refuse(403, "not_operator")
-                if (!reauthed(b.currentAuthKey)) return refuse(403, "reauth_failed")
+                if (!reauthed(route, pathParams, bodyJson, b.currentAuthKey, proof)) return refuse(403, "reauth_failed")
                 val frame = Bytes.fromB64(b.statement)
                 if (instance.rotations.any { it.contentEquals(frame) }) return WireResult.Ok(decode("{}"), 200)
                 // fromFp may be the newest card's recoveryFp or the newest stored rotation's toFp (§17.3).
@@ -137,7 +154,7 @@ class CardServer(val crypto: CryptoProvider, val instance: FakeInstance) : WireC
                 rotationHead = ok.fields.toFp
                 WireResult.Ok(decode("{}"), 200)
             }
-            else -> instance.call(route, pathParams, query, bodyJson, authenticated, decode)
+            else -> instance.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
     }
 }
@@ -177,12 +194,8 @@ class OperatorCardsTest {
         val reauth = Reauth(object : ReauthSession {
             override val origin = instance.origin
             override val emailNorm = "op@example.org"
-            override suspend fun deriveCurrentAuthKey(password: CharArray): String? {
-                val p = (server.call(WireRoute.PRELOGIN, bodyJson = WireJson.json.encodeToString(PreloginRequest.serializer(), PreloginRequest(emailNorm)),
-                    decode = { WireJson.json.decodeFromString(PreloginResponse.serializer(), it) }) as WireResult.Ok).value
-                val k = PasswordKeys.derive(crypto, password.copyOf(), Bytes.fromB64(p.kdfSalt), p.kdfParams, served = true) ?: return null
-                return k.authKeyB64.also { k.wipe() }
-            }
+            override suspend fun proveCurrentAuthKey(password: CharArray) =
+                TestReauthKeys.served(server, crypto, emailNorm, { instance.account(emailNorm).userId }, password)
         }) { trust.gatePins() }
         return Env(instance, server, state, trust, session, WireOperatorCards(session, server, crypto, trust, reauth, { instance.now }))
     }
@@ -243,7 +256,6 @@ class OperatorCardsTest {
         val local = Reauth(object : ReauthSession {
             override val origin = e.instance.origin
             override val emailNorm = "op@example.org"
-            override suspend fun deriveCurrentAuthKey(password: CharArray): String? = error("proven on this device")
             override suspend fun proveCurrentAuthKey(password: CharArray) = ReauthKey.WrongPassword
         }) { e.trust.gatePins() }
         val cards = WireOperatorCards(e.session, e.server, crypto, e.trust, local, { e.instance.now })
@@ -264,7 +276,7 @@ class OperatorCardsTest {
         val noSession = Reauth(object : ReauthSession {
             override val origin = e.instance.origin
             override val emailNorm = "op@example.org"
-            override suspend fun deriveCurrentAuthKey(password: CharArray): String? = error("must not derive")
+            override suspend fun proveCurrentAuthKey(password: CharArray): ReauthKey = error("must not derive")
         }) { listOf(io.silencelen.andvari.core.client.pin.GatePin(e.instance.origin, PinRoot.SETUP, "op@example.org", blocked = true)) }
         val cards = WireOperatorCards(e.session, e.server, crypto, e.trust, noSession, { e.instance.now })
         assertEquals(CardChangeResult.NoSession, cards.rename("Other", pw()))
@@ -446,12 +458,8 @@ class OperatorCardsTest {
             e.server, crypto, e.trust, Reauth(object : ReauthSession {
                 override val origin = e.instance.origin
                 override val emailNorm = "op@example.org"
-                override suspend fun deriveCurrentAuthKey(password: CharArray): String? {
-                    val p = (e.server.call(WireRoute.PRELOGIN, bodyJson = WireJson.json.encodeToString(PreloginRequest.serializer(), PreloginRequest(emailNorm)),
-                        decode = { WireJson.json.decodeFromString(PreloginResponse.serializer(), it) }) as WireResult.Ok).value
-                    val k = PasswordKeys.derive(crypto, password.copyOf(), Bytes.fromB64(p.kdfSalt), p.kdfParams, served = true) ?: return null
-                    return k.authKeyB64.also { k.wipe() }
-                }
+                override suspend fun proveCurrentAuthKey(password: CharArray) =
+                    TestReauthKeys.served(e.server, crypto, emailNorm, { e.instance.account(emailNorm).userId }, password)
             }) { e.trust.gatePins() }, { e.instance.now },
         )
         assertIs<CardChangeResult.Changed>(openedAsMember.rename("Taken by the card's word", pw()))

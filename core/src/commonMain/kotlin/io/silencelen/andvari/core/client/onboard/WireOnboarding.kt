@@ -30,13 +30,19 @@ import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.Fingerprint
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.KeyPairBytes
+import io.silencelen.andvari.core.client.net.ProvedCalls
+import io.silencelen.andvari.core.crypto.AuthProof
 import io.silencelen.andvari.core.crypto.MemberRecovery
+import io.silencelen.andvari.core.model.wire.SignInLoginRequest
+import io.silencelen.andvari.core.model.wire.UpgradeCommitRequest
+import io.silencelen.andvari.core.model.wire.UpgradeVerifyResponse
+import io.silencelen.andvari.core.trust.AuthKeyUpgrade
+import io.silencelen.andvari.core.model.wire.WireErrors
 import io.silencelen.andvari.core.model.wire.ClientPolicy
 import io.silencelen.andvari.core.model.wire.EscrowUpload
 import io.silencelen.andvari.core.model.wire.InstanceCardPut
 import io.silencelen.andvari.core.model.wire.InstanceCardPutResponse
 import io.silencelen.andvari.core.model.wire.InstanceResponse
-import io.silencelen.andvari.core.model.wire.LoginRequest
 import io.silencelen.andvari.core.model.wire.MemberRecoveryBlock
 import io.silencelen.andvari.core.model.wire.PersonalVaultUpload
 import io.silencelen.andvari.core.model.wire.PersonalWrap
@@ -392,6 +398,10 @@ class WireOnboarding(
             val genesis = AccountGenesis.sign(crypto, signing, GenesisFields(userId, identityB64, AccountGenesis.kemKeyOf(crypto, kem.publicKey), target.instanceId, personalVaultId, now))
             val p = MemberRecovery.generate(crypto, userId, uvk)
             piece = p
+            // Spec 01 §2: both new public keys are checked here (derive, sign a local message, verify) before they are sent,
+            // so an engine that derives a wrong key cannot store it and lock the new account out.
+            val kitPub = MemberRecovery.checkedSignPubB64(crypto, p.recoverySecret)
+            if (kitPub == null || !AuthProof.selfCheck(crypto, keys.authSign)) return Registration.Refused(WireErrors.BAD_AUTH_PUB)
             val recovery = if (operator != null) {
                 RecoveryChoice("operator", EscrowUpload(Bytes.toB64(Escrow.sealUvkV3(crypto, operator.recoveryPub, operator.fp, userId, emailNorm, identity.publicKey, signing, uvk, now)), operator.fp))
             } else {
@@ -400,7 +410,7 @@ class WireOnboarding(
             val device = devices.newDevice(origin, emailNorm, form.platform, form.deviceName)
             val body = RegisterRequest(
                 auth = wireAuth, email = form.email, displayName = form.displayName, userId = userId,
-                kdfSalt = Bytes.toB64(keys.salt), kdfParams = keys.params, authKey = keys.authKeyB64,
+                kdfSalt = Bytes.toB64(keys.salt), kdfParams = keys.params,
                 wrappedUvk = Envelope.sealB64(crypto, keys.wrapKey, uvk, Ad.uvk(userId)),
                 identityPub = identityB64,
                 encryptedIdentitySeed = Envelope.sealB64(crypto, uvk, seed, Ad.idkey(userId)),
@@ -411,10 +421,11 @@ class WireOnboarding(
                     Envelope.sealB64(crypto, vk, """{"name":"Personal"}""".encodeToByteArray(), Ad.vaultMeta(personalVaultId)),
                 ),
                 personalWrap = PersonalWrap(personalVaultId, Envelope.sealB64(crypto, uvk, vk, Ad.vkPersonal(personalVaultId, userId))),
-                memberRecovery = MemberRecoveryBlock(p.recoveryWrappedUvk, p.recoveryAuthKey),
+                memberRecovery = MemberRecoveryBlock(p.recoveryWrappedUvk, recoverySignPub = kitPub),
                 recovery = recovery,
                 ageConfirmed = form.ageConfirmed,
                 device = device,
+                authPub = keys.authPubB64,
             )
             // The account's first kit goes to the hook before the request that makes it the account's own: the same groups,
             // code and account ID as the kit of the answer below. A setup has none to hand yet (its kit names the card 0 the
@@ -470,7 +481,7 @@ class WireOnboarding(
             var card0Hash = target.card0Hash
             var cardPending = false
             if (target.setup != null) {
-                val (hash, pending) = finishSetup(target.setup, session, keys.authKeyB64, emailNorm)
+                val (hash, pending) = finishSetup(target.setup, session, keys.authSignSecret, emailNorm)
                 card0Hash = hash
                 cardPending = pending
             }
@@ -502,11 +513,12 @@ class WireOnboarding(
     }
 
     /**
-     * Setup (design §6.7 steps 2–3): sign card 0 from the setup offer with this account's own key, upload it with the
-     * registration's `authKey` (a fresh password proof of this very session), and pin it through the setup root.
-     * Answers card 0's hash and whether the upload is still pending.
+     * Setup (design §6.7 steps 2–3): sign card 0 from the setup offer with this account's own key, upload it on a signed
+     * proof by the registration's own sign-in key [signSecret] (a fresh password proof of this very session, spec 03
+     * §2.1; the body names no `currentAuthKey`), and pin it through the setup root. Answers card 0's hash and whether the
+     * upload is still pending. [signSecret] is borrowed: the registration wipes its keys.
      */
-    private suspend fun finishSetup(setup: LinkRegistration.Setup, session: EstablishedSession, currentAuthKey: String, emailNorm: String): Pair<String, Boolean> {
+    private suspend fun finishSetup(setup: LinkRegistration.Setup, session: EstablishedSession, signSecret: ByteArray, emailNorm: String): Pair<String, Boolean> {
         val kind = InstanceKind.fromLiteral(setup.kind) ?: return "" to true
         val card = CardFields(
             setup.instanceId, 0, TrustGrammar.ZERO_HASH, setup.origin, setup.name, kind, session.userId,
@@ -515,8 +527,9 @@ class WireOnboarding(
         val frame = session.account.signing.use { InstanceCard.sign(crypto, it, card) }
         val hash = SignedFrame.hash(crypto, frame)
         val frameB64 = Bytes.toB64(frame)
-        val body = WireJson.json.encodeToString(InstanceCardPut.serializer(), InstanceCardPut(frameB64, currentAuthKey))
-        val r = client.call(WireRoute.INSTANCE_CARD_PUT, bodyJson = body, decode = { WireJson.json.decodeFromString(InstanceCardPutResponse.serializer(), it) })
+        val body = WireJson.json.encodeToString(InstanceCardPut.serializer(), InstanceCardPut(frameB64))
+        val r = ProvedCalls.reauth(client, crypto, signSecret, session.userId, WireRoute.INSTANCE_CARD_PUT, bodyJson = body,
+            decode = { WireJson.json.decodeFromString(InstanceCardPutResponse.serializer(), it) })
         if (r !is WireResult.Ok || r.value.seq != 0L || r.value.hash != hash) return hash to true
         val pinned = trust.pinFromOwnCard0(origin, frameB64, session.userId, emailNorm, session.account.signing.publicKey)
         // Card 0 is accepted and pinned: the kept offer has done its job (design §6.7 step 2).
@@ -605,7 +618,18 @@ class WireOnboarding(
             kept?.wipe()
             return SignIn.Refused(KDF_REFUSED)
         }
-        return login(PendingLogin(emailNorm, email, keys, pin.instanceId, kept), totp)
+        return login(PendingLogin(emailNorm, email, keys, pin.instanceId, kept), totp, nonce = ProvedCalls.nonceOf(p.nonce))
+    }
+
+    /** A fresh prelogin's nonce for the `login` purpose (each nonce signs one request), or the answer that stops the step. */
+    private suspend fun loginNonce(email: String): Pair<ByteArray?, SignIn?> {
+        val pre = client.call(WireRoute.PRELOGIN, bodyJson = WireJson.json.encodeToString(PreloginRequest.serializer(), PreloginRequest(email)),
+            decode = { WireJson.json.decodeFromString(PreloginResponse.serializer(), it) })
+        return when (pre) {
+            is WireResult.Ok -> ProvedCalls.nonceOf(pre.value.nonce) to null
+            is WireResult.Refused -> null to (if (pre.status >= 500) SignIn.Unreachable else SignIn.Refused(pre.code, pre.retryAfterSeconds))
+            is WireResult.NoAnswer -> null to SignIn.Unreachable
+        }
     }
 
     override suspend fun signInCode(step: SignIn.TotpRequired, code: String): SignIn = heldFor(step.pending.emailNorm) { signInCodeHeld(step, code) }
@@ -631,15 +655,24 @@ class WireOnboarding(
      * the server asked for a code after this password ([SignIn.TotpRequired]), so its uniform refusal is
      * [REFUSED_AFTER_CODE], never a wrong password.
      */
-    private suspend fun login(pending: PendingLogin, totp: String?, afterCodeStep: Boolean = false): SignIn {
+    private suspend fun login(pending: PendingLogin, totp: String?, afterCodeStep: Boolean = false, nonce: ByteArray? = null): SignIn {
         var keep = false
         try {
+            // Spec 03 §2.1: the sign-in is a proof by the password's sign key over this body, on a prelogin nonce (the
+            // code step fetches a fresh one, each nonce being good once). No authKey is ever sent here.
+            val n = nonce ?: run {
+                val (fresh, stop) = loginNonce(pending.email)
+                stop?.let { return it }
+                fresh
+            } ?: return SignIn.Refused(BAD_RESPONSE)
             val device = devices.loginDevice(origin, pending.emailNorm, platform, deviceName)
             // The kept session this sign-in replaces on its own device row is named, so the server ends exactly that one
             // with the sign-in (also after a refresh whose answer was lost); the device sends nothing else for it.
             val replaces = sink.signInReplaces(origin, pending.emailNorm, device.deviceId)
-            val body = WireJson.json.encodeToString(LoginRequest.serializer(), LoginRequest(pending.email, pending.keys.authKeyB64, device, totp, replaces))
-            val resp = when (val r = client.call(WireRoute.LOGIN, bodyJson = body, decode = { WireJson.json.decodeFromString(SessionResponse.serializer(), it) })) {
+            val body = WireJson.json.encodeToString(SignInLoginRequest.serializer(), SignInLoginRequest(pending.email, device, totp, replaces))
+            val signed = ProvedCalls.withNonce(client, crypto, pending.keys.authSignSecret, AuthProof.LOGIN, pending.emailNorm, n, WireRoute.LOGIN,
+                bodyJson = body, decode = { WireJson.json.decodeFromString(SessionResponse.serializer(), it) })
+            val resp = when (val r = signed) {
                 is WireResult.Ok -> r.value
                 is WireResult.Refused -> return when {
                     r.code == "totp_required" -> { keep = true; SignIn.TotpRequired(pending) }
@@ -699,6 +732,106 @@ class WireOnboarding(
             }
         } finally {
             if (!keep) pending.wipe()
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // The legacy upgrade (spec 03 §2.2): the second step, after the command's own first step
+    // ---------------------------------------------------------------------------------------------
+
+    /**
+     * Row 96 of the legacy upgrade. [keys] are the password's keys the command derived once (the caller owns and wipes
+     * them), [verified] the first step's answer, [totp] the two-step code once the server asked for it. The account key
+     * is opened under the password's wrap key and the identity seed under it; the seed's identity key must be the served
+     * one and this device's own record of it, else nothing is sent. The new sign-in key passes its self-check, the
+     * identity key signs the upgrade statement, and row 96 goes out with a proof by the new key on the ticket, for this
+     * device's own row. A 200 opens the session as a sign-in does. Every key derived here is wiped on every path.
+     */
+    suspend fun upgradeSignIn(email: String, keys: PasswordKeys, verified: UpgradeVerifyResponse, totp: String?): SignInUpgrade =
+        heldFor(email) { upgradeHeld(email, keys, verified, totp) }
+
+    private suspend fun upgradeHeld(email: String, keys: PasswordKeys, verified: UpgradeVerifyResponse, totp: String?): SignInUpgrade {
+        val emailNorm = TrustGrammar.emailNorm(email) ?: return SignInUpgrade.Refused(INVALID_EMAIL)
+        val decision = PasswordGate.decide(GateInput(GatePurpose.SIGN_IN, GateEntry.SERVER_CHOICE, null, origin, emailNorm, trust.gatePins()))
+        val pin = trust.pinFor(origin)
+        if (decision != GateDecision.PROCEED || pin == null) {
+            return if (decision == GateDecision.REFUSE_ENTRY || pinBlocked()) SignInUpgrade.Refused(INSTANCE_BLOCKED) else SignInUpgrade.TrustGateFirst
+        }
+        val userId = verified.userId
+        val ticket = ProvedCalls.nonceOf(verified.upgradeTicket)
+        val servedSalt = Bytes.fromB64Canonical(verified.kdfSalt)
+        val servedIdentity = Bytes.fromB64Exact(verified.identityPub, 32)
+        if (!TrustGrammar.isUuid(userId) || io.silencelen.andvari.core.client.UserIds.isNil(userId) || ticket == null || servedSalt == null ||
+            servedIdentity == null || !Bytes.ctEquals(servedSalt, keys.salt) || verified.kdfParams != keys.params
+        ) return SignInUpgrade.Unusable(BAD_RESPONSE)
+        val uvk = try {
+            Envelope.openB64(crypto, keys.wrapKey, verified.wrappedUvk, Ad.uvk(userId))
+        } catch (e: CryptoException) {
+            null
+        } catch (e: IllegalArgumentException) {
+            null
+        } ?: return SignInUpgrade.Unusable(UVK_UNOPENABLE)
+        var handed = false
+        try {
+            val seed = try {
+                Envelope.openB64(crypto, uvk, verified.encryptedIdentitySeed, Ad.idkey(userId))
+            } catch (e: CryptoException) {
+                null
+            } catch (e: IllegalArgumentException) {
+                null
+            } ?: return SignInUpgrade.Unusable(AccountOpen.SEED_UNOPENABLE)
+            val frame = try {
+                val box = crypto.boxKeypairFromSeed(seed)
+                box.privateKey.fill(0)
+                val known = knownIdentity(userId)
+                if (!Bytes.ctEquals(box.publicKey, servedIdentity)) return SignInUpgrade.IdentityStop(AccountOpen.IDENTITY_MISMATCH)
+                if (known != null && !Bytes.ctEquals(box.publicKey, known)) return SignInUpgrade.IdentityStop(AccountOpen.SELF_IDENTITY_MISMATCH)
+                if (!AuthProof.selfCheck(crypto, keys.authSign)) return SignInUpgrade.Refused(WireErrors.BAD_AUTH_PUB)
+                val signer = crypto.signKeypairFromSeed(seed)
+                try {
+                    AuthKeyUpgrade.sign(crypto, signer, userId, origin, keys.authSign.publicKey, ticket, clock())
+                } finally {
+                    signer.privateKey.fill(0)
+                }
+            } finally {
+                seed.fill(0)
+            }
+            val device = devices.loginDevice(origin, emailNorm, platform, deviceName)
+            val body = WireJson.json.encodeToString(
+                UpgradeCommitRequest.serializer(), UpgradeCommitRequest(verified.upgradeTicket, keys.authPubB64, Bytes.toB64(frame), device, totp),
+            )
+            val answer = ProvedCalls.withNonce(client, crypto, keys.authSignSecret, AuthProof.AUTH_KEY_UPGRADE, emailNorm, ticket,
+                WireRoute.AUTH_UPGRADE_COMMIT, bodyJson = body, decode = { WireJson.json.decodeFromString(SessionResponse.serializer(), it) })
+            val resp = when (answer) {
+                is WireResult.Ok -> answer.value
+                is WireResult.Refused -> return when {
+                    answer.code == "totp_required" -> SignInUpgrade.TotpRequired
+                    // The server answers this only after the swap committed (every check comes before any write).
+                    answer.code == "link_required" -> SignInUpgrade.CommittedNoSession(answer.error.kitRetired == true)
+                    answer.code == "invalid_credentials" -> SignInUpgrade.CommitRefused
+                    answer.status >= 500 -> SignInUpgrade.Unreachable
+                    else -> SignInUpgrade.Refused(answer.code)
+                }
+                is WireResult.NoAnswer -> return SignInUpgrade.Unreachable
+            }
+            handed = true
+            val kitRetired = resp.kitRetired == true
+            val opened = SessionOpener.open(crypto, origin, emailNorm, resp, uvk, userId, pin.instanceId, knownIdentity(userId),
+                device.deviceSecret, SessionHow.PASSWORD, devices, sink, KnownKdf(keys.salt, keys.params))
+            return when (opened) {
+                is Opening.Done -> opened.notTaken?.let { SignInUpgrade.CommittedNotOpened(it, kitRetired) }
+                    ?: SignInUpgrade.SignedIn(opened.session.userId, kitRetired)
+                is Opening.Fault -> {
+                    sink.notTaken(origin, resp.accessToken, resp.refreshToken)
+                    SignInUpgrade.CommittedNotOpened(opened.reason, kitRetired)
+                }
+                Opening.Bad -> {
+                    sink.notTaken(origin, resp.accessToken, resp.refreshToken)
+                    SignInUpgrade.CommittedNotOpened(BAD_RESPONSE, kitRetired)
+                }
+            }
+        } finally {
+            if (!handed) uvk.fill(0)
         }
     }
 

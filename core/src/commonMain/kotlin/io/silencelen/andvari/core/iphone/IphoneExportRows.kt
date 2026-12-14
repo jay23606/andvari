@@ -21,6 +21,7 @@ internal object IphoneExportRows {
     const val ROOT = "vault.export"
     const val TITLE = "$ROOT.title"
     const val NOTE = "$ROOT.note"
+    /** The root of the export's vault choices, before a dot and the vault's id; each choice's second line says who owns it. */
     const val VAULT = "$ROOT.vault"
     const val COUNT = "$ROOT.count"
     const val WARNING = "$ROOT.warning"
@@ -57,8 +58,10 @@ internal object IphoneExportRows {
         v.offlineNote?.let { rows += IphoneRow.Line(NOTE, IphoneText.Plain(it), IphoneLineLook.PLAIN) }
         for (vault in v.vaults) {
             val label = IphoneText.Plain(vault.name + " (" + vault.itemCount + ")")
-            // The personal vault is always in, as Android's checkbox says: its choice is never enabled.
-            rows += form.choice("$VAULT.${IphoneImportRows.idPart(vault.vaultId)}", label, null, vault.included, !vault.personal && !v.busy) {
+            // The personal vault is always in, as Android's checkbox says: its choice is never enabled. Its second line says
+            // who owns the vault, as core hands it with the line (the same words as every other vault choice).
+            val owner = IphoneSentences.vaultOwner(vault.owner)
+            rows += form.choice("$VAULT.${IphoneImportRows.idPart(vault.vaultId)}", label, owner, vault.included, !vault.personal && !v.busy) {
                 actions.setExportVault(vault.vaultId, !vault.included)
             }
         }

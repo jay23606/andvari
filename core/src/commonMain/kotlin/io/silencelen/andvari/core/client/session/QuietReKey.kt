@@ -8,6 +8,7 @@ import io.silencelen.andvari.core.client.net.WireResult
 import io.silencelen.andvari.core.client.onboard.OpenedAccount
 import io.silencelen.andvari.core.client.onboard.PasswordKeys
 import io.silencelen.andvari.core.crypto.Ad
+import io.silencelen.andvari.core.crypto.AuthProof
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoException
 import io.silencelen.andvari.core.crypto.CryptoProvider
@@ -149,8 +150,11 @@ internal interface WrapRecord {
      */
     suspend fun settle(): Boolean
 
-    /** The in-session proof of spec 01 §7: the password gate, then [password] (wiped) against this device's own wrap. */
-    suspend fun prove(password: CharArray): ReauthKey
+    /**
+     * The in-session proof of spec 01 §7: the password gate, then [password] (wiped) against this device's own wrap.
+     * [use] gets the answer; a [ReauthKey.Key] holds its sign-in key only while [use] runs, wiped when it returns or throws.
+     */
+    suspend fun <R> proven(password: CharArray, use: suspend (ReauthKey) -> R): R
 
     /** True while the opening this re-key belongs to is still the open one (no lock, no end, no other session). */
     fun current(): Boolean
@@ -181,7 +185,7 @@ internal interface WrapRecord {
  *    on the cost the settled wrap has.
  * 3. The new keys at the policy's cost (the fence again: the policy came from the server), and the account's key sealed
  *    under them inside the guard: a lock that came refuses the seal, and nothing is sent.
- * 4. The proof of the current password, the in-session proof of spec 01 §7 ([WrapRecord.prove]): the password gate,
+ * 4. The proof of the current password, the in-session proof of spec 01 §7 ([WrapRecord.proven]): the password gate,
  *    then the device's own wrap under its own salt and cost; nothing a server names now goes into it.
  * 5. That proof was a wait: the keys and the session are checked again before anything is kept or sent.
  * 6. The wrap is kept as pending, then the request goes, so a lost answer leaves this device able to open whichever
@@ -244,27 +248,34 @@ internal object QuietReKey {
         val forNew = password.copyOf()
         val keys = PasswordKeys.derive(crypto, forNew, crypto.randomBytes(KdfParams.SALT_BYTES), target, served = true) ?: return ReKeyOutcome.NOT_DUE
         try {
+            // Spec 01 §2: the new public key is checked before it is sent, as at registration; a failed check keeps
+            // nothing and sends nothing.
+            if (!AuthProof.selfCheck(crypto, keys.authSign)) return ReKeyOutcome.REFUSED
             // The derivation was a wait: a lock that came during it refuses the seal (rule 3), and nothing is sent.
             val wrapped = account.uvk.use { Envelope.sealB64(crypto, keys.wrapKey, it, Ad.uvk(record.userId)) }
             val wrap = WireAccountSettings.NewWrap(Bytes.toB64(keys.salt), keys.params, wrapped)
-            val current = when (val proof = record.prove(password)) {
-                is ReauthKey.Key -> proof.currentAuthKey
-                else -> return ReKeyOutcome.NOT_PROVEN
-            }
-            // The proof was a wait too: nothing built from the keys is kept or sent once they are wiped.
-            account.guard.check()
-            if (!record.current()) return ReKeyOutcome.STALE
-            if (!record.keepPending(wrap)) return ReKeyOutcome.UNSETTLED
-            val body = PasswordChangeRequest(current, keys.authKeyB64, wrap.kdfSalt, wrap.kdfParams, wrap.wrappedUvk)
-            record.inFlight(wrap)
-            val r = try {
-                client.call(WireRoute.PASSWORD_CHANGE, bodyJson = WireJson.json.encodeToString(PasswordChangeRequest.serializer(), body), decode = { })
-            } finally {
-                record.inFlight(null)
-            }
+            // The change goes on the signed proof of spec 03 §2.1, as every password change does: a nonce for the route,
+            // then the request with the header signed by the current sign-in key over the exact body. The body names
+            // only the new public sign-in key, never an authKey-family field.
+            val r = record.proven(password) { proof ->
+                if (proof !is ReauthKey.Key) return@proven null
+                // The proof was a wait too: nothing built from the keys is kept or sent once they are wiped.
+                account.guard.check()
+                if (!record.current()) return@proven ReKeyOutcome.STALE
+                if (!record.keepPending(wrap)) return@proven ReKeyOutcome.UNSETTLED
+                val body = PasswordChangeRequest(null, null, wrap.kdfSalt, wrap.kdfParams, wrap.wrappedUvk, newAuthPub = keys.authPubB64)
+                record.inFlight(wrap)
+                try {
+                    proof.proved(client, crypto, WireRoute.PASSWORD_CHANGE, WireJson.json.encodeToString(PasswordChangeRequest.serializer(), body)) { }
+                } finally {
+                    record.inFlight(null)
+                }
+            } ?: return ReKeyOutcome.NOT_PROVEN
+            if (r is ReKeyOutcome) return r
+            r as WireResult<*>
             // The answer is taken without a key (rule 6): a lock that came while it was on its way changes none of this.
             return when {
-                r is WireResult.Ok -> ReKeyOutcome.DONE.also { record.taken(wrap) }
+                r is WireResult.Ok<*> -> ReKeyOutcome.DONE.also { record.taken(wrap) }
                 r is WireResult.Refused && r.status in 1..499 -> ReKeyOutcome.REFUSED.also { record.notTaken(wrap) }
                 // Status 0 is this device's own refusal before sending (a stopped origin): nothing reached the server.
                 r is WireResult.Refused && r.status <= 0 -> ReKeyOutcome.REFUSED.also { record.notTaken(wrap) }

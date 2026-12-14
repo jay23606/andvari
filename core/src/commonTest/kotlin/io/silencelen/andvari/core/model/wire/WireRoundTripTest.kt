@@ -59,6 +59,11 @@ class WireRoundTripTest {
         rt(PersonalVaultUpload(u1, "w", "m"))
         rt(PersonalWrap(u1, "w"))
         rt(MemberRecoveryBlock("rw", "rak"))
+        // The signing form's fields: a body may name only the public keys (the old keys are optional).
+        rt(MemberRecoveryBlock("rw", recoverySignPub = b32))
+        rt(RegisterRequest(RegisterAuth.Ticket(b32), "a@b.example", "Me", u1, "salt", kdf, null, "wuvk", b32, "eis", "gen",
+            PersonalVaultUpload(u2, "wvk", "meta"), PersonalWrap(u2, "wvk"), MemberRecoveryBlock("rw", recoverySignPub = b32),
+            RecoveryChoice(RecoveryPosture.PRIVATE), true, NewDevice(WirePlatform.IOS, "phone", b32), authPub = b32))
         rt(RecoveryChoice(RecoveryPosture.OPERATOR, EscrowUpload("sealed", h64)))
         rt(EscrowUpload("sealed", h64))
         rt(NewDevice(WirePlatform.LINUX, "desk", b32))
@@ -104,6 +109,8 @@ class WireRoundTripTest {
         rt(AccountStateResponse("env", 4))
         rt(AccountStatePut("env", 4))
         rt(PasswordChangeRequest("c", "n", "s", kdf, "w"))
+        // The signing form: the new public key alone.
+        rt(PasswordChangeRequest(newKdfSalt = "s", newKdfParams = kdf, newWrappedUvk = "w", newAuthPub = b32))
         rt(AccountRecoveryPut(RecoveryPosture.OPERATOR, EscrowUpload("s", h64), "cak", AccountStatePut("env", 2)))
         rt(AccountRecoveryPut(RecoveryPosture.PRIVATE, null, "cak", AccountStatePut("env", 2)))
         rt(EscrowSelfPut("s", h64, listOf("r0", "r1")))
@@ -121,6 +128,8 @@ class WireRoundTripTest {
         rt(RecoveryVerifyRequest("a@b.example", "rak"))
         rt(RecoveryVerifyResponse(u1, "t", "rw", "eis", b32))
         rt(RecoveryCommitRequest("t", "n", "s", kdf, "w", MemberRecoveryBlock("rw", "rak"), NewDevice(WirePlatform.WINDOWS, "pc", b32)))
+        // The signing form: the new public keys alone.
+        rt(RecoveryCommitRequest("t", null, "s", kdf, "w", MemberRecoveryBlock("rw", recoverySignPub = b32), NewDevice(WirePlatform.WINDOWS, "pc", b32), b32))
         rt(RecoverySelfSetupRequest("cak", MemberRecoveryBlock("rw", "rak")))
         rt(RecoverySelfSetupResponse("piece"))
         rt(RecoverySelfConfirmRequest("piece"))
@@ -219,6 +228,8 @@ class WireRoundTripTest {
         rt(RecoveryPollResponse(RecoveryRequestState.HOLDING, 5))
         rt(RecoveryPollResponse(RecoveryRequestState.READY, null, "sealed", "eis", b32))
         rt(RecoveryRequestCommit(b32, "n", "s", kdf, "w", MemberRecoveryBlock("rw", "rak"), NewDevice(WirePlatform.IOS, "p", b32)))
+        // The signing form: the new public keys alone.
+        rt(RecoveryRequestCommit(b32, null, "s", kdf, "w", MemberRecoveryBlock("rw", recoverySignPub = b32), NewDevice(WirePlatform.IOS, "p", b32), b32, newAuthPub = b32))
         rt(AccountSummary(u1, "a@b.example", "A", AccountRole.MEMBER, AccountStatus.DISABLED, 1, null, 5, RecoveryPosture.PRIVATE, 10, 2, 1, 3))
         rt(AccountDisableRequest(DisableReason.ABUSE, "cak"))
         val q = rt(QuotaPut(null, 10, null, 5, "cak"))
@@ -228,7 +239,7 @@ class WireRoundTripTest {
         val policy = AdminPolicy(mapOf("ios" to "1.0.0"), kdf, 300, 30, true, 3600, 30, 1, 2, quota, AdminSignupPolicy(null, 100))
         rt(policy)
         rt(AdminSignupPolicy(SignupMode.CLOSED, null))
-        val put = AdminPolicyPut.of(policy, "cak")
+        val put = AdminPolicyPut.of(policy).copy(currentAuthKey = "cak")
         rt(put)
         assertEquals(policy, put.policy())
         rt(AuditRow(1, 2, "login", u1, u2, "127.0.0.1", "m"))
@@ -263,16 +274,18 @@ class WireRoundTripTest {
 
     @Test fun routeTableIsComplete() {
         val routes = WireRoute.entries
-        assertEquals(95, routes.size, "spec 03 §0.2: 95 HTTP routes")
+        assertEquals(98, routes.size, "spec 03 §0.2: 98 HTTP routes")
         assertEquals(routes.size, routes.map { it.method to it.path }.toSet().size, "every (method, path) is unique")
         val rows = routes.map { it.row }.toSet()
-        assertEquals((1..93).toSet() - 20, rows, "every index row but the retired 20")
+        assertEquals((1..96).toSet() - 20, rows, "every index row but the retired 20")
         // Row 93 ends exactly one session: no bearer, the refresh token in the body, so not credential-free.
         assertEquals(WireRoute.REFRESH.request, WireRoute.END_SESSION.request)
         assertTrue(!WireRoute.END_SESSION.credentialFree && WireRoute.END_SESSION.caller == Caller.NONE)
         assertEquals(setOf(4, 5, 23, 29, 68, 69, 70, 71, 72, 84, 85, 86), routes.filter { it.refusedOnPublic }.map { it.row }.toSet())
+        // Row 95's request type is the command-line tool's own: the shared code names none, so no app can build it.
+        assertTrue(WireRoute.AUTH_UPGRADE_VERIFY.requestShape == BodyShape.JSON && WireRoute.AUTH_UPGRADE_VERIFY.request == null)
         for (r in routes) {
-            if (r.requestShape == BodyShape.JSON) assertTrue(r.request != null, "$r names its request type")
+            if (r.requestShape == BodyShape.JSON && r != WireRoute.AUTH_UPGRADE_VERIFY) assertTrue(r.request != null, "$r names its request type")
             if (r.responseShape == BodyShape.JSON) assertTrue(r.response != null, "$r names its response type")
         }
         assertEquals("/api/v1/vaults/$u1/log", WireRoute.LOG_APPEND.pathWith("vaultId" to u1))

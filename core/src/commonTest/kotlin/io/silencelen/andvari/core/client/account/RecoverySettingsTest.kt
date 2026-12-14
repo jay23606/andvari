@@ -71,12 +71,8 @@ class RecoverySettingsTest {
         val reauth = Reauth(object : ReauthSession {
             override val origin = server.origin
             override val emailNorm = "alice@example.com"
-            override suspend fun deriveCurrentAuthKey(password: CharArray): String? {
-                val p = (server.call(WireRoute.PRELOGIN, bodyJson = WireJson.json.encodeToString(PreloginRequest.serializer(), PreloginRequest(emailNorm)),
-                    decode = { WireJson.json.decodeFromString(PreloginResponse.serializer(), it) }) as WireResult.Ok).value
-                val k = PasswordKeys.derive(crypto, password.copyOf(), Bytes.fromB64(p.kdfSalt), p.kdfParams, served = true) ?: return null
-                return k.authKeyB64.also { k.wipe() }
-            }
+            override suspend fun proveCurrentAuthKey(password: CharArray) =
+                TestReauthKeys.served(server, crypto, emailNorm, { server.account(emailNorm).userId }, password)
         }) { listOf(GatePin(server.origin, PinRoot.TRUST_GATE)) }
         val s = sessions.single()
         val kit = WireAccountSettings(server.origin, "alice@example.com", server.card0Hash, s.account, server, crypto, reauth, io.silencelen.andvari.core.crypto.KdfParams.DEFAULT)
@@ -101,12 +97,8 @@ class RecoverySettingsTest {
         val reauth = Reauth(object : ReauthSession {
             override val origin = e.server.origin
             override val emailNorm = "alice@example.com"
-            override suspend fun deriveCurrentAuthKey(password: CharArray): String? {
-                val p = (e.server.call(WireRoute.PRELOGIN, bodyJson = WireJson.json.encodeToString(PreloginRequest.serializer(), PreloginRequest(emailNorm)),
-                    decode = { WireJson.json.decodeFromString(PreloginResponse.serializer(), it) }) as WireResult.Ok).value
-                val k = PasswordKeys.derive(crypto, password.copyOf(), Bytes.fromB64(p.kdfSalt), p.kdfParams, served = true) ?: return null
-                return k.authKeyB64.also { k.wipe() }
-            }
+            override suspend fun proveCurrentAuthKey(password: CharArray) =
+                TestReauthKeys.served(e.server, crypto, emailNorm, { e.server.account(emailNorm).userId }, password)
         }) { listOf(GatePin(e.server.origin, PinRoot.TRUST_GATE)) }
         val kit = WireAccountSettings(e.server.origin, "alice@example.com", e.server.card0Hash, e.session.account, e.server, crypto, reauth, io.silencelen.andvari.core.crypto.KdfParams.DEFAULT)
         val behind = WireRecoverySettings(e.server.origin, e.session.account, e.server, crypto, e.state, e.trust, reauth, kit, { held.at - 86_400_000L })

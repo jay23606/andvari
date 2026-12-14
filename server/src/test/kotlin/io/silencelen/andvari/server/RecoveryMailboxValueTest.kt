@@ -67,7 +67,7 @@ class RecoveryMailboxValueTest {
         }
         val body = """{"email":"$email","rPub":"${b32()}","pollHash":"${sha256Hex(poll)}","platform":"android"$extra}"""
         val ip = randomIp()
-        val r = f.c.call(post, "/api/v1/recovery/requests", body, ip = ip)
+        val r = f.c.proved(post, "/api/v1/recovery/requests", body, ip = ip)
         val text = r.bodyAsText()
         assertEquals(expect, r.status.value, text)
         val id = if (expect == 202) WireJson.json.decodeFromString(RecoveryRequestCreated.serializer(), text).requestId else ""
@@ -275,7 +275,7 @@ class RecoveryMailboxValueTest {
         repeat(2) { open(f, f.real.email) }
         open(f, f.other.email)
         assertEquals(2L, valuesOf(f, f.real.email))
-        val r = f.c.call(post, "/api/v1/account/delete", """{"confirmEmail":"${f.real.email}","currentAuthKey":"${f.real.authKey}","leaves":[]}""", f.real.token)
+        val r = f.c.proved(post, "/api/v1/account/delete", """{"confirmEmail":"${f.real.email}","currentAuthKey":"${f.real.authKey}","leaves":[]}""", f.real.token)
         assertEquals(200, r.status.value, r.bodyAsText())
         assertEquals(0L, valuesOf(f, f.real.email))
         assertEquals(1L, valuesOf(f, f.other.email))
@@ -288,10 +288,10 @@ class RecoveryMailboxValueTest {
         assertEquals(2L, valuesOf(f, f.real.email))
         val v = WireJson.json.decodeFromString(
             RecoveryVerifyResponse.serializer(),
-            f.c.call(post, "/api/v1/recovery/self/verify", """{"email":"${f.real.email}","recoveryAuthKey":"${f.real.recoveryAuthKey}"}""").bodyAsText(),
+            f.c.kitProved(post, "/api/v1/recovery/self/verify", """{"email":"${f.real.email}","recoveryAuthKey":"${f.real.recoveryAuthKey}"}""").bodyAsText(),
         )
-        val tail = """"newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA","newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"ios","name":"x","deviceSecret":"${b32()}"}"""
-        val kc = f.c.call(post, "/api/v1/recovery/self/commit", """{"recoveryTicket":"${v.recoveryTicket}","newAuthKey":"${b32()}",$tail}""")
+        val tail = ProofKit.withPubs(""""newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA","newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"ios","name":"x","deviceSecret":"${b32()}"}""")
+        val kc = f.c.kitProved(post, "/api/v1/recovery/self/commit", ProofKit.withPubs("""{"recoveryTicket":"${v.recoveryTicket}","newAuthKey":"${b32()}",$tail}"""))
         assertEquals(200, kc.status.value, kc.bodyAsText())
         assertEquals(0L, valuesOf(f, f.real.email))
         assertEquals(1L, valuesOf(f, f.other.email))
@@ -406,7 +406,7 @@ class RecoveryMailboxValueTest {
         open(f, f.other.email)
         assertEquals(5L, valuesOf(f, f.real.email))
         val body = """{"posture":"private","currentAuthKey":"${f.real.authKey}","accountState":{"sealedState":"AAAA","baseSeq":0}}"""
-        val r = f.c.call(HttpMethod.Put, "/api/v1/account/recovery", body, f.real.token)
+        val r = f.c.proved(HttpMethod.Put, "/api/v1/account/recovery", body, f.real.token)
         assertEquals(200, r.status.value, r.bodyAsText())
         assertEquals(0L, valuesOf(f, f.real.email))
         assertEquals(1L, valuesOf(f, f.other.email))
@@ -446,8 +446,8 @@ class RecoveryMailboxValueTest {
     @Test
     fun aPasswordChangeKeepsTheAddresssValues_andOneStillTakesARequestPastTheFive() = app { f ->
         val values = spendTheFive(f, f.real.email)
-        val body = """{"currentAuthKey":"${f.real.authKey}","newAuthKey":"${b32()}","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA"}"""
-        val r = f.c.call(HttpMethod.Put, "/api/v1/account/password", body, f.real.token)
+        val body = ProofKit.withPubs("""{"currentAuthKey":"${f.real.authKey}","newAuthKey":"${b32()}","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA"}""")
+        val r = f.c.proved(HttpMethod.Put, "/api/v1/account/password", body, f.real.token)
         assertEquals(200, r.status.value, r.bodyAsText())
         assertEquals(5L, valuesOf(f, f.real.email))
         val o = open(f, f.real.email, value = values[1])
@@ -460,11 +460,11 @@ class RecoveryMailboxValueTest {
         repeat(2) { open(f, f.real.email) }
         open(f, f.other.email)
         assertEquals(2L, valuesOf(f, f.real.email))
-        val d = f.c.call(post, "/api/v1/admin/accounts/${f.real.userId}/disable", """{"reason":"request","currentAuthKey":"${f.op.authKey}"}""", f.op.token)
+        val d = f.c.proved(post, "/api/v1/admin/accounts/${f.real.userId}/disable", """{"reason":"request","currentAuthKey":"${f.op.authKey}"}""", f.op.token)
         assertEquals(200, d.status.value, d.bodyAsText())
         f.clock.advance(31 * Clock.DAY_MS)
         val token = f.s.db.tx { c -> f.s.sessions.issue(c, f.op.userId, f.op.deviceId, "linux", passwordLogin = true).accessToken }
-        val r = f.c.call(post, "/api/v1/admin/accounts/${f.real.userId}/delete", """{"currentAuthKey":"${f.op.authKey}"}""", token)
+        val r = f.c.proved(post, "/api/v1/admin/accounts/${f.real.userId}/delete", """{"currentAuthKey":"${f.op.authKey}"}""", token)
         assertEquals(200, r.status.value, r.bodyAsText())
         assertEquals(0L, valuesOf(f, f.real.email))
         assertEquals(1L, valuesOf(f, f.other.email))
@@ -610,7 +610,7 @@ class RecoveryMailboxValueTest {
         assertEquals(f.real.userId, requestUser(f, taken))
         assertEquals(1L, plainRows(), "the value used is gone, the other stays")
         val body = """{"posture":"private","currentAuthKey":"${f.real.authKey}","accountState":{"sealedState":"AAAA","baseSeq":0}}"""
-        val r = f.c.call(HttpMethod.Put, "/api/v1/account/recovery", body, f.real.token)
+        val r = f.c.proved(HttpMethod.Put, "/api/v1/account/recovery", body, f.real.token)
         assertEquals(200, r.status.value, r.bodyAsText())
         assertEquals(0L, plainRows())
         assertEquals(0L, valuesOf(f, f.real.email))

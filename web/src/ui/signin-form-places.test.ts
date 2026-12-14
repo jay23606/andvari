@@ -54,7 +54,7 @@ describe("the sign-in form's record lives across the submits of one form", () =>
   });
 
   it("a submit that keeps the form calls neither the vault's opening nor the way out: only an opened account and the kit's time limit leave it", () => {
-    const submit = slice(signIn, "const submit = async", "if (capture) {");
+    const submit = slice(signIn, "const submit = async", "if (capture) return <CaptureGate ");
     // enter() opens the vault (the phase changes and the form goes, as it should); it is called only for "opened".
     expect(submit.split("await enter(").length - 1).toBe(1);
     expect(slice(submit, 'case "opened": {', 'case "keys_not_this_account":')).toContain("await enter(");

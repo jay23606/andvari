@@ -23,7 +23,7 @@ internal object PickedFileKeptSeam {
      */
     @Suppress("UNUSED_PARAMETER")
     fun choosePlace(c: VaultContent, v: ExportView, ack: Boolean, passphrase: String, confirm: String, launch: (String) -> Unit) {
-        exportChoosePlace(v, ack, passphrase, confirm, launch)
+        exportChoosePlace(v, ack, true, passphrase, confirm, launch)
     }
 
     /**
@@ -40,7 +40,7 @@ internal object PickedFileKeptSeam {
         docs: FakeDocuments,
         uri: String,
     ) {
-        exportToPicked(c, kind, ack, passphrase, confirm, object : PickedDocument {
+        exportToPicked(c, kind, ack, true, passphrase, confirm, object : PickedDocument {
             override fun holdsBytes(): Boolean? = docs.size(uri)?.let { it > 0 }
             override fun openForWriting(mode: String): OutputStream? = docs.openOutputStream(uri, mode)
             override fun openForReading(): InputStream? = docs.openInputStream(uri)

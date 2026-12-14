@@ -1,6 +1,8 @@
 package io.silencelen.andvari.core.model
 
 import io.silencelen.andvari.core.crypto.KdfParams
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 
 /**
@@ -17,8 +19,9 @@ data class ApiError(val error: String, val message: String)
 @Serializable
 data class PreloginRequest(val email: String)
 
+/** [nonce] (b64, 32 bytes): what the signed sign-in signs into its proof (spec 03 §2.1). */
 @Serializable
-data class PreloginResponse(val kdfSalt: String, val kdfParams: KdfParams)
+data class PreloginResponse(val kdfSalt: String, val kdfParams: KdfParams, val nonce: String? = null)
 
 @Serializable
 data class DeviceInfo(val platform: String, val name: String)
@@ -56,7 +59,14 @@ data class PersonalVaultUpload(val vaultId: String, val wrappedVk: String, val m
  * as it treats `authKey`. Also carried by [RecoverySelfSetupRequest] (the migration/rotation path).
  */
 @Serializable
-data class MemberRecoveryBlock(val recoveryWrappedUvk: String, val recoveryAuthKey: String)
+data class MemberRecoveryBlock(
+    val recoveryWrappedUvk: String,
+    /** Left out of the body when unset (never sent as null): the server refuses a body that names it. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val recoveryAuthKey: String? = null,
+    /** `b64_32`: the kit's public sign key (spec 01 §2.1), registered at enrolment. */
+    val recoverySignPub: String? = null,
+)
 
 @Serializable
 data class RegisterRequest(
@@ -66,7 +76,9 @@ data class RegisterRequest(
     val displayName: String,
     val kdfSalt: String,
     val kdfParams: KdfParams,
-    val authKey: String,
+    /** Left out of the body when unset (never sent as null): the server refuses a body that names it. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val authKey: String? = null,
     val wrappedUvk: String,
     val identityPub: String,
     val encryptedIdentitySeed: String,
@@ -84,12 +96,16 @@ data class RegisterRequest(
     // Root cause A §4.1: new enrolments send the personal wrap with the register (additive; an old
     // server ignores it and the client migrates on the next sync, §8.5).
     val personalWrap: PersonalWrap? = null,
+    /** `b64_32`: the public half of the password's sign key (spec 01 §2), checked locally before it is sent. */
+    val authPub: String? = null,
 )
 
+/** The signed sign-in (spec 03 §2.1) sends no [authKey]: it is null there, and the body is encoded without it. */
 @Serializable
 data class LoginRequest(
     val email: String,
-    val authKey: String,
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val authKey: String? = null,
     val device: DeviceInfo,
     val totp: String? = null,
 )
@@ -138,10 +154,10 @@ data class AccountKeys(
 @Serializable
 data class PersonalWrap(val vaultId: String, val wrappedVk: String)
 
-/** `PUT /account/personal-wrap` (root cause A §4.3). [currentAuthKey] is required to REPLACE an
- *  existing wrap (Q9 re-designation); a first set (migration §8.5) may omit it. */
+/** `PUT /account/personal-wrap` (root cause A §4.3). A first set (migration §8.5) needs no proof; the client road
+ *  that replaced an existing wrap on a proof is closed. [currentAuthKey] is never sent. */
 @Serializable
-data class PersonalWrapPut(val vaultId: String, val wrappedVk: String, val currentAuthKey: String? = null)
+data class PersonalWrapPut(val vaultId: String, val wrappedVk: String, @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER) val currentAuthKey: String? = null)
 
 /** `GET /account/state` (root cause A §4.2): one opaque UVK-sealed blob per user plus the server's
  *  compare-and-set counter. [seq] is a CAS token only; the authenticated seq lives inside the blob. */
@@ -182,7 +198,8 @@ data class TokenPair(val accessToken: String, val refreshToken: String)
 
 @Serializable
 data class PasswordChangeRequest(
-    val currentAuthKey: String,
+    /** Ignored by the server since the signing sign-in (the proof is the `X-Andvari-Proof` header); a body that still carries it is refused `403 reauth_failed`. */
+    val currentAuthKey: String? = null,
     val newAuthKey: String,
     val newKdfSalt: String,
     val newKdfParams: KdfParams,
@@ -230,20 +247,29 @@ data class RecoveryVerifyResponse(
 @Serializable
 data class RecoveryCommitRequest(
     val recoveryTicket: String,
-    val newAuthKey: String,
+    /** Left out of the body when unset (never sent as null): the server refuses a body that names it. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val newAuthKey: String? = null,
     val newKdfSalt: String,
     val newKdfParams: KdfParams,
     val newWrappedUvk: String,
+    /** `b64_32`: the new public sign-in key, stored as the account's signing form. */
+    val newAuthPub: String? = null,
 )
 
 /**
  * `PUT /recovery/self-setup` request (authenticated migration/rotation path). The server requires a
- * FRESH master-password reauth — it verifies `currentAuthKey` against the login verifier exactly like
+ * FRESH master-password reauth — it verifies the signed reauth proof (spec 03 §2.1) exactly like
  * changePassword — before storing `memberRecovery`. A quick-unlock/biometric session (no password in
  * hand) DEFERS the setup nudge to the next full-password unlock.
  */
 @Serializable
-data class RecoverySelfSetupRequest(val currentAuthKey: String, val memberRecovery: MemberRecoveryBlock)
+data class RecoverySelfSetupRequest(
+    /** Ignored by the server since the signing sign-in (the proof is the `X-Andvari-Proof` header); a body that still carries it is refused `403 reauth_failed`. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val currentAuthKey: String? = null,
+    val memberRecovery: MemberRecoveryBlock,
+)
 
 /**
  * `PUT /recovery/self-setup` success response (design 2026-07-13 piece-binding). Carries the fresh,
@@ -607,9 +633,9 @@ data class TotpSetupResponse(val secretBase32: String, val otpauthUri: String)
 data class TotpCodeRequest(val code: String)
 
 /** The optional POST /account/totp/setup body (spec 03 §2): `code` rotates an enrolled factor,
- *  `currentAuthKey` is the password proof a first enrollment needs (security review 2026-10). */
+ *  a first enrollment proves the password by a signed reauth proof; `currentAuthKey` is never sent. */
 @Serializable
-data class TotpSetupRequest(val code: String? = null, val currentAuthKey: String? = null)
+data class TotpSetupRequest(val code: String? = null, @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER) val currentAuthKey: String? = null)
 
 @Serializable
 data class TotpStatus(val enrolled: Boolean, val pendingSetup: Boolean)
@@ -643,11 +669,17 @@ data class AccountDeletePreview(
 
 /**
  * `POST /account/delete`. [confirmEmail] is the address the human typed to confirm (compared trimmed and lowercased
- * with the account's), [currentAuthKey] the fresh master-password proof (verified like a password change), [totp] the
+ * with the account's), the fresh master-password proof is a signed reauth proof ([currentAuthKey] is never sent), [totp] the
  * current code when the account has server TOTP enrolled.
  */
 @Serializable
-data class AccountDeleteRequest(val confirmEmail: String, val currentAuthKey: String, val totp: String? = null)
+data class AccountDeleteRequest(
+    val confirmEmail: String,
+    /** Ignored by the server since the signing sign-in (the proof is the `X-Andvari-Proof` header); a body that still carries it is refused `403 reauth_failed`. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val currentAuthKey: String? = null,
+    val totp: String? = null,
+)
 
 @Serializable
 data class AccountDeleteResponse(val deletedAt: Long)

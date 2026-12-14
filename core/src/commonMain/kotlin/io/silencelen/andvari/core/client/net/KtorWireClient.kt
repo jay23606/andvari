@@ -16,6 +16,7 @@ import io.ktor.http.contentType
 import io.ktor.http.encodeURLPathPart
 import io.silencelen.andvari.core.client.ANDVARI_CLIENT_VERSION
 import io.silencelen.andvari.core.client.session.BoundedOps
+import io.silencelen.andvari.core.crypto.AuthProof
 import io.silencelen.andvari.core.model.wire.BodyShape
 import io.silencelen.andvari.core.model.wire.Caller
 import io.silencelen.andvari.core.model.wire.WireError
@@ -65,6 +66,17 @@ class KtorWireClient internal constructor(
         authenticated: Boolean,
         decode: (String) -> T,
     ): WireResult<T> = exchange(route, pathParams, query, bodyJson, authenticated, ResponseCaps.of(route)) { interpret(it, decode) }
+
+    /** [call] with the proof header; the body string is sent as given, so the signed bytes are the bytes sent. */
+    override suspend fun <T> callProved(
+        route: WireRoute,
+        pathParams: Map<String, String>,
+        query: String?,
+        bodyJson: String?,
+        proof: String,
+        authenticated: Boolean,
+        decode: (String) -> T,
+    ): WireResult<T> = exchange(route, pathParams, query, bodyJson, authenticated, ResponseCaps.of(route), proof) { interpret(it, decode) }
 
     override suspend fun <T> callBytes(
         route: WireRoute,
@@ -167,6 +179,7 @@ class KtorWireClient internal constructor(
         body: Any?,
         authenticated: Boolean,
         cap: Long,
+        proof: String? = null,
         answer: suspend (Got) -> WireResult<T>,
     ): WireResult<T> {
         val url = when (val u = url(route, pathParams, query)) {
@@ -176,10 +189,10 @@ class KtorWireClient internal constructor(
         // The token actually sent is the one a 401 names stale, so concurrent 401s refresh once.
         val sent = if (authenticated) tokens?.accessToken() else null
         val failed = Failure()
-        var got = send(route, url, body, sent, cap, failed) ?: return failed.answer()
+        var got = send(route, url, body, sent, cap, failed, proof) ?: return failed.answer()
         if (got.status == 401 && authenticated && route.caller != Caller.NONE && sent != null && tokens!!.refresh(sent)) {
             got.wipe()
-            got = send(route, url, body, tokens.accessToken(), cap, failed) ?: return failed.answer()
+            got = send(route, url, body, tokens.accessToken(), cap, failed, proof) ?: return failed.answer()
         }
         return answer(got)
     }
@@ -192,7 +205,7 @@ class KtorWireClient internal constructor(
     }
 
     /** One request, its answer's body read inside the exchange to its cap (so nothing past the cap is ever buffered). */
-    private suspend fun send(route: WireRoute, url: String, body: Any?, bearer: String?, cap: Long, failed: Failure): Got? = try {
+    private suspend fun send(route: WireRoute, url: String, body: Any?, bearer: String?, cap: Long, failed: Failure, proof: String? = null): Got? = try {
         http.prepareRequest(url) {
             method = HttpMethod.parse(route.method)
             // A request whose route carries no bytes either way ends at the flat bound, on a client with the HttpTimeout
@@ -201,7 +214,9 @@ class KtorWireClient internal constructor(
             if (boundedFlat(route)) timeout { requestTimeoutMillis = BoundedOps.FLAT_MS }
             header("X-Andvari-Client", clientHeader)
             if (bearer != null) header("Authorization", "Bearer $bearer")
+            if (proof != null) header(AuthProof.HEADER, proof)
             when (body) {
+                // A string body goes as its UTF-8 bytes (no charset named: UTF-8), the bytes a proof signs.
                 is String -> { contentType(ContentType.Application.Json); setBody(body) }
                 is ByteArray -> { contentType(ContentType.Application.OctetStream); setBody(body) }
                 else -> {}

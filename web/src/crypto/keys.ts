@@ -1,6 +1,6 @@
 import { utf8 } from "./bytes";
 import { hkdfSha256 } from "./hkdf";
-import { argon2id } from "./provider";
+import { argon2id, type KeyPairBytes, signKeypairFromSeed } from "./provider";
 import { CryptoError } from "./sodium";
 
 /** spec 01 §1 — per-user KDF parameters. */
@@ -17,8 +17,9 @@ export const KEY_BYTES = 32;
 
 // H1 client-side sanity fence (spec 05 T1 / spec 01 §9). Mirrors core KdfUpgrade.MIN_/MAX_* and
 // extension crypto.ts verbatim (drift-pinned by client.fence.test.ts). A hostile/misconfigured
-// server must not be able to WEAKEN the master-password KDF below 64 MiB (the derived authKey would
-// become offline-crackable once captured) or inflate it past 1 GiB (per-unlock DoS).
+// server must not be able to WEAKEN the master-password KDF below 64 MiB (the sign-in key's public half
+// the server keeps, and the wrapped UVK, would let password guesses be tested offline cheaply once
+// captured) or inflate it past 1 GiB (per-unlock DoS).
 export const KDF_MIN_MEM_BYTES = 67_108_864; // 64 MiB
 export const KDF_MIN_OPS = 3;
 export const KDF_MAX_MEM_BYTES = 1_073_741_824; // 1 GiB
@@ -76,3 +77,21 @@ export function masterKey(password: string, kdfSalt: Uint8Array, params: KdfPara
 
 export const authKey = (mk: Uint8Array) => hkdfSha256(mk, new Uint8Array(0), INFO_AUTH, KEY_BYTES);
 export const wrapKey = (mk: Uint8Array) => hkdfSha256(mk, new Uint8Array(0), INFO_WRAP, KEY_BYTES);
+
+const INFO_AUTH_SIGN = utf8("andvari/v2|auth-sign");
+
+/** The sign-in key's seed (spec 01 §2): HKDF-SHA-256 of the master key under its own label. Zero it after use. */
+export const authSignSeed = (mk: Uint8Array) => hkdfSha256(mk, new Uint8Array(0), INFO_AUTH_SIGN, KEY_BYTES);
+
+/**
+ * The sign-in key (spec 01 §2): the Ed25519 keypair of {@link authSignSeed}. It signs only the proof message
+ * (crypto/authproof.ts); the seed is zeroed here, the 64-byte secret is the caller's to zero once the proof is signed.
+ */
+export async function authSignKeypair(mk: Uint8Array): Promise<KeyPairBytes> {
+  const seed = await authSignSeed(mk);
+  try {
+    return signKeypairFromSeed(seed);
+  } finally {
+    seed.fill(0);
+  }
+}

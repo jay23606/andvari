@@ -22,6 +22,7 @@ import io.silencelen.andvari.core.client.items.ItemCacheNames
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.pin.PinStore
 import io.silencelen.andvari.core.client.session.BearerTransport
@@ -95,6 +96,12 @@ class EngineForgettingMarkTieTest {
         val items = ArrayList<SyncItem>()
 
         override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
             when (route) {
                 WireRoute.SYNC -> if (down) WireResult.NoAnswer(NoAnswerKind.TRANSPORT) else {
                     val since = query?.substringAfter("since=")?.toLongOrNull() ?: 0L
@@ -114,7 +121,7 @@ class EngineForgettingMarkTieTest {
                     }
                     WireResult.Ok(decode(WireJson.json.encodeToString(PushResponse.serializer(), PushResponse(rev, results))), 200)
                 }
-                else -> instance.call(route, pathParams, query, bodyJson, authenticated, decode)
+                else -> instance.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             }
     }
 

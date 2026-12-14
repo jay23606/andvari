@@ -14,6 +14,7 @@ import io.silencelen.andvari.core.client.link.LinkServer
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.CardSignSpy
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.onboard.PINNED_EMAIL
@@ -89,9 +90,15 @@ class SetupCardPinnedEngineTest {
         val asApp = object : WireClient {
             override val origin: String = server.instance.origin
 
+            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+            override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
             @Suppress("UNCHECKED_CAST")
-            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
-                val inner: suspend () -> WireResult<T> = { server.client(self?.keeper?.session?.userId).call(route, pathParams, query, bodyJson, authenticated, decode) }
+            private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                val inner: suspend () -> WireResult<T> = { server.client(self?.keeper?.session?.userId).passOn(route, pathParams, query, bodyJson, proof, authenticated, decode) }
                 if (front.withhold && route == WireRoute.INSTANCE) return WireResult.Ok(decode(withheldInstanceJson(front.block)), 200)
                 if (route == WireRoute.INSTANCE_CARD_PUT) {
                     if (front.withhold) {

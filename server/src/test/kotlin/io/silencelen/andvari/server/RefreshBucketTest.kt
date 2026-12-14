@@ -81,7 +81,7 @@ class RefreshBucketTest {
         val other = c.login(me)
         // A second sign-in on the first device's row (two web tabs on a browser's row; a sign-in on any other kind of row
         // ends the row's earlier sessions): its sessions share the device's budget.
-        val sibling = c.call(post, "/api/v1/auth/login", me.loginBody(deviceId = me.deviceId), client = "web/1.0.0").let {
+        val sibling = c.signIn(me.loginBody(deviceId = me.deviceId), client = "web/1.0.0").let {
             assertEquals(200, it.status.value, it.bodyAsText())
             WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.SessionResponse.serializer(), it.bodyAsText())
         }

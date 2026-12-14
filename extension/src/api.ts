@@ -1,6 +1,7 @@
 import { grantedVaultIdsOf, refusedSession, sanitizeAccountKeys, sanitizeSync, type Refusal, type Sanitized } from "./wireids.ts";
-import type { KdfParams } from "./crypto";
-import type { DeviceObject } from "./device.ts";
+import { LOGIN_PURPOSE, PROOF_HEADER, PROOF_NONCE_BYTES, signProof, type KdfParams } from "./crypto.ts";
+import { emailNorm, type DeviceObject } from "./device.ts";
+import { b64Strict, isOrigin } from "./statement.ts";
 import { decodeLogPage, logPagePath, readLogHeadHint, readServedLog, type LogHeadHint, type LogPage, type ServedLog } from "./vaultlogread.ts";
 
 /**
@@ -17,6 +18,15 @@ import { decodeLogPage, logPagePath, readLogHeadHint, readServedLog, type LogHea
 export interface PreloginResponse {
   kdfSalt: string;
   kdfParams: KdfParams;
+  /** The single-use nonce the next login signs over (spec 03 §2.1): 32 bytes, base64url. */
+  nonce?: string | null;
+  /** When that nonce stops being accepted, as the server sent it. */
+  expiresAt?: unknown;
+}
+/** A request body serialised once and the proof header signed over exactly those bytes. */
+interface ProvedBody {
+  text: string;
+  proof: string;
 }
 export interface AccountKeys {
   kdfSalt: string;
@@ -301,9 +311,12 @@ export class AndvariApi {
     return this.refreshMark !== null ? this.refreshToken : null;
   }
 
-  private async json<T>(method: string, path: string, body?: unknown, retrying = false, watch?: AnswerWatch): Promise<T> {
+  /** [proved]: a body serialised once and its proof header, sent as they are (a re-send after a refresh sends the same). */
+  private async json<T>(method: string, path: string, body?: unknown, retrying = false, watch?: AnswerWatch, proved?: ProvedBody): Promise<T> {
     if (watch !== undefined) watch.headCame = false;
-    const resp = await this.send(method, path, { "content-type": "application/json" }, body === undefined ? undefined : JSON.stringify(body), true, watch?.signal);
+    const headers: Record<string, string> = proved ? { "content-type": "application/json", [PROOF_HEADER]: proved.proof } : { "content-type": "application/json" };
+    const text = proved ? proved.text : body === undefined ? undefined : JSON.stringify(body);
+    const resp = await this.send(method, path, headers, text, true, watch?.signal);
     if (watch !== undefined) watch.headCame = true;
     // No redirect is followed on the server's routes: the server never answers with one, so it is an answer that is not
     // the server's (a proxy, a captive portal), and what the server did cannot be told from it.
@@ -313,7 +326,7 @@ export class AndvariApi {
     // its callers read as the session's end): a renewal with no answer of the server's fails as a request with no answer.
     if (resp.status === 401 && !retrying) {
       const outcome = await this.tryRefresh();
-      if (outcome === "renewed") return this.json<T>(method, path, body, true, watch);
+      if (outcome === "renewed") return this.json<T>(method, path, body, true, watch, proved);
       if (outcome === "unanswered" || outcome === "unavailable") throw new RefreshUnansweredError(outcome);
       if (outcome === "not_confirmed") throw new SessionNotConfirmedError();
     }
@@ -497,17 +510,35 @@ export class AndvariApi {
     return this.json("POST", "/api/v1/auth/prelogin", { email });
   }
 
-  /** Login with the derived authKey (base64) and this browser's device object (device.ts, spec 03 §2). Returns tokens +
-   *  the account's wrapped keys. [replaces]: the refresh token of the session this sign-in replaces
-   *  (`replacesRefreshToken`), sent only from a known device row (one with a deviceId). */
-  async login(email: string, authKey: string, device: DeviceObject, totp?: string, replaces?: string | null): Promise<SessionResponse> {
-    const s = await this.json<SessionResponse>("POST", "/api/v1/auth/login", {
-      email,
-      authKey,
-      device,
-      ...(totp ? { totp } : {}),
-      ...(replaces && device.deviceId !== undefined ? { replacesRefreshToken: replaces } : {}),
-    });
+  /**
+   * The signed sign-in (spec 03 §2.1, row 10) with this browser's device object (device.ts, spec 03 §2): the body is
+   * serialised once, its exact bytes are signed by the sign-in key ([signSecret], 64 bytes) for purpose `login`, subject
+   * the address's emailNorm and this client's origin, over the prelogin's [nonceB64], and the same bytes are sent with
+   * the proof header. [signSecret] is zeroed on every path, before anything is sent. Returns tokens + the account's
+   * wrapped keys. [replaces]: the refresh token of the session this sign-in replaces (`replacesRefreshToken`), sent only
+   * from a known device row (one with a deviceId). A second try (a two-step code) is a fresh prelogin and a fresh proof.
+   */
+  async signedLogin(email: string, nonceB64: string | null | undefined, signSecret: Uint8Array, device: DeviceObject, totp?: string, replaces?: string | null): Promise<SessionResponse> {
+    let proved: ProvedBody;
+    try {
+      const subject = emailNorm(email);
+      if (subject === null) throw new ApiError(0, "invalid_email", "not an address");
+      if (!isOrigin(this.baseUrl)) throw new ApiError(0, "bad_origin", "a proof is signed only for a canonical origin");
+      const nonce = typeof nonceB64 === "string" ? b64Strict(nonceB64) : null;
+      if (nonce === null || nonce.length !== PROOF_NONCE_BYTES) throw new ApiError(0, "bad_nonce", "the served nonce is not 32 bytes");
+      const text = JSON.stringify({
+        email,
+        device,
+        ...(totp ? { totp } : {}),
+        ...(replaces && device.deviceId !== undefined ? { replacesRefreshToken: replaces } : {}),
+      });
+      proved = { text, proof: signProof(signSecret, LOGIN_PURPOSE, this.baseUrl, subject, nonce, new TextEncoder().encode(text)) };
+    } finally {
+      signSecret.fill(0);
+    }
+    // A 401 to the login is the login's own answer (a code to ask for, a wrong password), never an expired token: no
+    // refresh runs and the spent proof is never sent again (retrying = true skips the refresh), as on the web.
+    const s = await this.json<SessionResponse>("POST", "/api/v1/auth/login", undefined, true, undefined, proved);
     // A10: the id grammar BEFORE the caller installs the session (the user id is the storage namespace key).
     const r = refusedSession(s);
     if (r) {

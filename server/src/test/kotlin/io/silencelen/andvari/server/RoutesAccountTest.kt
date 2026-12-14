@@ -69,9 +69,9 @@ class RoutesAccountTest {
         val c = client
         Flow.finishSetup(c, s)
         val me = Flow.member(c, s, "me@example.com")
-        val body = { params: String, salt: String -> """{"currentAuthKey":"${me.authKey}","newAuthKey":"${b32()}","newKdfSalt":"$salt","newKdfParams":$params,"newWrappedUvk":"AAAA"}""" }
+        val body = { params: String, salt: String -> ProofKit.withPubs("""{"currentAuthKey":"${me.authKey}","newAuthKey":"${b32()}","newKdfSalt":"$salt","newKdfParams":$params,"newWrappedUvk":"AAAA"}""") }
         // password_change is 5 a minute; this walk is longer, and the bucket has its own test (RateBucketsTest).
-        suspend fun pw(b: String) = s.limiter.clear().let { c.call(put, "/api/v1/account/password", b, me.token) }
+        suspend fun pw(b: String) = s.limiter.clear().let { c.proved(put, "/api/v1/account/password", b, me.token) }
         assertEquals("kdf_too_weak", pw(body(kdf(mem = 4096), salt16)).errorCode())
         assertEquals("kdf_too_weak", pw(body(kdf(ops = 0), salt16)).errorCode())
         assertEquals("kdf_mem_not_kib_multiple", pw(body(kdf(mem = 8_388_609), salt16)).errorCode())
@@ -97,7 +97,7 @@ class RoutesAccountTest {
         val esc = ""","escrow":{"sealed":"${Flow.escrow(me, fp).sealed}","fingerprint":"$fp"}"""
         val body = { who: Me, posture: String, escrow: String, sealed: String, base: Long, key: String -> """{"posture":"$posture"$escrow,"currentAuthKey":"$key","accountState":{"sealedState":"$sealed","baseSeq":$base}}""" }
         // The † bucket is 5 a minute; this walk is longer, and the bucket has its own test (RateBucketsTest).
-        suspend fun r(who: Me, b: String) = s.limiter.clear().let { c.call(put, "/api/v1/account/recovery", b, who.token) }
+        suspend fun r(who: Me, b: String) = s.limiter.clear().let { c.proved(put, "/api/v1/account/recovery", b, who.token) }
         assertEquals("reauth_failed", r(me, body(me, "operator", esc, "AAAA", 0, b32())).errorCode())
         assertEquals("escrow_not_allowed", r(me, body(me, "private", esc, "AAAA", 0, me.authKey)).errorCode())
         assertEquals("bad_escrow", r(me, body(me, "operator", "", "AAAA", 0, me.authKey)).errorCode())
@@ -120,7 +120,7 @@ class RoutesAccountTest {
         Flow.finishSetup(c, s)
         val me = Flow.member(c, s, "me@example.com")
         val b = """{"posture":"operator","escrow":{"sealed":"${Bytes.toB64(ByteArray(200))}","fingerprint":"${"a".repeat(64)}"},"currentAuthKey":"${me.authKey}","accountState":{"sealedState":"AAAA","baseSeq":0}}"""
-        val r = c.call(put, "/api/v1/account/recovery", b, me.token)
+        val r = c.proved(put, "/api/v1/account/recovery", b, me.token)
         assertEquals(400, r.status.value); assertEquals("operator_recovery_unavailable", r.errorCode())
     }
 
@@ -159,8 +159,8 @@ class RoutesAccountTest {
         val v = SharedVault(c, s, owner).create()
         v.add(me, MemberRole.WRITER)
         // Two-step sign-in on.
-        val secret = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), c.call(post, "/api/v1/account/totp/setup", """{"currentAuthKey":"${me.authKey}"}""", me.token).bodyAsText()).secretBase32
-        assertEquals(200, c.call(post, "/api/v1/account/totp/confirm", """{"code":"${Flow.totp(secret, clock.now())}"}""", me.token).status.value)
+        val secret = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), c.proved(post, "/api/v1/account/totp/setup", """{"currentAuthKey":"${me.authKey}"}""", me.token).bodyAsText()).secretBase32
+        assertEquals(200, c.proved(post, "/api/v1/account/totp/confirm", """{"code":"${Flow.totp(secret, clock.now())}"}""", me.token).status.value)
         clock.advance(30_000)
         fun code() = Flow.totp(secret, clock.now())
         fun wrong() = if (code() == "000000") "111111" else "000000"
@@ -172,7 +172,7 @@ class RoutesAccountTest {
             """{"confirmEmail":"${me.email}","currentAuthKey":"$key"${totp?.let { ",\"totp\":\"$it\"" } ?: ""},"leaves":${leaves.joinToString(",", "[", "]") { "\"$it\"" }}}"""
         }
         // account_delete is 5 an hour; this walk is longer, and the bucket has its own test (RateBucketsTest).
-        suspend fun d(b: String) = s.limiter.clear().let { c.call(post, "/api/v1/account/delete", b, me.token) }
+        suspend fun d(b: String) = s.limiter.clear().let { c.proved(post, "/api/v1/account/delete", b, me.token) }
         val good = leave(maxOf(clock.now(), head.at))
         assertEquals("totp_code_required", d(del(null, me.authKey, listOf(good))).errorCode())
         assertEquals("bad_totp_code", d(del(wrong(), me.authKey, listOf(good))).errorCode())
@@ -208,12 +208,12 @@ class RoutesAccountTest {
         val c = client
         Flow.finishSetup(c, s)
         val me = Flow.member(c, s, "me@example.com")
-        val secret = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), c.call(post, "/api/v1/account/totp/setup", """{"currentAuthKey":"${me.authKey}"}""", me.token).bodyAsText()).secretBase32
-        assertEquals(200, c.call(post, "/api/v1/account/totp/confirm", """{"code":"${Flow.totp(secret, clock.now())}"}""", me.token).status.value)
+        val secret = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), c.proved(post, "/api/v1/account/totp/setup", """{"currentAuthKey":"${me.authKey}"}""", me.token).bodyAsText()).secretBase32
+        assertEquals(200, c.proved(post, "/api/v1/account/totp/confirm", """{"code":"${Flow.totp(secret, clock.now())}"}""", me.token).status.value)
         // The confirming step is spent: the same code cannot delete.
-        assertEquals("bad_totp_code", c.call(post, "/api/v1/account/delete", """{"confirmEmail":"${me.email}","currentAuthKey":"${me.authKey}","totp":"${Flow.totp(secret, clock.now())}","leaves":[]}""", me.token).errorCode())
+        assertEquals("bad_totp_code", c.proved(post, "/api/v1/account/delete", """{"confirmEmail":"${me.email}","currentAuthKey":"${me.authKey}","totp":"${Flow.totp(secret, clock.now())}","leaves":[]}""", me.token).errorCode())
         clock.advance(30_000)
-        val r = c.call(post, "/api/v1/account/delete", """{"confirmEmail":" ${me.email.uppercase()} ","currentAuthKey":"${me.authKey}","totp":"${Flow.totp(secret, clock.now())}","leaves":[]}""", me.token)
+        val r = c.proved(post, "/api/v1/account/delete", """{"confirmEmail":" ${me.email.uppercase()} ","currentAuthKey":"${me.authKey}","totp":"${Flow.totp(secret, clock.now())}","leaves":[]}""", me.token)
         assertEquals(200, r.status.value, r.bodyAsText())
         assertEquals("""{"deletedAt":${clock.now()}}""", r.bodyAsText())
         assertEquals("invalid_credentials", c.call(get, "/api/v1/account/keys", token = me.token).errorCode())
@@ -227,11 +227,13 @@ class RoutesAccountTest {
         Flow.finishSetup(c, s)
         val me = Flow.member(c, s, "me@example.com")
         val other = c.login(me)
-        val r = c.call(post, "/api/v1/account/devices/${other.deviceId}/revoke", """{"currentAuthKey":"${b32()}"}""", me.token)
+        val r = c.proved(post, "/api/v1/account/devices/${other.deviceId}/revoke", """{"currentAuthKey":"${b32()}"}""", me.token)
         assertEquals(403, r.status.value); assertEquals("reauth_failed", r.errorCode())
         assertEquals(200, c.call(get, "/api/v1/account/keys", token = other.accessToken).status.value)
-        // A malformed device id is the same 404 as an unknown one.
-        assertEquals("no_such_device", c.call(post, "/api/v1/account/devices/not-a-uuid/revoke", """{"currentAuthKey":"${me.authKey}"}""", me.token).errorCode())
+        // The proof comes first: a malformed device id gives no purpose a proof can match, so it is refused as a wrong
+        // proof; with a valid proof, an unknown device id is 404.
+        assertEquals("reauth_failed", c.proved(post, "/api/v1/account/devices/not-a-uuid/revoke", """{"currentAuthKey":"${me.authKey}"}""", me.token).errorCode())
+        assertEquals("no_such_device", c.proved(post, "/api/v1/account/devices/${java.util.UUID.randomUUID()}/revoke", """{"currentAuthKey":"${me.authKey}"}""", me.token).errorCode())
     }
 
     @Test
@@ -242,15 +244,15 @@ class RoutesAccountTest {
         Flow.finishSetup(c, s)
         val me = Flow.member(c, s, "me@example.com")
         val kit = b32()
-        assertEquals("reauth_failed", c.call(put, "/api/v1/recovery/self-setup", """{"currentAuthKey":"${b32()}","memberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"$kit"}}""", me.token).errorCode())
-        assertEquals("recovery_required", c.call(put, "/api/v1/recovery/self-setup", """{"currentAuthKey":"${me.authKey}"}""", me.token).errorCode())
-        assertEquals("recovery_required", c.call(put, "/api/v1/recovery/self-setup", """{"currentAuthKey":"${me.authKey}","memberRecovery":{"recoveryWrappedUvk":"","recoveryAuthKey":"$kit"}}""", me.token).errorCode())
-        val r = c.call(put, "/api/v1/recovery/self-setup", """{"currentAuthKey":"${me.authKey}","memberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"$kit"}}""", me.token)
+        assertEquals("reauth_failed", c.proved(put, "/api/v1/recovery/self-setup", ProofKit.withPubs("""{"currentAuthKey":"${b32()}","memberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"$kit"}}"""), me.token).errorCode())
+        assertEquals("recovery_required", c.proved(put, "/api/v1/recovery/self-setup", """{"currentAuthKey":"${me.authKey}"}""", me.token).errorCode())
+        assertEquals("recovery_required", c.proved(put, "/api/v1/recovery/self-setup", ProofKit.withPubs("""{"currentAuthKey":"${me.authKey}","memberRecovery":{"recoveryWrappedUvk":"","recoveryAuthKey":"$kit"}}"""), me.token).errorCode())
+        val r = c.proved(put, "/api/v1/recovery/self-setup", ProofKit.withPubs("""{"currentAuthKey":"${me.authKey}","memberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"$kit"}}"""), me.token)
         assertEquals(200, r.status.value, r.bodyAsText())
         val pieceId = Regex("\"pieceId\":\"([^\"]+)\"").find(r.bodyAsText())!!.groupValues[1]
         // The old kit is dead, the new one verifies; confirm binds to the new piece.
-        assertEquals("invalid_credentials", c.call(post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"${me.recoveryAuthKey}"}""").errorCode())
-        assertEquals(200, c.call(post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"$kit"}""").status.value)
+        assertEquals("invalid_credentials", c.kitProved(post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"${me.recoveryAuthKey}"}""").errorCode())
+        assertEquals(200, c.kitProved(post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"$kit"}""").status.value)
         assertEquals(200, c.call(post, "/api/v1/recovery/self/confirm", """{"pieceId":"$pieceId"}""", me.token).status.value)
         // A body-less confirm from the device that set the piece up is accepted too.
         assertEquals(200, c.call(post, "/api/v1/recovery/self/confirm", token = me.token).status.value)

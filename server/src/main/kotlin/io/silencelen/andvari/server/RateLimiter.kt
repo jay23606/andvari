@@ -144,8 +144,10 @@ class RateLimiter(private val clock: () -> Long = ::now) {
  * success clears the key. A blocked attempt is refused up front (429) and does NOT extend the lock.
  * In-memory, single-process — the same deployment shape as [RateLimiter].
  *
- * The server keeps three of these, never sharing a count: `loginBackoff`, keyed on the
- * submitted address, armed only by sign-ins (and device-link pickups, which are sign-ins) and refusing only them;
+ * The server keeps four of these, never sharing a count: `loginBackoff`, keyed on the
+ * submitted address, armed only by sign-ins (and device-link pickups, which are sign-ins) of callers that proved
+ * nothing before the check and refusing only them; `knownDeviceBackoff`, keyed on a known device (or on the known
+ * device that approved a pickup's link), armed and refusing in their place for callers that proved that device;
  * `proofBackoff`, keyed on the session's device (`Services.deviceCounterKey`), armed only by password proofs made on
  * that device's own sessions and refusing only them; and `codeBackoff`, keyed on the device too, armed only by
  * two-step codes checked on that device's own sessions and refusing only the checking of a code. The key strings

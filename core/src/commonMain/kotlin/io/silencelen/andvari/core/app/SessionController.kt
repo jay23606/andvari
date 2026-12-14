@@ -205,8 +205,13 @@ open class SessionController(
     private var pendingRecoverySecret: ByteArray? = null
     private var pendingRecoveryPieceId: String? = null
 
-    /** §F.9: the login authKey, password-equivalent, held only while the capture gate is unresolved. */
-    private var pendingCaptureAuthKey: String? = null
+    /** §F.9: the password's sign key, password-equivalent, held only while the capture gate is unresolved; wiped after. */
+    private var pendingCaptureSign: ByteArray? = null
+
+    private fun dropCaptureSign() {
+        pendingCaptureSign?.fill(0)
+        pendingCaptureSign = null
+    }
 
     /** The origin the Trust Gate is up for. */
     private var gateTarget: String? = null
@@ -469,115 +474,23 @@ open class SessionController(
     }
 
     /**
-     * Step 1: the email and the recovery phrase. The phrase never leaves the device: a key derived from it proves
-     * possession, and the server's answer is uniform whichever of the two was wrong.
+     * Step 1 of the old kit road, which proved the kit by its old key. No client sends that key any more, so the road
+     * refuses here: before the phrase is read or any key derived, with no client built, nothing sent and nothing
+     * stored changed. The kit recovery that signs lives in the engine.
      */
     @Throws(CancellationException::class)
     suspend fun recoverVerify(email: String, phrase: String): ActionResult = action {
         if (state.screen != AppScreen.RECOVER) return@action ActionResult.NotDone(null)
         recoveryLockout(store.pendingServer)?.let { return@action ActionResult.Failed(it) }
-        val origin = store.baseUrl ?: return@action ActionResult.NotDone(null)
-        val secret = MemberRecovery.parseSecret(phrase) ?: return@action ActionResult.Failed(RecoverCopy.NOT_A_PHRASE)
-        busy()
-        val mine = recoverEpoch
-        val api = clients.probe(origin)
-        try {
-            val authKey = withContext(Dispatchers.Default) { MemberRecovery.deriveAuthKey(crypto, secret) }
-            // §F.7 cancel fence, after every await: once this wizard is gone, the step zeroes what it holds and stops.
-            if (recoverEpoch != mine) {
-                secret.fill(0)
-                return@action ActionResult.NotDone(null)
-            }
-            val answer = runBounded(BoundedOps.RECOVERY_CALL_MS) { api.recoverySelfVerify(email.trim(), authKey) }
-            if (recoverEpoch != mine) {
-                secret.fill(0)
-                return@action ActionResult.NotDone(null)
-            }
-            recoverSecret?.fill(0) // an earlier attempt's bytes die before the fresh stash
-            recoverSecret = secret
-            recoverVerify = answer
-            recoverEmail = email.trim()
-            recoverVerifiedAtMono = clocks.monotonicMs()
-            update { it.copy(busy = false, recoverVerified = true, error = null) }
-            ActionResult.Ok
-        } catch (t: Throwable) {
-            secret.fill(0) // a refused phrase's bytes don't linger
-            if (t is CancellationException) throw t
-            if (recoverEpoch != mine) return@action ActionResult.NotDone(null)
-            idleFailed(recoverVerifyError(t))
-        } finally {
-            api.close()
-        }
+        ActionResult.NotDone(null)
     }
 
-    /**
-     * Step 2: the new master password. The same UVK is opened from the phrase, the account's identity key is checked
-     * against it before anything is sent (a substituted key stops here), and the reset is committed under the server
-     * policy's KDF parameters. Success ends every session of the account, this device's included.
-     */
+    /** Step 2 of the old kit road: refused like step 1, before anything is derived or sent. */
     @Throws(CancellationException::class)
     suspend fun recoverCommit(newPassword: String): ActionResult = action {
         if (state.screen != AppScreen.RECOVER) return@action ActionResult.NotDone(null)
         recoveryLockout(store.pendingServer)?.let { return@action ActionResult.Failed(it) }
-        val secret = recoverSecret
-        val verify = recoverVerify
-        val origin = store.baseUrl
-        if (secret == null || verify == null || origin == null) {
-            update { it.copy(recoverVerified = false) }
-            return@action ActionResult.Failed(RecoverCopy.EXPIRED)
-        }
-        // The one irreversible outcome of this screen is a weak master password: checked here, whatever the UI did.
-        if (!Strength.meetsMasterPasswordFloor(newPassword)) return@action ActionResult.Failed(RecoverCopy.WEAK_PASSWORD)
-        busy()
-        val mine = recoverEpoch
-        val originKey = OriginCanon.originKey(origin)
-        val tag = coordinator.tag(originKey) // A12: tagged before any await
-        val recoveredEmail = recoverEmail // captured before any await: a commit that lands revokes this account's sessions
-        val api = clients.probe(origin)
-        try {
-            // The KDF parameters are the server's fenced policy, never a guess; fetched now if this visit has none.
-            val policy = coordinator.livePolicy ?: coordinator.boundedPolicy(api).let { requireCurrentPolicy(it, coordinator.applyPolicy(it, tag)) }
-            if (recoverEpoch != mine) return@action ActionResult.NotDone(null)
-            val commit = withContext(Dispatchers.Default) { Account.recover(secret, verify, newPassword, policy.kdfParams) }
-            // Cancelled during the derivation (the secret may have been zeroed mid-read): never post it.
-            if (recoverEpoch != mine) return@action ActionResult.NotDone(null)
-            runBounded(BoundedOps.RECOVERY_CALL_MS) { api.recoverySelfCommit(commit) }
-            // Past the point of no return: every session of the recovered account is revoked, this device's too.
-            val cancelled = recoverEpoch != mine
-            if (!cancelled) zeroRecover()
-            val stored = store.load()
-            if (stored != null && recoveredEmail != null && stored.email.equals(recoveredEmail, ignoreCase = true)) {
-                coordinator.purgeRevoked(originKey, stored.userId)
-                dropFillSnapshot() // the extensions' copy goes with the session
-            }
-            if (cancelled) {
-                // The wizard was left (the app went to the background) while the reset was on its way, and it landed:
-                // say that, not that it timed out. A wizard opened again since keeps its screen.
-                update {
-                    it.copy(
-                        busy = false, screen = if (it.screen == AppScreen.RECOVER) it.screen else landingScreen(), lockReason = null,
-                        accountEmail = store.load()?.email, mustChangePassword = store.mustChangePassword, notice = RecoverCopy.DONE,
-                    )
-                }
-                refreshQuick()
-                return@action ActionResult.NotDone(null)
-            }
-            update {
-                it.copy(
-                    busy = false, screen = landingScreen(), recoverVerified = false, lockReason = null, accountEmail = store.load()?.email,
-                    mustChangePassword = store.mustChangePassword, notice = RecoverCopy.DONE,
-                )
-            }
-            refreshQuick()
-            ActionResult.Ok
-        } catch (t: Throwable) {
-            if (t is CancellationException) throw t
-            // The held material survives a failed commit: a transient failure retries without the first step.
-            if (recoverEpoch != mine) return@action ActionResult.NotDone(null)
-            idleFailed(recoverResetError(t))
-        } finally {
-            api.close()
-        }
+        ActionResult.NotDone(null)
     }
 
     private fun recoverVerifyError(t: Throwable): String = when {
@@ -684,7 +597,7 @@ open class SessionController(
     suspend fun confirmRecoveryPhrase(typedBack: String): ActionResult = action {
         val secret = pendingRecoverySecret ?: return@action ActionResult.NotDone(null)
         if (!MemberRecovery.confirmMatches(secret, typedBack)) return@action ActionResult.Mismatch
-        if (pendingCaptureAuthKey != null) {
+        if (pendingCaptureSign != null) {
             // §F.9 capture-gate path: the piece-bound confirm is awaited, so the vault never opens on a phrase the
             // server no longer holds.
             val live = session.get() ?: return@action ActionResult.NotDone(null)
@@ -703,7 +616,7 @@ open class SessionController(
                 }
                 CaptureConfirm.Confirmed, CaptureConfirm.Failed -> {
                     zeroPendingRecovery()
-                    pendingCaptureAuthKey = null // the gate is resolved: the reauth proof dies here
+                    dropCaptureSign() // the gate is resolved: the reauth sign key dies here
                     toVault()
                     ActionResult.Ok
                 }
@@ -745,8 +658,8 @@ open class SessionController(
                 if (r.online && !gate) reKey(r.unlocked, password, r.keys)
                 if (gate) {
                     // The gate's proof through the one fenced in-session derivation (A9 M-1), off the UI thread.
-                    val authKey = withContext(Dispatchers.Default) { r.unlocked.account.reauthAuthKey(password, r.keys) }
-                    startRecoveryCapture(authKey)
+                    val sign = withContext(Dispatchers.Default) { r.unlocked.account.reauthSignSecret(password, r.keys) }
+                    startRecoveryCapture(sign)
                 } else {
                     toVault()
                 }
@@ -3829,15 +3742,19 @@ open class SessionController(
         // The proof first, on this device: a wrong password is caught here and never sent.
         val proof = try {
             val keys = runBounded(BoundedOps.FLAT_MS) { live.api.accountKeys() }
-            withContext(Dispatchers.Default) { live.account.reauthAuthKey(password, keys) }
+            withContext(Dispatchers.Default) { live.account.reauthSignSecret(password, keys) }
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
             if (session.get() !== live) return@action ActionResult.NotDone(null)
             return@action failure(t, DeletionCopy::forError)
         }
         try {
-            runBounded(BoundedOps.FLAT_MS) {
-                live.api.deleteAccount(AccountDeleteRequest(confirmEmail = email.trim(), currentAuthKey = proof, totp = digits.ifEmpty { null }))
+            try {
+                runBounded(BoundedOps.FLAT_MS) {
+                    live.api.deleteAccount(AccountDeleteRequest(confirmEmail = email.trim(), totp = digits.ifEmpty { null }), proof, live.account.userId)
+                }
+            } finally {
+                proof.fill(0)
             }
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
@@ -4381,8 +4298,9 @@ open class SessionController(
     }
 
     // §F.9 capture gate
-    private fun startRecoveryCapture(currentAuthKey: String) {
-        pendingCaptureAuthKey = currentAuthKey
+    private fun startRecoveryCapture(sign: ByteArray) {
+        dropCaptureSign()
+        pendingCaptureSign = sign
         update { it.copy(screen = AppScreen.RECOVERY_CAPTURE, recoveryCaptureError = null, recoveryReplacedNotice = false, busy = false, error = null) }
         runRecoveryCapture()
     }
@@ -4393,9 +4311,9 @@ open class SessionController(
 
     private suspend fun runRecoveryCaptureNow(): ActionResult {
         val live = session.get() ?: return ActionResult.NotDone(null)
-        val authKey = pendingCaptureAuthKey ?: return ActionResult.NotDone(null)
+        val sign = pendingCaptureSign ?: return ActionResult.NotDone(null)
         update { it.copy(recoveryCaptureError = null, busy = true) }
-        return when (val r = capture.setup(live, authKey)) {
+        return when (val r = capture.setup(live, sign)) {
             is CaptureSetup.Ready -> {
                 pendingRecoverySecret = r.secret
                 pendingRecoveryPieceId = r.pieceId
@@ -4426,7 +4344,7 @@ open class SessionController(
 
     private fun zeroSecrets() {
         zeroPendingRecovery()
-        pendingCaptureAuthKey = null
+        dropCaptureSign()
     }
 
     /** The idle check (spec 01 §8), and a rejection heard by any client of the session, reported once. */

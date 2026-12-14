@@ -675,6 +675,8 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     SHARED_VAULTS("shared vaults", words = "Shared vaults"),
     VAULT_YOU("you", words = "You"),
     VAULT_OWNER("owner", words = "Owner: {0}"),
+    /** Under a vault's name wherever a vault is chosen, for a vault another person owns: {0} is the owner core hands. */
+    VAULT_OWNED_BY("who owns a vault another person owns", words = "Owned by {0}"),
     VAULT_ROLE_OWNER("shared vault, you own it", words = "Shared vault · you own it"),
     VAULT_ROLE_WRITER("shared vault, you can change its items", words = "Shared vault · you can change its items"),
     VAULT_ROLE_READER("shared vault, you can only view its items", words = "Shared vault · you can only view its items"),

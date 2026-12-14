@@ -87,6 +87,19 @@ enum class CopyKey(
     /** §3.9: the mark on the member list while an item's hint is unresolved (FC-10). */
     MEMBERS_MAY_BE_INCOMPLETE("may be incomplete"),
 
+    /**
+     * The owner text beside a vault another person owns ([VaultChoiceOwner]) when that owner, as the vault's verified
+     * log names them, is not a current contact for that key on this device. Fixed words, never a name; the apps draw
+     * it inside the same frame as an owner's label.
+     */
+    VAULT_OWNER_NOT_A_CONTACT("someone you're not connected with"),
+
+    /**
+     * The owner text beside the person's own vaults ([VaultChoiceOwner]): the personal vault, and a shared vault this
+     * account owns by the verified log. Drawn alone, never inside the frame an owner's label takes.
+     */
+    VAULT_OWNER_YOURS("Yours"),
+
     /** §3.11: a deletion met an unverified head dated more than a day ahead; nothing was signed (FS-R7). */
     DELETION_FAR_FUTURE("One of your shared vaults reports a time far in the future. Try again later."),
 

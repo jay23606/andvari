@@ -22,6 +22,7 @@ import io.silencelen.andvari.core.client.link.LinkPerson
 import io.silencelen.andvari.core.client.link.LinkServer
 import io.silencelen.andvari.core.client.link.RecipientStep
 import io.silencelen.andvari.core.client.net.WireClient
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.pin.GateEntry
 import io.silencelen.andvari.core.client.session.BearerTransport
 import io.silencelen.andvari.core.crypto.Bytes
@@ -57,7 +58,13 @@ class EngineKeyChangeCreatorTest {
         val asApp = object : WireClient {
             override val origin: String = server.instance.origin
             override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T) =
-                server.client(self?.keeper?.session?.userId).call(route, pathParams, query, bodyJson, authenticated, decode)
+                callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+            override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T) =
+                callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+            private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T) =
+                server.client(self?.keeper?.session?.userId).passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
         val app = EngineAppApi(
             AppEngine(AppPlatform.ANDROID, "Pixel", BearerTransport(mapOf(server.instance.origin to asApp)), MemoryDeviceState(), MemoryDeviceState(), crypto,

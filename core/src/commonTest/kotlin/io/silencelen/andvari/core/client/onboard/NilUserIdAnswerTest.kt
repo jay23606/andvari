@@ -4,6 +4,7 @@ import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.UserIds
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.WireRoute
 import kotlinx.coroutines.Dispatchers
@@ -29,10 +30,16 @@ class NilUserIdAnswerTest {
     /** The server's answers, with every account id in a session answer swapped for the nil id once [nil] is on. */
     private class Swap(private val inner: FakeInstance) : WireClient by inner {
         var nil = false
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
-            if (!nil || route != WireRoute.LOGIN) return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
-            val r = inner.call(route, pathParams, query, bodyJson, authenticated) { it }
-            if (r !is WireResult.Ok) return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+            if (!nil || route != WireRoute.LOGIN) return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
+            val r = inner.passOn(route, pathParams, query, bodyJson, proof, authenticated) { it }
+            if (r !is WireResult.Ok) return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             val id = inner.accounts.values.single().userId
             return WireResult.Ok(decode(r.value.replace(id, UserIds.NIL)), r.status)
         }

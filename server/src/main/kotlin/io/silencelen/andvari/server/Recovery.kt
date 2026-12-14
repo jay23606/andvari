@@ -1,6 +1,7 @@
 package io.silencelen.andvari.server
 
 import io.ktor.server.routing.Route
+import io.silencelen.andvari.core.crypto.AuthProof
 import io.silencelen.andvari.core.model.wire.AccountRecoveryPut
 import io.silencelen.andvari.core.model.wire.AccountStateResponse
 import io.silencelen.andvari.core.model.wire.DeviceHow
@@ -14,34 +15,46 @@ import io.silencelen.andvari.core.model.wire.RecoveryPosture
 import io.silencelen.andvari.core.model.wire.RecoverySelfConfirmRequest
 import io.silencelen.andvari.core.model.wire.RecoverySelfSetupRequest
 import io.silencelen.andvari.core.model.wire.RecoverySelfSetupResponse
-import io.silencelen.andvari.core.model.wire.RecoveryVerifyRequest
 import io.silencelen.andvari.core.model.wire.RecoveryVerifyResponse
 import io.silencelen.andvari.core.model.wire.SessionResponse
 import io.silencelen.andvari.core.model.wire.WireErrors
 import io.silencelen.andvari.core.model.wire.WireRoute
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import java.sql.Connection
 import java.util.concurrent.ConcurrentHashMap
 
-/** The single-use, user-bound recovery tickets of spec 03 §12, in memory only (5 minutes). */
+/**
+ * The single-use, user-bound recovery tickets of spec 03 §12, in memory only (5 minutes). A ticket is bound to the
+ * kit's verifier AND the account's sign-in verifier as they were when it was minted: the commit refuses it unless
+ * both are unchanged.
+ */
 class RecoveryTickets(private val clock: Clock, private val ttlMs: Long = 5 * 60_000L) {
-    private class Entry(val userId: String, val verifier: String, val expiresAt: Long)
+    data class Redeemed(val userId: String, val recoveryVerifier: String, val accountVerifier: String)
+
+    private class Entry(val redeemed: Redeemed, val expiresAt: Long)
     private val map = ConcurrentHashMap<String, Entry>()
 
-    fun mint(userId: String, recoveryVerifier: String): String {
+    fun mint(userId: String, recoveryVerifier: String, accountVerifier: String): String {
         val t = clock.now()
         map.entries.removeIf { it.value.expiresAt <= t }
         val token = ServerCrypto.newToken()
-        map[ServerCrypto.hashToken(token)] = Entry(userId, recoveryVerifier, t + ttlMs)
+        map[ServerCrypto.hashToken(token)] = Entry(Redeemed(userId, recoveryVerifier, accountVerifier), t + ttlMs)
         return token
     }
 
-    /** Consume [token]: the userId and the recovery verifier it was minted against, or null. */
-    fun redeem(token: String): Pair<String, String>? {
+    /** Consume [token]: what it was minted against, or null. */
+    fun redeem(token: String): Redeemed? {
         val e = map.remove(ServerCrypto.hashToken(token)) ?: return null
         // Expiry is exclusive (spec 03 §0.1): valid while now < expiresAt.
-        return if (clock.now() < e.expiresAt) e.userId to e.verifier else null
+        return if (clock.now() < e.expiresAt) e.redeemed else null
+    }
+
+    /** Drops every live ticket of [userId] (the account's sign-in moved to another form). */
+    fun dropAllOf(userId: String) {
+        map.entries.removeIf { it.value.redeemed.userId == userId }
     }
 }
 
@@ -55,11 +68,12 @@ private val DUMMY_RECOVERY: String by lazy { ServerCrypto.DUMMY_RECOVERY_VERIFIE
  * (§16.8), so each must sign in as new (and pass `requireLink` if it is turned on again); every pending
  * assisted-recovery request cancelled; `requireLink` and two-step sign-in cleared; the new device
  * (`how = recovered`) and its session. Emails `recovery_applied`, and `two_step_off` /
- * `require_link_cleared` where they apply. Returns the session answer with the new piece id.
+ * `require_link_cleared` where they apply. Returns the session answer with the new piece id. The new sign-in key and the
+ * new kit key are stored in the signing form only ([ResetBody.verifier], [ResetBody.kitVerifier]), never a legacy verifier.
  */
 fun commitRecovery(
-    s: Services, c: Connection, userId: String, newAuthKey: String, salt: String, params: io.silencelen.andvari.core.crypto.KdfParams,
-    wrappedUvk: String, mr: MemberRecoveryBlock, device: NewDevice, secretHash: String, clientPlatform: String, clientVersion: String?,
+    s: Services, c: Connection, userId: String, reset: ResetBody, salt: String, params: io.silencelen.andvari.core.crypto.KdfParams,
+    wrappedUvk: String, device: NewDevice, clientPlatform: String, clientVersion: String?,
     how: String,
 ): SessionResponse {
     val nowMs = s.clock.now()
@@ -71,7 +85,7 @@ fun commitRecovery(
     c.exec(
         """UPDATE users SET verifier=?, kdfSalt=?, kdfParams=?, wrappedUvk=?, recoveryConfirmed=0, requireLink=0,
              totpSecret=NULL, totpPendingSecret=NULL, totpEnrolledAt=NULL, totpLastStep=0 WHERE userId=?""",
-        ServerCrypto.hashVerifier(newAuthKey), salt, encodeParams(params), wrappedUvk, userId,
+        reset.verifier, salt, encodeParams(params), wrappedUvk, userId,
     )
     s.sessions.revokeAllOf(c, userId)
     // Intended, not an accident: a recovery makes every earlier device unknown (spec 03 §16.8), so a device
@@ -81,13 +95,13 @@ fun commitRecovery(
     Assisted.cancelPending(c, userId, nowMs)
     // The recovery completed, so the address's mailbox values have done their work (spec 03 §18.1).
     Assisted.forgetMailboxValuesOf(c, s.config, userId)
-    val deviceId = s.sessions.createDevice(c, userId, device.platform, device.name, DeviceHow.RECOVERED, secretHash, clientVersion)
+    val deviceId = s.sessions.createDevice(c, userId, device.platform, device.name, DeviceHow.RECOVERED, reset.secretHash, clientVersion)
     val pieceId = ServerCrypto.newToken()
     c.exec(
         """INSERT INTO member_recovery(userId,recoveryWrappedUvk,recoveryVerifier,pieceId,setupDeviceId,updatedAt) VALUES(?,?,?,?,?,?)
            ON CONFLICT(userId) DO UPDATE SET recoveryWrappedUvk=excluded.recoveryWrappedUvk, recoveryVerifier=excluded.recoveryVerifier,
              pieceId=excluded.pieceId, setupDeviceId=excluded.setupDeviceId, updatedAt=excluded.updatedAt""",
-        userId, mr.recoveryWrappedUvk, ServerCrypto.hashVerifier(mr.recoveryAuthKey), pieceId, deviceId, nowMs,
+        userId, reset.kit.recoveryWrappedUvk, reset.kitVerifier, pieceId, deviceId, nowMs,
     )
     val issued = s.sessions.issue(c, userId, deviceId, clientPlatform, passwordLogin = true)
     // The recovering device by the server's own words for it and its name in the narrow form a mail shows (MailDevices).
@@ -99,17 +113,29 @@ fun commitRecovery(
     return sessionResponse(c, s.config, userId, issued, pieceId)
 }
 
-/** Shape checks of a credential reset's body (spec 03 §12): KDF floor and shape, salt, the kit block, the device. */
-fun checkResetBody(s: Services, newAuthKey: String, salt: String, params: io.silencelen.andvari.core.crypto.KdfParams, wrappedUvk: String, mr: MemberRecoveryBlock?, device: NewDevice): Pair<MemberRecoveryBlock, String> {
+/**
+ * A checked credential reset: the stored signing forms of the new sign-in key ([verifier]) and of the new kit key
+ * ([kitVerifier]), the kit block, and the new device's secret hash.
+ */
+class ResetBody(val verifier: String, val kit: MemberRecoveryBlock, val kitVerifier: String, val secretHash: String)
+
+/**
+ * Shape checks of a credential reset's body (spec 03 §12, §18.5), in order: KDF floor and shape, salt, the kit block's
+ * wrap (`400 recovery_required`), the new sign-in key `newAuthPub` (`400 bad_auth_pub`), the new kit key
+ * `recoverySignPub` (`400 bad_recovery_pub`), the wrap and the device. A body that names only the old keys
+ * (`newAuthKey`, `recoveryAuthKey`) is refused at the key it lacks.
+ */
+fun checkResetBody(s: Services, newAuthPub: String?, salt: String, params: io.silencelen.andvari.core.crypto.KdfParams, wrappedUvk: String, mr: MemberRecoveryBlock?, device: NewDevice): ResetBody {
     s.policy.requireWrapKdf(params)
     s.policy.requireKdfSalt(salt)
-    val kit = requireMemberRecovery(mr)
-    Grammar.requireB64(newAuthKey, "newAuthKey", Caps.AUTH_KEY)
+    if (!kitWrapOk(mr)) badRequest(WireErrors.RECOVERY_REQUIRED)
+    val verifier = StoredKeys.signingForm(newAuthPub ?: "") ?: badRequest(WireErrors.BAD_AUTH_PUB)
+    val (kit, kitVerifier) = requireSigningKit(mr)
     Grammar.requireB64(wrappedUvk, "newWrappedUvk", Caps.KEY_ENVELOPE)
     Grammar.requirePlatform(device.platform)
     Grammar.requireText(device.name, "device")
     val secretHash = deviceSecretHash(device.deviceSecret) ?: badRequest(WireErrors.badField("device"))
-    return kit to secretHash
+    return ResetBody(verifier, kit, kitVerifier, secretHash)
 }
 
 fun Route.recoveryRoutes(s: Services) {
@@ -119,14 +145,17 @@ fun Route.recoveryRoutes(s: Services) {
      * `password_changed` is sent. The UVK is unchanged, so the escrow and the kit stay valid.
      */
     api(WireRoute.PASSWORD_CHANGE, s, Bucket.devicePerMinute("password_change", 5)) {
-        val req = body<PasswordChangeRequest>()
-        val verifier = reauth(req.currentAuthKey, "password_change_fail")
+        val proved = proofBody(auditType = "password_change_fail")
+        // After the proof, before the body is read: an old sign-in key named anywhere is refused, nothing stored.
+        refuseOldSignInKeys(jsonOf(proved.body))
+        val req = decodeOf<PasswordChangeRequest>(proved.body)
+        val verifier = proved.verifier
         s.policy.requireWrapKdf(req.newKdfParams)
         s.policy.requireKdfSalt(req.newKdfSalt)
-        Grammar.requireB64(req.newAuthKey, "newAuthKey", Caps.AUTH_KEY)
+        // The new sign-in key in the signing form only (spec 03 §2.2): a body with only the old newAuthKey is refused.
+        val newVerifier = StoredKeys.signingForm(req.newAuthPub ?: "") ?: badRequest(WireErrors.BAD_AUTH_PUB)
         Grammar.requireB64(req.newWrappedUvk, "newWrappedUvk", Caps.KEY_ENVELOPE)
         val principal = p
-        val newVerifier = ServerCrypto.hashVerifier(req.newAuthKey)
         s.raceHook?.invoke("password.afterGate")
         val r = s.db.tx { c ->
             val n = c.exec(
@@ -153,9 +182,8 @@ fun Route.recoveryRoutes(s: Services) {
      * with secure delete and a WAL truncate), the mirror, and the sealed state. `recovery_changed`; audited.
      */
     api(WireRoute.ACCOUNT_RECOVERY_PUT, s) {
-        val req = body<AccountRecoveryPut>()
+        val req = decodeOf<AccountRecoveryPut>(proofBody().body)
         checkSealedState(req.accountState.sealedState)
-        reauth(req.currentAuthKey)
         val principal = p
         var deleted = false
         val resp: AccountStateResponse = s.db.tx { c ->
@@ -219,27 +247,51 @@ fun Route.recoveryRoutes(s: Services) {
      * `POST /recovery/self/verify` (spec 03 §12), phase 1: per-IP only, and NOTHING else (no email backoff:
      * a per-account counter on the last-resort path would lock the victim out). An unknown address, a known
      * one with no kit row, and a wrong key all run a full verify and answer the uniform `401`.
+     *
+     * A kit row in the signing form opens only with a proof (spec 03 §12): the body is `{email}`, the `X-Andvari-Proof`
+     * header carries a prelogin nonce of purpose `recovery-verify`, the subject is the address, and the one strict verify
+     * runs against the kit's stored key (the dummy key for every other case). A body that sends `recoveryAuthKey` takes
+     * the old road, which opens only a legacy kit row of a legacy account; it never opens a kit in the signing form.
      */
     api(WireRoute.RECOVERY_SELF_VERIFY, s, Bucket.ipPerMinute("recovery_verify", 5)) {
-        val req = body<RecoveryVerifyRequest>()
-        val email = Grammar.emailOrNull(req.email)
+        val raw = rawBody()
+        val tree = jsonOf(raw) as? JsonObject ?: badRequest(WireErrors.BAD_REQUEST)
+        val typed = (tree["email"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: badRequest(WireErrors.BAD_REQUEST)
+        val oldKey = when (val v = tree["recoveryAuthKey"]) {
+            null -> null
+            is JsonPrimitive -> v.takeIf { it.isString }?.content ?: badRequest(WireErrors.BAD_REQUEST)
+            else -> badRequest(WireErrors.BAD_REQUEST)
+        }
+        val email = Grammar.emailOrNull(typed)
         val row = email?.let { e ->
             s.db.read { c ->
                 c.queryOne(
-                    """SELECT u.userId,u.encryptedIdentitySeed,u.identityPub,m.recoveryWrappedUvk,m.recoveryVerifier
+                    """SELECT u.userId,u.encryptedIdentitySeed,u.identityPub,m.recoveryWrappedUvk,m.recoveryVerifier,u.verifier
                        FROM users u JOIN member_recovery m ON m.userId=u.userId WHERE u.email=?""",
                     e,
-                ) { listOf(it.getString(1), it.getString(2), it.getString(3), it.getString(4), it.getString(5)) }
+                ) { listOf(it.getString(1), it.getString(2), it.getString(3), it.getString(4), it.getString(5), it.getString(6)) }
             }
         }
-        val ok = withContext(Dispatchers.IO) {
-            runCatching { ServerCrypto.verify(row?.get(4) ?: DUMMY_RECOVERY, req.recoveryAuthKey) }.getOrDefault(false)
+        // A kit's recoveryAuthKey opens only while BOTH the kit row and the account's verifier are in the legacy form:
+        // once the account signs with a key, its old kit stops; a kit row in the signing form never takes the key.
+        val ok = if (oldKey != null) {
+            val legacyKit = row != null && VerifierForm.of(row[4]) == VerifierForm.LEGACY && VerifierForm.of(row[5]) == VerifierForm.LEGACY
+            val opened = withContext(Dispatchers.IO) {
+                runCatching { ServerCrypto.verify(if (legacyKit) row!![4] else DUMMY_RECOVERY, oldKey) }.getOrDefault(false)
+            }
+            legacyKit && opened
+        } else {
+            val pub = row?.let { VerifierForm.signingKey(it[4]) }
+            SignInProof.check(
+                s.proofNonces, s.clock.now(), call.request.headers[SignInProof.HEADER], PreloginPurpose.RECOVERY_VERIFY,
+                s.config.canonicalOrigin, email ?: typed, row?.get(0), pub, null, raw,
+            )
         }
         if (row == null || !ok) {
             s.db.tx { c -> s.audit.on(c, "recovery_self_verify_fail", null, null, ip) }
             unauthorized()
         }
-        val ticket = s.recoveryTickets.mint(row[0], row[4])
+        val ticket = s.recoveryTickets.mint(row[0], row[4], row[5])
         respond(RecoveryVerifyResponse(row[0], ticket, row[3], row[1], row[2]))
     }
 
@@ -247,19 +299,42 @@ fun Route.recoveryRoutes(s: Services) {
      * `POST /recovery/self/commit` (spec 03 §12), phase 2: the ticket (consumed; `401 invalid_ticket`), an
      * active account (`400 recovery_account_not_active`), the KDF and kit checks, then [commitRecovery].
      * Audited `recovery_self_commit`.
+     *
+     * A ticket a kit in the signing form was given needs that kit's proof (spec 03 §12): purpose `recovery-commit`, the
+     * subject the account's address, and as its nonce the ticket's own 32 bytes, so a ticket seen on its way cannot be
+     * spent without the kit. A wrong or missing proof is the same `401 invalid_ticket` (the ticket is spent). A ticket of
+     * a legacy kit commits on the ticket alone. Either way the new sign-in key and the new kit are stored in the signing
+     * form ([checkResetBody]).
      */
     api(WireRoute.RECOVERY_SELF_COMMIT, s, SharedBuckets.RECOVERY_COMMIT) {
-        val req = body<RecoveryCommitRequest>()
-        val (userId, ticketVerifier) = s.recoveryTickets.redeem(req.recoveryTicket) ?: unauthorized(WireErrors.INVALID_TICKET)
+        val raw = rawBody()
+        // Before the ticket is spent: an old sign-in key named anywhere in the body is refused, nothing stored.
+        refuseOldSignInKeys(jsonOf(raw))
+        val req = decodeOf(RecoveryCommitRequest.serializer(), raw)
+        val redeemed = s.recoveryTickets.redeem(req.recoveryTicket) ?: unauthorized(WireErrors.INVALID_TICKET)
+        val userId = redeemed.userId
+        val kitPub = VerifierForm.signingKey(redeemed.recoveryVerifier)
+        if (kitPub != null) {
+            val ticketBytes = B64Url.decodeExact(req.recoveryTicket, 32)
+            val email = s.db.read { c -> c.queryOne("SELECT email FROM users WHERE userId=?", userId) { it.getString(1) } } ?: ""
+            val proved = SignInProof.check(
+                s.proofNonces, s.clock.now(), call.request.headers[SignInProof.HEADER], AuthProof.RECOVERY_COMMIT,
+                s.config.canonicalOrigin, email, userId, kitPub, null, raw,
+                takeNonce = { n -> ticketBytes != null && n.contentEquals(ticketBytes) },
+            )
+            if (!proved) unauthorized(WireErrors.INVALID_TICKET)
+        }
         val active = s.db.read { c -> c.queryOne("SELECT status FROM users WHERE userId=?", userId) { it.getString(1) } } == "active"
         if (!active) badRequest(WireErrors.RECOVERY_ACCOUNT_NOT_ACTIVE)
-        val (kit, secretHash) = checkResetBody(s, req.newAuthKey, req.newKdfSalt, req.newKdfParams, req.newWrappedUvk, req.newMemberRecovery, req.device)
+        val reset = checkResetBody(s, req.newAuthPub, req.newKdfSalt, req.newKdfParams, req.newWrappedUvk, req.newMemberRecovery, req.device)
         val clientVersion = call.declaredClientVersion()
         val resp = s.db.tx { c ->
-            // The kit the ticket was minted against must still be the account's (a concurrent commit replaced it otherwise).
+            // The kit the ticket was minted against must still be the account's (a concurrent commit replaced it otherwise),
+            // and so must the account's sign-in verifier (a password change or an upgrade in between voids the ticket).
             val still = c.queryOne("SELECT recoveryVerifier FROM member_recovery WHERE userId=?", userId) { it.getString(1) }
-            if (still != ticketVerifier) unauthorized(WireErrors.INVALID_TICKET)
-            val r = commitRecovery(s, c, userId, req.newAuthKey, req.newKdfSalt, req.newKdfParams, req.newWrappedUvk, kit, req.device, secretHash,
+            val account = c.queryOne("SELECT verifier FROM users WHERE userId=?", userId) { it.getString(1) }
+            if (still != redeemed.recoveryVerifier || account != redeemed.accountVerifier) unauthorized(WireErrors.INVALID_TICKET)
+            val r = commitRecovery(s, c, userId, reset, req.newKdfSalt, req.newKdfParams, req.newWrappedUvk, req.device,
                 headerPlatform ?: req.device.platform, clientVersion, "with your recovery kit")
             s.audit.on(c, "recovery_self_commit", userId, r.deviceId, ip)
             r
@@ -269,15 +344,18 @@ fun Route.recoveryRoutes(s: Services) {
 
     /**
      * `PUT /recovery/self-setup` (spec 03 §12), session†, bucket `recovery_setup` 5/min per device: rotate the kit. A fresh `pieceId`, the committing
-     * device, and `recoveryConfirmed` back to 0. Audited `recovery_self_setup`.
+     * device, and `recoveryConfirmed` back to 0. Audited `recovery_self_setup`. The kit is stored in the signing form from
+     * `memberRecovery.recoverySignPub` (`400 bad_recovery_pub` when it is missing or malformed), so a kit made right after
+     * an upgrade opens at row 32 with its proof. A body that names an old sign-in key anywhere is `400 old_sign_in_key`.
      */
     api(WireRoute.RECOVERY_SELF_SETUP, s, Bucket.devicePerMinute("recovery_setup", 5)) {
-        val req = body<RecoverySelfSetupRequest>()
-        reauth(req.currentAuthKey, "recovery_self_setup_fail")
-        val kit = requireMemberRecovery(req.memberRecovery)
+        val proved = proofBody(auditType = "recovery_self_setup_fail")
+        // After the proof, before the body is read: an old sign-in key named anywhere is refused, nothing stored.
+        refuseOldSignInKeys(jsonOf(proved.body))
+        val req = decodeOf<RecoverySelfSetupRequest>(proved.body)
+        val (kit, recoveryVerifier) = requireSigningKit(req.memberRecovery)
         val principal = p
         val pieceId = ServerCrypto.newToken()
-        val recoveryVerifier = ServerCrypto.hashVerifier(kit.recoveryAuthKey)
         s.db.tx { c ->
             c.exec(
                 """INSERT INTO member_recovery(userId,recoveryWrappedUvk,recoveryVerifier,pieceId,setupDeviceId,updatedAt) VALUES(?,?,?,?,?,?)
@@ -293,16 +371,23 @@ fun Route.recoveryRoutes(s: Services) {
 
     /**
      * `POST /recovery/self/confirm` (spec 03 §12), bucket `recovery_confirm` 5/min per device: flips `recoveryConfirmed` once the person typed the kit
-     * back. With a `pieceId` it must name the CURRENT piece (`409 recovery_piece_stale`); without one, only
+     * back. Only a kit row in the signing form is confirmed (any other row, a retired one included, is `409 recovery_piece_stale`).
+     * With a `pieceId` it must name the CURRENT piece (`409 recovery_piece_stale`); without one, only
      * the device that committed the piece may confirm.
      */
     api(WireRoute.RECOVERY_SELF_CONFIRM, s, Bucket.devicePerMinute("recovery_confirm", 5)) {
         val req = runCatching { body<RecoverySelfConfirmRequest>() }.getOrElse { RecoverySelfConfirmRequest(null) }
         val principal = p
         val r = s.db.tx { c ->
-            val (pieceId, setupDevice) = c.queryOne("SELECT pieceId,setupDeviceId FROM member_recovery WHERE userId=?", principal.userId) { it.getString(1) to it.getString(2) }
-                ?: (null to null)
-            val accepted = if (req.pieceId != null) pieceId != null && req.pieceId == pieceId else setupDevice == principal.deviceId
+            val row = c.queryOne("SELECT recoveryVerifier,pieceId,setupDeviceId FROM member_recovery WHERE userId=?", principal.userId) {
+                Triple(it.getString(1), it.getString(2), it.getString(3))
+            }
+            // Only a kit in the signing form is ever confirmed: a retired or old-form row never is, by any piece id or none.
+            val signing = row != null && VerifierForm.of(row.first) == VerifierForm.SIGNING
+            val pieceId = row?.second
+            val setupDevice = row?.third
+            val accepted = signing &&
+                if (req.pieceId != null) pieceId != null && req.pieceId == pieceId else setupDevice != null && setupDevice == principal.deviceId
             if (!accepted) {
                 s.audit.on(c, "recovery_self_confirm_stale", principal.userId, principal.deviceId, ip)
                 return@tx false

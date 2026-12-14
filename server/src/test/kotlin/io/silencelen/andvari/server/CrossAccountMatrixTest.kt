@@ -88,7 +88,9 @@ class CrossAccountMatrixTest {
         val restore = """{"formatVersion":2,"attachmentIds":[],"blob":"QUJD"}"""
         c.expectAll(listOf(
             // Device and device link.
+            // With a valid proof of A's, B's device answers exactly as a device that does not exist.
             Expect("26/27 revoke B's device", post, "/api/v1/account/devices/${w.b.deviceId}/revoke", t, 404, "no_such_device", """{"currentAuthKey":"${a.authKey}"}"""),
+            Expect("26/27 revoke a device that does not exist", post, "/api/v1/account/devices/${uuid()}/revoke", t, 404, "no_such_device", """{"currentAuthKey":"${a.authKey}"}"""),
             Expect("60 read B's device link", get, "/api/v1/device-links/${w.deviceLink}", t, 404, "link_unknown"),
             Expect("62 nonce on B's device link", post, "/api/v1/device-links/${w.deviceLink}/nonce", t, 404, "link_unknown", """{"nonceE":"${b32()}","proofHash":"${"a".repeat(64)}"}"""),
             Expect("65 approve B's device link", post, "/api/v1/device-links/${w.deviceLink}/approve", t, 404, "link_unknown", """{"outer":"QUFB","inner":"QUFB","approveMac":"${b32()}"}"""),
@@ -114,6 +116,10 @@ class CrossAccountMatrixTest {
             // Account state and escrow are the session's own: A's private posture has no escrow to re-seal.
             Expect("23 re-seal an escrow A does not have", put, "/api/v1/escrow/self", t, 400, "escrow_not_allowed", """{"sealed":"${Bytes.toB64(ByteArray(200))}","fingerprint":"${"a".repeat(64)}","rotations":["AAAAAAAA"]}"""),
         ))
+        // Byte for byte: B's device and a device that never existed, each with a valid proof of A's.
+        val revokeB = c.proved(post, "/api/v1/account/devices/${w.b.deviceId}/revoke", """{"currentAuthKey":"${a.authKey}"}""", t)
+        val revokeNone = c.proved(post, "/api/v1/account/devices/${uuid()}/revoke", """{"currentAuthKey":"${a.authKey}"}""", t)
+        assertEquals(revokeNone.status.value to revokeNone.bodyAsText(), revokeB.status.value to revokeB.bodyAsText())
         // Uploads into B's vault, and into A's own vault under B's attachment id.
         assertEquals("no_grant", c.upload(t, uuid(), v, w.liveItem).errorCode())
         val cross = c.upload(t, w.attachment, a.personalVaultId, uuid())
@@ -247,15 +253,15 @@ class CrossAccountMatrixTest {
         // The three it may reach: GET /account/totp is refused, setup answers a secret, logout ends the session.
         val tok = TestKit.session(s, member)
         // A restricted session gets no recent-login exemption (§2): the first enrolment needs the password.
-        assertEquals("reauth_required", client.call(post, "/api/v1/account/totp/setup", "{}", tok).errorCode())
-        val setup = client.call(post, "/api/v1/account/totp/setup", """{"currentAuthKey":"${member.authKey}"}""", tok)
+        assertEquals("reauth_required", client.proved(post, "/api/v1/account/totp/setup", "{}", tok).errorCode())
+        val setup = client.proved(post, "/api/v1/account/totp/setup", """{"currentAuthKey":"${member.authKey}"}""", tok)
         assertEquals(200, setup.status.value, setup.bodyAsText())
         val secret = Regex("\"secretBase32\":\"([A-Z2-7]+)\"").find(setup.bodyAsText())!!.groupValues[1]
         val code = Flow.totp(secret, s.clock.now())
         val wrong = if (code == "000000") "111111" else "000000"
-        assertEquals("bad_totp_code", client.call(post, "/api/v1/account/totp/confirm", """{"code":"$wrong"}""", tok).errorCode())
-        assertEquals(200, client.call(post, "/api/v1/auth/logout", token = tok).status.value)
-        assertEquals("invalid_credentials", client.call(get, "/api/v1/account/keys", token = tok).errorCode())
+        assertEquals("bad_totp_code", client.proved(post, "/api/v1/account/totp/confirm", """{"code":"$wrong"}""", tok).errorCode())
+        assertEquals(200, client.proved(post, "/api/v1/auth/logout", token = tok).status.value)
+        assertEquals("invalid_credentials", client.proved(get, "/api/v1/account/keys", token = tok).errorCode())
         // The events socket refuses a restricted bearer too (§6): its ticket route is refused above (row 44).
     }
 }

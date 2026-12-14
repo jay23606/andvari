@@ -146,12 +146,8 @@ class NewWrapCostTest {
         val reauth = Reauth(object : ReauthSession {
             override val origin = server.origin
             override val emailNorm = "alice@example.com"
-            override suspend fun deriveCurrentAuthKey(password: CharArray): String? {
-                val p = (server.call(WireRoute.PRELOGIN, bodyJson = WireJson.json.encodeToString(PreloginRequest.serializer(), PreloginRequest(emailNorm)),
-                    decode = { WireJson.json.decodeFromString(PreloginResponse.serializer(), it) }) as WireResult.Ok).value
-                val k = PasswordKeys.derive(crypto, password.copyOf(), Bytes.fromB64(p.kdfSalt), p.kdfParams, served = true) ?: return null
-                return k.authKeyB64.also { k.wipe() }
-            }
+            override suspend fun proveCurrentAuthKey(password: CharArray) = io.silencelen.andvari.core.client.account.TestReauthKeys.served(
+                server, crypto, emailNorm, { server.account(emailNorm).userId }, password)
         }) { listOf(GatePin(server.origin, PinRoot.TRUST_GATE)) }
         val s = sessions.single()
         return WireAccountSettings(server.origin, "alice@example.com", server.card0Hash, s.account, server, crypto, reauth, own)
@@ -200,13 +196,12 @@ class NewWrapCostTest {
         val reauth = Reauth(object : ReauthSession {
             override val origin = server.origin
             override val emailNorm = "alice@example.com"
-            override suspend fun deriveCurrentAuthKey(password: CharArray): String? = (proveCurrentAuthKey(password) as? ReauthKey.Key)?.currentAuthKey
             override suspend fun proveCurrentAuthKey(password: CharArray): ReauthKey {
                 val a = server.account(emailNorm)
                 val k = PasswordKeys.derive(crypto, password, Bytes.fromB64(a.kdfSalt), a.kdfParams, served = false) ?: return ReauthKey.Unreachable
                 try {
                     Envelope.openB64(crypto, k.wrapKey, a.wrappedUvk, Ad.uvk(a.userId)).fill(0)
-                    return ReauthKey.Key(k.authKeyB64)
+                    return ReauthKey.Key(k.authSignSecret.copyOf(), a.userId)
                 } catch (e: CryptoException) {
                     return ReauthKey.WrongPassword
                 } finally {
@@ -225,6 +220,6 @@ class NewWrapCostTest {
 
         assertIs<Reauthed.Done<Unit>>(s.change(strong.toCharArray(), next.toCharArray()))
         assertEquals(before, sentWhenProved, "nothing was sent before or during the proof")
-        assertEquals(listOf(WireRoute.CLIENT_POLICY, WireRoute.PASSWORD_CHANGE), server.calls.drop(before), "the served cost is read once, after the proof")
+        assertEquals(listOf(WireRoute.CLIENT_POLICY, WireRoute.ACCOUNT_CHALLENGE, WireRoute.PASSWORD_CHANGE), server.calls.drop(before), "the served cost is read once, after the proof")
     }
 }

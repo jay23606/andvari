@@ -34,6 +34,16 @@ describe("RecoveryChoice", () => {
     expect(t).not.toContain("Let the person who runs");
   });
 
+  it("where the account already has its kit (Settings, unlock) Only me says the kit is the way back; the sign-up keeps its own line", () => {
+    const html = (hasKit?: boolean) => text(renderToStaticMarkup(createElement(RecoveryChoice, { offer: offer(), value: ONLY_ME, onChange: () => {}, ...(hasKit === undefined ? {} : { hasKit }) })));
+    const kitLine = "Only me — Your recovery kit is your way back if you forget your master password. If you lose both, nobody can get your vault back, not even the people who run this server.";
+    const signUpLine = "Only me — You'll save a recovery kit now.";
+    const t = html(true);
+    expect({ kit: t.includes(kitLine), signUp: t.includes(signUpLine), atSignUp: html().includes(signUpLine), atSignUpKit: html().includes(kitLine), off: html(false).includes(signUpLine) }).toEqual({
+      kit: true, signUp: false, atSignUp: true, atSignUpKit: false, off: true,
+    });
+  });
+
   it("the operator option shows the family warning and its box, and an unsigned change its own warning", () => {
     const t = text(renderToStaticMarkup(createElement(RecoveryChoice, { offer: offer(true), value: { ...ONLY_ME, posture: "operator" }, onChange: () => {} })));
     expect(t).toContain("Let the person who runs The Smiths (https://vault.smith.example) restore your account?");

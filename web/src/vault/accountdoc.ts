@@ -284,8 +284,21 @@ export function decodeDocument(userId: string, text: string): Decoded | null {
       recovery = { posture, fp, at, extra: extraOf(rm, RECOVERY_FIELDS) };
     } else dropped++;
   }
+  const unknown = new Map(extraOf(o, KNOWN));
+  // A recovery record that fails its shape (a newer build's posture, say) is not acted on, and is never written back,
+  // but it is held as it was written, so that every write that never replaces a record sees one is there.
+  const raw = o.get("recovery");
+  if (recovery === null && raw !== undefined && raw !== null) unknown.set("recovery", raw);
 
-  return { document: { seq, contacts, contactTombstones, vaults, accepted, recovery, unknown: extraOf(o, KNOWN) }, dropped };
+  return { document: { seq, contacts, contactTombstones, vaults, accepted, recovery, unknown }, dropped };
+}
+
+/**
+ * Whether [doc] holds a recovery record at all: one this build reads, or one it holds but cannot read (it failed its
+ * shape). A write that never replaces a record writes nothing where this is true.
+ */
+export function holdsRecovery(doc: AccountDocument): boolean {
+  return doc.recovery !== null || doc.unknown.has("recovery");
 }
 
 const q = (s: string): string => JSON.stringify(s);

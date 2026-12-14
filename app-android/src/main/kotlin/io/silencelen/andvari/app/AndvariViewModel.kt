@@ -1030,7 +1030,7 @@ class AndvariViewModel(
         if (drop) {
             // In-flight secret material belongs to the old origin's session — it must not survive
             // into the new one (mirrors lock()/signOut()'s zeroize discipline).
-            zeroPendingRecovery(); zeroPendingRecover(); pendingCaptureAuthKey = null
+            zeroPendingRecovery(); zeroPendingRecover(); dropCaptureSign()
         }
         // §3/B4(4) (review MED, desktop-twin parity): a deliberate URL change nulls the OLD
         // server's policy and clears the flag AT CHANGE TIME, so Welcome renders the neutral
@@ -1394,8 +1394,8 @@ class AndvariViewModel(
         if (gate) {
             // A9 (M-1): the gate's proof goes through the one fenced in-session derivation (the unlock KDF fence, and
             // only the salt this session just unlocked with — these ARE that session's keys).
-            val authKey = withContext(Dispatchers.Default) { requireNotNull(account) { "locked" }.reauthAuthKey(password, keys) }
-            startRecoveryCapture(authKey)
+            val sign = withContext(Dispatchers.Default) { requireNotNull(account) { "locked" }.reauthSignSecret(password, keys) }
+            startRecoveryCapture(sign)
         } else toVault()
         showFirstSync(r.firstSync)
     }
@@ -1515,7 +1515,12 @@ class AndvariViewModel(
     // resolves (not just the commit) — a stale confirm re-runs the setup, which needs it. Cleared
     // on the confirm's terminal paths, lock and sign-out. Never persisted, never logged. Doubles
     // as the confirm-route discriminator in [confirmRecoverySaved] (non-null ⇒ capture-gate path).
-    private var pendingCaptureAuthKey: String? = null
+    private var pendingCaptureSign: ByteArray? = null
+
+    private fun dropCaptureSign() {
+        pendingCaptureSign?.fill(0)
+        pendingCaptureSign = null
+    }
 
     /** §F.7 + piece-binding: the raw secret and its pieceId live and die TOGETHER (a dangling id
      *  could bind a confirm to a phrase no longer on screen). The display form is the callers'
@@ -1537,13 +1542,13 @@ class AndvariViewModel(
      *    without blocking navigation, ZERO + DROP the raw secret + id, open the vault — a 409
      *    surfaces the static replaced-phrase notice and proceeds unconfirmed (the vault-entry gate
      *    re-fires at the next entry and heals).
-     *  - CAPTURE GATE ([pendingCaptureAuthKey] held): the bound confirm is AWAITED before the
+     *  - CAPTURE GATE ([pendingCaptureSign] held): the bound confirm is AWAITED before the
      *    vault opens — see [confirmCaptureGate].
      */
     fun confirmRecoverySaved(typedBack: String): Boolean {
         val secret = pendingRecoverySecret ?: return false
         if (!MemberRecovery.confirmMatches(secret, typedBack)) return false
-        if (pendingCaptureAuthKey != null) {
+        if (pendingCaptureSign != null) {
             // §F.9 capture-gate path: bound + AWAITED (contract §3) — the vault must not open on a
             // phrase the server no longer holds. Runs under `busy` (the reveal's button spins).
             confirmCaptureGate()
@@ -1591,8 +1596,9 @@ class AndvariViewModel(
      * including across a 409-stale re-run (piece-binding §3). Kicks the commit immediately — the
      * screen renders "Preparing…" until it lands or fails.
      */
-    private fun startRecoveryCapture(currentAuthKey: String) {
-        pendingCaptureAuthKey = currentAuthKey
+    private fun startRecoveryCapture(sign: ByteArray) {
+        dropCaptureSign()
+        pendingCaptureSign = sign
         // The op() that routed here is done; the commit runs under its own busy in runRecoveryCapture.
         _ui.value = _ui.value.copy(screen = Screen.RecoveryCapture, recoveryCaptureError = null, recoveryReplacedNotice = false, busy = false, error = null)
         runRecoveryCapture()
@@ -1620,13 +1626,13 @@ class AndvariViewModel(
      */
     private fun runRecoveryCapture() {
         val live = VaultSession.get() ?: return
-        val authKey = pendingCaptureAuthKey ?: return
+        val sign = pendingCaptureSign ?: return
         _ui.value = _ui.value.copy(recoveryCaptureError = null, busy = true)
         viewModelScope.launch {
             // Core [RecoveryCapture.setup]: bounded per call (busy is held across the PUT, and busy defers the idle
             // lock); a failed commit zeroes the secret; the B1 identity gate keeps a torn-down session's phrase out
             // of whatever session renders next.
-            when (val r = capture.setup(live, authKey)) {
+            when (val r = capture.setup(live, sign)) {
                 is CaptureSetup.Ready -> {
                     pendingRecoverySecret = r.secret
                     pendingRecoveryPieceId = r.pieceId // null on a pre-binding server rollback ⇒ legacy device-scoped confirm
@@ -1664,7 +1670,7 @@ class AndvariViewModel(
      *  - 200 → captured: zero the secret+pieceId, drop the reauth proof, land the vault.
      *  - 409 recovery_piece_stale → the phrase JUST typed is DEAD (another device's setup rotated
      *    it away mid-gate). Zero it, raise the static replaced-phrase notice, and re-run
-     *    setup + reveal — the stashed [pendingCaptureAuthKey] is the reauth proof, which is exactly
+     *    setup + reveal — the stashed [pendingCaptureSign] signs the reauth proof, which is exactly
      *    why it survives the commit. NEVER mark captured, never present the typed phrase as saved.
      *  - anything else (network / server trouble) → proceed to the vault UNCONFIRMED (today's
      *    polarity): the flag stays 0, so the gate re-fires at the next entry and heals — the user
@@ -1691,7 +1697,7 @@ class AndvariViewModel(
                 }
                 CaptureConfirm.Confirmed, CaptureConfirm.Failed -> {
                     zeroPendingRecovery()
-                    pendingCaptureAuthKey = null // the gate is resolved — the reauth proof dies here
+                    dropCaptureSign() // the gate is resolved — the reauth sign key dies here
                     toVault()
                 }
             }
@@ -1760,146 +1766,21 @@ class AndvariViewModel(
     }
 
     /**
-     * Phase 1 (web submitVerify parity): parse the typed phrase (total — a malformed phrase is a
-     * user error, not an exception), derive the recovery authKey (HKDF only, no Argon2id — the
-     * server proves possession without ever seeing the phrase) and POST /recovery/self/verify.
-     * On success the raw secret + response are stashed (§F.7) and the wizard flips to phase 2;
-     * the SCREEN keeps its own typed-phrase state and clears it on the flip.
+     * Phase 1 of the old kit road, which proved the kit by its old key. No client sends that key any
+     * more, so the road refuses here: before the phrase is read or any key derived, with no client
+     * built, nothing sent and nothing stored changed.
      */
     fun recoverVerify(email: String, phrase: String) {
         if (_ui.value.busy) return
-        val wizard = _ui.value.screen as? Screen.Recover ?: return // stale tap after a screen swap
+        _ui.value.screen as? Screen.Recover ?: return // stale tap after a screen swap
         recoveryLockout(store.pendingServer)?.let { _ui.value = _ui.value.copy(error = it); return } // A12 review LOW-1
-        val secret = MemberRecovery.parseSecret(phrase)
-        if (secret == null) {
-            _ui.value = _ui.value.copy(error = "That doesn't look like a recovery phrase — check it and try again.")
-            return
-        }
-        _ui.value = _ui.value.copy(busy = true, error = null)
-        viewModelScope.launch {
-            val a = newApi() // unauthenticated probe — closed in finally (F74)
-            try {
-                val authKey = withContext(Dispatchers.Default) { MemberRecovery.deriveAuthKey(createCryptoProvider(), secret) }
-                // §F.7 cancel fence, re-checked after EVERY await: system back (cancelRecover)
-                // isn't busy-gated, so it can win any of these suspensions — and once THIS
-                // wizard instance is gone (cancelled, or replaced by a fresh openRecover — the
-                // `!== wizard` identity gate, the B1 `account !== acct` idiom) the continuation
-                // owns nothing. Zero the parsed bytes and die: landing would stash a raw secret
-                // + live single-use ticket that no screen consumes and nothing ever zeroes.
-                if (_ui.value.screen !== wizard) { secret.fill(0); return@launch }
-                val resp = runBounded(BoundedOps.RECOVERY_CALL_MS) { a.recoverySelfVerify(email.trim(), authKey) } // H10: busy is held across it
-                if (_ui.value.screen !== wizard) { secret.fill(0); return@launch } // cancelled mid-POST: the ticket dies unstashed with this frame
-                zeroPendingRecover() // any earlier attempt's bytes die before the fresh stash
-                pendingRecoverSecret = secret
-                pendingRecoverVerify = resp
-                pendingRecoverEmail = email.trim()
-                _ui.value = _ui.value.copy(busy = false, recoverVerified = true, error = null)
-            } catch (t: Throwable) {
-                secret.fill(0) // §F.7: a refused phrase's bytes don't linger
-                // Cancelled mid-flight: cancelRecover already reset busy + cleared error — a late
-                // failure must not repaint the Unlock/Welcome screen the user backed out to.
-                if (_ui.value.screen !== wizard) return@launch
-                _ui.value = _ui.value.copy(busy = false, error = recoverVerifyError(t))
-            } finally {
-                a.close()
-            }
-        }
     }
 
-    /**
-     * Phase 2 (web submitReset parity): floor-check the new master password, then
-     * [Account.recover] — which opens the SAME UVK from the phrase and runs the spec 01 §5
-     * identity-pubkey HARD-FAIL before producing the commit body (a substituted identity key
-     * aborts HERE, before commit) — and POST /recovery/self/commit under the policy KDF params
-     * (H1 floor: clientPolicy() already fenced them; when the cold-start probe never landed the
-     * policy is re-probed lazily below — the locked side reaches no other probe). Success revokes
-     * every session of the account server-side, so when the recovered email is THIS device's
-     * stored session the local session dies with it (the unlock-time-401 purge idiom) and the
-     * flow lands on sign-in with a success notice. The screen's password fields are composition
-     * state and die with the swap.
-     */
+    /** Phase 2 of the old kit road: refused like phase 1, before anything is derived or sent. */
     fun recoverCommit(newPassword: String) {
         if (_ui.value.busy) return
-        val wizard = _ui.value.screen as? Screen.Recover ?: return
+        _ui.value.screen as? Screen.Recover ?: return
         recoveryLockout(store.pendingServer)?.let { _ui.value = _ui.value.copy(error = it); return } // A12 review LOW-1
-        val secret = pendingRecoverSecret
-        val verify = pendingRecoverVerify
-        if (secret == null || verify == null) {
-            _ui.value = _ui.value.copy(error = "Your recovery session expired — start again.", recoverVerified = false)
-            return
-        }
-        // F60 floor, state-layer re-assert (the enabled flag lags a frame): a sub-floor master
-        // password is the one irreversible outcome of this screen.
-        if (!Strength.meetsMasterPasswordFloor(newPassword)) {
-            _ui.value = _ui.value.copy(error = "Choose a stronger master password — mix length with upper/lower case, digits, or symbols.")
-            return
-        }
-        // The reset's pattern warning renders (the screen shares MasterPasswordStrengthHints with
-        // enroll); there is no breach check on a master password anywhere (security review 2026-10).
-        _ui.value = _ui.value.copy(busy = true, error = null)
-        val originKey = store.currentOriginKey() // §4.2: newApi() below dials this same origin
-        val policyTag = probeFence.tag(originKey) // A12 (row 80): tagged before any await
-        viewModelScope.launch {
-            val a = newApi() // unauthenticated — closed in finally (F74)
-            try {
-                // Captured BEFORE any await: this is the email the verify proved, and a cancel
-                // racing this coroutine nulls the field — but a commit that still LANDS revokes
-                // that account's sessions regardless, so the same-account purge below must never
-                // lose its anchor.
-                val recoveredEmail = pendingRecoverEmail
-                // Web parity: the KDF params must be the server's fenced policy set, never a
-                // guess. But every stored-policy probe (start/setBaseUrl/retryPolicy + the
-                // unlocked poll) lives on the Welcome/unlocked side — unreachable from here — so
-                // an app that cold-started offline would otherwise dead-end this button forever.
-                // Phase 1 just proved the server reachable: re-probe lazily, exactly when phase 2
-                // needs the params (enrollOp's idiom). clientPolicy() runs the H1 KDF floor fence
-                // (spec 05 T1); a failed probe surfaces through recoverResetError below.
-                val policy = _ui.value.policy ?: boundedPolicy(a).let { requireCurrentPolicy(it, applyPolicy(it, policyTag)) } // A12 review LOW-2; H10
-                // §F.7 cancel fence (recoverVerify's twin), re-checked after EVERY await: system
-                // back isn't busy-gated, and once THIS wizard instance is gone the continuation
-                // must zero its alias and die without touching UI state. The pendingRecover*
-                // fields are NOT re-zeroed here — every screen-swapper already did, and by now
-                // they may hold a NEWER wizard's material.
-                if (_ui.value.screen !== wizard) { secret.fill(0); return@launch }
-                // Argon2id (fresh salt under the policy params) — off the Main thread.
-                val commit = withContext(Dispatchers.Default) { Account.recover(secret, verify, newPassword, policy.kdfParams) }
-                // Cancelled during the derivation (cancelRecover may even have zeroed `secret`
-                // mid-read, making `commit` garbage): the reset is abandoned — NEVER post it.
-                if (_ui.value.screen !== wizard) { secret.fill(0); return@launch }
-                runBounded(BoundedOps.RECOVERY_CALL_MS) { a.recoverySelfCommit(commit) } // H10: busy is held across it
-                // Past the point of no return: the commit LANDED and revoked EVERY session of the
-                // recovered account — even when a cancel won the POST race just now. If that
-                // account is this device's stored session, its persisted tokens/keys/cache are
-                // dead — purge like the definitive-401 path instead of letting the next unlock
-                // trip over it (skipping this on cancel would strand a revoked session).
-                val cancelled = _ui.value.screen !== wizard
-                if (cancelled) secret.fill(0) else zeroPendingRecover()
-                val session = store.load()
-                if (session != null && recoveredEmail != null && session.email.equals(recoveredEmail, ignoreCase = true)) {
-                    // §4.2: the commit ran against the origin captured at entry (newApi() dialed
-                    // it), and the stored session it just revoked belongs there — purge that
-                    // namespace only.
-                    coordinator.purgeRevoked(originKey, session.userId)
-                }
-                if (cancelled) return@launch // …but the wizard is gone: no screen/notice to paint
-                val next = store.load()?.takeIf { it.accessToken.isNotEmpty() }?.let { Screen.Unlock(it.email) } ?: Screen.Welcome
-                _ui.value = _ui.value.copy(
-                    busy = false, screen = next, recoverVerified = false, lockReason = null,
-                    // purgeRevoked dropped the persisted F58 flag with the session — mirror it.
-                    mustChangePassword = store.mustChangePassword,
-                    notice = "Master password reset — sign in with your new password.",
-                )
-            } catch (t: Throwable) {
-                // Held material survives a failed commit (web parity): a transient failure
-                // retries without re-running phase 1; Cancel remains the way out — and when it
-                // already WAS the way out (mid-flight), the stash is zeroed and busy reset:
-                // never repaint the screen the user backed out to.
-                if (_ui.value.screen !== wizard) return@launch
-                _ui.value = _ui.value.copy(busy = false, error = recoverResetError(t))
-            } finally {
-                a.close()
-            }
-        }
     }
 
     /**
@@ -3187,7 +3068,7 @@ class AndvariViewModel(
         // and so does any half-finished forgot-password attempt's material.
         zeroPendingRecovery()
         zeroPendingRecover()
-        pendingCaptureAuthKey = null
+        dropCaptureSign()
         closeEditor() // the editor session (and its picked plaintext bytes) dies with the lock
         importDismiss() // the parsed CSV + plan hold every password in the file — never outlive the lock
         moves.forget() // L5: an unfinished move is kept sealed for the next unlock, never in memory while locked
@@ -3245,7 +3126,7 @@ class AndvariViewModel(
             pendingBackupRequest = null // never carry a stashed export into a different account
             zeroPendingRecovery() // §F.7: the raw secret + its pieceId never outlive the account
             zeroPendingRecover() // …nor a forgot-password attempt's parsed phrase/ticket
-            pendingCaptureAuthKey = null // password-equivalent — dies with the session
+            dropCaptureSign() // password-equivalent — dies with the session
             closeEditor()
             importDismiss() // account A's plaintext CSV/plan must never resurface in account B's session
             moves.drop() // the account is going: an unfinished move goes with it
@@ -3288,7 +3169,7 @@ class AndvariViewModel(
         pendingBackupRequest = null
         zeroPendingRecovery()
         zeroPendingRecover()
-        pendingCaptureAuthKey = null
+        dropCaptureSign()
         closeEditor()
         importDismiss()
         moves.drop()

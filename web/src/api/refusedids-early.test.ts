@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiClient } from "./client";
 import type { Refusal } from "./wireids";
+import { DeviceIdentity, memoryStorage } from "./devicesecret";
+import { BAD_RESPONSE, WireApi } from "./wireclient";
+import { signedLoginAs } from "../testing/signedaccount.testkit";
 
 /**
  * Security review 2026-10, branch A11 (c21, LOW): a malformed `personalWrap.vaultId` refused at login or register raised
@@ -18,12 +21,31 @@ const session = { userId: good, deviceId: other, accessToken: "a", refreshToken:
 describe("refusals before the store exists (A11 c21)", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  for (const call of ["login", "register"] as const) {
+  // The live sign-in reads its answer through the strict decoder: a malformed personal wrap id makes the whole answer
+  // unreadable, so it is refused outright and nothing reaches the handler. The early handover is shown on the account
+  // keys read, the call a session's first unlock makes before the store exists.
+  it("a sign-in whose answer names a malformed personal wrap id is refused whole, and reports nothing", async () => {
+    const keys = (vaultId: string) => ({ kdfSalt: "c2FsdHNhbHRzYWx0c2FsdA", kdfParams: KEYS.kdfParams, wrappedUvk: "AQEAAA", encryptedIdentitySeed: "AQEAAA", identityPub: "dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio", recoveryConfirmed: true, personalWrap: { vaultId, wrappedVk: "AQEAAA" }, genesis: "YXZzAg" });
+    const answer = (vaultId: string) => ({ userId: good, deviceId: other, accessToken: "a", refreshToken: "r", role: "member", totpEnrolled: false, mustEnrollTotp: false, accountKeys: keys(vaultId) });
+    const login = (client: ApiClient) => signedLoginAs(new WireApi(client, new DeviceIdentity(memoryStorage())), "e@x.example", "d");
+    // The same answer with a well-formed id is taken: only the id makes it unreadable.
+    vi.stubGlobal("fetch", vi.fn(async () => resp(answer(other))));
+    expect((await login(new ApiClient("http://server", null))).accountKeys.personalWrap?.vaultId).toBe(other);
+    vi.stubGlobal("fetch", vi.fn(async () => resp(answer(`${good}|x`))));
+    const client = new ApiClient("http://server", null);
+    const err = await login(client).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: BAD_RESPONSE });
+    const got: Refusal[][] = [];
+    client.onRefusedIds = (_endpoint, refused) => got.push(refused);
+    expect(got).toEqual([]);
+  });
+
+  for (const call of ["accountKeys", "register"] as const) {
     it(`a refusal on ${call} reaches a handler installed afterwards, once`, async () => {
-      vi.stubGlobal("fetch", vi.fn(async () => resp(session)));
-      const client = new ApiClient("http://server", null);
-      const s = call === "login" ? await client.login("e@x", "a", "d") : await client.register({} as never);
-      expect(s.accountKeys.personalWrap ?? null).toBeNull();
+      vi.stubGlobal("fetch", vi.fn(async () => resp(call === "accountKeys" ? session.accountKeys : session)));
+      const client = new ApiClient("http://server", call === "accountKeys" ? { accessToken: "a", refreshToken: "r" } : null);
+      const keys = call === "accountKeys" ? await client.accountKeys() : (await client.register({} as never)).accountKeys;
+      expect(keys.personalWrap ?? null).toBeNull();
       const got: { endpoint: string; refused: Refusal[] }[] = [];
       client.onRefusedIds = (endpoint, refused) => got.push({ endpoint, refused });
       expect(got).toEqual([{ endpoint: call, refused: [{ field: "personalWrap.vaultId", value: `${good}|x` }] }]);

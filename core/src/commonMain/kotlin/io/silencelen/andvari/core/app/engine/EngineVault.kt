@@ -835,6 +835,9 @@ internal class EngineVault private constructor(
                 override fun policyRemovalWait(): io.silencelen.andvari.core.app.content.PolicyRemovalWait =
                     self?.wipeWait ?: io.silencelen.andvari.core.app.content.PolicyRemovalWait.RUNNING
                 override fun openInvitationName(vaultId: String): String? = app.openInvitationName(vaultId)
+                // The verified log's owner, named as the Sharing rows name it, for every vault choice.
+                override fun vaultOwner(vaultId: String): io.silencelen.andvari.core.app.PersonName? =
+                    self?.let { app.vaultsFlow.ownerOf(it, vaultId) }
                 // Derived under the UVK's guard: a lock that wiped the account's keys leaves no key to derive from.
                 override fun noteWordKey(): ByteArray = account.uvk.use { io.silencelen.andvari.core.client.NoteWords.key(crypto, it) }
                 override fun keysWiped(): Boolean = account.isWiped

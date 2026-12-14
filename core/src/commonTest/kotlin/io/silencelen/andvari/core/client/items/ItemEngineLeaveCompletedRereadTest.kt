@@ -9,6 +9,7 @@ import io.silencelen.andvari.core.client.log.VaultLogHost
 import io.silencelen.andvari.core.client.log.VaultLogStatus
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.OpenedAccount
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.createCryptoProvider
@@ -38,7 +39,13 @@ class ItemEngineLeaveCompletedRereadTest {
     private class OneShotForeign(val inner: WireClient, val log: () -> MutableList<String>, val vault: String) : WireClient by inner {
         var foreign: String? = null
         var fired = 0
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             val f = foreign
             if (f != null && route == WireRoute.LOG_FETCH && pathParams["vaultId"] == vault && query != null) {
                 foreign = null
@@ -46,12 +53,12 @@ class ItemEngineLeaveCompletedRereadTest {
                 val l = log()
                 l.add(f)
                 try {
-                    return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 } finally {
                     l.removeAt(l.size - 1)
                 }
             }
-            return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+            return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
     }
 

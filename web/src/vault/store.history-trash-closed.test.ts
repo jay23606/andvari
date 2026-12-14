@@ -5,9 +5,9 @@ import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
 import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
-import { Account } from "./account";
 import { isClosedDoc } from "./itemclosed";
 import { type ItemWire, VaultStore } from "./store";
+import { signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * An item's history and the trash hold each version and each deleted item in its closed form while they are open; one
@@ -44,7 +44,7 @@ class FakeWire {
 
 async function setUp() {
   const recovery = boxKeypairFromSeed(randomBytes(32));
-  const { account } = await Account.enroll({
+  const { account } = await signedEnroll({
     inviteToken: "hst-t1",
     email: "history@example.com",
     displayName: "history",

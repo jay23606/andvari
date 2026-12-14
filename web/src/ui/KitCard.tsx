@@ -21,6 +21,7 @@ import {
   KIT_NEW_VOIDS_OLD,
   KIT_NEW_WRONG_PASSWORD,
   KIT_ROTATE_WRONG_PASSWORD,
+  KIT_RETRY_IDLE_WARNING,
   KIT_RECOVERY_STORED_KIT_GONE,
   KIT_RECOVERY_UNKNOWN_KIT_GONE,
   KIT_REPLACED,
@@ -185,12 +186,22 @@ export function KitCard({
   );
 }
 
+/**
+ * The kit's idle limit on a view that shows no kit: [onTimeout] once nobody clicked, tapped or pressed a key for that
+ * long. It warns before it acts, as the kit card does, and any input during the warning starts the limit afresh. Also the
+ * sign-up's record step (Welcome.tsx), whose "Try again" view holds the registration's keys and kit.
+ */
+export function IdleLimit({ onTimeout }: { onTimeout: () => void }) {
+  const idleWarning = useAutoLock(KIT_IDLE_SECONDS, onTimeout);
+  return <KitIdleWarning active={idleWarning} line={KIT_RETRY_IDLE_WARNING} />;
+}
+
 /** The idle limit's warning on a kit screen: always mounted for the screen reader, shown while [active]. */
-export function KitIdleWarning({ active }: { active: boolean }) {
+export function KitIdleWarning({ active, line = KIT_IDLE_WARNING }: { active: boolean; line?: string }) {
   return (
     <>
-      <Announcer text={active ? KIT_IDLE_WARNING : ""} />
-      {active && <Msg kind="info">{KIT_IDLE_WARNING}</Msg>}
+      <Announcer text={active ? line : ""} />
+      {active && <Msg kind="info">{line}</Msg>}
     </>
   );
 }
@@ -238,7 +249,7 @@ export function threeWrongLine(gone: string): string {
  * [describe] words a failure. The secret is wiped on each way out (confirmed, replaced, timed out), not in an effect
  * cleanup: StrictMode's rehearsal unmount would wipe a kit still on screen.
  */
-export function KitGate({ wire, kit, email, pin, opened, rotate, describe, onDone, onTimeout, onCannotRenew, onCheck, onGiveUp, firstNotice, atCheck, checkLine }: {
+export function KitGate({ wire, kit, email, pin, opened, rotate, describe, onDone, onTimeout, onCannotRenew, onCheck, onGiveUp, firstNotice, atCheck, checkLine, retryIdle = false }: {
   wire: KitWire;
   kit: FreshKit;
   email: string;
@@ -246,7 +257,8 @@ export function KitGate({ wire, kit, email, pin, opened, rotate, describe, onDon
   opened: OpenedAccount;
   rotate: () => Promise<FreshKit>;
   describe: (e: unknown) => string;
-  onDone: () => void;
+  /** The kit is confirmed. An entry it starts is handed back: the retry view's idle limit stays off until it has ended. */
+  onDone: () => void | Promise<unknown>;
   onTimeout: () => void;
   /** Where no new kit can be made here (no password at hand), the given-up kit is handed back instead of rotated. */
   onCannotRenew?: (why: "tries" | "replaced") => void;
@@ -259,11 +271,15 @@ export function KitGate({ wire, kit, email, pin, opened, rotate, describe, onDon
   /** For the first kit only: start at its check (brought back after an unlock), with checkLine above the groups. */
   atCheck?: boolean;
   checkLine?: string;
+  /** The retry view after a confirm that failed leaves at the kit's idle limit too ([onTimeout]): for a gate no lock reaches. */
+  retryIdle?: boolean;
 }) {
   const [current, setCurrent] = useState(kit);
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
+  // True while the entry [onDone] started runs: the retry view's idle limit never acts on keys that entry is using.
+  const [entering, setEntering] = useState(false);
   // The kit after three wrong entries or a replaced kit: "busy" while the new one is made, "failed" when it could not be (retry offered).
   const [renewing, setRenewing] = useState<"no" | "busy" | "failed">("no");
   // Why the kit on show was given up, kept so that a retry shows the new kit with the line of that same reason.
@@ -304,7 +320,12 @@ export function KitGate({ wire, kit, email, pin, opened, rotate, describe, onDon
       const r = await confirmKit(wire, current.pieceId);
       if (r.kind === "confirmed") {
         current.secret.fill(0);
-        onDone();
+        const entry = onDone();
+        if (entry instanceof Promise) {
+          setEntering(true);
+          const ended = () => setEntering(false);
+          void entry.then(ended, ended);
+        }
         return;
       }
       if (r.kind === "stale") {
@@ -330,8 +351,17 @@ export function KitGate({ wire, kit, email, pin, opened, rotate, describe, onDon
   if (confirmed) {
     return (
       <div>
+        {/* Off from the moment an entry starts until it has ended; armed afresh when "Try again" shows again. */}
+        {retryIdle && !entering && (
+          <IdleLimit
+            onTimeout={() => {
+              current.secret.fill(0);
+              onTimeout();
+            }}
+          />
+        )}
         {err && <Msg kind="err">{err}</Msg>}
-        <button className="primary" disabled={busy} onClick={() => void send()}>{busy ? <Busy>Saving…</Busy> : "Try again"}</button>
+        <button className="primary" disabled={busy || entering} onClick={() => void send()}>{busy || entering ? <Busy>Saving…</Busy> : "Try again"}</button>
       </div>
     );
   }

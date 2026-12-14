@@ -134,12 +134,20 @@ final class N9fSecretTypingTests: XCTestCase {
     private func dismissKeyboard() {
         let keyboard = app.keyboards.firstMatch
         guard keyboard.exists else { return }
-        if let key = ["return", "Return", "done", "Done"].lazy.compactMap({ self.keyOf($0, in: keyboard) }).first {
+        if let key = ["return", "Return", "done", "Done"].lazy.compactMap({ self.keyOf($0, in: keyboard) ?? self.buttonOf($0, in: keyboard) }).first {
             key.tap()
         } else {
             app.staticTexts["rows-gallery-page"].firstMatch.tap()
         }
         XCTAssertTrue(holds(NSPredicate(format: "exists == false"), keyboard, within: 10), "the on-screen keyboard did not go away; \(describeScreen())")
+    }
+
+    /// A button of the on-screen keyboard named [name]: some systems draw the return key as a button, not a key (iOS 26
+    /// shows a "Done" button). Looked for only to put the keyboard away; letters are typed on its keys alone, so a word
+    /// the keyboard suggests is never tapped in place of a key.
+    private func buttonOf(_ name: String, in keyboard: XCUIElement) -> XCUIElement? {
+        let button = keyboard.buttons.matching(NSPredicate(format: "label == %@ OR identifier == %@", name, name)).firstMatch
+        return button.exists && button.isHittable ? button : nil
     }
 
     private func keyOf(_ name: String, in keyboard: XCUIElement) -> XCUIElement? {

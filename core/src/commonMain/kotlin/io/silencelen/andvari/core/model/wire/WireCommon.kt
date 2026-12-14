@@ -71,6 +71,7 @@ object WireJson {
  * | `account_delete_blocked` | [blockers] (§13) |
  * | `account_delete_log_stale` | [vaultIds] (§13) |
  * | `not_disabled_long_enough` | [disabledAt] (null when the account is active, §7.1) |
+ * | `link_required` (row 96 only) | [kitRetired] (§2.2) |
  *
  * Clients key on [error], never on the status or [message] (spec 03 §0.1). [message] is human-only
  * and never rendered as trusted text.
@@ -86,6 +87,8 @@ data class WireError(
     val blockers: List<AccountDeleteBlocker>? = null,
     val vaultIds: List<String>? = null,
     val disabledAt: Long? = null,
+    /** On row 96's `link_required` only (spec 03 §2.2): true when that commit retired the old-form kit; else absent. */
+    val kitRetired: Boolean? = null,
 )
 
 /**

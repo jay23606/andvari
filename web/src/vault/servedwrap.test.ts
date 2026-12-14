@@ -136,7 +136,7 @@ async function anotherKeySet(userId: string, instanceId: string, password: strin
 function signInWire(s: { userId: string }, sent: string[], pre: Pick<SessionKeys, "kdfSalt" | "kdfParams">, keys: AccountKeysV2): OnboardWire {
   return {
     prelogin: async (): Promise<PreloginResponseV2> => (sent.push("prelogin"), { kdfSalt: pre.kdfSalt, kdfParams: pre.kdfParams }) as PreloginResponseV2,
-    login: async (): Promise<SessionResponseV2> => (sent.push("login"), { userId: s.userId, deviceId: "d0000000-0000-4000-8000-000000000001", accessToken: "a", refreshToken: "r", accountKeys: keys, role: "member", totpEnrolled: false, mustEnrollTotp: false, recoveryPieceId: null }),
+    signedLogin: async (): Promise<SessionResponseV2> => (sent.push("login"), { userId: s.userId, deviceId: "d0000000-0000-4000-8000-000000000001", accessToken: "a", refreshToken: "r", accountKeys: keys, role: "member", totpEnrolled: false, mustEnrollTotp: false, recoveryPieceId: null }),
   } as unknown as OnboardWire;
 }
 
@@ -208,7 +208,7 @@ describe("a served wrap at the unlock of a held session (spec 01 §7)", () => {
       // The sign-in: prelogin at the served salt and cost, a login, then a sign-in's checks.
       const wire = {
         prelogin: async (): Promise<PreloginResponseV2> => ({ kdfSalt: changed.kdfSalt, kdfParams: changed.kdfParams }) as PreloginResponseV2,
-        login: async () => ({ userId: s.userId, deviceId: "d0000000-0000-4000-8000-000000000001", accessToken: "a", refreshToken: "r", accountKeys: s.server.keys(), role: "member", totpEnrolled: false, mustEnrollTotp: false, recoveryPieceId: null }) as SessionResponseV2,
+        signedLogin: async () => ({ userId: s.userId, deviceId: "d0000000-0000-4000-8000-000000000001", accessToken: "a", refreshToken: "r", accountKeys: s.server.keys(), role: "member", totpEnrolled: false, mustEnrollTotp: false, recoveryPieceId: null }) as SessionResponseV2,
       } as unknown as OnboardWire;
       const r = await signIn({ wire, pins: s.pins, origin: ORIGIN, email: "alice@example.com", password: NEW_PW, deviceName: "Firefox", session: null, knownIdentityPub: s.identity });
       expect(r.kind).toBe("opened");
@@ -478,7 +478,7 @@ describe("a served wrap at the unlock of a held session (spec 01 §7)", () => {
         const sent: string[] = [];
         const wire = {
           prelogin: async () => (sent.push("prelogin"), { kdfSalt: s.original.kdfSalt, kdfParams }),
-          login: async () => {
+          signedLogin: async () => {
             sent.push("login");
             throw new Error("never");
           },

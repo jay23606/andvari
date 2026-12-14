@@ -14,6 +14,7 @@ import { Account } from "./account";
 import { memoryClientState } from "./accountstatesync";
 import { FakeSharedLogs, vaultMadeBy } from "./fakesharedlogs.testkit";
 import { type ItemWire, VaultStore } from "./store";
+import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
 
 /** A shared vault's key as its creating account holds it: what its verified log hands another device (design §3.6). */
 const vkOf = (account: Account, vaultId: string): Uint8Array => (account as unknown as { vaultKeys: Map<string, Uint8Array> }).vaultKeys.get(vaultId)!.slice();
@@ -65,10 +66,10 @@ interface Enrolled {
 async function enroll(email: string): Promise<Enrolled> {
   const recovery = boxKeypairFromSeed(randomBytes(32));
   const password = `pw ${email}`;
-  const { request, account } = await Account.enroll({ inviteToken: "t", email, displayName: email, password, kdfParams: KDF, recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey) });
+  const { request, account } = await signedEnroll({ inviteToken: "t", email, displayName: email, password, kdfParams: KDF, recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey) });
   return {
     account,
-    keys: { kdfSalt: request.kdfSalt, kdfParams: request.kdfParams, wrappedUvk: request.wrappedUvk, encryptedIdentitySeed: request.encryptedIdentitySeed, identityPub: request.identityPub, escrowFingerprint: request.escrow!.fingerprint },
+    keys: { kdfSalt: request.kdfSalt, kdfParams: request.kdfParams, wrappedUvk: request.wrappedUvk, encryptedIdentitySeed: request.encryptedIdentitySeed, identityPub: request.identityPub, escrowFingerprint: escrowOf(request).fingerprint },
     userId: request.userId,
     password,
     personalVaultId: request.personalVault.vaultId,

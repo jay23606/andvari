@@ -4,14 +4,9 @@ import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.onboard.OpenedAccount
-import io.silencelen.andvari.core.client.onboard.PasswordKeys
 import io.silencelen.andvari.core.client.pin.CardTrust
 import io.silencelen.andvari.core.client.pin.InstanceTrust
-import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
-import io.silencelen.andvari.core.model.wire.PreloginRequest
-import io.silencelen.andvari.core.model.wire.PreloginResponse
-import io.silencelen.andvari.core.model.wire.WireJson
 import io.silencelen.andvari.core.model.wire.WireRoute
 
 /*
@@ -82,12 +77,8 @@ internal object OperatorAcceptClientSeam {
         Reauth(object : ReauthSession {
             override val origin = instance.origin
             override val emailNorm = email
-            override suspend fun deriveCurrentAuthKey(password: CharArray): String? {
-                val p = (server.call(WireRoute.PRELOGIN, bodyJson = WireJson.json.encodeToString(PreloginRequest.serializer(), PreloginRequest(emailNorm)),
-                    decode = { WireJson.json.decodeFromString(PreloginResponse.serializer(), it) }) as WireResult.Ok).value
-                val k = PasswordKeys.derive(crypto, password.copyOf(), Bytes.fromB64(p.kdfSalt), p.kdfParams, served = true) ?: return null
-                return k.authKeyB64.also { k.wipe() }
-            }
+            override suspend fun proveCurrentAuthKey(password: CharArray) =
+                TestReauthKeys.served(server, crypto, emailNorm, { instance.account(emailNorm).userId }, password)
         }) { trust.gatePins() }
 }
 
@@ -108,5 +99,11 @@ internal class CardPutSpy(private val inner: WireClient) : WireClient {
         if (route == WireRoute.INSTANCE_CARD_PUT) cardPuts += bodyJson ?: ""
         if (route == WireRoute.INSTANCE_ROTATION_PUT) rotationPuts += bodyJson ?: ""
         return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+    }
+
+    override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        if (route == WireRoute.INSTANCE_CARD_PUT) cardPuts += bodyJson ?: ""
+        if (route == WireRoute.INSTANCE_ROTATION_PUT) rotationPuts += bodyJson ?: ""
+        return inner.callProved(route, pathParams, query, bodyJson, proof, authenticated, decode)
     }
 }

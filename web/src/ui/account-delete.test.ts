@@ -2,8 +2,8 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it, vi } from "vitest";
-import { AccountDeleteBlockedError, AccountDeleteUnknownError, ApiError } from "../api/client";
+import { describe, expect, it } from "vitest";
+import { ApiError } from "../api/client";
 import type { AccountDeletePreview } from "../api/types";
 import { ReauthFailedError, ReauthStaleSessionError } from "../vault/account";
 import {
@@ -12,6 +12,7 @@ import {
   afterCheck,
   afterOutcome,
   BLOCKED_UNEXPLAINED,
+  cardOutcomeOf,
   blockerLines,
   checkDeletion,
   checkedResult,
@@ -25,7 +26,8 @@ import {
   initialFlow,
   NOT_DELETED_AFTER_CHECK,
   OUTCOME_UNKNOWN,
-  runAccountDeletion,
+  DELETE_NO_SESSION,
+  deletionWithoutSession,
   SESSION_ENDED,
   SESSION_ENDED_OUTCOME_UNKNOWN,
   settledOutcome,
@@ -58,7 +60,7 @@ describe("emailConfirmed — the typed address, compared the way the server comp
   });
 
   it("with no known address (an old session), any entry passes here and the server decides", () => {
-    expect(emailConfirmed("whoever@x.com", "")).toBe(true);
+    expect(emailConfirmed("whoever@x.example", "")).toBe(true);
     expect(emailConfirmed("", "")).toBe(false);
   });
 });
@@ -178,76 +180,84 @@ describe("deleteErrorText — one sentence per refusal, none of them claiming a 
   });
 });
 
-describe("runAccountDeletion — the submit", () => {
-  function fakes(opts: { reauth?: () => Promise<string>; del?: () => Promise<{ deletedAt: number }> } = {}) {
-    const order: string[] = [];
-    const client = {
-      deleteAccount: vi.fn(async (req: unknown) => { order.push("delete"); void req; return opts.del ? opts.del() : { deletedAt: 7 }; }),
-    };
-    const account = { reauthAuthKey: vi.fn(async () => { order.push("reauth"); return opts.reauth ? opts.reauth() : "AUTHKEY"; }) };
-    return { client, account, order };
-  }
+describe("the submit with no Settings session: nothing is proved, derived or sent; the proved delete is the one road", () => {
+  const card = readFileSync(fileURLToPath(new URL("./DeleteAccount.tsx", import.meta.url)), "utf8");
+  const flow = readFileSync(fileURLToPath(new URL("./account-delete.ts", import.meta.url)), "utf8");
+  // The card line after the press, byte for byte.
+  const AFTER_PRESS = "Nothing was deleted. Lock and unlock andvari, then try again.";
+  const noSession = { kind: "error", message: AFTER_PRESS, code: "no_session_wrap" } as const;
 
-  it("proves the password locally first (nothing fetched: spec 01 §7), then sends one request with the typed address and the code's digits", async () => {
-    const f = fakes();
-    const out = await runAccountDeletion(f.client, f.account, { email: "  me@x.com ", password: "pw", totp: "123 456", totpRequired: true });
-    expect(out).toEqual({ kind: "deleted", deletedAt: 7 });
-    expect(f.order).toEqual(["reauth", "delete"]);
-    expect(f.account.reauthAuthKey).toHaveBeenCalledWith("pw");
-    expect(f.client.deleteAccount).toHaveBeenCalledWith({ confirmEmail: "me@x.com", currentAuthKey: "AUTHKEY", totp: "123456" });
+  it("says to lock and unlock first (the sign-in step), with the no-session code, and nothing else", () => {
+    expect(deletionWithoutSession()).toEqual(noSession);
   });
 
-  it("sends no code when the account has none, whatever was typed", async () => {
-    const f = fakes();
-    await runAccountDeletion(f.client, f.account, { email: "me@x.com", password: "pw", totp: "999999", totpRequired: false });
-    expect(f.client.deleteAccount).toHaveBeenCalledWith({ confirmEmail: "me@x.com", currentAuthKey: "AUTHKEY" });
+  it("after the press the card shows the no-session line, byte for byte, and it says nothing was deleted", () => {
+    expect(DELETE_NO_SESSION).toBe(AFTER_PRESS);
+    const shown = afterOutcome(initialFlow(), deletionWithoutSession());
+    expect(shown.err).toBe(AFTER_PRESS);
+    expect(shown.err.startsWith("Nothing was deleted. ")).toBe(true);
   });
 
-  it("a wrong password never reaches the server", async () => {
-    const f = fakes({ reauth: async () => { throw new ReauthFailedError(); } });
-    const out = await runAccountDeletion(f.client, f.account, { email: "me@x.com", password: "nope", totp: "", totpRequired: false });
-    expect(out).toEqual({ kind: "error", message: "That master password isn't right." });
-    expect(f.client.deleteAccount).not.toHaveBeenCalled();
+  it("the line is no standing note: before a press the card shows no no-session line, only the flow's own error after one", () => {
+    expect(initialFlow().err).toBe("");
+    expect(card).not.toContain("DELETE_NO_SESSION");
+    expect(card).not.toContain("Lock and unlock");
+    expect(card).not.toContain("ReauthStaleSessionError");
+    expect(card).toContain("err: flow.err,");
   });
 
-  it("a refusal with blockers comes back as blockers", async () => {
-    const f = fakes({ del: async () => { throw new AccountDeleteBlockedError([{ kind: "last_admin", vaultId: null, others: 2 }]); } });
-    expect(await runAccountDeletion(f.client, f.account, { email: "me@x.com", password: "pw", totp: "", totpRequired: false }))
-      .toEqual({ kind: "blocked", blockers: [{ kind: "last_admin", vaultId: null, others: 2 }] });
+  it("is the Settings flow's own no-session refusal, said as the card says it", () => {
+    expect(deletionWithoutSession()).toEqual(cardOutcomeOf({ kind: "refused", code: "no_session_wrap" }));
   });
 
-  it("a lost answer to the deletion itself is UNKNOWN — but a failure before it was sent is an ordinary error", async () => {
-    const lost = fakes({ del: async () => { throw new TypeError("Failed to fetch"); } });
-    expect(await runAccountDeletion(lost.client, lost.account, { email: "me@x.com", password: "pw", totp: "", totpRequired: false })).toEqual({ kind: "unknown" });
-    const early = fakes({ reauth: async () => { throw new ReauthStaleSessionError(); } });
-    expect(await runAccountDeletion(early.client, early.account, { email: "me@x.com", password: "pw", totp: "", totpRequired: false })).toEqual({ kind: "error", message: new ReauthStaleSessionError().message });
-    expect(early.client.deleteAccount).not.toHaveBeenCalled();
+  it("takes no password, no code and no client: there is nothing it could send", () => {
+    expect(deletionWithoutSession.length).toBe(0);
   });
 
-  it("a 5xx or a reply that is not the server's is UNKNOWN too — never \"not deleted\"", async () => {
-    const proxy = fakes({ del: async () => { throw new AccountDeleteUnknownError(502); } });
-    expect(await runAccountDeletion(proxy.client, proxy.account, { email: "me@x.com", password: "pw", totp: "", totpRequired: false })).toEqual({ kind: "unknown" });
+  it("the card deletes only through the proved delete when it holds a Settings session, else refuses with no request", () => {
+    expect(card).toContain("? await deleteThroughFlow(settings, shared ?? null, { typedEmail, password, totp, totpRequired }, () => {");
+    expect(card).toContain(": deletionWithoutSession();");
   });
 
-  it("a 401 on the request is session_gone, not an error sentence", async () => {
-    const onDelete = fakes({ del: async () => { throw new ApiError(401, "invalid_credentials", "authentication failed"); } });
-    expect(await runAccountDeletion(onDelete.client, onDelete.account, { email: "me@x.com", password: "pw", totp: "", totpRequired: false })).toEqual({ kind: "session_gone" });
+  it("no old road is left in the card or its flow: no reauth of the old form, no old deletion request", () => {
+    for (const src of [card, flow]) {
+      expect(src).not.toContain("reauthAuthKey(");
+      expect(src).not.toContain("client.deleteAccount(");
+      expect(src).not.toContain("runAccountDeletion");
+    }
   });
 
-  it("onSend fires just before the request, and never when the password is refused locally", async () => {
-    const sent: string[] = [];
-    const ok = fakes();
-    await runAccountDeletion(ok.client, ok.account, { email: "me@x.com", password: "pw", totp: "", totpRequired: false }, () => sent.push(ok.order.join(",")));
-    expect(sent).toEqual(["reauth"]);
-    const wrong = fakes({ reauth: async () => { throw new ReauthFailedError(); } });
-    await runAccountDeletion(wrong.client, wrong.account, { email: "me@x.com", password: "no", totp: "", totpRequired: false }, () => sent.push("sent"));
-    expect(sent).toEqual(["reauth"]);
+  it("is an answer that sent nothing: never unknown, never a session end, and the card's flow takes it as an error", () => {
+    const o = deletionWithoutSession();
+    expect(o.kind).toBe("error");
+    expect(settledOutcome(o)).toBe("refused");
+    const next = afterOutcome(initialFlow(), o);
+    expect(next.unknown).toBe(false);
+    expect(next.err).toBe(AFTER_PRESS);
   });
 
-  it("a server refusal carries its code, so the card can tell 'a code is needed' from any other refusal", async () => {
-    const f = fakes({ del: async () => { throw new ApiError(400, "totp_code_required", "a code is required"); } });
-    expect(await runAccountDeletion(f.client, f.account, { email: "me@x.com", password: "pw", totp: "", totpRequired: false }))
-      .toEqual({ kind: "error", message: "Enter the code from your authenticator app.", code: "totp_code_required" });
+  it("after an unknown outcome the refusal sent nothing, so the unknown mark stays and the no-session line is not shown", () => {
+    const next = afterOutcome(afterOutcome(initialFlow(), { kind: "unknown" }), deletionWithoutSession());
+    expect(next.unknown).toBe(true);
+    expect(next.err).toBe("");
+    expect(next.info).toBe("");
+    // A second press with no session sends nothing either: the earlier request is still the one that may have gone through.
+    expect(afterOutcome(next, deletionWithoutSession())).toEqual(next);
+  });
+
+  it("App is told of no request: the refusal is not handed the started hook", () => {
+    expect(card).not.toMatch(/deletionWithoutSession\([^)]/);
+  });
+
+  it("App is told of no settle either, so an unknown outcome App holds from an earlier request stays unknown", () => {
+    expect(card).toContain('if (settings) onTrack?.({ kind: "settled", outcome: settledOutcome(outcome) });');
+    expect(card.match(/kind: "settled", outcome: settledOutcome\(/g)?.length).toBe(1);
+  });
+
+  it("carries the no-session code, so the card can tell it from a code the server asks for", () => {
+    const o = deletionWithoutSession();
+    expect(o.kind === "error" ? o.code : null).toBe("no_session_wrap");
+    expect(afterOutcome(initialFlow(), o).totpRequired).toBe(false);
   });
 });
 
@@ -280,7 +290,7 @@ describe("TOTP enrolled after the preview — the server asks for a code the car
   it("the card asks for the code when either the preview or the flow says so, and sends it on submit", () => {
     const card = readFileSync(fileURLToPath(new URL("./DeleteAccount.tsx", import.meta.url)), "utf8");
     expect(card).toContain("const totpRequired = flow.totpRequired || (preview?.totpRequired ?? false);");
-    expect(card).toContain("runAccountDeletion(client, account, { email: typedEmail, password, totp, totpRequired },");
+    expect(card).toContain("deleteThroughFlow(settings, shared ?? null, { typedEmail, password, totp, totpRequired },");
     expect(card).toContain("deleteFormReady({ typedEmail, accountEmail: email, password, totp, totpRequired })");
   });
 });
@@ -395,6 +405,15 @@ describe("stepDeletionWatch — a held session end is acted on, never dropped; F
     expect(run([started(), settled("unknown"), settled("unsent")]).watch.unknown).toBe(true);
   });
 
+  it("a session end during the challenge, before the delete request goes out: an ordinary sign-out, never the offer to forget", () => {
+    // The flow answers a failure before the send as unreachable: the card settles it as never sent.
+    const outcome = settledOutcome(cardOutcomeOf({ kind: "unreachable" }));
+    expect(outcome).toBe("unsent");
+    const r = run([started(), revoked(), settled(outcome)]);
+    expect(r.last).toEqual({ kind: "end_session", userId: A, end: "revoked" });
+    expect(r.actions.some((a) => a.kind === "offer_forget")).toBe(false);
+  });
+
   it("the hold expires if no settle ever arrives: a held end is then acted on like a lost answer", () => {
     expect(run([started(), revoked(), { kind: "hold_expired" }]).last).toEqual({ kind: "offer_forget", userId: A, end: "revoked" });
     const none = run([started(), { kind: "hold_expired" }]);
@@ -451,10 +470,10 @@ describe("stepDeletionWatch — a held session end is acted on, never dropped; F
 });
 
 describe("deleteFormReady", () => {
-  const base = { typedEmail: "me@x.com", accountEmail: "me@x.com", password: "pw", totp: "", totpRequired: false };
+  const base = { typedEmail: "me@x.example", accountEmail: "me@x.example", password: "pw", totp: "", totpRequired: false };
   it("needs the matching address, a password, and six digits when a code is required", () => {
     expect(deleteFormReady(base)).toBe(true);
-    expect(deleteFormReady({ ...base, typedEmail: "you@x.com" })).toBe(false);
+    expect(deleteFormReady({ ...base, typedEmail: "you@x.example" })).toBe(false);
     expect(deleteFormReady({ ...base, password: "" })).toBe(false);
     expect(deleteFormReady({ ...base, totpRequired: true, totp: "12 34" })).toBe(false);
     expect(deleteFormReady({ ...base, totpRequired: true, totp: "123 456" })).toBe(true);
@@ -540,6 +559,15 @@ describe("DeleteAccountBody — static render", () => {
     expect(OUTCOME_UNKNOWN).toContain("reload andvari and sign in");
   });
 
+  it("a press with no Settings session after an unknown outcome: the card shows the unknown-outcome line, never \"Nothing was deleted.\"", () => {
+    const flow = afterOutcome(afterOutcome(initialFlow(), { kind: "unknown" }), deletionWithoutSession());
+    const html = render(view({ unknownOutcome: flow.unknown, err: flow.err, info: flow.info }));
+    expect(html).toContain("didn&#x27;t answer in a way that says whether your account was deleted");
+    expect(html).toContain("Check whether it went through");
+    expect(html).not.toContain("Nothing was deleted.");
+    expect(html).not.toContain("Lock and unlock andvari");
+  });
+
   it("the card itself never offers to forget the account (only App's card does, for the deletion's own session end)", () => {
     for (const v of [view({ unknownOutcome: true }), view({ unknownOutcome: true, err: SESSION_ENDED_OUTCOME_UNKNOWN })]) {
       expect(render(v)).not.toContain("Forget this account");
@@ -563,15 +591,16 @@ describe("DeleteAccountBody — static render", () => {
 
 /**
  * The hand-offs, pinned on the source (the signout-revoke idiom: these are closures inside large views with no seam to
- * render in this node env). The card submits only through runAccountDeletion (so the password is proved locally first);
+ * render in this node env). The card submits only through deleteThroughFlow (the proved delete), else sends nothing;
  * App's handler wipes through wipeLocalAccountState and lands on the deletion notice; Vault hands Settings the handler.
  */
 describe("wiring", () => {
   const read = (p: string) => readFileSync(fileURLToPath(new URL(p, import.meta.url)), "utf8");
 
-  it("the card never calls client.deleteAccount itself — only runAccountDeletion does", () => {
+  it("the card never calls client.deleteAccount itself: only deleteThroughFlow sends, and with no Settings session the no-session result sends nothing", () => {
     const card = read("./DeleteAccount.tsx");
-    expect(card).toContain("runAccountDeletion(client, account,");
+    expect(card).toContain("deleteThroughFlow(settings, shared ?? null,");
+    expect(card).toContain(": deletionWithoutSession();");
     expect(card).not.toContain("client.deleteAccount(");
   });
 
@@ -593,7 +622,8 @@ describe("wiring", () => {
 
   it("every session end goes through the deletion watch; its actions sign out or offer to forget; the hold is bounded", () => {
     const app = read("./App.tsx");
-    expect(app).toContain('const onRevoked = useCallback((kind: SessionEndKind) => stepDeletion({ kind: "session_end", end: kind, userId: liveUserId() }), [stepDeletion]);');
+    const revoked = app.slice(app.indexOf("const onRevoked = useCallback("), app.indexOf("onRefreshRefusedRef.current = (why) =>"));
+    expect(revoked).toContain('(kind: SessionEndKind) => {\n      endKitCaptures("sign_out");\n      stepDeletion({ kind: "session_end", end: kind, userId: liveUserId() });\n    },\n    [stepDeletion],');
     const step = app.slice(app.indexOf("const stepDeletion = useCallback("), app.indexOf("const onRevoked = useCallback("));
     expect(step).toContain("stepDeletionWatch(deletionWatchRef.current, e)");
     expect(step).toContain("if (!watch.inFlight) clearDeletionHold();");

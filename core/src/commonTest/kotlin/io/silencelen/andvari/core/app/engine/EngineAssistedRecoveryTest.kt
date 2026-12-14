@@ -20,6 +20,7 @@ import io.silencelen.andvari.core.client.DeviceState
 import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.session.BearerTransport
 import io.silencelen.andvari.core.crypto.Bytes
@@ -93,7 +94,13 @@ class EngineAssistedRecoveryTest {
 
         private fun refuse(status: Int, code: String): WireResult<Nothing> = WireResult.Refused(status, WireError(code, code))
 
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             fun ok(text: String): WireResult<T> = WireResult.Ok(decode(text), 200)
             val id = pathParams["requestId"]
             fun byPoll(secret: String) = reqs[id]?.takeIf { Bytes.toHexLower(crypto.sha256(Bytes.fromB64(secret))) == it.pollHash }
@@ -139,7 +146,9 @@ class EngineAssistedRecoveryTest {
                     if (r.sealed == null || r.state == "vetoed") return refuse(409, "request_state")
                     if (commitMismatch) return refuse(403, "commit_mismatch")
                     val a = inner.accounts.values.first { it.userId == r.userId }
-                    a.authKey = b.newAuthKey; a.kdfSalt = b.newKdfSalt; a.kdfParams = b.newKdfParams; a.wrappedUvk = b.newWrappedUvk
+                    if (b.newAuthKey != null || b.newAuthPub == null || b.newMemberRecovery?.recoveryAuthKey != null) return refuse(400, "bad_auth_pub")
+                    a.authPub = b.newAuthPub
+                    a.authKey = ""; a.kdfSalt = b.newKdfSalt; a.kdfParams = b.newKdfParams; a.wrappedUvk = b.newWrappedUvk
                     a.memberRecovery = b.newMemberRecovery ?: return refuse(400, "recovery_required")
                     a.pieceId = Bytes.toB64(ByteArray(32) { (90 + n).toByte() }); a.recoveryConfirmed = false; a.requireLink = false; a.totp = null
                     a.devices.clear()
@@ -158,7 +167,7 @@ class EngineAssistedRecoveryTest {
                     ok(WireJson.json.encodeToString(SessionResponse.serializer(),
                         SessionResponse(a.userId, deviceId, "at-$deviceId", "rt-$deviceId", keys, "member", false, false, a.pieceId)))
                 }
-                else -> inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                else -> inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             }
         }
 
@@ -794,7 +803,7 @@ class EngineAssistedRecoveryTest {
         val real = server.inner.accounts.getValue(norm)
         server.inner.accounts[norm] = FakeInstance.Account(real.userId, real.authKey, real.kdfSalt, real.kdfParams, real.wrappedUvk,
             io.silencelen.andvari.core.crypto.Envelope.sealB64(crypto, other, seed, io.silencelen.andvari.core.crypto.Ad.idkey(real.userId)),
-            Bytes.toB64(crypto.boxKeypairFromSeed(seed).publicKey), real.genesis, real.personalWrap, real.memberRecovery, real.pieceId, recoveryConfirmed = true)
+            Bytes.toB64(crypto.boxKeypairFromSeed(seed).publicKey), real.genesis, real.personalWrap, real.memberRecovery, real.pieceId, recoveryConfirmed = true, authPub = real.authPub)
         server.fulfil(server.reqs.keys.single(), other, recoverySigner)
         other.fill(0)
         seed.fill(0)
@@ -1124,7 +1133,7 @@ class EngineAssistedRecoveryTest {
                 val real = server.inner.accounts.getValue("alice@example.com")
                 server.inner.accounts["alice@example.com"] = FakeInstance.Account(real.userId, real.authKey, real.kdfSalt, real.kdfParams, real.wrappedUvk,
                     io.silencelen.andvari.core.crypto.Envelope.sealB64(crypto, deliver, seed, io.silencelen.andvari.core.crypto.Ad.idkey(real.userId)),
-                    Bytes.toB64(crypto.boxKeypairFromSeed(seed).publicKey), real.genesis, real.personalWrap, real.memberRecovery, real.pieceId, recoveryConfirmed = true)
+                    Bytes.toB64(crypto.boxKeypairFromSeed(seed).publicKey), real.genesis, real.personalWrap, real.memberRecovery, real.pieceId, recoveryConfirmed = true, authPub = real.authPub)
                 seed.fill(0)
             }
             assertEquals(AskOperatorResult.DONE, a.entry.requestOperatorHelp(toAsk(a, server), "alice@example.com"))
@@ -1163,7 +1172,7 @@ class EngineAssistedRecoveryTest {
         val real = server.inner.accounts.getValue("alice@example.com")
         server.inner.accounts["alice@example.com"] = FakeInstance.Account(real.userId, real.authKey, real.kdfSalt, real.kdfParams, real.wrappedUvk,
             io.silencelen.andvari.core.crypto.Envelope.sealB64(crypto, deliver, seed, io.silencelen.andvari.core.crypto.Ad.idkey(real.userId)),
-            Bytes.toB64(crypto.boxKeypairFromSeed(seed).publicKey), real.genesis, real.personalWrap, real.memberRecovery, real.pieceId, recoveryConfirmed = true)
+            Bytes.toB64(crypto.boxKeypairFromSeed(seed).publicKey), real.genesis, real.personalWrap, real.memberRecovery, real.pieceId, recoveryConfirmed = true, authPub = real.authPub)
         seed.fill(0)
         assertEquals(AskOperatorResult.DONE, a.entry.requestOperatorHelp(toAsk(a, server), "alice@example.com"))
         assertEquals(CodeResult.DONE, a.entry.verifyOperatorHelp(a.at(), server.code))

@@ -118,6 +118,7 @@ class DeviceLinkOverKeptAccountTest {
             val k = assertNotNull(PasswordKeys.derive(crypto, typed.toCharArray(), salt, KdfParams.DEFAULT, served = false))
             try {
                 account.authKey = k.authKeyB64
+                account.authPub = k.authPubB64
                 account.kdfSalt = Bytes.toB64(salt)
                 account.kdfParams = k.params
                 account.wrappedUvk = Envelope.sealB64(crypto, k.wrapKey, key, Ad.uvk(account.userId))
@@ -378,6 +379,7 @@ class DeviceLinkOverKeptAccountTest {
         assertFalse(wrong.proofRefused)
         // The server now holds another proof for the account under the same salt and cost: it refuses the right password.
         w.account.authKey = Bytes.toB64(crypto.randomBytes(32))
+        w.account.authPub = Bytes.toB64(crypto.signKeypairFromSeed(crypto.randomBytes(32)).publicKey)
         val takes = w.keeper.takes
         val refused = assertIs<NewStep.WrongPassword>(n.pickup(wrong, password.toCharArray()))
         assertTrue(refused.proofRefused, "told apart from a wrong password")
@@ -437,6 +439,7 @@ class DeviceLinkOverKeptAccountTest {
         assertTrue(wrongCode.afterCode)
         // The server now refuses the password this device knows, and the next pickup carries no code.
         w.account.authKey = Bytes.toB64(crypto.randomBytes(32))
+        w.account.authPub = Bytes.toB64(crypto.signKeypairFromSeed(crypto.randomBytes(32)).publicKey)
         val after = assertIs<NewStep.WrongPassword>(n.pickup(wrongCode, password.toCharArray(), null))
         assertTrue(after.afterCode)
         assertFalse(after.proofRefused)

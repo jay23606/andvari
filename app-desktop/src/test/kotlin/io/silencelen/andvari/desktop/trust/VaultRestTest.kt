@@ -116,7 +116,7 @@ class VaultRestTest {
     fun theExportIsMadeAfterThePlaceIsPickedAndWrittenOffTheUiThread() {
         val panel = src("VaultTransferScreens.kt").substringAfter("internal fun ExportPanel(")
         val picked = panel.indexOf("FilePicker.save(")
-        val made = panel.indexOf("c.csvFile(ack, plaintextAcknowledged = true)")
+        val made = panel.indexOf("c.csvFile(ack, plainAck)")
         val write = panel.indexOf("withContext(NonCancellable + Dispatchers.IO)")
         assertTrue(made in 0 until write, "made, then written")
         assertTrue(panel.indexOf("writeVerified(dest, file.bytes)") > write)

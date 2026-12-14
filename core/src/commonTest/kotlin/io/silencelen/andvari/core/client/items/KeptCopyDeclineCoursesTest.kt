@@ -26,6 +26,7 @@ import io.silencelen.andvari.core.client.net.KtorWireClient
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.OpenedAccount
 import io.silencelen.andvari.core.client.state.AcceptedRecord
 import io.silencelen.andvari.core.client.state.AccountMerge
@@ -183,6 +184,26 @@ class KeptCopyDeclineCoursesTest {
             bodyJson: String?,
             authenticated: Boolean,
             decode: (String) -> T,
+        ): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(
+            route: WireRoute,
+            pathParams: Map<String, String>,
+            query: String?,
+            bodyJson: String?,
+            proof: String, authenticated: Boolean,
+            decode: (String) -> T,
+        ): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(
+            route: WireRoute,
+            pathParams: Map<String, String>,
+            query: String?,
+            bodyJson: String?,
+            proof: String?, authenticated: Boolean,
+            decode: (String) -> T,
         ): WireResult<T> {
             calls += route
             if (down) return WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
@@ -193,11 +214,11 @@ class KeptCopyDeclineCoursesTest {
             if (route == WireRoute.LOG_APPEND) appends++
             if (appendsDown && route == WireRoute.LOG_APPEND) return WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
             if (appendsStoredAnswerLost && route == WireRoute.LOG_APPEND) {
-                logs.call(route, pathParams, query, bodyJson, authenticated, decode)
+                logs.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 return WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
             }
             if (appendsStoredThenRateLimited && route == WireRoute.LOG_APPEND) {
-                logs.call(route, pathParams, query, bodyJson, authenticated, decode)
+                logs.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 return WireResult.Refused(429, WireError(WireErrors.RATE_LIMITED, "m"))
             }
             if (appendsRateLimited && route == WireRoute.LOG_APPEND) {
@@ -209,14 +230,14 @@ class KeptCopyDeclineCoursesTest {
                 appendsWaiting++
                 gate.await()
                 appendsWaiting--
-                val stored = logs.call(route, pathParams, query, bodyJson, authenticated, decode)
+                val stored = logs.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 return if (appendAnswerLost) WireResult.NoAnswer(NoAnswerKind.TRANSPORT) else stored
             }
             val w = writes
             if (w != null && (route == WireRoute.ACCOUNT_STATE_PUT || route == WireRoute.LOG_APPEND)) {
                 if (w === Writes.Lie) return lie(route, pathParams, bodyJson!!, decode)
-                if (w === Writes.Hang) return hanging.call(route, pathParams, query, bodyJson, authenticated, decode)
-                return ktor.call(route, pathParams, query, bodyJson, authenticated, decode)
+                if (w === Writes.Hang) return hanging.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
+                return ktor.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             }
             return when (route) {
                 WireRoute.ACCOUNT_STATE_GET ->
@@ -235,7 +256,7 @@ class KeptCopyDeclineCoursesTest {
                         WireResult.Ok(decode(WireJson.json.encodeToString(AccountStateResponse.serializer(), AccountStateResponse(sealed, seq))), 200)
                     }
                 }
-                else -> logs.call(route, pathParams, query, bodyJson, authenticated, decode)
+                else -> logs.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             }
         }
 

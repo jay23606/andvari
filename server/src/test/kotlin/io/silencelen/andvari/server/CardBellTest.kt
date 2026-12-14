@@ -57,7 +57,7 @@ class CardBellTest {
             )
             s.limiter.clear()
             val acceptPart = if (accept == null) "" else ""","accept":"$accept""""
-            val r = client.call(HttpMethod.Put, "/api/v1/instance/card", """{"card":"${Bytes.toB64(frame)}","currentAuthKey":"${signer.authKey}"$acceptPart}""", signer.token)
+            val r = client.proved(HttpMethod.Put, "/api/v1/instance/card", """{"card":"${Bytes.toB64(frame)}","currentAuthKey":"${signer.authKey}"$acceptPart}""", signer.token)
             if (r.status.value == 200) cardFrames += frame
             return r.status.value
         }
@@ -79,7 +79,7 @@ class CardBellTest {
         val nextKey = TestKit.Identity()
         val nextFp = sha256Hex(nextKey.curvePub)
         val rotation = Bytes.toB64(recovery.frame(8, """{"v":2,"purpose":"recovery-rotation","instanceId":"${setup.instanceId}","fromFp":"$fp","toFp":"$nextFp","issuedAt":1800000000000}"""))
-        suspend fun putRotation() = s.limiter.clear().let { client.call(HttpMethod.Put, "/api/v1/instance/rotation", """{"statement":"$rotation","currentAuthKey":"${op.authKey}"}""", op.token) }
+        suspend fun putRotation() = s.limiter.clear().let { client.proved(HttpMethod.Put, "/api/v1/instance/rotation", """{"statement":"$rotation","currentAuthKey":"${op.authKey}"}""", op.token) }
         changeRings("a rotation statement") { assertEquals(200, putRotation().status.value) }
         // A byte-identical repeat stores nothing, so it rings nothing either: the next frame is the recovery card's.
         assertEquals(200, putRotation().status.value)

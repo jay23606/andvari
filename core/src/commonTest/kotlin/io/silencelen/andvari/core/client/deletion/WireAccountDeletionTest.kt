@@ -41,6 +41,9 @@ class WireAccountDeletionTest {
     private val aliceSign = crypto.signKeypairFromSeed(ByteArray(32) { 3 })
     private val bobSign = crypto.signKeypairFromSeed(ByteArray(32) { 5 })
     private val bobBox = crypto.boxKeypairFromSeed(ByteArray(32) { 5 })
+
+    /** bob's sign-in key: the server holds its public half; each proof of the password answers a copy of the secret. */
+    private val bobAuthSign = crypto.signKeypairFromSeed(ByteArray(32) { 7 })
     private val origin = "https://h.example"
     private var now = 1_763_164_800_000L
 
@@ -62,11 +65,40 @@ class WireAccountDeletionTest {
         val deletes = ArrayList<AccountDeleteRequest>()
         var previews = 0
 
+        /** The nonces this server issued; the subjects whose proofs it verified, one per request it took. */
+        val proofs = io.silencelen.andvari.core.client.onboard.FakeProofs(crypto, origin)
+        val provedBy = ArrayList<String>()
+        private var proof: String? = null
+
+        override suspend fun <T> callProved(
+            route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String,
+            authenticated: Boolean, decode: (String) -> T,
+        ): WireResult<T> {
+            this.proof = proof
+            try {
+                return call(route, pathParams, query, bodyJson, authenticated, decode)
+            } finally {
+                this.proof = null
+            }
+        }
+
         override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> = when (route) {
             WireRoute.ACCOUNT_DELETE_PREVIEW -> previews++.let { preview }?.let { WireResult.Ok(decode(WireJson.json.encodeToString(AccountDeletePreview.serializer(), it)), 200) }
                 ?: WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
+            WireRoute.ACCOUNT_CHALLENGE -> {
+                val b = WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.ChallengeRequest.serializer(), bodyJson!!)
+                WireResult.Ok(decode(WireJson.json.encodeToString(io.silencelen.andvari.core.model.wire.ChallengeResponse.serializer(),
+                    io.silencelen.andvari.core.model.wire.ChallengeResponse(proofs.issue(b.purpose), now + 120_000))), 200)
+            }
             WireRoute.ACCOUNT_DELETE -> {
-                deletes += WireJson.json.decodeFromString(AccountDeleteRequest.serializer(), bodyJson!!)
+                // The deletion takes the signed proof only, by bob's sign-in key over this route's purpose and the exact
+                // body; a body that still names the old key, or no proof, is refused as the server refuses it.
+                val purpose = io.silencelen.andvari.core.crypto.AuthProof.reauthPurpose(route.method, route.path)
+                val subject = proofs.signer(proof, purpose, bodyJson, listOf(bob to Bytes.toB64(bobAuthSign.publicKey)))
+                val named = WireJson.json.decodeFromString(AccountDeleteRequest.serializer(), bodyJson!!).currentAuthKey != null
+                if (subject == null || named) return WireResult.Refused(403, io.silencelen.andvari.core.model.wire.WireError("reauth_failed", "m"))
+                provedBy += subject
+                deletes += WireJson.json.decodeFromString(AccountDeleteRequest.serializer(), bodyJson)
                 @Suppress("UNCHECKED_CAST")
                 when (val a = answer) {
                     null -> WireResult.Ok(decode(WireJson.json.encodeToString(DeletedAtResponse.serializer(), DeletedAtResponse(now))), 200)
@@ -87,7 +119,10 @@ class WireAccountDeletionTest {
         Reauth(object : ReauthSession {
             override val origin = this@WireAccountDeletionTest.origin
             override val emailNorm = "bob@x.example"
-            override suspend fun deriveCurrentAuthKey(password: CharArray): String { derived++; return "K".repeat(43) }
+            override suspend fun proveCurrentAuthKey(password: CharArray): io.silencelen.andvari.core.client.account.ReauthKey {
+                derived++
+                return io.silencelen.andvari.core.client.account.ReauthKey.Key(bobAuthSign.privateKey.copyOf(), bob)
+            }
         }, { pins }),
         { if (it == vaultId) verified else null }, { now }, { wiped++ },
     )
@@ -98,7 +133,8 @@ class WireAccountDeletionTest {
         assertEquals(DeletionOutcome.Deleted(now), outcome)
         assertEquals(1, wiped)
         val sent = server.deletes.single()
-        assertEquals("K".repeat(43), sent.currentAuthKey)
+        assertNull(sent.currentAuthKey, "the body names no currentAuthKey")
+        assertEquals(listOf(bob), server.provedBy, "the deletion went on bob's verified proof, once")
         val frame = Bytes.fromB64(sent.leaves.single())
         val step = assertIs<Checked.Ok<*>>(VaultLog.verify(crypto, vaultId, log, frame, KnownHashes.NONE_HELD), "the leave extends the served head")
         val entry = assertIs<LogEntry.Leave>(VaultLog.parse(crypto, frame).valueOrNull()!!.entry)
@@ -181,7 +217,6 @@ class WireAccountDeletionTest {
             Reauth(object : ReauthSession {
                 override val origin = this@WireAccountDeletionTest.origin
                 override val emailNorm = "bob@x.example"
-                override suspend fun deriveCurrentAuthKey(password: CharArray): String? = null
                 override suspend fun proveCurrentAuthKey(password: CharArray) = io.silencelen.andvari.core.client.account.ReauthKey.WrongPassword
             }, { pins }),
             { null }, { now }, { wiped++ },

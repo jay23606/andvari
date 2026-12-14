@@ -22,12 +22,12 @@ class RoutesRecoveryTest {
     private val salt16 = Bytes.toB64(ByteArray(16) { 5 })
 
     private fun reset(params: String = kdf(), salt: String = salt16, kit: Boolean = true) =
-        """"newAuthKey":"${b32()}","newKdfSalt":"$salt","newKdfParams":$params,"newWrappedUvk":"AAAA"${if (kit) ""","newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"}""" else ""},"device":{"platform":"ios","name":"x","deviceSecret":"${b32()}"}"""
+        ProofKit.withPubs(""""newAuthKey":"${b32()}","newKdfSalt":"$salt","newKdfParams":$params,"newWrappedUvk":"AAAA"${if (kit) ""","newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"}""" else ""},"device":{"platform":"ios","name":"x","deviceSecret":"${b32()}"}""")
 
     private suspend fun ticket(c: HttpClient, me: Me): String =
         WireJson.json.decodeFromString(
             RecoveryVerifyResponse.serializer(),
-            c.call(post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"${me.recoveryAuthKey}"}""").bodyAsText(),
+            c.kitProved(post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"${me.recoveryAuthKey}"}""").bodyAsText(),
         ).recoveryTicket
 
     @Test
@@ -37,7 +37,7 @@ class RoutesRecoveryTest {
         val c = client
         Flow.finishSetup(c, s)
         val me = Flow.member(c, s, "me@example.com")
-        suspend fun commit(body: String) = c.call(post, "/api/v1/recovery/self/commit", body)
+        suspend fun commit(body: String) = c.kitProved(post, "/api/v1/recovery/self/commit", body)
         suspend fun expect(code: String, rest: String) {
             val r = commit("""{"recoveryTicket":"${ticket(c, me)}",$rest}""")
             assertEquals(400, r.status.value, r.bodyAsText()); assertEquals(code, r.errorCode())
@@ -56,7 +56,7 @@ class RoutesRecoveryTest {
         // None of it changed the credential.
         assertEquals(200, c.call(post, "/api/v1/auth/prelogin", """{"email":"${me.email}"}""").status.value)
         s.db.tx { it.exec("UPDATE users SET status='active', disabledAt=NULL WHERE userId=?", me.userId) }
-        assertEquals(200, c.call(post, "/api/v1/auth/login", me.loginBody()).status.value)
+        assertEquals(200, c.signIn(me.loginBody()).status.value)
     }
 
     /** One private instance with a recovery key, an operator-posture member, and a request driven to `ready`. */
@@ -105,7 +105,7 @@ class RoutesRecoveryTest {
         assertEquals("request_unknown", c.call(post, "/api/v1/recovery/requests/not-an-id/commit", """{"pollSecret":"$poll",${reset()}}""").errorCode())
         val fulfil = """{"sealed":"${Bytes.toB64(ByteArray(io.silencelen.andvari.core.trust.AnswerToken.sealedBytes(a.me.email)) { 1 })}","requestKey":"${rPubs.getValue(reqId)}",""" +
             """"commitHash":"${io.silencelen.andvari.core.trust.AssistedRecovery.commitHash(TestKit.crypto, commitValue)}","currentAuthKey":"${a.op.authKey}"}"""
-        assertEquals(200, c.call(post, "/api/v1/admin/recovery-requests/$reqId/fulfil", fulfil, opTok).status.value)
+        assertEquals(200, c.proved(post, "/api/v1/admin/recovery-requests/$reqId/fulfil", fulfil, opTok).status.value)
         for ((code, rest) in listOf(
             "kdf_too_weak" to reset(params = kdf(ops = 0)),
             "kdf_mem_not_kib_multiple" to reset(params = kdf(mem = 8_388_609)),

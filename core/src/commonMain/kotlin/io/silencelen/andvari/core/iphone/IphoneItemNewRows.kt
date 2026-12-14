@@ -90,8 +90,9 @@ internal object IphoneItemNewRows {
 
     /**
      * The choice of the vault, read from the content at this build ([VaultContent.vaultsForNewItems]): nothing where it
-     * offers one vault or none; else a label, one choice per vault by its name, the one the editor holds chosen (where it
-     * holds none, the personal one), and under a chosen vault that is not the personal one the line that everyone in it
+     * offers one vault or none; else a label, one choice per vault by its name with its owner on the second line
+     * ([IphoneSentences.vaultOwner]), the one the editor holds chosen (where it holds none, the personal one), and under
+     * a chosen vault that is not the personal one the line that everyone in it
      * will see the item. A choice's tap holds its vault only as the model checks it at the tap.
      */
     private fun vaultRows(form: IphoneForm, id: String, content: VaultContent, adding: IphoneTrustModel.AddingItem, enabled: Boolean, actions: IphoneActions): List<IphoneRow> {
@@ -106,7 +107,7 @@ internal object IphoneItemNewRows {
             val chosen = if (held != null) v.vaultId == held else v.personal
             if (chosen && !v.personal) chosenShared = true
             val vaultId = v.vaultId
-            rows += form.choice("$id.into.$vaultId", IphoneText.Plain(v.name), null, chosen, enabled) { actions.chooseAddingVault(number, vaultId) }
+            rows += form.choice("$id.into.$vaultId", IphoneText.Plain(v.name), IphoneSentences.vaultOwner(v.owner), chosen, enabled) { actions.chooseAddingVault(number, vaultId) }
         }
         if (chosenShared) rows += IphoneRow.Line("$id.into.sees", IphoneSentences.placeholder(IphonePlaceholder.ITEM_SHARED_VAULT_SEES), IphoneLineLook.QUIET)
         return rows

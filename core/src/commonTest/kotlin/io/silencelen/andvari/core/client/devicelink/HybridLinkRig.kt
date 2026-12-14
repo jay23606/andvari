@@ -7,6 +7,7 @@ import io.silencelen.andvari.core.client.link.LinkAccount
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.EstablishedSession
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.onboard.KnownDevices
@@ -157,22 +158,30 @@ internal object JsonEdit {
 }
 
 /**
- * [inner] with [hooks] applied to the answers it decodes. A text the device's wire types cannot read is answered as the real
- * client answers it: no answer, undecodable.
+ * [inner] with [hooks] applied to the answers it decodes (a proof is passed on as sent). A text the device's wire types cannot
+ * read is answered as the real client answers it: no answer, undecodable.
  */
 internal fun tampered(inner: WireClient, hooks: Hooks): WireClient = object : WireClient {
     override val origin: String get() = inner.origin
 
     override suspend fun <T> call(
         route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T,
+    ): WireResult<T> = edited(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+    override suspend fun <T> callProved(
+        route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T,
+    ): WireResult<T> = edited(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+    private suspend fun <T> edited(
+        route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T,
     ): WireResult<T> {
         val edit = when (route) {
             WireRoute.DEVICE_LINK_VIEW -> hooks.view
             WireRoute.DEVICE_LINK_POLL -> hooks.poll
             else -> null
-        } ?: return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+        } ?: return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         return try {
-            inner.call(route, pathParams, query, bodyJson, authenticated) { text -> decode(edit(JsonEdit.parse(text)).toString()) }
+            inner.passOn(route, pathParams, query, bodyJson, proof, authenticated) { text -> decode(edit(JsonEdit.parse(text)).toString()) }
         } catch (e: IllegalArgumentException) { // kotlinx.serialization's SerializationException is one
             WireResult.NoAnswer(NoAnswerKind.UNDECODABLE)
         }

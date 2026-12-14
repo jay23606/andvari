@@ -113,11 +113,11 @@ class RateBucketsTest {
         assertLimited(c.call(post, "/api/v1/links/${b16()}/ack", token = me.token), 3600, "write default")
         assertEquals(404, c.call(HttpMethod.Delete, "/api/v1/links/${b16()}", token = me.token).status.value)
         // Every † route: 5 a minute per account, drawn before the password is verified.
-        repeat(5) { assertEquals("reauth_failed", c.call(put, "/api/v1/account/require-link", """{"enabled":true,"currentAuthKey":"${b32()}"}""", me.token).errorCode()) }
-        assertLimited(c.call(put, "/api/v1/account/require-link", """{"enabled":true,"currentAuthKey":"${me.authKey}"}""", me.token), 60, "reauth")
+        repeat(5) { assertEquals("reauth_failed", c.proved(put, "/api/v1/account/require-link", """{"enabled":true,"currentAuthKey":"${b32()}"}""", me.token).errorCode()) }
+        assertLimited(c.proved(put, "/api/v1/account/require-link", """{"enabled":true,"currentAuthKey":"${me.authKey}"}""", me.token), 60, "reauth")
         clock.advance(60_000)
         assertEquals(200, c.call(get, "/api/v1/account/keys", token = me.token).status.value)
-        assertEquals(200, c.call(put, "/api/v1/account/require-link", """{"enabled":true,"currentAuthKey":"${me.authKey}"}""", me.token).status.value)
+        assertEquals(200, c.proved(put, "/api/v1/account/require-link", """{"enabled":true,"currentAuthKey":"${me.authKey}"}""", me.token).status.value)
     }
 
     @Test
@@ -146,13 +146,13 @@ class RateBucketsTest {
         val c = client
         Flow.finishSetup(c, s)
         val me = Flow.member(c, s, "me@example.com")
-        repeat(5) { assertEquals("invalid_credentials", c.call(post, "/api/v1/auth/login", me.loginBody(authKey = b32())).errorCode()) }
-        assertLimited(c.call(post, "/api/v1/auth/login", me.loginBody()), 900, "login backoff")
+        repeat(5) { assertEquals("invalid_credentials", c.signIn(me.loginBody(authKey = b32())).errorCode()) }
+        assertLimited(c.signIn(me.loginBody()), 900, "login backoff")
         // The per-IP login bucket is separate (5 a minute by default).
-        repeat(5) { c.call(post, "/api/v1/auth/login", """{"email":"x@example.com","authKey":"AAAA","device":{"platform":"linux","name":"x","deviceSecret":"${b32()}"}}""", ip = "10.4.4.4") }
-        assertLimited(c.call(post, "/api/v1/auth/login", me.loginBody(), ip = "10.4.4.4"), 60, "login per IP")
+        repeat(5) { c.signIn("""{"email":"x@example.com","authKey":"AAAA","device":{"platform":"linux","name":"x","deviceSecret":"${b32()}"}}""", ip = "192.0.2.4") }
+        assertLimited(c.signIn(me.loginBody(), ip = "192.0.2.4"), 60, "login per IP")
         clock.advance(15 * 60_000L)
-        assertEquals(200, c.call(post, "/api/v1/auth/login", me.loginBody()).status.value)
+        assertEquals(200, c.signIn(me.loginBody()).status.value)
     }
 
     @Test

@@ -33,6 +33,9 @@ class Me(
     val recoveryAuthKey: String = Bytes.toB64(TestKit.crypto.randomBytes(32)),
 ) {
     var session: SessionResponse? = null
+
+    /** The server this account's register body was made for: [HttpClient.login] moves the account to the signing form there. */
+    var server: Services? = null
     val token: String get() = session!!.accessToken
     val deviceId: String get() = session!!.deviceId
 
@@ -49,17 +52,28 @@ class Me(
         s: Services, auth: RegisterAuth, posture: String = "private", escrow: EscrowUpload? = null,
         memberRecovery: MemberRecoveryBlock? = MemberRecoveryBlock("AAAAAAAAAAAAAAAA", recoveryAuthKey),
         ageConfirmed: Boolean = true, wrapVaultId: String = personalVaultId, platform: String = "linux",
-    ): String = WireJson.json.encodeToString(
-        RegisterRequest.serializer(),
-        RegisterRequest(
-            auth = auth, email = email, displayName = "Me", userId = userId,
-            kdfSalt = Bytes.toB64(ByteArray(16) { 3 }), kdfParams = TestKit.FAST_KDF, authKey = authKey,
-            wrappedUvk = "AAAAAAAAAAAAAAAA", identityPub = identity.identityPubB64, encryptedIdentitySeed = "AAAAAAAAAAAAAAAA",
-            genesis = genesis(s.db.read { s.instance.instanceId(it) }),
-            personalVault = PersonalVaultUpload(personalVaultId, "AAAAAAAAAAAAAAAA", "AAAAAAAAAAAAAAAA"),
-            personalWrap = PersonalWrap(wrapVaultId, "AAAAAAAAAAAAAAAA"),
-            memberRecovery = memberRecovery, recovery = RecoveryChoice(posture, escrow), ageConfirmed = ageConfirmed,
-            device = NewDevice(platform, "my laptop", deviceSecret),
+    ): String {
+        server = s
+        ProofKit.knowKey(authKey, s, userId)
+        return registerBody(s, auth, posture, escrow, memberRecovery, ageConfirmed, wrapVaultId, platform)
+    }
+
+    private fun registerBody(
+        s: Services, auth: RegisterAuth, posture: String, escrow: EscrowUpload?, memberRecovery: MemberRecoveryBlock?,
+        ageConfirmed: Boolean, wrapVaultId: String, platform: String,
+    ): String = ProofKit.withPubs(
+        WireJson.json.encodeToString(
+            RegisterRequest.serializer(),
+            RegisterRequest(
+                auth = auth, email = email, displayName = "Me", userId = userId,
+                kdfSalt = Bytes.toB64(ByteArray(16) { 3 }), kdfParams = TestKit.FAST_KDF, authKey = authKey,
+                wrappedUvk = "AAAAAAAAAAAAAAAA", identityPub = identity.identityPubB64, encryptedIdentitySeed = "AAAAAAAAAAAAAAAA",
+                genesis = genesis(s.db.read { s.instance.instanceId(it) }),
+                personalVault = PersonalVaultUpload(personalVaultId, "AAAAAAAAAAAAAAAA", "AAAAAAAAAAAAAAAA"),
+                personalWrap = PersonalWrap(wrapVaultId, "AAAAAAAAAAAAAAAA"),
+                memberRecovery = memberRecovery, recovery = RecoveryChoice(posture, escrow), ageConfirmed = ageConfirmed,
+                device = NewDevice(platform, "my laptop", deviceSecret),
+            ),
         ),
     )
 
@@ -115,7 +129,7 @@ object Flow {
     suspend fun finishSetupCardOnly(client: HttpClient, s: Services, op: Me, recoveryFp: String = s.config.recoveryFpOrNone) {
         val setup = s.db.read { s.instance.setupOn(it)!! }
         val c0 = op.identity.frame(4, TestKit.cardStatement(setup.instanceId, 0, TestKit.ZERO64, s.config.canonicalOrigin, setup.name, s.config.instanceKind, op.userId, op.identity.edPub, recoveryFp, 1_800_000_000_000))
-        val r = client.call(HttpMethod.Put, "/api/v1/instance/card", """{"card":"${Bytes.toB64(c0)}","currentAuthKey":"${op.authKey}"}""", op.token)
+        val r = client.proved(HttpMethod.Put, "/api/v1/instance/card", """{"card":"${Bytes.toB64(c0)}","currentAuthKey":"${op.authKey}"}""", op.token, s = s)
         assertEquals(200, r.status.value, r.bodyAsText())
     }
 

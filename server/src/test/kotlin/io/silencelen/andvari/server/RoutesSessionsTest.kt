@@ -24,13 +24,25 @@ class RoutesSessionsTest {
         val c = client
         Flow.finishSetup(c, s)
         val me = Flow.member(c, s, "me@example.com")
-        val known = WireJson.json.decodeFromString(PreloginResponse.serializer(), c.call(post, "/api/v1/auth/prelogin", """{"email":"  ME@example.com "}""").bodyAsText())
+        suspend fun prelogin(email: String) =
+            WireJson.json.decodeFromString(PreloginResponse.serializer(), c.call(post, "/api/v1/auth/prelogin", """{"email":"$email"}""").bodyAsText())
+        // Each answer carries a fresh 32-byte nonce that lives 120 s on the server's clock; everything else is stable.
+        fun assertFreshNonces(a: PreloginResponse, b: PreloginResponse, who: String) {
+            for (r in listOf(a, b)) {
+                assertEquals(32, B64Url.decodeExact(r.nonce!!, 32)?.size, "$who: a 32-byte nonce")
+                assertEquals(s.clock.now() + 120_000L, r.expiresAt, "$who: the nonce lives 120 s")
+            }
+            assertNotEquals(a.nonce, b.nonce, "$who: a new nonce on each call")
+            assertEquals(a.copy(nonce = null, expiresAt = null), b.copy(nonce = null, expiresAt = null), who)
+        }
+        val known = prelogin("  ME@example.com ")
         assertEquals(io.silencelen.andvari.core.crypto.Bytes.toB64(ByteArray(16) { 3 }), known.kdfSalt)
         assertEquals(TestKit.FAST_KDF, known.kdfParams)
+        assertFreshNonces(known, prelogin("me@example.com"), "the account")
         val f1 = c.call(post, "/api/v1/auth/prelogin", """{"email":"nobody@example.com"}""")
         assertEquals(200, f1.status.value)
         val fake = WireJson.json.decodeFromString(PreloginResponse.serializer(), f1.bodyAsText())
-        assertEquals(fake, WireJson.json.decodeFromString(PreloginResponse.serializer(), c.call(post, "/api/v1/auth/prelogin", """{"email":"nobody@example.com"}""").bodyAsText()))
+        assertFreshNonces(fake, prelogin("nobody@example.com"), "a stranger")
         assertEquals(s.policy.get().kdfParams, fake.kdfParams, "the CURRENT default params")
         assertNotEquals(fake.kdfSalt, WireJson.json.decodeFromString(PreloginResponse.serializer(), c.call(post, "/api/v1/auth/prelogin", """{"email":"other@example.com"}""").bodyAsText()).kdfSalt)
         // §0.3: an address with no emailNorm.
@@ -107,7 +119,7 @@ class RoutesSessionsTest {
         assertEquals(200, c.call(get, "/api/v1/account/keys", token = other.accessToken).status.value)
         // The signed-out device stays known (§16.8): it logs back in under requireLink.
         s.db.tx { it.exec("UPDATE users SET requireLink=1 WHERE userId=?", me.userId) }
-        assertEquals(200, c.call(post, "/api/v1/auth/login", me.loginBody(deviceId = me.deviceId)).status.value)
+        assertEquals(200, c.signIn(me.loginBody(deviceId = me.deviceId)).status.value)
     }
 
     /**
@@ -125,7 +137,7 @@ class RoutesSessionsTest {
             io.silencelen.andvari.core.model.wire.SessionResponse.serializer(),
             // A web tab's sign-in: the browser's tabs each hold a pair on its one device row (a sign-in on any other kind
             // of row ends the row's earlier sessions).
-            c.call(post, "/api/v1/auth/login", me.loginBody(deviceId = me.deviceId), client = "web/1.0.0").bodyAsText(),
+            c.signIn(me.loginBody(deviceId = me.deviceId), client = "web/1.0.0").bodyAsText(),
         )
         assertEquals(me.deviceId, sibling.deviceId)
         val rotated =WireJson.json.decodeFromString(
@@ -155,7 +167,7 @@ class RoutesSessionsTest {
             io.silencelen.andvari.core.model.wire.SessionResponse.serializer(),
             // A web tab's sign-in: the browser's tabs each hold a pair on its one device row (a sign-in on any other kind
             // of row ends the row's earlier sessions).
-            c.call(post, "/api/v1/auth/login", me.loginBody(deviceId = me.deviceId), client = "web/1.0.0").bodyAsText(),
+            c.signIn(me.loginBody(deviceId = me.deviceId), client = "web/1.0.0").bodyAsText(),
         )
         assertEquals(me.deviceId, sibling.deviceId)
         val otherDevice = c.login(me)
@@ -259,8 +271,8 @@ class RoutesSessionsTest {
         val notEnrolled = c.call(post, "/api/v1/account/totp/disable", """{"code":"123456"}""", t)
         assertEquals(400, notEnrolled.status.value); assertEquals("totp_not_enrolled", notEnrolled.errorCode())
         // Row 14: always the password proof, even on a fresh password session (since 2026-11-17).
-        assertEquals("reauth_required", c.call(post, "/api/v1/account/totp/setup", "", t).errorCode())
-        val setup = c.call(post, "/api/v1/account/totp/setup", """{"currentAuthKey":"${me.authKey}"}""", t)
+        assertEquals("reauth_required", c.proved(post, "/api/v1/account/totp/setup", "", t).errorCode())
+        val setup = c.proved(post, "/api/v1/account/totp/setup", """{"currentAuthKey":"${me.authKey}"}""", t)
         assertEquals(200, setup.status.value, setup.bodyAsText())
         val first = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), setup.bodyAsText())
         assertTrue(first.otpauthUri.startsWith("otpauth://totp/") && first.otpauthUri.contains("secret=${first.secretBase32}"))
@@ -277,12 +289,12 @@ class RoutesSessionsTest {
         clock.advance(30_000)
         s.limiter.clear() // the setup bucket (5 a minute) is not what this part is about
         val key = me.authKey
-        assertEquals("reauth_required", c.call(post, "/api/v1/account/totp/setup", "{}", t).errorCode())
-        assertEquals("reauth_required", c.call(post, "/api/v1/account/totp/setup", """{"code":"${Flow.totp(first.secretBase32, clock.now())}"}""", t).errorCode())
-        assertEquals("bad_totp_code", c.call(post, "/api/v1/account/totp/setup", """{"currentAuthKey":"$key"}""", t).errorCode())
-        assertEquals("bad_totp_code", c.call(post, "/api/v1/account/totp/setup", """{"code":"${wrong(Flow.totp(first.secretBase32, clock.now()))}","currentAuthKey":"$key"}""", t).errorCode())
+        assertEquals("reauth_required", c.proved(post, "/api/v1/account/totp/setup", "{}", t).errorCode())
+        assertEquals("reauth_required", c.proved(post, "/api/v1/account/totp/setup", """{"code":"${Flow.totp(first.secretBase32, clock.now())}"}""", t).errorCode())
+        assertEquals("bad_totp_code", c.proved(post, "/api/v1/account/totp/setup", """{"currentAuthKey":"$key"}""", t).errorCode())
+        assertEquals("bad_totp_code", c.proved(post, "/api/v1/account/totp/setup", """{"code":"${wrong(Flow.totp(first.secretBase32, clock.now()))}","currentAuthKey":"$key"}""", t).errorCode())
         s.limiter.clear()
-        val rot = c.call(post, "/api/v1/account/totp/setup", """{"code":"${Flow.totp(first.secretBase32, clock.now())}","currentAuthKey":"$key"}""", t)
+        val rot = c.proved(post, "/api/v1/account/totp/setup", """{"code":"${Flow.totp(first.secretBase32, clock.now())}","currentAuthKey":"$key"}""", t)
         assertEquals(200, rot.status.value, rot.bodyAsText())
         val second = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), rot.bodyAsText())
         assertNotEquals(first.secretBase32, second.secretBase32)
@@ -292,9 +304,9 @@ class RoutesSessionsTest {
         // not disable and a wrong code is refused; the current one disables.
         clock.advance(30_000)
         assertEquals("reauth_required", c.call(post, "/api/v1/account/totp/disable", """{"code":"${Flow.totp(second.secretBase32, clock.now())}"}""", t).errorCode())
-        assertEquals("bad_totp_code", c.call(post, "/api/v1/account/totp/disable", """{"code":"${Flow.totp(first.secretBase32, clock.now()).let { if (it == Flow.totp(second.secretBase32, clock.now())) wrong(it) else it }}","currentAuthKey":"$key"}""", t).errorCode())
-        assertEquals("bad_totp_code", c.call(post, "/api/v1/account/totp/disable", """{"code":"${wrong(Flow.totp(second.secretBase32, clock.now()))}","currentAuthKey":"$key"}""", t).errorCode())
-        assertEquals(200, c.call(post, "/api/v1/account/totp/disable", """{"code":"${Flow.totp(second.secretBase32, clock.now())}","currentAuthKey":"$key"}""", t).status.value)
+        assertEquals("bad_totp_code", c.proved(post, "/api/v1/account/totp/disable", """{"code":"${Flow.totp(first.secretBase32, clock.now()).let { if (it == Flow.totp(second.secretBase32, clock.now())) wrong(it) else it }}","currentAuthKey":"$key"}""", t).errorCode())
+        assertEquals("bad_totp_code", c.proved(post, "/api/v1/account/totp/disable", """{"code":"${wrong(Flow.totp(second.secretBase32, clock.now()))}","currentAuthKey":"$key"}""", t).errorCode())
+        assertEquals(200, c.proved(post, "/api/v1/account/totp/disable", """{"code":"${Flow.totp(second.secretBase32, clock.now())}","currentAuthKey":"$key"}""", t).status.value)
         assertEquals("""{"enrolled":false,"pendingSetup":false}""", c.call(get, "/api/v1/account/totp", token = t).bodyAsText())
         assertEquals("two_step_off", Flow.sink(s).last().first)
     }

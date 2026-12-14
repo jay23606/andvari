@@ -5,6 +5,7 @@ import io.silencelen.andvari.core.app.engine.EngineDesktopAppApi
 import io.silencelen.andvari.core.client.JsonDeviceState
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.session.BearerTransport
 import io.silencelen.andvari.core.model.wire.MutationResult
@@ -118,12 +119,18 @@ internal class RestoreFinishedDayTest : RestoreTestKit() {
         var pick: ((Int, List<String>) -> List<String>)? = null
         private var pushes = 0
 
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
-            if (route != WireRoute.PUSH || bodyJson == null) return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+            if (route != WireRoute.PUSH || bodyJson == null) return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             val request = WireJson.json.decodeFromString(PushRequest.serializer(), bodyJson)
             pushes++
             pick?.let { refuse += it(pushes, request.mutations.map { m -> m.mutationId }) }
-            if (request.mutations.none { it.mutationId in refuse }) return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+            if (request.mutations.none { it.mutationId in refuse }) return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             val kept = request.mutations.filter { it.mutationId !in refuse }
             val r = inner.call(route, pathParams, query, WireJson.json.encodeToString(PushRequest.serializer(), PushRequest(kept)), authenticated) { it }
             if (r !is WireResult.Ok) {

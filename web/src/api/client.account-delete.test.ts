@@ -61,18 +61,18 @@ describe("ApiClient.accountDeletePreview", () => {
 describe("ApiClient.deleteAccount", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("POSTs exactly { confirmEmail, currentAuthKey, totp? } and returns deletedAt", async () => {
+  it("POSTs exactly { confirmEmail, totp? } and returns deletedAt: no key of the old sign-in form rides it", async () => {
     const { calls } = stub(resp(200, { deletedAt: 1_800_000_000_000 }));
-    const r = await client().deleteAccount({ confirmEmail: "me@x.com", currentAuthKey: "KEY", totp: "123456" });
+    const r = await client().deleteAccount({ confirmEmail: "me@x.example", totp: "123456" });
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ url: "http://server/api/v1/account/delete", method: "POST" });
-    expect(JSON.parse(calls[0]!.body!)).toEqual({ confirmEmail: "me@x.com", currentAuthKey: "KEY", totp: "123456" });
+    expect(JSON.parse(calls[0]!.body!)).toEqual({ confirmEmail: "me@x.example", totp: "123456" });
     expect(r.deletedAt).toBe(1_800_000_000_000);
   });
 
   it("a 409 account_delete_blocked throws AccountDeleteBlockedError carrying the blockers", async () => {
     stub(resp(409, { error: "account_delete_blocked", message: "account deletion is blocked", blockers: [{ kind: "shared_vault", vaultId: V1, others: 1 }, { kind: "last_admin", others: 3 }] }));
-    const e = await client().deleteAccount({ confirmEmail: "me@x.com", currentAuthKey: "KEY" }).catch((x: unknown) => x);
+    const e = await client().deleteAccount({ confirmEmail: "me@x.example" }).catch((x: unknown) => x);
     expect(e).toBeInstanceOf(AccountDeleteBlockedError);
     expect(e).toBeInstanceOf(ApiError);
     expect((e as AccountDeleteBlockedError).code).toBe("account_delete_blocked");
@@ -81,17 +81,17 @@ describe("ApiClient.deleteAccount", () => {
 
   it("a malformed blocker row becomes an unknown blocker, and a refusal with none is still a refusal", async () => {
     stub(resp(409, { error: "account_delete_blocked", message: "m", blockers: [42, { kind: 7 }] }));
-    const e = (await client().deleteAccount({ confirmEmail: "me@x.com", currentAuthKey: "KEY" }).catch((x: unknown) => x)) as AccountDeleteBlockedError;
+    const e = (await client().deleteAccount({ confirmEmail: "me@x.example" }).catch((x: unknown) => x)) as AccountDeleteBlockedError;
     expect(e.blockers).toEqual([{ kind: "unknown", vaultId: null, others: 0 }, { kind: "unknown", vaultId: null, others: 0 }]);
     stub(resp(409, { error: "account_delete_blocked", message: "m" }));
-    const empty = (await client().deleteAccount({ confirmEmail: "me@x.com", currentAuthKey: "KEY" }).catch((x: unknown) => x)) as AccountDeleteBlockedError;
+    const empty = (await client().deleteAccount({ confirmEmail: "me@x.example" }).catch((x: unknown) => x)) as AccountDeleteBlockedError;
     expect(empty).toBeInstanceOf(AccountDeleteBlockedError);
     expect(empty.blockers).toEqual([]);
   });
 
   it("any other 409 is a plain ApiError", async () => {
     stub(resp(409, { error: "something_else", message: "m" }));
-    const e = await client().deleteAccount({ confirmEmail: "me@x.com", currentAuthKey: "KEY" }).catch((x: unknown) => x);
+    const e = await client().deleteAccount({ confirmEmail: "me@x.example" }).catch((x: unknown) => x);
     expect(e).toBeInstanceOf(ApiError);
     expect(e).not.toBeInstanceOf(AccountDeleteBlockedError);
     expect((e as ApiError).code).toBe("something_else");
@@ -99,7 +99,7 @@ describe("ApiClient.deleteAccount", () => {
 
   it("a wrong proof is a 403 reauth_failed: surfaced as-is, with no token refresh", async () => {
     const { calls } = stub(resp(403, { error: "reauth_failed", message: "forbidden" }));
-    const e = (await client().deleteAccount({ confirmEmail: "me@x.com", currentAuthKey: "WRONG" }).catch((x: unknown) => x)) as ApiError;
+    const e = (await client().deleteAccount({ confirmEmail: "me@x.example" }).catch((x: unknown) => x)) as ApiError;
     expect(e.status).toBe(403);
     expect(e.code).toBe("reauth_failed");
     expect(calls, "nothing was refreshed or re-sent").toHaveLength(1);
@@ -107,13 +107,13 @@ describe("ApiClient.deleteAccount", () => {
 
   it("a transport failure propagates untouched — the caller reports the outcome as unknown", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("Failed to fetch"); }));
-    await expect(client().deleteAccount({ confirmEmail: "me@x.com", currentAuthKey: "KEY" })).rejects.toBeInstanceOf(TypeError);
+    await expect(client().deleteAccount({ confirmEmail: "me@x.example" })).rejects.toBeInstanceOf(TypeError);
   });
 
   it("any 5xx is an UNKNOWN outcome — a proxy's page or the server's own JSON alike (it may have failed after its commit)", async () => {
     for (const [status, body] of [[502, "<html>Bad gateway</html>"], [504, ""], [524, "A timeout occurred"], [500, { error: "internal", message: "internal error" }]] as const) {
       stub(resp(status, body));
-      const e = await client().deleteAccount({ confirmEmail: "me@x.com", currentAuthKey: "KEY" }).catch((x: unknown) => x);
+      const e = await client().deleteAccount({ confirmEmail: "me@x.example" }).catch((x: unknown) => x);
       expect(e, `HTTP ${status}`).toBeInstanceOf(AccountDeleteUnknownError);
       expect(e).not.toBeInstanceOf(ApiError);
       expect((e as AccountDeleteUnknownError).status).toBe(status);
@@ -131,7 +131,7 @@ describe("ApiClient.deleteAccount", () => {
     const c = client();
     c.deleteTimeoutMs = 25;
     const t0 = Date.now();
-    const e = await c.deleteAccount({ confirmEmail: "me@x.com", currentAuthKey: "KEY" }).catch((x: unknown) => x);
+    const e = await c.deleteAccount({ confirmEmail: "me@x.example" }).catch((x: unknown) => x);
     expect(e).toBeInstanceOf(AccountDeleteUnknownError);
     expect((e as AccountDeleteUnknownError).status).toBe(0);
     expect(Date.now() - t0).toBeLessThan(5_000);
@@ -143,7 +143,7 @@ describe("ApiClient.deleteAccount", () => {
   it("a reply that is not the server's JSON is UNKNOWN, whatever its status", async () => {
     for (const [status, body] of [[200, "<html>ok</html>"], [200, { something: "else" }], [403, "<html>blocked by a firewall</html>"], [403, { message: "Forbidden" }], [409, "conflict"], [400, [1, 2]]] as const) {
       stub(resp(status, body));
-      const e = await client().deleteAccount({ confirmEmail: "me@x.com", currentAuthKey: "KEY" }).catch((x: unknown) => x);
+      const e = await client().deleteAccount({ confirmEmail: "me@x.example" }).catch((x: unknown) => x);
       expect(e, `HTTP ${status} ${JSON.stringify(body)}`).toBeInstanceOf(AccountDeleteUnknownError);
     }
   });

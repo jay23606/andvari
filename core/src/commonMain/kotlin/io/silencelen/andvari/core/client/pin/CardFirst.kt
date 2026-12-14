@@ -109,6 +109,12 @@ class CardFirst(private val lendRead: Boolean = false, private val trust: () -> 
             route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T,
         ): WireResult<T> = stop(route, authenticated) ?: inner.call(route, pathParams, query, bodyJson, authenticated, decode)
 
+        // A proof is a credential on every route, so the card is checked first whatever the route says.
+        override suspend fun <T> callProved(
+            route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean,
+            decode: (String) -> T,
+        ): WireResult<T> = first.check(inner.origin) ?: inner.callProved(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
         override suspend fun <T> callBytes(
             route: WireRoute, pathParams: Map<String, String>, query: String?, body: ByteArray, authenticated: Boolean, decode: (String) -> T,
         ): WireResult<T> = stop(route, authenticated) ?: inner.callBytes(route, pathParams, query, body, authenticated, decode)

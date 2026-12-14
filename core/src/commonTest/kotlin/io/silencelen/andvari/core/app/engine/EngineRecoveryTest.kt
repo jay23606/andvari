@@ -17,6 +17,7 @@ import io.silencelen.andvari.core.app.SignUpStartResult
 import io.silencelen.andvari.core.app.VaultUnlockResult
 import io.silencelen.andvari.core.app.WhoCanRecover
 import io.silencelen.andvari.core.client.MemoryDeviceState
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.session.BearerTransport
 import io.silencelen.andvari.core.crypto.Escrow
@@ -171,11 +172,17 @@ class EngineRecoveryTest {
         val s = server()
         var refuse = false
         val front = object : io.silencelen.andvari.core.client.net.WireClient by s {
-            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
+            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+            override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+            private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
                 if (refuse && route == WireRoute.ACCOUNT_RECOVERY_PUT) {
                     return io.silencelen.andvari.core.client.net.WireResult.Refused(400, io.silencelen.andvari.core.model.wire.WireError(io.silencelen.andvari.core.model.wire.WireErrors.ESCROW_WRONG_FORM, "m"))
                 }
-                return s.call(route, pathParams, query, bodyJson, authenticated, decode)
+                return s.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             }
         }
         val a = app(s, front)
@@ -193,9 +200,15 @@ class EngineRecoveryTest {
     private class Held(val inner: FakeInstance) : io.silencelen.andvari.core.client.net.WireClient by inner {
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
         var holds: () -> Boolean = { false }
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
             if (route == WireRoute.ACCOUNT_STATE_GET && holds()) gate.await()
-            return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+            return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
     }
 

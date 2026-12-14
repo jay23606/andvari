@@ -47,6 +47,12 @@ data class ExportVaultView(
     val personal: Boolean,
     val itemCount: Int,
     val included: Boolean,
+    /**
+     * Who owns the vault, as every vault choice carries it ([VaultChoiceView.owner]), made by the same one lookup, so a
+     * vault another person named like one of the person's own is told apart before its items go into a file. Null where
+     * core hands none.
+     */
+    val owner: VaultChoiceOwner? = null,
 )
 
 /**
@@ -90,14 +96,21 @@ internal class ExportSession(val kind: ExportKind, val lines: List<ExportVault>,
     fun order(): List<String> = lines.map { it.vaultId }.filter { it in included || it == personalId }
 }
 
-/** [counts]: each vault's count as the file will hold it, in place of the lines' own counts; a vault it lacks holds none. */
-internal fun exportView(s: ExportSession, csv: ExportCsv.Warnings?, logins: Int, items: Int, plan: AttachmentPlan?, counts: Map<String, Int>? = null): ExportView {
+/**
+ * [counts]: each vault's count as the file will hold it, in place of the lines' own counts; a vault it lacks holds none.
+ * [ownerOf]: the owner each line carries, by the vault's id and whether it is the personal vault; none by default.
+ */
+internal fun exportView(
+    s: ExportSession, csv: ExportCsv.Warnings?, logins: Int, items: Int, plan: AttachmentPlan?, counts: Map<String, Int>? = null,
+    ownerOf: (vaultId: String, personal: Boolean) -> VaultChoiceOwner? = { _, _ -> null },
+): ExportView {
     fun bucket(title: String, names: List<String>) = ImportBucketView(title, names.size, names.take(ExportCopy.NAMES_SHOWN).map(ExportCopy::safeName))
     return ExportView(
         kind = s.kind,
         vaults = s.lines.map {
             val n = if (counts == null) it.itemCount else counts[it.vaultId] ?: 0
-            ExportVaultView(it.vaultId, it.name, it.vaultId == s.personalId, n, it.vaultId in s.included || it.vaultId == s.personalId)
+            val personal = it.vaultId == s.personalId
+            ExportVaultView(it.vaultId, it.name, personal, n, it.vaultId in s.included || personal, ownerOf(it.vaultId, personal))
         },
         offlineNote = s.offlineNote,
         count = if (s.kind == ExportKind.CSV) logins else items,

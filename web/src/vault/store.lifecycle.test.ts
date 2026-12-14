@@ -26,6 +26,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { deletedNoteText, RecentlyRemoved } from "../ui/Sharing";
 import { DELETED_NOTE_ALONE, DELETED_NOTE_ALONE_NO_DAY, DELETED_NOTE_NO_DAY, fill } from "../ui/copy";
 import { fmtDay } from "../ui/format";
+import { signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * Lifecycle (Skipti, spec 03 §11) store tests against the REAL Account crypto and a fake
@@ -135,7 +136,7 @@ class FakeApi {
 
 async function enroll(email: string): Promise<Account> {
   const recovery = boxKeypairFromSeed(randomBytes(32));
-  const { account } = await Account.enroll({
+  const { account } = await signedEnroll({
     inviteToken: "test-invite",
     email,
     displayName: email,

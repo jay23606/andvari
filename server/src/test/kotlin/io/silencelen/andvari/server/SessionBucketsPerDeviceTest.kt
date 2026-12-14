@@ -40,7 +40,7 @@ class SessionBucketsPerDeviceTest {
 
     /** The owner signs in on a new device with the password ([totp] where two-step sign-in is on). */
     private suspend fun signInNewDevice(c: HttpClient, me: Me, totp: String? = null, authKey: String = me.authKey): Dev {
-        val r = c.call(post, "/api/v1/auth/login", me.loginBody(secret = wrongKey(), totp = totp, authKey = authKey))
+        val r = c.signIn(me.loginBody(secret = wrongKey(), totp = totp, authKey = authKey))
         assertEquals(200, r.status.value, r.bodyAsText())
         val sr = WireJson.json.decodeFromString(SessionResponse.serializer(), r.bodyAsText())
         return Dev(sr.deviceId, sr.accessToken)
@@ -81,12 +81,12 @@ class SessionBucketsPerDeviceTest {
         val thief = dev(me)
         spend(c, thief, post, "/api/v1/account/delete", accountDelete)
         // ... and as many more as it likes, which its own budget refuses and the account's ceiling never sees.
-        repeat(50) { assertEquals(429, c.call(post, "/api/v1/account/delete", "not json", thief.token).status.value) }
+        repeat(50) { assertEquals(429, c.proved(post, "/api/v1/account/delete", "not json", thief.token).status.value) }
         assertEquals(5, deviceCount(s, accountDelete, thief))
         assertEquals(5, accountCount(s, accountDelete, me))
         // The owner, on another device, deletes the account at once.
         val owner = signInNewDevice(c, me)
-        val gone = c.call(post, "/api/v1/account/delete", delete(me, me.authKey), owner.token)
+        val gone = c.proved(post, "/api/v1/account/delete", delete(me, me.authKey), owner.token)
         assertEquals(200, gone.status.value, "deleting the account: ${gone.bodyAsText()}")
         // Every device of the account went with it, and its budgets with it; the account's ceiling keeps its count.
         assertEquals(0, deviceCount(s, accountDelete, thief))
@@ -108,7 +108,7 @@ class SessionBucketsPerDeviceTest {
         // Setting two-step sign-in up (`totp_setup`), confirming it (`totp_confirm`) and turning it off (`totp_verify`).
         val setup = Bucket.devicePerMinute("totp_setup", 5)
         spend(c, thief, post, "/api/v1/account/totp/setup", setup)
-        val st = c.call(post, "/api/v1/account/totp/setup", """{"currentAuthKey":"${me.authKey}"}""", owner.token)
+        val st = c.proved(post, "/api/v1/account/totp/setup", """{"currentAuthKey":"${me.authKey}"}""", owner.token)
         assertEquals(200, st.status.value, "setup: ${st.bodyAsText()}")
         val secret = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), st.bodyAsText()).secretBase32
         val confirm = Bucket.devicePerMinute("totp_confirm", 5)
@@ -117,13 +117,13 @@ class SessionBucketsPerDeviceTest {
         assertEquals(200, cf.status.value, "confirm: ${cf.bodyAsText()}")
         clock.advance(30_000)
         spend(c, thief, post, "/api/v1/account/totp/disable", SharedBuckets.TOTP_VERIFY)
-        val off = c.call(post, "/api/v1/account/totp/disable", """{"code":"${Flow.totp(secret, clock.now())}","currentAuthKey":"${me.authKey}"}""", owner.token)
+        val off = c.proved(post, "/api/v1/account/totp/disable", """{"code":"${Flow.totp(secret, clock.now())}","currentAuthKey":"${me.authKey}"}""", owner.token)
         assertEquals(200, off.status.value, "turning two-step sign-in off: ${off.bodyAsText()}")
 
         // A † route's default bucket.
         val requireLink = defaultBucket(WireRoute.REQUIRE_LINK)
         spend(c, thief, put, "/api/v1/account/require-link", requireLink)
-        val rl = c.call(put, "/api/v1/account/require-link", """{"enabled":false,"currentAuthKey":"${me.authKey}"}""", owner.token)
+        val rl = c.proved(put, "/api/v1/account/require-link", """{"enabled":false,"currentAuthKey":"${me.authKey}"}""", owner.token)
         assertEquals(200, rl.status.value, "require-link: ${rl.bodyAsText()}")
 
         // A read's default bucket, a write's, and a route's own (`ws_ticket`).
@@ -144,13 +144,13 @@ class SessionBucketsPerDeviceTest {
         val password = Bucket.devicePerMinute("password_change", 5)
         spend(c, thief, put, "/api/v1/account/password", password)
         val newKey = wrongKey()
-        val pw = c.call(put, "/api/v1/account/password", passwordChange(me.authKey, newKey), owner.token)
+        val pw = c.proved(put, "/api/v1/account/password", passwordChange(me.authKey, newKey), owner.token)
         assertEquals(200, pw.status.value, "changing the password: ${pw.bodyAsText()}")
         assertEquals(5, deviceCount(s, password, thief))
 
         // The owner removes the held device (its own `reauth_device_revoke` untouched): the device's budgets all go,
         // and the account's ceilings keep what it spent.
-        val revoke = c.call(post, "/api/v1/account/devices/${thief.deviceId}/revoke", """{"currentAuthKey":"$newKey"}""", owner.token)
+        val revoke = c.proved(post, "/api/v1/account/devices/${thief.deviceId}/revoke", """{"currentAuthKey":"$newKey"}""", owner.token)
         assertEquals(200, revoke.status.value, "removing the held device: ${revoke.bodyAsText()}")
         for (b in listOf(setup, confirm, SharedBuckets.TOTP_VERIFY, requireLink, keys, ack, ticket, password)) {
             assertEquals(0, deviceCount(s, b, thief), "${b.name}: the removed device's budget")
@@ -176,25 +176,25 @@ class SessionBucketsPerDeviceTest {
         // A fifth device has spent nothing of its own and is refused by the ceiling.
         val fifth = signInNewDevice(c, me)
         val body = """{"enabled":false,"currentAuthKey":"${me.authKey}"}"""
-        assertLimited(c.call(put, "/api/v1/account/require-link", body, fifth.token), 60, "the ceiling")
+        assertLimited(c.proved(put, "/api/v1/account/require-link", body, fifth.token), 60, "the ceiling")
         assertEquals(0, deviceCount(s, requireLink, fifth))
         // Another account's devices are untouched by this account's ceiling.
         val other = Flow.member(c, s, "other@example.com")
-        assertEquals(200, c.call(put, "/api/v1/account/require-link", """{"enabled":false,"currentAuthKey":"${other.authKey}"}""", other.token).status.value)
+        assertEquals(200, c.proved(put, "/api/v1/account/require-link", """{"enabled":false,"currentAuthKey":"${other.authKey}"}""", other.token).status.value)
         // The operator removes the first device: its budgets go with it, and the account's ceiling keeps its count.
         val first = devices.first()
         assertEquals(5, deviceCount(s, requireLink, first))
-        val byOp = c.call(post, "/api/v1/admin/devices/${first.deviceId}/revoke", """{"currentAuthKey":"${op.authKey}"}""", op.token)
+        val byOp = c.proved(post, "/api/v1/admin/devices/${first.deviceId}/revoke", """{"currentAuthKey":"${op.authKey}"}""", op.token)
         assertEquals(200, byOp.status.value, byOp.bodyAsText())
         assertEquals(0, deviceCount(s, requireLink, first))
         assertEquals(5, deviceCount(s, requireLink, devices[1]))
         assertEquals(20, accountCount(s, requireLink, me))
         // A minute later the ceiling's window has lapsed, and the fifth device is served.
         clock.advance(60_000)
-        assertEquals(200, c.call(put, "/api/v1/account/require-link", body, fifth.token).status.value)
+        assertEquals(200, c.proved(put, "/api/v1/account/require-link", body, fifth.token).status.value)
     }
 
     private fun passwordChange(current: String, newKey: String) =
-        """{"currentAuthKey":"$current","newAuthKey":"$newKey","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}",""" +
+        ProofKit.withPubs("""{"currentAuthKey":"$current","newAuthKey":"$newKey","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}",""") +
             """"newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA"}"""
 }

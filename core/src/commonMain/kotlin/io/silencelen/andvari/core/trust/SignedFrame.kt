@@ -168,11 +168,9 @@ object SignedFrame {
      * `unknown_format`; a total length outside 103..1125 `bad_frame`; a reserved purpose code `bad_frame`.
      */
     fun split(frame: ByteArray): Checked<FrameParts, FrameVerdict> {
-        if (frame.size < magic.size) return Checked.Refused(FrameVerdict.BAD_FRAME)
-        if (!hasMagic(frame)) return Checked.Refused(FrameVerdict.UNKNOWN_FORMAT)
-        if (frame.size < STATEMENT_OFFSET + MIN_STATEMENT_BYTES || frame.size > MAX_FRAME_BYTES) {
-            return Checked.Refused(FrameVerdict.BAD_FRAME)
-        }
+        shapeVerdict(frame)?.let { return Checked.Refused(it) }
+        // A code outside TrustPurpose (0x0C, the upgrade statement, included) is never split here, so a frame made for
+        // it can never pass as one of these purposes.
         val purpose = TrustPurpose.fromCode(frame[4].toInt() and 0xFF) ?: return Checked.Refused(FrameVerdict.BAD_FRAME)
         return Checked.Ok(
             FrameParts(
@@ -182,6 +180,47 @@ object SignedFrame {
                 statement = frame.copyOfRange(STATEMENT_OFFSET, frame.size),
             ),
         )
+    }
+
+    /**
+     * The checks of [split] that come before the purpose code, in §2.4's order: shorter than the magic `bad_frame`;
+     * another magic `unknown_format`; a total length outside 103..1125 `bad_frame`. Null when [frame] passes them.
+     */
+    internal fun shapeVerdict(frame: ByteArray): FrameVerdict? = when {
+        frame.size < magic.size -> FrameVerdict.BAD_FRAME
+        !hasMagic(frame) -> FrameVerdict.UNKNOWN_FORMAT
+        frame.size < STATEMENT_OFFSET + MIN_STATEMENT_BYTES || frame.size > MAX_FRAME_BYTES -> FrameVerdict.BAD_FRAME
+        else -> null
+    }
+
+    /** The parts of a frame of a purpose code that [TrustPurpose] does not hold. NOT verified. */
+    internal class CodeParts(val signerPub: ByteArray, val signature: ByteArray, val statement: ByteArray)
+
+    /**
+     * Split [frame] for the one purpose [code] that lives outside [TrustPurpose] (the 0x0C upgrade statement): the same
+     * shape checks as [split] ([shapeVerdict]), then byte 4 must be [code] (`bad_frame` otherwise).
+     */
+    internal fun splitCode(frame: ByteArray, code: Int): Checked<CodeParts, FrameVerdict> {
+        require(TrustPurpose.fromCode(code) == null) { "a TrustPurpose code is split by split()" }
+        shapeVerdict(frame)?.let { return Checked.Refused(it) }
+        if ((frame[4].toInt() and 0xFF) != code) return Checked.Refused(FrameVerdict.BAD_FRAME)
+        return Checked.Ok(
+            CodeParts(
+                signerPub = frame.copyOfRange(HEADER_BYTES, HEADER_BYTES + SIGNER_BYTES),
+                signature = frame.copyOfRange(HEADER_BYTES + SIGNER_BYTES, STATEMENT_OFFSET),
+                statement = frame.copyOfRange(STATEMENT_OFFSET, frame.size),
+            ),
+        )
+    }
+
+    /** A frame of [code] over [statement], signed by [signer]: the layout [sign] writes, for a code outside [TrustPurpose]. */
+    internal fun signCode(crypto: CryptoProvider, signer: KeyPairBytes, code: Int, statement: ByteArray): ByteArray {
+        require(TrustPurpose.fromCode(code) == null) { "a TrustPurpose code is signed by sign()" }
+        require(signer.publicKey.size == SIGNER_BYTES) { "signer public key must be 32 bytes" }
+        require(statement.size in MIN_STATEMENT_BYTES..MAX_STATEMENT_BYTES) { "statement length out of range" }
+        io.silencelen.andvari.core.crypto.KeyFloor.requireSigningKey(signer.privateKey)
+        val sig = crypto.signDetached(signer.privateKey, signedMessage(code, signer.publicKey, statement))
+        return magic + byteArrayOf(code.toByte()) + signer.publicKey + sig + statement
     }
 
     /**
@@ -228,11 +267,25 @@ object SignedFrame {
     }
 
     /** The X25519 image of the frame's signer key, or null when it has none. */
-    internal fun signerImage(crypto: CryptoProvider, parts: FrameParts): ByteArray? = try {
-        crypto.ed25519PkToCurve25519(parts.signerPubRaw())
+    internal fun signerImage(crypto: CryptoProvider, parts: FrameParts): ByteArray? = curveImage(crypto, parts.signerPubRaw())
+
+    /** The X25519 image of the Ed25519 key [signerPub], or null when it has none (a non-point or a small-order point). */
+    internal fun curveImage(crypto: CryptoProvider, signerPub: ByteArray): ByteArray? = try {
+        crypto.ed25519PkToCurve25519(signerPub)
     } catch (e: CryptoException) {
         null
     }
+
+    /** [signerMapsTo] for the parts of [splitCode]. */
+    internal fun signerMapsTo(crypto: CryptoProvider, parts: CodeParts, x25519Key: ByteArray): Boolean {
+        if (x25519Key.size != 32) return false
+        val image = curveImage(crypto, parts.signerPub) ?: return false
+        return Bytes.ctEquals(image, x25519Key)
+    }
+
+    /** [signatureValid] for the parts of [splitCode] under [code]. */
+    internal fun signatureValid(crypto: CryptoProvider, code: Int, parts: CodeParts): Boolean =
+        crypto.signVerifyDetached(parts.signerPub, parts.signature, signedMessage(code, parts.signerPub, parts.statement))
 
     /** Signer binding, the Ed25519 form (§2.1): `signerPub == key`, byte for byte (the card's `operatorSignKey`). */
     internal fun signerIs(parts: FrameParts, ed25519Key: ByteArray): Boolean =

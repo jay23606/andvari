@@ -53,7 +53,7 @@ class TotpCodeBackoffTest {
 
     /** Two-step sign-in on for [me], from the session registration gave (with the proof); returns the secret, a step later. */
     private suspend fun enrol(c: HttpClient, clock: MutableClock, me: Me): String {
-        val setup = c.call(post, SETUP, """{"currentAuthKey":"${me.authKey}"}""", me.token)
+        val setup = c.proved(post, SETUP, """{"currentAuthKey":"${me.authKey}"}""", me.token)
         assertEquals(200, setup.status.value, setup.bodyAsText())
         val secret = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), setup.bodyAsText()).secretBase32
         assertEquals(200, c.call(post, CONFIRM, confirm(code(secret, clock)), me.token).status.value)
@@ -87,14 +87,14 @@ class TotpCodeBackoffTest {
         val me = Flow.member(c, s, "me@example.com")
         val a = enrol(c, clock, me)
         // A rotation with the right code leaves a pending secret, so the confirm route has a code to check.
-        val rot = c.call(post, SETUP, rotate(me, code(a, clock)), me.token)
+        val rot = c.proved(post, SETUP, rotate(me, code(a, clock)), me.token)
         assertEquals(200, rot.status.value, rot.bodyAsText())
         val b = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), rot.bodyAsText()).secretBase32
         clock.advance(30_000) // a step the rotation did not use, so the right codes below are right
         // Five wrong codes over the three routes, inside one minute (no route's own bucket is reached).
         val answers = ArrayList<String>()
         suspend fun send(path: String, body: String) {
-            val r = c.call(post, path, body, me.token)
+            val r = c.proved(post, path, body, me.token)
             answers += "$path:${r.status.value}:${r.errorCode()}"
         }
         repeat(2) { send(SETUP, rotate(me, wrong(a, clock))) }
@@ -105,7 +105,7 @@ class TotpCodeBackoffTest {
         val before = totpRow(s, me.userId)
         // The fifth armed the lock: a RIGHT code is refused on every route that takes one, before it is looked at.
         for ((path, body) in listOf(DISABLE to disable(me, code(a, clock)), SETUP to rotate(me, code(a, clock)), CONFIRM to confirm(code(b, clock)), DELETE to delete(me, code(a, clock)))) {
-            val r = c.call(post, path, body, me.token)
+            val r = c.proved(post, path, body, me.token)
             assertEquals(429, r.status.value, "$path: ${r.bodyAsText()}"); assertEquals("rate_limited", r.errorCode(), path)
             // The codes' lock names its real wait: one second after the fifth wrong code, the clock standing still.
             assertEquals("1", r.headers["Retry-After"], path)
@@ -120,25 +120,25 @@ class TotpCodeBackoffTest {
         for (n in 6..15) {
             clock.advance(lock(n - 1) - 1)
             s.limiter.clear()
-            assertEquals("rate_limited", c.call(post, DISABLE, disable(me, wrong(a, clock)), me.token).errorCode(), "just before failure $n")
+            assertEquals("rate_limited", c.proved(post, DISABLE, disable(me, wrong(a, clock)), me.token).errorCode(), "just before failure $n")
             clock.advance(1)
             s.limiter.clear()
             val path = routes[n % 3]
             val body = when (path) { SETUP -> rotate(me, wrong(a, clock)); CONFIRM -> confirm(wrong(b, clock)); else -> disable(me, wrong(a, clock)) }
-            assertEquals("bad_totp_code", c.call(post, path, body, me.token).errorCode(), "failure $n on $path")
+            assertEquals("bad_totp_code", c.proved(post, path, body, me.token).errorCode(), "failure $n on $path")
         }
         assertEquals(15L, failRows(s, me.userId))
         // The sixteenth, at once, is refused; so is the right code fourteen minutes on: the lock holds 900 s.
         s.limiter.clear()
-        assertEquals("rate_limited", c.call(post, DISABLE, disable(me, wrong(a, clock)), me.token).errorCode())
+        assertEquals("rate_limited", c.proved(post, DISABLE, disable(me, wrong(a, clock)), me.token).errorCode())
         clock.advance(14 * 60_000L)
         s.limiter.clear()
-        assertEquals(429, c.call(post, DISABLE, disable(me, code(a, clock)), me.token).status.value)
+        assertEquals(429, c.proved(post, DISABLE, disable(me, code(a, clock)), me.token).status.value)
         assertEquals(a, totpRow(s, me.userId).first)
         // When it lapses, the right code is served.
         clock.advance(60_000)
         s.limiter.clear()
-        val off = c.call(post, DISABLE, disable(me, code(a, clock)), me.token)
+        val off = c.proved(post, DISABLE, disable(me, code(a, clock)), me.token)
         assertEquals(200, off.status.value, off.bodyAsText())
         assertEquals(null, totpRow(s, me.userId).first)
         assertEquals(15L, failRows(s, me.userId))
@@ -154,24 +154,24 @@ class TotpCodeBackoffTest {
         val me = Flow.member(c, s, "me@example.com")
         val a = enrol(c, clock, me)
         // One slip, then the right code: served.
-        assertEquals("bad_totp_code", c.call(post, DISABLE, disable(me, wrong(a, clock)), me.token).errorCode())
-        val rot = c.call(post, SETUP, rotate(me, code(a, clock)), me.token)
+        assertEquals("bad_totp_code", c.proved(post, DISABLE, disable(me, wrong(a, clock)), me.token).errorCode())
+        val rot = c.proved(post, SETUP, rotate(me, code(a, clock)), me.token)
         assertEquals(200, rot.status.value, rot.bodyAsText())
         val b = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), rot.bodyAsText()).secretBase32
         clock.advance(30_000)
         // Four slips over four routes (the deletion's code among them), then the right code: served, and it clears the
         // four, so one more slip is an ordinary slip and not the fifth: the right code after it is served too.
         s.limiter.clear()
-        assertEquals("bad_totp_code", c.call(post, SETUP, rotate(me, wrong(a, clock)), me.token).errorCode())
+        assertEquals("bad_totp_code", c.proved(post, SETUP, rotate(me, wrong(a, clock)), me.token).errorCode())
         assertEquals("bad_totp_code", c.call(post, CONFIRM, confirm(wrong(b, clock)), me.token).errorCode())
-        assertEquals("bad_totp_code", c.call(post, DELETE, delete(me, wrong(a, clock)), me.token).errorCode())
-        assertEquals("bad_totp_code", c.call(post, DISABLE, disable(me, wrong(a, clock)), me.token).errorCode())
+        assertEquals("bad_totp_code", c.proved(post, DELETE, delete(me, wrong(a, clock)), me.token).errorCode())
+        assertEquals("bad_totp_code", c.proved(post, DISABLE, disable(me, wrong(a, clock)), me.token).errorCode())
         assertEquals(200, c.call(post, CONFIRM, confirm(code(b, clock)), me.token).status.value)
         assertEquals(0L, s.codeLock(me))
-        assertEquals("bad_totp_code", c.call(post, DISABLE, disable(me, wrong(b, clock)), me.token).errorCode())
+        assertEquals("bad_totp_code", c.proved(post, DISABLE, disable(me, wrong(b, clock)), me.token).errorCode())
         clock.advance(30_000)
         s.limiter.clear()
-        val off = c.call(post, DISABLE, disable(me, code(b, clock)), me.token)
+        val off = c.proved(post, DISABLE, disable(me, code(b, clock)), me.token)
         assertEquals(200, off.status.value, off.bodyAsText())
         assertEquals(6L, failRows(s, me.userId))
     }
@@ -195,7 +195,7 @@ class TotpCodeBackoffTest {
             val until = s.codeLock(me)
             if (until > clock.now()) {
                 if (tried % 10 == 0) {
-                    val early = c.call(post, DISABLE, disable(me, wrong(a, clock)), tokens.accessToken)
+                    val early = c.proved(post, DISABLE, disable(me, wrong(a, clock)), tokens.accessToken)
                     assertEquals("rate_limited", early.errorCode(), "while locked, after $tried")
                 }
                 clock.advance(until - clock.now())
@@ -209,7 +209,7 @@ class TotpCodeBackoffTest {
             }
             val path = if (tried % 2 == 0) DISABLE else SETUP
             val body = if (path == DISABLE) disable(me, wrong(a, clock)) else rotate(me, wrong(a, clock))
-            val r = c.call(post, path, body, tokens.accessToken)
+            val r = c.proved(post, path, body, tokens.accessToken)
             assertEquals("bad_totp_code", r.errorCode(), "attempt ${tried + 1} at +${(clock.now() - start) / 1000} s on $path")
             tried++
         }
@@ -220,8 +220,8 @@ class TotpCodeBackoffTest {
         // The per-minute bucket stays: on an account without two-step sign-in, whose codes are never looked at, the
         // sixth call in a minute is still refused.
         val other = Flow.member(c, s, "other@example.com")
-        repeat(5) { assertEquals("totp_not_enrolled", c.call(post, DISABLE, disable(other, "123456"), other.token).errorCode()) }
-        val sixth = c.call(post, DISABLE, disable(other, "123456"), other.token)
+        repeat(5) { assertEquals("totp_not_enrolled", c.proved(post, DISABLE, disable(other, "123456"), other.token).errorCode()) }
+        val sixth = c.proved(post, DISABLE, disable(other, "123456"), other.token)
         assertEquals(429, sixth.status.value); assertEquals("rate_limited", sixth.errorCode())
         assertEquals(0L, s.codeLock(other))
     }
@@ -239,37 +239,37 @@ class TotpCodeBackoffTest {
         val me = Flow.member(c, s, "me@example.com")
         val a = enrol(c, clock, me)
         walkToCap(s, clock, "bad_totp_code") { n ->
-            if (n % 2 == 0) c.call(post, DISABLE, disable(me, wrong(a, clock)), me.token).errorCode()
-            else c.call(post, SETUP, rotate(me, wrong(a, clock)), me.token).errorCode()
+            if (n % 2 == 0) c.proved(post, DISABLE, disable(me, wrong(a, clock)), me.token).errorCode()
+            else c.proved(post, SETUP, rotate(me, wrong(a, clock)), me.token).errorCode()
         }
         assertTrue(s.codeLock(me) > clock.now() + 14 * 60_000L)
         // ... and neither other back-off moved: a right proof is served, and so is a sign-in with the password and code.
         assertEquals(0L, s.proofLock(me)); assertEquals(0L, s.loginBackoff.lockedUntil(me.email))
         s.limiter.clear()
-        assertEquals(200, c.call(put, "/api/v1/account/require-link", link(me.authKey), me.token).status.value)
+        assertEquals(200, c.proved(put, "/api/v1/account/require-link", link(me.authKey), me.token).status.value)
         s.limiter.clear()
-        val signIn = c.call(post, "/api/v1/auth/login", me.loginBody(totp = code(a, clock)))
+        val signIn = c.signIn(me.loginBody(totp = code(a, clock)))
         assertEquals(200, signIn.status.value, signIn.bodyAsText())
         // A wrong code at sign-in is the sign-in's own, answered as one; and none of that lifted the session's lock.
         s.limiter.clear()
-        assertEquals("invalid_credentials", c.call(post, "/api/v1/auth/login", me.loginBody(totp = wrong(a, clock))).errorCode())
+        assertEquals("invalid_credentials", c.signIn(me.loginBody(totp = wrong(a, clock))).errorCode())
         clock.advance(30_000)
         s.limiter.clear()
-        assertEquals(429, c.call(post, DISABLE, disable(me, code(a, clock)), me.token).status.value)
+        assertEquals(429, c.proved(post, DISABLE, disable(me, code(a, clock)), me.token).status.value)
 
         // The other way: fifteen sign-ins with the right password and a wrong code, and fifteen wrong proofs, take both
         // of those back-offs to their caps ...
         val you = Flow.member(c, s, "you@example.com")
         val y = enrol(c, clock, you)
         // (A rotation first, so that a code can be checked by the confirm route, which needs no proof.)
-        val pending = c.call(post, SETUP, rotate(you, code(y, clock)), you.token)
+        val pending = c.proved(post, SETUP, rotate(you, code(y, clock)), you.token)
         assertEquals(200, pending.status.value, pending.bodyAsText())
         val z = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), pending.bodyAsText()).secretBase32
         clock.advance(30_000)
         for (n in 1..15) {
             s.limiter.clear()
-            assertEquals("invalid_credentials", c.call(post, "/api/v1/auth/login", you.loginBody(totp = wrong(y, clock))).errorCode(), "sign-in $n")
-            assertEquals("reauth_failed", c.call(put, "/api/v1/account/require-link", link(b32()), you.token).errorCode(), "proof $n")
+            assertEquals("invalid_credentials", c.signIn(you.loginBody(totp = wrong(y, clock))).errorCode(), "sign-in $n")
+            assertEquals("reauth_failed", c.proved(put, "/api/v1/account/require-link", link(b32()), you.token).errorCode(), "proof $n")
             if (n in 5..14) clock.advance(lock(n))
         }
         assertTrue(s.loginBackoff.lockedUntil(you.email) > clock.now()); assertTrue(s.proofLock(you) > clock.now())
@@ -282,15 +282,15 @@ class TotpCodeBackoffTest {
         // The right code lifted neither of theirs (and the disable and delete routes, which check the proof before the
         // code, stop at the proof; the delete's code is never looked at, so the codes' back-off is still untouched).
         s.limiter.clear()
-        assertEquals(429, c.call(post, DISABLE, disable(you, code(z, clock)), you.token).status.value)
+        assertEquals(429, c.proved(post, DISABLE, disable(you, code(z, clock)), you.token).status.value)
         s.limiter.clear()
-        assertEquals(429, c.call(post, DELETE, delete(you, wrong(z, clock)), you.token).status.value)
+        assertEquals(429, c.proved(post, DELETE, delete(you, wrong(z, clock)), you.token).status.value)
         assertEquals(0L, s.codeLock(you))
         assertEquals(1L, failRows(s, you.userId))
         assertEquals(z, totpRow(s, you.userId).first)
         s.limiter.clear()
-        assertEquals(429, c.call(put, "/api/v1/account/require-link", link(you.authKey), you.token).status.value)
+        assertEquals(429, c.proved(put, "/api/v1/account/require-link", link(you.authKey), you.token).status.value)
         s.limiter.clear()
-        assertEquals(429, c.call(post, "/api/v1/auth/login", you.loginBody(totp = code(y, clock))).status.value)
+        assertEquals(429, c.signIn(you.loginBody(totp = code(y, clock))).status.value)
     }
 }

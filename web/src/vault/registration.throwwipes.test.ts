@@ -5,7 +5,8 @@ import { buildRegistration } from "./registration";
 
 /**
  * A sign-up whose account key derivation throws registers nothing and leaves no secret live: the vault key (UVK),
- * the identity seed, the personal vault's key, the joint signing key and both password keys are all zeros when
+ * the identity seed, the personal vault's key, the joint signing key and both password keys (the sign-in key's
+ * secret and the wrap key) are all zeros when
  * buildRegistration rejects, whichever of the three derivations after the seed threw (the ML-KEM pair from the
  * seed, the account ID over the two public keys, the genesis' kemKey).
  */
@@ -13,11 +14,13 @@ import { buildRegistration } from "./registration";
 const rec = vi.hoisted(() => ({
   random32: [] as Uint8Array[],
   signing: [] as Uint8Array[],
+  signSeeds: [] as { live: Uint8Array; atCall: Uint8Array }[],
   passwordKeys: [] as Uint8Array[],
   fail: null as null | "kem" | "accountId" | "kemKey",
   reset() {
     this.random32.length = 0;
     this.signing.length = 0;
+    this.signSeeds.length = 0;
     this.passwordKeys.length = 0;
     this.fail = null;
   },
@@ -33,6 +36,7 @@ vi.mock("../crypto/provider", async (importOriginal) => {
       return out;
     },
     signKeypairFromSeed: (seed: Uint8Array) => {
+      rec.signSeeds.push({ live: seed, atCall: seed.slice() });
       const pair = real.signKeypairFromSeed(seed);
       rec.signing.push(pair.privateKey);
       return pair;
@@ -48,6 +52,11 @@ vi.mock("../crypto/keys", async (importOriginal) => {
       const out = await real.authKey(mk);
       rec.passwordKeys.push(out);
       return out;
+    },
+    authSignKeypair: async (mk: Uint8Array) => {
+      const pair = await real.authSignKeypair(mk);
+      rec.passwordKeys.push(pair.privateKey);
+      return pair;
     },
     wrapKey: async (mk: Uint8Array) => {
       const out = await real.wrapKey(mk);
@@ -118,10 +127,21 @@ describe("a derivation that throws during sign-up wipes every secret", () => {
     expect(zeros(uvk!), "uvk").toBe(true);
     expect(zeros(seed!), "seed").toBe(true);
     expect(zeros(vk!), "vk").toBe(true);
-    expect(rec.signing.length).toBe(1);
-    expect(zeros(rec.signing[0]!), "signingSecret").toBe(true);
+    // Two Ed25519 pairs are made from seeds: first the password's sign-in key (spec 01 §2), then the joint signing key.
+    expect(rec.signing.length).toBe(2);
+    expect(zeros(rec.signing[0]!), "sign-in key").toBe(true);
+    expect(zeros(rec.signing[1]!), "signingSecret").toBe(true);
     expect(rec.passwordKeys.length).toBe(2);
-    expect(zeros(rec.passwordKeys[0]!), "authKey").toBe(true);
+    expect(rec.passwordKeys[0]).toBe(rec.signing[0]);
+    expect(zeros(rec.passwordKeys[0]!), "sign-in key").toBe(true);
     expect(zeros(rec.passwordKeys[1]!), "wrapKey").toBe(true);
+    // The sign-in key's seed (authSignSeed, the first seed handed to signKeypairFromSeed) held key bytes when its pair
+    // was made and is zeros now: only authSignKeypair's wipe can make the two differ.
+    expect(rec.signSeeds.length).toBe(2);
+    expect(rec.signSeeds[1]!.live).toBe(seed);
+    const signIn = rec.signSeeds[0]!;
+    expect(signIn.live.length).toBe(32);
+    expect(zeros(signIn.atCall), "sign-in seed at the call").toBe(false);
+    expect(zeros(signIn.live), "sign-in seed").toBe(true);
   });
 });

@@ -53,7 +53,7 @@ class AuditPageTest {
         val me = Me("me@example.com")
         Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, sha256Hex(key)))
         // A real read of the copy writes its row.
-        val read = c.call(post, "/api/v1/admin/accounts/${me.userId}/escrow", """{"currentAuthKey":"${op.authKey}"}""", op.token)
+        val read = c.proved(post, "/api/v1/admin/accounts/${me.userId}/escrow", """{"currentAuthKey":"${op.authKey}"}""", op.token)
         assertEquals(200, read.status.value, read.bodyAsText())
         assertEquals(1L, s.db.read { it.count("SELECT COUNT(*) FROM audit WHERE type='operator_escrow_read'") })
         // 600 later rows, two types.
@@ -109,12 +109,16 @@ class AuditPageTest {
         val c = client
         val op = Flow.finishSetup(c, s)
         val before = s.db.read { it.count("SELECT COUNT(*) FROM audit") }
-        for (id in listOf(uuid(), "not-a-uuid")) {
-            s.limiter.clear()
-            val r = c.call(post, "/api/v1/admin/accounts/$id/escrow", """{"currentAuthKey":"${op.authKey}"}""", op.token)
-            assertEquals(400, r.status.value, r.bodyAsText()); assertEquals("no_such_user", r.errorCode())
-        }
-        assertEquals(0L, s.db.read { it.count("SELECT COUNT(*) FROM audit WHERE type='operator_escrow_read'") })
+        // With a valid proof, an id that names no account is 400 no_such_user and writes no row at all.
+        s.limiter.clear()
+        val r = c.proved(post, "/api/v1/admin/accounts/${uuid()}/escrow", """{"currentAuthKey":"${op.authKey}"}""", op.token)
+        assertEquals(400, r.status.value, r.bodyAsText()); assertEquals("no_such_user", r.errorCode())
         assertEquals(before, s.db.read { it.count("SELECT COUNT(*) FROM audit") })
+        // The proof comes first: an id that is not a uuid gives no purpose a proof can match, so it is refused as a
+        // wrong proof (that refusal's own row), and still no escrow is read.
+        s.limiter.clear()
+        val malformed = c.proved(post, "/api/v1/admin/accounts/not-a-uuid/escrow", """{"currentAuthKey":"${op.authKey}"}""", op.token)
+        assertEquals(403, malformed.status.value, malformed.bodyAsText()); assertEquals("reauth_failed", malformed.errorCode())
+        assertEquals(0L, s.db.read { it.count("SELECT COUNT(*) FROM audit WHERE type='operator_escrow_read'") })
     }
 }

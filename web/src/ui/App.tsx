@@ -7,6 +7,7 @@ import { KdfPolicyError } from "../crypto/keys";
 import { Account } from "../vault/account";
 import { wipeAtLock } from "../vault/lockwipe";
 import { dropHeldKit } from "../vault/kithold";
+import { endKitCaptures } from "../vault/kitcapture";
 import { cardNamesOperator } from "../vault/pinstore";
 import { ANOTHER_ACCOUNT_SIGNED_IN, fill, kdfRefusalText, LOCK_INTERRUPTED_WORK, OFFLINE_COPY_OFFER, OPERATOR_NOT_ON_WEB, policyWipeText, REMADE_ACCOUNT_REMEMBERED, RESTORED_STOPPED, SIGN_OUT_KEPT_NOT_REMOVED, SIGN_OUT_NOT_CONFIRMED } from "./copy";
 import { OFFLINE_COPY_OFF_ARMED_LABEL, OFFLINE_COPY_OFF_KEEP, offlineCopyOffAsk, offlineCopyOffSentLine } from "./copy";
@@ -82,7 +83,7 @@ import {
   stepDeletionWatch,
 } from "./account-delete";
 import { DeletionOutcomeUnknownCard, type DeletionEnd, type DeletionTrack } from "./DeleteAccount";
-import { adoptSharedPair, dropHeldPair, dropHeldPairLeavingRecord, dropOnSignOutElsewhere, endedInAnotherTabLanding, idleTimerUserId, lockTabTokens, revokeForSignOut, storageVerdict } from "./tabsession";
+import { adoptSharedPair, anotherSignedInElsewhere, dropHeldPair, dropHeldPairLeavingRecord, dropOnSignOutElsewhere, endedInAnotherTabLanding, idleTimerUserId, lockTabTokens, revokeForSignOut, storageVerdict } from "./tabsession";
 
 /** `notice` (F26): one-line reason rendered on the auth card — why the user is looking
  *  at a lock/sign-in screen ("Locked.", "This device's access was revoked.", …). */
@@ -471,8 +472,9 @@ export function App() {
   // `deletionUnknown` (account deletion): land on DeletionOutcomeUnknownCard for that account instead of the sign-in card.
   // `byBrowser`: an end this browser decided by itself (endByClient), which is not the person's own sign-out whatever its kind.
   const signOut = useCallback(async (notice?: string, kind: "user" | SessionEndKind = "user", deletionUnknown?: { userId: string; email: string }, byBrowser = false) => {
-    // A kit waiting at its check across locks ends with the sign-out.
+    // A kit waiting at its check across locks ends with the sign-out, and so does a kit capture's hold at sign-in.
     dropHeldKit();
+    endKitCaptures("sign_out");
     const uid = loadSession()?.userId ?? null;
     // A session the server ended: this profile still knows its account, so the first screen offers "Sign in" first.
     const knownEmail = kind === "user" ? undefined : loadSession()?.email || undefined;
@@ -578,8 +580,11 @@ export function App() {
   // session of the browser's device row and so the account's other tabs in this browser.
   // A14 review W1: the revocation's result is recorded for a later sign-out, and a refusal is said on
   // the unlock card. W7: the phase change runs in a finally — nothing above (a storage write that
-  // throws inside setTokens) can leave the vault open.
+  // throws inside setTokens) can leave the vault open. Every road here (the idle lock on an unlock card holding a pair,
+  // the lock without a revoke, lockLocal) ends the kit captures first: a gate still mounted on the unlock card keeps
+  // neither its sign copy nor the password past the lock.
   const lockPerTab = useCallback(async (notice: string, meta: Session, revoke: boolean) => {
+    endKitCaptures("lock");
     if (perTabLockRef.current) return;
     perTabLockRef.current = true;
     try {
@@ -610,6 +615,8 @@ export function App() {
   // ever persisted (spec 01 §8). That is the offline-copy-ON browser; without the
   // offline copy the lock is lockPerTab above (A14, F5).
   const lockLocal = useCallback((notice: string) => {
+    // A kit capture's hold at sign-in or unlock ends with any lock of this browser.
+    endKitCaptures("lock");
     const meta = loadSession();
     if (meta && !tokensKeptAcrossLock(meta.userId)) {
       // A14: a browser without the offline copy keeps no token once locked, at the server too: the lock ends this tab's
@@ -646,6 +653,9 @@ export function App() {
   // lifetime) and saying "revoked" there would be a false alarm.
   const endByServer = useCallback(
     async (kind: SessionEndKind, notice?: string) => {
+      // The session ends here whichever way this goes (kept copy, sign-out, another account, another tab's sign-in): a kit
+      // capture's hold ends first, before any read or wait, so an entry running stops at its hand-over.
+      endKitCaptures("sign_out");
       const line = notice ?? sessionEndLine(kind);
       const p = phaseRef.current;
       // The open vault stops now: nothing queued is sent, the socket closes, and the usage ledger halts at unmount.
@@ -712,6 +722,9 @@ export function App() {
   // cannot tell) and what stays; only the person's own "Sign out" there deletes it, after its own count and second click.
   const endByClient = useCallback(
     async (notice: string, kind: "expired" | "user") => {
+      // A kit capture's hold ends first, before the read of the copy below: an entry still running (the operator account
+      // refused at its entry) is reached there, and its gate ends with it.
+      endKitCaptures("sign_out");
       const p = phaseRef.current;
       // An open vault stops now, as at a session the server ends: nothing queued goes out while the count is read.
       if (p.kind === "vault") {
@@ -772,8 +785,15 @@ export function App() {
     [applyDeletionAction],
   );
   // Every session end goes through the deletion watch: idle, it is the ordinary sign-out; during a deletion request it is
-  // held, and acted on when the request settles (never dropped).
-  const onRevoked = useCallback((kind: SessionEndKind) => stepDeletion({ kind: "session_end", end: kind, userId: liveUserId() }), [stepDeletion]);
+  // held, and acted on when the request settles (never dropped). A kit capture is ended first, before the watch can hold
+  // the end or drop it for want of a live account (a capture on the sign-in card holds no session of App's yet).
+  const onRevoked = useCallback(
+    (kind: SessionEndKind) => {
+      endKitCaptures("sign_out");
+      stepDeletion({ kind: "session_end", end: kind, userId: liveUserId() });
+    },
+    [stepDeletion],
+  );
   // A refresh with no try left ends the session here, unconfirmed: never said as the server's end (sessionEndLine).
   onRefreshRefusedRef.current = (why) => onRevoked(why === "not_confirmed" ? "unconfirmed" : "expired");
   const onDeletionTrack = useCallback(
@@ -820,6 +840,8 @@ export function App() {
       });
       switch (v.kind) {
         case "signedOutElsewhere":
+          // A sign-out elsewhere ends a kit capture's hold first, as at a sign-out here: an entry running stops at its hand-over.
+          endKitCaptures("sign_out");
           // W4: without the offline copy this tab's pair is its own device session — revoked, then dropped.
           void dropOnSignOutElsewhere(clientRef.current, v.revokeOwn);
           clearTabTokens(); // A14 (F5): this tab's own pair goes with the sign-out
@@ -835,7 +857,9 @@ export function App() {
           return;
         case "endedElsewhere":
           // Design §4.4: the session every tab shares was ended by the server (another tab saw the refused refresh or
-          // the revoked frame). This tab's session ends too, through the same path, and keeps the copy.
+          // the revoked frame). This tab's session ends too, through the same path, and keeps the copy. A kit capture's
+          // hold ends first, as at a sign-out: an entry running stops at its hand-over.
+          endKitCaptures("sign_out");
           if (phaseRef.current.kind === "vault" && !phaseRef.current.readOnlyCopy) onRevoked(endedUnconfirmed(v.meta.userId) ? "unconfirmed" : "expired");
           else {
             // A tab on that session's unlock card drops the pair it still holds in memory: nothing of it may leave from here
@@ -852,6 +876,9 @@ export function App() {
           clearTabTokens(); // A14 (F5): the shared pair supersedes this tab's own
           return;
         case "ignore":
+          // Another account signed in elsewhere: a kit capture's entry here would write its session record over that
+          // one, so the capture ends, as at a switch of account.
+          if (anotherSignedInElsewhere(e, activeUserIdRef.current, loadSession())) endKitCaptures("sign_out");
           return;
       }
     };
@@ -859,6 +886,8 @@ export function App() {
     // ApiClient.onEndedElsewhere): the landing that event brings, as the record now stands for this tab's account (kept
     // with no pair: the server's end; anything else: a sign-out in another tab).
     endedInAnotherTabRef.current = () => {
+      // Every landing here ends this tab's session (another account, or the event's own road): a kit capture's hold ends first.
+      endKitCaptures("sign_out");
       const landing = endedInAnotherTabLanding(loadSession(), activeUserIdRef.current);
       if (landing.kind === "event") return onStorage(landing.event as StorageEvent);
       // Another account is signed in on this browser now: this tab's pair is already dropped (nothing was sent).
@@ -1174,7 +1203,12 @@ export function App() {
       // notice → a USER sign-out (SignOutLink asked first, with the count). With a notice it is a
       // sign-in this browser ended by itself (the kit timed out; the operator account), whose own
       // session Welcome already ended: endByClient says the unsent count before anything is deleted.
-      onForget={(notice?: string) => void (notice ? endByClient(notice, "expired") : signOut(undefined, "user"))}
+      // The notice is said at once on the card on show, in the same turn as the screen's own change (a kit capture drops
+      // its gate then), so the form never comes back without it while the end below is still on its way.
+      onForget={(notice?: string) => {
+        if (notice) setPhase((p) => ((p.kind === "welcome" || p.kind === "unlock") && p.notice !== notice ? { ...p, notice } : p));
+        void (notice ? endByClient(notice, "expired") : signOut(undefined, "user"));
+      }}
       endedByBrowser={phase.kind === "unlock" && phase.endedHere !== undefined}
       // Design §4.4: the unlock card found the session gone server-side (a definitive 401). It ends as every session the
       // server ends does, through the deletion watch: the copy stays when the offline copy is on.

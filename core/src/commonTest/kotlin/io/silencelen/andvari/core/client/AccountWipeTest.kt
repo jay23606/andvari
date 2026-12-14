@@ -65,7 +65,7 @@ class AccountWipeTest {
             "an owner wrap" to { a.buildOwnerWrap(vaultId) },
             "a personal wrap" to { a.buildPersonalWrap(vaultId) },
             "a rename" to { a.buildRenameMeta(vaultId, "", "renamed") },
-            "a recovery piece over the UVK" to { a.setupMemberRecovery("auth") },
+            "a recovery piece over the UVK" to { a.setupMemberRecovery() },
             "an escrow re-seal of the UVK" to { a.resealEscrowFor(Bytes.toB64(recovery.publicKey), fingerprint) },
         )
         for ((what, call) in refused) {

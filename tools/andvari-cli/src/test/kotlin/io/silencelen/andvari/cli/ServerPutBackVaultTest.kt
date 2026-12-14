@@ -73,7 +73,7 @@ class ServerPutBackVaultTest {
             w.run(alice, "vault", "role", v, bobId, "writer").ok()
             for (home in listOf(alice, bob)) {
                 val line = w.run(home, "vault", "list").ok().lines().first { it.startsWith(v) }
-                assertTrue(line.contains("shared, owner "), "before the put-back the log verifies: $line")
+                assertTrue(line.contains("  shared, ") && line.contains(" members, seq "), "before the put-back the log verifies: $line")
             }
 
             putBack(s, saved)

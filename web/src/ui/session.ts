@@ -256,7 +256,7 @@ export function saveSession(s: Session): void {
     }
   }
   if (tokensKeptAcrossLock(s.userId)) {
-    const v = JSON.stringify(s);
+    const v = sessionRecordText(s);
     lsSet(KEY, v);
     // A record that could not be written (a full storage) is remembered in this document, so that the tab's renewal says
     // that the session could not be saved rather than that another tab signed out.
@@ -265,9 +265,19 @@ export function saveSession(s: Session): void {
     clearTabTokens();
     return;
   }
-  lsSet(KEY, JSON.stringify({ ...s, tokens: null }));
+  lsSet(KEY, sessionRecordText({ ...s, tokens: null }));
   if (s.tokens) ssSet(TAB_TOKENS_KEY, JSON.stringify({ tabId: ownTabId(), userId: s.userId, tokens: s.tokens } satisfies TabSlot));
   else clearTabTokens();
+}
+
+/**
+ * The text of the session record [s] as {@link saveSession} writes it: with a value of its own for each write (`w`, read
+ * by nothing), so that no write leaves the text as it was. A browser tells the other tabs of a record's change only where
+ * its text changed; a sign-in again that writes what the record already said (an account's record with no pair, written
+ * again without the offline copy) is still heard by every other tab.
+ */
+export function sessionRecordText(s: Session): string {
+  return JSON.stringify({ ...s, w: crypto.randomUUID() });
 }
 
 /** This document's own session, with the offline copy on, whose record could not be written: its account and token. */

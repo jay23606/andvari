@@ -22,10 +22,10 @@ const refusedHere = () => json(401, { error: "unauthorized", message: "unknown" 
 
 type Logged = { origin: string; method: string; path: string; body?: Record<string, unknown>; headers: Record<string, string> };
 
-/** Whether [l] carries anything a second server could use: a bearer, a refresh token, a sign-in's values. */
+/** Whether [l] carries anything a second server could use: a bearer, a sign-in proof, a refresh token, a sign-in's values. */
 function carried(l: Logged): boolean {
   const b = l.body ?? {};
-  return l.headers["authorization"] !== undefined || "refreshToken" in b || "authKey" in b || l.path === "/api/v1/auth/prelogin" || l.path === "/api/v1/auth/login";
+  return l.headers["authorization"] !== undefined || l.headers["X-Andvari-Proof"] !== undefined || "refreshToken" in b || "authKey" in b || l.path === "/api/v1/auth/prelogin" || l.path === "/api/v1/auth/login";
 }
 
 const PIN = "Tq7#kw2pZ";

@@ -13,6 +13,7 @@ import io.silencelen.andvari.core.app.ProofResult
 import io.silencelen.andvari.core.app.ServerResult
 import io.silencelen.andvari.core.app.SignUpStartResult
 import io.silencelen.andvari.core.client.MemoryDeviceState
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireResult
@@ -193,9 +194,15 @@ class EngineDevicesTest {
     private class HeldDevices(val inner: FakeInstance) : io.silencelen.andvari.core.client.net.WireClient by inner {
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
         var holds: () -> Boolean = { false }
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             if (route == WireRoute.DEVICES && holds()) gate.await()
-            return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+            return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
     }
 

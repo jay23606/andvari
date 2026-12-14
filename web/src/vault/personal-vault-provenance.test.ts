@@ -9,6 +9,7 @@ import { initSodium } from "../crypto/sodium";
 import { usageKey } from "../crypto/usagekey";
 import type { AccountKeys, PersonalWrap, WireGrant } from "../api/types";
 import { Account } from "./account";
+import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * Audit H64, web twin of core's UsagePersonalVaultProvenanceTest — the usage-ledger key must not
@@ -44,7 +45,7 @@ const relabelledWrap = (vaultId: string): PersonalWrap => ({ vaultId, wrappedVk:
 async function enroll(email: string): Promise<Enrolled> {
   const recovery = boxKeypairFromSeed(randomBytes(32));
   const password = `pw ${email}`;
-  const { request, account } = await Account.enroll({
+  const { request, account } = await signedEnroll({
     inviteToken: "t",
     email,
     displayName: email,
@@ -61,7 +62,7 @@ async function enroll(email: string): Promise<Enrolled> {
       wrappedUvk: request.wrappedUvk,
       encryptedIdentitySeed: request.encryptedIdentitySeed,
       identityPub: request.identityPub,
-      escrowFingerprint: request.escrow!.fingerprint,
+      escrowFingerprint: escrowOf(request).fingerprint,
     },
     userId: request.userId,
     password,

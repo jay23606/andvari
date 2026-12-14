@@ -6,18 +6,21 @@ import { ApiError } from "../api/client";
 import { memoryStorage } from "../api/devicesecret";
 import type { AccountDeletePreviewV2, AccountKeysV2, AccountRecoveryPut, PasswordChangeRequestV2 } from "../api/wire";
 import { fromB64, toB64 } from "../crypto/bytes";
-import { authKey, type KdfParams, masterKey } from "../crypto/keys";
+import { authSignKeypair, type KdfParams, masterKey } from "../crypto/keys";
+import { allZero } from "../crypto/keyfloor";
+import { namesOldKey } from "../api/fakeproofs.testkit";
+import type { Prover } from "../api/wireclient";
 import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { fromB64Canonical } from "../crypto/trust/grammar";
 import { verifyCardChain } from "../crypto/trust/instancecard";
 import { vector } from "../crypto/trust/vectors";
-import { runAccountDeletion } from "../ui/account-delete";
+import { DELETE_NO_SESSION, deletionWithoutSession } from "../ui/account-delete";
 import { passwordChangedText, passwordChangeText } from "../ui/reauthtext";
-import { Account, ReauthFailedError, ReauthStaleSessionError } from "./account";
+import { Account, ReauthStaleSessionError } from "./account";
 import { AccountStateStore } from "./accountdocstore";
 import { openAccount, type OpenedAccount } from "./accountopen";
-import { currentAuthKey, rotateKit, WrapNotOpenedError } from "./kitflow";
+import { captureProver, rotateKit, WrapNotOpenedError } from "./kitflow";
 import { PinStore } from "./pinstore";
 import { buildRegistration } from "./registration";
 import { type SessionKeys, SessionWrap } from "./sessionwrap";
@@ -72,13 +75,23 @@ interface World {
   state: AccountStateStore;
   storage: ReturnType<typeof memoryStorage>;
   offer: OperatorOffer;
-  authKey: string;
+  /** The honest sign secret (base64) of the password under the session's own salt and cost. */
+  signSecret: string;
+  /** Every proof key a flow handed to the wire, as handed over (the flow zeroes it afterwards). */
+  handed: Prover[];
   account: Account;
 }
 
+/** A proof key among a request's arguments, kept as the base64 of its secret at the moment it was handed over. */
+const isProver = (a: unknown): a is Prover => a !== null && typeof a === "object" && (a as { signSecret?: unknown }).signSecret instanceof Uint8Array;
+
+/** The card's old path, with no Settings session: it proves, derives and sends nothing, and says to lock and unlock
+ *  first (the sign-in step), so the deletion then goes through the proved delete. */
+const OLD_PATH = "delete the account (the card's old path)";
+
 async function world(): Promise<World> {
   const storage = memoryStorage();
-  const w = { calls: [] as string[], sent: {} as Record<string, unknown[][]>, lie: true, fail: {} as Partial<Record<string, unknown>>, pinFetches: 0 } as World;
+  const w = { calls: [] as string[], sent: {} as Record<string, unknown[][]>, lie: true, fail: {} as Partial<Record<string, unknown>>, pinFetches: 0, handed: [] as Prover[] } as World;
   const pins = new PinStore(storage, async () => {
     w.pinFetches++;
     return { cards: frames, rotations: [rec.rotationFrames["A-to-B"]] };
@@ -123,7 +136,8 @@ async function world(): Promise<World> {
       if (typeof name !== "string" || name === "then") return undefined;
       return async (...args: never[]) => {
         w.calls.push(name);
-        (w.sent[name] ??= []).push(args);
+        for (const a of args as unknown[]) if (isProver(a)) w.handed.push(a);
+        (w.sent[name] ??= []).push((args as unknown[]).map((a) => (isProver(a) ? { proofKey: toB64(a.signSecret) } : a)));
         if (name in w.fail) throw w.fail[name];
         const f = answers[name];
         if (!f) throw new Error(`an unexpected route: ${name}`);
@@ -144,16 +158,13 @@ async function world(): Promise<World> {
   const offer = await operatorOffer(w.s);
   if (offer.kind !== "offer") throw new Error(offer.reason);
   w.offer = offer.offer;
-  w.authKey = r.authKey;
+  w.signSecret = await signSecretOf(PASSWORD, { kdfSalt: r.kdfSalt, kdfParams: r.kdfParams, wrappedUvk: r.wrappedUvk });
   return w;
 }
 
 /** Every action of the web client that asks for the master password again, as the screens call it. */
 function actions(w: World): Record<string, (password: string) => Promise<unknown>> {
   const s = w.s;
-  // The Account of the same session: the TOTP card and the old deletion path prove through it, against the same wrap.
-  const account = w.account;
-  const client = s.wire as unknown as Parameters<typeof runAccountDeletion>[0];
   return {
     "change the master password": (p) => changePassword(s, p, NEW_PASSWORD, KDF),
     "make a new recovery kit": (p) => rotateKitFor(s, p),
@@ -163,12 +174,12 @@ function actions(w: World): Record<string, (password: string) => Promise<unknown
     "recovery settings: the operator": (p) => setRecoveryPosture(s, w.state, w.storage, { posture: "operator", offer: w.offer, understood: true, keepDespiteUnsignedChange: true }, p, NOW),
     "the unlock's escrow question: keep": (p) => keepOperatorRecovery(s, w.state, w.storage, p, true, NOW),
     "delete the account": (p) => deleteAccount(s, { typedEmail: EMAIL, password: p, verifiedState: () => null, nowMs: NOW }),
-    "delete the account (the card's old path)": (p) => runAccountDeletion(client, account, { email: EMAIL, password: p, totp: "", totpRequired: false }),
+    "delete the account (the card's old path)": async () => deletionWithoutSession(),
     // Server rule: every setup carries the proof, also on an account with no factor yet.
     "turn two-step sign-in on": (p) => setUpTwoStep(s, p),
     // Server rule: turning it off carries the proof beside the code (spec 03 §0.1 row 16).
     "turn two-step sign-in off": (p) => turnOffTwoStep(s, "123456", p),
-    "the kit at sign-in": async (p) => rotateKit(s.wire, s.opened, await currentAuthKey(s.pins, { origin: ORIGIN, account: EMAIL }, p, s.opened, s.wrap.current!)),
+    "the kit at sign-in": async (p) => rotateKit(s.wire, s.opened, await captureProver(s.pins, { origin: ORIGIN, account: EMAIL }, p, s.opened, s.wrap.current!)),
   };
 }
 
@@ -192,12 +203,18 @@ function screensOf(w: World): Record<string, (r: unknown) => string> {
   };
 }
 
-/** The key each request carried, by route. */
+/** The proof key each request was handed (base64 of the sign secret at that moment), by route. */
 function keysSent(w: World): string[] {
-  return Object.values(w.sent).flat(2).flatMap((b) => (b !== null && typeof b === "object" && "currentAuthKey" in b ? [(b as { currentAuthKey: string }).currentAuthKey] : typeof b === "string" && b.length === 43 ? [b] : []));
+  return Object.values(w.sent).flat(2).flatMap((b) => (b !== null && typeof b === "object" && "proofKey" in b ? [(b as { proofKey: string }).proofKey] : []));
 }
 
-const authKeyOf = async (password: string, wrap: SessionKeys): Promise<string> => toB64(await authKey(masterKey(password, fromB64(wrap.kdfSalt), wrap.kdfParams)));
+const signSecretOf = async (password: string, wrap: SessionKeys): Promise<string> => toB64((await authSignKeypair(masterKey(password, fromB64(wrap.kdfSalt), wrap.kdfParams))).privateKey);
+
+/** Every proof key handed over so far is filled with zeros again, and no request names an old sign-in key. */
+function allProofKeysZeroed(w: World, what: string): void {
+  for (const p of w.handed) expect(allZero(p.signSecret), what).toBe(true);
+  expect(namesOldKey(w.sent), what).toBe(false);
+}
 
 describe("spec 01 §7: every re-authentication is proven on this device against the session's own wrap", () => {
   const fetchSpy = vi.fn(async () => {
@@ -229,7 +246,8 @@ describe("spec 01 §7: every re-authentication is proven on this device against 
     for (const name of ["change the master password", "make a new recovery kit", "revoke a device", "new devices must be linked", "recovery settings: only me", "recovery settings: the operator", "the unlock's escrow question: keep", "delete the account", "turn two-step sign-in on", "turn two-step sign-in off"]) {
       expect(results[name], name).toEqual({ kind: "wrong_password" });
     }
-    expect(results["delete the account (the card's old path)"]).toEqual({ kind: "error", message: new ReauthFailedError().message });
+    // The old path takes no password: it refuses for the missing session, never as a wrong password.
+    expect(results["delete the account (the card's old path)"]).toEqual({ kind: "error", message: DELETE_NO_SESSION, code: "no_session_wrap" });
     expect(results["the kit at sign-in"]).toBeInstanceOf(WrapNotOpenedError);
   }, 300_000);
 
@@ -245,8 +263,16 @@ describe("spec 01 §7: every re-authentication is proven on this device against 
       // Nothing was dialed for the proof, and the key every request carried is the honest one, under the session's salt.
       expect(w.calls.filter((c) => c === "accountKeys" || c === "prelogin"), name).toEqual([]);
       const keys = keysSent(w);
+      if (name === OLD_PATH) {
+        // The old path proves nothing: no password is read, nothing is derived for it or sent.
+        expect(r, name).toEqual({ kind: "error", message: DELETE_NO_SESSION, code: "no_session_wrap" });
+        expect(w.calls, name).toEqual([]);
+        expect(keys, name).toEqual([]);
+        continue;
+      }
       expect(keys.length, name).toBeGreaterThan(0);
-      for (const k of keys) expect(k, name).toBe(w.authKey);
+      for (const k of keys) expect(k, name).toBe(w.signSecret);
+      allProofKeysZeroed(w, name);
       // The change made above moved the session to the new password: put it back for the next action.
       if (name === "change the master password") w.s.wrap.changeMade({ kdfSalt: w.honest.kdfSalt, kdfParams: w.honest.kdfParams, wrappedUvk: w.honest.wrappedUvk });
     }
@@ -277,6 +303,13 @@ describe("spec 01 §7: every re-authentication is proven on this device against 
     for (const [name, act] of Object.entries(all)) {
       w.calls = [];
       const r = await act(PASSWORD).catch((e: unknown) => e);
+      allProofKeysZeroed(w, name);
+      if (name === OLD_PATH) {
+        // The old path sends nothing: no proof, so no back-off either.
+        expect(r, name).toEqual({ kind: "error", message: DELETE_NO_SESSION, code: "no_session_wrap" });
+        expect(w.calls, name).toEqual([]);
+        continue;
+      }
       expect(screens[name]!(r), name).toBe(SIGNIN_BACKOFF);
       expect(screens[name]!(r), name).not.toBe(passwordChangeText({ kind: "wrong_password" }));
       // Sent once, never again by itself.
@@ -298,9 +331,16 @@ describe("spec 01 §7: every re-authentication is proven on this device against 
     // Unmarked, the server's refusal of a proof made here is said as that, never as a wrong password, and the proof went
     // once. (A wrong password typed here is found here and sends nothing: the first test of this file.)
     const unmarked: Record<string, string> = {};
+    const closed = DELETE_NO_SESSION;
     for (const [name, show] of Object.entries(screens)) {
       w.calls = [];
       unmarked[name] = show(await all[name]!(PASSWORD).catch((e: unknown) => e));
+      allProofKeysZeroed(w, name);
+      if (name === OLD_PATH) {
+        // The old road fails closed before anything is sent: the server has no proof to refuse.
+        expect([unmarked[name], w.calls], name).toEqual([closed, []]);
+        continue;
+      }
       expect(unmarked[name], name).toBe(SERVER_REFUSED_PROOF);
       expect(w.calls.filter((c) => proofRoutes.includes(c)).length, name).toBe(1);
     }
@@ -308,9 +348,30 @@ describe("spec 01 §7: every re-authentication is proven on this device against 
     for (const [name, show] of Object.entries(screens)) {
       w.calls = [];
       const text = show(await all[name]!(PASSWORD).catch((e: unknown) => e));
+      allProofKeysZeroed(w, name);
+      if (name === OLD_PATH) {
+        expect([text, w.calls], name).toEqual([closed, []]);
+        continue;
+      }
       expect(text, name).toBe(SERVER_KEYS_NOT_KNOWN_REFUSED);
       expect(unmarked[name], name).not.toBe(SERVER_KEYS_NOT_KNOWN_REFUSED);
       expect(w.calls.filter((c) => proofRoutes.includes(c)).length, name).toBe(1);
+    }
+  }, 300_000);
+
+  it("a send that throws (no answer at all) still leaves every proof key filled with zeros, on every action", async () => {
+    const w = await world();
+    w.lie = false;
+    const proofRoutes = ["changePassword", "recoverySelfSetup", "revokeDevice", "setRequireLink", "putRecovery", "deleteAccountWithLeaves", "totpSetup", "totpDisable"];
+    for (const r of proofRoutes) w.fail[r] = new TypeError("fetch failed");
+    for (const [name, act] of Object.entries(actions(w))) {
+      w.calls = [];
+      w.handed = [];
+      await act(PASSWORD).catch((e: unknown) => e);
+      allProofKeysZeroed(w, name);
+      // Every action but the closed old road handed a proof key to its one send.
+      // (A change left with no answer is settled by the next proof against the keys the server holds: the old ones.)
+      if (name !== OLD_PATH) expect(w.handed.length, `${name}: ${w.calls.join(",")}`).toBeGreaterThan(0);
     }
   }, 300_000);
 
@@ -350,7 +411,7 @@ describe("spec 01 §7: every re-authentication is proven on this device against 
     w.sent = {};
     expect((await rotateKitFor(w.s, NEW_PASSWORD)).kind).toBe("done");
     expect(w.calls).toEqual(["recoverySelfSetup"]);
-    expect(keysSent(w)).toEqual([await authKeyOf(NEW_PASSWORD, changed.value.keys)]);
+    expect(keysSent(w)).toEqual([await signSecretOf(NEW_PASSWORD, changed.value.keys)]);
   }, 300_000);
 
   it("a change with no answer stays pending; the next proof settles it against the server's keys first and proves with the password the server holds; an answer that it was not made drops it", async () => {
@@ -372,7 +433,7 @@ describe("spec 01 §7: every re-authentication is proven on this device against 
     w.calls = [];
     expect((await rotateKitFor(w.s, NEW_PASSWORD)).kind).toBe("wrong_password");
     expect(w.calls).toEqual([]);
-    expect(keysSent(w)).toEqual([w.authKey]);
+    expect(keysSent(w)).toEqual([w.signSecret]);
     // A refusal of a change is an answer: its wrap goes, and only its own.
     w.fail.changePassword = new ApiError(400, "kdf_too_weak", "x");
     w.calls = [];
@@ -520,6 +581,15 @@ describe("spec 01 §7: every re-authentication is proven on this device against 
       w.calls = [];
       w.sent = {};
       const text = show(await all[name]!(PASSWORD).catch((e: unknown) => e));
+      if (name === OLD_PATH) {
+        // The old path reads no password and asks nothing: it refuses for the missing session before any proof, so
+        // there is no pending change for it to settle, and nothing is fetched, derived or sent.
+        expect(text, name).toBe(DELETE_NO_SESSION);
+        expect(w.calls, name).toEqual([]);
+        expect(keysSent(w), name).toEqual([]);
+        expect(w.s.wrap.pending, name).not.toBeNull();
+        continue;
+      }
       // On the code before: the old password proved here and was sent, and the server's refusal read "That isn't a wrong
       // password" of a password the server no longer holds.
       expect(text, name).toBe(PASSWORD_CHANGE_NOT_CONFIRMED);
@@ -538,7 +608,7 @@ describe("spec 01 §7: every re-authentication is proven on this device against 
     expect(w.s.wrap.pendingAll).toEqual([]);
     expect(w.s.wrap.current?.wrappedUvk).toBe(req.newWrappedUvk);
     expect((await rotateKitFor(w.s, NEW_PASSWORD)).kind).toBe("done");
-    expect(keysSent(w)).toEqual([await authKeyOf(NEW_PASSWORD, w.s.wrap.current!)]);
+    expect(keysSent(w)).toEqual([await signSecretOf(NEW_PASSWORD, w.s.wrap.current!)]);
   }, 300_000);
 
   it("the new password is derived at the account's present cost, raised only when an upgrade is due, never lowered", async () => {

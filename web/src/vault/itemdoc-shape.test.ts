@@ -14,6 +14,7 @@ import { Account } from "./account";
 import { FakeSharedLogs } from "./fakesharedlogs.testkit";
 import { itemDocProblem, vaultMetaName } from "./itemdoc-shape";
 import { type ItemWire, VaultStore } from "./store";
+import { signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * Security review 2026-10 (root cause D): a document that opens under a vault key was still
@@ -66,7 +67,7 @@ class FakeApi {
 
 async function enroll(email: string): Promise<Account> {
   const recovery = boxKeypairFromSeed(randomBytes(32));
-  const { account } = await Account.enroll({
+  const { account } = await signedEnroll({
     inviteToken: "shape-test",
     email,
     displayName: email,

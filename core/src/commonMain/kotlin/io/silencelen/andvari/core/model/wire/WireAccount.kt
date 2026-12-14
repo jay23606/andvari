@@ -57,11 +57,17 @@ data class AccountStatePut(val sealedState: String, val baseSeq: Long)
 /** `PUT /account/password` (spec 03 §3), session†. The UVK is unchanged; only its wrap is replaced. */
 @Serializable
 data class PasswordChangeRequest(
-    val currentAuthKey: String,
-    val newAuthKey: String,
+    /** Ignored by the server since the signing sign-in (the proof is the `X-Andvari-Proof` header); a body that still carries it is refused `403 reauth_failed`. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val currentAuthKey: String? = null,
+    /** The legacy sign-in key: no longer stored; a body that names only it is refused `400 bad_auth_pub`. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val newAuthKey: String? = null,
     val newKdfSalt: String,
     val newKdfParams: KdfParams,
     val newWrappedUvk: String,
+    /** `b64_32`: the new public sign-in key, stored as the account's signing form. */
+    val newAuthPub: String? = null,
 )
 
 /**
@@ -74,7 +80,9 @@ data class AccountRecoveryPut(
     /** [RecoveryPosture] value. */
     val posture: String,
     val escrow: EscrowUpload? = null,
-    val currentAuthKey: String,
+    /** Ignored by the server since the signing sign-in (the proof is the `X-Andvari-Proof` header); a body that still carries it is refused `403 reauth_failed`. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val currentAuthKey: String? = null,
     val accountState: AccountStatePut,
 )
 
@@ -137,7 +145,12 @@ object DeviceHow {
 
 /** `PUT /account/require-link` (spec 03 §16.8), session†. */
 @Serializable
-data class RequireLinkPut(val enabled: Boolean, val currentAuthKey: String)
+data class RequireLinkPut(
+    val enabled: Boolean,
+    /** Ignored by the server since the signing sign-in (the proof is the `X-Andvari-Proof` header); a body that still carries it is refused `403 reauth_failed`. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val currentAuthKey: String? = null,
+)
 
 // =====================================================================================================
 // Account deletion (spec 03 §13)
@@ -187,7 +200,9 @@ data class DeleteMembership(val vaultId: String, val head: LogHead)
 @Serializable
 data class AccountDeleteRequest(
     val confirmEmail: String,
-    val currentAuthKey: String,
+    /** Ignored by the server since the signing sign-in (the proof is the `X-Andvari-Proof` header); a body that still carries it is refused `403 reauth_failed`. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val currentAuthKey: String? = null,
     val totp: String? = null,
     val leaves: List<String>,
 )
@@ -200,9 +215,13 @@ data class DeletedAtResponse(val deletedAt: Long)
 // Recovery with the kit (spec 03 §12)
 // =====================================================================================================
 
-/** `POST /recovery/self/verify` (spec 03 §12). Sent only after pinning the instance from the kit (design §10). */
+/**
+ * `POST /recovery/self/verify` (spec 03 §12). Sent only after pinning the instance from the kit (design §10). A kit in the
+ * signing form sends [email] alone, with the kit's proof in the `X-Andvari-Proof` header; [recoveryAuthKey] is the old
+ * road, which opens only a kit in the old form of an account in the old form (left out when null).
+ */
 @Serializable
-data class RecoveryVerifyRequest(val email: String, val recoveryAuthKey: String)
+data class RecoveryVerifyRequest(val email: String, @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER) val recoveryAuthKey: String? = null)
 
 /**
  * `POST /recovery/self/verify` → `200` (spec 03 §12). [userId] is what the client opens
@@ -225,17 +244,26 @@ data class RecoveryVerifyResponse(
 @Serializable
 data class RecoveryCommitRequest(
     val recoveryTicket: String,
-    val newAuthKey: String,
+    /** The legacy sign-in key, optional beside [newAuthPub]. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val newAuthKey: String? = null,
     val newKdfSalt: String,
     val newKdfParams: KdfParams,
     val newWrappedUvk: String,
     val newMemberRecovery: MemberRecoveryBlock? = null,
     val device: NewDevice,
+    /** `b64_32`: the new public sign-in key. */
+    val newAuthPub: String? = null,
 )
 
 /** `PUT /recovery/self-setup` (spec 03 §12), session†. [memberRecovery] nullable for `400 recovery_required`. */
 @Serializable
-data class RecoverySelfSetupRequest(val currentAuthKey: String, val memberRecovery: MemberRecoveryBlock? = null)
+data class RecoverySelfSetupRequest(
+    /** Ignored by the server since the signing sign-in (the proof is the `X-Andvari-Proof` header); a body that still carries it is refused `403 reauth_failed`. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val currentAuthKey: String? = null,
+    val memberRecovery: MemberRecoveryBlock? = null,
+)
 
 /** `200 {pieceId}`: the opaque id of the piece this setup committed. */
 @Serializable

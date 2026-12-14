@@ -19,6 +19,7 @@ import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.link.LinkServer
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.pin.PinRoot
 import io.silencelen.andvari.core.client.pin.PinState
@@ -81,9 +82,15 @@ class EngineServerSetupTest {
         val asApp = object : WireClient {
             override val origin: String = server.instance.origin
 
+            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+            override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
             @Suppress("UNCHECKED_CAST")
-            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
-                val inner: suspend () -> WireResult<T> = { server.client(self?.keeper?.session?.userId).call(route, pathParams, query, bodyJson, authenticated, decode) }
+            private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                val inner: suspend () -> WireResult<T> = { server.client(self?.keeper?.session?.userId).passOn(route, pathParams, query, bodyJson, proof, authenticated, decode) }
                 if (route == WireRoute.INSTANCE) onInstance()
                 val put = cardPut
                 if (route == WireRoute.INSTANCE_CARD_PUT && put != null) return put(bodyJson!!) { inner() as WireResult<Any?> } as WireResult<T>

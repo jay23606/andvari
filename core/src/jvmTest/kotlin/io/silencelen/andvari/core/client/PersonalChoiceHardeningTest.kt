@@ -52,11 +52,14 @@ class PersonalChoiceHardeningTest {
 
     private class Enrolled(val reg: RegisterRequest, val account: Account, val keys: AccountKeys)
 
-    private fun enroll(tag: String): Enrolled {
+    /** The unlock floor: an in-session proof derives only under it. */
+    private val floor = KdfParams(ops = KdfUpgrade.MIN_OPS, memBytes = KdfUpgrade.MIN_MEM_BYTES)
+
+    private fun enroll(tag: String, params: KdfParams = kdf): Enrolled {
         val email = "$tag-${crypto.randomBytes(4).joinToString("") { (it.toInt() and 0xff).toString(16) }}@example.com"
         val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
         val fp = Escrow.fingerprint(crypto, recovery.publicKey)
-        val (reg, account) = Account.enroll("inv", email, email, password, kdf, recovery.publicKey, fp, "dev", crypto)
+        val (reg, account) = Account.enroll("inv", email, email, password, params, recovery.publicKey, fp, "dev", crypto)
         return Enrolled(
             reg, account,
             AccountKeys(
@@ -68,21 +71,47 @@ class PersonalChoiceHardeningTest {
     }
 
     /** A scripted server: the sync feed, the member lists, and capture of every personal-wrap PUT. */
-    private class FakeServer(val feed: SyncResponse, val members: Map<String, List<VaultMemberSummary>> = emptyMap(), val failMembers: Boolean = false) {
+    private class FakeServer(
+        val feed: SyncResponse,
+        val members: Map<String, List<VaultMemberSummary>> = emptyMap(),
+        val failMembers: Boolean = false,
+        val keys: AccountKeys? = null,
+    ) {
         val personalWrapPuts = mutableListOf<String>()
+        /** The proof header each personal-wrap PUT carried (null: none). */
+        val personalWrapProofs = mutableListOf<String?>()
         val memberFetches = mutableListOf<String>()
+        /** Every request the server saw, as method and path. */
+        val requests = mutableListOf<String>()
     }
+
+    private val proofs = io.silencelen.andvari.core.client.onboard.FakeProofs(crypto, "http://fake")
 
     private fun api(server: FakeServer): AndvariApi {
         val json = this.json
+        val proofs = this.proofs
         val engine = MockEngine { req ->
             val path = req.url.encodedPath
+            server.requests.add("${req.method.value} $path")
             val ct = headersOf(HttpHeaders.ContentType, "application/json")
             val members = Regex("^/api/v1/vaults/([^/]+)/members$").find(path)
+            val text = when (val b = req.body) {
+                is TextContent -> b.text
+                is io.ktor.http.content.OutgoingContent.ByteArrayContent -> b.bytes().decodeToString()
+                else -> ""
+            }
             when {
                 path == "/api/v1/sync" -> respond(json.encodeToString(SyncResponse.serializer(), server.feed), HttpStatusCode.OK, ct)
+                path == "/api/v1/account/keys" && server.keys != null ->
+                    respond(json.encodeToString(AccountKeys.serializer(), server.keys), HttpStatusCode.OK, ct)
+                path == "/api/v1/account/challenge" && req.method == HttpMethod.Post -> {
+                    val c = json.decodeFromString(io.silencelen.andvari.core.model.wire.ChallengeRequest.serializer(), text)
+                    val answer = io.silencelen.andvari.core.model.wire.ChallengeResponse(proofs.issue(c.purpose), 0)
+                    respond(json.encodeToString(io.silencelen.andvari.core.model.wire.ChallengeResponse.serializer(), answer), HttpStatusCode.OK, ct)
+                }
                 path == "/api/v1/account/personal-wrap" && req.method == HttpMethod.Put -> {
-                    server.personalWrapPuts.add((req.body as TextContent).text)
+                    server.personalWrapProofs.add(req.headers[io.silencelen.andvari.core.crypto.AuthProof.HEADER])
+                    server.personalWrapPuts.add(text)
                     respond("ok", HttpStatusCode.OK)
                 }
                 members != null && req.method == HttpMethod.Get && server.failMembers ->
@@ -107,8 +136,8 @@ class PersonalChoiceHardeningTest {
     /** The victim's real personal vault plus an owned shared vault "Household" (a second genuine wrap target). */
     private class Household(val victim: Enrolled, val mate: Enrolled, val sharedId: String, val sharedWrap: PersonalWrap, val feed: SyncResponse)
 
-    private fun household(): Household {
-        val victim = enroll("a5b")
+    private fun household(params: KdfParams = kdf): Household {
+        val victim = enroll("a5b", params)
         val mate = enroll("a5b-mate")
         val shared = victim.account.buildCreateSharedVault("Household")
         val feed = SyncResponse(
@@ -203,6 +232,25 @@ class PersonalChoiceHardeningTest {
     }
 
     @Test
+    fun aConfirmOnTheClosedProvedRoad_keepsThePendingChoice_soThePlainConfirmStillMintsIt() = runBlocking<Unit> {
+        val h = household()
+        val server = FakeServer(h.feed, mapOf(h.sharedId to listOf(member(h.victim, "owner", "Victim"), member(h.mate, "writer", "Mate"))))
+        val account = unlock(h.victim, null)
+        val engine = SyncEngine(api(server), account, InMemoryVaultCache(), deviceState = MemoryDeviceState())
+        engine.sync()
+        val proposal = engine.proposePersonalVault(h.victim.reg.personalVault.vaultId)
+        val signSecret = ByteArray(64) { 7 }
+        assertFailsWith<UnsupportedOperationException> { engine.confirmPersonalVault(proposal, signSecret) }
+        assertTrue(server.personalWrapPuts.isEmpty(), "the closed road sends nothing")
+        assertEquals(Account.PersonalStatus.ABSENT, account.personalStatus, "nothing is installed")
+        // The refusal came before the choice was used up: the same choice still mints once, by the plain road.
+        engine.confirmPersonalVault(proposal, null)
+        assertEquals(1, server.personalWrapPuts.size)
+        assertEquals(Account.PersonalStatus.CONFIRMED, account.personalStatus)
+        assertFailsWith<IllegalStateException> { engine.confirmPersonalVault(proposal, null) } // single use
+    }
+
+    @Test
     fun m2_theChoiceListShowsCoHoldersAndTheCreatedOrReceivedOrigin() = runBlocking<Unit> {
         val h = household()
         val received = h.mate.account.buildCreateSharedVault("Taxes")
@@ -290,21 +338,25 @@ class PersonalChoiceHardeningTest {
     }
 
     @Test
-    fun m2_keepingTheCurrentVaultOverAChangeIsAReauthRedesignation() = runBlocking<Unit> {
-        val h = household()
+    fun m2_keepingTheCurrentVaultOverAChangeByReauthIsClosedAndChangesNothing() = runBlocking<Unit> {
+        val h = household(floor)
         val device = MemoryDeviceState()
         val first = unlock(h.victim, h.victim.reg.personalWrap)
         establish(SyncEngine(api(FakeServer(h.feed)), first, InMemoryVaultCache(), deviceState = device))
         val again = unlock(h.victim, h.sharedWrap)
-        val server = FakeServer(h.feed, mapOf(h.victim.reg.personalVault.vaultId to listOf(member(h.victim, "owner", "Victim"))))
+        val server = FakeServer(h.feed, mapOf(h.victim.reg.personalVault.vaultId to listOf(member(h.victim, "owner", "Victim"))), keys = h.victim.keys)
         val engine = SyncEngine(api(server), again, InMemoryVaultCache(), deviceState = device)
         engine.sync()
         assertEquals(Account.PersonalStatus.CHANGED, again.personalStatus)
         val keep = engine.proposePersonalVault(h.victim.reg.personalVault.vaultId)
-        engine.confirmPersonalVault(keep, "fresh-auth-key")
-        assertEquals(Account.PersonalStatus.CONFIRMED, again.personalStatus)
-        assertEquals(h.victim.reg.personalVault.vaultId, again.personalVaultId)
-        assertEquals("fresh-auth-key", json.decodeFromString(PersonalWrapPut.serializer(), server.personalWrapPuts.single()).currentAuthKey)
+        val inForce = again.personalVaultId
+        val seenBefore = server.requests.size
+        // The re-designation road is closed: it refuses before any key is derived, sends nothing and changes nothing.
+        assertFailsWith<UnsupportedOperationException> { engine.redesignatePersonalVault(keep, password) }
+        assertEquals(seenBefore, server.requests.size, "the closed road sends no request at all")
+        assertTrue(server.personalWrapPuts.isEmpty() && server.personalWrapProofs.isEmpty(), "no replacement wrap is sent")
+        assertEquals(Account.PersonalStatus.CHANGED, again.personalStatus, "the change still waits for the human")
+        assertEquals(inForce, again.personalVaultId, "the vault in force is unchanged")
     }
 
     // ---- A5b review LOW-1 / LOW-2 (carried into A6) ----

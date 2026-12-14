@@ -99,18 +99,18 @@ afterEach(() => {
 describe("wipeLocalAccountState — what a confirmed deletion leaves in this browser: nothing of the account", () => {
   it("removes the session, the tab's pair, every userId-scoped key, the self-identity records and the offline copy", async () => {
     const accountKeys = seedAccountKeys(GONE);
-    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ baseUrl: "", userId: GONE, personalVaultId: "pv", email: "Gone@X.com", tokens: null }));
+    localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify({ baseUrl: "", userId: GONE, personalVaultId: "pv", email: "Gone@X.example", tokens: null }));
     sessionStorage.setItem(TAB_TOKENS_KEY, JSON.stringify({ tabId: "t", userId: GONE, tokens: { accessToken: "a", refreshToken: "r" } }));
-    localStorage.setItem("andvari.selfIdentityByEmail.gone@x.com", `${GONE}\n${PUB}`);
+    localStorage.setItem("andvari.selfIdentityByEmail.gone@x.example", `${GONE}\n${PUB}`);
     await seedCache(GONE);
     expect(await dbExists(GONE)).toBe(true);
 
-    await wipeLocalAccountState(GONE, " Gone@X.com ");
+    await wipeLocalAccountState(GONE, " Gone@X.example ");
 
     expect(localStorage.getItem(SESSION_STORAGE_KEY)).toBeNull();
     expect(sessionStorage.getItem(TAB_TOKENS_KEY)).toBeNull();
     for (const k of accountKeys) expect(localStorage.getItem(k), k).toBeNull();
-    expect(localStorage.getItem("andvari.selfIdentityByEmail.gone@x.com"), "the email binding naming the account goes").toBeNull();
+    expect(localStorage.getItem("andvari.selfIdentityByEmail.gone@x.example"), "the email binding naming the account goes").toBeNull();
     expect(await dbExists(GONE)).toBe(false);
   });
 
@@ -119,14 +119,14 @@ describe("wipeLocalAccountState — what a confirmed deletion leaves in this bro
     const secret = id.secret();
     const DEV1 = "33333333-3333-4333-8333-333333333333";
     const DEV2 = "44444444-4444-4444-8444-444444444444";
-    id.remember("gone@x.com", GONE, DEV1);
-    id.remember("other@x.com", OTHER, DEV2);
-    await wipeLocalAccountState(GONE, "gone@x.com");
+    id.remember("gone@x.example", GONE, DEV1);
+    id.remember("other@x.example", OTHER, DEV2);
+    await wipeLocalAccountState(GONE, "gone@x.example");
     const raw = localStorage.getItem(DEVICE_KEY)!;
     expect(raw).not.toContain(GONE);
     expect(raw).not.toContain(DEV1);
-    expect(id.deviceIdFor("gone@x.com")).toBeNull();
-    expect(id.deviceIdFor("other@x.com")).toBe(DEV2);
+    expect(id.deviceIdFor("gone@x.example")).toBeNull();
+    expect(id.deviceIdFor("other@x.example")).toBe(DEV2);
     expect(id.secret()).toBe(secret);
   });
 
@@ -134,20 +134,20 @@ describe("wipeLocalAccountState — what a confirmed deletion leaves in this bro
     seedAccountKeys(GONE);
     const otherKeys = seedAccountKeys(OTHER);
     for (const k of DEVICE_WIDE) localStorage.setItem(k, "1");
-    localStorage.setItem("andvari.selfIdentityByEmail.other@x.com", `${OTHER}\n${PUB}`);
+    localStorage.setItem("andvari.selfIdentityByEmail.other@x.example", `${OTHER}\n${PUB}`);
     await seedCache(OTHER);
 
-    await wipeLocalAccountState(GONE, "gone@x.com");
+    await wipeLocalAccountState(GONE, "gone@x.example");
 
     for (const k of DEVICE_WIDE) expect(localStorage.getItem(k), k).toBe("1");
     for (const k of otherKeys) expect(localStorage.getItem(k), k).not.toBeNull();
-    expect(localStorage.getItem("andvari.selfIdentityByEmail.other@x.com")).not.toBeNull();
+    expect(localStorage.getItem("andvari.selfIdentityByEmail.other@x.example")).not.toBeNull();
     expect(await dbExists(OTHER), "another account's offline copy stays").toBe(true);
   });
 
   it("never rejects with no IndexedDB and no storage to speak of", async () => {
     g.indexedDB = undefined;
-    await expect(wipeLocalAccountState(GONE, "gone@x.com")).resolves.toBeUndefined();
+    await expect(wipeLocalAccountState(GONE, "gone@x.example")).resolves.toBeUndefined();
   });
 });
 
@@ -155,18 +155,18 @@ describe("forgetSelfIdentity — the deleting device's own spec 01 §5 records",
   it("drops the email binding only when it names the deleted account", () => {
     // Another account was later unlocked here under the same address: its binding is not this deletion's to remove.
     localStorage.setItem(`andvari.selfIdentityPub.${GONE}`, PUB);
-    localStorage.setItem("andvari.selfIdentityByEmail.shared@x.com", `${OTHER}\n${PUB}`);
-    forgetSelfIdentity(GONE, "shared@x.com");
+    localStorage.setItem("andvari.selfIdentityByEmail.shared@x.example", `${OTHER}\n${PUB}`);
+    forgetSelfIdentity(GONE, "shared@x.example");
     expect(localStorage.getItem(`andvari.selfIdentityPub.${GONE}`)).toBeNull();
-    expect(localStorage.getItem("andvari.selfIdentityByEmail.shared@x.com")).toBe(`${OTHER}\n${PUB}`);
+    expect(localStorage.getItem("andvari.selfIdentityByEmail.shared@x.example")).toBe(`${OTHER}\n${PUB}`);
   });
 
   it("without an address, drops the userId pin alone", () => {
     localStorage.setItem(`andvari.selfIdentityPub.${GONE}`, PUB);
-    localStorage.setItem("andvari.selfIdentityByEmail.gone@x.com", `${GONE}\n${PUB}`);
+    localStorage.setItem("andvari.selfIdentityByEmail.gone@x.example", `${GONE}\n${PUB}`);
     forgetSelfIdentity(GONE);
     expect(localStorage.getItem(`andvari.selfIdentityPub.${GONE}`)).toBeNull();
-    expect(localStorage.getItem("andvari.selfIdentityByEmail.gone@x.com")).not.toBeNull();
+    expect(localStorage.getItem("andvari.selfIdentityByEmail.gone@x.example")).not.toBeNull();
   });
 });
 

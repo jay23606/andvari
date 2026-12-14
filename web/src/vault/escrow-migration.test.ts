@@ -3,13 +3,14 @@ import type { AccountKeys } from "../api/types";
 import { adIdkey, adUvk } from "../crypto/ad";
 import { fromB64, toB64, toHexLower } from "../crypto/bytes";
 import { open, seal } from "../crypto/envelope";
-import { EscrowOpenError, fingerprint, openEscrow, sealUvkV1 } from "../crypto/escrow";
+import { EscrowOpenError, fingerprint, openEscrow, sealUvkV1, sealUvkV3 } from "../crypto/escrow";
 import { AccountKem, IdentityF3 } from "../crypto/identityf3";
 import { masterKey, wrapKey, type KdfParams } from "../crypto/keys";
 import { boxKeypairFromSeed, randomBytes, signKeypairFromSeed } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { kemKeyOf, signGenesis } from "../crypto/trust/genesis";
-import { Account, IdentityMismatchError } from "./account";
+import { escrowOf, signedEnroll, type SignedEnrolled } from "../testing/signedaccount.testkit";
+import { Account, IdentityMismatchError, OldSignInRoadClosedError } from "./account";
 import { loadSelfIdentityPub, recordSelfIdentityPub } from "./selfidentity";
 
 /**
@@ -20,7 +21,8 @@ const KDF: KdfParams = { v: 1, alg: "argon2id13", ops: 1, memBytes: 8192 };
 const PASSWORD = "correct horse battery staple";
 
 async function legacyMember(orgPub: Uint8Array) {
-  const r = await Account.enroll({ inviteToken: "inv", email: "m@x.com", displayName: "m", password: PASSWORD, kdfParams: KDF });
+  // Made on the live road (the signed test account): the old enrolment is closed.
+  const r = await signedEnroll({ email: "m@x.example", displayName: "m", password: PASSWORD, kdfParams: KDF });
   const keys: AccountKeys = {
     kdfSalt: r.request.kdfSalt, kdfParams: r.request.kdfParams, wrappedUvk: r.request.wrappedUvk,
     encryptedIdentitySeed: r.request.encryptedIdentitySeed, identityPub: r.request.identityPub, escrowFingerprint: "",
@@ -32,7 +34,7 @@ async function legacyMember(orgPub: Uint8Array) {
  * The enrolled account's own stored genesis (signed by its seed's key, naming its own ML-KEM key) and its F3 as an
  * anchor (the first 32 hex digits), both made from the seed the enrolment sealed.
  */
-async function ownGenesisAndAnchor(r: Awaited<ReturnType<typeof Account.enroll>>): Promise<{ genesisB64: string; anchor: string }> {
+async function ownGenesisAndAnchor(r: SignedEnrolled): Promise<{ genesisB64: string; anchor: string }> {
   const userId = r.request.userId;
   const uvk = open(await wrapKey(masterKey(PASSWORD, fromB64(r.request.kdfSalt), KDF)), fromB64(r.request.wrappedUvk), adUvk(userId));
   const seed = open(uvk, fromB64(r.request.encryptedIdentitySeed), adIdkey(userId));
@@ -55,17 +57,27 @@ describe("escrow v2 migration + backstop", () => {
   it("a new enrolment seals the version-3 copy, naming its address (spec 04 §3)", async () => {
     const org = boxKeypairFromSeed(randomBytes(32));
     const fp = await fingerprint(org.publicKey);
-    const r = await Account.enroll({ inviteToken: "inv", email: "a@x.com", displayName: "a", password: PASSWORD, kdfParams: KDF, recoveryPublicKey: org.publicKey, recoveryFingerprint: fp });
+    // The old enrolment refuses before anything is sealed or sent (old road fails closed).
+    await expect(Account.enroll({ inviteToken: "inv", email: "a@x.example", displayName: "a", password: PASSWORD, kdfParams: KDF, recoveryPublicKey: org.publicKey, recoveryFingerprint: fp })).rejects.toBeInstanceOf(OldSignInRoadClosedError);
+    // The registration on the live road seals the version-3 copy.
+    const r = await signedEnroll({ email: "a@x.example", displayName: "a", password: PASSWORD, kdfParams: KDF, recoveryPublicKey: org.publicKey, recoveryFingerprint: fp });
     const own = await ownGenesisAndAnchor(r);
     const opened = await openEscrow({
-      recoveryKeypair: org, sealed: fromB64(r.request.escrow!.sealed), expectedUserId: r.request.userId,
+      recoveryKeypair: org, sealed: fromB64(escrowOf(r.request).sealed), expectedUserId: r.request.userId,
       expectedIdentityFpPrefix: own.anchor,
       identityCheck: { encryptedIdentitySeedB64: r.request.encryptedIdentitySeed, identityPubB64: r.request.identityPub, genesisB64: own.genesisB64 },
     });
-    expect([opened.format, opened.email]).toEqual(["v3", "a@x.com"]);
+    expect([opened.format, opened.email]).toEqual(["v3", "a@x.example"]);
     expect(opened.anchored).toBe(true);
-    // An enrolment address with no emailNorm seals nothing.
-    await expect(Account.enroll({ inviteToken: "inv", email: "not an address", displayName: "a", password: PASSWORD, kdfParams: KDF, recoveryPublicKey: org.publicKey, recoveryFingerprint: fp })).rejects.toThrow(/not an emailNorm/);
+    // An enrolment address with no emailNorm seals nothing: the seal the enrolment called refuses it ("" is what an
+    // address with no emailNorm gave it), and so does an address that is not an emailNorm.
+    const seed = randomBytes(32);
+    for (const norm of ["", "not an address"]) {
+      await expect(sealUvkV3({
+        recoveryPub: org.publicKey, verifiedRecoveryFp: fp, userId: r.request.userId, emailNorm: norm, identityPub: boxKeypairFromSeed(seed).publicKey,
+        signer: signKeypairFromSeed(seed), uvk: randomBytes(32), issuedAt: Date.now(),
+      })).rejects.toThrow(/not an emailNorm/);
+    }
   });
 
   it("a v1 blob recovers only through the identity check, and the recovered member unlocks with the same identity", async () => {

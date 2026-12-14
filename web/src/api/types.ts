@@ -63,14 +63,13 @@ export interface AccountStateResponse {
 }
 
 /**
- * design §F.2 — the per-member self-service recovery block sent at register / self-setup. The server
- * stores `recoveryVerifier = crypto_pwhash_str(recoveryAuthKey)` + `recoveryWrappedUvk`; it NEVER
- * persists `recoveryAuthKey` raw (identical to how `authKey → verifier` works). MANDATORY on every
- * NEW registration (§F.4). Both fields base64url.
+ * design section F.2: the per-member self-service recovery block of this client's closed register / self-setup
+ * roads, which refuse before anything is sent. The live roads send api/wire.ts `SignedMemberRecoveryBlock`:
+ * `recoveryWrappedUvk` beside `recoverySignPub`, the public key of the kit's key, so the server stores no
+ * secret of the kit and checks the kit's proofs against that key. MANDATORY on every NEW registration (F.4).
  */
 export interface MemberRecoveryBlock {
   recoveryWrappedUvk: string;
-  recoveryAuthKey: string;
 }
 
 export interface SessionResponse {
@@ -409,7 +408,6 @@ export interface RegisterRequest {
   displayName: string;
   kdfSalt: string;
   kdfParams: KdfParams;
-  authKey: string;
   wrappedUvk: string;
   identityPub: string;
   encryptedIdentitySeed: string;
@@ -472,7 +470,6 @@ export interface AccountDeletePreview {
 /** `POST /account/delete`. `confirmEmail` is the address the human typed; the server re-checks it. */
 export interface AccountDeleteRequest {
   confirmEmail: string;
-  currentAuthKey: string;
   totp?: string;
 }
 
@@ -488,8 +485,6 @@ export interface TotpSetupResponse {
 // ---- password change ----
 
 export interface PasswordChangeRequest {
-  currentAuthKey: string;
-  newAuthKey: string;
   newKdfSalt: string;
   newKdfParams: KdfParams;
   newWrappedUvk: string;
@@ -503,7 +498,6 @@ export interface PasswordChangeRequest {
  *  and returns a uniform 401 (§F.5). */
 export interface RecoveryVerifyRequest {
   email: string;
-  recoveryAuthKey: string;
 }
 
 /** `POST /recovery/self/verify` success response. `recoveryTicket` is single-use, short-TTL,
@@ -524,17 +518,15 @@ export interface RecoveryVerifyResponse {
  *  is invariant (recover re-wraps the SAME UVK), so the org-escrow + member-recovery blobs stay valid. */
 export interface RecoveryCommitRequest {
   recoveryTicket: string;
-  newAuthKey: string;
   newKdfSalt: string;
   newKdfParams: KdfParams;
   newWrappedUvk: string;
 }
 
 /** `PUT /recovery/self-setup` request (authenticated migration/rotation path). The server requires a
- *  FRESH master-password reauth — it verifies `currentAuthKey` against the login verifier exactly
- *  like changePassword — before storing `memberRecovery`. */
+ *  fresh proof signed by the sign-in key (spec 03, section 2.1), checked as for the password change, before
+ *  storing `memberRecovery`. */
 export interface RecoverySelfSetupRequest {
-  currentAuthKey: string;
   memberRecovery: MemberRecoveryBlock;
 }
 

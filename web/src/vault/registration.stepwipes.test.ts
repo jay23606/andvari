@@ -5,15 +5,20 @@ import { buildRegistration } from "./registration";
 
 /**
  * A sign-up that fails at any step leaves no key it made live: the identity private key when the signing pair cannot
- * be made from the seed, the password's auth key when its wrap key cannot be derived, and the kit's recovery secret
+ * be made from the seed, the password's sign-in key when its wrap key cannot be derived, and the kit's recovery secret
  * when sealing the request fails after the kit was made, and the password's keys with every key already drawn when the
  * random source fails. On success the UVK and the kit's recovery secret are handed over live.
+ *
+ * The password's keys recorded are the sign-in key's 64-byte secret (spec 01 §2, made from the master key before
+ * any random draw) and, should a step ever derive it again, the old auth key; the sign-in key's pair is made by the
+ * same signKeypairFromSeed as the joint signing pair, so "signing" fails only the pair made from the identity seed.
  */
 
 const rec = vi.hoisted(() => ({
   random32: [] as Uint8Array[],
   identity: [] as Uint8Array[],
   passwordKeys: [] as Uint8Array[],
+  signSeeds: [] as { live: Uint8Array; atCall: Uint8Array }[],
   wrapKeys: [] as Uint8Array[],
   kitSecrets: [] as Uint8Array[],
   fail: null as null | "signing" | "wrapKey" | "sealAfterKit",
@@ -23,6 +28,7 @@ const rec = vi.hoisted(() => ({
     this.random32.length = 0;
     this.identity.length = 0;
     this.passwordKeys.length = 0;
+    this.signSeeds.length = 0;
     this.wrapKeys.length = 0;
     this.kitSecrets.length = 0;
     this.fail = null;
@@ -47,7 +53,9 @@ vi.mock("../crypto/provider", async (importOriginal) => {
       return pair;
     },
     signKeypairFromSeed: (seed: Uint8Array) => {
-      if (rec.fail === "signing") throw new Error("test: the signing pair could not be made");
+      rec.signSeeds.push({ live: seed, atCall: seed.slice() });
+      // The second 32-byte draw is the identity seed (the first is the UVK).
+      if (rec.fail === "signing" && seed === rec.random32[1]) throw new Error("test: the signing pair could not be made");
       return real.signKeypairFromSeed(seed);
     },
   };
@@ -61,6 +69,11 @@ vi.mock("../crypto/keys", async (importOriginal) => {
       const out = await real.authKey(mk);
       rec.passwordKeys.push(out);
       return out;
+    },
+    authSignKeypair: async (mk: Uint8Array) => {
+      const pair = await real.authSignKeypair(mk);
+      rec.passwordKeys.push(pair.privateKey);
+      return pair;
     },
     wrapKey: async (mk: Uint8Array) => {
       if (rec.fail === "wrapKey") throw new Error("test: the wrap key derivation failed");
@@ -117,13 +130,15 @@ describe("a sign-up step that fails wipes the keys made before it", () => {
     await expect(register()).rejects.toThrow(/^test: /);
     expect(rec.identity.length).toBe(1);
     expect(zeros(rec.identity[0]!), "identity.privateKey").toBe(true);
+    expect(rec.passwordKeys.length).toBe(1);
+    expect(zeros(rec.passwordKeys[0]!), "sign-in key").toBe(true);
   });
 
-  it("the wrap key cannot be derived: the auth key is zeros", async () => {
+  it("the wrap key cannot be derived: the sign-in key is zeros", async () => {
     rec.fail = "wrapKey";
     await expect(register()).rejects.toThrow(/^test: /);
     expect(rec.passwordKeys.length).toBe(1);
-    expect(zeros(rec.passwordKeys[0]!), "authKey").toBe(true);
+    expect(zeros(rec.passwordKeys[0]!), "sign-in key").toBe(true);
   });
 
   it("sealing fails after the kit was made: the recovery secret and the UVK are zeros", async () => {
@@ -148,10 +163,26 @@ describe("a sign-up step that fails wipes the keys made before it", () => {
     rec.failAtDraw = n;
     await expect(register()).rejects.toThrow(/^test: /);
     expect(rec.passwordKeys.length).toBe(1);
-    expect(zeros(rec.passwordKeys[0]!), "authKey").toBe(true);
+    expect(zeros(rec.passwordKeys[0]!), "sign-in key").toBe(true);
     expect(rec.wrapKeys.length).toBe(1);
     expect(zeros(rec.wrapKeys[0]!), "wrapKey").toBe(true);
     expect(rec.random32.length).toBe(n - 1);
     rec.random32.forEach((drawn, i) => expect(zeros(drawn), `draw ${i + 1}`).toBe(true));
+  });
+
+  // The sign-in key's seed (authSignSeed) is the first seed handed to signKeypairFromSeed, made from the master key
+  // before any random draw. It held key bytes when its pair was made and is zeros afterwards, whether the sign-up went
+  // through or failed at a later step: only authSignKeypair's wipe can make the two differ.
+  it.each(["none", "signing", "wrapKey", "sealAfterKit", "draw1"] as const)("the sign-in key's seed is zeros once its pair is made (failure: %s)", async (failure) => {
+    if (failure === "draw1") rec.failAtDraw = 1;
+    else if (failure !== "none") rec.fail = failure;
+    if (failure === "none") await register();
+    else await expect(register()).rejects.toThrow(/^test: /);
+    expect(rec.signSeeds.length).toBeGreaterThanOrEqual(1);
+    const signIn = rec.signSeeds[0]!;
+    expect(rec.random32).not.toContain(signIn.live);
+    expect(signIn.live.length).toBe(32);
+    expect(zeros(signIn.atCall), "sign-in seed at the call").toBe(false);
+    expect(zeros(signIn.live), "sign-in seed").toBe(true);
   });
 });

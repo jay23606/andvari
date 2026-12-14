@@ -29,6 +29,7 @@ import io.silencelen.andvari.core.client.log.StoredVaultLogs
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.session.BearerTransport
 import io.silencelen.andvari.core.client.state.ContactRecord
@@ -107,7 +108,13 @@ class EngineWaitingChangeActsTest {
                 return instance.fetchBytes(route, pathParams, query, authenticated)
             }
 
-            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+            override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+            private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                 onCall?.let { hook ->
                     onCall = null
                     hook(route)
@@ -166,7 +173,7 @@ class EngineWaitingChangeActsTest {
                         ok("{\"rev\":${rev++}}")
                     }
                     WireRoute.VAULT_META -> WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
-                    else -> instance.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    else -> instance.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }
@@ -193,7 +200,13 @@ class EngineWaitingChangeActsTest {
         var beforeFetch: (suspend () -> Unit)? = null
 
         fun wrap(inner: WireClient): WireClient = object : WireClient by inner {
-            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+            override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+            private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                 if (route == WireRoute.LOG_FETCH) {
                     if (failFetch) return WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
                     beforeFetch?.let { hook ->
@@ -216,7 +229,7 @@ class EngineWaitingChangeActsTest {
                         Ans.REFUSE -> return WireResult.Refused(403, WireError("forbidden", "x"))
                     }
                 }
-                return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             }
         }
 

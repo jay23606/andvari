@@ -14,7 +14,7 @@ import io.silencelen.andvari.core.crypto.TotpConfig
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.AccountKeys
 import io.silencelen.andvari.core.model.wire.DeviceHow
-import io.silencelen.andvari.core.model.wire.LoginRequest
+import io.silencelen.andvari.core.model.wire.SignInLoginRequest
 import io.silencelen.andvari.core.model.wire.PreloginRequest
 import io.silencelen.andvari.core.model.wire.PreloginResponse
 import io.silencelen.andvari.core.model.wire.RefreshRequest
@@ -71,6 +71,10 @@ internal const val END_SESSION_PATH = "/api/v1/auth/end-session"
 
 /** Its bucket: `end_session` 30/min per IP. */
 internal val END_SESSION_BUCKET = Bucket.ipPerMinute("end_session", 30)
+
+/** The one row-94 purpose a restricted session is issued a nonce for: two-step sign-in's setup. */
+private val TOTP_SETUP_PURPOSE: String =
+    io.silencelen.andvari.core.crypto.AuthProof.reauthPurpose(WireRoute.TOTP_SETUP.method, WireRoute.TOTP_SETUP.pathWith())
 
 /**
  * `POST /auth/end-session { refreshToken }` (spec 03 §2, index row 93): end exactly the one session that
@@ -212,7 +216,7 @@ internal fun graceAnswer(s: Services, c: Connection, hash: String, userId: Strin
 }
 
 /** A fixed valid verifier for uniform-cost failures (login of an unknown or inactive address). */
-private val DUMMY_VERIFIER: String by lazy { ServerCrypto.hashVerifier("andvari-dummy-login-authkey") }
+internal val DUMMY_VERIFIER: String by lazy { ServerCrypto.hashVerifier("andvari-dummy-login-authkey") }
 
 /** The account fields login and pickup read. */
 class LoginUser(val userId: String, val verifier: String, val status: String, val totpSecret: String?, val totpLastStep: Long, val requireLink: Boolean, val genesis: String)
@@ -247,27 +251,51 @@ fun recordLoginWait(s: Services, email: String, userId: String?, ip: String, at:
 }
 
 /**
- * The password-and-code gate shared by login (spec 03 §2) and device-link pickup (§16.6): the email
- * backoff first, then the verifier (the dummy for an unknown or inactive address, uniform cost and
- * shape), then the TOTP rules. A missing code is `401 totp_required`; a wrong or replayed one the uniform
- * `401 invalid_credentials`; every failure counts against the email backoff (§8). The attempt is reserved
- * (counted) before the verifier runs and cleared once the password and any code verified, so
- * requests sent at the same moment cannot all pass the check. The TOTP step is consumed here. Returns the
- * account on success.
+ * The sign-in gate on a proof (spec 03 §2, §2.1), shared by login and the device-link pickup: the email back-off first,
+ * then the proof check in one shape ([SignInProof.check]: one verify, never an Argon2 run), then the TOTP rules (a
+ * missing code is `401 totp_required`, a wrong or replayed one the uniform `401`; the step is consumed). The key is the account's stored signing key only while the account is active and its
+ * verifier is in the signing form; a legacy-form account, an unknown address and an inactive one are checked against the
+ * dummy key and refused alike. [refuse] marks a body that still carries `authKey`: it is refused in the same shape, after
+ * the same one verify, whatever the proof says (no downgrade).
+ *
+ * [counter] is the key in [Services.knownDeviceBackoff] of a caller that proved a known device before the check
+ * ([knownDeviceOf], or a pickup of a link a known device approved); null for every other caller. Such a caller is not
+ * held by the address back-off and leaves it as it was: its own counter's lock refuses it first (the real wait, which
+ * only that device can see), its attempt is reserved there, and a proof over a nonce the store does not hold (evicted,
+ * spent or never issued) counts on no counter, since such a proof can never succeed. Every other caller takes the
+ * address path, unchanged.
  */
-suspend fun passwordGate(s: Services, email: String, authKey: String, totp: String?, ip: String, failAudit: String): LoginUser {
-    // A fixed 60 seconds, never the lock's real wait: the caller has proven nothing, and the real wait would tell how many
-    // wrong tries were made for this address lately (spec 03 §8; the session back-offs name their real wait).
-    if (!s.loginBackoff.reserve(email)) {
+suspend fun proofGate(
+    s: Services, email: String, header: String?, body: ByteArray, purpose: String, totp: String?, ip: String, failAudit: String,
+    refuse: Boolean = false, counter: String? = null,
+): LoginUser {
+    if (counter == null && !s.loginBackoff.reserve(email)) {
         recordLoginWait(s, email, null, ip, if (failAudit == "login_fail") "login" else "pickup")
         rateLimited(60_000)
     }
     val user = s.db.read { c -> loginUserByEmail(c, email) }
-    val live = user != null && user.status == "active"
-    val ok = withContext(Dispatchers.IO) {
-        runCatching { ServerCrypto.verify(if (live) user!!.verifier else DUMMY_VERIFIER, authKey) }.getOrDefault(false)
+    if (counter != null) {
+        val now = s.clock.now()
+        val until = s.knownDeviceBackoff.lockedUntil(counter)
+        if (now < until) {
+            if (s.refusalTraceDue("login_wait", counter, RefusalTrace.BACKOFF_PERIOD_MS)) {
+                s.db.tx { c -> s.audit.on(c, "login_wait", user?.userId, null, ip, "at=${if (failAudit == "login_fail") "known_device" else "approved_pickup"}") }
+            }
+            rateLimited(until - now)
+        }
     }
-    if (!live || !ok) {
+    val live = user != null && user.status == "active"
+    val pub = if (live && !refuse) VerifierForm.signingKey(user!!.verifier) else null
+    val now = s.clock.now()
+    // A proven caller's attempt is reserved on its own counter only once the nonce is known to be held.
+    val takeOnCounter: ((ByteArray) -> Boolean)? = counter?.let { key ->
+        { nonce: ByteArray ->
+            val e = s.proofNonces.take(nonce)
+            e != null && s.knownDeviceBackoff.reserve(key) && SignInProof.binds(e, now, user?.userId, purpose, null)
+        }
+    }
+    val ok = SignInProof.check(s.proofNonces, now, header, purpose, s.config.canonicalOrigin, email, user?.userId, pub, null, body, takeOnCounter)
+    if (!ok) {
         s.db.tx { c -> s.audit.on(c, failAudit, user?.userId, null, ip, if (user != null && !live) "inactive" else null) }
         unauthorized()
     }
@@ -281,11 +309,106 @@ suspend fun passwordGate(s: Services, email: String, authKey: String, totp: Stri
             unauthorized()
         }
     }
-    s.loginBackoff.success(email)
+    signInSucceeded(s, email, counter)
     return u
 }
 
+/**
+ * [deviceId] when it names a known device of [email]'s account: a row of that account, not revoked, whose kept secret
+ * hash is [secretHash], on an active account. Null for everything else (no id, a made-up id, another account's device,
+ * a wrong secret, a revoked or cleared row, an inactive account), which then takes the sign-in's address path as
+ * before. One indexed read and one constant-time compare; nothing is counted or recorded here.
+ */
+fun knownDeviceOf(s: Services, email: String, deviceId: String?, secretHash: String): String? {
+    if (deviceId == null) return null
+    val stored = s.db.read { c ->
+        c.queryOne(
+            "SELECT d.deviceSecretHash FROM devices d JOIN users u ON u.userId=d.userId " +
+                "WHERE d.deviceId=? AND u.email=? AND u.status='active' AND d.revokedAt IS NULL AND d.deviceSecretHash IS NOT NULL",
+            deviceId, email,
+        ) { it.getString(1) }
+    } ?: return null
+    return deviceId.takeIf { MessageDigest.isEqual(stored.encodeToByteArray(), secretHash.encodeToByteArray()) }
+}
+
+/** One failed sign-in, counted where its attempt was reserved: the proven caller's [counter], else the address. */
+fun signInFailed(s: Services, email: String, counter: String?) {
+    if (counter == null) s.loginBackoff.fail(email) else s.knownDeviceBackoff.fail(counter)
+}
+
+/** A sign-in that got in clears the counter it was reserved on; a proven caller leaves the address lock as it was. */
+fun signInSucceeded(s: Services, email: String, counter: String?) {
+    if (counter == null) s.loginBackoff.success(email) else s.knownDeviceBackoff.success(counter)
+}
+
+/** The purposes prelogin issues nonces for (spec 03 §2): sign-in, a device-link pickup and the kit's verify. */
+internal object PreloginPurpose {
+    const val LOGIN = "login"
+    const val RECOVERY_VERIFY = "recovery-verify"
+    private const val PICKUP = "device-link-pickup|"
+
+    /** The pickup's purpose for [linkId], already in its canonical `b64_16` form. */
+    fun pickup(linkId: String): String = PICKUP + linkId
+
+    /** The link id of a pickup purpose, or null for any other purpose. */
+    fun linkIdOf(p: String): String? = if (p.startsWith(PICKUP)) p.substring(PICKUP.length) else null
+
+    /** True for a purpose on the closed list, exactly as written (a pickup's link id in its canonical b64_16 form). */
+    fun allowed(p: String): Boolean = p == LOGIN || p == RECOVERY_VERIFY ||
+        (p.startsWith(PICKUP) && B64Url.decodeExact(p.substring(PICKUP.length), 16) != null)
+}
+
+/** The purposes row 94 issues nonces for: `reauth|<METHOD>|<path>` of a † route or row 14, with canonical parameters. */
+internal object ChallengePurpose {
+    private val B64_16_PARAMS = setOf("linkId", "requestId")
+
+    fun allowed(purpose: String): Boolean {
+        val parts = purpose.split('|')
+        if (parts.size != 3 || parts[0] != "reauth") return false
+        val (_, method, path) = parts
+        return WireRoute.entries.any { r -> (r.reauth || r.row == 14) && r.method == method && matches(r.path, path) }
+    }
+
+    /** True for a path parameter in its canonical form: `b64_16` for a link or request id, a lowercase uuid otherwise. */
+    fun canonicalParam(name: String, value: String): Boolean =
+        if (name in B64_16_PARAMS) B64Url.decodeExact(value, 16) != null else io.silencelen.andvari.core.model.wire.WireGrammar.isUuid(value)
+
+    private fun matches(template: String, path: String): Boolean {
+        val t = template.split('/')
+        val p = path.split('/')
+        if (t.size != p.size) return false
+        return t.indices.all { i ->
+            val seg = t[i]
+            if (seg.startsWith("{") && seg.endsWith("}")) {
+                canonicalParam(seg.substring(1, seg.length - 1), p[i])
+            } else {
+                seg == p[i]
+            }
+        }
+    }
+}
+
 fun Route.authRoutes(s: Services) {
+    /**
+     * `POST /account/challenge` (row 94, spec 03 §2.1): a nonce for one † purpose, bound to the session's account and
+     * device, single use, 120 s. A purpose off the closed list is `400 bad_purpose` and nothing is kept.
+     */
+    api(WireRoute.ACCOUNT_CHALLENGE, s, Bucket.devicePerMinute("auth_challenge", 20)) {
+        // A restricted session (spec 03 §2) may set up two-step sign-in, which takes a proof, so it is issued a nonce
+        // for that one purpose; anything else it asks is refused as every other route refuses it.
+        if (p.restricted) {
+            val asked = runCatching { body<io.silencelen.andvari.core.model.wire.ChallengeRequest>().purpose }.getOrNull()
+            if (asked != TOTP_SETUP_PURPOSE) forbidden(WireErrors.TOTP_ENROLLMENT_REQUIRED)
+            val n = s.proofNonces.issue(p.userId, asked, p.deviceId)
+            respond(io.silencelen.andvari.core.model.wire.ChallengeResponse(B64Url.encode(n.nonce), n.expiresAt))
+            return@api
+        }
+        val req = body<io.silencelen.andvari.core.model.wire.ChallengeRequest>()
+        if (!ChallengePurpose.allowed(req.purpose)) badRequest("bad_purpose")
+        val n = s.proofNonces.issue(p.userId, req.purpose, p.deviceId)
+        respond(io.silencelen.andvari.core.model.wire.ChallengeResponse(B64Url.encode(n.nonce), n.expiresAt))
+    }
+
     /**
      * `POST /auth/prelogin` (spec 03 §2): an account's own salt and params; an unknown address gets a
      * deterministic fake salt and the cost the client policy serves ([PolicyStore.servedKdf]: the policy's, never below
@@ -295,11 +418,34 @@ fun Route.authRoutes(s: Services) {
     api(WireRoute.PRELOGIN, s, Bucket.ipPerMinute("prelogin", 10)) {
         val req = body<PreloginRequest>()
         val email = Grammar.requireEmail(req.email)
+        val purpose = req.purpose ?: PreloginPurpose.LOGIN
+        if (!PreloginPurpose.allowed(purpose)) badRequest("bad_purpose")
         val defaults = s.policy.servedKdf()
-        val known = s.db.read { c -> c.queryOne("SELECT kdfSalt,kdfParams FROM users WHERE email=?", email) { it.getString(1) to it.getString(2) } }
+        class Known(val userId: String, val salt: String, val params: String, val usable: Boolean)
+        val nowMs = now
+        val known = s.db.read { c ->
+            c.queryOne("SELECT userId,kdfSalt,kdfParams FROM users WHERE email=?", email) { Triple(it.getString(1), it.getString(2), it.getString(3)) }
+                ?.let { (u, salt, params) ->
+                    val usable = when {
+                        // A kit nonce only for a kit that proves with one: the signing form (a retired or old-form kit never does).
+                        purpose == PreloginPurpose.RECOVERY_VERIFY ->
+                            c.queryOne("SELECT recoveryVerifier FROM member_recovery WHERE userId=?", u) { it.getString(1) }
+                                ?.let { VerifierForm.of(it) == VerifierForm.SIGNING } == true
+                        // A pickup's nonce only for a link of this account that is still within its deadline.
+                        purpose != PreloginPurpose.LOGIN -> PreloginPurpose.linkIdOf(purpose)
+                            ?.let { id -> DeviceLinks.row(c, id) }
+                            ?.let { r -> r.userId == u && nowMs < r.deadline } == true
+                        else -> true
+                    }
+                    Known(u, salt, params, usable)
+                }
+        }
+        // A nonce is kept only for an account that can use the purpose; anyone else gets one of the same shape, not kept.
+        val usable = known != null && known.usable
+        val n = if (usable) s.proofNonces.issue(known!!.userId, purpose) else s.proofNonces.unstored()
         respond(
-            if (known != null) PreloginResponse(known.first, decodeParams(known.second))
-            else PreloginResponse(Bytes.toB64(ServerCrypto.fakeSalt(s.config.enumSecret, email)), defaults),
+            if (known != null) PreloginResponse(known.salt, decodeParams(known.params), B64Url.encode(n.nonce), n.expiresAt)
+            else PreloginResponse(Bytes.toB64(ServerCrypto.fakeSalt(s.config.enumSecret, email)), defaults, B64Url.encode(n.nonce), n.expiresAt),
         )
     }
 
@@ -332,25 +478,32 @@ fun Route.authRoutes(s: Services) {
      * the name only adds the record. A sign-in that fails ends nothing, whatever it names.
      */
     api(WireRoute.LOGIN, s, SharedBuckets.login(s.config)) {
-        val tree = jsonBody() as? JsonObject ?: badRequest(WireErrors.BAD_REQUEST)
+        val raw = rawBody()
+        val tree = jsonOf(raw) as? JsonObject ?: badRequest(WireErrors.BAD_REQUEST)
+        // An account with a sign-in key never accepts authKey again, and a legacy one upgrades only by its own routes.
+        val carriesAuthKey = "authKey" in tree
         val replaces = when (val v = tree[REPLACES_FIELD]) {
             null, JsonNull -> null
             is JsonPrimitive -> v.takeIf { it.isString }?.content ?: badRequest(WireErrors.BAD_REQUEST)
             else -> badRequest(WireErrors.BAD_REQUEST)
         }
         val req = try {
-            WireJson.json.decodeFromJsonElement(LoginRequest.serializer(), JsonObject(tree - REPLACES_FIELD))
+            WireJson.json.decodeFromJsonElement(SignInLoginRequest.serializer(), JsonObject(tree - REPLACES_FIELD - "authKey"))
         } catch (_: Throwable) {
             badRequest(WireErrors.BAD_REQUEST)
         }
         val replacesHash = replaces?.takeIf { it.isNotEmpty() && it.length <= 128 }?.let { ServerCrypto.hashToken(it) }
         val email = Grammar.requireEmail(req.email)
-        Grammar.requireB64(req.authKey, "authKey", Caps.AUTH_KEY)
         Grammar.requirePlatform(req.device.platform)
         Grammar.requireText(req.device.name, "device")
         val secretHash = deviceSecretHash(req.device.deviceSecret) ?: badRequest(WireErrors.badField("device"))
         req.device.deviceId?.let { Grammar.requireUuid(it, "device") }
-        val u = passwordGate(s, email, req.authKey, req.totp, ip, "login_fail")
+        // A known device is recognised before the address back-off, so a stranger's wrong tries never hold it.
+        val counter = knownDeviceOf(s, email, req.device.deviceId, secretHash)?.let { s.deviceCounterKey(it) }
+        val u = proofGate(
+            s, email, call.request.headers[SignInProof.HEADER], raw, PreloginPurpose.LOGIN, req.totp, ip, "login_fail",
+            refuse = carriesAuthKey, counter = counter,
+        )
         val clientVersion = call.declaredClientVersion()
         s.raceHook?.invoke("login.afterGate")
         val clientPlatform = headerPlatform ?: req.device.platform
@@ -417,10 +570,10 @@ fun Route.authRoutes(s: Services) {
             Result.success(sessionResponse(c, s.config, u.userId, issued))
         }
         val session = resp.getOrElse { e ->
-            if ((e as? ApiException)?.status == 401) s.loginBackoff.fail(email)
+            if ((e as? ApiException)?.status == 401) signInFailed(s, email, counter)
             throw e
         }
-        s.loginBackoff.success(email)
+        signInSucceeded(s, email, counter)
         respond(SessionResponse.serializer(), session)
     }
 
@@ -554,16 +707,17 @@ fun Route.authRoutes(s: Services) {
      * `POST /account/totp/setup` (spec 03 §2). Always the password proof first, on every account and every session
      * (before, a session a password login had minted less than ten minutes earlier could set
      * up a first factor without it, so whoever took such a session could add a factor of their own and the owner
-     * could then not sign in anew). `currentAuthKey` is checked, on the proofs' back-off, before anything else about
-     * the request or the account is looked at: missing (or a body that is not the route's shape) is
-     * `403 reauth_required`; wrong is `403 reauth_failed`, audited `totp_setup_reauth_fail`. Then an enrolled account
+     * could then not sign in anew). The signed proof is checked, on the proofs' back-off, before anything else about
+     * the request or the account is looked at: a missing one is `403 reauth_required` (the clients then ask for the
+     * master password), and a wrong or used one, or a body that still carries `currentAuthKey`, is
+     * `403 reauth_failed`, audited `totp_setup_reauth_fail`. Then an enrolled account
      * replaces its secret only with its current code too (`400 bad_totp_code`, on the codes' back-off), so a wrong or
      * missing proof never tells whether the code was right; an account without two-step sign-in needs no code.
      */
     api(WireRoute.TOTP_SETUP, s, Bucket.devicePerMinute("totp_setup", 5)) {
-        val req = runCatching { body<TotpSetupRequest>() }.getOrElse { TotpSetupRequest() }
+        val raw = proofBody(auditType = "totp_setup_reauth_fail").body
+        val req = runCatching { decodeOf<TotpSetupRequest>(raw) }.getOrElse { TotpSetupRequest() }
         val principal = p
-        reauth(req.currentAuthKey ?: forbidden(WireErrors.REAUTH_REQUIRED), "totp_setup_reauth_fail")
         val row = s.db.read { c ->
             c.queryOne("SELECT totpSecret,totpLastStep,email FROM users WHERE userId=?", principal.userId) { Triple(it.getString(1), it.getLong(2), it.getString(3)) }
         } ?: unauthorized()
@@ -605,19 +759,19 @@ fun Route.authRoutes(s: Services) {
 
     /**
      * `POST /account/totp/disable` (spec 03 §2): needs the password proof and the current code; sends `two_step_off`.
-     * After `400 totp_not_enrolled`, the proof first (missing: `403 reauth_required`; wrong: `403 reauth_failed`,
-     * audited `reauth_fail`, on the proofs' back-off), and only then the code (`400 bad_totp_code`, on the codes'
+     * After `400 totp_not_enrolled` (the session's own account, nothing the request names), the signed proof (missing:
+     * `403 reauth_required`; wrong: `403 reauth_failed`, audited `reauth_fail`, on the proofs' back-off), then the
+     * body's shape, and only then the code (`400 bad_totp_code`, on the codes'
      * back-off): a session in the wrong hands can no longer remove the second factor by guessing the code, and a
      * wrong or missing proof never tells whether the code was right.
      */
     api(WireRoute.TOTP_DISABLE, s, SharedBuckets.TOTP_VERIFY) {
-        val req = body<TotpDisableBody>()
         val principal = p
         val (secret, last) = s.db.read { c ->
             c.queryOne("SELECT totpSecret,totpLastStep FROM users WHERE userId=?", principal.userId) { it.getString(1) to it.getLong(2) }
         } ?: unauthorized()
         if (secret == null) badRequest(WireErrors.TOTP_NOT_ENROLLED)
-        reauth(req.currentAuthKey ?: forbidden(WireErrors.REAUTH_REQUIRED))
+        val req = decodeOf<TotpDisableBody>(proofBody().body)
         checkSessionCode("disable") {
             TotpCheck.verify(secret, req.code, last, now)?.takeIf { step -> s.db.tx { c -> TotpCheck.consume(c, principal.userId, step) } }
         }
@@ -631,12 +785,11 @@ fun Route.authRoutes(s: Services) {
 }
 
 /**
- * The body of `POST /account/totp/disable`: `{code, currentAuthKey}`. [currentAuthKey] is optional in the shape only
- * so that a request without it is answered `403 reauth_required`, as every other route that needs the proof answers
- * its absence, rather than `400 bad_request`.
+ * The body of `POST /account/totp/disable`: `{code}`; the proof is in the header (a body that still carries
+ * `currentAuthKey` is refused before it is parsed).
  */
 @kotlinx.serialization.Serializable
-internal data class TotpDisableBody(val code: String, val currentAuthKey: String? = null)
+internal data class TotpDisableBody(val code: String)
 
 /**
  * Inside a confirm's transaction: stores [verified], the waiting secret whose code the confirm checked, as the

@@ -42,6 +42,22 @@ interface WireClient {
     ): WireResult<T>
 
     /**
+     * [call] with the `X-Andvari-Proof` header [proof] (spec 03 §2.1): a signature over exactly the UTF-8 bytes of
+     * [bodyJson] (the empty body when null), which are sent unchanged. A client that carries no headers (a test's
+     * stand-in) answers as [call] without the header, so the server refuses the request: a wrapper that does not
+     * forward this sends no proof, never another one.
+     */
+    suspend fun <T> callProved(
+        route: WireRoute,
+        pathParams: Map<String, String> = emptyMap(),
+        query: String? = null,
+        bodyJson: String?,
+        proof: String,
+        authenticated: Boolean = route.caller != io.silencelen.andvari.core.model.wire.Caller.NONE,
+        decode: (String) -> T,
+    ): WireResult<T> = call(route, pathParams, query, bodyJson, authenticated, decode)
+
+    /**
      * A route whose request body is raw bytes (spec 03 §9, `POST /attachments/{attachmentId}?vaultId=&itemId=`):
      * [body] is sent as `application/octet-stream`, with the same path checks, bearer and single refresh as [call],
      * and the JSON answer decoded by [decode]. A client that carries no raw bodies answers

@@ -5,10 +5,10 @@ import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
 import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
-import { Account } from "../vault/account";
 import { boundVault } from "../vault/itemhome";
 import { type ItemWire, VaultStore } from "../vault/store";
 import { SNOOZE_MS, passwordForCopy, planCheck, planUnsnooze, saveCheckPlan } from "./staleness";
+import { signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * A verdict, a snooze and an unsnooze are planned from the list, which holds every item closed, and saved through a
@@ -36,7 +36,7 @@ class FakeApi {
 
 async function storeWith(docs: Record<string, ItemDoc>): Promise<{ store: VaultStore; ids: Record<string, string> }> {
   const recovery = boxKeypairFromSeed(randomBytes(32));
-  const { account } = await Account.enroll({
+  const { account } = await signedEnroll({
     inviteToken: "stl-t1",
     email: "staleness@example.com",
     displayName: "staleness",

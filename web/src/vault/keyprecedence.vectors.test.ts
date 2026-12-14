@@ -10,6 +10,7 @@ import { masterKey, wrapKey, type KdfParams } from "../crypto/keys";
 import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { Account } from "./account";
+import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * Consumes spec/test-vectors/keyprecedence.json (security review 2026-10, root cause A §3.1), the SAME file core
@@ -67,13 +68,13 @@ async function enroll(tag: string): Promise<Enrolled> {
   const email = `${tag}-${Math.random().toString(16).slice(2)}@example.com`;
   const recovery = boxKeypairFromSeed(randomBytes(32));
   const password = `pw ${email}`;
-  const { request } = await Account.enroll({ inviteToken: "t", email, displayName: email, password, kdfParams: KDF, recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey) });
+  const { request } = await signedEnroll({ inviteToken: "t", email, displayName: email, password, kdfParams: KDF, recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey) });
   return {
     userId: request.userId,
     password,
     keys: {
       kdfSalt: request.kdfSalt, kdfParams: request.kdfParams, wrappedUvk: request.wrappedUvk, encryptedIdentitySeed: request.encryptedIdentitySeed,
-      identityPub: request.identityPub, escrowFingerprint: request.escrow!.fingerprint, personalWrap: request.personalWrap,
+      identityPub: request.identityPub, escrowFingerprint: escrowOf(request).fingerprint, personalWrap: request.personalWrap,
     },
     personalVaultId: request.personalVault.vaultId,
     personalWrappedVk: request.personalVault.wrappedVk,

@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ApiClient, type Tokens } from "./client";
+import { DeviceIdentity, memoryStorage } from "./devicesecret";
+import { UnreadableAnswerError, WireApi } from "./wireclient";
 import { KdfPolicyError } from "../crypto/keys";
+import { signedLoginAs } from "../testing/signedaccount.testkit";
 
 /**
  * H1 (spec 05 T1): the web client rejects SERVER-SUPPLIED KDF params outside the sanity fence at the
@@ -22,7 +25,17 @@ const jsonResp = (body: unknown): Response =>
 const stub = (body: unknown) => vi.stubGlobal("fetch", vi.fn(async () => jsonResp(body)));
 
 const acct = (kdfParams: unknown) => ({ kdfSalt: "AA", kdfParams, wrappedUvk: "AA", encryptedIdentitySeed: "AA", identityPub: "AA", escrowFingerprint: "AA" });
-const session = (kdfParams: unknown) => ({ userId: "u", deviceId: "d", accessToken: "s-at", refreshToken: "s-rt", accountKeys: acct(kdfParams), isAdmin: false });
+// The session a sign-in answers on the live road (the signed login), in its full shape, served as JSON.
+const U = "11111111-1111-4111-8111-111111111111";
+const keysV2 = (kdfParams: unknown) => ({
+  kdfSalt: "c2FsdHNhbHRzYWx0c2FsdA", kdfParams, wrappedUvk: "AQEAAA", encryptedIdentitySeed: "AQEAAA",
+  identityPub: "dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio", recoveryConfirmed: true, personalWrap: { vaultId: U, wrappedVk: "AQEAAA" }, genesis: "YXZzAg",
+});
+const session = (kdfParams: unknown) => ({ userId: U, deviceId: "d0000000-0000-4000-8000-000000000001", accessToken: "s-at", refreshToken: "s-rt", accountKeys: keysV2(kdfParams), role: "member", totpEnrolled: false, mustEnrollTotp: false });
+const stubSession = (kdfParams: unknown) =>
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(session(kdfParams)), { status: 200, headers: { "Content-Type": "application/json" } })));
+/** A sign-in on the live road through a client whose token hook is [onTokens]. */
+const signIn = (onTokens: (t: Tokens | null) => void) => signedLoginAs(new WireApi(new ApiClient("http://s", undefined, onTokens), new DeviceIdentity(memoryStorage())), "a@b.c", "dev");
 
 describe("H1 client-side KDF fence", () => {
   afterEach(() => vi.restoreAllMocks());
@@ -47,9 +60,13 @@ describe("H1 client-side KDF fence", () => {
       await expect(new ApiClient("http://s").clientPolicy()).rejects.toBeInstanceOf(KdfPolicyError);
       stub(acct(kdfParams));
       await expect(new ApiClient("http://s", TOKENS).accountKeys()).rejects.toBeInstanceOf(KdfPolicyError);
-      stub(session(kdfParams));
+      stubSession(kdfParams);
       const onTokens = vi.fn();
-      await expect(new ApiClient("http://s", undefined, onTokens).login("a@b.c", "authkey", "dev")).rejects.toBeInstanceOf(KdfPolicyError);
+      // The live sign-in reads its answer in full first: a cost that is not a whole number is refused there, as an
+      // answer of the wrong shape (the server's fault, nothing held); a whole number that is not a whole number of KiB
+      // reaches the fence.
+      const whole = Number.isInteger(kdfParams.ops) && Number.isInteger(kdfParams.memBytes);
+      await expect(signIn(onTokens), JSON.stringify(kdfParams)).rejects.toBeInstanceOf(whole ? KdfPolicyError : UnreadableAnswerError);
       expect(onTokens).not.toHaveBeenCalled();
     }
   });
@@ -65,10 +82,9 @@ describe("H1 client-side KDF fence", () => {
   });
 
   it("refuses a weakened login session BEFORE installing tokens", async () => {
-    stub(session(WEAK));
+    stubSession(WEAK);
     const onTokens = vi.fn();
-    const c = new ApiClient("http://s", undefined, onTokens);
-    await expect(c.login("a@b.c", "authkey", "dev")).rejects.toBeInstanceOf(KdfPolicyError);
+    await expect(signIn(onTokens)).rejects.toBeInstanceOf(KdfPolicyError);
     expect(onTokens).not.toHaveBeenCalled(); // never installed the stolen/weak session
   });
 

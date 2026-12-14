@@ -1,5 +1,7 @@
 package io.silencelen.andvari.core.model.wire
 
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonObject
 
@@ -236,7 +238,9 @@ data class DeviceLinkApproveRequest(
 @Serializable
 data class DeviceLinkPickupRequest(
     val proof: String,
-    val authKey: String,
+    /** Ignored by the server since the signing sign-in (the proof over `device-link-pickup|<linkId>` is the `X-Andvari-Proof` header); a body that still carries it is refused `401 invalid_credentials`. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val authKey: String? = null,
     val totp: String? = null,
     val device: PickupDevice,
 )

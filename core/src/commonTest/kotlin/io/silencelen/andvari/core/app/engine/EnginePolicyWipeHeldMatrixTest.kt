@@ -169,6 +169,8 @@ class EnginePolicyWipeHeldMatrixTest {
         var openFaults = 0
         /** Where in the removal the failed opening was made (for the red line). */
         var openFaultAt = ""
+        /** The stack at the failed opening: a test tells by it which step made the opening ([hasFrameOf]). */
+        var openFaultStack = ""
         /** The openings a test watches (its [openFails] counts them here). */
         var opensSeen = 0
 
@@ -182,11 +184,36 @@ class EnginePolicyWipeHeldMatrixTest {
         /** A read of a copy's vaults fails each time this answers true for its name, until it is let go. */
         var vaultsFail: ((String) -> Boolean)? = null
         var vaultsFaults = 0
-        /** Where in the removal the failed read was made (for the red line). */
+        /** Which read of a copy's vaults failed, and of which file (for the red line). */
         var vaultsFaultAt = ""
 
         /** The faults act only while this holds (a removal's: while its run holds the wipe lock, so at the carry). */
         var gate: () -> Boolean = { true }
+
+        /**
+         * The take-back as the rig sees it, by the order of its own calls (never by the stack: a frame's name differs between
+         * platforms and may change with inlining). It opens the held store, reads the vaults of the copy, then reads the
+         * store's held copies; its writes into the copy follow, and it closes the store last. [takingBack]: the file name of
+         * that store, from that read until it is closed; null otherwise.
+         */
+        var takingBack: String? = null
+        private var takingBackVia: VaultCache? = null
+        private val lastCalls = ArrayList<String>()
+
+        /** One of the rig's own calls, in order: [what] (open, vaults, held, close) of the file [name], through [cache]. */
+        fun called(what: String, name: String, cache: VaultCache) {
+            lastCalls += "$what $name"
+            if (lastCalls.size > 3) lastCalls.removeAt(0)
+            val copyRead = lastCalls.size == 3 && lastCalls[1].startsWith("vaults ") && lastCalls[1] != "vaults $name"
+            if (what == "held" && copyRead && lastCalls[0] == "open $name") {
+                takingBack = name
+                takingBackVia = cache
+            }
+            if (what == "close" && cache === takingBackVia) {
+                takingBack = null
+                takingBackVia = null
+            }
+        }
 
         /**
          * The durable steps a stop is put after: every write to the account's copy C or held store H (made, written,
@@ -248,9 +275,10 @@ class EnginePolicyWipeHeldMatrixTest {
         override fun cursor(): Long = run { c.check(); base.cursor() }
         override fun vaults(): List<WireVault> {
             c.check()
+            c.called("vaults", name, this)
             if (c.vaultsFail?.invoke(name) == true) {
                 c.vaultsFaults++
-                c.vaultsFaultAt = Throwable().stackTraceToString().lines().filter { "EnginePolicyWipe" in it }.take(4).joinToString(" < ") { it.trim() }
+                c.vaultsFaultAt = "the vaults of ${role()}, failure ${c.vaultsFaults}"
                 throw IllegalStateException("read failure of the copy (injected)")
             }
             return base.vaults()
@@ -291,6 +319,7 @@ class EnginePolicyWipeHeldMatrixTest {
         }
         override fun heldVaults(): List<HeldVaultRecord> {
             c.check()
+            c.called("held", name, this)
             c.readFault(name)
             return base.heldVaults()
         }
@@ -306,6 +335,10 @@ class EnginePolicyWipeHeldMatrixTest {
         override fun setLiveSince(vaultId: String, at: Long?) = w("liveSince") { base.setLiveSince(vaultId, at) }
         override fun setItemHome(itemId: String, vaultId: String) = w("itemHome") { base.setItemHome(itemId, vaultId) }
         override fun quarantine(wire: WireItem) = w("quarantine") { base.quarantine(wire) }
+        override fun close() {
+            c.called("close", name, this)
+            base.close()
+        }
     }
 
     internal class Files(private val c: Clock) : VaultCacheFiles {
@@ -318,7 +351,8 @@ class EnginePolicyWipeHeldMatrixTest {
             c.check()
             if (c.openFails?.invoke(fileName) == true) {
                 c.openFaults++
-                c.openFaultAt = Throwable().stackTraceToString().lines().filter { "EnginePolicyWipe" in it }.take(4).joinToString(" < ") { it.trim() }
+                c.openFaultStack = Throwable().stackTraceToString()
+                c.openFaultAt = c.openFaultStack.lines().filter { "EnginePolicyWipe" in it }.take(4).joinToString(" < ") { it.trim() }
                 throw IllegalStateException("the file cannot be opened (injected)")
             }
             if (c.inMemory?.invoke(fileName) == true) {
@@ -326,7 +360,7 @@ class EnginePolicyWipeHeldMatrixTest {
                 return InMemoryVaultCache()
             }
             val base = caches[fileName] ?: InMemoryVaultCache().also { made -> c.write("make ${role(fileName)}") { caches[fileName] = made } }
-            return Cache(base, c, fileName) { role(fileName) }
+            return Cache(base, c, fileName) { role(fileName) }.also { c.called("open", fileName, it) }
         }
 
         override fun delete(fileName: String): Boolean {
@@ -1706,7 +1740,7 @@ class EnginePolicyWipeHeldMatrixTest {
         val start = assertNotNull(before)
         val red = ArrayList<String>()
         if (d.clock.openFaults != 1) red += "rig: ${d.clock.openFaults} openings failed"
-        if ("readCopy" !in d.clock.openFaultAt) red += "rig: the failed opening is not the count's (${d.clock.openFaultAt})"
+        if (!hasFrameOf(d.clock.openFaultStack, "EnginePolicyWipe", "readCopy")) red += "rig: the failed opening is not the count's (${d.clock.openFaultAt})"
         val waiting = start.unsent.filterValues { role(w, it) == "personal" }.keys
         if (waiting.size != 2) red += "rig: the queue's two changes do not wait at the start (${start.unsent.values.map { role(w, it) }})"
         val after = recs(w)
@@ -1883,7 +1917,7 @@ class EnginePolicyWipeHeldMatrixTest {
         // The take-back's read of H fails once.
         d.clock.carry = Carry.READ_FAILS
         d.clock.readFile = w.held
-        d.clock.gate = { d.clock.faults == 0 && "EngineHeldStore.takeBack" in Throwable().stackTraceToString() }
+        d.clock.gate = { d.clock.faults == 0 && d.clock.takingBack == w.held }
         d.clock.faultOn = true
         val openings = ArrayList<String>()
         for (i in 1..3) {
@@ -1963,7 +1997,7 @@ class EnginePolicyWipeHeldMatrixTest {
         // The take-back's read of H fails once.
         d.clock.carry = Carry.READ_FAILS
         d.clock.readFile = w.held
-        d.clock.gate = { d.clock.faults == 0 && "EngineHeldStore.takeBack" in Throwable().stackTraceToString() }
+        d.clock.gate = { d.clock.faults == 0 && d.clock.takingBack == w.held }
         d.clock.faultOn = true
         for (i in 2..3) {
             if (d.app.snapshot.phase == AppPhase.UNLOCKED) d.app.lock()
@@ -2042,7 +2076,7 @@ class EnginePolicyWipeHeldMatrixTest {
         restart(d)
         d.clock.carry = Carry.READ_FAILS
         d.clock.readFile = w.held
-        d.clock.gate = { d.clock.faults == 0 && "EngineHeldStore.takeBack" in Throwable().stackTraceToString() }
+        d.clock.gate = { d.clock.faults == 0 && d.clock.takingBack == w.held }
         d.clock.faultOn = true
         try {
             unlock(d)
@@ -2192,7 +2226,7 @@ class EnginePolicyWipeHeldMatrixTest {
         var writes = 0
         d.clock.carry = Carry.FULL
         d.clock.writeFile = w.copy
-        d.clock.gate = { "EngineHeldStore.takeBack" in Throwable().stackTraceToString() && ++writes == 2 }
+        d.clock.gate = { d.clock.takingBack == w.held && ++writes == 2 }
         d.clock.faultOn = true
         try {
             unlock(d)
@@ -2242,7 +2276,7 @@ class EnginePolicyWipeHeldMatrixTest {
         assertTrue(assertNotNull(d.app.vault).keptAtRest != true && d.files.has(w.held), "rig: the first opening is in memory over H")
         d.app.lock()
         restart(d)
-        d.clock.inMemory = { name -> name == w.copy && d.clock.inMemoryOpens == 0 && "cacheFor" in Throwable().stackTraceToString() }
+        d.clock.inMemory = { name -> name == w.copy && d.clock.inMemoryOpens == 0 && hasFrameOf(Throwable().stackTraceToString(), "EngineVault", "cacheFor") }
         try {
             unlock(d)
             settle(d)
@@ -2275,4 +2309,49 @@ class EnginePolicyWipeHeldMatrixTest {
         runCatching { d.app.close() }
         if (red.isNotEmpty()) fail("a take-back into a copy in memory: $red ($inMemory)")
     }
+
+    /**
+     * [hasFrameOf], over frame lines as the JVM and Kotlin/Native print them: the rig tells two steps by it (the opening of
+     * the copy that an opening at rest composes, and the opening for the removal's count), where nothing the rig sees by
+     * its own calls tells them apart.
+     */
+    @Test fun aFrameIsToldByItsClassAndFunctionAsBothPlatformsPrintIt() {
+        val p = "io.silencelen.andvari.core.app.engine."
+        val holds = listOf(
+            // The JVM: a frame, and a continuation's frame.
+            Triple("\tat ${p}EngineVault\$Companion.cacheFor(EngineVault.kt:912)", "EngineVault", "cacheFor"),
+            Triple("\tat ${p}EnginePolicyWipe.readCopy(EnginePolicyWipe.kt:830)", "EnginePolicyWipe", "readCopy"),
+            Triple("\tat ${p}EnginePolicyWipe\$runOver\$1.invokeSuspend(EnginePolicyWipe.kt:519)", "EnginePolicyWipe", "runOver"),
+            // Kotlin/Native: a frame, private functions' frames, and a coroutine's frame.
+            Triple("at 4   test.kexe   0x0000000100a3c1f0 kfun:${p}EngineHeldStore#takeBack(${p}EngineAppApi;kotlin.String;kotlin.String;io.silencelen.andvari.core.client.VaultCache){} + 312", "EngineHeldStore", "takeBack"),
+            Triple("at 5   test.kexe   0x0000000100a41b2c kfun:${p}EngineVault.Companion.cacheFor#internal + 228", "EngineVault", "cacheFor"),
+            Triple("at 7   test.kexe   0x0000000100a4c3d4 kfun:${p}EnginePolicyWipe.readCopy#internal + 540", "EnginePolicyWipe", "readCopy"),
+            Triple("at 9   test.kexe   0x0000000100a52e10 kfun:${p}EnginePolicyWipe.\$runOverCOROUTINE\$7#invokeSuspend(kotlin.Result<kotlin.Any?>){}kotlin.Any? + 1880", "EnginePolicyWipe", "runOver"),
+        )
+        val never = listOf(
+            // Another function of the same class, whose name begins with the one asked for.
+            Triple("\tat ${p}EngineHeldStore.takeBackOne(EngineHeldStore.kt:190)", "EngineHeldStore", "takeBack"),
+            Triple("at 6   test.kexe   0x0000000100a47d08 kfun:${p}EngineHeldStore.takeBackOne#internal + 96", "EngineHeldStore", "takeBack"),
+            // A frame that names the class only in its file name (another class of that file).
+            Triple("\tat ${p}HeldBackedCache.heldVaults(EngineHeldStore.kt:322)", "EngineHeldStore", "heldVaults"),
+            // The class on one frame line and the function on the next.
+            Triple("\tat ${p}EngineVault\$Companion.compose(EngineVault.kt:794)\n\tat ${p}QueuedCarry.cacheFor(EngineVault.kt:1023)", "EngineVault", "cacheFor"),
+        )
+        val red = ArrayList<String>()
+        for ((line, owner, fn) in holds) if (!hasFrameOf("java.lang.Throwable\n$line\n\tat kotlin.Last.frame(Last.kt:1)", owner, fn)) red += "not told: $owner $fn in $line"
+        for ((line, owner, fn) in never) if (hasFrameOf("java.lang.Throwable\n$line\n\tat kotlin.Last.frame(Last.kt:1)", owner, fn)) red += "told wrongly: $owner $fn in $line"
+        if (red.isNotEmpty()) fail("frames: $red")
+    }
+}
+
+/**
+ * True when one line of the stack text [stack] is a frame of the function [fn] of the class [owner]: the class, then on the
+ * same line the function's own name, as the JVM prints a frame (`Owner.fn(`, a continuation `Owner$fn$1.invokeSuspend`)
+ * and as Kotlin/Native does (`Owner#fn(`, a private function `Owner.fn#internal`, a coroutine
+ * `Owner.$fnCOROUTINE$1#invokeSuspend`). Never for another function of the class whose name begins with [fn], nor for a
+ * frame that names [owner] only in its file name. Only for a step the rig cannot tell by its own calls.
+ */
+private fun hasFrameOf(stack: String, owner: String, fn: String): Boolean {
+    val frame = Regex("(^|[^A-Za-z0-9_])" + Regex.escape(owner) + "[.$#]([A-Za-z0-9_]+[.$#])*\\$?" + Regex.escape(fn) + "(COROUTINE\\$|[($#.]|$)")
+    return stack.lines().any { frame.containsMatchIn(it) }
 }

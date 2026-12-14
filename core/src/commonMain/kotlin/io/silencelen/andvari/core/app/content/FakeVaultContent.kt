@@ -325,6 +325,29 @@ class FakeVaultContent private constructor(
         controller.publish()
     }
 
+    /** As [addSharedVault], with the owner the vault's verified log names, as the fake hands it to every vault choice. */
+    fun addSharedVault(vaultId: String, name: String, role: String, standing: VaultStanding, owner: Owner) {
+        val named = when (owner) {
+            is Owner.Contact -> io.silencelen.andvari.core.app.PersonName.Contact(owner.label)
+            is Owner.NotAContact -> io.silencelen.andvari.core.app.PersonName.Unverified(owner.serverName)
+            Owner.Me -> io.silencelen.andvari.core.app.PersonName.You()
+        }
+        fake.vaults[vaultId] = FakeContentSource.Vault(name, personal = false, role = role, standing = standing, owner = named)
+        controller.publish()
+    }
+
+    /** Who owns a shared vault the fake is given ([addSharedVault]). */
+    sealed class Owner {
+        /** Another person, a current contact here for the owner key in the log, whom this device's record names [label]. */
+        class Contact(val label: String) : Owner()
+
+        /** Another person who is not a current contact here; the server calls them [serverName]. */
+        class NotAContact(val serverName: String) : Owner()
+
+        /** This account. */
+        object Me : Owner()
+    }
+
     /** The account has no personal vault (design §5.3): a new item needs a chosen destination. */
     fun dropPersonalVault() {
         fake.vaults.remove(PERSONAL_VAULT_ID)
@@ -445,6 +468,8 @@ internal class FakeContentSource(val crypto: CryptoProvider) : ContentSource, Co
     /** The fake has no account: its notes word index is keyed under a fixed pretend UVK, as an unlock keys the real one. */
     override fun noteWordKey(): ByteArray = io.silencelen.andvari.core.client.NoteWords.key(crypto, ByteArray(32) { 7 })
 
+    override fun vaultOwner(vaultId: String): io.silencelen.andvari.core.app.PersonName? = vaults[vaultId]?.owner
+
     /** The uses the content recorded ([ContentHost.recordUse]), item ids in order. */
     val uses = ArrayList<String>()
     val useTimes = ArrayList<Long>()
@@ -491,7 +516,8 @@ internal class FakeContentSource(val crypto: CryptoProvider) : ContentSource, Co
         )
     }
 
-    class Vault(var name: String, val personal: Boolean, val role: String, val standing: VaultStanding)
+    /** [owner]: the owner the verified log names, as [ContentHost.vaultOwner] hands it; null where none was given. */
+    class Vault(var name: String, val personal: Boolean, val role: String, val standing: VaultStanding, val owner: io.silencelen.andvari.core.app.PersonName? = null)
 
     /**
      * A vault in the holding area. [parked]: the changes this device made in it that had not reached the server when it

@@ -6,6 +6,7 @@ import io.silencelen.andvari.core.client.items.copyOut
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.onboard.KnownDevices
 import io.silencelen.andvari.core.client.onboard.RecoveryChoiceKind
@@ -54,24 +55,36 @@ class QuietReKeyTest {
         val changes get() = inner.calls.count { it == WireRoute.PASSWORD_CHANGE }
         val keysReads get() = inner.calls.count { it == WireRoute.ACCOUNT_KEYS }
 
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        /** Each password change as it was sent: its proof header (null when it had none) and its body. */
+        val changeProofs = ArrayList<String?>()
+        val changeBodies = ArrayList<String?>()
+
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             if (route == WireRoute.CLIENT_POLICY && !policyAnswers) return WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
             if (route == WireRoute.ACCOUNT_KEYS) beforeKeys?.invoke()
             if (route == WireRoute.ACCOUNT_KEYS && keysNoAnswer > 0) {
                 keysNoAnswer--
                 return WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
             }
-            if (route != WireRoute.PASSWORD_CHANGE) return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+            if (route != WireRoute.PASSWORD_CHANGE) return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
+            changeProofs += proof
+            changeBodies += bodyJson
             beforeChange?.invoke()
             val refused = WireResult.Refused(403, WireError("reauth_failed", "reauth_failed"))
             return when (change) {
-                Change.PASS -> inner.call(route, pathParams, query, bodyJson, authenticated, decode)
-                Change.LOSE_APPLIED -> inner.call(route, pathParams, query, bodyJson, authenticated, decode).let { WireResult.NoAnswer(NoAnswerKind.TIMEOUT) }
+                Change.PASS -> inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
+                Change.LOSE_APPLIED -> inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode).let { WireResult.NoAnswer(NoAnswerKind.TIMEOUT) }
                 Change.LOSE_NOT_APPLIED -> WireResult.NoAnswer(NoAnswerKind.TRANSPORT).also { inner.calls += route }
                 Change.ERROR_NOT_APPLIED -> WireResult.Refused(500, WireError("internal", "internal")).also { inner.calls += route }
-                Change.ERROR_APPLIED -> inner.call(route, pathParams, query, bodyJson, authenticated, decode).let { WireResult.Refused(500, WireError("internal", "internal")) }
+                Change.ERROR_APPLIED -> inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode).let { WireResult.Refused(500, WireError("internal", "internal")) }
                 Change.REFUSE -> refused.also { inner.calls += route }
-                Change.REFUSE_APPLIED -> inner.call(route, pathParams, query, bodyJson, authenticated, decode).let { refused }
+                Change.REFUSE_APPLIED -> inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode).let { refused }
                 Change.DONE_NOT_APPLIED -> WireResult.Ok(decode("{}"), 200).also { inner.calls += route }
             }
         }
@@ -135,8 +148,10 @@ class QuietReKeyTest {
         assertEquals(e.account.wrappedUvk, e.ownWrap())
         assertEquals(KeptUnlock.WrongPassword, e.lockAndUnlock("not the password at all 4 X"))
         assertEquals(KeptUnlock.Unlocked, e.lockAndUnlock(strong))
-        val proof = assertIs<ReauthKey.Key>(assertNotNull(e.keeper.reauth()).currentAuthKey(pw()))
-        assertEquals(e.account.authKey, proof.currentAuthKey)
+        val provedPub = assertNotNull(e.keeper.reauth()).proven(pw()) { k ->
+            io.silencelen.andvari.core.crypto.Bytes.toB64(assertIs<ReauthKey.Key>(k).signSecret.copyOfRange(32, 64))
+        }
+        assertEquals(assertNotNull(e.account.authPub), provedPub)
         // Done once: the next full-password opening finds nothing due and sends nothing.
         assertEquals(ReKeyOutcome.NOT_DUE, e.reKey(pw()))
         assertEquals(1, e.liar.changes)
@@ -210,6 +225,38 @@ class QuietReKeyTest {
         assertEquals(1, e.liar.changes, "nothing more was sent")
         assertEquals(held, e.account.kdfSalt)
         assertEquals(up, e.account.kdfParams)
+    }
+
+    /**
+     * The re-key's password change goes on the signed proof of spec 03 §2.1, as every password change does: the header
+     * signed by the account's current sign-in key over the exact body, a nonce the server issued for this route, and no
+     * authKey-family field in the body. The server stores the new public sign-in key, and the same password still opens.
+     */
+    @Test fun theReKeyIsSentOnTheSignedProofWithNoOldKeyFieldAndTheNewSignInKeyIsStored() = runBlocking<Unit> {
+        val e = registered()
+        e.server.policyKdf = up
+        assertEquals(KeptUnlock.Unlocked, e.lockAndUnlock(strong))
+        val pubBefore = assertNotNull(e.account.authPub)
+        val issuedBefore = e.server.calls.count { it == WireRoute.ACCOUNT_CHALLENGE }
+        assertEquals(ReKeyOutcome.DONE, e.reKey(pw()))
+        assertEquals(1, e.liar.changes)
+        assertEquals(issuedBefore + 1, e.server.calls.count { it == WireRoute.ACCOUNT_CHALLENGE }, "a nonce was asked for this change")
+        val header = assertNotNull(e.liar.changeProofs.single(), "the change carried a proof header")
+        val body = e.liar.changeBodies.single()
+        e.server.proofs.assertNoAuthKeyField(body)
+        val sent = WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.PasswordChangeRequest.serializer(), assertNotNull(body))
+        assertEquals(null, sent.currentAuthKey)
+        // The fake verified the header strictly (its issued nonce, the exact bytes, its origin, the stored key) before it
+        // took the change; a second use of the same header and body is refused, its nonce spent.
+        val again = e.server.passOn(WireRoute.PASSWORD_CHANGE, emptyMap(), null, body, header, true) { it }
+        assertIs<WireResult.Refused>(again)
+        assertEquals(403, again.status)
+        val pubAfter = assertNotNull(e.account.authPub)
+        assertNotEquals(pubBefore, pubAfter, "the server holds the new sign-in key")
+        assertEquals(sent.newAuthPub, pubAfter)
+        assertEquals(up, e.account.kdfParams)
+        assertEquals(KeptUnlock.Unlocked, e.lockAndUnlock(strong))
+        assertEquals(e.account.wrappedUvk, e.ownWrap())
     }
 
     @Test fun aQuickUnlockOrARegistrationNeverCountsAsAFullPasswordOpeningAndTheQuickUnlockWrapIsUntouched() = runBlocking<Unit> {

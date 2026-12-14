@@ -1,12 +1,13 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { deriveAuthKey, generate, openUvk } from "./member-recovery";
+import { generate, openUvk } from "./member-recovery";
 import { randomBytes } from "./provider";
 import { initSodium } from "./sodium";
 
 /**
- * Making a kit's recovery piece leaves no key behind that it does not hand over: its wrap key and the raw auth key
- * bytes are zeros on every exit, the successful one included, and when the auth key cannot be derived the recovery
- * secret is zeros too. Opening the UVK from a recovery copy leaves its wrap key zeros whether the copy opens or not.
+ * Making a kit's recovery piece leaves no key behind that it does not hand over: its wrap key is zeros on every exit,
+ * the successful one included, and when a step after the wrap key fails the recovery secret is zeros too. The piece
+ * derives and carries no key of the old sign-in form (the kit proves with its sign key, spec 01 §2). Opening the UVK
+ * from a recovery copy leaves its wrap key zeros whether the copy opens or not.
  */
 
 const rec = vi.hoisted(() => ({
@@ -14,13 +15,26 @@ const rec = vi.hoisted(() => ({
   wrapKeys: [] as Uint8Array[],
   authKeys: [] as Uint8Array[],
   authFails: false,
+  sealFails: false,
   reset() {
     this.secrets.length = 0;
     this.wrapKeys.length = 0;
     this.authKeys.length = 0;
     this.authFails = false;
+    this.sealFails = false;
   },
 }));
+
+vi.mock("./envelope", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./envelope")>();
+  return {
+    ...real,
+    seal: (...args: Parameters<typeof real.seal>) => {
+      if (rec.sealFails) throw new Error("test: the seal failed");
+      return real.seal(...args);
+    },
+  };
+});
 
 vi.mock("./provider", async (importOriginal) => {
   const real = await importOriginal<typeof import("./provider")>();
@@ -59,10 +73,10 @@ beforeAll(async () => {
 beforeEach(() => rec.reset());
 
 describe("making a recovery piece", () => {
-  it("the auth key derivation rejects: the recovery secret and the wrap key are zeros", async () => {
+  it("the step after the wrap key (the seal) rejects: the recovery secret and the wrap key are zeros", async () => {
     const uvk = randomBytes(32);
     rec.secrets.length = 0;
-    rec.authFails = true;
+    rec.sealFails = true;
     await expect(generate(USER_ID, uvk)).rejects.toThrow(/^test: /);
     expect(rec.secrets.length).toBe(1);
     expect(zeros(rec.secrets[0]!), "recoverySecret").toBe(true);
@@ -81,12 +95,12 @@ describe("making a recovery piece", () => {
     expect(await openUvk(piece.recoverySecret, piece.recoveryWrappedUvk, USER_ID)).toEqual(uvk);
   });
 
-  it("on success the raw auth key bytes are zeros and the piece carries the auth key the secret derives", async () => {
+  it("on success no auth key bytes are derived at all and the piece carries no key of the old sign-in form", async () => {
     const uvk = randomBytes(32);
+    rec.authFails = true;
     const piece = await generate(USER_ID, uvk);
-    expect(rec.authKeys.length).toBe(1);
-    expect(zeros(rec.authKeys[0]!), "recoveryAuthKey bytes").toBe(true);
-    expect(piece.recoveryAuthKey).toBe(await deriveAuthKey(piece.recoverySecret));
+    expect(rec.authKeys.length, "recoveryAuthKey bytes derived").toBe(0);
+    expect(Object.keys(piece).sort()).toEqual(["recoverySecret", "recoveryWrappedUvk"]);
   });
 });
 

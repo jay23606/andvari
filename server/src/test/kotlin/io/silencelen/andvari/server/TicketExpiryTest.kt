@@ -11,10 +11,10 @@ class TicketExpiryTest {
     fun recoveryTicket_isDeadAtItsExpiry() {
         val clock = MutableClock()
         val t = RecoveryTickets(clock, ttlMs = 1_000)
-        val a = t.mint("u", "v")
+        val a = t.mint("u", "v", "w")
         clock.advance(999)
-        assertEquals("u" to "v", t.redeem(a))
-        val b = t.mint("u", "v")
+        assertEquals(RecoveryTickets.Redeemed("u", "v", "w"), t.redeem(a))
+        val b = t.mint("u", "v", "w")
         clock.advance(1_000)
         assertNull(t.redeem(b))
     }

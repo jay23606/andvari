@@ -1,5 +1,6 @@
 package io.silencelen.andvari.core.client.account
 
+import io.silencelen.andvari.core.client.net.ProvedCalls
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
 import io.silencelen.andvari.core.client.onboard.EstablishedSession
@@ -159,18 +160,39 @@ class WireOperatorCards(
         // now. The server decides its own role for the call; the card decides whether this device signs at all.
         // A change the card this device pins already refuses (no change, a bad value) is refused before the password is
         // touched, with nothing derived or sent; the newest card is asked again below, after the proof.
+        // An acceptance names the position after the newest card, which only the refresh below decides: a pin that is
+        // behind the server leaves that check to the plan after the proof.
         trust.pinFor(origin)?.let { local ->
-            InstanceKind.fromLiteral(local.kind)?.let { k -> (plan(local, nextAfter(local, k)) as? Plan.Refuse)?.let { return it.result } }
+            InstanceKind.fromLiteral(local.kind)?.let { k ->
+                (plan(local, nextAfter(local, k)) as? Plan.Refuse)?.takeIf { it.result != CardChangeResult.Invalid(BAD_ACCEPT) }?.let { return it.result }
+            }
         }
         // The password first, through the one gate (purpose reauth, this session's origin and account), proven on this
         // device: the act sends its first request, the read of the cards included, only once the proof has held, so a
         // wrong password sends nothing at all (spec 01 §7).
-        val current = when (val k = reauth.currentAuthKey(password)) {
-            is ReauthKey.Key -> k.currentAuthKey
-            ReauthKey.Refused -> return CardChangeResult.NoSession
-            ReauthKey.Unreachable -> return CardChangeResult.Unknown
-            ReauthKey.WrongPassword -> return CardChangeResult.WrongPassword
+        // The sign-in key is wiped once the uploads are done (Reauth.proven).
+        return reauth.proven(password) { k ->
+            when (k) {
+                is ReauthKey.Key -> changeProven(Proved(k), plan)
+                ReauthKey.Refused -> CardChangeResult.NoSession
+                ReauthKey.Unreachable -> CardChangeResult.Unknown
+                ReauthKey.WrongPassword -> CardChangeResult.WrongPassword
+            }
         }
+    }
+
+    /**
+     * A `†` upload on the signed proof of spec 03 §2.1 ([ProvedCalls.reauth]): a nonce for the route's purpose, then the
+     * request with the proof header, signed by the session's sign-in key over the exact body. The body names no
+     * `currentAuthKey`.
+     */
+    private inner class Proved(private val key: ReauthKey.Key) {
+        suspend fun <T> call(route: WireRoute, bodyJson: String, decode: (String) -> T): WireResult<T> =
+            ProvedCalls.reauth(client, crypto, key.signSecret, key.userId, route, emptyMap(), bodyJson, decode)
+    }
+
+    /** [changeLocked] once the password held: read, sign, check and upload through [proved]. */
+    private suspend fun changeProven(proved: Proved, plan: (CardPin, CardFields) -> Plan): CardChangeResult {
         // The newest verified card, as this device pins it (design §4.4): anything but ok stops here.
         val pin = when (val s = trust.refresh(origin)) {
             is CardStatus.Ok -> s.pin
@@ -205,11 +227,11 @@ class WireOperatorCards(
         signing.guard.check()
         // §4.3, S3-C4: the rotations first, oldest first, so a client sees the change as signed once the card is served.
         for (rotation in upload.rotations) {
-            val body = WireJson.json.encodeToString(InstanceRotationPut.serializer(), InstanceRotationPut(Bytes.toB64(rotation), current))
-            refusal(client.call(WireRoute.INSTANCE_ROTATION_PUT, bodyJson = body, decode = { }))?.let { return it }
+            val body = WireJson.json.encodeToString(InstanceRotationPut.serializer(), InstanceRotationPut(Bytes.toB64(rotation)))
+            refusal(proved.call(WireRoute.INSTANCE_ROTATION_PUT, bodyJson = body, decode = { }))?.let { return it }
         }
-        val body = WireJson.json.encodeToString(InstanceCardPut.serializer(), InstanceCardPut(Bytes.toB64(frame), current, upload.accept?.let(Bytes::toB64)))
-        val r = client.call(WireRoute.INSTANCE_CARD_PUT, bodyJson = body, decode = { WireJson.json.decodeFromString(InstanceCardPutResponse.serializer(), it) })
+        val body = WireJson.json.encodeToString(InstanceCardPut.serializer(), InstanceCardPut(Bytes.toB64(frame), accept = upload.accept?.let(Bytes::toB64)))
+        val r = proved.call(WireRoute.INSTANCE_CARD_PUT, bodyJson = body, decode = { WireJson.json.decodeFromString(InstanceCardPutResponse.serializer(), it) })
         refusal(r)?.let { return it }
         val stored = (r as WireResult.Ok).value
         if (stored.seq != card.seq || stored.hash != hash) return CardChangeResult.Refused(CARD_MISMATCH)

@@ -6,6 +6,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.header
+import io.ktor.server.request.receive
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
@@ -21,6 +22,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.serializer
 
 /** What a bucket's budget belongs to (spec 03 §0.2). */
@@ -201,6 +203,57 @@ class Req(val call: ApplicationCall, val s: Services, val route: WireRoute) {
 
     suspend inline fun <reified T> body(): T = body(serializer<T>())
 
+    /**
+     * The body's exact bytes, read once (spec 03 §2.1): a route that checks a sign-in proof hashes these bytes and
+     * parses exactly these bytes, never a second read or a re-serialisation. No body is the empty array.
+     */
+    suspend fun rawBody(): ByteArray = call.receive<ByteArray>()
+
+    /** The JSON tree of bytes already read by [rawBody]; anything that is not JSON is `400 bad_request`. */
+    fun jsonOf(bytes: ByteArray): JsonElement =
+        try { WireJson.json.parseToJsonElement(bytes.decodeToString(throwOnInvalidSequence = true)) } catch (_: Throwable) { badRequest(WireErrors.BAD_REQUEST) }
+
+    /** [bytes] already read by [rawBody], decoded as [body] decodes a body; anything else is `400 bad_request`. */
+    fun <T> decodeOf(ser: KSerializer<T>, bytes: ByteArray): T =
+        try {
+            WireJson.json.decodeFromString(ser, bytes.decodeToString(throwOnInvalidSequence = true))
+        } catch (_: Throwable) {
+            badRequest(WireErrors.BAD_REQUEST)
+        }
+
+    inline fun <reified T> decodeOf(bytes: ByteArray): T = decodeOf(serializer<T>(), bytes)
+
+    /** True for a body that still names `currentAuthKey`, or a body that is there but is not a JSON object. */
+    fun carriesAuthKey(raw: ByteArray): Boolean =
+        raw.isNotEmpty() && (runCatching { jsonOf(raw) }.getOrNull() as? JsonObject)?.containsKey("currentAuthKey") != false
+
+    /**
+     * `400 old_sign_in_key` when the JSON [tree] names an old sign-in key (`authKey`, `newAuthKey`, `recoveryAuthKey`)
+     * at any depth, whatever its value (null included). Nothing of the value is read, stored or logged.
+     */
+    fun refuseOldSignInKeys(tree: JsonElement) {
+        if (namesOldSignInKey(tree)) badRequest(WireErrors.OLD_SIGN_IN_KEY)
+    }
+
+    /** A † route's body, read once, and the stored verifier its proof was checked against. */
+    class Proved(val body: ByteArray, val verifier: String)
+
+    /**
+     * The body of a † route, read once, and its proof checked FIRST (spec 03 §0.1): right after the session, before
+     * the body's shape and before anything stored about the request's targets is looked up, so the shape and the
+     * existence of a target are told only to a request whose proof verified. A request with no proof at all is
+     * `403 reauth_required` (the clients then ask for the master password; nothing is counted or spent). A wrong,
+     * used or non-canonical proof, or a body that still carries `currentAuthKey`, is [reauthProof]'s
+     * `403 reauth_failed` (the nonce is spent, the refusal counted and audited). A verified proof's nonce is spent
+     * whatever the route answers after it. The route then parses exactly these bytes.
+     */
+    suspend fun proofBody(auditType: String = "reauth_fail", auditMeta: String? = "route=${route.row}"): Proved {
+        val raw = rawBody()
+        if (call.request.headers[SignInProof.HEADER] == null) forbidden(WireErrors.REAUTH_REQUIRED)
+        val verifier = reauthProof(raw, refuse = carriesAuthKey(raw), auditType = auditType, auditMeta = auditMeta)
+        return Proved(raw, verifier)
+    }
+
     /** The raw JSON tree of the body (for routes that must tell a missing key from a null). */
     suspend fun jsonBody(): JsonElement {
         val text = call.receiveText()
@@ -208,11 +261,7 @@ class Req(val call: ApplicationCall, val s: Services, val route: WireRoute) {
     }
 
     /**
-     * The † password proof (spec 03 §0.1): [currentAuthKey] verified against the login verifier exactly
-     * as `PUT /account/password` verifies it. A wrong key is `403 reauth_failed`, audited as
-     * [auditType]. Returns the verifier that matched, for the routes that compare-and-swap on it.
-     *
-     * The proof has a back-off of its own (spec 03 §8): per device ([Services.deviceCounterKey] of the session's
+     * The † proof (spec 03 §0.1, §8). The proof has a back-off of its own (spec 03 §8): per device ([Services.deviceCounterKey] of the session's
      * device), with the sign-in back-off's curve, and counted only by proofs made on that device's sessions, so the
      * wrong proofs of one device never refuse another device's right one. Every proof
      * is counted before the verify, so a wrong one stays counted and arms the lock at the sign-in's threshold; while
@@ -223,26 +272,46 @@ class Req(val call: ApplicationCall, val s: Services, val route: WireRoute) {
      * neither read nor counted here, so no number of wrong sign-ins by someone without a session refuses this proof,
      * and no number of wrong proofs refuses a sign-in. The † routes together still give a session no more guesses
      * than a sign-in gets.
+     *
+     * The † proof on a signature (spec 03 §2.1): the `X-Andvari-Proof` header over `reauth|<METHOD>|<path>`, the path
+     * built from this route's template with the request's parameters in canonical form, the session's userId as the
+     * subject and [body], the exact bytes read once. The nonce must come from row 94 for this purpose and this session's
+     * device. [refuse] marks a body that still carries `currentAuthKey`: refused in the
+     * same shape after the same one verify. A failure is `403 reauth_failed`. Returns the verifier the key came from.
      */
-    suspend fun reauth(currentAuthKey: String, auditType: String = "reauth_fail", auditMeta: String? = "route=${route.row}"): String {
+    private suspend fun reauthProof(body: ByteArray, refuse: Boolean = false, auditType: String = "reauth_fail", auditMeta: String? = "route=${route.row}"): String {
         val principal = p
-        val verifier = s.db.read { c -> c.queryOne("SELECT verifier FROM users WHERE userId=?", principal.userId) { it.getString(1) } }
+        class Row(val verifier: String, val status: String)
+        val row = s.db.read { c -> c.queryOne("SELECT verifier,status FROM users WHERE userId=?", principal.userId) { Row(it.getString(1), it.getString(2)) } }
             ?: unauthorized()
         val counter = s.deviceCounterKey(principal.deviceId)
         s.proofBackoff.reserveOrWait(counter)?.let { wait ->
-            // Traced once per device per period, never per refused proof.
             if (s.refusalTraceDue("reauth_wait", counter, RefusalTrace.BACKOFF_PERIOD_MS)) {
                 s.db.tx { c -> s.audit.on(c, "reauth_wait", principal.userId, principal.deviceId, ip, "route=${route.row}") }
             }
             rateLimited(wait)
         }
-        val ok = withContext(Dispatchers.IO) { runCatching { ServerCrypto.verify(verifier, currentAuthKey) }.getOrDefault(false) }
+        // A parameter that is not in its canonical form gives a path no proof over a template's purpose can match.
+        val params = PARAM.findAll(route.path).map { m -> m.groupValues[1] }.map { n -> n to (call.parameters[n] ?: "") }.toList()
+        // An id in the URL that is not in its canonical form (an upper-case uuid, say) is checked against the dummy key:
+        // it never yields the template's purpose, and it is refused in the same shape as any wrong proof.
+        val canonical = params.all { (n, v) -> ChallengePurpose.canonicalParam(n, v) }
+        val purpose = io.silencelen.andvari.core.crypto.AuthProof.reauthPurpose(route.method, route.pathWith(*params.toTypedArray()))
+        val pub = if (!refuse && canonical && row.status == "active") VerifierForm.signingKey(row.verifier) else null
+        val ok = SignInProof.check(
+            s.proofNonces, now, call.request.headers[SignInProof.HEADER], purpose, s.config.canonicalOrigin, principal.userId,
+            principal.userId, pub, principal.deviceId, body,
+        )
         if (!ok) {
             s.db.tx { c -> s.audit.on(c, auditType, principal.userId, principal.deviceId, ip, auditMeta) }
             forbidden(WireErrors.REAUTH_FAILED)
         }
         s.proofBackoff.success(counter)
-        return verifier
+        return row.verifier
+    }
+
+    private companion object {
+        val PARAM = Regex("\\{([A-Za-z]+)}")
     }
 
     /**
@@ -289,8 +358,11 @@ class Req(val call: ApplicationCall, val s: Services, val route: WireRoute) {
     suspend fun ok() = call.respondText(WireOk.BODY, ContentType.Text.Plain, HttpStatusCode.fromValue(route.success))
 }
 
-/** Routes a restricted session may still reach (spec 03 §2). */
-private val RESTRICTED_ALLOWED = setOf(WireRoute.TOTP_SETUP, WireRoute.TOTP_CONFIRM, WireRoute.LOGOUT)
+/**
+ * Routes a restricted session may still reach (spec 03 §2). Row 94 issues it a nonce only for two-step sign-in's
+ * setup, whose proof needs one, and refuses it every other purpose with `403 totp_enrollment_required`.
+ */
+private val RESTRICTED_ALLOWED = setOf(WireRoute.TOTP_SETUP, WireRoute.TOTP_CONFIRM, WireRoute.LOGOUT, WireRoute.ACCOUNT_CHALLENGE)
 
 /** The default bucket of an authenticated route that names none (spec 03 §0.1). */
 fun defaultBucket(r: WireRoute): Bucket = when {
@@ -393,4 +465,14 @@ internal fun enforceMinVersion(s: Services, call: ApplicationCall, policyPin: Bo
     if (compareVersions(client.version, min) < 0) {
         throw ApiException(426, WireErrors.UPGRADE_REQUIRED, "min ${client.platform} $min")
     }
+}
+
+/** The old sign-in keys no register, password-change or kit-commit body may name any more. */
+private val OLD_SIGN_IN_KEYS = setOf("authKey", "newAuthKey", "recoveryAuthKey")
+
+/** True when [e] names one of [OLD_SIGN_IN_KEYS] as a member, at any depth, whatever the member's value. */
+fun namesOldSignInKey(e: JsonElement): Boolean = when (e) {
+    is JsonObject -> e.keys.any { it in OLD_SIGN_IN_KEYS } || e.values.any { namesOldSignInKey(it) }
+    is kotlinx.serialization.json.JsonArray -> e.any { namesOldSignInKey(it) }
+    else -> false
 }

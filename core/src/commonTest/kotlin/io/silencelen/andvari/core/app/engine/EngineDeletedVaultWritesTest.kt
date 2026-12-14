@@ -15,6 +15,7 @@ import io.silencelen.andvari.core.app.VaultActionResult
 import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.session.BearerTransport
 import io.silencelen.andvari.core.crypto.Bytes
@@ -73,7 +74,13 @@ class EngineDeletedVaultWritesTest {
             logs[vaultId]?.lastOrNull()?.let { VaultLog.parse(crypto, Bytes.fromB64(it)).valueOrNull()?.entry is LogEntry.Delete } == true
 
         fun client(caller: () -> String?): WireClient = object : WireClient by instance {
-            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+            override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+            private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                 val user = caller()
                 fun ok(text: String): WireResult<T> = WireResult.Ok(decode(text), 200)
                 return when (route) {
@@ -145,7 +152,7 @@ class EngineDeletedVaultWritesTest {
                     }
                     WireRoute.VAULTS_DELETED -> ok("[]")
                     WireRoute.VAULT_META -> WireResult.NoAnswer(io.silencelen.andvari.core.client.net.NoAnswerKind.TRANSPORT)
-                    else -> instance.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    else -> instance.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }

@@ -48,10 +48,13 @@ class PersonalVaultIdentityTest {
 
     private class Enrolled(val reg: RegisterRequest, val account: Account, val keys: AccountKeys)
 
-    private fun enroll(email: String): Enrolled {
+    /** The unlock floor: an in-session proof derives only under it. */
+    private val floor = KdfParams(ops = KdfUpgrade.MIN_OPS, memBytes = KdfUpgrade.MIN_MEM_BYTES)
+
+    private fun enroll(email: String, params: KdfParams = kdf): Enrolled {
         val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
         val fp = Escrow.fingerprint(crypto, recovery.publicKey)
-        val (reg, account) = Account.enroll("inv", email, email, password, kdf, recovery.publicKey, fp, "dev", crypto)
+        val (reg, account) = Account.enroll("inv", email, email, password, params, recovery.publicKey, fp, "dev", crypto)
         return Enrolled(
             reg, account,
             AccountKeys(
@@ -63,21 +66,42 @@ class PersonalVaultIdentityTest {
     }
 
     /** A scripted server: the sync feed, plus capture of every personal-wrap PUT. */
-    private class FakeServer(val feed: SyncResponse) {
+    private class FakeServer(val feed: SyncResponse, val keys: AccountKeys? = null) {
         val personalWrapPuts = mutableListOf<String>()
+        /** The proof header each personal-wrap PUT carried (null: none). */
+        val personalWrapProofs = mutableListOf<String?>()
         var personalWrapStatus = HttpStatusCode.OK
+        /** Every request the server saw, as method and path. */
+        val requests = mutableListOf<String>()
     }
+
+    private val proofs = io.silencelen.andvari.core.client.onboard.FakeProofs(crypto, "http://fake")
 
     private fun api(server: FakeServer): AndvariApi {
         val json = this.json
+        val proofs = this.proofs
         val engine = MockEngine { req ->
             val path = req.url.encodedPath
+            server.requests.add("${req.method.value} $path")
             val ct = headersOf(HttpHeaders.ContentType, "application/json")
+            val text = when (val b = req.body) {
+                is TextContent -> b.text
+                is io.ktor.http.content.OutgoingContent.ByteArrayContent -> b.bytes().decodeToString()
+                else -> ""
+            }
             when {
                 path == "/api/v1/sync" -> respond(json.encodeToString(SyncResponse.serializer(), server.feed), HttpStatusCode.OK, ct)
                 path.startsWith("/api/v1/vaults/") && path.endsWith("/members") && req.method == HttpMethod.Get -> respond("[]", HttpStatusCode.OK, ct)
+                path == "/api/v1/account/keys" && server.keys != null ->
+                    respond(json.encodeToString(AccountKeys.serializer(), server.keys), HttpStatusCode.OK, ct)
+                path == "/api/v1/account/challenge" && req.method == HttpMethod.Post -> {
+                    val c = json.decodeFromString(io.silencelen.andvari.core.model.wire.ChallengeRequest.serializer(), text)
+                    val answer = io.silencelen.andvari.core.model.wire.ChallengeResponse(proofs.issue(c.purpose), 0)
+                    respond(json.encodeToString(io.silencelen.andvari.core.model.wire.ChallengeResponse.serializer(), answer), HttpStatusCode.OK, ct)
+                }
                 path == "/api/v1/account/personal-wrap" && req.method == HttpMethod.Put -> {
-                    server.personalWrapPuts.add((req.body as TextContent).text)
+                    server.personalWrapProofs.add(req.headers[io.silencelen.andvari.core.crypto.AuthProof.HEADER])
+                    server.personalWrapPuts.add(text)
                     if (server.personalWrapStatus == HttpStatusCode.OK) respond("ok", HttpStatusCode.OK)
                     else respond("""{"error":"personal_wrap_exists","message":"conflict"}""", server.personalWrapStatus, ct)
                 }
@@ -221,7 +245,7 @@ class PersonalVaultIdentityTest {
      *  wrap, and a re-designation carries the fresh password proof. */
     @Test
     fun ambiguityAsksAndReDesignationIsAllowedWithReauth() = runBlocking<Unit> {
-        val victim = enroll("ask@example.com")
+        val victim = enroll("ask@example.com", floor)
         val housemate = enroll("ask-mate@example.com")
         val owned = victim.account.buildCreateSharedVault("Personal")
         val sealedVault = housemate.account.buildCreateSharedVault("Personal")
@@ -240,6 +264,7 @@ class PersonalVaultIdentityTest {
                 ),
                 emptyList(), emptyList(),
             ),
+            keys = victim.keys,
         )
         val account = Account.unlock(victim.reg.userId, password, victim.keys, crypto)
         // A member from before: this device persisted that the housemate's vault came to it as a member.
@@ -256,11 +281,28 @@ class PersonalVaultIdentityTest {
         assertEquals(victim.reg.personalVault.vaultId, account.personalVaultId)
         assertNull(engine.personalVaultChoices)
 
-        // Q9: a wrong pick is not permanent. The re-designation sends the fresh reauth proof.
+        // The re-designation road is closed: it refuses before any key is derived, sends nothing and changes nothing.
         assertEquals(setOf(victim.reg.personalVault.vaultId, owned.vaultId), engine.redesignationChoices().map { it.vaultId }.toSet())
-        engine.confirmPersonalVault(engine.proposePersonalVault(owned.vaultId), "fresh-auth-key")
-        assertEquals(owned.vaultId, account.personalVaultId)
-        assertEquals("fresh-auth-key", json.decodeFromString(PersonalWrapPut.serializer(), server.personalWrapPuts.last()).currentAuthKey)
+        val proposal = engine.proposePersonalVault(owned.vaultId)
+        val putsBefore = server.personalWrapPuts.toList()
+        val seenBefore = server.requests.size
+        assertFailsWith<UnsupportedOperationException> { engine.redesignatePersonalVault(proposal, password) }
+        assertEquals(seenBefore, server.requests.size, "the closed road sends no request at all")
+        assertEquals(putsBefore, server.personalWrapPuts, "no replacement wrap is sent")
+        assertEquals(victim.reg.personalVault.vaultId, account.personalVaultId, "the designation in force is unchanged")
+        assertNull(engine.personalVaultChoices)
+    }
+
+    /** The proved personal-wrap call refuses before it signs or sends anything, and leaves the caller's key alone. */
+    @Test
+    fun theProvedPersonalWrapCallIsClosed() = runBlocking<Unit> {
+        val server = FakeServer(SyncResponse(1, true, emptyList(), emptyList(), emptyList(), emptyList()))
+        val signSecret = ByteArray(32) { (it + 1).toByte() }
+        val put = PersonalWrapPut("vault-a1", "wrapped-a1")
+        assertFailsWith<UnsupportedOperationException> { api(server).putPersonalWrapProved(put, signSecret, "user-a1") }
+        assertTrue(server.requests.isEmpty(), "no challenge and no PUT: ${server.requests}")
+        assertTrue(server.personalWrapPuts.isEmpty())
+        assertEquals(ByteArray(32) { (it + 1).toByte() }.toList(), signSecret.toList(), "the caller still owns the key it passed")
     }
 
     private class MemberVaultBed(val engine: SyncEngine, val personalId: String, val memberVaultId: String)

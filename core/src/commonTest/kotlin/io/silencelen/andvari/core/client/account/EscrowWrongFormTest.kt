@@ -85,12 +85,8 @@ class EscrowWrongFormTest {
         val reauth = Reauth(object : ReauthSession {
             override val origin = server.origin
             override val emailNorm = "alice@example.com"
-            override suspend fun deriveCurrentAuthKey(password: CharArray): String? {
-                val p = (server.call(WireRoute.PRELOGIN, bodyJson = WireJson.json.encodeToString(PreloginRequest.serializer(), PreloginRequest(emailNorm)),
-                    decode = { WireJson.json.decodeFromString(PreloginResponse.serializer(), it) }) as WireResult.Ok).value
-                val k = PasswordKeys.derive(crypto, password.copyOf(), Bytes.fromB64(p.kdfSalt), p.kdfParams, served = true) ?: return null
-                return k.authKeyB64.also { k.wipe() }
-            }
+            override suspend fun proveCurrentAuthKey(password: CharArray) =
+                TestReauthKeys.served(server, crypto, emailNorm, { server.account(emailNorm).userId }, password)
         }) { listOf(GatePin(server.origin, PinRoot.TRUST_GATE)) }
         val kit = WireAccountSettings(server.origin, s.emailNorm, server.card0Hash, s.account, server, crypto, reauth, io.silencelen.andvari.core.crypto.KdfParams.DEFAULT)
         val settings = WireRecoverySettings(server.origin, s.account, server, crypto, state, trust, reauth, kit, { server.now })

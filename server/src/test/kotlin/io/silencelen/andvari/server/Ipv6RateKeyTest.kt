@@ -29,7 +29,7 @@ class Ipv6RateKeyTest {
         assertEquals(200, prelogin("2001:db8:7:8::1"), "the next /64 is another bucket")
         // Audit rows keep the full address.
         val me = Flow.member(c, s, "me@example.com")
-        c.call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody(secret = b32(), authKey = b32()), ip = "2001:db8:9:9::abcd")
+        c.signIn(me.loginBody(secret = b32(), authKey = b32()), ip = "2001:db8:9:9::abcd")
         assertEquals("2001:db8:9:9::abcd", s.db.read { db -> db.queryOne("SELECT ip FROM audit WHERE type='login_fail'") { it.getString(1) } })
     }
 }

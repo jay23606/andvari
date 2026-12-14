@@ -12,6 +12,7 @@ import { Account } from "./account";
 import { memoryClientState } from "./accountstatesync";
 import { FakeSharedLogs, vaultMadeBy } from "./fakesharedlogs.testkit";
 import { type ItemWire, NoPersonalVaultError, VaultStore } from "./store";
+import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * Security review 2026-10, branch A11 (web runner of `personalwrap.json`; core `PersonalDecisionVectorTest` twin).
@@ -70,10 +71,10 @@ async function world() {
   const email = `a11-${Math.random().toString(16).slice(2)}@example.com`;
   const recovery = boxKeypairFromSeed(randomBytes(32));
   const password = `pw ${email}`;
-  const { request, account } = await Account.enroll({ inviteToken: "t", email, displayName: email, password, kdfParams: KDF, recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey) });
+  const { request, account } = await signedEnroll({ inviteToken: "t", email, displayName: email, password, kdfParams: KDF, recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey) });
   const keys: AccountKeys = {
     kdfSalt: request.kdfSalt, kdfParams: request.kdfParams, wrappedUvk: request.wrappedUvk, encryptedIdentitySeed: request.encryptedIdentitySeed,
-    identityPub: request.identityPub, escrowFingerprint: request.escrow!.fingerprint, personalWrap: request.personalWrap,
+    identityPub: request.identityPub, escrowFingerprint: escrowOf(request).fingerprint, personalWrap: request.personalWrap,
   };
   const shared = vaultMadeBy(account, "Household");
   const A = request.personalVault.vaultId;

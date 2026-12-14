@@ -19,6 +19,7 @@ import io.silencelen.andvari.core.client.items.KeyCopy
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.onboard.KeyEscapeException
 import io.silencelen.andvari.core.client.session.BearerTransport
@@ -72,7 +73,13 @@ class KeyTextIsDataContentTest {
 
         fun client(caller: () -> String?): WireClient = object : WireClient {
             override val origin: String = instance.origin
-            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+            override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+            private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                 val user = caller()
                 fun ok(text: String): WireResult<T> = WireResult.Ok(decode(text), 200)
                 return when (route) {
@@ -120,7 +127,7 @@ class KeyTextIsDataContentTest {
                         ok("{\"rev\":${rev++}}")
                     }
                     WireRoute.PUSH -> WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
-                    else -> instance.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    else -> instance.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }

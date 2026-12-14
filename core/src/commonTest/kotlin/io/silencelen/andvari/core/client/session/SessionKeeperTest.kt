@@ -658,8 +658,8 @@ class SessionKeeperTest {
         val e = env()
         register(e)
         val reauth = assertNotNull(e.keeper.reauth())
-        val key = assertIs<ReauthKey.Key>(reauth.currentAuthKey(strong.toCharArray()))
-        assertEquals(e.server.account("alice@example.com").authKey, key.currentAuthKey)
+        assertIs<ReauthKey.Key>(reauth.currentAuthKey(strong.toCharArray()))
+        assertEquals(e.server.account("alice@example.com").authPub, reauth.proven(strong.toCharArray()) { io.silencelen.andvari.core.client.account.TestReauthKeys.publicHalf(assertIs<ReauthKey.Key>(it)) })
         // A forked pin refuses before anything is derived or sent.
         val store = PinStore(e.state)
         store.markForked(store.get(e.server.origin)!!)

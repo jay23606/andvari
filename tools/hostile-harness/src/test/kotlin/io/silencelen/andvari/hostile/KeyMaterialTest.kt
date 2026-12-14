@@ -25,7 +25,6 @@ import io.silencelen.andvari.hostile.proxy.obj
 import io.silencelen.andvari.hostile.proxy.set
 import io.silencelen.andvari.hostile.proxy.str
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlin.test.Test
@@ -60,9 +59,12 @@ class KeyMaterialTest {
     private suspend fun World.changePassword(h: Host) =
         assertIs<Reauthed.Done<Unit>>(h.settings(h.session(origin)!!).change(password, newPassword), "the password change of ${tag(h)}")
 
-    /** The request as the device sent it, without a two-step code (the account has none), to the real server. */
-    private fun honestly(x: Ctx): Resp =
-        if (x.req.json == null) x.forward() else x.forward(x.req.withJson { it.set("totp", null as JsonElement?) })
+    /**
+     * The request exactly as the device signed it, to the real server. A two-step code the device adds after the
+     * code step stays in: the signed bytes must not change, and the server checks a code only on an account with
+     * two-step on (this one has none).
+     */
+    private fun honestly(x: Ctx): Resp = x.forward()
 
     private fun swapped(edit: (JsonObject) -> JsonObject) = Handler { x -> honestly(x).let { if (it.ok) it.withJson(edit) else it } }
 

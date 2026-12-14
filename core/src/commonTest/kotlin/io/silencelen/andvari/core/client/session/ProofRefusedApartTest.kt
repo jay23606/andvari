@@ -10,6 +10,7 @@ import io.silencelen.andvari.core.client.deletion.DeletionOutcome
 import io.silencelen.andvari.core.client.deletion.WireAccountDeletion
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.onboard.KnownDevices
 import io.silencelen.andvari.core.client.onboard.RecoveryChoiceKind
@@ -47,16 +48,27 @@ class ProofRefusedApartTest {
 
     /** The routes the fake instance does not serve, answered as the server would for the proof each carries. */
     private class Proofs(private val inner: WireClient, private val server: FakeInstance) : WireClient by inner {
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             val answer = when (route) {
                 WireRoute.ACCOUNT_DELETE_PREVIEW -> """{"blockers":[],"deletedVaults":[],"leftVaults":[],"memberships":[],"totpRequired":false}"""
                 WireRoute.TOTP_SETUP, WireRoute.ACCOUNT_DELETE -> {
                     server.calls += route
-                    val key = Json.parseToJsonElement(bodyJson!!).jsonObject["currentAuthKey"]?.jsonPrimitive?.content
-                    if (key != server.accounts.values.single().authKey) return WireResult.Refused(403, WireError("reauth_failed", "m"))
+                    // The signed proof only, as the server takes it: a body that still names the old key is refused too.
+                    val named = Json.parseToJsonElement(bodyJson!!).jsonObject["currentAuthKey"] != null
+                    val a = server.accounts.values.single()
+                    val purpose = io.silencelen.andvari.core.crypto.AuthProof.reauthPurpose(route.method, route.path)
+                    if (named || server.proofs.signer(proof, purpose, bodyJson, listOf(a.userId to a.authPub)) == null) {
+                        return WireResult.Refused(403, WireError("reauth_failed", "m"))
+                    }
                     if (route == WireRoute.TOTP_SETUP) """{"secretBase32":"JBSWY3DPEHPK3PXP","otpauthUri":"otpauth://totp/x"}""" else """{"deletedAt":1}"""
                 }
-                else -> return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                else -> return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             }
             return WireResult.Ok(decode(answer), 200)
         }

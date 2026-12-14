@@ -41,6 +41,7 @@ import io.silencelen.andvari.core.app.ExportCopy
 import io.silencelen.andvari.core.app.ExportFile
 import io.silencelen.andvari.core.app.ExportKind
 import io.silencelen.andvari.core.app.ExportView
+import io.silencelen.andvari.core.app.ExportVaultView
 import io.silencelen.andvari.core.app.ImportBucketView
 import io.silencelen.andvari.core.app.content.ContentState
 import io.silencelen.andvari.core.app.content.VaultContent
@@ -240,7 +241,7 @@ internal fun ImportView(c: VaultContent, state: ContentState, v: CsvImportView) 
     v.vaultChoices.forEach { choice ->
         Row(Modifier.fillMaxWidth().selectable(selected = v.vaultId == choice.vaultId, enabled = !v.busy, role = Role.RadioButton) { scope.launchOvertakable { c.setImportVault(choice.vaultId) } }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             RadioButton(selected = v.vaultId == choice.vaultId, onClick = null, enabled = !v.busy, modifier = Modifier.minimumInteractiveComponentSize())
-            Text(choice.name)
+            ChoiceLines(vaultChoiceLines(choice), Modifier.weight(1f))
         }
     }
     if (v.vaultChoices.isEmpty()) Text(v.vaultName, style = MaterialTheme.typography.bodyMedium)
@@ -253,19 +254,30 @@ internal fun ImportView(c: VaultContent, state: ContentState, v: CsvImportView) 
     v.progress?.let { Say(Placeholder.IMPORT_PROGRESS, it.done.toString(), it.total.toString()) }
     v.error?.let { Say(UiText.Plain(it), color = if (importStopIsFailure(v)) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified) }
     v.done?.let { Say(UiText.Plain(it)) }
+    importClosingLine(v)?.let { Say(UiText.Plain(it)) }
 }
+
+/**
+ * The import screen's last line on the done step: when a row of the file that may hold something was not imported
+ * ([CsvImportView.skipped] lists it above and [CsvImportView.advisesDelete] is false), the line that says to check those
+ * rows before deleting the file; null otherwise.
+ */
+internal fun importClosingLine(v: CsvImportView): String? =
+    if (v.done != null && !v.advisesDelete && v.skipped.isNotEmpty()) CsvImportView.NOT_IMPORTED_CLOSING else null
 
 /**
  * The export screen, while the content holds it open ([ContentState.exporting]). The checks that need no file run
  * before the picker opens ([exportChoosePlace]); the file is made only after the person picked where it goes, and
  * written only into an empty document ([exportToPicked]): a document the person picked that already holds something
- * is left as it is.
+ * is left as it is. A CSV holds every password in plain text: the dialog warns first and asks for its own tick, which
+ * every opening starts without and a saved file turns off again ([csvPlainTickAfter]).
  */
 @Composable
 internal fun ExportPanel(c: VaultContent, v: ExportView, copyStopped: Boolean = LocalRestoredStop.current) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var ack by remember(c, v.kind) { mutableStateOf(false) }
+    var plainAck by remember(c, v.kind) { mutableStateOf(false) }
     var passphrase by remember(c, v.kind) { mutableStateOf("") }
     var confirm by remember(c, v.kind) { mutableStateOf("") }
     var writing by remember(c, v.kind) { mutableStateOf(false) }
@@ -292,7 +304,9 @@ internal fun ExportPanel(c: VaultContent, v: ExportView, copyStopped: Boolean = 
                     confirm = ""
                     p to k
                 }
-                ended = exportToPicked(c, v.kind, ack, typed.first, typed.second, ResolverPickedDocument(context, uri))
+                ended = exportToPicked(c, v.kind, ack, plainAck, typed.first, typed.second, ResolverPickedDocument(context, uri)).also {
+                    plainAck = csvPlainTickAfter(plainAck, it)
+                }
             } finally {
                 writing = false
             }
@@ -305,11 +319,11 @@ internal fun ExportPanel(c: VaultContent, v: ExportView, copyStopped: Boolean = 
     AlertDialog(
         onDismissRequest = { if (idle) c.closeExport() },
         title = { Say(UiText.ph(if (v.kind == ExportKind.CSV) Placeholder.EXPORT_CSV else Placeholder.EXPORT_BACKUP)) },
-        text = { Column(Modifier.verticalScroll(rememberScrollState())) { ExportBody(c, v, copyStopped, ack, { ack = it }, passphrase, { passphrase = it }, confirm, { confirm = it }, writing, stop) } },
+        text = { Column(Modifier.verticalScroll(rememberScrollState())) { ExportBody(c, v, copyStopped, ack, { ack = it }, plainAck, { plainAck = it }, passphrase, { passphrase = it }, confirm, { confirm = it }, writing, stop) } },
         confirmButton = {
-            TextButton(enabled = idle, onClick = {
+            TextButton(enabled = idle && exportPressAllowed(v, ack, plainAck), onClick = {
                 ended = null
-                refusedBeforePick = exportChoosePlace(v, ack, passphrase, confirm) { name ->
+                refusedBeforePick = exportChoosePlace(v, ack, plainAck, passphrase, confirm) { name ->
                     ExternalExcursion.begin()
                     saver.launch(name)
                 }
@@ -320,16 +334,21 @@ internal fun ExportPanel(c: VaultContent, v: ExportView, copyStopped: Boolean = 
 }
 
 /**
- * The export dialog's main action. The checks that need no file run first (the formula cells shown are ticked; the
- * backup passphrase is set, typed the same twice and strong enough), so the picker never opens for an export the
- * content would refuse. Their refusal is the content's own line, returned for the dialog to show; nothing launches.
- * Once they pass, the picker opens through [launch] with the file's dated name, and null is returned. While the export
- * is busy nothing launches.
+ * The export dialog's main action. The checks that need no file run first (for a CSV, the plain-text warning's tick
+ * [plainAck] is given and the formula cells shown are ticked; the backup passphrase is set, typed the same twice and
+ * strong enough), so the picker, which makes the new document, never opens for an export the content would refuse.
+ * Their refusal is the content's own line, returned for the dialog to show; nothing launches. Once they pass, the
+ * picker opens through [launch] with the file's dated name, and null is returned. While the export is busy nothing
+ * launches. The backup asks for no plain-text tick.
  */
-internal fun exportChoosePlace(v: ExportView, ack: Boolean, passphrase: String, confirm: String, launch: (String) -> Unit): String? {
+internal fun exportChoosePlace(v: ExportView, ack: Boolean, plainAck: Boolean, passphrase: String, confirm: String, launch: (String) -> Unit): String? {
     if (v.busy) return null
     val refusal = when {
-        v.kind == ExportKind.CSV -> if (v.formulaCells.isNotEmpty() && !ack) ExportCopy.FORMULA_ACK_NEEDED else null
+        v.kind == ExportKind.CSV -> when {
+            !plainAck -> ExportCopy.CSV_PLAIN_TICK_NEEDED
+            v.formulaCells.isNotEmpty() && !ack -> ExportCopy.FORMULA_ACK_NEEDED
+            else -> null
+        }
         passphrase.isEmpty() -> ExportCopy.PASSPHRASE_REQUIRED
         passphrase != confirm -> ExportCopy.PASSPHRASES_DIFFER
         Strength.estimateStrength(passphrase) < Strength.BACKUP_FLOOR -> ExportCopy.PASSPHRASE_WEAK
@@ -338,6 +357,17 @@ internal fun exportChoosePlace(v: ExportView, ack: Boolean, passphrase: String, 
     if (refusal == null) launch(exportSuggestedName(v.kind, LocalDate.now()))
     return refusal
 }
+
+/**
+ * The main action can be pressed only once every tick the dialog shows is ticked: for a CSV, the plain-text warning's
+ * tick [plainAck], and the formula tick [ack] where formula cells are shown. The backup shows neither. [exportChoosePlace]
+ * and the content still refuse behind it.
+ */
+internal fun exportPressAllowed(v: ExportView, ack: Boolean, plainAck: Boolean): Boolean =
+    v.kind != ExportKind.CSV || (plainAck && (v.formulaCells.isEmpty() || ack))
+
+/** The plain-text tick once an export that started with it at [before] ended as [end]: a saved file asks again. */
+internal fun csvPlainTickAfter(before: Boolean, end: ExportEnd): Boolean = before && end != ExportEnd.SAVED
 
 /** The name the picker suggests: the file's own dated name, so an earlier export is not the place offered by default. */
 internal fun exportSuggestedName(kind: ExportKind, day: LocalDate): String =
@@ -389,17 +419,17 @@ internal fun exportEndLine(end: ExportEnd, kind: ExportKind): Placeholder? = whe
  * written only into an empty document, once, read back and compared, and its bytes zeroed, off the main thread and
  * finished even if the screen goes meanwhile. A document that already holds something is never opened for writing and
  * never removed. Only a document that holds nothing may be removed: the picker's new one, when the content made no
- * file, or after a write that did not finish (emptied first). [p] and [k], the backup passphrase typed twice, are zeroed
+ * file, or after a write that did not finish (emptied first). A CSV is made only with the plain-text tick [plainAck]
+ * as the dialog holds it, besides the formula tick [ack]. [p] and [k], the backup passphrase typed twice, are zeroed
  * on every path.
  */
-internal suspend fun exportToPicked(c: VaultContent, kind: ExportKind, ack: Boolean, p: CharArray, k: CharArray, doc: PickedDocument): ExportEnd {
+internal suspend fun exportToPicked(c: VaultContent, kind: ExportKind, ack: Boolean, plainAck: Boolean, p: CharArray, k: CharArray, doc: PickedDocument): ExportEnd {
     // The content is made on the content's own thread, as every content call is; a backup's heavy work (key derivation,
     // encryption, its own check) already runs on the content's Default dispatcher.
     val file = if (kind == ExportKind.CSV) {
         p.fill(0.toChar())
         k.fill(0.toChar())
-        // The dialog's own plain-text tick replaces this constant when the Android screen gets its warning.
-        c.csvFile(ack, plaintextAcknowledged = true)
+        c.csvFile(ack, plainAck)
     } else {
         c.backupFileChars(p, k)
     }
@@ -456,6 +486,13 @@ private fun emptyAndRemove(doc: PickedDocument): ExportEnd {
     }
 }
 
+/**
+ * What an export's vault line draws, in order: the vault's name and its count, then, on the line under it, who owns the
+ * vault, as every vault choice draws it ([vaultOwnerLine]), so a vault another person named like one of the person's own
+ * still reads as theirs before its items go into a file.
+ */
+internal fun exportVaultLines(v: ExportVaultView): List<String> = listOfNotNull(v.name + " (" + v.itemCount + ")", vaultOwnerLine(v.owner))
+
 /** What the export dialog shows: the vaults and their counts, the warnings, and the CSV's or the backup's own fields. */
 @Composable
 private fun ExportBody(
@@ -465,6 +502,9 @@ private fun ExportBody(
     copyStopped: Boolean,
     ack: Boolean,
     onAck: (Boolean) -> Unit,
+    /** The plain-text warning's tick, the dialog's own; a CSV only. */
+    plainAck: Boolean,
+    onPlainAck: (Boolean) -> Unit,
     passphrase: String,
     onPassphrase: (String) -> Unit,
     confirm: String,
@@ -474,12 +514,13 @@ private fun ExportBody(
     stop: UiText? = null,
 ) {
     v.offlineNote?.let { Say(UiText.Plain(it)) }
-    // Each tick below is its whole row, the box drawn inside it, so its words are read with it as one stop.
+    // Each tick below is its whole row, the box drawn inside it, so its words (the vault's name and its owner's line) are
+    // read with it as one stop.
     v.vaults.forEach { vault ->
         val enabled = !vault.personal && !v.busy
-        Row(Modifier.fillMaxWidth().toggleable(value = vault.included, enabled = enabled, role = Role.Checkbox, onValueChange = { c.setExportVault(vault.vaultId, it) }), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().toggleable(value = vault.included, enabled = enabled, role = Role.Checkbox, onValueChange = { c.setExportVault(vault.vaultId, it) }).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = vault.included, onCheckedChange = null, enabled = enabled, modifier = Modifier.minimumInteractiveComponentSize())
-            Text(vault.name + " (" + vault.itemCount + ")")
+            ChoiceLines(exportVaultLines(vault), Modifier.weight(1f))
         }
     }
     Say(exportCountWords(v.count))
@@ -489,6 +530,15 @@ private fun ExportBody(
         Row(Modifier.fillMaxWidth().toggleable(value = ack, role = Role.Checkbox, onValueChange = onAck), verticalAlignment = Alignment.CenterVertically) {
             Checkbox(checked = ack, onCheckedChange = null, modifier = Modifier.minimumInteractiveComponentSize())
             Text(ExportCopy.FORMULA_ACK)
+        }
+    }
+    if (v.kind == ExportKind.CSV) {
+        // Every password goes in plain text: the warning, then its own tick, above the main action. The warning is its
+        // own paragraph, 8 dp under what comes before it, in plain ink.
+        Say(UiText.Plain(ExportCopy.CSV_PLAIN_WARNING), Modifier.padding(top = 8.dp), color = MaterialTheme.colorScheme.onSurface)
+        Row(Modifier.fillMaxWidth().toggleable(value = plainAck, role = Role.Checkbox, onValueChange = onPlainAck), verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = plainAck, onCheckedChange = null, modifier = Modifier.minimumInteractiveComponentSize())
+            Text(ExportCopy.CSV_PLAIN_TICK)
         }
     }
     if (v.kind == ExportKind.BACKUP) {

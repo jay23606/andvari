@@ -19,6 +19,7 @@ import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.session.BearerTransport
 import io.silencelen.andvari.core.crypto.Bytes
@@ -146,7 +147,13 @@ class EngineSharedVaultsTest {
                 return files[pathParams.getValue("attachmentId")]?.let { WireResult.Ok(it.copyOf(), 200) } ?: WireResult.Refused(404, WireError("not_found", "m"))
             }
 
-            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+            override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+            private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                 val user = caller()
                 calls += route
                 fun ok(text: String): WireResult<T> = WireResult.Ok(decode(text), 200)
@@ -166,9 +173,9 @@ class EngineSharedVaultsTest {
                 }
                 return when (route) {
                     WireRoute.CLIENT_POLICY -> {
-                        val served = instance.call(route, pathParams, query, bodyJson, authenticated) { it }
+                        val served = instance.passOn(route, pathParams, query, bodyJson, proof, authenticated) { it }
                         val max = filesUpTo
-                        if (max == null || served !is WireResult.Ok) return instance.call(route, pathParams, query, bodyJson, authenticated, decode)
+                        if (max == null || served !is WireResult.Ok) return instance.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                         val p = WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.ClientPolicy.serializer(), served.value)
                         ok(WireJson.json.encodeToString(io.silencelen.andvari.core.model.wire.ClientPolicy.serializer(), p.copy(attachmentMaxBytes = max, itemAttachmentsMaxBytes = 4 * max)))
                     }
@@ -261,7 +268,7 @@ class EngineSharedVaultsTest {
                         ok(WireJson.json.encodeToString(io.silencelen.andvari.core.model.wire.DeletedItemsResponse.serializer(),
                             io.silencelen.andvari.core.model.wire.DeletedItemsResponse(rows)))
                     }
-                    else -> instance.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    else -> instance.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }
@@ -892,13 +899,19 @@ class EngineSharedVaultsTest {
         var refuseAddTo: String? = null
         val (server, a) = app { inner ->
             object : WireClient by inner {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                     val id = pathParams["vaultId"]
                     if (route == WireRoute.LOG_APPEND && refuseAddTo != null && id != refuseAddTo && id != null && id in serverLogs()) {
                         refuseAddTo = null
                         return WireResult.Refused(409, WireError("member_limit", "m"))
                     }
-                    return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }
@@ -944,13 +957,19 @@ class EngineSharedVaultsTest {
         var refuseSecond = true
         val (server, a) = app { inner ->
             object : WireClient by inner {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                     val id = pathParams["vaultId"]
                     if (route == WireRoute.LOG_APPEND && refuseSecond && firstOld != null && id != null && id != firstOld && id in serverLogs() && ++appendsToNew == 2) {
                         refuseSecond = false
                         return WireResult.Refused(409, WireError("member_limit", "m"))
                     }
-                    return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }
@@ -1010,13 +1029,19 @@ class EngineSharedVaultsTest {
         var refuseSecond = true
         return { inner ->
             object : WireClient by inner {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                     val id = pathParams["vaultId"]
                     if (route == WireRoute.LOG_APPEND && refuseSecond && firstOld != null && id != null && id != firstOld && id in serverLogs() && ++appendsToNew == 2) {
                         refuseSecond = false
                         return WireResult.Refused(409, WireError("member_limit", "m"))
                     }
-                    return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }
@@ -1270,9 +1295,15 @@ class EngineSharedVaultsTest {
         val (server, a) = app { inner ->
             val front = refusing(inner)
             object : WireClient by front {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                     if (route == WireRoute.ITEMS_DELETED && trashFails) return WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
-                    return front.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return front.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }
@@ -1384,13 +1415,19 @@ class EngineSharedVaultsTest {
         var refuseAdd = false
         val (server, a) = app { inner ->
             object : WireClient by inner {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                     val id = pathParams["vaultId"]
                     if (route == WireRoute.LOG_APPEND && refuseAdd && id != null && id != firstOld && id in serverLogs() && serverLogs().size > 1) {
                         refuseAdd = false
                         return WireResult.Refused(409, WireError("member_limit", "m"))
                     }
-                    return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
                 override suspend fun <T> callBytes(route: WireRoute, pathParams: Map<String, String>, query: String?, body: ByteArray, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
                     inner.callBytes(route, pathParams, query, body, authenticated, decode)
@@ -1456,12 +1493,18 @@ class EngineSharedVaultsTest {
         val bob = appOn(server).second
         val alice = appOn(server, front = { inner ->
             object : WireClient by inner {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                     if (route == WireRoute.ACCOUNT_STATE_PUT) faults.stateWritesSeen++
                     if (faults.reads && route == WireRoute.LOG_FETCH) return WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
                     if (faults.stateWrites && route == WireRoute.ACCOUNT_STATE_PUT) return WireResult.NoAnswer(NoAnswerKind.SERVER_ERROR)
                     if (faults.appends && route == WireRoute.LOG_APPEND) return WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
-                    return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }).second
@@ -1585,12 +1628,18 @@ class EngineSharedVaultsTest {
         var loseLeaves = false
         val (_, alice) = appOn(server, front = { inner ->
             object : WireClient by inner {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                     if (route == WireRoute.LOG_APPEND && loseLeaves) {
                         val frame = WireJson.json.decodeFromString(LogAppendRequest.serializer(), bodyJson!!).entry
                         if (VaultLog.parse(crypto, Bytes.fromB64(frame)).valueOrNull()?.entry is LogEntry.Leave) return WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
                     }
-                    return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         })
@@ -1624,12 +1673,18 @@ class EngineSharedVaultsTest {
         var refuseLeaves = false
         val (_, alice) = appOn(server, front = { inner ->
             object : WireClient by inner {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                     if (route == WireRoute.LOG_APPEND && refuseLeaves) {
                         val frame = WireJson.json.decodeFromString(LogAppendRequest.serializer(), bodyJson!!).entry
                         if (VaultLog.parse(crypto, Bytes.fromB64(frame)).valueOrNull()?.entry is LogEntry.Leave) return WireResult.Refused(403, WireError("forbidden", "m"))
                     }
-                    return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         })
@@ -1680,9 +1735,15 @@ class EngineSharedVaultsTest {
         var refuseAnswers = false
         val (_, alice) = appOn(server, front = { inner ->
             object : WireClient by inner {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                     if (route == WireRoute.ACCOUNT_STATE_PUT && refuseAnswers) return WireResult.Refused(403, WireError("forbidden", "m"))
-                    return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         })
@@ -1865,7 +1926,13 @@ class EngineSharedVaultsTest {
         val crypto = createCryptoProvider()
 
         fun wrap(inner: WireClient): WireClient = object : WireClient by inner {
-            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+            override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+            private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                 val id = pathParams["vaultId"]
                 if (route == WireRoute.LOG_APPEND && id != null && lossy(id)) {
                     val req = WireJson.json.decodeFromString(LogAppendRequest.serializer(), bodyJson!!)
@@ -1886,13 +1953,13 @@ class EngineSharedVaultsTest {
                             }
                             DeleteAnswer.STORED_UNANSWERED_ONCE -> {
                                 mode = DeleteAnswer.PASS
-                                inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                                inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                                 return WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
                             }
                         }
                     }
                 }
-                return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             }
         }
     }
@@ -2163,8 +2230,14 @@ class EngineSharedVaultsTest {
         var oldOf: String? = null
         val (server, a) = app { inner ->
             object : WireClient by inner {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
-                    val r = inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                    val r = inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                     val id = pathParams["vaultId"]
                     if (route == WireRoute.LOG_APPEND && id != null && oldOf != null && id != oldOf) {
                         val frame = WireJson.json.decodeFromString(LogAppendRequest.serializer(), bodyJson!!).entry
@@ -2200,8 +2273,14 @@ class EngineSharedVaultsTest {
         var oldOf: String? = null
         val (server, a) = app { inner ->
             object : WireClient by inner {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
-                    val r = inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                    val r = inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                     val id = pathParams["vaultId"]
                     if (route == WireRoute.LOG_APPEND && id != null && oldOf != null && id != oldOf) {
                         val e = VaultLog.parse(crypto, Bytes.fromB64(WireJson.json.decodeFromString(LogAppendRequest.serializer(), bodyJson!!).entry)).valueOrNull()?.entry
@@ -2242,13 +2321,19 @@ class EngineSharedVaultsTest {
         val posted = ArrayList<LogEntry?>()
         val (server, a) = app { inner ->
             object : WireClient by inner {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                     if (route == WireRoute.LOG_APPEND) {
                         val e = VaultLog.parse(crypto, Bytes.fromB64(WireJson.json.decodeFromString(LogAppendRequest.serializer(), bodyJson!!).entry)).valueOrNull()?.entry
                         posted += e
                         if (loseRoles && pathParams["vaultId"] == oldOf && e is LogEntry.Role) return WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
                     }
-                    return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }
@@ -2351,8 +2436,14 @@ class EngineSharedVaultsTest {
         val (server, a) = appOn(vaults, front = { inner ->
             object : WireClient by inner {
                 override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
-                    if (route.name.startsWith("LINK")) links.client(mine).call(route, pathParams, query, bodyJson, authenticated, decode)
-                    else inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    if (route.name.startsWith("LINK")) links.client(mine).passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
+                    else inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             }
         })
         open(a, "bob@example.com")
@@ -2466,13 +2557,19 @@ class EngineSharedVaultsTest {
         var loseAdds = false
         val (server, a) = appOn(vaults, front = { inner ->
             object : WireClient by inner {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
-                    if (route.name.startsWith("LINK")) return links.client(mine).call(route, pathParams, query, bodyJson, authenticated, decode)
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                    if (route.name.startsWith("LINK")) return links.client(mine).passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                     if (route == WireRoute.LOG_APPEND && loseAdds) {
                         val frame = WireJson.json.decodeFromString(LogAppendRequest.serializer(), bodyJson!!).entry
                         if (VaultLog.parse(crypto, Bytes.fromB64(frame)).valueOrNull()?.entry is LogEntry.Add) return WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
                     }
-                    return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         })
@@ -2557,13 +2654,19 @@ class EngineSharedVaultsTest {
         val (server, a) = app { inner ->
             val lossy = front.wrap(inner)
             object : WireClient by lossy {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                     val id = pathParams["vaultId"]
                     if (route == WireRoute.LOG_APPEND && refuseSecond && firstOld != null && id != null && id != firstOld && id in serverLogs() && ++appendsToNew == 2) {
                         refuseSecond = false
                         return WireResult.Refused(409, WireError("member_limit", "m"))
                     }
-                    return lossy.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return lossy.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }
@@ -2679,14 +2782,20 @@ class EngineSharedVaultsTest {
         val (server, a) = app { inner ->
             val base = refusingSecondAddToNew()(inner)
             object : WireClient by base {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                     val id = pathParams["vaultId"]
                     if (route == WireRoute.LOG_APPEND && id != null && id == half) appendsToHalf++
                     if (route == WireRoute.LOG_APPEND && refuseFreshAdd && id != null && id != firstOld && id != half && id in serverLogs()) {
                         refuseFreshAdd = false
                         return WireResult.Refused(409, WireError("member_limit", "m"))
                     }
-                    return base.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return base.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }
@@ -2794,8 +2903,14 @@ class EngineSharedVaultsTest {
         val (server, a) = app { inner ->
             object : WireClient by inner {
                 override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
                     if (route == WireRoute.LOG_APPEND && pathParams["vaultId"] == loseRoleOn && entryOf(bodyJson) is LogEntry.Role) WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
-                    else inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    else inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             }
         }
         open(a)
@@ -2833,13 +2948,19 @@ class EngineSharedVaultsTest {
         lateinit var srv: VaultServer
         val (server, a) = app { inner ->
             object : WireClient by inner {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                     if (route == WireRoute.LOG_APPEND && old != null && pathParams["vaultId"] == old && bump && entryOf(bodyJson) is LogEntry.Delete) {
                         bump = false
                         val item = srv.items.values.first { it.vaultId == old }
                         srv.items[item.itemId] = item.copy(rev = srv.rev++)
                     }
-                    return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }
@@ -2880,13 +3001,19 @@ class EngineSharedVaultsTest {
         val (server, a) = app { inner ->
             val base = refusingSecondAddToNew()(inner)
             object : WireClient by base {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                     if (route == WireRoute.LOG_APPEND && half != null && pathParams["vaultId"] == half && bump && entryOf(bodyJson) is LogEntry.Delete) {
                         bump = false
                         val item = srv.items.values.first { it.vaultId == half }
                         srv.items[item.itemId] = item.copy(rev = srv.rev++)
                     }
-                    return base.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return base.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }
@@ -3163,7 +3290,13 @@ class EngineSharedVaultsTest {
         lateinit var srv: VaultServer
         val (server, a) = app { inner ->
             object : WireClient by inner {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                     val id = pathParams["vaultId"]
                     if (route == WireRoute.LOG_APPEND && id != null && old != null) {
                         val entry = VaultLog.parse(crypto, Bytes.fromB64(WireJson.json.decodeFromString(LogAppendRequest.serializer(), bodyJson!!).entry)).valueOrNull()?.entry
@@ -3178,7 +3311,7 @@ class EngineSharedVaultsTest {
                             srv.items[item.itemId] = item.copy(rev = srv.rev++)
                         }
                     }
-                    return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }
@@ -3223,10 +3356,16 @@ class EngineSharedVaultsTest {
         var srv: VaultServer? = null
         val (server, a) = app { inner ->
             object : WireClient by inner {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                     val id = pathParams["vaultId"]
                     val isNew = firstOld != null && id != null && id != firstOld && id in serverLogs()
-                    val r = inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    val r = inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                     // The last add of the move (the second member's) is answered as stored and then forgotten.
                     if (route == WireRoute.LOG_APPEND && drop && isNew && r is WireResult.Ok && ++appendsToNew == 2) {
                         // Answered as stored, then forgotten: the log and the grant go back to what they were.
@@ -3265,7 +3404,13 @@ class EngineSharedVaultsTest {
         var srv: VaultServer? = null
         val (server, a) = app { inner ->
             object : WireClient by inner {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                     val id = pathParams["vaultId"]
                     if (route == WireRoute.LOG_APPEND && bump && firstOld != null && id != null && id != firstOld && id in serverLogs()) {
                         // Another member edits the item in the old vault while the first member is being added.
@@ -3274,7 +3419,7 @@ class EngineSharedVaultsTest {
                         val item = s.items.values.single { it.vaultId == firstOld }
                         s.items[item.itemId] = item.copy(rev = s.rev++)
                     }
-                    return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }
@@ -3380,8 +3525,14 @@ class EngineSharedVaultsTest {
         val (server, a) = app { inner ->
             object : WireClient by inner {
                 override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
                     if (route == WireRoute.LOG_APPEND && pathParams["vaultId"] == lose) WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
-                    else inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    else inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             }
         }
         open(a)
@@ -3611,8 +3762,14 @@ class EngineSharedVaultsTest {
         val (server, a) = appOn(vaults, front = { inner ->
             front.wrap(object : WireClient by inner {
                 override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
-                    if (route.name.startsWith("LINK")) links.client(mine).call(route, pathParams, query, bodyJson, authenticated, decode)
-                    else inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    if (route.name.startsWith("LINK")) links.client(mine).passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
+                    else inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             })
         })
         open(a, "bob@example.com")
@@ -4308,9 +4465,15 @@ class EngineSharedVaultsTest {
         var loseAdds = false
         val (server, a) = app { inner ->
             object : WireClient by inner {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
                     if (loseAdds && route == WireRoute.LOG_APPEND && entryOf(bodyJson) is LogEntry.Add) return WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
-                    return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                    return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 }
             }
         }

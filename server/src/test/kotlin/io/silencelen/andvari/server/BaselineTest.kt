@@ -132,6 +132,6 @@ class BaselineTest {
         val op = TestKit.seedAccount(s, "op@example.com", role = "operator")
         // PUT /instance/card is not V: no pin applies. GET /client-policy is not V either.
         assertEquals(200, client.call(HttpMethod.Get, "/api/v1/client-policy", client = "linux/1.0.0").status.value)
-        assertEquals("reauth_failed", client.call(HttpMethod.Put, "/api/v1/instance/card", """{"card":"AAAA","currentAuthKey":"AAAA"}""", TestKit.session(s, op), client = "linux/1.0.0").errorCode())
+        assertEquals("reauth_failed", client.proved(HttpMethod.Put, "/api/v1/instance/card", """{"card":"AAAA","currentAuthKey":"AAAA"}""", TestKit.session(s, op), client = "linux/1.0.0").errorCode())
     }
 }

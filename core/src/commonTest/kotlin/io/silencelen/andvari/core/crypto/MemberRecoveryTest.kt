@@ -28,9 +28,18 @@ class MemberRecoveryTest {
     }
 
     @Test
-    fun deriveAuthKeyMatchesGenerate() {
+    fun theOldKeyIsAFreshArrayEachCall_soWipingOneLeavesTheNextWhole() {
         val piece = MemberRecovery.generate(crypto, userId, crypto.randomBytes(32))
-        assertEquals(piece.recoveryAuthKey, MemberRecovery.deriveAuthKey(crypto, piece.recoverySecret), "recovery-path authKey == enroll authKey")
+        val first = MemberRecovery.authKey(crypto, piece.recoverySecret)
+        val kept = first.copyOf()
+        assertEquals(32, first.size, "the old key is 32 bytes")
+        assertFalse(kept.all { it == 0.toByte() }, "the old key is not all zero")
+        first.fill(0)
+        val second = MemberRecovery.authKey(crypto, piece.recoverySecret)
+        assertFalse(first === second, "each call hands out its own array")
+        assertTrue(second.contentEquals(kept), "wiping one copy does not change the key the kit derives next")
+        val other = MemberRecovery.generate(crypto, userId, crypto.randomBytes(32))
+        assertFalse(MemberRecovery.authKey(crypto, other.recoverySecret).contentEquals(kept), "another kit has another old key")
     }
 
     @Test

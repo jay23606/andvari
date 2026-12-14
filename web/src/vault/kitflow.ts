@@ -4,8 +4,9 @@ import { adIdkey, adUvk } from "../crypto/ad";
 import { ctEquals, fromB64, toB64 } from "../crypto/bytes";
 import { openKey, seal } from "../crypto/envelope";
 import { allZero } from "../crypto/keyfloor";
-import { assertServerKdfParams, authKey as deriveAuthKey, type KdfParams, masterKey, wrapKey as deriveWrapKey } from "../crypto/keys";
-import { deriveAuthKey as recoveryAuthKeyOf, generate as generateMemberRecovery, openUvk } from "../crypto/member-recovery";
+import { assertServerKdfParams, authSignKeypair, type KdfParams, masterKey, wrapKey as deriveWrapKey } from "../crypto/keys";
+import { checkedSignPubB64, generate as generateMemberRecovery, openUvk, recoverySignKeypair } from "../crypto/member-recovery";
+import { selfCheck } from "../crypto/authproof";
 import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { emailNorm, fromB64Exact } from "../crypto/trust/grammar";
 import { type Kit, parseKitQr, parseTypedSecret } from "../crypto/trust/recoverykit";
@@ -15,7 +16,7 @@ import { decide, gatePinsOf, type GateDecision } from "./passwordgate";
 import type { PinStore, WebPin } from "./pinstore";
 import { loadSelfIdentityPub } from "./selfidentity";
 import { sameWrap, type SessionKeys, SessionWrap } from "./sessionwrap";
-import { BAD_RESPONSE, type SessionInstalled, UnreadableAnswerError } from "../api/wireclient";
+import { BAD_RESPONSE, type Prover, type SessionInstalled, UnreadableAnswerError } from "../api/wireclient";
 
 /**
  * The recovery kit on the web (design §10, spec 03 §12): the in-session password proof every re-authenticated
@@ -52,18 +53,19 @@ export class WrapNotOpenedError extends Error {
 }
 
 /**
- * The `currentAuthKey` for [password], proven on this device against [wrap], the wrap THIS session opened or sealed
- * (spec 01 §7), under its own salt and cost, before anything is sent (the server re-verifies it). The rule is asked
- * first; the master key is wiped before this returns. Used at the kit capture right after an unlock, sign-up or kit
- * recovery, with the password that opened the session.
+ * The proof key for [password]: proven on this device against [wrap], the wrap THIS session opened or sealed (spec 01
+ * §7), under its own salt and cost, before anything is sent; the 64-byte sign secret, the session's userId and
+ * [session]'s origin. The rule is asked first; the master key is wiped before this returns, and the caller zeroes the
+ * secret. Used at the kit capture right after an unlock, sign-up or kit recovery, with the password that opened the
+ * session.
  */
-export async function currentAuthKey(pins: PinStore, session: SessionRef, password: string, opened: Pick<OpenedAccount, "userId" | "uvk">, wrap: SessionKeys): Promise<string> {
+export async function captureProver(pins: PinStore, session: SessionRef, password: string, opened: Pick<OpenedAccount, "userId" | "uvk">, wrap: SessionKeys): Promise<Prover> {
   const d = reauthDecision(pins, session);
   if (d !== "proceed") throw new PasswordRuleRefused(d);
   const p = await new SessionWrap(wrap).prove(password, opened.userId, opened.uvk);
   switch (p.kind) {
     case "proven":
-      return p.currentAuthKey;
+      return { signSecret: p.signSecret, userId: opened.userId, origin: session.origin };
     case "weakened":
       throw p.error;
     case "wrong_password":
@@ -73,7 +75,7 @@ export async function currentAuthKey(pins: PinStore, session: SessionRef, passwo
 }
 
 export interface KitWire {
-  recoverySelfSetup(req: RecoverySelfSetupRequestV2): Promise<string>;
+  recoverySelfSetup(req: RecoverySelfSetupRequestV2, p: Prover): Promise<string>;
   recoverySelfConfirm(pieceId: string | null): Promise<void>;
 }
 
@@ -85,16 +87,32 @@ export interface FreshKit {
 
 /**
  * Rotate the kit (spec 03 §12, `PUT /recovery/self-setup`): a fresh secret over this session's UVK. The old kit
- * stops working when the server stores the new piece. The password rule is asked inside [currentAuthKey].
+ * stops working when the server stores the new piece. The password rule is asked inside [captureProver]. The new
+ * kit's sign key is self-checked first (spec 01 §2): a failure sends nothing ([KitSelfCheckError]). [p]'s secret is
+ * zeroed on every path.
  */
-export async function rotateKit(wire: KitWire, opened: Pick<OpenedAccount, "userId" | "uvk">, authKey: string): Promise<FreshKit> {
-  const piece = await generateMemberRecovery(opened.userId, opened.uvk);
+export async function rotateKit(wire: KitWire, opened: Pick<OpenedAccount, "userId" | "uvk">, p: Prover): Promise<FreshKit> {
   try {
-    const pieceId = await wire.recoverySelfSetup({ currentAuthKey: authKey, memberRecovery: { recoveryWrappedUvk: piece.recoveryWrappedUvk, recoveryAuthKey: piece.recoveryAuthKey } });
-    return { secret: piece.recoverySecret, pieceId };
-  } catch (e) {
-    piece.recoverySecret.fill(0);
-    throw e;
+    const piece = await generateMemberRecovery(opened.userId, opened.uvk);
+    try {
+      const recoverySignPub = await checkedSignPubB64(piece.recoverySecret);
+      if (recoverySignPub === null) throw new KitSelfCheckError();
+      const pieceId = await wire.recoverySelfSetup({ memberRecovery: { recoveryWrappedUvk: piece.recoveryWrappedUvk, recoverySignPub } }, p);
+      return { secret: piece.recoverySecret, pieceId };
+    } catch (e) {
+      piece.recoverySecret.fill(0);
+      throw e;
+    }
+  } finally {
+    p.signSecret.fill(0);
+  }
+}
+
+/** The new kit's sign key failed its local self-check (spec 01 §2): nothing was sent; carries no secret. */
+export class KitSelfCheckError extends Error {
+  constructor() {
+    super("the new kit's sign key failed its self-check");
+    this.name = "KitSelfCheckError";
   }
 }
 
@@ -139,9 +157,14 @@ export function parseKitInput(text: string, typedEmail: string): KitInput | { re
 
 export interface KitRecoveryWire {
   newDevice(name: string): NewDevice;
-  recoverySelfVerify(email: string, recoveryAuthKey: string): Promise<RecoveryVerifyResponseV2>;
-  recoverySelfCommit(email: string, req: RecoveryCommitRequestV2, installed?: SessionInstalled): Promise<SessionResponseV2>;
+  /** Row 32 on the kit's proof; [kitSignSecret] is zeroed on every path. */
+  recoverySelfVerify(email: string, kitSignSecret: Uint8Array, origin: string): Promise<RecoveryVerifyResponseV2>;
+  /** Row 33 on the old kit's proof over the ticket; [kitSignSecret] is zeroed on every path. */
+  recoverySelfCommit(email: string, req: RecoveryCommitRequestV2, kitSignSecret: Uint8Array, origin: string, installed?: SessionInstalled): Promise<SessionResponseV2>;
 }
+
+/** How long the server keeps a kit's ticket (spec 03 §12): the held kit key is zeroed when it ends. */
+export const KIT_TICKET_MS = 5 * 60_000;
 
 /** The verified first phase: the kit opened the account's UVK, and the served identity agrees with its seed. */
 export interface KitVerified {
@@ -150,6 +173,18 @@ export interface KitVerified {
   readonly ticket: string;
   /** Owned by the holder; wiped by [abandonKit] or consumed by [commitKitRecovery]. */
   readonly uvk: Uint8Array;
+  /**
+   * The checked kit's 64-byte sign secret (never the kit's own secret), held only to prove the commit: zeroed by the
+   * commit on every outcome, by [abandonKit], and when the ticket ends.
+   */
+  readonly kitSignSecret: Uint8Array;
+  /** Stops the ticket's timer; called by the commit and by [abandonKit]. */
+  readonly endTicket: () => void;
+  /**
+   * When the ticket ends by the wall clock (Date.now() at the check plus [KIT_TICKET_MS]): the commit refuses from then on,
+   * even when the timer was held back (a sleeping machine, a throttled tab) and has not zeroed the held key yet.
+   */
+  readonly ticketUntil: number;
   readonly identityPub: Uint8Array;
   readonly pin: WebPin;
   /** The account ID of the seed the kit opened (F3's short form), handed on with a new kit that cannot be checked. */
@@ -157,6 +192,8 @@ export interface KitVerified {
 }
 
 export function abandonKit(v: KitVerified): void {
+  v.endTicket();
+  v.kitSignSecret.fill(0);
   v.uvk.fill(0);
 }
 
@@ -180,7 +217,7 @@ export type KitVerifyResult =
 
 /**
  * Phase one (spec 03 §12): the kit's server must be the one this browser pinned (the kit root never replaces a
- * pin, §4.4); the rule is asked; then `recoveryAuthKey` goes to `/recovery/self/verify`. The served wrapped UVK
+ * pin, §4.4); the rule is asked; then `/recovery/self/verify` is sent on the kit's proof. The served wrapped UVK
  * must open under the kit's secret, and the served identity key must be the one the seed inside derives, and
  * this browser's own earlier record of it. An answer for the account the pinned card names as the operator stops
  * here, before a new password is asked for. [secret] is wiped before this returns.
@@ -194,6 +231,8 @@ export async function verifyKit(params: {
 }): Promise<KitVerifyResult> {
   const { input, pins, origin } = params;
   const secret = input.kind === "qr" ? input.kit.secret : input.secret;
+  // The kit's sign secret, kept for the commit only once the check is verified; zeroed here on every other way out.
+  let held: Uint8Array | null = null;
   try {
     const email = input.kind === "qr" ? input.kit.emailNorm : input.email;
     const pin = pins.pinFor(origin);
@@ -205,7 +244,10 @@ export async function verifyKit(params: {
     if (d !== "proceed") return { kind: "password_rule", decision: d };
     let served: RecoveryVerifyResponseV2;
     try {
-      served = await params.wire.recoverySelfVerify(email, await recoveryAuthKeyOf(secret));
+      const pair = await recoverySignKeypair(secret);
+      held = pair.privateKey;
+      // The wire zeroes what it signs with: it is handed a copy, and the held secret stays for the commit.
+      served = await params.wire.recoverySelfVerify(email, held.slice(), origin);
     } catch (e) {
       if (e instanceof ApiError && e.code === "invalid_credentials") return { kind: "invalid_credentials" };
       return e instanceof ApiError ? { kind: "refused", error: e } : { kind: "failed", error: e };
@@ -260,9 +302,15 @@ export async function verifyKit(params: {
       uvk.fill(0);
       return { kind: "identity_fault", reason: SELF_IDENTITY_MISMATCH, servedUserId: served.userId };
     }
-    return { kind: "verified", verified: { email, userId: served.userId, ticket: served.recoveryTicket, uvk, identityPub: pair.publicKey, pin, accountId: seedAccountId } };
+    const kitSignSecret = held!;
+    held = null;
+    const ticketUntil = Date.now() + KIT_TICKET_MS;
+    const timer = setTimeout(() => kitSignSecret.fill(0), KIT_TICKET_MS);
+    const endTicket = () => clearTimeout(timer);
+    return { kind: "verified", verified: { email, userId: served.userId, ticket: served.recoveryTicket, uvk, kitSignSecret, endTicket, ticketUntil, identityPub: pair.publicKey, pin, accountId: seedAccountId } };
   } finally {
     secret.fill(0);
+    held?.fill(0);
   }
 }
 
@@ -326,16 +374,32 @@ export async function commitKitRecovery(params: {
   /** Told the pair this commit's answer installed (ui/tabsession.ts SignInFlow), so that a way out ends that session alone. */
   installed?: SessionInstalled;
 }): Promise<KitCommitResult> {
+  // The held kit key proves this commit alone: its timer stops here, and it is zeroed on every outcome.
+  params.verified.endTicket();
+  try {
+    return await commitOnce(params);
+  } finally {
+    params.verified.kitSignSecret.fill(0);
+  }
+}
+
+async function commitOnce(params: Parameters<typeof commitKitRecovery>[0]): Promise<KitCommitResult> {
   const { verified: v, pins, origin } = params;
   const d = decide({ purpose: "kit_recovery", origin, account: v.email, pins: gatePinsOf(origin, pins.state(origin)), session: null });
   if (d !== "proceed") {
     v.uvk.fill(0);
     return { kind: "password_rule", decision: d };
   }
+  // The ticket ended (its timer zeroed the held key, or the wall clock is past its end while the timer was held back):
+  // the server would refuse it, so nothing is derived or sent, and the held key is zeroed here too.
+  if (allZero(v.kitSignSecret) || Date.now() >= v.ticketUntil) {
+    v.kitSignSecret.fill(0);
+    v.uvk.fill(0);
+    return { kind: "refused", error: new ApiError(401, "invalid_ticket", "the kit's ticket ended") };
+  }
   assertServerKdfParams(params.kdfParams);
   const salt = randomBytes(16);
   const mk = masterKey(params.newPassword, salt, params.kdfParams);
-  let ak: Uint8Array | null = null;
   let wk: Uint8Array | null = null;
   let kitSecret: Uint8Array | null = null;
   // Set once the server answered the commit with success: from then on every way out keeps the new kit for the person.
@@ -355,23 +419,34 @@ export async function commitKitRecovery(params: {
     return { kind: "unknown", error, why, kit, accountId: v.accountId };
   };
   try {
-    ak = await deriveAuthKey(mk);
+    // Spec 01 §2: the new sign-in key and the new kit's key each sign and verify a local message before their public
+    // keys may be sent; a failure sends nothing.
+    const sign = await authSignKeypair(mk);
+    let newAuthPub: string;
+    try {
+      if (!selfCheck(sign)) throw new KitSelfCheckError();
+      newAuthPub = toB64(sign.publicKey);
+    } finally {
+      sign.privateKey.fill(0);
+    }
     wk = await deriveWrapKey(mk);
     mk.fill(0);
     const piece = await generateMemberRecovery(v.userId, v.uvk);
     kitSecret = piece.recoverySecret;
+    const recoverySignPub = await checkedSignPubB64(piece.recoverySecret);
+    if (recoverySignPub === null) throw new KitSelfCheckError();
     let session: SessionResponseV2;
     const wrap: SessionKeys = { kdfSalt: toB64(salt), kdfParams: params.kdfParams, wrappedUvk: toB64(seal(wk, v.uvk, adUvk(v.userId))) };
     try {
       session = await params.wire.recoverySelfCommit(v.email, {
         recoveryTicket: v.ticket,
-        newAuthKey: toB64(ak),
+        newAuthPub,
         newKdfSalt: wrap.kdfSalt,
         newKdfParams: params.kdfParams,
         newWrappedUvk: wrap.wrappedUvk,
-        newMemberRecovery: { recoveryWrappedUvk: piece.recoveryWrappedUvk, recoveryAuthKey: piece.recoveryAuthKey },
+        newMemberRecovery: { recoveryWrappedUvk: piece.recoveryWrappedUvk, recoverySignPub },
         device: params.wire.newDevice(params.deviceName),
-      }, params.installed);
+      }, v.kitSignSecret, origin, params.installed);
     } catch (e) {
       // A success answer that only this server could have given (it names this account) and that this browser could not
       // read is a stored recovery: its kit is the person's only one now.
@@ -410,7 +485,6 @@ export async function commitKitRecovery(params: {
     return { kind: "failed", error: e };
   } finally {
     mk.fill(0);
-    ak?.fill(0);
     wk?.fill(0);
   }
 }

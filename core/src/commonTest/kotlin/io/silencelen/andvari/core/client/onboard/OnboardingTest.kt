@@ -2,6 +2,7 @@ package io.silencelen.andvari.core.client.onboard
 
 import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.link.RecipientStep
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.pin.CardTrust
 import io.silencelen.andvari.core.client.pin.PinRoot
 import io.silencelen.andvari.core.client.recovery.RecoveryMirror
@@ -87,7 +88,7 @@ class OnboardingTest {
         val sent = e.server.calls.size
         val pw = strong.toCharArray()
         val proof = assertIs<io.silencelen.andvari.core.client.account.ReauthKey.Key>(again.proveAuthKey(crypto, pw))
-        assertEquals(e.server.account("alice@example.com").authKey, proof.currentAuthKey, "the server's own auth key")
+        assertEquals(e.server.account("alice@example.com").authPub, io.silencelen.andvari.core.client.account.TestReauthKeys.publicHalf(proof), "the server's own sign-in key")
         assertTrue(pw.all { it == '\u0000' }, "the password is wiped")
         assertEquals(io.silencelen.andvari.core.client.account.ReauthKey.WrongPassword, again.proveAuthKey(crypto, "not the password at all 1".toCharArray()))
         val weak = assertNotNull(reopen(k = keys.copy(kdfParams = io.silencelen.andvari.core.crypto.KdfParams(ops = 1, memBytes = 8192))))
@@ -105,10 +106,10 @@ class OnboardingTest {
         val e = pinned()
         registered(e)
         val s = e.sink.sessions.single()
-        val oldAuth = e.server.account("alice@example.com").authKey
+        val oldAuth = e.server.account("alice@example.com").authPub
         val next = "a brand new Master password 7"
         val nk = assertNotNull(PasswordKeys.derive(crypto, next.toCharArray(), crypto.randomBytes(io.silencelen.andvari.core.crypto.KdfParams.SALT_BYTES), s.accountKeys.kdfParams, served = false))
-        val newAuth = nk.authKeyB64
+        val newAuth = nk.authPubB64
         val wrap = try {
             io.silencelen.andvari.core.client.account.WireAccountSettings.NewWrap(io.silencelen.andvari.core.crypto.Bytes.toB64(nk.salt), nk.params,
                 s.account.uvk.use { io.silencelen.andvari.core.crypto.Envelope.sealB64(crypto, nk.wrapKey, it, io.silencelen.andvari.core.crypto.Ad.uvk(s.userId)) })
@@ -121,13 +122,13 @@ class OnboardingTest {
 
         assertTrue(s.passwordChangePending(wrap))
         assertTrue(s.hasPendingWrap())
-        assertEquals(oldAuth, assertIs<io.silencelen.andvari.core.client.account.ReauthKey.Key>(prove(strong)).currentAuthKey, "pending: the old one proves")
-        assertEquals(newAuth, assertIs<io.silencelen.andvari.core.client.account.ReauthKey.Key>(prove(next)).currentAuthKey, "pending: the new one proves")
+        assertEquals(oldAuth, io.silencelen.andvari.core.client.account.TestReauthKeys.publicHalf(assertIs<io.silencelen.andvari.core.client.account.ReauthKey.Key>(prove(strong))), "pending: the old one proves")
+        assertEquals(newAuth, io.silencelen.andvari.core.client.account.TestReauthKeys.publicHalf(assertIs<io.silencelen.andvari.core.client.account.ReauthKey.Key>(prove(next))), "pending: the new one proves")
         // A second change never replaces an unsettled one.
         val other = io.silencelen.andvari.core.client.account.WireAccountSettings.NewWrap(wrap.kdfSalt, wrap.kdfParams, "x" + wrap.wrappedUvk.drop(1))
         assertTrue(!s.passwordChangePending(other), "refused while the first is pending")
         s.passwordChangeNotTaken(other)
-        assertEquals(newAuth, assertIs<io.silencelen.andvari.core.client.account.ReauthKey.Key>(prove(next)).currentAuthKey, "another request's refusal leaves it")
+        assertEquals(newAuth, io.silencelen.andvari.core.client.account.TestReauthKeys.publicHalf(assertIs<io.silencelen.andvari.core.client.account.ReauthKey.Key>(prove(next))), "another request's refusal leaves it")
         s.passwordChangeNotTaken(wrap)
         assertEquals(io.silencelen.andvari.core.client.account.ReauthKey.WrongPassword, prove(next), "not taken: the new one goes")
         assertTrue(key.isInstance(prove(strong)))
@@ -135,7 +136,7 @@ class OnboardingTest {
         s.passwordChangePending(wrap)
         s.passwordChanged(wrap)
         assertEquals(io.silencelen.andvari.core.client.account.ReauthKey.WrongPassword, prove(strong), "taken: the old one no longer proves")
-        assertEquals(newAuth, assertIs<io.silencelen.andvari.core.client.account.ReauthKey.Key>(prove(next)).currentAuthKey, "taken: the new one is the session's own")
+        assertEquals(newAuth, io.silencelen.andvari.core.client.account.TestReauthKeys.publicHalf(assertIs<io.silencelen.andvari.core.client.account.ReauthKey.Key>(prove(next))), "taken: the new one is the session's own")
     }
 
     /** A host reopening a session it kept (the command-line tool) opens the served keys with the password, holding no key. */
@@ -254,14 +255,20 @@ class OnboardingTest {
         // The server stores the account but serves back a genesis for another instance.
         val real = e.server
         val wrapper = object : io.silencelen.andvari.core.client.net.WireClient by real {
-            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
+            override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+            override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+                callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+            private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
                 if (route == WireRoute.REGISTER) {
-                    val r = real.call(route, pathParams, query, bodyJson, authenticated) { it }
+                    val r = real.passOn(route, pathParams, query, bodyJson, proof, authenticated) { it }
                     val text = (r as io.silencelen.andvari.core.client.net.WireResult.Ok).value
                     val a = real.accounts.values.single()
                     return io.silencelen.andvari.core.client.net.WireResult.Ok(decode(text.replace(a.identityPub, Bytes.toB64(ByteArray(32) { 1 }))), 200)
                 }
-                return real.call(route, pathParams, query, bodyJson, authenticated, decode)
+                return real.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             }
         }
         val sink = Sink()

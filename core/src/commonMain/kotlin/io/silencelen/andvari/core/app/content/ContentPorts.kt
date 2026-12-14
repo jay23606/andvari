@@ -345,7 +345,7 @@ internal class ContentPorts(
             val warnings = ExportCsv.warnings(docs)
             // What a tick acknowledges: the cells shown now (re-checked against what is written, [csvFile]).
             s.shownCells = warnings.formulaCells
-            exportView(s, warnings, docs.count { it.type == "login" }, items.size, null)
+            exportView(s, warnings, docs.count { it.type == "login" }, items.size, null, ownerOf = host::vaultChoiceOwner)
         } else {
             // A backup file holds the saves kept to finish too: the screen counts what the file will hold, and each vault's
             // line what it would hold of that vault, counted now, so that a save kept since the screen opened is counted.
@@ -356,7 +356,7 @@ internal class ContentPorts(
             val order = s.order().toSet()
             val held = all.filter { it.vaultId in order }
             val counts = all.groupingBy { it.vaultId }.eachCount()
-            exportView(s, null, 0, held.size, ExportPlanner.planAttachments(held), counts)
+            exportView(s, null, 0, held.size, ExportPlanner.planAttachments(held), counts, host::vaultChoiceOwner)
         }
     }
 

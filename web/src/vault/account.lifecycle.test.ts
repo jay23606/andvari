@@ -5,6 +5,7 @@ import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { Account } from "./account";
 import { vaultMadeBy } from "./fakesharedlogs.testkit";
+import { signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * The VK-exposure surface the lifecycle needs (spec 03 §11): rename's read-modify-write of the metaBlob (name only,
@@ -15,7 +16,7 @@ const KDF: KdfParams = { v: 1, alg: "argon2id13", ops: 1, memBytes: 8192 };
 
 async function enroll(email = "a@example.com"): Promise<Account> {
   const recovery = boxKeypairFromSeed(randomBytes(32));
-  const { account } = await Account.enroll({
+  const { account } = await signedEnroll({
     inviteToken: "t",
     email,
     displayName: email,

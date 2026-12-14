@@ -1,6 +1,7 @@
 package io.silencelen.andvari.core.client.recovery
 
 import io.silencelen.andvari.core.client.MemoryDeviceState
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.EstablishedSession
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.onboard.KnownDevices
@@ -99,6 +100,33 @@ class KitRecoveryTest {
         val o = WireOnboarding(server.origin, server, f.trust, KnownDevices(f.state, crypto), f.sink, crypto, f.state, "android", "New", { server.now },
             work = Dispatchers.Unconfined)
         assertEquals(SignIn.TrustGateFirst, o.signIn("alice@example.com", newPw.toCharArray()))
+    }
+
+    /**
+     * A kit in the signing form opens only on its proof: the verify sends the address alone with a proof by the kit's
+     * sign key on a nonce asked for that purpose, and the commit a proof by the same key on the ticket's own bytes. The
+     * kit's old key is never sent.
+     */
+    @Test fun theVerifyAndTheCommitGoOnTheKitsProofAndTheOldKeyIsNeverSent() = runBlocking<Unit> {
+        val server = FakeInstance(crypto)
+        val qr = aliceKit(server)
+        val kitKey = io.silencelen.andvari.core.crypto.Bytes.toB64(io.silencelen.andvari.core.crypto.MemberRecovery.authKey(crypto, RecoveryKit.parseQr(qr)!!.secret))
+        assertNotNull(server.account("alice@example.com").memberRecovery.recoverySignPub, "the kit is in the signing form")
+        val f = fresh(server)
+        // What the recovery sends, from here on; the registration that made the kit no longer sends its old key either.
+        val firstSent = 0
+        val target = assertIs<KitRecoveryStep.ConfirmTarget>(f.kits.start(RecoveryKit.parseQr(qr)!!, GateEntry.KIT_RECOVERY_SCREEN))
+        val seenBefore = server.proofs.seen.size
+        val choose = assertIs<KitRecoveryStep.ChoosePassword>(f.kits.verify(target))
+        val verify = server.calls.indexOf(WireRoute.RECOVERY_SELF_VERIFY)
+        assertEquals(WireRoute.PRELOGIN, server.calls[verify - 1], "the verify's nonce is asked for first")
+        assertTrue(server.bodies[verify - 1].contains("\"purpose\":\"recovery-verify\""), server.bodies[verify - 1])
+        assertEquals("""{"email":"alice@example.com"}""", server.bodies[verify], "the verify names the address alone")
+        assertEquals(seenBefore + 1, server.proofs.seen.size, "the verify carried a proof")
+        assertIs<KitRecoveryStep.Recovered>(f.kits.commit(choose, newPw.toCharArray()))
+        assertEquals(seenBefore + 2, server.proofs.seen.size, "the commit carried a proof")
+        val oldKey = assertNotNull(kitKey, "the kit has an old key that could have been sent")
+        assertTrue(server.bodies.drop(firstSent).none { it.contains(oldKey) }, "the kit's old key was never sent")
     }
 
     @Test fun theCommitAsksThePasswordRuleAgain() = runBlocking<Unit> {
@@ -207,11 +235,17 @@ class KitRecoveryTest {
         var answer: io.silencelen.andvari.core.client.net.WireResult<Nothing>? = null
         val sent = ArrayList<WireRoute>()
 
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
             sent += route
             if (route == this.route) during?.also { during = null }?.invoke()
             if (route == this.route) answer?.let { return it }
-            return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+            return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
     }
 
@@ -249,8 +283,8 @@ class KitRecoveryTest {
         assertNull(kits.takeLateOutcome(), "published once")
         assertTrue(sink.sessions.isEmpty(), "no session was opened")
         assertNull(trust.pinFor(server.origin), "the kit pin of the left flow is not kept")
-        // The policy's read sets the new password's cost before the commit.
-        assertEquals(listOf(WireRoute.RECOVERY_SELF_VERIFY, WireRoute.CLIENT_POLICY, WireRoute.RECOVERY_SELF_COMMIT), wire.sent, "nothing more was sent")
+        // The verify's nonce first (the kit's proof), and the policy's read sets the new password's cost before the commit.
+        assertEquals(listOf(WireRoute.PRELOGIN, WireRoute.RECOVERY_SELF_VERIFY, WireRoute.CLIENT_POLICY, WireRoute.RECOVERY_SELF_COMMIT), wire.sent, "nothing more was sent")
         assertEquals("stale", assertIs<KitRecoveryStep.Stopped>(kits.commit(choose, newPw.toCharArray())).reason)
         assertNull(kits.takeLateOutcome(), "a stale call publishes nothing")
     }
@@ -422,8 +456,14 @@ class KitRecoveryTest {
     private class NilInVerify(private val inner: io.silencelen.andvari.core.client.net.WireClient, private val real: String) :
         io.silencelen.andvari.core.client.net.WireClient by inner {
         override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
-            if (route != WireRoute.RECOVERY_SELF_VERIFY) inner.call(route, pathParams, query, bodyJson, authenticated, decode)
-            else inner.call(route, pathParams, query, bodyJson, authenticated) { decode(it.replace(real, "00000000-0000-0000-0000-000000000000")) }
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+            if (route != WireRoute.RECOVERY_SELF_VERIFY) inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
+            else inner.passOn(route, pathParams, query, bodyJson, proof, authenticated) { decode(it.replace(real, "00000000-0000-0000-0000-000000000000")) }
     }
 
     /**

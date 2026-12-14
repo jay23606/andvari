@@ -4,9 +4,11 @@ import { ApiError } from "../api/client";
 import { initSodium } from "../crypto/sodium";
 import type { AccountKeysV2 } from "../api/wire";
 import { adIdkey, adUvk, adVkPersonal } from "../crypto/ad";
-import { fromB64, toB64 } from "../crypto/bytes";
+import { LOGIN, PROOF_HEADER, signProof } from "../crypto/authproof";
+import { fromB64, toB64, utf8 } from "../crypto/bytes";
 import { seal } from "../crypto/envelope";
-import { authKey as deriveAuthKey, masterKey, wrapKey } from "../crypto/keys";
+import { authSignKeypair, masterKey, wrapKey } from "../crypto/keys";
+import { emailNorm } from "../crypto/trust/grammar";
 import { boxKeypairFromSeed, randomBytes, signKeypairFromSeed } from "../crypto/provider";
 import { AccountKem } from "../crypto/identityf3";
 import { kemKeyOf, signGenesis } from "../crypto/trust/genesis";
@@ -329,9 +331,9 @@ describe.skipIf(skip !== null)("journey 8: the quiet re-key after a full-passwor
     // password's sign-in with it: the same account key, so the copy takes it, and the vault says that it was sealed under
     // another master password and now follows the server's.
     const heldCopy = (id: string) => copyAtUnlock(id, openCache, () => true);
-    const realAuth = await authKeyUnder(NEW_PASSWORD, served);
+    const realSigner: RealSigner = { password: NEW_PASSWORD, keys: served, origin: home.origin, email: EMAIL3 };
     inst.advance(61_000);
-    const kept = await lyingSignIn({ kdfSalt: original.kdfSalt, kdfParams: original.kdfParams, wrappedUvk: original.wrappedUvk }, realAuth, () => home.signIn(EMAIL3, PASSWORD, undefined, heldCopy));
+    const kept = await lyingSignIn({ kdfSalt: original.kdfSalt, kdfParams: original.kdfParams, wrappedUvk: original.wrappedUvk }, realSigner, () => home.signIn(EMAIL3, PASSWORD, undefined, heldCopy));
     if (kept.value.kind !== "opened") throw new Error(kept.value.kind);
     expect(kept.value.copySealedElsewhere).toBe(true);
     const k = kept.value;
@@ -365,7 +367,7 @@ describe.skipIf(skip !== null)("journey 8: the quiet re-key after a full-passwor
     const beforePending = await cachedPendingWraps(userId, openCache);
     const other = await anotherKeySet(userId, home.pins.pinFor(home.origin)!.instanceId, NEW_PASSWORD);
     inst.advance(61_000);
-    const refused = await lyingSignIn(other, realAuth, () => home.signIn(EMAIL3, NEW_PASSWORD, undefined, heldCopy));
+    const refused = await lyingSignIn(other, realSigner, () => home.signIn(EMAIL3, NEW_PASSWORD, undefined, heldCopy));
     expect(refused.value).toEqual({ kind: "keys_not_this_account" });
     expect(refused.sent.filter((r) => !r.includes("/instance")).map((r) => r.replace(/ .*\/auth\//, " auth/"))).toEqual(["POST auth/prelogin", "POST auth/login"]);
     expect(await cachedAccountKeys(userId, openCache)).toEqual(beforeKeys);
@@ -373,39 +375,57 @@ describe.skipIf(skip !== null)("journey 8: the quiet re-key after a full-passwor
   }, 600_000);
 });
 
-/** The auth key [password] gives under [keys]' salt and cost: what the real server checks at a login. */
-async function authKeyUnder(password: string, keys: Pick<SessionKeys, "kdfSalt" | "kdfParams">): Promise<string> {
-  const mk = masterKey(password, fromB64(keys.kdfSalt), keys.kdfParams);
+/** What the real server takes at a login: a proof by [password]'s sign-in key under [keys]' salt and cost, for [origin] and [email]. */
+interface RealSigner {
+  password: string;
+  keys: Pick<SessionKeys, "kdfSalt" | "kdfParams">;
+  origin: string;
+  email: string;
+}
+
+/** The proof header [signer]'s key gives over [nonceB64] and the exact [bodyText] forwarded: the signed road, no auth key. */
+async function realProof(signer: RealSigner, nonceB64: string, bodyText: string): Promise<string> {
+  const mk = masterKey(signer.password, fromB64(signer.keys.kdfSalt), signer.keys.kdfParams);
+  let signSecret: Uint8Array;
   try {
-    const ak = await deriveAuthKey(mk);
-    try {
-      return toB64(ak);
-    } finally {
-      ak.fill(0);
-    }
+    signSecret = (await authSignKeypair(mk)).privateKey;
   } finally {
     mk.fill(0);
+  }
+  try {
+    return signProof(signSecret, LOGIN, signer.origin, emailNorm(signer.email)!, fromB64(nonceB64), utf8(bodyText));
+  } finally {
+    signSecret.fill(0);
   }
 }
 
 /**
- * A server that kept other keys than it holds, at a sign-in: the first exchange names [served]'s salt and cost; the login
- * is passed on to the real server with [realAuth] in place of what the browser derived (the lie accepts that password), and
- * its answer carries [served] (a wrap, or a whole key set) in place of the account's keys.
+ * A server that kept other keys than it holds, at a sign-in: the first exchange takes a fresh nonce from the real server
+ * and names [served]'s salt and cost beside it; the login's exact bytes are passed on to the real server with a proof by
+ * [signer]'s key over that nonce in place of the browser's (the lie accepts that password), and its answer carries
+ * [served] (a wrap, or a whole key set) in place of the account's keys.
  */
-async function lyingSignIn<T>(served: SessionKeys & Partial<AccountKeysV2>, realAuth: string, run: () => Promise<T>): Promise<{ value: T; sent: string[] }> {
+async function lyingSignIn<T>(served: SessionKeys & Partial<AccountKeysV2>, signer: RealSigner, run: () => Promise<T>): Promise<{ value: T; sent: string[] }> {
   const sent: string[] = [];
   const real = globalThis.fetch;
+  let realNonce: string | null = null;
   const spy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
     const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
     sent.push(`${method} ${url.pathname}`);
     if (method === "POST" && url.pathname.endsWith("/auth/prelogin")) {
-      return new Response(JSON.stringify({ kdfSalt: served.kdfSalt, kdfParams: served.kdfParams }), { status: 200, headers: { "content-type": "application/json" } });
+      const res = await real(input, init);
+      if (!res.ok) return res;
+      const answer = await res.json();
+      realNonce = answer.nonce;
+      return new Response(JSON.stringify({ ...answer, kdfSalt: served.kdfSalt, kdfParams: served.kdfParams }), { status: 200, headers: { "content-type": "application/json" } });
     }
     if (method === "POST" && url.pathname.endsWith("/auth/login")) {
-      const body = { ...JSON.parse(String(init?.body)), authKey: realAuth };
-      const res = await real(input, { ...init, body: JSON.stringify(body) });
+      if (realNonce === null) throw new Error("a login before the real prelogin");
+      const bodyText = String(init?.body);
+      expect(Object.keys(JSON.parse(bodyText))).not.toContain("authKey");
+      const headers = { ...(init?.headers as Record<string, string>), [PROOF_HEADER]: await realProof(signer, realNonce, bodyText) };
+      const res = await real(input, { ...init, headers, body: bodyText });
       if (!res.ok) return res;
       const answer = await res.json();
       return new Response(JSON.stringify({ ...answer, accountKeys: { ...answer.accountKeys, ...served } }), { status: 200, headers: { "content-type": "application/json" } });

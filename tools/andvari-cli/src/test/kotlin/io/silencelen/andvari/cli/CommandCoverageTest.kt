@@ -71,7 +71,7 @@ class CommandCoverageTest {
             s.advance(60_000)
             w.run(me, "vault", "offer", v, aliceId).ok()
             w.run(alice, "vault", "accept", v).ok()
-            assertTrue(w.run(alice, "vault", "list").ok().lines().first { it.startsWith(v) }.contains("owner $aliceId"))
+            assertTrue(w.run(alice, "vault", "list").ok().lines().first { it.startsWith(v) }.contains("shared, yours, "))
             w.run(me, "vault", "leave", v).ok()
             assertTrue(w.run(alice, "vault", "list").ok().lines().first { it.startsWith(v) }.contains("1 members"))
             assertEquals(1, w.run(me, "item", "list", v).code, "after leaving, I cannot read it")

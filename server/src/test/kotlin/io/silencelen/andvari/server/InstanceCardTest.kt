@@ -43,7 +43,7 @@ class InstanceCardTest {
         val op = TestKit.seedAccount(s, "op@example.com", role = "operator")
         val token = TestKit.session(s, op)
         val c0 = card0(s, op)
-        val put = client.call(HttpMethod.Put, "/api/v1/instance/card", put(c0, op.authKey), token)
+        val put = client.proved(HttpMethod.Put, "/api/v1/instance/card", put(c0, op.authKey), token)
         assertEquals(200, put.status.value, put.bodyAsText())
         assertTrue(put.bodyAsText().contains(sha256Hex(c0)))
 
@@ -58,7 +58,7 @@ class InstanceCardTest {
 
         // The next card must sit at head+1 with prev = H(card 0): anything else carries the stored head.
         val stale = op.identity.frame(4, TestKit.cardStatement(s.db.read { s.instance.instanceId(it) }, 0, TestKit.ZERO64, s.config.canonicalOrigin, Grammar.nameOf("again")!!, "private", op.userId, op.identity.edPub, "none", 1))
-        val moved = client.call(HttpMethod.Put, "/api/v1/instance/card", put(stale, op.authKey), token)
+        val moved = client.proved(HttpMethod.Put, "/api/v1/instance/card", put(stale, op.authKey), token)
         assertEquals(409, moved.status.value)
         assertEquals("card_head_moved", moved.errorCode())
         assertTrue(moved.bodyAsText().contains("\"seq\":0"))
@@ -71,14 +71,14 @@ class InstanceCardTest {
         val op = TestKit.seedAccount(s, "op@example.com", role = "operator")
         val member = TestKit.seedAccount(s, "m@example.com")
         val c0 = card0(s, op)
-        assertEquals("not_operator", client.call(HttpMethod.Put, "/api/v1/instance/card", put(c0, member.authKey), TestKit.session(s, member)).errorCode())
-        assertEquals("operator_web_refused", client.call(HttpMethod.Put, "/api/v1/instance/card", put(c0, op.authKey), TestKit.session(s, op, platform = "web")).errorCode())
-        val wrong = client.call(HttpMethod.Put, "/api/v1/instance/card", put(c0, Bytes.toB64(ByteArray(32))), TestKit.session(s, op))
+        assertEquals("not_operator", client.proved(HttpMethod.Put, "/api/v1/instance/card", put(c0, member.authKey), TestKit.session(s, member)).errorCode())
+        assertEquals("operator_web_refused", client.proved(HttpMethod.Put, "/api/v1/instance/card", put(c0, op.authKey), TestKit.session(s, op, platform = "web")).errorCode())
+        val wrong = client.proved(HttpMethod.Put, "/api/v1/instance/card", put(c0, Bytes.toB64(ByteArray(32))), TestKit.session(s, op))
         assertEquals(403, wrong.status.value)
         assertEquals("reauth_failed", wrong.errorCode())
         assertEquals(1L, s.db.read { it.count("SELECT COUNT(*) FROM audit WHERE type='reauth_fail'") })
-        assertEquals("missing_token", client.call(HttpMethod.Put, "/api/v1/instance/card", put(c0, op.authKey)).errorCode())
-        assertEquals("invalid_credentials", client.call(HttpMethod.Put, "/api/v1/instance/card", put(c0, op.authKey), "nope").errorCode())
+        assertEquals("missing_token", client.proved(HttpMethod.Put, "/api/v1/instance/card", put(c0, op.authKey)).errorCode())
+        assertEquals("invalid_credentials", client.proved(HttpMethod.Put, "/api/v1/instance/card", put(c0, op.authKey), "nope").errorCode())
     }
 
     @Test
@@ -89,12 +89,12 @@ class InstanceCardTest {
         val token = TestKit.session(s, op)
         // A recoveryFp the instance was not set up with.
         val bad = card0(s, op, recoveryFp = "a".repeat(64))
-        assertEquals("bad_card", client.call(HttpMethod.Put, "/api/v1/instance/card", put(bad, op.authKey), token).errorCode())
+        assertEquals("bad_card", client.proved(HttpMethod.Put, "/api/v1/instance/card", put(bad, op.authKey), token).errorCode())
         // A card 0 whose operator key is not the caller's identity.
         val other = TestKit.Identity()
         val setup = s.db.read { s.instance.setupOn(it)!! }
         val forged = other.frame(4, TestKit.cardStatement(setup.instanceId, 0, TestKit.ZERO64, s.config.canonicalOrigin, setup.name, "private", op.userId, other.edPub, "none", 1))
-        assertEquals("bad_card", client.call(HttpMethod.Put, "/api/v1/instance/card", put(forged, op.authKey), token).errorCode())
+        assertEquals("bad_card", client.proved(HttpMethod.Put, "/api/v1/instance/card", put(forged, op.authKey), token).errorCode())
         assertEquals(0L, s.db.read { it.count("SELECT COUNT(*) FROM instance_cards") })
     }
 
@@ -105,9 +105,9 @@ class InstanceCardTest {
         val op = TestKit.seedAccount(s, "op@example.com", role = "operator")
         val token = TestKit.session(s, op)
         val withFp = card0(s, op, recoveryFp = "b".repeat(64))
-        assertEquals("bad_card", client.call(HttpMethod.Put, "/api/v1/instance/card", put(withFp, op.authKey), token).errorCode())
+        assertEquals("bad_card", client.proved(HttpMethod.Put, "/api/v1/instance/card", put(withFp, op.authKey), token).errorCode())
         // R routes answer 404 before anything else, even to the operator with a valid body.
-        val rot = client.call(HttpMethod.Put, "/api/v1/instance/rotation", """{"statement":"x","currentAuthKey":"${op.authKey}"}""", token)
+        val rot = client.proved(HttpMethod.Put, "/api/v1/instance/rotation", """{"statement":"x","currentAuthKey":"${op.authKey}"}""", token)
         assertEquals(404, rot.status.value)
         assertEquals("not_found", rot.errorCode())
         assertEquals(404, client.call(HttpMethod.Get, "/api/v1/recovery-pubkey").status.value)
@@ -121,16 +121,16 @@ class InstanceCardTest {
         val next = TestKit.seedAccount(s, "next@example.com")
         val token = TestKit.session(s, op)
         val c0 = card0(s, op)
-        assertEquals(200, client.call(HttpMethod.Put, "/api/v1/instance/card", put(c0, op.authKey), token).status.value)
+        assertEquals(200, client.proved(HttpMethod.Put, "/api/v1/instance/card", put(c0, op.authKey), token).status.value)
         val setup = s.db.read { s.instance.setupOn(it)!! }
         // Card 1 is signed by card 0's operator key and names the next account.
         val c1 = op.identity.frame(4, TestKit.cardStatement(setup.instanceId, 1, sha256Hex(c0), s.config.canonicalOrigin, setup.name, "private", next.userId, next.identity.edPub, "none", 2))
-        val r = client.call(HttpMethod.Put, "/api/v1/instance/card", put(c1, op.authKey, TestKit.acceptance(s, next.identity, next.userId, 1, sha256Hex(c0))), token)
+        val r = client.proved(HttpMethod.Put, "/api/v1/instance/card", put(c1, op.authKey, TestKit.acceptance(s, next.identity, next.userId, 1, sha256Hex(c0))), token)
         assertEquals(200, r.status.value, r.bodyAsText())
         assertEquals("member", s.db.read { c -> c.queryOne("SELECT role FROM users WHERE userId=?", op.userId) { it.getString(1) } })
         assertEquals("operator", s.db.read { c -> c.queryOne("SELECT role FROM users WHERE userId=?", next.userId) { it.getString(1) } })
         // The old operator's session is now a member session.
-        assertEquals("not_operator", client.call(HttpMethod.Put, "/api/v1/instance/card", put(c1, op.authKey), token).errorCode())
+        assertEquals("not_operator", client.proved(HttpMethod.Put, "/api/v1/instance/card", put(c1, op.authKey), token).errorCode())
     }
 
     @Test
@@ -143,7 +143,7 @@ class InstanceCardTest {
         assertEquals(Bytes.toB64(key), r.bodyAsText())
         val op = TestKit.seedAccount(s, "op@example.com", role = "operator")
         val c0 = card0(s, op, recoveryFp = sha256Hex(key))
-        assertEquals(200, client.call(HttpMethod.Put, "/api/v1/instance/card", put(c0, op.authKey), TestKit.session(s, op)).status.value)
+        assertEquals(200, client.proved(HttpMethod.Put, "/api/v1/instance/card", put(c0, op.authKey), TestKit.session(s, op)).status.value)
         assertEquals(200, client.call(HttpMethod.Get, "/api/v1/recovery-pubkey").status.value)
     }
 }

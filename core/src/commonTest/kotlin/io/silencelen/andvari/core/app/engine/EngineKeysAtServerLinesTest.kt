@@ -18,6 +18,7 @@ import io.silencelen.andvari.core.client.VaultCache
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.session.BearerTransport
 import io.silencelen.andvari.core.crypto.KdfParams
@@ -76,7 +77,13 @@ class EngineKeysAtServerLinesTest {
             ClientPolicy(emptyMap(), KdfParams.DEFAULT, 300, 30, !forbids, 3600, 30, 1, 1, instance.now, SignupPolicy(SignupMode.OPEN, false, true, 0), false),
         )
 
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             if (down) {
                 instance.calls += route
                 return WireResult.NoAnswer(NoAnswerKind.TRANSPORT, neverLeft = true)
@@ -89,7 +96,7 @@ class EngineKeysAtServerLinesTest {
                         instance.calls += route
                         refused
                     } else {
-                        instance.call(route, pathParams, query, bodyJson, authenticated, decode)
+                        instance.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                     }
                 }
                 WireRoute.SYNC -> {
@@ -98,7 +105,7 @@ class EngineKeysAtServerLinesTest {
                     val r = SyncResponse(1, true, vaults, emptyList(), emptyList(), emptyList(), emptyList(), 0, 0)
                     WireResult.Ok(decode(WireJson.json.encodeToString(SyncResponse.serializer(), r)), 200)
                 }
-                else -> instance.call(route, pathParams, query, bodyJson, authenticated, decode)
+                else -> instance.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             }
         }
     }

@@ -88,7 +88,7 @@ class RoutesLinksTest {
         // Approve before the reveal is link_state.
         assertEquals("link_state", c.call(post, "/api/v1/device-links/$l1/approve", approve(), e.token).errorCode())
         val (l2, p2) = drive(c, s, e, "approved")
-        assertEquals("bad_proof", c.call(post, "/api/v1/device-links/$l2/pickup", """{"proof":"${b32()}","authKey":"${e.authKey}","device":{"deviceSecret":"${b32()}"}}""").errorCode())
+        assertEquals("bad_proof", c.pickUp(post, "/api/v1/device-links/$l2/pickup", """{"proof":"${b32()}","authKey":"${e.authKey}","device":{"deviceSecret":"${b32()}"}}""").errorCode())
         // A second approval is link_state.
         assertEquals("link_state", c.call(post, "/api/v1/device-links/$l2/approve", approve(), e.token).errorCode())
         // Every later state expires five minutes after it was entered: approved here.
@@ -118,16 +118,16 @@ class RoutesLinksTest {
         val c = client
         Flow.finishSetup(c, s)
         val e = Flow.member(c, s, "e@example.com")
-        val secret = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), c.call(post, "/api/v1/account/totp/setup", """{"currentAuthKey":"${e.authKey}"}""", e.token).bodyAsText()).secretBase32
-        assertEquals(200, c.call(post, "/api/v1/account/totp/confirm", """{"code":"${Flow.totp(secret, clock.now())}"}""", e.token).status.value)
+        val secret = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), c.proved(post, "/api/v1/account/totp/setup", """{"currentAuthKey":"${e.authKey}"}""", e.token).bodyAsText()).secretBase32
+        assertEquals(200, c.proved(post, "/api/v1/account/totp/confirm", """{"code":"${Flow.totp(secret, clock.now())}"}""", e.token).status.value)
         clock.advance(30_000)
         val (l, p) = drive(c, s, e, "approved")
         val body = { totp: String? -> """{"proof":"$p","authKey":"${e.authKey}"${totp?.let { ",\"totp\":\"$it\"" } ?: ""},"device":{"deviceSecret":"${b32()}"}}""" }
-        val ask = c.call(post, "/api/v1/device-links/$l/pickup", body(null))
+        val ask = c.pickUp(post, "/api/v1/device-links/$l/pickup", body(null))
         assertEquals(401, ask.status.value); assertEquals("totp_required", ask.errorCode())
         val code = Flow.totp(secret, clock.now())
-        assertEquals("invalid_credentials", c.call(post, "/api/v1/device-links/$l/pickup", body(if (code == "000000") "111111" else "000000")).errorCode())
-        val ok = c.call(post, "/api/v1/device-links/$l/pickup", body(code))
+        assertEquals("invalid_credentials", c.pickUp(post, "/api/v1/device-links/$l/pickup", body(if (code == "000000") "111111" else "000000")).errorCode())
+        val ok = c.pickUp(post, "/api/v1/device-links/$l/pickup", body(code))
         assertEquals(200, ok.status.value, ok.bodyAsText())
     }
 }

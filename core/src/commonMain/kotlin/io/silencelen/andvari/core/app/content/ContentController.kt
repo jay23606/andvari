@@ -2078,7 +2078,7 @@ internal class ContentController(
 
     override fun vaultsForNewItems(): List<VaultChoiceView> {
         if (closed || source.halted) return emptyList()
-        return source.vaults().filter { it.writable }.map { VaultChoiceView(it.vaultId, it.name, personal = it.type == "personal") }
+        return source.vaults().filter { it.writable }.map(::choiceOf)
     }
 
     override fun vaultName(vaultId: String): String? = if (closed) null else source.vaults().firstOrNull { it.vaultId == vaultId }?.name
@@ -2091,7 +2091,14 @@ internal class ContentController(
 
     // ---- moving and copying ----
 
-    private fun choiceOf(v: VaultView) = VaultChoiceView(v.vaultId, v.name, personal = v.type == "personal")
+    /**
+     * A vault an item can be put in, with its owner: every place that hands a choice (a new item, a move or copy, an
+     * import) builds it here, so each of them names the same owner the same way.
+     */
+    private fun choiceOf(v: VaultView): VaultChoiceView {
+        val personal = v.type == "personal"
+        return VaultChoiceView(v.vaultId, v.name, personal, host.vaultChoiceOwner(v.vaultId, personal))
+    }
 
     override fun moveTargets(itemId: String): List<VaultChoiceView> {
         if (closed || source.halted) return emptyList()

@@ -11,6 +11,7 @@ import { initSodium } from "../crypto/sodium";
 import { Account } from "./account";
 import { FakeSharedLogs } from "./fakesharedlogs.testkit";
 import { type ItemWire, VaultStore } from "./store";
+import { signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * spec 02 §4 warn-and-keep-newer (VaultStore.keepNewerMeta) + the pinned metaV parse rule:
@@ -58,7 +59,7 @@ class FakeApi {
 
 async function enroll(email: string): Promise<Account> {
   const recovery = boxKeypairFromSeed(randomBytes(32));
-  const { account } = await Account.enroll({
+  const { account } = await signedEnroll({
     inviteToken: "test-invite",
     email,
     displayName: email,

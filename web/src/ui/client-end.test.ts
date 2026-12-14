@@ -126,7 +126,9 @@ describe("the wiring: every sign-in or session the browser ends by itself goes t
   const welcome = read("./Welcome.tsx");
 
   it("App: a notice from the sign-in card goes to endByClient, never straight to the sign-out", () => {
-    expect(app).toContain('onForget={(notice?: string) => void (notice ? endByClient(notice, "expired") : signOut(undefined, "user"))}');
+    expect(app).toContain(
+      'onForget={(notice?: string) => {\n        if (notice) setPhase((p) => ((p.kind === "welcome" || p.kind === "unlock") && p.notice !== notice ? { ...p, notice } : p));\n        void (notice ? endByClient(notice, "expired") : signOut(undefined, "user"));\n      }}',
+    );
     expect(app).not.toContain('signOut(notice, notice ? "expired" : "user")');
   });
 
@@ -148,8 +150,34 @@ describe("the wiring: every sign-in or session the browser ends by itself goes t
   });
 
   it("Welcome: each kit timeout and the operator refusal end the sign-in's own session, then hand the reason to App", () => {
-    const timeouts = welcome.match(/onTimeout=\{\(\) => \{\n\s*wipeOpened\([^)]*\);\n\s*onForget\(KIT_TIMEOUT_NOTICE\);/g) ?? [];
-    expect(timeouts).toHaveLength(4);
+    // Four kit-timeout paths: the two kit steps of a new account share one gate, mounted once by each, whose timeout hands
+    // the reason to App first, then ends the hold (its end ends the step's own session); the capture at the sign-in and
+    // the capture at the unlock share one gate, mounted once by each, whose timeout hands the reason to App first, then
+    // ends the hold.
+    const step = welcome.slice(welcome.indexOf("function StepKitGate("), welcome.indexOf("\n}\n", welcome.indexOf("function StepKitGate(")));
+    expect(step.match(/onTimeout=\{\(\) => \{\n\s*onForget\(KIT_TIMEOUT_NOTICE\);\n\s*hold\.end\("abandon"\);\n\s*wipeOpened\(step\.opened\);/g) ?? []).toHaveLength(1);
+    expect(step).toContain("<EntryKitGate");
+    expect(step).toMatch(/useHoldEnd\(hold, \(\) => \{\n\s*wipeOpened\(step\.opened\);\n\s*step\.kit\.secret\.fill\(0\);\n\s*dropPassword\(\);\n\s*void abandonSignIn\(ctx\.client, flow\);\n\s*onGone\(\);/);
+    expect(welcome.split("<StepKitGate").length - 1).toBe(2);
+    for (const fn of ["function SignUp(", "function KitRecover("]) {
+      const at = welcome.indexOf(fn);
+      expect(welcome.slice(at, welcome.indexOf("\n}\n", at)), fn).toContain("<StepKitGate");
+    }
+    const gate = welcome.slice(welcome.indexOf("function CaptureGate("), welcome.indexOf("\n}\n", welcome.indexOf("function CaptureGate(")));
+    expect(gate.match(/onTimeout=\{\(\) => \{\n\s*\/\/[^\n]*\n\s*onForget\(KIT_TIMEOUT_NOTICE\);\n\s*hold\.end\("abandon"\);\n\s*wipeOpened\(capture\.opened\);/g) ?? []).toHaveLength(1);
+    expect(gate).toContain("<EntryKitGate");
+    const mount = "if (capture) return <CaptureGate ctx={ctx} capture={capture} enter={enter} onForget={onForget} onGone={() => setCapture(null)} />;";
+    expect(welcome.split(mount).length - 1).toBe(2);
+    for (const fn of ["function SignIn(", "function Unlock("]) {
+      const at = welcome.indexOf(fn);
+      expect(welcome.slice(at, welcome.indexOf("\n}\n", at)), fn).toContain(mount);
+    }
+    expect(welcome.split("onForget(KIT_TIMEOUT_NOTICE);").length - 1, "no kit-timeout path but these two gates and the sign-up's record step").toBe(3);
+    // The record step's idle limit ends the registration's hold, whose listener wipes the answer and ends the flow's session.
+    const signUp = welcome.slice(welcome.indexOf("function SignUp("), welcome.indexOf("\n}\n", welcome.indexOf("function SignUp(")));
+    expect(signUp).toMatch(/<IdleLimit\n\s*onTimeout=\{\(\) => \{\n\s*\/\/[^\n]*\n\s*onForget\(KIT_TIMEOUT_NOTICE\);\n\s*hold\.end\("abandon"\);\n\s*\}\}/);
+    expect(signUp).toMatch(/sent = requestHold\(password, ctx\.origin, \(\) => \{\n\s*dropPassword\(\);\n\s*if \(answerRef\.current !== null && !recordSpan\.current\) wipeAnswer\(flow\);/);
+    expect(welcome).toMatch(/const off = hold\.onEnd\(\(event\) => \{\n\s*if \(event !== "used"\) onEnd\(\);/);
     expect(welcome).toContain("void abandonSignIn(ctx.client, flow);\n        onTimeout();");
     expect(welcome).toMatch(/wipeOpened\(c\.opened\);\n\s*void abandonSignIn\(ctx\.client, c\.flow\);\n\s*onForget\(OPERATOR_NOT_ON_WEB\);/);
   });

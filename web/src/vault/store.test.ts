@@ -15,6 +15,7 @@ import { type FakeRole, FakeSharedLogs, vaultMadeBy } from "./fakesharedlogs.tes
 import { type ItemWire, SyncIntegrityError, VaultStore, conflictCopyId } from "./store";
 import { fill, ITEM_BROUGHT_BACK } from "../ui/copy";
 import { noticeBody } from "../ui/Vault";
+import { signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * Store-level unit tests for shared vaults against the REAL Account crypto and a fake ApiClient. A shared vault's key
@@ -90,7 +91,7 @@ class FakeApi {
 
 async function enroll(email: string): Promise<Account> {
   const recovery = boxKeypairFromSeed(randomBytes(32));
-  const { account } = await Account.enroll({
+  const { account } = await signedEnroll({
     inviteToken: "test-invite",
     email,
     displayName: email,

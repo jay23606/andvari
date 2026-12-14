@@ -12,12 +12,13 @@ import { fingerprint } from "../crypto/escrow";
 import { authKey, KdfPolicyError, type KdfParams, masterKey, wrapKey } from "../crypto/keys";
 import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
-import { Account, ReauthFailedError } from "./account";
+import { Account, OldSignInRoadClosedError } from "./account";
 import { SessionWrap } from "./sessionwrap";
 import { memoryClientState } from "./accountstatesync";
 import { decodeAccountState, emptyAccountState, isBlankAccountState, withPersonal } from "./accountstate";
 import { FakeSharedLogs, vaultMadeBy } from "./fakesharedlogs.testkit";
 import { type ItemWire, NoPersonalVaultError, ReauthStaleSessionError, VaultStore } from "./store";
+import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * Security review 2026-10, branch A9 (web twin of core `ApiReview2Test`): the second API-review round over
@@ -71,12 +72,12 @@ async function enroll(tag: string, kdfParams: KdfParams = KDF): Promise<Enrolled
   const email = `${tag}-${Math.random().toString(16).slice(2)}@example.com`;
   const recovery = boxKeypairFromSeed(randomBytes(32));
   const password = `pw ${email}`;
-  const { request, account, recoverySecret } = await Account.enroll({ inviteToken: "t", email, displayName: email, password, kdfParams, recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey) });
+  const { request, account, recoverySecret } = await signedEnroll({ inviteToken: "t", email, displayName: email, password, kdfParams, recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey) });
   return {
     account,
     keys: {
       kdfSalt: request.kdfSalt, kdfParams: request.kdfParams, wrappedUvk: request.wrappedUvk, encryptedIdentitySeed: request.encryptedIdentitySeed,
-      identityPub: request.identityPub, escrowFingerprint: request.escrow!.fingerprint, personalWrap: request.personalWrap,
+      identityPub: request.identityPub, escrowFingerprint: escrowOf(request).fingerprint, personalWrap: request.personalWrap,
     },
     userId: request.userId,
     password,
@@ -243,8 +244,12 @@ describe("A9 — second API-review round (VaultStore / Account)", () => {
     if (weak.kind === "weakened") expect(weak.error).toBeInstanceOf(KdfPolicyError);
     // A session that keeps no wrap proves nothing ("Lock and unlock andvari, then try again.").
     expect((await new SessionWrap(null).prove(owner.password, owner.userId, uvk)).kind).toBe("no_wrap");
-    expect(await device.reauthAuthKey(owner.password)).toBe(await expectedAuthKey(owner));
-    await expect(Account.deriveAuthKey(owner.password, owner.keys.kdfSalt, WEAK)).rejects.toBeInstanceOf(KdfPolicyError);
+    // The old road fails closed (no request may carry an old sign-in key): the right password derives nothing for it.
+    await expect(device.reauthAuthKey(owner.password)).rejects.toBeInstanceOf(OldSignInRoadClosedError);
+    // The pre-session deriveAuthKey of the old sign-in form is closed too: it refuses before the KDF
+    // runs, at a weakened cost as at the floor.
+    await expect(Account.deriveAuthKey(owner.password, owner.keys.kdfSalt, WEAK)).rejects.toBeInstanceOf(OldSignInRoadClosedError);
+    await expect(Account.deriveAuthKey(owner.password, owner.keys.kdfSalt, FLOOR)).rejects.toBeInstanceOf(OldSignInRoadClosedError);
   }, 60_000);
 
   it("M-1 tripwire: product code derives password credentials only through the fence", () => {
@@ -267,7 +272,10 @@ describe("A9 — second API-review round (VaultStore / Account)", () => {
       // `reauth` fences the served params, then proves the password against the session's own UVK before it derives
       // `currentAuthKey`; `changePassword` fences the policy's params before it derives the new keys.
       // The in-session proof itself (vault/sessionwrap.ts) derives under the session's own kept wrap, fenced first.
-      .map(rel).filter((p) => !["vault/account.ts", "export/export.ts", "crypto/keys.ts", "vault/onboardflow.ts", "vault/registration.ts", "vault/kitflow.ts", "vault/settingsflow.ts", "vault/sessionwrap.ts"].includes(p));
+      // The fake server of the tests (api/fakeproofs.testkit.ts) derives the public key an account holds; it is test code only.
+      // The test accounts (testing/signedaccount.testkit.ts) derive at the small cost a test names; test code only, and
+      // the live builder's refusal of that cost is proved in vault/registration.escrow.test.ts.
+      .map(rel).filter((p) => !["vault/account.ts", "export/export.ts", "crypto/keys.ts", "vault/onboardflow.ts", "vault/registration.ts", "vault/kitflow.ts", "vault/settingsflow.ts", "vault/sessionwrap.ts", "api/fakeproofs.testkit.ts", "testing/signedaccount.testkit.ts"].includes(p));
     expect(rawKdf).toEqual([]);
     // The pre-session login derivation: only at the sign-in site, over the prelogin values.
     const logins = files.flatMap((f) =>
@@ -290,10 +298,15 @@ describe("A9 — second API-review round (VaultStore / Account)", () => {
     // A wrap that is NOT of our UVK proves nothing, whatever the password: no key derived under it is ever sent.
     const junkWrap = toB64(seal(randomBytes(32), uvk, adUvk(owner.userId)));
     expect((await new SessionWrap({ ...owner.keys, wrappedUvk: junkWrap }).prove(owner.password, owner.userId, uvk)).kind).toBe("wrong_password");
-    // A wrong password is proved wrong locally (never sent to the server to find out).
-    await expect(device.reauthAuthKey("not the password")).rejects.toBeInstanceOf(ReauthFailedError);
-    // The session's own wrap passes.
-    expect(await device.reauthAuthKey(owner.password)).toBe(await expectedAuthKey(owner));
+    // A wrong password is proved wrong locally (never sent to the server to find out), by the session's own wrap.
+    expect((await new SessionWrap(owner.keys).prove("not the password", owner.userId, uvk)).kind).toBe("wrong_password");
+    // The session's own wrap passes the proof (its sign secret is the caller's to zero).
+    const proven = await new SessionWrap(owner.keys).prove(owner.password, owner.userId, uvk);
+    expect(proven.kind).toBe("proven");
+    if (proven.kind === "proven") proven.signSecret.fill(0);
+    // The old road fails closed before any derivation, whatever the password, and derives nothing to send.
+    await expect(device.reauthAuthKey("not the password")).rejects.toBeInstanceOf(OldSignInRoadClosedError);
+    await expect(device.reauthAuthKey(owner.password)).rejects.toBeInstanceOf(OldSignInRoadClosedError);
   }, 60_000);
 
   it("review LOW-2: a default save with no personal vault in force is refused with 'Choose a vault for this item.'", async () => {
@@ -373,20 +386,17 @@ describe("A9 — second API-review round (VaultStore / Account)", () => {
 
   // ---- LOW ----
 
-  it("LOW: recover() wipes the probe account's identity and signing secrets", async () => {
+  it("LOW: recover() refuses before any probe account is made (old road fails closed); the kit secret it was handed is zeroed", async () => {
     const r = await enroll("a9-recover");
     const verify: RecoveryVerifyResponse = {
       userId: r.userId, recoveryTicket: "opaque-ticket", recoveryWrappedUvk: r.recoveryWrappedUvk,
       encryptedIdentitySeed: r.encryptedIdentitySeed, identityPub: r.identityPub,
     };
     rec.privates.length = 0;
-    const commit = await Account.recover({ recoverySecret: r.recoverySecret, verify, newPassword: "a brand new master password", newKdfParams: KDF });
-    expect(commit.newWrappedUvk.length).toBeGreaterThan(0);
-    expect(rec.privates, "one identity keypair and one signing keypair for the probe").toHaveLength(2);
-    for (const { live, at } of rec.privates) {
-      expect(at.some((b) => b !== 0)).toBe(true);
-      expect(live.every((b) => b === 0), "the probe account's secret key was not wiped").toBe(true);
-    }
+    expect(r.recoverySecret.every((b) => b === 0)).toBe(false);
+    await expect(Account.recover({ recoverySecret: r.recoverySecret, verify, newPassword: "a brand new master password", newKdfParams: KDF })).rejects.toBeInstanceOf(OldSignInRoadClosedError);
+    expect(rec.privates, "no identity or signing keypair is made: there is no probe account").toHaveLength(0);
+    expect(r.recoverySecret.every((b) => b === 0), "the kit secret handed in was not zeroed").toBe(true);
   });
   // The old account-state sync and its designation write-back are gone (the store test pins that no
   // source imports it); the account state is the session's AccountStateStore (design §5.4).

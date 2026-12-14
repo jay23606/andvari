@@ -4,6 +4,9 @@ import { memoryStorage } from "../api/devicesecret";
 import type { ClientPolicyV2, NewDevice, RecoveryCommitRequestV2 } from "../api/wire";
 import { AnsweredCostRefusedError, UnreadableAnswerError, WireApi } from "../api/wireclient";
 import { KdfPolicyError } from "../crypto/keys";
+import { FakeKitProofs } from "../api/fakeproofs.testkit";
+import { fromB64, toB64 } from "../crypto/bytes";
+import { recoverySignKeypair } from "../crypto/member-recovery";
 import { initSodium } from "../crypto/sodium";
 import { kitDisplayForm } from "../crypto/trust/recoverykit";
 import { vector } from "../crypto/trust/vectors";
@@ -26,6 +29,8 @@ const cards = vector("instancecard.json");
 const BASE: string[] = cards.chains.find((c: { name: string }) => c.name === "base").cards.map((c: { frameB64: string }) => c.frameB64);
 const ORIGIN = "https://vault.example.org";
 const KDF = { v: 1, alg: "argon2id13", ops: 3, memBytes: 67_108_864 } as const;
+/** A ticket as the server mints it: 32 bytes, base64url (the commit is proved over them). */
+const TICKET = "BQUF".repeat(10) + "BQU";
 const EMAIL = "alice@example.com";
 const COMMIT = "/api/v1/recovery/self/commit";
 
@@ -37,7 +42,9 @@ class Server {
   readonly requests: string[] = [];
   readonly inits: RequestInit[] = [];
   /** The kit's piece the server holds (the registration's until a commit is stored). */
-  piece: { recoveryWrappedUvk: string; recoveryAuthKey: string } | null = null;
+  piece: { recoveryWrappedUvk: string; recoverySignPub: string } | null = null;
+  /** The kit proofs this server checks. */
+  readonly kit = new FakeKitProofs(ORIGIN);
   reg: Registration | null = null;
   /** How the commit (or the registration) is answered. */
   answer: Answer = () => json({}, 500);
@@ -52,11 +59,12 @@ class Server {
       this.requests.push(`${init.method ?? "GET"} ${path}`);
       this.inits.push(init);
       if (path.endsWith("/instance")) return json({ cards: BASE.slice(0, 2), rotations: [] });
+      if (path.endsWith("/auth/prelogin")) return json(this.kit.prelogin({ kdfSalt: "c2FsdHNhbHRzYWx0c2FsdA", kdfParams: KDF }));
       if (path.endsWith("/recovery/self/verify")) {
-        const b = JSON.parse(String(init.body)) as { email: string; recoveryAuthKey: string };
+        const b = JSON.parse(String(init.body)) as { email: string };
         const r = this.reg!.request;
-        if (b.email !== EMAIL || b.recoveryAuthKey !== this.piece!.recoveryAuthKey) return json({ error: "invalid_credentials", message: "x" }, 401);
-        return json({ recoveryTicket: "dGlja2V0", userId: r.userId, recoveryWrappedUvk: this.piece!.recoveryWrappedUvk, encryptedIdentitySeed: r.encryptedIdentitySeed, identityPub: r.identityPub });
+        if (b.email !== EMAIL || !this.kit.checkVerify(init, fromB64(this.piece!.recoverySignPub)).ok) return json({ error: "invalid_credentials", message: "x" }, 401);
+        return json({ recoveryTicket: TICKET, userId: r.userId, recoveryWrappedUvk: this.piece!.recoveryWrappedUvk, encryptedIdentitySeed: r.encryptedIdentitySeed, identityPub: r.identityPub });
       }
       if (path.endsWith("/recovery/self/commit") || path.endsWith("/auth/register")) {
         this.onArrive();
@@ -89,8 +97,8 @@ function otherTab(storage: ReturnType<typeof memoryStorage>): PinStore {
 }
 
 const COMMIT_REQ = {
-  recoveryTicket: "dGlja2V0", newAuthKey: "QQ", newKdfSalt: "QQ", newKdfParams: KDF, newWrappedUvk: "QQ",
-  newMemberRecovery: { recoveryWrappedUvk: "QQ", recoveryAuthKey: "QQ" }, device: { platform: "web", name: "x", deviceSecret: "A".repeat(43) },
+  recoveryTicket: TICKET, newAuthPub: "QQ", newKdfSalt: "QQ", newKdfParams: KDF, newWrappedUvk: "QQ",
+  newMemberRecovery: { recoveryWrappedUvk: "QQ", recoverySignPub: "QQ" }, device: { platform: "web", name: "x", deviceSecret: "A".repeat(43) },
 } as unknown as RecoveryCommitRequestV2;
 
 /** One commit through the real transport, answered by [answer]: what it threw, how it is classed, and how many commits left the browser. */
@@ -103,7 +111,7 @@ async function probe(answer: Answer, arrange: (ctx: WebContext, storage: ReturnT
   arrange(ctx, storage, server);
   let thrown: unknown = null;
   try {
-    await ctx.wire.recoverySelfCommit(EMAIL, COMMIT_REQ);
+    await ctx.wire.recoverySelfCommit(EMAIL, COMMIT_REQ, new Uint8Array(64).fill(1), ORIGIN);
   } catch (e) {
     thrown = e;
   }
@@ -247,6 +255,11 @@ describe("the check's sequence: the pin forgotten by another tab while the new p
     });
   }
 
+  /** The kit's piece as the kit check reads it: the registration's wrapped key and the key derived from the kit secret. */
+  async function pieceOf(reg: Registration): Promise<{ recoveryWrappedUvk: string; recoverySignPub: string }> {
+    return { recoveryWrappedUvk: reg.request.memberRecovery.recoveryWrappedUvk, recoverySignPub: toB64((await recoverySignKeypair(reg.recoverySecret)).publicKey) };
+  }
+
   it("kit recovery: the commit is never sent, the screen says nothing was sent and shows no kit, and the old kit verifies afterwards", async () => {
     const server = new Server();
     server.install();
@@ -254,7 +267,7 @@ describe("the check's sequence: the pin forgotten by another tab while the new p
     const ctx = await pinnedContext(storage);
     const reg = await registered(ctx);
     server.reg = reg;
-    server.piece = reg.request.memberRecovery;
+    server.piece = await pieceOf(reg);
     server.answer = () => json({ userId: reg.userId }); // were it sent, an unreadable success that names the account: "stored"
     const input = parseKitInput(kitDisplayForm(reg.recoverySecret), EMAIL);
     if (input.kind !== "typed") throw new Error("parse");
@@ -302,7 +315,7 @@ describe("the check's sequence: the pin forgotten by another tab while the new p
       const ctx = await pinnedContext();
       const reg = await registered(ctx);
       server.reg = reg;
-      server.piece = reg.request.memberRecovery;
+      server.piece = await pieceOf(reg);
       server.storeCommit = stored;
       server.answer = answer;
       const verdict = async (secret: Uint8Array) => {

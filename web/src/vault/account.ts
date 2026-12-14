@@ -5,12 +5,10 @@ import type { OpenedAccount } from "./accountopen";
 import { ctEquals, fromB64, fromUtf8, toB64, utf8 } from "../crypto/bytes";
 import { open, openKey, seal, structuralRefusal } from "../crypto/envelope";
 import { allZero } from "../crypto/keyfloor";
-import { fingerprint as recoveryFingerprint, sealUvkV3 } from "../crypto/escrow";
-import { assertServerKdfParams, authKey as deriveAuthKey, masterKey, wrapKey as deriveWrapKey, type KdfParams } from "../crypto/keys";
-import { generate as generateMemberRecovery, openUvk as openMemberRecoveryUvk } from "../crypto/member-recovery";
-import { boxKeypairFromSeed, randomBytes, signKeypairFromSeed } from "../crypto/provider";
+import { masterKey, wrapKey as deriveWrapKey, type KdfParams } from "../crypto/keys";
+import { boxKeypairFromSeed, signKeypairFromSeed } from "../crypto/provider";
 import { CryptoError } from "../crypto/sodium";
-import { emailNorm, plainTextOf } from "../crypto/trust/grammar";
+import { plainTextOf } from "../crypto/trust/grammar";
 import { KEPT_MARK, isClosedDoc, noteWordKey, withoutMarkTexts } from "./itemclosed";
 import { itemDocProblem, vaultMetaName } from "./itemdoc-shape";
 import { type ItemLogHead, stampLogHead } from "./itemhead";
@@ -19,7 +17,6 @@ import { type SessionKeys, SessionWrap } from "./sessionwrap";
 import { VAULT_KEY_NOT_VERIFIED } from "../ui/copy";
 import type {
   AccountKeys,
-  EscrowUpload,
   ItemDoc,
   ItemVersion,
   PersonalWrap,
@@ -43,6 +40,14 @@ export type PersonalStatus = "confirmed" | "absent" | "unreadable";
  *  longer has (a password change or a KDF upgrade since). Core twin `ReauthStaleSessionException` /
  *  `HouseholdCopy.REAUTH_STALE_SESSION`, byte-equal (vault-copy.test.ts). Lives here since A9 (M-1): the one fenced
  *  reauth derivation ({@link Account.reauthAuthKey}) raises it. */
+/** The old road that sent an old sign-in key is closed: it refuses before anything is derived or sent. */
+export class OldSignInRoadClosedError extends Error {
+  constructor() {
+    super("this road sends no sign-in key; the proved call is the one road");
+    this.name = "OldSignInRoadClosedError";
+  }
+}
+
 export class ReauthStaleSessionError extends Error {
   constructor() {
     super("Lock and unlock andvari, then try again.");
@@ -258,136 +263,28 @@ export class Account {
   private readonly uvkWrappedVaults = new Set<string>();
 
   /**
-   * Enrollment (spec 01/04, design 2026-07-12 §F.4): generate all keys client-side, CONDITIONALLY
-   * seal org escrow, ALWAYS mint the per-member self-service recovery piece, and produce the one-shot
-   * register request plus the SHOWN-ONCE `recoverySecret`.
-   *
-   * Escrow is policy-driven by the org key: pass `recoveryPublicKey` (+ its already-verified
-   * `recoveryFingerprint`, the human out-of-band anchor — never a server-sourced value the client
-   * auto-trusted) for a `required` invite → the UVK is sealed to the org key with the same
-   * verified-fingerprint discipline as before. Pass neither for a `waived` invite → no escrow blob.
-   * The member-recovery piece is MANDATORY regardless, so an account can never be created with
-   * neither recovery path.
-   *
-   * `recoverySecret` (the raw 32 CSPRNG bytes) is returned for the UI to display ONCE and then drop
-   * (§F.7 shown-once discipline); it is NEVER persisted here.
+   * Enrollment of the old sign-in form (design 2026-07-12 §F.4). Closed: its register body carries a
+   * key of the old sign-in form, so it refuses before anything is generated, derived or sent, with
+   * {@link OldSignInRoadClosedError}. The live registration is vault/registration.ts `buildRegistration` (a public
+   * sign-in key and the kit's public sign key).
    */
-  static async enroll(params: {
+  static async enroll(_params: {
     inviteToken: string;
     email: string;
     displayName: string;
     password: string;
     kdfParams: KdfParams;
-    /** `required` invite → the org recovery PUBLIC key to seal escrow to; omit for a `waived` invite. */
     recoveryPublicKey?: Uint8Array | null;
-    /** The org recovery FULL fingerprint the human anchored (printed sheet / in-person QR). Required
-     *  when sealing escrow; enroll refuses to seal a UVK to a key whose fingerprint differs. */
     recoveryFingerprint?: string | null;
-    /** F28: stable per-browser-install id (see ui/session.ts installId) — additive; the fielded server ignores it. */
     installId?: string;
   }): Promise<{ request: RegisterRequest; account: Account; recoverySecret: Uint8Array }> {
-    const userId = uuidv4();
-    const personalVaultId = uuidv4();
-    const kdfSalt = randomBytes(16);
-    // ZEROIZATION (audit H80, spec 01 §2; the TWIN of core Account.enroll): the MK lives only
-    // long enough to split into its two purposes, and authKey, wrapKey and the raw identity seed
-    // die once the request carries their encoded/sealed forms. Best-effort in a managed runtime,
-    // but it takes the buffers a whole account re-derives from off the heap the moment they are
-    // dead instead of leaving them to GC — the difference between a memory disclosure costing a
-    // session and costing the account. The UVK and VK are NOT wiped: the returned Account owns
-    // them for the session, and wiping them would be wiping the unlocked vault.
-    const mk = masterKey(params.password, kdfSalt, params.kdfParams);
-    let authKey: Uint8Array;
-    let wrapKey: Uint8Array;
-    try {
-      authKey = await deriveAuthKey(mk);
-      wrapKey = await deriveWrapKey(mk);
-    } finally {
-      mk.fill(0);
-    }
-
-    const uvk = randomBytes(32);
-    const identitySeed = randomBytes(32);
-    const vk = randomBytes(32);
-    // The joint signing secret embeds the seed: wiped with it if anything below throws before the
-    // Account takes ownership.
-    let signingForCleanup: Uint8Array | null = null;
-    try {
-      const identity = boxKeypairFromSeed(identitySeed);
-      const signing = signKeypairFromSeed(identitySeed);
-      signingForCleanup = signing.privateKey;
-      const wrappedUvk = seal(wrapKey, uvk, adUvk(userId));
-      const encryptedIdentitySeed = seal(uvk, identitySeed, adIdkey(userId));
-      const wrappedVk = seal(uvk, vk, adVk(personalVaultId, userId));
-      const metaBlob = seal(vk, utf8(JSON.stringify({ name: "Personal" })), adVaultMeta(personalVaultId));
-
-      // Org escrow is CONDITIONAL (§F.4): sealed only for a `required` invite (org key present),
-      // preserving the verified-fingerprint discipline — refuse to seal the UVK to a key whose
-      // fingerprint the enrollee did not confirm out-of-band. Waived ⇒ no escrow blob (undefined
-      // ⇒ JSON.stringify omits the key, which the server requires when the invite is waived).
-      let escrow: EscrowUpload | undefined;
-      if (params.recoveryPublicKey != null) {
-        const fp = params.recoveryFingerprint;
-        if (fp == null) throw new CryptoError("recoveryFingerprint is required when sealing org escrow");
-        const computedFp = await recoveryFingerprint(params.recoveryPublicKey);
-        if (computedFp !== fp) throw new CryptoError("recovery public key does not match its fingerprint");
-        // Escrow v2 (security review 2026-10, root cause A §2.1): signed with the joint key, binding
-        // this account's userId and identity key and the FULL org fingerprint (core Account.enroll parity).
-        // Spec 04 §3: every seal is version 3, naming the address this enrolment sends; one with no emailNorm seals nothing.
-        const sealed = await sealUvkV3({
-          recoveryPub: params.recoveryPublicKey, verifiedRecoveryFp: fp, userId, emailNorm: emailNorm(params.email) ?? "", identityPub: identity.publicKey, signer: signing, uvk, issuedAt: Date.now(),
-        });
-        escrow = { sealed: toB64(sealed), fingerprint: fp };
-      }
-
-      // Per-member self-service recovery piece — MANDATORY for every new account (§F.4). The 256-bit
-      // recoverySecret is GENERATED (never user input) and returned to be SHOWN ONCE.
-      const recovery = await generateMemberRecovery(userId, uvk);
-
-      const request: RegisterRequest = {
-        inviteToken: params.inviteToken,
-        userId,
-        email: params.email,
-        displayName: params.displayName,
-        kdfSalt: toB64(kdfSalt),
-        kdfParams: params.kdfParams,
-        authKey: toB64(authKey),
-        wrappedUvk: toB64(wrappedUvk),
-        identityPub: toB64(identity.publicKey),
-        encryptedIdentitySeed: toB64(encryptedIdentitySeed),
-        escrow,
-        memberRecovery: { recoveryWrappedUvk: recovery.recoveryWrappedUvk, recoveryAuthKey: recovery.recoveryAuthKey },
-        personalVault: { vaultId: personalVaultId, wrappedVk: toB64(wrappedVk), metaBlob: toB64(metaBlob) },
-        device: { platform: "web", name: deviceName(), installId: params.installId },
-        // Root cause A §4.1: "personal" is this UVK-authenticated wrap from day one.
-        personalWrap: { vaultId: personalVaultId, wrappedVk: toB64(seal(uvk, vk, adVkPersonal(personalVaultId, userId))) },
-      };
-
-      const vaultKeys = new Map([[personalVaultId, vk]]);
-      const account = new Account(userId, uvk, identity.privateKey, identity.publicKey, signing.publicKey, signing.privateKey, personalVaultId, vaultKeys);
-      account.vaultRoles.set(personalVaultId, "owner");
-      account.personalStatusValue = "confirmed";
-      account.sessionWrapValue = new SessionWrap({ kdfSalt: request.kdfSalt, kdfParams: request.kdfParams, wrappedUvk: request.wrappedUvk }); // the wrap enrolment sealed
-      account.uvkWrappedVaults.add(personalVaultId);
-      signingForCleanup = null; // owned by the returned Account now
-      return { request, account, recoverySecret: recovery.recoverySecret };
-    } finally {
-      signingForCleanup?.fill(0);
-      authKey.fill(0);
-      wrapKey.fill(0);
-      identitySeed.fill(0);
-    }
+    throw new OldSignInRoadClosedError();
   }
 
   /**
-   * Self-service account recovery (design §F.3, client half of `POST /recovery/self/commit`). Opens
-   * the SAME UVK from the recovery piece, routes it through the shared unlock tail so the spec 01 §5
-   * identity-pubkey HARD-FAIL fires (a server that substituted an identity key is caught BEFORE
-   * commit), then derives fresh {kdfSalt, authKey, wrapKey} from `newPassword` and re-wraps the UVK —
-   * producing the commit body. It MUST NOT regenerate UVK / identitySeed / identityPub: the new
-   * `newWrappedUvk` wraps the invariant UVK, so both the org-escrow and member-recovery blobs stay
-   * valid. A wrong secret / hostile blob fails closed (AEAD tag), surfacing as CryptoError; a
-   * substituted identity key surfaces as the distinct {@link IdentityMismatchError}.
+   * Self-service recovery of the old sign-in form (design §F.3). Closed: its commit body carries a
+   * new key of the old sign-in form, so it refuses before anything is opened, derived or sent; the kit secret handed in
+   * is zeroed. The live kit recovery is vault/kitflow.ts (`verifyKit`, `commitKitRecovery`), proved by the kit's key.
    */
   static async recover(params: {
     recoverySecret: Uint8Array;
@@ -395,72 +292,16 @@ export class Account {
     newPassword: string;
     newKdfParams: KdfParams;
   }): Promise<RecoveryCommitRequest> {
-    const userId = params.verify.userId;
-    // 1. Recover the SAME UVK (fail-closed: wrong secret / wrong-or-tampered blob → AEAD tag fail).
-    const uvk = await openMemberRecoveryUvk(params.recoverySecret, params.verify.recoveryWrappedUvk, userId);
-    // 2. Run the SHARED unlock tail purely for its identity-pubkey hard-fail (§F.8): it opens
-    //    encryptedIdentitySeed under the recovered UVK and refuses if the seed-derived pubkey does
-    //    not equal verify.identityPub. The returned Account is discarded — only the check matters.
-    Account.unlockFromUvk(userId, uvk, {
-      kdfSalt: "",
-      kdfParams: params.newKdfParams,
-      wrappedUvk: "",
-      encryptedIdentitySeed: params.verify.encryptedIdentitySeed,
-      identityPub: params.verify.identityPub,
-      escrowFingerprint: "",
-    }).discardProbeSecrets(); // A9: the probe is never a session; its identity and signing secrets die here
-    // 3. Derive fresh password material and re-wrap the SAME UVK (invariant).
-    // ZEROIZATION (audit H80, spec 01 §2; core Account.recover parity): the new MK, authKey and
-    // wrapKey die once the commit body carries their encoded forms — and so does the recovered
-    // UVK, because recover() returns a body, not a session (the commit revokes every session and
-    // the member signs in afresh, so no caller holds this copy; the step-2 probe Account shares
-    // the reference and is already unreachable).
-    const newKdfSalt = randomBytes(16);
-    const newMk = masterKey(params.newPassword, newKdfSalt, params.newKdfParams);
-    let newAuthKey: Uint8Array;
-    let newWrapKey: Uint8Array;
-    try {
-      newAuthKey = await deriveAuthKey(newMk);
-      newWrapKey = await deriveWrapKey(newMk);
-    } finally {
-      newMk.fill(0);
-    }
-    try {
-      return {
-        recoveryTicket: params.verify.recoveryTicket,
-        newAuthKey: toB64(newAuthKey),
-        newKdfSalt: toB64(newKdfSalt),
-        newKdfParams: params.newKdfParams,
-        newWrappedUvk: toB64(seal(newWrapKey, uvk, adUvk(userId))),
-      };
-    } finally {
-      newAuthKey.fill(0);
-      newWrapKey.fill(0);
-      uvk.fill(0);
-    }
+    params.recoverySecret.fill(0);
+    throw new OldSignInRoadClosedError();
   }
 
-  /** Derive the login authKey from a password + the account's stored salt/params.
-   *  ZEROIZATION (audit H80, spec 01 §2 "MK never leaves the KDF step"): MK and the raw authKey
-   *  are dead the moment the base64 credential exists — the MK is what the UVK wrap key ALSO
-   *  re-derives from, so it never outlives this call. Every MK-derivation site in this class
-   *  does the same: {@link enroll}, {@link unlock}, {@link recover}, {@link buildPasswordChange}. */
-  static async deriveAuthKey(password: string, kdfSalt: string, params: KdfParams): Promise<string> {
-    // PRE-SESSION ONLY (security review 2026-10, branch A9, M-1): the sign-in derivation over the prelogin values,
-    // where no session salt exists yet. Fenced on the params regardless (spec 05 T1); every IN-SESSION password proof
-    // goes through {@link reauthAuthKey}; a tripwire (api-review-2.test.ts) fails on any other product caller.
-    assertServerKdfParams(params);
-    const mk = masterKey(password, fromB64(kdfSalt), params);
-    try {
-      const authKey = await deriveAuthKey(mk);
-      try {
-        return toB64(authKey);
-      } finally {
-        authKey.fill(0);
-      }
-    } finally {
-      mk.fill(0);
-    }
+  /**
+   * The login key of the old sign-in form. Closed: no request may carry it, so none is derived; it
+   * refuses before the KDF runs, whatever the params. The live sign-in is the signed login (vault/onboardflow.ts).
+   */
+  static async deriveAuthKey(_password: string, _kdfSalt: string, _params: KdfParams): Promise<string> {
+    throw new OldSignInRoadClosedError();
   }
 
   /**
@@ -694,26 +535,14 @@ export class Account {
   }
 
   /**
-   * THE in-session password proof (spec 01 §7, "the proof runs against the device's own wrap"; security review 2026-10,
-   * branch A9, M-1; core `reauthAuthKey` twin): the login authKey of `password`, derived only after the password opened
-   * the wrap this session keeps ({@link sessionWrap}) to the UVK it holds, under that wrap's own salt and cost. Nothing is
-   * fetched for it and no value a server names goes into it. {@link ReauthFailedError}: the password opens no kept wrap,
-   * found out here. {@link ReauthStaleSessionError}: this session keeps no wrap. {@link KdfPolicyError}: the kept cost
-   * is outside the bounds. Every password-derived upload goes through here or through the Settings flows' `reauth`,
-   * which proves against the same kept wrap; {@link deriveAuthKey} is for sign-in only.
+   * The old in-session road to the login authKey (core `reauthAuthKey` twin), CLOSED: it always refuses with
+   * {@link OldSignInRoadClosedError} before anything is derived. The in-session password proof is the Settings flows'
+   * `reauth`, which proves against the wrap this session keeps ({@link sessionWrap}); {@link deriveAuthKey} is closed too.
    */
-  async reauthAuthKey(password: string): Promise<string> {
-    const r = await this.sessionWrapValue.prove(password, this.userId, this.uvk);
-    switch (r.kind) {
-      case "proven":
-        return r.currentAuthKey;
-      case "wrong_password":
-        throw new ReauthFailedError();
-      case "weakened":
-        throw r.error;
-      case "no_wrap":
-        throw new ReauthStaleSessionError();
-    }
+  async reauthAuthKey(_password: string): Promise<string> {
+    // The old road fails closed BEFORE any derivation (no Argon2id, no sign key): no request may carry an old sign-in
+    // key, so nothing is derived for one; the proved calls of the Settings flows (SessionWrap.prove) are the one road.
+    throw new OldSignInRoadClosedError();
   }
 
   /** A9 (LOW): an Account built only as a PROBE (the recovery identity hard-fail, {@link recover}) is never a session.
@@ -902,38 +731,15 @@ export class Account {
   }
 
   /**
-   * Master-password change (spec 01 §6): fresh salt + KDF, new auth/wrap keys, and
-   * the EXISTING UVK re-sealed under the new wrap key. The UVK never rotates —
-   * vault keys, identity seed, and escrow all stay valid.
+   * Master-password change of the old sign-in form (spec 01 §6). Closed: its body carries a new key
+   * of the old sign-in form, so it refuses before anything is derived or sent; the session's UVK is untouched. The live
+   * change is vault/settingsflow.ts `changePassword`, over a proof.
    */
   async buildPasswordChange(
-    newPassword: string,
-    params: KdfParams,
-  ): Promise<{ newKdfSalt: string; newKdfParams: KdfParams; newAuthKey: string; newWrappedUvk: string }> {
-    const newKdfSalt = randomBytes(16);
-    // ZEROIZATION (audit H80, spec 01 §2): same discipline as {@link deriveAuthKey} — the new
-    // MK, authKey and wrapKey are dead once the change request carries their encoded forms.
-    const mk = masterKey(newPassword, newKdfSalt, params);
-    let newAuthKey: Uint8Array;
-    let newWrapKey: Uint8Array;
-    try {
-      newAuthKey = await deriveAuthKey(mk);
-      newWrapKey = await deriveWrapKey(mk);
-    } finally {
-      mk.fill(0);
-    }
-    try {
-      const newWrappedUvk = seal(newWrapKey, this.uvk, adUvk(this.userId));
-      return {
-        newKdfSalt: toB64(newKdfSalt),
-        newKdfParams: params,
-        newAuthKey: toB64(newAuthKey),
-        newWrappedUvk: toB64(newWrappedUvk),
-      };
-    } finally {
-      newAuthKey.fill(0);
-      newWrapKey.fill(0);
-    }
+    _newPassword: string,
+    _params: KdfParams,
+  ): Promise<never> {
+    throw new OldSignInRoadClosedError();
   }
 
   /** INV-WRITE-KEY as a question: may an item be sealed under `vaultId`'s held key at all? (core `canSealUnder`) */
@@ -1137,21 +943,12 @@ export class Account {
   }
 
   /**
-   * Migration/rotation path (design §F.3, client half of `PUT /recovery/self-setup`): add or rotate
-   * THIS account's per-member self-service recovery piece over the in-memory UVK. `currentAuthKey` is
-   * re-derived from a fresh master-password prompt by the caller and re-verified server-side (like
-   * changePassword) before the block is stored. The generated `recoverySecret` is SHOWN ONCE then
-   * dropped (§F.7); the UVK is invariant, so the existing org-escrow blob stays valid too (§C.3).
+   * Recovery-piece setup of the old sign-in form (design §F.3). Closed: its body carries keys of the
+   * old sign-in form, so it refuses before a kit secret is made or anything is sent. The live road is
+   * vault/kitflow.ts `rotateKit`, over a proof.
    */
-  async setupMemberRecovery(currentAuthKey: string): Promise<{ request: RecoverySelfSetupRequest; recoverySecret: Uint8Array }> {
-    const recovery = await generateMemberRecovery(this.userId, this.uvk);
-    return {
-      request: {
-        currentAuthKey,
-        memberRecovery: { recoveryWrappedUvk: recovery.recoveryWrappedUvk, recoveryAuthKey: recovery.recoveryAuthKey },
-      },
-      recoverySecret: recovery.recoverySecret,
-    };
+  async setupMemberRecovery(_currentAuthKey: string): Promise<{ request: RecoverySelfSetupRequest; recoverySecret: Uint8Array }> {
+    throw new OldSignInRoadClosedError();
   }
 }
 

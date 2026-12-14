@@ -136,6 +136,7 @@ class DamagedKeptCopyTest {
         val other = plain.randomBytes(32)
         try {
             e.account.authKey = k.authKeyB64
+            e.account.authPub = k.authPubB64
             e.account.kdfSalt = Bytes.toB64(salt)
             e.account.kdfParams = k.params
             e.account.wrappedUvk = Envelope.sealB64(plain, k.wrapKey, other, Ad.uvk(e.userId))

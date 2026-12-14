@@ -2,7 +2,7 @@ import type { KeyValue } from "../api/devicesecret";
 import { isHex64n, isMs } from "../crypto/trust/grammar";
 import type { RecoveryRecord } from "./accountdoc";
 import { type AccountStateStore, StateNotKeptError, type StateWrite } from "./accountdocstore";
-import { withRecovery } from "./accountdoc";
+import { holdsRecovery, withRecovery } from "./accountdoc";
 
 /**
  * This browser's own mirror of the account's recovery record (design §4.5, T2-R-e). It is set on this browser
@@ -54,9 +54,45 @@ export async function recordRecoveryChoice(
   choice: { posture: "private" | "operator"; fp: string },
   nowMs: number,
   send?: Parameters<AccountStateStore["updateVia"]>[1],
+  /** With [send]: how many sends a `409 stale_state` may take (the store's own bound when not given). */
+  attempts?: number,
+): Promise<StateWrite> {
+  return writeChoice(store, storage, userId, choice, nowMs, false, send, attempts);
+}
+
+/**
+ * A recovery choice written only where the account state holds no record at all: on the first read and on every read
+ * again after a `409 stale_state`, a record found there (whoever wrote it) is left as it is and nothing is written; the
+ * answer is then `unchanged` with that record. Used for every write of the sign-up's choice (its own write, the record
+ * step's try and the stash at the next unlock), which must never replace an answer given since.
+ */
+export async function recordRecoveryChoiceWhereNone(
+  store: AccountStateStore,
+  storage: KeyValue,
+  userId: string,
+  choice: { posture: "private" | "operator"; fp: string },
+  nowMs: number,
+): Promise<StateWrite> {
+  return writeChoice(store, storage, userId, choice, nowMs, true);
+}
+
+async function writeChoice(
+  store: AccountStateStore,
+  storage: KeyValue,
+  userId: string,
+  choice: { posture: "private" | "operator"; fp: string },
+  nowMs: number,
+  onlyWhereNone: boolean,
+  send?: Parameters<AccountStateStore["updateVia"]>[1],
+  attempts?: number,
 ): Promise<StateWrite> {
   let written: RecoveryMirror | null = null;
   const change = (doc: Parameters<typeof withRecovery>[0]) => {
+    // A record already there stays (one this build cannot read too): the same document comes back, so nothing is sent.
+    if (onlyWhereNone && holdsRecovery(doc)) {
+      written = null;
+      return doc;
+    }
     const prior = doc.recovery?.at ?? 0;
     const at = Math.max(nowMs, prior + 1);
     written = { posture: choice.posture, fp: choice.fp, at };
@@ -64,7 +100,7 @@ export async function recordRecoveryChoice(
   };
   let w: StateWrite;
   try {
-    w = send ? await store.updateVia(change, send) : await store.update(change);
+    w = send ? await store.updateVia(change, send, attempts) : await store.update(change);
   } catch (e) {
     // The server took the record and this browser's storage refused to keep it: whether the record is in force cannot
     // be told here, so it is answered as a write whose outcome is not known (shown with a retry), and no mirror is set.
@@ -72,7 +108,7 @@ export async function recordRecoveryChoice(
     throw e;
   }
   if (w.kind === "written" && written !== null) writeMirror(storage, userId, written);
-  if (w.kind === "unchanged" && w.document.recovery) {
+  if (w.kind === "unchanged" && w.document.recovery && !onlyWhereNone) {
     const r = w.document.recovery;
     if (r.posture === choice.posture && r.fp === choice.fp) writeMirror(storage, userId, { posture: r.posture, fp: r.fp, at: r.at });
   }

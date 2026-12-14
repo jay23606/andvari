@@ -17,6 +17,7 @@ import io.silencelen.andvari.core.client.JsonDeviceState
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.session.BearerTransport
 import io.silencelen.andvari.core.crypto.KdfParams
@@ -70,7 +71,13 @@ class KeysAtServerRealEngineTest {
             ClientPolicy(emptyMap(), KdfParams.DEFAULT, 300, 30, !forbids, 3600, 30, 1, 1, instance.now, SignupPolicy(SignupMode.OPEN, false, true, 0), false),
         )
 
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             calls += route
             if (down) return WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
             if (route == WireRoute.ACCOUNT_KEYS) keysRefusal?.let { return it }
@@ -78,7 +85,7 @@ class KeysAtServerRealEngineTest {
                 policyGate?.let { g -> policyGate = null; g.await() }
                 return WireResult.Ok(decode(policy(forbid)), 200)
             }
-            return instance.call(route, pathParams, query, bodyJson, authenticated, decode)
+            return instance.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
     }
 

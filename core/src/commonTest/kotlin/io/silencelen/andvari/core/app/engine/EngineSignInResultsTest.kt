@@ -91,6 +91,7 @@ class EngineSignInResultsTest {
             account.kdfParams = KdfParams.DEFAULT
             account.wrappedUvk = Envelope.sealB64(crypto, keys.wrapKey, key, Ad.uvk(account.userId))
             account.authKey = keys.authKeyB64
+            account.authPub = keys.authPubB64
         } finally {
             keys.wipe()
         }

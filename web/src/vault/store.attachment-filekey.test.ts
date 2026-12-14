@@ -8,9 +8,9 @@ import { KeysGoneError } from "../crypto/keyfloor";
 import type { KdfParams } from "../crypto/keys";
 import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
-import { Account } from "./account";
 import { SessionClosedError } from "./sessionfence";
 import { DamagedAttachmentError, type ItemWire, VaultStore, type VaultItem } from "./store";
+import { signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * The shared code's rule (core AttachmentFileKeyTest, ItemCodec.fileKeyOf): an attachment's file key, as
@@ -25,7 +25,7 @@ const zeroFileKey = (): string => toB64(new Uint8Array(32));
 
 async function rig() {
   const recovery = boxKeypairFromSeed(randomBytes(32));
-  const { account } = await Account.enroll({
+  const { account } = await signedEnroll({
     inviteToken: "filekey-test",
     email: "filekey@example.com",
     displayName: "filekey",

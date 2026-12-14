@@ -6,6 +6,7 @@ import io.silencelen.andvari.core.client.EnrollPayload
 import io.silencelen.andvari.core.client.OriginCanon
 import io.silencelen.andvari.core.client.Strength
 import io.silencelen.andvari.core.client.SyncEngine
+import io.silencelen.andvari.core.client.onboard.PasswordKeys
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.createCryptoProvider
@@ -35,14 +36,14 @@ sealed interface SignInResult {
 
     /**
      * Signed in, saved and bound; the first sync ran. [captureProof] is set when the account's recovery piece
-     * was never confirmed (§F.9): it is the login authKey, the fresh-reauth proof the capture gate presents,
-     * and it is password-equivalent. Not a data class, so the proof never reaches a toString.
+     * was never confirmed (§F.9): it is the password's sign key, which signs the fresh reauth the capture gate
+     * presents; it is password-equivalent and the receiver wipes it. Not a data class, so the proof never reaches a toString.
      */
     class SignedIn(
         val unlocked: VaultSession.Unlocked,
         val keys: AccountKeys,
         val mustChangePassword: Boolean,
-        val captureProof: String?,
+        val captureProof: ByteArray?,
         val firstSync: FirstSync,
     ) : SignInResult
 
@@ -130,7 +131,7 @@ class SessionEntry(
         val unlocked: VaultSession.Unlocked,
         val keys: AccountKeys,
         val mustChangePassword: Boolean,
-        val authKey: String,
+        val captureSign: ByteArray?,
         val secret: ByteArray?,
         val pieceId: String?,
     )
@@ -155,21 +156,36 @@ class SessionEntry(
         // on this device holds. Every way out in between ends it at the issuer.
         var issued = false
         var saved = false
+        var captureSign: ByteArray? = null
         val c = try {
             val pre = runBounded(BoundedOps.FLAT_MS) { a.prelogin(email) }
-            // Argon2id (64 MiB, twice per sign-in) is CPU-bound: never on the caller's thread.
-            val authKey = withContext(Dispatchers.Default) { Account.deriveAuthKey(password, pre.kdfSalt, pre.kdfParams) }
+            // Spec 03 §2.1: the sign-in is a proof by the password's sign key over the login body, on the prelogin's
+            // nonce; no authKey is sent. Argon2id (64 MiB) is CPU-bound: never on the caller's thread.
+            val salt = Bytes.fromB64Canonical(pre.kdfSalt) ?: throw ApiException(0, BAD_RESPONSE, "the served salt is not canonical")
+            val passwordKeys = withContext(Dispatchers.Default) { PasswordKeys.derive(crypto, password.toCharArray(), salt, pre.kdfParams, served = true) }
+                ?: throw ApiException(0, BAD_RESPONSE, "the served salt or cost is refused")
+            // §F.9: a copy of the sign key, kept only for an account whose recovery piece the server has not confirmed.
+            captureSign = passwordKeys.authSignSecret.copyOf()
             val s = try {
-                runBounded(BoundedOps.FLAT_MS) { a.login(LoginRequest(email, authKey, Account.deviceInfo(clients.deviceName, clients.wirePlatform), totp = totp)) }
+                runBounded(BoundedOps.FLAT_MS) { a.signedLogin(LoginRequest(email = email, device = Account.deviceInfo(clients.deviceName, clients.wirePlatform), totp = totp), pre.nonce, passwordKeys.authSignSecret, crypto) }
                     .also { issued = true }
             } catch (e: ApiException) {
                 if (e.code != "totp_required" && e.code != "bad_totp_code") throw e
                 a.close()
+                captureSign?.fill(0)
                 return SignInResult.TotpRequired(codeWasWrong = totp != null)
+            } finally {
+                passwordKeys.wipe()
             }
             // Design §2.2, strict decoding: served key texts in another form than the canonical one are refused before
             // anything opens or is kept (the session the login issued is ended below, as for every failure here).
             io.silencelen.andvari.core.client.onboard.ServedKeyForm.requireCanonical(s.accountKeys)
+            // §F.9: when the account's recovery piece was never confirmed, the capture gate signs its fresh reauth by
+            // this password's sign key, from the one derivation above; for any other account the copy dies here.
+            if (s.accountKeys.recoveryConfirmed == true) {
+                captureSign?.fill(0)
+                captureSign = null
+            }
             // A11 (q08): the §2.4 pin is found by the email the person TYPED, not only by the server's userId.
             val acct = handOff({
                 Account.unlock(s.userId, password, s.accountKeys, selfIdentityPub = store.origin(opKey).identityPins().pinFor(email, s.userId))
@@ -182,6 +198,7 @@ class SessionEntry(
                 revoke(a)
                 a.close()
                 acct.wipe()
+                captureSign?.fill(0)
                 return SignInResult.OriginMoved(opOrigin)
             }
             store.origin(opKey).identityPins().record(s.userId, email, acct)
@@ -195,7 +212,7 @@ class SessionEntry(
             store.mustChangePassword = s.mustChangePassword
             // A1: a real full-password unlock stamps the window.
             binder.stampPasswordUnlock(opKey, s.userId)
-            Committed(unlocked, s.accountKeys, s.mustChangePassword, authKey, secret = null, pieceId = null)
+            Committed(unlocked, s.accountKeys, s.mustChangePassword, captureSign, secret = null, pieceId = null)
         } catch (t: Throwable) {
             // Gap 5: the login answered but the account did not open (or nothing was saved): end that session where it
             // was issued, so no live session is left behind. A saved one stays: an unlock can still reach it.
@@ -204,17 +221,22 @@ class SessionEntry(
             // Once bound, the session owns the client and the account.
             if (session.get()?.api !== a) a.close()
             account?.takeIf { session.get()?.account !== it }?.wipe()
+            captureSign?.fill(0)
             if (t is CancellationException) throw t
             return SignInResult.Failed(t)
         }
         // H10: the first sync has its own bound, and nothing it does keeps the person off the capture gate or the
         // vault (the gate decision must not be lost to a failed sync).
         val first = firstSyncAfterBind { firstSync(c.unlocked.engine) }
-        if (!session.isLive(a)) return SignInResult.EndedBeforeLanding
+        if (!session.isLive(a)) {
+            c.captureSign?.fill(0)
+            return SignInResult.EndedBeforeLanding
+        }
         // §F.9: the server says this account's recovery piece was never durably CONFIRMED (an interrupted reveal,
-        // or a migration account): the login authKey is the fresh-reauth proof the capture needs.
+        // or a migration account): the password's sign key kept above signs the fresh reauth the capture needs.
         val gate = c.keys.recoveryConfirmed != true
-        return SignInResult.SignedIn(c.unlocked, c.keys, c.mustChangePassword, if (gate) c.authKey else null, first)
+        if (!gate) c.captureSign?.fill(0)
+        return SignInResult.SignedIn(c.unlocked, c.keys, c.mustChangePassword, if (gate) c.captureSign else null, first)
     }
 
     /** Enroll at the origin the client dials (honouring a pending invite switch that already exists). */
@@ -304,7 +326,7 @@ class SessionEntry(
             store.mustChangePassword = s.mustChangePassword
             // A1: a fresh enrollment typed the master password; it is already on the policy's KDF params.
             binder.stampPasswordUnlock(opKey, s.userId)
-            Committed(unlocked, s.accountKeys, s.mustChangePassword, authKey = "", secret = enrolled.recoverySecret, pieceId = s.recoveryPieceId)
+            Committed(unlocked, s.accountKeys, s.mustChangePassword, captureSign = null, secret = enrolled.recoverySecret, pieceId = s.recoveryPieceId)
         } catch (t: Throwable) {
             if (issued && !saved) revoke(a) // gap 5
             // F74: same rule as sign-in; and a piece that was never revealed is zeroed.
@@ -337,5 +359,10 @@ class SessionEntry(
     private companion object {
         /** How long an abandoned session's logout may take before it is dropped anyway. */
         const val REVOKE_MS = 5_000L
+
+        /** [ApiException]'s code (status 0) when a prelogin answer cannot be signed in on: nothing was signed or sent. */
+        const val BAD_RESPONSE = "bad_response"
+
+        val crypto = createCryptoProvider()
     }
 }

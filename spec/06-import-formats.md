@@ -2,7 +2,8 @@
 
 Import is **100 % client-side**: parse → build item plaintext docs → encrypt →
 normal `/sync/push`. The file never uploads; clients SHOULD offer to shred/clear the
-source file and MUST warn it contains plaintext passwords.
+source file and MUST warn it contains plaintext passwords; the done step lists every row not imported, by line and
+reason, and advises deleting the file only when every such row was empty.
 
 ## 1. Chrome / Edge CSV
 
@@ -15,8 +16,10 @@ Chrome superset with a trailing `totp` column.
 Mapping → login item: `name`→name (fallback: URL host), `url`→login.uris[0],
 `username`→login.username, `password`→login.password, `note`→notes,
 `totp`→login.totp when the column is present (andvari round-trip; browser exports
-lack the column). Rows with an empty password AND empty username are skipped
-(Chrome exports junk rows for saved forms).
+lack the column). A row is skipped only when every carried field (section 9.4) is blank after
+the pinned trim. A url of the form `android://<hash>@<package>[/]` is stored as
+`androidapp://<package>`, in every adapter that carries urls (Chrome, Firefox, Bitwarden,
+LastPass, 1Password).
 
 ## 2. Firefox CSV
 
@@ -32,14 +35,16 @@ retired password *value* exists to put in an entry. `guid` is NOT preserved as i
 
 ## 3. Common rules
 
-- Encoding: UTF-8 (accept BOM). Reject files > 10 MiB or > 10 000 rows with a clear
-  error.
+- Encoding: UTF-8 (one leading BOM accepted). A file that is not valid UTF-8 is refused
+  whole with `not_utf8`; nothing is imported. Reject files > 10 MiB or > 10 000 rows
+  with a clear error.
 - **Dedup rule:** exact duplicate rows (same url+username+password+totp) collapse to
   one (totp joined the key in 0.4.0 alongside the `totp` CSV column).
   Same url+username with DIFFERENT passwords imports both, second and later named
   "<name> (2)", "<name> (3)"…, and the import report flags them for manual cleanup.
 - Import report (shown, not stored): imported / skipped-empty / collapsed /
-  flagged-duplicate counts + per-row parse errors with line numbers.
+  flagged-duplicate counts + per-row parse errors with line numbers + every row not
+  imported, by line and reason.
 - Imports land in a user-chosen **destination** vault (amended 2026-07-10 — the S2
   destination picker; design `docs/design/2026-07-11-universal-importer.md`): default
   the personal vault, switchable to any vault the user can write to (personal, or
@@ -54,8 +59,10 @@ Both impls MUST follow this exactly (checked order), so they agree byte-for-byte
 
 1. **Limits (before decode):** raw length > 10 MiB → reject `too_large`. After parsing,
    data rows (excluding header) > 10 000 → reject `too_many_rows`.
-2. **Decode:** UTF-8, lenient (invalid sequences → U+FFFD). Strip one leading BOM
-   (`EF BB BF`).
+2. **Decode:** strict UTF-8 after stripping one leading BOM (`EF BB BF`). Any invalid
+   sequence (bad bytes, overlong forms, encoded surrogates, a sequence cut short at the
+   end) -> reject `not_utf8`. Checked after step 1's size limit and before header
+   detection; a literal U+FFFD (`EF BF BD`) is valid.
 3. **RFC 4180 state machine:** records end at `CRLF`, bare `LF`, **or a lone `CR`**
    (a `CR` not followed by `LF` is a record terminator, equivalent to `LF`); one
    trailing newline is ignored. `"` opens a quoted field only at field start; `""`
@@ -74,7 +81,8 @@ Both impls MUST follow this exactly (checked order), so they agree byte-for-byte
 5. **Row errors:** field count ≠ header count → `wrong_field_count`. Errors report the
    **1-based physical line number of the row's first character** (embedded newlines
    make row index ≠ line number).
-6. **Skip:** empty username AND empty password → counted `skippedEmpty`.
+6. **Skip:** a row whose every carried field (section 9.4) is blank after the pinned trim ->
+   counted `skippedEmpty` and named in `skipped` as `{line, reason: empty}`.
 7. **Name fallback host extraction** (pinned; no URL library): trim → strip
    `scheme://` (`[A-Za-z][A-Za-z0-9+.-]*://`) → cut at the first `/ ? #` → drop
    userinfo up to the last `@` → if it starts `[`, host = the bracket contents (IPv6)
@@ -86,7 +94,7 @@ Both impls MUST follow this exactly (checked order), so they agree byte-for-byte
    (n = the 2-based index of the distinct password within the group) and is recorded in
    `flagged`.
 9. **Report:** `imported`, `skippedEmpty`, `collapsed`, `flagged: [names]`,
-   `errors: [{line, code}]`. Firefox `timePasswordChanged` is parsed but NOT
+   `errors: [{line, code}]`, `skipped: [{line, reason}]`. Firefox `timePasswordChanged` is parsed but NOT
    materialized into `passwordHistory` in v1 (no retired password value exists).
 
 **Idempotent retry (client duty):** the itemId + push mutationId for each planned row
@@ -115,9 +123,8 @@ plus `names[]` = ALL destination-vault item display names (every type). Absent �
 
 Per file row, in checked order, **kind-scoped**:
 
-- **Skip-empty (first, junk filter):** login rows with empty username AND password →
-  `skippedEmpty` (as §4.6); note rows only when name AND notes are BOTH empty (same
-  counter).
+- **Skip-empty (first, junk filter):** a row whose every carried field (section 9.4) is blank ->
+  `skippedEmpty` (as section 4.6); for a note row those are its name and body (unchanged).
 - **Vault rule 1 — exact match → skip,** enumerate the row's parsed name under
   `alreadyInVault` (repeated matching rows are listed each time; vault rules run before
   the in-file collapse). Login key = (url, username, password, totp); note key =
@@ -183,6 +190,9 @@ is tolerated); the group counter continues from the k actually used. First occur
 `errors` (RowError, unchanged). Skip lists carry parsed names; imported-item lists
 carry the FINAL (post-rename) display names. `totpUnsupported` lists only rows that
 actually import (a skipped row's unusable seed is covered by its skip bucket).
+`skipped`: every data row not imported as an item of its own, `{line, reason}`,
+`line` = the row's first physical line, `reason` one of `empty | archived | unknown_type |
+unreadable | already_in_vault | duplicate_in_file`; items + skipped = data rows.
 
 ## 5. Test vectors
 
@@ -191,13 +201,17 @@ impl) has a `files[]` array (each `{name, contentB64, expect:{format, rows, erro
 docs, report}}`) and a `reject[]` array (`{name, reason, ...}`, some recipe-constructed
 — e.g. `too_many_rows`, `too_large` — to keep the file small). Both impls consume it.
 
-**0.8.0 addendum:** `import.json` is BYTE-FROZEN. The guided-importer additions
+**0.8.0 addendum:** `import.json` is BYTE-FROZEN. One listed change (2026-12):
+`chrome-skip-empty`, its url-only row now imports. The guided-importer additions
 (§§6–9 formats, §4-addendum vault-aware plan) are pinned by the separate
 `test-vectors/import-foreign.json`:
 `{ cases: [{name, csv, existing|null, expect: {format, report, items}}],
 reject: [{name, csv, error}] }` — `csv` is a plain JSON string, `existing` is a
 projections fixture, `report` carries ALL report fields, and `items` are compared
 order-sensitively (plan output order; ids excluded, `login` null for note items).
+A case may carry `expect.skipped` (the `skipped` list of the section 4 addendum); the top-level
+`rejectBytes: [{name, csvHex, error}]` and `acceptBytes: [{name, csvHex, expect:
+{format, report, items}}]` hold files a JSON string cannot hold.
 Both impls consume it (`ImportForeignVectorsTest` / the web twin's test).
 
 ## 6. Bitwarden CSV (0.8.0)
@@ -270,9 +284,10 @@ LastPass's header is a superset of Chrome's required set. andvari's own CSV expo
 
 `ParsedRow` gains `kind: login | note` and `favorite: boolean`. The planner maps
 `kind=note` → `ItemDoc(type: "note")` (name + notes + favorite, no login). §4.6
-skip-empty is kind-scoped (§4 addendum). Chrome/Firefox rows are always
+skip-empty reads the carried fields (section 9.4). Chrome/Firefox rows are always
 `kind=login, favorite=false` — their mapping in §§1–4 is frozen (vector-pinned by
-`import.json`), including totp cells passing through VERBATIM (no §9.2 normalize).
+`import.json`) except the section 1 android rewrite (every adapter) and the section 4.6 skip rule, including totp
+cells passing through VERBATIM (no section 9.2 normalize).
 
 ### 9.2 TOTP: one shared normalize, reject-don't-corrupt
 
@@ -295,3 +310,19 @@ One predicate for all formats: `trim().lowercase() ∈ {"1","true","y","yes"}`;
 everything else — including `"0"`, `""`, `"false"` — is falsy (LastPass writes `fav=0`
 on every row; JS `Boolean("0")` is the trap). Applies to Bitwarden `favorite`,
 LastPass `fav` (login and sn-note rows), 1Password `favorite` and `archived`.
+
+### 9.4 Carried fields
+
+A row is skipped as empty (section 4.6) only when every field the import carries into an item
+is blank after the pinned trim. Columns the import ignores, or reads only as a flag or a
+kind, do not count. A row of only spaces and tabs is blank.
+
+| Format | Carried | Not counted |
+|---|---|---|
+| Chrome | name, url, username, password, note/notes, totp | (none) |
+| Firefox | url, username, password, httpRealm | formActionOrigin, guid, timeCreated, timeLastUsed, timePasswordChanged |
+| Bitwarden login | name, notes, fields, login_uri, login_username, login_password, login_totp | folder, collections, favorite, type, reprompt |
+| Bitwarden note | name, notes, fields | as above |
+| LastPass login | url, username, password, totp, extra, name | grouping, fav |
+| LastPass secure note (`url == http://sn`) | name, extra | url (the kind marker), grouping, fav |
+| 1Password | title, url, username, password, otpauth, notes | favorite, archived (archived rows have their own skip), tags |

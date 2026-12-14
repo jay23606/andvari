@@ -44,12 +44,12 @@ class BackoffReserveTest {
         Flow.finishSetup(c, s)
         val me = Flow.member(c, s, "me@example.com")
         val statuses = coroutineScope {
-            List(9) { i -> async { c.call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody(secret = b32(), authKey = b32()), ip = "10.9.9.${i + 1}").status.value } }.awaitAll()
+            List(9) { i -> async { c.signIn(me.loginBody(secret = b32(), authKey = b32()), ip = "10.9.9.${i + 1}").status.value } }.awaitAll()
         }
         assertEquals(5, statuses.count { it == 401 }, "statuses $statuses")
         assertEquals(4, statuses.count { it == 429 }, "statuses $statuses")
         assertEquals(5L, s.db.read { it.count("SELECT COUNT(*) FROM audit WHERE type='login_fail'") })
         // A correct password is then refused until the lock lapses, as before.
-        assertEquals(429, c.call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody()).status.value)
+        assertEquals(429, c.signIn(me.loginBody()).status.value)
     }
 }

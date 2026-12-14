@@ -3,12 +3,14 @@ package io.silencelen.andvari.core.client.account
 import io.silencelen.andvari.core.client.KdfUpgrade
 import io.silencelen.andvari.core.client.Strength
 import io.silencelen.andvari.core.client.recovery.ServedCost
+import io.silencelen.andvari.core.client.net.ProvedCalls
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
 import io.silencelen.andvari.core.client.onboard.OpenedAccount
 import io.silencelen.andvari.core.client.onboard.PasswordKeys
 import io.silencelen.andvari.core.client.onboard.RevealedKit
 import io.silencelen.andvari.core.crypto.Ad
+import io.silencelen.andvari.core.crypto.AuthProof
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.Envelope
@@ -22,6 +24,7 @@ import io.silencelen.andvari.core.model.wire.ReauthRequest
 import io.silencelen.andvari.core.model.wire.RecoverySelfSetupRequest
 import io.silencelen.andvari.core.model.wire.RecoverySelfSetupResponse
 import io.silencelen.andvari.core.model.wire.RequireLinkPut
+import io.silencelen.andvari.core.model.wire.WireErrors
 import io.silencelen.andvari.core.model.wire.WireJson
 import io.silencelen.andvari.core.model.wire.WireRoute
 import io.silencelen.andvari.core.trust.RecoveryKit
@@ -32,9 +35,9 @@ import io.silencelen.andvari.core.trust.TrustGrammar
  * (`PUT /recovery/self-setup`, design §10) and "Your devices" with "New devices must be linked" (design §8.6,
  * §8.7; spec 03 §16.7, §16.8).
  *
- * Every `†` action derives `currentAuthKey` through the one [Reauth] path ([PasswordGate] purpose `reauth`, this
- * session's origin and account), and only then sends. Every password array handed in is wiped before the call
- * returns. [account] is borrowed from the session (its UVK re-wraps; its identity names the kit's account ID);
+ * Every `†` action proves the password through the one [Reauth] path ([PasswordGate] purpose `reauth`, this
+ * session's origin and account), and only then sends, on a signed proof by the session's sign-in key. Every password
+ * array handed in is wiped before the call returns. [account] is borrowed from the session (its UVK re-wraps; its identity names the kit's account ID);
  * [card0Hash] is the pinned card 0, for the kit QR.
  */
 class WireAccountSettings(
@@ -61,19 +64,28 @@ class WireAccountSettings(
     private val thisDevice: String? = null,
 ) : PasswordChange, DeviceSettings {
 
-    /** [Reauth] for [password] (wiped), then [send] with the key; a refused gate or prelogin sends nothing. */
-    private suspend fun <T> reauthed(password: CharArray, send: suspend (String) -> Reauthed<T>): Reauthed<T> {
-        val key = try {
-            reauth.currentAuthKey(password)
-        } finally {
-            password.fill('\u0000')
+    /**
+     * [Reauth] for [password] (wiped), then [send] with a [Proved] sender holding the key; a refused gate or a wrong
+     * password sends nothing. The sign-in key is wiped once [send] returns or throws.
+     */
+    private suspend fun <T> reauthed(password: CharArray, send: suspend (Proved) -> Reauthed<T>): Reauthed<T> =
+        reauth.proven(password) { key ->
+            when (key) {
+                is ReauthKey.Key -> send(Proved(key))
+                ReauthKey.Refused -> Reauthed.NoSession
+                ReauthKey.Unreachable -> Reauthed.Unknown
+                ReauthKey.WrongPassword -> Reauthed.WrongPassword
+            }
         }
-        return when (key) {
-            is ReauthKey.Key -> send(key.currentAuthKey)
-            ReauthKey.Refused -> Reauthed.NoSession
-            ReauthKey.Unreachable -> Reauthed.Unknown
-            ReauthKey.WrongPassword -> Reauthed.WrongPassword
-        }
+
+    /**
+     * A `†` request on the signed proof of spec 03 §2.1 ([ProvedCalls.reauth]): a nonce for the route's purpose, then the
+     * request with the proof header, signed by the session's sign-in key over the exact body. The body names no
+     * `currentAuthKey`.
+     */
+    private inner class Proved(private val key: ReauthKey.Key) {
+        suspend fun <T> call(route: WireRoute, pathParams: Map<String, String> = emptyMap(), bodyJson: String, decode: (String) -> T): WireResult<T> =
+            ProvedCalls.reauth(client, crypto, key.signSecret, key.userId, route, pathParams, bodyJson, decode)
     }
 
     private fun <T> answer(r: WireResult<*>, value: () -> T): Reauthed<T> = when (r) {
@@ -101,7 +113,7 @@ class WireAccountSettings(
      * [change], answering with exactly the wrap that was sent and accepted ([NewWrap]: salt, parameters and the UVK
      * wrapped under the new password). The device keeps that one, so its own wrap stays the server's (same salt, same
      * cost), no key is used after the answer, and the next re-authentication proves the password against it and derives
-     * `currentAuthKey` from it (spec 01 §7).
+     * the reauth sign key from it (spec 01 §7).
      *
      * The order, each step for its own reason:
      * 1. The re-authentication proves the current password on this device ([Reauth]) before anything at all is sent: a
@@ -123,7 +135,7 @@ class WireAccountSettings(
             return Reauthed.PasswordTooWeak
         }
         try {
-            return reauthed(currentPassword) { current ->
+            return reauthed(currentPassword) { proved ->
                 // The re-authentication was a wait: a lock that came during it reads nothing and sends nothing.
                 account.guard.check()
                 // The cost of the new wrap: figure by figure the higher of the account's own (the caller's [kdfParams]) and
@@ -133,13 +145,16 @@ class WireAccountSettings(
                 val keys = PasswordKeys.derive(crypto, newPassword, crypto.randomBytes(KdfParams.SALT_BYTES), cost, served = false)
                     ?: return@reauthed Reauthed.Refused("bad_kdf")
                 try {
+                    // Spec 01 §2: the new public key is checked before it is sent, as at registration, so a wrongly
+                    // derived key can never be stored and lock the account out.
+                    if (!AuthProof.selfCheck(crypto, keys.authSign)) return@reauthed Reauthed.Refused(WireErrors.BAD_AUTH_PUB)
                     // The derivation was a wait: a lock that came during it refuses the seal, and nothing is kept or sent.
                     val wrapped = account.uvk.use { Envelope.sealB64(crypto, keys.wrapKey, it, Ad.uvk(account.userId)) }
                     val wrap = NewWrap(Bytes.toB64(keys.salt), keys.params, wrapped)
                     account.guard.check()
-                    val body = PasswordChangeRequest(current, keys.authKeyB64, wrap.kdfSalt, wrap.kdfParams, wrap.wrappedUvk)
+                    val body = PasswordChangeRequest(newKdfSalt = wrap.kdfSalt, newKdfParams = wrap.kdfParams, newWrappedUvk = wrap.wrappedUvk, newAuthPub = keys.authPubB64)
                     beforeSend(wrap)
-                    answer(client.call(WireRoute.PASSWORD_CHANGE, bodyJson = WireJson.json.encodeToString(PasswordChangeRequest.serializer(), body), decode = { })) { wrap }
+                    answer(proved.call(WireRoute.PASSWORD_CHANGE, bodyJson = WireJson.json.encodeToString(PasswordChangeRequest.serializer(), body), decode = { })) { wrap }
                 } finally {
                     keys.wipe()
                 }
@@ -170,16 +185,18 @@ class WireAccountSettings(
             throw e
         }
         try {
-            return reauthed(password) { current ->
+            return reauthed(password) { proved ->
                 account.guard.check()
-                val body = RecoverySelfSetupRequest(current, MemberRecoveryBlock(piece.recoveryWrappedUvk, piece.recoveryAuthKey))
+                // Spec 01 §2: the server stores the new kit only by its public sign key, checked before it is sent.
+                val kitPub = MemberRecovery.checkedSignPubB64(crypto, piece.recoverySecret) ?: return@reauthed Reauthed.Refused(WireErrors.BAD_AUTH_PUB)
+                val body = RecoverySelfSetupRequest(memberRecovery = MemberRecoveryBlock(piece.recoveryWrappedUvk, recoverySignPub = kitPub))
                 // The kit's code is made before the request (it needs nothing of the answer): a kit that cannot be made sends
                 // nothing, and the hook gets exactly the kit the answer makes the account's own.
                 val qr = RecoveryKit.composeQr(origin, card0Hash, emailNorm, piece.recoverySecret) ?: return@reauthed Reauthed.Refused("bad_kit")
                 val groups = RecoveryKit.groups(piece.recoverySecret)
                 val accountId = account.accountId(crypto)
                 beforeSend(io.silencelen.andvari.core.client.onboard.KitBeforeSend(groups, qr, accountId))
-                val r = client.call(WireRoute.RECOVERY_SELF_SETUP, bodyJson = WireJson.json.encodeToString(RecoverySelfSetupRequest.serializer(), body),
+                val r = proved.call(WireRoute.RECOVERY_SELF_SETUP, bodyJson = WireJson.json.encodeToString(RecoverySelfSetupRequest.serializer(), body),
                     decode = { WireJson.json.decodeFromString(RecoverySelfSetupResponse.serializer(), it) })
                 if (r is WireResult.Ok && !TrustGrammar.isB64_32(r.value.pieceId)) return@reauthed Reauthed.Unknown
                 answer(r) { RevealedKit(groups, qr, (r as WireResult.Ok).value.pieceId, accountId, piece.recoverySecret.copyOf()) }
@@ -197,13 +214,13 @@ class WireAccountSettings(
             password.fill('\u0000')
             return Reauthed.Refused("bad_device_id")
         }
-        return reauthed(password) { current ->
-            answer(client.call(WireRoute.DEVICE_REVOKE, pathParams = mapOf("deviceId" to deviceId),
-                bodyJson = WireJson.json.encodeToString(ReauthRequest.serializer(), ReauthRequest(current)), decode = { })) { }
+        return reauthed(password) { proved ->
+            answer(proved.call(WireRoute.DEVICE_REVOKE, pathParams = mapOf("deviceId" to deviceId),
+                bodyJson = WireJson.json.encodeToString(ReauthRequest.serializer(), ReauthRequest()), decode = { })) { }
         }
     }
 
-    override suspend fun setRequireLink(enabled: Boolean, password: CharArray): Reauthed<Boolean> = reauthed(password) { current ->
-        answer(client.call(WireRoute.REQUIRE_LINK, bodyJson = WireJson.json.encodeToString(RequireLinkPut.serializer(), RequireLinkPut(enabled, current)), decode = { })) { enabled }
+    override suspend fun setRequireLink(enabled: Boolean, password: CharArray): Reauthed<Boolean> = reauthed(password) { proved ->
+        answer(proved.call(WireRoute.REQUIRE_LINK, bodyJson = WireJson.json.encodeToString(RequireLinkPut.serializer(), RequireLinkPut(enabled)), decode = { })) { enabled }
     }
 }

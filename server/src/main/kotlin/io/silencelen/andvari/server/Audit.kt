@@ -87,7 +87,7 @@ object AuditKinds {
         "login", "login_fail", "login_wait", "logout",
         "operator_delete", "operator_delete_denied", "operator_device_revoke", "operator_disable", "operator_disable_denied", "operator_enable",
         "operator_escrow_read", "operator_policy", "operator_quota", "operator_recovery_fulfil",
-        "password_change", "password_change_fail", "push_denied", "reauth_fail", "reauth_wait",
+        "password_change", "password_change_fail", "proof_upgrade", "push_denied", "reauth_fail", "reauth_wait",
         "recovery_request_commit", "recovery_request_commit_mismatch", "recovery_request_create", "recovery_request_verify", "recovery_request_verify_fail", "recovery_request_veto",
         "recovery_rotation_stored",
         "recovery_self_commit", "recovery_self_confirm", "recovery_self_confirm_stale", "recovery_self_confirm_unbound", "recovery_self_setup",

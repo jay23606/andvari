@@ -117,7 +117,7 @@ class ServedKeyFormTest {
     private fun Env.servedKitOfAnotherKey(): String {
         val piece = MemberRecovery.generate(plain, userId, plain.randomBytes(32))
         try {
-            account.memberRecovery = MemberRecoveryBlock(piece.recoveryWrappedUvk, piece.recoveryAuthKey)
+            account.memberRecovery = MemberRecoveryBlock(piece.recoveryWrappedUvk, Bytes.toB64(MemberRecovery.authKey(plain, piece.recoverySecret)), MemberRecovery.signPubB64(plain, piece.recoverySecret))
             return RecoveryKit.displayForm(piece.recoverySecret)
         } finally {
             piece.recoverySecret.fill(0)
@@ -252,7 +252,7 @@ class ServedKeyFormTest {
                 Bytes.toB64(io.silencelen.andvari.core.trust.AccountGenesis.sign(plain, signing,
                     io.silencelen.andvari.core.trust.GenesisFieldsRig.ofSeed(plain, seed, e.userId, idB64, e.server.instanceId, pvid, e.server.now))),
                 io.silencelen.andvari.core.model.wire.PersonalWrap(pvid, Envelope.sealB64(plain, other, vk, Ad.vkPersonal(pvid, e.userId))),
-                e.account.memberRecovery, "made-piece")
+                e.account.memberRecovery, "made-piece", authPub = k.authPubB64)
         } finally {
             seed.fill(0)
             vk.fill(0)

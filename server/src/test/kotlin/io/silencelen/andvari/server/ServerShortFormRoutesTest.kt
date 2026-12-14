@@ -72,7 +72,7 @@ class ServerShortFormRoutesTest {
         G3Flow.storeGenesis(s, carol, carol.v2Genesis(G3Server.instanceId(s)))
 
         // The new-device notice of a password sign-in.
-        for (a in listOf(alice, carol)) assertEquals(200, c.call(post, "/api/v1/auth/login", a.loginBody()).status.value)
+        for (a in listOf(alice, carol)) assertEquals(200, c.signIn(a.loginBody()).status.value)
         assertNamesF3(alice, rows[0].shortForm, G3Flow.mails(s, "new_device", alice.email).last(), "new_device")
         assertNamesNoId(carol, G3Flow.mails(s, "new_device", carol.email).last(), "new_device, version-2 genesis")
 
@@ -90,13 +90,13 @@ class ServerShortFormRoutesTest {
         // The operator's disable (a notice through notify) and the operator's delete.
         for (a in listOf(bob, carol)) {
             s.limiter.clear()
-            val d = c.call(post, "/api/v1/admin/accounts/${a.userId}/disable", """{"reason":"other","currentAuthKey":"${op.authKey}"}""", op.token)
+            val d = c.proved(post, "/api/v1/admin/accounts/${a.userId}/disable", """{"reason":"other","currentAuthKey":"${op.authKey}"}""", op.token)
             assertEquals(200, d.status.value, d.bodyAsText())
         }
         clock.advance(Clock.MINUTE_MS)
         for (a in listOf(bob, carol)) {
             s.limiter.clear()
-            val del = c.call(post, "/api/v1/admin/accounts/${a.userId}/delete", """{"currentAuthKey":"${op.authKey}","reason":"under_minimum_age"}""", op.token)
+            val del = c.proved(post, "/api/v1/admin/accounts/${a.userId}/delete", """{"currentAuthKey":"${op.authKey}","reason":"under_minimum_age"}""", op.token)
             assertEquals(200, del.status.value, del.bodyAsText())
         }
         assertNamesF3(bob, rows[1].shortForm, G3Flow.mails(s, "account_disabled", bob.email).last(), "account_disabled")

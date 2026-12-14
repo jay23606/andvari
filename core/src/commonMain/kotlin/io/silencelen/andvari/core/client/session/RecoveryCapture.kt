@@ -47,16 +47,16 @@ enum class CaptureConfirm {
 class RecoveryCapture(private val session: VaultSession) {
     /**
      * Generate a FRESH per-member piece over [live]'s UVK and commit it (`PUT /recovery/self-setup`).
-     * [currentAuthKey] is the fresh master-password reauth the server demands first. The commit does not
+     * [signSecret] (the password's sign key; the caller's to wipe) signs the fresh reauth proof the server demands first. The commit does not
      * mark the piece captured: only the type-back confirm may. Bounded, so a caller holding its idle lock open
      * meanwhile holds it for a bounded time. A rotation invalidates any earlier, unconfirmed phrase.
      */
-    suspend fun setup(live: VaultSession.Unlocked, currentAuthKey: String): CaptureSetup {
+    suspend fun setup(live: VaultSession.Unlocked, signSecret: ByteArray): CaptureSetup {
         return try {
-            val setup = live.account.setupMemberRecovery(currentAuthKey)
+            val setup = live.account.setupMemberRecovery()
             var committed = false
             val resp = try {
-                runBounded(BoundedOps.RECOVERY_CALL_MS) { live.api.recoverySelfSetup(setup.request) }.also { committed = true }
+                runBounded(BoundedOps.RECOVERY_CALL_MS) { live.api.recoverySelfSetup(setup.request, signSecret, live.account.userId) }.also { committed = true }
             } finally {
                 // §F.7: a failed commit must not leave the raw secret alive.
                 if (!committed) setup.recoverySecret.fill(0)

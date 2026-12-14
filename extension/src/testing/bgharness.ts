@@ -12,8 +12,9 @@ import { register } from "node:module";
 import { after, afterEach } from "node:test";
 import nacl from "tweetnacl";
 import { sha256 } from "@noble/hashes/sha2.js";
+import { hkdf } from "@noble/hashes/hkdf.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { accountEkFromIdentitySeed, adIdkey, adItem, adUvk, adVkPersonal, authKey, boxKeypairFromSeed, seal, toB64, wrapKey } from "../crypto.ts";
+import { accountEkFromIdentitySeed, adIdkey, adItem, adUvk, adVkPersonal, boxKeypairFromSeed, fromB64, seal, toB64, wrapKey } from "../crypto.ts";
 import { adVkShared } from "../wraps.ts";
 import { adAccountState } from "../accountstate.ts";
 import { b64Encode, b64Strict, frameHash, MAGIC, PURPOSE_CODES, signedMessage, ZERO_HASH } from "../statement.ts";
@@ -410,13 +411,16 @@ export class Chain {
 
 /** An account as a full client would have registered it: keys, genesis, personal vault, account state, items. */
 export class Account {
-  constructor({ email = "alice@example.com", password = "correct horse", instanceId, operator = false }) {
+  constructor({ email = "alice@example.com", password = "correct horse", instanceId, operator = false, totp = null }) {
     this.email = email;
     this.password = password;
     this.userId = uuid();
     this.salt = rand(16);
     this.mk = fastKdf(password, this.salt);
-    this.authKey = toB64(authKey(this.mk));
+    // The sign-in key as registration stored it (spec 01 §2), derived here on its own, not by the product's code.
+    this.authSignSeed = hkdf(sha256, this.mk, new Uint8Array(0), utf8("andvari/v2|auth-sign"), 32);
+    this.authSignPub = nacl.sign.keyPair.fromSeed(this.authSignSeed).publicKey;
+    this.totp = totp; // the two-step code this account asks for at sign-in, or null for none
     this.uvk = rand(32);
     this.seed = rand(32);
     this.role = operator ? "operator" : "member";
@@ -499,6 +503,30 @@ export class Server {
     this.servedState = new Map(); // userId → sealedState override
     this.pushes = [];
     this.override = null;
+    this.nonces = new Map(); // a live prelogin nonce → the address it was issued for
+    this.issued = []; // every prelogin nonce, in order
+    this.proofs = []; // each login proof this server verified: { nonce, ok }
+  }
+  /**
+   * Whether a login's `X-Andvari-Proof` verifies (spec 03 §2.1), as the server checks it: no old sign-in key at any
+   * depth of the body, a live nonce issued to this address (spent here, verified or not), and the Ed25519 signature
+   * of the account's sign-in key over M = label, purpose, origin, subject (NUL-ended), nonce, SHA-256 of the exact bytes.
+   * The origin is the one the request reached ([at]): a server that moved answers at its new origin, and signs for it.
+   */
+  proved(a, headers, raw, at) {
+    const oldKey = (v) => v !== null && typeof v === "object" && Object.entries(v).some(([k, x]) => ["authKey", "newAuthKey", "recoveryAuthKey", "currentAuthKey"].includes(k) || oldKey(x));
+    const h = headers?.["X-Andvari-Proof"];
+    if (typeof raw !== "string" || oldKey(JSON.parse(raw)) || typeof h !== "string") return false;
+    const m = /^([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{86})$/.exec(h);
+    if (!m) return false;
+    const issuedTo = this.nonces.get(m[1]);
+    this.nonces.delete(m[1]);
+    if (issuedTo !== a.email) return false;
+    const head = utf8(`andvari/v2|auth-proof\u0000login\u0000${at}\u0000${a.email.toLowerCase()}\u0000`);
+    const msg = new Uint8Array([...head, ...fromB64(m[1]), ...sha256(utf8(raw))]);
+    const ok = nacl.sign.detached.verify(msg, fromB64(m[2]), a.authSignPub);
+    this.proofs.push({ nonce: m[1], ok });
+    return ok;
   }
   addAccount(opts = {}) {
     const a = new Account({ ...opts, instanceId: this.chain.instanceId });
@@ -508,18 +536,24 @@ export class Server {
   account(token) {
     return this.accounts.find((a) => token === `Bearer at-${a.userId}`) ?? null;
   }
-  async handle(method, path, body, headers) {
-    const o = this.override?.(method, path, body, headers);
+  async handle(method, path, body, headers, raw, at = this.origin) {
+    const o = this.override?.(method, path, body, headers, raw, at);
     if (o) return o;
     if (method === "GET" && path === "/api/v1/instance") return json(200, this.chain.body());
     if (method === "GET" && path === "/api/v1/client-policy") return json(200, { serverTime: Date.now(), autoLockSeconds: 900, clipboardClearSeconds: 30 });
     if (method === "POST" && path === "/api/v1/auth/prelogin") {
       const a = this.accounts.find((x) => x.email === body.email);
-      return a ? json(200, { kdfSalt: toB64(a.salt), kdfParams: { v: 1, alg: "argon2id13", ops: 3, memBytes: 67_108_864 } }) : err(404, "not_found");
+      if (!a) return err(404, "not_found");
+      // A fresh 32-byte nonce for this account's next login, single use (spec 03 §2.1).
+      const nonce = toB64(rand(32));
+      this.nonces.set(nonce, a.email);
+      this.issued.push(nonce);
+      return json(200, { kdfSalt: toB64(a.salt), kdfParams: { v: 1, alg: "argon2id13", ops: 3, memBytes: 67_108_864 }, nonce, expiresAt: Date.now() + 120_000 });
     }
     if (method === "POST" && path === "/api/v1/auth/login") {
       const a = this.accounts.find((x) => x.email === body.email);
-      if (!a || body.authKey !== a.authKey) return err(401, "bad_credentials");
+      if (!a || !this.proved(a, headers, raw, at)) return err(401, "bad_credentials");
+      if (a.totp !== null && body.totp !== a.totp) return err(401, body.totp === undefined ? "totp_required" : "bad_credentials");
       return json(200, { userId: a.userId, deviceId: uuid(), accessToken: `at-${a.userId}`, refreshToken: `rt-${a.userId}`, accountKeys: a.accountKeys(), role: a.role });
     }
     if (method === "POST" && path === "/api/v1/auth/logout") return new Response("ok", { status: 200 });
@@ -633,10 +667,11 @@ export class World {
       const url = new URL(typeof input === "string" ? input : input.url);
       const body = typeof init.body === "string" ? JSON.parse(init.body) : undefined;
       const headers = init.headers ?? {};
-      world.log.push({ origin: url.origin, method: init.method ?? "GET", path: url.pathname, body, headers });
+      const raw = typeof init.body === "string" ? init.body : undefined;
+      world.log.push({ origin: url.origin, method: init.method ?? "GET", path: url.pathname, body, headers, raw });
       const s = world.servers.get(url.origin);
       if (!s) throw new TypeError("fetch failed");
-      const answer = s.handle(init.method ?? "GET", url.pathname + url.search, body, headers);
+      const answer = s.handle(init.method ?? "GET", url.pathname + url.search, body, headers, raw, url.origin);
       // A request's signal ends it as a browser's fetch does: an answer that has not come rejects with the signal's reason.
       const signal = init.signal;
       if (!signal) return answer;

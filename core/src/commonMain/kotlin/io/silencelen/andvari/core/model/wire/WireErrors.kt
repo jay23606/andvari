@@ -70,6 +70,21 @@ object WireErrors {
     const val BAD_KDF_SALT = "bad_kdf_salt"
     const val RECOVERY_REQUIRED = "recovery_required"
 
+    /**
+     * `400`: a sign-in public key the server would store (register, password change, the upgrade, a recovery commit)
+     * fails the shared key check ([io.silencelen.andvari.core.crypto.SignPublicKey]). Nothing is stored.
+     */
+    const val BAD_AUTH_PUB = "bad_auth_pub"
+
+    /** `400`: the same for a recovery kit's public key (register, kit setup, a recovery commit). Nothing is stored. */
+    const val BAD_RECOVERY_PUB = "bad_recovery_pub"
+
+    /**
+     * `400`: a register, password-change or kit-commit body still names an old sign-in key (`authKey`, `newAuthKey` or
+     * `recoveryAuthKey`), whatever its value, null included. Checked before anything is stored or spent.
+     */
+    const val OLD_SIGN_IN_KEY = "old_sign_in_key"
+
     // ---- sessions and TOTP (§2) ----
     const val TOTP_REQUIRED = "totp_required"
     const val LINK_REQUIRED = "link_required"

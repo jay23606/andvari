@@ -635,7 +635,48 @@ data class VaultChoiceView(
     val name: String,
     /** The account's personal vault; any other is shared, and everyone in it sees what is put there. */
     val personal: Boolean,
+    /**
+     * Who owns the vault, drawn beside its name so that a vault named like one of the person's own still reads as
+     * someone else's ([VaultChoiceOwner.of]). Null only on a choice made without one.
+     */
+    val owner: VaultChoiceOwner? = null,
 )
+
+/**
+ * The owner text a [VaultChoiceView] carries. [text] is what the apps draw: the owner's label as this device recorded
+ * it, the fixed words for an owner who is not a current contact here, or the fixed words for the person's own vault.
+ * [yours] says which of these it is by type, never by comparing words: a contact's label can read like anything,
+ * "Yours" included. [contact] says, the same way, that [text] is a contact's label (a name another person chose), so a
+ * line that holds other words around it can quote it.
+ */
+data class VaultChoiceOwner(val text: String, val yours: Boolean, val contact: Boolean = false) {
+    companion object {
+        /**
+         * [of] for a client that reads a vault's verified log itself: [state] the verified state this device holds for
+         * the vault, null where it holds none; [me] this account's user id; [labelFor] this device's label for a current
+         * contact with that very key, null where there is none.
+         */
+        fun ofLog(personal: Boolean, state: io.silencelen.andvari.core.client.log.VerifiedVaultState?, me: String, labelFor: (userId: String, key: String) -> String?): VaultChoiceOwner =
+            of(personal, state?.let { PersonName.ofLogged(it.owner, it.ownerKey, me, labelFor) })
+
+        /**
+         * The one place the owner text of a vault choice is made. [personal]: the account's personal vault. [owner]: the
+         * owner the vault's verified log names, named by this device's records (a current contact for that very owner key
+         * by its label, this account, or neither); null where no verified log of the vault is held here.
+         *
+         * The person's own vaults (the personal vault, a shared vault this account owns) carry
+         * [CopyKey.VAULT_OWNER_YOURS]; a current contact's label is cleaned to one safe line by
+         * [io.silencelen.andvari.core.app.content.ItemText.label]; anything else carries
+         * [CopyKey.VAULT_OWNER_NOT_A_CONTACT]. Never the server's member list, a role it serves, or a name the owner
+         * chose afterwards.
+         */
+        internal fun of(personal: Boolean, owner: PersonName?): VaultChoiceOwner = when {
+            personal || owner is PersonName.You -> VaultChoiceOwner(CopyKey.VAULT_OWNER_YOURS.english, yours = true)
+            owner is PersonName.Contact -> VaultChoiceOwner(io.silencelen.andvari.core.app.content.ItemText.label(owner.label), yours = false, contact = true)
+            else -> VaultChoiceOwner(CopyKey.VAULT_OWNER_NOT_A_CONTACT.english, yours = false)
+        }
+    }
+}
 
 /** What the trash screen says above the list. */
 const val TRASH_EXPLANATION: String =

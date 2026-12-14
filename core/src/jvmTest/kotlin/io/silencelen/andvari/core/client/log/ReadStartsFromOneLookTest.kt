@@ -3,6 +3,7 @@ package io.silencelen.andvari.core.client.log
 import io.silencelen.andvari.core.client.DeviceState
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.state.AccountDocument
 import io.silencelen.andvari.core.client.state.AccountStateRead
 import io.silencelen.andvari.core.client.state.AccountStateStore
@@ -87,13 +88,19 @@ class ReadStartsFromOneLookTest : SentPlaceBed() {
         @Volatile var hold: CountDownLatch? = null
         val reached = CountDownLatch(1)
 
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             if (route == WireRoute.LOG_FETCH) hold?.let { h ->
                 hold = null
                 reached.countDown()
                 if (!h.await(AWAIT_MS, TimeUnit.MILLISECONDS)) error("a held read of the history was never let go")
             }
-            return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+            return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
     }
 

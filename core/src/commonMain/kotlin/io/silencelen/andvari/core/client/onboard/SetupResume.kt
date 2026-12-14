@@ -4,6 +4,7 @@ import io.silencelen.andvari.core.client.DeviceState
 import io.silencelen.andvari.core.client.account.Reauth
 import io.silencelen.andvari.core.client.account.ReauthKey
 import io.silencelen.andvari.core.client.account.Reauthed
+import io.silencelen.andvari.core.client.net.ProvedCalls
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
 import io.silencelen.andvari.core.client.pin.FirstPin
@@ -40,8 +41,8 @@ sealed class SetupDue {
 /**
  * "Finish setting up this server" (design §6.7 Resume, R10; spec 03 §17.1, §17.2): when the app stopped between the
  * setup registration and card 0, the operator account's next unlock on ANY device signs card 0 with its own key from
- * the kept setup offer, or, on a device that never saw it, from `GET /instance`'s `setup` block, uploads it with a fresh
- * `currentAuthKey` (the one [Reauth] path) and pins it through the setup root.
+ * the kept setup offer, or, on a device that never saw it, from `GET /instance`'s `setup` block, uploads it on a fresh
+ * signed proof (the one [Reauth] path) and pins it through the setup root.
  *
  * Trust: a served `setup` block is never a pin; it only supplies the fields this account signs, and it is refused when
  * it names another origin than the session's, or operator recovery on a `public` instance. The server's card 0 checks
@@ -109,18 +110,28 @@ class SetupResume(
             return Reauthed.Refused(SETUP_DONE)
         }
         // The password first, proven on this device: the act sends its first request, the read of the served instance
-        // included, only once the proof has held, so a wrong password sends nothing at all (spec 01 §7).
-        val key = try {
-            reauth.currentAuthKey(password)
+        // included, only once the proof has held, so a wrong password sends nothing at all (spec 01 §7). The sign-in key
+        // is wiped once the upload is done (Reauth.proven); the password whatever the answer.
+        return try {
+            reauth.proven(password) { key ->
+                when (key) {
+                    is ReauthKey.Key -> finishProven(key)
+                    ReauthKey.Refused -> Reauthed.NoSession
+                    ReauthKey.Unreachable -> Reauthed.Unknown
+                    ReauthKey.WrongPassword -> Reauthed.WrongPassword
+                }
+            }
         } finally {
             password.fill('\u0000')
         }
-        val current = when (key) {
-            is ReauthKey.Key -> key.currentAuthKey
-            ReauthKey.Refused -> return Reauthed.NoSession
-            ReauthKey.Unreachable -> return Reauthed.Unknown
-            ReauthKey.WrongPassword -> return Reauthed.WrongPassword
-        }
+    }
+
+    /**
+     * [finish] once the password held: card 0 is uploaded on a signed proof by [key] (spec 03 §2.1, [ProvedCalls.reauth]):
+     * a nonce for the route's purpose, then the request with the proof header over the exact body, which names no
+     * `currentAuthKey`.
+     */
+    private suspend fun finishProven(key: ReauthKey.Key): Reauthed<String> {
         val v = when (val x = values()) {
             is SetupDue -> return if (x is SetupDue.Unreachable) Reauthed.Unknown else Reauthed.Refused(SETUP_DONE)
             // A card is served: when it is the card 0 this account signed with its own key (an upload that was stored
@@ -148,8 +159,10 @@ class SetupResume(
         val frame = account.signing.use { InstanceCard.sign(crypto, it, card) }
         val hash = SignedFrame.hash(crypto, frame)
         val frameB64 = Bytes.toB64(frame)
-        val body = WireJson.json.encodeToString(InstanceCardPut.serializer(), InstanceCardPut(frameB64, current))
-        when (val r = client.call(WireRoute.INSTANCE_CARD_PUT, bodyJson = body, decode = { WireJson.json.decodeFromString(InstanceCardPutResponse.serializer(), it) })) {
+        val body = WireJson.json.encodeToString(InstanceCardPut.serializer(), InstanceCardPut(frameB64))
+        val sent = ProvedCalls.reauth(client, crypto, key.signSecret, key.userId, WireRoute.INSTANCE_CARD_PUT, bodyJson = body,
+            decode = { WireJson.json.decodeFromString(InstanceCardPutResponse.serializer(), it) })
+        when (val r = sent) {
             is WireResult.Ok -> if (r.value.seq != 0L || r.value.hash != hash) return Reauthed.Refused(CARD_MISMATCH)
             is WireResult.Refused -> return when {
                 r.code == Reauthed.PROOF_REFUSED -> Reauthed.Refused(Reauthed.PROOF_REFUSED, r.retryAfterSeconds)

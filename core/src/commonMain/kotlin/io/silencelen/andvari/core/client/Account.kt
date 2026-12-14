@@ -2,6 +2,7 @@ package io.silencelen.andvari.core.client
 
 import io.silencelen.andvari.core.crypto.Ad
 import kotlin.concurrent.Volatile
+import io.silencelen.andvari.core.crypto.AuthProof
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoException
 import io.silencelen.andvari.core.crypto.CryptoProvider
@@ -715,7 +716,7 @@ class Account private constructor(
         }
 
         /**
-         * Derive the login authKey a fresh device sends after prelogin.
+         * Derive the legacy login authKey. No app sends it: only the command-line upgrade of a legacy account does (spec 03 §2.2).
          *
          * ZEROIZATION (audit H80, spec 01 §2 "MK never leaves the KDF step"): MK and the derived
          * authKey are dead the moment the base64 string exists, and are `fill(0)`-ed in a
@@ -783,12 +784,12 @@ class Account private constructor(
             val personalVaultId = uuid(crypto)
             val kdfSalt = crypto.randomBytes(KdfParams.SALT_BYTES)
             // ZEROIZATION (audit H80; see [deriveAuthKey]): MK lives only long enough to split
-            // into its two purposes (spec 01 §2 "MK never leaves the KDF step"); authKey, wrapKey
-            // and the raw identity seed die once the request carries their encoded/sealed forms.
-            // The UVK and VK are NOT wiped — the returned [Account] owns them for the session.
+            // into its two purposes (spec 01 §2 "MK never leaves the KDF step"); wrapKey, the sign
+            // key's secret half and the raw identity seed die once the request carries their
+            // encoded/sealed forms. The UVK and VK are NOT wiped — the returned [Account] owns them.
             val mk = Keys.masterKey(crypto, password, kdfSalt, params)
-            val (authKey, wrapKey) = try {
-                Keys.authKey(crypto, mk) to Keys.wrapKey(crypto, mk)
+            val (wrapKey, authSign) = try {
+                Keys.wrapKey(crypto, mk) to Keys.authSignKeypair(crypto, mk)
             } finally {
                 mk.fill(0)
             }
@@ -799,6 +800,9 @@ class Account private constructor(
             // takes ownership of it, it is wiped with the seed.
             var signingForCleanup: ByteArray? = null
             try {
+                // Spec 01 §2: the password's new sign key signs a fixed local message and is verified before the
+                // register that stores its public half; a key that fails stops the enrolment with nothing sent.
+                if (!AuthProof.selfCheck(crypto, authSign)) throw CryptoException("the password's sign key failed its self-check")
                 val identity = crypto.boxKeypairFromSeed(identitySeed)
                 val signing = crypto.signKeypairFromSeed(identitySeed)
                 signingForCleanup = signing.privateKey
@@ -825,6 +829,11 @@ class Account private constructor(
                 // Per-member self-service recovery piece — MANDATORY for every new account (§F.4). The
                 // 256-bit recoverySecret is GENERATED (never user input) and returned to be SHOWN ONCE.
                 val recovery = MemberRecovery.generate(crypto, userId, uvk)
+                // The kit's sign key passes the same self-check before its public half is registered.
+                val recoverySignPub = MemberRecovery.checkedSignPubB64(crypto, recovery.recoverySecret) ?: run {
+                    recovery.recoverySecret.fill(0)
+                    throw CryptoException("the kit's sign key failed its self-check")
+                }
 
                 val req = RegisterRequest(
                     inviteToken = inviteToken,
@@ -833,12 +842,11 @@ class Account private constructor(
                     displayName = displayName,
                     kdfSalt = Bytes.toB64(kdfSalt),
                     kdfParams = params,
-                    authKey = Bytes.toB64(authKey),
                     wrappedUvk = Envelope.sealB64(crypto, wrapKey, uvk, Ad.uvk(userId)),
                     identityPub = Bytes.toB64(identity.publicKey),
                     encryptedIdentitySeed = Envelope.sealB64(crypto, uvk, identitySeed, Ad.idkey(userId)),
                     escrow = escrow,
-                    memberRecovery = MemberRecoveryBlock(recovery.recoveryWrappedUvk, recovery.recoveryAuthKey),
+                    memberRecovery = MemberRecoveryBlock(recovery.recoveryWrappedUvk, recoverySignPub = recoverySignPub),
                     personalVault = PersonalVaultUpload(
                         vaultId = personalVaultId,
                         wrappedVk = Envelope.sealB64(crypto, uvk, vk, Ad.vk(personalVaultId, userId)),
@@ -847,6 +855,7 @@ class Account private constructor(
                     device = DeviceInfo(platform, deviceName),
                     // Root cause A §4.1: "personal" is this UVK-authenticated wrap from day one.
                     personalWrap = PersonalWrap(personalVaultId, Envelope.sealB64(crypto, uvk, vk, Ad.vkPersonal(personalVaultId, userId))),
+                    authPub = Bytes.toB64(authSign.publicKey),
                 )
                 val account = Account(
                     crypto, userId, uvk, identity.publicKey, identity.privateKey, signing.publicKey, signing.privateKey, personalVaultId,
@@ -861,8 +870,8 @@ class Account private constructor(
                 return EnrollResult(req, account, recovery.recoverySecret)
             } finally {
                 signingForCleanup?.fill(0)
-                authKey.fill(0)
                 wrapKey.fill(0)
+                authSign.privateKey.fill(0)
                 identitySeed.fill(0)
             }
         }
@@ -917,21 +926,23 @@ class Account private constructor(
             //    is already unreachable.
             val newKdfSalt = crypto.randomBytes(KdfParams.SALT_BYTES)
             val newMk = Keys.masterKey(crypto, newPassword, newKdfSalt, newParams)
-            val (newAuthKey, newWrapKey) = try {
-                Keys.authKey(crypto, newMk) to Keys.wrapKey(crypto, newMk)
+            val (newSign, newWrapKey) = try {
+                Keys.authSignKeypair(crypto, newMk) to Keys.wrapKey(crypto, newMk)
             } finally {
                 newMk.fill(0)
             }
             try {
+                // Spec 01 §2: the new public sign key is checked before it is sent, as at registration.
+                if (!AuthProof.selfCheck(crypto, newSign)) throw CryptoException("the password's sign key failed its self-check")
                 return RecoveryCommitRequest(
                     recoveryTicket = verifyResponse.recoveryTicket,
-                    newAuthKey = Bytes.toB64(newAuthKey),
                     newKdfSalt = Bytes.toB64(newKdfSalt),
                     newKdfParams = newParams,
                     newWrappedUvk = Envelope.sealB64(crypto, newWrapKey, uvk, Ad.uvk(userId)),
+                    newAuthPub = Bytes.toB64(newSign.publicKey),
                 )
             } finally {
-                newAuthKey.fill(0)
+                newSign.privateKey.fill(0)
                 newWrapKey.fill(0)
                 uvk.fill(0)
             }
@@ -1670,6 +1681,46 @@ class Account private constructor(
     }
 
     /**
+     * The in-session password SIGN key (spec 03 §2.1): the secret half of the password's auth sign key under [keys],
+     * behind the same fences as [reauthAuthKey] (KDF floor/ceiling, this session's salt, the wrap opening to the UVK
+     * this session holds). One argon2id pass; MK, the wrap key and the public half are wiped here. The caller signs
+     * with the returned array and wipes it after use.
+     */
+    fun reauthSignSecret(password: String, keys: AccountKeys): ByteArray {
+        refuseIfWiped()
+        KdfUpgrade.requireServerKdfParams(keys.kdfParams)
+        if (!sessionSaltCurrent(keys)) throw ReauthStaleSessionException()
+        val mk = Keys.masterKey(crypto, password, Bytes.fromB64(keys.kdfSalt), keys.kdfParams)
+        val wrapKey: ByteArray
+        val sign: KeyPairBytes
+        try {
+            wrapKey = Keys.wrapKey(crypto, mk)
+            sign = Keys.authSignKeypair(crypto, mk)
+        } finally {
+            mk.fill(0)
+        }
+        var proved = false
+        try {
+            val opened = try {
+                Envelope.openB64(crypto, wrapKey, keys.wrappedUvk, Ad.uvk(userId))
+            } catch (e: Exception) {
+                throw ReauthFailedException()
+            }
+            try {
+                if (!withKeys { Bytes.ctEquals(opened, uvk) }) throw ReauthFailedException()
+            } finally {
+                opened.fill(0)
+            }
+            proved = true
+            return sign.privateKey
+        } finally {
+            wrapKey.fill(0)
+            sign.publicKey.fill(0)
+            if (!proved) sign.privateKey.fill(0)
+        }
+    }
+
+    /**
      * ONE argon2id pass over [password] under [keys]' salt and params, split into the wrap key and the auth key; the
      * wrap key must open [keys]`.wrappedUvk` to the UVK this session already holds (the server cannot forge that
      * without the password), and only then is the base64 auth key returned. Null = wrong password, or keys that are not
@@ -2083,16 +2134,21 @@ class Account private constructor(
 
     /**
      * Migration/rotation path (design §F.3, client half of `PUT /recovery/self-setup`): add or rotate
-     * THIS account's per-member self-service recovery piece over the in-memory UVK. [currentAuthKey]
-     * (base64url, derived from the just-entered master password via [deriveAuthKey]) is carried so the
-     * server can require a FRESH master-password reauth before storing the block — a quick-unlock /
-     * biometric session with no password in hand must DEFER this and prompt for the full password.
+     * THIS account's per-member self-service recovery piece over the in-memory UVK. The body carries no
+     * password proof: the commit is signed by the password's sign key ([reauthSignSecret]) in its proof
+     * header, so the server can require a FRESH master-password reauth before storing the block — a
+     * quick-unlock / biometric session with no password in hand must DEFER this and prompt for it.
      * The generated recoverySecret is SHOWN ONCE then dropped (returned in [SelfSetupResult]); the UVK
      * is invariant, so a pre-existing org-escrow blob stays valid alongside the new piece.
      */
-    fun setupMemberRecovery(currentAuthKey: String): SelfSetupResult = withKeys {
+    fun setupMemberRecovery(): SelfSetupResult = withKeys {
         val recovery = MemberRecovery.generate(crypto, userId, uvk)
-        val req = RecoverySelfSetupRequest(currentAuthKey, MemberRecoveryBlock(recovery.recoveryWrappedUvk, recovery.recoveryAuthKey))
+        // The kit's sign key passes the same self-check as at enrolment before its public half is registered.
+        val recoverySignPub = MemberRecovery.checkedSignPubB64(crypto, recovery.recoverySecret) ?: run {
+            recovery.recoverySecret.fill(0)
+            throw CryptoException("the kit's sign key failed its self-check")
+        }
+        val req = RecoverySelfSetupRequest(memberRecovery = MemberRecoveryBlock(recovery.recoveryWrappedUvk, recoverySignPub = recoverySignPub))
         SelfSetupResult(req, recovery.recoverySecret)
     }
 }

@@ -25,7 +25,7 @@ import {
   initialFlow,
   OUTCOME_UNKNOWN,
   previewErrorText,
-  runAccountDeletion,
+  deletionWithoutSession,
   settledOutcome,
   totpDigits,
 } from "./account-delete";
@@ -338,12 +338,11 @@ export function DeleteAccountCard({
             started = true;
             onTrack?.({ kind: "started" });
           })
-        : await runAccountDeletion(client, account, { email: typedEmail, password, totp, totpRequired }, () => {
-            started = true;
-            onTrack?.({ kind: "started" });
-          });
+        : deletionWithoutSession();
       settled = true;
-      onTrack?.({ kind: "settled", outcome: settledOutcome(outcome) });
+      // A press with no Settings session told App of nothing and sent nothing: there is no request to settle, and an
+      // unknown outcome App holds from an earlier request stays unknown.
+      if (settings) onTrack?.({ kind: "settled", outcome: settledOutcome(outcome) });
       if (outcome.kind === "deleted") {
         onDeleted("confirmed");
         return;

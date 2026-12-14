@@ -24,6 +24,11 @@ import io.silencelen.andvari.core.model.wire.InstanceResponse
 import io.silencelen.andvari.core.model.wire.LoginRequest
 import io.silencelen.andvari.core.model.wire.MemberRecoveryBlock
 import io.silencelen.andvari.core.model.wire.PersonalWrap
+import io.silencelen.andvari.core.client.net.ProvedCalls
+import io.silencelen.andvari.core.crypto.AuthProof
+import io.silencelen.andvari.core.model.wire.ChallengeRequest
+import io.silencelen.andvari.core.model.wire.ChallengeResponse
+import io.silencelen.andvari.core.model.wire.SignInLoginRequest
 import io.silencelen.andvari.core.model.wire.PreloginRequest
 import io.silencelen.andvari.core.model.wire.PreloginResponse
 import io.silencelen.andvari.core.model.wire.RecoveryCommitRequest
@@ -60,6 +65,11 @@ class FakeInstance(
     val kind: InstanceKind = InstanceKind.PRIVATE,
     val recoveryFp: String? = null,
     withCard: Boolean = true,
+    /**
+     * A lying server: a signed sign-in opens the account its body names whatever the proof says (a server that answers
+     * for another account checks nothing it is sent). Off unless a test builds the liar on purpose.
+     */
+    val takesAnySignIn: Boolean = false,
 ) : WireClient {
     val operatorSign: KeyPairBytes = crypto.signKeypairFromSeed(ByteArray(32) { 7 })
     val cards = ArrayList<ByteArray>()
@@ -88,7 +98,43 @@ class FakeInstance(
         var memberRecovery: MemberRecoveryBlock, var pieceId: String, var recoveryConfirmed: Boolean = false,
         val devices: MutableMap<String, String> = HashMap(), var requireLink: Boolean = false, var totp: String? = null,
         var sealedState: String? = null, var stateSeq: Long = 0, var escrowFp: String? = null, var posture: String = "private",
+        /** The sign-in key's public half (b64) when the account is in the signing form; null: only [authKey] proves it. */
+        var authPub: String? = null,
     )
+
+    /** The nonces this server issued and the proofs it was sent. */
+    val proofs = FakeProofs(crypto, origin)
+
+    /** The `X-Andvari-Proof` header of the request being answered, or null when it came without one. */
+    private var proof: String? = null
+
+    /** The kit tickets of a signed recovery-verify, to the account they open. */
+    private val kitTickets = HashMap<String, String>()
+
+    override suspend fun <T> callProved(
+        route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String,
+        authenticated: Boolean, decode: (String) -> T,
+    ): WireResult<T> {
+        this.proof = proof
+        try {
+            return call(route, pathParams, query, bodyJson, authenticated, decode)
+        } finally {
+            this.proof = null
+        }
+    }
+
+    /**
+     * The account a `†` request proves: with a header, the one whose sign-in key signed this route's purpose over the body
+     * with its userId as subject. A request without the header, or a body that still names the old key [legacy], proves
+     * nothing, as on the server.
+     */
+    private fun reauthed(route: WireRoute, pathParams: Map<String, String>, bodyJson: String?, legacy: String?): Account? {
+        val p = proof ?: return null
+        if (legacy != null) return null
+        val purpose = AuthProof.reauthPurpose(route.method, ProvedCalls.path(route, pathParams))
+        val uid = proofs.signer(p, purpose, bodyJson, accounts.values.map { it.userId to it.authPub }) ?: return null
+        return accounts.values.first { it.userId == uid }
+    }
 
     val accounts = HashMap<String, Account>()
     val calls = ArrayList<WireRoute>()
@@ -220,8 +266,10 @@ class FakeInstance(
                 if (norm in accounts) return refuse(409, "email_taken")
                 if (belowFloor(b.kdfParams)) return refuse(400, "kdf_too_weak")
                 val pieceId = piece()
-                val a = Account(b.userId, b.authKey, b.kdfSalt, b.kdfParams, b.wrappedUvk, b.encryptedIdentitySeed, b.identityPub, b.genesis, b.personalWrap,
-                    b.memberRecovery!!, pieceId)
+                // As the server: an account is made only in the signing form; a body naming an old key is refused.
+                if (b.authKey != null || b.authPub == null || b.memberRecovery?.recoveryAuthKey != null) return refuse(400, "bad_auth_pub")
+                val a = Account(b.userId, "", b.kdfSalt, b.kdfParams, b.wrappedUvk, b.encryptedIdentitySeed, b.identityPub, b.genesis, b.personalWrap,
+                    b.memberRecovery!!, pieceId, authPub = b.authPub)
                 if (b.auth is RegisterAuth.Setup) operatorUserId = b.userId
                 a.posture = b.recovery.posture
                 a.escrowFp = b.recovery.escrow?.fingerprint
@@ -234,12 +282,24 @@ class FakeInstance(
             WireRoute.PRELOGIN -> {
                 val b = WireJson.json.decodeFromString(PreloginRequest.serializer(), bodyJson!!)
                 val a = accounts[TrustGrammar.emailNorm(b.email)]
-                ok(WireJson.json.encodeToString(PreloginResponse.serializer(), PreloginResponse(a?.kdfSalt ?: Bytes.toB64(ByteArray(16) { 1 }), a?.kdfParams ?: KdfParams.DEFAULT)), decode)
+                val purpose = b.purpose ?: AuthProof.LOGIN
+                // A nonce is kept only for a known address (and, for a kit's verify, an account with a kit).
+                val nonce = if (a != null) proofs.issue(purpose) else proofs.unkept()
+                ok(WireJson.json.encodeToString(PreloginResponse.serializer(), PreloginResponse(a?.kdfSalt ?: Bytes.toB64(ByteArray(16) { 1 }), a?.kdfParams ?: KdfParams.DEFAULT,
+                    nonce, now + 120_000)), decode)
+            }
+            WireRoute.ACCOUNT_CHALLENGE -> {
+                val b = WireJson.json.decodeFromString(ChallengeRequest.serializer(), bodyJson!!)
+                ok(WireJson.json.encodeToString(ChallengeResponse.serializer(), ChallengeResponse(proofs.issue(b.purpose), now + 120_000)), decode)
             }
             WireRoute.LOGIN -> {
-                val b = WireJson.json.decodeFromString(LoginRequest.serializer(), bodyJson!!)
-                val a = accounts[TrustGrammar.emailNorm(b.email)] ?: return refuse(401, "invalid_credentials")
-                if (a.authKey != b.authKey) return refuse(401, "invalid_credentials")
+                // Only a signed sign-in opens an account: one without the proof is refused, whatever old key it names.
+                val p = proof ?: return refuse(401, "invalid_credentials")
+                val s = WireJson.json.decodeFromString(SignInLoginRequest.serializer(), bodyJson!!)
+                val b = LoginRequest(s.email, "", s.device, s.totp, s.replacesRefreshToken)
+                val norm = TrustGrammar.emailNorm(b.email)
+                val a = accounts[norm] ?: return refuse(401, "invalid_credentials")
+                if (!takesAnySignIn && proofs.signer(p, AuthProof.LOGIN, bodyJson, listOf(norm!! to a.authPub)) == null) return refuse(401, "invalid_credentials")
                 if (a.totp != null) {
                     if (b.totp == null) return refuse(401, "totp_required")
                     if (b.totp != a.totp) return refuse(401, "invalid_credentials")
@@ -267,7 +327,8 @@ class FakeInstance(
             }
             WireRoute.ACCOUNT_RECOVERY_PUT -> {
                 val b = WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.AccountRecoveryPut.serializer(), bodyJson!!)
-                val a = accounts.values.firstOrNull { it.authKey == b.currentAuthKey } ?: return refuse(403, "reauth_failed")
+                // The recovery choice takes the signed proof only: a request without the header is refused like a wrong one.
+                val a = (if (proof == null) null else reauthed(route, pathParams, bodyJson, b.currentAuthKey)) ?: return refuse(403, "reauth_failed")
                 if (b.posture == "private" && b.escrow != null) return refuse(400, "escrow_not_allowed")
                 if (b.posture == "operator" && b.escrow == null) return refuse(400, "bad_escrow")
                 if (b.accountState.baseSeq != a.stateSeq) return refuse(409, "stale_state")
@@ -295,7 +356,8 @@ class FakeInstance(
             }
             WireRoute.INSTANCE_CARD_PUT -> {
                 val b = WireJson.json.decodeFromString(InstanceCardPut.serializer(), bodyJson!!)
-                if (accounts.values.none { it.authKey == b.currentAuthKey }) return refuse(403, "reauth_failed")
+                // The card upload takes the signed proof only: a request without the header is refused like a wrong one.
+                if (proof == null || reauthed(route, pathParams, bodyJson, b.currentAuthKey) == null) return refuse(403, "reauth_failed")
                 val frame = Bytes.fromB64(b.card)
                 if (cards.isNotEmpty()) return refuse(409, "card_head_moved")
                 val chain = InstanceCard.verifyChain(crypto, listOf(frame))
@@ -305,16 +367,28 @@ class FakeInstance(
             }
             WireRoute.RECOVERY_SELF_VERIFY -> {
                 val b = WireJson.json.decodeFromString(RecoveryVerifyRequest.serializer(), bodyJson!!)
-                val a = accounts[TrustGrammar.emailNorm(b.email)] ?: return refuse(401, "invalid_credentials")
-                if (a.memberRecovery.recoveryAuthKey != b.recoveryAuthKey) return refuse(401, "invalid_credentials")
+                val norm = TrustGrammar.emailNorm(b.email)
+                val a = accounts[norm] ?: return refuse(401, "invalid_credentials")
+                // Only a signed verify (no recoveryAuthKey) is taken, checked by the kit's public key; its ticket is the
+                // commit's nonce. A verify without the proof, or naming the kit's old key, is refused.
+                if (proof == null || b.recoveryAuthKey != null) return refuse(401, "invalid_credentials")
+                proofs.signer(proof, AuthProof.RECOVERY_VERIFY, bodyJson, listOf(norm!! to a.memberRecovery.recoverySignPub)) ?: return refuse(401, "invalid_credentials")
+                val ticket = proofs.issue(AuthProof.RECOVERY_COMMIT).also { kitTickets[it] = a.userId }
                 ok(WireJson.json.encodeToString(RecoveryVerifyResponse.serializer(),
-                    RecoveryVerifyResponse(a.userId, "ticket-${a.userId}", a.memberRecovery.recoveryWrappedUvk, a.encryptedIdentitySeed, a.identityPub)), decode)
+                    RecoveryVerifyResponse(a.userId, ticket, a.memberRecovery.recoveryWrappedUvk, a.encryptedIdentitySeed, a.identityPub)), decode)
             }
             WireRoute.RECOVERY_SELF_COMMIT -> {
                 val b = WireJson.json.decodeFromString(RecoveryCommitRequest.serializer(), bodyJson!!)
-                val a = accounts.values.firstOrNull { "ticket-${it.userId}" == b.recoveryTicket } ?: return refuse(401, "invalid_credentials")
+                val signed = kitTickets.remove(b.recoveryTicket) ?: return refuse(401, "invalid_ticket")
+                val entry = accounts.entries.firstOrNull { it.value.userId == signed } ?: return refuse(401, "invalid_ticket")
+                proofs.signer(proof, AuthProof.RECOVERY_COMMIT, bodyJson, listOf(entry.key to entry.value.memberRecovery.recoverySignPub), nonce = b.recoveryTicket)
+                    ?: return refuse(401, "invalid_ticket")
+                val a = entry.value
+                // As the server: the account comes back only in the signing form; a body naming an old key is refused.
+                if (b.newAuthKey != null || b.newAuthPub == null || b.newMemberRecovery?.recoveryAuthKey != null) return refuse(400, "bad_auth_pub")
                 if (belowFloor(b.newKdfParams)) return refuse(400, "kdf_too_weak")
-                a.authKey = b.newAuthKey; a.kdfSalt = b.newKdfSalt; a.kdfParams = b.newKdfParams; a.wrappedUvk = b.newWrappedUvk
+                a.authPub = b.newAuthPub
+                a.authKey = ""; a.kdfSalt = b.newKdfSalt; a.kdfParams = b.newKdfParams; a.wrappedUvk = b.newWrappedUvk
                 a.memberRecovery = b.newMemberRecovery ?: return refuse(400, "recovery_required")
                 a.pieceId = piece(); a.recoveryConfirmed = false; a.requireLink = false; a.totp = null
                 a.devices.clear()
@@ -325,14 +399,20 @@ class FakeInstance(
             }
             WireRoute.PASSWORD_CHANGE -> {
                 val b = WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.PasswordChangeRequest.serializer(), bodyJson!!)
-                val a = accounts.values.firstOrNull { it.authKey == b.currentAuthKey } ?: return refuse(403, "reauth_failed")
+                val a = reauthed(route, pathParams, bodyJson, b.currentAuthKey) ?: return refuse(403, "reauth_failed")
+                if (b.newAuthKey != null || b.newAuthPub == null) return refuse(400, "bad_auth_pub")
                 if (belowFloor(b.newKdfParams)) return refuse(400, "kdf_too_weak")
-                a.authKey = b.newAuthKey; a.kdfSalt = b.newKdfSalt; a.kdfParams = b.newKdfParams; a.wrappedUvk = b.newWrappedUvk
+                a.authPub = b.newAuthPub
+                a.authKey = ""; a.kdfSalt = b.newKdfSalt; a.kdfParams = b.newKdfParams; a.wrappedUvk = b.newWrappedUvk
                 ok("{}", decode)
             }
             WireRoute.RECOVERY_SELF_SETUP -> {
                 val b = WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.RecoverySelfSetupRequest.serializer(), bodyJson!!)
-                val a = accounts.values.firstOrNull { it.authKey == b.currentAuthKey } ?: return refuse(403, "reauth_failed")
+                val a = reauthed(route, pathParams, bodyJson, b.currentAuthKey) ?: return refuse(403, "reauth_failed")
+                // As the server: the new kit is stored only in its signing form, so a block without its public sign key is refused.
+                val signPub = b.memberRecovery?.recoverySignPub
+                if (signPub == null || !io.silencelen.andvari.core.trust.TrustGrammar.isB64_32(signPub)) return refuse(400, "bad_recovery_pub")
+                if (b.memberRecovery!!.recoveryAuthKey != null) return refuse(400, "bad_recovery_pub")
                 a.memberRecovery = b.memberRecovery!!; a.pieceId = piece(); a.recoveryConfirmed = false
                 ok(WireJson.json.encodeToString(io.silencelen.andvari.core.model.wire.RecoverySelfSetupResponse.serializer(),
                     io.silencelen.andvari.core.model.wire.RecoverySelfSetupResponse(a.pieceId)), decode)
@@ -351,13 +431,13 @@ class FakeInstance(
             }
             WireRoute.DEVICE_REVOKE -> {
                 val b = WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.ReauthRequest.serializer(), bodyJson!!)
-                val a = accounts.values.firstOrNull { it.authKey == b.currentAuthKey } ?: return refuse(403, "reauth_failed")
+                val a = reauthed(route, pathParams, bodyJson, b.currentAuthKey) ?: return refuse(403, "reauth_failed")
                 a.devices.remove(pathParams.getValue("deviceId")) ?: return refuse(404, "not_found")
                 ok("{}", decode)
             }
             WireRoute.REQUIRE_LINK -> {
                 val b = WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.RequireLinkPut.serializer(), bodyJson!!)
-                val a = accounts.values.firstOrNull { it.authKey == b.currentAuthKey } ?: return refuse(403, "reauth_failed")
+                val a = reauthed(route, pathParams, bodyJson, b.currentAuthKey) ?: return refuse(403, "reauth_failed")
                 a.requireLink = b.enabled
                 ok("{}", decode)
             }

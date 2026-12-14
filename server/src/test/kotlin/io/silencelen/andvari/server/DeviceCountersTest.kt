@@ -64,12 +64,12 @@ class DeviceCountersTest {
     private fun delete(me: Me, key: String, code: String?) =
         """{"confirmEmail":"${me.email}"${code?.let { ",\"totp\":\"$it\"" } ?: ""},"currentAuthKey":"$key","leaves":[]}"""
     private fun passwordChange(current: String, newKey: String) =
-        """{"currentAuthKey":"$current","newAuthKey":"$newKey","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}",""" +
+        ProofKit.withPubs("""{"currentAuthKey":"$current","newAuthKey":"$newKey","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}",""") +
             """"newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA"}"""
 
     /** Two-step sign-in on for [me] from its registration's session (always with the proof); returns the secret. */
     private suspend fun enrol(c: HttpClient, clock: MutableClock, me: Me): String {
-        val setup = c.call(post, SETUP, """{"currentAuthKey":"${me.authKey}"}""", me.token)
+        val setup = c.proved(post, SETUP, """{"currentAuthKey":"${me.authKey}"}""", me.token)
         assertEquals(200, setup.status.value, setup.bodyAsText())
         val secret = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), setup.bodyAsText()).secretBase32
         assertEquals(200, c.call(post, CONFIRM, """{"code":"${code(secret, clock)}"}""", me.token).status.value)
@@ -79,7 +79,7 @@ class DeviceCountersTest {
 
     /** The owner signs in on a new device with the password (and [totp]): a second session of the same account. */
     private suspend fun signInNewDevice(c: HttpClient, me: Me, totp: String?): Held {
-        val r = c.call(post, "/api/v1/auth/login", me.loginBody(secret = wrongKey(), totp = totp))
+        val r = c.signIn(me.loginBody(secret = wrongKey(), totp = totp))
         assertEquals(200, r.status.value, r.bodyAsText())
         val sr = WireJson.json.decodeFromString(SessionResponse.serializer(), r.bodyAsText())
         return Held(sr.deviceId, TokenPair(sr.accessToken, sr.refreshToken))
@@ -115,12 +115,12 @@ class DeviceCountersTest {
         val secret = enrol(c, clock, me)
         // The registration's session is the one in the wrong hands: it has no password, and walks its proofs to the cap.
         val thief = held(me)
-        walkToCap(s, clock, "reauth_failed") { c.call(put, LINK, link(wrongKey()), thief.token).errorCode() }
+        walkToCap(s, clock, "reauth_failed") { c.proved(put, LINK, link(wrongKey()), thief.token).errorCode() }
         assertTrue(proofLock(s, thief) > clock.now() + 14 * 60_000L)
         // A refreshed token is the same device: still capped, and the right proof is refused before it is looked at.
         refresh(c, thief)
         s.limiter.clear()
-        val capped = c.call(put, LINK, link(me.authKey), thief.token)
+        val capped = c.proved(put, LINK, link(me.authKey), thief.token)
         // The wait named is the device's real one: the cap of fifteen minutes (spec 03 §8, since 2026-11-17).
         assertEquals(429, capped.status.value, capped.bodyAsText()); assertEquals("900", capped.headers["Retry-After"])
         // The other two back-offs did not move.
@@ -133,22 +133,22 @@ class DeviceCountersTest {
         // ... and every route the owner needs is served its right proof at once, while the thief stays capped.
         clock.advance(30_000)
         s.limiter.clear()
-        val off = c.call(post, DISABLE, withCode(me.authKey, code(secret, clock)), owner.token)
+        val off = c.proved(post, DISABLE, withCode(me.authKey, code(secret, clock)), owner.token)
         assertEquals(200, off.status.value, "turning two-step sign-in off: ${off.bodyAsText()}")
         s.limiter.clear()
-        assertEquals(429, c.call(put, LINK, link(me.authKey), thief.token).status.value)
+        assertEquals(429, c.proved(put, LINK, link(me.authKey), thief.token).status.value)
         val newKey = wrongKey()
         s.limiter.clear()
-        val pw = c.call(put, PASSWORD, passwordChange(me.authKey, newKey), owner.token)
+        val pw = c.proved(put, PASSWORD, passwordChange(me.authKey, newKey), owner.token)
         assertEquals(200, pw.status.value, "changing the password: ${pw.bodyAsText()}")
         // The change revoked the thief's sessions; its device's counter is still there until the device is removed.
         assertTrue(proofLock(s, thief) > clock.now())
         s.limiter.clear()
-        val revoke = c.call(post, "/api/v1/account/devices/${thief.deviceId}/revoke", """{"currentAuthKey":"$newKey"}""", owner.token)
+        val revoke = c.proved(post, "/api/v1/account/devices/${thief.deviceId}/revoke", """{"currentAuthKey":"$newKey"}""", owner.token)
         assertEquals(200, revoke.status.value, "removing the first device: ${revoke.bodyAsText()}")
         assertEquals(0L, proofLock(s, thief))
         s.limiter.clear()
-        val gone = c.call(post, DELETE, delete(me, newKey, null), owner.token)
+        val gone = c.proved(post, DELETE, delete(me, newKey, null), owner.token)
         assertEquals(200, gone.status.value, "deleting the account: ${gone.bodyAsText()}")
     }
 
@@ -165,38 +165,38 @@ class DeviceCountersTest {
         // stopped at the proof and never reaches a code) walks its codes to the cap over the rotation and the disable.
         val thief = held(me)
         walkToCap(s, clock, "bad_totp_code") { n ->
-            c.call(post, if (n % 2 == 0) DISABLE else SETUP, withCode(me.authKey, wrong(a, clock)), thief.token).errorCode()
+            c.proved(post, if (n % 2 == 0) DISABLE else SETUP, withCode(me.authKey, wrong(a, clock)), thief.token).errorCode()
         }
         assertTrue(codeLock(s, thief) > clock.now() + 14 * 60_000L)
         assertEquals(0L, proofLock(s, thief)); assertEquals(0L, s.loginBackoff.lockedUntil(me.email))
         refresh(c, thief)
         s.limiter.clear()
-        assertEquals(429, c.call(post, DISABLE, withCode(me.authKey, code(a, clock)), thief.token).status.value)
+        assertEquals(429, c.proved(post, DISABLE, withCode(me.authKey, code(a, clock)), thief.token).status.value)
 
         val owner = signInNewDevice(c, me, code(a, clock))
         assertEquals(0L, codeLock(s, owner))
         // Rotation, confirm, disable, a fresh setup's confirm, and the deletion's code: each served at once.
         clock.advance(30_000); s.limiter.clear()
-        val rot = c.call(post, SETUP, withCode(me.authKey, code(a, clock)), owner.token)
+        val rot = c.proved(post, SETUP, withCode(me.authKey, code(a, clock)), owner.token)
         assertEquals(200, rot.status.value, "rotation: ${rot.bodyAsText()}")
         val b = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), rot.bodyAsText()).secretBase32
         clock.advance(30_000); s.limiter.clear()
         assertEquals(200, c.call(post, CONFIRM, """{"code":"${code(b, clock)}"}""", owner.token).status.value, "confirm")
         // The thief is still capped (its refresh kept its device), whatever code it sends.
         clock.advance(30_000); s.limiter.clear()
-        assertEquals(429, c.call(post, DISABLE, withCode(me.authKey, code(b, clock)), thief.token).status.value)
+        assertEquals(429, c.proved(post, DISABLE, withCode(me.authKey, code(b, clock)), thief.token).status.value)
         s.limiter.clear()
-        assertEquals(200, c.call(post, DISABLE, withCode(me.authKey, code(b, clock)), owner.token).status.value, "disable")
+        assertEquals(200, c.proved(post, DISABLE, withCode(me.authKey, code(b, clock)), owner.token).status.value, "disable")
         s.limiter.clear()
-        val again = c.call(post, SETUP, """{"currentAuthKey":"${me.authKey}"}""", owner.token)
+        val again = c.proved(post, SETUP, """{"currentAuthKey":"${me.authKey}"}""", owner.token)
         assertEquals(200, again.status.value, again.bodyAsText())
         val d = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), again.bodyAsText()).secretBase32
         clock.advance(30_000); s.limiter.clear()
-        assertEquals(200, c.call(post, CONFIRM, """{"code":"${code(d, clock)}"}""", owner.token).status.value, "confirm after setup")
+        assertEquals(200, c.proved(post, CONFIRM, """{"code":"${code(d, clock)}"}""", owner.token).status.value, "confirm after setup")
         clock.advance(30_000); s.limiter.clear()
-        assertEquals(429, c.call(post, DELETE, delete(me, me.authKey, code(d, clock)), thief.token).status.value)
+        assertEquals(429, c.proved(post, DELETE, delete(me, me.authKey, code(d, clock)), thief.token).status.value)
         s.limiter.clear()
-        val gone = c.call(post, DELETE, delete(me, me.authKey, code(d, clock)), owner.token)
+        val gone = c.proved(post, DELETE, delete(me, me.authKey, code(d, clock)), owner.token)
         assertEquals(200, gone.status.value, "deleting the account: ${gone.bodyAsText()}")
         assertTrue(codeLock(s, thief) == 0L, "the deletion removed every device, and their counters with them")
     }
@@ -218,14 +218,14 @@ class DeviceCountersTest {
             if (until > clock.now()) {
                 if (tried % 10 == 0) {
                     s.limiter.clear()
-                    assertEquals("rate_limited", c.call(put, LINK, link(wrongKey()), thief.token).errorCode(), "while locked, after $tried")
+                    assertEquals("rate_limited", c.proved(put, LINK, link(wrongKey()), thief.token).errorCode(), "while locked, after $tried")
                 }
                 clock.advance(until - clock.now())
             }
             if (clock.now() - start > DAY || tried > 1_000) break
             if (clock.now() - refreshedAt > 30 * 60_000L) { refresh(c, thief); refreshedAt = clock.now() }
             s.limiter.clear()
-            assertEquals("reauth_failed", c.call(put, LINK, link(wrongKey()), thief.token).errorCode(), "attempt ${tried + 1}")
+            assertEquals("reauth_failed", c.proved(put, LINK, link(wrongKey()), thief.token).errorCode(), "attempt ${tried + 1}")
             tried++
         }
         // 5 at once, 10 more as the locks of 1 s to 512 s lapse (the 15th at 1023 s), then one every 900 s: 15 + 94,
@@ -245,15 +245,15 @@ class DeviceCountersTest {
         val a = enrol(c, clock, me)
         val first = held(me)
         // The first device at the cap of both counters (the codes first, while its proofs are still right).
-        walkToCap(s, clock, "bad_totp_code") { c.call(post, DISABLE, withCode(me.authKey, wrong(a, clock)), first.token).errorCode() }
-        walkToCap(s, clock, "reauth_failed") { c.call(put, LINK, link(wrongKey()), first.token).errorCode() }
+        walkToCap(s, clock, "bad_totp_code") { c.proved(post, DISABLE, withCode(me.authKey, wrong(a, clock)), first.token).errorCode() }
+        walkToCap(s, clock, "reauth_failed") { c.proved(put, LINK, link(wrongKey()), first.token).errorCode() }
         // (The codes' lock has lapsed during the proofs' walk; its count is still held, so the next code would lock again.)
         assertTrue(codeLock(s, first) > 0L); assertTrue(proofLock(s, first) > clock.now())
         // A second device at both caps too.
         val second = signInNewDevice(c, me, code(a, clock))
         clock.advance(30_000)
-        walkToCap(s, clock, "bad_totp_code") { c.call(post, DISABLE, withCode(me.authKey, wrong(a, clock)), second.token).errorCode() }
-        walkToCap(s, clock, "reauth_failed") { c.call(put, LINK, link(wrongKey()), second.token).errorCode() }
+        walkToCap(s, clock, "bad_totp_code") { c.proved(post, DISABLE, withCode(me.authKey, wrong(a, clock)), second.token).errorCode() }
+        walkToCap(s, clock, "reauth_failed") { c.proved(put, LINK, link(wrongKey()), second.token).errorCode() }
         assertTrue(codeLock(s, second) > 0L); assertTrue(proofLock(s, second) > clock.now())
 
         // A third device, signed in with the password and the code, starts clean: a slip is a plain slip.
@@ -261,18 +261,18 @@ class DeviceCountersTest {
         val third = signInNewDevice(c, me, code(a, clock))
         assertEquals(0L, proofLock(s, third)); assertEquals(0L, codeLock(s, third))
         s.limiter.clear()
-        assertEquals("reauth_failed", c.call(put, LINK, link(wrongKey()), third.token).errorCode())
+        assertEquals("reauth_failed", c.proved(put, LINK, link(wrongKey()), third.token).errorCode())
         s.limiter.clear()
-        assertEquals(200, c.call(put, LINK, link(me.authKey), third.token).status.value)
+        assertEquals(200, c.proved(put, LINK, link(me.authKey), third.token).status.value)
 
         // The owner removes the first device, the operator the second: each one's counters go with it.
         s.limiter.clear()
-        assertEquals(200, c.call(post, "/api/v1/account/devices/${first.deviceId}/revoke", """{"currentAuthKey":"${me.authKey}"}""", third.token).status.value)
+        assertEquals(200, c.proved(post, "/api/v1/account/devices/${first.deviceId}/revoke", """{"currentAuthKey":"${me.authKey}"}""", third.token).status.value)
         assertEquals(0L, proofLock(s, first)); assertEquals(0L, codeLock(s, first))
         assertTrue(proofLock(s, second) > clock.now())
         val operator = held(op).also { refresh(c, it) } // its access token aged out during the walks
         s.limiter.clear()
-        val byOp = c.call(post, "/api/v1/admin/devices/${second.deviceId}/revoke", """{"currentAuthKey":"${op.authKey}"}""", operator.token)
+        val byOp = c.proved(post, "/api/v1/admin/devices/${second.deviceId}/revoke", """{"currentAuthKey":"${op.authKey}"}""", operator.token)
         assertEquals(200, byOp.status.value, byOp.bodyAsText())
         assertEquals(0L, proofLock(s, second)); assertEquals(0L, codeLock(s, second))
     }

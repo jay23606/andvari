@@ -312,7 +312,7 @@ interface DeviceLinks {
      */
     suspend fun waitingSeconds(step: NewStep): Long? = null
 
-    /** Prelogin at the pinned origin, derive `authKey`, pick up, verify and import. [password] is wiped by the caller after. */
+    /** Prelogin at the pinned origin, derive the sign-in key, pick up on its signed proof, verify and import. [password] is wiped by the caller after. */
     suspend fun pickup(step: NewStep, password: CharArray, totp: String? = null): NewStep
 
     // ---- both ----

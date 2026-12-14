@@ -82,6 +82,7 @@ object Cli {
         |
         |  sign-up --email E [--name N] [--age-confirm] [--kit-out FILE]        public sign-up (the emailed code: --code-file / ${'$'}ANDVARI_SIGNUP_CODE / prompt)
         |  sign-in | sign-out | whoami | sync
+        |  upgrade-sign-in [--email E]                                          once, for an account still on the old sign-in: moves it to the new one; the old recovery kit stops working
         |  recover kit --kit-file FILE|- [--email E] --kit-out NEW-KIT          a lost master password: the kit (never an argument), a new password, a new kit
         |  recover assist --email E [--trust-card H]                             ask the operator for help (prints the request code; the emailed code: --code-file / ${'$'}ANDVARI_RECOVERY_CODE)
         |                 [--mailbox-value-file F]                               a value from a mail about a request you did not make (or ${'$'}ANDVARI_MAILBOX_VALUE; asked at a terminal)

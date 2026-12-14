@@ -2,6 +2,8 @@ package io.silencelen.andvari.core.client.account
 
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.crypto.CryptoProvider
+import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.TotpCodeRequest
 import io.silencelen.andvari.core.model.wire.TotpDisableRequest
 import io.silencelen.andvari.core.model.wire.TotpSetupRequest
@@ -80,13 +82,13 @@ sealed class TwoStepAnswer {
 
 /**
  * Two-step sign-in in Settings (spec 03 rows 13 to 16, §2 "Server-TOTP management"), over the signed-in session's
- * client. A first setup re-authenticates through [Reauth] (the master password becomes `currentAuthKey`; the password
+ * client. A first setup re-authenticates through [Reauth] (the master password becomes the reauth sign key; the password
  * array is wiped before the call returns); turning it off, and a rotation of an enrolled account, send a current code and
  * the password's proof (since 2026-11-16 the server checks the proof first). A code is
  * one of the account's secrets (design §4.4 password rule): it goes only where [Reauth]'s gate proceeds, and a code
  * that is not six digits is answered here without a call.
  */
-class WireTwoStep(private val client: WireClient, private val reauth: Reauth) {
+class WireTwoStep(private val client: WireClient, private val reauth: Reauth, private val crypto: CryptoProvider = createCryptoProvider()) {
 
     suspend fun status(): Fetched<TwoStepStatus> =
         when (val r = client.call(WireRoute.TOTP_STATUS, decode = { WireJson.json.decodeFromString(TotpStatus.serializer(), it) })) {
@@ -96,14 +98,9 @@ class WireTwoStep(private val client: WireClient, private val reauth: Reauth) {
         }
 
     /** A first setup: re-authenticated with [password] (wiped). */
-    suspend fun setup(password: CharArray): TwoStepSetup {
-        val key = try {
-            reauth.currentAuthKey(password)
-        } finally {
-            password.fill('\u0000')
-        }
-        return when (key) {
-            is ReauthKey.Key -> postSetup(TotpSetupRequest(currentAuthKey = key.currentAuthKey))
+    suspend fun setup(password: CharArray): TwoStepSetup = reauth.proven(password) { key ->
+        when (key) {
+            is ReauthKey.Key -> postSetup(key, TotpSetupRequest())
             ReauthKey.Refused -> TwoStepSetup.NoSession
             ReauthKey.Unreachable -> TwoStepSetup.Unknown
             ReauthKey.WrongPassword -> TwoStepSetup.WrongPassword
@@ -126,19 +123,22 @@ class WireTwoStep(private val client: WireClient, private val reauth: Reauth) {
     suspend fun rotate(code: String, password: CharArray): TwoStepSetup {
         try {
             if (!isCode(code)) return TwoStepSetup.BadCode
-            return when (val key = reauth.currentAuthKey(password)) {
-                is ReauthKey.Key -> postSetup(TotpSetupRequest(code = code, currentAuthKey = key.currentAuthKey))
-                ReauthKey.Refused -> TwoStepSetup.NoSession
-                ReauthKey.Unreachable -> TwoStepSetup.Unknown
-                ReauthKey.WrongPassword -> TwoStepSetup.WrongPassword
+            return reauth.proven(password) { key ->
+                when (key) {
+                    is ReauthKey.Key -> postSetup(key, TotpSetupRequest(code = code))
+                    ReauthKey.Refused -> TwoStepSetup.NoSession
+                    ReauthKey.Unreachable -> TwoStepSetup.Unknown
+                    ReauthKey.WrongPassword -> TwoStepSetup.WrongPassword
+                }
             }
         } finally {
             password.fill('\u0000')
         }
     }
 
-    private suspend fun postSetup(body: TotpSetupRequest): TwoStepSetup {
-        val r = client.call(WireRoute.TOTP_SETUP, bodyJson = WireJson.json.encodeToString(TotpSetupRequest.serializer(), body),
+    /** `POST /account/totp/setup` on [key]'s signed proof (spec 03 §2.1): the body names no `currentAuthKey`. */
+    private suspend fun postSetup(key: ReauthKey.Key, body: TotpSetupRequest): TwoStepSetup {
+        val r = key.proved(client, crypto, WireRoute.TOTP_SETUP, WireJson.json.encodeToString(TotpSetupRequest.serializer(), body),
             decode = { WireJson.json.decodeFromString(TotpSetupResponse.serializer(), it) })
         return when (r) {
             is WireResult.Ok ->
@@ -180,14 +180,17 @@ class WireTwoStep(private val client: WireClient, private val reauth: Reauth) {
     suspend fun disable(code: String, password: CharArray): TwoStepAnswer {
         try {
             if (!isCode(code)) return TwoStepAnswer.BadCode
-            val key = when (val k = reauth.currentAuthKey(password)) {
-                is ReauthKey.Key -> k.currentAuthKey
-                ReauthKey.Refused -> return TwoStepAnswer.NoSession
-                ReauthKey.Unreachable -> return TwoStepAnswer.Unknown
-                ReauthKey.WrongPassword -> return TwoStepAnswer.WrongPassword
+            return reauth.proven(password) { k ->
+                when (k) {
+                    is ReauthKey.Key -> {
+                        val body = WireJson.json.encodeToString(TotpDisableRequest.serializer(), TotpDisableRequest(code, null))
+                        answerOf(k.proved(client, crypto, WireRoute.TOTP_DISABLE, body, decode = { }))
+                    }
+                    ReauthKey.Refused -> TwoStepAnswer.NoSession
+                    ReauthKey.Unreachable -> TwoStepAnswer.Unknown
+                    ReauthKey.WrongPassword -> TwoStepAnswer.WrongPassword
+                }
             }
-            val body = WireJson.json.encodeToString(TotpDisableRequest.serializer(), TotpDisableRequest(code, key))
-            return answerOf(client.call(WireRoute.TOTP_DISABLE, bodyJson = body, decode = { }))
         } finally {
             password.fill('\u0000')
         }

@@ -9,6 +9,7 @@ import io.silencelen.andvari.core.client.link.RecipientToken
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.pin.CardTrust
 import io.silencelen.andvari.core.client.pin.PinRoot
 import io.silencelen.andvari.core.client.pin.PinStore
@@ -119,12 +120,18 @@ internal class Withholding(private val crypto: CryptoProvider, private val inner
     }
 }
 
-/** A connection to [inner] that loses the answer of every `PUT /instance/card` after the server stored it. */
+/** A connection to [inner] that loses the answer of every `PUT /instance/card` after the server stored it (a proof is passed on as sent). */
 internal class LostCardAnswer(private val inner: FakeInstance) : WireClient {
     override val origin: String get() = inner.origin
 
-    override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
-        val r = inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+    override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+        lose(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+    override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+        lose(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+    private suspend fun <T> lose(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        val r = inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         return if (route == WireRoute.INSTANCE_CARD_PUT) WireResult.NoAnswer(NoAnswerKind.TIMEOUT) else r
     }
 }

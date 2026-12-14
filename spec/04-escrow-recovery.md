@@ -223,7 +223,8 @@ still use, so succession is not lost by it.
    open it. Proves print → restore → unseal end-to-end before anything real depends on it. (The canary
    is not an escrow and keeps its own fixed format.)
 
-**Reading an escrow.** `POST /admin/accounts/{userId}/escrow { currentAuthKey }` (spec 03 §18.6)
+**Reading an escrow.** `POST /admin/accounts/{userId}/escrow` with no body + a
+`reauth|POST|/api/v1/admin/accounts/{userId}/escrow` proof by the operator's sign-in key (spec 03 §2.1, §18.6)
 answers `{ userId, sealed, encryptedIdentitySeed, identityPub, genesis }`: the blob plus the account's identity
 file and its stored genesis (`users.genesis`, base64url), all server-supplied and used only as something to check against. It emails the person "the
 operator downloaded your recovery copy" and is audited. It is the first step of an assisted recovery
@@ -682,7 +683,7 @@ invariant that keeps it strong — generated, never user-influenced — is load-
   device pin the instance from card 0 at recovery time (spec 01 §5.3), so a self-hosted instance is never trusted on first use then. Vectors:
   `spec/test-vectors/recoverykit.json`.
 - **Rotation:** "Make a new recovery kit" in Settings calls `PUT /recovery/self-setup` with a fresh
-  `currentAuthKey` (spec 03 §12). Every setup, register and recovery commit mints a new `pieceId` and
+  `reauth|PUT|/api/v1/recovery/self-setup` proof by the sign-in key (spec 03 §2.1, §12). Every setup, register and recovery commit mints a new `pieceId` and
   clears `recoveryConfirmed`, so the old kit stops working at once.
 
 ### 6.3 Recovering with the kit

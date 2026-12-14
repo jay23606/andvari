@@ -49,7 +49,7 @@ class SignInNamesReplacedSessionTest {
         val c = client
         Flow.finishSetup(c, s)
         val me = Flow.member(c, s, "me@example.com", platform = "web")
-        suspend fun tab() = c.call(post, "/api/v1/auth/login", me.loginBody(deviceId = me.deviceId, platform = "web"), client = "web/1.0.0").let {
+        suspend fun tab() = c.signIn(me.loginBody(deviceId = me.deviceId, platform = "web"), client = "web/1.0.0").let {
             assertEquals(200, it.status.value, it.bodyAsText())
             json.decodeFromString(SessionResponse.serializer(), it.bodyAsText()).also { r -> assertEquals(me.deviceId, r.deviceId) }
         }
@@ -59,7 +59,7 @@ class SignInNamesReplacedSessionTest {
     }
 
     private suspend fun HttpClient.signIn(me: Me, replaces: String?, authKey: String = me.authKey, deviceId: String = me.deviceId) =
-        call(post, "/api/v1/auth/login", me.loginBody(deviceId = deviceId, platform = "web", replaces = replaces, authKey = authKey), client = "web/1.0.0")
+        signIn(me.loginBody(deviceId = deviceId, platform = "web", replaces = replaces, authKey = authKey), client = "web/1.0.0")
 
     @Test
     fun aTabSigningInAgain_namesItsSession_andOnlyThatOneEnds_withItsSocket() = testApplication {
@@ -145,7 +145,7 @@ class SignInNamesReplacedSessionTest {
         assertEquals(3L, live(s, b.me.deviceId))
         // A right password with the device's id but another secret is a new device: the named session is on another row,
         // so nothing ends there either.
-        val otherSecret = c.call(post, "/api/v1/auth/login", b.me.loginBody(deviceId = b.me.deviceId, secret = b32(), platform = "web", replaces = b.tab1.refreshToken), client = "web/1.0.0")
+        val otherSecret = c.signIn(b.me.loginBody(deviceId = b.me.deviceId, secret = b32(), platform = "web", replaces = b.tab1.refreshToken), client = "web/1.0.0")
         assertEquals(200, otherSecret.status.value, otherSecret.bodyAsText())
         assertEquals(200, c.keys(b.tab1.accessToken).status.value)
         assertEquals(0L, audits(s, "session_end"))
@@ -178,7 +178,7 @@ class SignInNamesReplacedSessionTest {
         assertEquals(200, c.signIn(b.me, replaces = b.tab1.refreshToken).status.value)
         assertEquals(0L, audits(s, "session_end"))
         // The field's shape: a number is not the route's shape.
-        val bad = c.call(post, "/api/v1/auth/login", b.me.loginBody(deviceId = b.me.deviceId, platform = "web").dropLast(1) + ""","replacesRefreshToken":7}""", client = "web/1.0.0")
+        val bad = c.signIn(b.me.loginBody(deviceId = b.me.deviceId, platform = "web").dropLast(1) + ""","replacesRefreshToken":7}""", client = "web/1.0.0")
         assertEquals("bad_request", bad.errorCode())
     }
 
@@ -192,7 +192,7 @@ class SignInNamesReplacedSessionTest {
         val me = Flow.member(c, s, "me@example.com")
         val kept = me.session!!
         val lost = json.decodeFromString(TokenPair.serializer(), c.refresh(kept.refreshToken).bodyAsText())
-        val r = c.call(post, "/api/v1/auth/login", me.loginBody(deviceId = me.deviceId, replaces = kept.refreshToken))
+        val r = c.signIn(me.loginBody(deviceId = me.deviceId, replaces = kept.refreshToken))
         assertEquals(200, r.status.value, r.bodyAsText())
         val fresh = json.decodeFromString(SessionResponse.serializer(), r.bodyAsText())
         assertEquals("invalid_credentials", c.keys(lost.accessToken).errorCode())

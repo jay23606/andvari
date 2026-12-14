@@ -127,6 +127,12 @@ class Services(
     val janitor = Janitor(this)
     val loginBackoff = EmailBackoff().also { b -> b.clock = { clock.now() } }
 
+    /** The sign-in proofs' one-time nonces, in memory only (spec 03 §2.1): a restart starts with none. */
+    val proofNonces = ProofNonces { clock.now() }
+
+    /** The legacy upgrade's one-time tickets, in memory only (spec 03 §2.2). */
+    val upgradeTickets = UpgradeTickets { clock.now() }
+
     /**
      * The password proofs' own back-off: per device ([deviceCounterKey]), the sign-in's curve, counted only by proofs
      * made on that device's own sessions ([Req.reauth]) and refusing only proofs. A caller without a session cannot
@@ -147,6 +153,19 @@ class Services(
      * [proofBackoff].
      */
     val codeBackoff = EmailBackoff().also { b -> b.clock = { clock.now() } }
+
+    /**
+     * The sign-in's back-off for callers that proved who they are before the check: a known device of the account
+     * (its row's id and the secret whose hash the row keeps, keyed by [deviceCounterKey]) and a device-link pickup whose
+     * link a known device approved and whose caller holds the link proof (keyed by [linkApproverKey], so one bound per
+     * approving device, never one per link). The sign-in's curve. Such a caller is never held by [loginBackoff], whose
+     * lock anyone who types the address can arm, and its wrong tries count here only: a stranger cannot lock the
+     * member out of the devices the member already has, and the member's own typing never locks the address.
+     */
+    val knownDeviceBackoff = EmailBackoff().also { b -> b.clock = { clock.now() } }
+
+    /** The key in [knownDeviceBackoff] of the pickups of links that the device [deviceId] approved. */
+    fun linkApproverKey(deviceId: String): String = "link-approver:$deviceId"
 
     /**
      * The key of a device's counters in [proofBackoff] and [codeBackoff]: the device row's `devices.deviceId`, the
@@ -173,6 +192,8 @@ class Services(
         for (d in deviceIds) {
             proofBackoff.success(deviceCounterKey(d))
             codeBackoff.success(deviceCounterKey(d))
+            knownDeviceBackoff.success(deviceCounterKey(d))
+            knownDeviceBackoff.success(linkApproverKey(d))
             limiter.forgetDevice(d)
         }
     }
@@ -311,6 +332,7 @@ fun Application.andvariModule(s: Services) {
         signupRoutes(s)
         registerRoutes(s)
         authRoutes(s)
+        upgradeRoutes(s)
         linkRoutes(s)
         deviceRoutes(s)
         vaultLogRoutes(s)

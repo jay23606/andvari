@@ -24,6 +24,7 @@ import io.silencelen.andvari.core.app.SignUpStartResult
 import io.silencelen.andvari.core.app.VaultUnlockResult
 import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.net.WireClient
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.pin.PinStore
 import io.silencelen.andvari.core.client.pin.TrustGateWording
@@ -340,7 +341,9 @@ class EngineEntryTest {
         assertEquals(SignInAnswer.CODE_NEEDED, b.entry.submitSignIn(b.at(), "alice@example.com", strong))
         val logins = e.server.calls.count { it == WireRoute.PRELOGIN }
         assertEquals(SignInAnswer.DONE, b.entry.submitSignInCode(b.at(), "123456"))
-        assertEquals(logins, e.server.calls.count { it == WireRoute.PRELOGIN }, "the password is not derived again")
+        // Each sign-in nonce is good once, so the code step asks for exactly one fresh nonce; it derives nothing again
+        // (it holds no password to derive from).
+        assertEquals(logins + 1, e.server.calls.count { it == WireRoute.PRELOGIN }, "one fresh nonce, the password not derived again")
         assertEquals(AppPhase.UNLOCKED, b.snapshot.phase)
     }
 
@@ -348,7 +351,13 @@ class EngineEntryTest {
     private class LoginCut(val inner: FakeInstance) : WireClient by inner {
         var cut = 0
         var slowDown = 0
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
             if (route == WireRoute.LOGIN && cut > 0) {
                 cut--
                 return io.silencelen.andvari.core.client.net.WireResult.NoAnswer(io.silencelen.andvari.core.client.net.NoAnswerKind.TRANSPORT)
@@ -357,7 +366,7 @@ class EngineEntryTest {
                 slowDown--
                 return io.silencelen.andvari.core.client.net.WireResult.Refused(429, io.silencelen.andvari.core.model.wire.WireError("rate_limited", "x"), retryAfterSeconds = 5)
             }
-            return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+            return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
     }
 

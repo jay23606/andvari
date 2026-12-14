@@ -8,8 +8,8 @@ import type { KdfParams } from "../crypto/keys";
 import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { planAttachments } from "../export/plan";
-import { Account } from "./account";
 import { type ItemWire, VaultStore, type VaultItem } from "./store";
+import { signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * Security review 2026-10 (root cause D): `AttachmentRef.size` is the item author's claim — a
@@ -26,7 +26,7 @@ describe("a declared attachment size is checked against the bytes", () => {
 
   it("store.downloadAttachment refuses a body that contradicts the declared size", async () => {
     const recovery = boxKeypairFromSeed(randomBytes(32));
-    const { account } = await Account.enroll({
+    const { account } = await signedEnroll({
       inviteToken: "size-test",
       email: "size@example.com",
       displayName: "size",

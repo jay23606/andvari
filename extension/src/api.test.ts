@@ -13,6 +13,7 @@ import {
   clampClipboardClearSeconds,
   RefreshUnansweredError,
 } from "./api.ts";
+import { authSignKeypair } from "./crypto.ts";
 
 // A minimal Response stand-in. `json`-mode bodies parse; `text`-mode bodies make .json() throw
 // (a non-JSON error body — the http_<status>/statusText fallback path).
@@ -375,12 +376,32 @@ test("a refresh answered after a lock cleared the pair hands its outcome to onLa
 });
 
 test("E1-3: ApiError parses the server {error, message} body", async () => {
-  const api = new AndvariApi("https://x", "1.2.3");
+  const api = new AndvariApi("https://x.example", "1.2.3");
   globalThis.fetch = (async () => jsonResp(401, { error: "invalid_credentials", message: "authentication failed" })) as unknown as typeof fetch;
   await assert.rejects(
-    api.login("e", "k"),
+    api.signedLogin("e@x.example", "A".repeat(43), authSignKeypair(new Uint8Array(32).fill(1)).secretKey, undefined as never),
     (e: unknown) => e instanceof ApiError && e.status === 401 && e.code === "invalid_credentials" && e.message === "authentication failed",
   );
+});
+
+test("a login answered 401 is the login's answer: no refresh, no re-send of the spent proof, the held pair untouched", async () => {
+  for (const code of ["totp_required", "invalid_credentials"]) {
+    const api = new AndvariApi("https://x.example", "1.2.3");
+    api.setTokens("redeem-a1", "redeem-r1"); // a pair held meanwhile (a redeem)
+    const posted: string[] = [];
+    globalThis.fetch = (async (url: string) => {
+      posted.push(String(url).replace("https://x.example", ""));
+      if (String(url).endsWith("/auth/refresh")) return jsonResp(200, { accessToken: "a2", refreshToken: "r2" });
+      return jsonResp(401, { error: code, message: "m" });
+    }) as unknown as typeof fetch;
+    await assert.rejects(
+      api.signedLogin("e@x.example", "A".repeat(43), authSignKeypair(new Uint8Array(32).fill(1)).secretKey, undefined as never),
+      (e: unknown) => e instanceof ApiError && e.status === 401 && e.code === code,
+      code,
+    );
+    assert.deepEqual(posted, ["/api/v1/auth/login"], code);
+    assert.deepEqual(api.getTokens(), { access: "redeem-a1", refresh: "redeem-r1" }, code);
+  }
 });
 
 test("E1-3: non-JSON error body falls back to http_<status> + statusText", async () => {

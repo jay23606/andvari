@@ -18,10 +18,16 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentLength
+import io.ktor.http.content.ByteArrayContent
 import io.ktor.http.contentType
 import io.ktor.http.encodeURLPathPart
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.readAvailable
+import io.silencelen.andvari.core.client.net.ProvedCalls
+import io.silencelen.andvari.core.crypto.AuthProof
+import io.silencelen.andvari.core.model.wire.WireErrors
+import io.silencelen.andvari.core.model.wire.WireJson
+import io.silencelen.andvari.core.trust.TrustGrammar
 import io.silencelen.andvari.core.model.AccountKeys
 import io.silencelen.andvari.core.model.ApiError
 import io.silencelen.andvari.core.model.AttachmentMeta
@@ -53,7 +59,6 @@ import io.silencelen.andvari.core.model.VaultMemberSummary
 import io.silencelen.andvari.core.model.SelfWrapRequest
 import io.silencelen.andvari.core.model.VaultMetaUpdateRequest
 import io.silencelen.andvari.core.model.VaultRestoreRequest
-import io.silencelen.andvari.core.model.PasswordChangeRequest
 import io.silencelen.andvari.core.model.PreloginRequest
 import io.silencelen.andvari.core.model.PreloginResponse
 import io.silencelen.andvari.core.model.PushRequest
@@ -63,7 +68,6 @@ import io.silencelen.andvari.core.model.RecoveryCommitRequest
 import io.silencelen.andvari.core.model.RecoverySelfConfirmRequest
 import io.silencelen.andvari.core.model.RecoverySelfSetupRequest
 import io.silencelen.andvari.core.model.RecoverySelfSetupResponse
-import io.silencelen.andvari.core.model.RecoveryVerifyRequest
 import io.silencelen.andvari.core.model.RecoveryVerifyResponse
 import io.silencelen.andvari.core.model.RegisterRequest
 import io.silencelen.andvari.core.model.SessionResponse
@@ -338,10 +342,21 @@ class AndvariApi(
     suspend fun putAccountState(put: io.silencelen.andvari.core.model.AccountStatePut): io.silencelen.andvari.core.model.AccountStateResponse =
         call("PUT", "/api/v1/account/state", put)
 
-    /** Store (first set) or replace (with a fresh `currentAuthKey`, Q9) the personal wrap. */
+    /** Store the personal wrap for the first time: no proof, and no password key in the body. */
     suspend fun putPersonalWrap(put: io.silencelen.andvari.core.model.PersonalWrapPut) {
+        require(put.currentAuthKey == null) { "a personal wrap carries no authKey" }
         val resp = request("PUT", "/api/v1/account/personal-wrap", body = put)
         if (!resp.status.isSuccess()) throw errorFrom(resp)
+    }
+
+    /**
+     * The old road that replaced the personal wrap on a proof. It is closed: it refuses with
+     * [UnsupportedOperationException] before it asks for a nonce, signs or sends anything, and leaves [signSecret]
+     * (the caller's to wipe) as it was passed.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    suspend fun putPersonalWrapProved(put: io.silencelen.andvari.core.model.PersonalWrapPut, signSecret: ByteArray, userId: String) {
+        throw UnsupportedOperationException("the proved personal-wrap road is closed")
     }
 
     /** The identity key the server holds for [userId]: UNTRUSTED until a human verifies it. */
@@ -355,12 +370,6 @@ class AndvariApi(
     // entry, pre-session); setup/confirm are authenticated. All four are server-refused on the public
     // break-glass origin + per-IP rate-limited (spec 03 §12).
 
-    /** Phase 1 of forgot-master-password: prove possession of the recovery piece; returns the single-
-     *  use ticket + the wrapped UVK / identity material the client needs to derive the new session.
-     *  Unauthenticated; the uniform 401 covers unknown-email / no-row / bad-key (anti-enumeration). */
-    suspend fun recoverySelfVerify(email: String, recoveryAuthKey: String): RecoveryVerifyResponse =
-        call("POST", "/api/v1/recovery/self/verify", RecoveryVerifyRequest(email, recoveryAuthKey), auth = false)
-
     /** Phase 2 of forgot-master-password: commit the reset (new verifier/wrappedUvk/kdf, sessions
      *  revoked) against the single-use ticket from [recoverySelfVerify]. Unauthenticated. */
     suspend fun recoverySelfCommit(req: RecoveryCommitRequest) {
@@ -368,12 +377,14 @@ class AndvariApi(
         if (!resp.status.isSuccess()) throw errorFrom(resp)
     }
 
-    /** Authenticated migration/rotation of the member-recovery piece (fresh currentAuthKey reauth).
+    /** Authenticated migration/rotation of the member-recovery piece (on a fresh signed reauth proof).
      *  Returns the opaque [RecoverySelfSetupResponse.pieceId] of the piece just committed; a pre-
      *  binding server answers the text "ok", which we tolerate as `pieceId = null` (⇒ the caller's
      *  confirm rides the legacy device-scoped path). Never throws on body shape alone at 2xx. */
-    suspend fun recoverySelfSetup(req: RecoverySelfSetupRequest): RecoverySelfSetupResponse {
-        val resp = request("PUT", "/api/v1/recovery/self-setup", body = req)
+    suspend fun recoverySelfSetup(req: RecoverySelfSetupRequest, signSecret: ByteArray, userId: String): RecoverySelfSetupResponse {
+        require(req.currentAuthKey == null) { "a signed setup carries no authKey" }
+        val body = WireJson.json.encodeToString(RecoverySelfSetupRequest.serializer(), req)
+        val resp = reauthProved("PUT", "/api/v1/recovery/self-setup", body, signSecret, userId)
         if (!resp.status.isSuccess()) throw errorFrom(resp)
         return try {
             json.decodeFromString(RecoverySelfSetupResponse.serializer(), resp.bodyAsText())
@@ -425,6 +436,68 @@ class AndvariApi(
     suspend fun register(req: RegisterRequest): SessionResponse = session("register", call("POST", "/api/v1/auth/register", req, auth = false))
 
     suspend fun login(req: LoginRequest): SessionResponse = session("login", call("POST", "/api/v1/auth/login", req, auth = false))
+
+    /**
+     * The signed sign-in (spec 03 §2, §2.1): [req] carries no authKey; the exact bytes sent are signed by the password's
+     * sign key [signSecret] on the prelogin's [nonce], for the `login` purpose at this client's origin, with the
+     * normalised address as subject. A nonce that is not 32 bytes, or an address outside the grammar, stops it before
+     * anything is signed or sent.
+     */
+    suspend fun signedLogin(req: LoginRequest, nonce: String?, signSecret: ByteArray, crypto: CryptoProvider): SessionResponse {
+        require(req.authKey == null) { "a signed sign-in carries no authKey" }
+        val subject = TrustGrammar.emailNorm(req.email) ?: throw ApiException(0, WireErrors.INVALID_EMAIL, "not an address")
+        val body = WireJson.json.encodeToString(LoginRequest.serializer(), req)
+        return session("login", proved("/api/v1/auth/login", AuthProof.LOGIN, subject, nonce, signSecret, body, crypto))
+    }
+
+    /**
+     * A pre-session `POST` on a proof whose nonce the caller holds: signs [bodyJson]'s bytes for [purpose] and [subject]
+     * at this client's canonical origin, then sends exactly those bytes with the proof header and no bearer token.
+     */
+    private suspend inline fun <reified T> proved(
+        path: String, purpose: String, subject: String, nonceB64: String?, signSecret: ByteArray, bodyJson: String, crypto: CryptoProvider,
+    ): T {
+        val nonce = ProvedCalls.nonceOf(nonceB64) ?: throw ApiException(0, ProvedCalls.BAD_NONCE, "the served nonce is not 32 bytes")
+        val bytes = bodyJson.encodeToByteArray()
+        val proof = AuthProof.sign(crypto, signSecret, purpose, OriginCanon.canonicalOrigin(baseUrl), subject, nonce, bytes)
+        val resp = http.post(baseUrl + path) {
+            common(auth = false)
+            header(AuthProof.HEADER, proof)
+            setBody(ByteArrayContent(bytes, ContentType.Application.Json))
+        }
+        if (!resp.status.isSuccess()) throw errorFrom(resp)
+        return resp.body()
+    }
+
+    /**
+     * A session route on a proof (spec 03 §2.1): a row-94 nonce for the route's `reauth|<METHOD>|<path>` purpose, then
+     * [bodyJson]'s exact bytes signed by [signSecret] with [userId] as subject at this client's canonical origin, sent
+     * with the proof header beside the bearer token. Never re-sent after a refresh: its nonce is spent. The sign secret
+     * is the caller's to wipe.
+     */
+    private suspend fun reauthProved(method: String, path: String, bodyJson: String, signSecret: ByteArray, userId: String): HttpResponse {
+        val purpose = AuthProof.reauthPurpose(method, path)
+        val c: io.silencelen.andvari.core.model.wire.ChallengeResponse =
+            call("POST", "/api/v1/account/challenge", io.silencelen.andvari.core.model.wire.ChallengeRequest(purpose))
+        val nonce = ProvedCalls.nonceOf(c.nonce) ?: throw ApiException(0, ProvedCalls.BAD_NONCE, "the served nonce is not 32 bytes")
+        val bytes = bodyJson.encodeToByteArray()
+        val proof = AuthProof.sign(createCryptoProvider(), signSecret, purpose, OriginCanon.canonicalOrigin(baseUrl), userId, nonce, bytes)
+        return when (method) {
+            "POST" -> http.post(baseUrl + path) { common(auth = true); header(AuthProof.HEADER, proof); setBody(ByteArrayContent(bytes, ContentType.Application.Json)) }
+            "PUT" -> http.put(baseUrl + path) { common(auth = true); header(AuthProof.HEADER, proof); setBody(ByteArrayContent(bytes, ContentType.Application.Json)) }
+            else -> error("unsupported method $method")
+        }
+    }
+
+    /** [use] with the password's sign key, proved in-session by [Account.reauthSignSecret] under the served keys; wiped after. */
+    private suspend fun <T> withPasswordSign(password: String, account: Account, use: suspend (ByteArray) -> T): T {
+        val secret = account.reauthSignSecret(password, accountKeys())
+        try {
+            return use(secret)
+        } finally {
+            secret.fill(0)
+        }
+    }
 
     /** The two fences a served session passes BEFORE it is installed: the KDF floor (H1) and the id grammar (A10). */
     private suspend fun session(endpoint: String, s: SessionResponse): SessionResponse {
@@ -608,11 +681,9 @@ class AndvariApi(
     // ---- server TOTP + password change ----
 
     suspend fun totpStatus(): TotpStatus = call("GET", "/api/v1/account/totp")
-    /** Stage a TOTP secret. A FIRST enrollment outside the server's fresh-login window needs
-     *  [currentAuthKey] (spec 03 §2, security review 2026-10) — use [totpSetupWithPassword]. */
-    suspend fun totpSetup(currentAuthKey: String? = null): TotpSetupResponse =
-        if (currentAuthKey == null) call("POST", "/api/v1/account/totp/setup")
-        else call("POST", "/api/v1/account/totp/setup", TotpSetupRequest(currentAuthKey = currentAuthKey))
+    /** Stage a TOTP secret inside the server's fresh-login window. Outside it a FIRST enrollment needs the
+     *  password's proof (spec 03 §2, security review 2026-10) — use [totpSetupWithPassword]. */
+    suspend fun totpSetup(): TotpSetupResponse = call("POST", "/api/v1/account/totp/setup")
 
     /**
      * First-enrollment path for the native clients: derive the login authKey from the typed master
@@ -622,9 +693,11 @@ class AndvariApi(
      * [Account.reauthAuthKey], the one fenced in-session derivation (KDF floor/ceiling, and only the
      * salt THIS session unlocked with), so a served salt or weakened params derive nothing.
      */
-    suspend fun totpSetupWithPassword(password: String, account: Account): TotpSetupResponse {
-        val keys = accountKeys()
-        return totpSetup(account.reauthAuthKey(password, keys))
+    suspend fun totpSetupWithPassword(password: String, account: Account): TotpSetupResponse = withPasswordSign(password, account) { sign ->
+        val body = WireJson.json.encodeToString(TotpSetupRequest.serializer(), TotpSetupRequest())
+        val resp = reauthProved("POST", "/api/v1/account/totp/setup", body, sign, account.userId)
+        if (!resp.status.isSuccess()) throw errorFrom(resp)
+        resp.body()
     }
     suspend fun totpConfirm(code: String): TotpStatus = call("POST", "/api/v1/account/totp/confirm", TotpCodeRequest(code))
     /**
@@ -640,9 +713,12 @@ class AndvariApi(
      * enrollment ([Account.reauthAuthKey], the fenced in-session derivation; one argon2id pass, off the UI thread) and
      * sent beside the code. The server checks the proof first (`403 reauth_failed`, its back-off `429`), then the code.
      */
-    suspend fun totpDisable(code: String, password: String, account: Account): TotpStatus {
-        val key = account.reauthAuthKey(password, accountKeys())
-        return call("POST", "/api/v1/account/totp/disable", io.silencelen.andvari.core.model.wire.TotpDisableRequest(code, key))
+    suspend fun totpDisable(code: String, password: String, account: Account): TotpStatus = withPasswordSign(password, account) { sign ->
+        val req = io.silencelen.andvari.core.model.wire.TotpDisableRequest(code)
+        val body = WireJson.json.encodeToString(io.silencelen.andvari.core.model.wire.TotpDisableRequest.serializer(), req)
+        val resp = reauthProved("POST", "/api/v1/account/totp/disable", body, sign, account.userId)
+        if (!resp.status.isSuccess()) throw errorFrom(resp)
+        resp.body()
     }
 
     /**
@@ -665,8 +741,10 @@ class AndvariApi(
      * changed since the proof was made, not a token to refresh. A refusal for blockers throws
      * [AccountDeleteBlockedException], with them.
      */
-    suspend fun deleteAccount(req: io.silencelen.andvari.core.model.AccountDeleteRequest): io.silencelen.andvari.core.model.AccountDeleteResponse {
-        val resp = request("POST", "/api/v1/account/delete", req, retry = false)
+    suspend fun deleteAccount(req: io.silencelen.andvari.core.model.AccountDeleteRequest, signSecret: ByteArray, userId: String): io.silencelen.andvari.core.model.AccountDeleteResponse {
+        require(req.currentAuthKey == null) { "a signed deletion carries no authKey" }
+        val body = WireJson.json.encodeToString(io.silencelen.andvari.core.model.AccountDeleteRequest.serializer(), req)
+        val resp = reauthProved("POST", "/api/v1/account/delete", body, signSecret, userId)
         if (resp.status.isSuccess()) return resp.body()
         if (resp.status.value == 409) {
             val blocked = runCatching {
@@ -677,8 +755,14 @@ class AndvariApi(
         throw errorFrom(resp)
     }
 
-    suspend fun changePassword(req: PasswordChangeRequest) {
-        val resp = request("PUT", "/api/v1/account/password", req)
+    /**
+     * `PUT /account/password` (spec 03 §3) on a proof: [req]'s exact bytes signed by the current password's [signSecret]
+     * (the caller's to wipe) with [userId] as subject. The body carries the new public sign key, never a password key.
+     */
+    suspend fun changePassword(req: io.silencelen.andvari.core.model.wire.PasswordChangeRequest, signSecret: ByteArray, userId: String) {
+        require(req.currentAuthKey == null && req.newAuthKey == null) { "a signed password change carries no authKey" }
+        val body = WireJson.json.encodeToString(io.silencelen.andvari.core.model.wire.PasswordChangeRequest.serializer(), req)
+        val resp = reauthProved("PUT", "/api/v1/account/password", body, signSecret, userId)
         if (!resp.status.isSuccess()) throw errorFrom(resp)
     }
 

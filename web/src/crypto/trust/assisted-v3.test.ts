@@ -236,7 +236,7 @@ function productSources(): { path: string; text: string }[] {
 }
 
 describe("the old form is sealed nowhere in the product (spec 04 §3: every seal is version 3)", () => {
-  it("no product file calls sealUvkV2 or sealUvkV1; the four seal sites call sealUvkV3 with the account's address", () => {
+  it("no product file calls sealUvkV2 or sealUvkV1; the three seal sites call sealUvkV3 with the account's address", () => {
     const files = productSources();
     const oldCallers = files.filter((f) => /sealUvkV[12]\s*\(/.test(f.text) && !f.path.endsWith("crypto/escrow.ts")).map((f) => f.path);
     expect(oldCallers).toEqual([]);
@@ -244,7 +244,9 @@ describe("the old form is sealed nowhere in the product (spec 04 §3: every seal
     const escrow = files.find((f) => f.path.endsWith("crypto/escrow.ts"))!.text;
     expect(escrow.match(/sealUvkV2\s*\(/g)).toHaveLength(1); // its own definition
     const sites = files.flatMap((f) => [...f.text.matchAll(/sealUvkV3\(\{[^}]*\}/g)].map((m) => ({ path: f.path, call: m[0] }))).filter((s) => !s.path.endsWith("crypto/escrow.ts"));
-    expect(sites.map((s) => s.path).sort()).toEqual(["vault/account.ts", "vault/registration.ts", "vault/settingsflow.ts", "vault/settingsflow.ts"]);
+    // vault/account.ts sealed one at the old enrolment, which is closed: it seals none now.
+    expect(sites.map((s) => s.path).sort()).toEqual(["vault/registration.ts", "vault/settingsflow.ts", "vault/settingsflow.ts"]);
+    expect(files.find((f) => f.path.endsWith("vault/account.ts"))!.text).not.toMatch(/sealUvkV\d/);
     for (const s of sites) expect(s.call, s.path).toMatch(/emailNorm:/);
   });
 });

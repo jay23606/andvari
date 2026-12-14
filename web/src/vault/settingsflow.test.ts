@@ -6,7 +6,10 @@ import type { AccountDeletePreviewV2, AccountKeysV2, AccountRecoveryPut, Account
 import { adUvk } from "../crypto/ad";
 import { ctEquals, fromB64, toB64 } from "../crypto/bytes";
 import { open } from "../crypto/envelope";
-import { masterKey, wrapKey } from "../crypto/keys";
+import { authSignKeypair, masterKey, wrapKey } from "../crypto/keys";
+import { allZero } from "../crypto/keyfloor";
+import { namesOldKey, signPubFor, signsFor } from "../api/fakeproofs.testkit";
+import { BAD_NONCE, BAD_ORIGIN, type Prover, UnreadableAnswerError } from "../api/wireclient";
 import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { copyOf, copyOfAny } from "../crypto/escrow-v3.testkit";
 import { initSodium } from "../crypto/sodium";
@@ -18,16 +21,20 @@ import { vector } from "../crypto/trust/vectors";
 import { openAccount, type OpenedAccount } from "./accountopen";
 import { AccountStateStore } from "./accountdocstore";
 import { PinStore } from "./pinstore";
-import { readMirror } from "./recoverymirror";
+import { readMirror, writeMirror } from "./recoverymirror";
 import { buildRegistration, type Registration } from "./registration";
 import { recordRecoveryChoice } from "./recoverymirror";
 import { SessionWrap } from "./sessionwrap";
 import {
   buildLeaves, changePassword, DELETE_TRIES, deleteAccount, escrowAtUnlock, FUTURE_LIMIT_MS, operatorOffer, PROOF_REFUSED, readEscrowSeen, reauth, refusalOf, type SettingsSession, type SettingsWire,
-  setRecoveryPosture, vetoRecoveryRequest, writeEscrowSeen,
+  readOwedRecord, setRecoveryPosture, vetoRecoveryRequest, writeEscrowSeen, writeOwedRecord,
 } from "./settingsflow";
 import type { SharedLogSession } from "./sharedlogs";
-import { ESCROW_TURN_OFF, PASSWORD_CHANGE_UNKNOWN } from "../ui/copy";
+import {
+  ESCROW_TURN_OFF, PASSWORD_CHANGE_UNKNOWN, POSTURE_SAVED, RECOVERY_FAMILY_OPTION_DETAIL, RECOVERY_FAMILY_UNDERSTAND, RECOVERY_ONLY_ME, RECOVERY_ONLY_ME_DETAIL, RECOVERY_ONLY_ME_DETAIL_HAS_KIT,
+  RECOVERY_QUESTION,
+} from "../ui/copy";
+import { RecoveryPostureCard } from "../ui/RecoveryPostureCard";
 import { buttonNamed, buttonsNamed, click, closePage, draw, type Drawn, openPage, settle, type } from "../ui/dom.testkit";
 import { EscrowPrompt } from "../ui/EscrowPrompt";
 
@@ -61,33 +68,47 @@ class FakeWire implements SettingsWire {
   stateSeq = 0;
   sealedState: string | null = null;
   fail: Partial<Record<string, ApiError>> = {};
+  /** The public sign-in key the account holds; set by the setup, moved by a password change. */
+  pub: Uint8Array | null = null;
+  /** Each proof key as handed over, and the base64 of its secret at that moment. */
+  provers: Prover[] = [];
+  proofKeys: string[] = [];
   private hit(name: string): void {
     this.calls.push(name);
     const e = this.fail[name];
     if (e) throw e;
   }
+  /** A proved route, checked as the server checks it: no old key named anywhere, and a key that signs for the account. */
+  private proved(name: string, body: unknown, p: Prover): void {
+    this.provers.push(p);
+    this.proofKeys.push(toB64(p.signSecret));
+    this.hit(name);
+    if (namesOldKey(body)) throw new ApiError(403, "reauth_failed", "old key");
+    if (this.pub !== null && !signsFor(p.signSecret, this.pub)) throw new ApiError(403, "reauth_failed", "refused");
+  }
   async accountKeys() {
     this.hit("accountKeys");
     return this.keys;
   }
-  async changePassword(req: PasswordChangeRequestV2) {
-    this.hit("changePassword");
+  async changePassword(req: PasswordChangeRequestV2, p: Prover) {
+    this.proved("changePassword", req, p);
     this.password = req;
+    this.pub = fromB64(req.newAuthPub);
   }
   async devices() {
     return [];
   }
-  async revokeDevice() {
-    this.hit("revokeDevice");
+  async revokeDevice(_id: string, p: Prover) {
+    this.proved("revokeDevice", {}, p);
   }
-  async setRequireLink() {
-    this.hit("setRequireLink");
+  async setRequireLink(enabled: boolean, p: Prover) {
+    this.proved("setRequireLink", { enabled }, p);
   }
-  async totpDisable() {
-    this.hit("totpDisable");
+  async totpDisable(code: string, p: Prover) {
+    this.proved("totpDisable", { code }, p);
   }
-  async totpSetup(): Promise<never> {
-    this.hit("totpSetup");
+  async totpSetup(p: Prover): Promise<never> {
+    this.proved("totpSetup", {}, p);
     throw new Error("not in these tests");
   }
   async instance() {
@@ -98,8 +119,8 @@ class FakeWire implements SettingsWire {
     this.hit("recoveryPubkey");
     return this.pubkey;
   }
-  async putRecovery(req: AccountRecoveryPut): Promise<AccountStateResponseV2> {
-    this.hit("putRecovery");
+  async putRecovery(req: AccountRecoveryPut, p: Prover): Promise<AccountStateResponseV2> {
+    this.proved("putRecovery", req, p);
     this.recovery = req;
     this.sealedState = req.accountState.sealedState;
     return { sealedState: this.sealedState, seq: ++this.stateSeq };
@@ -115,13 +136,20 @@ class FakeWire implements SettingsWire {
     this.hit("deletePreview");
     return this.preview;
   }
-  async deleteAccountWithLeaves(req: { leaves: string[]; confirmEmail: string; totp?: string }) {
-    this.hit("deleteAccountWithLeaves");
+  /** A failure of the deletion's row-94 challenge or its signing: thrown before the delete request goes out. */
+  failBeforeSend: unknown = null;
+  async deleteAccountWithLeaves(req: { leaves: string[]; confirmEmail: string; totp?: string }, p: Prover, sending?: () => void) {
+    if (this.failBeforeSend !== null) {
+      this.calls.push("challenge");
+      throw this.failBeforeSend;
+    }
+    sending?.();
+    this.proved("deleteAccountWithLeaves", req, p);
     this.deleted = req;
     return this.deleteAnswer();
   }
-  async recoverySelfSetup() {
-    this.hit("recoverySelfSetup");
+  async recoverySelfSetup(req: unknown, p: Prover) {
+    this.proved("recoverySelfSetup", req, p);
     return "piece";
   }
   async recoverySelfConfirm() {}
@@ -159,7 +187,13 @@ async function setup(chain = "rotated-once") {
   const opened: OpenedAccount = o.account;
   // The wrap the session keeps: the one sign-up sealed (spec 01 §7).
   const s: SettingsSession = { wire, pins, origin: ORIGIN, account: EMAIL, opened, wrap: new SessionWrap({ kdfSalt: r.kdfSalt, kdfParams: r.kdfParams, wrappedUvk: r.wrappedUvk }) };
+  wire.pub = await signPubFor(PASSWORD, r.kdfSalt, r.kdfParams);
   return { wire, storage, pins, pin, reg, opened, s };
+}
+
+/** The sign secret (base64) the account password derives under the salt and cost sign-up kept. */
+async function honestSecret(reg: Registration): Promise<string> {
+  return toB64((await authSignKeypair(masterKey(PASSWORD, fromB64(reg.request.kdfSalt), reg.request.kdfParams))).privateKey);
 }
 
 describe("settings flows", () => {
@@ -173,14 +207,15 @@ describe("settings flows", () => {
     expect(await reauth(s, "not the password")).toEqual({ kind: "wrong_password" });
     expect(wire.calls).toEqual([]);
     const ok = await reauth(s, PASSWORD);
-    expect(ok).toMatchObject({ kind: "key", currentAuthKey: reg.request.authKey });
+    expect(ok.kind === "key" && toB64(ok.prover.signSecret)).toBe(await honestSecret(reg));
     // A kept wrap that the password opens, but to another UVK: not this account as this session unlocked it.
     const other = await buildRegistration({ email: EMAIL, displayName: "A", password: PASSWORD, kdfParams: KDF, signupTicket: "t", pin: s.pins.pinFor(ORIGIN)!, ageConfirmed: true, device: { platform: "web", name: "x", deviceSecret: "A".repeat(43) }, nowMs: NOW });
     const foreign = { ...s, wrap: new SessionWrap({ kdfSalt: other.request.kdfSalt, kdfParams: KDF, wrappedUvk: toB64(fromB64(other.request.wrappedUvk)) }) };
     expect((await reauth(foreign, PASSWORD)).kind).not.toBe("key");
     // A server that answers the account's keys with another account's salt and wrap changes nothing: they are not read.
     wire.keys = { ...wire.keys, kdfSalt: other.request.kdfSalt, wrappedUvk: other.request.wrappedUvk };
-    expect(await reauth(s, PASSWORD)).toMatchObject({ kind: "key", currentAuthKey: reg.request.authKey });
+    const again = await reauth(s, PASSWORD);
+    expect(again.kind === "key" && toB64(again.prover.signSecret)).toBe(await honestSecret(reg));
     expect(wire.calls).toEqual([]);
     // A blocked origin: the rule refuses before anything is fetched or derived.
     storage.set("andvari.pin2." + ORIGIN, "{not json");
@@ -211,8 +246,13 @@ describe("settings flows", () => {
     const r = await changePassword(s, PASSWORD, "a brand new Password 1", KDF);
     expect(r.kind).toBe("done");
     if (r.kind !== "done") return;
-    expect(wire.password!.currentAuthKey).toBe(reg.request.authKey);
-    expect(wire.password!.newAuthKey).not.toBe(reg.request.authKey);
+    // The proof is by the OLD key (the honest sign secret, zeroed once the change is over); the body names no old key
+    // and carries the NEW password public key, which differs from the old one.
+    expect(wire.proofKeys).toEqual([await honestSecret(reg)]);
+    expect(wire.provers.every((p) => allZero(p.signSecret))).toBe(true);
+    expect(namesOldKey(wire.password)).toBe(false);
+    expect(wire.password!.newAuthPub).toBe(toB64(await signPubFor("a brand new Password 1", r.value.keys.kdfSalt, KDF)));
+    expect(wire.password!.newAuthPub).not.toBe(toB64(await signPubFor(PASSWORD, reg.request.kdfSalt, KDF)));
     expect(wire.password!.newWrappedUvk).toBe(r.value.keys.wrappedUvk);
     const mk = masterKey("a brand new Password 1", fromB64(r.value.keys.kdfSalt), KDF);
     expect(ctEquals(open(await wrapKey(mk), fromB64(r.value.keys.wrappedUvk), adUvk(reg.userId)), opened.uvk)).toBe(true);
@@ -360,6 +400,32 @@ describe("settings flows", () => {
       throw new Error("offline");
     };
     expect((await deleteAccount(s, { typedEmail: EMAIL, password: PASSWORD, verifiedState: none, nowMs: NOW, refreshLogs: failing })).kind).toBe("deleted");
+  }, 240_000);
+
+  it("a failure before the delete request goes out is unreachable, never unknown, and sends no delete", async () => {
+    const { wire, s } = await setup();
+    const none = () => null;
+    const before: [string, unknown][] = [
+      ["no answer", new TypeError("fetch failed")],
+      ["5xx", new ApiError(502, "http_502", "x")],
+      ["unreadable", new UnreadableAnswerError("x", true)],
+      ["bad nonce", new ApiError(0, BAD_NONCE, "x")],
+      ["bad origin", new ApiError(0, BAD_ORIGIN, "x")],
+    ];
+    for (const [name, e] of before) {
+      wire.failBeforeSend = e;
+      wire.calls = [];
+      expect(await deleteAccount(s, { typedEmail: EMAIL, password: PASSWORD, verifiedState: none, nowMs: NOW }), name).toEqual({ kind: "unreachable" });
+      expect(wire.calls, name).toEqual(["deletePreview", "challenge"]);
+      expect(wire.deleted, name).toBeNull();
+    }
+    // The challenge answered 401: the session ended before anything was sent; still never unknown.
+    wire.failBeforeSend = new ApiError(401, "unauthorized", "x");
+    expect(await deleteAccount(s, { typedEmail: EMAIL, password: PASSWORD, verifiedState: none, nowMs: NOW })).toEqual({ kind: "session_ended" });
+    // Once the request went out, an answer that never came stays unknown.
+    wire.failBeforeSend = null;
+    wire.fail.deleteAccountWithLeaves = new ApiError(502, "http_502", "x");
+    expect((await deleteAccount(s, { typedEmail: EMAIL, password: PASSWORD, verifiedState: none, nowMs: NOW })).kind).toBe("unknown");
   }, 240_000);
 
   it("a stale leave is answered by reading the heads again and retrying; the refusal is said only once every try met a vault that moved on", async () => {
@@ -520,4 +586,393 @@ describe("settings flows", () => {
       await closePage();
     }
   }, 180_000);
+});
+
+/**
+ * The account state holds no recovery record (a second browser, a sign-up whose record never landed, an older account):
+ * every browser asks the recovery question through the posture flow, whatever the server serves about recovery, and the
+ * posture card never says Only me until the one PUT /account/recovery that deletes the escrow and writes the record has
+ * succeeded. A refused or unanswered PUT leaves the question up and the escrow as it was; a stale state is read again and
+ * asked again, never sent again unasked.
+ */
+describe("the recovery record missing: every browser asks", () => {
+  beforeAll(async () => {
+    await initSodium();
+    ORIGIN = verifyCardChain(framesOf("rotated-once").map((f) => fromB64Canonical(f)!)).cards[0]!.fields.origin;
+  });
+
+  /** A signed-in session with no record in the account state and no sign-up stash in this browser; every write and read is logged in order. */
+  async function noRecord() {
+    const t = await setup();
+    const state = new AccountStateStore(t.opened.userId, t.opened.uvk, t.wire, t.storage);
+    const order: string[] = [];
+    const putState = t.wire.putAccountState.bind(t.wire);
+    t.wire.putAccountState = async (sealed: string) => {
+      order.push("putAccountState");
+      return putState(sealed);
+    };
+    const getState = t.wire.accountState.bind(t.wire);
+    t.wire.accountState = async () => {
+      order.push("accountState");
+      return getState();
+    };
+    t.wire.calls = [];
+    return { ...t, state, order };
+  }
+
+  const radios = (page: HTMLElement) => [...page.querySelectorAll("input[type=radio]")] as HTMLInputElement[];
+  const radioFor = (page: HTMLElement, words: string) => radios(page).find((r) => (r.closest("label")?.textContent ?? "").includes(words));
+  /** What the card says: the question, which answer is chosen (none, Only me, the operator), and the saved line. */
+  const card = (page: HTMLElement) => ({
+    question: (page.textContent ?? "").includes(RECOVERY_QUESTION),
+    chosen: radios(page).filter((r) => r.checked).map((r) => ((r.closest("label")?.textContent ?? "").includes(RECOVERY_ONLY_ME) ? "only me" : "operator")),
+    saved: (page.textContent ?? "").includes(POSTURE_SAVED),
+  });
+  async function until(holds: () => boolean, tries = 3000): Promise<void> {
+    for (let i = 0; i < tries && !holds(); i++) {
+      await settle(1);
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  }
+  const cardOf = (t: Awaited<ReturnType<typeof noRecord>>) =>
+    createElement(RecoveryPostureCard, { settings: t.s, shared: { accountState: t.state } as unknown as SharedLogSession, storage: t.storage });
+
+  it("(a, f) a second browser with no stash and no record is asked, and so is the sign-up's own browser after a sign-up whose record and stash never landed; nothing is sent for it", async () => {
+    const t = await noRecord();
+    // The sign-up's own browser on the stored_unchecked / unknown road: the registration may have sealed an escrow, no record, no stash.
+    expect(await escrowAtUnlock(t.s, t.state, t.storage, NOW + 10)).toEqual({ kind: "choose" });
+    // A fresh sign-in elsewhere: its own storage, its own pin, the same account.
+    const elsewhere = memoryStorage();
+    const pins = new PinStore(elsewhere, async () => ({ cards: t.wire.cards, rotations: t.wire.rotations }), null);
+    const g = await pins.begin(ORIGIN);
+    if (g.kind !== "needs_trust_gate") throw new Error(g.kind);
+    pins.confirmTrustGate(g.ticket);
+    const other = new AccountStateStore(t.opened.userId, t.opened.uvk, t.wire, elsewhere);
+    expect(await escrowAtUnlock({ ...t.s, pins }, other, elsewhere, NOW + 20)).toEqual({ kind: "choose" });
+    expect({ calls: t.wire.calls, writes: t.order.filter((o) => o !== "accountState") }).toEqual({ calls: [], writes: [] });
+  }, 120_000);
+
+  it("(e) a server that serves no recovery (the card names none, or no recovery key is served) does not settle it: the browser still asks", async () => {
+    const t = await noRecord();
+    t.wire.fail.recoveryPubkey = new ApiError(404, "not_found", "no key");
+    expect(await escrowAtUnlock(t.s, t.state, t.storage, NOW + 10)).toEqual({ kind: "choose" });
+    t.storage.set("andvari.pin2." + ORIGIN, JSON.stringify({ ...t.pin, recoveryFp: NONE }));
+    expect(await escrowAtUnlock(t.s, t.state, t.storage, NOW + 20)).toEqual({ kind: "choose" });
+    expect(t.wire.calls.filter((c) => c.startsWith("put"))).toEqual([]);
+  }, 120_000);
+
+  it("(d) while the record is missing the card never shows Only me: with an offer, with none served, and with a mirror that says Only me", async () => {
+    const t = await noRecord();
+    writeMirror(t.storage, t.opened.userId, { posture: "private", fp: NONE, at: NOW - 1 });
+    openPage();
+    let drawn: Drawn | null = null;
+    try {
+      drawn = await draw(cardOf(t));
+      await until(() => drawn!.page.querySelector("input[type=password]") !== null);
+      const offered = card(drawn.page);
+      await drawn.unmount();
+      t.storage.set("andvari.pin2." + ORIGIN, JSON.stringify({ ...t.pin, recoveryFp: NONE }));
+      drawn = await draw(cardOf(t));
+      await until(() => drawn!.page.querySelector("input[type=password]") !== null, 600);
+      expect({ offered, none: card(drawn.page) }).toEqual({
+        offered: { question: true, chosen: [], saved: false },
+        none: { question: true, chosen: [], saved: false },
+      });
+    } finally {
+      await drawn?.unmount();
+      await closePage();
+    }
+  }, 120_000);
+
+  it("(b) Only me: the one PUT that deletes the escrow and writes the record goes out first, and the card says Only me only once it succeeded", async () => {
+    const t = await noRecord();
+    let release!: () => void;
+    const held = new Promise<void>((r) => (release = r));
+    const put = t.wire.putRecovery.bind(t.wire);
+    t.wire.putRecovery = async (req: AccountRecoveryPut, p: Prover) => {
+      t.order.push("putRecovery");
+      await held;
+      return put(req, p);
+    };
+    openPage();
+    let drawn: Drawn | null = null;
+    try {
+      drawn = await draw(cardOf(t));
+      const page = drawn.page;
+      await until(() => page.querySelector("input[type=password]") !== null);
+      const opened = card(page);
+      t.order.length = 0;
+      await click(radioFor(page, RECOVERY_ONLY_ME)!);
+      await type(page.querySelector("input[type=password]") as HTMLInputElement, PASSWORD);
+      await click(buttonNamed(page, "Save"));
+      await until(() => t.order.includes("putRecovery"));
+      for (let i = 0; i < 10; i++) await settle(1);
+      const inFlight = { order: [...t.order], saved: card(page).saved, record: t.state.local().recovery ?? null };
+      release();
+      await until(() => card(page).saved);
+      expect({ opened, inFlight, after: card(page), sent: t.wire.recovery, order: t.order }).toEqual({
+        opened: { question: true, chosen: [], saved: false },
+        inFlight: { order: ["accountState", "putRecovery"], saved: false, record: null },
+        after: { question: true, chosen: ["only me"], saved: true },
+        sent: expect.objectContaining({ posture: "private", accountState: expect.anything() }),
+        order: ["accountState", "putRecovery"],
+      });
+      expect(t.wire.recovery!.escrow).toBeUndefined();
+      expect((await t.state.read()).document.recovery).toMatchObject({ posture: "private", fp: NONE });
+    } finally {
+      await drawn?.unmount();
+      await closePage();
+    }
+  }, 120_000);
+
+  it("(b) a failed PUT, unanswered or 409 stale_state: the card still asks, the escrow is untouched, and a stale state is read again and asked again with no second PUT", async () => {
+    for (const failure of [new ApiError(0, "network", "no answer"), new ApiError(409, "stale_state", "stale")]) {
+      const t = await noRecord();
+      writeEscrowSeen(t.storage, t.opened.userId, rec.keys.recoveryB.fingerprint);
+      t.wire.fail.putRecovery = failure;
+      openPage();
+      let drawn: Drawn | null = null;
+      try {
+        drawn = await draw(cardOf(t));
+        const page = drawn.page;
+        await until(() => page.querySelector("input[type=password]") !== null);
+        await click(radioFor(page, RECOVERY_ONLY_ME)!);
+        await type(page.querySelector("input[type=password]") as HTMLInputElement, PASSWORD);
+        t.order.length = 0;
+        await click(buttonNamed(page, "Save"));
+        await until(() => t.wire.calls.includes("putRecovery") && page.querySelector(".msg.err") !== null);
+        for (let i = 0; i < 20; i++) await settle(1);
+        const puts = t.wire.calls.filter((c) => c === "putRecovery").length;
+        const afterPut = t.order.slice(t.order.indexOf("accountState") + 1);
+        expect({ code: failure.code, puts, readAgain: afterPut.includes("accountState"), writes: t.order.filter((o) => o === "putAccountState"), card: card(page), escrowCalls: t.wire.calls.filter((c) => c === "putEscrowSelf"), seen: readEscrowSeen(t.storage, t.opened.userId), record: (await t.state.read()).document.recovery ?? null }).toEqual({
+          code: failure.code,
+          puts: 1,
+          readAgain: failure.code === "stale_state",
+          writes: [],
+          card: { question: true, chosen: [], saved: false },
+          escrowCalls: [],
+          seen: rec.keys.recoveryB.fingerprint,
+          record: null,
+        });
+      } finally {
+        await drawn?.unmount();
+        await closePage();
+      }
+    }
+  }, 240_000);
+
+  it("(c) at unlock the question is the posture flow's; the operator choice writes the record with the escrow in the one PUT", async () => {
+    const t = await noRecord();
+    openPage();
+    let drawn: Drawn | null = null;
+    try {
+      drawn = await draw(createElement(EscrowPrompt, { settings: t.s, shared: { accountState: t.state } as unknown as SharedLogSession, storage: t.storage }));
+      const page = drawn.page;
+      await until(() => page.querySelector("input[type=password]") !== null && radios(page).length === 2);
+      const asked = card(page);
+      await click(radioFor(page, RECOVERY_FAMILY_OPTION_DETAIL)!);
+      const box = [...page.querySelectorAll("input[type=checkbox]")].find((b) => (b.closest("label")?.textContent ?? "").includes(RECOVERY_FAMILY_UNDERSTAND)) as HTMLInputElement;
+      await click(box);
+      await type(page.querySelector("input[type=password]") as HTMLInputElement, PASSWORD);
+      await click(buttonNamed(page, "Save"));
+      await until(() => card(page).saved);
+      expect({ asked, after: card(page), puts: t.wire.calls.filter((c) => c === "putRecovery").length, separate: t.order.filter((o) => o === "putAccountState") }).toEqual({
+        asked: { question: true, chosen: [], saved: false },
+        after: { question: true, chosen: ["operator"], saved: true },
+        puts: 1,
+        separate: [],
+      });
+      expect(t.wire.recovery).toMatchObject({ posture: "operator", escrow: { fingerprint: rec.keys.recoveryB.fingerprint } });
+      expect((await t.state.read()).document.recovery).toMatchObject({ posture: "operator", fp: rec.keys.recoveryB.fingerprint });
+    } finally {
+      await drawn?.unmount();
+      await closePage();
+    }
+  }, 120_000);
+
+  it("the sign-up stash never replaces a record: one another browser wrote while the stash's write was on its way (409, read again) stays, and so does one there at the first read; the stash is dropped", async () => {
+    const B = rec.keys.recoveryB.fingerprint;
+    const fpOf = (p: "private" | "operator") => (p === "operator" ? B : NONE);
+    const seen: unknown[] = [];
+    for (const [stash, theirs] of [["private", "operator"], ["operator", "private"]] as const) {
+      for (const when of ["on_409", "at_first_read"] as const) {
+        const t = await noRecord();
+        writeOwedRecord(t.storage, t.opened.userId, { posture: stash, fp: fpOf(stash) });
+        const elsewhere = memoryStorage();
+        const other = new AccountStateStore(t.opened.userId, t.opened.uvk, t.wire, elsewhere);
+        const writeTheirs = async () => (await recordRecoveryChoice(other, elsewhere, t.opened.userId, { posture: theirs, fp: fpOf(theirs) }, NOW + 5)).kind;
+        let theirsWrite = "none";
+        if (when === "at_first_read") theirsWrite = await writeTheirs();
+        else {
+          const put = t.wire.putAccountState.bind(t.wire);
+          let raced = false;
+          t.wire.putAccountState = async (sealed: string) => {
+            if (raced) return put(sealed);
+            raced = true;
+            // The other browser's write lands first, so this browser's compare-and-set is refused as stale.
+            theirsWrite = await writeTheirs();
+            throw new ApiError(409, "stale_state", "stale");
+          };
+        }
+        await escrowAtUnlock(t.s, t.state, t.storage, NOW + 10);
+        const held = (await new AccountStateStore(t.opened.userId, t.opened.uvk, t.wire, memoryStorage()).read()).document.recovery ?? null;
+        seen.push({
+          stash, when, theirsWrite, record: held && { posture: held.posture, fp: held.fp },
+          owed: readOwedRecord(t.storage, t.opened.userId), escrowSeen: readEscrowSeen(t.storage, t.opened.userId), mirror: readMirror(t.storage, t.opened.userId),
+        });
+      }
+    }
+    const kept = (stash: "private" | "operator", when: string) => {
+      const theirs = stash === "private" ? "operator" : "private";
+      return { stash, when, theirsWrite: "written", record: { posture: theirs, fp: fpOf(theirs) }, owed: null, escrowSeen: null, mirror: null };
+    };
+    expect(seen).toEqual([kept("private", "on_409"), kept("private", "at_first_read"), kept("operator", "on_409"), kept("operator", "at_first_read")]);
+  }, 240_000);
+
+  /** The text of the Only me answer's detail as drawn: the line for an account that has its kit, the sign-up's, or neither. */
+  const detail = (page: HTMLElement) => ({ hasKit: (page.textContent ?? "").includes(RECOVERY_ONLY_ME_DETAIL_HAS_KIT), signUp: (page.textContent ?? "").includes(RECOVERY_ONLY_ME_DETAIL) });
+  const promptOf = (t: Awaited<ReturnType<typeof noRecord>>) =>
+    createElement(EscrowPrompt, { settings: t.s, shared: { accountState: t.state } as unknown as SharedLogSession, storage: t.storage });
+
+  it("the Only me detail in Settings and at unlock is the line for an account that already has its kit, not the sign-up's", async () => {
+    const t = await noRecord();
+    openPage();
+    let drawn: Drawn | null = null;
+    try {
+      drawn = await draw(cardOf(t));
+      await until(() => drawn!.page.querySelector("input[type=password]") !== null);
+      const settings = detail(drawn.page);
+      await drawn.unmount();
+      drawn = await draw(promptOf(t));
+      await until(() => drawn!.page.querySelector("input[type=password]") !== null && radios(drawn!.page).length === 2);
+      expect({ settings, unlock: detail(drawn.page) }).toEqual({ settings: { hasKit: true, signUp: false }, unlock: { hasKit: true, signUp: false } });
+    } finally {
+      await drawn?.unmount();
+      await closePage();
+    }
+  }, 120_000);
+
+  it("a public pin with no record is asked at unlock too (a pinned card can change kind): no operator choice is offered, and the one answer is the private PUT", async () => {
+    const t = await noRecord();
+    t.storage.set("andvari.pin2." + ORIGIN, JSON.stringify({ ...t.pin, kind: "public" }));
+    const decided = await escrowAtUnlock(t.s, t.state, t.storage, NOW + 10);
+    openPage();
+    let drawn: Drawn | null = null;
+    try {
+      drawn = await draw(promptOf(t));
+      const page = drawn.page;
+      await until(() => page.querySelector("input[type=password]") !== null, 600);
+      for (let i = 0; i < 10; i++) await settle(1);
+      const asked = { card: card(page), radios: radios(page).length, operator: (page.textContent ?? "").includes(RECOVERY_FAMILY_OPTION_DETAIL), detail: detail(page) };
+      const onlyMe = radioFor(page, RECOVERY_ONLY_ME);
+      if (onlyMe !== undefined && radios(page).length === 1) {
+        await click(onlyMe);
+        await type(page.querySelector("input[type=password]") as HTMLInputElement, PASSWORD);
+        await click(buttonNamed(page, "Save"));
+        await until(() => t.wire.recovery !== null && card(page).saved);
+      }
+      // Once the record is written the card's own Save says so: the saved line stays, with Only me chosen (as in Settings).
+      expect({ decided, asked, after: card(page), puts: t.wire.calls.filter((c) => c === "putRecovery").length, sent: { posture: t.wire.recovery?.posture, escrow: t.wire.recovery?.escrow } }).toEqual({
+        decided: { kind: "choose" },
+        asked: { card: { question: true, chosen: [], saved: false }, radios: 1, operator: false, detail: { hasKit: true, signUp: false } },
+        after: { question: true, chosen: ["only me"], saved: true },
+        puts: 1,
+        sent: { posture: "private", escrow: undefined },
+      });
+      expect((await t.state.read()).document.recovery).toMatchObject({ posture: "private", fp: NONE });
+    } finally {
+      await drawn?.unmount();
+      await closePage();
+    }
+  }, 120_000);
+
+  it("Settings on a public card with no record: the question with Only me alone, no operator choice", async () => {
+    const t = await noRecord();
+    t.storage.set("andvari.pin2." + ORIGIN, JSON.stringify({ ...t.pin, kind: "public" }));
+    openPage();
+    let drawn: Drawn | null = null;
+    try {
+      drawn = await draw(cardOf(t));
+      const page = drawn.page;
+      await until(() => page.querySelector("input[type=password]") !== null, 600);
+      expect({ card: card(page), radios: radios(page).length, operator: (page.textContent ?? "").includes(RECOVERY_FAMILY_OPTION_DETAIL) }).toEqual({
+        card: { question: true, chosen: [], saved: false },
+        radios: 1,
+        operator: false,
+      });
+    } finally {
+      await drawn?.unmount();
+      await closePage();
+    }
+  }, 120_000);
+
+  /** A public pin over a record written while the card was private: [posture]'s record, then the card pinned as public. */
+  async function publicOver(posture: "private" | "operator") {
+    const t = await noRecord();
+    const fp = posture === "operator" ? rec.keys.recoveryA.fingerprint : NONE;
+    expect((await recordRecoveryChoice(t.state, t.storage, t.opened.userId, { posture, fp }, NOW)).kind).toBe("written");
+    t.storage.set("andvari.pin2." + ORIGIN, JSON.stringify({ ...t.pin, kind: "public" }));
+    t.wire.calls = [];
+    return t;
+  }
+
+  /** Draws [el], answers Only me with the password and saves, where the card offers Only me alone; what it showed, then after. */
+  async function onlyMeSaved(t: Awaited<ReturnType<typeof noRecord>>, el: ReturnType<typeof createElement>) {
+    openPage();
+    let drawn: Drawn | null = null;
+    try {
+      drawn = await draw(el);
+      const page = drawn.page;
+      await until(() => page.querySelector("input[type=password]") !== null, 600);
+      for (let i = 0; i < 10; i++) await settle(1);
+      const asked = { card: card(page), radios: radios(page).length, operator: (page.textContent ?? "").includes(RECOVERY_FAMILY_OPTION_DETAIL) };
+      const onlyMe = radioFor(page, RECOVERY_ONLY_ME);
+      if (onlyMe !== undefined && radios(page).length === 1) {
+        await click(onlyMe);
+        await type(page.querySelector("input[type=password]") as HTMLInputElement, PASSWORD);
+        await click(buttonNamed(page, "Save"));
+        await until(() => t.wire.recovery !== null && card(page).saved, 600);
+      }
+      return { asked, after: card(page) };
+    } finally {
+      await drawn?.unmount();
+      await closePage();
+    }
+  }
+
+  for (const where of ["Settings", "unlock"] as const) {
+    it(`${where} on a public pin whose record says operator: the card is drawn with Only me alone, and a Save shows the saved line`, async () => {
+      const t = await publicOver("operator");
+      const decided = await escrowAtUnlock(t.s, t.state, t.storage, NOW + 10);
+      const seen = await onlyMeSaved(t, where === "Settings" ? cardOf(t) : promptOf(t));
+      expect({ decided: where === "unlock" ? decided : { kind: "choose" }, ...seen, puts: t.wire.calls.filter((c) => c === "putRecovery").length, sent: t.wire.recovery?.posture }).toEqual({
+        decided: { kind: "choose" },
+        asked: { card: { question: true, chosen: [], saved: false }, radios: 1, operator: false },
+        after: { question: true, chosen: ["only me"], saved: true },
+        puts: 1,
+        sent: "private",
+      });
+      expect((await t.state.read()).document.recovery).toMatchObject({ posture: "private", fp: NONE });
+    }, 120_000);
+  }
+
+  it("a public pin whose record says Only me: nothing is asked at unlock and Settings draws no card, as before", async () => {
+    const t = await publicOver("private");
+    const decided = await escrowAtUnlock(t.s, t.state, t.storage, NOW + 10);
+    openPage();
+    let drawn: Drawn | null = null;
+    try {
+      drawn = await draw(cardOf(t));
+      await until(() => (drawn!.page.textContent ?? "") === "", 600);
+      for (let i = 0; i < 10; i++) await settle(1);
+      expect({ decided, drawn: (drawn.page.textContent ?? "").length, puts: t.wire.calls.filter((c) => c === "putRecovery").length }).toEqual({
+        decided: { kind: "settled", resealed: false },
+        drawn: 0,
+        puts: 0,
+      });
+    } finally {
+      await drawn?.unmount();
+      await closePage();
+    }
+  }, 120_000);
 });

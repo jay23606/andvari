@@ -3,7 +3,8 @@ import { ctEquals, fromB64, toB64, utf8 } from "./bytes";
 import { openKey, seal } from "./envelope";
 import { hkdfSha256 } from "./hkdf";
 import { allZero } from "./keyfloor";
-import { randomBytes } from "./provider";
+import { selfCheck } from "./authproof";
+import { type KeyPairBytes, randomBytes, signKeypairFromSeed } from "./provider";
 
 /**
  * spec 04 §per-member / design 2026-07-12 §F.6 — the per-member SELF-SERVICE recovery piece.
@@ -19,9 +20,10 @@ import { randomBytes } from "./provider";
  *  - `recoverySecret` = 32 CSPRNG bytes ({@link randomBytes}) — 256-bit, matching the org seed. It
  *    is GENERATED, shown ONCE, then dropped; it is NEVER `Math.random` and NEVER derived from user
  *    input (the invariant the whole T8 posture rests on — §F.6).
- *  - HKDF-SHA-256 (empty-salt, the same construction as {@link authKey}/{@link wrapKey} in keys.ts)
- *    SPLITS the secret into a wrap key and an auth key. The split severs them: the value the server
- *    verifies (`recoveryAuthKey`) can never open the wrapped UVK, exactly like `authKey` vs `wrapKey`.
+ *  - HKDF-SHA-256 (empty-salt, the same construction as {@link wrapKey}/{@link authSignSeed} in keys.ts)
+ *    SPLITS the secret into a wrap key and the kit's sign seed. The split severs them: what the server
+ *    keeps and checks (the kit's public sign key `recoverySignPub`, and the proofs signed with its
+ *    secret half) can never open the wrapped UVK, exactly like the sign-in key vs `wrapKey`.
  *  - The UVK is sealed under the wrap key in an AEAD Envelope bound to {@link adRecovery} (userId).
  *  - base64url of a CSPRNG is unbiased, so the printed/QR sheet needs NO rejection sampling and NO
  *    Argon2id on this path (128-bit generated entropy is already computationally unreachable).
@@ -40,24 +42,53 @@ const WHITESPACE_RE = /[ \t\n\r]/g;
 export const recoveryWrapKey = (recoverySecret: Uint8Array): Promise<Uint8Array> =>
   hkdfSha256(recoverySecret, EMPTY_SALT, INFO_WRAP, KEY_BYTES);
 
-/** HKDF-SHA-256(recoverySecret, "andvari/v1/recovery-auth", 32) — the server-verified proof. The
- *  server stores `crypto_pwhash_str(recoveryAuthKey)`; severed from {@link recoveryWrapKey} it opens
- *  nothing. */
+/** HKDF-SHA-256(recoverySecret, "andvari/v1/recovery-auth", 32): no longer sent or stored anywhere
+ *  (the kit proves itself with {@link recoverySignKeypair}); derived here only to be graded against
+ *  spec/test-vectors/member-recovery.json. Severed from {@link recoveryWrapKey}, it opens nothing. */
 export const recoveryAuthKey = (recoverySecret: Uint8Array): Promise<Uint8Array> =>
   hkdfSha256(recoverySecret, EMPTY_SALT, INFO_AUTH, KEY_BYTES);
 
-/** Recompute the base64url `recoveryAuthKey` the server verifies for a secret (recovery path). */
-export const deriveAuthKey = async (recoverySecret: Uint8Array): Promise<string> =>
-  toB64(await recoveryAuthKey(recoverySecret));
+const INFO_SIGN = utf8("andvari/v2|recovery-sign");
 
-/** The generated piece: the raw [recoverySecret] to display ONCE, plus the two wire fields
- *  (recoveryWrappedUvk + recoveryAuthKey, both base64url) that go into the register / self-setup
- *  request. Mirrors org escrow's split of "secret stays with the holder, ciphertext + one-way
- *  verifier go to the server." */
+/** The kit's sign seed (spec 01 §2.1): HKDF-SHA-256(recoverySecret, "andvari/v2|recovery-sign", 32). Zero it after use. */
+export const recoverySignSeed = (recoverySecret: Uint8Array): Promise<Uint8Array> =>
+  hkdfSha256(recoverySecret, EMPTY_SALT, INFO_SIGN, KEY_BYTES);
+
+/**
+ * The kit's sign key (spec 01 §2.1): the Ed25519 keypair of {@link recoverySignSeed}. The server keeps only its public
+ * key; the kit's proofs (`recovery-verify`, `recovery-commit`) are signed with it. The seed is zeroed here, the 64-byte
+ * secret is the caller's to zero once the proof is signed.
+ */
+export async function recoverySignKeypair(recoverySecret: Uint8Array): Promise<KeyPairBytes> {
+  const seed = await recoverySignSeed(recoverySecret);
+  try {
+    return signKeypairFromSeed(seed);
+  } finally {
+    seed.fill(0);
+  }
+}
+
+/**
+ * The kit's public sign key as the wire carries `recoverySignPub`, after the self-check of spec 01 §2: null when the
+ * key does not verify its own signature, so a request that would store it is stopped before anything is sent. The
+ * secret half is zeroed here.
+ */
+export async function checkedSignPubB64(recoverySecret: Uint8Array): Promise<string | null> {
+  const kp = await recoverySignKeypair(recoverySecret);
+  try {
+    return selfCheck(kp) ? toB64(kp.publicKey) : null;
+  } finally {
+    kp.privateKey.fill(0);
+  }
+}
+
+/** The generated piece: the raw [recoverySecret] to display ONCE, plus the wire field
+ *  recoveryWrappedUvk (base64url). The register / self-setup request carries it beside the kit's
+ *  public sign key (recoverySignPub, from the secret's own seed). Mirrors org escrow's split of
+ *  "secret stays with the holder, ciphertext + a public key go to the server." */
 export interface MemberRecoveryPiece {
   recoverySecret: Uint8Array;
   recoveryWrappedUvk: string;
-  recoveryAuthKey: string;
 }
 
 /**
@@ -66,22 +97,17 @@ export interface MemberRecoveryPiece {
  */
 export async function generate(userId: string, uvk: Uint8Array): Promise<MemberRecoveryPiece> {
   const recoverySecret = randomBytes(SECRET_BYTES);
-  // The wrap key and the raw auth key bytes are wiped on every exit; the secret leaves only inside the piece, so any
-  // failure wipes it too.
+  // The wrap key is wiped on every exit; the secret leaves only inside the piece, so any failure wipes it too.
   let wrapKey: Uint8Array | null = null;
-  let authKeyBytes: Uint8Array | null = null;
   try {
     wrapKey = await recoveryWrapKey(recoverySecret);
     const recoveryWrappedUvk = toB64(seal(wrapKey, uvk, adRecovery(userId)));
-    authKeyBytes = await recoveryAuthKey(recoverySecret);
-    const recoveryAuthKeyB64 = toB64(authKeyBytes);
-    return { recoverySecret, recoveryWrappedUvk, recoveryAuthKey: recoveryAuthKeyB64 };
+    return { recoverySecret, recoveryWrappedUvk };
   } catch (e) {
     recoverySecret.fill(0);
     throw e;
   } finally {
     wrapKey?.fill(0);
-    authKeyBytes?.fill(0);
   }
 }
 

@@ -45,8 +45,15 @@ class MailTemplatesTest {
         "account_deleted" to "Your andvari account was deleted",
         "account_deleted_by_operator" to "Your andvari account was deleted by the operator",
         "require_link_cleared" to "New-device protection was turned off",
+        SIGN_IN_UPGRADED to "Your andvari sign-in was upgraded",
         "operator_handover" to "Your andvari account is now a server's operator account",
     )
+
+    /** A mail without its words carries its facts only; none may be sent so to a person. */
+    @Test
+    fun noTemplateAwaitsItsWords() {
+        assertEquals(emptySet(), MailTemplates.AWAITING_WORDS)
+    }
 
     @Test
     fun everyTemplate_hasItsSubject_theInstance_theTime_andOnlyItsHelpLink() {
@@ -241,6 +248,6 @@ class MailTemplatesTest {
 
     private companion object {
         /** The templates that have a row about a device ("Device", "Removed", "By" or the "How" of a link) with these values. */
-        val DEVICE_TEMPLATES = setOf("new_device", "password_changed", "two_step_off", "two_step_on", "two_step_replaced", "recovery_changed", "device_removed", "recovery_request_cancelled", "recovery_applied")
+        val DEVICE_TEMPLATES = setOf("new_device", "password_changed", "two_step_off", "two_step_on", "two_step_replaced", "recovery_changed", "device_removed", "recovery_request_cancelled", "recovery_applied", SIGN_IN_UPGRADED)
     }
 }

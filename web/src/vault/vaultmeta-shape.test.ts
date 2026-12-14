@@ -7,6 +7,7 @@ import type { KdfParams } from "../crypto/keys";
 import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { Account, MalformedVaultMetaError } from "./account";
+import { signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * Security review 2026-10, branch A11 (q55, LOW): the vault meta plaintext is authored by ANY holder of the vault key,
@@ -20,7 +21,7 @@ const KDF: KdfParams = { v: 1, alg: "argon2id13", ops: 1, memBytes: 8192 };
 
 async function enroll(email = "a@example.com"): Promise<Account> {
   const recovery = boxKeypairFromSeed(randomBytes(32));
-  const { account } = await Account.enroll({
+  const { account } = await signedEnroll({
     inviteToken: "t", email, displayName: email, password: `pw ${email}`, kdfParams: KDF,
     recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey),
   });

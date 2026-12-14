@@ -155,6 +155,19 @@ internal class GuardedWireClient(private val inner: WireClient, private val guar
         return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
     }
 
+    override suspend fun <T> callProved(
+        route: WireRoute,
+        pathParams: Map<String, String>,
+        query: String?,
+        bodyJson: String?,
+        proof: String,
+        authenticated: Boolean,
+        decode: (String) -> T,
+    ): WireResult<T> {
+        stop(route, authenticated, proved = true)?.let { return it }
+        return inner.callProved(route, pathParams, query, bodyJson, proof, authenticated, decode)
+    }
+
     override suspend fun <T> callBytes(
         route: WireRoute,
         pathParams: Map<String, String>,
@@ -178,10 +191,11 @@ internal class GuardedWireClient(private val inner: WireClient, private val guar
     }
 
     /** The [OriginGuard]'s rule for one request; null when it may be sent. */
-    private fun stop(route: WireRoute, authenticated: Boolean): WireResult.Refused? {
+    /** [proved]: the request carries a proof, which is always a credential, whatever its route. */
+    private fun stop(route: WireRoute, authenticated: Boolean, proved: Boolean = false): WireResult.Refused? {
         val access = guard.access(inner.origin)
         if (access != OriginAccess.OPEN) return WireResult.Refused(0, WireError(ORIGIN_STOPPED, "origin ${access.code}: nothing is sent"))
-        if ((authenticated || !route.credentialFree) && !guard.mayDial(inner.origin)) {
+        if ((authenticated || proved || !route.credentialFree) && !guard.mayDial(inner.origin)) {
             return WireResult.Refused(0, WireError(ORIGIN_STOPPED, "no pin in force: no credential is sent"))
         }
         return null

@@ -1,7 +1,10 @@
 import { ApiError } from "../api/client";
 import { memoryStorage } from "../api/devicesecret";
 import type { AccountKeysV2, NewDevice, RecoveryCommitRequestV2, RegisterRequestV2, SessionResponseV2, SignupStartRequest } from "../api/wire";
-import { fromB64 } from "../crypto/bytes";
+import { signsFor } from "../api/fakeproofs.testkit";
+import { fromB64, toB64 } from "../crypto/bytes";
+import { recoverySignKeypair } from "../crypto/member-recovery";
+import { randomBytes } from "../crypto/provider";
 import { vector } from "../crypto/trust/vectors";
 import type { KitRecoveryWire } from "../vault/kitflow";
 import type { OnboardWire } from "../vault/onboardflow";
@@ -20,9 +23,15 @@ export const ORIGIN = "https://vault.example.org";
 export const KDF = { v: 1, alg: "argon2id13", ops: 3, memBytes: 67_108_864 };
 
 export class RemakeServer implements OnboardWire, KitRecoveryWire {
-  readonly accounts = new Map<string, { req: RegisterRequestV2; piece: { recoveryWrappedUvk: string; recoveryAuthKey: string } }>();
+  /**
+   * Each account's registration and the kit's piece the kit check reads: the wrapped key and the key derived from the
+   * kit secret, null for an account registered here whose kit secret this server never saw (that check is refused).
+   */
+  readonly accounts = new Map<string, { req: RegisterRequestV2; piece: { recoveryWrappedUvk: string; recoverySignPub: string | null } }>();
   sent: string[] = [];
   private current: string | null = null;
+  /** The prelogin nonces not yet spent; a login spends its own once. */
+  private readonly live = new Set<string>();
   newDevice(name: string): NewDevice {
     return { platform: "web", name, deviceSecret: "A".repeat(43) };
   }
@@ -41,12 +50,16 @@ export class RemakeServer implements OnboardWire, KitRecoveryWire {
   async prelogin(email: string) {
     this.sent.push("prelogin");
     const a = this.of(email);
-    return { kdfSalt: a.req.kdfSalt, kdfParams: a.req.kdfParams };
+    const nonce = toB64(randomBytes(32));
+    this.live.add(nonce);
+    return { kdfSalt: a.req.kdfSalt, kdfParams: a.req.kdfParams, nonce, expiresAt: 4_102_444_800_000 };
   }
-  async login(email: string, authKey: string) {
+  async signedLogin(email: string, nonce: string | null, signSecret: Uint8Array) {
     this.sent.push("login");
     const a = this.of(email);
-    if (authKey !== a.req.authKey) throw new ApiError(401, "invalid_credentials", "x");
+    // The nonce is a prelogin's and single use; the key signs for the account's public sign-in key.
+    if (nonce === null || !this.live.delete(nonce)) throw new ApiError(401, "invalid_credentials", "x");
+    if (!signsFor(signSecret, fromB64(a.req.authPub))) throw new ApiError(401, "invalid_credentials", "x");
     return this.session(a.req);
   }
   async signupStart(req: SignupStartRequest) {
@@ -58,7 +71,7 @@ export class RemakeServer implements OnboardWire, KitRecoveryWire {
   }
   async register(req: RegisterRequestV2) {
     this.sent.push("register");
-    this.accounts.set(req.email.trim().toLowerCase(), { req, piece: req.memberRecovery });
+    this.accounts.set(req.email.trim().toLowerCase(), { req, piece: { recoveryWrappedUvk: req.memberRecovery.recoveryWrappedUvk, recoverySignPub: null } });
     return this.session(req);
   }
   async accountKeys() {
@@ -66,13 +79,16 @@ export class RemakeServer implements OnboardWire, KitRecoveryWire {
     if (this.current === null) throw new ApiError(401, "unauthorized", "x");
     return this.keys(this.of(this.current).req);
   }
-  async recoverySelfVerify(email: string, recoveryAuthKey: string) {
+  async recoverySelfVerify(email: string, kitSignSecret: Uint8Array, _origin: string) {
+    const by = toB64(kitSignSecret.slice(32));
+    kitSignSecret.fill(0);
     this.sent.push("verify");
     const a = this.of(email);
-    if (recoveryAuthKey !== a.piece.recoveryAuthKey) throw new ApiError(401, "invalid_credentials", "x");
+    if (a.piece.recoverySignPub === null || by !== a.piece.recoverySignPub) throw new ApiError(401, "invalid_credentials", "x");
     return { recoveryTicket: "ticket", userId: a.req.userId, recoveryWrappedUvk: a.piece.recoveryWrappedUvk, encryptedIdentitySeed: a.req.encryptedIdentitySeed, identityPub: a.req.identityPub };
   }
-  async recoverySelfCommit(email: string, req: RecoveryCommitRequestV2): Promise<SessionResponseV2> {
+  async recoverySelfCommit(email: string, req: RecoveryCommitRequestV2, kitSignSecret: Uint8Array, _origin: string): Promise<SessionResponseV2> {
+    kitSignSecret.fill(0);
     this.sent.push("commit");
     const a = this.of(email);
     a.piece = req.newMemberRecovery;
@@ -82,7 +98,7 @@ export class RemakeServer implements OnboardWire, KitRecoveryWire {
   /** The account under [email] is deleted at the server and a new one is made under the same address, with [password]. */
   async remake(pins: PinStore, email: string, password: string) {
     const reg = await buildRegistration({ email, displayName: "Again", password, kdfParams: KDF, signupTicket: "t", pin: pins.pinFor(ORIGIN)!, ageConfirmed: true, device: this.newDevice("x"), nowMs: 1763164800000 });
-    this.accounts.set(email.trim().toLowerCase(), { req: reg.request, piece: reg.request.memberRecovery });
+    this.accounts.set(email.trim().toLowerCase(), { req: reg.request, piece: { recoveryWrappedUvk: reg.request.memberRecovery.recoveryWrappedUvk, recoverySignPub: toB64((await recoverySignKeypair(reg.recoverySecret)).publicKey) } });
     return { ...reg, identityPub: fromB64(reg.request.identityPub) };
   }
 }

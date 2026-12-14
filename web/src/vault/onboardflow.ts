@@ -4,7 +4,7 @@ import type { AccountKeysV2, ClientPolicyV2, NewDevice, PreloginResponseV2, Regi
 import { adUvk } from "../crypto/ad";
 import { ctEquals, fromB64, toB64 } from "../crypto/bytes";
 import { open, openKey } from "../crypto/envelope";
-import { assertServerKdfParams, authKey as deriveAuthKey, KdfPolicyError, masterKey, wrapKey as deriveWrapKey } from "../crypto/keys";
+import { assertServerKdfParams, authSignKeypair, KdfPolicyError, masterKey, wrapKey as deriveWrapKey } from "../crypto/keys";
 import { emailNorm, NONE, textRefusal } from "../crypto/trust/grammar";
 import { type AccountOpenResult, type OpenedAccount, openAccount, SELF_IDENTITY_MISMATCH, wipeOpened } from "./accountopen";
 import { outcomeOfThrow, type UnknownWhy, unknownWhy } from "./afterstore";
@@ -27,7 +27,7 @@ import type { OperatorOffer } from "./settingsflow";
 export interface OnboardWire {
   newDevice(name: string): NewDevice;
   prelogin(email: string): Promise<PreloginResponseV2>;
-  login(email: string, authKey: string, deviceName: string, totp?: string, installed?: SessionInstalled, replaces?: Replaces | null): Promise<SessionResponseV2>;
+  signedLogin(email: string, nonceB64: string | null, signSecret: Uint8Array, origin: string, deviceName: string, totp?: string, installed?: SessionInstalled, replaces?: Replaces | null): Promise<SessionResponseV2>;
   signupStart(req: SignupStartRequest): Promise<void>;
   signupVerify(email: string, code: string): Promise<SignupVerifyResponse>;
   register(req: RegisterRequestV2, installed?: SessionInstalled): Promise<SessionResponseV2>;
@@ -99,7 +99,11 @@ export type SignInResult =
   | { readonly kind: "pin"; readonly first: PinOutcome & { kind: "stop" } }
   /** The password rule did not say proceed. Nothing was sent. */
   | { readonly kind: "password_rule"; readonly decision: "trust_gate" | "refuse_entry" }
-  | { readonly kind: "totp_required" }
+  /**
+   * The server asks for the two-step code. [twoStep] holds the sign secret and the wrap key the password derived, for
+   * the retry with the code (a fresh prelogin, no second derivation); the caller hands it to that retry or drops it.
+   */
+  | { readonly kind: "totp_required"; readonly twoStep: TwoStepHold }
   /** The prelogin's cost is outside the whole fence ({@link passesReKeyFence}): nothing was derived or sent. */
   | { readonly kind: "kdf_refused" }
   | { readonly kind: "invalid_credentials" }
@@ -124,6 +128,68 @@ export type SignInResult =
   | { readonly kind: "failed"; readonly error: unknown };
 
 /**
+ * What a sign-in answered with `totp_required` keeps for its retry with the code (spec 01 §2): the 64-byte sign secret
+ * and the wrap key the password derived, under the salt and cost they were derived at, for the address signed in.
+ * Single use: the retry takes both and zeroes them when it ends; {@link drop} zeroes them when no retry follows. Held for
+ * at most {@link TWO_STEP_HOLD_MS}: a timer drops them at that limit, whether or not anything reads the hold, and every
+ * read checks the wall clock too, so a timer held back (a sleeping machine, a throttled tab) hands nothing on past it.
+ */
+export class TwoStepHold {
+  private keys: { signSecret: Uint8Array; wrapKey: Uint8Array } | null;
+  private timer: ReturnType<typeof setTimeout> | null;
+  private readonly until: number;
+
+  constructor(signSecret: Uint8Array, wrapKey: Uint8Array, readonly kdf: Pick<SessionKeys, "kdfSalt" | "kdfParams">, readonly account: string) {
+    this.keys = { signSecret, wrapKey };
+    this.until = Date.now() + TWO_STEP_HOLD_MS;
+    this.timer = setTimeout(() => this.drop(), TWO_STEP_HOLD_MS);
+  }
+
+  /** Whether the keys are still held (not taken by a retry, not dropped, the limit not reached; past it they are zeroed). */
+  get held(): boolean {
+    this.dropPastLimit();
+    return this.keys !== null;
+  }
+
+  /** Hands the keys to the retry, once; the hold keeps no reference. Past the limit it zeroes them and hands nothing. */
+  take(): { signSecret: Uint8Array; wrapKey: Uint8Array } | null {
+    this.dropPastLimit();
+    this.stopTimer();
+    const k = this.keys;
+    this.keys = null;
+    return k;
+  }
+
+  /** Zeroes the keys (the code field left, the form reset, the screen gone, the time limit reached). */
+  drop(): void {
+    this.stopTimer();
+    this.keys?.signSecret.fill(0);
+    this.keys?.wrapKey.fill(0);
+    this.keys = null;
+  }
+
+  private dropPastLimit(): void {
+    if (this.keys !== null && Date.now() >= this.until) this.drop();
+  }
+
+  private stopTimer(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+  }
+}
+
+/** How long a {@link TwoStepHold} keeps its keys: 5 minutes, the extension's limit for its pending seed (PENDING_TOTP_TTL_MS). */
+export const TWO_STEP_HOLD_MS = 5 * 60 * 1000;
+
+/** The retry was handed a hold that was spent, dropped or made for another address: nothing was sent. */
+export class TwoStepHoldSpentError extends Error {
+  constructor() {
+    super("the two-step hold is spent");
+    this.name = "TwoStepHoldSpentError";
+  }
+}
+
+/**
  * Password sign-in (spec 03 §2): pin, password rule, prelogin, the master key, login with this browser's
  * device object (and the two-step code when the server asked for one), then the unlock checks in the engine's
  * `AccountOpen` order. [session] is a session this browser already holds (for the rule's "existing session"
@@ -137,6 +203,11 @@ export async function signIn(params: {
   password: string;
   deviceName: string;
   totp?: string;
+  /**
+   * The retry with the code: the keys a `totp_required` answer held. The login is signed again over a FRESH prelogin's
+   * nonce and nothing is derived from [password]; the hold is spent whatever the outcome.
+   */
+  twoStep?: TwoStepHold;
   session: { origin: string; account: string } | null;
   /** This browser's own record of the identity key, or a lookup by the answered userId that throws when its records disagree. */
   knownIdentityPub: Uint8Array | null | ((userId: string) => Uint8Array | null);
@@ -151,52 +222,71 @@ export async function signIn(params: {
   replaces?: Replaces | null;
 }): Promise<SignInResult> {
   const { wire, pins, origin, email } = params;
-  const account = emailNorm(email);
-  if (account === null) return { kind: "refused", error: new ApiError(400, "invalid_email", "invalid email") };
-  const settled = await settlePin(pins, origin);
-  if (settled.kind === "stop") return { kind: "pin", first: settled };
-  const decision = decide({ purpose: "sign_in", origin, account, pins: gatePinsOf(origin, pins.state(origin)), session: params.session });
-  if (decision !== "proceed") return { kind: "password_rule", decision };
-
-  let authKey: Uint8Array | null = null;
-  let wrapKey: Uint8Array | null = null;
+  // A retry's keys are this call's from here on: zeroed at every exit below, unless handed on to a new hold.
+  const held = params.twoStep?.take() ?? null;
+  let signSecret: Uint8Array | null = held?.signSecret ?? null;
+  let wrapKey: Uint8Array | null = held?.wrapKey ?? null;
+  let handedOn = false;
   try {
+    const account = emailNorm(email);
+    if (account === null) return { kind: "refused", error: new ApiError(400, "invalid_email", "invalid email") };
+    // A hold that is spent, dropped or made for another address sends nothing.
+    if (params.twoStep !== undefined && (held === null || params.twoStep.account !== account)) return { kind: "failed", error: new TwoStepHoldSpentError() };
+    const settled = await settlePin(pins, origin);
+    if (settled.kind === "stop") return { kind: "pin", first: settled };
+    const decision = decide({ purpose: "sign_in", origin, account, pins: gatePinsOf(origin, pins.state(origin)), session: params.session });
+    if (decision !== "proceed") return { kind: "password_rule", decision };
+
+    // Every login takes a fresh prelogin nonce; a retry with the code takes only the nonce from it.
     const pre = await wire.prelogin(email);
-    // Spec 01 §7: the whole fence on the served cost before anything is derived at it (a ragged KiB is the server's fault).
-    if (!passesReKeyFence(pre.kdfParams)) return { kind: "kdf_refused" };
-    assertServerKdfParams(pre.kdfParams);
-    const mk = masterKey(params.password, fromB64(pre.kdfSalt), pre.kdfParams);
-    try {
-      authKey = await deriveAuthKey(mk);
-      wrapKey = await deriveWrapKey(mk);
-    } finally {
-      mk.fill(0);
+    let kdf: Pick<SessionKeys, "kdfSalt" | "kdfParams">;
+    if (params.twoStep !== undefined) {
+      kdf = params.twoStep.kdf;
+    } else {
+      // Spec 01 §7: the whole fence on the served cost before anything is derived at it (a ragged KiB is the server's fault).
+      if (!passesReKeyFence(pre.kdfParams)) return { kind: "kdf_refused" };
+      assertServerKdfParams(pre.kdfParams);
+      const mk = masterKey(params.password, fromB64(pre.kdfSalt), pre.kdfParams);
+      try {
+        signSecret = (await authSignKeypair(mk)).privateKey;
+        wrapKey = await deriveWrapKey(mk);
+      } finally {
+        mk.fill(0);
+      }
+      kdf = { kdfSalt: pre.kdfSalt, kdfParams: pre.kdfParams };
     }
     let session: SessionResponseV2;
+    // The login signs over its own copy, zeroed here once it has returned or thrown; the held secret stays for a retry.
+    const copy = signSecret!.slice();
     try {
-      session = await wire.login(email, toB64(authKey), params.deviceName, params.totp, params.installed, params.replaces ?? null);
+      session = await wire.signedLogin(email, pre.nonce ?? null, copy, origin, params.deviceName, params.totp, params.installed, params.replaces ?? null);
     } catch (e) {
       // The login was answered and the answer's cost refused: the server's session is held, for the caller to end.
       if (e instanceof AnsweredCostRefusedError) return { kind: "answer_refused", reason: "cost" };
       if (e instanceof ApiError) {
-        if (e.code === "totp_required") return { kind: "totp_required" };
+        if (e.code === "totp_required") {
+          handedOn = true;
+          return { kind: "totp_required", twoStep: new TwoStepHold(signSecret!, wrapKey!, kdf, account) };
+        }
         if (e.code === "invalid_credentials") return { kind: "invalid_credentials" };
         if (e.code === "link_required") return { kind: "link_required" };
         return { kind: "refused", error: e };
       }
       return { kind: "failed", error: e };
+    } finally {
+      copy.fill(0);
     }
     // Spec 01 §7, as the shared code's `KnownKdf`: the login's answer carries exactly the salt and cost the first exchange
     // named, the ones the password was derived under. Another salt or cost would be written into this browser's copy, and
     // the right password would read as wrong at every later unlock: refused as the server's answer, before anything is
     // written and before anything else derived from the password is sent. The server took the sign-in: the caller ends
     // this session, and says so.
-    if (!sameKdf(pre, session.accountKeys)) return { kind: "answer_refused", reason: "other_kdf" };
+    if (!sameKdf(kdf, session.accountKeys)) return { kind: "answer_refused", reason: "other_kdf" };
     // The web never signs in as the operator account (design §9.1, §13): the caller ends this session at once.
     if (session.role !== "member") return { kind: "operator" };
     let uvk: Uint8Array;
     try {
-      uvk = openKey(wrapKey, fromB64(session.accountKeys.wrappedUvk), adUvk(session.userId), "the account key's wrap");
+      uvk = openKey(wrapKey!, fromB64(session.accountKeys.wrappedUvk), adUvk(session.userId), "the account key's wrap");
     } catch {
       return { kind: "identity_fault", reason: "uvk_unopenable" };
     }
@@ -218,7 +308,7 @@ export async function signIn(params: {
     }
     const opened = await openAccount(session.userId, uvk, session.accountKeys, settled.pin.instanceId, known);
     if (opened.kind === "identity_fault") return opened.reason === SELF_IDENTITY_MISMATCH ? { ...opened, servedUserId: session.userId } : opened;
-    const wrap: SessionKeys = { kdfSalt: pre.kdfSalt, kdfParams: pre.kdfParams, wrappedUvk: session.accountKeys.wrappedUvk };
+    const wrap: SessionKeys = { kdfSalt: kdf.kdfSalt, kdfParams: kdf.kdfParams, wrappedUvk: session.accountKeys.wrappedUvk };
     let copySealedElsewhere = false;
     if (params.heldCopy !== undefined) {
       let v: CopyVerdict;
@@ -244,8 +334,10 @@ export async function signIn(params: {
     if (e instanceof KdfPolicyError) return { kind: "kdf_refused" };
     return e instanceof ApiError ? { kind: "refused", error: e } : { kind: "failed", error: e };
   } finally {
-    authKey?.fill(0);
-    wrapKey?.fill(0);
+    if (!handedOn) {
+      signSecret?.fill(0);
+      wrapKey?.fill(0);
+    }
   }
 }
 

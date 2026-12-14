@@ -14,12 +14,12 @@ import io.silencelen.andvari.core.model.wire.DeviceLinkRevealRequest
 import io.silencelen.andvari.core.model.wire.DeviceLinkState
 import io.silencelen.andvari.core.model.wire.DeviceLinkView
 import io.silencelen.andvari.core.model.wire.LinkCreatedResponse
-import io.silencelen.andvari.core.model.wire.ReauthRequest
 import io.silencelen.andvari.core.model.wire.RequireLinkPut
 import io.silencelen.andvari.core.model.wire.WireErrors
 import io.silencelen.andvari.core.model.wire.WireGrammar
 import io.silencelen.andvari.core.model.wire.WireRoute
 import io.silencelen.andvari.core.trust.TrustGrammar
+import kotlinx.serialization.json.JsonObject
 import java.security.MessageDigest
 import java.sql.Connection
 
@@ -102,6 +102,12 @@ object DeviceLinks {
     fun checkProof(r: Row, proof: String) {
         val h = r.proofHash ?: return
         if (!MessageDigest.isEqual(h.encodeToByteArray(), proofHash(proof).encodeToByteArray())) forbidden(WireErrors.BAD_PROOF)
+    }
+
+    /** True only when the link has a `proofHash` and [proof] is the proof it was made from. */
+    fun proofHolds(r: Row, proof: String): Boolean {
+        val h = r.proofHash ?: return false
+        return MessageDigest.isEqual(h.encodeToByteArray(), proofHash(proof).encodeToByteArray())
     }
 }
 
@@ -286,7 +292,8 @@ fun Route.deviceRoutes(s: Services) {
     /**
      * `POST /device-links/{linkId}/pickup` (spec 03 §16.6), unauthenticated. Checks, in order: the per-IP
      * login bucket; the link (`404`, `410`); the email backoff; `proof` (`403 bad_proof`); `approved`
-     * (`409 link_state`); `authKey` exactly like a login — the verifier, then the TOTP rules, a failure
+     * (`409 link_state`); the sign-in proof over `device-link-pickup|<linkId>` exactly like a login ([proofGate]: one
+     * verify, then the TOTP rules; a body that still carries `authKey` is refused in the same shape), a failure
      * the uniform `401` counted against the backoff (audited `device_link_pickup_denied`). `requireLink`
      * does not apply. Then one transaction re-checks what the gate checked outside it, exactly as login
      * does: the account is still `active` and its verifier is still the one the password matched (a password
@@ -297,22 +304,38 @@ fun Route.deviceRoutes(s: Services) {
      */
     api(WireRoute.DEVICE_LINK_PICKUP, s, SharedBuckets.login(s.config)) {
         val linkId = DeviceLinks.pathId(param("linkId"))
-        val req = body<DeviceLinkPickupRequest>()
+        // The body's exact bytes, read once: the sign-in proof hashes them and the route parses them.
+        val raw = rawBody()
+        val carriesAuthKey = (jsonOf(raw) as? JsonObject)?.containsKey("authKey") != false
+        val req = decodeOf<DeviceLinkPickupRequest>(raw)
         Grammar.requireB64_32(req.proof, "proof")
-        Grammar.requireB64(req.authKey, "authKey", Caps.AUTH_KEY)
         val secretHash = deviceSecretHash(req.device.deviceSecret) ?: badRequest(WireErrors.badField("device"))
         val r0 = s.db.read { c -> DeviceLinks.live(c, linkId, now) }
         val email = s.db.read { c -> c.queryOne("SELECT email FROM users WHERE userId=?", r0.userId) { it.getString(1) } } ?: notFound(WireErrors.LINK_UNKNOWN)
+        // The member's own pickup: a link a known device of an active account approved, and the caller holds its proof
+        // (only the new device does). It is not held by the address lock and counts on the approving device's key, one
+        // bound for every link that device approves. Anyone else takes the address path below, unchanged.
+        val approver = r0.approvedBy?.takeIf { by ->
+            r0.state == DeviceLinkState.APPROVED && DeviceLinks.proofHolds(r0, req.proof) && s.db.read { c ->
+                s.sessions.deviceUnrevoked(c, r0.userId, by) &&
+                    c.queryOne("SELECT status FROM users WHERE userId=?", r0.userId) { it.getString(1) } == "active"
+            }
+        }
+        val counter = approver?.let { s.linkApproverKey(it) }
         // The sign-in's fixed 60 seconds, as at a sign-in (spec 03 §8): never the real wait of an address's lock.
-        if (s.loginBackoff.blocked(email)) {
+        if (counter == null && s.loginBackoff.blocked(email)) {
             recordLoginWait(s, email, r0.userId, ip, "pickup")
             rateLimited(60_000)
         }
         DeviceLinks.checkProof(r0, req.proof)
         if (r0.state != DeviceLinkState.APPROVED || r0.proofHash == null) conflict(WireErrors.LINK_STATE)
-        val u = passwordGate(s, email, req.authKey, req.totp, ip, "device_link_pickup_denied")
+        val purpose = PreloginPurpose.pickup(linkId)
+        val u = proofGate(
+            s, email, call.request.headers[SignInProof.HEADER], raw, purpose, req.totp, ip, "device_link_pickup_denied",
+            refuse = carriesAuthKey, counter = counter,
+        )
         if (u.userId != r0.userId) {
-            s.loginBackoff.fail(email)
+            signInFailed(s, email, counter)
             unauthorized()
         }
         val clientVersion = call.declaredClientVersion()
@@ -346,10 +369,10 @@ fun Route.deviceRoutes(s: Services) {
             Result.success(io.silencelen.andvari.core.model.wire.DeviceLinkPickupResponse(r.inner!!, sessionResponse(c, s.config, r.userId, issued)))
         }
         val resp = result.getOrElse { e ->
-            s.loginBackoff.fail(email)
+            signInFailed(s, email, counter)
             throw e
         }
-        s.loginBackoff.success(email)
+        signInSucceeded(s, email, counter)
         respond(resp)
     }
 
@@ -381,8 +404,7 @@ fun Route.deviceRoutes(s: Services) {
      * get `revoked`, and `device_removed` names the revoking device. Audited `account_device_revoke`.
      */
     api(WireRoute.DEVICE_REVOKE, s) {
-        val req = body<ReauthRequest>()
-        reauth(req.currentAuthKey)
+        proofBody()
         val target = param("deviceId").takeIf { WireGrammar.isUuid(it) } ?: notFound(WireErrors.NO_SUCH_DEVICE)
         val principal = p
         if (target == principal.deviceId) badRequest(WireErrors.CANNOT_TARGET_SELF)
@@ -402,8 +424,7 @@ fun Route.deviceRoutes(s: Services) {
 
     /** `PUT /account/require-link` (spec 03 §16.8), session†. Audited `require_link_set`. */
     api(WireRoute.REQUIRE_LINK, s) {
-        val req = body<RequireLinkPut>()
-        reauth(req.currentAuthKey)
+        val req = decodeOf<RequireLinkPut>(proofBody().body)
         val principal = p
         s.db.tx { c ->
             c.exec("UPDATE users SET requireLink=? WHERE userId=?", req.enabled, principal.userId)

@@ -6,7 +6,6 @@ import { fromB64, fromUtf8, toB64 } from "./bytes";
 import { sealWithNonce } from "./envelope";
 import {
   confirmMatches,
-  deriveAuthKey,
   displayForm,
   generate,
   openUvk,
@@ -26,6 +25,9 @@ const vectorsDir = fileURLToPath(new URL("../../../spec/test-vectors/", import.m
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const v: any = JSON.parse(readFileSync(vectorsDir + "member-recovery.json", "utf-8"));
 
+/** The old kit key in the base64url form the vectors pin; test only (no main source sends it). */
+const recoveryAuthKeyB64 = async (secret: Uint8Array): Promise<string> => toB64(await recoveryAuthKey(secret));
+
 beforeAll(async () => {
   await initSodium();
 });
@@ -35,8 +37,8 @@ describe("member-recovery.json — HKDF derivations (byte-parity with core)", ()
     const secret = fromB64(v.recoverySecretB64);
     expect(toB64(await recoveryWrapKey(secret)), "recoveryWrapKey").toBe(v.recoveryWrapKeyB64);
     expect(toB64(await recoveryAuthKey(secret)), "recoveryAuthKey").toBe(v.recoveryAuthKeyB64);
-    // deriveAuthKey emits the same value as base64url (the wire form the server verifies).
-    expect(await deriveAuthKey(secret), "deriveAuthKey b64").toBe(v.recoveryAuthKeyB64);
+    // The same value as base64url (the form the vectors pin).
+    expect(await recoveryAuthKeyB64(secret), "recoveryAuthKey b64").toBe(v.recoveryAuthKeyB64);
     // The AD string is pinned so a twin can't drift the domain separation.
     expect(fromUtf8(adRecovery(v.userId)), "adRecovery").toBe(v.adUtf8);
   });
@@ -59,7 +61,9 @@ describe("member-recovery.json — wrappedUvk ciphertext + round trip", () => {
     const uvk = fromB64(v.uvkB64);
     const piece = await generate(v.userId, uvk);
     expect(piece.recoverySecret.length).toBe(32);
-    expect(piece.recoveryAuthKey).toBe(await deriveAuthKey(piece.recoverySecret));
+    // The piece carries no key of the old sign-in form: only the secret and the wrapped UVK (the vectors above still
+    // grade recoveryAuthKey).
+    expect(Object.keys(piece).sort()).toEqual(["recoverySecret", "recoveryWrappedUvk"]);
     expect(toB64(await openUvk(piece.recoverySecret, piece.recoveryWrappedUvk, v.userId))).toBe(v.uvkB64);
   });
 });

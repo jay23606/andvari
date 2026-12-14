@@ -11,9 +11,11 @@ import { accountId, SELF_IDENTITY_MISMATCH, wipeOpened, type OpenedAccount } fro
 import { boundAccountAt } from "../vault/selfidentity";
 import { EarlierAccountOffer, type EarlierOffer, earlierOfferFor, identityRefusal } from "./ForgetEarlier";
 import { kitOwedAtEntry } from "../vault/kithold";
-import { abandonKit, commitKitRecovery, confirmKit, currentAuthKey, type FreshKit, type KitCommitResult, type KitInput, type KitVerified, parseKitInput, PasswordRuleRefused, rotateKit, verifyKit } from "../vault/kitflow";
+import { abandonKit, commitKitRecovery, confirmKit, captureProver, type FreshKit, type KitCommitResult, type KitInput, type KitVerified, parseKitInput, PasswordRuleRefused, rotateKit, verifyKit } from "../vault/kitflow";
+import { CaptureEndedError, captureWhileMounted, KitCaptureHold } from "../vault/kitcapture";
+import { wipeAtLock } from "../vault/lockwipe";
 import type { UnknownWhy } from "../vault/afterstore";
-import { canCreateAccount, completeSignup, openFromCopy, type PinOutcome, settlePin, signIn, startSignup, type UnlockResult, unlockSession } from "../vault/onboardflow";
+import { canCreateAccount, completeSignup, openFromCopy, type PinOutcome, settlePin, signIn, startSignup, type TwoStepHold, type UnlockResult, unlockSession } from "../vault/onboardflow";
 import type { CardStatus, FirstPin, WebPin } from "../vault/pinstore";
 import { runPow } from "../vault/pow";
 import type { SessionKeys } from "../vault/sessionwrap";
@@ -139,18 +141,18 @@ import { answerLimitText, NetworkError, POLICY_UNAVAILABLE, UNREACHABLE } from "
 import { nameText } from "./nametext";
 import { Field } from "./Field";
 import { fmtDate, fmtDayYear } from "./format";
-import { instanceLabel, KitGate, StoredKitCard } from "./KitCard";
+import { IdleLimit, instanceLabel, KitGate, StoredKitCard } from "./KitCard";
 import { Announcer, Msg } from "./Msg";
 import { cachedAccountKeys, copyAsItIs, copyAtUnlock, type CopyStop, copyStopOf, copyStopWithin, enterVault, knownIdentity, type LoginMeta, OperatorAccountError, type WebContext, writeSignupRecovery } from "./opensession";
 import { RestoredStopLines } from "./RestoredStop";
 import { MasterPasswordHint } from "./passwordadvice";
-import { cachedPendingWraps, clearSession, heldCopiesHere, lostKeepingHeld, offlineCopyStamp, removeStoppedCopy, revokeSessionBestEffort, type Session, tokensKeptAcrossLock, unsentChangeCount, wipeVaultCache } from "./session";
+import { cachedPendingWraps, clearSession, heldCopiesHere, loadSession, lostKeepingHeld, offlineCopyStamp, removeStoppedCopy, revokeSessionBestEffort, saveSession, type Session, tokensKeptAcrossLock, unsentChangeCount, wipeVaultCache } from "./session";
 import { endedByServer, endedUnconfirmed } from "./sessionend";
 import { BrandSigil, Wordmark } from "./Sigil";
 import type { SessionHow } from "../vault/contactbook";
 import { copyStoppedHere, SignOutLink, type UnsentAsk, useUnsentArm } from "./SignOutLink";
 import { meetsMasterPasswordFloor } from "./strength";
-import { abandonSignIn, beginSignIn, beginUnlock, nameTypedAddress, signInForm, type SignInFlow } from "./tabsession";
+import { abandonSignIn as endFlowSession, beginSignIn, beginUnlock, nameTypedAddress, signInForm, type SignInFlow } from "./tabsession";
 import { clearRestoreStop, restoreStopped } from "../vault/restorestop";
 
 export type { LoginMeta } from "./opensession";
@@ -246,7 +248,7 @@ export function kitAtSignInText(e: unknown, wrap?: Pick<SessionWrap, "serverKeys
   if (e instanceof PasswordRuleRefused) return passwordRuleText(e.decision);
   const r = refusalOf(e, wrap);
   if (r.kind === "refused" && r.code === SERVER_KEYS_NOT_KNOWN) return SERVER_KEYS_NOT_KNOWN_REFUSED;
-  // The proof was made here (currentAuthKey opened the session's wrap first): the server's refusal is never a wrong password.
+  // The proof was made here (the sign key opened the session's wrap first): the server's refusal is never a wrong password.
   if (r.kind === "refused" && r.code === PROOF_REFUSED) return SERVER_REFUSED_PROOF;
   return refusalText(e);
 }
@@ -909,6 +911,18 @@ export function FreshStart({ ctx, policy, policyError, policyErrorMessage, onRet
 
 // ---- The kit gate (ui/KitCard.tsx KitGate) --------------------------------------------------------------------
 
+/** The flows whose server session a way out has asked to end: the one guard each flow carries, whichever road ends it. */
+const flowsEnded = new WeakSet<SignInFlow>();
+
+/** Ends [flow]'s own server session (tabsession.ts abandonSignIn) once per flow: a second way out of it asks nothing. */
+function abandonSignIn(client: WebContext["client"], flow: SignInFlow | null): ReturnType<typeof endFlowSession> {
+  if (flow !== null) {
+    if (flowsEnded.has(flow)) return null;
+    flowsEnded.add(flow);
+  }
+  return endFlowSession(client, flow);
+}
+
 /** The kit gate before a session is kept: a timeout also revokes the session, which App's sign-out cannot reach yet. */
 function EntryKitGate({ ctx, flow, onTimeout, ...rest }: Omit<Parameters<typeof KitGate>[0], "wire" | "describe"> & { ctx: WebContext; flow: SignInFlow | null }) {
   return (
@@ -928,11 +942,241 @@ function EntryKitGate({ ctx, flow, onTimeout, ...rest }: Omit<Parameters<typeof 
 async function rotateFor(ctx: WebContext, opened: OpenedAccount, email: string, password: string, wrap: SessionKeys): Promise<FreshKit> {
   const account = emailNorm(email);
   if (account === null) throw new Error("invalid_email");
-  const ak = await currentAuthKey(ctx.pins, { origin: ctx.origin, account }, password, opened, wrap);
-  return rotateKit(ctx.wire, opened, ak);
+  const p = await captureProver(ctx.pins, { origin: ctx.origin, account }, password, opened, wrap);
+  return rotateKit(ctx.wire, opened, p);
 }
 
-interface Capture {
+/**
+ * The first kit of a capture at sign-in or unlock: the password proved once, the hold takes a copy of its sign secret
+ * (for a second rotation without the password) and the password until the entry; the rotation zeroes its own key.
+ */
+async function captureFor(ctx: WebContext, opened: OpenedAccount, email: string, password: string, wrap: SessionKeys): Promise<{ kit: FreshKit; hold: KitCaptureHold }> {
+  const account = emailNorm(email);
+  if (account === null) throw new Error("invalid_email");
+  // The hold stands before the derivation starts, so an end that lands during it is caught: the copy of the secret is
+  // taken into it once derived, and refused (zeroed, no kit made) when the hold has ended meanwhile.
+  const hold = new KitCaptureHold(password, new Uint8Array(64), opened.userId, ctx.origin);
+  let p: Awaited<ReturnType<typeof captureProver>>;
+  try {
+    p = await captureProver(ctx.pins, { origin: ctx.origin, account }, password, opened, wrap);
+  } catch (e) {
+    hold.end("abandon");
+    throw e;
+  }
+  if (!hold.take(p.signSecret)) {
+    p.signSecret.fill(0);
+    hold.end("abandon");
+    throw new CaptureEndedError();
+  }
+  try {
+    return { kit: await rotateKit(ctx.wire, opened, p), hold };
+  } catch (e) {
+    hold.end("abandon");
+    throw e;
+  }
+}
+
+/**
+ * The hold of a sign-up or a kit recovery from its first secret, made before the registration or the commit is sent (no
+ * sign copy, no account named yet: the step rotates from the typed password). [onEnd] is told any end but the entry.
+ * [keep] once the answer's keys went on under the hold; otherwise [close], at the end of the send, removes [onEnd] and
+ * ends the hold at "abandon" (a refusal keeps the typed password in the form for the next try).
+ */
+function requestHold(password: string, origin: string, onEnd: () => void): { hold: KitCaptureHold; keep: () => void; close: () => void } {
+  const hold = new KitCaptureHold(password, new Uint8Array(0), "", origin);
+  const off = hold.onEnd((event) => {
+    if (event !== "used") onEnd();
+  });
+  let kept = false;
+  return {
+    hold,
+    keep: () => {
+      kept = true;
+    },
+    close: () => {
+      if (kept) return;
+      off();
+      hold.end("abandon");
+    },
+  };
+}
+type RequestHold = ReturnType<typeof requestHold>;
+
+/** True while the component is mounted (set again by StrictMode's second mount), for work that lands after an await. */
+function useMountedRef(): { readonly current: boolean } {
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  return mounted;
+}
+
+/**
+ * The end of a kit gate's hold before a session is kept (a capture's gate, the sign-up's and the kit recovery's kit step),
+ * when it comes and whether or not the gate is still on the page (a lock from another tab or a sign-out leaves the screen
+ * where it is; an entry that threw; the gate's own abandon): at any end but the entry ("used", the keys are then the
+ * session's) every kit the gate made in turn is filled with zeros and [onWipe] runs, once. Leaving the gate any other way
+ * (back, or the screen going) ends the hold at "abandon". The gate counts as gone at once in the cleanup, so a confirm
+ * that comes back after it does not enter; StrictMode's rehearsal unmount mounts again in the same pass, so the hold's end
+ * waits one microtask and is skipped when the gate is mounted again. Hands back [made], which keeps a kit made in turn
+ * (one made after the end is zeroed at once, never shown), and [mayEnter], true while the hold stands and the gate is on
+ * the page.
+ */
+function useHoldEnd(hold: KitCaptureHold, onWipe: () => void): { made: (kit: FreshKit) => FreshKit; mayEnter: () => boolean } {
+  // Read when the end comes: the gate's own wipe as last drawn, and every kit it made in turn.
+  const wipe = useRef(onWipe);
+  wipe.current = onWipe;
+  const kits = useRef<FreshKit[]>([]);
+  const wiped = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    const off = hold.onEnd((event) => {
+      if (event === "used" || wiped.current) return;
+      wiped.current = true;
+      for (const k of kits.current) k.secret.fill(0);
+      wipe.current();
+    });
+    return () => {
+      mounted.current = false;
+      // Gone for good: the end tells the listener (an entry still running keeps it, to wipe should it throw).
+      queueMicrotask(() => {
+        if (mounted.current) off();
+        else hold.end("abandon");
+      });
+    };
+  }, [hold]);
+  return {
+    made: (kit) => {
+      kits.current.push(kit);
+      if (wiped.current) kit.secret.fill(0);
+      return kit;
+    },
+    mayEnter: () => hold.ended === null && mounted.current,
+  };
+}
+
+/** The kit gate of a capture: a second rotation is proved from the hold; the hold ends when the gate goes, however it goes. */
+export function CaptureGate({ ctx, capture, enter, onForget, onGone }: { ctx: WebContext; capture: Capture; enter: ReturnType<typeof useEnter>; onForget: (notice?: string) => void; onGone: () => void }) {
+  const { hold } = capture;
+  // At the hold's end (useHoldEnd) the opened keys and the kit secret are filled with zeros and the screen drops the
+  // capture, which takes the gate away and brings back the form it came from.
+  const { made, mayEnter } = useHoldEnd(hold, () => {
+    wipeOpened(capture.opened);
+    capture.kit.secret.fill(0);
+    // On the sign-in road the form comes back with no session kept: the session the sign-in made at the server is
+    // ended, as at every other way out of the sign-in (once per flow). The unlock road keeps its held session.
+    if (capture.flow.kind === "sign_in") void abandonSignIn(ctx.client, capture.flow);
+    onGone();
+  });
+  return (
+    <EntryKitGate
+      ctx={ctx}
+      flow={capture.flow}
+      kit={capture.kit}
+      email={capture.email}
+      pin={capture.pin}
+      opened={capture.opened}
+      rotate={() => {
+        const account = emailNorm(capture.email);
+        if (account === null) return Promise.reject(new Error("invalid_email"));
+        return rotateKit(ctx.wire, capture.opened, hold.prover(ctx.pins, { origin: ctx.origin, account })).then(made);
+      }}
+      onDone={() => {
+        // A lock, a sign-out or the gate leaving the page while the confirm was in flight: nothing enters the vault
+        // after an end (its keys are zeros by then) or once the gate is gone (its end may still wait a microtask).
+        if (!mayEnter()) return;
+        // An entry that threw ends the hold at "abandon": the end above wipes the keys and takes the gate away. The entry
+        // is handed back, so the retry view's idle limit stays off while it runs.
+        return hold
+          .enter((password, handOver, signal) =>
+            enter({ opened: capture.opened, keys: capture.keys, wrap: capture.wrap, email: capture.email, pin: capture.pin, cardNotice: capture.cardNotice, ...(capture.copySealedElsewhere === true ? { copySealedElsewhere: true } : {}), flow: capture.flow, handOver, signal, ...(password !== null ? { password } : {}) }),
+          )
+          .catch(() => {});
+      }}
+      // The confirm's retry view holds the keys too: it leaves at the kit card's own idle limit.
+      retryIdle
+      onTimeout={() => {
+        // The notice goes out first, so the form never comes back without it; the end then wipes and drops the capture.
+        onForget(KIT_TIMEOUT_NOTICE);
+        hold.end("abandon");
+        wipeOpened(capture.opened);
+      }}
+    />
+  );
+}
+
+/** The kit step of a sign-up or a kit recovery, with the hold made when the step showed. */
+interface KitStep {
+  opened: OpenedAccount;
+  keys: { kdfSalt: string };
+  wrap: SessionKeys;
+  kit: FreshKit;
+  pin: WebPin;
+  /**
+   * No sign copy (the step rotates from the typed password); made before the registration or the commit was sent (so it
+   * names no account: its prover is never asked), it ends at a lock, a sign-out, the entry or the step going.
+   */
+  hold: KitCaptureHold;
+}
+
+/**
+ * The kit step of a sign-up or a kit recovery, on the same hold-and-end path as a capture's gate (useHoldEnd): at any end
+ * but the entry the opened keys, the kit secret and every kit made are filled with zeros, the typed password is dropped,
+ * the flow's own session is ended (once per flow) and the screen goes back to its first step. The entry gives the keys
+ * only through the hold's hand-over: a lock or a sign-out before it opens no vault and leaves no session record.
+ */
+function StepKitGate({ ctx, step, email, shownEmail, flow, cardNotice, rotate, enter, onForget, dropPassword, onGone }: {
+  ctx: WebContext;
+  step: KitStep;
+  email: string;
+  shownEmail: string;
+  flow: SignInFlow | null;
+  cardNotice: CardStatus | null;
+  rotate: () => Promise<FreshKit>;
+  enter: ReturnType<typeof useEnter>;
+  onForget: (notice?: string) => void;
+  dropPassword: () => void;
+  onGone: () => void;
+}) {
+  const { hold } = step;
+  const { made, mayEnter } = useHoldEnd(hold, () => {
+    wipeOpened(step.opened);
+    step.kit.secret.fill(0);
+    dropPassword();
+    void abandonSignIn(ctx.client, flow);
+    onGone();
+  });
+  return (
+    <EntryKitGate
+      ctx={ctx}
+      flow={flow}
+      kit={step.kit}
+      email={shownEmail}
+      pin={step.pin}
+      opened={step.opened}
+      rotate={() => rotate().then(made)}
+      onDone={() => {
+        if (!mayEnter()) return;
+        dropPassword();
+        // The typed password is not handed to the entry here (no quiet re-key at a sign-up or a kit recovery).
+        return hold.enter((_typed, handOver, signal) => enter({ opened: step.opened, keys: step.keys, wrap: step.wrap, email, pin: step.pin, cardNotice, flow, handOver, signal })).catch(() => {});
+      }}
+      // The confirm's retry view holds the keys, the kit and the typed password too: it leaves at the same idle limit.
+      retryIdle
+      onTimeout={() => {
+        onForget(KIT_TIMEOUT_NOTICE);
+        hold.end("abandon");
+        wipeOpened(step.opened);
+      }}
+    />
+  );
+}
+
+export interface Capture {
   opened: OpenedAccount;
   keys: { kdfSalt: string; kdfParams: ClientPolicyV2["kdfParams"] };
   wrap: SessionKeys;
@@ -940,11 +1184,25 @@ interface Capture {
   pin: WebPin;
   cardNotice: CardStatus | null;
   kit: FreshKit;
-  password: string;
+  /** The copy of the sign secret for a second rotation, and the typed password until the entry has finished. */
+  hold: KitCaptureHold;
   /** A sign-in over a copy of the same account that the typed password does not open (onboardflow `copySealedElsewhere`). */
   copySealedElsewhere?: boolean;
   /** The sign-in or unlock this capture belongs to: its way out ends that flow's own session alone. */
   flow: SignInFlow;
+}
+
+/**
+ * A sign-in whose entry a lock or a sign-out stopped (its keys never given) leaves no record of its session: the record
+ * that entry saved (opensession.ts enterVault) goes, and the one held before it, if any, comes back without a pair (that
+ * pair was replaced by the sign-in). A record of another account, or none at all (a sign-out removed it), is left as it is,
+ * and so is a record that is still the one held before.
+ */
+function putRecordBack(before: Session | null, userId: string): void {
+  const now = loadSession();
+  if (now === null || now.userId !== userId || JSON.stringify(now) === JSON.stringify(before)) return;
+  if (before === null || before.userId !== userId) clearSession();
+  else saveSession({ ...before, tokens: null });
 }
 
 /** [how]: how the session is made (§8.5, the one-tap contact list); null for the unlock of a held session. */
@@ -955,13 +1213,15 @@ interface Capture {
  * caller that opens a copy stopped after a jump of the server's counter says that refusal in its own form instead: the
  * keys are wiped, nothing is sent and nothing is handed to App, so the copy, its marks and the person's own way out stay.
  */
-function useEnter(ctx: WebContext, onReady: Ready, onForget: (notice?: string) => void, how: SessionHow | null = null, refuseOperator?: (line: string) => void) {
+export function useEnter(ctx: WebContext, onReady: Ready, onForget: (notice?: string) => void, how: SessionHow | null = null, refuseOperator?: (line: string) => void) {
   return useCallback(
-    async (c: { opened: OpenedAccount; keys: { kdfSalt: string }; wrap: SessionKeys; pending?: readonly SessionKeys[]; email: string; pin: WebPin; cardNotice: CardStatus | null; mode?: "online" | "offline" | "forked_copy" | "ended_copy" | "restored_copy"; password?: string; serverKeysNotKnown?: boolean; copySealedElsewhere?: boolean; flow: SignInFlow | null }) => {
+    async (c: { opened: OpenedAccount; keys: { kdfSalt: string }; wrap: SessionKeys; pending?: readonly SessionKeys[]; email: string; pin: WebPin; cardNotice: CardStatus | null; mode?: "online" | "offline" | "forked_copy" | "ended_copy" | "restored_copy"; password?: string; serverKeysNotKnown?: boolean; copySealedElsewhere?: boolean; flow: SignInFlow | null; handOver?: () => boolean; signal?: AbortSignal }) => {
       let r: Awaited<ReturnType<typeof enterVault>>;
+      // A capture's entry on the sign-in road: the session record as it stood before the entry wrote its own.
+      const recordBefore = c.handOver !== undefined && c.flow?.kind === "sign_in" ? { held: loadSession() } : null;
       try {
         // [password]: only a full-password unlock that reached the server hands it in, for the quiet re-key (spec 01 §7).
-        r = await enterVault(ctx, { opened: c.opened, keys: c.keys, wrap: c.wrap, pendingWraps: c.pending, email: c.email, pin: c.pin, cardNotice: c.cardNotice, how, mode: c.mode, ...(c.serverKeysNotKnown === true ? { serverKeysNotKnown: true } : {}), ...(c.copySealedElsewhere === true ? { copySealedElsewhere: true } : {}), ...(c.mode === undefined || c.mode === "online" ? { password: c.password } : {}) });
+        r = await enterVault(ctx, { opened: c.opened, keys: c.keys, wrap: c.wrap, pendingWraps: c.pending, email: c.email, pin: c.pin, cardNotice: c.cardNotice, how, mode: c.mode, ...(c.serverKeysNotKnown === true ? { serverKeysNotKnown: true } : {}), ...(c.copySealedElsewhere === true ? { copySealedElsewhere: true } : {}), ...(c.signal !== undefined ? { signal: c.signal } : {}), ...(c.mode === undefined || c.mode === "online" ? { password: c.password } : {}) });
       } catch (e) {
         if (!(e instanceof OperatorAccountError)) throw e;
         if (refuseOperator !== undefined) {
@@ -972,6 +1232,14 @@ function useEnter(ctx: WebContext, onReady: Ready, onForget: (notice?: string) =
         wipeOpened(c.opened);
         void abandonSignIn(ctx.client, c.flow);
         onForget(OPERATOR_NOT_ON_WEB);
+        return;
+      }
+      // A kit capture's entry asks its hold last: any end that landed while the vault was being entered (a sign-out, a
+      // lock, Back or the screen going; it also stopped the entry at its next safe point, [signal]) means the keys are
+      // never given to the app; the store is closed and its keys and the opened ones are zeroed.
+      if (c.handOver !== undefined && !c.handOver()) {
+        void wipeAtLock(r.store, r.account, c.opened);
+        if (recordBefore !== null) putRecordBack(recordBefore.held, c.opened.userId);
         return;
       }
       onReady(r.account, r.store, r.meta);
@@ -1006,6 +1274,17 @@ function SignIn({ ctx, pin, cardNotice, onReady, onForget, lockedEmail, initialE
   const { name, origin } = instanceLabel(pin);
   // One record per form (tabsession.ts signInForm): what its first submit found to replace stays named at the next ones.
   const form = useRef(signInForm(ctx.client, tokensKeptAcrossLock));
+  // The keys a request for the two-step code held, for the retry with the code: zeroed when the form starts again or the
+  // screen goes (a retry spends them itself).
+  const twoStep = useRef<TwoStepHold | null>(null);
+  useEffect(
+    () => () => {
+      twoStep.current?.drop();
+      twoStep.current = null;
+    },
+    [],
+  );
+  const mounted = useMountedRef();
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1061,6 +1340,10 @@ function SignIn({ ctx, pin, cardNotice, onReady, onForget, lockedEmail, initialE
       // and the session's own end (opensession.ts).
       nameTypedAddress(ctx.client, { road: "sign_in", typed: uid });
       const { flow, replaces } = form.current.submit();
+      // A hold past its time limit was zeroed by its timer: the code's sign-in then derives again from the typed password.
+      const hold = needTotp && twoStep.current?.held === true ? twoStep.current : null;
+      if (hold === null) twoStep.current?.drop();
+      twoStep.current = null;
       const r = await signIn({
         replaces,
         wire: ctx.wire,
@@ -1070,6 +1353,7 @@ function SignIn({ ctx, pin, cardNotice, onReady, onForget, lockedEmail, initialE
         password,
         deviceName: deviceName(),
         totp: needTotp ? totp.trim() : undefined,
+        ...(hold !== null ? { twoStep: hold } : {}),
         session: null,
         knownIdentityPub: knownIdentity(email),
         // Spec 01 §7: a copy this browser holds of the answered account is compared with before anything is written over it.
@@ -1082,8 +1366,14 @@ function SignIn({ ctx, pin, cardNotice, onReady, onForget, lockedEmail, initialE
           const copySealedElsewhere = r.copySealedElsewhere === true;
           if (kitOwedAtEntry(keys.recoveryConfirmed, { userId: r.opened.userId, origin: ctx.origin }, Date.now())) {
             try {
-              const kit = await rotateFor(ctx, r.opened, email, password, r.wrap);
-              setCapture({ opened: r.opened, keys, wrap: r.wrap, email, pin: r.pin, cardNotice: r.notice, kit, password, copySealedElsewhere, flow });
+              const c = await captureWhileMounted(captureFor(ctx, r.opened, email, password, r.wrap), () => mounted.current);
+              if (c === null) {
+                wipeOpened(r.opened);
+                void abandonSignIn(ctx.client, flow);
+                return;
+              }
+              const { kit, hold } = c;
+              setCapture({ opened: r.opened, keys, wrap: r.wrap, email, pin: r.pin, cardNotice: r.notice, kit, hold, copySealedElsewhere, flow });
             } catch (e) {
               wipeOpened(r.opened);
               void abandonSignIn(ctx.client, flow);
@@ -1101,6 +1391,7 @@ function SignIn({ ctx, pin, cardNotice, onReady, onForget, lockedEmail, initialE
           return;
         case "totp_required":
           keepPassword = true;
+          twoStep.current = r.twoStep;
           setNeedTotp(true);
           return;
         case "kdf_refused":
@@ -1149,28 +1440,13 @@ function SignIn({ ctx, pin, cardNotice, onReady, onForget, lockedEmail, initialE
         setPassword("");
         setTotp("");
         setNeedTotp(false);
+        twoStep.current?.drop();
+        twoStep.current = null;
       }
     }
   };
 
-  if (capture) {
-    return (
-      <EntryKitGate
-        ctx={ctx}
-        flow={capture.flow}
-        kit={capture.kit}
-        email={capture.email}
-        pin={capture.pin}
-        opened={capture.opened}
-        rotate={() => rotateFor(ctx, capture.opened, capture.email, capture.password, capture.wrap)}
-        onDone={() => void enter(capture)}
-        onTimeout={() => {
-          wipeOpened(capture.opened);
-          onForget(KIT_TIMEOUT_NOTICE);
-        }}
-      />
-    );
-  }
+  if (capture) return <CaptureGate ctx={ctx} capture={capture} enter={enter} onForget={onForget} onGone={() => setCapture(null)} />;
 
   const shownEmail = email.trim() || "your account";
   return (
@@ -1213,6 +1489,7 @@ function Unlock({ ctx, policy, pin, cardNotice, session, onReady, onForget, onSe
   const [earlier, setEarlier] = useState<EarlierOffer | null>(null);
   const [forgotLine, setForgotLine] = useState("");
   const enter = useEnter(ctx, onReady, onForget);
+  const mounted = useMountedRef();
   const { name, origin } = instanceLabel(pin);
   void policy;
   // Spec 05 T3, design 2026-07-13 §E.3.4: the unlock card says when this browser holds an offline copy of the account, so
@@ -1348,8 +1625,13 @@ function Unlock({ ctx, policy, pin, cardNotice, session, onReady, onForget, onSe
         case "opened":
           if (kitOwedAtEntry(r.keys.recoveryConfirmed, { userId: r.opened.userId, origin: ctx.origin }, Date.now())) {
             try {
-              const kit = await rotateFor(ctx, r.opened, session.email, password, r.wrap);
-              setCapture({ opened: r.opened, keys: r.keys, wrap: r.wrap, email: session.email, pin: r.pin, cardNotice: r.notice, kit, password, flow });
+              const c = await captureWhileMounted(captureFor(ctx, r.opened, session.email, password, r.wrap), () => mounted.current);
+              if (c === null) {
+                wipeOpened(r.opened);
+                return;
+              }
+              const { kit, hold } = c;
+              setCapture({ opened: r.opened, keys: r.keys, wrap: r.wrap, email: session.email, pin: r.pin, cardNotice: r.notice, kit, hold, flow });
             } catch (e) {
               wipeOpened(r.opened);
               setErr(kitAtSignInText(e)); // a sign-in, or an unlock of the served keys: never marked
@@ -1398,24 +1680,7 @@ function Unlock({ ctx, policy, pin, cardNotice, session, onReady, onForget, onSe
     }
   };
 
-  if (capture) {
-    return (
-      <EntryKitGate
-        ctx={ctx}
-        flow={capture.flow}
-        kit={capture.kit}
-        email={capture.email}
-        pin={capture.pin}
-        opened={capture.opened}
-        rotate={() => rotateFor(ctx, capture.opened, capture.email, capture.password, capture.wrap)}
-        onDone={() => void enter(capture)}
-        onTimeout={() => {
-          wipeOpened(capture.opened);
-          onForget(KIT_TIMEOUT_NOTICE);
-        }}
-      />
-    );
-  }
+  if (capture) return <CaptureGate ctx={ctx} capture={capture} enter={enter} onForget={onForget} onGone={() => setCapture(null)} />;
 
   return (
     <>
@@ -1450,8 +1715,9 @@ type SignUpStep =
   | { kind: "email" }
   | { kind: "code"; pin: WebPin }
   | { kind: "account"; pin: WebPin; ticket: string }
-  | { kind: "record"; opened: OpenedAccount; keys: { kdfSalt: string; kdfParams: ClientPolicyV2["kdfParams"] }; wrap: SessionKeys; kit: FreshKit; pin: WebPin; error: string }
-  | { kind: "kit"; opened: OpenedAccount; keys: { kdfSalt: string; kdfParams: ClientPolicyV2["kdfParams"] }; wrap: SessionKeys; kit: FreshKit; pin: WebPin }
+  /** The recovery choice not saved: "Try again", under the registration's hold (its idle limit, a lock, a sign-out end it). */
+  | { kind: "record"; opened: OpenedAccount; keys: { kdfSalt: string; kdfParams: ClientPolicyV2["kdfParams"] }; wrap: SessionKeys; kit: FreshKit; pin: WebPin; hold: KitCaptureHold; error: string }
+  | { kind: "kit"; opened: OpenedAccount; keys: { kdfSalt: string; kdfParams: ClientPolicyV2["kdfParams"] }; wrap: SessionKeys; kit: FreshKit; pin: WebPin; hold: KitCaptureHold }
   /**
    * The server registered the account and this browser refused its answer, or whether it registered it cannot be told:
    * the account's kit is shown with [line] before anything is wiped.
@@ -1466,10 +1732,16 @@ function SignUp({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitted }
   useEffect(() => onCommitted?.(committed), [committed, onCommitted]);
   const stepRef = useRef(step);
   stepRef.current = step;
+  // The registration's hold (kitcapture.ts), made before the registration is sent and kept through the record step to the
+  // kit step's entry, and what its answer opened: any end before the hand-over wipes that answer (wipeAnswer).
+  const holdRef = useRef<KitCaptureHold | null>(null);
+  const answerRef = useRef<{ opened: OpenedAccount; kit: FreshKit } | null>(null);
   useEffect(
     () => () => {
       const s = stepRef.current;
       if (s.kind === "stored") s.kit.secret.fill(0);
+      // The screen going ends the hold (after the hand-over this changes nothing: the keys are the session's).
+      holdRef.current?.end("abandon");
     },
     [],
   );
@@ -1479,6 +1751,27 @@ function SignUp({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitted }
   const [displayName, setDisplayName] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPw, setConfirmPw] = useState("");
+  // The kit step rotates from the typed password held in this state, which is
+  // cleared when the step ends (done, the idle limit, a failed entry, a lock, a sign-out) and at any end of the
+  // registration's hold before (in flight, on the record step); an unmount drops it with the screen. It is never written
+  // to a store or a log.
+  const dropPassword = () => {
+    setPassword("");
+    setConfirmPw("");
+  };
+  const mounted = useMountedRef();
+  // The registration's hold ended before the hand-over, once its answer is in: the answer's opened keys and kit secret are
+  // zeroed, the typed password dropped, the flow's own session ended (once per flow) and the screen back at its first step.
+  const wipeAnswer = (flow: SignInFlow) => {
+    const a = answerRef.current;
+    if (a !== null) {
+      wipeOpened(a.opened);
+      a.kit.secret.fill(0);
+    }
+    dropPassword();
+    void abandonSignIn(ctx.client, flow);
+    if (mounted.current) setStep({ kind: "email" });
+  };
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<number | null>(null);
   const [err, setErr] = useState("");
@@ -1573,11 +1866,34 @@ function SignUp({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitted }
     }
   };
 
-  const writeRecord = async (s: { opened: OpenedAccount; keys: { kdfSalt: string; kdfParams: ClientPolicyV2["kdfParams"] }; wrap: SessionKeys; kit: FreshKit; pin: WebPin }) => {
-    const kind = await writeSignupRecovery(ctx, s.opened, Date.now(), chosen.current);
+  // The recovery record's write after the accepted registration: a span no end interrupts. It holds the opened keys the
+  // record is sealed with (already derived) and no password; an end that lands inside waits for the write to end before
+  // the answer is wiped. Bounded by the state store's own attempts, each a request with its own time limit.
+  const recordSpan = useRef(false);
+  const writeSpan = async (opened: OpenedAccount): Promise<string> => {
+    recordSpan.current = true;
+    try {
+      return await writeSignupRecovery(ctx, opened, Date.now(), chosen.current);
+    } finally {
+      recordSpan.current = false;
+    }
+  };
+  const writeRecord = async (s: { opened: OpenedAccount; keys: { kdfSalt: string; kdfParams: ClientPolicyV2["kdfParams"] }; wrap: SessionKeys; kit: FreshKit; pin: WebPin; hold: KitCaptureHold }, flow: SignInFlow) => {
+    // After the hold's end nothing more is written and no step follows: "Try again" never makes a fresh hold.
+    if (s.hold.ended !== null) return;
+    let kind: string;
+    try {
+      kind = await writeSpan(s.opened);
+    } catch (e) {
+      if (s.hold.ended !== null || !mounted.current) wipeAnswer(flow);
+      throw e;
+    }
+    // An end that landed meanwhile (the screen going among them) waited for the write: the answer is wiped now, and no kit
+    // step is made.
+    if (s.hold.ended !== null || !mounted.current) return wipeAnswer(flow);
     // The kit step is built from the registration's own parts alone: from "Try again" [s] is the record step, and nothing
-    // of it (its kind, its line) is carried into the kit step.
-    if (kind === "written" || kind === "unchanged") setStep({ kind: "kit", opened: s.opened, keys: s.keys, wrap: s.wrap, kit: s.kit, pin: s.pin });
+    // of it (its kind, its line) is carried into the kit step. It keeps the registration's own hold.
+    if (kind === "written" || kind === "unchanged") setStep({ kind: "kit", opened: s.opened, keys: s.keys, wrap: s.wrap, kit: s.kit, pin: s.pin, hold: s.hold });
     // PLACEHOLDER copy: the recovery record did not reach the account state.
     else setStep({ kind: "record", ...s, error: `Your recovery choice couldn't be saved to your account (${kind}).` });
   };
@@ -1592,11 +1908,23 @@ function SignUp({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitted }
     setErr("");
     setEarlier(null);
     setForgotLine("");
+    let sent: RequestHold | null = null;
     try {
       // The flow's own record: a way out ends only the pair this registration's own answer installed.
       nameTypedAddress(ctx.client, { road: "sign_up", typed: boundAccountAt(email) });
       const flow = beginSignIn(ctx.client);
       flowRef.current = flow;
+      // The hold from the first secret, made before the registration is sent (a JS string cannot be zeroed: the typed
+      // password is dropped). An end while the registration is in flight drops the password at once and its answer is
+      // wiped on arrival; once the answer is in, an end before the hand-over wipes it (on the record step, the kit step),
+      // after the recovery record's write where one is running.
+      answerRef.current = null;
+      sent = requestHold(password, ctx.origin, () => {
+        dropPassword();
+        if (answerRef.current !== null && !recordSpan.current) wipeAnswer(flow);
+      });
+      const held = (holdRef.current = sent.hold);
+      // The request itself is never cancelled: an account the server registered stays registered.
       const r = await completeSignup({
         boundHere: boundAccountAt,
         installed: flow.installed,
@@ -1615,23 +1943,42 @@ function SignUp({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitted }
         operator: recovery.posture === "operator" && offer !== null ? { offer, understood: recovery.understood, keepDespiteUnsignedChange: recovery.keepNewKey } : null,
       });
       switch (r.kind) {
-        case "registered":
+        case "registered": {
+          const kit = { secret: r.recoverySecret, pieceId: r.recoveryPieceId };
+          answerRef.current = { opened: r.opened, kit };
           chosen.current = recovery.posture === "operator" && offer !== null ? { posture: "operator", fp: offer.fp } : { posture: "private", fp: NONE };
-          await writeRecord({ opened: r.opened, keys: r.session.accountKeys, wrap: r.wrap, kit: { secret: r.recoverySecret, pieceId: r.recoveryPieceId }, pin: step.pin });
+          // An end landed while the registration was in flight (the screen going among them): the account is registered,
+          // so its recovery record is written first, in the span no end interrupts, and the answer is wiped after it. A
+          // write that fails stays owed and is written again at the next unlock on this browser.
+          if (held.ended !== null || !mounted.current) {
+            try {
+              await writeSpan(r.opened);
+            } catch {
+              // Owed: see above.
+            }
+            wipeAnswer(flow);
+            return;
+          }
+          sent.keep();
+          await writeRecord({ opened: r.opened, keys: r.session.accountKeys, wrap: r.wrap, kit, pin: step.pin, hold: held }, flow);
           return;
+        }
         case "stored_unchecked":
           // The account exists: its session ends (by its own token), nothing is written, and its kit is shown first.
           void abandonSignIn(ctx.client, flow);
           setPassword("");
           setConfirmPw("");
-          setStep({ kind: "stored", kit: r.kit, accountId: r.accountId, pin: step.pin, line: SIGNUP_STORED_UNCHECKED, gone: SIGNUP_STORED_KIT_GONE });
+          // Shown by a screen still on the page; zeroed at once for one that went.
+          if (mounted.current) setStep({ kind: "stored", kit: r.kit, accountId: r.accountId, pin: step.pin, line: SIGNUP_STORED_UNCHECKED, gone: SIGNUP_STORED_KIT_GONE });
+          else r.kit.secret.fill(0);
           return;
         case "unknown":
           // The account may exist: its kit is shown the same way, with the line that says how to tell.
           void abandonSignIn(ctx.client, flow);
           setPassword("");
           setConfirmPw("");
-          setStep({ kind: "stored", kit: r.kit, accountId: r.accountId, pin: step.pin, line: unknownLine("signup", r.why), gone: SIGNUP_UNKNOWN_KIT_GONE });
+          if (mounted.current) setStep({ kind: "stored", kit: r.kit, accountId: r.accountId, pin: step.pin, line: unknownLine("signup", r.why), gone: SIGNUP_UNKNOWN_KIT_GONE });
+          else r.kit.secret.fill(0);
           return;
         case "password_rule":
           setErr(stoppedBeforeSendingText(r, "sign_up"));
@@ -1664,6 +2011,7 @@ function SignUp({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitted }
           return;
       }
     } finally {
+      sent?.close();
       setBusy(false);
     }
   };
@@ -1674,28 +2022,36 @@ function SignUp({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitted }
   }
   if (step.kind === "after") return <Msg kind="err">{step.line}</Msg>;
   if (step.kind === "record") {
+    const { hold } = step;
     return (
       <div>
+        {/* The step holds the registration's keys, its kit and the typed password: it leaves at the kit's idle limit too. */}
+        <IdleLimit
+          onTimeout={() => {
+            // The notice goes out first; the hold's end then wipes the answer and brings back the first step.
+            onForget(KIT_TIMEOUT_NOTICE);
+            hold.end("abandon");
+          }}
+        />
         <Msg kind="err">{step.error}</Msg>
-        <button className="primary" disabled={busy} onClick={() => { setBusy(true); void writeRecord(step).finally(() => setBusy(false)); }}>Try again</button>
+        <button className="primary" disabled={busy} onClick={() => { const flow = flowRef.current; if (flow === null) return; setBusy(true); void writeRecord(step, flow).finally(() => setBusy(false)); }}>Try again</button>
       </div>
     );
   }
   if (step.kind === "kit") {
     return (
-      <EntryKitGate
+      <StepKitGate
         ctx={ctx}
+        step={step}
+        email={email}
+        shownEmail={emailNorm(email) ?? email}
         flow={flowRef.current}
-        kit={step.kit}
-        email={emailNorm(email) ?? email}
-        pin={step.pin}
-        opened={step.opened}
+        cardNotice={cardNotice}
         rotate={() => rotateFor(ctx, step.opened, email, password, step.wrap)}
-        onDone={() => void enter({ opened: step.opened, keys: step.keys, wrap: step.wrap, email, pin: step.pin, cardNotice, flow: flowRef.current })}
-        onTimeout={() => {
-          wipeOpened(step.opened);
-          onForget(KIT_TIMEOUT_NOTICE);
-        }}
+        enter={enter}
+        onForget={onForget}
+        dropPassword={dropPassword}
+        onGone={() => setStep({ kind: "email" })}
       />
     );
   }
@@ -1776,7 +2132,7 @@ type RecoverStep =
   | { kind: "input" }
   | { kind: "confirm"; input: KitInput; email: string }
   | { kind: "password"; verified: KitVerified }
-  | { kind: "kit"; opened: OpenedAccount; keys: { kdfSalt: string }; wrap: SessionKeys; kit: FreshKit; email: string; pin: WebPin }
+  | { kind: "kit"; opened: OpenedAccount; keys: { kdfSalt: string }; wrap: SessionKeys; kit: FreshKit; email: string; pin: WebPin; hold: KitCaptureHold }
   /**
    * The server stored the recovery and this browser refused its answer, or whether it stored it cannot be told: the new
    * kit is shown with [line] before anything is wiped.
@@ -1793,6 +2149,26 @@ function KitRecover({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitt
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPw, setConfirmPw] = useState("");
+  // As at the sign-up, the kit step rotates from this state, cleared when the step
+  // ends (done, the idle limit, a failed entry, a lock, a sign-out), at any end of the recovery's hold while the commit is
+  // in flight, and when a refused commit takes the form away; an unmount drops it.
+  const dropPassword = () => {
+    setPassword("");
+    setConfirmPw("");
+  };
+  const mounted = useMountedRef();
+  // The recovery's hold ended before the hand-over, once the commit's answer is in: as at the sign-up, the answer's opened
+  // keys and kit secret are zeroed, the typed password dropped, the flow's own session ended once, the first step back.
+  const wipeAnswer = (flow: SignInFlow) => {
+    const a = answerRef.current;
+    if (a !== null) {
+      wipeOpened(a.opened);
+      a.kit.secret.fill(0);
+    }
+    dropPassword();
+    void abandonSignIn(ctx.client, flow);
+    if (mounted.current) setStep({ kind: "input" });
+  };
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   // The kit check was refused on this browser's own record of the address: the offer to forget the earlier account.
@@ -1808,12 +2184,20 @@ function KitRecover({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitt
   const { name, origin } = instanceLabel(pin);
   const stepRef = useRef(step);
   stepRef.current = step;
+  // The recovery's hold (kitcapture.ts), made before the commit is sent and kept to the kit step's entry, and what the
+  // commit's answer opened: any end before the hand-over wipes that answer (wipeAnswer). While the commit is in flight the
+  // checked kit is the commit's (it ends its ticket and zeroes its key on every outcome), never the screen's to abandon.
+  const holdRef = useRef<KitCaptureHold | null>(null);
+  const answerRef = useRef<{ opened: OpenedAccount; kit: FreshKit } | null>(null);
+  const committing = useRef(false);
   useEffect(
     () => () => {
       const s = stepRef.current;
       if (s.kind === "confirm") (s.input.kind === "qr" ? s.input.kit.secret : s.input.secret).fill(0);
-      if (s.kind === "password") abandonKit(s.verified);
+      if (s.kind === "password" && !committing.current) abandonKit(s.verified);
       if (s.kind === "stored") s.kit.secret.fill(0);
+      // The screen going ends the hold (after the hand-over this changes nothing: the keys are the session's).
+      holdRef.current?.end("abandon");
     },
     [],
   );
@@ -1902,15 +2286,42 @@ function KitRecover({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitt
     setRemovedLine("");
     setBusy(true);
     setErr("");
+    let sent: RequestHold | null = null;
     try {
       // The flow's own record: a way out ends only the pair this recovery's own commit installed.
       nameTypedAddress(ctx.client, { road: "kit_recovery", typed: boundAccountAt(step.verified.email) });
       const flow = beginSignIn(ctx.client);
       flowRef.current = flow;
       const v = step.verified;
-      const r = await commitKitRecovery({ wire: ctx.wire, pins: ctx.pins, origin: ctx.origin, verified: v, newPassword: password, kdfParams: policy.kdfParams, deviceName: deviceName(), installed: flow.installed });
+      // The hold from the first secret, made before the commit is sent (the typed password is dropped, never zeroed: a JS
+      // string cannot be). An end while the commit is in flight drops the password at once; its answer is wiped on arrival.
+      answerRef.current = null;
+      sent = requestHold(password, ctx.origin, () => {
+        dropPassword();
+        if (answerRef.current !== null) wipeAnswer(flow);
+      });
+      const held = (holdRef.current = sent.hold);
+      // The commit itself is never cancelled: a recovery the server stored stays stored.
+      committing.current = true;
+      let r: KitCommitResult;
+      try {
+        r = await commitKitRecovery({ wire: ctx.wire, pins: ctx.pins, origin: ctx.origin, verified: v, newPassword: password, kdfParams: policy.kdfParams, deviceName: deviceName(), installed: flow.installed });
+      } catch (e) {
+        // A commit that threw after the screen went: the checked kit is no step's any more, so it is abandoned here.
+        if (!mounted.current) abandonKit(v);
+        throw e;
+      } finally {
+        committing.current = false;
+      }
       if (r.kind === "recovered") {
-        setStep({ kind: "kit", opened: r.opened, keys: r.session.accountKeys, wrap: r.wrap, kit: r.kit, email: v.email, pin: v.pin });
+        answerRef.current = { opened: r.opened, kit: r.kit };
+        // An end landed while the commit was in flight (the screen going among them): the answer is wiped now.
+        if (held.ended !== null || !mounted.current) {
+          wipeAnswer(flow);
+          return;
+        }
+        sent.keep();
+        setStep({ kind: "kit", opened: r.opened, keys: r.session.accountKeys, wrap: r.wrap, kit: r.kit, email: v.email, pin: v.pin, hold: held });
         return;
       }
       const s = kitCommitScreen(r);
@@ -1918,12 +2329,17 @@ function KitRecover({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitt
       if (s.show === "stored") {
         setPassword("");
         setConfirmPw("");
-        setStep({ kind: "stored", kit: s.kit, accountId: s.accountId, email: v.email, pin: v.pin, line: s.line, gone: s.gone });
+        // Shown by a screen still on the page; zeroed at once for one that went.
+        if (mounted.current) setStep({ kind: "stored", kit: s.kit, accountId: s.accountId, email: v.email, pin: v.pin, line: s.line, gone: s.gone });
+        else s.kit.secret.fill(0);
         return;
       }
+      // The form is gone with the refusal: the typed password does not stay behind it.
+      dropPassword();
       setStep({ kind: "input" });
       setErr(s.err);
     } finally {
+      sent?.close();
       setBusy(false);
     }
   };
@@ -1935,19 +2351,18 @@ function KitRecover({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitt
   if (step.kind === "after") return <Msg kind="err">{step.line}</Msg>;
   if (step.kind === "kit") {
     return (
-      <EntryKitGate
+      <StepKitGate
         ctx={ctx}
-        flow={flowRef.current}
-        kit={step.kit}
+        step={step}
         email={step.email}
-        pin={step.pin}
-        opened={step.opened}
+        shownEmail={step.email}
+        flow={flowRef.current}
+        cardNotice={cardNotice}
         rotate={() => rotateFor(ctx, step.opened, step.email, password, step.wrap)}
-        onDone={() => void enter({ opened: step.opened, keys: step.keys, wrap: step.wrap, email: step.email, pin: step.pin, cardNotice, flow: flowRef.current })}
-        onTimeout={() => {
-          wipeOpened(step.opened);
-          onForget(KIT_TIMEOUT_NOTICE);
-        }}
+        enter={enter}
+        onForget={onForget}
+        dropPassword={dropPassword}
+        onGone={() => setStep({ kind: "input" })}
       />
     );
   }

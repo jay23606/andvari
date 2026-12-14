@@ -22,7 +22,8 @@ import {
   adItem,
   adUsage,
   adUvk,
-  authKey,
+  authSignKeypair,
+  authSignSeed,
   assertServerKdfParams,
   KdfPolicyError,
   boxKeypairFromSeed,
@@ -129,7 +130,7 @@ import { AppVault, vaultFromApp, type AppVaultCardFields, type CardFieldName } f
  * the alarm floor under the live dirty-bell WebSocket (events.ts), which nudges the same resync
  * within ~1–2 s of a peer write while a session exists.
  *
- * Unlock flow (mirrors web Account.unlock): prelogin → Argon2id → login (authKey) → unwrap UVK
+ * Unlock flow: prelogin (its nonce) → Argon2id → login signed by the sign-in key (spec 03 §2.1) → unwrap UVK
  * from accountKeys → sync → unwrap each vault key from its grant → decrypt items under the VK.
  */
 // ---- server endpoint + per-origin namespace (design 2026-07-15 §5.1/§4.2; 2026-11-15 §4.4, §12.2) ----
@@ -1129,27 +1130,43 @@ let pinUnlockInFlight: Promise<Res<"unlockWithPin">> | null = null;
  *  the shared finishRedeem, whose redeemInFlight flag is therefore never touched concurrently. */
 let bioUnlockInFlight: Promise<Res<"unlockWithBio">> | null = null;
 /** TOTP unlock seam (0.16.3): a TOTP-enrolled login returns 401 totp_required — we hold the ALREADY-
- *  DERIVED {authKey, wrapKey} so the code retry needs no second ~6 s Argon2id, and let the popup
+ *  DERIVED {authSignSeed, wrapKey} so the code retry needs no second ~6 s Argon2id (spec 01 §2: both are held for
+ *  this wait only and filled with zeros at its every end), and let the popup
  *  render a code field. This lives in SW MEMORY ONLY, NEVER storage.session: breaker B1 keeps the
  *  UVK (and UVK-equivalent wrapKey) out of at-rest storage, and while quick-unlock is armed the
  *  storage compartment already holds the plaintext token pair — persisting wrapKey there too would
  *  let a storage-read alone recover the UVK with no PIN and no TOTP. Memory-only means its lifetime
  *  (SW alive — held by the open popup port) exactly matches when the retry can succeed: if the SW is
  *  evicted (popup closed >~30 s while grabbing the code), it's gone → status reports no challenge →
- *  the popup shows the full form → a fresh sign-in. Origin-bound + 5-min fused; every read re-checks. */
+ *  the popup shows the full form → a fresh sign-in. Origin-bound + 5-min fused; every read re-checks, and a timer
+ *  clears it at the limit, so the seed and the wrap key are zeros then whether or not anything reads it. */
 const PENDING_TOTP_TTL_MS = 5 * 60 * 1000;
-let pendingTotp: { origin: string; email: string; authKey: Uint8Array; wrapKey: Uint8Array; device: { rec: DeviceRecord; key: string | null }; replaces: string | null; expiresAt: number } | null = null;
+let pendingTotp: { origin: string; email: string; authSignSeed: Uint8Array; wrapKey: Uint8Array; device: { rec: DeviceRecord; key: string | null }; replaces: string | null; expiresAt: number } | null = null;
+let pendingTotpTimer: ReturnType<typeof setTimeout> | null = null;
 let totpUnlockInFlight: Promise<Res<"unlockTotp">> | null = null;
 /** Read the live challenge, dropping it if it has expired or the server was switched under it (the
  *  §4.1 origin guard, applied at READ like ensureLoaded does for the session snapshot). */
 function livePendingTotp(): typeof pendingTotp {
-  if (pendingTotp && (pendingTotp.origin !== serverUrl || Date.now() >= pendingTotp.expiresAt)) pendingTotp = null;
+  if (pendingTotp && (pendingTotp.origin !== serverUrl || Date.now() >= pendingTotp.expiresAt)) clearPendingTotp();
   return pendingTotp;
 }
-/** Drop the challenge (and its in-memory authKey/wrapKey). Called on every transition to a live
- *  session (full unlock, TOTP redeem, PIN redeem), on sign-out, on server switch, and on cancel. */
+/** Drop the challenge, EVERY secret byte array it holds (the sign-in seed and the wrap key) filled with zeros first.
+ *  Called on every transition to a live session (full unlock, TOTP redeem, PIN redeem), on a refused redeem, on sign-out
+ *  and lock, on server switch, on cancel, on a new sign-in that replaces it and when it runs out. */
 function clearPendingTotp(): void {
+  if (pendingTotpTimer !== null) clearTimeout(pendingTotpTimer);
+  pendingTotpTimer = null;
+  pendingTotp?.authSignSeed.fill(0);
+  pendingTotp?.wrapKey.fill(0);
   pendingTotp = null;
+}
+/** The timer that clears the challenge [p], just held, at the limit (not only at the next read). */
+function armPendingTotpTimer(p: NonNullable<typeof pendingTotp>): void {
+  if (pendingTotpTimer !== null) clearTimeout(pendingTotpTimer);
+  pendingTotpTimer = setTimeout(() => {
+    pendingTotpTimer = null;
+    if (pendingTotp === p) clearPendingTotp();
+  }, PENDING_TOTP_TTL_MS);
 }
 /** owns() generation (breaker A5⊕B4): bumped by every lock / sign-out / full unlock. A redeem that
  *  reads a different value after its async KDF/network discards itself rather than clobber new state. */
@@ -2263,7 +2280,7 @@ void serverReady.then(async () => {
  *  namespace, the Safari retirement, and (trust records kept) "Remove data for this server". */
 async function applyServerChange(nextUrl: string): Promise<void> {
   await ensureLoaded();
-  clearPendingTotp(); // a challenge belongs to the OLD origin — never carry its authKey across a switch
+  clearPendingTotp(); // a challenge belongs to the OLD origin: never carry its sign-in seed across a switch
   // The §4.1 origin-clean swap ORDER (bump redeemGen → lock-under-OLD → adopt new origin → swap in a
   // FRESH api for it → re-register autofill) lives in the serverswitch leaf, so serverswitch.test.ts
   // drives it with a real AndvariApi and proves no Authorization header crosses the change (B1-5).
@@ -4526,7 +4543,7 @@ async function unlock(email: string, password: string): Promise<Res<"unlock">> {
   const gen = redeemGen; // owns() token: a server switch / lock mid-sign-in bumps this → we abort
   // Design 2026-11-15 §4.4: the chain is fetched and verified forward from the pin BEFORE anything derived from the
   // password is sent; a fork stops here, durably. The pin itself is a password pin (baked or Trust Gate), so the
-  // password rule holds: prelogin, authKey and a TOTP code go only to this origin.
+  // password rule holds: prelogin, the sign-in proof and a TOTP code go only to this origin.
   await ensureCardFresh();
   if (gen !== redeemGen || session) return { ok: false, code: "aborted" };
   // The api of the origin whose card was just checked, held for the whole sign-in. A
@@ -4541,36 +4558,55 @@ async function unlock(email: string, password: string): Promise<Res<"unlock">> {
     mk.fill(0);
     return { ok: false, code: "aborted" };
   }
-  const ak = authKey(mk);
-  const wk = wrapKey(mk); // needed by hydrateSession to open wrappedUvk; mk is otherwise done
-  mk.fill(0);
   // The attempt and the server it started under, asked after every wait before anything is written.
   const current = () => gen === redeemGen && !session && dialer === api;
-  const device = await deviceRecordFor(email, current);
-  if (!current()) return { ok: false, code: "aborted" };
-  const replaces = await replacedRefreshToken(email, device.rec);
-  if (!current()) return { ok: false, code: "aborted" };
+  let held = false;
   let s: SessionResponse;
+  // Made inside the try, so a throw while deriving them still reaches the zeros in the finally (spec 01 §2).
+  let seed: Uint8Array | undefined;
+  let wk: Uint8Array | undefined;
   try {
-    s = await dialer.login(email, toB64(ak), deviceObject(device.rec), undefined, replaces);
-  } catch (e) {
-    // An answer that comes after the attempt was left (a lock, a switch, "Forget this server",
-    // another sign-in) is the attempt's no longer: it says "aborted", so nothing names the account afterwards (the
-    // caller remembers the email on a "totp_required"; before, a late one put it back after a forget).
+    seed = authSignSeed(mk); // the sign-in key's seed: filled with zeros below unless the two-step wait holds it
+    wk = wrapKey(mk); // needed by hydrateSession to open wrappedUvk; mk is otherwise done
+    mk.fill(0);
+    const device = await deviceRecordFor(email, current);
     if (!current()) return { ok: false, code: "aborted" };
-    // Enrolled second factor: stash the ALREADY-DERIVED {authKey, wrapKey} (no second Argon2id) so
-    // the code retry (unlockTotp) can finish; the popup renders a code field. Memory-only — see the
-    // pendingTotp declaration for the B1 custody reason. Rethrow → unlockWithMapping → "totp_required".
-    if (e instanceof ApiError && e.status === 401 && e.code === "totp_required") {
-      pendingTotp = { origin: serverUrl, email, authKey: ak, wrapKey: wk, device, replaces, expiresAt: Date.now() + PENDING_TOTP_TTL_MS };
+    const replaces = await replacedRefreshToken(email, device.rec);
+    if (!current()) return { ok: false, code: "aborted" };
+    try {
+      // signedLogin zeroes the 64-byte secret before it sends; the seed stays this function's to zero.
+      s = await dialer.signedLogin(email, pre.nonce, authSignKeypair(seed).secretKey, deviceObject(device.rec), undefined, replaces);
+    } catch (e) {
+      // An answer that comes after the attempt was left (a lock, a switch, "Forget this server",
+      // another sign-in) is the attempt's no longer: it says "aborted", so nothing names the account afterwards (the
+      // caller remembers the email on a "totp_required"; before, a late one put it back after a forget).
+      if (!current()) return { ok: false, code: "aborted" };
+      // Enrolled second factor: hold the ALREADY-DERIVED {authSignSeed, wrapKey} (no second Argon2id) so
+      // the code retry (unlockTotp) can sign a fresh proof; the popup renders a code field. Memory-only: the pendingTotp
+      // declaration says why the wrap key never goes to storage. Rethrow, then unlockWithMapping says "totp_required".
+      if (e instanceof ApiError && e.status === 401 && e.code === "totp_required") {
+        clearPendingTotp();
+        pendingTotp = { origin: serverUrl, email, authSignSeed: seed, wrapKey: wk, device, replaces, expiresAt: Date.now() + PENDING_TOTP_TTL_MS };
+        armPendingTotpTimer(pendingTotp);
+        held = true;
+      }
+      throw e;
     }
-    throw e;
+    // The device record only for an attempt still current at its own server. Before, a login
+    // answered after "Forget this server" wrote it back (the email in its key, the device secret and id in its value).
+    // A sign-in left behind is ended by hydrateSession's first check. The record is written there, once the served account
+    // passed the checks: before, a refused sign-in had already replaced the row id the record named.
+    return await hydrateSession(email, s, wk, gen, from, { dev: device, current });
+  } finally {
+    // Every exit but the two-step wait (which now holds both) fills the seed and the wrap key with zeros: after
+    // hydrateSession has opened the vault with wk, at a refusal and at a throw (spec 01 §2 Zeroization). The master
+    // key too, for a throw before its own fill above.
+    mk.fill(0);
+    if (!held) {
+      seed?.fill(0);
+      wk?.fill(0);
+    }
   }
-  // The device record only for an attempt still current at its own server. Before, a login
-  // answered after "Forget this server" wrote it back (the email in its key, the device secret and id in its value).
-  // A sign-in left behind is ended by hydrateSession's first check. The record is written there, once the served account
-  // passed the checks: before, a refused sign-in had already replaced the row id the record named.
-  return hydrateSession(email, s, wk, gen, from, { dev: device, current });
 }
 
 /** Phase C — shared by the password unlock and the TOTP retry: open the UVK with the derived
@@ -4829,11 +4865,16 @@ async function doUnlockTotp(code: string): Promise<Res<"unlockTotp">> {
   const from: SignInOrigin = { origin: p.origin, owner: tokenOwner };
   let s: SessionResponse;
   try {
-    s = await api.login(p.email, toB64(p.authKey), deviceObject(p.device.rec), code, p.replaces);
+    // A fresh prelogin for a fresh nonce (each nonce signs one login), then the held seed signs the code's login: no
+    // second Argon2id. The challenge is read again after the wait: one that ended meanwhile had its seed zeroed.
+    const pre = await api.prelogin(p.email);
+    if (session) return { ok: true };
+    if (gen !== redeemGen || livePendingTotp() !== p) return { ok: false, code: "aborted" };
+    s = await api.signedLogin(p.email, pre.nonce, authSignKeypair(p.authSignSeed).secretKey, deviceObject(p.device.rec), code, p.replaces);
   } catch (e) {
     if (session) return { ok: true }; // lost the race but the vault is open — not an error
     if (e instanceof ApiError) {
-      // 401 here is NOT the authKey (proven at stash time) — it's the code (wrong/replayed) or, in a
+      // 401 here is NOT the sign-in key (its proof passed at stash time); it is the code (wrong/replayed) or, in a
       // 5-min-window edge, a server-side password change; the popup caps consecutive bad codes and
       // falls back to a full sign-in, which self-heals the edge. 429 gets its own copy; 403 = enroll.
       if (e.status === 401) return { ok: false, code: "totp_bad_code" };

@@ -1,11 +1,10 @@
-import { AccountDeleteBlockedError, AccountDeleteUnknownError, ApiError, type ApiClient, type SessionEndKind } from "../api/client";
+import { ApiError, type ApiClient, type SessionEndKind } from "../api/client";
 import type { AccountDeleteBlocker, AccountDeletePreview } from "../api/types";
 import { KdfPolicyError } from "../crypto/keys";
-import { ReauthFailedError, ReauthStaleSessionError, type Account } from "../vault/account";
+import { ReauthFailedError, ReauthStaleSessionError } from "../vault/account";
 import { answerLimitText, UNREACHABLE } from "./errors";
 import type { AccountDeletePreviewV2 } from "../api/wire";
-import { type DeletionOutcome as FlowDeletionOutcome, NO_SESSION_WRAP, PASSWORD_CHANGE_UNCONFIRMED, PENDING_CHANGE_UNSETTLED, PROOF_REFUSED, SERVER_KEYS_NOT_KNOWN, type SettingsWire, settlePendingChange } from "../vault/settingsflow";
-import { passwordChangeText } from "./reauthtext";
+import { type DeletionOutcome as FlowDeletionOutcome, NO_SESSION_WRAP, PASSWORD_CHANGE_UNCONFIRMED, PENDING_CHANGE_UNSETTLED, PROOF_REFUSED, SERVER_KEYS_NOT_KNOWN } from "../vault/settingsflow";
 import { DELETE_ALREADY_DELETED, DELETE_ALREADY_DELETED_UNNAMED, fill, kdfRefusalText, PASSWORD_CHANGE_NOT_CONFIRMED, passwordRuleText, SERVER_KEYS_NOT_KNOWN_REFUSED, SERVER_REFUSED_PROOF, SIGNIN_BACKOFF } from "./copy";
 import { fmtDay } from "./format";
 
@@ -242,46 +241,14 @@ export type DeletionOutcome =
   | { kind: "session_gone" };
 
 /**
- * The submit. The master-password proof is derived through the account's reauth (`Account.reauthAuthKey`: proven against
- * the wrap this session keeps, under its own salt and cost, with nothing fetched), so a wrong password is caught HERE
- * and nothing at all is sent. Then the one request; `onSend` fires just before it (App holds a session end that lands while it is
- * in flight). A transport failure, a timeout, a 5xx or a reply that is not the server's JSON is the ambiguous case — it may
- * have committed — and is reported as `unknown`, never as a failure; a 401, before or on the request, is `session_gone`.
+ * The submit with no Settings session (an old caller). This tab keeps nothing the proved delete can prove the
+ * password against, so nothing is derived and nothing is sent: the deletion goes only through the proved delete of
+ * the Settings flows (`vault/settingsflow.ts` deleteAccount, by `deleteThroughFlow`) on the session an unlock opens.
+ * The card says so after the press (DELETE_NO_SESSION: nothing was deleted; lock and unlock, then try again): the
+ * sign-in step comes first.
  */
-export async function runAccountDeletion(
-  client: Pick<ApiClient, "deleteAccount"> & Partial<Pick<ApiClient, "accountKeys">>,
-  account: Pick<Account, "reauthAuthKey"> & Partial<Pick<Account, "sessionWrap">>,
-  input: { email: string; password: string; totp: string; totpRequired: boolean },
-  onSend?: () => void,
-): Promise<DeletionOutcome> {
-  // A proof is never sent while a password change of this session hangs: which password the server holds is read from
-  // its keys first, and the proof is made with that one only. Where it cannot be read, nothing is sent.
-  const wrap = account.sessionWrap;
-  if (wrap !== undefined && wrap.pendingAll.length > 0) {
-    const st = client.accountKeys === undefined ? ({ kind: "refused", code: PASSWORD_CHANGE_UNCONFIRMED } as const) : await settlePendingChange(wrap, client as Pick<SettingsWire, "accountKeys">);
-    if (st.kind === "session_ended") return { kind: "session_gone" };
-    if (st.kind !== "settled") return { kind: "error", message: passwordChangeText(st), ...(st.kind === "refused" ? { code: st.code } : {}) };
-  }
-  let currentAuthKey: string;
-  try {
-    // Spec 01 §7: proven against the wrap this session keeps; nothing is fetched for it.
-    currentAuthKey = await account.reauthAuthKey(input.password);
-  } catch (e) {
-    return { kind: "error", message: deleteErrorText(e) };
-  }
-  const totp = input.totpRequired ? totpDigits(input.totp) : "";
-  onSend?.();
-  try {
-    const r = await client.deleteAccount({ confirmEmail: input.email.trim(), currentAuthKey, ...(totp ? { totp } : {}) });
-    return { kind: "deleted", deletedAt: r.deletedAt };
-  } catch (e) {
-    if (e instanceof AccountDeleteBlockedError) return { kind: "blocked", blockers: e.blockers };
-    if (e instanceof AccountDeleteUnknownError || e instanceof TypeError) return { kind: "unknown" };
-    if (e instanceof ApiError && e.status === 401) return { kind: "session_gone" };
-    // Spec 01 §7: refused while the session is marked as holding keys the server does not: said as that.
-    if (e instanceof ApiError && e.code === "reauth_failed" && account.sessionWrap?.serverKeysNotKnown === true) return { kind: "error", message: SERVER_KEYS_NOT_KNOWN_REFUSED, code: SERVER_KEYS_NOT_KNOWN };
-    return { kind: "error", message: deleteErrorText(e), ...(e instanceof ApiError ? { code: e.code } : {}) };
-  }
+export function deletionWithoutSession(): DeletionOutcome {
+  return cardOutcomeOf({ kind: "refused", code: NO_SESSION_WRAP });
 }
 
 /** What the "check whether it went through" probe found: the preview answers 200 while the account exists. A 401 means only
@@ -327,6 +294,9 @@ export function afterOutcome(s: DeleteFlowState, o: DeletionOutcome): DeleteFlow
     case "session_gone":
       return { ...base, err: s.unknown ? SESSION_ENDED_OUTCOME_UNKNOWN : SESSION_ENDED };
     case "error":
+      // The press with no Settings session sent nothing, so it says nothing about an earlier request whose outcome is
+      // unknown: that mark stays, and the card shows its unknown-outcome line, never DELETE_NO_SESSION's "Nothing was deleted."
+      if (o.code === NO_SESSION_WRAP && s.unknown) return base;
       return {
         ...base,
         unknown: o.unanswered ? s.unknown : false,
@@ -491,6 +461,10 @@ export const DELETE_FUTURE_HEAD = "One of your shared vaults reports a time far 
 /** PLACEHOLDER: a leave was stale (`account_delete_log_stale`): the preview is fetched again on the next try. */
 export const DELETE_LOG_STALE = "One of your shared vaults changed while you were deleting. Nothing was deleted; try again.";
 /** `at_ahead` on a leave. */
+/** After the press, with no Settings session: nothing was sent, so nothing was deleted; a lock and
+ *  unlock opens the session the proved delete needs. The card shows no standing note before a press. */
+export const DELETE_NO_SESSION = "Nothing was deleted. Lock and unlock andvari, then try again.";
+
 export const DELETE_CLOCK_AHEAD = "Your device's clock is ahead. Set the correct time and try again. Nothing was deleted.";
 
 /** The post-cut-over preview (spec 03 §13) in the shape the card renders (its memberships are the flow's own). */
@@ -533,8 +507,8 @@ export function cardOutcomeOf(o: FlowDeletionOutcome): DeletionOutcome {
     case "rate_limited":
       return { kind: "error", message: SIGNIN_BACKOFF, code: "rate_limited" };
     case "refused":
-      // This tab keeps no wrap to prove against (spec 01 §7): nothing was sent; the core twin's sentence says what to do.
-      if (o.code === NO_SESSION_WRAP) return { kind: "error", message: new ReauthStaleSessionError().message, code: o.code };
+      // This tab keeps no wrap to prove against (spec 01 §7): nothing was sent; the line says nothing was deleted and what to do.
+      if (o.code === NO_SESSION_WRAP) return { kind: "error", message: DELETE_NO_SESSION, code: o.code };
       return { kind: "error", message: deleteErrorText(new ApiError(400, o.code, "")), code: o.code };
   }
 }

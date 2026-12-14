@@ -6,7 +6,7 @@ import { UnreadableAnswerError } from "../api/wireclient";
 import * as Seam from "../crypto/accountf3seam.testkit";
 import { accountIdOfSeed, f3Accounts, identityPubOfSeed, INSTANCE, oldForm, type RigAccount, servedKeys, USER } from "../crypto/accountf3rig.testkit";
 import { adIdkey, adUvk } from "../crypto/ad";
-import { fromB64 } from "../crypto/bytes";
+import { fromB64, toB64 } from "../crypto/bytes";
 import { open as openEnvelope, openKey } from "../crypto/envelope";
 import { masterKey, wrapKey } from "../crypto/keys";
 import { randomBytes } from "../crypto/provider";
@@ -94,7 +94,7 @@ class SignupServer implements OnboardWire {
   async prelogin() {
     return { kdfSalt: this.reg!.kdfSalt, kdfParams: this.reg!.kdfParams };
   }
-  async login(): Promise<SessionResponseV2> {
+  async signedLogin(): Promise<SessionResponseV2> {
     throw new ApiError(401, "invalid_credentials", "x");
   }
   async signupStart(req: SignupStartRequest) {
@@ -131,7 +131,7 @@ async function signUp(server: SignupServer) {
 
 /** A kit-recovery server over a registration (the shape of the kit tests' server). */
 class KitServer implements KitRecoveryWire {
-  kitPart: { recoveryWrappedUvk: string; recoveryAuthKey: string };
+  kitPart: { recoveryWrappedUvk: string; recoverySignPub: string };
   throwAfterStore: unknown = null;
   constructor(readonly reg: Registration) {
     this.kitPart = reg.request.memberRecovery;
@@ -139,9 +139,12 @@ class KitServer implements KitRecoveryWire {
   newDevice(name: string): NewDevice {
     return { platform: "web", name, deviceSecret: "A".repeat(43) };
   }
-  async recoverySelfVerify(email: string, recoveryAuthKey: string) {
+  async recoverySelfVerify(email: string, kitSignSecret: Uint8Array) {
     const r = this.reg.request;
-    if (email !== EMAIL || recoveryAuthKey !== this.kitPart.recoveryAuthKey) throw new ApiError(401, "invalid_credentials", "x");
+    // The kit key's public half (the last 32 bytes of the sign secret) must be the stored one; the secret is zeroed, as the wire does.
+    const by = toB64(kitSignSecret.slice(32));
+    kitSignSecret.fill(0);
+    if (email !== EMAIL || by !== this.kitPart.recoverySignPub) throw new ApiError(401, "invalid_credentials", "x");
     return { recoveryTicket: "ticket", userId: r.userId, recoveryWrappedUvk: this.kitPart.recoveryWrappedUvk, encryptedIdentitySeed: r.encryptedIdentitySeed, identityPub: r.identityPub };
   }
   async recoverySelfCommit(_email: string, req: RecoveryCommitRequestV2): Promise<SessionResponseV2> {

@@ -16,6 +16,7 @@ import io.silencelen.andvari.core.model.RecoveryVerifyResponse
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -93,8 +94,9 @@ class AccountRecoveryTest {
         val mk = Keys.masterKey(crypto, "a brand new strong passphrase", Bytes.fromB64(commit.newKdfSalt), commit.newKdfParams)
         val recoveredUvk = Envelope.openB64(crypto, Keys.wrapKey(crypto, mk), commit.newWrappedUvk, Ad.uvk(r.request.userId))
         assertTrue(recoveredUvk.contentEquals(originalUvk), "recover must NOT regenerate the UVK")
-        // The new authKey is the login proof derived from the same MK.
-        assertEquals(Bytes.toB64(Keys.authKey(crypto, mk)), commit.newAuthKey)
+        // The new public sign-in key is derived from the same MK; the old key is not sent.
+        assertEquals(Bytes.toB64(Keys.authSignKeypair(crypto, mk).publicKey), commit.newAuthPub)
+        assertEquals(null, commit.newAuthKey, "no old sign-in key in the commit")
     }
 
     @Test
@@ -125,8 +127,11 @@ class AccountRecoveryTest {
         // the way the fence would for real keys: the HKDF auth split of the MK.
         val currentAuthKey = Bytes.toB64(Keys.authKey(crypto, Keys.masterKey(crypto, password, Bytes.fromB64(r.request.kdfSalt), kdf)))
 
-        val setup = r.account.setupMemberRecovery(currentAuthKey)
-        assertEquals(currentAuthKey, setup.request.currentAuthKey, "currentAuthKey carried for server reauth")
+        val setup = r.account.setupMemberRecovery()
+        // The server's reauth is a signed proof header now (RecoveryCaptureTest checks it): the body carries no authKey.
+        assertEquals(null, setup.request.currentAuthKey, "no reauth authKey in the body")
+        assertFalse(currentAuthKey in io.silencelen.andvari.core.model.wire.WireJson.json.encodeToString(io.silencelen.andvari.core.model.RecoverySelfSetupRequest.serializer(), setup.request), "the password's authKey is not sent")
+        assertEquals(MemberRecovery.checkedSignPubB64(crypto, setup.recoverySecret), setup.request.memberRecovery.recoverySignPub, "the fresh piece registers its kit sign key")
         val piece = setup.request.memberRecovery
         val uvk = MemberRecovery.openUvk(crypto, setup.recoverySecret, piece.recoveryWrappedUvk, r.request.userId)
         assertTrue(uvk.contentEquals(r.account.uvkCopyForPlatformWrap()), "the setup piece wraps the live UVK")

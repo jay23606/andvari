@@ -10,6 +10,7 @@ import { initSodium } from "../crypto/sodium";
 import { vector } from "../crypto/trust/vectors";
 import type { Account } from "../vault/account";
 import { EMPTY_DOCUMENT } from "../vault/accountdoc";
+import { FakeLoginProofs } from "../api/fakeproofs.testkit";
 import { browser, FakeSyncServer, seedOfKeys } from "../vault/fakesyncserver.testkit";
 import { openVaultCache } from "../vault/idbcache";
 import { openFromCopy, signIn } from "../vault/onboardflow";
@@ -77,14 +78,20 @@ class CountingServer {
   kdf: { kdfSalt: string; kdfParams: AccountKeysV2["kdfParams"] } | null = null;
   /** The login's answer when set (a session of the account); otherwise every login is refused. */
   loginAnswer: unknown = null;
+  /** The public sign-in key of the account the prelogin serves; a login is answered only when its proof verifies for it. */
+  authPub: Uint8Array | null = null;
+  readonly proofs = new FakeLoginProofs(ORIGIN);
   install(): void {
     const self = this;
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
       self.requests.push(`${init?.method ?? "GET"} ${url}`);
       const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
       if (url.endsWith("/instance")) return json({ cards: BASE.slice(0, 2), rotations: [] });
-      if (url.endsWith("/auth/prelogin") && self.kdf !== null) return json(self.kdf);
-      if (url.endsWith("/auth/login") && self.loginAnswer !== null) return json(self.loginAnswer);
+      if (url.endsWith("/auth/prelogin") && self.kdf !== null) return json(self.proofs.prelogin(self.kdf));
+      if (url.endsWith("/auth/login") && self.loginAnswer !== null) {
+        const v = self.proofs.checkLogin(init, self.authPub);
+        return v.ok ? json(self.loginAnswer) : json({ error: v.error }, v.status);
+      }
       if (url.endsWith("/auth/login")) return json({ error: "invalid_credentials" }, 401);
       return json({});
     });
@@ -120,7 +127,7 @@ async function registered(ctx: WebContext, email: string) {
   });
   const r = reg.request;
   const keys: AccountKeysV2 = { kdfSalt: r.kdfSalt, kdfParams: r.kdfParams, wrappedUvk: r.wrappedUvk, encryptedIdentitySeed: r.encryptedIdentitySeed, identityPub: r.identityPub, recoveryConfirmed: true, personalWrap: r.personalWrap, genesis: r.genesis };
-  return { keys, userId: reg.userId, personalVaultId: reg.personalVaultId };
+  return { keys, userId: reg.userId, personalVaultId: reg.personalVaultId, authPub: fromB64(r.authPub) };
 }
 
 /**
@@ -132,7 +139,7 @@ async function registered(ctx: WebContext, email: string) {
 async function keptCopy(opts: { localMark: boolean; copyMark: boolean; bound?: boolean; copy?: boolean; email?: string }) {
   const email = opts.email ?? EMAIL;
   const ctx = await firstScreenContext();
-  const { keys, userId, personalVaultId } = await registered(ctx, email);
+  const { keys, userId, personalVaultId, authPub } = await registered(ctx, email);
   localStorage.setItem(`andvari.cacheOptIn.${userId}`, "1");
   if (opts.bound !== false) recordSelfIdentityPub(userId, { identityPub: fromB64(keys.identityPub) } as unknown as Account, email);
   const cache = await openVaultCache(userId);
@@ -145,6 +152,7 @@ async function keptCopy(opts: { localMark: boolean; copyMark: boolean; bound?: b
   cache.close();
   if (opts.localMark) markRestoreStop(userId, markAt(10));
   server.kdf = { kdfSalt: keys.kdfSalt, kdfParams: keys.kdfParams };
+  server.authPub = authPub;
   server.requests.length = 0;
   return { ctx, keys, userId, personalVaultId, email };
 }

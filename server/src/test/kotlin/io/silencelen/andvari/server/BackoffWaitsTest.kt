@@ -47,7 +47,7 @@ class BackoffWaitsTest {
     private fun withCode(key: String, code: String) = """{"code":"$code","currentAuthKey":"$key"}"""
 
     private suspend fun enrol(c: HttpClient, clock: MutableClock, me: Me): String {
-        val setup = c.call(post, SETUP, """{"currentAuthKey":"${me.authKey}"}""", me.token)
+        val setup = c.proved(post, SETUP, """{"currentAuthKey":"${me.authKey}"}""", me.token)
         assertEquals(200, setup.status.value, setup.bodyAsText())
         val secret = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), setup.bodyAsText()).secretBase32
         assertEquals(200, c.call(post, CONFIRM, """{"code":"${code(secret, clock)}"}""", me.token).status.value)
@@ -73,23 +73,23 @@ class BackoffWaitsTest {
         // sent at once is refused, and told the lock that failure armed: 1, 2, 4 ... 512 seconds, then the cap of 900.
         for (n in 1..15) {
             s.limiter.clear()
-            assertEquals("reauth_failed", c.call(put, LINK, link(wrongKey()), me.token).errorCode(), "failure $n")
+            assertEquals("reauth_failed", c.proved(put, LINK, link(wrongKey()), me.token).errorCode(), "failure $n")
             if (n >= 5) {
                 s.limiter.clear()
-                refused(c.call(put, LINK, link(me.authKey), me.token), lock(n) / 1000, "after failure $n")
+                refused(c.proved(put, LINK, link(me.authKey), me.token), lock(n) / 1000, "after failure $n")
                 if (n < 15) clock.advance(lock(n))
             }
         }
         // The wait counts down with the clock, in whole seconds rounded up.
         clock.advance(14 * 60_000L)
         s.limiter.clear()
-        refused(c.call(put, LINK, link(me.authKey), me.token), 60, "14 minutes on")
+        refused(c.proved(put, LINK, link(me.authKey), me.token), 60, "14 minutes on")
         clock.advance(59_500)
         s.limiter.clear()
-        refused(c.call(put, LINK, link(me.authKey), me.token), 1, "half a second before it lapses")
+        refused(c.proved(put, LINK, link(me.authKey), me.token), 1, "half a second before it lapses")
         clock.advance(500)
         s.limiter.clear()
-        assertEquals(200, c.call(put, LINK, link(me.authKey), me.token).status.value)
+        assertEquals(200, c.proved(put, LINK, link(me.authKey), me.token).status.value)
     }
 
     @Test
@@ -105,19 +105,19 @@ class BackoffWaitsTest {
         // code sent at once is refused and told the real lock (1, 2, 4 seconds).
         for (n in 1..7) {
             s.limiter.clear()
-            assertEquals("bad_totp_code", c.call(post, DISABLE, withCode(me.authKey, wrong(secret, clock)), me.token).errorCode(), "failure $n")
+            assertEquals("bad_totp_code", c.proved(post, DISABLE, withCode(me.authKey, wrong(secret, clock)), me.token).errorCode(), "failure $n")
             if (n >= 5) {
                 s.limiter.clear()
-                refused(c.call(post, DISABLE, withCode(me.authKey, code(secret, clock)), me.token), lock(n) / 1000, "after failure $n")
+                refused(c.proved(post, DISABLE, withCode(me.authKey, code(secret, clock)), me.token), lock(n) / 1000, "after failure $n")
                 if (n < 7) clock.advance(lock(n))
             }
         }
         clock.advance(3_250)
         s.limiter.clear()
-        refused(c.call(post, DISABLE, withCode(me.authKey, code(secret, clock)), me.token), 1, "three and a quarter seconds on")
+        refused(c.proved(post, DISABLE, withCode(me.authKey, code(secret, clock)), me.token), 1, "three and a quarter seconds on")
         clock.advance(750)
         s.limiter.clear()
-        val served = c.call(post, DISABLE, withCode(me.authKey, code(secret, clock)), me.token)
+        val served = c.proved(post, DISABLE, withCode(me.authKey, code(secret, clock)), me.token)
         assertEquals(200, served.status.value, served.bodyAsText())
     }
 
@@ -143,24 +143,26 @@ class BackoffWaitsTest {
         val c = client
         Flow.finishSetup(c, s)
         val e = Flow.member(c, s, "e@example.com")
-        val (linkId, proof) = approvedLink(c, clock, e)
-        val pickup = """{"proof":"$proof","authKey":"${e.authKey}","device":{"deviceSecret":"${b32()}"}}"""
+        val (linkId, _) = approvedLink(c, clock, e)
+        // A pickup by someone without the link proof: only the member's own pickup (the link proof of a link a known
+        // device approved) passes the address lock, so the caller who proved nothing is the one told the fixed wait.
+        val pickup = """{"proof":"${b32()}","authKey":"${e.authKey}","device":{"deviceSecret":"${b32()}"}}"""
         // Five wrong sign-ins arm a lock of one second; the answers still say 60.
         repeat(5) {
             s.limiter.clear()
-            assertEquals("invalid_credentials", c.call(post, "/api/v1/auth/login", e.loginBody(authKey = wrongKey())).errorCode())
+            assertEquals("invalid_credentials", c.signIn(e.loginBody(authKey = wrongKey())).errorCode())
         }
         assertEquals(clock.now() + 1_000, s.loginBackoff.lockedUntil(e.email))
         s.limiter.clear()
-        refused(c.call(post, "/api/v1/auth/login", e.loginBody()), 60, "sign-in, the lock 1 s")
+        refused(c.signIn(e.loginBody()), 60, "sign-in, the lock 1 s")
         s.limiter.clear()
-        refused(c.call(post, "/api/v1/device-links/$linkId/pickup", pickup), 60, "pickup, the lock 1 s")
+        refused(c.pickUp(post, "/api/v1/device-links/$linkId/pickup", pickup), 60, "pickup, the lock 1 s")
         // Taken to the cap of fifteen minutes, they still say 60.
         repeat(10) { s.loginBackoff.fail(e.email) }
         assertEquals(clock.now() + 900_000, s.loginBackoff.lockedUntil(e.email))
         s.limiter.clear()
-        refused(c.call(post, "/api/v1/auth/login", e.loginBody()), 60, "sign-in, the lock 15 min")
+        refused(c.signIn(e.loginBody()), 60, "sign-in, the lock 15 min")
         s.limiter.clear()
-        refused(c.call(post, "/api/v1/device-links/$linkId/pickup", pickup), 60, "pickup, the lock 15 min")
+        refused(c.pickUp(post, "/api/v1/device-links/$linkId/pickup", pickup), 60, "pickup, the lock 15 min")
     }
 }

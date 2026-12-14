@@ -19,6 +19,7 @@ import io.silencelen.andvari.core.app.ServerResult
 import io.silencelen.andvari.core.app.SignInAnswer
 import io.silencelen.andvari.core.app.SignUpStartResult
 import io.silencelen.andvari.core.client.MemoryDeviceState
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.session.BearerTransport
 import io.silencelen.andvari.core.crypto.createCryptoProvider
@@ -173,12 +174,18 @@ class EngineKitRecoveryTest {
     private class HeldVerify(val inner: FakeInstance) : io.silencelen.andvari.core.client.net.WireClient by inner {
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
         val reached = kotlinx.coroutines.CompletableDeferred<Unit>()
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
             if (route == WireRoute.RECOVERY_SELF_VERIFY) {
                 reached.complete(Unit)
                 gate.await()
             }
-            return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+            return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
     }
 
@@ -186,12 +193,18 @@ class EngineKitRecoveryTest {
     private class HeldRoute(val inner: FakeInstance, val route: WireRoute) : io.silencelen.andvari.core.client.net.WireClient by inner {
         val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
         val reached = kotlinx.coroutines.CompletableDeferred<Unit>()
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): io.silencelen.andvari.core.client.net.WireResult<T> {
             if (route == this.route) {
                 reached.complete(Unit)
                 gate.await()
             }
-            return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+            return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
     }
 
@@ -307,7 +320,8 @@ class EngineKitRecoveryTest {
         val other = crypto.randomBytes(32)
         val piece = io.silencelen.andvari.core.crypto.MemberRecovery.generate(crypto, userId, other)
         val kit = try {
-            e.server.account("alice@example.com").memberRecovery = io.silencelen.andvari.core.model.wire.MemberRecoveryBlock(piece.recoveryWrappedUvk, piece.recoveryAuthKey)
+            e.server.account("alice@example.com").memberRecovery = io.silencelen.andvari.core.model.wire.MemberRecoveryBlock(piece.recoveryWrappedUvk, io.silencelen.andvari.core.crypto.Bytes.toB64(io.silencelen.andvari.core.crypto.MemberRecovery.authKey(crypto, piece.recoverySecret)),
+                io.silencelen.andvari.core.crypto.MemberRecovery.signPubB64(crypto, piece.recoverySecret))
             io.silencelen.andvari.core.trust.RecoveryKit.displayForm(piece.recoverySecret)
         } finally {
             piece.recoverySecret.fill(0)

@@ -1,9 +1,10 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AccountKeys, RecoveryVerifyResponse } from "../api/types";
-import { adIdkey, adRecovery, adUvk } from "../crypto/ad";
+import { adRecovery, adUvk } from "../crypto/ad";
 import type { KdfParams } from "../crypto/keys";
 import { initSodium } from "../crypto/sodium";
-import { Account } from "./account";
+import { type SignedEnrolled, signedEnroll } from "../testing/signedaccount.testkit";
+import { Account, OldSignInRoadClosedError } from "./account";
 
 /**
  * Audit H80 (spec 01 §2 "Zeroization", the web twin of core AccountZeroizationTest): MK, authKey,
@@ -31,12 +32,14 @@ const rec = vi.hoisted(() => ({
   signSeeds: [] as { live: Uint8Array; at: Uint8Array }[], // the same seed, as the joint signing key's input
   aeadKeys: [] as { ad: Uint8Array; seen: { live: Uint8Array; at: Uint8Array } }[], // (ad, key) per seal/open
   opened: [] as { ad: Uint8Array; seen: { live: Uint8Array; at: Uint8Array } }[], // (ad, plaintext) per open
+  draws: [] as number[], // the length of every random draw (a kit secret is one)
   reset() {
     this.argon.length = 0;
     this.seeds.length = 0;
     this.signSeeds.length = 0;
     this.aeadKeys.length = 0;
     this.opened.length = 0;
+    this.draws.length = 0;
   },
 }));
 
@@ -45,6 +48,10 @@ vi.mock("../crypto/provider", async (importOriginal) => {
   const seen = (a: Uint8Array) => ({ live: a, at: a.slice() });
   return {
     ...real,
+    randomBytes: (n: number) => {
+      rec.draws.push(n);
+      return real.randomBytes(n);
+    },
     argon2id: (...args: Parameters<typeof real.argon2id>) => {
       const out = real.argon2id(...args);
       rec.argon.push(seen(out));
@@ -102,9 +109,10 @@ function assertKept(s: Seen, what: string) {
 const KDF: KdfParams = { v: 1, alg: "argon2id13", ops: 1, memBytes: 8192 }; // test-speed argon2id
 const PASSWORD = "correct horse battery staple";
 
-type Enrolled = Awaited<ReturnType<typeof Account.enroll>>;
-const enroll = (kdfParams: KdfParams = KDF) => Account.enroll({ inviteToken: "inv", email: "a@x.com", displayName: "a", password: PASSWORD, kdfParams });
-// A9 (M-1): Account.deriveAuthKey applies the KDF floor/ceiling fence, so that one test enrols at the real floor.
+// The accounts are made on the live road (the signed test account): the old enrolment is closed.
+type Enrolled = SignedEnrolled;
+const enroll = (kdfParams: KdfParams = KDF) => signedEnroll({ email: "a@x.example", displayName: "a", password: PASSWORD, kdfParams });
+// The real floor: the closed deriveAuthKey refuses there as below it.
 const FLOOR: KdfParams = { v: 1, alg: "argon2id13", ops: 3, memBytes: 67_108_864 };
 const keysOf = (r: Enrolled): AccountKeys => ({
   kdfSalt: r.request.kdfSalt,
@@ -121,16 +129,12 @@ describe("Account zeroization (audit H80, spec 01 §2)", () => {
   });
   beforeEach(() => rec.reset());
 
-  it("enroll wipes the MK, wrapKey and identity seed and keeps the UVK", async () => {
-    const r = await enroll();
-    const userId = r.request.userId;
-    expect(rec.argon.length, "enroll derives exactly one MK").toBe(1);
-    assertWiped(single(rec.argon, "MK"), "MK");
-    assertWiped(keyFor(adUvk(userId)), "wrapKey (the UVK-envelope key)");
-    assertWiped(single(rec.seeds, "identity seed"), "identity seed");
-    assertSignSeedWiped("identity seed (signing-key derivation)");
-    // The UVK is the key that sealed the identity seed — the Account owns it; NOT wiped.
-    assertKept(keyFor(adIdkey(userId)), "UVK");
+  it("enroll refuses before anything is derived: no MK, no identity seed, nothing sealed (old road fails closed)", async () => {
+    const err = await Account.enroll({ inviteToken: "inv", email: "a@x.example", displayName: "a", password: PASSWORD, kdfParams: KDF }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(OldSignInRoadClosedError);
+    expect(rec.argon, "enroll derives no MK").toHaveLength(0);
+    expect(rec.seeds, "enroll makes no identity seed").toHaveLength(0);
+    expect(rec.aeadKeys, "enroll seals nothing").toHaveLength(0);
   });
 
   it("unlock wipes the MK, wrapKey and identity seed and keeps the UVK", async () => {
@@ -154,26 +158,54 @@ describe("Account zeroization (audit H80, spec 01 §2)", () => {
     assertWiped(keyFor(adUvk(r.request.userId)), "wrapKey (failed unlock)");
   });
 
-  it("deriveAuthKey wipes the MK and still returns the intact credential", async () => {
-    const r = await enroll(FLOOR);
-    rec.reset();
-    const b64 = await Account.deriveAuthKey(PASSWORD, r.request.kdfSalt, r.request.kdfParams);
-    expect(b64).toBe(r.request.authKey); // the encoded credential is intact…
-    assertWiped(single(rec.argon, "MK"), "MK"); // …and the MK that produced it is gone.
-  });
-
-  it("buildPasswordChange wipes the new MK and wrapKey and keeps the session's UVK", async () => {
+  it("deriveAuthKey refuses before the KDF runs, at the floor as below it: no MK is derived (old road fails closed)", async () => {
     const r = await enroll();
     rec.reset();
-    const change = await r.account.buildPasswordChange("a brand new master password", KDF);
-    expect(change.newWrappedUvk.length).toBeGreaterThan(0);
-    assertWiped(single(rec.argon, "new MK"), "new MK");
-    assertWiped(keyFor(adUvk(r.request.userId)), "new wrapKey");
-    // The change re-wraps the SAME UVK the session goes on using — it must still unlock items.
-    await expect(Account.unlock(r.request.userId, "a brand new master password", { ...keysOf(r), kdfSalt: change.newKdfSalt, kdfParams: change.newKdfParams, wrappedUvk: change.newWrappedUvk })).resolves.toBeInstanceOf(Account);
+    for (const params of [FLOOR, KDF]) {
+      await expect(Account.deriveAuthKey(PASSWORD, r.request.kdfSalt, params)).rejects.toBeInstanceOf(OldSignInRoadClosedError);
+    }
+    expect(rec.argon, "no MK derived").toHaveLength(0);
   });
 
-  it("recover wipes the new MK, new wrapKey, identity seed AND the recovered UVK", async () => {
+  it("the closed reauthAuthKey refuses before the KDF runs, for the right password as for a wrong one: no MK, no sign key", async () => {
+    const r = await enroll();
+    rec.reset();
+    for (const pw of [PASSWORD, "not the password"]) {
+      await expect(r.account.reauthAuthKey(pw)).rejects.toBeInstanceOf(OldSignInRoadClosedError);
+    }
+    expect(rec.argon, "no MK derived").toHaveLength(0);
+    expect(rec.signSeeds, "no sign key derived").toHaveLength(0);
+  });
+
+  it("buildPasswordChange refuses before anything is derived and keeps the session's UVK (old road fails closed)", async () => {
+    const r = await enroll();
+    rec.reset();
+    await expect(r.account.buildPasswordChange("a brand new master password", KDF)).rejects.toBeInstanceOf(OldSignInRoadClosedError);
+    expect(rec.argon, "no new MK derived").toHaveLength(0);
+    expect(rec.aeadKeys, "nothing sealed").toHaveLength(0);
+    // The session goes on with the SAME keys: its account still unlocks under the old password, and still seals items.
+    await expect(Account.unlock(r.request.userId, PASSWORD, keysOf(r))).resolves.toBeInstanceOf(Account);
+    expect(r.account.encryptItem(r.account.personalVaultId, r.account.newItemId(), { type: "login", name: "kept" } as never).blob.length).toBeGreaterThan(0);
+  });
+
+  it("setupMemberRecovery refuses before a kit secret is made: nothing drawn, derived or sealed, and the session keeps its keys (old road fails closed)", async () => {
+    const r = await enroll();
+    const userId = r.request.userId;
+    rec.reset();
+    for (const key of ["", "an old sign-in key"]) {
+      await expect(r.account.setupMemberRecovery(key)).rejects.toBeInstanceOf(OldSignInRoadClosedError);
+    }
+    expect(rec.draws, "no kit secret is drawn").toHaveLength(0);
+    expect(rec.argon, "no MK derived").toHaveLength(0);
+    expect(rec.signSeeds, "no sign key derived").toHaveLength(0);
+    expect(rec.aeadKeys.filter((k) => same(k.ad, adRecovery(userId))), "no UVK sealed for a kit").toHaveLength(0);
+    expect(rec.aeadKeys, "nothing sealed or opened").toHaveLength(0);
+    // The session goes on with the SAME keys: its account still unlocks under its password, and still seals items.
+    await expect(Account.unlock(userId, PASSWORD, keysOf(r))).resolves.toBeInstanceOf(Account);
+    expect(r.account.encryptItem(r.account.personalVaultId, r.account.newItemId(), { type: "login", name: "kept" } as never).blob.length).toBeGreaterThan(0);
+  });
+
+  it("recover refuses before anything is opened or derived, and zeroes the kit secret it was handed (old road fails closed)", async () => {
     const r = await enroll();
     const userId = r.request.userId;
     const verify: RecoveryVerifyResponse = {
@@ -184,14 +216,14 @@ describe("Account zeroization (audit H80, spec 01 §2)", () => {
       identityPub: r.request.identityPub,
     };
     rec.reset();
-    const commit = await Account.recover({ recoverySecret: r.recoverySecret, verify, newPassword: "a brand new master password", newKdfParams: KDF });
-    expect(commit.newWrappedUvk.length).toBeGreaterThan(0); // the body is built before anything is wiped
-    expect(rec.argon.length, "recover derives exactly one (new) MK").toBe(1);
-    assertWiped(single(rec.argon, "new MK"), "new MK");
-    assertWiped(keyFor(adUvk(userId)), "new wrapKey");
-    assertWiped(single(rec.seeds, "identity seed"), "identity seed (hard-fail probe)");
-    assertSignSeedWiped("identity seed (hard-fail probe, signing-key derivation)");
-    // recover() returns a commit body, not a session: the recovered UVK is dead too.
-    assertWiped(openedFor(adRecovery(userId)), "recovered UVK");
+    expect(r.recoverySecret.every((b) => b === 0)).toBe(false);
+    const err = await Account.recover({ recoverySecret: r.recoverySecret, verify, newPassword: "a brand new master password", newKdfParams: KDF }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(OldSignInRoadClosedError);
+    expect(rec.argon, "recover derives no MK").toHaveLength(0);
+    expect(rec.seeds, "recover opens no identity seed").toHaveLength(0);
+    expect(rec.opened.filter((o) => same(o.ad, adRecovery(userId))), "recover opens no recovered UVK").toHaveLength(0);
+    expect(rec.aeadKeys, "recover seals and opens nothing").toHaveLength(0);
+    // The kit secret it was handed is dead.
+    expect(r.recoverySecret.every((b) => b === 0)).toBe(true);
   });
 });

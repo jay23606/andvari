@@ -1,9 +1,11 @@
 package io.silencelen.andvari.core.client
 
 import io.silencelen.andvari.core.crypto.Ad
+import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.KeyPairBytes
+import io.silencelen.andvari.core.crypto.Keys
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.AccountKeys
 import io.silencelen.andvari.core.model.RecoveryVerifyResponse
@@ -69,12 +71,18 @@ class AccountZeroizationTest {
         assertTrue(s.live.all { it == 0.toByte() }, "$what was not zeroed after use")
     }
 
-    /** The signing key is derived from the very seed array the identity keypair came from, and both are wiped. */
-    private fun assertSignSeedWiped(rec: Recording, what: String) {
-        val sign = rec.signSeeds.single()
+    /**
+     * The signing key is derived from the very seed array the identity keypair came from, and both are wiped. [signKeys]
+     * is how many Ed25519 keys the operation derives in all (an enrolment also derives the password's sign key and the
+     * kit's); every one of their seeds is wiped too.
+     */
+    private fun assertSignSeedWiped(rec: Recording, what: String, signKeys: Int = 1) {
+        assertEquals(signKeys, rec.signSeeds.size, "$what: the sign keys derived")
+        val sign = rec.signSeeds.single { it.live === rec.seeds.single().live }
         assertTrue(sign.live === rec.seeds.single().live, "$what: the signing key must come from the same seed")
         assertTrue(sign.at.contentEquals(rec.seeds.single().at), "$what: same seed bytes")
         assertWiped(sign, what)
+        for (other in rec.signSeeds) assertWiped(other, "$what: every sign key's seed")
     }
 
     private fun assertKept(s: Seen, what: String) {
@@ -101,7 +109,8 @@ class AccountZeroizationTest {
         assertWiped(rec.argon.single(), "MK")
         assertWiped(rec.keyFor(Ad.uvk(userId)), "wrapKey (the UVK-envelope key)")
         assertWiped(rec.seeds.single(), "identity seed")
-        assertSignSeedWiped(rec, "identity seed (signing-key derivation)")
+        // The identity's sign key, the password's sign key and the kit's sign key.
+        assertSignSeedWiped(rec, "identity seed (signing-key derivation)", signKeys = 3)
         // The UVK is the key that sealed the identity seed — the Account owns it; NOT wiped.
         assertKept(rec.keyFor(Ad.idkey(userId)), "UVK")
     }
@@ -138,7 +147,7 @@ class AccountZeroizationTest {
         val r = Account.enroll("inv", "a@x.com", "a", password, floor, null, null, "dev", real)
         val rec = Recording(real)
         val b64 = Account.deriveAuthKey(password, r.request.kdfSalt, r.request.kdfParams, rec)
-        assertEquals(r.request.authKey, b64) // the encoded credential is intact…
+        assertEquals(Bytes.toB64(Keys.authKey(real, Keys.masterKey(real, password, Bytes.fromB64(r.request.kdfSalt), r.request.kdfParams))), b64) // the encoded credential is intact…
         assertWiped(rec.argon.single(), "MK") // …and the MK that produced it is gone.
     }
 
@@ -161,7 +170,7 @@ class AccountZeroizationTest {
         assertWiped(rec.argon.single(), "new MK")
         assertWiped(rec.keyFor(Ad.uvk(userId)), "new wrapKey")
         assertWiped(rec.seeds.single(), "identity seed (hard-fail probe)")
-        assertSignSeedWiped(rec, "identity seed (hard-fail probe, signing-key derivation)")
+        assertSignSeedWiped(rec, "identity seed (hard-fail probe, signing-key derivation)", signKeys = 2)
         // recover() returns a commit body, not a session: the recovered UVK is dead too.
         assertWiped(rec.openedFor(Ad.recovery(userId)), "recovered UVK")
     }

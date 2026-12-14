@@ -14,8 +14,6 @@ import io.silencelen.andvari.core.model.wire.SignupMode
 import io.silencelen.andvari.core.model.wire.WireError
 import io.silencelen.andvari.core.model.wire.WireErrors
 import io.silencelen.andvari.core.model.wire.WireRoute
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import java.sql.Connection
 
 /** Caps of spec 03 §14.3 and §0.1, in characters of the encoded string. */
@@ -29,13 +27,19 @@ object Caps {
     const val ESCROW_SEALED_MAX_BYTES = 1 + 48 + 1125
 }
 
-/** The member-recovery block (spec 03 §12): present and well-formed, or `400 recovery_required`. */
-fun requireMemberRecovery(mr: MemberRecoveryBlock?): MemberRecoveryBlock {
-    if (mr == null) badRequest(WireErrors.RECOVERY_REQUIRED)
-    val okWrap = Grammar.b64Bytes(mr.recoveryWrappedUvk, 1, Caps.KEY_ENVELOPE) != null && mr.recoveryWrappedUvk.length <= Caps.KEY_ENVELOPE
-    val okKey = mr.recoveryAuthKey.length <= Caps.AUTH_KEY && Grammar.b64Bytes(mr.recoveryAuthKey, 16, 192) != null
-    if (!okWrap || !okKey) badRequest(WireErrors.RECOVERY_REQUIRED)
-    return mr
+/** The member-recovery block's wrap (spec 03 §12): present and well-formed; the caller answers `400 recovery_required` otherwise. */
+fun kitWrapOk(mr: MemberRecoveryBlock?): Boolean =
+    mr != null && Grammar.b64Bytes(mr.recoveryWrappedUvk, 1, Caps.KEY_ENVELOPE) != null && mr.recoveryWrappedUvk.length <= Caps.KEY_ENVELOPE
+
+/**
+ * The member-recovery block of a registration (spec 03 row 8): present with a well-formed wrap, or `400 recovery_required`;
+ * then its kit key `recoverySignPub` passes the shared key check, or `400 bad_recovery_pub` (a block that names only the
+ * old `recoveryAuthKey` included). Returns the block and the kit row's stored signing form.
+ */
+fun requireSigningKit(mr: MemberRecoveryBlock?): Pair<MemberRecoveryBlock, String> {
+    if (mr == null || !kitWrapOk(mr)) badRequest(WireErrors.RECOVERY_REQUIRED)
+    val kit = StoredKeys.signingForm(mr.recoverySignPub ?: "") ?: badRequest(WireErrors.BAD_RECOVERY_PUB)
+    return mr to kit
 }
 
 /** The escrow blob's shape and fingerprint (spec 03 §3.1): `400 bad_escrow` on anything malformed. */
@@ -131,7 +135,10 @@ fun Route.registerRoutes(s: Services) {
      * `connections` row), and creates the first device and its session. Audited `register` with the kind.
      */
     api(WireRoute.REGISTER, s, Bucket.ipPerHour("register", 10)) {
-        val req = body<RegisterRequest>()
+        val raw = rawBody()
+        // An old sign-in key named anywhere in the body is refused before anything else is read (spec 03 row 8).
+        refuseOldSignInKeys(jsonOf(raw))
+        val req = decodeOf<RegisterRequest>(raw)
         // ---- step 1, in body order ----
         when (val a = req.auth) {
             is RegisterAuth.Ticket -> Grammar.requireB64_32(a.signupTicket, "auth")
@@ -148,7 +155,8 @@ fun Route.registerRoutes(s: Services) {
         val userId = Grammar.requireUuid(req.userId, "userId")
         s.policy.requireKdfSalt(req.kdfSalt)
         s.policy.requireWrapKdf(req.kdfParams)
-        Grammar.requireB64(req.authKey, "authKey", Caps.AUTH_KEY)
+        // The sign-in key in the signing form only (spec 03 §2.2): a body with only the old authKey is refused.
+        val verifier = StoredKeys.signingForm(req.authPub ?: "") ?: badRequest(WireErrors.BAD_AUTH_PUB)
         Grammar.requireB64(req.wrappedUvk, "wrappedUvk", Caps.KEY_ENVELOPE)
         val identityPub = Grammar.b64Bytes(Grammar.requireB64_32(req.identityPub, "identityPub"), 32, 32)!!
         Grammar.requireB64(req.encryptedIdentitySeed, "encryptedIdentitySeed", Caps.KEY_ENVELOPE)
@@ -162,7 +170,7 @@ fun Route.registerRoutes(s: Services) {
         if (!io.silencelen.andvari.core.model.wire.WireGrammar.isUuid(pw.vaultId) || pw.wrappedVk.length > Caps.KEY_ENVELOPE ||
             Grammar.b64Bytes(pw.wrappedVk, 1, Caps.KEY_ENVELOPE) == null
         ) badRequest(WireErrors.badField("personalWrap"))
-        val mr = requireMemberRecovery(req.memberRecovery)
+        val (mr, recoveryVerifier) = requireSigningKit(req.memberRecovery)
         if (req.recovery.posture != RecoveryPosture.PRIVATE && req.recovery.posture != RecoveryPosture.OPERATOR) badRequest(WireErrors.badField("recovery"))
         Grammar.requirePlatform(req.device.platform)
         Grammar.requireText(req.device.name, "device")
@@ -232,14 +240,10 @@ fun Route.registerRoutes(s: Services) {
             if (c.queryOne("SELECT 1 FROM vaults WHERE vaultId=?", pv.vaultId) { 1 } != null) conflict(WireErrors.VAULT_ID_TAKEN)
         }
 
-        // A read-only pre-check of the mode, the ticket and the link before any Argon2 work, so a
-        // refused call costs no hash; and since 2026-11-17 steps 4 to 6 as well, so that a try with an address that
-        // is taken (which the holder of a link not bound to an address may make) costs no hash either. The answer is
-        // the same, in the same order: the transaction checks them all again. The hashes run off the request thread.
+        // A read-only pre-check of the mode, the ticket and the link, and of steps 4 to 6, before the transaction. The
+        // answer is the same, in the same order: the transaction checks them all again. Register hashes nothing: both
+        // keys are stored in the signing form.
         s.db.read { c -> checkAuth(c); beforeTheWrites(c) }
-        val (verifier, recoveryVerifier) = withContext(Dispatchers.IO) {
-            ServerCrypto.hashVerifier(req.authKey) to ServerCrypto.hashVerifier(mr.recoveryAuthKey)
-        }
 
         val resp: SessionResponse = s.db.tx { c ->
             val linkRow = checkAuth(c)

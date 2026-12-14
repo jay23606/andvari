@@ -23,6 +23,7 @@ import { clearRestoreStop, resetRestoreStopHoldsForTest } from "./restorestop";
 import { OfflineNotSavedError } from "./store";
 import { SAVE_OFFLINE_NO_COPY } from "../ui/copy";
 import { OWNER_OUT_OF_SPACE, OWNER_OUT_OF_SPACE_YOURS, SAVE_OFFLINE_NOT_PERSISTENT } from "../ui/copy";
+import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * S4 suite (design 2026-07-13-web-offline-cache §D.3): durable offline WRITES — the queue,
@@ -210,7 +211,7 @@ interface Enrolled {
 async function enroll(email: string): Promise<Enrolled> {
   const recovery = boxKeypairFromSeed(randomBytes(32));
   const password = `pw ${email}`;
-  const { request, account } = await Account.enroll({
+  const { request, account } = await signedEnroll({
     inviteToken: "test-invite",
     email,
     displayName: email,
@@ -228,7 +229,7 @@ async function enroll(email: string): Promise<Enrolled> {
       wrappedUvk: request.wrappedUvk,
       encryptedIdentitySeed: request.encryptedIdentitySeed,
       identityPub: request.identityPub,
-      escrowFingerprint: request.escrow!.fingerprint,
+      escrowFingerprint: escrowOf(request).fingerprint,
       personalWrap: request.personalWrap, // design §5.3: the personal vault is the one whose served wrap opens at unlock
     },
     personalVault: { vaultId: request.personalVault.vaultId, type: "personal", rev: 1, metaBlob: request.personalVault.metaBlob, createdAt: 0 },

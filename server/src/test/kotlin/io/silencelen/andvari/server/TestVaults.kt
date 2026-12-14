@@ -83,7 +83,7 @@ suspend fun HttpClient.upload(token: String, aid: String, vaultId: String, itemI
 
 /** A fresh password login of [me] on a new device: the session. */
 suspend fun HttpClient.login(me: Me, authKey: String = me.authKey): SessionResponse {
-    val r = call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody(secret = b32(), authKey = authKey))
+    val r = signIn(me.loginBody(secret = b32(), authKey = authKey), me.server)
     assertEquals(200, r.status.value, r.bodyAsText())
     return WireJson.json.decodeFromString(SessionResponse.serializer(), r.bodyAsText())
 }
@@ -91,11 +91,14 @@ suspend fun HttpClient.login(me: Me, authKey: String = me.authKey): SessionRespo
 /** One row of a table-driven refusal check. */
 class Expect(val name: String, val method: HttpMethod, val path: String, val token: String?, val status: Int, val code: String?, val body: String? = null)
 
-/** Run every row and fail once, listing every row whose answer differed. */
+/**
+ * Run every row and fail once, listing every row whose answer differed. A row whose body names `currentAuthKey` is
+ * sent with a proof made with that key ([proved]), as a client with the key sends it.
+ */
 suspend fun HttpClient.expectAll(rows: List<Expect>) {
     val wrong = ArrayList<String>()
     for (e in rows) {
-        val r = call(e.method, e.path, e.body ?: if (e.method == HttpMethod.Get || e.method == HttpMethod.Delete) null else "{}", e.token)
+        val r = proved(e.method, e.path, e.body ?: if (e.method == HttpMethod.Get || e.method == HttpMethod.Delete) null else "{}", e.token)
         val code = r.errorCode()
         if (r.status.value != e.status || (e.code != null && code != e.code)) {
             wrong += "${e.name}: ${e.method.value} ${e.path} answered ${r.status.value} ${code ?: r.bodyAsText().take(120)}, expected ${e.status} ${e.code ?: ""}"

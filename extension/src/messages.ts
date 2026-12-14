@@ -257,7 +257,7 @@ export interface PendingSave {
 export type UnlockCode =
   | "bad_credentials"
   | "totp_required" // 0.16.3: no longer a dead-end — flips the popup to the code field
-  | "totp_bad_code" // wrong/replayed code on the retry (authKey already proven at challenge time)
+  | "totp_bad_code" // wrong/replayed code on the retry (the sign-in proof already passed at challenge time)
   | "totp_rate_limited" // 429 on the retry — too many attempts
   | "rate_limited" // 429 on the password's sign-in: the sign-in's back-off (said as "at least a minute")
   | "totp_expired" // the 5-min challenge fused / the SW was evicted → sign in again

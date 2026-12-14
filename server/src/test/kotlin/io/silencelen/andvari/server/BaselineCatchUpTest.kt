@@ -276,7 +276,7 @@ class BaselineCatchUpTest {
             val commit = TestKit.crypto.randomBytes(32)
             val sealed = Bytes.toB64(TestKit.crypto.randomBytes(io.silencelen.andvari.core.trust.AnswerToken.sealedBytes(w.me.email)))
             val hash = io.silencelen.andvari.core.trust.AssistedRecovery.commitHash(TestKit.crypto, commit)
-            val up = client.call(
+            val up = client.proved(
                 HttpMethod.Post, "/api/v1/admin/recovery-requests/${w.requestId}/fulfil",
                 """{"sealed":"$sealed","requestKey":"$rPub","commitHash":"$hash","currentAuthKey":"${w.op.authKey}"}""", opToken,
             )
@@ -291,10 +291,10 @@ class BaselineCatchUpTest {
             val list = client.call(HttpMethod.Get, "/api/v1/account/recovery-requests", token = meToken)
             assertEquals(200, list.status.value, list.bodyAsText())
             assertTrue(""""requestId":"${w.requestId}"""" in list.bodyAsText() && """"state":"ready"""" in list.bodyAsText(), list.bodyAsText())
-            val tail = """$kdf,"newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"ios","name":"x","deviceSecret":"${b32()}"}"""
+            val tail = ProofKit.withPubs("""$kdf,"newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"ios","name":"x","deviceSecret":"${b32()}"}""")
             val ac = client.call(
                 HttpMethod.Post, "/api/v1/recovery/requests/${w.requestId}/commit",
-                """{"pollSecret":"${w.poll}","commit":"${Bytes.toB64(commit)}","newAuthKey":"${b32()}",$tail}""",
+                ProofKit.withPubs("""{"pollSecret":"${w.poll}","commit":"${Bytes.toB64(commit)}","newAuthKey":"${b32()}",$tail}"""),
             )
             assertEquals(200, ac.status.value, ac.bodyAsText())
             s.db.close()
@@ -419,8 +419,8 @@ class BaselineCatchUpTest {
         val me = w.me
         // A password change: it cancels the pending request, which writes recovery_requests.commitHash (and, for one
         // whose code was not entered, recovery_requests.cancelledAt, its state left unverified).
-        val pw = """{"currentAuthKey":"${me.authKey}","newAuthKey":"${b32()}",$kdf}"""
-        val r1 = client.call(HttpMethod.Put, "/api/v1/account/password", pw, session(s, me.userId, me.deviceId))
+        val pw = ProofKit.withPubs("""{"currentAuthKey":"${me.authKey}","newAuthKey":"${b32()}",$kdf}""")
+        val r1 = client.proved(HttpMethod.Put, "/api/v1/account/password", pw, session(s, me.userId, me.deviceId))
         assertEquals(200, r1.status.value, r1.bodyAsText())
         val (st, cancelled) = s.db.read { c -> c.queryOne("SELECT state, cancelledAt FROM recovery_requests WHERE requestId=?", w.requestId) { it.getString(1) to it.longOrNull("cancelledAt") }!! }
         assertTrue(st == "unverified" && cancelled != null, "$st $cancelled")
@@ -441,22 +441,22 @@ class BaselineCatchUpTest {
         val commit = TestKit.crypto.randomBytes(32)
         val sealed = Bytes.toB64(TestKit.crypto.randomBytes(io.silencelen.andvari.core.trust.AnswerToken.sealedBytes(me.email)))
         val commitHash = io.silencelen.andvari.core.trust.AssistedRecovery.commitHash(TestKit.crypto, commit)
-        val up = client.call(
+        val up = client.proved(
             HttpMethod.Post, "/api/v1/admin/recovery-requests/$reqId/fulfil",
             """{"sealed":"$sealed","requestKey":"$rPub","commitHash":"$commitHash","currentAuthKey":"${w.op.authKey}"}""",
             session(s, w.op.userId, w.op.deviceId),
         )
         assertEquals(200, up.status.value, up.bodyAsText())
         val recoveryKey = b32()
-        val tail = """$kdf,"newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"$recoveryKey"},"device":{"platform":"ios","name":"x","deviceSecret":"${b32()}"}"""
-        val ac = client.call(HttpMethod.Post, "/api/v1/recovery/requests/$reqId/commit", """{"pollSecret":"${Bytes.toB64(poll)}","commit":"${Bytes.toB64(commit)}","newAuthKey":"${b32()}",$tail}""")
+        val tail = ProofKit.withPubs("""$kdf,"newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"$recoveryKey"},"device":{"platform":"ios","name":"x","deviceSecret":"${b32()}"}""")
+        val ac = client.call(HttpMethod.Post, "/api/v1/recovery/requests/$reqId/commit", ProofKit.withPubs("""{"pollSecret":"${Bytes.toB64(poll)}","commit":"${Bytes.toB64(commit)}","newAuthKey":"${b32()}",$tail}"""))
         assertEquals(200, ac.status.value, ac.bodyAsText())
         // A kit-recovery commit with the recovery key the assisted commit set.
         val v = WireJson.json.decodeFromString(
             RecoveryVerifyResponse.serializer(),
-            client.call(HttpMethod.Post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"$recoveryKey"}""").bodyAsText(),
+            client.kitProved(HttpMethod.Post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"$recoveryKey"}""").bodyAsText(),
         )
-        val kc = client.call(HttpMethod.Post, "/api/v1/recovery/self/commit", """{"recoveryTicket":"${v.recoveryTicket}","newAuthKey":"${b32()}",$tail}""")
+        val kc = client.kitProved(HttpMethod.Post, "/api/v1/recovery/self/commit", ProofKit.withPubs("""{"recoveryTicket":"${v.recoveryTicket}","newAuthKey":"${b32()}",$tail}"""))
         assertEquals(200, kc.status.value, kc.bodyAsText())
     }
 }

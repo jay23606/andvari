@@ -981,7 +981,6 @@ class Host(
     fun reauth(h: HeldSession): Reauth = Reauth(object : ReauthSession {
         override val origin: String get() = h.origin
         override val emailNorm: String get() = h.emailNorm
-        override suspend fun deriveCurrentAuthKey(password: CharArray): String? = (localProof(h, password) as? ReauthKey.Key)?.currentAuthKey
         override suspend fun proveCurrentAuthKey(password: CharArray): ReauthKey = localProof(h, password)
     }, trust::gatePins)
 
@@ -1501,6 +1500,25 @@ const val PASSWORD_CHANGED = "Your master password for {0} on {1} is changed. Us
  * among them, in the approved words: `{0}` the server's address, `{1}` the kind asked for, `{2}` the kinds, or "none".
  */
 const val AUDIT_KIND_NOT_KEPT = "The server at {0} keeps no audit records of the kind {1}, so nothing was asked for. The kinds it keeps: {2}"
+
+/** `vault list`: the word on the line of the person's own vault (the personal vault, a shared vault this account owns). */
+const val VAULT_LIST_YOURS = "yours"
+
+/**
+ * `vault list`: who owns a shared vault another person owns, in place on the vault's line. `{0}` the owner: this account's
+ * label for them in curly quotes ([vaultListOwner]), or the plain words for someone not connected.
+ */
+const val VAULT_LIST_OWNED_BY = "owned by {0}"
+
+/**
+ * The owner part of a `vault list` line. A contact's label is free text another person chose, inside a comma list, so it
+ * goes in curly quotes (written as numbers so the source shows them); the fixed words go in as they are.
+ */
+fun vaultListOwner(owner: io.silencelen.andvari.core.app.VaultChoiceOwner): String = when {
+    owner.yours -> VAULT_LIST_YOURS
+    owner.contact -> fill(VAULT_LIST_OWNED_BY, Char(0x201C) + owner.text + Char(0x201D))
+    else -> fill(VAULT_LIST_OWNED_BY, owner.text)
+}
 
 /** [template] with each `{n}` replaced by [args]`[n]`: how a sentence with slots is filled. */
 fun fill(template: String, vararg args: Any): String =
@@ -2157,6 +2175,11 @@ private class TooLargeWatch(
     override suspend fun <T> call(
         route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T,
     ): WireResult<T> = watch(route, inner.call(route, pathParams, query, bodyJson, authenticated, fenced(decode)))
+
+    override suspend fun <T> callProved(
+        route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean,
+        decode: (String) -> T,
+    ): WireResult<T> = watch(route, inner.callProved(route, pathParams, query, bodyJson, proof, authenticated, fenced(decode)))
 
     override suspend fun <T> callBytes(
         route: WireRoute, pathParams: Map<String, String>, query: String?, body: ByteArray, authenticated: Boolean, decode: (String) -> T,

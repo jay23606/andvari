@@ -5,6 +5,7 @@ import { sha3_256 } from "@noble/hashes/sha3.js";
 import { xchacha20poly1305 } from "@noble/ciphers/chacha.js";
 import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
 import nacl from "tweetnacl";
+import { isOrigin } from "./statement.ts";
 
 /**
  * andvari crypto for the extension — pure-JS @noble, no WASM, no eval → runs under the MV3
@@ -30,7 +31,8 @@ export const DEFAULT_KDF_PARAMS: KdfParams = { v: 1, alg: "argon2id13", ops: 3, 
 
 // H1 client-side sanity fence (spec 05 T1 / spec 01 §9). Mirrors core KdfUpgrade.MIN_/MAX_* and web
 // keys.ts verbatim (drift-pinned by crypto.test). A hostile/misconfigured server must not WEAKEN the
-// master-password KDF below 64 MiB (its authKey would become offline-crackable once captured) nor
+// master-password KDF below 64 MiB (the sign-in key's public half the server keeps, and the wrapped
+// UVK, would let password guesses be tested offline cheaply once captured) nor
 // inflate it past 1 GiB — a 4 GiB memBytes would OOM the MV3 service worker.
 export const KDF_MIN_MEM_BYTES = 67_108_864; // 64 MiB
 export const KDF_MIN_OPS = 3;
@@ -150,6 +152,81 @@ const INFO_WRAP = utf8("andvari/v1/wrap");
 const EMPTY = new Uint8Array(0);
 export const authKey = (mk: Uint8Array): Uint8Array => hkdfSha256(mk, EMPTY, INFO_AUTH, KEY_BYTES);
 export const wrapKey = (mk: Uint8Array): Uint8Array => hkdfSha256(mk, EMPTY, INFO_WRAP, KEY_BYTES);
+
+const INFO_AUTH_SIGN = utf8("andvari/v2|auth-sign");
+
+/** The sign-in key's seed (spec 01 §2): HKDF-SHA-256 of the master key under its own label. The holder zeroes it. */
+export const authSignSeed = (mk: Uint8Array): Uint8Array => hkdfSha256(mk, EMPTY, INFO_AUTH_SIGN, KEY_BYTES);
+
+/**
+ * The sign-in key (spec 01 §2): the Ed25519 keypair of [seed]. The 64-byte secret is the seed and the public key,
+ * libsodium's layout, so its signatures equal every other engine's. It signs only the proof message; the caller zeroes
+ * the secret once it has signed.
+ */
+export function authSignKeypair(seed: Uint8Array): { publicKey: Uint8Array; secretKey: Uint8Array } {
+  if (seed.length !== KEY_BYTES) throw new Error("a sign-in seed is 32 bytes");
+  return nacl.sign.keyPair.fromSeed(seed);
+}
+
+/**
+ * The sign-in proof of spec 03 §2.1, the signing side (only the server verifies): the twin of the web's authproof.ts.
+ * `M = "andvari/v2|auth-proof" 0x00 purpose 0x00 origin 0x00 subject 0x00 || nonce (32) || SHA-256(body) (32)`, sent only
+ * in the {@link PROOF_HEADER} header as `<b64url(nonce), 43>.<b64url(signature), 86>`. The body is the exact bytes sent.
+ */
+export const PROOF_HEADER = "X-Andvari-Proof";
+export const PROOF_LABEL = "andvari/v2|auth-proof";
+export const PROOF_NONCE_BYTES = 32;
+/** The sign-in's purpose (row 10). */
+export const LOGIN_PURPOSE = "login";
+const PICKUP_TEMPLATE = "/api/v1/device-links/{linkId}/pickup";
+
+/**
+ * The purpose a call on a route signs for: `device-link-pickup|<linkId>` for the pickup, else `reauth|<METHOD>|<path>`
+ * with each `{name}` of [template] replaced by its value in [params], each one plain path segment.
+ */
+export function purposeOf(method: string, template: string, params: Readonly<Record<string, string>>): string {
+  for (const v of Object.values(params)) if (!/^[A-Za-z0-9_-]+$/.test(v)) throw new Error("a proof path parameter is one plain segment");
+  if (template === PICKUP_TEMPLATE) return `device-link-pickup|${params.linkId ?? ""}`;
+  let path = template;
+  for (const [k, v] of Object.entries(params)) path = path.replace(`{${k}}`, v);
+  if (path.includes("{") || path.includes("}")) throw new Error("a proof path names every parameter");
+  return `reauth|${method}|${path}`;
+}
+
+const isProofText = (s: string): boolean => s.length > 0 && [...s].every((c) => c.charCodeAt(0) >= 1 && c.charCodeAt(0) <= 0x7e);
+
+/**
+ * The message M. Throws (nothing to sign) when [nonce] is not 32 bytes, a text part is empty or not ASCII without NUL,
+ * or [origin] is not a canonical origin: the server would refuse a proof for any other origin string.
+ */
+export function proofMessage(purpose: string, origin: string, subject: string, nonce: Uint8Array, body: Uint8Array): Uint8Array {
+  if (nonce.length !== PROOF_NONCE_BYTES) throw new Error("a proof nonce is 32 bytes");
+  if (!isOrigin(origin)) throw new Error("a proof is signed only for a canonical origin");
+  const parts = [PROOF_LABEL, purpose, origin, subject];
+  if (!parts.every(isProofText)) throw new Error("a proof part is ASCII without NUL");
+  const texts = parts.map((p) => utf8(p));
+  const out = new Uint8Array(texts.reduce((n, t) => n + t.length + 1, 0) + PROOF_NONCE_BYTES + 32);
+  let at = 0;
+  for (const t of texts) {
+    out.set(t, at);
+    at += t.length + 1; // the NUL after each part (the array starts zeroed)
+  }
+  out.set(nonce, at);
+  out.set(sha256(body), at + PROOF_NONCE_BYTES);
+  return out;
+}
+
+/** The header value for [nonce] and [signature]. */
+export function proofHeader(nonce: Uint8Array, signature: Uint8Array): string {
+  if (nonce.length !== PROOF_NONCE_BYTES || signature.length !== 64) throw new Error("a proof is a 32-byte nonce and a 64-byte signature");
+  return `${toB64(nonce)}.${toB64(signature)}`;
+}
+
+/** Signs M with [signSecret] (64 bytes) and answers the header value. The secret is the caller's to zero. */
+export function signProof(signSecret: Uint8Array, purpose: string, origin: string, subject: string, nonce: Uint8Array, body: Uint8Array): string {
+  if (signSecret.length !== 64) throw new Error("a sign-in secret is 64 bytes");
+  return proofHeader(nonce, nacl.sign.detached(proofMessage(purpose, origin, subject, nonce, body), signSecret));
+}
 
 /**
  * usageKey = HKDF-SHA-256(ikm = VK(personalVault), salt = "", info = "andvari/v1|usage", 32)

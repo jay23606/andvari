@@ -10,6 +10,7 @@ import { initSodium } from "../crypto/sodium";
 import { vector } from "../crypto/trust/vectors";
 import type { Account } from "../vault/account";
 import { EMPTY_DOCUMENT } from "../vault/accountdoc";
+import { FakeLoginProofs } from "../api/fakeproofs.testkit";
 import { browser, FakeSyncServer, seedOfKeys } from "../vault/fakesyncserver.testkit";
 import { openVaultCache, readWaiting } from "../vault/idbcache";
 import { openFromCopy } from "../vault/onboardflow";
@@ -91,6 +92,8 @@ function install(): void {
     if (route === INSTANCE_READ) return json({ cards: BASE.slice(0, 2), rotations: [] });
     if (route === POLICY_READ) return json(forbidding());
     if (route === "POST /api/v1/auth/login") return json({ error: "invalid_credentials" }, 401);
+    // A prelogin answers a nonce, so the kit's check reaches its send on the kit's proof.
+    if (route === "POST /api/v1/auth/prelogin") return json(new FakeLoginProofs(ORIGIN).prelogin({ kdfSalt: "AAECAwQFBgcICQoLDA0ODw", kdfParams: KDF }));
     return json({});
   });
   vi.stubGlobal(
@@ -254,6 +257,7 @@ describe("the first screen's read of the server's rules, refused by the stop of 
     await wipeVaultCache(c.userId);
     let policyUp = false;
     const plain = globalThis.fetch;
+    const proofs = new FakeLoginProofs(ORIGIN);
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
       const route = `${init?.method ?? "GET"} ${new URL(url, ORIGIN).pathname}`;
       const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
@@ -263,7 +267,7 @@ describe("the first screen's read of the server's rules, refused by the stop of 
       }
       if (route === "POST /api/v1/auth/prelogin") {
         traffic.push(route);
-        return json({ kdfSalt: "AAECAwQFBgcICQoLDA0ODw", kdfParams: KDF });
+        return json(proofs.prelogin({ kdfSalt: "AAECAwQFBgcICQoLDA0ODw", kdfParams: KDF }));
       }
       return plain(url, init);
     });

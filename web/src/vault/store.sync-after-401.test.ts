@@ -9,6 +9,7 @@ import { Account } from "./account";
 import { memoryClientState } from "./accountstatesync";
 import { FakeSharedLogs } from "./fakesharedlogs.testkit";
 import { VaultStore } from "./store";
+import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * A third review of the two limits on an answer: a sync answered 401 whose body never came, after a refresh that failed,
@@ -29,8 +30,8 @@ describe("a later sync is not queued behind a request that will never end", () =
 
   it("the 401 without a body after a refresh answered by a 503 page ends at once (a renewal with no answer), and the next sync is answered", async () => {
     const recovery = boxKeypairFromSeed(randomBytes(32));
-    const { request } = await Account.enroll({ inviteToken: "t", email: "l1@example.com", displayName: "l1", password: "pw", kdfParams: KDF, recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey) });
-    const device = await Account.unlock(request.userId, "pw", { kdfSalt: request.kdfSalt, kdfParams: request.kdfParams, wrappedUvk: request.wrappedUvk, encryptedIdentitySeed: request.encryptedIdentitySeed, identityPub: request.identityPub, escrowFingerprint: request.escrow!.fingerprint, personalWrap: request.personalWrap! });
+    const { request } = await signedEnroll({ inviteToken: "t", email: "l1@example.com", displayName: "l1", password: "pw", kdfParams: KDF, recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey) });
+    const device = await Account.unlock(request.userId, "pw", { kdfSalt: request.kdfSalt, kdfParams: request.kdfParams, wrappedUvk: request.wrappedUvk, encryptedIdentitySeed: request.encryptedIdentitySeed, identityPub: request.identityPub, escrowFingerprint: escrowOf(request).fingerprint, personalWrap: request.personalWrap! });
 
     const calls: string[] = [];
     let syncs = 0;

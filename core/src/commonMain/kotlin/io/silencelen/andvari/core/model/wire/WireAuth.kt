@@ -1,6 +1,8 @@
 package io.silencelen.andvari.core.model.wire
 
 import io.silencelen.andvari.core.crypto.KdfParams
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -122,7 +124,13 @@ data class InstanceSetup(
  * acceptance `frame` (spec 01 §5.8): required with a handover card, refused with any other; null is the same as absent.
  */
 @Serializable
-data class InstanceCardPut(val card: String, val currentAuthKey: String, val accept: String? = null)
+data class InstanceCardPut(
+    val card: String,
+    /** Ignored by the server since the signing sign-in (the proof is the `X-Andvari-Proof` header); a body that still carries it is refused `403 reauth_failed`. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val currentAuthKey: String? = null,
+    val accept: String? = null,
+)
 
 /** `PUT /instance/card` → `200 {seq, hash}`: the stored card's position and frame hash (`hex64`). */
 @Serializable
@@ -130,7 +138,12 @@ data class InstanceCardPutResponse(val seq: Long, val hash: String)
 
 /** `PUT /instance/rotation` (spec 03 §17.3), operator†, R. [statement] is a 0x08 `frame`. */
 @Serializable
-data class InstanceRotationPut(val statement: String, val currentAuthKey: String)
+data class InstanceRotationPut(
+    val statement: String,
+    /** Ignored by the server since the signing sign-in (the proof is the `X-Andvari-Proof` header); a body that still carries it is refused `403 reauth_failed`. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val currentAuthKey: String? = null,
+)
 
 // =====================================================================================================
 // Sign-up (spec 03 §14.1, §14.2)
@@ -186,8 +199,9 @@ data class RegisterRequest(
     /** `b64` */
     val kdfSalt: String,
     val kdfParams: KdfParams,
-    /** `b64` */
-    val authKey: String,
+    /** The legacy sign-in key: no longer stored; a body that names only it is refused `400 bad_auth_pub`. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val authKey: String? = null,
     /** `envelope`, ≤ 1 KiB */
     val wrappedUvk: String,
     /** `b64_32` (X25519) */
@@ -202,6 +216,8 @@ data class RegisterRequest(
     val recovery: RecoveryChoice,
     val ageConfirmed: Boolean,
     val device: NewDevice,
+    /** `b64_32`: the public sign-in key (spec 01 §3), stored as the account's signing form. */
+    val authPub: String? = null,
 )
 
 /**
@@ -308,8 +324,11 @@ data class PersonalWrap(
 data class MemberRecoveryBlock(
     /** `envelope`, ≤ 1 KiB, AD `andvari/v1|recovery-uvk|{userId}` */
     val recoveryWrappedUvk: String,
-    /** `b64` */
-    val recoveryAuthKey: String,
+    /** The legacy kit key (`b64`); register stores only [recoverySignPub]. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val recoveryAuthKey: String? = null,
+    /** `b64_32`: the kit's public sign key (spec 01 §2.1). */
+    val recoverySignPub: String? = null,
 )
 
 /**
@@ -340,13 +359,71 @@ data class NewDevice(val platform: String, val name: String, val deviceSecret: S
 // Sessions (spec 03 §2)
 // =====================================================================================================
 
-/** `POST /auth/prelogin` (spec 03 §2). Sent only under the password rule (design §4.4). */
+/**
+ * `POST /auth/prelogin` (spec 03 §2). Sent only under the password rule (design §4.4). [purpose] names what the nonce
+ * is for, from a closed list (`login` when absent, `recovery-verify`, `device-link-pickup|<linkId>`).
+ */
 @Serializable
-data class PreloginRequest(val email: String)
+data class PreloginRequest(val email: String, val purpose: String? = null)
 
-/** `200 {kdfSalt, kdfParams}`. Unknown emails get a deterministic fake salt and the current default params. */
+/**
+ * `200 {kdfSalt, kdfParams, nonce, expiresAt}`. Unknown emails get a deterministic fake salt, the current default params
+ * and a nonce of the same shape that the server does not keep. [nonce] (b64, 32 bytes) is signed into the proof of
+ * spec 03 §2.1 before [expiresAt] (ms).
+ */
 @Serializable
-data class PreloginResponse(val kdfSalt: String, val kdfParams: KdfParams)
+data class PreloginResponse(val kdfSalt: String, val kdfParams: KdfParams, val nonce: String? = null, val expiresAt: Long? = null)
+
+/**
+ * `POST /auth/login` on a proof (spec 03 §2, §2.1): `{email, device, totp?, replacesRefreshToken?}` with the
+ * `X-Andvari-Proof` header over exactly these bytes. It carries no `authKey`: a body that does is refused.
+ */
+@Serializable
+data class SignInLoginRequest(
+    val email: String,
+    val device: LoginDevice,
+    val totp: String? = null,
+    val replacesRefreshToken: String? = null,
+)
+
+/** `POST /account/challenge` (row 94): a nonce for one `reauth|<METHOD>|<path>` purpose of a † route or row 14. */
+@Serializable
+data class ChallengeRequest(val purpose: String)
+
+/** `200 {nonce, expiresAt}` of row 94: the nonce (b64, 32 bytes) is bound to the purpose and the session's device. */
+@Serializable
+data class ChallengeResponse(val nonce: String, val expiresAt: Long)
+
+/*
+ * `POST /auth/upgrade/verify` (row 95, spec 03 §2.2): the operator's command proves a legacy account by its old key, once.
+ * Its request type is not here: the command-line tool keeps its own (the one sender), and the server its own decoder, so no
+ * app can name it.
+ */
+
+/** Row 95's `200`: a single-use ticket (b64, 32 bytes, 5 minutes) and what the command needs to sign the 0x0C statement. */
+@Serializable
+data class UpgradeVerifyResponse(
+    val upgradeTicket: String,
+    val userId: String,
+    val wrappedUvk: String,
+    val encryptedIdentitySeed: String,
+    val identityPub: String,
+    val kdfSalt: String,
+    val kdfParams: KdfParams,
+)
+
+/**
+ * `POST /auth/upgrade/commit` (row 96, spec 03 §2.2) with a proof by the NEW key (purpose `auth-key-upgrade`, nonce =
+ * the ticket). [statement] is the b64 of the 0x0C frame signed by the account's identity key.
+ */
+@Serializable
+data class UpgradeCommitRequest(
+    val upgradeTicket: String,
+    val newAuthPub: String,
+    val statement: String,
+    val device: LoginDevice,
+    val totp: String? = null,
+)
 
 /**
  * `POST /auth/login` (spec 03 §2). [totp] is the 6-digit code when two-step sign-in asks for it. [replacesRefreshToken]
@@ -399,6 +476,8 @@ data class SessionResponse(
     val totpEnrolled: Boolean,
     val mustEnrollTotp: Boolean,
     val recoveryPieceId: String? = null,
+    /** Row 96 only (spec 03 §2.2): true when that commit retired the account's old-form recovery kit; else absent. */
+    val kitRetired: Boolean? = null,
 )
 
 /** `POST /auth/refresh` (spec 03 §2). */
@@ -415,9 +494,9 @@ data class TokenPair(val accessToken: String, val refreshToken: String)
 @Serializable
 data class TotpStatus(val enrolled: Boolean, val pendingSetup: Boolean)
 
-/** `POST /account/totp/setup` optional body: [code] rotates an enrolled factor; [currentAuthKey] proves the password for a first enrollment. */
+/** `POST /account/totp/setup` optional body: [code] rotates an enrolled factor; a first enrollment proves the password by a signed reauth proof; [currentAuthKey] is never sent. */
 @Serializable
-data class TotpSetupRequest(val code: String? = null, val currentAuthKey: String? = null)
+data class TotpSetupRequest(val code: String? = null, @OptIn(ExperimentalSerializationApi::class) @EncodeDefault(EncodeDefault.Mode.NEVER) val currentAuthKey: String? = null)
 
 /** `200 {secretBase32, otpauthUri}`, pending until confirmed. */
 @Serializable
@@ -430,14 +509,20 @@ data class TotpCodeRequest(val code: String)
 /**
  * `POST /account/totp/disable` (†): a current code and a fresh master-password proof. The server checks the proof first,
  * on its own back-off, and looks at the code only after a right one: a session alone can no
- * longer remove the second factor by guessing codes. [currentAuthKey] is sent only to the session's own origin.
+ * longer remove the second factor by guessing codes. The password is proved by a signed reauth proof to the session's own origin; [currentAuthKey] is never sent.
  */
 @Serializable
-data class TotpDisableRequest(val code: String, val currentAuthKey: String)
+data class TotpDisableRequest(
+    val code: String,
+    /** Ignored by the server since the signing sign-in (the proof is the `X-Andvari-Proof` header); a body that still carries it is refused `403 reauth_failed`. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val currentAuthKey: String? = null,
+)
 
-/** The `{currentAuthKey}` body of † routes that take nothing else (spec 03 §0.1). */
+/** The old `{currentAuthKey}` body of † routes that take nothing else (spec 03 §0.1); no client fills it, the proof is signed. */
 @Serializable
 data class ReauthRequest(
-    /** `b64`: a fresh master-password proof. Sent only to the origin of this account's session (design §4.4). */
-    val currentAuthKey: String,
+    /** Ignored by the server since the signing sign-in (the proof is the `X-Andvari-Proof` header); a body that still carries it is refused `403 reauth_failed`. */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER) val currentAuthKey: String? = null,
 )

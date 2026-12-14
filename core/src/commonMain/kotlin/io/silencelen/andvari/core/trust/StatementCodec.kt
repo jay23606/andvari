@@ -222,6 +222,37 @@ internal object StatementCodec {
     /** §9.3 step 2 (N3). */
     private val VETO = t(*HEAD, "requestId" to FieldType.B64_16, "userId" to FieldType.UUID, "issuedAt" to FieldType.MS)
 
+    /** Spec 01 §5.1, purpose 0x0C ([AuthKeyUpgrade]): a code outside [TrustPurpose], parsed by the same matcher. */
+    private val UPGRADE = t(
+        *HEAD, "userId" to FieldType.UUID, "origin" to FieldType.ORIGIN, "newAuthPub" to FieldType.B64_32, "nonce" to FieldType.B64_32,
+        "issuedAt" to FieldType.MS,
+    )
+
+    /** The literals the upgrade template's `purpose` may hold before the literal check: every statement literal and its own. */
+    private val UPGRADE_LITERALS: Set<String> = TrustPurpose.LITERALS + AuthKeyUpgrade.LITERAL
+
+    /**
+     * The strict parse of an upgrade statement, by the steps of [parse]: `bad_frame` for a length outside 2..1024;
+     * `non_canonical` when not printable ASCII or not the canonical rendering of its template with every value in its
+     * grammar; `bad_statement` when `v` is not 2 or the `purpose` literal is not `auth-key-upgrade`.
+     */
+    fun parseUpgrade(statement: ByteArray): Checked<RawStatement, FrameVerdict> {
+        if (statement.size !in SignedFrame.MIN_STATEMENT_BYTES..SignedFrame.MAX_STATEMENT_BYTES) return Checked.Refused(FrameVerdict.BAD_FRAME)
+        if (!isPrintableAscii(statement)) return Checked.Refused(FrameVerdict.NON_CANONICAL)
+        val raw = matchWhole(statement, UPGRADE, UPGRADE_LITERALS) ?: return Checked.Refused(FrameVerdict.NON_CANONICAL)
+        if (raw.str("v") != "2") return Checked.Refused(FrameVerdict.BAD_STATEMENT)
+        if (raw.str("purpose") != AuthKeyUpgrade.LITERAL) return Checked.Refused(FrameVerdict.BAD_STATEMENT)
+        return Checked.Ok(raw)
+    }
+
+    /** The canonical bytes of an upgrade statement with [fields]; refuses whatever [parseUpgrade] would refuse. */
+    fun encodeUpgrade(fields: Map<String, String>): ByteArray {
+        val bytes = render(UPGRADE, AuthKeyUpgrade.LITERAL, fields, emptyMap())
+        val back = parseUpgrade(bytes)
+        require(back is Checked.Ok) { "auth-key-upgrade statement is outside its grammar (${back.verdictOrNull()?.code})" }
+        return bytes
+    }
+
     /** Spec 01 §5.8, version 3 only: an account's acceptance of the operator role at one card's position ([OperatorAccept]). */
     private val OPERATOR_ACCEPT = t(
         *HEAD, "instanceId" to FieldType.UUID, "seq" to FieldType.INT, "prev" to FieldType.HEX64, "operator" to FieldType.UUID,

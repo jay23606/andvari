@@ -20,6 +20,7 @@ import io.silencelen.andvari.core.app.SignUpStartResult
 import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.onboard.RecoveryChoiceKind
 import io.silencelen.andvari.core.client.onboard.Registration
@@ -59,9 +60,15 @@ class EngineKeptStopsTest {
     /** Runs [meanwhile] once, the first time [route] is called, before the call goes on to [inner]. */
     private class Racing(val inner: FakeInstance, val route: WireRoute) : WireClient by inner {
         var meanwhile: (suspend () -> Unit)? = null
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             if (route == this.route) meanwhile?.let { meanwhile = null; it() }
-            return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+            return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
     }
 
@@ -391,10 +398,16 @@ class EngineKeptStopsTest {
 
         /** Runs once, when the commit arrives, before the server takes it (as [Racing.meanwhile]). */
         var meanwhile: (suspend () -> Unit)? = null
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             if (route == WireRoute.RECOVERY_SELF_COMMIT) meanwhile?.let { meanwhile = null; it() }
-            if (route != WireRoute.RECOVERY_SELF_COMMIT || !swap) return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
-            return when (val raw = inner.call(route, pathParams, query, bodyJson, authenticated) { it }) {
+            if (route != WireRoute.RECOVERY_SELF_COMMIT || !swap) return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
+            return when (val raw = inner.passOn(route, pathParams, query, bodyJson, proof, authenticated) { it }) {
                 is WireResult.Ok -> {
                     val body = io.silencelen.andvari.core.model.wire.WireJson.json.parseToJsonElement(raw.value).jsonObject
                     val userId = (body.getValue("userId") as JsonPrimitive).content

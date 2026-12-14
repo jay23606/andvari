@@ -4,6 +4,7 @@ import { initSodium } from "../crypto/sodium";
 import { DeviceIdentity, memoryStorage } from "../api/devicesecret";
 import { WireApi } from "../api/wireclient";
 import { beginSignIn, replacedSession, signInForm } from "./tabsession";
+import { signedLoginAs } from "../testing/signedaccount.testkit";
 
 const ORIGIN = "https://vault.example.org";
 const U = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -40,7 +41,7 @@ describe("a sign-in names only the session this tab holds for the same account",
       return new Response(JSON.stringify({ error: "invalid_credentials", message: "x" }), { status: 401, headers: { "Content-Type": "application/json" } });
     });
     const wire = new WireApi(new ApiClient(ORIGIN), new DeviceIdentity(storage));
-    await wire.login("june@example.org", "QUFBQQ==", "Firefox", undefined, undefined, replaces).catch(() => null);
+    await signedLoginAs(wire, "june@example.org", "Firefox", { replaces }).catch(() => null);
     vi.unstubAllGlobals();
     return body;
   }
@@ -67,7 +68,7 @@ describe("a sign-in names only the session this tab holds for the same account",
     const form = signInForm(client, () => false);
     const submit = async () => {
       const { flow, replaces } = form.submit();
-      await wire.login("june@example.org", "QUFBQQ==", "Firefox", undefined, flow.installed, replaces).catch(() => null);
+      await signedLoginAs(wire, "june@example.org", "Firefox", { installed: flow.installed, replaces }).catch(() => null);
     };
     return { bodies, submit };
   }

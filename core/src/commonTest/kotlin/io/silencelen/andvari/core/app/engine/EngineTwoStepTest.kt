@@ -15,6 +15,7 @@ import io.silencelen.andvari.core.app.VaultUnlockResult
 import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.session.BearerTransport
 import io.silencelen.andvari.core.client.session.TestClocks
@@ -61,19 +62,33 @@ class EngineTwoStepTest {
         var lockedOut = false
         val bodies = ArrayList<String>()
 
+        /** The routes of the requests whose signed proof this server verified, in order. */
+        val verified = ArrayList<WireRoute>()
+
         private fun refuse(status: Int, c: String): WireResult<Nothing> = WireResult.Refused(status, WireError(c, c))
 
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             val a by lazy { inner.accounts.values.last() }
             if (route in TOTP) bodies += bodyJson ?: ""
+            // The account's signed proof over this route's purpose and exact body; a body that still names the old key is
+            // refused as the server refuses it.
+            fun proved(named: Boolean) = (!named && proof != null &&
+                inner.proofs.signer(proof, io.silencelen.andvari.core.crypto.AuthProof.reauthPurpose(route.method, route.path), bodyJson, listOf(a.userId to a.authPub)) != null)
+                .also { if (it) verified += route }
             return when (route) {
                 WireRoute.TOTP_STATUS -> WireResult.Ok(decode(WireJson.json.encodeToString(TotpStatus.serializer(), TotpStatus(a.totp != null, pendingSecret != null))), 200)
                 WireRoute.TOTP_SETUP -> {
                     val b = WireJson.json.decodeFromString(TotpSetupRequest.serializer(), bodyJson ?: "{}")
                     // The server's order since 2026-11-16, for an enrolled account too: the proof, its back-off, the
                     // codes' back-off, then the code.
-                    if (b.currentAuthKey == null) return refuse(403, "reauth_required")
-                    if (b.currentAuthKey != a.authKey) return refuse(403, "reauth_failed")
+                    if (proof == null) return refuse(403, "reauth_required")
+                    if (!proved(b.currentAuthKey != null)) return refuse(403, "reauth_failed")
                     if (lockedOut) return WireResult.Refused(429, WireError("rate_limited", "m"), retryAfterSeconds = 60)
                     if (a.totp != null && b.code != a.totp) return refuse(400, "bad_totp_code")
                     val secret = "JBSWY3DPEHPK3PX" + ('A' + minted++)
@@ -92,13 +107,13 @@ class EngineTwoStepTest {
                 WireRoute.TOTP_DISABLE -> {
                     val b = WireJson.json.decodeFromString(TotpDisableRequest.serializer(), bodyJson!!)
                     val on = a.totp ?: return refuse(400, "totp_not_enrolled")
-                    if (b.currentAuthKey != a.authKey) return refuse(403, "reauth_failed")
+                    if (!proved(b.currentAuthKey != null)) return refuse(403, "reauth_failed")
                     if (lockedOut) return WireResult.Refused(429, WireError("rate_limited", "m"), retryAfterSeconds = 60)
                     if (b.code != on) return refuse(400, "bad_totp_code")
                     a.totp = null
                     WireResult.Ok(decode("{}"), 200)
                 }
-                else -> inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+                else -> inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             }
         }
 
@@ -163,7 +178,8 @@ class EngineTwoStepTest {
         assertTrue(key.uri.startsWith("otpauth://totp/andvari:h.example?secret=${key.secret}"), key.uri)
         // The password is never sent as such: the setup carries the re-authentication key only.
         assertTrue(e.totp.bodies.none { it.contains(strong) })
-        assertTrue(e.totp.bodies.any { it.contains("currentAuthKey") })
+        assertTrue(e.totp.bodies.none { it.contains("currentAuthKey") }, "no body names currentAuthKey")
+        assertEquals(listOf(WireRoute.TOTP_SETUP), e.totp.verified, "the setup went on the account's verified proof")
 
         assertEquals(TwoStepResult.WRONG_CODE, a.settings.confirmTwoStep(enrolment, "000000"))
         assertEquals(TwoStepResult.WRONG_CODE, a.settings.confirmTwoStep(enrolment, "12345"), "not six digits: answered without a call")
@@ -191,7 +207,8 @@ class EngineTwoStepTest {
         e.totp.lockedOut = false
         assertEquals(TwoStepResult.WRONG_CODE, a.settings.turnOffTwoStepWithPassword(on, "000000", strong))
         val disable = WireJson.json.decodeFromString(TotpDisableRequest.serializer(), e.totp.bodies.last())
-        assertEquals(e.server.accounts.values.last().authKey, disable.currentAuthKey, "the password's proof beside the code")
+        assertNull(disable.currentAuthKey, "the body names no currentAuthKey")
+        assertEquals(WireRoute.TOTP_DISABLE, e.totp.verified.last(), "the password's proof beside the code")
         assertEquals(TwoStepResult.DONE, a.settings.turnOffTwoStepWithPassword(on, e.totp.code, strong))
         assertFalse(assertNotNull(a.twoStep()).enabled)
         assertNull(e.server.accounts.values.last().totp)
@@ -224,7 +241,8 @@ class EngineTwoStepTest {
         assertEquals(TwoStepResult.DONE, a.settings.replaceTwoStepKey(on, e.totp.code, strong))
         val body = WireJson.json.decodeFromString(TotpSetupRequest.serializer(), e.totp.bodies.last())
         assertEquals(e.totp.code, body.code)
-        assertEquals(e.server.accounts.values.last().authKey, body.currentAuthKey, "the password's proof beside the code")
+        assertNull(body.currentAuthKey, "the body names no currentAuthKey")
+        assertEquals(WireRoute.TOTP_SETUP, e.totp.verified.last(), "the password's proof beside the code")
         val replacing = assertNotNull(a.twoStep())
         assertTrue(replacing.enabled, "the old key is in force until the new one is confirmed")
         val enrolment = assertNotNull(replacing.enrolment)

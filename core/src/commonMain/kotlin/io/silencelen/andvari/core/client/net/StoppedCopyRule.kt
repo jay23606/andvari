@@ -52,6 +52,7 @@ object StoppedCopyRule {
 
         WireRoute.CLIENT_POLICY, WireRoute.INSTANCE, WireRoute.INSTANCE_CARD_PUT, WireRoute.INSTANCE_ROTATION_PUT, WireRoute.RECOVERY_PUBKEY,
         WireRoute.SIGNUP_START, WireRoute.SIGNUP_VERIFY, WireRoute.REGISTER, WireRoute.PRELOGIN, WireRoute.LOGIN,
+        WireRoute.ACCOUNT_CHALLENGE, WireRoute.AUTH_UPGRADE_VERIFY, WireRoute.AUTH_UPGRADE_COMMIT,
         WireRoute.TOTP_STATUS, WireRoute.TOTP_SETUP, WireRoute.TOTP_CONFIRM, WireRoute.TOTP_DISABLE,
         WireRoute.ACCOUNT_STATE_GET, WireRoute.ACCOUNT_STATE_PUT, WireRoute.PASSWORD_CHANGE, WireRoute.ACCOUNT_RECOVERY_PUT, WireRoute.ESCROW_SELF,
         WireRoute.USAGE_GET, WireRoute.USAGE_PUT, WireRoute.DEVICES, WireRoute.DEVICE_REVOKE, WireRoute.REQUIRE_LINK,
@@ -128,6 +129,11 @@ internal class CopyStopGuard(
     override suspend fun <T> call(
         route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T,
     ): WireResult<T> = refused(route) ?: inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+
+    override suspend fun <T> callProved(
+        route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean,
+        decode: (String) -> T,
+    ): WireResult<T> = refused(route) ?: inner.callProved(route, pathParams, query, bodyJson, proof, authenticated, decode)
 
     override suspend fun <T> callBytes(
         route: WireRoute, pathParams: Map<String, String>, query: String?, body: ByteArray, authenticated: Boolean, decode: (String) -> T,

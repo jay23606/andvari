@@ -2,9 +2,21 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { initSodium } from "../crypto/sodium";
 import { ApiClient, ApiError } from "./client";
 import { DEVICE_KEY, DeviceIdentity, memoryStorage } from "./devicesecret";
-import { AnsweredCostRefusedError, BAD_RESPONSE, WireApi } from "./wireclient";
+import { AnsweredCostRefusedError, BAD_RESPONSE, type Prover, UnreadableAnswerError, WireApi } from "./wireclient";
 import { WireShapeError } from "./decode";
 import { decodeRecoveryRequests, decodeSync } from "./wire";
+import { allZero } from "../crypto/keyfloor";
+import { authSignKeypair } from "../crypto/keys";
+import { signedLoginAs } from "../testing/signedaccount.testkit";
+
+/** 32 bytes of 7 as unpadded base64url: a nonce of the length a proof takes. */
+const NONCE = "BwcH".repeat(10) + "Bwc";
+
+/** A proof key for a test account: a real 64-byte sign secret, the session's userId and a canonical origin. */
+async function prover(): Promise<Prover> {
+  const kp = await authSignKeypair(new Uint8Array(32).fill(9));
+  return { signSecret: kp.privateKey, userId: "11111111-1111-4111-8111-111111111111", origin: "https://vault.example.com" };
+}
 
 /** The v2 routes the web calls (spec 03 §0.2): the exact bodies it sends and the strictness of what it reads. */
 
@@ -62,14 +74,15 @@ describe("WireApi", () => {
     const store = memory();
     const seen = serve(() => ({ body: session }));
     const a = api(store);
-    await a.login("Alice@Example.com", "AK", "Firefox");
+    await signedLoginAs(a, "Alice@Example.com", "Firefox");
     const first = seen[0]!.body as { device: Record<string, string> };
     expect(seen[0]!.url).toBe("http://server/api/v1/auth/login");
+    expect(first).not.toHaveProperty("authKey");
     expect(Object.keys(first.device).sort()).toEqual(["deviceSecret", "name", "platform"]);
     expect(first.device.platform).toBe("web");
     expect(first.device.deviceSecret).toMatch(/^[A-Za-z0-9_-]{43}$/);
     // The second sign-in of the same account (its address in another case) is a known device.
-    await a.login("alice@example.com ", "AK", "Firefox", "123456");
+    await signedLoginAs(a, "alice@example.com ", "Firefox", { totp: "123456" });
     const second = seen[1]!.body as { device: Record<string, string>; totp: string };
     expect(second.device.deviceId).toBe(D1);
     expect(second.device.deviceSecret).toBe(first.device.deviceSecret);
@@ -82,7 +95,7 @@ describe("WireApi", () => {
     const store = memory();
     store.set(DEVICE_KEY, "{not json");
     const seen = serve(() => ({ body: session }));
-    await api(store).login("alice@example.com", "AK", "Firefox");
+    await signedLoginAs(api(store), "alice@example.com", "Firefox");
     expect((seen[0]!.body as { device: Record<string, string> }).device.deviceId).toBeUndefined();
   });
 
@@ -93,7 +106,7 @@ describe("WireApi", () => {
       const client = new ApiClient("http://server", null);
       const a = new WireApi(client, new DeviceIdentity(store));
       const given: string[] = [];
-      const e = await a.login("alice@example.com", "AK", "Firefox", undefined, (t) => given.push(t.refreshToken)).catch((x: unknown) => x);
+      const e = await signedLoginAs(a, "alice@example.com", "Firefox", { installed: (t) => given.push(t.refreshToken) }).catch((x: unknown) => x);
       expect(e).toBeInstanceOf(AnsweredCostRefusedError);
       // The server's session is the caller's to end: the transport holds it and the flow was told it.
       expect(client.getTokens()).toEqual({ accessToken: "acc", refreshToken: "ref" });
@@ -104,18 +117,18 @@ describe("WireApi", () => {
       expect(seen).toHaveLength(1);
     }
     const seen = serve(() => ({ body: session }));
-    await new WireApi(new ApiClient("http://server", null), new DeviceIdentity(store)).login("alice@example.com", "AK", "Firefox");
+    await signedLoginAs(new WireApi(new ApiClient("http://server", null), new DeviceIdentity(store)), "alice@example.com", "Firefox");
     expect((seen[0]!.body as { device: Record<string, string> }).device.deviceId).toBe(D1);
   });
 
   it("refuses a session whose role is not one of the two", async () => {
     serve(() => ({ body: { ...session, role: "admin" } }));
-    await expect(api().login("a@b.c", "AK", "x")).rejects.toMatchObject({ code: BAD_RESPONSE });
+    await expect(signedLoginAs(api(), "a@b.c", "x")).rejects.toMatchObject({ code: BAD_RESPONSE });
   });
 
   it("refuses a session whose userId is not a uuid", async () => {
     serve(() => ({ body: { ...session, userId: "../admin" } }));
-    await expect(api().login("a@b.c", "AK", "x")).rejects.toMatchObject({ code: BAD_RESPONSE });
+    await expect(signedLoginAs(api(), "a@b.c", "x")).rejects.toMatchObject({ code: BAD_RESPONSE });
   });
 
   it("decodes AccountKeys without a genesis as null, for the identity fault at unlock", async () => {
@@ -212,10 +225,58 @@ describe("WireApi", () => {
     }
   });
 
-  it("sends the deletion's leaves and confirm fields as spec 03 §13 names them", async () => {
-    const seen = serve(() => ({ body: { deletedAt: 1763164800000 } }));
-    await api().deleteAccountWithLeaves({ confirmEmail: "a@b.c", currentAuthKey: "AK", leaves: ["AAAA"] });
-    expect(seen[0]!.body).toEqual({ confirmEmail: "a@b.c", currentAuthKey: "AK", leaves: ["AAAA"] });
+  it("sends the deletion's leaves and confirm fields as spec 03 §13 names them, on a proof and with no old key", async () => {
+    const seen = serve((s) => ({ body: s.url.endsWith("/account/challenge") ? { nonce: NONCE, expiresAt: 4_102_444_800_000 } : { deletedAt: 1763164800000 } }));
+    const p = await prover();
+    await api().deleteAccountWithLeaves({ confirmEmail: "a@b.c", leaves: ["AAAA"] }, p);
+    expect(seen.map((s) => s.url)).toEqual(["http://server/api/v1/account/challenge", "http://server/api/v1/account/delete"]);
+    expect(seen[1]!.body).toEqual({ confirmEmail: "a@b.c", leaves: ["AAAA"] });
+    expect(allZero(p.signSecret)).toBe(true);
+  });
+
+  it("the deletion says it is sent only as its request goes out: never on a failed challenge, a bad nonce or an origin refused", async () => {
+    const challenge = (body: unknown, status = 200) => (s: Seen) => (s.url.endsWith("/account/challenge") ? { status, body } : { body: { deletedAt: 1763164800000 } });
+    const cases: [string, (s: Seen) => { status?: number; body: unknown }, string][] = [
+      ["5xx", challenge({ error: "x" }, 502), "https://vault.example.com"],
+      ["bad nonce", challenge({ nonce: "AAAA", expiresAt: 4_102_444_800_000 }), "https://vault.example.com"],
+      ["bad origin", challenge({ nonce: NONCE, expiresAt: 4_102_444_800_000 }), "https://vault.example.com/"],
+    ];
+    for (const [name, answer, origin] of cases) {
+      const seen = serve(answer);
+      let marks = 0;
+      const p = { ...(await prover()), origin };
+      await expect(api().deleteAccountWithLeaves({ confirmEmail: "a@b.c", leaves: [] }, p, () => marks++), name).rejects.toBeInstanceOf(ApiError);
+      expect(marks, name).toBe(0);
+      expect(seen.map((s) => s.url).filter((u) => u.endsWith("/account/delete")), name).toEqual([]);
+      vi.unstubAllGlobals();
+    }
+    const seen = serve(challenge({ nonce: NONCE, expiresAt: 4_102_444_800_000 }));
+    const at: string[][] = [];
+    await api().deleteAccountWithLeaves({ confirmEmail: "a@b.c", leaves: [] }, await prover(), () => at.push(seen.map((s) => s.url)));
+    expect(at).toEqual([["http://server/api/v1/account/challenge"]]);
+    expect(seen.map((s) => s.url)).toEqual(["http://server/api/v1/account/challenge", "http://server/api/v1/account/delete"]);
+  });
+
+  it("a proved answer that cannot be read is reported as the plain send reports it: the server's own JSON only under the JSON type", async () => {
+    for (const [contentType, serversJson] of [["application/json", true], ["text/html", false]] as const) {
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (url: string) => {
+          const text = url.endsWith("/account/challenge") ? JSON.stringify({ nonce: NONCE, expiresAt: 4_102_444_800_000 }) : JSON.stringify({ deletedAt: "soon" });
+          const ct = url.endsWith("/account/challenge") ? "application/json" : contentType;
+          return { ok: true, status: 200, statusText: "200", headers: new Headers({ "Content-Type": ct }), json: async () => JSON.parse(text), text: async () => text } as unknown as Response;
+        }),
+      );
+      const e = await api()
+        .deleteAccountWithLeaves({ confirmEmail: "a@b.c", leaves: [] }, await prover())
+        .then(
+          () => null,
+          (x: unknown) => x,
+        );
+      expect(e, contentType).toBeInstanceOf(UnreadableAnswerError);
+      expect((e as UnreadableAnswerError).serversJson, contentType).toBe(serversJson);
+      vi.unstubAllGlobals();
+    }
   });
 
   it("refuses a request id that is not a path segment before any fetch", async () => {
@@ -242,14 +303,14 @@ describe("WireApi", () => {
       userId: U1,
       kdfSalt: "s",
       kdfParams: KDF,
-      authKey: "AK",
+      authPub: KEY32,
       wrappedUvk: "w",
       identityPub: KEY32,
       encryptedIdentitySeed: "e",
       genesis: "g",
       personalVault: { vaultId: U1, wrappedVk: "w", metaBlob: "m" },
       personalWrap: { vaultId: U1, wrappedVk: "w" },
-      memberRecovery: { recoveryWrappedUvk: "r", recoveryAuthKey: "k" },
+      memberRecovery: { recoveryWrappedUvk: "r", recoverySignPub: KEY32 },
       recovery: { posture: "private" },
       ageConfirmed: true,
       device: a.newDevice("Firefox"),

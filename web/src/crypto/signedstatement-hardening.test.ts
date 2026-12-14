@@ -14,6 +14,7 @@ import {
   type EscrowStatementVerifier,
 } from "./signedstatement";
 import { initSodium } from "./sodium";
+import { signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * The anchored escrow verifier is module-private (security review 2026-10, A5): escrow.ts claims it once.
@@ -116,7 +117,7 @@ describe("SignedStatement hardening (A3 review, landed in A4)", () => {
 
   it("Account exposes no signStatement (module-private, core `internal` parity)", async () => {
     const KDF: KdfParams = { v: 1, alg: "argon2id13", ops: 1, memBytes: 8192 };
-    const { account } = await Account.enroll({ inviteToken: "inv", email: "a@x.com", displayName: "a", password: "pw", kdfParams: KDF });
+    const { account } = await signedEnroll({ inviteToken: "inv", email: "a@x.example", displayName: "a", password: "pw", kdfParams: KDF });
     // @ts-expect-error — no public signing method on Account
     expect(account.signStatement).toBeUndefined();
     expect("signStatement" in account).toBe(false);

@@ -11,10 +11,10 @@ import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
 import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
-import { Account } from "../vault/account";
 import { type ItemWire, VaultStore } from "../vault/store";
 import { buttonNamed, buttonsNamed, click, closePage, draw, type Drawn, openPage, settle } from "./dom.testkit";
 import { Detail } from "./Vault";
+import { signedEnroll } from "../testing/signedaccount.testkit";
 
 const KDF: KdfParams = { v: 1, alg: "argon2id13", ops: 1, memBytes: 8192 };
 const PW_SHORT = "pw-d1";
@@ -39,7 +39,7 @@ class FakeApi {
 
 async function storeWith(docs: Record<string, ItemDoc>): Promise<{ store: VaultStore; ids: Record<string, string> }> {
   const recovery = boxKeypairFromSeed(randomBytes(32));
-  const { account } = await Account.enroll({
+  const { account } = await signedEnroll({
     inviteToken: "dtl-t1",
     email: "detail@example.com",
     displayName: "detail",

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { AnswerCutOffError, ApiError, RedirectRefusedError, TrafficStoppedError } from "../api/client";
 import { memoryStorage } from "../api/devicesecret";
 import { BAD_RESPONSE, UnreadableAnswerError } from "../api/wireclient";
@@ -22,13 +22,15 @@ import { adIdkey, adUvk } from "../crypto/ad";
 import { ctEquals, fromB64, toB64 } from "../crypto/bytes";
 import { accountIdOfSeed } from "./accountopen";
 import { openKey, seal } from "../crypto/envelope";
-import { authKey, masterKey, wrapKey } from "../crypto/keys";
+import { authSignKeypair, masterKey, wrapKey } from "../crypto/keys";
 import { randomBytes } from "../crypto/provider";
-import { deriveAuthKey as recoveryAuthKeyOf } from "../crypto/member-recovery";
+import { recoverySignKeypair } from "../crypto/member-recovery";
 import { initSodium } from "../crypto/sodium";
 import { composeKitQr, kitDisplayForm } from "../crypto/trust/recoverykit";
 import { vector } from "../crypto/trust/vectors";
-import { commitKitRecovery, currentAuthKey, parseKitInput, PasswordRuleRefused, verifyKit, WrapNotOpenedError, type KitRecoveryWire } from "./kitflow";
+import { abandonKit, captureProver, commitKitRecovery, KIT_TICKET_MS, parseKitInput, PasswordRuleRefused, verifyKit, WrapNotOpenedError, type KitRecoveryWire } from "./kitflow";
+import { Account } from "./account";
+import { type ClosingStore, wipeAtLock } from "./lockwipe";
 import { PinStore } from "./pinstore";
 import { buildRegistration, type Registration } from "./registration";
 
@@ -42,6 +44,8 @@ const base: string[] = cards.chains.find((c: { name: string }) => c.name === "ba
 const ORIGIN = "https://vault.example.org";
 const KDF = { v: 1, alg: "argon2id13", ops: 3, memBytes: 67_108_864 };
 const EMAIL = "alice@example.com";
+/** A ticket as the server mints it: 32 bytes, base64url; the commit's proof is made over them. */
+const TICKET = "BQUF".repeat(10) + "BQU";
 
 class FakeServer implements KitRecoveryWire {
   sent: string[] = [];
@@ -50,26 +54,50 @@ class FakeServer implements KitRecoveryWire {
   /** A lying server: the commit is answered with keys other than the ones sent. */
   tamperKeys: ((k: AccountKeysV2) => AccountKeysV2) | null = null;
   /** The kit's piece the server holds: the registration's, then each stored commit's. */
-  piece: { recoveryWrappedUvk: string; recoveryAuthKey: string };
+  piece: { recoveryWrappedUvk: string; recoverySignPub: string };
   /** After the commit is stored: the answer is replaced by this throw (an unreadable answer, a server error, no answer). */
   throwAfterStore: unknown = null;
   /** The commit is refused before anything is stored. */
   refuseCommit: ApiError | null = null;
-  constructor(readonly reg: Registration) {
-    this.piece = reg.request.memberRecovery;
+  /** The public half of the kit key each call was proved with, in order. */
+  provedBy: string[] = [];
+  /** Each sign secret handed to a call, by reference: the wire zeroes it once signed, and so does this stand-in. */
+  handed: Uint8Array[] = [];
+  /** The kit key the last ticket was given to: only its proof commits. */
+  ticketKit: string | null = null;
+  constructor(
+    readonly reg: Registration,
+    /** The registration's piece as the kit check reads it ({@link pieceOf}). */
+    readonly first: { recoveryWrappedUvk: string; recoverySignPub: string },
+  ) {
+    this.piece = first;
   }
   newDevice(name: string): NewDevice {
     return { platform: "web", name, deviceSecret: "A".repeat(43) };
   }
-  async recoverySelfVerify(email: string, recoveryAuthKey: string) {
-    this.sent.push("verify");
-    const r = this.reg.request;
-    if (email !== EMAIL || recoveryAuthKey !== this.piece.recoveryAuthKey) throw new ApiError(401, "invalid_credentials", "x");
-    return { recoveryTicket: "ticket", userId: r.userId, recoveryWrappedUvk: this.piece.recoveryWrappedUvk, encryptedIdentitySeed: r.encryptedIdentitySeed, identityPub: this.tamperPub ?? r.identityPub };
+  private proved(kitSignSecret: Uint8Array, origin: string): string {
+    expect(origin).toBe(ORIGIN);
+    expect(kitSignSecret).toHaveLength(64);
+    const by = toB64(kitSignSecret.slice(32));
+    this.provedBy.push(by);
+    this.handed.push(kitSignSecret);
+    kitSignSecret.fill(0);
+    return by;
   }
-  async recoverySelfCommit(_email: string, req: RecoveryCommitRequestV2): Promise<SessionResponseV2> {
+  async recoverySelfVerify(email: string, kitSignSecret: Uint8Array, origin: string) {
+    this.sent.push("verify");
+    const by = this.proved(kitSignSecret, origin);
+    const r = this.reg.request;
+    if (email !== EMAIL || by !== this.piece.recoverySignPub) throw new ApiError(401, "invalid_credentials", "x");
+    this.ticketKit = by;
+    return { recoveryTicket: TICKET, userId: r.userId, recoveryWrappedUvk: this.piece.recoveryWrappedUvk, encryptedIdentitySeed: r.encryptedIdentitySeed, identityPub: this.tamperPub ?? r.identityPub };
+  }
+  async recoverySelfCommit(_email: string, req: RecoveryCommitRequestV2, kitSignSecret: Uint8Array, origin: string): Promise<SessionResponseV2> {
     this.sent.push("commit");
+    const by = this.proved(kitSignSecret, origin);
     if (this.refuseCommit) throw this.refuseCommit;
+    if (req.recoveryTicket !== TICKET || by !== this.ticketKit) throw new ApiError(401, "invalid_ticket", "x");
+    this.ticketKit = null;
     this.commit = req;
     this.piece = req.newMemberRecovery;
     if (this.throwAfterStore !== null) throw this.throwAfterStore;
@@ -95,7 +123,17 @@ async function setup() {
   });
   // The account's own ID: F3 over the keys of the seed the sign-up sealed, opened here apart from the flow.
   const ownId = await accountIdOfSeed(openKey(reg.uvk, fromB64(reg.request.encryptedIdentitySeed), adIdkey(reg.userId), "the identity seed"));
-  return { pins, pin, reg, ownId, server: new FakeServer(reg) };
+  return { pins, pin, reg, ownId, server: new FakeServer(reg, await pieceOf(reg)) };
+}
+
+/** The kit's piece as the kit check reads it: the registration's wrapped key and the public sign key of the kit secret. */
+async function pieceOf(reg: Registration): Promise<{ recoveryWrappedUvk: string; recoverySignPub: string }> {
+  return { recoveryWrappedUvk: reg.request.memberRecovery.recoveryWrappedUvk, recoverySignPub: await kitPubOf(reg.recoverySecret) };
+}
+
+/** The public sign key a kit secret derives, base64url. */
+async function kitPubOf(recoverySecret: Uint8Array): Promise<string> {
+  return toB64((await recoverySignKeypair(recoverySecret)).publicKey);
 }
 
 describe("kit recovery", () => {
@@ -118,8 +156,8 @@ describe("kit recovery", () => {
     expect(c.opened.userId).toBe(reg.userId);
     expect(c.kit.pieceId).toBe("piece2");
     // The replacement kit is the one the server stored, and differs from the scanned one.
-    expect(server.commit!.newMemberRecovery.recoveryAuthKey).toBe(await recoveryAuthKeyOf(c.kit.secret));
-    expect(server.commit!.newMemberRecovery.recoveryAuthKey).not.toBe(reg.request.memberRecovery.recoveryAuthKey);
+    expect(server.commit!.newMemberRecovery.recoverySignPub).toBe(await kitPubOf(c.kit.secret));
+    expect(server.commit!.newMemberRecovery.recoverySignPub).not.toBe(server.first.recoverySignPub);
     expect(server.commit!.device.platform).toBe("web");
   }, 60_000);
 
@@ -140,7 +178,7 @@ describe("kit recovery", () => {
       ...keyLies.map(([what, lie, reason]): [string, () => void, string] => [what, () => (server.tamperKeys = lie), reason]),
       ["another account's id", () => {
         const commit = FakeServer.prototype.recoverySelfCommit.bind(server);
-        server.recoverySelfCommit = async (email, req) => ({ ...(await commit(email, req)), userId: "0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b" });
+        server.recoverySelfCommit = async (email, req, k, o) => ({ ...(await commit(email, req, k, o)), userId: "0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b" });
       }, null],
       ["the server's own JSON answer in a shape that cannot be read, naming the account", () => (server.throwAfterStore = new UnreadableAnswerError("x", true, { userId: reg.userId })), BAD_RESPONSE],
       ["JSON under the JSON type that names no account", () => (server.throwAfterStore = new UnreadableAnswerError("x", true, {})), null],
@@ -168,7 +206,7 @@ describe("kit recovery", () => {
         expect(Object.keys(c).sort(), what).toEqual(["accountId", "kind", "kit", "reason"]);
       }
       // The kit handed on is the one the server stored, whole; nothing of the account is handed on to be written.
-      expect(await recoveryAuthKeyOf(c.kit.secret), what).toBe(server.piece.recoveryAuthKey);
+      expect(await kitPubOf(c.kit.secret), what).toBe(server.piece.recoverySignPub);
       expect(c.kit.secret.some((x) => x !== 0), what).toBe(true);
       expect(c.accountId, what).toBe(ownId);
       expect([...v.verified.uvk].every((x) => x === 0), `${what}: the UVK is wiped`).toBe(true);
@@ -208,7 +246,7 @@ describe("kit recovery", () => {
     for (const [what, arrange, kind, why, stored] of cases) {
       server.refuseCommit = null;
       server.throwAfterStore = null;
-      server.piece = reg.request.memberRecovery;
+      server.piece = server.first;
       arrange();
       const input = parseKitInput(kitDisplayForm(reg.recoverySecret), EMAIL);
       if (input.kind !== "typed") throw new Error("parse");
@@ -224,7 +262,7 @@ describe("kit recovery", () => {
       expect(c.why, what).toBe(why);
       // The new kit is handed on whole, to be shown: the kit the commit carried.
       expect(c.kit.secret.some((x) => x !== 0), what).toBe(true);
-      expect(await recoveryAuthKeyOf(c.kit.secret), what).toBe(server.commit?.newMemberRecovery.recoveryAuthKey ?? (await recoveryAuthKeyOf(c.kit.secret)));
+      expect(await kitPubOf(c.kit.secret), what).toBe(server.commit?.newMemberRecovery.recoverySignPub ?? (await kitPubOf(c.kit.secret)));
       expect(c.accountId, what).toBe(ownId);
       // Both kits kept: exactly one of them opens the account, the new one when it was stored, the old one when not.
       const kitVerdict = async (secret: Uint8Array) => {
@@ -314,7 +352,7 @@ describe("kit recovery", () => {
     const { pins, pin, reg, server } = await setup();
     // The server answers for the account the pinned card names as the operator: nothing is committed.
     const answer = server.recoverySelfVerify.bind(server);
-    server.recoverySelfVerify = async (email, key) => ({ ...(await answer(email, key)), userId: pin.operator });
+    server.recoverySelfVerify = async (email, key, o) => ({ ...(await answer(email, key, o)), userId: pin.operator });
     const a = parseKitInput(kitDisplayForm(reg.recoverySecret), EMAIL);
     if (a.kind !== "typed") throw new Error("parse");
     expect(await verifyKit({ wire: server, pins, origin: ORIGIN, input: a, knownIdentityPub: () => null })).toEqual({ kind: "operator" });
@@ -322,7 +360,7 @@ describe("kit recovery", () => {
     // A card behind a handover: the commit answers an operator session, which the flow refuses to open.
     server.recoverySelfVerify = answer;
     const commit = server.recoverySelfCommit.bind(server);
-    server.recoverySelfCommit = async (email, req) => ({ ...(await commit(email, req)), role: "operator" });
+    server.recoverySelfCommit = async (email, req, k, o) => ({ ...(await commit(email, req, k, o)), role: "operator" });
     const b = parseKitInput(kitDisplayForm(reg.recoverySecret), EMAIL);
     if (b.kind !== "typed") throw new Error("parse");
     const v = await verifyKit({ wire: server, pins, origin: ORIGIN, input: b, knownIdentityPub: () => null });
@@ -365,10 +403,132 @@ describe("kit recovery", () => {
     const uvk = randomBytes(32);
     const salt = randomBytes(16);
     const wrap = { kdfSalt: toB64(salt), kdfParams: KDF, wrappedUvk: toB64(seal(await wrapKey(masterKey("pw", salt, KDF)), uvk, adUvk(userId))) };
-    await expect(currentAuthKey(blocked, { origin: ORIGIN, account: EMAIL }, "pw", { userId, uvk }, wrap)).rejects.toBeInstanceOf(PasswordRuleRefused);
+    await expect(captureProver(blocked, { origin: ORIGIN, account: EMAIL }, "pw", { userId, uvk }, wrap)).rejects.toBeInstanceOf(PasswordRuleRefused);
     // Spec 01 §7: the key comes only from a password that opens the session's own wrap to its UVK.
-    await expect(currentAuthKey(pins, { origin: ORIGIN, account: EMAIL }, "not pw", { userId, uvk }, wrap)).rejects.toBeInstanceOf(WrapNotOpenedError);
-    await expect(currentAuthKey(pins, { origin: ORIGIN, account: EMAIL }, "pw", { userId, uvk: randomBytes(32) }, wrap)).rejects.toBeInstanceOf(WrapNotOpenedError);
-    expect(await currentAuthKey(pins, { origin: ORIGIN, account: EMAIL }, "pw", { userId, uvk }, wrap)).toBe(toB64(await authKey(masterKey("pw", salt, KDF))));
+    await expect(captureProver(pins, { origin: ORIGIN, account: EMAIL }, "not pw", { userId, uvk }, wrap)).rejects.toBeInstanceOf(WrapNotOpenedError);
+    await expect(captureProver(pins, { origin: ORIGIN, account: EMAIL }, "pw", { userId, uvk: randomBytes(32) }, wrap)).rejects.toBeInstanceOf(WrapNotOpenedError);
+    const p = await captureProver(pins, { origin: ORIGIN, account: EMAIL }, "pw", { userId, uvk }, wrap);
+    expect(toB64(p.signSecret)).toBe(toB64((await authSignKeypair(masterKey("pw", salt, KDF))).privateKey));
+    expect([p.userId, p.origin]).toEqual([userId, ORIGIN]);
+  }, 60_000);
+});
+
+describe("the old kit's sign key, held from the check to the commit", () => {
+  beforeAll(async () => {
+    await initSodium();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  const zero = (b: Uint8Array) => b.every((x) => x === 0);
+
+  async function verified() {
+    const s = await setup();
+    const input = parseKitInput(kitDisplayForm(s.reg.recoverySecret), EMAIL);
+    if (input.kind !== "typed") throw new Error("typed");
+    const v = await verifyKit({ wire: s.server, pins: s.pins, origin: ORIGIN, input, knownIdentityPub: () => null });
+    if (v.kind !== "verified") throw new Error(v.kind);
+    return { ...s, v: v.verified };
+  }
+
+  it("the check is proved by the kit's sign key, and the old kit's 64-byte sign secret is kept, never the kit secret", async () => {
+    const { reg, server, v } = await verified();
+    expect(server.provedBy).toEqual([await kitPubOf(reg.recoverySecret)]);
+    expect(zero(server.handed[0]!)).toBe(true);
+    expect(v.kitSignSecret).toHaveLength(64);
+    expect(zero(v.kitSignSecret)).toBe(false);
+    expect(v.kitSignSecret).not.toBe(server.handed[0]);
+    expect(toB64(v.kitSignSecret.slice(32))).toBe(await kitPubOf(reg.recoverySecret));
+    expect(toB64(v.kitSignSecret)).not.toContain(toB64(reg.recoverySecret));
+    abandonKit(v);
+  });
+
+  it("the commit is proved by the OLD kit's key over the ticket, sends the new sign-in and kit public keys, and zeroes the held secret", async () => {
+    const { pins, reg, server, v } = await verified();
+    const c = await commitKitRecovery({ wire: server, pins, origin: ORIGIN, verified: v, newPassword: "new horse battery", kdfParams: KDF, deviceName: "x" });
+    expect(c.kind).toBe("recovered");
+    if (c.kind !== "recovered") return;
+    expect(server.provedBy).toEqual([await kitPubOf(reg.recoverySecret), await kitPubOf(reg.recoverySecret)]);
+    expect(zero(v.kitSignSecret)).toBe(true);
+    // The UVK is handed to the opened session: the same buffer, no stray copy, and not wiped at the commit.
+    expect(c.opened.uvk).toBe(v.uvk);
+    expect(zero(v.uvk)).toBe(false);
+    const req = server.commit!;
+    expect(req.recoveryTicket).toBe(TICKET);
+    expect(req.newAuthPub).toBe(toB64((await authSignKeypair(masterKey("new horse battery", fromB64(req.newKdfSalt), KDF))).publicKey));
+    expect(req.newMemberRecovery.recoverySignPub).toBe(await kitPubOf(c.kit.secret));
+    expect(JSON.stringify(req)).not.toMatch(/AuthKey/);
+    // The session ends by its lock (the wipe App.tsx runs at a lock or sign-out): then the UVK is wiped.
+    const account = Account.fromOpened(c.opened, c.wrap);
+    const closing: ClosingStore = { close: () => undefined, settled: () => Promise.resolve() };
+    await wipeAtLock(closing, account, c.opened);
+    expect(zero(c.opened.uvk)).toBe(true);
+  }, 60_000);
+
+  it("a refused commit, one stopped by the rule and one that failed on this device each zero the held secret", async () => {
+    for (const how of ["refused", "rule", "failed"] as const) {
+      const { pins, server, v } = await verified();
+      if (how === "refused") server.refuseCommit = new ApiError(400, "bad_request", "x");
+      if (how === "rule") pins.forget(ORIGIN);
+      const kdfParams = how === "failed" ? { ...KDF, ops: 0 } : KDF;
+      const c = await commitKitRecovery({ wire: server, pins, origin: ORIGIN, verified: v, newPassword: "new horse battery", kdfParams, deviceName: "x" }).catch((e: unknown) => ({ kind: "threw", e }));
+      expect(c.kind, how).not.toBe("recovered");
+      expect(zero(v.kitSignSecret), how).toBe(true);
+    }
+  }, 60_000);
+
+  it("abandoning the recovery (the screen left, the person signed out) zeroes the held secret and the UVK", async () => {
+    const { v } = await verified();
+    abandonKit(v);
+    expect(zero(v.kitSignSecret)).toBe(true);
+    expect(zero(v.uvk)).toBe(true);
+    const welcome = readFileSync(fileURLToPath(new URL("../ui/Welcome.tsx", import.meta.url)), "utf8");
+    // While the commit is in flight the checked kit is the commit's (it ends the ticket and zeroes the held key itself); a
+    // commit that threw after the screen went leaves it to be abandoned there.
+    expect(welcome).toContain('if (s.kind === "password" && !committing.current) abandonKit(s.verified);');
+    expect(welcome).toContain("if (!mounted.current) abandonKit(v);");
+  });
+
+  it("the ticket's end zeroes the held secret; a commit after it sends nothing and is the ticket's refusal", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { pins, server, v } = await verified();
+    vi.advanceTimersByTime(KIT_TICKET_MS - 1);
+    expect(zero(v.kitSignSecret)).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(zero(v.kitSignSecret)).toBe(true);
+    const c = await commitKitRecovery({ wire: server, pins, origin: ORIGIN, verified: v, newPassword: "new horse battery", kdfParams: KDF, deviceName: "x" });
+    expect(c.kind).toBe("refused");
+    if (c.kind === "refused") expect(c.error.code).toBe("invalid_ticket");
+    expect(server.sent).toEqual(["verify"]);
+    expect(zero(v.uvk)).toBe(true);
+  });
+
+  it("a clock past the ticket's end with no timer tick (a sleeping machine, a throttled tab): the commit sends nothing, refuses and zeroes", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    const { pins, server, v } = await verified();
+    vi.setSystemTime(Date.now() + KIT_TICKET_MS - 1);
+    expect(vi.getTimerCount()).toBe(1);
+    expect(zero(v.kitSignSecret)).toBe(false);
+    vi.setSystemTime(Date.now() + 1);
+    expect(vi.getTimerCount()).toBe(1);
+    expect(zero(v.kitSignSecret)).toBe(false);
+    const c = await commitKitRecovery({ wire: server, pins, origin: ORIGIN, verified: v, newPassword: "new horse battery", kdfParams: KDF, deviceName: "x" });
+    expect(c.kind).toBe("refused");
+    if (c.kind === "refused") expect(c.error.code).toBe("invalid_ticket");
+    expect(server.sent).toEqual(["verify"]);
+    expect(zero(v.kitSignSecret)).toBe(true);
+    expect(zero(v.uvk)).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("the ticket's timer ends with the commit and with the abandon", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { pins, server, v } = await verified();
+    expect(vi.getTimerCount()).toBe(1);
+    await commitKitRecovery({ wire: server, pins, origin: ORIGIN, verified: v, newPassword: "new horse battery", kdfParams: KDF, deviceName: "x" });
+    expect(vi.getTimerCount()).toBe(0);
+    const again = await verified();
+    expect(vi.getTimerCount()).toBe(1);
+    abandonKit(again.v);
+    expect(vi.getTimerCount()).toBe(0);
   }, 60_000);
 });

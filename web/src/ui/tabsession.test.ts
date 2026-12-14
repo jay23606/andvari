@@ -2,6 +2,9 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiClient, type Tokens } from "../api/client";
+import { DeviceIdentity, memoryStorage } from "../api/devicesecret";
+import { WireApi } from "../api/wireclient";
+import { signedLoginAs } from "../testing/signedaccount.testkit";
 import { clearSession, lockRevokeUnconfirmed, loadSession, makeClient, recordLockRevoke, resetTabClaim, saveSession, type Session } from "./session";
 import {
   abandonSignIn,
@@ -27,6 +30,21 @@ const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 const appTsx = readFileSync(here("./App.tsx"), "utf8");
 const welcomeTsx = readFileSync(here("./Welcome.tsx"), "utf8");
 
+/**
+ * In Welcome.tsx the name abandonSignIn is the once-per-flow guard, and the server end (tabsession.ts abandonSignIn) is
+ * imported as endFlowSession and called only inside that guard. So each counted abandonSignIn(...) call in Welcome is a
+ * way out that ends the flow at the server, once per flow, and no call goes around the guard: [ways] guard calls in all.
+ */
+function serverEndOnlyThroughGuard(src: string, ways: number): void {
+  expect(src).toContain("import { abandonSignIn as endFlowSession, ");
+  expect(src.split("endFlowSession(").length - 1, "the server end is called once, in the guard").toBe(1);
+  expect(src.split("function abandonSignIn(").length - 1, "one guard").toBe(1);
+  expect(src).toMatch(
+    /function abandonSignIn\(client: WebContext\["client"\], flow: SignInFlow \| null\): ReturnType<typeof endFlowSession> \{\n\s*if \(flow !== null\) \{\n\s*if \(flowsEnded\.has\(flow\)\) return null;\n\s*flowsEnded\.add\(flow\);\n\s*\}\n\s*return endFlowSession\(client, flow\);\n\}/,
+  );
+  expect(src.split("abandonSignIn(").length - 1, "the guard itself and its calls").toBe(1 + ways);
+}
+
 function fakeStorage(): Storage {
   const m = new Map<string, string>();
   return {
@@ -45,11 +63,14 @@ const jsonResp = (status: number, body: unknown): Response =>
   ({ ok: status >= 200 && status < 300, status, statusText: String(status), json: async () => body, text: async () => JSON.stringify(body) }) as unknown as Response;
 
 /**
- * A flow's own login, as the wire runs it (api/wireclient.ts `login`): the pair is installed, then the flow is told it.
+ * A flow's own login, as the wire runs it (api/wireclient.ts `signedLogin`): the pair is installed, then the flow is told it.
  * The real wire's order is checked by journey 12 against the real server.
  */
+/** The live wire over [client], with a device record of its own. */
+const wireOf = (client: ApiClient): WireApi => new WireApi(client, new DeviceIdentity(memoryStorage()));
+
 async function loginAs(client: ApiClient, flow: SignInFlow): Promise<void> {
-  await client.login("y@example.com", "auth", "test");
+  await signedLoginAs(wireOf(client), "y@example.com", "test");
   flow.installed(client.getTokens()!);
 }
 
@@ -317,8 +338,8 @@ describe("W3 — the caller's saveSession is the only writer of a fresh login pa
   const X = UID;
   const Y = "22222222-2222-4222-8222-222222222222";
   const ySession = {
-    userId: Y, deviceId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", accessToken: "y-acc", refreshToken: "y-ref", isAdmin: false,
-    accountKeys: { kdfSalt: "s", kdfParams: { v: 1, alg: "argon2id13", ops: 3, memBytes: 67_108_864 }, wrappedUvk: "w", encryptedIdentitySeed: "e", identityPub: "p", escrowFingerprint: "f" },
+    userId: Y, deviceId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd", accessToken: "y-acc", refreshToken: "y-ref", role: "member", totpEnrolled: false, mustEnrollTotp: false,
+    accountKeys: { kdfSalt: "c2FsdHNhbHRzYWx0c2FsdA", kdfParams: { v: 1, alg: "argon2id13", ops: 3, memBytes: 67_108_864 }, wrappedUvk: "AQEAAA", encryptedIdentitySeed: "AQEAAA", identityPub: "dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio", recoveryConfirmed: true, personalWrap: null, genesis: "YXZzAg" },
   };
   const everywhere = () => {
     let all = "";
@@ -338,7 +359,7 @@ describe("W3 — the caller's saveSession is the only writer of a fresh login pa
       if (u.endsWith("/api/v1/account/keys")) return rotated === 0 ? jsonResp(401, { error: "unauthorized" }) : jsonResp(200, {});
       return jsonResp(404, {});
     });
-    const s = await client.login("y@example.com", "auth", "test");
+    const s = await signedLoginAs(wireOf(client), "y@example.com", "test");
     expect(s.userId).toBe(Y);
     expect(client.getTokens()?.refreshToken).toBe("y-ref");
     expect(loadSession(), "login() persisted nothing: X's metadata is untouched").toEqual(meta(X, null));
@@ -375,7 +396,7 @@ describe("W3 — the caller's saveSession is the only writer of a fresh login pa
       if (u.endsWith("/api/v1/account/keys")) return jsonResp(401, { error: "unauthorized" });
       return jsonResp(404, {});
     });
-    const s = await client.login("y@example.com", "auth", "test");
+    const s = await signedLoginAs(wireOf(client), "y@example.com", "test");
     client.boundUserId = pendingSignInBinding();
     expect(client.boundUserId).not.toBe(s.userId);
     expect(client.boundUserId, "a fresh placeholder each time").not.toBe(pendingSignInBinding());
@@ -538,11 +559,20 @@ describe("W3 — the caller's saveSession is the only writer of a fresh login pa
 
   it("every way out of a sign-in, a registration and a kit recovery on the screens goes through abandonSignIn with that flow's own record", () => {
     // Every caller: the kit gate's time limit, the operator account found at the vault's entry, the sign-in's failures
-    // after login (kit rotation, keys not this account's, cost refused, operator, identity fault, refused, failed), the
-    // registration's stored and untold outcomes, and the kit recovery's (kitCommitScreen's endSession).
-    expect(welcomeTsx.split("void abandonSignIn(ctx.client, flow);").length - 1).toBe(10); // 6 + 2 + 1, and the kit gate's own flow
+    // after login (kit rotation, the screen gone during the first kit, keys not this account's, cost refused, operator,
+    // identity fault, refused, failed), the registration's stored and untold outcomes, and the kit recovery's
+    // (kitCommitScreen's endSession), the end of the sign-up's and the kit recovery's kit step hold (StepKitGate), the end
+    // of the same hold before the kit step once the answer is in (each screen's wipeAnswer: an end while the registration
+    // or the commit was in flight, or on the sign-up's record step), and the end of a capture's hold on the sign-in road
+    // (CaptureGate). Each is a call of Welcome's once-per-flow guard, the one caller of the server end (endFlowSession):
+    // 16 void calls and the refused answer's awaited one below.
+    serverEndOnlyThroughGuard(welcomeTsx, 17);
+    expect(welcomeTsx.split("void abandonSignIn(ctx.client, flow);").length - 1).toBe(14); // 7 + 2 + 1, the kit gate's own flow, the kit step hold's end, and the two wipeAnswer
     expect(welcomeTsx.split("void abandonSignIn(ctx.client, c.flow);").length - 1).toBe(1);
-    expect(welcomeTsx.split("void abandonSignIn(ctx.client, ").length - 1).toBe(11);
+    expect(welcomeTsx.split("void abandonSignIn(ctx.client, capture.flow);").length - 1).toBe(1);
+    expect(welcomeTsx.split("void abandonSignIn(ctx.client, ").length - 1).toBe(16);
+    // The two wipeAnswer: each ends the flow's own session after zeroing the answer and dropping the typed password.
+    expect(welcomeTsx.match(/const wipeAnswer = \(flow: SignInFlow\) => \{\n\s*const a = answerRef\.current;\n\s*if \(a !== null\) \{\n\s*wipeOpened\(a\.opened\);\n\s*a\.kit\.secret\.fill\(0\);\n\s*\}\n\s*dropPassword\(\);\n\s*void abandonSignIn\(ctx\.client, flow\);/g) ?? []).toHaveLength(2);
     expect(welcomeTsx).not.toMatch(/abandonSignIn\(ctx\.client\)/);
     // A refused answer of a sign-in the server took: its session is ended before the line is said.
     expect(welcomeTsx.split("(await abandonSignIn(ctx.client, flow)) === true").length - 1).toBe(1);
@@ -559,7 +589,7 @@ describe("W3 — the caller's saveSession is the only writer of a fresh login pa
     const onTokens = vi.fn();
     const client = new ApiClient("", null, onTokens);
     vi.stubGlobal("fetch", async () => jsonResp(200, ySession));
-    await client.login("y@example.com", "auth", "test");
+    await signedLoginAs(wireOf(client), "y@example.com", "test");
     expect(onTokens).not.toHaveBeenCalled();
     client.useSessionTokens({ accessToken: "r-acc", refreshToken: "r-ref" });
     expect(onTokens).not.toHaveBeenCalled();
@@ -575,8 +605,10 @@ describe("W3 — the caller's saveSession is the only writer of a fresh login pa
     const login = signIn.indexOf("await signIn({");
     expect(pending).toBeGreaterThan(0);
     expect(login).toBeGreaterThan(pending);
-    // The pre-existing leak: a sign-in that fails after login() revokes and drops the pair it got.
+    // The pre-existing leak: a sign-in that fails after login() revokes and drops the pair it got, at the server through
+    // the once-per-flow guard (abandonSignIn in Welcome calls tabsession's, imported as endFlowSession).
     expect(signIn).toContain("void abandonSignIn(ctx.client, flow);");
+    serverEndOnlyThroughGuard(welcomeTsx, 17);
     for (const flow of ["const register = async", "const commit = async"]) {
       const at = welcomeTsx.indexOf(flow);
       expect(welcomeTsx.slice(at, at + 700)).toContain("const flow = beginSignIn(ctx.client);");

@@ -49,7 +49,7 @@ class AssistedRecoveryTest {
         val poll = TestKit.crypto.randomBytes(32)
         val rPub = b32()
         val body = """{"email":"${f.me.email}","rPub":"$rPub","pollHash":"${sha256Hex(poll)}","platform":"android"}"""
-        val reqId = WireJson.json.decodeFromString(RecoveryRequestCreated.serializer(), f.c.call(HttpMethod.Post, "/api/v1/recovery/requests", body).bodyAsText()).requestId
+        val reqId = WireJson.json.decodeFromString(RecoveryRequestCreated.serializer(), f.c.proved(HttpMethod.Post, "/api/v1/recovery/requests", body).bodyAsText()).requestId
         val code = Flow.codeIn(Flow.sink(f.s).last { it.first == "recovery_request_code" }.third)
         assertEquals(200, f.c.call(HttpMethod.Post, "/api/v1/recovery/requests/$reqId/verify", """{"code":"$code"}""").status.value)
         rPubs[reqId] = rPub
@@ -76,7 +76,7 @@ class AssistedRecoveryTest {
     private suspend fun upload(f: Fixture, reqId: String, body: String, waitItsTurn: Boolean = false): io.ktor.client.statement.HttpResponse {
         // A † route takes 5 a minute per account; a test that uploads more often than that waits its turn.
         if (waitItsTurn) f.clock.advance(13_000)
-        return f.c.call(HttpMethod.Post, "/api/v1/admin/recovery-requests/$reqId/fulfil", body, fresh(f.s, f.op))
+        return f.c.proved(HttpMethod.Post, "/api/v1/admin/recovery-requests/$reqId/fulfil", body, fresh(f.s, f.op))
     }
 
     /** The operator uploads a well-formed answer for [reqId] (its own key, the one size, a fresh commit hash). */
@@ -103,7 +103,7 @@ class AssistedRecoveryTest {
     private fun commitField(poll: String) = commits[poll]?.let { """"commit":"${Bytes.toB64(it)}",""" } ?: ""
 
     private fun commitBody(poll: String, commit: String = commitField(poll), platform: String = "ios") =
-        """{"pollSecret":"$poll",$commit"newAuthKey":"${b32()}","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA","newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"$platform","name":"x","deviceSecret":"${b32()}"}}"""
+        ProofKit.withPubs("""{"pollSecret":"$poll",$commit"newAuthKey":"${b32()}","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA","newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"$platform","name":"x","deviceSecret":"${b32()}"}}""")
 
     /**
      * The kind of the device row decides the session an assisted recovery's commit makes: a commit
@@ -178,7 +178,7 @@ class AssistedRecoveryTest {
         assertEquals(200, f.c.call(HttpMethod.Post, "/api/v1/recovery/requests/$vetoed/veto", veto(f.me, vetoed), f.me.token).status.value)
         // A request for a private-posture account: its notice.
         val body = """{"email":"${other.email}","rPub":"${b32()}","pollHash":"${sha256Hex(TestKit.crypto.randomBytes(32))}","platform":"android"}"""
-        assertEquals(202, f.c.call(HttpMethod.Post, "/api/v1/recovery/requests", body).status.value)
+        assertEquals(202, f.c.proved(HttpMethod.Post, "/api/v1/recovery/requests", body).status.value)
         // A request answered and committed: the reset "with the operator's help".
         val (reqId, poll) = openVerified(f)
         f.clock.advance(Assisted.HOLD_MS)
@@ -195,14 +195,14 @@ class AssistedRecoveryTest {
         assertTrue(seen.getValue("recovery_applied").all { "with the operator's help" in it })
         // Every other mail keeps it: a password change, and a kit recovery's reset.
         val newKey = b32()
-        val pw = """{"currentAuthKey":"${other.authKey}","newAuthKey":"$newKey","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA"}"""
-        assertEquals(200, f.c.call(HttpMethod.Put, "/api/v1/account/password", pw, fresh(f.s, other)).status.value)
+        val pw = ProofKit.withPubs("""{"currentAuthKey":"${other.authKey}","newAuthKey":"$newKey","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA"}""")
+        assertEquals(200, f.c.proved(HttpMethod.Put, "/api/v1/account/password", pw, fresh(f.s, other)).status.value)
         val v = WireJson.json.decodeFromString(
             RecoveryVerifyResponse.serializer(),
-            f.c.call(HttpMethod.Post, "/api/v1/recovery/self/verify", """{"email":"${other.email}","recoveryAuthKey":"${other.recoveryAuthKey}"}""").bodyAsText(),
+            f.c.kitProved(HttpMethod.Post, "/api/v1/recovery/self/verify", """{"email":"${other.email}","recoveryAuthKey":"${other.recoveryAuthKey}"}""").bodyAsText(),
         )
-        val tail = """"newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA","newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"ios","name":"x","deviceSecret":"${b32()}"}"""
-        val kc = f.c.call(HttpMethod.Post, "/api/v1/recovery/self/commit", """{"recoveryTicket":"${v.recoveryTicket}","newAuthKey":"${b32()}",$tail}""")
+        val tail = ProofKit.withPubs(""""newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA","newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"ios","name":"x","deviceSecret":"${b32()}"}""")
+        val kc = f.c.kitProved(HttpMethod.Post, "/api/v1/recovery/self/commit", ProofKit.withPubs("""{"recoveryTicket":"${v.recoveryTicket}","newAuthKey":"${b32()}",$tail}"""))
         assertEquals(200, kc.status.value, kc.bodyAsText())
         seen.clear(); take()
         assertTrue(seen.getValue("password_changed").all { "Your account ID: $otherId" in it }, seen.toString())
@@ -230,7 +230,7 @@ class AssistedRecoveryTest {
         val (reqId, poll) = openVerified(f)
         f.clock.advance(Assisted.HOLD_MS)
         // The operator downloads the copy to answer the request.
-        val read = f.c.call(HttpMethod.Post, "/api/v1/admin/accounts/${f.me.userId}/escrow", """{"currentAuthKey":"${f.op.authKey}"}""", fresh(f.s, f.op))
+        val read = f.c.proved(HttpMethod.Post, "/api/v1/admin/accounts/${f.me.userId}/escrow", """{"currentAuthKey":"${f.op.authKey}"}""", fresh(f.s, f.op))
         assertEquals(200, read.status.value, read.bodyAsText())
         assertEquals(200, fulfil(f, reqId))
         assertEquals(200, f.c.call(HttpMethod.Post, "/api/v1/recovery/requests/$reqId/commit", commitBody(poll)).status.value)
@@ -243,10 +243,10 @@ class AssistedRecoveryTest {
         // The same two notices after a kit recovery keep it.
         val v = WireJson.json.decodeFromString(
             RecoveryVerifyResponse.serializer(),
-            f.c.call(HttpMethod.Post, "/api/v1/recovery/self/verify", """{"email":"${other.email}","recoveryAuthKey":"${other.recoveryAuthKey}"}""").bodyAsText(),
+            f.c.kitProved(HttpMethod.Post, "/api/v1/recovery/self/verify", """{"email":"${other.email}","recoveryAuthKey":"${other.recoveryAuthKey}"}""").bodyAsText(),
         )
-        val tail = """"newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA","newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"ios","name":"x","deviceSecret":"${b32()}"}"""
-        val kc = f.c.call(HttpMethod.Post, "/api/v1/recovery/self/commit", """{"recoveryTicket":"${v.recoveryTicket}","newAuthKey":"${b32()}",$tail}""")
+        val tail = ProofKit.withPubs(""""newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA","newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"ios","name":"x","deviceSecret":"${b32()}"}""")
+        val kc = f.c.kitProved(HttpMethod.Post, "/api/v1/recovery/self/commit", ProofKit.withPubs("""{"recoveryTicket":"${v.recoveryTicket}","newAuthKey":"${b32()}",$tail}"""))
         assertEquals(200, kc.status.value, kc.bodyAsText())
         seen.clear(); take()
         for (t in listOf("recovery_applied", "two_step_off", "require_link_cleared")) {
@@ -310,8 +310,8 @@ class AssistedRecoveryTest {
     @Test
     fun passwordChange_cancelsPendingRequests() = app { f ->
         val (reqId, poll) = openVerified(f)
-        val body = """{"currentAuthKey":"${f.me.authKey}","newAuthKey":"${b32()}","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA"}"""
-        assertEquals(200, f.c.call(HttpMethod.Put, "/api/v1/account/password", body, f.me.token).status.value)
+        val body = ProofKit.withPubs("""{"currentAuthKey":"${f.me.authKey}","newAuthKey":"${b32()}","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA"}""")
+        assertEquals(200, f.c.proved(HttpMethod.Put, "/api/v1/account/password", body, f.me.token).status.value)
         assertEquals("vetoed", pollState(f, reqId, poll))
         assertEquals(emptyList(), list(f, f.me.token))
         f.clock.advance(Assisted.HOLD_MS)
@@ -325,7 +325,7 @@ class AssistedRecoveryTest {
         assertEquals(200, fulfil(f, reqId))
         val tok = fresh(f.s, f.me)
         val body = """{"posture":"private","currentAuthKey":"${f.me.authKey}","accountState":{"sealedState":"AAAA","baseSeq":0}}"""
-        val r = f.c.call(HttpMethod.Put, "/api/v1/account/recovery", body, tok)
+        val r = f.c.proved(HttpMethod.Put, "/api/v1/account/recovery", body, tok)
         assertEquals(200, r.status.value, r.bodyAsText())
         assertEquals("vetoed", pollState(f, reqId, poll))
         assertEquals("request_state", f.c.call(HttpMethod.Post, "/api/v1/recovery/requests/$reqId/commit", commitBody(poll)).errorCode())
@@ -359,10 +359,10 @@ class AssistedRecoveryTest {
         val code2 = Flow.codeIn(Flow.sink(f.s).last { it.first == "recovery_request_code" }.third)
         val v = WireJson.json.decodeFromString(
             RecoveryVerifyResponse.serializer(),
-            f.c.call(HttpMethod.Post, "/api/v1/recovery/self/verify", """{"email":"${f.me.email}","recoveryAuthKey":"${f.me.recoveryAuthKey}"}""").bodyAsText(),
+            f.c.kitProved(HttpMethod.Post, "/api/v1/recovery/self/verify", """{"email":"${f.me.email}","recoveryAuthKey":"${f.me.recoveryAuthKey}"}""").bodyAsText(),
         )
         val commit = commitBody("x").replace(""""pollSecret":"x",""", """"recoveryTicket":"${v.recoveryTicket}",""")
-        assertEquals(200, f.c.call(HttpMethod.Post, "/api/v1/recovery/self/commit", commit).status.value)
+        assertEquals(200, f.c.kitProved(HttpMethod.Post, "/api/v1/recovery/self/commit", commit).status.value)
         assertEquals("vetoed", pollState(f, reqId, poll))
         // The unverified one is cancelled too, but its poll answers as before the recovery (since 2026-11-17): the cancel
         // is told at the code step, the right code answered request_state; then its poll says vetoed.
@@ -380,23 +380,23 @@ class AssistedRecoveryTest {
     private suspend fun earlierDevicesAreNewAfter(f: Fixture, commit: suspend (newKey: String, secret: String) -> io.silencelen.andvari.core.model.wire.SessionResponse) {
         // Before: the registered device is known, so requireLink lets it in.
         f.s.db.tx { it.exec("UPDATE users SET requireLink=1 WHERE userId=?", f.me.userId) }
-        assertEquals(200, f.c.call(HttpMethod.Post, "/api/v1/auth/login", f.me.loginBody(deviceId = f.me.deviceId)).status.value)
+        assertEquals(200, f.c.signIn(f.me.loginBody(deviceId = f.me.deviceId)).status.value)
         val newKey = b32(); val secret = b32()
         val sess = commit(newKey, secret)
-        assertEquals(200, f.c.call(HttpMethod.Put, "/api/v1/account/require-link", """{"enabled":true,"currentAuthKey":"$newKey"}""", sess.accessToken).status.value)
-        val old = f.c.call(HttpMethod.Post, "/api/v1/auth/login", f.me.loginBody(deviceId = f.me.deviceId, authKey = newKey))
+        assertEquals(200, f.c.proved(HttpMethod.Put, "/api/v1/account/require-link", """{"enabled":true,"currentAuthKey":"$newKey"}""", sess.accessToken).status.value)
+        val old = f.c.signIn(f.me.loginBody(deviceId = f.me.deviceId, authKey = newKey))
         assertEquals(403, old.status.value, old.bodyAsText()); assertEquals("link_required", old.errorCode())
-        assertEquals(200, f.c.call(HttpMethod.Post, "/api/v1/auth/login", f.me.loginBody(deviceId = sess.deviceId, secret = secret, authKey = newKey)).status.value)
+        assertEquals(200, f.c.signIn(f.me.loginBody(deviceId = sess.deviceId, secret = secret, authKey = newKey)).status.value)
     }
 
     private fun recoveryBody(newKey: String, secret: String) =
-        """"newAuthKey":"$newKey","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA","newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"ios","name":"x","deviceSecret":"$secret"}"""
+        ProofKit.withPubs(""""newAuthKey":"$newKey","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA","newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"ios","name":"x","deviceSecret":"$secret"}""")
 
     @Test
     fun kitCommit_makesEveryEarlierDeviceNew_linkRequiredAfterACorrectPassword() = app { f ->
         earlierDevicesAreNewAfter(f) { newKey, secret ->
-            val v = WireJson.json.decodeFromString(RecoveryVerifyResponse.serializer(), f.c.call(HttpMethod.Post, "/api/v1/recovery/self/verify", """{"email":"${f.me.email}","recoveryAuthKey":"${f.me.recoveryAuthKey}"}""").bodyAsText())
-            val r = f.c.call(HttpMethod.Post, "/api/v1/recovery/self/commit", """{"recoveryTicket":"${v.recoveryTicket}",${recoveryBody(newKey, secret)}}""")
+            val v = WireJson.json.decodeFromString(RecoveryVerifyResponse.serializer(), f.c.kitProved(HttpMethod.Post, "/api/v1/recovery/self/verify", """{"email":"${f.me.email}","recoveryAuthKey":"${f.me.recoveryAuthKey}"}""").bodyAsText())
+            val r = f.c.kitProved(HttpMethod.Post, "/api/v1/recovery/self/commit", """{"recoveryTicket":"${v.recoveryTicket}",${recoveryBody(newKey, secret)}}""")
             assertEquals(200, r.status.value, r.bodyAsText())
             WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.SessionResponse.serializer(), r.bodyAsText())
         }
@@ -617,5 +617,51 @@ class AssistedRecoveryTest {
             assertEquals(0L, c.count("SELECT COUNT(*) FROM devices WHERE userId=? AND how<>'recovered' AND deviceSecretHash IS NOT NULL", f.me.userId))
         }
         assertTrue(Flow.sink(f.s).any { it.first == "recovery_applied" && it.third.contains("operator") })
+    }
+
+    /** The assisted commit stores the new sign-in key and the new kit in the signing form only (spec 03 row 72). */
+    @Test
+    fun assistedCommit_storesOnlyTheSigningForms_andRefusesABodyMissingEitherPublicKey() = app { f ->
+        val (reqId, poll) = openVerified(f)
+        f.clock.advance(Assisted.HOLD_MS)
+        assertEquals(200, fulfil(f, reqId))
+        val newKey = b32()
+        val newKit = b32()
+        val path = "/api/v1/recovery/requests/$reqId/commit"
+        fun body(authPub: Boolean = true, kitPub: Boolean = true) =
+            """{"pollSecret":"$poll",${commitField(poll)}${KitBodies.resetTail(newKey, newKit, authPub, kitPub)}}"""
+        val before = SigninKit.snapshot(f.s, f.me.userId)
+        val noNewAuthPub = f.c.call(HttpMethod.Post, path, body(authPub = false))
+        assertEquals(400, noNewAuthPub.status.value, noNewAuthPub.bodyAsText())
+        assertEquals("bad_auth_pub", noNewAuthPub.errorCode())
+        val noKitSignPub = f.c.call(HttpMethod.Post, path, body(kitPub = false))
+        assertEquals(400, noKitSignPub.status.value, noKitSignPub.bodyAsText())
+        assertEquals("bad_recovery_pub", noKitSignPub.errorCode())
+        assertEquals(before, SigninKit.snapshot(f.s, f.me.userId), "the refused commits wrote nothing")
+        val r = f.c.call(HttpMethod.Post, path, body())
+        assertEquals(200, r.status.value, r.bodyAsText())
+        val after = SigninKit.snapshot(f.s, f.me.userId)
+        assertEquals(ProofKit.verifierOf(newKey), after.verifier)
+        assertEquals(KitBodies.kitVerifierOf(newKit), after.kitVerifier)
+    }
+
+    /** A malformed new kit key (small order, a y that is not canonical, a short key) is `400 bad_recovery_pub` at row 72. */
+    @Test
+    fun assistedCommit_refusesAMalformedKitKey_withBadRecoveryPub_andWritesNothing() = app { f ->
+        val (reqId, poll) = openVerified(f)
+        f.clock.advance(Assisted.HOLD_MS)
+        assertEquals(200, fulfil(f, reqId))
+        val path = "/api/v1/recovery/requests/$reqId/commit"
+        val before = SigninKit.snapshot(f.s, f.me.userId)
+        for (bad in BadAuthPubTest.BAD_KEYS) {
+            val body = """{"pollSecret":"$poll",${commitField(poll)}${KitBodies.resetTail(b32(), b32())}}"""
+            val m = ProofKit.keyIn(body, "recoverySignPub") ?: error("no recoverySignPub in the body")
+            val r = f.c.call(HttpMethod.Post, path, body.replaceRange(m.range, "\"recoverySignPub\":\"$bad\""))
+            assertEquals(400, r.status.value, "row 72 with $bad: ${r.bodyAsText()}")
+            assertEquals("bad_recovery_pub", r.errorCode(), bad)
+        }
+        assertEquals(before, SigninKit.snapshot(f.s, f.me.userId), "the refused commits wrote nothing")
+        val ok = f.c.call(HttpMethod.Post, path, """{"pollSecret":"$poll",${commitField(poll)}${KitBodies.resetTail(b32(), b32())}}""")
+        assertEquals(200, ok.status.value, ok.bodyAsText())
     }
 }

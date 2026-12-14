@@ -2,6 +2,7 @@ package io.silencelen.andvari.core.app.engine
 
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.model.wire.WireRoute
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -38,13 +39,19 @@ internal class LockProbe(private val inner: WireClient) : WireClient {
     /** The requests that arrived after the lock. */
     fun sentAfterLock(): List<WireRoute> = log.filter { it.second }.map { it.first }
 
-    override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+    override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+        callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+    override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+        callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+    private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
         log += route to locked
         holds.remove(route)?.let {
             it.reached.complete(Unit)
             it.release.await()
         }
-        return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+        return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
     }
 
     /** Starts the intent [block] now (to its first wait); a throw is recorded in [crashes] rather than failing the test's scope. */

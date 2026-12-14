@@ -1705,7 +1705,7 @@ async function unlock(): Promise<void> {
       // second KDF. Clear the password field (a "start over" is a fresh full sign-in).
       pw.value = "";
       totpBadCount = 0;
-      // The email is proven correct here (server accepted the authKey, only the code is left); the worker
+      // The email is proven correct here (the server accepted the signed proof, only the code is left); the worker
       // remembered it on this answer (A15), so TOTP-enrolled accounts get it stored too.
       enterTotpChallenge(true);
     } else if (r?.code === "aborted") {

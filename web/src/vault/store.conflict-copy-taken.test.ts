@@ -15,6 +15,7 @@ import { type FakeRole, FakeSharedLogs } from "./fakesharedlogs.testkit";
 import { IdbVaultCache, openVaultCache, type VaultCache } from "./idbcache";
 import { clearRestoreStop, resetRestoreStopHoldsForTest } from "./restorestop";
 import { conflictCopyId, type ItemWire, VaultStore } from "./store";
+import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
 
 // A conflict copy waits in the kept queue while another device's pull, which found the item marked and no copy there,
 // makes its own copy of the live value under the same derived id. When the waiting copy is sent, its put is answered
@@ -101,7 +102,7 @@ interface Enrolled { account: Account; password: string; keys: AccountKeys; pers
 async function enroll(email: string): Promise<Enrolled> {
   const recovery = boxKeypairFromSeed(randomBytes(32));
   const password = `pw ${email}`;
-  const { request, account } = await Account.enroll({
+  const { request, account } = await signedEnroll({
     inviteToken: "test-invite", email, displayName: email, password, kdfParams: KDF,
     recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey),
   });
@@ -110,7 +111,7 @@ async function enroll(email: string): Promise<Enrolled> {
     keys: {
       kdfSalt: request.kdfSalt, kdfParams: request.kdfParams, wrappedUvk: request.wrappedUvk,
       encryptedIdentitySeed: request.encryptedIdentitySeed, identityPub: request.identityPub,
-      escrowFingerprint: request.escrow!.fingerprint, personalWrap: request.personalWrap,
+      escrowFingerprint: escrowOf(request).fingerprint, personalWrap: request.personalWrap,
     },
     personalVault: { vaultId: request.personalVault.vaultId, type: "personal", rev: 1, metaBlob: request.personalVault.metaBlob, createdAt: 0 },
     personalGrant: { vaultId: request.personalVault.vaultId, userId: request.userId, role: "owner", wrappedVk: request.personalVault.wrappedVk, rev: 1 },

@@ -44,33 +44,33 @@ class DeviceLinkTest {
         assertTrue(c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/poll", """{"proof":"$proof"}""").bodyAsText().contains(nonceE))
         assertEquals(200, c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/reveal", """{"nonceN":"${b32()}","proof":"$proof"}""").status.value)
         assertTrue(c.call(HttpMethod.Get, "/api/v1/device-links/$linkId", token = e.token).bodyAsText().contains("\"state\":\"revealed\""))
-        assertEquals("link_state", c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${e.authKey}","device":{"deviceSecret":"${b32()}"}}""").errorCode())
+        assertEquals("link_state", c.pickUp(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${e.authKey}","device":{"deviceSecret":"${b32()}"}}""").errorCode())
         assertEquals(200, c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/approve", """{"outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", e.token).status.value)
         assertTrue(c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/poll", """{"proof":"$proof"}""").bodyAsText().contains("\"outer\":\"QUFBQUFB\""))
         // A wrong password is the uniform 401; the right one picks up, once.
-        assertEquals("invalid_credentials", c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${b32()}","device":{"deviceSecret":"${b32()}"}}""").errorCode())
+        assertEquals("invalid_credentials", c.pickUp(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${b32()}","device":{"deviceSecret":"${b32()}"}}""").errorCode())
         // requireLink does not apply to a linked device.
         s.db.tx { it.exec("UPDATE users SET requireLink=1 WHERE userId=?", e.userId) }
         val secret = b32()
-        val pk = c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${e.authKey}","device":{"deviceSecret":"$secret"}}""")
+        val pk = c.pickUp(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${e.authKey}","device":{"deviceSecret":"$secret"}}""")
         assertEquals(200, pk.status.value, pk.bodyAsText())
         val got = WireJson.json.decodeFromString(DeviceLinkPickupResponse.serializer(), pk.bodyAsText())
         assertEquals("SU5ORVJJ", got.inner)
         // The session is a login's SessionResponse: role, the two-step flags and the account keys inside it.
         assertEquals("member", got.session.role); assertEquals(false, got.session.totpEnrolled); assertEquals(false, got.session.mustEnrollTotp)
         assertEquals(e.userId, got.session.userId); assertTrue(!got.session.accountKeys.genesis.isNullOrEmpty())
-        assertEquals(404, c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${e.authKey}","device":{"deviceSecret":"$secret"}}""").status.value)
+        assertEquals(404, c.pickUp(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${e.authKey}","device":{"deviceSecret":"$secret"}}""").status.value)
         val devices = WireJson.json.decodeFromString(ListSerializer(Device.serializer()), c.call(HttpMethod.Get, "/api/v1/account/devices", token = e.token).bodyAsText())
         val linked = devices.single { it.deviceId == got.session.deviceId }
         assertEquals("linked", linked.how); assertEquals("Pixel 9", linked.name); assertEquals(e.deviceId, linked.linkedFrom); assertTrue(linked.live)
         assertTrue(devices.single { it.deviceId == e.deviceId }.current)
         // The linked device is a known device: it logs in under requireLink.
-        assertEquals(200, c.call(HttpMethod.Post, "/api/v1/auth/login", e.loginBody(deviceId = got.session.deviceId, secret = secret)).status.value)
+        assertEquals(200, c.signIn(e.loginBody(deviceId = got.session.deviceId, secret = secret)).status.value)
         // Revoke clears it as a known device.
-        assertEquals("cannot_target_self", c.call(HttpMethod.Post, "/api/v1/account/devices/${e.deviceId}/revoke", """{"currentAuthKey":"${e.authKey}"}""", e.token).errorCode())
-        assertEquals("no_such_device", c.call(HttpMethod.Post, "/api/v1/account/devices/${uuid()}/revoke", """{"currentAuthKey":"${e.authKey}"}""", e.token).errorCode())
-        assertEquals(200, c.call(HttpMethod.Post, "/api/v1/account/devices/${got.session.deviceId}/revoke", """{"currentAuthKey":"${e.authKey}"}""", e.token).status.value)
-        assertEquals("link_required", c.call(HttpMethod.Post, "/api/v1/auth/login", e.loginBody(deviceId = got.session.deviceId, secret = secret)).errorCode())
+        assertEquals("cannot_target_self", c.proved(HttpMethod.Post, "/api/v1/account/devices/${e.deviceId}/revoke", """{"currentAuthKey":"${e.authKey}"}""", e.token).errorCode())
+        assertEquals("no_such_device", c.proved(HttpMethod.Post, "/api/v1/account/devices/${uuid()}/revoke", """{"currentAuthKey":"${e.authKey}"}""", e.token).errorCode())
+        assertEquals(200, c.proved(HttpMethod.Post, "/api/v1/account/devices/${got.session.deviceId}/revoke", """{"currentAuthKey":"${e.authKey}"}""", e.token).status.value)
+        assertEquals("link_required", c.signIn(e.loginBody(deviceId = got.session.deviceId, secret = secret)).errorCode())
         assertTrue(Flow.sink(s).map { it.first }.containsAll(listOf("new_device", "device_removed")))
     }
 
@@ -83,7 +83,7 @@ class DeviceLinkTest {
         Flow.finishSetup(c, s)
         val e = Flow.member(c, s, "e@example.com")
         // A second signed-in device of the same account.
-        val e2 = WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.SessionResponse.serializer(), c.call(HttpMethod.Post, "/api/v1/auth/login", e.loginBody()).bodyAsText())
+        val e2 = WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.SessionResponse.serializer(), c.signIn(e.loginBody()).bodyAsText())
         val linkId = id()
         assertEquals(201, c.call(HttpMethod.Post, "/api/v1/device-links", """{"linkId":"$linkId","expiresAt":${clock.now() + 60_000}}""", e.token).status.value)
         val proof = b32()
@@ -127,7 +127,7 @@ class DeviceLinkTest {
         assertEquals(200, c.call(HttpMethod.Delete, "/api/v1/device-links/$l2", token = e.token).status.value)
         assertEquals(404, c.call(HttpMethod.Delete, "/api/v1/device-links/$l2", token = e.token).status.value)
         // require-link needs the password.
-        assertEquals("reauth_failed", c.call(HttpMethod.Put, "/api/v1/account/require-link", """{"enabled":true,"currentAuthKey":"${b32()}"}""", e.token).errorCode())
-        assertEquals(200, c.call(HttpMethod.Put, "/api/v1/account/require-link", """{"enabled":true,"currentAuthKey":"${e.authKey}"}""", e.token).status.value)
+        assertEquals("reauth_failed", c.proved(HttpMethod.Put, "/api/v1/account/require-link", """{"enabled":true,"currentAuthKey":"${b32()}"}""", e.token).errorCode())
+        assertEquals(200, c.proved(HttpMethod.Put, "/api/v1/account/require-link", """{"enabled":true,"currentAuthKey":"${e.authKey}"}""", e.token).status.value)
     }
 }

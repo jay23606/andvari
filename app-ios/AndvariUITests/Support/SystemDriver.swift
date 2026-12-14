@@ -19,11 +19,21 @@ extension UITestCase {
     var settingsApp: XCUIApplication { XCUIApplication(bundleIdentifier: "com.apple.Preferences") }
     var safari: XCUIApplication { XCUIApplication(bundleIdentifier: "com.apple.mobilesafari") }
 
-    /// Whether [element] can be tapped, false for one caught mid-change with no frame on screen (isHittable fails the
-    /// test for such an element instead of answering).
+    /// Whether [element] can be tapped, false for one caught mid-change (isHittable fails the test for such an element
+    /// instead of answering). It is asked only of an element that stands still on screen: round 92 caught Settings'
+    /// "andvari, Off" row with a frame on screen but mid-change, and isHittable failed N9a ("Activation point invalid").
     func safelyHittable(_ element: XCUIElement) -> Bool {
-        guard onScreen(element) else { return false }
+        guard steadyOnScreen(element) else { return false }
         return element.isHittable
+    }
+
+    /// Whether [element] is on screen with the same frame in two snapshots a quarter of a second apart: not sliding,
+    /// fading or being laid out, as another app's rows and bars are for a moment after they appear.
+    func steadyOnScreen(_ element: XCUIElement) -> Bool {
+        guard onScreen(element), let first = (try? element.snapshot())?.frame else { return false }
+        Thread.sleep(forTimeInterval: 0.25)
+        guard onScreen(element), let second = (try? element.snapshot())?.frame else { return false }
+        return first == second
     }
 
     /// Whether [element] is there with a frame on screen, from one snapshot. Unlike `frame` or `isHittable`, a snapshot
@@ -226,13 +236,15 @@ extension UITestCase {
             dumpTree(settings, as: "settings-apps")
         }
         step("safari-settings") {
+            // As in allowExtensionOnEveryWebsite: wait for the search field and then for the Safari row it leaves.
             let search = settings.searchFields.firstMatch
+            _ = waitUntil(8) { search.exists }
+            let row = settings.cells.matching(NSPredicate(format: "label BEGINSWITH 'Safari'")).firstMatch
             if search.exists {
                 search.tap()
                 search.typeText("Safari")
-                Thread.sleep(forTimeInterval: 1.5)
+                _ = waitUntil(8) { row.exists }
             }
-            let row = settings.cells.matching(NSPredicate(format: "label BEGINSWITH 'Safari'")).firstMatch
             let fallback = labelled("Safari", in: settings)
             XCTAssertTrue(scrollToAndTap(row.exists ? row : fallback, in: settings, swipes: 12), "Settings > Apps has no Safari row")
             Thread.sleep(forTimeInterval: 1.5)
@@ -290,14 +302,16 @@ extension UITestCase {
             settings.terminate()
             settings.launch()
             XCTAssertTrue(scrollToAndTap(labelled("Apps", in: settings), in: settings), "Settings has no Apps row")
-            Thread.sleep(forTimeInterval: 1.5)
+            // The list of apps fills in after the page opens: wait for its search field, then for the Safari row the
+            // search leaves, instead of a fixed pause (round 91 read the page before its rows came: "no Safari row").
             let search = settings.searchFields.firstMatch
+            _ = waitUntil(8) { search.exists }
+            let row = settings.cells.matching(NSPredicate(format: "label BEGINSWITH 'Safari'")).firstMatch
             if search.exists {
                 search.tap()
                 search.typeText("Safari")
-                Thread.sleep(forTimeInterval: 1.5)
+                _ = waitUntil(8) { row.exists }
             }
-            let row = settings.cells.matching(NSPredicate(format: "label BEGINSWITH 'Safari'")).firstMatch
             XCTAssertTrue(scrollToAndTap(row.exists ? row : labelled("Safari", in: settings), in: settings, swipes: 12), "Settings > Apps has no Safari row")
             Thread.sleep(forTimeInterval: 1.5)
             XCTAssertTrue(scrollToAndTap(labelled("Extensions", in: settings), in: settings, swipes: 10), "Safari's settings have no Extensions row")
@@ -719,8 +733,11 @@ extension UITestCase {
             let matches = application.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS[c] %@", text))
             for index in 0..<min(matches.count, 8) {
                 let candidate = matches.element(boundBy: index)
-                // The page's own fields carry the word too ("Username"); what iOS offers sits in the lower half.
-                if self.safelyHittable(candidate) && candidate.frame.minY > application.frame.height * 0.45 {
+                // The page's own fields carry the word too ("Username"); what iOS offers sits in the lower half. The place
+                // is read from one snapshot first, so that only a candidate there is asked to stand still (a quarter of a
+                // second each: safelyHittable).
+                guard let frame = (try? candidate.snapshot())?.frame, frame.minY > application.frame.height * 0.45 else { continue }
+                if self.safelyHittable(candidate) {
                     return candidate
                 }
             }

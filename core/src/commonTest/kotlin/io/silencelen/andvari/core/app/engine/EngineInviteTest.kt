@@ -15,6 +15,7 @@ import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.link.CreateOutcome
 import io.silencelen.andvari.core.client.link.LinkPerson
 import io.silencelen.andvari.core.client.link.LinkServer
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.pin.PinState
 import io.silencelen.andvari.core.client.session.BearerTransport
@@ -45,7 +46,13 @@ class EngineInviteTest {
         val asApp = object : io.silencelen.andvari.core.client.net.WireClient {
             override val origin: String = server.instance.origin
             override suspend fun <T> call(route: io.silencelen.andvari.core.model.wire.WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T) =
-                server.client(self?.keeper?.session?.userId).call(route, pathParams, query, bodyJson, authenticated, decode)
+                callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+            override suspend fun <T> callProved(route: io.silencelen.andvari.core.model.wire.WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T) =
+                callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+            private suspend fun <T> callAsSent(route: io.silencelen.andvari.core.model.wire.WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T) =
+                server.client(self?.keeper?.session?.userId).passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
         }
         // Transparent until a probe holds a route.
         val probe = LockProbe(asApp)

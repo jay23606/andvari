@@ -9,7 +9,7 @@ import { accountId, type OpenedAccount } from "../vault/accountopen";
 import { AccountStateStore } from "../vault/accountdocstore";
 import { bringHeldBack, type CopyAsItIs, endHeldCopies, HeldOnlyCache, heldStoreExists, heldStoreOwners, idbSupported, NullCache, openExistingVaultCache, openVaultCache, readCopyAsItIs, type VaultCache } from "../vault/idbcache";
 import { type CardStatus, cardNamesOperator, PinStore, type PinState, pinStopsTraffic, type WebPin } from "../vault/pinstore";
-import { recordRecoveryChoice } from "../vault/recoverymirror";
+import { recordRecoveryChoiceWhereNone, writeMirror } from "../vault/recoverymirror";
 import { clearRestoreStop, holdRestoreStopInTab, markRestoreStop, onRestoreStop, RESTORE_STOP, type RestoreStopMark, restoreStopped } from "../vault/restorestop";
 import { exclusiveForCopy } from "../vault/policywipe";
 import type { SessionKeys } from "../vault/sessionwrap";
@@ -17,9 +17,9 @@ import type { CopyAtUnlock } from "../vault/onboardflow";
 import { loadSelfIdentityPub, recordSelfIdentityPub } from "../vault/selfidentity";
 import { heldRecordEnded, VaultStore } from "../vault/store";
 import type { SessionHow } from "../vault/contactbook";
-import { boundTo, SessionFence } from "../vault/sessionfence";
+import { boundTo, SessionClosedError, SessionFence } from "../vault/sessionfence";
 import { SharedLogSession } from "../vault/sharedlogs";
-import { type SettingsSession, writeEscrowSeen } from "../vault/settingsflow";
+import { type SettingsSession, writeEscrowSeen, writeOwedRecord } from "../vault/settingsflow";
 import { type QuietReKey, quietReKey } from "../vault/rekey";
 import { emailNorm } from "../crypto/trust/grammar";
 import { NONE } from "../crypto/trust/grammar";
@@ -587,9 +587,19 @@ export async function writeSignupRecovery(
   choice: { readonly posture: "private" | "operator"; readonly fp: string } = { posture: "private", fp: NONE },
 ): Promise<string> {
   const store = new AccountStateStore(opened.userId, opened.uvk, ctx.wire, ctx.storage);
-  const w = await recordRecoveryChoice(store, ctx.storage, opened.userId, choice, nowMs);
+  // Owed until it is seen written: a write that fails or never ends is written again at the next unlock (escrowAtUnlock).
+  writeOwedRecord(ctx.storage, opened.userId, choice);
+  // Written only where the account state holds no record: a record found there (another browser asked at its unlock
+  // while this write's outcome was not known, or one this build cannot read) is left as it is, whatever it says.
+  const w = await recordRecoveryChoiceWhereNone(store, ctx.storage, opened.userId, choice, nowMs);
   // The registration sealed the escrow to `fp` when the choice was operator: the escrow this browser knows of (§4.5).
-  if (w.kind === "written" || w.kind === "unchanged") writeEscrowSeen(ctx.storage, opened.userId, choice.posture === "operator" ? choice.fp : null);
+  // A record found there that says the same as this choice is this choice in force (its own earlier write that landed):
+  // the mirror follows it. Another record leaves the mirror and the escrow seen as they are.
+  const found = w.kind === "unchanged" ? w.document.recovery : null;
+  const same = found !== null && found.posture === choice.posture && found.fp === choice.fp;
+  if (w.kind === "written" || same) writeEscrowSeen(ctx.storage, opened.userId, choice.posture === "operator" ? choice.fp : null);
+  if (same) writeMirror(ctx.storage, opened.userId, { posture: found.posture, fp: found.fp, at: found.at });
+  if (w.kind === "written" || w.kind === "unchanged") writeOwedRecord(ctx.storage, opened.userId, null);
   return w.kind;
 }
 
@@ -637,6 +647,13 @@ export async function enterVault(
     serverKeysNotKnown?: boolean;
     /** A sign-in over a copy of the same account sealed under another master password (onboardflow `copySealedElsewhere`). */
     copySealedElsewhere?: boolean;
+    /**
+     * A kit capture's entry (spec 01 §2, vault/kitcapture.ts): aborted by any end before the hand-over. Read only where
+     * stopping leaves the account whole: before the first sync starts, and (in the quiet re-key) before the policy is
+     * fetched and before anything is derived from the password. An entry stopped there sends nothing more and comes
+     * back with `reKey: "stopped"`; its caller does not hand the keys over and wipes them.
+     */
+    signal?: AbortSignal;
   },
   openCache: (userId: string) => Promise<VaultCache> = gatedCache,
 ): Promise<{ account: Account; store: VaultStore; meta: LoginMeta; shared: SharedLogSession; reKey?: QuietReKey }> {
@@ -658,7 +675,12 @@ export async function enterVault(
   const fence = new SessionFence();
   const client = fence.wrap(ctx.client);
   const wire = fence.wrap(ctx.wire);
-  const shared = new SharedLogSession(parts, wire, ctx.storage, account.logKeyRing());
+  // A kit capture's entry stopped by an end: the store's and the shared logs' transports (the first sync's held changes,
+  // its pull and its leaves) refuse every later send, while the quiet re-key's password change, on the settings' own
+  // wire, runs to its end. An entry not stopped, or with no signal, is not touched.
+  const signal = params.signal;
+  const gated = <T extends object>(t: T): T => (signal === undefined ? t : boundTo(t, () => !signal.aborted));
+  const shared = new SharedLogSession(parts, gated(wire), ctx.storage, account.logKeyRing());
   if (params.how) shared.setSessionHow(params.how);
   ctx.client.boundUserId = account.userId;
   // The records of a sign-in or an unlock that was asked for (online or offline) are written even when its account is
@@ -707,11 +729,18 @@ export async function enterVault(
     account.sessionWrap.adoptPending(params.pendingWraps);
   }
   // The item layer (sync, push, history, trash, attachments) runs on the post-cut-over wire client.
-  const store = new VaultStore(client, account, cache, undefined, wire);
+  const store = new VaultStore(gated(client), account, cache, undefined, gated(wire));
   store.attachFence(fence);
   store.attachSharedLogs(shared);
   if (readOnly) store.freezeAsReadOnlyCopy(mode === "ended_copy" ? "ended" : mode === "restored_copy" ? "restored" : "forked");
-  else store.attachPinRefresh(pinRefreshFor(ctx, store));
+  else {
+    // The pin refresh the sync asks for goes out under the same gate.
+    const refresh = pinRefreshFor(ctx, store);
+    store.attachPinRefresh(signal === undefined ? refresh : async () => {
+      if (signal.aborted) throw new SessionClosedError();
+      return refresh();
+    });
+  }
   try {
     await store.hydrate();
   } catch {
@@ -724,6 +753,8 @@ export async function enterVault(
   const meta: LoginMeta = { pin: params.pin, cardNotice: params.cardNotice, email, accountId: id, settings, client, usageWire: boundTo(ctx.wire, () => ctx.client.boundUserId === account.userId), openedFrom: mode, ...(params.copySealedElsewhere === true && mode === "online" && !notKnown ? { copySealedElsewhere: true as const } : {}), ...(waitingAtOpening !== undefined ? { waitingAtOpening } : {}) };
   // §4.4: a read-only copy sends nothing, so no retry and no first sync.
   if (readOnly) return { account, store, meta, shared };
+  // A kit capture's entry stopped by an end before anything was sent: no first sync, no re-key.
+  if (params.signal?.aborted === true) return { account, store, meta, shared, reKey: "stopped" };
   // The first sync's failure is the vault's to show (its offline and anomaly states), not a sign-in failure: the
   // account's keys are verified by now. A log append left pending by an earlier session is re-posted byte for byte
   // first (the pull that follows reads it); each one that did not happen is said, with what it was (the store's notices).
@@ -737,6 +768,6 @@ export async function enterVault(
   ).catch(() => {});
   // Spec 01 §7 (F61): after a full-password unlock that reached the server, the quiet re-key, inline and before the vault
   // is shown; the password is handed in for this only and not kept. Never for an unlock from the copy (mode `offline`).
-  const reKey = params.password === undefined || notKnown ? "not_counted" : await quietReKey({ settings, password: params.password, unlock: mode === "online" ? "full_password_online" : "offline_copy", policy: () => wire.clientPolicy() });
+  const reKey = params.password === undefined || notKnown ? "not_counted" : await quietReKey({ settings, password: params.password, unlock: mode === "online" ? "full_password_online" : "offline_copy", policy: () => wire.clientPolicy(), ...(params.signal !== undefined ? { signal: params.signal } : {}) });
   return { account, store, meta, shared, reKey };
 }

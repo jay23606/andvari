@@ -20,6 +20,7 @@ import {
 import { fingerprint as orgFingerprint } from "./escrow";
 import { Sealed } from "./sealed";
 import { CryptoError, initSodium } from "./sodium";
+import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * The anchored escrow verifier is module-private (security review 2026-10, A5): escrow.ts claims it once.
@@ -202,8 +203,8 @@ describe("Account — joint signing key (owner decision: joint key)", () => {
   });
 
   it("is derived at enrol and unlock and maps to identityPub; its statements verify only under its own pin", async () => {
-    const a = await Account.enroll({ inviteToken: "inv", email: "a@x.com", displayName: "a", password: PASSWORD, kdfParams: KDF });
-    const b = await Account.enroll({ inviteToken: "inv", email: "b@x.com", displayName: "b", password: PASSWORD, kdfParams: KDF });
+    const a = await signedEnroll({ inviteToken: "inv", email: "a@x.example", displayName: "a", password: PASSWORD, kdfParams: KDF });
+    const b = await signedEnroll({ inviteToken: "inv", email: "b@x.example", displayName: "b", password: PASSWORD, kdfParams: KDF });
     expect(ed25519PkToCurve25519(a.account.signPub)).toEqual(a.account.identityPub);
     const unlocked = await Account.unlock(a.request.userId, PASSWORD, {
       kdfSalt: a.request.kdfSalt,
@@ -219,10 +220,10 @@ describe("Account — joint signing key (owner decision: joint key)", () => {
     // account's own identity and no other.
     const org = boxKeypairFromSeed(randomBytes(32));
     const orgFp = await orgFingerprint(org.publicKey);
-    const c = await Account.enroll({ inviteToken: "inv", email: "c@x.com", displayName: "c", password: PASSWORD, kdfParams: KDF, recoveryPublicKey: org.publicKey, recoveryFingerprint: orgFp });
+    const c = await signedEnroll({ inviteToken: "inv", email: "c@x.example", displayName: "c", password: PASSWORD, kdfParams: KDF, recoveryPublicKey: org.publicKey, recoveryFingerprint: orgFp });
     expect(ed25519PkToCurve25519(c.account.signPub)).toEqual(c.account.identityPub);
     // The copy names its algorithm in its first byte (spec 01 §6.7): only id 0x01 opens.
-    const frame = Sealed.open(org.publicKey, org.privateKey, fromB64(c.request.escrow!.sealed));
+    const frame = Sealed.open(org.publicKey, org.privateKey, fromB64(escrowOf(c.request).sealed));
     const verified = verifyEscrowStatement(frame, c.request.userId, c.account.identityPub, orgFp);
     expect(verified.signerPub).toEqual(c.account.signPub);
     expect(verdictOf(() => verifyEscrowStatement(frame, c.request.userId, b.account.identityPub, orgFp))).toBe("signer_not_pinned_key");

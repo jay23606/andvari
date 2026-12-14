@@ -28,7 +28,8 @@ import {
   type VaultItem,
   type VaultStore,
 } from "../vault/store";
-import { ImportError, MAX_BYTES, type ImportFormat, type ImportPlan, type ImportReport, type Parsed, type ParsedRow, parseCsvImport, planImport, rowOrdinalsByLine } from "../import/csv";
+import { ImportError, MAX_BYTES, type ImportFormat, type ImportPlan, type ImportReport, type Parsed, type ParsedRow, parseCsvImport, planImport, rowOrdinalsByLine, type RowError, type SkippedRow } from "../import/csv";
+import { IMPORT_EMPTY_SKIPPED, IMPORT_NOT_IMPORTED_CLOSING, IMPORT_NOT_UTF8, IMPORT_ROWS_SHOWN, IMPORT_UNREADABLE_SKIPPED, importDoneStep, importRowWhere } from "./importDone";
 import { scheduleClipboardClear, writeClipboard } from "./clipboard";
 import { useCopy } from "./usecopy";
 import type { SecretField } from "../vault/store";
@@ -3135,6 +3136,8 @@ function friendlyParseError(e: unknown): string {
     switch (e.code) {
       case "too_large":
         return "That file is larger than 10 MiB — far bigger than any real password export. Double-check you picked the right file.";
+      case "not_utf8":
+        return IMPORT_NOT_UTF8;
       case "too_many_rows":
         return "That file has more than 10,000 rows. Split it into smaller files and import them one at a time.";
       case "unrecognized_header":
@@ -3303,6 +3306,42 @@ function ReportBuckets({ report, preview = false, refused = [] }: { report: Impo
       {bucket(report.totpUnsupported, "One-time-code secrets in a format andvari can't verify — kept as text in each item's notes:")}
       {bucket(report.noteItems, "Secure notes imported:")}
       {preview ? null : bucket(refused, IMPORT_REFUSED_BUCKET)}
+    </>
+  );
+}
+
+/** One group of rows not imported, each named by where it is in the file; capped at IMPORT_ROWS_SHOWN, with the rest counted. */
+function SkippedRowList({ title, lines }: { title: string; lines: { key: number; text: string }[] }) {
+  if (lines.length === 0) return null;
+  return (
+    <div className="field">
+      <label>{title}</label>
+      <ul>
+        {lines.slice(0, IMPORT_ROWS_SHOWN).map((l) => (
+          <li key={l.key} className="mono">{l.text}</li>
+        ))}
+        {lines.length > IMPORT_ROWS_SHOWN && <li>…and {lines.length - IMPORT_ROWS_SHOWN} more</li>}
+      </ul>
+    </div>
+  );
+}
+
+/**
+ * The rows not imported, by line: the empty ones, and on the finished step ([unreadable]) the ones that could not be
+ * read, each with today's row-error words. The plan step lists unreadable rows in its own table instead.
+ */
+function SkippedRowGroups({ rows, errors, rowNoByLine, unreadable = false }: { rows: SkippedRow[]; errors: RowError[]; rowNoByLine: Map<number, number>; unreadable?: boolean }) {
+  const codeByLine = new Map(errors.map((e) => [e.line, e.code]));
+  const where = (line: number) => importRowWhere(line, rowNoByLine);
+  return (
+    <>
+      <SkippedRowList title={IMPORT_EMPTY_SKIPPED} lines={rows.filter((r) => r.reason === "empty").map((r) => ({ key: r.line, text: where(r.line) }))} />
+      {unreadable && (
+        <SkippedRowList
+          title={IMPORT_UNREADABLE_SKIPPED}
+          lines={rows.filter((r) => r.reason === "unreadable").map((r) => ({ key: r.line, text: `${where(r.line)}: ${problemLabel(codeByLine.get(r.line) ?? "")}` }))}
+        />
+      )}
     </>
   );
 }
@@ -3492,6 +3531,7 @@ function ImportPanel({ store, personalVaultId, onClose, onDone }: { store: Vault
   };
 
   const report = planned?.plan.report ?? null;
+  const doneStep = planned ? importDoneStep(planned.plan) : null;
   const nothingToImport = planned !== null && planned.plan.items.length === 0;
   // Destination shown in the plan summary + final report — "your personal vault" keeps the
   // pre-S2 copy for the default; a shared vault is named so the reader knows who sees it.
@@ -3541,6 +3581,7 @@ function ImportPanel({ store, personalVaultId, onClose, onDone }: { store: Vault
         <>
           <ReportTiles report={report} done taken={taken} />
           <ReportBuckets report={report} refused={refusedNames} />
+          <SkippedRowGroups rows={doneStep?.shown ?? []} errors={report.errors} rowNoByLine={rowNoByLine} unreadable />
           {refusedNames.length > 0 ? (
             <div className="msg info" style={{ display: "block" }}>
               {importFinishedParts(taken ?? 0, refusedNames.length, destLabel, <strong>{fileName || "the CSV file"}</strong>).map((p, i) => (
@@ -3550,8 +3591,15 @@ function ImportPanel({ store, personalVaultId, onClose, onDone }: { store: Vault
           ) : (
             <div className="msg info" style={{ display: "block" }}>
               Added {taken ?? report.imported} {(taken ?? report.imported) === 1 ? "item" : "items"} to {destLabel}.
-              Now delete <strong>{fileName || "the CSV file"}</strong> and empty your trash.
+              {doneStep?.advisesDelete && (
+                <>
+                  {" "}Now delete <strong>{fileName || "the CSV file"}</strong> and empty your trash.
+                </>
+              )}
             </div>
+          )}
+          {doneStep && !doneStep.advisesDelete && (
+            <div className="msg info" style={{ display: "block" }}>{IMPORT_NOT_IMPORTED_CLOSING}</div>
           )}
           <div className="actions">
             <button type="button" className="primary" onClick={onDone}>Done</button>
@@ -3591,6 +3639,7 @@ function ImportPanel({ store, personalVaultId, onClose, onDone }: { store: Vault
 
           <ReportTiles report={report} done={false} />
           <ReportBuckets report={report} preview />
+          <SkippedRowGroups rows={report.skipped} errors={report.errors} rowNoByLine={rowNoByLine} />
 
           {report.errors.length > 0 && (
             <div className="field">

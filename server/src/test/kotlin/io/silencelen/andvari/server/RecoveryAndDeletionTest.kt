@@ -21,7 +21,7 @@ import kotlin.test.assertTrue
 class RecoveryAndDeletionTest {
     private fun b32() = Bytes.toB64(TestKit.crypto.randomBytes(32))
     private fun reset(newKey: String) =
-        """"newAuthKey":"$newKey","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA""""
+        ProofKit.withPubs(""""newAuthKey":"$newKey","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}","newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA"""")
 
     @Test
     fun passwordChange_revokesOthers_andIsACompareAndSwap() = testApplication {
@@ -30,14 +30,14 @@ class RecoveryAndDeletionTest {
         val c = client
         Flow.finishSetup(c, s)
         val me = Flow.member(c, s, "me@example.com")
-        val other = WireJson.json.decodeFromString(SessionResponse.serializer(), c.call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody()).bodyAsText())
+        val other = WireJson.json.decodeFromString(SessionResponse.serializer(), c.signIn(me.loginBody()).bodyAsText())
         val newKey = b32()
         val body = """{"currentAuthKey":"${me.authKey}",${reset(newKey).replace("newKdfSalt", "newKdfSalt")}}"""
-        assertEquals("reauth_failed", c.call(HttpMethod.Put, "/api/v1/account/password", body.replace(me.authKey, b32()), me.token).errorCode())
-        assertEquals(200, c.call(HttpMethod.Put, "/api/v1/account/password", body, me.token).status.value)
+        assertEquals("reauth_failed", c.proved(HttpMethod.Put, "/api/v1/account/password", body.replace(me.authKey, b32()), me.token).errorCode())
+        assertEquals(200, c.proved(HttpMethod.Put, "/api/v1/account/password", body, me.token).status.value)
         assertEquals(200, c.call(HttpMethod.Get, "/api/v1/account/keys", token = me.token).status.value)
         assertEquals("invalid_credentials", c.call(HttpMethod.Get, "/api/v1/account/keys", token = other.accessToken).errorCode())
-        assertEquals(200, c.call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody(authKey = newKey)).status.value)
+        assertEquals(200, c.signIn(me.loginBody(authKey = newKey)).status.value)
         assertEquals("password_changed", Flow.sink(s).last { it.first == "password_changed" }.first)
     }
 
@@ -50,25 +50,25 @@ class RecoveryAndDeletionTest {
         val me = Flow.member(c, s, "me@example.com")
         s.db.tx { it.exec("UPDATE users SET requireLink=1, totpSecret='JBSWY3DPEHPK3PXP' WHERE userId=?", me.userId) }
         // Unknown address, wrong key: the same 401.
-        assertEquals("invalid_credentials", c.call(HttpMethod.Post, "/api/v1/recovery/self/verify", """{"email":"nobody@example.com","recoveryAuthKey":"${b32()}"}""").errorCode())
-        assertEquals("invalid_credentials", c.call(HttpMethod.Post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"${b32()}"}""").errorCode())
-        val v = WireJson.json.decodeFromString(RecoveryVerifyResponse.serializer(), c.call(HttpMethod.Post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"${me.recoveryAuthKey}"}""").bodyAsText())
+        assertEquals("invalid_credentials", c.kitProved(HttpMethod.Post, "/api/v1/recovery/self/verify", """{"email":"nobody@example.com","recoveryAuthKey":"${b32()}"}""").errorCode())
+        assertEquals("invalid_credentials", c.kitProved(HttpMethod.Post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"${b32()}"}""").errorCode())
+        val v = WireJson.json.decodeFromString(RecoveryVerifyResponse.serializer(), c.kitProved(HttpMethod.Post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"${me.recoveryAuthKey}"}""").bodyAsText())
         assertEquals(me.userId, v.userId)
         val newKey = b32()
         val newKit = b32()
-        val commit = """{"recoveryTicket":"${v.recoveryTicket}",${reset(newKey)},"newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"$newKit"},"device":{"platform":"ios","name":"new phone","deviceSecret":"${b32()}"}}"""
-        assertEquals("recovery_required", c.call(HttpMethod.Post, "/api/v1/recovery/self/commit", commit.replace(""","newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"$newKit"}""", "")).errorCode())
+        val commit = ProofKit.withPubs("""{"recoveryTicket":"${v.recoveryTicket}",${reset(newKey)},"newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"$newKit"},"device":{"platform":"ios","name":"new phone","deviceSecret":"${b32()}"}}""")
+        assertEquals("recovery_required", c.kitProved(HttpMethod.Post, "/api/v1/recovery/self/commit", commit.replace(ProofKit.withPubs(""","newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"$newKit"}"""), "")).errorCode())
         // That burned the ticket (it is validated first).
-        assertEquals("invalid_ticket", c.call(HttpMethod.Post, "/api/v1/recovery/self/commit", commit).errorCode())
-        val v2 = WireJson.json.decodeFromString(RecoveryVerifyResponse.serializer(), c.call(HttpMethod.Post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"${me.recoveryAuthKey}"}""").bodyAsText())
-        val r = c.call(HttpMethod.Post, "/api/v1/recovery/self/commit", commit.replace(v.recoveryTicket, v2.recoveryTicket))
+        assertEquals("invalid_ticket", c.kitProved(HttpMethod.Post, "/api/v1/recovery/self/commit", commit).errorCode())
+        val v2 = WireJson.json.decodeFromString(RecoveryVerifyResponse.serializer(), c.kitProved(HttpMethod.Post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"${me.recoveryAuthKey}"}""").bodyAsText())
+        val r = c.kitProved(HttpMethod.Post, "/api/v1/recovery/self/commit", commit.replace(v.recoveryTicket, v2.recoveryTicket))
         assertEquals(200, r.status.value, r.bodyAsText())
         val sess = WireJson.json.decodeFromString(SessionResponse.serializer(), r.bodyAsText())
         assertTrue(sess.recoveryPieceId != null)
         assertEquals("invalid_credentials", c.call(HttpMethod.Get, "/api/v1/account/keys", token = me.token).errorCode())
         // The old kit is dead; requireLink and TOTP are off.
-        assertEquals("invalid_credentials", c.call(HttpMethod.Post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"${me.recoveryAuthKey}"}""").errorCode())
-        assertEquals(200, c.call(HttpMethod.Post, "/api/v1/auth/login", me.loginBody(authKey = newKey)).status.value)
+        assertEquals("invalid_credentials", c.kitProved(HttpMethod.Post, "/api/v1/recovery/self/verify", """{"email":"${me.email}","recoveryAuthKey":"${me.recoveryAuthKey}"}""").errorCode())
+        assertEquals(200, c.signIn(me.loginBody(authKey = newKey), s).status.value)
         val mails = Flow.sink(s).map { it.first }
         assertTrue(mails.containsAll(listOf("recovery_applied", "two_step_off", "require_link_cleared")), mails.toString())
         // The capture gate: a stale piece id is refused, the current one confirms.
@@ -89,9 +89,9 @@ class RecoveryAndDeletionTest {
         val fp = sha256Hex(key)
         val esc = Flow.escrow(me, fp)
         val body = { posture: String, escrow: String, base: Long -> """{"posture":"$posture"$escrow,"currentAuthKey":"${me.authKey}","accountState":{"sealedState":"AAAA","baseSeq":$base}}""" }
-        assertEquals("bad_escrow", c.call(HttpMethod.Put, "/api/v1/account/recovery", body("operator", ""","escrow":{"sealed":"AAAA","fingerprint":"$fp"}""", 0), me.token).errorCode())
-        assertEquals(200, c.call(HttpMethod.Put, "/api/v1/account/recovery", body("operator", ""","escrow":{"sealed":"${esc.sealed}","fingerprint":"$fp"}""", 0), me.token).status.value)
-        assertEquals("stale_state", c.call(HttpMethod.Put, "/api/v1/account/recovery", body("private", "", 0), me.token).errorCode())
+        assertEquals("bad_escrow", c.proved(HttpMethod.Put, "/api/v1/account/recovery", body("operator", ""","escrow":{"sealed":"AAAA","fingerprint":"$fp"}""", 0), me.token).errorCode())
+        assertEquals(200, c.proved(HttpMethod.Put, "/api/v1/account/recovery", body("operator", ""","escrow":{"sealed":"${esc.sealed}","fingerprint":"$fp"}""", 0), me.token).status.value)
+        assertEquals("stale_state", c.proved(HttpMethod.Put, "/api/v1/account/recovery", body("private", "", 0), me.token).errorCode())
         // A re-seal needs a rotation chain from the stored fingerprint.
         val next = TestKit.Identity()
         val nextFp = sha256Hex(next.curvePub)
@@ -99,7 +99,7 @@ class RecoveryAndDeletionTest {
         val rot = recovery.frame(8, """{"v":2,"purpose":"recovery-rotation","instanceId":"$instanceId","fromFp":"$fp","toFp":"$nextFp","issuedAt":1800000000000}""")
         assertEquals("escrow_not_due", c.call(HttpMethod.Put, "/api/v1/escrow/self", """{"sealed":"${esc.sealed}","fingerprint":"$nextFp","rotations":[]}""", me.token).errorCode())
         assertEquals(200, c.call(HttpMethod.Put, "/api/v1/escrow/self", """{"sealed":"${esc.sealed}","fingerprint":"$nextFp","rotations":["${Bytes.toB64(rot)}"]}""", me.token).status.value)
-        assertEquals(200, c.call(HttpMethod.Put, "/api/v1/account/recovery", body("private", "", 1), me.token).status.value)
+        assertEquals(200, c.proved(HttpMethod.Put, "/api/v1/account/recovery", body("private", "", 1), me.token).status.value)
         assertEquals(0L, s.db.read { it.count("SELECT COUNT(*) FROM escrow WHERE userId=?", me.userId) })
         assertEquals("escrow_not_allowed", c.call(HttpMethod.Put, "/api/v1/escrow/self", """{"sealed":"${esc.sealed}","fingerprint":"$nextFp","rotations":["${Bytes.toB64(rot)}"]}""", me.token).errorCode())
     }
@@ -169,7 +169,7 @@ class RecoveryAndDeletionTest {
         assertEquals("bad_signer", c.call(HttpMethod.Post, "/api/v1/recovery/requests/$reqId/veto", """{"statement":"${Bytes.toB64(forged)}"}""", me.token).errorCode())
         assertEquals(200, c.call(HttpMethod.Post, "/api/v1/recovery/requests/$reqId/veto", """{"statement":"${Bytes.toB64(veto)}"}""", me.token).status.value)
         assertEquals("""{"state":"vetoed"}""", c.call(HttpMethod.Post, "/api/v1/recovery/requests/$reqId/poll", """{"pollSecret":"${Bytes.toB64(poll)}"}""").bodyAsText())
-        assertEquals("request_state", c.call(HttpMethod.Post, "/api/v1/recovery/requests/$reqId/commit", """{"pollSecret":"${Bytes.toB64(poll)}",${reset(b32())},"newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"ios","name":"x","deviceSecret":"${b32()}"}}""").errorCode())
+        assertEquals("request_state", c.call(HttpMethod.Post, "/api/v1/recovery/requests/$reqId/commit", ProofKit.withPubs("""{"pollSecret":"${Bytes.toB64(poll)}",${reset(b32())},"newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"ios","name":"x","deviceSecret":"${b32()}"}}""")).errorCode())
     }
 
     @Test
@@ -210,21 +210,21 @@ class RecoveryAndDeletionTest {
         assertEquals(200, c.call(HttpMethod.Post, "/api/v1/vaults/$vaultId/log", """{"entry":"${Bytes.toB64(add)}","grant":"AAAA"}""", a.token).status.value)
         // The owner of a shared vault with a member is blocked; the operator account is blocked.
         val del = { me: Me, leaves: String -> """{"confirmEmail":"${me.email.uppercase()}","currentAuthKey":"${me.authKey}","leaves":[$leaves]}""" }
-        val blocked = c.call(HttpMethod.Post, "/api/v1/account/delete", del(a, ""), a.token)
+        val blocked = c.proved(HttpMethod.Post, "/api/v1/account/delete", del(a, ""), a.token)
         assertEquals("account_delete_blocked", blocked.errorCode()); assertTrue(blocked.bodyAsText().contains(vaultId))
-        assertTrue(c.call(HttpMethod.Post, "/api/v1/account/delete", del(op, ""), op.token).bodyAsText().contains("\"kind\":\"operator\""))
-        assertEquals("confirm_email_mismatch", c.call(HttpMethod.Post, "/api/v1/account/delete", del(b, "").replace(b.email.uppercase(), "x@example.com"), b.token).errorCode())
+        assertTrue(c.proved(HttpMethod.Post, "/api/v1/account/delete", del(op, ""), op.token).bodyAsText().contains("\"kind\":\"operator\""))
+        assertEquals("confirm_email_mismatch", c.proved(HttpMethod.Post, "/api/v1/account/delete", del(b, "").replace(b.email.uppercase(), "x@example.com"), b.token).errorCode())
         // The member needs a leave at the served head.
         val preview = WireJson.json.decodeFromString(AccountDeletePreview.serializer(), c.call(HttpMethod.Get, "/api/v1/account/delete/preview", token = b.token).bodyAsText())
         assertEquals(listOf(vaultId), preview.memberships.map { it.vaultId })
-        val stale = c.call(HttpMethod.Post, "/api/v1/account/delete", del(b, ""), b.token)
+        val stale = c.proved(HttpMethod.Post, "/api/v1/account/delete", del(b, ""), b.token)
         assertEquals("account_delete_log_stale", stale.errorCode()); assertTrue(stale.bodyAsText().contains(vaultId))
         val head = preview.memberships.single().head
         val leave = VaultLog.sign(crypto, b.identity.sign, LogEntry.Leave(vaultId, head.seq + 1, head.hash, b.userId, maxOf(t, head.at)))
         // An `account` rev names the userId as its entity (DeviceLinks' pickup writes one the same way).
         s.db.tx { nextRev(it, "account", b.userId, null, 0L) }
         val revBefore = s.db.read { currentRev(it) }
-        val ok = c.call(HttpMethod.Post, "/api/v1/account/delete", del(b, "\"${Bytes.toB64(leave)}\""), b.token)
+        val ok = c.proved(HttpMethod.Post, "/api/v1/account/delete", del(b, "\"${Bytes.toB64(leave)}\""), b.token)
         assertEquals(200, ok.status.value, ok.bodyAsText())
         s.db.read { db ->
             // No `changes` row keeps the id, and the global rev never moves backwards.

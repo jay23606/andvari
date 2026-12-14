@@ -13,7 +13,7 @@ const read = (p: string) => readFileSync(here(p), "utf8");
 describe("the walk's phone layout fixes", () => {
   it("each recovery option's name and detail are one text box beside its radio", () => {
     const src = read("./RecoveryChoice.tsx");
-    expect(src).toContain("<span>\n          <strong>{RECOVERY_ONLY_ME}</strong> — {RECOVERY_ONLY_ME_DETAIL}\n        </span>");
+    expect(src).toContain("<span>\n          <strong>{RECOVERY_ONLY_ME}</strong> — {onlyMeDetail}\n        </span>");
     expect(src).toContain("<span>\n          <strong>{fill(RECOVERY_FAMILY_OPTION)}</strong> — {RECOVERY_FAMILY_OPTION_DETAIL}\n        </span>");
   });
 

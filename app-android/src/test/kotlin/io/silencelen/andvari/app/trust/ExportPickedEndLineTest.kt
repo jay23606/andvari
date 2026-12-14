@@ -51,7 +51,7 @@ class ExportPickedEndLineTest {
         val o = PickedFileRig.opened(kind)
         val d = doc(FakeDocuments(mutableListOf()))
         arm(d.docs, d.uri)
-        val end = runBlocking { exportToPicked(o.content, kind, false, PickedFileRig.strong(), PickedFileRig.strong(), d) }
+        val end = runBlocking { exportToPicked(o.content, kind, false, true, PickedFileRig.strong(), PickedFileRig.strong(), d) }
         return Triple(end, d, o)
     }
 

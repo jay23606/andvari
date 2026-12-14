@@ -1,6 +1,7 @@
 package io.silencelen.andvari.core.client
 
 import io.silencelen.andvari.core.crypto.Ad
+import io.silencelen.andvari.core.crypto.AuthProof
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.Envelope
@@ -9,7 +10,7 @@ import io.silencelen.andvari.core.crypto.Keys
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.AccountKeys
 import io.silencelen.andvari.core.model.ClientPolicy
-import io.silencelen.andvari.core.model.PasswordChangeRequest
+import io.silencelen.andvari.core.model.wire.PasswordChangeRequest
 
 /**
  * The F61 silent KDF re-key (spec 01 §7, design 2026-07-10 §4) — ONE JVM/Android implementation
@@ -49,8 +50,8 @@ import io.silencelen.andvari.core.model.PasswordChangeRequest
  * the `runCatching` deliberately catches everything, cancellation included: a lock or a killed
  * process mid-re-key must be as silent as a 500.
  *
- * **Zero-knowledge preserved**: only the derived `authKey` (old and new) and the re-wrapped UVK
- * cross the wire. The UVK itself never changes across a KDF upgrade (spec 01 §4/§7) — re-deriving
+ * **Zero-knowledge preserved**: only the new public sign key, a signature by the current
+ * password's sign key over the exact request, and the re-wrapped UVK cross the wire. The UVK itself never changes across a KDF upgrade (spec 01 §4/§7) — re-deriving
  * it would invalidate every sealed grant and every vault key.
  *
  * Callers MUST have already excluded `mustChangePassword` (A5 — the server's changePassword clears
@@ -68,7 +69,7 @@ object KdfReKeyCore {
      *   wrong value here would produce a UVK the next unlock cannot open.
      * @param password the master password the client JUST verified (never stored, never logged).
      * @param keys the account keys this session unlocked with — the source of the CURRENT salt and
-     *   params for `currentAuthKey`, and the row the persisted copy is derived from.
+     *   params of the current password's sign key, and the row the persisted copy is derived from.
      * @param account the unlocked account, for its UVK copy.
      * @param crypto test-only seam, null in production. It is resolved INSIDE the `runCatching`
      *   below, exactly where both former copies called `createCryptoProvider()`: a failure to load
@@ -101,10 +102,21 @@ object KdfReKeyCore {
             // enough to split into its two purposes, and the new wrapKey dies once the UVK is
             // sealed under it. authNew is only ever the base64 string the request carries.
             val mkNew = Keys.masterKey(crypto, password, newSalt, newParams)
-            val (authNew, wrapNew) = try {
-                Bytes.toB64(Keys.authKey(crypto, mkNew)) to Keys.wrapKey(crypto, mkNew)
+            val (signNew, wrapNew) = try {
+                Keys.authSignKeypair(crypto, mkNew) to Keys.wrapKey(crypto, mkNew)
             } finally {
                 mkNew.fill(0)
+            }
+            // Spec 01 §2: the new public sign key is checked before it is sent, as at registration, so a wrongly derived
+            // key can never be stored and lock the account out. Only its public half leaves; the secret half dies here.
+            val pubNew = try {
+                if (!AuthProof.selfCheck(crypto, signNew)) {
+                    wrapNew.fill(0)
+                    return@runCatching
+                }
+                Bytes.toB64(signNew.publicKey)
+            } finally {
+                signNew.privateKey.fill(0)
             }
             // The UVK never changes across a KDF upgrade (spec 01 §4/§7) — re-wrap the SAME UVK
             // under the new wrapKey. The egress copy is zeroed whatever happens.
@@ -116,17 +128,23 @@ object KdfReKeyCore {
                 wrapNew.fill(0)
             }
             // A9 (M-1): the proof of the CURRENT password goes through the one fenced in-session derivation (the
-            // unlock KDF fence, and only the salt this session unlocked with); a stale session derives nothing.
-            val currentAuth = account.reauthAuthKey(password, keys)
-            api.changePassword(
-                PasswordChangeRequest(
-                    currentAuthKey = currentAuth,
-                    newAuthKey = authNew,
-                    newKdfSalt = Bytes.toB64(newSalt),
-                    newKdfParams = newParams,
-                    newWrappedUvk = wrappedUvkNew,
-                ),
-            )
+            // unlock KDF fence, and only the salt this session unlocked with); a stale session derives nothing. It is
+            // the password's sign key, which signs the exact request (spec 03 §2.1) and is wiped once it is sent.
+            val currentSign = account.reauthSignSecret(password, keys)
+            try {
+                api.changePassword(
+                    PasswordChangeRequest(
+                        newKdfSalt = Bytes.toB64(newSalt),
+                        newKdfParams = newParams,
+                        newWrappedUvk = wrappedUvkNew,
+                        newAuthPub = pubNew,
+                    ),
+                    currentSign,
+                    userId,
+                )
+            } finally {
+                currentSign.fill(0)
+            }
             // design §4 step 3: the offline cache MUST hold the new salt/params/wrappedUvk or the
             // next offline unlock derives with stale params and fails. AFTER the server accepted —
             // caching params the server never took would break offline unlock in the other

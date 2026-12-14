@@ -71,11 +71,11 @@ class GrammarTextTest {
         // Sign-in on a new device.
         val me = Flow.member(c, s, "me@example.com")
         for (bad in listOf(rlo, zw, ls)) {
-            val r = c.call(post, "/api/v1/auth/login", me.loginBody().replace("\"name\":\"other laptop\"", "\"name\":${json(bad)}"))
+            val r = c.signIn(me.loginBody().replace("\"name\":\"other laptop\"", "\"name\":${json(bad)}"))
             assertEquals(400, r.status.value, r.bodyAsText()); assertEquals("bad_device", r.errorCode())
         }
-        // A plain name in any script is still taken.
-        val r = c.call(post, "/api/v1/auth/login", me.loginBody().replace("\"name\":\"other laptop\"", "\"name\":${json("Søren's 家のパソコン ${cp(0x1F4BB)}")}"))
+        // A plain name in any script is still taken (here Latin, Japanese written by code point, and an emoji).
+        val r = c.signIn(me.loginBody().replace("\"name\":\"other laptop\"", "\"name\":${json("Søren's \u5BB6\u306E\u30D1\u30BD\u30B3\u30F3 ${cp(0x1F4BB)}")}"))
         assertEquals(200, r.status.value, r.bodyAsText())
     }
 }

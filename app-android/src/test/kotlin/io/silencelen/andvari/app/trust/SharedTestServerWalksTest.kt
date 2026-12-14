@@ -73,6 +73,12 @@ class SharedTestServerWalksTest {
             if (route == this.route) meanwhile?.let { meanwhile = null; it() }
             return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
         }
+
+        /** A request with a proof meets the same race, and the proof is handed on unchanged. */
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+            if (route == this.route) meanwhile?.let { meanwhile = null; it() }
+            return inner.callProved(route, pathParams, query, bodyJson, proof, authenticated, decode)
+        }
     }
 
     private class Phone(val state: MemoryDeviceState = MemoryDeviceState(), val secure: MemoryDeviceState = MemoryDeviceState())

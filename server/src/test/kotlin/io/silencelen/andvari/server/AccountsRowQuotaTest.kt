@@ -57,7 +57,7 @@ class AccountsRowQuotaTest {
 
         fun put(bytes: String, items: String, vaults: String, links: String) =
             """{"accountBytes":$bytes,"items":$items,"ownedSharedVaults":$vaults,"openLinks":$links,"currentAuthKey":"${op.authKey}"}"""
-        assertEquals(200, c.call(HttpMethod.Put, "/api/v1/admin/accounts/${a.userId}/quota", put("14", "2", "1", "1"), op.token).status.value)
+        assertEquals(200, c.proved(HttpMethod.Put, "/api/v1/admin/accounts/${a.userId}/quota", put("14", "2", "1", "1"), op.token).status.value)
         assertEquals(QuotaUse(QuotaMeter(0, 14), QuotaMeter(0, 2), QuotaMeter(0, 1), QuotaMeter(0, 1)), same(a, b)[a.userId])
 
         // Owned shared vaults: to the limit, then refused.
@@ -73,7 +73,7 @@ class AccountsRowQuotaTest {
         assertEquals("quota_exceeded", c.putItem(a, a.personalVaultId, blob = "A").reason)
 
         // Items: bytes back to the default, then to the limit and past it.
-        assertEquals(200, c.call(HttpMethod.Put, "/api/v1/admin/accounts/${a.userId}/quota", put("null", "2", "1", "1"), op.token).status.value)
+        assertEquals(200, c.proved(HttpMethod.Put, "/api/v1/admin/accounts/${a.userId}/quota", put("null", "2", "1", "1"), op.token).status.value)
         assertEquals(QuotaMeter(14, 104_857_600), same(a)[a.userId]!!.accountBytes)
         assertEquals(MutationStatus.APPLIED, c.putItem(a, a.personalVaultId).status)
         assertEquals(QuotaMeter(2, 2), same(a)[a.userId]!!.items)

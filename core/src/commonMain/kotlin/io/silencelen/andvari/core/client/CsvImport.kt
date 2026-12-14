@@ -40,7 +40,21 @@ object CsvImport {
     /** Row kind (spec 06 §9.1) — vectors encode the lowercase name. */
     enum class RowKind { LOGIN, NOTE }
 
-    class ImportException(val code: String) : Exception(code) // too_large | too_many_rows | unrecognized_header
+    class ImportException(val code: String) : Exception(code) // too_large | not_utf8 | too_many_rows | unrecognized_header
+
+    /**
+     * A data row of the file that the import does not bring in as an item of its own (spec 06 §4.9): [line] is the
+     * 1-based physical line of the row's first character (a quoted cell that spans lines keeps its first line), and
+     * [reason] is one of [SKIP_REASONS]. Every data row is either an item of the plan or one of these.
+     */
+    data class SkippedRow(val line: Int, val reason: String)
+
+    /**
+     * empty: every field the import carries is blank (§9.4); archived: archived in the export; unknown_type: of a kind
+     * the import does not read; unreadable: a row error (wrong_field_count, bad_quote); already_in_vault: vault rule 1;
+     * duplicate_in_file: the same row again in the file.
+     */
+    val SKIP_REASONS = listOf("empty", "archived", "unknown_type", "unreadable", "already_in_vault", "duplicate_in_file")
 
     data class ParsedRow(
         val name: String,
@@ -54,6 +68,10 @@ object CsvImport {
         val favorite: Boolean = false,
         val uris: List<String> = emptyList(), // full uri list (Bitwarden A4 multi-uri split)
         val totpUnsupported: Boolean = false, // totp cell rejected → kept as text in notes (A5)
+        /** The row's first physical line in the file. */
+        val line: Int = 0,
+        /** Every field the import carries for this row's format and kind is blank after the pinned trim (§9.4). */
+        val blank: Boolean = false,
     )
 
     data class RowError(val line: Int, val code: String) // wrong_field_count | bad_quote
@@ -66,6 +84,8 @@ object CsvImport {
         val totpColumn: Boolean = true,
         val archivedSkipped: List<String> = emptyList(), // 1Password archived-truthy rows, by name
         val unknownTypeSkipped: List<String> = emptyList(), // Bitwarden non-login/note rows, by name
+        /** The rows left out while reading (archived, unknown_type), by line; row errors stay in [errors]. */
+        val skipped: List<SkippedRow> = emptyList(),
     )
 
     /** Light projections of the TARGET personal vault (F75) — decrypted client-side by the
@@ -103,6 +123,8 @@ object CsvImport {
         val totpUnsupported: List<String> = emptyList(),
         val noteItems: List<String> = emptyList(),
         val errors: List<RowError> = emptyList(),
+        /** Every data row not imported as an item of its own, by line and reason, in line order (§4.9). */
+        val skipped: List<SkippedRow> = emptyList(),
     )
 
     /** itemId minted ONCE at plan time so a retried import replays idempotently (spec 06 §4). */
@@ -135,7 +157,11 @@ object CsvImport {
 
     fun parse(bytes: ByteArray): Parsed {
         if (bytes.size > MAX_BYTES) throw ImportException("too_large")
-        var text = bytes.decodeToString() // lenient UTF-8 (invalid → U+FFFD)
+        // Strict UTF-8 after one optional BOM: a file saved in another encoding is refused whole, before header
+        // detection, so no password or note is ever imported with its characters changed (spec 06 §4.2).
+        val bom = bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()
+        if (!isValidUtf8(bytes, if (bom) 3 else 0)) throw ImportException("not_utf8")
+        var text = bytes.decodeToString()
         if (text.isNotEmpty() && text[0] == '\uFEFF') text = text.substring(1) // strip BOM
 
         val records = Rfc4180.parse(text)
@@ -152,6 +178,36 @@ object CsvImport {
             ImportFormat.LASTPASS -> parseLastPass(header, dataRecords)
             ImportFormat.ONE_PASSWORD -> parseOnePassword(header, dataRecords)
         }
+    }
+
+    /**
+     * Whether [b] from [from] on is well-formed UTF-8 (Unicode table 3-7): no stray or missing continuation byte, no
+     * overlong form, no encoded surrogate, nothing above U+10FFFF and no sequence cut short at the end.
+     */
+    internal fun isValidUtf8(b: ByteArray, from: Int): Boolean {
+        var i = from
+        while (i < b.size) {
+            val c = b[i].toInt() and 0xFF
+            if (c < 0x80) { i++; continue }
+            val len: Int
+            val min: Int
+            var cp: Int
+            when (c) {
+                in 0xC2..0xDF -> { len = 2; min = 0x80; cp = c and 0x1F }
+                in 0xE0..0xEF -> { len = 3; min = 0x800; cp = c and 0x0F }
+                in 0xF0..0xF4 -> { len = 4; min = 0x10000; cp = c and 0x07 }
+                else -> return false
+            }
+            if (i + len > b.size) return false
+            for (k in 1 until len) {
+                val cc = b[i + k].toInt() and 0xFF
+                if ((cc and 0xC0) != 0x80) return false
+                cp = (cp shl 6) or (cc and 0x3F)
+            }
+            if (cp < min || cp > 0x10FFFF || cp in 0xD800..0xDFFF) return false
+            i += len
+        }
+        return true
     }
 
     /** Detection = SPECIFICITY-ORDERED required-subset matching (design A3; order is
@@ -178,14 +234,27 @@ object CsvImport {
         dataRecords: List<Rfc4180.RawRecord>,
         headerSize: Int,
         errors: MutableList<RowError>,
-        body: (List<String>) -> Unit,
+        body: (fields: List<String>, line: Int) -> Unit,
     ) {
         for (rec in dataRecords) {
             if (rec.badQuote) { errors.add(RowError(rec.line, "bad_quote")); continue }
             if (rec.fields.size != headerSize) { errors.add(RowError(rec.line, "wrong_field_count")); continue }
-            body(rec.fields)
+            body(rec.fields, rec.line)
         }
     }
+
+    /** True when every cell at [cols] (a missing column, -1, counts as blank) is blank after the pinned trim. */
+    private fun allBlank(f: List<String>, vararg cols: Int): Boolean =
+        cols.all { it < 0 || f.getOrElse(it) { "" }.csvTrim().isEmpty() }
+
+    /**
+     * Chrome and Firefox write an Android app's login as `android://<hash>@<package>/`; in every adapter that carries
+     * addresses it is stored as `androidapp://<package>`.
+     */
+    private val ANDROID_APP_ADDRESS = Regex("^android://[A-Za-z0-9_=+\\-]*@([A-Za-z0-9_.]+)/?$")
+
+    private fun appAddress(url: String): String =
+        ANDROID_APP_ADDRESS.matchEntire(url.csvTrim())?.let { UriMatch.ANDROID_APP_SCHEME + it.groupValues[1] } ?: url
 
     /** Chrome/Edge + Firefox — the original (vector-frozen) mapping, unchanged. */
     private fun parseBrowser(format: ImportFormat, header: List<String>, dataRecords: List<Rfc4180.RawRecord>): Parsed {
@@ -197,8 +266,11 @@ object CsvImport {
 
         val rows = ArrayList<ParsedRow>()
         val errors = ArrayList<RowError>()
-        eachRow(dataRecords, header.size, errors) { f ->
-            val url = f.getOrElse(iUrl) { "" }
+        eachRow(dataRecords, header.size, errors) { f, line ->
+            val rawUrl = f.getOrElse(iUrl) { "" }
+            val url = appAddress(rawUrl)
+            val blank = if (format == ImportFormat.CHROME) allBlank(f, iName, iUrl, iUser, iPass, iNote, iTotp)
+            else allBlank(f, iUrl, iUser, iPass, iRealm, iNote, iTotp)
             val username = f.getOrElse(iUser) { "" }
             val password = f.getOrElse(iPass) { "" }
             var notes = if (iNote >= 0) f.getOrElse(iNote) { "" } else ""
@@ -214,6 +286,7 @@ object CsvImport {
                 ParsedRow(
                     name, url, username, password, notes, pwChanged, totp,
                     uris = if (url.isNotEmpty()) listOf(url) else emptyList(),
+                    line = line, blank = blank,
                 ),
             )
         }
@@ -231,7 +304,8 @@ object CsvImport {
         val rows = ArrayList<ParsedRow>()
         val errors = ArrayList<RowError>()
         val unknownTypeSkipped = ArrayList<String>()
-        eachRow(dataRecords, header.size, errors) { f ->
+        val skipped = ArrayList<SkippedRow>()
+        eachRow(dataRecords, header.size, errors) { f, line ->
             val name = f.getOrElse(iName) { "" }
             val favorite = truthy(if (iFav >= 0) f.getOrElse(iFav) { "" } else "")
             val notesCell = if (iNotes >= 0) f.getOrElse(iNotes) { "" } else ""
@@ -242,10 +316,11 @@ object CsvImport {
                         name = name, url = "", username = "", password = "",
                         notes = assembleNotes(notesCell, fieldsCell, null), timePasswordChangedMs = null,
                         kind = RowKind.NOTE, favorite = favorite,
+                        line = line, blank = allBlank(f, iName, iNotes, iFields),
                     ),
                 )
                 "login" -> {
-                    val uris = splitUris(f.getOrElse(iUri) { "" })
+                    val uris = splitUris(f.getOrElse(iUri) { "" }).map { appAddress(it) }
                     val url = uris.firstOrNull() ?: ""
                     val t = adaptTotp(if (iTotp >= 0) f.getOrElse(iTotp) { "" } else "")
                     rows.add(
@@ -254,15 +329,19 @@ object CsvImport {
                             username = f.getOrElse(iUser) { "" }, password = f.getOrElse(iPass) { "" },
                             notes = assembleNotes(notesCell, fieldsCell, t.noteLine), timePasswordChangedMs = null,
                             totp = t.totp, favorite = favorite, uris = uris, totpUnsupported = t.unsupported,
+                            line = line, blank = allBlank(f, iName, iNotes, iFields, iUri, iUser, iPass, iTotp),
                         ),
                     )
                 }
-                else -> unknownTypeSkipped.add(name) // cards/identities/…: skipped + enumerated
+                else -> { // cards/identities/…: skipped + enumerated
+                    unknownTypeSkipped.add(name)
+                    skipped.add(SkippedRow(line, "unknown_type"))
+                }
             }
         }
         return Parsed(
             ImportFormat.BITWARDEN, rows, errors,
-            totpColumn = iTotp >= 0, unknownTypeSkipped = unknownTypeSkipped,
+            totpColumn = iTotp >= 0, unknownTypeSkipped = unknownTypeSkipped, skipped = skipped,
         )
     }
 
@@ -275,8 +354,8 @@ object CsvImport {
 
         val rows = ArrayList<ParsedRow>()
         val errors = ArrayList<RowError>()
-        eachRow(dataRecords, header.size, errors) { f ->
-            val url = f.getOrElse(iUrl) { "" }
+        eachRow(dataRecords, header.size, errors) { f, line ->
+            val url = appAddress(f.getOrElse(iUrl) { "" })
             val name = f.getOrElse(iName) { "" }
             val extra = f.getOrElse(iExtra) { "" }
             val favorite = truthy(if (iFav >= 0) f.getOrElse(iFav) { "" } else "")
@@ -285,6 +364,7 @@ object CsvImport {
                     ParsedRow(
                         name = name, url = "", username = "", password = "", notes = extra,
                         timePasswordChangedMs = null, kind = RowKind.NOTE, favorite = favorite,
+                        line = line, blank = allBlank(f, iName, iExtra),
                     ),
                 )
             } else {
@@ -296,6 +376,7 @@ object CsvImport {
                         notes = assembleNotes(extra, "", t.noteLine), timePasswordChangedMs = null,
                         totp = t.totp, favorite = favorite,
                         uris = if (url.isNotEmpty()) listOf(url) else emptyList(), totpUnsupported = t.unsupported,
+                        line = line, blank = allBlank(f, iUrl, iUser, iPass, iTotp, iExtra, iName),
                     ),
                 )
             }
@@ -313,11 +394,13 @@ object CsvImport {
         val rows = ArrayList<ParsedRow>()
         val errors = ArrayList<RowError>()
         val archivedSkipped = ArrayList<String>()
-        eachRow(dataRecords, header.size, errors) { f ->
-            val url = f.getOrElse(iUrl) { "" }
+        val skipped = ArrayList<SkippedRow>()
+        eachRow(dataRecords, header.size, errors) { f, line ->
+            val url = appAddress(f.getOrElse(iUrl) { "" })
             val name = f.getOrElse(iTitle) { "" }.ifEmpty { nameFallback(url) }
             if (truthy(if (iArch >= 0) f.getOrElse(iArch) { "" } else "")) {
                 archivedSkipped.add(name)
+                skipped.add(SkippedRow(line, "archived"))
             } else {
                 val t = adaptTotp(if (iOtp >= 0) f.getOrElse(iOtp) { "" } else "")
                 rows.add(
@@ -328,11 +411,12 @@ object CsvImport {
                         timePasswordChangedMs = null, totp = t.totp,
                         favorite = truthy(if (iFav >= 0) f.getOrElse(iFav) { "" } else ""),
                         uris = if (url.isNotEmpty()) listOf(url) else emptyList(), totpUnsupported = t.unsupported,
+                        line = line, blank = allBlank(f, iTitle, iUrl, iUser, iPass, iOtp, iNotes),
                     ),
                 )
             }
         }
-        return Parsed(ImportFormat.ONE_PASSWORD, rows, errors, totpColumn = iOtp >= 0, archivedSkipped = archivedSkipped)
+        return Parsed(ImportFormat.ONE_PASSWORD, rows, errors, totpColumn = iOtp >= 0, archivedSkipped = archivedSkipped, skipped = skipped)
     }
 
     // ---- adapter helpers (spec 06 §9) ----
@@ -480,6 +564,8 @@ object CsvImport {
         val totpDiffers = ArrayList<String>()
         val totpUnsupported = ArrayList<String>()
         val noteItems = ArrayList<String>()
+        val skipped = ArrayList<SkippedRow>(parsed.skipped)
+        parsed.errors.mapTo(skipped) { SkippedRow(it.line, "unreadable") }
         val loginExactSeen = HashSet<String>() // uris,user,pass,totp,name,notes — a row differing ONLY
         //                                        by its TOTP seed, name or notes is not dropped as an exact dup
         val loginContentSeen = HashSet<String>() // uris,user,pass,totp — an earlier row with the same login
@@ -508,10 +594,12 @@ object CsvImport {
 
         for (row in parsed.rows) {
             if (row.kind == RowKind.NOTE) {
-                if (row.name.isEmpty() && row.notes.isEmpty()) { skippedEmpty++; continue }
+                if (row.blank) { skippedEmpty++; skipped.add(SkippedRow(row.line, "empty")); continue }
                 val key = "${row.name}\u0000${row.notes}"
-                if (key in noteExact) { alreadyInVault.add(row.name); continue } // vault rule 1 (notes)
-                if (!noteExactSeen.add(key)) { collapsed++; continue }
+                if (key in noteExact) { // vault rule 1 (notes)
+                    alreadyInVault.add(row.name); skipped.add(SkippedRow(row.line, "already_in_vault")); continue
+                }
+                if (!noteExactSeen.add(key)) { collapsed++; skipped.add(SkippedRow(row.line, "duplicate_in_file")); continue }
                 var k = (noteGroupCount[row.name] ?: 0) + 1
                 var name = row.name
                 if (k >= 2) {
@@ -527,7 +615,9 @@ object CsvImport {
             }
 
             // kind = LOGIN
-            if (row.username.isEmpty() && row.password.isEmpty()) { skippedEmpty++; continue }
+            // Skipped only when every carried field is blank (§9.4): a row holding a two-step key, notes, custom
+            // fields, an address or only a name is kept, whatever the format.
+            if (row.blank) { skippedEmpty++; skipped.add(SkippedRow(row.line, "empty")); continue }
             val rowClass = uriClass(row.url) ?: NO_URI
             val bothEmpty = rowClass == NO_URI && row.username.isEmpty() // A7 empty-discriminator guard
             val fpRow = totpFp(row.totp)
@@ -541,6 +631,7 @@ object CsvImport {
             // name and notes included
             if (matches(fullSet)) {
                 alreadyInVault.add(row.name)
+                skipped.add(SkippedRow(row.line, "already_in_vault"))
                 continue
             }
             // the same login as a vault item, but another name or other notes
@@ -552,7 +643,9 @@ object CsvImport {
             // in-file exact collapse (raw values, NUL/SOH-joined): only a row whose name and
             // notes are equal too is merged
             val contentKey = row.uris.joinToString("\u0001") + "\u0000" + row.username + "\u0000" + row.password + "\u0000" + (row.totp ?: "")
-            if (!loginExactSeen.add(contentKey + "\u0000" + row.name + "\u0000" + row.notes)) { collapsed++; continue }
+            if (!loginExactSeen.add(contentKey + "\u0000" + row.name + "\u0000" + row.notes)) {
+                collapsed++; skipped.add(SkippedRow(row.line, "duplicate_in_file")); continue
+            }
             val sameLogin = !loginContentSeen.add(contentKey) || vaultSameLogin
             // in-file group, seeded from the vault so renames continue the visible sequence
             val gkey = "${row.url}\u0000${row.username}"
@@ -605,6 +698,7 @@ object CsvImport {
                 totpUnsupported = totpUnsupported,
                 noteItems = noteItems,
                 errors = parsed.errors,
+                skipped = skipped.sortedBy { it.line },
             ),
         )
     }

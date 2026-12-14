@@ -6,6 +6,7 @@ import io.silencelen.andvari.core.client.link.MemoryAccountState
 import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.onboard.KnownDevices
 import io.silencelen.andvari.core.client.pin.GateEntry
@@ -88,8 +89,14 @@ class DeviceLinkEngineVectorTest {
         val calls = ArrayList<WireRoute>()
         val claims = ArrayList<String>()
 
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
         @Suppress("UNCHECKED_CAST")
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             calls += route
             fun <R> ok(text: String): WireResult<R> = WireResult.Ok(decode(text) as R, 200)
             return when (route) {
@@ -101,7 +108,7 @@ class DeviceLinkEngineVectorTest {
                     ok("{}")
                 }
                 WireRoute.DEVICE_LINK_NONCE, WireRoute.DEVICE_LINK_CANCEL, WireRoute.DEVICE_LINK_REVEAL -> ok("{}")
-                WireRoute.INSTANCE -> instance.call(route, pathParams, query, bodyJson, authenticated, decode)
+                WireRoute.INSTANCE -> instance.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                 else -> WireResult.NoAnswer(NoAnswerKind.TRANSPORT)
             }
         }

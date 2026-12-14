@@ -1,4 +1,6 @@
 import { ApiError } from "../api/client";
+import type { Prover } from "../api/wireclient";
+import { selfCheck } from "../crypto/authproof";
 import type { KeyValue } from "../api/devicesecret";
 import type { TotpSetupResponse } from "../api/types";
 import type {
@@ -20,7 +22,7 @@ import { adUvk } from "../crypto/ad";
 import { toB64 } from "../crypto/bytes";
 import { seal } from "../crypto/envelope";
 import { sealUvkV3 } from "../crypto/escrow";
-import { assertServerKdfParams, authKey as deriveAuthKey, type KdfParams, KdfPolicyError, masterKey, wrapKey as deriveWrapKey } from "../crypto/keys";
+import { assertServerKdfParams, authSignKeypair, type KdfParams, KdfPolicyError, masterKey, wrapKey as deriveWrapKey } from "../crypto/keys";
 import { randomBytes } from "../crypto/provider";
 import { emailNorm, fromB64Canonical, fromB64Exact, isB64_16, isUuid, NONE } from "../crypto/trust/grammar";
 import { recoveryKeyMatches, type VerifiedCard, verifyCardChain } from "../crypto/trust/instancecard";
@@ -32,7 +34,7 @@ import { type FreshKit, type KitWire, reauthDecision, rotateKit } from "./kitflo
 import type { GateDecision } from "./passwordgate";
 import type { PinStore, WebPin } from "./pinstore";
 import { passesReKeyFence, shouldUpgrade } from "./kdfupgrade";
-import { readMirror, recordRecoveryChoice, type RecoveryMirror } from "./recoverymirror";
+import { readMirror, recordRecoveryChoice, recordRecoveryChoiceWhereNone, type RecoveryMirror } from "./recoverymirror";
 import { type SessionKeys, SessionWrap } from "./sessionwrap";
 
 /**
@@ -43,32 +45,33 @@ import { type SessionKeys, SessionWrap } from "./sessionwrap";
  * Every re-authenticated call (spec 03 §0.1 `session†`) goes through ONE path, {@link reauth}: the password rule is
  * asked for a re-authentication at this session's origin and account (§4.4); then the typed password is proven on
  * this device against the wrap the session keeps (spec 01 §7, {@link SessionWrap}), under that wrap's own salt and
- * cost, and `currentAuthKey` comes from the same pass. Nothing is fetched for the proof (the wire's one read of the
+ * cost, and the 64-byte sign secret comes from the same pass, signs one proof and is zeroed. Nothing is fetched for the proof (the wire's one read of the
  * account's keys settles a password change left pending, and nothing it answers goes into a key), and a wrong password
  * sends nothing at all: no proof, no statement, no request of the
  * action's own. No result or error carries a secret.
  */
 
 export interface SettingsWire extends KitWire {
-  changePassword(req: PasswordChangeRequestV2): Promise<void>;
+  changePassword(req: PasswordChangeRequestV2, p: Prover): Promise<void>;
   /**
    * `GET /account/keys`: read ONLY to settle a password change whose answer never came, before another is sent
    * ({@link changePassword}). Never for a proof: nothing it answers goes into a key that is sent.
    */
   accountKeys(): Promise<Pick<AccountKeysV2, "kdfSalt" | "kdfParams" | "wrappedUvk">>;
   devices(): Promise<DeviceRow[]>;
-  revokeDevice(deviceId: string, currentAuthKey: string): Promise<void>;
-  setRequireLink(enabled: boolean, currentAuthKey: string): Promise<void>;
-  totpDisable(code: string, currentAuthKey: string): Promise<void>;
-  totpSetup(currentAuthKey: string): Promise<TotpSetupResponse>;
+  revokeDevice(deviceId: string, p: Prover): Promise<void>;
+  setRequireLink(enabled: boolean, p: Prover): Promise<void>;
+  totpDisable(code: string, p: Prover): Promise<void>;
+  totpSetup(p: Prover): Promise<TotpSetupResponse>;
   instance(): Promise<InstanceResponse>;
   recoveryPubkey(): Promise<string>;
-  putRecovery(req: AccountRecoveryPut): Promise<AccountStateResponseV2>;
+  putRecovery(req: AccountRecoveryPut, p: Prover): Promise<AccountStateResponseV2>;
   recoveryRequests(): Promise<RecoveryRequestList>;
   vetoRecoveryRequest(requestId: string, statement: string): Promise<void>;
   deletePreview(): Promise<AccountDeletePreviewV2>;
-  deleteAccountWithLeaves(req: AccountDeleteRequestV2): Promise<number>;
-  recoverySelfSetup(req: RecoverySelfSetupRequestV2): Promise<string>;
+  /** [sending] is called only as the delete request itself goes out, never when its challenge or signing stopped it. */
+  deleteAccountWithLeaves(req: AccountDeleteRequestV2, p: Prover, sending?: () => void): Promise<number>;
+  recoverySelfSetup(req: RecoverySelfSetupRequestV2, p: Prover): Promise<string>;
   putEscrowSelf(req: EscrowSelfPut): Promise<void>;
 }
 
@@ -167,13 +170,15 @@ export function refusalOf(e: unknown, wrap?: Pick<SessionWrap, "serverKeysNotKno
 
 /**
  * The one re-authentication path: the password rule, then the proof on this device against the session's own wrap
- * ({@link SessionWrap.prove}). Answers `currentAuthKey` under that wrap's own salt and cost, with the wrap that proved;
- * or why nothing may be sent. Nothing is dialed: not the account's keys, not a prelogin.
+ * ({@link SessionWrap.prove}). Answers the [Prover] (the 64-byte sign secret under that wrap's own salt and cost, the
+ * session's userId and origin), with the wrap that proved; or why nothing may be sent. The caller zeroes the secret on
+ * every path. Nothing is dialed here: not the account's keys, not a prelogin; the row-94 nonce is asked only after
+ * this derivation, by the proved call itself.
  */
 export async function reauth(
   s: SettingsSession,
   password: string,
-): Promise<{ readonly kind: "key"; readonly currentAuthKey: string; readonly wrap: SessionKeys; readonly copyFailed: boolean } | Refusal> {
+): Promise<{ readonly kind: "key"; readonly prover: Prover; readonly wrap: SessionKeys; readonly copyFailed: boolean } | Refusal> {
   const d = reauthDecision(s.pins, { origin: s.origin, account: s.account });
   if (d !== "proceed") return { kind: "password_rule", decision: d };
   // A proof is never sent while a password change hangs: which password the server holds is found out first.
@@ -182,7 +187,7 @@ export async function reauth(
   const p = await s.wrap.prove(password, s.opened.userId, s.opened.uvk);
   switch (p.kind) {
     case "proven":
-      return { kind: "key", currentAuthKey: p.currentAuthKey, wrap: p.wrap, copyFailed: st.copyFailed };
+      return { kind: "key", prover: { signSecret: p.signSecret, userId: s.opened.userId, origin: s.origin }, wrap: p.wrap, copyFailed: st.copyFailed };
     case "wrong_password":
       return { kind: "wrong_password" };
     case "weakened":
@@ -246,16 +251,34 @@ export const REKEY_NOT_DUE = "rekey_not_due";
  */
 export const ESCROW_WRONG_FORM = "escrow_wrong_form";
 
-/** [reauth], then [send] with the key; every refusal is typed. */
-async function reauthed<T>(s: SettingsSession, password: string, send: (currentAuthKey: string) => Promise<T>): Promise<Reauthed<T>> {
+/** [reauth], then [send] with the proof's key; every refusal is typed, and the sign secret is zeroed on every path. */
+async function reauthed<T>(s: SettingsSession, password: string, send: (p: Prover) => Promise<T>): Promise<Reauthed<T>> {
   const r = await reauth(s, password);
   if (r.kind !== "key") return r;
   try {
-    return { kind: "done", value: await send(r.currentAuthKey) };
+    return { kind: "done", value: await send(r.prover) };
   } catch (e) {
     return refusalOf(e, s.wrap);
+  } finally {
+    r.prover.signSecret.fill(0);
   }
 }
+
+/**
+ * [send] with a copy of [p] carrying its own copy of the secret, for a flow that may send more than once; the copy is
+ * zeroed here on every path, whatever the wire did with it.
+ */
+async function withCopyOf<T>(p: Prover, send: (copy: Prover) => Promise<T>): Promise<T> {
+  const copy: Prover = { signSecret: p.signSecret.slice(), userId: p.userId, origin: p.origin };
+  try {
+    return await send(copy);
+  } finally {
+    copy.signSecret.fill(0);
+  }
+}
+
+/** The self-check of spec 01 §2 failed for a new sign-in key: nothing was sent. */
+export const SELF_CHECK_FAILED = "self_check_failed";
 
 // ---- The master password (spec 03 §3) ----------------------------------------------------------------------
 
@@ -300,6 +323,21 @@ export async function changePassword(
   // password is proven against what that leaves (the old one proves nothing once the server holds the new).
   const r = await reauth(s, currentPassword);
   if (r.kind !== "key") return r;
+  try {
+    return await changeWithProof(s, r, newPassword, policyKdfParams, opts);
+  } finally {
+    r.prover.signSecret.fill(0);
+  }
+}
+
+/** The change behind a proven password: the new key self-checked, then the one proved request by the old key. */
+async function changeWithProof(
+  s: SettingsSession,
+  r: { readonly prover: Prover; readonly wrap: SessionKeys; readonly copyFailed: boolean },
+  newPassword: string,
+  policyKdfParams: KdfParams | null,
+  opts: { onlyIfUpgrade?: boolean },
+): Promise<Reauthed<PasswordChanged>> {
   let copyFailed = r.copyFailed;
   // A re-key at the same cost would be sideways: after a settle the proved wrap may already be at the policy's cost.
   if (opts.onlyIfUpgrade === true && (policyKdfParams === null || !shouldUpgrade(r.wrap.kdfParams, policyKdfParams))) return { kind: "refused", code: REKEY_NOT_DUE };
@@ -312,19 +350,23 @@ export async function changePassword(
   }
   const salt = randomBytes(16);
   const mk = masterKey(newPassword, salt, kdfParams);
-  let ak: Uint8Array | null = null;
+  let sk: Uint8Array | null = null;
   let wk: Uint8Array | null = null;
   try {
-    ak = await deriveAuthKey(mk);
+    const kp = await authSignKeypair(mk);
+    sk = kp.privateKey;
+    // Spec 01 §2: the new key signs and verifies locally before its public half is sent; a failure sends nothing.
+    if (!selfCheck(kp)) return { kind: "refused", code: SELF_CHECK_FAILED };
+    sk.fill(0);
+    const newAuthPub = toB64(kp.publicKey);
     wk = await deriveWrapKey(mk);
     const next: SessionKeys = { kdfSalt: toB64(salt), kdfParams, wrappedUvk: toB64(seal(wk, s.opened.uvk, adUvk(s.opened.userId))) };
     s.wrap.beginChange(next);
     // Kept beside the offline copy before the request goes: a lost answer and a reload still open the copy with the new
     // password. A failed write does not stop the change (the server's word is what counts); it is said when it is made.
     if (s.copy && (await s.copy.keepPending(s.wrap.pendingAll)) === "failed") copyFailed = true;
-    const key = r.currentAuthKey;
     try {
-      await s.wire.changePassword({ currentAuthKey: key, newAuthKey: toB64(ak), newKdfSalt: next.kdfSalt, newKdfParams: kdfParams, newWrappedUvk: next.wrappedUvk });
+      await s.wire.changePassword({ newAuthPub, newKdfSalt: next.kdfSalt, newKdfParams: kdfParams, newWrappedUvk: next.wrappedUvk }, r.prover);
     } catch (e) {
       const refusal = refusalOf(e, s.wrap);
       // An answer from the server that the change was not made drops this change's pending wrap, and only it; no answer
@@ -341,7 +383,7 @@ export async function changePassword(
     return { kind: "done", value: { keys: next, copy: copyFailed && copy !== "none" ? "failed" : copy } };
   } finally {
     mk.fill(0);
-    ak?.fill(0);
+    sk?.fill(0);
     wk?.fill(0);
   }
 }
@@ -350,19 +392,19 @@ export async function changePassword(
 
 /** "Make a new recovery kit": the old kit stops working when the server stores the new piece; the caller shows and confirms it. */
 export function rotateKitFor(s: SettingsSession, password: string): Promise<Reauthed<FreshKit>> {
-  return reauthed(s, password, (key) => rotateKit(s.wire, s.opened, key));
+  return reauthed(s, password, (p) => rotateKit(s.wire, s.opened, p));
 }
 
 /** Revokes another of the account's own devices (it is no longer a known device, §8.6). */
 export async function revokeDevice(s: SettingsSession, deviceId: string, password: string): Promise<Reauthed<void>> {
   if (!isUuid(deviceId)) return { kind: "refused", code: "bad_device_id" };
-  return reauthed(s, password, (key) => s.wire.revokeDevice(deviceId, key));
+  return reauthed(s, password, (p) => s.wire.revokeDevice(deviceId, p));
 }
 
 /** "New devices must be linked" (§8.7). */
 export function setRequireLink(s: SettingsSession, enabled: boolean, password: string): Promise<Reauthed<boolean>> {
-  return reauthed(s, password, async (key) => {
-    await s.wire.setRequireLink(enabled, key);
+  return reauthed(s, password, async (p) => {
+    await s.wire.setRequireLink(enabled, p);
     return enabled;
   });
 }
@@ -399,13 +441,15 @@ export async function turnOffTwoStep(s: SettingsSession, code: string, password:
   const r = await reauth(s, password);
   if (r.kind !== "key") return r.kind === "rate_limited" ? { kind: "wait", retryAfterS: null } : r;
   try {
-    await s.wire.totpDisable(code, r.currentAuthKey);
+    await s.wire.totpDisable(code, r.prover);
     return { kind: "done" };
   } catch (e) {
     if (e instanceof ApiError && e.status === 429) return { kind: "wait", retryAfterS: e.retryAfterS };
     if (e instanceof ApiError && e.code === "bad_totp_code") return { kind: "wrong_code" };
     const f = refusalOf(e, s.wrap);
     return f.kind === "rate_limited" ? { kind: "wait", retryAfterS: null } : f;
+  } finally {
+    r.prover.signSecret.fill(0);
   }
 }
 
@@ -482,7 +526,7 @@ export async function setUpTwoStep(s: SettingsSession, password: string): Promis
   const r = await reauth(s, password);
   if (r.kind !== "key") return r.kind === "rate_limited" ? { kind: "wait", retryAfterS: null } : r;
   try {
-    const setup = await s.wire.totpSetup(r.currentAuthKey);
+    const setup = await s.wire.totpSetup(r.prover);
     // Design §8, as the shared code's WireTwoStep checks it: the setup is shown only when its label
     // names this account under the product's name. An authenticator app files a key under its label, and some replace an
     // entry with the same one, so a setup that names anything else is the server's fault and nothing of it is shown.
@@ -492,6 +536,8 @@ export async function setUpTwoStep(s: SettingsSession, password: string): Promis
     if (e instanceof ApiError && e.status === 429) return { kind: "wait", retryAfterS: e.retryAfterS };
     const f = refusalOf(e, s.wrap);
     return f.kind === "rate_limited" ? { kind: "wait", retryAfterS: null } : f;
+  } finally {
+    r.prover.signSecret.fill(0);
   }
 }
 
@@ -607,7 +653,7 @@ export async function setRecoveryPosture(
   if (pre !== null) return pre;
   const r = await reauth(s, password);
   if (r.kind !== "key") return r;
-  return writePosture(s, state, storage, choice, r.currentAuthKey, nowMs);
+  return writePosture(s, state, storage, choice, r.prover, nowMs);
 }
 
 /** Every check of a posture choice that needs no secret, or null when it may go on. */
@@ -646,23 +692,48 @@ export async function keepOperatorRecovery(
 ): Promise<KeepOutcome> {
   const r = await reauth(s, password);
   if (r.kind !== "key") return r;
-  const o = await operatorOffer(s);
-  if (o.kind !== "offer") return { kind: "unavailable" };
-  const first = o.offer.unsignedChanges[0];
-  if (first !== undefined && !keepDespiteUnsignedChange) return { kind: "unsigned_change", change: first };
-  const choice: PostureChoice = { posture: "operator", offer: o.offer, understood: true, keepDespiteUnsignedChange };
-  const pre = postureRefusal(s, choice);
-  if (pre !== null) return pre;
-  return writePosture(s, state, storage, choice, r.currentAuthKey, nowMs);
+  try {
+    const o = await operatorOffer(s);
+    if (o.kind !== "offer") return { kind: "unavailable" };
+    const first = o.offer.unsignedChanges[0];
+    if (first !== undefined && !keepDespiteUnsignedChange) return { kind: "unsigned_change", change: first };
+    const choice: PostureChoice = { posture: "operator", offer: o.offer, understood: true, keepDespiteUnsignedChange };
+    const pre = postureRefusal(s, choice);
+    if (pre !== null) return pre;
+    return await writePosture(s, state, storage, choice, r.prover, nowMs);
+  } finally {
+    r.prover.signSecret.fill(0);
+  }
 }
 
-/** The posture write behind a proven password: the escrow sealed for an operator choice, then the one request. */
+/**
+ * The posture write behind a proven password: the escrow sealed for an operator choice, then the one request (the
+ * escrow change and the record in one transaction, spec 03 §3.1). It is sent once: a `409 stale_state` means the
+ * account state moved since the person answered, so it is refused as `stale_state` for the asker to read the state
+ * again and ask again, never sent again unasked. The send is proved with its own copy of the secret, and [prover]'s
+ * secret is zeroed on every path.
+ */
 async function writePosture(
   s: SettingsSession,
   state: AccountStateStore,
   storage: KeyValue,
   choice: PostureChoice,
-  currentAuthKey: string,
+  prover: Prover,
+  nowMs: number,
+): Promise<Reauthed<RecoveryMirror>> {
+  try {
+    return await writePostureWith(s, state, storage, choice, prover, nowMs);
+  } finally {
+    prover.signSecret.fill(0);
+  }
+}
+
+async function writePostureWith(
+  s: SettingsSession,
+  state: AccountStateStore,
+  storage: KeyValue,
+  choice: PostureChoice,
+  prover: Prover,
   nowMs: number,
 ): Promise<Reauthed<RecoveryMirror>> {
   const fp = choice.posture === "operator" ? choice.offer.fp : NONE;
@@ -681,7 +752,8 @@ async function writePosture(
   }
   const sent = escrow;
   const w = await recordRecoveryChoice(state, storage, s.opened.userId, { posture: choice.posture, fp }, nowMs, (put) =>
-    s.wire.putRecovery({ posture: choice.posture, ...(sent ? { escrow: sent } : {}), currentAuthKey, accountState: put }),
+    withCopyOf(prover, (c) => s.wire.putRecovery({ posture: choice.posture, ...(sent ? { escrow: sent } : {}), accountState: put }, c)),
+    1,
   );
   switch (w.kind) {
     case "written":
@@ -714,6 +786,37 @@ export function readEscrowSeen(storage: KeyValue, userId: string): string | null
 export function writeEscrowSeen(storage: KeyValue, userId: string, fp: string | null): void {
   if (fp === null) storage.remove(escrowSeenKey(userId));
   else storage.set(escrowSeenKey(userId), fp);
+}
+
+const owedRecordKey = (userId: string): string => `andvari.recowed.${userId}`;
+
+/**
+ * The sign-up's recovery choice whose write to the account state has not been seen to land (no secret: the posture and
+ * the fingerprint). Set before the write, removed once it is written; one that stands is written again at the next unlock
+ * on this browser where the account state has no record. It is only a fast path in the sign-up's own browser, giving
+ * the answer the person gave there (a private sign-up sealed no escrow; an operator one sealed it, here, to `fp`):
+ * wherever it is missing or its write fails, the unlock asks the person instead ({@link escrowAtUnlock} `choose`), so
+ * storage that refuses it loses only the fast path.
+ */
+export function readOwedRecord(storage: KeyValue, userId: string): { posture: "private" | "operator"; fp: string } | null {
+  const text = storage.get(owedRecordKey(userId));
+  if (text === null) return null;
+  try {
+    const o = JSON.parse(text) as Record<string, unknown>;
+    if ((o.posture !== "private" && o.posture !== "operator") || typeof o.fp !== "string" || !(o.fp === NONE || /^[0-9a-f]{64}$/.test(o.fp))) return null;
+    return { posture: o.posture, fp: o.fp };
+  } catch {
+    return null;
+  }
+}
+
+export function writeOwedRecord(storage: KeyValue, userId: string, choice: { posture: "private" | "operator"; fp: string } | null): void {
+  try {
+    if (choice === null) storage.remove(owedRecordKey(userId));
+    else storage.set(owedRecordKey(userId), JSON.stringify({ posture: choice.posture, fp: choice.fp }));
+  } catch {
+    // Best effort: the record's own write goes on without it.
+  }
 }
 
 /** What §4.5 wants at this unlock (core `EscrowDecision`, the same rules in the same order). */
@@ -767,11 +870,18 @@ export type EscrowAtUnlock =
   /** Nothing to ask; `resealed` when a silent re-seal was made now (the record and mirror follow the rotation). */
   | { readonly kind: "settled"; readonly resealed: boolean }
   | { readonly kind: "ask"; readonly decision: Extract<EscrowDecision, { kind: "ask" | "unsigned_change" }> }
+  /**
+   * The account state holds no recovery record (a sign-up whose record never landed, another browser, an older
+   * account), or an operator record on a card that offers no operator recovery: the person is asked the posture
+   * question (RecoveryPostureCard), whatever the server serves about recovery. Nothing was sealed or written for it.
+   */
+  | { readonly kind: "choose" }
   /** The record, the card or the key could not be read now, or the re-seal was refused: nothing sealed; ask again next unlock. */
   | { readonly kind: "unavailable"; readonly reason: string };
 
 /**
- * Run at each unlock (design §4.5). Reads the account state, then decides from the record, this browser's own
+ * Run at each unlock (design §4.5). Reads the account state; where it holds no record (after the sign-up stash's fast
+ * path), the answer is `choose` on a private or a public card, decided from nothing the server serves. Otherwise decides from the record, this browser's own
  * mirror, the escrow it saw, the pinned card and the served rotations and key. A silent re-seal goes to
  * `PUT /escrow/self` with the rotation chain (no password), and then the consent follows the rotation in the account
  * state and this browser's mirror. Never seals anything for an `ask` or an `unsigned_change`: those are the person's.
@@ -779,11 +889,37 @@ export type EscrowAtUnlock =
 export async function escrowAtUnlock(s: SettingsSession, state: AccountStateStore, storage: KeyValue, nowMs: number): Promise<EscrowAtUnlock> {
   const read = await state.read();
   if (read.kind !== "ok") return { kind: "unavailable", reason: read.kind };
-  const rec = read.document.recovery;
+  let rec = read.document.recovery;
+  // The sign-up's choice whose write was not seen to land: written again where the account state has no record (the
+  // sign-up's own write, with its escrow seen), dropped where a record is there. It never replaces a record: one found
+  // at the first read, or at a read again after another browser's write made this one stale, stays as it is, nothing
+  // is written or noted for the stash, and the stash is dropped.
+  const owed = readOwedRecord(storage, s.opened.userId);
+  if (owed !== null && rec) writeOwedRecord(storage, s.opened.userId, null);
+  else if (owed !== null) {
+    const w = await recordRecoveryChoiceWhereNone(state, storage, s.opened.userId, owed, nowMs);
+    if (w.kind === "written") {
+      writeEscrowSeen(storage, s.opened.userId, owed.posture === "operator" ? owed.fp : null);
+      writeOwedRecord(storage, s.opened.userId, null);
+      rec = w.document.recovery;
+    } else if (w.kind === "unchanged") {
+      writeOwedRecord(storage, s.opened.userId, null);
+      rec = w.document.recovery;
+    }
+  }
   const record: RecoveryMirror | null = rec ? { posture: rec.posture, fp: rec.fp, at: rec.at } : null;
   const start = s.pins.pinFor(s.origin);
   if (start === null) return { kind: "unavailable", reason: "no_pin" };
-  if (record === null || record.posture !== "operator" || !operatorRecoveryOffered(start)) return { kind: "settled", resealed: false };
+  // No record in force: what the person chose is not known here, and nothing the server serves (the card's recovery
+  // key, the key itself, any escrow it says it holds or not) answers it, so the person is asked through the posture
+  // flow, in every browser. A public card is asked too, as Settings asks: a pinned card can change kind, so an operator
+  // copy made under an earlier private card may stand. A public card offers no operator choice (variant R): its one
+  // answer is Only me, the PUT that removes any escrow and writes the record.
+  if (record === null) return { kind: "choose" };
+  if (record.posture !== "operator") return { kind: "settled", resealed: false };
+  // An operator record on a card that no longer offers operator recovery (pinned public since): an escrow may stand
+  // that the person can only remove, so they are asked through the posture flow, whose one answer there is Only me.
+  if (!operatorRecoveryOffered(start)) return { kind: "choose" };
   const served = await servedRecovery(s);
   if (served.kind !== "served") return { kind: "unavailable", reason: served.reason };
   const userId = s.opened.userId;
@@ -900,7 +1036,7 @@ export type DeletionOutcome =
   /** `429 rate_limited`: too many wrong passwords; nothing was checked or deleted. */
   | { readonly kind: "rate_limited" }
   | { readonly kind: "refused"; readonly code: string }
-  /** The preview could not be read: nothing was sent. */
+  /** The preview, or the deletion's challenge before the request went out, could not be read: nothing was sent. */
   | { readonly kind: "unreachable" }
   /** No clear answer to the deletion itself: it may have committed. Never reported as success or as failure. */
   | { readonly kind: "unknown"; readonly error: unknown };
@@ -930,14 +1066,19 @@ export async function deleteAccount(
   const r = await reauth(s, input.password);
   if (r.kind !== "key") return r.kind === "unknown" ? { kind: "unreachable" } : r;
   // The design's rule for a deletion's leaves: a stale leave is answered by reading the heads again and retrying. The
-  // server's refusal rolls its whole transaction back (the code's step included), so the same proof and code go again.
-  // The person is told only when every try met a vault that moved on.
-  let out: DeletionOutcome = { kind: "log_stale", vaultIds: [] };
-  for (let attempt = 0; attempt < DELETE_TRIES; attempt++) {
-    out = await deleteOnce(s, input, r.currentAuthKey);
-    if (out.kind !== "log_stale") return out;
+  // server's refusal rolls its whole transaction back (the code's step included), so the same key and code go again,
+  // each try on a fresh row-94 nonce with its own copy of the secret. The person is told only when every try met a
+  // vault that moved on. The secret is zeroed on every path.
+  try {
+    let out: DeletionOutcome = { kind: "log_stale", vaultIds: [] };
+    for (let attempt = 0; attempt < DELETE_TRIES; attempt++) {
+      out = await deleteOnce(s, input, r.prover);
+      if (out.kind !== "log_stale") return out;
+    }
+    return out;
+  } finally {
+    r.prover.signSecret.fill(0);
   }
-  return out;
 }
 
 /** How many times a deletion is sent while a shared vault's log keeps moving on (each try reads the heads again). */
@@ -947,9 +1088,8 @@ export const DELETE_TRIES = 3;
 async function deleteOnce(
   s: SettingsSession,
   input: Parameters<typeof deleteAccount>[1],
-  currentAuthKey: string,
+  prover: Prover,
 ): Promise<DeletionOutcome> {
-  const r = { currentAuthKey };
   let p: AccountDeletePreviewV2;
   try {
     p = await s.wire.deletePreview();
@@ -969,12 +1109,17 @@ async function deleteOnce(
     return { kind: "refused", code: "bad_preview" };
   }
   if (leaves === null) return { kind: "future_head" };
+  // Set only as the delete request itself goes out: a failure before it (the row-94 challenge unanswered, a 5xx or an
+  // unreadable answer to it, a bad nonce, an origin refused) sent nothing, so it is never "it may have been deleted".
+  let sent = false;
   try {
     // Exempt from the question a change of a vault asks: everything it writes into a vault's log is this account's leave.
-    const deletedAt = await s.wire.deleteAccountWithLeaves({ confirmEmail: input.typedEmail, currentAuthKey: r.currentAuthKey, ...(p.totpRequired && input.totp ? { totp: input.totp } : {}), leaves });
+    const deletedAt = await withCopyOf(prover, (c) => s.wire.deleteAccountWithLeaves({ confirmEmail: input.typedEmail, ...(p.totpRequired && input.totp ? { totp: input.totp } : {}), leaves }, c, () => {
+      sent = true;
+    }));
     return { kind: "deleted", deletedAt };
   } catch (e) {
-    if (!(e instanceof ApiError) || e.status === 0 || e.status >= 500) return { kind: "unknown", error: e };
+    if (!(e instanceof ApiError) || e.status === 0 || e.status >= 500) return sent ? { kind: "unknown", error: e } : { kind: "unreachable" };
     if (e.status === 429) return { kind: "rate_limited" };
     switch (e.code) {
       case "account_delete_blocked":

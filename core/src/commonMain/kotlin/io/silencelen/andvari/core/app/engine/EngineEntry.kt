@@ -1550,7 +1550,7 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
 
     /**
      * "Try again" after NOT_UPLOADED: the engine's `SetupResume.finish` with the operator's master [password] (one fresh
-     * `currentAuthKey`, the one re-authentication path), under the account's guard, so a lock that overtakes it answers
+     * signed reauth proof, the one re-authentication path), under the account's guard, so a lock that overtakes it answers
      * STALE with nothing sealed or sent after it. What a server's answer can and cannot make it do:
      * - it signs card 0 only while the instance serves no card (a served card answers SETUP_ALREADY_DONE, nothing
      *   signed, nothing pinned);

@@ -4,6 +4,7 @@ import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.items.copyOut
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.EstablishedSession
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.onboard.KnownDevices
@@ -100,17 +101,23 @@ class AssistedRecoveryTest {
         var during: Pair<WireRoute, () -> Unit>? = null
 
         override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
-            answer(route, pathParams, query, bodyJson, authenticated, decode).also {
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            answer(route, pathParams, query, bodyJson, proof, authenticated, decode).also {
                 during?.takeIf { it.first == route }?.let { (_, leave) -> during = null; leave() }
             }
 
         @Suppress("UNCHECKED_CAST")
-        private suspend fun <T> answer(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        private suspend fun <T> answer(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             calls += route
             bodies += bodyJson ?: ""
             val assisted = route in setOf(WireRoute.RECOVERY_REQUEST_CREATE, WireRoute.RECOVERY_REQUEST_VERIFY, WireRoute.RECOVERY_REQUEST_POLL,
                 WireRoute.RECOVERY_REQUEST_COMMIT, WireRoute.RECOVERY_REQUEST_VETO, WireRoute.ACCOUNT_RECOVERY_REQUESTS)
-            if (!assisted) return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
+            if (!assisted) return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
             if (inner.kind == InstanceKind.PUBLIC) return refuse(404, "not_found")
             fun ok(text: String): WireResult<T> = WireResult.Ok(decode(text), 200)
             val id = pathParams["requestId"]
@@ -156,7 +163,9 @@ class AssistedRecoveryTest {
                     if (presentedHash != r.commitHash) return refuse(403, "commit_mismatch")
                     if (inner.belowFloor(b.newKdfParams)) return refuse(400, "kdf_too_weak")
                     val a = accountById(r.userId)
-                    a.authKey = b.newAuthKey; a.kdfSalt = b.newKdfSalt; a.kdfParams = b.newKdfParams; a.wrappedUvk = b.newWrappedUvk
+                    if (b.newAuthKey != null || b.newAuthPub == null || b.newMemberRecovery?.recoveryAuthKey != null) return refuse(400, "bad_auth_pub")
+                    a.authPub = b.newAuthPub
+                    a.authKey = ""; a.kdfSalt = b.newKdfSalt; a.kdfParams = b.newKdfParams; a.wrappedUvk = b.newWrappedUvk
                     a.memberRecovery = b.newMemberRecovery ?: return refuse(400, "recovery_required")
                     a.pieceId = Bytes.toB64(ByteArray(32) { (90 + n).toByte() }); a.recoveryConfirmed = false; a.requireLink = false; a.totp = null
                     a.devices.clear()
@@ -371,7 +380,7 @@ class AssistedRecoveryTest {
         assertEquals("stale", assertIs<AssistedStep.Stopped>(f.engine.poll(waiting)).reason)
         assertEquals(sent, a.calls.size)
         assertTrue(f.sink.sessions.isEmpty())
-        assertEquals(mallory.account.authKey, a.inner.account("mallory@example.com").authKey)
+        assertEquals(mallory.account.authPub, a.inner.account("mallory@example.com").authPub)
     }
 
     /** A sink that keeps [kept] (an account's copy as a device holds it, spec 01 §7) and takes every session it is handed. */
@@ -421,7 +430,7 @@ class AssistedRecoveryTest {
         val real = alice.account
         val lie = FakeInstance.Account(real.userId, real.authKey, real.kdfSalt, real.kdfParams, real.wrappedUvk,
             io.silencelen.andvari.core.crypto.Envelope.sealB64(crypto, other, seed, io.silencelen.andvari.core.crypto.Ad.idkey(real.userId)),
-            Bytes.toB64(crypto.boxKeypairFromSeed(seed).publicKey), real.genesis, real.personalWrap, real.memberRecovery, real.pieceId)
+            Bytes.toB64(crypto.boxKeypairFromSeed(seed).publicKey), real.genesis, real.personalWrap, real.memberRecovery, real.pieceId, authPub = real.authPub)
         a.fulfil(requestId, real, other, served = lie)
         assertEquals(AssistedStep.Stopped(WireAssistedRecovery.SERVER_KEYS_NOT_KNOWN_HERE), f.engine.poll(awaiting))
         assertFalse(WireRoute.RECOVERY_REQUEST_COMMIT in a.calls)
@@ -460,10 +469,10 @@ class AssistedRecoveryTest {
         a.inner.now += 7 * 86_400_000L
         val awaiting = assertIs<AssistedStep.Waiting>(f.engine.poll(waiting))
         a.fulfil(requestId, alice.account, alice.session.account.uvk.copyOut())
-        val authBefore = a.inner.account("alice@example.com").authKey
+        val authBefore = a.inner.account("alice@example.com").authPub
         assertEquals(AssistedStep.Stopped(WireAssistedRecovery.ANOTHER_SESSION_KEPT), f.engine.poll(awaiting))
         assertFalse(WireRoute.RECOVERY_REQUEST_COMMIT in a.calls, "nothing was committed")
-        assertEquals(authBefore, a.inner.account("alice@example.com").authKey, "alice's password is unchanged at the server")
+        assertEquals(authBefore, a.inner.account("alice@example.com").authPub, "alice's password is unchanged at the server")
         assertEquals(listOf(a.origin), f.engine.keptOrigins(), "the request is kept")
         assertEquals("bob@example.com", assertNotNull(keeper.session).emailNorm)
         keeper.signOut()
@@ -549,10 +558,10 @@ class AssistedRecoveryTest {
         val check = assertIs<AssistedStep.CheckAccount>(d.f.engine.poll(awaiting))
         val choose = assertIs<AssistedStep.ChoosePassword>(d.f.engine.confirmAccount(check, true))
         assertIs<io.silencelen.andvari.core.client.onboard.SignIn.SignedIn>(d.onboarding.signIn("alice@example.com", strong.toCharArray()))
-        val mallorysAuth = a.inner.account("mallory@example.com").authKey
+        val mallorysAuth = a.inner.account("mallory@example.com").authPub
         assertEquals(AssistedStep.Stopped(WireAssistedRecovery.NOT_THE_KEPT_ACCOUNT), d.f.engine.commit(choose, newPw.toCharArray()))
         assertFalse(WireRoute.RECOVERY_REQUEST_COMMIT in a.calls, "nothing was committed")
-        assertEquals(mallorysAuth, a.inner.account("mallory@example.com").authKey)
+        assertEquals(mallorysAuth, a.inner.account("mallory@example.com").authPub)
         assertEquals(listOf(a.origin), d.f.engine.keptOrigins(), "the request is kept")
         assertEquals("alice@example.com", assertNotNull(d.keeper.session).emailNorm)
     }
@@ -867,12 +876,18 @@ class AssistedRecoveryTest {
             var commits = 0
             // For no_answer and server_error the server acts on nothing and the device gets that answer.
             val wire = object : WireClient by a {
-                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
-                    if (route != WireRoute.RECOVERY_REQUEST_COMMIT) return a.call(route, pathParams, query, bodyJson, authenticated, decode)
+                override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+                override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+                    callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+                private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+                    if (route != WireRoute.RECOVERY_REQUEST_COMMIT) return a.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                     commits++
                     leave?.invoke()
                     return when (how) {
-                        "vetoed" -> a.call(route, pathParams, query, bodyJson, authenticated, decode)
+                        "vetoed" -> a.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
                         "no_answer" -> WireResult.NoAnswer(io.silencelen.andvari.core.client.net.NoAnswerKind.TRANSPORT)
                         else -> WireResult.Refused(502, WireError("bad_gateway", "bad_gateway"))
                     }

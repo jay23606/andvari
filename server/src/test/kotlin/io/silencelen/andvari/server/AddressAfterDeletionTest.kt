@@ -26,7 +26,7 @@ class AddressAfterDeletionTest {
     private val post = HttpMethod.Post
 
     private suspend fun HttpClient.selfDelete(me: Me) {
-        val r = call(post, "/api/v1/account/delete", """{"confirmEmail":"${me.email}","currentAuthKey":"${me.authKey}","leaves":[]}""", me.token)
+        val r = proved(post, "/api/v1/account/delete", """{"confirmEmail":"${me.email}","currentAuthKey":"${me.authKey}","leaves":[]}""", me.token)
         assertEquals(200, r.status.value, r.bodyAsText())
     }
 
@@ -46,8 +46,8 @@ class AddressAfterDeletionTest {
         val c = client
         val op = Flow.finishSetup(c, s)
         val m = Flow.member(c, s, "m@example.com")
-        assertEquals(200, c.call(post, "/api/v1/admin/accounts/${m.userId}/disable", """{"reason":"other","currentAuthKey":"${op.authKey}"}""", op.token).status.value)
-        val d = c.call(post, "/api/v1/admin/accounts/${m.userId}/delete", """{"currentAuthKey":"${op.authKey}","reason":"under_minimum_age"}""", op.token)
+        assertEquals(200, c.proved(post, "/api/v1/admin/accounts/${m.userId}/disable", """{"reason":"other","currentAuthKey":"${op.authKey}"}""", op.token).status.value)
+        val d = c.proved(post, "/api/v1/admin/accounts/${m.userId}/delete", """{"currentAuthKey":"${op.authKey}","reason":"under_minimum_age"}""", op.token)
         assertEquals(200, d.status.value, d.bodyAsText())
         val pseudonym = s.db.read { it.queryOne("SELECT meta FROM audit WHERE type='operator_delete'") { r -> r.getString(1) } }!!
             .removePrefix("target=").substringBefore(',')
@@ -105,10 +105,10 @@ class AddressAfterDeletionTest {
         // The new account's session is untouched by those calls.
         assertEquals(200, c.call(get, "/api/v1/account/keys", token = fresh.token).status.value)
         // The earlier password does not sign in at the address.
-        val old = c.call(post, "/api/v1/auth/login", me.loginBody(secret = b32()))
+        val old = c.signIn(me.loginBody(secret = b32()))
         assertEquals(401, old.status.value); assertEquals("invalid_credentials", old.errorCode())
         // The earlier device row and its secret, with the new account's password: a new row.
-        val named = c.call(post, "/api/v1/auth/login", fresh.loginBody(deviceId = me.deviceId, secret = me.deviceSecret))
+        val named = c.signIn(fresh.loginBody(deviceId = me.deviceId, secret = me.deviceSecret))
         assertEquals(200, named.status.value, named.bodyAsText())
         val signedIn = WireJson.json.decodeFromString(SessionResponse.serializer(), named.bodyAsText())
         assertNotEquals(me.deviceId, signedIn.deviceId)
@@ -135,8 +135,9 @@ class AddressAfterDeletionTest {
         Flow.register(c, s, fresh, Flow.enrolAuth(s))
         suspend fun sameAsRandom(what: String, status: Int, code: String, earlier: String, random: String, token: String, body: String? = null) {
             val method = if (body == null) get else post
-            val a = c.call(method, earlier, body, token)
-            val b = c.call(method, random, body, token)
+            // A body that names currentAuthKey is sent with a valid proof made with it.
+            val a = c.proved(method, earlier, body, token)
+            val b = c.proved(method, random, body, token)
             assertEquals(status, a.status.value, "$what: ${a.bodyAsText()}"); assertEquals(code, a.errorCode(), what)
             assertEquals(b.status.value, a.status.value, what); assertEquals(b.bodyAsText(), a.bodyAsText(), what)
         }

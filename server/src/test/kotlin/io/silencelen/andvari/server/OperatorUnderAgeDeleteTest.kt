@@ -31,7 +31,7 @@ class OperatorUnderAgeDeleteTest {
         val other = Flow.member(c, s, "other@example.com")
         fun exists() = s.db.read { it.count("SELECT COUNT(*) FROM users WHERE userId=?", child.userId) } == 1L
         suspend fun delete(body: String, token: String = op.token) =
-            s.limiter.clear().let { _ -> c }.call(post, "/api/v1/admin/accounts/${child.userId}/delete", body, token)
+            s.limiter.clear().let { _ -> c }.proved(post, "/api/v1/admin/accounts/${child.userId}/delete", body, token)
         fun body(reason: String?, key: String = op.authKey) =
             if (reason == null) """{"currentAuthKey":"$key"}""" else """{"currentAuthKey":"$key","reason":"$reason"}"""
 
@@ -40,7 +40,7 @@ class OperatorUnderAgeDeleteTest {
         assertEquals(409, active.status.value); assertEquals("not_disabled_long_enough", active.errorCode())
         assertTrue(exists())
 
-        assertEquals(200, c.call(post, "/api/v1/admin/accounts/${child.userId}/disable", """{"reason":"other","currentAuthKey":"${op.authKey}"}""", op.token).status.value)
+        assertEquals(200, c.proved(post, "/api/v1/admin/accounts/${child.userId}/disable", """{"reason":"other","currentAuthKey":"${op.authKey}"}""", op.token).status.value)
         clock.advance(Clock.MINUTE_MS)
 
         // No reason, and an explicit null: the 30-day rule, exactly as before.
@@ -97,15 +97,15 @@ class OperatorUnderAgeDeleteTest {
         val c = client
         val op = Flow.finishSetup(c, s)
         val m = Flow.member(c, s, "m@example.com")
-        assertEquals(200, c.call(post, "/api/v1/admin/accounts/${m.userId}/disable", """{"reason":"request","currentAuthKey":"${op.authKey}"}""", op.token).status.value)
+        assertEquals(200, c.proved(post, "/api/v1/admin/accounts/${m.userId}/disable", """{"reason":"request","currentAuthKey":"${op.authKey}"}""", op.token).status.value)
         clock.advance(30 * Clock.DAY_MS - Clock.MINUTE_MS)
-        val op2 = c.call(post, "/api/v1/auth/login", op.loginBody(deviceId = op.deviceId))
+        val op2 = c.signIn(op.loginBody(deviceId = op.deviceId))
         val token = (WireJson.json.parseToJsonElement(op2.bodyAsText()) as kotlinx.serialization.json.JsonObject)["accessToken"]!!.toString().trim('"')
-        val early = c.call(post, "/api/v1/admin/accounts/${m.userId}/delete", """{"currentAuthKey":"${op.authKey}"}""", token)
+        val early = c.proved(post, "/api/v1/admin/accounts/${m.userId}/delete", """{"currentAuthKey":"${op.authKey}"}""", token)
         assertEquals("not_disabled_long_enough", early.errorCode())
         clock.advance(Clock.MINUTE_MS)
         s.limiter.clear()
-        assertEquals(200, c.call(post, "/api/v1/admin/accounts/${m.userId}/delete", """{"currentAuthKey":"${op.authKey}"}""", token).status.value)
+        assertEquals(200, c.proved(post, "/api/v1/admin/accounts/${m.userId}/delete", """{"currentAuthKey":"${op.authKey}"}""", token).status.value)
         val meta = s.db.read { it.queryOne("SELECT meta FROM audit WHERE type='operator_delete'") { r -> r.getString(1) } }!!
         assertTrue(Regex("^target=[0-9a-f-]{36}$").matches(meta), meta)
         assertEquals("account_deleted_by_operator", Flow.sink(s).last().first)

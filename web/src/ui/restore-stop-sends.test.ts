@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import { createWebContext, endedCopyHold, type WebContext } from "./opensession";
 import { abandonSignIn, beginSignIn, lockTabTokens, nameTypedAddress, revokeForSignOut, signInForm } from "./tabsession";
 import { webStorage } from "./restorestop.testkit";
+import { signedLoginAs } from "../testing/signedaccount.testkit";
 
 /**
  * What a browser whose copy stopped after a jump of the server's counter (vault/restorestop.ts) still sends: the read of the account's keys, the logout, the session's end, the read of the account's reset
@@ -238,14 +239,14 @@ describe("a flow under way carries the stop of the address that was typed (the t
       async () => {
         const done = nameTypedAddress(ctx.client, { road: "kit_recovery", typed });
         try {
-          return await sent(() => ctx.wire.recoverySelfVerify("alice@example.org", "a2V5"));
+          return await sent(() => ctx.wire.recoverySelfVerify("alice@example.org", new Uint8Array(64).fill(1), ORIGIN));
         } finally {
           done();
         }
       },
       async () => {
         beginSignIn(ctx.client, { road: "kit_recovery", typed });
-        return sent(() => ctx.wire.recoverySelfCommit("alice@example.org", {} as never));
+        return sent(() => ctx.wire.recoverySelfCommit("alice@example.org", { recoveryTicket: NONCE32 } as never, new Uint8Array(64).fill(1), ORIGIN));
       },
       async () => {
         const done = nameTypedAddress(ctx.client, { road: "sign_up", typed });
@@ -274,10 +275,10 @@ describe("a flow under way carries the stop of the address that was typed (the t
     form(ctx, ALICE);
     expect(await sent(() => ctx.wire.instance())).toEqual([]);
     expect(await sent(() => ctx.wire.prelogin("alice@example.org"))).toEqual([PRELOGIN]);
-    expect(await sent(() => ctx.wire.login("alice@example.org", "a2V5", "x"))).toEqual([LOGIN]);
+    expect(await sent(() => signedLoginAs(ctx.wire, "alice@example.org", "x"))).toEqual([LOGIN]);
     expect(await sent(() => ctx.wire.accountKeys())).toEqual([KEYS]);
     expect(await sent(() => ctx.wire.devices())).toEqual([]);
-    expect(await sent(() => ctx.wire.putRecovery({} as never))).toEqual([]);
+    expect(await sent(() => ctx.wire.putRecovery({} as never, { signSecret: new Uint8Array(64).fill(1), userId: ALICE, origin: ORIGIN }))).toEqual([]);
   });
 
   it("the account a login answered for is read only to refuse: once it answered for a stopped account nothing but the list leaves, and its own sign-in routes are refused too (before the answer they went)", async () => {
@@ -314,7 +315,7 @@ describe("a flow under way carries the stop of the address that was typed (the t
       const flow = beginSignIn(ctx.client, { road: "sign_in", typed: null });
       expect(await sent(() => ctx.wire.devices()), "before the answer").toEqual(["GET /api/v1/account/devices"]);
       answeredFor(userId);
-      expect(await sent(() => ctx.wire.login("alice@example.org", "a2V5", "x", undefined, flow.installed))).toEqual([LOGIN]);
+      expect(await sent(() => signedLoginAs(ctx.wire, "alice@example.org", "x", { installed: flow.installed }))).toEqual([LOGIN]);
       server.answer = null;
       expect(await sent(() => ctx.wire.devices()), userId).toEqual(after);
       expect(await sent(() => ctx.wire.accountKeys())).toEqual([KEYS]);
@@ -372,7 +373,58 @@ const ARGS: Record<string, unknown[]> = {
   adminEscrowDrill: ["{}"],
   fullLog: [ID, null, 1],
   vetoRecoveryRequest: [REQUEST_ID, "statement"],
+  // The proved calls: a fresh 64-byte sign secret each time (each call zeroes the one it is given), a 32-byte nonce and
+  // the canonical origin, so each reaches its send.
+  get signedLogin() {
+    return ["alice@example.org", NONCE32, new Uint8Array(64).fill(1), ORIGIN, "x"];
+  },
+  get provedReauth() {
+    return ["PUT", "/account/require-link", {}, { enabled: true }, new Uint8Array(64).fill(1), ID, ORIGIN];
+  },
+  get provedWithNonce() {
+    return ["POST", "/recovery/self/verify", "recovery-verify", "alice@example.org", NONCE32, { email: "alice@example.org" }, new Uint8Array(64).fill(1), ORIGIN];
+  },
+  // The re-authenticated routes, each over provedReauth with its own fresh proof key.
+  get changePassword() {
+    return [{}, prover()];
+  },
+  get putRecovery() {
+    return [{}, prover()];
+  },
+  get revokeDevice() {
+    return [ID, prover()];
+  },
+  get setRequireLink() {
+    return [true, prover()];
+  },
+  get totpSetup() {
+    return [prover()];
+  },
+  get totpDisable() {
+    return ["123456", prover()];
+  },
+  get deleteAccountWithLeaves() {
+    return [{ confirmEmail: "alice@example.org", leaves: [] }, prover()];
+  },
+  // The kit's calls: the email, a fresh 64-byte kit sign secret and the canonical origin; the commit names a 32-byte ticket.
+  get recoverySelfVerify() {
+    return ["alice@example.org", new Uint8Array(64).fill(1), ORIGIN];
+  },
+  get recoverySelfCommit() {
+    return ["alice@example.org", { recoveryTicket: NONCE32 }, new Uint8Array(64).fill(1), ORIGIN];
+  },
+  get recoverySelfSetup() {
+    return [{}, prover()];
+  },
 };
+
+/** A proof key the walk hands a re-authenticated route: a fresh 64-byte secret, the walk id and the canonical origin. */
+function prover(): { signSecret: Uint8Array; userId: string; origin: string } {
+  return { signSecret: new Uint8Array(64).fill(1), userId: ID, origin: ORIGIN };
+}
+
+/** 32 bytes of 7 as unpadded base64url: a nonce of the length a proof takes. */
+const NONCE32 = "BwcH".repeat(10) + "Bwc";
 
 /** A route of the API with the walk's id in it: "GET /x/:id" is "GET /api/v1/x/<id>" (a recovery request's: its own id). */
 const api = (t: string): string => t.replace(" /", " /api/v1/").replace("/recovery/requests/:id/", `/recovery/requests/${REQUEST_ID}/`).replace(/:id/g, ID);
@@ -393,7 +445,8 @@ const TABLE: Record<string, string[]> = {
   "client.adminStatus": [api("GET /admin/status")],
   "client.adminUserEscrow": [api("GET /admin/users/:id/escrow")],
   "client.adminUsers": [api("GET /admin/users")],
-  "client.changePassword": [api("PUT /account/password")],
+  // An old road whose body would carry a key of the old sign-in form refuses before anything is sent: it sends nothing.
+  "client.changePassword": [],
   "client.clientPolicy": [api("GET /client-policy")],
   "client.createVault": [api("POST /vaults")],
   "client.deleteAccount": [api("POST /account/delete")],
@@ -406,7 +459,8 @@ const TABLE: Record<string, string[]> = {
   "client.fetchStatic": ["GET /downloads/manifest.json"],
   "client.hibpRange": [api("GET /hibp/range/:id")],
   "client.leaveVault": [api("POST /vaults/:id/leave")],
-  "client.login": [api("POST /auth/login")],
+  // An old road whose body would carry a key of the old sign-in form refuses before anything is sent: it sends nothing.
+  "client.login": [],
   "client.logout": [LOGOUT],
   "client.postTransferAccept": [api("POST /vaults/:id/transfer/accept")],
   "client.postTransferOffer": [api("POST /vaults/:id/transfer")],
@@ -414,10 +468,10 @@ const TABLE: Record<string, string[]> = {
   "client.prelogin": [api("POST /auth/prelogin")],
   "client.putAccountState": [api("PUT /account/state")],
   "client.recoveryPubkey": [api("GET /recovery-pubkey")],
-  "client.recoverySelfCommit": [api("POST /recovery/self/commit")],
+  "client.recoverySelfCommit": [],
   "client.recoverySelfConfirm": [api("POST /recovery/self/confirm")],
-  "client.recoverySelfSetup": [api("PUT /recovery/self-setup")],
-  "client.recoverySelfVerify": [api("POST /recovery/self/verify")],
+  "client.recoverySelfSetup": [],
+  "client.recoverySelfVerify": [],
   "client.register": [api("POST /auth/register")],
   "client.requestBytes": [api("GET /attachments/:id")],
   "client.restoreVault": [api("POST /vaults/:id/restore")],
@@ -430,9 +484,9 @@ const TABLE: Record<string, string[]> = {
   "wire.accountKeys": [KEYS],
   "wire.accountState": [api("GET /account/state")],
   "wire.appendLog": [api("POST /vaults/:id/log")],
-  "wire.changePassword": [api("PUT /account/password")],
+  "wire.changePassword": [api("POST /account/challenge")],
   "wire.clientPolicy": [api("GET /client-policy")],
-  "wire.deleteAccountWithLeaves": [api("POST /account/delete")],
+  "wire.deleteAccountWithLeaves": [api("POST /account/challenge")],
   "wire.deletePreview": [api("GET /account/delete/preview")],
   "wire.deletedItems": [api("GET /items/deleted")],
   "wire.deletedVaults": [api("GET /vaults/deleted")],
@@ -442,7 +496,13 @@ const TABLE: Record<string, string[]> = {
   "wire.instance": [api("GET /instance")],
   "wire.itemVersions": [api("GET /items/:id/versions")],
   "wire.logPage": [api("GET /vaults/:id/log")],
-  "wire.login": [api("POST /auth/login")],
+  // The old password login fails closed the same way: it sends nothing.
+  "wire.login": [],
+  "wire.signedLogin": [api("POST /auth/login")],
+  "wire.challenge": [api("POST /account/challenge")],
+  // The walk's server serves no nonce for the challenge, so the proved send stops there: nothing is signed.
+  "wire.provedReauth": [api("POST /account/challenge")],
+  "wire.provedWithNonce": [api("POST /recovery/self/verify")],
   "wire.members": [api("GET /vaults/:id/members")],
   "wire.newDevice": [],
   "wire.prelogin": [api("POST /auth/prelogin")],
@@ -450,7 +510,7 @@ const TABLE: Record<string, string[]> = {
   "wire.pushMutations": [api("POST /sync/push")],
   "wire.putAccountState": [api("PUT /account/state")],
   "wire.putEscrowSelf": [api("PUT /escrow/self")],
-  "wire.putRecovery": [api("PUT /account/recovery")],
+  "wire.putRecovery": [api("POST /account/challenge")],
   "wire.putSelfWrap": [api("PUT /vaults/:id/grant/self-wrap")],
   "wire.putUsage": [api("PUT /usage")],
   "wire.putVaultMeta": [api("PUT /vaults/:id/meta")],
@@ -458,17 +518,17 @@ const TABLE: Record<string, string[]> = {
   "wire.recoveryRequests": [api("GET /account/recovery-requests")],
   "wire.recoverySelfCommit": [api("POST /recovery/self/commit")],
   "wire.recoverySelfConfirm": [api("POST /recovery/self/confirm")],
-  "wire.recoverySelfSetup": [api("PUT /recovery/self-setup")],
-  "wire.recoverySelfVerify": [api("POST /recovery/self/verify")],
+  "wire.recoverySelfSetup": [api("POST /account/challenge")],
+  "wire.recoverySelfVerify": [api("POST /auth/prelogin")],
   "wire.register": [api("POST /auth/register")],
   "wire.restoreItem": [api("POST /items/:id/restore")],
-  "wire.revokeDevice": [api("POST /account/devices/:id/revoke")],
-  "wire.setRequireLink": [api("PUT /account/require-link")],
+  "wire.revokeDevice": [api("POST /account/challenge")],
+  "wire.setRequireLink": [api("POST /account/challenge")],
   "wire.signupStart": [api("POST /signup/start")],
   "wire.signupVerify": [api("POST /signup/verify")],
   "wire.sync": [api("GET /sync")],
-  "wire.totpDisable": [api("POST /account/totp/disable")],
-  "wire.totpSetup": [api("POST /account/totp/setup")],
+  "wire.totpDisable": [api("POST /account/challenge")],
+  "wire.totpSetup": [api("POST /account/challenge")],
   "wire.uploadAttachment": [api("POST /attachments/:id")],
   "wire.usage": [api("GET /usage")],
   "wire.vetoRecoveryRequest": [api("POST /recovery/requests/:id/veto")],
@@ -503,7 +563,7 @@ async function walk(ctx: WebContext): Promise<Record<string, string[]>> {
 /** The private helpers of the two classes: no row of their own, reached only through the functions of the rows. */
 const PRIVATE: Record<"client" | "wire", string[]> = {
   client: ["afterRefresh", "asKept", "cardBeforeCredential", "clearSecondTry", "emitRefused", "endOrphaned", "endOrphanedAnswer", "json", "keepForNextSignIn", "limited", "markKept", "postEndSession", "raw", "rawBytes", "rawBytesSend", "rawSend", "refreshExclusive", "refreshNow", "refreshSend", "refuseWire", "reported", "scheduleSecondTry", "send", "session", "spendable", "text", "throwApiError", "tryRefresh"],
-  wire: ["assertAnsweredKdf", "call", "callKeeping", "ok", "pagedList", "reported"],
+  wire: ["assertAnsweredKdf", "call", "callKeeping", "loginBody", "loginTaken", "ok", "pagedList", "reported", "sendProved", "signed"],
 };
 
 describe("the walk: every function of the transport and of the wire client", () => {

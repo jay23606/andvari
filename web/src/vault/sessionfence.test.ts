@@ -12,6 +12,7 @@ import { memoryClientState } from "./accountstatesync";
 import { FakeSharedLogs } from "./fakesharedlogs.testkit";
 import { boundTo, SessionClosedError, SessionFence } from "./sessionfence";
 import { type ItemWire, VaultStore } from "./store";
+import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
 
 /**
  * Before 2026-11-16, nothing ended a session's work at a lock or a sign-out. A lock now closes the session's
@@ -121,8 +122,8 @@ describe("VaultStore.close: a locked session's store sends nothing", () => {
 
   it("after close a sync asks nothing and a save is refused before anything is sent", async () => {
     const recovery = boxKeypairFromSeed(randomBytes(32));
-    const { request } = await Account.enroll({ inviteToken: "t", email: "f3@example.com", displayName: "f3", password: "pw", kdfParams: KDF, recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey) });
-    const device = await Account.unlock(request.userId, "pw", { kdfSalt: request.kdfSalt, kdfParams: request.kdfParams, wrappedUvk: request.wrappedUvk, encryptedIdentitySeed: request.encryptedIdentitySeed, identityPub: request.identityPub, escrowFingerprint: request.escrow!.fingerprint, personalWrap: request.personalWrap! });
+    const { request } = await signedEnroll({ inviteToken: "t", email: "f3@example.com", displayName: "f3", password: "pw", kdfParams: KDF, recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey) });
+    const device = await Account.unlock(request.userId, "pw", { kdfSalt: request.kdfSalt, kdfParams: request.kdfParams, wrappedUvk: request.wrappedUvk, encryptedIdentitySeed: request.encryptedIdentitySeed, identityPub: request.identityPub, escrowFingerprint: escrowOf(request).fingerprint, personalWrap: request.personalWrap! });
     const api = new FakeApi();
     const fence = new SessionFence();
     const store = new VaultStore(fence.wrap(api) as never, device, undefined, memoryClientState(), fence.wrap(api) as unknown as ItemWire);
@@ -143,8 +144,10 @@ describe("the wiring: every transport of a session goes through its fence, and A
     const open = src("../ui/opensession.ts");
     expect(open).toContain("const client = fence.wrap(ctx.client);");
     expect(open).toContain("const wire = fence.wrap(ctx.wire);");
-    expect(open).toContain("new SharedLogSession(parts, wire, ctx.storage, account.logKeyRing());");
-    expect(open).toContain("const store = new VaultStore(client, account, cache, undefined, wire);");
+    // The store's and the log layer's transports are the fenced ones, gated as well by a kit capture entry's signal.
+    expect(open).toContain("const gated = <T extends object>(t: T): T => (signal === undefined ? t : boundTo(t, () => !signal.aborted));");
+    expect(open).toContain("new SharedLogSession(parts, gated(wire), ctx.storage, account.logKeyRing());");
+    expect(open).toContain("const store = new VaultStore(gated(client), account, cache, undefined, gated(wire));");
     expect(open).toContain("store.attachFence(fence);");
     expect(open).toContain("const settings: SettingsSession = { wire, pins:");
     expect(open).toContain("usageWire: boundTo(ctx.wire, () => ctx.client.boundUserId === account.userId)");

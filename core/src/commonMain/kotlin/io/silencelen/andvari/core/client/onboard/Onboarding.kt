@@ -446,7 +446,7 @@ class EstablishedSession internal constructor(
     /**
      * Spec 01 §7 ("In-session password proofs") for a host that holds this session itself (the command-line tool):
      * [password] is proven against this session's own wrap of the account's key, under its own kept salt and KDF cost,
-     * in ONE pass, and `currentAuthKey` comes from that same derivation. Nothing is dialed. The answer is only a
+     * in ONE pass, and the reauth sign key comes from that same derivation. Nothing is dialed. The answer is only a
      * [io.silencelen.andvari.core.client.account.ReauthKey]: [io.silencelen.andvari.core.client.account.ReauthKey.Key]
      * for the right password, `WrongPassword` for one that does not open the wrap, `Refused` when the kept salt or cost
      * cannot be used (a cost outside the fence). No key, wrap key or opened key leaves; [password] is wiped. It does not
@@ -562,7 +562,8 @@ class EstablishedSession internal constructor(
                 }
                 return !hasPendingWrap()
             }
-            override suspend fun prove(password: CharArray) = reauth.currentAuthKey(password)
+            override suspend fun <R> proven(password: CharArray, use: suspend (io.silencelen.andvari.core.client.account.ReauthKey) -> R): R =
+                reauth.proven(password, use)
             override fun current() = !account.isWiped
             override fun keepPending(wrap: io.silencelen.andvari.core.client.account.WireAccountSettings.NewWrap) = passwordChangePending(wrap)
             override fun inFlight(wrap: io.silencelen.andvari.core.client.account.WireAccountSettings.NewWrap?) {
@@ -669,7 +670,8 @@ class EstablishedSession internal constructor(
                 io.silencelen.andvari.core.client.account.ReauthKey.WrongPassword
             } else {
                 opened.fill(0)
-                io.silencelen.andvari.core.client.account.ReauthKey.Key(keys.authKeyB64)
+                // The sign-in key is copied before the derivation's keys are wiped: the answered key owns that copy.
+                io.silencelen.andvari.core.client.account.ReauthKey.Key(keys.authSignSecret.copyOf(), userId)
             }
         } finally {
             keys.wipe()

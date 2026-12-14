@@ -14,8 +14,10 @@ import io.silencelen.andvari.core.client.ImportHelp
  * own in place of the vault's other pages, in Android's order: the title; what the file was read as; the note on the
  * file where there is one; the choice of the vault (one choice per vault the import offers, the one it holds chosen) or
  * the vault's name; how many items it adds, what else was found, and the rows by what happens to them; the line of a
- * shortage of space for this import; the rows that could not be read; the progress; why it stopped; how it ended. Then
- * the presses: the run and Cancel while it can run ([canRun]), else Close. Everything said is the engine's view, its
+ * shortage of space for this import; the rows that could not be read; the progress; why it stopped; how it ended; on the
+ * done step, when a row that may hold something was not imported, the line that says to check those rows ([closingLine]).
+ * The groups of rows are drawn in the open: on the done step the rows that could not be read are named by their place in
+ * the file in their group, as the content gives them. Then the presses: the run and Cancel while it can run ([canRun]), else Close. Everything said is the engine's view, its
  * own sentences, names and counts, or a placeholder.
  */
 internal object IphoneImportRows {
@@ -23,6 +25,7 @@ internal object IphoneImportRows {
     const val TITLE = "$ROOT.title"
     const val SOURCE = "$ROOT.source"
     const val NOTE = "$ROOT.note"
+    /** The root of the import's vault choices, before a dot and the vault's id; each choice's second line says who owns it. */
     const val VAULT = "$ROOT.vault"
     const val VAULT_NAME = "$ROOT.vaultName"
     const val COUNT = "$ROOT.count"
@@ -33,6 +36,7 @@ internal object IphoneImportRows {
     const val PROGRESS = "$ROOT.progress"
     const val STOP = "$ROOT.stop"
     const val DONE = "$ROOT.done"
+    const val CLOSING = "$ROOT.closing"
     const val RUN = "$ROOT.run"
     const val CANCEL = "$ROOT.cancel"
     const val CLOSE = "$ROOT.close"
@@ -100,7 +104,7 @@ internal object IphoneImportRows {
         rows += IphoneRow.Line(SOURCE, IphoneText.Plain(v.source), IphoneLineLook.PLAIN)
         v.note?.let { rows += IphoneRow.Line(NOTE, IphoneText.Plain(it), IphoneLineLook.ERROR) }
         for (choice in v.vaultChoices) {
-            rows += form.choice("$VAULT.${idPart(choice.vaultId)}", IphoneText.Plain(choice.name), null, v.vaultId == choice.vaultId, !v.busy) {
+            rows += form.choice("$VAULT.${idPart(choice.vaultId)}", IphoneText.Plain(choice.name), IphoneSentences.vaultOwner(choice.owner), v.vaultId == choice.vaultId, !v.busy) {
                 actions.setImportVault(choice.vaultId) {}
             }
         }
@@ -113,6 +117,7 @@ internal object IphoneImportRows {
         v.progress?.let { rows += IphoneRow.Line(PROGRESS, IphoneText.ph(IphonePlaceholder.IMPORT_PROGRESS, it.done.toString(), it.total.toString()), IphoneLineLook.PLAIN) }
         v.error?.let { rows += IphoneRow.Line(STOP, IphoneText.Plain(it), if (stopIsFailure(v)) IphoneLineLook.ERROR else IphoneLineLook.PLAIN) }
         v.done?.let { rows += IphoneRow.Line(DONE, IphoneText.Plain(it), IphoneLineLook.PLAIN) }
+        closingLine(v)?.let { rows += IphoneRow.Line(CLOSING, IphoneText.Plain(it), IphoneLineLook.PLAIN) }
         if (canRun(v)) {
             rows += form.press(RUN, IphoneSentences.placeholder(runLabel(v)), null, IphonePressStyle.SECOND, runEnabled(state, v), false, emptyList()) { _, run ->
                 actions.confirmImport { run.done() }
@@ -152,6 +157,14 @@ internal object IphoneImportRows {
 
     /** The run's press is enabled, as Android's: the import is not busy, something can be saved, and it adds something. */
     fun runEnabled(state: ContentState, v: CsvImportView): Boolean = !v.busy && IphoneVaultRows.canAdd(state) && v.toImport > 0
+
+    /**
+     * The page's last line on the done step, as Android's: when a row of the file that may hold something was not
+     * imported (the view lists it in [CsvImportView.skipped] and withholds the delete advice, [CsvImportView.advisesDelete]
+     * false), the content's line that says to check those rows in the file before deleting it; null otherwise.
+     */
+    fun closingLine(v: CsvImportView): String? =
+        if (v.done != null && !v.advisesDelete && v.skipped.isNotEmpty()) CsvImportView.NOT_IMPORTED_CLOSING else null
 
     /** The stop is a failure only where the import was not kept on this device to be sent later. */
     private fun stopIsFailure(v: CsvImportView): Boolean = !v.kept

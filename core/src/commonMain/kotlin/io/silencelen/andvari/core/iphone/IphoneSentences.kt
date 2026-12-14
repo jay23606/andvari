@@ -36,6 +36,8 @@ import io.silencelen.andvari.core.app.SignUpStartResult
 import io.silencelen.andvari.core.app.Trouble
 import io.silencelen.andvari.core.app.TwoStepResult
 import io.silencelen.andvari.core.app.VaultActionResult
+import io.silencelen.andvari.core.app.VaultChoiceOwner
+import io.silencelen.andvari.core.app.VaultChoiceView
 import io.silencelen.andvari.core.app.VaultLogState
 import io.silencelen.andvari.core.app.VaultUnlockResult
 
@@ -801,6 +803,8 @@ enum class IphonePlaceholder(val gloss: String, val words: String? = null) {
     ITEM_NEW("new", words = "New {0}"),
     ITEM_VAULT("save in", words = "Save in"),
     ITEM_SHARED_VAULT_SEES("everyone in this vault will see it", words = "Everyone in this vault will see it."),
+    /** Under a vault's name where a vault is chosen, for a vault another person owns: {0} the owner text core hands. */
+    VAULT_OWNED_BY("the vault is owned by (owner's label, or the words for someone you're not connected with)", words = "Owned by {0}"),
     ITEM_GENERATE("generate a password", words = "Generate a password"),
     ITEM_GENERATE_REPLACE("replace it?", words = "Replace it?"),
     ITEM_GENERATE_REPLACE_NOTE("this replaces the password typed here: tap again to confirm, or change the field to cancel", words = "This replaces the password typed here. Tap again to confirm, or change the field to cancel."),
@@ -1515,6 +1519,19 @@ object IphoneSentences {
     fun placeholder(placeholder: IphonePlaceholder): IphoneText =
         if (placeholder.words?.contains('{') == true) IphoneText.Ph(placeholder, emptyList(), ownGloss = placeholder.gloss)
         else IphoneText.ph(placeholder)
+
+    /**
+     * The line straight under a vault's name wherever a vault is chosen, saying who owns it ([VaultChoiceView.owner]):
+     * the person's own vaults (the personal vault, a shared vault this account owns) say [CopyKey.VAULT_OWNER_YOURS]
+     * alone, told apart by [VaultChoiceOwner.yours] and never by its words (a contact's label can read "Yours"); any
+     * other vault says [IphonePlaceholder.VAULT_OWNED_BY] around the owner text core hands, as it hands it. Null where
+     * the choice carries no owner (the older session path builds its choices without one): nothing is drawn then.
+     */
+    fun vaultOwner(owner: VaultChoiceOwner?): IphoneText? = when {
+        owner == null -> null
+        owner.yours -> IphoneText.of(CopyKey.VAULT_OWNER_YOURS)
+        else -> IphoneText.ph(IphonePlaceholder.VAULT_OWNED_BY, owner.text)
+    }
 
     /**
      * The line under the first screen's second button while sign-up needs an invitation. Its part is the first

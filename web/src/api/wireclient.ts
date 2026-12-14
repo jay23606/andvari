@@ -1,5 +1,8 @@
+import { LOGIN, NONCE_BYTES, reauthPurpose, RECOVERY_COMMIT, RECOVERY_VERIFY, routePath, signProof } from "../crypto/authproof";
+import { utf8 } from "../crypto/bytes";
 import { assertServerKdfParams, type KdfParams, KdfPolicyError } from "../crypto/keys";
-import { AnswerCutOffError, type AnswerSize, type ApiClient, ApiError, isJsonContentType, pathSeg, readAnswerText, type Tokens } from "./client";
+import { emailNorm, fromB64Exact, isOrigin } from "../crypto/trust/grammar";
+import { AnswerCutOffError, type AnswerSize, type ApiClient, ApiError, isJsonContentType, OLD_SIGN_IN_KEY, pathSeg, type ProvedBody, readAnswerText, type Tokens } from "./client";
 import { type Json, parseJson, Reader, WireShapeError } from "./decode";
 import { DeviceIdentity } from "./devicesecret";
 import { type Refusal, UUID_RE } from "./wireids";
@@ -9,8 +12,10 @@ import {
   type AccountKeysV2,
   type AccountRecoveryPut,
   type AccountStateResponseV2,
+  type ChallengeResponseV2,
   type ClientPolicyV2,
   decodeAccountKeys,
+  decodeChallenge,
   decodeAccountState,
   decodeAttachmentMeta,
   decodeClientPolicy,
@@ -63,6 +68,12 @@ const API = "/api/v1";
 
 /** A served answer that is not the route's shape: a refusal of its own, never a value. */
 export const BAD_RESPONSE = "bad_response";
+
+/** `ApiError(0, "bad_nonce")`: a served nonce that is not 32 bytes of base64; nothing was signed or sent (core ProvedCalls.BAD_NONCE). */
+export const BAD_NONCE = "bad_nonce";
+
+/** `ApiError(0, "bad_origin")`: the origin is not a canonical one; nothing was signed or sent. */
+export const BAD_ORIGIN = "bad_origin";
 
 /**
  * A success answer (2xx) this browser could not take as the route's shape: `ApiError(0, "bad_response")`, as before.
@@ -157,6 +168,40 @@ function trashBefore(k: TrashKey, prev: TrashKey): boolean {
 }
 
 /**
+ * What a re-authenticated call (spec 03 §0.1 `session†`, and row 14) is proved with: the 64-byte sign secret the
+ * typed password derived on this device, the session's own `userId` (the proof's subject) and the origin it is
+ * signed for. The call zeroes [signSecret] on every path; a caller that sends more than once hands each call a copy.
+ */
+export interface Prover {
+  readonly signSecret: Uint8Array;
+  readonly userId: string;
+  readonly origin: string;
+}
+
+/**
+ * [decode] over a proved answer's text, read as [call] reads an answer: an unreadable one is [UnreadableAnswerError],
+ * and JSON in the route's wrong shape is the server's own answer only under the JSON content type.
+ */
+function jsonOf<T>(path: string, decode: (json: never) => T): (text: string, contentType: string | null) => T {
+  return (text, contentType) => {
+    let json: Json;
+    try {
+      json = parseJson(path, text);
+    } catch (e) {
+      if (e instanceof WireShapeError) throw new UnreadableAnswerError(e.message, false);
+      throw e;
+    }
+    const serversJson = isJsonContentType(contentType);
+    try {
+      return decode(json as never);
+    } catch (e) {
+      if (e instanceof WireShapeError) throw new UnreadableAnswerError(e.message, serversJson, serversJson ? json : undefined);
+      throw e;
+    }
+  };
+}
+
+/**
  * The web client's calls on the routes of spec 03 after the cut-over, over the [ApiClient] transport (tokens,
  * refresh, the 401 retry and the upgrade nudge stay there). Each method sends exactly the body spec 03 §0.2
  * names and runs the response through its strict decoder (api/wire.ts); a malformed answer is
@@ -180,8 +225,8 @@ export class WireApi {
   }
 
   /** [call], also handing back the parsed body and whether it came under the JSON type. */
-  private async callKeeping<T>(method: string, path: string, body: unknown, decode: (json: never) => T, auth = true, signal?: AbortSignal, size: AnswerSize = "small"): Promise<{ value: T; json: Json; serversJson: boolean }> {
-    const answer = await this.transport.sendRequest(method, API + path, body, { auth, size, ...(signal ? { signal } : {}) });
+  private async callKeeping<T>(method: string, path: string, body: unknown, decode: (json: never) => T, auth = true, signal?: AbortSignal, size: AnswerSize = "small", proved?: ProvedBody): Promise<{ value: T; json: Json; serversJson: boolean }> {
+    const answer = await this.transport.sendRequest(method, API + path, body, { auth, size, ...(signal ? { signal } : {}), ...(proved ? { proved } : {}) });
     let json: Json;
     try {
       json = parseJson(path, answer.text);
@@ -263,20 +308,101 @@ export class WireApi {
 
   // ---- Sessions ------------------------------------------------------------------------------------
 
-  /** Sent only under the password rule (design §4.4, vault/passwordgate.ts): its answer is derived from the email's account. */
-  async prelogin(email: string): Promise<PreloginResponseV2> {
-    const p = await this.call("POST", "/auth/prelogin", { email }, decodePrelogin, false);
+  /**
+   * Sent only under the password rule (design §4.4, vault/passwordgate.ts): its answer is derived from the email's account.
+   * The answer keeps the nonce a signed sign-in is made over; [purpose] names the kit's (`recovery-verify`) when asked.
+   */
+  async prelogin(email: string, purpose?: typeof RECOVERY_VERIFY): Promise<PreloginResponseV2> {
+    const p = await this.call("POST", "/auth/prelogin", purpose ? { email, purpose } : { email }, decodePrelogin, false);
     assertServerKdfParams(p.kdfParams);
     return p;
   }
 
+  // ---- Signed proofs (spec 03 §2.1) -------------------------------------------------------------------
+
+  /** Row 94: the nonce of one † call's proof, for its [purpose] (`reauth|<METHOD>|<path>`). */
+  challenge(purpose: string): Promise<ChallengeResponseV2> {
+    return this.call("POST", "/account/challenge", { purpose }, decodeChallenge);
+  }
+
   /**
-   * Password login (spec 03 §2) with this browser's device object: its secret always, and the deviceId it holds
-   * for that account when it has one, so a known device stays known. `401 totp_required` is the cue for the
-   * two-step field; a wrong code is the uniform `401 invalid_credentials`; `403 link_required` comes only
-   * after the password and any code verified.
+   * Serialises [body] once and signs those bytes for [purpose] and [subject] at [origin] with [nonceB64]'s 32 bytes. A
+   * nonce that is not 32 bytes stops here ([BAD_NONCE]), and an origin that is not canonical ([BAD_ORIGIN]): nothing is
+   * signed. The secret is not zeroed here; every caller below zeroes it on every path.
    */
-  async login(email: string, authKey: string, deviceName: string, totp?: string, installed?: SessionInstalled, replaces?: Replaces | null): Promise<SessionResponseV2> {
+  private signed(signSecret: Uint8Array, purpose: string, origin: string, subject: string, nonceB64: string | null, body: unknown): ProvedBody {
+    if (!isOrigin(origin)) throw new ApiError(0, BAD_ORIGIN, "a proof is signed only for a canonical origin");
+    const nonce = nonceB64 === null ? null : fromB64Exact(nonceB64, NONCE_BYTES);
+    if (nonce === null) throw new ApiError(0, BAD_NONCE, "the served nonce is not 32 bytes");
+    const text = JSON.stringify(body);
+    return { text, proof: signProof(signSecret, purpose, origin, subject, nonce, utf8(text)) };
+  }
+
+  /**
+   * A † route (or row 14) on a proof: the route's purpose from its [template] (relative to the API root) and [params],
+   * a row-94 nonce for it, then [body] signed by [signSecret] with the session's [userId] as subject and sent beside
+   * the bearer. A bodiless route sends `{}`. The caller derives the key BEFORE this call, so the nonce is fresh when
+   * it is signed. [signSecret] is zeroed on every path. Answers the answer's text, through [decode] when given.
+   * [sending] is called once, just before the proved request itself goes out: never when the challenge, the nonce or
+   * the origin stopped it, so a caller can tell "nothing was sent" from "no clear answer".
+   */
+  async provedReauth<T = string>(method: string, template: string, params: Readonly<Record<string, string>>, body: object, signSecret: Uint8Array, userId: string, origin: string, decode?: (text: string, contentType: string | null) => T, sending?: () => void): Promise<T> {
+    try {
+      if (!isOrigin(origin)) throw new ApiError(0, BAD_ORIGIN, "a proof is signed only for a canonical origin");
+      const path = routePath(template, params);
+      const purpose = reauthPurpose(method, API + path);
+      const { nonce } = await this.challenge(purpose);
+      const proved = this.signed(signSecret, purpose, origin, userId, nonce, body);
+      signSecret.fill(0);
+      sending?.();
+      const answer = await this.sendProved(method, path, proved, true);
+      return decode ? decode(answer.text, answer.contentType) : (answer.text as T);
+    } finally {
+      signSecret.fill(0);
+    }
+  }
+
+  /**
+   * A pre-session route on a proof whose nonce the caller holds (a prelogin's, or a kit ticket's): [purpose] and
+   * [subject] (`emailNorm`) as spec 03 §2.1 names them for that route; no bearer. [signSecret] is zeroed on every path.
+   */
+  async provedWithNonce<T = string>(method: string, path: string, purpose: string, subject: string, nonceB64: string | null, body: object, signSecret: Uint8Array, origin: string, decode?: (text: string, contentType: string | null) => T): Promise<T> {
+    try {
+      const proved = this.signed(signSecret, purpose, origin, subject, nonceB64, body);
+      signSecret.fill(0);
+      const answer = await this.sendProved(method, path, proved, false);
+      return decode ? decode(answer.text, answer.contentType) : (answer.text as T);
+    } finally {
+      signSecret.fill(0);
+    }
+  }
+
+  /** The one send of a proved body that is not a sign-in: its exact text and proof header; the answer's text and content type back. */
+  private async sendProved(method: string, path: string, proved: ProvedBody, auth: boolean): Promise<{ text: string; contentType: string | null }> {
+    const answer = await this.transport.sendRequest(method, API + path, undefined, { auth, proved });
+    return { text: answer.text, contentType: answer.contentType };
+  }
+
+  /**
+   * The signed sign-in (row 10), twin of core signedLogin: the body of [login] without any authKey, its exact bytes
+   * signed by the sign-in key for purpose `login`, subject the address's emailNorm, over the prelogin's [nonceB64].
+   * [signSecret] is zeroed on every path; a second try (a two-step code) is a fresh prelogin and a fresh proof.
+   */
+  async signedLogin(email: string, nonceB64: string | null, signSecret: Uint8Array, origin: string, deviceName: string, totp?: string, installed?: SessionInstalled, replaces?: Replaces | null): Promise<SessionResponseV2> {
+    let proved: ProvedBody;
+    try {
+      const subject = emailNorm(email);
+      if (subject === null) throw new ApiError(0, "invalid_email", "not an address");
+      proved = this.signed(signSecret, LOGIN, origin, subject, nonceB64, this.loginBody(email, deviceName, totp, replaces));
+    } finally {
+      signSecret.fill(0);
+    }
+    const kept = await this.callKeeping("POST", "/auth/login", undefined, (b) => decodeSession("login", b), false, undefined, "small", proved);
+    return this.loginTaken(email, kept, installed);
+  }
+
+  /** The login body: this browser's device object, the code when given, and the session it replaces when that is named. */
+  private loginBody(email: string, deviceName: string, totp?: string, replaces?: Replaces | null): Record<string, unknown> {
     const deviceId = this.device.deviceIdFor(email);
     const device = { ...this.newDevice(deviceName), ...(deviceId ? { deviceId } : {}) };
     // The session this sign-in replaces is named only for the same account on the same row: this browser's row for the
@@ -284,17 +410,25 @@ export class WireApi {
     const rowAccount = deviceId !== null ? this.device.userIdFor(email) : null;
     const one = rowAccount === null || !replaces ? undefined : Array.isArray(replaces) ? (replaces as readonly ReplacedSession[]).find((r) => r.userId === rowAccount) : (replaces as ReplacedSession).userId === rowAccount ? (replaces as ReplacedSession) : undefined;
     const named = one ? { replacesRefreshToken: one.refreshToken } : {};
-    const kept = await this.callKeeping("POST", "/auth/login", { email, authKey, device, ...(totp ? { totp } : {}), ...named }, (b) => decodeSession("login", b), false);
+    return { email, device, ...(totp ? { totp } : {}), ...named };
+  }
+
+  /** A login answer decoded in full: the pair held and the row remembered BEFORE its cost is judged (see [login]). */
+  private loginTaken(email: string, kept: { value: SessionResponseV2; json: Json; serversJson: boolean }, installed?: SessionInstalled): SessionResponseV2 {
     const s = kept.value;
-    // The server took the sign-in from here on: it issued this session and, for a device it did not know, made a row for
-    // it. The pair is held and the row remembered BEFORE anything in the answer is judged, as the registration does, so
-    // that a caller that refuses the answer (a cost outside the fence included) ends that session by its own token, and a
-    // second try names the same row instead of making another.
     this.transport.useSessionTokens({ accessToken: s.accessToken, refreshToken: s.refreshToken });
     installed?.({ accessToken: s.accessToken, refreshToken: s.refreshToken }, s.userId);
     this.device.remember(email, s.userId, s.deviceId);
     this.assertAnsweredKdf(s.accountKeys.kdfParams, kept);
     return s;
+  }
+
+  /**
+   * Password login of the old sign-in form. Closed: its body carried a key of the old sign-in form, so it refuses
+   * before anything is sent, no token is held and no row is remembered. The live sign-in is [signedLogin].
+   */
+  async login(_email: string, _key: string, _deviceName: string, _totp?: string, _installed?: SessionInstalled, _replaces?: Replaces | null): Promise<SessionResponseV2> {
+    throw new ApiError(0, OLD_SIGN_IN_KEY, OLD_SIGN_IN_KEY);
   }
 
   // ---- Account --------------------------------------------------------------------------------------
@@ -313,12 +447,14 @@ export class WireApi {
     return this.call("PUT", "/account/state", { sealedState, baseSeq }, (b) => decodeAccountState("account/state", b));
   }
 
-  changePassword(req: PasswordChangeRequestV2): Promise<void> {
-    return this.ok("PUT", "/account/password", req);
+  /** Row 21: the new keys, proved by the OLD sign-in key; the new public key was self-checked by the caller. */
+  async changePassword(req: PasswordChangeRequestV2, p: Prover): Promise<void> {
+    await this.provedReauth("PUT", "/account/password", {}, req, p.signSecret, p.userId, p.origin);
   }
 
-  putRecovery(req: AccountRecoveryPut): Promise<AccountStateResponseV2> {
-    return this.call("PUT", "/account/recovery", req, (b) => decodeAccountState("account/recovery", b));
+  /** Row 22, on a proof. */
+  putRecovery(req: AccountRecoveryPut, p: Prover): Promise<AccountStateResponseV2> {
+    return this.provedReauth("PUT", "/account/recovery", {}, req, p.signSecret, p.userId, p.origin, jsonOf("/account/recovery", (b) => decodeAccountState("account/recovery", b)));
   }
 
   putEscrowSelf(req: EscrowSelfPut): Promise<void> {
@@ -382,32 +518,38 @@ export class WireApi {
     return this.reported("account/devices", got).rows.filter((r) => !seenIds.has(r.deviceId) && seenIds.add(r.deviceId) !== undefined);
   }
 
-  async revokeDevice(deviceId: string, currentAuthKey: string): Promise<void> {
-    return this.ok("POST", `/account/devices/${pathSeg(deviceId)}/revoke`, { currentAuthKey });
+  /** Row 27, on a proof: the body is `{}`; the device id is in the path the proof names (lower case, as sent). */
+  async revokeDevice(deviceId: string, p: Prover): Promise<void> {
+    try {
+      await this.provedReauth("POST", "/account/devices/{deviceId}/revoke", { deviceId: pathSeg(deviceId.toLowerCase()) }, {}, p.signSecret, p.userId, p.origin);
+    } finally {
+      p.signSecret.fill(0);
+    }
   }
 
-  setRequireLink(enabled: boolean, currentAuthKey: string): Promise<void> {
-    return this.ok("PUT", "/account/require-link", { enabled, currentAuthKey });
+  /** Row 28, on a proof. */
+  async setRequireLink(enabled: boolean, p: Prover): Promise<void> {
+    await this.provedReauth("PUT", "/account/require-link", {}, { enabled }, p.signSecret, p.userId, p.origin);
   }
 
   /**
-   * `POST /account/totp/disable {code, currentAuthKey}` (spec 03 §0.1 row 16): turns two-step sign-in off. The server
-   * checks the proof before it looks at the code, and sends the `two_step_off` mail. Answers the plain-text `ok`.
-   */
-  /**
-   * `POST /account/totp/setup` with the password proof (server rule: asked at every setup, also on an
+   * `POST /account/totp/setup` with the password proof (row 14; server rule: asked at every setup, also on an
    * account that has none and right after a sign-in). Answers the new pending secret and its enrolment link.
    */
-  totpSetup(currentAuthKey: string): Promise<TotpSetupResponse> {
-    return this.call("POST", "/account/totp/setup", { currentAuthKey }, (body: Json): TotpSetupResponse => {
+  totpSetup(p: Prover): Promise<TotpSetupResponse> {
+    return this.provedReauth("POST", "/account/totp/setup", {}, {}, p.signSecret, p.userId, p.origin, jsonOf("/account/totp/setup", (body: Json): TotpSetupResponse => {
       const r = new Reader("totp_setup");
       const o = r.obj(body, "body");
       return { secretBase32: r.str(o.secretBase32, "secretBase32"), otpauthUri: r.str(o.otpauthUri, "otpauthUri") };
-    });
+    }));
   }
 
-  totpDisable(code: string, currentAuthKey: string): Promise<void> {
-    return this.ok("POST", "/account/totp/disable", { code, currentAuthKey });
+  /**
+   * `POST /account/totp/disable {code}` on a proof (spec 03 §0.1 row 16): turns two-step sign-in off. The server
+   * checks the proof before it looks at the code, and sends the `two_step_off` mail. Answers the plain-text `ok`.
+   */
+  async totpDisable(code: string, p: Prover): Promise<void> {
+    await this.provedReauth("POST", "/account/totp/disable", {}, { code }, p.signSecret, p.userId, p.origin);
   }
 
   /** The account's live requests, row by row: a row this browser cannot decode is dropped and counted (api/wire.ts). */
@@ -424,19 +566,45 @@ export class WireApi {
     return this.call("GET", "/account/delete/preview", undefined, decodeDeletePreview);
   }
 
-  /** The account's end, carrying one signed `leave` entry of each shared vault's log the account is in (req.leaves). */
-  deleteAccountWithLeaves(req: AccountDeleteRequestV2): Promise<number> {
-    return this.call("POST", "/account/delete", req, decodeDeletedAt);
+  /**
+   * The account's end, carrying one signed `leave` entry of each shared vault's log the account is in (req.leaves).
+   * [sending] is called only as the delete request itself goes out (after the row-94 challenge and the signing).
+   */
+  deleteAccountWithLeaves(req: AccountDeleteRequestV2, p: Prover, sending?: () => void): Promise<number> {
+    return this.provedReauth("POST", "/account/delete", {}, req, p.signSecret, p.userId, p.origin, jsonOf("/account/delete", decodeDeletedAt), sending);
   }
 
   // ---- Recovery with the kit ----------------------------------------------------------------------
 
-  recoverySelfVerify(email: string, recoveryAuthKey: string): Promise<RecoveryVerifyResponseV2> {
-    return this.call("POST", "/recovery/self/verify", { email, recoveryAuthKey }, decodeRecoveryVerify, false);
+  /**
+   * Row 32 on the kit's proof (spec 03 §12): a prelogin of purpose `recovery-verify` for its nonce, then `{email}`
+   * signed by the kit's [kitSignSecret] for that purpose, subject the address's emailNorm. The secret is zeroed on every path.
+   */
+  async recoverySelfVerify(email: string, kitSignSecret: Uint8Array, origin: string): Promise<RecoveryVerifyResponseV2> {
+    try {
+      const subject = emailNorm(email);
+      if (subject === null) throw new ApiError(0, "invalid_email", "not an address");
+      const { nonce } = await this.prelogin(email, RECOVERY_VERIFY);
+      return await this.provedWithNonce("POST", "/recovery/self/verify", RECOVERY_VERIFY, subject, nonce ?? null, { email }, kitSignSecret, origin, jsonOf("/recovery/self/verify", decodeRecoveryVerify));
+    } finally {
+      kitSignSecret.fill(0);
+    }
   }
 
-  async recoverySelfCommit(email: string, req: RecoveryCommitRequestV2, installed?: SessionInstalled): Promise<SessionResponseV2> {
-    const kept = await this.callKeeping("POST", "/recovery/self/commit", req, (b) => decodeSession("recovery/self/commit", b), false);
+  /**
+   * Row 33 on the OLD kit's proof: purpose `recovery-commit`, subject the address's emailNorm, and as its nonce the
+   * ticket's own 32 bytes. [kitSignSecret] is zeroed on every path; a ticket of another length signs and sends nothing.
+   */
+  async recoverySelfCommit(email: string, req: RecoveryCommitRequestV2, kitSignSecret: Uint8Array, origin: string, installed?: SessionInstalled): Promise<SessionResponseV2> {
+    let proved: ProvedBody;
+    try {
+      const subject = emailNorm(email);
+      if (subject === null) throw new ApiError(0, "invalid_email", "not an address");
+      proved = this.signed(kitSignSecret, RECOVERY_COMMIT, origin, subject, req.recoveryTicket, req);
+    } finally {
+      kitSignSecret.fill(0);
+    }
+    const kept = await this.callKeeping("POST", "/recovery/self/commit", undefined, (b) => decodeSession("recovery/self/commit", b), false, undefined, "small", proved);
     const s = kept.value;
     // The recovery is stored from here on: as at a registration, the pair is held first so a refused answer's session ends.
     this.transport.useSessionTokens({ accessToken: s.accessToken, refreshToken: s.refreshToken });
@@ -446,9 +614,9 @@ export class WireApi {
     return s;
   }
 
-  /** Rotating the kit (spec 03 §12): re-authenticated, answers the new piece id. */
-  recoverySelfSetup(req: RecoverySelfSetupRequestV2): Promise<string> {
-    return this.call("PUT", "/recovery/self-setup", req, decodeRecoveryPieceId);
+  /** Rotating the kit (spec 03 §12, row 34): on a proof, answers the new piece id. */
+  recoverySelfSetup(req: RecoverySelfSetupRequestV2, p: Prover): Promise<string> {
+    return this.provedReauth("PUT", "/recovery/self-setup", {}, req, p.signSecret, p.userId, p.origin, jsonOf("/recovery/self-setup", decodeRecoveryPieceId));
   }
 
   recoverySelfConfirm(pieceId: string | null): Promise<void> {

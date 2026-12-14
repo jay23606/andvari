@@ -3,6 +3,7 @@ import { ApiError } from "../api/client";
 import { toB64, toHexLower } from "../crypto/bytes";
 import { boxKeypairFromSeed, randomBytes, sha256Sync } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
+import { authSignKeypair } from "../crypto/keys";
 import { NONE } from "../crypto/trust/grammar";
 import { kitDisplayForm } from "../crypto/trust/recoverykit";
 import type { OpenedAccount } from "../vault/accountopen";
@@ -88,7 +89,7 @@ describe.skipIf(skip !== null)("journey 2: settings, recovery and deletion on a 
     // Five wrong proofs reach the server the way another client could send them (the web itself sends none: it proves
     // the password here first). Each is a wrong password, counted on the account's own back-off for proofs.
     for (let i = 0; i < 5; i++) {
-      const e = await fay.wire.setRequireLink(true, toB64(randomBytes(32))).catch((x: unknown) => x);
+      const e = await fay.wire.setRequireLink(true, { signSecret: (await authSignKeypair(randomBytes(32))).privateKey, userId: signed.opened.userId, origin: s.origin }).catch((x: unknown) => x);
       expect([(e as ApiError).status, (e as ApiError).code], `wrong proof ${i + 1}`).toEqual([403, "reauth_failed"]);
     }
     // The right password, proven here, is sent once and refused for the wait: the screen says "too many tries", not

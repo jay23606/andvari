@@ -1,9 +1,12 @@
 package io.silencelen.andvari.core.client.account
 
+import io.silencelen.andvari.core.client.net.ProvedCalls
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
 import io.silencelen.andvari.core.client.pin.InstanceTrust
 import io.silencelen.andvari.core.crypto.Bytes
+import io.silencelen.andvari.core.crypto.CryptoProvider
+import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.AccountDeleteBlocker
 import io.silencelen.andvari.core.model.wire.AccountDisableRequest
 import io.silencelen.andvari.core.model.wire.AccountSummary
@@ -20,7 +23,6 @@ import io.silencelen.andvari.core.model.wire.OperatorDeleteReason
 import io.silencelen.andvari.core.model.wire.OperatorDeleteRequest
 import io.silencelen.andvari.core.model.wire.Quota
 import io.silencelen.andvari.core.model.wire.QuotaPut
-import io.silencelen.andvari.core.model.wire.ReauthRequest
 import io.silencelen.andvari.core.model.wire.RecoveryFulfilRequest
 import io.silencelen.andvari.core.model.wire.WireJson
 import io.silencelen.andvari.core.model.wire.WireRoute
@@ -75,6 +77,7 @@ class WireOperatorRoutes(
     private val client: WireClient,
     private val trust: InstanceTrust,
     private val reauth: Reauth,
+    private val crypto: CryptoProvider = createCryptoProvider(),
 ) : OperatorRoutes {
     private val operator: Boolean get() = role == OPERATOR_ROLE
 
@@ -98,30 +101,36 @@ class WireOperatorRoutes(
 
     /**
      * The one path of every `†` route: [check] (null to go on) before the password is touched, then [Reauth], then the call
-     * with the body [body] builds from the key. [password] is wiped on every path.
+     * with [body] (null: no body) on the signed proof of spec 03 §2.1 ([ProvedCalls.reauth]): a nonce for the route's
+     * purpose, its path as sent with [params], and the proof by the session's sign-in key over [body] exactly. No body
+     * names `currentAuthKey`. [password] is wiped on every path, and the sign-in key once the call is answered.
      */
     private suspend fun <T> send(
         password: CharArray,
         route: WireRoute,
         params: Map<String, String>,
         check: () -> String?,
-        body: (String) -> String,
+        body: String?,
         decode: (String) -> T,
     ): Sent<T> {
-        val key = try {
-            if (!operator) return Sent.Stop(Reauthed.Refused(NOT_OPERATOR))
-            check()?.let { return Sent.Stop(Reauthed.Refused(it)) }
-            reauth.currentAuthKey(password)
-        } finally {
+        val refused = try {
+            if (!operator) NOT_OPERATOR else check()
+        } catch (e: Throwable) {
             password.fill('\u0000')
+            throw e
         }
-        val current = when (key) {
-            is ReauthKey.Key -> key.currentAuthKey
-            ReauthKey.Refused -> return Sent.Stop(Reauthed.NoSession)
-            ReauthKey.Unreachable -> return Sent.Stop(Reauthed.Unknown)
-            ReauthKey.WrongPassword -> return Sent.Stop(Reauthed.WrongPassword)
+        if (refused != null) {
+            password.fill('\u0000')
+            return Sent.Stop(Reauthed.Refused(refused))
         }
-        return Sent.Answer(client.call(route, pathParams = params, bodyJson = body(current), decode = decode))
+        return reauth.proven(password) { key ->
+            when (key) {
+                is ReauthKey.Key -> Sent.Answer(ProvedCalls.reauth(client, crypto, key.signSecret, key.userId, route, params, body, decode))
+                ReauthKey.Refused -> Sent.Stop(Reauthed.NoSession)
+                ReauthKey.Unreachable -> Sent.Stop(Reauthed.Unknown)
+                ReauthKey.WrongPassword -> Sent.Stop(Reauthed.WrongPassword)
+            }
+        }
     }
 
     private suspend fun <T> reauthed(
@@ -129,7 +138,7 @@ class WireOperatorRoutes(
         route: WireRoute,
         params: Map<String, String>,
         check: () -> String?,
-        body: (String) -> String,
+        body: String?,
         decode: (String) -> T,
         withMessage: Boolean = false,
     ): Reauthed<T> = when (val s = send(password, route, params, check, body, decode)) {
@@ -148,8 +157,6 @@ class WireOperatorRoutes(
         else -> Reauthed.Refused(r.code, r.retryAfterSeconds, if (withMessage) Reauthed.serverMessage(r.error.message) else null)
     }
 
-    private fun reauthBody(key: String) = WireJson.json.encodeToString(ReauthRequest.serializer(), ReauthRequest(key))
-
     private fun user(id: String): String? = if (TrustGrammar.isUuid(id)) null else BAD_USER_ID
 
     /** A target that is not the operator's own account (spec 03 §7.1 `cannot_target_self`). */
@@ -161,10 +168,11 @@ class WireOperatorRoutes(
     override suspend fun disable(userId: String, reason: String, password: CharArray): Reauthed<Unit> =
         reauthed(password, WireRoute.ADMIN_ACCOUNT_DISABLE, mapOf("userId" to userId),
             { other(userId) ?: if (reason in DISABLE_REASONS) null else BAD_REASON },
-            { WireJson.json.encodeToString(AccountDisableRequest.serializer(), AccountDisableRequest(reason, it)) }, { })
+            WireJson.json.encodeToString(AccountDisableRequest.serializer(), AccountDisableRequest(reason)), { })
 
+    /** `POST /admin/accounts/{userId}/enable`†, with no body. */
     override suspend fun enable(userId: String, password: CharArray): Reauthed<Unit> =
-        reauthed(password, WireRoute.ADMIN_ACCOUNT_ENABLE, mapOf("userId" to userId), { user(userId) }, ::reauthBody, { })
+        reauthed(password, WireRoute.ADMIN_ACCOUNT_ENABLE, mapOf("userId" to userId), { user(userId) }, null, { })
 
     /** [deleteChecked] as a [Reauthed]: the two `409`s are [Reauthed.Refused] with their codes. */
     override suspend fun deleteAccount(userId: String, password: CharArray): Reauthed<Long> = deleteAccount(userId, password, null)
@@ -182,14 +190,14 @@ class WireOperatorRoutes(
      * that owns a shared vault with other members. The server decides both (its clock, its rows); this device does not
      * pre-judge the 30 days with its own clock. The refusals come back typed.
      *
-     * [reason] is null (the 30-day rule; the body is then exactly the `{currentAuthKey}` it always was) or
+     * [reason] is null (the 30-day rule; the body is then the empty object `{}`, the proof in the header) or
      * [OperatorDeleteReason.UNDER_MINIMUM_AGE], which lifts the 30 days for a disabled account and nothing else. Any
      * other value is [BAD_REASON] here: nothing derived, nothing sent.
      */
     suspend fun deleteChecked(userId: String, password: CharArray, reason: String? = null): OperatorDelete {
         val s = send(password, WireRoute.ADMIN_ACCOUNT_DELETE, mapOf("userId" to userId),
             { other(userId) ?: if (reason == null || reason in DELETE_REASONS) null else BAD_REASON },
-            { WireJson.json.encodeToString(OperatorDeleteRequest.serializer(), OperatorDeleteRequest(it, reason)) },
+            WireJson.json.encodeToString(OperatorDeleteRequest.serializer(), OperatorDeleteRequest(reason = reason)),
             { WireJson.json.decodeFromString(DeletedAtResponse.serializer(), it).deletedAt })
         val r = when (s) {
             is Sent.Stop -> return OperatorDelete.Other(s.result)
@@ -213,15 +221,16 @@ class WireOperatorRoutes(
         return DevicePages.readAll(client, WireRoute.ADMIN_ACCOUNT_DEVICES, mapOf("userId" to userId))
     }
 
+    /** `POST /admin/devices/{deviceId}/revoke`†, with no body. */
     override suspend fun revokeDevice(deviceId: String, password: CharArray): Reauthed<Unit> =
         reauthed(password, WireRoute.ADMIN_DEVICE_REVOKE, mapOf("deviceId" to deviceId),
-            { if (TrustGrammar.isUuid(deviceId)) null else BAD_DEVICE_ID }, ::reauthBody, { })
+            { if (TrustGrammar.isUuid(deviceId)) null else BAD_DEVICE_ID }, null, { })
 
     /** Each limit null returns it to the instance default (every key is sent, spec 03 §7.1); a negative limit is [BAD_QUOTA]. */
     override suspend fun setQuota(userId: String, accountBytes: Long?, items: Long?, ownedSharedVaults: Long?, openLinks: Long?, password: CharArray): Reauthed<Quota> =
         reauthed(password, WireRoute.ADMIN_QUOTA, mapOf("userId" to userId),
             { user(userId) ?: if (listOfNotNull(accountBytes, items, ownedSharedVaults, openLinks).any { it < 0 }) BAD_QUOTA else null },
-            { WireJson.json.encodeToString(QuotaPut.serializer(), QuotaPut(accountBytes, items, ownedSharedVaults, openLinks, it)) },
+            WireJson.json.encodeToString(QuotaPut.serializer(), QuotaPut(accountBytes, items, ownedSharedVaults, openLinks)),
             { WireJson.json.decodeFromString(Quota.serializer(), it) })
 
     override suspend fun policy(): Fetched<AdminPolicy> = read(WireRoute.ADMIN_POLICY_GET, AdminPolicy.serializer())
@@ -233,7 +242,7 @@ class WireOperatorRoutes(
     override suspend fun setPolicy(policy: AdminPolicy, password: CharArray): Reauthed<AdminPolicy> =
         reauthed(password, WireRoute.ADMIN_POLICY_PUT, emptyMap(),
             { if (policy.kdfParams.memBytes % 1024 != 0L) KDF_MEM_NOT_KIB_MULTIPLE else null },
-            { WireJson.json.encodeToString(AdminPolicyPut.serializer(), AdminPolicyPut.of(policy, it)) },
+            WireJson.json.encodeToString(AdminPolicyPut.serializer(), AdminPolicyPut.of(policy)),
             { WireJson.json.decodeFromString(AdminPolicy.serializer(), it) }, withMessage = true)
 
     override suspend fun audit(): Fetched<List<AuditRow>> = audit(null, null, null)
@@ -287,10 +296,10 @@ class WireOperatorRoutes(
         return read(WireRoute.ADMIN_RECOVERY_REQUESTS, ListSerializer(AdminRecoveryRequest.serializer()))
     }
 
-    /** `POST /admin/accounts/{userId}/escrow`†. An answer for another account than [userId] is refused ([BAD_RESPONSE]). */
+    /** `POST /admin/accounts/{userId}/escrow`†, with no body. An answer for another account than [userId] is refused ([BAD_RESPONSE]). */
     override suspend fun escrow(userId: String, password: CharArray): Reauthed<AdminEscrowResponse> {
         val r = reauthed(password, WireRoute.ADMIN_ESCROW, mapOf("userId" to userId),
-            { user(userId) ?: if (publicCard()) OPERATOR_RECOVERY_UNAVAILABLE else null }, ::reauthBody,
+            { user(userId) ?: if (publicCard()) OPERATOR_RECOVERY_UNAVAILABLE else null }, null,
             { WireJson.json.decodeFromString(AdminEscrowResponse.serializer(), it) })
         return if (r is Reauthed.Done && r.value.userId != userId) Reauthed.Refused(BAD_RESPONSE) else r
     }
@@ -310,9 +319,7 @@ class WireOperatorRoutes(
                     else -> null
                 }
             },
-            {
-                WireJson.json.encodeToString(RecoveryFulfilRequest.serializer(), RecoveryFulfilRequest(answer.sealed, it, answer.requestKey, answer.commitHash))
-            }, { })
+            WireJson.json.encodeToString(RecoveryFulfilRequest.serializer(), RecoveryFulfilRequest(answer.sealed, null, answer.requestKey, answer.commitHash)), { })
 
     companion object {
         const val OPERATOR_ROLE = "operator"

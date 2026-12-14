@@ -1,7 +1,7 @@
 import { adUvk } from "../crypto/ad";
-import { ctEquals, fromB64, toB64 } from "../crypto/bytes";
+import { ctEquals, fromB64 } from "../crypto/bytes";
 import { open } from "../crypto/envelope";
-import { assertServerKdfParams, authKey as deriveAuthKey, type KdfParams, KdfPolicyError, masterKey, wrapKey as deriveWrapKey } from "../crypto/keys";
+import { assertServerKdfParams, authSignKeypair, type KdfParams, KdfPolicyError, masterKey, wrapKey as deriveWrapKey } from "../crypto/keys";
 
 /** The KDF salt and parameters and the wrapped UVK a session holds; a password change answers the new ones. */
 export interface SessionKeys {
@@ -12,8 +12,8 @@ export interface SessionKeys {
 
 /** What the proof on this device found. Nothing in it is a guess about the server. */
 export type WrapProof =
-  /** The password opened one of the session's own wraps to the session's UVK; `currentAuthKey` is derived in the same pass. */
-  | { readonly kind: "proven"; readonly currentAuthKey: string; readonly wrap: SessionKeys }
+  /** The password opened one of the session's own wraps to the session's UVK; `signSecret` (64 bytes, the caller zeroes it) is derived in the same pass. */
+  | { readonly kind: "proven"; readonly signSecret: Uint8Array; readonly wrap: SessionKeys }
   /** The password opens none of the session's own wraps: found out here, and nothing is sent. */
   | { readonly kind: "wrong_password" }
   /** The kept cost is outside this client's own bounds (never expected: every kept wrap was fenced when it was kept). */
@@ -125,8 +125,9 @@ export class SessionWrap {
 
   /**
    * Proves [password] against the session's own wrap, then any pending one, each under its own salt and cost: one
-   * argon2id pass per wrap yields the wrap key, which must open the wrap to [uvk], the UVK the session holds, and the
-   * auth key, returned only then. The master key and both derived keys are wiped on the way out.
+   * argon2id pass per wrap yields the wrap key, which must open the wrap to [uvk], the UVK the session holds; only then
+   * is the 64-byte sign secret derived and returned, for the caller to sign one proof with and zero. The master key,
+   * the wrap key and the seed are wiped on the way out.
    */
   async prove(password: string, userId: string, uvk: Uint8Array): Promise<WrapProof> {
     const wraps = [this.own, ...this.pendingWraps].filter((w): w is SessionKeys => w !== null);
@@ -141,7 +142,7 @@ export class SessionWrap {
     }
     for (const w of wraps) {
       const key = await proveOne(password, userId, uvk, w);
-      if (key !== null) return { kind: "proven", currentAuthKey: key, wrap: w };
+      if (key !== null) return { kind: "proven", signSecret: key, wrap: w };
     }
     return { kind: "wrong_password" };
   }
@@ -163,7 +164,7 @@ function copyOf(w: SessionKeys): SessionKeys {
   return { kdfSalt: w.kdfSalt, kdfParams: { ...w.kdfParams }, wrappedUvk: w.wrappedUvk };
 }
 
-async function proveOne(password: string, userId: string, uvk: Uint8Array, w: SessionKeys): Promise<string | null> {
+async function proveOne(password: string, userId: string, uvk: Uint8Array, w: SessionKeys): Promise<Uint8Array | null> {
   let salt: Uint8Array;
   let envelope: Uint8Array;
   try {
@@ -173,10 +174,8 @@ async function proveOne(password: string, userId: string, uvk: Uint8Array, w: Se
     return null;
   }
   const mk = masterKey(password, salt, w.kdfParams);
-  let ak: Uint8Array | null = null;
   let wk: Uint8Array | null = null;
   try {
-    ak = await deriveAuthKey(mk);
     wk = await deriveWrapKey(mk);
     let opened: Uint8Array;
     try {
@@ -189,10 +188,10 @@ async function proveOne(password: string, userId: string, uvk: Uint8Array, w: Se
     } finally {
       opened.fill(0);
     }
-    return toB64(ak);
+    // authSignKeypair zeroes its seed; the 64-byte secret is the caller's to zero.
+    return (await authSignKeypair(mk)).privateKey;
   } finally {
     mk.fill(0);
-    ak?.fill(0);
     wk?.fill(0);
   }
 }

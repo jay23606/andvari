@@ -106,13 +106,20 @@ class WireAccountDeletion internal constructor(
             return DeletionOutcome.EmailMismatch
         }
         // Spec 01 §7: the password is proven on this device first. A wrong one
-        // fetches nothing, signs no leave and sends nothing. [Reauth.currentAuthKey] wipes it, whatever it answers.
-        val key = when (val k = reauth.currentAuthKey(password)) {
-            is ReauthKey.Key -> k.currentAuthKey
-            ReauthKey.Refused -> return DeletionOutcome.ReauthRefused
-            ReauthKey.Unreachable -> return DeletionOutcome.Unreachable
-            ReauthKey.WrongPassword -> return DeletionOutcome.WrongPassword
+        // fetches nothing, signs no leave and sends nothing. [Reauth.proven] wipes it, whatever it answers, and wipes the
+        // sign-in key once the request is sent.
+        return reauth.proven(password) { k ->
+            when (k) {
+                is ReauthKey.Key -> deleteProved(k, typedEmail, totp)
+                ReauthKey.Refused -> DeletionOutcome.ReauthRefused
+                ReauthKey.Unreachable -> DeletionOutcome.Unreachable
+                ReauthKey.WrongPassword -> DeletionOutcome.WrongPassword
+            }
         }
+    }
+
+    /** The deletion on [key]'s signed proof (spec 03 §2.1): the body names no `currentAuthKey`. */
+    private suspend fun deleteProved(key: ReauthKey.Key, typedEmail: String, totp: String?): DeletionOutcome {
         val p = fetchPreview() ?: return DeletionOutcome.Unreachable
         if (p.blockers.isNotEmpty()) return DeletionOutcome.Blocked(p.blockers)
         if (p.totpRequired && totp.isNullOrEmpty()) return DeletionOutcome.TotpNeeded
@@ -128,8 +135,8 @@ class WireAccountDeletion internal constructor(
         // ([io.silencelen.andvari.core.crypto.KeysGoneException]). Nothing signed is sent once the keys are wiped:
         // the guard is asked again just before the send. The engine answers that exception as overtaken.
         signer.guard.check()
-        val body = WireJson.json.encodeToString(AccountDeleteRequest.serializer(), AccountDeleteRequest(typedEmail, key, totp?.takeIf { p.totpRequired }, leaves))
-        val r = client.call(WireRoute.ACCOUNT_DELETE, bodyJson = body, decode = { WireJson.json.decodeFromString(DeletedAtResponse.serializer(), it) })
+        val body = WireJson.json.encodeToString(AccountDeleteRequest.serializer(), AccountDeleteRequest(typedEmail, null, totp?.takeIf { p.totpRequired }, leaves))
+        val r = key.proved(client, crypto, WireRoute.ACCOUNT_DELETE, body, decode = { WireJson.json.decodeFromString(DeletedAtResponse.serializer(), it) })
         return when (r) {
             is WireResult.Ok -> {
                 onDeleted()

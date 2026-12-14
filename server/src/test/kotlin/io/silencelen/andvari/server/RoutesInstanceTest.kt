@@ -41,15 +41,15 @@ class RoutesInstanceTest {
         val next = TestKit.seedAccount(s, "next@example.com")
         val tok = TestKit.session(s, op)
         val c0 = card(s, op, 0, TestKit.ZERO64, op)
-        assertEquals(200, client.call(put, "/api/v1/instance/card", body(c0, op.authKey), tok).status.value)
+        assertEquals(200, client.proved(put, "/api/v1/instance/card", body(c0, op.authKey), tok).status.value)
         val negated = next.identity.edPub.copyOf().also { it[31] = (it[31].toInt() xor 0x80).toByte() }
         // The two keys share an X25519 image: the old check could not tell them apart.
         assertEquals(Bytes.toB64(TestKit.crypto.ed25519PkToCurve25519(next.identity.edPub)), Bytes.toB64(TestKit.crypto.ed25519PkToCurve25519(negated)))
-        val bad = client.call(put, "/api/v1/instance/card", body(card(s, op, 1, sha256Hex(c0), next, operatorKey = negated), op.authKey), tok)
+        val bad = client.proved(put, "/api/v1/instance/card", body(card(s, op, 1, sha256Hex(c0), next, operatorKey = negated), op.authKey), tok)
         assertEquals(400, bad.status.value, bad.bodyAsText()); assertEquals("bad_card", bad.errorCode())
         assertEquals("operator", s.db.read { it.queryOne("SELECT role FROM users WHERE userId=?", op.userId) { x -> x.getString(1) } })
         // The real key: the handover lands.
-        val good = client.call(put, "/api/v1/instance/card", body(card(s, op, 1, sha256Hex(c0), next), op.authKey, TestKit.acceptance(s, next.identity, next.userId, 1, sha256Hex(c0))), tok)
+        val good = client.proved(put, "/api/v1/instance/card", body(card(s, op, 1, sha256Hex(c0), next), op.authKey, TestKit.acceptance(s, next.identity, next.userId, 1, sha256Hex(c0))), tok)
         assertEquals(200, good.status.value, good.bodyAsText())
         assertEquals("operator", s.db.read { it.queryOne("SELECT role FROM users WHERE userId=?", next.userId) { x -> x.getString(1) } })
     }
@@ -60,7 +60,7 @@ class RoutesInstanceTest {
         application { andvariModule(s) }
         val op = TestKit.seedAccount(s, "op@example.com", role = "operator")
         val negated = op.identity.edPub.copyOf().also { it[31] = (it[31].toInt() xor 0x80).toByte() }
-        val r = client.call(put, "/api/v1/instance/card", body(card(s, op, 0, TestKit.ZERO64, op, operatorKey = negated), op.authKey), TestKit.session(s, op))
+        val r = client.proved(put, "/api/v1/instance/card", body(card(s, op, 0, TestKit.ZERO64, op, operatorKey = negated), op.authKey), TestKit.session(s, op))
         assertEquals(400, r.status.value, r.bodyAsText()); assertEquals("bad_card", r.errorCode())
     }
 
@@ -75,16 +75,16 @@ class RoutesInstanceTest {
         val next = TestKit.seedAccount(s, "next@example.com")
         val tok = TestKit.session(s, op)
         val c0 = card(s, op, 0, TestKit.ZERO64, op)
-        assertEquals(200, client.call(put, "/api/v1/instance/card", body(c0, op.authKey), tok).status.value)
+        assertEquals(200, client.proved(put, "/api/v1/instance/card", body(c0, op.authKey), tok).status.value)
         s.db.tx { it.exec("UPDATE users SET status='disabled', disabledAt=1 WHERE userId=?", next.userId) }
         val c1 = card(s, op, 1, sha256Hex(c0), next)
-        val r = client.call(put, "/api/v1/instance/card", body(c1, op.authKey), tok)
+        val r = client.proved(put, "/api/v1/instance/card", body(c1, op.authKey), tok)
         assertEquals(409, r.status.value, r.bodyAsText()); assertEquals("handover_target_invalid", r.errorCode())
         assertEquals("operator", s.db.read { it.queryOne("SELECT role FROM users WHERE userId=?", op.userId) { x -> x.getString(1) } })
         assertEquals(1L, s.db.read { it.count("SELECT COUNT(*) FROM instance_cards") })
         // Re-enabled, the same card is a handover.
         s.db.tx { it.exec("UPDATE users SET status='active', disabledAt=NULL WHERE userId=?", next.userId) }
-        assertEquals(200, client.call(put, "/api/v1/instance/card", body(c1, op.authKey, TestKit.acceptance(s, next.identity, next.userId, 1, sha256Hex(c0))), tok).status.value)
+        assertEquals(200, client.proved(put, "/api/v1/instance/card", body(c1, op.authKey, TestKit.acceptance(s, next.identity, next.userId, 1, sha256Hex(c0))), tok).status.value)
     }
 
     /** A handover target with operator recovery on is refused (spec 03 §17.2). */
@@ -96,16 +96,16 @@ class RoutesInstanceTest {
         val next = TestKit.seedAccount(s, "next@example.com")
         val tok = TestKit.session(s, op)
         val c0 = card(s, op, 0, TestKit.ZERO64, op)
-        assertEquals(200, client.call(put, "/api/v1/instance/card", body(c0, op.authKey), tok).status.value)
+        assertEquals(200, client.proved(put, "/api/v1/instance/card", body(c0, op.authKey), tok).status.value)
         s.db.tx { it.exec("UPDATE users SET recovery='operator' WHERE userId=?", next.userId) }
         val c1 = card(s, op, 1, sha256Hex(c0), next)
-        val r = client.call(put, "/api/v1/instance/card", body(c1, op.authKey), tok)
+        val r = client.proved(put, "/api/v1/instance/card", body(c1, op.authKey), tok)
         assertEquals(409, r.status.value, r.bodyAsText()); assertEquals("handover_target_invalid", r.errorCode())
         assertEquals("operator", s.db.read { it.queryOne("SELECT role FROM users WHERE userId=?", op.userId) { x -> x.getString(1) } })
         assertEquals(1L, s.db.read { it.count("SELECT COUNT(*) FROM instance_cards") })
         // With the posture back to private, the same card is a handover.
         s.db.tx { it.exec("UPDATE users SET recovery='private' WHERE userId=?", next.userId) }
-        assertEquals(200, client.call(put, "/api/v1/instance/card", body(c1, op.authKey, TestKit.acceptance(s, next.identity, next.userId, 1, sha256Hex(c0))), tok).status.value)
+        assertEquals(200, client.proved(put, "/api/v1/instance/card", body(c1, op.authKey, TestKit.acceptance(s, next.identity, next.userId, 1, sha256Hex(c0))), tok).status.value)
     }
 
     @Test
@@ -116,17 +116,17 @@ class RoutesInstanceTest {
         val next = TestKit.seedAccount(s, "next@example.com")
         val tok = TestKit.session(s, op)
         val c0 = card(s, op, 0, TestKit.ZERO64, op)
-        assertEquals(200, client.call(put, "/api/v1/instance/card", body(c0, op.authKey), tok).status.value)
+        assertEquals(200, client.proved(put, "/api/v1/instance/card", body(c0, op.authKey), tok).status.value)
         val vid = uuid()
         s.db.tx { db ->
             db.exec("INSERT INTO vaults(vaultId,type,rev,metaBlob,createdAt) VALUES(?,?,?,?,?)", vid, "shared", 1, "AAAA", 1)
             db.exec("INSERT INTO grants(vaultId,userId,role,addedAt,wrappedVk,rev) VALUES(?,?,'owner',1,'AAAA',1)", vid, next.userId)
         }
         val c1 = card(s, op, 1, sha256Hex(c0), next)
-        val r = client.call(put, "/api/v1/instance/card", body(c1, op.authKey), tok)
+        val r = client.proved(put, "/api/v1/instance/card", body(c1, op.authKey), tok)
         assertEquals(409, r.status.value, r.bodyAsText()); assertEquals("handover_target_invalid", r.errorCode())
         s.db.tx { it.exec("DELETE FROM grants WHERE vaultId=?", vid) }
-        assertEquals(200, client.call(put, "/api/v1/instance/card", body(c1, op.authKey, TestKit.acceptance(s, next.identity, next.userId, 1, sha256Hex(c0))), tok).status.value)
+        assertEquals(200, client.proved(put, "/api/v1/instance/card", body(c1, op.authKey, TestKit.acceptance(s, next.identity, next.userId, 1, sha256Hex(c0))), tok).status.value)
     }
 
     @Test
@@ -138,14 +138,14 @@ class RoutesInstanceTest {
         val op = TestKit.seedAccount(s, "op@example.com", role = "operator")
         val tok = TestKit.session(s, op)
         val c0 = card(s, op, 0, TestKit.ZERO64, op, recoveryFp = fp)
-        assertEquals(200, client.call(put, "/api/v1/instance/card", body(c0, op.authKey), tok).status.value)
+        assertEquals(200, client.proved(put, "/api/v1/instance/card", body(c0, op.authKey), tok).status.value)
         val instanceId = s.db.read { s.instance.instanceId(it) }
         val next = TestKit.Identity()
         val nextFp = sha256Hex(next.curvePub)
         fun rot(signer: TestKit.Identity, from: String, to: String, inst: String = instanceId) =
             Bytes.toB64(signer.frame(8, """{"v":2,"purpose":"recovery-rotation","instanceId":"$inst","fromFp":"$from","toFp":"$to","issuedAt":1800000000000}"""))
         // The † bucket is 5 a minute; RateBucketsTest has it.
-        suspend fun send(st: String, key: String = op.authKey) = s.limiter.clear().let { _ -> client }.call(put, "/api/v1/instance/rotation", """{"statement":"$st","currentAuthKey":"$key"}""", tok)
+        suspend fun send(st: String, key: String = op.authKey) = s.limiter.clear().let { _ -> client }.proved(put, "/api/v1/instance/rotation", """{"statement":"$st","currentAuthKey":"$key"}""", tok)
         assertEquals("reauth_failed", send(rot(recovery, fp, nextFp), b32()).errorCode())
         for (bad in listOf("!!", rot(TestKit.Identity(), fp, nextFp), rot(recovery, fp, nextFp, uuid()), rot(recovery, "a".repeat(64), nextFp), rot(next, nextFp, fp))) {
             val r = send(bad)

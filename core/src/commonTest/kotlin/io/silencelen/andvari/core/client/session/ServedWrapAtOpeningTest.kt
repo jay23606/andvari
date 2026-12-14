@@ -100,7 +100,9 @@ class ServedWrapAtOpeningTest {
 
     /** The proof this device makes on its session now, as the server's verifier would check it. */
     private suspend fun Env.proofAccepted(): Boolean =
-        assertIs<ReauthKey.Key>(assertNotNull(keeper.reauth()).currentAuthKey(pw())).currentAuthKey == account.authKey
+        assertNotNull(keeper.reauth()).proven(pw()) { k ->
+            io.silencelen.andvari.core.crypto.Bytes.toB64(assertIs<ReauthKey.Key>(k).signSecret.copyOfRange(32, 64))
+        } == assertNotNull(account.authPub)
 
     /**
      * A wrap made with [password] under a fresh salt at [params], sealing [key] for the account [adUser]: one the server

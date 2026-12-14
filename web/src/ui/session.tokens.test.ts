@@ -270,7 +270,7 @@ describe("A14 F5 — lock revokes and drops a per-tab pair; unlock is then a ful
     expect(signIn).toContain("disabled={!!lockedEmail || needTotp}");
     // The two-step code is asked without asking for the password again.
     // (It keeps the typed password for that step only: after any refusal the field is emptied.)
-    expect(signIn).toContain('case "totp_required":\n          keepPassword = true;\n          setNeedTotp(true);');
+    expect(signIn).toContain('case "totp_required":\n          keepPassword = true;\n          twoStep.current = r.twoStep;\n          setNeedTotp(true);');
   });
 
   it("boot claims this tab's slot and migrates a legacy pair before reading the session", () => {

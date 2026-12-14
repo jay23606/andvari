@@ -51,7 +51,7 @@ class DeviceLinkRaceTest {
         val before = devices(s, e)
         // The password changes after the gate verified the old one, before the pickup's transaction.
         s.raceHook = { point -> if (point == "pickup.afterGate") s.db.tx { it.exec("UPDATE users SET verifier=? WHERE userId=?", ServerCrypto.hashVerifier(b32()), e.userId) } }
-        val r = c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", pickup(e, proof))
+        val r = c.pickUp(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", pickup(e, proof))
         assertEquals(401, r.status.value, r.bodyAsText())
         assertEquals("invalid_credentials", r.errorCode())
         assertEquals(before, devices(s, e))
@@ -63,7 +63,7 @@ class DeviceLinkRaceTest {
         val (linkId, proof) = approved(c, s, e)
         val before = devices(s, e)
         s.raceHook = { point -> if (point == "pickup.afterGate") s.db.tx { it.exec("UPDATE users SET status='disabled', disabledAt=1 WHERE userId=?", e.userId) } }
-        assertEquals("invalid_credentials", c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", pickup(e, proof)).errorCode())
+        assertEquals("invalid_credentials", c.pickUp(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", pickup(e, proof)).errorCode())
         assertEquals(before, devices(s, e))
     }
 
@@ -72,7 +72,7 @@ class DeviceLinkRaceTest {
         val (linkId, proof) = approved(c, s, e)
         val before = devices(s, e)
         s.raceHook = { point -> if (point == "pickup.afterGate") s.db.tx { s.sessions.revokeDevice(it, e.deviceId) } }
-        assertEquals("link_unknown", c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", pickup(e, proof)).errorCode())
+        assertEquals("link_unknown", c.pickUp(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", pickup(e, proof)).errorCode())
         assertEquals(before, devices(s, e))
     }
 
@@ -81,18 +81,18 @@ class DeviceLinkRaceTest {
         val (linkId, proof) = approved(c, s, e)
         // A revoke that left the row behind (only the device flag is set): the pickup's own check still holds.
         s.db.tx { it.exec("UPDATE devices SET revokedAt=1 WHERE deviceId=?", e.deviceId) }
-        assertEquals("link_unknown", c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", pickup(e, proof)).errorCode())
+        assertEquals("link_unknown", c.pickUp(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", pickup(e, proof)).errorCode())
     }
 
     @Test
     fun revokingTheCreatingAndApprovingDevice_fromAnotherDevice_cancelsTheLink() = app { c, s, e ->
         // Only the creating device approves (§16.6), so approvedBy is E's device; a second device of the account revokes it.
-        val second = WireJsonSession.parse(c.call(HttpMethod.Post, "/api/v1/auth/login", e.loginBody()).bodyAsText())
+        val second = WireJsonSession.parse(c.signIn(e.loginBody()).bodyAsText())
         val (linkId, proof) = approved(c, s, e)
         assertEquals(e.deviceId, s.db.read { db -> db.queryOne("SELECT approvedBy FROM device_links WHERE linkId=?", linkId) { it.getString(1) } })
-        assertEquals(200, c.call(HttpMethod.Post, "/api/v1/account/devices/${e.deviceId}/revoke", """{"currentAuthKey":"${e.authKey}"}""", second.first).status.value)
+        assertEquals(200, c.proved(HttpMethod.Post, "/api/v1/account/devices/${e.deviceId}/revoke", """{"currentAuthKey":"${e.authKey}"}""", second.first).status.value)
         assertEquals("link_unknown", c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/poll", """{"proof":"$proof"}""").errorCode())
-        assertEquals("link_unknown", c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", pickup(e, proof)).errorCode())
+        assertEquals("link_unknown", c.pickUp(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", pickup(e, proof)).errorCode())
     }
 
     @Test
@@ -101,9 +101,9 @@ class DeviceLinkRaceTest {
         val opDevice = s.db.read { it.queryOne("SELECT deviceId FROM devices WHERE userId=?", op) { r -> r.getString(1) } }!!
         val opToken = s.db.tx { s.sessions.issue(it, op, opDevice, "linux", passwordLogin = true).accessToken }
         val (linkId, proof) = approved(c, s, e)
-        assertEquals(200, c.call(HttpMethod.Post, "/api/v1/admin/devices/${e.deviceId}/revoke", """{"currentAuthKey":"${OPERATOR_KEY.getValue(s)}"}""", opToken).status.value)
+        assertEquals(200, c.proved(HttpMethod.Post, "/api/v1/admin/devices/${e.deviceId}/revoke", """{"currentAuthKey":"${OPERATOR_KEY.getValue(s)}"}""", opToken).status.value)
         assertEquals(0L, s.db.read { it.count("SELECT COUNT(*) FROM device_links WHERE linkId=?", linkId) })
-        assertEquals("link_unknown", c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", pickup(e, proof)).errorCode())
+        assertEquals("link_unknown", c.pickUp(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", pickup(e, proof)).errorCode())
     }
 
     @Test
@@ -123,7 +123,7 @@ class DeviceLinkRaceTest {
     fun twoPickupsAtOnce_oneSession() = app { c, s, e ->
         val (linkId, proof) = approved(c, s, e)
         val before = devices(s, e)
-        val codes = coroutineScope { (1..3).map { async { c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", pickup(e, proof)).status.value } }.awaitAll() }
+        val codes = coroutineScope { (1..3).map { async { c.pickUp(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", pickup(e, proof)).status.value } }.awaitAll() }
         assertEquals(1, codes.count { it == 200 }, codes.toString())
         assertEquals(before + 1, devices(s, e))
     }

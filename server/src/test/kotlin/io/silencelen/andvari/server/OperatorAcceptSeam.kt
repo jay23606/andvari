@@ -56,7 +56,7 @@ internal object OperatorAcceptSeam {
      * `c.proved(HttpMethod.Put, PATH, body, token, s = s)`, and nothing else.
      */
     suspend fun send(c: HttpClient, s: Services, token: String, body: String): HttpResponse =
-        c.call(HttpMethod.Put, PATH, body, token)
+        c.proved(HttpMethod.Put, PATH, body, token, s = s)
 
     /** SPEC. The refusal of a request whose acceptance is missing, malformed or not good for this card. */
     const val BAD_ACCEPT: String = "bad_accept"

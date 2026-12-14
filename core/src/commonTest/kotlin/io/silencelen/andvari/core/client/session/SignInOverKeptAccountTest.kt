@@ -54,18 +54,19 @@ class SignInOverKeptAccountTest {
     }
 
     /** A wrap of the account's key as a server stores it: its salt, cost, wrapped key and the verifier that goes with it. */
-    private class Wrap(val salt: String, val params: KdfParams, val wrapped: String, val authKey: String)
+    private class Wrap(val salt: String, val params: KdfParams, val wrapped: String, val authKey: String, val authPub: String?)
 
     private class Env(val server: FakeInstance, val transport: BearerTransport, val keeper: SessionKeeper, val onboarding: WireOnboarding, val crypto: Counting) {
         val account get() = server.accounts.values.single()
         val userId get() = account.userId
 
         /** The wrap the server holds now. */
-        fun held() = Wrap(account.kdfSalt, account.kdfParams, account.wrappedUvk, account.authKey)
+        fun held() = Wrap(account.kdfSalt, account.kdfParams, account.wrappedUvk, account.authKey, account.authPub)
 
         /** The server holds [w] from now on (an honest change elsewhere, or a lie). */
         fun serve(w: Wrap) {
             account.authKey = w.authKey
+            account.authPub = w.authPub
             account.kdfSalt = w.salt
             account.kdfParams = w.params
             account.wrappedUvk = w.wrapped
@@ -101,7 +102,7 @@ class SignInOverKeptAccountTest {
         val salt = plain.randomBytes(KdfParams.SALT_BYTES)
         val keys = assertNotNull(PasswordKeys.derive(plain, password.toCharArray(), salt, params, served = false))
         try {
-            return Wrap(Bytes.toB64(salt), params, Envelope.sealB64(plain, keys.wrapKey, key, Ad.uvk(userId)), keys.authKeyB64)
+            return Wrap(Bytes.toB64(salt), params, Envelope.sealB64(plain, keys.wrapKey, key, Ad.uvk(userId)), keys.authKeyB64, keys.authPubB64)
         } finally {
             keys.wipe()
         }

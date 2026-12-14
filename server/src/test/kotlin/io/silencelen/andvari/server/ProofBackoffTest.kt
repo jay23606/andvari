@@ -40,7 +40,7 @@ class ProofBackoffTest {
             Step("79 quota", put, "/api/v1/admin/accounts/${target.userId}/quota") {
                 """{"accountBytes":null,"items":null,"ownedSharedVaults":null,"openLinks":null,"currentAuthKey":"$it"}"""
             },
-            Step("81 policy", put, "/api/v1/admin/policy") { WireJson.json.encodeToString(AdminPolicyPut.serializer(), AdminPolicyPut.of(policy, it)) },
+            Step("81 policy", put, "/api/v1/admin/policy") { WireJson.json.encodeToString(AdminPolicyPut.serializer(), AdminPolicyPut.of(policy).copy(currentAuthKey = it)) },
             Step("85 escrow", post, "/api/v1/admin/accounts/${target.userId}/escrow", k),
             Step("86 fulfil", post, "/api/v1/admin/recovery-requests/x/fulfil") { """{"sealed":"AAAA","currentAuthKey":"$it"}""" },
         )
@@ -49,13 +49,13 @@ class ProofBackoffTest {
     private fun statusOf(s: Services, userId: String) = s.db.read { it.queryOne("SELECT status FROM users WHERE userId=?", userId) { r -> r.getString(1) } }
 
     private fun passwordChange(me: Me, current: String, newKey: String) =
-        """{"currentAuthKey":"$current","newAuthKey":"$newKey","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}",""" +
+        ProofKit.withPubs("""{"currentAuthKey":"$current","newAuthKey":"$newKey","newKdfSalt":"${Bytes.toB64(ByteArray(16) { 5 })}",""") +
             """"newKdfParams":{"v":1,"alg":"argon2id13","ops":1,"memBytes":8388608},"newWrappedUvk":"AAAA"}"""
 
     /** One wrong sign-in for [me]'s address with no session, the per-IP bucket emptied first so only the back-off answers. */
     private suspend fun wrongSignIn(c: HttpClient, s: Services, me: Me): String? {
         s.limiter.clear()
-        return c.call(post, "/api/v1/auth/login", me.loginBody(authKey = b32())).errorCode()
+        return c.signIn(me.loginBody(authKey = b32())).errorCode()
     }
 
     @Test
@@ -70,10 +70,10 @@ class ProofBackoffTest {
         // The attack: a stranger with no session sends five wrong sign-ins for the operator's address.
         repeat(5) { assertEquals("invalid_credentials", wrongSignIn(c, s, op)) }
         s.limiter.clear()
-        val locked = c.call(post, "/api/v1/auth/login", op.loginBody())
+        val locked = c.signIn(op.loginBody())
         assertEquals(429, locked.status.value, "the sign-in back-off holds for sign-ins"); assertEquals("60", locked.headers["Retry-After"])
         // The operator, on the session they already hold, disables the abusive member with the right proof: served.
-        val disable = c.call(post, "/api/v1/admin/accounts/${m.userId}/disable", """{"reason":"abuse","currentAuthKey":"${op.authKey}"}""", op.token)
+        val disable = c.proved(post, "/api/v1/admin/accounts/${m.userId}/disable", """{"reason":"abuse","currentAuthKey":"${op.authKey}"}""", op.token)
         assertEquals(200, disable.status.value, disable.bodyAsText())
         assertEquals("disabled", statusOf(s, m.userId))
     }
@@ -88,14 +88,14 @@ class ProofBackoffTest {
         val me = Flow.member(c, s, "me@example.com")
         repeat(5) { assertEquals("invalid_credentials", wrongSignIn(c, s, me)) }
         s.limiter.clear()
-        assertEquals(429, c.call(post, "/api/v1/auth/login", me.loginBody()).status.value)
+        assertEquals(429, c.signIn(me.loginBody()).status.value)
         val newKey = b32()
-        val change = c.call(put, "/api/v1/account/password", passwordChange(me, me.authKey, newKey), me.token)
+        val change = c.proved(put, "/api/v1/account/password", passwordChange(me, me.authKey, newKey), me.token)
         assertEquals(200, change.status.value, change.bodyAsText())
         // The new password works once the sign-in's own lock lapses (a stranger's lock is not lifted by the change).
         clock.advance(2_000)
         s.limiter.clear()
-        assertEquals(200, c.call(post, "/api/v1/auth/login", me.loginBody(authKey = newKey)).status.value)
+        assertEquals(200, c.signIn(me.loginBody(authKey = newKey)).status.value)
     }
 
     @Test
@@ -117,11 +117,11 @@ class ProofBackoffTest {
         clock.advance(14 * 60_000L)
         // The seventeenth, 14 minutes on: the sign-in is still refused ...
         s.limiter.clear()
-        assertEquals(429, c.call(post, "/api/v1/auth/login", op.loginBody()).status.value)
+        assertEquals(429, c.signIn(op.loginBody()).status.value)
         // ... and the operator's right proofs on their session are served throughout.
         s.limiter.clear()
-        assertEquals(200, c.call(post, "/api/v1/admin/accounts/${m.userId}/disable", """{"reason":"abuse","currentAuthKey":"${op.authKey}"}""", op.token).status.value)
-        assertEquals(200, c.call(post, "/api/v1/admin/accounts/${m.userId}/enable", """{"currentAuthKey":"${op.authKey}"}""", op.token).status.value)
+        assertEquals(200, c.proved(post, "/api/v1/admin/accounts/${m.userId}/disable", """{"reason":"abuse","currentAuthKey":"${op.authKey}"}""", op.token).status.value)
+        assertEquals(200, c.proved(post, "/api/v1/admin/accounts/${m.userId}/enable", """{"currentAuthKey":"${op.authKey}"}""", op.token).status.value)
         assertEquals("active", statusOf(s, m.userId))
     }
 
@@ -140,7 +140,7 @@ class ProofBackoffTest {
         val answers = ArrayList<String>()
         for (r in routes) repeat(5) {
             s.limiter.clear()
-            val resp = c.call(r.method, r.path, r.body(b32()), op.token)
+            val resp = c.proved(r.method, r.path, r.body(b32()), op.token)
             answers += "${r.name}:${resp.status.value}:${resp.errorCode()}"
             // The proofs' lock names its real wait: one second after the fifth wrong proof, the clock standing still.
             if (resp.status.value == 429) assertEquals("1", resp.headers["Retry-After"], r.name)
@@ -152,21 +152,21 @@ class ProofBackoffTest {
         // refusal is the back-off's), before any verifier work: nothing changes.
         s.limiter.clear()
         val disable = """{"reason":"abuse","currentAuthKey":"${op.authKey}"}"""
-        val right = c.call(post, "/api/v1/admin/accounts/${m.userId}/disable", disable, op.token)
+        val right = c.proved(post, "/api/v1/admin/accounts/${m.userId}/disable", disable, op.token)
         assertEquals(429, right.status.value, right.bodyAsText()); assertEquals("1", right.headers["Retry-After"])
         assertEquals("active", statusOf(s, m.userId))
         // Fifty failed proofs never armed the sign-in's lock: the right password signs in at once, and one wrong sign-in
         // is an ordinary wrong sign-in, not a refusal.
         s.limiter.clear()
-        assertEquals(200, c.call(post, "/api/v1/auth/login", op.loginBody()).status.value)
+        assertEquals(200, c.signIn(op.loginBody()).status.value)
         assertEquals("invalid_credentials", wrongSignIn(c, s, op))
         // That successful sign-in did not lift the proofs' lock either: the counters share nothing.
         s.limiter.clear()
-        assertEquals(429, c.call(post, "/api/v1/admin/accounts/${m.userId}/disable", disable, op.token).status.value)
+        assertEquals(429, c.proved(post, "/api/v1/admin/accounts/${m.userId}/disable", disable, op.token).status.value)
         // Once it lapses the right proof is served.
         clock.advance(2_000)
         s.limiter.clear()
-        assertEquals(200, c.call(post, "/api/v1/admin/accounts/${m.userId}/disable", disable, op.token).status.value)
+        assertEquals(200, c.proved(post, "/api/v1/admin/accounts/${m.userId}/disable", disable, op.token).status.value)
     }
 
     @Test
@@ -181,25 +181,25 @@ class ProofBackoffTest {
         val routes = listOf(
             Step("28 require-link", put, "/api/v1/account/require-link") { """{"enabled":true,"currentAuthKey":"$it"}""" },
             Step("27 device revoke", post, "/api/v1/account/devices/${other.deviceId}/revoke") { """{"currentAuthKey":"$it"}""" },
-            Step("34 self-setup", put, "/api/v1/recovery/self-setup") { """{"currentAuthKey":"$it","memberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"}}""" },
+            Step("34 self-setup", put, "/api/v1/recovery/self-setup") { ProofKit.withPubs("""{"currentAuthKey":"$it","memberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"}}""") },
             Step("14 totp setup", post, "/api/v1/account/totp/setup") { """{"currentAuthKey":"$it"}""" },
             Step("31 delete", post, "/api/v1/account/delete") { """{"confirmEmail":"${me.email}","currentAuthKey":"$it","leaves":[]}""" },
         )
         val answers = ArrayList<String>()
         for (r in routes) repeat(3) {
-            val resp = c.call(r.method, r.path, r.body(b32()), me.token)
+            val resp = c.proved(r.method, r.path, r.body(b32()), me.token)
             answers += "${r.name}:${resp.status.value}:${resp.errorCode()}"
         }
         assertEquals(5, answers.count { it.endsWith(":403:reauth_failed") }, answers.joinToString("\n"))
         assertEquals(10, answers.count { it.endsWith(":429:rate_limited") }, answers.joinToString("\n"))
         // A right proof on the account's other device is served at once: the counter is the device's, not the account's
         // (until 2026-11-17 it was the account's, and this was refused too). The first device stays refused.
-        assertEquals(200, c.call(put, "/api/v1/account/require-link", """{"enabled":false,"currentAuthKey":"${me.authKey}"}""", other.accessToken).status.value)
+        assertEquals(200, c.proved(put, "/api/v1/account/require-link", """{"enabled":false,"currentAuthKey":"${me.authKey}"}""", other.accessToken).status.value)
         s.limiter.clear()
-        assertEquals(429, c.call(put, "/api/v1/account/require-link", """{"enabled":false,"currentAuthKey":"${me.authKey}"}""", me.token).status.value)
+        assertEquals(429, c.proved(put, "/api/v1/account/require-link", """{"enabled":false,"currentAuthKey":"${me.authKey}"}""", me.token).status.value)
         // The sign-in is not: the proofs' failures are not the sign-in's.
         s.limiter.clear()
-        assertEquals(200, c.call(post, "/api/v1/auth/login", me.loginBody()).status.value)
+        assertEquals(200, c.signIn(me.loginBody()).status.value)
         // Nothing was changed by any of them: the other device is live and the account exists.
         assertEquals(200, c.call(get, "/api/v1/account/keys", token = other.accessToken).status.value)
     }
@@ -221,9 +221,9 @@ class ProofBackoffTest {
         }
         // No proof was evaluated against anyone: no row, and neither account's back-off moved.
         assertEquals(0L, s.db.read { it.count("SELECT COUNT(*) FROM audit WHERE type='reauth_fail'") })
-        assertEquals(200, c.call(post, "/api/v1/auth/login", op.loginBody()).status.value)
-        assertEquals(200, c.call(post, "/api/v1/auth/login", m.loginBody()).status.value)
-        val right = c.call(post, "/api/v1/admin/accounts/${m.userId}/disable", """{"reason":"abuse","currentAuthKey":"${op.authKey}"}""", op.token)
+        assertEquals(200, c.signIn(op.loginBody()).status.value)
+        assertEquals(200, c.signIn(m.loginBody()).status.value)
+        val right = c.proved(post, "/api/v1/admin/accounts/${m.userId}/disable", """{"reason":"abuse","currentAuthKey":"${op.authKey}"}""", op.token)
         assertEquals(200, right.status.value, right.bodyAsText())
     }
 
@@ -237,22 +237,22 @@ class ProofBackoffTest {
         val me = Flow.member(c, s, "me@example.com")
         val link = { key: String -> """{"enabled":false,"currentAuthKey":"$key"}""" }
         // One slip, then the right password: served, and the sign-in after it too.
-        assertEquals("reauth_failed", c.call(put, "/api/v1/account/require-link", link(b32()), me.token).errorCode())
-        assertEquals(200, c.call(put, "/api/v1/account/require-link", link(me.authKey), me.token).status.value)
-        assertEquals(200, c.call(post, "/api/v1/auth/login", me.loginBody()).status.value)
+        assertEquals("reauth_failed", c.proved(put, "/api/v1/account/require-link", link(b32()), me.token).errorCode())
+        assertEquals(200, c.proved(put, "/api/v1/account/require-link", link(me.authKey), me.token).status.value)
+        assertEquals(200, c.signIn(me.loginBody()).status.value)
         // Four slips, then the right password: served; the right proof clears the four, as a right sign-in clears the
         // sign-in's, so a later slip is an ordinary slip and not the fifth.
         s.limiter.clear()
-        repeat(4) { assertEquals("reauth_failed", c.call(put, "/api/v1/account/require-link", link(b32()), me.token).errorCode()) }
-        assertEquals(200, c.call(put, "/api/v1/account/require-link", link(me.authKey), me.token).status.value)
+        repeat(4) { assertEquals("reauth_failed", c.proved(put, "/api/v1/account/require-link", link(b32()), me.token).errorCode()) }
+        assertEquals(200, c.proved(put, "/api/v1/account/require-link", link(me.authKey), me.token).status.value)
         s.limiter.clear()
-        assertEquals("reauth_failed", c.call(put, "/api/v1/account/require-link", link(b32()), me.token).errorCode())
-        assertEquals(200, c.call(put, "/api/v1/account/require-link", link(me.authKey), me.token).status.value)
+        assertEquals("reauth_failed", c.proved(put, "/api/v1/account/require-link", link(b32()), me.token).errorCode())
+        assertEquals(200, c.proved(put, "/api/v1/account/require-link", link(me.authKey), me.token).status.value)
         // Four wrong sign-ins and then a slip on the session: neither counter reached its fifth.
         repeat(4) { assertEquals("invalid_credentials", wrongSignIn(c, s, me)) }
         s.limiter.clear()
-        assertEquals("reauth_failed", c.call(put, "/api/v1/account/require-link", link(b32()), me.token).errorCode())
+        assertEquals("reauth_failed", c.proved(put, "/api/v1/account/require-link", link(b32()), me.token).errorCode())
         s.limiter.clear()
-        assertEquals(200, c.call(post, "/api/v1/auth/login", me.loginBody()).status.value)
+        assertEquals(200, c.signIn(me.loginBody()).status.value)
     }
 }

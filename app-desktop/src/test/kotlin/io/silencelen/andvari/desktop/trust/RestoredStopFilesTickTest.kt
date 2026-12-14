@@ -11,6 +11,7 @@ import io.silencelen.andvari.core.app.engine.EngineDesktopAppApi
 import io.silencelen.andvari.core.client.JsonDeviceState
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.session.BearerTransport
 import io.silencelen.andvari.core.model.wire.SyncResponse
@@ -37,10 +38,16 @@ internal class RestoredStopFilesTickTest : RestoreTestKit() {
         val routes = ArrayList<WireRoute>()
         var jump = false
 
-        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
+        override suspend fun <T> call(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, null, authenticated, decode)
+
+        override suspend fun <T> callProved(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String, authenticated: Boolean, decode: (String) -> T): WireResult<T> =
+            callAsSent(route, pathParams, query, bodyJson, proof, authenticated, decode)
+
+        private suspend fun <T> callAsSent(route: WireRoute, pathParams: Map<String, String>, query: String?, bodyJson: String?, proof: String?, authenticated: Boolean, decode: (String) -> T): WireResult<T> {
             routes += route
-            if (route != WireRoute.SYNC || !jump) return inner.call(route, pathParams, query, bodyJson, authenticated, decode)
-            return inner.call(route, pathParams, query, bodyJson, authenticated) { body ->
+            if (route != WireRoute.SYNC || !jump) return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated, decode)
+            return inner.passOn(route, pathParams, query, bodyJson, proof, authenticated) { body ->
                 val r = WireJson.json.decodeFromString(SyncResponse.serializer(), body)
                 decode(WireJson.json.encodeToString(SyncResponse.serializer(), r.copy(lastJumpRev = r.rev)))
             }

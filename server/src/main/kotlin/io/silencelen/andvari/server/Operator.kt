@@ -16,7 +16,6 @@ import io.silencelen.andvari.core.model.wire.DeletedAtResponse
 import io.silencelen.andvari.core.model.wire.Device
 import io.silencelen.andvari.core.model.wire.DisableReason
 import io.silencelen.andvari.core.model.wire.Quota
-import io.silencelen.andvari.core.model.wire.ReauthRequest
 import io.silencelen.andvari.core.model.wire.RecoveryFulfilRequest
 import io.silencelen.andvari.core.model.wire.RecoveryRequestState
 import io.silencelen.andvari.core.model.wire.SignupMode
@@ -79,12 +78,12 @@ object PolicyBounds {
 }
 
 /**
- * The body of `POST /admin/accounts/{userId}/delete` (spec 03 §7.1): the † proof, and an optional `reason`
- * whose only value is [UNDER_MINIMUM_AGE]. Absent, the 30-day rule applies. A server-side type because
+ * The body of `POST /admin/accounts/{userId}/delete` (spec 03 §7.1): an optional `reason` whose only value is
+ * [UNDER_MINIMUM_AGE] (the † proof is in the header). Absent, the 30-day rule applies. A server-side type because
  * core's route table names `ReauthRequest` for this body; a client that sends no `reason` is unchanged.
  */
 @kotlinx.serialization.Serializable
-data class OperatorDeleteRequest(val currentAuthKey: String, val reason: String? = null) {
+data class OperatorDeleteRequest(val reason: String? = null) {
     companion object {
         const val UNDER_MINIMUM_AGE = "under_minimum_age"
     }
@@ -187,8 +186,7 @@ fun Route.operatorRoutes(s: Services) {
      * `revoked`, `account_disabled` with the reason category. A disabled account changes nothing.
      */
     api(WireRoute.ADMIN_ACCOUNT_DISABLE, s) {
-        val req = body<AccountDisableRequest>()
-        reauth(req.currentAuthKey)
+        val req = decodeOf<AccountDisableRequest>(proofBody().body)
         if (req.reason !in setOf(DisableReason.ABUSE, DisableReason.REQUEST, DisableReason.OTHER)) badRequest(WireErrors.badField("reason"))
         val op = p
         s.db.tx { c ->
@@ -200,8 +198,7 @@ fun Route.operatorRoutes(s: Services) {
 
     /** `POST /admin/accounts/{userId}/enable` (spec 03 §7.1), operator†: ignores the cap (design S3-Q7). */
     api(WireRoute.ADMIN_ACCOUNT_ENABLE, s) {
-        val req = body<ReauthRequest>()
-        reauth(req.currentAuthKey)
+        proofBody()
         val op = p
         s.db.tx { c ->
             val id = OperatorRules.target(s, c, param("userId"), op, ip, null, selfAllowed = true)
@@ -224,13 +221,12 @@ fun Route.operatorRoutes(s: Services) {
      * outlives the account.
      */
     api(WireRoute.ADMIN_ACCOUNT_DELETE, s) {
-        val req = body<OperatorDeleteRequest>()
+        val req = decodeOf<OperatorDeleteRequest>(proofBody().body)
         val underAge = when (req.reason) {
             null -> false
             OperatorDeleteRequest.UNDER_MINIMUM_AGE -> true
             else -> badRequest(WireErrors.badField("reason"))
         }
-        reauth(req.currentAuthKey)
         val op = p
         val nowMs = now
         var target = ""
@@ -270,8 +266,8 @@ fun Route.operatorRoutes(s: Services) {
      * `device_revoke_denied` with no deviceId.
      */
     api(WireRoute.ADMIN_DEVICE_REVOKE, s) {
-        val req = body<ReauthRequest>()
-        reauth(req.currentAuthKey)
+        // No body; one that still carries the old password proof is refused like a wrong proof.
+        proofBody()
         val op = p
         s.db.tx { c ->
             val target = param("deviceId").takeIf { WireGrammar.isUuid(it) }
@@ -299,16 +295,14 @@ fun Route.operatorRoutes(s: Services) {
      * an `int` or `null` (`null` returns it to the default); a missing key is `400 bad_request`.
      */
     api(WireRoute.ADMIN_QUOTA, s) {
-        val obj = jsonBody() as? JsonObject ?: badRequest(WireErrors.BAD_REQUEST)
+        val obj = jsonOf(proofBody().body) as? JsonObject ?: badRequest(WireErrors.BAD_REQUEST)
         val keys = listOf("accountBytes", "items", "ownedSharedVaults", "openLinks")
-        if (!obj.keys.containsAll(keys + "currentAuthKey")) badRequest(WireErrors.BAD_REQUEST)
-        val key = runCatching { obj["currentAuthKey"]!!.jsonPrimitive.content }.getOrNull() ?: badRequest(WireErrors.BAD_REQUEST)
+        if (!obj.keys.containsAll(keys)) badRequest(WireErrors.BAD_REQUEST)
         val values = keys.map { k ->
             val e = obj[k]
             if (e == null || e is JsonNull) null
             else WireGrammar.intOf(e) ?: badRequest(WireErrors.badField(k))
         }
-        reauth(key)
         val op = p
         val q = s.db.tx { c ->
             val id = OperatorRules.target(s, c, param("userId"), op, ip, null, selfAllowed = true)
@@ -339,8 +333,7 @@ fun Route.operatorRoutes(s: Services) {
      * effective values (`400 not_tighter`, nothing stored); `null` leaves a stored sign-up value unchanged.
      */
     api(WireRoute.ADMIN_POLICY_PUT, s) {
-        val req = body<AdminPolicyPut>()
-        reauth(req.currentAuthKey)
+        val req = decodeOf<AdminPolicyPut>(proofBody().body)
         PolicyBounds.check(s, req)
         val op = p
         val stored = s.db.tx { c ->
@@ -415,8 +408,7 @@ fun Route.operatorRoutes(s: Services) {
      * request rows.
      */
     api(WireRoute.ADMIN_ESCROW, s) {
-        val req = body<ReauthRequest>()
-        reauth(req.currentAuthKey)
+        proofBody()
         val op = p
         val resp = s.db.tx { c ->
             // No row for an account that does not exist: nothing was handed out, so the call is a
@@ -438,9 +430,8 @@ fun Route.operatorRoutes(s: Services) {
      */
     api(WireRoute.ADMIN_RECOVERY_FULFIL, s) {
         // The tree, so that a part that is absent, null or not a string gets that part's own refusal (spec 03 §18.6).
-        val tree = jsonBody() as? JsonObject ?: badRequest(WireErrors.BAD_REQUEST)
+        val tree = jsonOf(proofBody().body) as? JsonObject ?: badRequest(WireErrors.BAD_REQUEST)
         fun text(name: String): String? = (tree[name] as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
-        reauth(text("currentAuthKey") ?: badRequest(WireErrors.BAD_REQUEST))
         // The body's shape, before anything stored is read (spec 03 §18.6, the † rule of §0.2), in this order.
         val sealed = text("sealed") ?: badRequest(WireErrors.badField("sealed"))
         val sealedBytes = Grammar.b64Bytes(sealed, 1, Assisted.SEALED_MAX_BYTES)?.size ?: badRequest(WireErrors.badField("sealed"))

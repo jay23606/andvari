@@ -563,10 +563,10 @@ test("§2.3: a device record kept under an address the strict emailNorm refuses 
   const old = { deviceSecret: "A".repeat(42) + "A", deviceId: "11111111-1111-4111-8111-111111111111" };
   world.trusted().set(oldKey, old);
   const r = await w.popup({ type: "unlock", email: acct.email, password: acct.password });
-  assert.equal(r.ok, true, "the fake server takes the address; the real one refuses it");
-  const login = world.log.find((l) => l.path === "/api/v1/auth/login")!;
-  assert.equal(login.body.device.deviceId, undefined, "a new device: the old record's row is not named");
-  assert.notEqual(login.body.device.deviceSecret, old.deviceSecret, "and its secret is not sent");
+  // A sign-in proof is signed for the address's emailNorm; an address it refuses has none, so no login is signed or sent.
+  assert.equal(r.ok, false, "no proof is signed for an address the strict emailNorm refuses");
+  const logins = world.log.filter((l) => l.path === "/api/v1/auth/login");
+  assert.deepEqual(logins, [], "no login is sent: the old record's row is not named and its secret is not sent");
   assert.deepEqual(world.trusted().get(oldKey), old, "the old record is left as it was, never written under that key");
   const ns = nsKey(originKeyFor(server.origin), "");
   assert.deepEqual([...world.trusted().keys()].filter((k) => k.startsWith(ns + "device:")), [oldKey], "no record is made for the refused address");
