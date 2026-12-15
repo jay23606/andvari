@@ -22,9 +22,26 @@ object Caps {
     const val META_BLOB = 4096
     const val AUTH_KEY = 256
     const val LINK_ENVELOPE = 4311
-    /** A sealed escrow frame (frame purpose 0x02): the algorithm id 0x01 (1 byte), then `crypto_box_seal` (48 bytes) of one frame (103..1125 bytes). */
-    const val ESCROW_SEALED_MIN_BYTES = 1 + 48 + 103
-    const val ESCROW_SEALED_MAX_BYTES = 1 + 48 + 1125
+
+    /**
+     * The escrow's sealed form, as the server checks it: its first byte names the seal (spec 01 §6.7), and the one form
+     * it stores is the hybrid seal, id 0x02. The server checks only this shape (the id byte and the two sizes below); it
+     * holds no key of the seal and never opens the blob. These are the server's own values: a server test pins each one
+     * to the shared seal's, so the two cannot drift apart.
+     */
+    const val ESCROW_HYBRID_SEAL_ID: Byte = 0x02
+
+    /**
+     * A hybrid-sealed escrow frame (frame purpose 0x02), its id byte included: the seal adds 1,137 bytes to the frame
+     * (spec 01 §6.8: id 1, `eph` 32, `ct` 1,088, tag 16), so the seal of the shortest frame (103 bytes) is 1,240 and
+     * the seal of the longest (1,125 bytes) 2,262. The id byte is read before these sizes: a copy of the old form
+     * (id 0x01) is `escrow_wrong_form` whatever its size ([escrowShapeOk]).
+     */
+    const val ESCROW_SEALED_MIN_BYTES = 1_240
+    const val ESCROW_SEALED_MAX_BYTES = 2_262
+
+    /** The id byte of the old X25519-only seal (spec 01 §6.7). */
+    const val ESCROW_OLD_SEAL_ID: Byte = 0x01
 }
 
 /** The member-recovery block's wrap (spec 03 §12): present and well-formed; the caller answers `400 recovery_required` otherwise. */
@@ -42,43 +59,52 @@ fun requireSigningKit(mr: MemberRecoveryBlock?): Pair<MemberRecoveryBlock, Strin
     return mr to kit
 }
 
-/** The escrow blob's shape and fingerprint (spec 03 §3.1): `400 bad_escrow` on anything malformed. */
+/**
+ * The escrow blob's shape and fingerprint (spec 03 §3.1), the id byte FIRST: a copy whose id byte is the old seal's
+ * (0x01) is `400 escrow_wrong_form` whatever its size (thrown here, before the size and the fingerprint); then a
+ * hybrid copy (0x02) must be within [Caps.ESCROW_SEALED_MIN_BYTES]..[Caps.ESCROW_SEALED_MAX_BYTES]. False (the
+ * caller answers `400 bad_escrow`) on anything malformed, a copy of any other id byte included, at any size.
+ */
 fun escrowShapeOk(e: EscrowUpload?): Boolean {
     if (e == null) return false
-    val bytes = Grammar.b64Bytes(e.sealed, Caps.ESCROW_SEALED_MIN_BYTES, Caps.ESCROW_SEALED_MAX_BYTES) ?: return false
-    return bytes.isNotEmpty() && io.silencelen.andvari.core.model.wire.WireGrammar.isHex64(e.fingerprint)
+    // Decoded with no size cap of its own (the route's body cap bounds it), so the id byte is read before any size:
+    // a decoded copy is always shorter than its encoded string.
+    val bytes = Grammar.b64Bytes(e.sealed, 1, e.sealed.length) ?: return false
+    if (bytes[0] == Caps.ESCROW_OLD_SEAL_ID) badRequest(EscrowCopy.WRONG_FORM)
+    // Any other id byte is no copy at all: malformed (bad_escrow), not the old form, and never stored.
+    if (bytes[0] != Caps.ESCROW_HYBRID_SEAL_ID) return false
+    if (bytes.size < Caps.ESCROW_SEALED_MIN_BYTES || bytes.size > Caps.ESCROW_SEALED_MAX_BYTES) return false
+    return io.silencelen.andvari.core.model.wire.WireGrammar.isHex64(e.fingerprint)
 }
 
 /**
  * The one form of recovery copy the server stores (spec 04 §3, "every seal is version 3"). A version-3 copy names
  * the account's address inside its statement, and every other field of that statement has a fixed length, so the
  * copy has exactly one size for each address: the server cannot open a copy, but it can refuse every copy that is
- * not of that size, which is every copy of the old form (version 2 has no address: 444 bytes, never a version-3
- * size) and every copy sealed for another address length.
+ * not of that size, which is every copy of the old forms (version 2 has no address: 444 bytes; the copy before the
+ * hybrid seal is 456 + E; neither is ever the hybrid size) and every copy sealed for another address length.
  */
 object EscrowCopy {
     /**
      * The error of a copy whose size is not the version-3 size for the account's address (`400`): the client sealed
-     * the old form, or sealed for another address. Checked after `bad_escrow`, so a malformed copy keeps that answer.
+     * the old form, or sealed for another address. An old-seal id byte (0x01) gets it first, whatever its size
+     * ([escrowShapeOk]); every other size is checked after `bad_escrow`, so a malformed copy keeps that answer.
      */
     const val WRONG_FORM = "escrow_wrong_form"
 
     /**
-     * The bytes of a sealed version-3 copy besides the address: the algorithm id 1 (spec 01 §6.7), the seal 48, the
-     * frame's header 101 (magic 4, purpose 1, signer 32, signature 64) and the statement's 306 (its keys and fixed
-     * values with a 13-digit `issuedAt`, and `,"email":""` around the address).
+     * The bytes of a sealed copy besides the address: the hybrid seal under purpose `recovery-copy` (spec 01 §6.8, its
+     * id byte included) of the version-3 frame, 1,544 ([io.silencelen.andvari.core.crypto.HybridSizes], shared with core).
      */
-    const val SEALED_BYTES_WITHOUT_ADDRESS = 456
+    const val SEALED_BYTES_WITHOUT_ADDRESS = io.silencelen.andvari.core.crypto.HybridSizes.RECOVERY_COPY_BYTES_WITHOUT_ADDRESS
 
     /**
-     * The one size of a sealed version-3 copy for an account whose `emailNorm` is [emailNorm]: `456 + E`, with `E`
-     * the length of the unpadded base64url of its octets (`ceil(4n / 3)`): 463 bytes at the shortest address
-     * (5 octets), 479 for a 17-octet one, 795 at the longest (254 octets).
+     * The one size of a sealed copy for an account whose `emailNorm` is [emailNorm]: `1,544 + E`, with `E` the length
+     * of the unpadded base64url of its octets (`ceil(4n / 3)`): 1,551 bytes at the shortest address (5 octets), 1,883
+     * at the longest (254 octets).
      */
-    fun sealedBytes(emailNorm: String): Int {
-        val n = emailNorm.encodeToByteArray().size
-        return SEALED_BYTES_WITHOUT_ADDRESS + (4 * n + 2) / 3
-    }
+    fun sealedBytes(emailNorm: String): Int =
+        io.silencelen.andvari.core.crypto.HybridSizes.recoveryCopyBytes(emailNorm.encodeToByteArray().size)
 
     /**
      * `400 escrow_wrong_form` unless [e]'s copy (already through [escrowShapeOk]) is exactly [sealedBytes] for the
@@ -86,7 +112,7 @@ object EscrowCopy {
      * `PUT /account/recovery` and `PUT /escrow/self`.
      */
     fun requireCurrentForm(e: EscrowUpload, emailNorm: String) {
-        val bytes = Grammar.b64Bytes(e.sealed, Caps.ESCROW_SEALED_MIN_BYTES, Caps.ESCROW_SEALED_MAX_BYTES) ?: badRequest(WireErrors.BAD_ESCROW)
+        val bytes = Grammar.b64Bytes(e.sealed, 1, Caps.ESCROW_SEALED_MAX_BYTES) ?: badRequest(WireErrors.BAD_ESCROW)
         if (bytes.size != sealedBytes(emailNorm)) badRequest(WRONG_FORM)
     }
 }

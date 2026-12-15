@@ -44,7 +44,7 @@ const V = "11111111-1111-4111-8111-111111111111";
 
 describe("the web's approved lines for contact keys and the old forms, by key", () => {
   it("everyLineIsAWebStringUnderItsKey", () => {
-    expect(keys.length).toBe(11);
+    expect(keys.length).toBe(8);
     for (const k of keys) {
       expect(typeof strings[S.WORD_NAMES[k]], `${k}: copy.ts exports ${S.WORD_NAMES[k]}`).toBe("string");
       expect(line(k).trim().length, k).toBeGreaterThan(0);
@@ -69,7 +69,7 @@ describe("the web's approved lines for contact keys and the old forms, by key", 
   });
 
   it("theLinesAreDistinct_andNoneIsAnEarlierLineInTheirPlace", () => {
-    expect(new Set(keys.map(line)).size, "eleven different lines").toBe(keys.length);
+    expect(new Set(keys.map(line)).size, "eight different lines").toBe(keys.length);
     expect(line("pickLinkAgain")).not.toBe(strings.LOG_NOT_CURRENT_CONTACT);
     expect(line("shareFromLinkAgain")).not.toBe(strings.SHARE_CONNECT_FIRST);
     expect(line("shareFromLinkAgainUnnamed")).not.toBe(strings.SHARE_CONNECT_FIRST_UNNAMED);
@@ -97,4 +97,10 @@ describe("the web's approved lines for contact keys and the old forms, by key", 
     expect(S.resendLine(S.oldFormLetGoOutcome(V, "may_be_made"), "Family")).toBe(fill(line("heldOldFormMayBeMade"), "Family"));
   });
 
+  it("theContactLinesFollowTheStanding", () => {
+    expect(S.contactLines("current", "Bob"), "control: a current contact shows neither").toEqual({ detail: null, chip: null });
+    // The add-member picker's row: the picker's own line, and no chip.
+    expect(S.contactLines("link_again", "Bob")).toEqual({ detail: line("pickLinkAgain"), chip: null });
+    expect(S.contactLines("needs_newer", "Bob")).toEqual({ detail: line("pickNeedsNewer"), chip: null });
+  });
 });

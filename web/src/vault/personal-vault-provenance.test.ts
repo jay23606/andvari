@@ -2,14 +2,13 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { adUsage } from "../crypto/ad";
 import { fromB64, toB64, utf8, fromUtf8 } from "../crypto/bytes";
 import { open } from "../crypto/envelope";
-import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
+import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { usageKey } from "../crypto/usagekey";
 import type { AccountKeys, PersonalWrap, WireGrant } from "../api/types";
 import { Account } from "./account";
-import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
+import { escrowOf, signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
  * Audit H64, web twin of core's UsagePersonalVaultProvenanceTest — the usage-ledger key must not
@@ -43,7 +42,7 @@ interface Enrolled {
 const relabelledWrap = (vaultId: string): PersonalWrap => ({ vaultId, wrappedVk: toB64(randomBytes(72)) });
 
 async function enroll(email: string): Promise<Enrolled> {
-  const recovery = boxKeypairFromSeed(randomBytes(32));
+  const recovery = await testOperatorKey();
   const password = `pw ${email}`;
   const { request, account } = await signedEnroll({
     inviteToken: "t",
@@ -52,7 +51,7 @@ async function enroll(email: string): Promise<Enrolled> {
     password,
     kdfParams: KDF,
     recoveryPublicKey: recovery.publicKey,
-    recoveryFingerprint: await fingerprint(recovery.publicKey),
+    recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp,
   });
   return {
     account,

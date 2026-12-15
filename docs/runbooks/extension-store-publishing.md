@@ -181,7 +181,7 @@ The listing screenshots show the unlocked experience.
 
 ## C. Privacy policy — **LIVE** at `https://andvaripass.com/privacy/`
 
-From 1.0, the extension's Chrome and Edge listings link to the product site's privacy page. It covers the browser extension in Chrome and Edge and carries the Chrome Web Store's Limited Use statement. Its source is the site's own page, kept with the site outside this repository, so a change to the policy is made there. `docs/legal/privacy-extension.md` is the extension-only policy the 0.x listings linked to; no 1.0 listing links to it.
+From 1.0, the extension's Chrome and Edge listings link to the product site's privacy page. It covers the browser extension in Chrome and Edge and carries the Chrome Web Store's Limited Use statement. Its source is the site's own page, kept with the site outside this repository, so a change to the policy is made there. `docs/legal/privacy-extension.md` held the extension-only policy the 0.x listings linked to; it now points to the site's page.
 
 ## D. Store assets (outside this repository)
 

@@ -369,6 +369,12 @@ private fun ActionControl(
  * and shown as plain text. Each names its place in the design.
  */
 internal object OperatorDesignWords {
+    /** A request with no ML-KEM request key (made before the hybrid answer): its row. */
+    const val EARLIER_REQUEST_ROW = "Made with an earlier version of andvari: can't be answered"
+
+    /** Such a request's stop, in place of the fulfil control. */
+    const val EARLIER_REQUEST_STOP = "This request was made with an earlier version of andvari and can't be answered. If the person kept operator recovery after the move, they can make a new request; otherwise only their recovery kit can get them back in."
+
     /** §9.2, the disable route. */
     const val DISABLE = "Revokes sessions and emails the person."
 
@@ -694,6 +700,10 @@ private fun RequestRows(op: OperatorModel, s: AppSnapshot, c: OperatorConsole) {
     }
     val now = c.status?.serverTime
     for (r in c.recoveryRequests) {
+        if (!c.answerable(r)) {
+            EarlierRequestRow(r)
+            continue
+        }
         Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val holding = now != null && now < r.holdEndsAt
@@ -727,6 +737,20 @@ private fun RequestRows(op: OperatorModel, s: AppSnapshot, c: OperatorConsole) {
 }
 
 /**
+ * A request with no ML-KEM key, made before the hybrid answer (spec 03 section 18.6): it can't be answered, so its row
+ * says so, with its stop in place of the fulfil control, and offers no value to copy.
+ */
+@Composable
+private fun EarlierRequestRow(r: io.silencelen.andvari.core.model.wire.AdminRecoveryRequest) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        OneLine(r.email, MaterialTheme.typography.bodyLarge)
+        Quiet(UiText.ph(Placeholder.OP_REQUEST_ADDRESS_SAID))
+        Say(UiText.Plain(OperatorDesignWords.EARLIER_REQUEST_ROW), style = MaterialTheme.typography.labelMedium)
+        Quiet(UiText.Plain(OperatorDesignWords.EARLIER_REQUEST_STOP))
+    }
+}
+
+/**
  * A value the operator types or copies into `recovery-cli assist`: shown by [groupedValue] (groups of four; every digit
  * bold, underlined and in the accent colour, so a 1 is not taken for an l nor a 0 for an O, also without colour), and a
  * copy control beside it that copies the value exactly as the server holds it.
@@ -747,9 +771,15 @@ private fun CopyableValue(op: OperatorModel, requestId: String, what: String, va
     }
 }
 
-/** The values of a request the console offers to copy into `recovery-cli assist`: the request's id and its key, nothing of the account. */
-internal fun requestValues(r: io.silencelen.andvari.core.model.wire.AdminRecoveryRequest): List<Pair<String, String>> =
-    listOf("request" to r.requestId, "request key" to r.rPub)
+/**
+ * The values of a request the console offers to copy into `recovery-cli assist`: the request's id and its key, nothing of
+ * the account. The key is the one `--request-key` takes, `<rPub>.<rKem>`; a request with no ML-KEM key, or with one that
+ * fails its check (1,184 bytes that pass the FIPS 203 input check, as andvari-cli checks it), has none to offer.
+ */
+internal fun requestValues(r: io.silencelen.andvari.core.model.wire.AdminRecoveryRequest): List<Pair<String, String>> {
+    val kem = r.rKem?.takeIf { io.silencelen.andvari.core.app.OperatorConsole.requestAnswerable(r) } ?: return listOf("request" to r.requestId)
+    return listOf("request" to r.requestId, "request key" to "${r.rPub}.$kem")
+}
 
 /** [value] in groups of four (a uuid keeps its own dashes instead), each digit bold, underlined and in [digit]. */
 internal fun groupedValue(value: String, digit: Color): AnnotatedString = buildAnnotatedString {

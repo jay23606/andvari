@@ -1,5 +1,6 @@
 import { fromB64 } from "./bytes";
 import { boxKeypairFromSeed, type KeyPairBytes } from "./provider";
+import { HybridSeal } from "./hybridseal";
 import { Sealed } from "./sealed";
 import { parseFrame, parseStatement } from "./signedstatement";
 
@@ -26,4 +27,16 @@ export function copyOfAny(sealedB64: string, seedsB64: readonly string[]): { v: 
     }
   }
   throw new Error("no recovery key opens this copy");
+}
+
+/**
+ * Tests only: [copyOf] for a copy of today's form (id 0x02, the hybrid seal, purpose `recovery-copy`), opened with the
+ * recovery X25519 pair [recovery] and its ML-KEM pair [kem] (from the same seed, RecoveryKeys.kemFromSeed).
+ */
+export async function copyOfHybrid(sealedB64: string, recovery: KeyPairBytes, kem: KeyPairBytes): Promise<{ v: number; email: string | null }> {
+  const frame = await HybridSeal.open("recovery-copy", recovery.privateKey, recovery.publicKey, kem.privateKey, kem.publicKey, fromB64(sealedB64));
+  const f = parseFrame(frame);
+  const st = parseStatement(f.purposeCode, f.statement) as unknown as { email: string | null };
+  const text = new TextDecoder().decode(f.statement);
+  return { v: Number(/^\{"v":(\d+)/.exec(text)![1]), email: st.email };
 }

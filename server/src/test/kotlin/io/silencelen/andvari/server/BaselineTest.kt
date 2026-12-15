@@ -54,9 +54,9 @@ class BaselineTest {
         }
         assertFailsWith<ConfigError> { Config(dbPath = "x", blobDir = "y", canonicalOrigin = "https://Vault.example.com/", enumSecret = ByteArray(32), forceHsts = true) }
         assertFailsWith<ConfigError> { Config(dbPath = "x", blobDir = "y", canonicalOrigin = "http://127.0.0.1:8080", enumSecret = ByteArray(32), mailSinkDir = "/tmp/x") }
-        // A fingerprint that is not the key's own SHA-256.
+        // A fingerprint that is not the two-part key's own (spec 04 §1), the key itself whole.
         assertFailsWith<ConfigError> {
-            Config(dbPath = "x", blobDir = "y", canonicalOrigin = "http://127.0.0.1:8080", enumSecret = ByteArray(32), recoveryPublicKey = ByteArray(32), recoveryFingerprint = "0".repeat(64))
+            Config(dbPath = "x", blobDir = "y", canonicalOrigin = "http://127.0.0.1:8080", enumSecret = ByteArray(32), recoveryPublicKey = ByteArray(32), recoveryKem = TestKit.DEFAULT_RECOVERY_KEM, recoveryFingerprint = "0".repeat(64))
         }
         assertTrue(Config.envLint(mapOf("ANDVARI_PUBLIC_HOSTNAME" to "x", "ANDVARI_SIGNUP_MODE" to "landing")).size == 2)
     }

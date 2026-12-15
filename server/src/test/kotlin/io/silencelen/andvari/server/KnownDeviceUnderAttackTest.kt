@@ -141,7 +141,7 @@ class KnownDeviceUnderAttackTest {
         val m = k.member(c, s, "member@example.com")
         // The lock first: arming it moves the clock by many minutes, longer than a link lives.
         k.armAddressLock(c, s, clock, m.email)
-        val (linkId, linkProof) = k.approvedLink(c, clock, m.token)
+        val (linkId, linkProof) = k.approvedLink(c, clock, m.token, m.authKey)
         assertTrue(k.locked(s, clock, m.email), "the address lock is armed at the pickup")
         val until = AddressLockSeam.addressLockedUntil(s, m.email)
 

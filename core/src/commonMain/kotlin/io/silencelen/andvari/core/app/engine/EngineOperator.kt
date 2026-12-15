@@ -24,6 +24,12 @@ import io.silencelen.andvari.core.model.wire.Device
 import io.silencelen.andvari.core.model.wire.OperatorDeleteReason
 import io.silencelen.andvari.core.model.wire.WireErrors
 import io.silencelen.andvari.core.trust.TrustGrammar
+import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.crypto.Bytes
+import io.silencelen.andvari.core.model.wire.InstanceResponse
+import io.silencelen.andvari.core.model.wire.WireJson
+import io.silencelen.andvari.core.model.wire.WireRoute
+import io.silencelen.andvari.core.trust.RecoveryRotation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -134,6 +140,7 @@ internal class EngineOperator(private val app: EngineAppApi) : OperatorApi {
             pinnedRecoveryFp = pin?.recoveryFp,
             pinnedInstanceId = pin?.instanceId,
             policyRefusal = policyRefusal,
+            linkedRecoveryFps = linkedFps,
         )
     }
 
@@ -166,6 +173,7 @@ internal class EngineOperator(private val app: EngineAppApi) : OperatorApi {
         policyRefusal = null
         audit = emptyList()
         escrow = null
+        linkedFps = emptySet()
         publish()
     }
 
@@ -218,6 +226,9 @@ internal class EngineOperator(private val app: EngineAppApi) : OperatorApi {
             is Fetched.Refused -> if (readRequests.code == WireOperatorRoutes.OPERATOR_RECOVERY_UNAVAILABLE) requests = emptyList()
             Fetched.Unreachable -> Unit
         }
+        val linked = linkedToPin(requests)
+        if (!still(g)) return OperatorResult.STALE
+        linkedFps = linked
         // An account no longer listed takes its open devices list with it.
         if (devicesOf != null && listed.none { it.userId == devicesOf }) {
             devicesOf = null
@@ -235,6 +246,29 @@ internal class EngineOperator(private val app: EngineAppApi) : OperatorApi {
     private var badAccounts = 0
     private var badRequests = 0
     private var badDevices = 0
+
+    /** [OperatorConsole.linkedRecoveryFps]: from the last read of the requests; emptied by a lock or a close. */
+    private var linkedFps: Set<String> = emptySet()
+
+    /**
+     * The copies' keys of [rows] (other than the pinned one) that the served, signed rotation statements lead from to
+     * the recovery key this device's pin names: a key such a statement leads from is a two-key one, whose sheet opens the
+     * copy. Read only when a row names another key; any failure to read or decode leaves the set empty, so the console
+     * then asks for no second sheet. The statements are checked against this device's own pin, never the server's word.
+     */
+    private suspend fun linkedToPin(rows: List<AdminRecoveryRequest>): Set<String> {
+        val o = origin ?: return emptySet()
+        val pin = app.trust.pinFor(o) ?: return emptySet()
+        val current = pin.recoveryFp.takeIf { it != TrustGrammar.NONE } ?: return emptySet()
+        val asked = rows.mapNotNull { it.escrowFingerprint }.filter { it != current }.toSet()
+        if (asked.isEmpty()) return emptySet()
+        val served = app.working {
+            app.clientFor(o).call(WireRoute.INSTANCE, decode = { WireJson.json.decodeFromString(InstanceResponse.serializer(), it) })
+        }
+        val resp = (served as? WireResult.Ok)?.value ?: return emptySet()
+        val rotations = resp.rotations.orEmpty().map { Bytes.fromB64Canonical(it) ?: return emptySet() }
+        return asked.filter { RecoveryRotation.follows(app.crypto, rotations, pin.instanceId, it, current) }.toSet()
+    }
 
     /**
      * §6.7 Resume (R10): the engine's `SetupResume.finish` for the open operator session, under the account's guard (a
@@ -432,6 +466,9 @@ internal class EngineOperator(private val app: EngineAppApi) : OperatorApi {
         try {
             if (!open) return OperatorResult.STALE
             val row = requests.firstOrNull { it.requestId == requestId } ?: return OperatorResult.REQUEST_NOT_READY
+            // spec 03 §18.6: a request without its ML-KEM key (or with one that fails its check) can't be answered. Stop
+            // here, before the answer is read and before the password is used, as andvari-cli's fulfil does; nothing is sent.
+            if (!OperatorConsole.requestAnswerable(row)) return OperatorResult.REQUEST_NOT_READY
             // The one shared reader of an answer, against the listed request, before the password is touched (spec 04 §7
             // step 3): a refusal says what is wrong with the text, and nothing is sent.
             val emailNorm = io.silencelen.andvari.core.trust.TrustGrammar.emailNorm(row.email) ?: return OperatorResult.FAILED

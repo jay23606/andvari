@@ -117,9 +117,9 @@ class BaselineCatchUpTest {
             application { andvariModule(s) }
             val op = Flow.finishSetup(client, s)
             val me = Me("me@example.com")
-            Flow.register(client, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, sha256Hex(key)))
+            Flow.register(client, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, TestKit.recoveryFp(key)))
             val poll = TestKit.crypto.randomBytes(32)
-            val body = """{"email":"${me.email}","rPub":"${b32()}","pollHash":"${sha256Hex(poll)}","platform":"android"}"""
+            val body = """{"email":"${me.email}","rPub":"${b32()}","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(poll)}","platform":"android"}"""
             val reqId = WireJson.json.decodeFromString(RecoveryRequestCreated.serializer(), client.call(HttpMethod.Post, "/api/v1/recovery/requests", body).bodyAsText()).requestId
             world = World(op, me, Bytes.toB64(poll), reqId, key)
             s.db.close()
@@ -188,7 +188,7 @@ class BaselineCatchUpTest {
             "table session_chains is missing",
             "table item_version_files is missing", "table item_version_sizes is missing", "table vault_log_cuts is missing",
             "table attachment_released is missing", "table item_purges is missing", "table instance_card_accepts is missing",
-            "recovery_requests.commitHash is missing", "recovery_requests.cancelledAt is missing", "table recovery_mailbox_values is missing", "table device_link_kems is missing",
+            "recovery_requests.commitHash is missing", "recovery_requests.cancelledAt is missing", "table recovery_mailbox_values is missing", "table device_link_kems is missing", "table recovery_request_kems is missing",
             "index idx_session_chains_chain is missing",
             "index idx_items_vault_live_size is missing", "index idx_item_version_sizes_vault is missing", "index idx_item_purges_vault_rev is missing", "index idx_recovery_mailbox_values_email is missing",
         ),
@@ -196,7 +196,7 @@ class BaselineCatchUpTest {
             "created table session_chains",
             "created table item_version_files", "created table item_version_sizes", "created table vault_log_cuts",
             "created table attachment_released", "created table item_purges", "created table instance_card_accepts",
-            "added recovery_requests.commitHash", "added recovery_requests.cancelledAt", "created table recovery_mailbox_values", "created table device_link_kems",
+            "added recovery_requests.commitHash", "added recovery_requests.cancelledAt", "created table recovery_mailbox_values", "created table device_link_kems", "created table recovery_request_kems",
             "created index idx_items_vault_live_size",
         ),
     )
@@ -213,7 +213,7 @@ class BaselineCatchUpTest {
             "table session_chains is missing",
             "table item_version_files is missing", "table item_version_sizes is missing", "table vault_log_cuts is missing",
             "table attachment_released is missing", "table item_purges is missing", "table instance_card_accepts is missing",
-            "recovery_requests.cancelledAt is missing", "recovery_requests.commitAttempts is not in the baseline", "table recovery_mailbox_values is missing", "table device_link_kems is missing",
+            "recovery_requests.cancelledAt is missing", "recovery_requests.commitAttempts is not in the baseline", "table recovery_mailbox_values is missing", "table device_link_kems is missing", "table recovery_request_kems is missing",
             "index idx_session_chains_chain is missing",
             "index idx_items_vault_live_size is missing", "index idx_item_version_sizes_vault is missing", "index idx_item_purges_vault_rev is missing", "index idx_recovery_mailbox_values_email is missing",
         ),
@@ -221,7 +221,7 @@ class BaselineCatchUpTest {
             "created table session_chains",
             "created table item_version_files", "created table item_version_sizes", "created table vault_log_cuts",
             "created table attachment_released", "created table item_purges", "created table instance_card_accepts",
-            "rebuilt recovery_requests: dropping the retired commitAttempts; adding cancelledAt", "created table recovery_mailbox_values", "created table device_link_kems",
+            "rebuilt recovery_requests: dropping the retired commitAttempts; adding cancelledAt", "created table recovery_mailbox_values", "created table device_link_kems", "created table recovery_request_kems",
             "created index idx_items_vault_live_size",
         ),
     )
@@ -258,7 +258,7 @@ class BaselineCatchUpTest {
                     "created table session_chains",
                     "created table item_version_files", "created table item_version_sizes", "created table vault_log_cuts",
                     "created table attachment_released", "created table item_purges", "created table instance_card_accepts",
-                    "added recovery_requests.commitHash", "added recovery_requests.cancelledAt", "created table recovery_mailbox_values", "created table device_link_kems",
+                    "added recovery_requests.commitHash", "added recovery_requests.cancelledAt", "created table recovery_mailbox_values", "created table device_link_kems", "created table recovery_request_kems",
                     "created index idx_items_vault_live_size",
                     "returned 1 answered recovery request of the old form to waiting for the operator, the stored answer dropped",
                 ),
@@ -280,9 +280,12 @@ class BaselineCatchUpTest {
                 HttpMethod.Post, "/api/v1/admin/recovery-requests/${w.requestId}/fulfil",
                 """{"sealed":"$sealed","requestKey":"$rPub","commitHash":"$hash","currentAuthKey":"${w.op.authKey}"}""", opToken,
             )
-            assertEquals(200, up.status.value, up.bodyAsText())
-            // A stranger's attempt, while that request is answered: a stranger with no session opens one for the member ...
-            val stranger = """{"email":"${w.me.email}","rPub":"${b32()}","pollHash":"${sha256Hex(TestKit.crypto.randomBytes(32))}","platform":"android"}"""
+            // That request was made before recovery_request_kems, so it has no request key row: the operator's answer
+            // is refused and the request stays with the operator; the person starts a new one.
+            assertEquals(409, up.status.value, up.bodyAsText())
+            assertEquals("request_state", up.errorCode())
+            // A stranger's attempt, while that request waits: a stranger with no session opens one for the member ...
+            val stranger = """{"email":"${w.me.email}","rPub":"${b32()}","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(TestKit.crypto.randomBytes(32))}","platform":"android"}"""
             assertEquals(202, client.call(HttpMethod.Post, "/api/v1/recovery/requests", stranger).status.value)
             // ... and the member's sync and list of requests answer.
             val meToken = session(s, w.me.userId, w.me.deviceId)
@@ -290,13 +293,13 @@ class BaselineCatchUpTest {
             assertEquals(200, sync.status.value, sync.bodyAsText())
             val list = client.call(HttpMethod.Get, "/api/v1/account/recovery-requests", token = meToken)
             assertEquals(200, list.status.value, list.bodyAsText())
-            assertTrue(""""requestId":"${w.requestId}"""" in list.bodyAsText() && """"state":"ready"""" in list.bodyAsText(), list.bodyAsText())
+            assertTrue(""""requestId":"${w.requestId}"""" in list.bodyAsText() && """"state":"awaiting_operator"""" in list.bodyAsText(), list.bodyAsText())
             val tail = ProofKit.withPubs("""$kdf,"newMemberRecovery":{"recoveryWrappedUvk":"AAAA","recoveryAuthKey":"${b32()}"},"device":{"platform":"ios","name":"x","deviceSecret":"${b32()}"}""")
             val ac = client.call(
                 HttpMethod.Post, "/api/v1/recovery/requests/${w.requestId}/commit",
                 ProofKit.withPubs("""{"pollSecret":"${w.poll}","commit":"${Bytes.toB64(commit)}","newAuthKey":"${b32()}",$tail}"""),
             )
-            assertEquals(200, ac.status.value, ac.bodyAsText())
+            assertEquals(409, ac.status.value, ac.bodyAsText()); assertEquals("request_state", ac.errorCode())
             s.db.close()
         }
         // A second start finds nothing to return.
@@ -325,7 +328,7 @@ class BaselineCatchUpTest {
             "recovery_requests.userId is 'userId TEXT NOT NULL REFERENCES users(userId)', the baseline has 'userId TEXT REFERENCES users(userId)'",
             "recovery_requests.commitHash is missing",
             "recovery_requests.cancelledAt is missing",
-            "table recovery_mailbox_values is missing", "table device_link_kems is missing",
+            "table recovery_mailbox_values is missing", "table device_link_kems is missing", "table recovery_request_kems is missing",
             "index idx_session_chains_chain is missing",
             "index idx_items_vault_live_size is missing", "index idx_item_version_sizes_vault is missing",
             "index idx_item_purges_vault_rev is missing",
@@ -335,7 +338,7 @@ class BaselineCatchUpTest {
             "created table session_chains",
             "created table item_version_files", "created table item_version_sizes", "created table vault_log_cuts",
             "created table attachment_released", "created table item_purges", "created table instance_card_accepts",
-            "rebuilt recovery_requests: its changed userId; adding commitHash, cancelledAt", "created table recovery_mailbox_values", "created table device_link_kems",
+            "rebuilt recovery_requests: its changed userId; adding commitHash, cancelledAt", "created table recovery_mailbox_values", "created table device_link_kems", "created table recovery_request_kems",
             "created index idx_items_vault_live_size",
         ),
     )
@@ -395,6 +398,38 @@ class BaselineCatchUpTest {
     }
 
     /**
+     * A database of the build before the request keys' table (WAL, every other table of the baseline) gains
+     * `recovery_request_kems` at its first start, with its two columns, and nothing else; its older request has no key row
+     * and so no rKem; a second start adds nothing.
+     */
+    @Test
+    fun aDatabaseOfTheBuildBeforeTheRequestKeys_gainsTheKeyTable_andItsOlderRequestHasNoRKem() {
+        val path = File(TestKit.tempDir(), "andvari.db").path
+        raw(path).use { c ->
+            c.createStatement().use { st ->
+                st.execute("PRAGMA journal_mode=WAL")
+                for (ddl in Db.SCHEMA.filterNot { "recovery_request_kems" in it }) st.executeUpdate(ddl)
+                st.executeUpdate(
+                    "INSERT INTO recovery_requests(requestId,userId,emailHash,rPub,pollHash,platform,attempts,state,createdAt) VALUES('old',NULL,'h','${b32()}','${"a".repeat(64)}','android',0,'unverified',1)",
+                )
+            }
+            assertEquals(listOf("table recovery_request_kems is missing"), BaselineCatchUp.differences(c))
+        }
+        Db(path, durable = false).use { db ->
+            assertEquals(listOf("created table recovery_request_kems"), db.addedAtStart)
+            assertEquals(null, db.read { c -> Assisted.row(c, "old")!!.rKem })
+        }
+        raw(path).use { c ->
+            assertEquals(
+                listOf("requestId", "rKem"),
+                c.queryAll("SELECT name FROM pragma_table_info('recovery_request_kems')") { it.getString(1) },
+            )
+            assertEquals(emptyList(), BaselineCatchUp.differences(c))
+        }
+        Db(path, durable = false).use { db -> assertEquals(emptyList(), db.addedAtStart) }
+    }
+
+    /**
      * A database lacking a column the step cannot add (NOT NULL without a default; here `users.registeredVia`, as
      * before 15 November 2026) is refused at start with the older-build sentence, and nothing is changed in it: the
      * commit columns it also lacks were not added either (the step runs in the start-up's one transaction).
@@ -425,7 +460,7 @@ class BaselineCatchUpTest {
         val (st, cancelled) = s.db.read { c -> c.queryOne("SELECT state, cancelledAt FROM recovery_requests WHERE requestId=?", w.requestId) { it.getString(1) to it.longOrNull("cancelledAt") }!! }
         assertTrue(st == "unverified" && cancelled != null, "$st $cancelled")
         // A request for an unknown address stores a decoy row, its userId NULL (since 15 November 2026).
-        val decoy = """{"email":"nobody@example.com","rPub":"${b32()}","pollHash":"${sha256Hex(TestKit.crypto.randomBytes(32))}","platform":"android"}"""
+        val decoy = """{"email":"nobody@example.com","rPub":"${b32()}","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(TestKit.crypto.randomBytes(32))}","platform":"android"}"""
         val r2 = client.call(HttpMethod.Post, "/api/v1/recovery/requests", decoy)
         assertEquals(202, r2.status.value, r2.bodyAsText())
         val decoyId = WireJson.json.decodeFromString(RecoveryRequestCreated.serializer(), r2.bodyAsText()).requestId
@@ -433,7 +468,7 @@ class BaselineCatchUpTest {
         // Assisted recovery on this private instance: open, verify, the hold, the operator's upload, the commit.
         val poll = TestKit.crypto.randomBytes(32)
         val rPub = b32()
-        val open = """{"email":"${me.email}","rPub":"$rPub","pollHash":"${sha256Hex(poll)}","platform":"android"}"""
+        val open = """{"email":"${me.email}","rPub":"$rPub","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(poll)}","platform":"android"}"""
         val reqId = WireJson.json.decodeFromString(RecoveryRequestCreated.serializer(), client.call(HttpMethod.Post, "/api/v1/recovery/requests", open).bodyAsText()).requestId
         val code = Flow.codeIn(Flow.sink(s).last { it.first == "recovery_request_code" }.third)
         assertEquals(200, client.call(HttpMethod.Post, "/api/v1/recovery/requests/$reqId/verify", """{"code":"$code"}""").status.value)

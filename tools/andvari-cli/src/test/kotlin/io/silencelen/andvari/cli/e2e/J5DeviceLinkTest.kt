@@ -48,7 +48,7 @@ class J5DeviceLinkTest {
             val code = assertIs<NewStep.ShowCode>(nh.deviceLinks.advance(claimed), "the new device shows its code")
             val type = assertIs<ExistingStep.TypeDigits>(ah.deviceLinks.advance(fixed))
             val approvable = assertIs<ExistingStep.Approvable>(ah.deviceLinks.typeDigits(type, code.code), "the typed code matches")
-            assertIs<ExistingStep.Approved>(ah.deviceLinks.approve(approvable))
+            assertIs<ExistingStep.Approved>(ah.reauth(ah.session(s.origin)!!).proven(Steps.PASSWORD.toCharArray()) { k -> ah.deviceLinks.approve(approvable, assertIs<io.silencelen.andvari.core.client.account.ReauthKey.Key>(k)) })
             val need = assertIs<NewStep.PasswordNeeded>(nh.deviceLinks.advance(code), "the new device asks for the password")
             assertEquals("alice@example.org", need.email)
             val linked = assertIs<NewStep.Linked>(nh.deviceLinks.pickup(need, Steps.PASSWORD.toCharArray()), "pickup")

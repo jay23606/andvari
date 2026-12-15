@@ -18,10 +18,10 @@ class VerifyKeysTest {
     private val crypto = createCryptoProvider()
     private val current = crypto.randomBytes(32)
     private val outgoing = crypto.randomBytes(32)
-    private val currentPub = crypto.boxKeypairFromSeed(current).publicKey
-    private val outgoingPub = crypto.boxKeypairFromSeed(outgoing).publicKey
-    private val currentFp = Escrow.fingerprint(crypto, currentPub)
-    private val outgoingFp = Escrow.fingerprint(crypto, outgoingPub)
+    private val currentSheet = Sheet.of(crypto, current)
+    private val outgoingSheet = Sheet.of(crypto, outgoing)
+    private val currentFp = currentSheet.fp
+    private val outgoingFp = outgoingSheet.fp
     private val instanceId = "12345678-1234-4234-8234-123456789abc"
 
     private val served = ServedInstance(crypto, instanceId).card(outgoing, 1_790_000_000_000L).rotate(outgoing, current, 1_793_000_000_000L).card(current, 1_793_000_060_000L)
@@ -29,9 +29,9 @@ class VerifyKeysTest {
 
     private fun row(m: Member, fp: String?) = EscrowDumpRow(m.userId, m.sealed, fp, 1L, m.download.encryptedIdentitySeed, m.download.identityPub)
 
-    private val onCurrent = Member(crypto, currentPub, "ann@family.example")
-    private val onOutgoing = Member(crypto, outgoingPub, "bo@family.example")
-    private val elsewhere = Member(crypto, crypto.boxKeypairFromSeed(crypto.randomBytes(32)).publicKey, "cy@family.example")
+    private val onCurrent = Member(crypto, currentSheet, "ann@family.example")
+    private val onOutgoing = Member(crypto, outgoingSheet, "bo@family.example")
+    private val elsewhere = Member(crypto, randomSheet(crypto), "cy@family.example")
     private val rows = listOf(row(onCurrent, currentFp), row(onOutgoing, outgoingFp), row(elsewhere, "ab".repeat(32)))
 
     @Test

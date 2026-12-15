@@ -1,12 +1,11 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import type { AccountKeys } from "../api/types";
 import { fromB64, toB64 } from "../crypto/bytes";
-import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
 import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { CryptoError, initSodium } from "../crypto/sodium";
 import { Account, IdentityMismatchError, VAULT_KEYS_DAMAGED, VaultKeyDamagedError } from "./account";
-import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
+import { escrowOf, signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
  * F31 (spec 01 §5 MUST, core Account.unlock parity): after deriving the identity
@@ -22,7 +21,7 @@ const PASSWORD = "correct horse battery";
 
 /** Enroll for real and reshape the register request into the server's AccountKeys. */
 async function enrolledKeys(): Promise<{ userId: string; keys: AccountKeys }> {
-  const recovery = boxKeypairFromSeed(randomBytes(32));
+  const recovery = await testOperatorKey();
   const { request } = await signedEnroll({
     inviteToken: "test-invite",
     email: "u@example.com",
@@ -30,7 +29,7 @@ async function enrolledKeys(): Promise<{ userId: string; keys: AccountKeys }> {
     password: PASSWORD,
     kdfParams: KDF,
     recoveryPublicKey: recovery.publicKey,
-    recoveryFingerprint: await fingerprint(recovery.publicKey),
+    recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp,
   });
   return {
     userId: request.userId,

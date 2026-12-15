@@ -29,7 +29,15 @@ object RecoveryRequestState {
  * someone else; absent when none was given (the encoder leaves a null out). The answer is the same with or without it.
  */
 @Serializable
-data class RecoveryRequestCreate(val email: String, val rPub: String, val pollHash: String, val platform: String, val mailboxValue: String? = null)
+data class RecoveryRequestCreate(
+    val email: String,
+    val rPub: String,
+    val pollHash: String,
+    val platform: String,
+    val mailboxValue: String? = null,
+    /** The device's fresh ML-KEM-768 key, canonical base64url of 1,184 bytes (spec 03 section 18.1). */
+    val rKem: String? = null,
+)
 
 /** `202 {requestId}` (`b64_16`), uniform for every address. */
 @Serializable
@@ -356,6 +364,11 @@ data class AdminRecoveryRequest(
      * console says, never as a key or a check of the copy. A present value that is not `hex64` fails the row's check.
      */
     val escrowFingerprint: String? = null,
+    /**
+     * The request's ML-KEM-768 key, canonical base64url of 1,184 bytes, or null for a request made before the hybrid
+     * answer (spec 03 section 18.6): such a request cannot be answered. Consoles show the request key as `<rPub>.<rKem>`.
+     */
+    val rKem: String? = null,
 )
 
 /**

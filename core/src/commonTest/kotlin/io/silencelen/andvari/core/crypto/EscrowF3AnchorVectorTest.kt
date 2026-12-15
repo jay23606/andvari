@@ -39,6 +39,12 @@ class EscrowF3AnchorVectorTest {
     private val crypto = createCryptoProvider()
     private val mismatch = EscrowVerdict.IDENTITY_FP_MISMATCH.code
 
+    /** The verdicts a check before the seal decides (the inputs of step 0, the anchor of step 1), as the vector tests grade them. */
+    private val beforeTheSeal = setOf(
+        EscrowVerdict.BAD_USER_ID.code, EscrowVerdict.BAD_ANCHOR.code, EscrowVerdict.IDENTITY_CHECK_REQUIRED.code,
+        EscrowVerdict.IDENTITY_FP_MISMATCH.code, EscrowVerdict.UNANCHORED_NOT_ACKNOWLEDGED.code, EscrowVerdict.BAD_EMAIL.code,
+    )
+
     private fun JsonObject.s(key: String): String = getValue(key).jsonPrimitive.content
     private fun JsonObject.sOrNull(key: String): String? = get(key)?.takeIf { it !is JsonNull }?.jsonPrimitive?.content
     private fun JsonObject.o(key: String): JsonObject = getValue(key).jsonObject
@@ -183,21 +189,31 @@ class EscrowF3AnchorVectorTest {
             val v = Json.parseToJsonElement(readVector(file)).jsonObject
             val seed = (v.oOrNull("org")?.s("seedB64") ?: v.o("sheet").s("seedB64"))
             val org = crypto.boxKeypairFromSeed(Bytes.fromB64(seed))
+            val orgKem = RecoveryKeys.kemFromSeed(crypto, Bytes.fromB64(seed))
             val graded = layout.rows.filter { it.anchor != null && it.openerVerdict != null }
             assertTrue(graded.isNotEmpty(), "$file: anchored rows with an opener expectation")
             val differences = graded.mapNotNull { r ->
-                // The rows' copies are bare seals, written before the algorithm id (spec 01 §6.7): graded with 0x01 in front.
-                val sealed = Bytes.fromB64Canonical(r.sealedB64)?.takeIf { it.isNotEmpty() }?.let { withId01(it) } ?: return@mapNotNull null
+                // A row's copy is either a whole hybrid copy (0x02, graded as the file says) or a bare seal of the old
+                // form, written before the algorithm id (spec 01 §6.7): graded with 0x01 in front, so it keeps its own
+                // verdict where a check before the seal decides it, and is old_seal everywhere else.
+                val sealed = RecoveryGapsSeam.f3RowCopy(r.sealedB64) ?: return@mapNotNull null
+                val want = when {
+                    sealed[0].toInt() == io.silencelen.andvari.core.crypto.HybridSeal.ID -> r.openerVerdict
+                    r.openerVerdict in beforeTheSeal -> r.openerVerdict
+                    r.openerVerdict == EscrowVerdict.IDENTITY_CHECK_FAILED.code &&
+                        r.identityFile?.sOrNull("identityPubB64")?.let { runCatching { Bytes.fromB64(it) }.getOrNull() }?.size != 32 -> r.openerVerdict
+                    else -> EscrowVerdict.OLD_SEAL.code
+                }
                 val parts = r.identityFile?.let {
                     IdentityFileParts(it.s("encryptedIdentitySeedB64"), it.s("identityPubB64"), it.sOrNull(Seam.VECTOR_GENESIS_KEY))
                 }
                 val got = try {
-                    Seam.open(crypto, org, sealed, r.userId, r.anchor, parts).wipe()
+                    Seam.open(crypto, org, orgKem, sealed, r.userId, r.anchor, parts).wipe()
                     "ok"
                 } catch (e: EscrowOpenException) {
                     e.verdict.code
                 }
-                if (got != r.openerVerdict) "${r.name}: the file says ${r.openerVerdict}, the opener answers $got" else null
+                if (got != want) "${r.name}: expected $want (the file says ${r.openerVerdict}), the opener answers $got" else null
             }
             assertEquals(emptyList(), differences, "$file: anchored rows")
         }

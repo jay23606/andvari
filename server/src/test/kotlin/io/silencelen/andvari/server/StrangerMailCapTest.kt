@@ -27,7 +27,7 @@ class StrangerMailCapTest {
 
     private fun start(email: String) = """{"email":"$email","ageConfirmed":true}"""
     private fun request(email: String, value: String? = null) =
-        """{"email":"$email","rPub":"${b32()}","pollHash":"${sha256Hex(TestKit.crypto.randomBytes(32))}","platform":"android"${value?.let { ",\"mailboxValue\":\"$it\"" } ?: ""}}"""
+        """{"email":"$email","rPub":"${b32()}","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(TestKit.crypto.randomBytes(32))}","platform":"android"${value?.let { ",\"mailboxValue\":\"$it\"" } ?: ""}}"""
 
     @Test
     fun theDefaultCap_isFarBelowTheFlood() {
@@ -101,7 +101,7 @@ class StrangerMailCapTest {
         application { andvariModule(s) }
         val c = client
         Flow.finishSetup(c, s)
-        val ops = (0 until 3).map { i -> Me("op$i@example.com").also { Flow.register(c, s, it, Flow.enrolAuth(s), "operator", Flow.escrow(it, sha256Hex(key))) } }
+        val ops = (0 until 3).map { i -> Me("op$i@example.com").also { Flow.register(c, s, it, Flow.enrolAuth(s), "operator", Flow.escrow(it, s.config.recoveryFingerprint)) } }
         val codesBefore = WideKit.sentOf(s, "recovery_request_code")
         var n = 0
         // Five plain requests each for three operator-posture accounts: fifteen code mails asked for.

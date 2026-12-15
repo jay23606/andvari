@@ -751,6 +751,8 @@ internal class ContentController(
     private fun closedSave(name: String, itemId: String?): ActionResult? {
         if (!closed) return null
         if (name.isNotBlank()) unsaved.save(name, itemId ?: draft?.takeIf { it.itemId == null }?.newItemId)
+        // That Save is told alone: the entry the lock noted for the same editor goes ([editorAtLock]).
+        if (name.isNotBlank()) editorNoted?.takeIf { it.first == itemId }?.let { unsaved.forget(it.second) }
         return ActionResult.NotDone(null)
     }
 
@@ -1384,6 +1386,9 @@ internal class ContentController(
         var uploadedTo: String? = null
         var saving = false
 
+        /** The editor holds work not saved yet ([editorUnsaved]): a lock that closes it notes it ([editorAtLock]). */
+        var unsaved = false
+
         fun rebind(crypto: CryptoProvider) {
             for (i in added.indices) {
                 val old = added[i]
@@ -1431,6 +1436,36 @@ internal class ContentController(
         draft = null
         publish()
     }
+
+    /** The open editor's mark ([Draft.unsaved]); a new editor starts without one, and a kept Save lets its editor go. */
+    override fun editorUnsaved(unsaved: Boolean) {
+        if (closed) return
+        draft?.unsaved = unsaved
+    }
+
+    /**
+     * A lock closes this content now (only the lock's road calls this, before [close]): an open editor that holds work
+     * not saved yet ([editorUnsaved]) is noted for the next unlock to say, once. An existing item's editor as
+     * [LockCutKind.EDIT] with the item's name as this content holds it (never a name from the app), a new item's as
+     * [LockCutKind.ADDING] with none. An editor whose save runs now is left to that save: kept, it needs no word, and
+     * one the lock overtakes is noted by the save itself ([notingUnkept]). Only the kind, a count and that name are
+     * noted; never a value, a password or a file. Never throws.
+     */
+    internal fun editorAtLock() {
+        val d = draft ?: return
+        if (closed || !d.unsaved || d.saving) return
+        d.unsaved = false
+        val itemId = d.itemId
+        val cut = if (itemId == null) {
+            unsaved.editor(LockCutKind.ADDING, "")
+        } else {
+            unsaved.editor(LockCutKind.EDIT, runCatching { source.item(itemId)?.doc?.name }.getOrNull().orEmpty())
+        }
+        editorNoted = itemId to cut
+    }
+
+    /** The editor [editorAtLock] noted, by its item (null: a new item): a Save of it pressed as the lock came is told alone. */
+    private var editorNoted: Pair<String?, LockCut>? = null
 
     /**
      * The person closed an editor: a save of it that did not finish is given up (the editor is where it is tried

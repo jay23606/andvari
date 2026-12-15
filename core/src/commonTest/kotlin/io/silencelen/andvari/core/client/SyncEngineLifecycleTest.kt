@@ -70,9 +70,8 @@ class SyncEngineLifecycleTest {
     private val doc = ItemDoc(type = "login", name = "Shared login", login = LoginData(username = "fam", password = "hunter2"))
 
     private fun enroll(email: String): Account {
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val fp = Escrow.fingerprint(crypto, recovery.publicKey)
-        return Account.enroll("test-invite", email, email, "pw $email", kdf, recovery.publicKey, fp, "test-device", crypto).account
+        // A waived invite: the older line seals no recovery copy (spec 04 section 4).
+        return Account.enroll("test-invite", email, email, "pw $email", kdf, null, null, "test-device", crypto).account
     }
 
     /** Fake server: sync queue + push knobs, same drive pattern as the web FakeApi. */
@@ -541,33 +540,15 @@ class SyncEngineLifecycleTest {
     }
 
     @Test
-    fun resealEscrowFor_bindsPubkeyToVerifiedFingerprint_andRoundTrips() {
-        // F57: after a recovery-key re-ceremony the client re-seals its UVK to the NEW key.
-        // Enroll against recovery key #1.
+    fun resealEscrowFor_isRefusedOnTheOldLine() {
+        // The older one-key re-seal is gone (spec 04 section 4): a recovery copy is only the hybrid seal to both keys,
+        // made where the recovery setting is kept. Refused for a matching key and for a swapped one.
+        val (_, account) = Account.enroll("inv", "u@e.com", "u", "pw", kdf, null, null, "dev", crypto)
         val rec1 = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val fp1 = Escrow.fingerprint(crypto, rec1.publicKey)
-        val (reg, account) = Account.enroll("inv", "u@e.com", "u", "pw", kdf, rec1.publicKey, fp1, "dev", crypto)
-        // Oracle: the UVK recovered from the ORIGINAL escrow (sealed to key #1).
-        // The account's own ID as the anchor, and its identity file with its genesis, as the server serves them.
-        val seed = io.silencelen.andvari.core.crypto.EscrowAnchorRig.seedOf(crypto, account.uvkCopyForPlatformWrap(), reg.userId, reg.encryptedIdentitySeed)
-        val anchor = io.silencelen.andvari.core.crypto.EscrowAnchorRig.accountF3(crypto, seed)
-        val idCheck = io.silencelen.andvari.core.crypto.EscrowAnchorRig.check(crypto, seed, reg.userId, reg.encryptedIdentitySeed)
-        seed.fill(0)
-        val uvkFrom1 = Escrow.open(crypto, rec1, Bytes.fromB64(reg.escrow!!.sealed), reg.userId, anchor, idCheck).uvk
-
-        // Re-ceremony rotates to recovery key #2. The user confirmed fp2 against the new sheet.
         val rec2 = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val fp2 = Escrow.fingerprint(crypto, rec2.publicKey)
-        val upload = account.resealEscrowFor(Bytes.toB64(rec2.publicKey), fp2)
-        assertEquals(fp2, upload.fingerprint)
-        // The re-sealed blob opens with key #2 and yields the SAME UVK (data stays recoverable).
-        val opened2 = Escrow.open(crypto, rec2, Bytes.fromB64(upload.sealed), reg.userId, anchor, idCheck)
-        assertEquals(io.silencelen.andvari.core.crypto.EscrowFormat.V2, opened2.format, "the re-seal is escrow v2")
-        assertContentEquals(uvkFrom1, opened2.uvk, "re-sealed escrow must recover the identical UVK")
-
-        // SECURITY: refuse to seal if the fetched pubkey doesn't match the sheet-verified
-        // fingerprint — a hostile server cannot redirect the UVK escrow to an attacker key.
-        assertFailsWith<IllegalArgumentException> { account.resealEscrowFor(Bytes.toB64(rec2.publicKey), fp1) }
+        val fp2 = Escrow.recoveryFingerprint(crypto, rec2.publicKey, io.silencelen.andvari.core.crypto.RecoveryKeys.kemFromSeed(crypto, crypto.randomBytes(32)).publicKey)
+        assertFailsWith<RequiredInviteOldLineException> { account.resealEscrowFor(Bytes.toB64(rec2.publicKey), fp2) }
+        assertFailsWith<RequiredInviteOldLineException> { account.resealEscrowFor(Bytes.toB64(rec1.publicKey), fp2) }
     }
 
     @Test

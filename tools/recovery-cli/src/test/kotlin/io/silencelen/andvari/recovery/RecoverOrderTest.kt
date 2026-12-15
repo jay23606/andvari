@@ -2,6 +2,7 @@ package io.silencelen.andvari.recovery
 
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Escrow
+import io.silencelen.andvari.core.crypto.Sealed
 import io.silencelen.andvari.core.crypto.EscrowFormat
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.AdminEscrowDownload
@@ -22,9 +23,9 @@ import kotlin.test.assertTrue
  */
 class RecoverOrderTest {
     private val crypto = createCryptoProvider()
-    private val org = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
+    private val org = randomSheet(crypto)
 
-    private fun member(email: String, v3: Boolean = true) = Member(crypto, org.publicKey, email, v3)
+    private fun member(email: String) = Member(crypto, org, email)
 
     private fun opts(vararg args: String) = RecoverCommand.parse(args.toList())
 
@@ -99,17 +100,6 @@ class RecoverOrderTest {
         assertTrue("email_mismatch" in run(victim, un, "cy@family.example", listOf(Escrow.UNANCHORED_ACK, "x")).first.exceptionOrNull()!!.message!!)
     }
 
-    /** A copy of the old form does not say whose it is, and assist refuses it with the specification's sentence. */
-    @Test
-    fun anOldFormCopy_isRefusedWithWhatToDo() {
-        val m = member("ann@family.example", v3 = false)
-        val msg = run(m, anchored(m), "ann@family.example", listOf("RECOVER ${m.userId.take(8)}")).first.exceptionOrNull()!!.message!!
-        assertTrue(msg.startsWith("REFUSED (no_address)") && RecoverCommand.NO_ADDRESS_SENTENCE in msg, msg)
-        // The truth for a person who cannot sign in anywhere.
-        assertTrue("If the person can still sign in on some device" in msg && "the operator cannot recover this account" in msg, msg)
-        assertTrue("Ask them to sign in" !in msg, msg)
-    }
-
     @Test
     fun wrongAccount_isNamedAsASubstitution() {
         val a = member("a@x.example")
@@ -141,13 +131,15 @@ class RecoverOrderTest {
     }
 
     @Test
-    fun legacyV1_isUnknownFormatUnread_andAnotherAccountsIdentityFileBeforeAnythingOpens() {
+    fun legacyV1_isOldSealUnread_andAnotherAccountsIdentityFileBeforeAnythingOpens() {
         val e = member("a@x.example")
-        val v1 = Bytes.toB64(Escrow.sealUvkV1(crypto, org.publicKey, e.userId, e.uvk))
+        // A legacy (version-1) copy: the bare 0x01 seal of the old JSON form, to the sheet's X25519 key.
+        val v1Json = "{\"v\":1,\"userId\":\"${e.userId}\",\"uvk\":\"${Bytes.toB64(e.uvk)}\"}"
+        val v1 = Bytes.toB64(Sealed.seal(crypto, org.box.publicKey, v1Json.encodeToByteArray()))
         val o = opts("--user", e.userId, "--identity-fp", e.identityFp.take(32), "--identity-file", "f.json", "--legacy")
         val msg = run(e, o, "a@x.example", listOf("RECOVER ${e.userId.take(8)}"), e.download.copy(legacySealed = v1)).first.exceptionOrNull()!!.message!!
-        // Nothing without the magic is read by the tool; the sentence says both causes and what to do.
-        assertTrue(msg.startsWith("REFUSED (unknown_format)") && RecoverCommand.UNKNOWN_FORMAT_SENTENCE in msg, msg)
+        // A 0x01 copy is never opened (spec 01 section 6.8): the id byte decides, and the sentence says what to do.
+        assertTrue(msg.startsWith("REFUSED (old_seal)") && RecoverCommand.OLD_SEAL_SENTENCE in msg, msg)
         val other = member("b@x.example")
         assertFailsWith<RecoverRefused> { RecoverCommand.readIdentityFile(Json.encodeToString(AdminEscrowDownload.serializer(), other.download), o) }
     }

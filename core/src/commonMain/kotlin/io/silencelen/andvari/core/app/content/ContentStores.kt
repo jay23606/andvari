@@ -459,6 +459,8 @@ class ContentStores(
             CopyDeletion.FORGOT_SERVER, CopyDeletion.ACCOUNT_DELETED -> false
         }
         if (memoryToo && !keepsUnsaved) unsaved.remove(prefix)?.clear()
+        // An editor a lock closed is not kept through the person's own sign-out : its entries go, here and at rest.
+        if (memoryToo && why == CopyDeletion.SIGNED_OUT) (unsaved[prefix] ?: UnsavedAtLock(unsavedRecord(prefix))).dropEditors()
         // A holder made beside the records at rest was not part of the policy's count ([keepingForWipe]): it stays.
         val besideStays = why == CopyDeletion.POLICY_FORBIDS_OFFLINE_COPY && memory[prefix]?.beside == true
         if (memoryToo && !besideStays) memory.remove(prefix)?.let { h ->

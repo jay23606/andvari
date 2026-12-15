@@ -122,7 +122,7 @@ export interface SignedStatementFrame {
   statement: Uint8Array;
 }
 
-export type BlobFormat = "v1-json" | "v2-signed" | "unknown";
+export type BlobFormat = "v2-signed" | "unknown";
 
 export const MAGIC = Uint8Array.of(0x61, 0x76, 0x73, 0x02);
 export const DOMAIN = "andvari/v2|signed-statement";
@@ -155,9 +155,8 @@ const need = (ok: boolean, what: string) => {
 const isMs = (x: number) => Number.isSafeInteger(x) && x >= 1 && x < MS_CEILING;
 const isPurposeCode = (c: number): c is PurposeCode => c === 1 || c === 2;
 
-/** `{` → a v1 legacy JSON payload; the v2 magic → a signed statement; anything else → unknown (refuse). */
+/** The v2 magic -> a signed statement; anything else (a pre-signed JSON payload included) -> unknown (refuse). Core twin. */
 export function formatOf(plaintext: Uint8Array): BlobFormat {
-  if (plaintext.length > 0 && plaintext[0] === 0x7b) return "v1-json";
   if (plaintext.length >= MAGIC.length && ctEquals(plaintext.subarray(0, MAGIC.length), MAGIC)) return "v2-signed";
   return "unknown";
 }

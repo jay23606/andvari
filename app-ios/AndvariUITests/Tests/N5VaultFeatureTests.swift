@@ -170,7 +170,14 @@ final class N5VaultFeatureTests: UITestCase {
         }
         step("back-to-list") {
             if !expectNewFeatureRow(newTwoStepClose, "the two-step card's Close press") { return }
+            // The master password typed for Turn off can bring iOS's offer to keep it over the card; the waits answer it.
+            // The card must then close.
             pressNew(newTwoStepClose, "the two-step card's Close press")
+            if !waitUntil(30, { self.newTwoStepOpen.exists && !self.newTwoStepState.exists }) {
+                dumpTree(app, as: "two-step-card-not-closed")
+                XCTFail("the two-step card did not close within 30 s of its Close press; \(newFeatureOnShow(newTwoStepState))")
+                return
+            }
             leaveNewSettingsPage()
         }
     }

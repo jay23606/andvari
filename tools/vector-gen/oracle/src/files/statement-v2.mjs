@@ -11,16 +11,17 @@ import {
 } from '../build.mjs';
 import { alice, bob, carol, operator, operator2, recoveryA, recoveryB, ids, fixed, T0, MINUTE, DAY, describe } from '../cast.mjs';
 import { nameRows, originRows } from './encodings.mjs';
-import { parseStatementV, parseFrameV, signedV, tokensOfV, buildStatementV, describeTemplate as describeTemplateV, GENESIS_READER, LINK_OFFER_READER, LINK_ANSWER_READER } from '../versioned.mjs';
+import { parseStatementV, parseFrameV, signedV, tokensOfV, buildStatementV, describeTemplate as describeTemplateV, GENESIS_READER, LINK_OFFER_READER, LINK_ANSWER_READER, ROTATION_READER } from '../versioned.mjs';
+import { recoveryKemSeedOf, kemFromSeed64 } from '../recoveryhybrid.mjs';
 import { kemKeyOfSeed } from '../accountkem.mjs';
 
 export const file = 'statement-v2.json';
 
 // The account genesis (0x05, spec 01 §5.4) and the contact link offer (0x06) and answer (0x07, spec 01
-// §6.9) are read under their version-3 templates only; every other purpose here keeps the version-2
-// parse of statement.mjs.
+// section 6.9) and the recovery rotation (0x08, spec 04 section 5) are read under their version-3 templates
+// only; every other purpose here keeps the version-2 parse of statement.mjs.
 const GENESIS = 'account-genesis';
-const V3_READERS = { [GENESIS]: GENESIS_READER, 'link-offer': LINK_OFFER_READER, 'link-answer': LINK_ANSWER_READER };
+const V3_READERS = { [GENESIS]: GENESIS_READER, 'link-offer': LINK_OFFER_READER, 'link-answer': LINK_ANSWER_READER, 'recovery-rotation': ROTATION_READER };
 const isV3 = (purpose) => typeof purpose === 'string' && Object.hasOwn(V3_READERS, purpose);
 const parseStatementOf = (template, bytes) => (isV3(template) ? parseStatementV(V3_READERS[template], bytes) : parseStatement(template, bytes));
 const parseFrameOf = (frame, code) => (isV3(PURPOSE_BY_CODE[code]) ? parseFrameV(frame, V3_READERS[PURPOSE_BY_CODE[code]]) : parseFrame(frame, code));
@@ -95,9 +96,15 @@ function fixtures() {
     name: nameOf('Bob'), nonce: b64u(fixed('statement-v2/nonce-b')), issuedAt: at(5),
   });
 
-  const rotation = signed('recovery-rotation', recoveryA, {
-    instanceId: ids.instance, fromFp: recoveryA.fp, toFp: recoveryB.fp, issuedAt: at(120),
-  });
+  // Version 3 (spec 04 section 5): fromKem is hexLower(SHA-256(ek)) of the OUTGOING recovery key's ML-KEM-768 key, made
+  // from recoveryA's seed (spec 04 section 1, info "andvari/v2|recovery-mlkem768"), and fromPqSig is "none".
+  const rotationValues = {
+    instanceId: ids.instance, fromFp: recoveryA.fp, fromKem: hex(sha256(kemFromSeed64(recoveryKemSeedOf(recoveryA.seed)).ek)), fromPqSig: 'none',
+    toFp: recoveryB.fp, issuedAt: at(120),
+  };
+  const rotation = signedOf('recovery-rotation', recoveryA, rotationValues);
+  // The version-2 rotation of before (no fromKem, no fromPqSig): kept only as a refused parse row.
+  const rotationV2 = buildStatement('recovery-rotation', { instanceId: ids.instance, fromFp: recoveryA.fp, toFp: recoveryB.fp, issuedAt: at(120) });
   const requestKey = x25519Base(fixed('statement-v2/request-secret'));
   const assisted = signed('assisted-recovery', recoveryA, {
     instanceId: ids.instance, userId: alice.userId, requestId: b64u(fixed('statement-v2/request-id', 16)),
@@ -114,7 +121,7 @@ function fixtures() {
     linkId, origin: CARD0.origin, instanceId: ids.instance, cardHash: card0.hash, email: b64u(utf8('alice@example.com')), expiresAt: at(0) + DAY,
   };
 
-  return { log, card0, card1, cardPublic, genesis, offerConnect, offerRegister, answer, rotation, assisted, veto, setupOffer, enrolValues };
+  return { log, card0, card1, cardPublic, genesis, offerConnect, offerRegister, answer, rotation, rotationV2, assisted, veto, setupOffer, enrolValues };
 }
 
 // ---- sections ----
@@ -146,7 +153,7 @@ function validRows(fx) {
   add('link-offer/connect', fx.offerConnect, [x25519(alice.identityPub)], 'purpose 0x06, kind connect');
   add('link-offer/register', fx.offerRegister, [x25519(alice.identityPub)], 'purpose 0x06, kind register');
   add('link-answer', fx.answer, [x25519(bob.identityPub)], 'purpose 0x07: offerHash is H(the connect offer frame above)');
-  add('recovery-rotation', fx.rotation, [x25519(recoveryA.publicKey)], 'purpose 0x08: signed by the OUTGOING recovery seed\'s Ed25519 key; the expected key is the recovery public key that fromFp names');
+  add('recovery-rotation', fx.rotation, [x25519(recoveryA.publicKey)], 'purpose 0x08, version 3 (fromKem, fromPqSig "none"): signed by the OUTGOING recovery seed\'s Ed25519 key; the expected key is the recovery public key that fromFp names');
   add('assisted-recovery', fx.assisted, [x25519(recoveryA.publicKey)], 'purpose 0x09: signed by the recovery-key signing key');
   add('recovery-veto', fx.veto, [x25519(alice.identityPub)], 'purpose 0x0A: signed by the account key');
   return rows;
@@ -461,9 +468,10 @@ function strictnessRows(fx) {
   R('assisted-recovery', rawStatement(withToken(assistedT, 'requestId', quote(fx.assisted.values.requestKey))), 'non_canonical', 'assisted-recovery: requestId must be b64_16 (FI-B13), not 32 bytes');
   R('assisted-recovery', rawStatement(withToken(assistedT, 'uvk', quote(fx.assisted.values.requestId))), 'non_canonical', 'assisted-recovery: uvk must be b64_32 (FI-B13), not 16 bytes');
   R('assisted-recovery', rawStatement(withToken(assistedT, 'requestKey', quote(fx.assisted.values.requestId))), 'non_canonical', 'assisted-recovery: requestKey must be b64_32 (FI-B13), not 16 bytes');
-  const rotationT = tokens('recovery-rotation', fx.rotation.values);
+  const rotationT = tokensOf('recovery-rotation', fx.rotation.values);
   R('recovery-rotation', rawStatement(withToken(rotationT, 'toFp', '"none"')), 'non_canonical', 'recovery-rotation: toFp is hex64, so none is not allowed');
   R('recovery-rotation', rawStatement(withToken(rotationT, 'fromFp', '"none"')), 'non_canonical', 'recovery-rotation: fromFp is hex64, so none is not allowed');
+  R('recovery-rotation', fx.rotationV2, 'bad_statement', 'recovery-rotation: the version-2 statement of before 2026-12-13 (no fromKem, no fromPqSig), canonical under its old template; a client reads only the version-3 rotation, so it is bad_statement (spec 04 section 5)');
 
   // Host-minted offers (§6.4): canonical JSON with no frame.
   const setupT = tokens('setup-offer', parseStatement('setup-offer', utf8(fx.setupOffer)).values);
@@ -629,6 +637,7 @@ export function build() {
       'Changed on 2026-11-15, fourth batch, with the dot-atom and domain rule of emailNorm (spec 01 §5.5), which email_b64n requires ("emailNorm of them must equal them exactly"): an address with no emailNorm at all is non_canonical. One expectation changed: the email_b64n grammar row whose token decodes to a@b was ok ("the shortest emailNorm, 3 bytes") and is now non_canonical (a one-label domain); its `why` says so. Six email_b64n rows are new, at the end of grammar: a display-name form, a quoted local part, a comment, a trailing dot in the local part and on the domain (all non_canonical), and a@b.c, the shortest emailNorm now (ok). No other row changed.',
       'Changed on 2026-12-09, with the version-3 genesis (spec 01 §5.4; accountgenesis.json): purpose 0x05 is read under its version-3 template only, {"v":3,"purpose":"account-genesis","userId","identityKey","kemKey","pqSig","instanceId","personalVaultId","createdAt"}, so `templates` lists that key set, the valid row account-genesis is alice\'s version-3 genesis (kemKey = hexLower(SHA-256(ek)) of her seed\'s ML-KEM-768 key, pqSig "none"), and every row that carried the version-2 genesis carries its version-3 twin with the same verdict. One row changed its token: "canonical, but v is 3" of account-genesis is now "canonical, but v is 4" (v 3 is the template itself), still bad_statement. No other row changed.',
       'Changed on 2026-12-10, with the version-3 contact links (spec 01 §6.9; links.json): purposes 0x06 (link-offer) and 0x07 (link-answer) are read under their version-3 templates only. The offer names fromKem (hexLower(SHA-256(ek)) of the creator\'s ML-KEM-768 key, from its seed) and fromPqSig "none" after fromKey; the answer names toKem and toPqSig after toKey and fromKem and fromPqSig after fromKey. So `templates` lists those key sets, the valid rows link-offer/connect, link-offer/register and link-answer are their version-3 twins, and every grammar, parse and frame row that carried a link statement carries its version-3 twin with the same verdict. Two rows changed their token: "canonical, but v is 3" of link-offer and of link-answer are now "canonical, but v is 4", still bad_statement. No other row changed.',
+      'Changed on 2026-12-13, with the version-3 recovery rotation (spec 04 section 5): purpose 0x08 is read under its version-3 template only, {"v":3,"purpose":"recovery-rotation","instanceId","fromFp","fromKem","fromPqSig","toFp","issuedAt"}, where fromKem is hexLower(SHA-256(ek)) of the OUTGOING recovery key\'s ML-KEM-768 key (made from recoveryA\'s seed) and fromPqSig is "none". So `templates` lists that key set, the valid row recovery-rotation is its version-3 twin (fromFp and toFp keep the fingerprints of `keys`: this file grades the statement and the frame only, not whether the signer and fromKem give fromFp), and every parse, frame and binding row that carried the rotation carries its version-3 twin with the same verdict. One row changed its token: "canonical, but v is 3" of recovery-rotation is now "canonical, but v is 4", still bad_statement. One parse row is new, after the two "none is not allowed" rows: the version-2 rotation of before, canonical under its old template, is bad_statement. No other row changed.',
     ],
     domainAscii: DOMAIN,
     magicHex: '61767302',

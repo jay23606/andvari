@@ -12,7 +12,7 @@ import io.silencelen.andvari.core.trust.TrustGrammar
  * operator hands it to the console: pasted, or read from a file. It is read on this computer, before the master password
  * is asked and before anything is sent, by the ONE shared reader the command-line tool uses too ([AnswerToken.read], and
  * [AnswerToken.readFile] for a file, which refuses bytes that are not UTF-8). This
- * file is only its caller: it gives each of the reader's eight refusals a sentence of its own.
+ * file is only its caller: it gives each of the reader's nine refusals a sentence of its own.
  *
  * What passes is said for what it is: it names this request and its key and has the size of an answer for the request's
  * address. Nothing here can tell who made it or whether it opens: the person's device, which opens the seal, stays the
@@ -28,11 +28,13 @@ internal sealed class AssistAnswer {
     }
 
     companion object {
-        /** The sentence for each refusal of the shared reader: eight refusals, eight sentences. */
+        /** The sentence for each refusal of the shared reader: nine refusals, nine sentences. */
         fun words(refusal: AnswerRefusal): Placeholder = when (refusal) {
             AnswerRefusal.EMPTY -> Placeholder.OP_FULFIL_EMPTY
             AnswerRefusal.IS_THE_COPY -> Placeholder.OP_ANSWER_IS_THE_COPY
             AnswerRefusal.NOT_AN_ANSWER -> Placeholder.OP_ANSWER_NOT_ONE
+            // A ':3' token: made by an earlier recovery-cli, so "copy only the last line" would be untrue.
+            AnswerRefusal.OLD_ANSWER -> Placeholder.OP_ANSWER_OLD
             AnswerRefusal.BARE -> Placeholder.OP_ANSWER_BARE
             AnswerRefusal.OTHER_REQUEST -> Placeholder.OP_ANSWER_OTHER_REQUEST
             AnswerRefusal.OTHER_REQUEST_KEY -> Placeholder.OP_ANSWER_OTHER_KEY

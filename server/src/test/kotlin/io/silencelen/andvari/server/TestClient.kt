@@ -142,10 +142,11 @@ object Flow {
 
     /**
      * A recovery copy of the one size the server stores for [email]'s address ([EscrowCopy.sealedBytes]): the server
-     * cannot open a copy, so its bytes are filler. [fill] tells two copies apart.
+     * cannot open a copy, so its bytes are filler after the hybrid seal's id byte (any other id is `bad_escrow`).
+     * [fill] tells two copies apart.
      */
     fun escrowFor(email: String, fp: String, fill: Byte = 0): EscrowUpload =
-        EscrowUpload(Bytes.toB64(ByteArray(EscrowCopy.sealedBytes(Grammar.emailNorm(email)!!)) { fill }), fp)
+        EscrowUpload(Bytes.toB64(ByteArray(EscrowCopy.sealedBytes(Grammar.emailNorm(email)!!)) { if (it == 0) io.silencelen.andvari.core.crypto.HybridSeal.ID.toByte() else fill }), fp)
 
     /** [escrowFor] the address of [me]. */
     fun escrow(me: Me, fp: String, fill: Byte = 0): EscrowUpload = escrowFor(me.email, fp, fill)

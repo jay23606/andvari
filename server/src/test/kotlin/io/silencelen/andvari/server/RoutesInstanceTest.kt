@@ -132,7 +132,7 @@ class RoutesInstanceTest {
     @Test
     fun row4_rotation_storedOnlyWhenItVerifies_andChains() = testApplication {
         val recovery = TestKit.Identity()
-        val fp = sha256Hex(recovery.curvePub)
+        val fp = TestKit.recoveryFp(recovery.curvePub)
         val s = TestKit.services(TestKit.config(recoveryKey = recovery.curvePub))
         application { andvariModule(s) }
         val op = TestKit.seedAccount(s, "op@example.com", role = "operator")
@@ -141,9 +141,9 @@ class RoutesInstanceTest {
         assertEquals(200, client.proved(put, "/api/v1/instance/card", body(c0, op.authKey), tok).status.value)
         val instanceId = s.db.read { s.instance.instanceId(it) }
         val next = TestKit.Identity()
-        val nextFp = sha256Hex(next.curvePub)
+        val nextFp = TestKit.recoveryFp(next.curvePub)
         fun rot(signer: TestKit.Identity, from: String, to: String, inst: String = instanceId) =
-            Bytes.toB64(signer.frame(8, """{"v":2,"purpose":"recovery-rotation","instanceId":"$inst","fromFp":"$from","toFp":"$to","issuedAt":1800000000000}"""))
+            Bytes.toB64(signer.frame(8, TestKit.rotationStatement(inst, from, to)))
         // The † bucket is 5 a minute; RateBucketsTest has it.
         suspend fun send(st: String, key: String = op.authKey) = s.limiter.clear().let { _ -> client }.proved(put, "/api/v1/instance/rotation", """{"statement":"$st","currentAuthKey":"$key"}""", tok)
         assertEquals("reauth_failed", send(rot(recovery, fp, nextFp), b32()).errorCode())
@@ -160,7 +160,7 @@ class RoutesInstanceTest {
         assertEquals(1L, s.db.read { it.count("SELECT COUNT(*) FROM recovery_rotations") })
         // The chain continues from the stored rotation's toFp, signed by the key it names.
         val third = TestKit.Identity()
-        assertEquals(200, send(rot(next, nextFp, sha256Hex(third.curvePub))).status.value)
+        assertEquals(200, send(rot(next, nextFp, TestKit.recoveryFp(third.curvePub))).status.value)
         assertTrue(client.call(HttpMethod.Get, "/api/v1/instance").bodyAsText().contains("\"rotations\":["))
     }
 

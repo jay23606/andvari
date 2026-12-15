@@ -26,7 +26,7 @@ import type { KeyValue } from "../api/devicesecret"; // EXISTS TODAY
 import { GRANT_SEALED_MAX_CHARS as PRODUCT_GRANT_CAP } from "../api/wire";
 import { type KeyPairBytes } from "../crypto/provider"; // EXISTS TODAY
 import { MlKemRefusedError } from "../crypto/mlkem"; // EXISTS TODAY
-import { HybridKeyNotAnchoredError } from "../crypto/hybridseal"; // EXISTS TODAY
+import { RecoveryKeysNotCoveredError } from "../crypto/escrow"; // PLACEHOLDER (refusal types, below)
 import { sealUvkV3 } from "../crypto/escrow"; // EXISTS TODAY (its signature moves: PLACEHOLDER below)
 import { openVaultGrant, type OpenedGrant, signVaultGrant } from "../crypto/trust/grant"; // EXISTS TODAY (the reader's signature moves)
 import type { VaultState } from "../crypto/trust/vaultlog"; // EXISTS TODAY
@@ -235,12 +235,12 @@ export type CopySeal = { readonly kind: "sealed"; readonly blob: Uint8Array } | 
 export async function sealCopy(i: CopyInputs): Promise<CopySeal> {
   try {
     const blob = await sealUvkV3({
-      recoveryPub: i.recoveryPub, recoveryKem: i.recoveryEk, verifiedRecoveryFp: i.verifiedRecoveryFp, userId: i.userId, emailNorm: i.emailNorm,
+      recoveryPub: i.recoveryPub, recoveryEk: i.recoveryEk, verifiedRecoveryFp: i.verifiedRecoveryFp, userId: i.userId, emailNorm: i.emailNorm,
       identityPub: i.identityPub, signer: i.signer, uvk: i.uvk, issuedAt: i.issuedAt,
     } as Parameters<typeof sealUvkV3>[0]);
     return { kind: "sealed", blob };
   } catch (e) {
-    if (e instanceof HybridKeyNotAnchoredError) return { kind: "refused", refusal: "NOT_COVERED" };
+    if (e instanceof RecoveryKeysNotCoveredError) return { kind: "refused", refusal: "NOT_COVERED" };
     if (e instanceof MlKemRefusedError) return { kind: "refused", refusal: "EK_INPUT" };
     throw e;
   }
@@ -259,7 +259,7 @@ export const ANSWER_SOURCE = "web/src/crypto/trust/recovery.ts";
 export const HYBRID_SOURCE = "web/src/crypto/hybridseal.ts";
 export const OLD_FORM_SOURCES: readonly string[] = ["web/src/crypto/sealed.ts", "web/src/crypto/provider.ts"];
 /** EXISTS TODAY: the web files that seal a recovery copy. */
-export const COPY_SEAL_SITES: readonly string[] = ["web/src/vault/registration.ts", "web/src/vault/settingsflow.ts", "web/src/vault/account.ts"];
+export const COPY_SEAL_SITES: readonly string[] = ["web/src/vault/registration.ts", "web/src/vault/settingsflow.ts"];
 /** EXISTS TODAY: the file whose add seals a grant and whose adoption opens one. */
 export const GRANT_SITE = "web/src/vault/logstore.ts";
 
@@ -277,16 +277,10 @@ export const KEM_PRIVATE_NAMES: readonly string[] = ["kem.privateKey", "kemKeys.
  * fixture (below), which the existing approved-words test reads; these tests match by key and never copy the words.
  */
 export const WORD_NAMES = {
-  /** The contact's detail when it is to link again ({0}: the contact's name). */
-  linkAgainDetail: "CONTACT_LINK_AGAIN_DETAIL",
-  /** The chip beside a contact to link again. */
-  linkAgainChip: "CONTACT_LINK_AGAIN_CHIP",
-  /** The contact's detail when it uses something this build cannot check. */
-  needsNewerDetail: "CONTACT_NEEDS_NEWER_DETAIL",
-  /** The chip beside such a contact. */
-  needsNewerChip: "CONTACT_NEEDS_NEWER_CHIP",
   /** Why a contact to link again cannot be picked to share with or add. */
   pickLinkAgain: "PICK_LINK_AGAIN",
+  /** Why a contact that uses something this build cannot check cannot be picked to share with or add. */
+  pickNeedsNewer: "LOG_NEEDS_NEWER_CONTACT",
   /** A share offered by a contact to link again, the sender named ({0}). */
   shareFromLinkAgain: "SHARE_FROM_LINK_AGAIN",
   /** The same, when the sender cannot be named. */
@@ -305,7 +299,7 @@ export type WordKey = keyof typeof WORD_NAMES;
 
 /** How many `{0}` slots each approved line has (the approved record's own placeholders). */
 export const WORD_SLOTS: Readonly<Record<WordKey, number>> = {
-  linkAgainDetail: 1, linkAgainChip: 0, needsNewerDetail: 0, needsNewerChip: 0, pickLinkAgain: 0, shareFromLinkAgain: 1,
+  pickLinkAgain: 0, pickNeedsNewer: 0, shareFromLinkAgain: 1,
   shareFromLinkAgainUnnamed: 0, shareOldForm: 0, shareOldFormShort: 0, heldOldFormNotMade: 1, heldOldFormMayBeMade: 1,
 };
 
@@ -332,7 +326,10 @@ export function resendLine(o: ResendOutcome, vaultName: string): string | null {
   return f(o, vaultName);
 }
 
-/** PLACEHOLDER: the detail and the chip the web shows beside a contact of [standing] named [name] (null where none). */
+/**
+ * PLACEHOLDER: the line and the chip the web shows on the add-member picker's row of a contact of [standing] named [name]
+ * (null where none). The web has no contact page; the picker is where it shows a contact's standing.
+ */
 export function contactLines(standing: Standing, name: string): { readonly detail: string | null; readonly chip: string | null } {
   const f = (Copy as unknown as { contactStandingText(standing: Standing, name: string): { detail: string | null; chip: string | null } }).contactStandingText;
   return f(standing, name);

@@ -124,6 +124,7 @@ class RestoredStartTest {
         "users", "member_recovery", "escrow", "account_state", "personal_wrap", "usage_ledger", "vaults", "vault_log", "grants",
         "items", "item_versions", "attachments", "connections", "instance_setup", "instance_cards", "recovery_rotations", "audit",
         "policies", "meta", "mutations", "session_chains", "retired_ids", "changes", "item_version_files", "attachment_released",
+        "recovery_request_kems",
     )
 
     /**
@@ -189,7 +190,7 @@ class RestoredStartTest {
     /** The operator's recovery key (its seed signs the operator's answers in these tests). */
     private val recoverySeed = crypto.randomBytes(32)
 
-    private fun recoveryArgs() = listOf("--recovery-pubkey", Bytes.toB64(crypto.boxKeypairFromSeed(recoverySeed).publicKey))
+    private fun recoveryArgs() = TestRecoveryKey(crypto, recoverySeed).setup
 
     /** A requester's device asks the operator's help for Alice's account and enters the mailed code: the request waits in its hold. */
     private suspend fun World.asking(tag: String): Pair<Host, AssistedStep.Waiting> {
@@ -210,7 +211,7 @@ class RestoredStartTest {
     private fun answerFor(row: AdminRecoveryRequest, instanceId: String, uvk: ByteArray): AnswerRead.Ok {
         val commit = crypto.randomBytes(32)
         val fields = AssistedRecoveryFields(instanceId, row.userId, row.requestId, row.rPub, uvk, 1_800_000_000_000L, email = row.email, commit = commit)
-        val sealed = AssistedRecovery.seal(crypto, Bytes.fromB64(row.rPub), AssistedRecovery.sign(crypto, crypto.signKeypairFromSeed(recoverySeed), fields))
+        val sealed = AssistedRecovery.seal(crypto, Bytes.fromB64(row.rPub), Bytes.fromB64(assertNotNull(row.rKem)), AssistedRecovery.sign(crypto, crypto.signKeypairFromSeed(recoverySeed), fields))
         val token = AnswerToken.format(row.requestId, row.rPub, AssistedRecovery.commitHash(crypto, commit), sealed)
         return assertIs<AnswerRead.Ok>(AnswerToken.read(token, row.requestId, row.rPub, row.email))
     }
@@ -259,12 +260,15 @@ class RestoredStartTest {
                 c.exec("INSERT INTO device_links(linkId,userId,deviceId,state,expiresAt,createdAt) VALUES(?,?,?,'open',?,?)", UUID.randomUUID().toString(), aliceId, UUID.randomUUID().toString(), now + 60_000, now)
                 c.exec("INSERT INTO device_links(linkId,userId,deviceId,state,expiresAt,createdAt,claimedAt,revealedAt,approvedAt) VALUES(?,?,?,'approved',?,?,?,?,?)", UUID.randomUUID().toString(), aliceId, UUID.randomUUID().toString(), now + 60_000, now, now, now, now)
                 for ((state, user) in listOf("unverified" to aliceId, "verified" to aliceId, "fulfilled" to aliceId, "unverified" to null)) {
+                    val requestId = UUID.randomUUID().toString()
                     c.exec(
                         "INSERT INTO recovery_requests(requestId,userId,emailHash,rPub,pollHash,platform,state,createdAt,verifiedAt,holdEndsAt,sealed,commitHash) VALUES(?,?,?,?,?,'linux',?,?,?,?,?,?)",
-                        UUID.randomUUID().toString(), user, "e-$state-$user", "r", "p-$state-$user", state, now,
+                        requestId, user, "e-$state-$user", "r", "p-$state-$user", state, now,
                         if (state == "unverified") null else now, if (state == "unverified") null else now + Clock.DAY_MS,
                         if (state == "fulfilled") "sealed" else null, if (state == "fulfilled") "commit" else null,
                     )
+                    // This build writes every request's ML-KEM key, decoys too, in a table of its own (read by LEFT JOIN).
+                    c.exec("INSERT INTO recovery_request_kems(requestId,rKem) VALUES(?,?)", requestId, "k-$state-$user")
                 }
             }
             val counts = db(env) { it.rowCounts() }

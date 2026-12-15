@@ -21,7 +21,7 @@ import kotlin.test.assertTrue
  */
 class MailboxValueTest {
     private val crypto = createCryptoProvider()
-    private val pub = crypto.boxKeypairFromSeed(crypto.randomBytes(32)).publicKey
+    private val pub = TestRecoveryKey.random(crypto)
     private val email = "alice@example.org"
     private val code = "recovery_request_code"
 
@@ -67,7 +67,7 @@ class MailboxValueTest {
     }
 
     @Test fun theGap_fiveRequestsFromElsewhere_thenThePersonsOwnWithAValueFromOneOfThoseMails_isTakenAndItsMailArrives() {
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(pub))).use { s ->
+        TestServer(extraSetup = pub.setup).use { s ->
             val w = world(s)
             val values = w.fiveFromElsewhere()
             assertEquals(5, values.toSet().size, "each mail its own value")
@@ -92,7 +92,7 @@ class MailboxValueTest {
     }
 
     @Test fun aWrongValue_getsTheSameOutputAsARightOne_andNoMail() {
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(pub))).use { s ->
+        TestServer(extraSetup = pub.setup).use { s ->
             val w = world(s)
             val values = w.fiveFromElsewhere()
             // Well formed, of the alphabet, and none of the five.
@@ -117,7 +117,7 @@ class MailboxValueTest {
     }
 
     @Test fun oneThatCannotBeAValue_stopsBeforeAnythingIsDialed() {
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(pub))).use { s ->
+        TestServer(extraSetup = pub.setup).use { s ->
             val home = Files.createTempDirectory("andvari-cli").toFile()
             for (bad in listOf("hello", "ABCD EFGH JKLM NPQ1", "ABCD EFGH JKLM NPQR S")) {
                 ConnectionCounter().use { counter ->
@@ -140,7 +140,7 @@ class MailboxValueTest {
      * cannot be one.
      */
     @Test fun aValueGoesInTheRequestsOwnFieldOnce_andOneWithNoBreakSpacesIsRefusedBeforeAnythingIsDialed() {
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(pub))).use { s ->
+        TestServer(extraSetup = pub.setup).use { s ->
             ConnectionCounter().use { counter ->
                 val w = world(s)
                 val r = CliRun.run(s, File(w.tmp, "alice nbsp"), "recover", "assist", "--email", email, "--trust-card", w.card0,
@@ -153,7 +153,7 @@ class MailboxValueTest {
     }
 
     @Test fun aValueWithItsGroupsApartBySpacesTabsAndDashes_goesInTheRequestsOwnFieldOnce() {
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(pub))).use { s ->
+        TestServer(extraSetup = pub.setup).use { s ->
             LyingProxy(s).use { p ->
                 val w = world(s)
                 val bodies = java.util.Collections.synchronizedList(ArrayList<String>())

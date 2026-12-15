@@ -7,9 +7,8 @@ import type { AccountKeys } from "../api/types";
 import { adVaultMeta } from "../crypto/ad";
 import { toB64, utf8 } from "../crypto/bytes";
 import { seal } from "../crypto/envelope";
-import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
+import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { Account } from "./account";
 import { type FakeRole, FakeSharedLogs } from "./fakesharedlogs.testkit";
@@ -23,7 +22,7 @@ import { clearRestoreStop, resetRestoreStopHoldsForTest } from "./restorestop";
 import { OfflineNotSavedError } from "./store";
 import { SAVE_OFFLINE_NO_COPY } from "../ui/copy";
 import { OWNER_OUT_OF_SPACE, OWNER_OUT_OF_SPACE_YOURS, SAVE_OFFLINE_NOT_PERSISTENT } from "../ui/copy";
-import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
+import { escrowOf, signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
  * S4 suite (design 2026-07-13-web-offline-cache §D.3): durable offline WRITES — the queue,
@@ -209,7 +208,7 @@ interface Enrolled {
 }
 
 async function enroll(email: string): Promise<Enrolled> {
-  const recovery = boxKeypairFromSeed(randomBytes(32));
+  const recovery = await testOperatorKey();
   const password = `pw ${email}`;
   const { request, account } = await signedEnroll({
     inviteToken: "test-invite",
@@ -218,7 +217,7 @@ async function enroll(email: string): Promise<Enrolled> {
     password,
     kdfParams: KDF,
     recoveryPublicKey: recovery.publicKey,
-    recoveryFingerprint: await fingerprint(recovery.publicKey),
+    recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp,
   });
   return {
     account,

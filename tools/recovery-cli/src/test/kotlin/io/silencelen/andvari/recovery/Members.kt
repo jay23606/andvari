@@ -13,11 +13,11 @@ import io.silencelen.andvari.core.trust.GenesisFields
 import io.silencelen.andvari.core.model.AdminEscrowDownload
 
 /**
- * An account as the overhaul's clients seal its recovery copy (spec 04 §3): the version-3 copy that names its address
- * ([v3] false: the old version-2 copy, which names none), and the operator's escrow download for it, which carries the
- * account's version-3 genesis. [identityFp] is the account's F3 in hex, whose short form is the kit's account ID.
+ * An account as the overhaul's clients seal its recovery copy (spec 04 §3): the version-3 copy that names its address,
+ * sealed with the hybrid seal to both keys of the sheet [org], and the operator's escrow download for it, which carries
+ * the account's version-3 genesis. [identityFp] is the account's F3 in hex, whose short form is the kit's account ID.
  */
-internal class Member(crypto: CryptoProvider, org: ByteArray, val email: String, v3: Boolean = true) {
+internal class Member(crypto: CryptoProvider, org: Sheet, val email: String) {
     private val seed = crypto.randomBytes(32)
     val userId: String = Bytes.uuidV4FromBytes(crypto.randomBytes(16))
     val uvk: ByteArray = crypto.randomBytes(32)
@@ -31,15 +31,14 @@ internal class Member(crypto: CryptoProvider, org: ByteArray, val email: String,
         ),
     )
     val sealed: String = Bytes.toB64(
-        if (v3) {
-            Escrow.sealUvkV3(crypto, org, Escrow.fingerprint(crypto, org), userId, email, identityPub, crypto.signKeypairFromSeed(seed), uvk, 1_791_590_400_000L)
-        } else {
-            Escrow.sealUvkV2(crypto, org, Escrow.fingerprint(crypto, org), userId, identityPub, crypto.signKeypairFromSeed(seed), uvk, 1_791_590_400_000L)
-        },
+        Escrow.sealUvkV3(crypto, org.box.publicKey, org.kem.publicKey, org.fp, userId, email, identityPub, crypto.signKeypairFromSeed(seed), uvk, 1_791_590_400_000L),
     )
     val download = AdminEscrowDownload(userId, sealed, Envelope.sealB64(crypto, uvk, seed, Ad.idkey(userId)), Bytes.toB64(identityPub), genesis = genesis)
     val check get() = IdentityCheck(download.encryptedIdentitySeed, download.identityPub, download.genesis)
 }
+
+/** A made-up test sheet from a fresh random seed (both recovery keys from one seed, as [Sheet.of] makes them). */
+internal fun randomSheet(crypto: CryptoProvider): Sheet = Sheet.of(crypto, crypto.randomBytes(32))
 
 /**
  * The account ID (F3 in lowercase hex) and the stored version-3 genesis of the account whose identity file holds

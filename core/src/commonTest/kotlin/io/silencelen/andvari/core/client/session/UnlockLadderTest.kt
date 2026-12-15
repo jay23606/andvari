@@ -17,7 +17,6 @@ import io.silencelen.andvari.core.client.OriginProbeFence
 import io.silencelen.andvari.core.client.SyncEngine
 import io.silencelen.andvari.core.client.Tokens
 import io.silencelen.andvari.core.crypto.CryptoException
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.AccountKeys
@@ -103,9 +102,7 @@ class UnlockLadderTest {
 
         /** Enrolled once, at the minimum KDF cost: the password path derives under the cached keys' params. */
         val enrolled by lazy {
-            val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-            val fp = Escrow.fingerprint(crypto, recovery.publicKey)
-            Account.enroll("invite", EMAIL, "u", PASSWORD, KdfParams(ops = 1, memBytes = 8192), recovery.publicKey, fp, "device", crypto)
+            Account.enroll("invite", EMAIL, "u", PASSWORD, KdfParams(ops = 1, memBytes = 8192), null, null, "device", crypto)
         }
         val reg: RegisterRequest get() = enrolled.request
 
@@ -114,7 +111,7 @@ class UnlockLadderTest {
             AccountKeys(
                 kdfSalt = reg.kdfSalt, kdfParams = reg.kdfParams, wrappedUvk = reg.wrappedUvk,
                 encryptedIdentitySeed = reg.encryptedIdentitySeed, identityPub = reg.identityPub,
-                escrowFingerprint = reg.escrow!!.fingerprint,
+                escrowFingerprint = "",
             )
         }
 

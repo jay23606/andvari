@@ -1,13 +1,17 @@
-import { ctEquals, toB64, toHexLower, utf8 } from "../bytes";
+import { copyOfBytes, ctEquals, toB64, toHexLower, utf8 } from "../bytes";
+import { MlKem768 } from "../mlkem";
 import { adIdkey } from "../ad";
 import { openKey } from "../envelope";
-import { boxKeypairFromSeed, type KeyPairBytes, sealOpen, sha256Sync } from "../provider";
+import { boxKeypairFromSeed, type KeyPairBytes, sha256Sync } from "../provider";
 import { type Checked, ok, refused } from "./checked";
 import { encodeStatement, parseFrame, type ParsedFrame, secretOf } from "./codec";
 import { type FrameParts, frameHash, type FrameVerdict, signatureValid, signerImage, signerMapsTo, signFrame, wipeFrameParts } from "./frame";
 import { decodeEmail, emailNorm, fromB64Canonical, isHex64 } from "./grammar";
 import { CryptoError } from "../sodium";
-import type { VerifiedCard } from "./instancecard";
+import { recoveryKeyMatchesEkHash, type VerifiedCard } from "./instancecard";
+import { recoveryFingerprintFromEkHash } from "../recoverykeys";
+import { HybridSeal } from "../hybridseal";
+import { allZero } from "../keyfloor";
 
 /**
  * The recovery statements (design 2026-11-15 §4.5 and §9.3): recovery-key rotation (purpose 0x08) with
@@ -34,23 +38,33 @@ export type RecoveryVerdict =
   | "instance_mismatch"
   | "user_mismatch"
   | "request_mismatch"
-  | "identity_mismatch";
-
-/** True when the frame's signer is the recovery key whose fingerprint is `fp` (`hexLower(SHA-256(x25519 image))`). */
-function signerHasFingerprint(parts: FrameParts, fp: string | null): boolean {
-  if (fp === null || !isHex64(fp)) return false;
-  const image = signerImage(parts);
-  return image !== null && toHexLower(sha256Sync(image)) === fp;
-}
+  | "identity_mismatch"
+  | "needs_newer_andvari"
+  /** A version-3 answer token (the older seal): never opened (core `RecoveryVerdict.OLD_SEAL`). */
+  | "old_seal";
 
 // ---- 0x08 rotation (§4.5) --------------------------------------------------------------------------
 
-/** `{"v":2,"purpose":"recovery-rotation","instanceId":<uuid>,"fromFp":<hex64>,"toFp":<hex64>,"issuedAt":<ms>}` */
+/**
+ * Spec 04 section 5, version 3:
+ * `{"v":3,"purpose":"recovery-rotation","instanceId":<uuid>,"fromFp":<hex64>,"fromKem":<hex64>,"fromPqSig":"none","toFp":<hex64>,"issuedAt":<ms>}`.
+ * `fromKem` is the hex SHA-256 of the OUTGOING key's ML-KEM key.
+ */
 export interface RotationFields {
   readonly instanceId: string;
   readonly fromFp: string;
   readonly toFp: string;
   readonly issuedAt: number;
+  readonly fromKem: string;
+}
+
+/** The signer binding of 0x08 (core `RecoveryRotation.signerIsRecoveryKey`): the signer's X25519 image and the ML-KEM hash `fromKemHex` give `fp`. */
+function signerIsRecoveryKey(parts: FrameParts, fp: string, fromKemHex: string | undefined): boolean {
+  if (fromKemHex === undefined || !isHex64(fromKemHex)) return false;
+  const hash = new Uint8Array(32);
+  for (let i = 0; i < 32; i++) hash[i] = parseInt(fromKemHex.slice(2 * i, 2 * i + 2), 16);
+  const image = signerImage(parts);
+  return image !== null && recoveryKeyMatchesEkHash(fp, image, hash);
 }
 
 declare const verifiedRotation: unique symbol;
@@ -63,7 +77,7 @@ export interface VerifiedRotation {
 }
 
 const rotationFields = (raw: ParsedFrame["raw"]): RotationFields => ({
-  instanceId: raw.instanceId!, fromFp: raw.fromFp!, toFp: raw.toFp!, issuedAt: Number(raw.issuedAt),
+  instanceId: raw.instanceId!, fromFp: raw.fromFp!, toFp: raw.toFp!, issuedAt: Number(raw.issuedAt), fromKem: raw.fromKem!,
 });
 
 /**
@@ -82,7 +96,8 @@ export function verifyRotation(frame: Uint8Array, instanceId: string, currentFp:
   if (!parsed.ok) return parsed;
   const { raw, parts } = parsed.value;
   if (raw.fromFp !== currentFp) return refused("fp_mismatch");
-  if (!signerHasFingerprint(parts, currentFp)) return refused("signer_not_pinned_key");
+  if (raw.fromPqSig !== "none") return refused("needs_newer_andvari");
+  if (!signerIsRecoveryKey(parts, currentFp, raw.fromKem)) return refused("signer_not_pinned_key");
   if (!signatureValid(parts)) return refused("bad_signature");
   if (raw.instanceId !== instanceId) return refused("instance_mismatch");
   return ok(Object.freeze({ fields: Object.freeze(rotationFields(raw)), hash: frameHash(frame) }) as VerifiedRotation);
@@ -246,9 +261,17 @@ export function unsignedChanges(cards: readonly VerifiedCard[], rotations: reado
 
 const REQUEST_CODE_DOMAIN = "andvari/v2|recovery-request|code|";
 
-/** §2.3: `hexLower(SHA-256("andvari/v2|recovery-request|code|" + b64url(rPub)))[0..24]`, 96 bits the person reads to the operator. */
-export function requestCode(rPub: Uint8Array): string {
-  return toHexLower(sha256Sync(utf8(REQUEST_CODE_DOMAIN + toB64(rPub)))).slice(0, 24);
+/**
+ * Spec 04 section 7, over BOTH request keys:
+ * `hexLower(SHA-256("andvari/v2|recovery-request|code|" + b64url(rPub) + "|" + hexLower(SHA-256(rKem))))[0..24]`, 96 bits
+ * the person reads to the operator. Refuses (`CryptoError`) an `rPub` that is not 32 bytes and an `rKem` the FIPS 203
+ * checks refuse. Twin of core `AssistedRecovery.requestCode`.
+ */
+export function requestCode(rPub: Uint8Array, rKem: Uint8Array): string {
+  if (!(rPub instanceof Uint8Array) || rPub.length !== 32) throw new CryptoError("the request key must be 32 bytes");
+  const ek = copyOfBytes(rKem);
+  if (ek === null || !MlKem768.ekPasses(ek)) throw new CryptoError("the request ML-KEM key is not one the FIPS 203 checks pass");
+  return toHexLower(sha256Sync(utf8(REQUEST_CODE_DOMAIN + toB64(rPub) + "|" + toHexLower(sha256Sync(ek))))).slice(0, 24);
 }
 
 /** The display form of a request code: six groups of four, separated by single spaces. */
@@ -273,98 +296,22 @@ export interface ServedIdentity {
   readonly identityPub: Uint8Array;
 }
 
-/** A payload that passed every check of {@link openAssistedRecovery}. The UVK is the caller's to wipe once re-wrapped. */
+/** The account part of an answer that passed every check of {@link openAssistedRecoveryV4}. The UVK is the caller's to wipe once re-wrapped. */
 export interface OpenedAssistedRecovery {
   readonly userId: string;
   readonly uvk: Uint8Array;
   readonly issuedAt: number;
 }
 
-/**
- * The requesting device's checks once the poll answers `ready` (§9.3 step 4), in §2.4's order; the
- * first failure is the verdict:
- *
- * 1. `unopenable`: the seal does not open with the request key pair;
- * 2. the parse verdicts (purpose 0x09);
- * 3. `signer_not_pinned_key`: the signer is not the recovery key the PINNED card's `recoveryFp` names
- *    (null for `none`: nothing can pass); `bad_signature`. A server holding no recovery key fails here;
- * 4. `request_mismatch`: `instanceId`, `requestId`, `requestKey` (b64url of `rPub`), and `userId`
- *    when the device holds one;
- * 5. `identity_mismatch`: the served seed does not open under the delivered UVK with the statement's
- *    `userId` in its AD, or its X25519 key is not the served `identityPub` (R27).
- *
- * Passing this does not tie the account to the address typed: the app shows the delivered account ID
- * for the person to check before any new password is set (§9.3 step 4).
- *
- * The opened frame, its parts, the identity seed and every copy of the UVK this function makes are
- * wiped before it returns, except the `uvk` it hands back. One copy is out of its reach: libsodium's,
- * inside its WebAssembly memory, which it frees without wiping.
- */
-export function openAssistedRecovery(
-  request: AssistedRequest,
-  sealed: Uint8Array,
-  pinnedRecoveryFp: string | null,
-  served: ServedIdentity,
-): Checked<OpenedAssistedRecovery, RecoveryVerdict> {
-  let frame: Uint8Array;
-  try {
-    frame = sealOpen(request.rPub, request.rSec, sealed);
-  } catch {
-    return refused("unopenable");
-  }
-  // The frame holds the account's UVK in the clear. Whatever the outcome, the frame, its split parts and
-  // (unless it is handed to the caller) the decoded key are wiped before this returns.
-  let parsed: ParsedFrame | null = null;
-  let uvk: Uint8Array | null = null;
-  let handedOver = false;
-  try {
-    const p = parseFrame(frame, "assisted-recovery");
-    if (!p.ok) return p;
-    parsed = p.value;
-    const { raw, parts } = parsed;
-    if (!signerHasFingerprint(parts, pinnedRecoveryFp)) return refused("signer_not_pinned_key");
-    if (!signatureValid(parts)) return refused("bad_signature");
-    if (raw.instanceId !== request.instanceId || raw.requestId !== request.requestId || raw.requestKey !== toB64(request.rPub)) {
-      return refused("request_mismatch");
-    }
-    if (request.userId !== null && raw.userId !== request.userId) return refused("request_mismatch");
-
-    uvk = secretOf(parsed, "uvk"); // straight from the statement bytes: the key is never a string
-    let seed: Uint8Array;
-    try {
-      seed = openKey(uvk, served.encryptedIdentitySeed, adIdkey(raw.userId!), "the identity seed");
-    } catch {
-      return refused("identity_mismatch");
-    }
-    let same = false;
-    try {
-      if (seed.length === 32 && served.identityPub.length === 32) {
-        const derived = boxKeypairFromSeed(seed);
-        derived.privateKey.fill(0);
-        same = ctEquals(derived.publicKey, served.identityPub);
-      }
-    } finally {
-      seed.fill(0);
-    }
-    if (!same) return refused("identity_mismatch");
-    handedOver = true;
-    return ok({ userId: raw.userId!, uvk, issuedAt: Number(raw.issuedAt) });
-  } finally {
-    frame.fill(0);
-    if (parsed !== null) wipeFrameParts(parsed.parts);
-    if (uvk !== null && !handedOver) uvk.fill(0);
-  }
-}
-
-// ---- 0x09 version 3: the answer that names the address and carries the commit value -----------------
+// ---- 0x09 version 3 statement: the answer that names the address and carries the commit value ----------
 //
 // NOT DEAD CODE. No screen of the web asks the operator for help: the person's assisted flow (asking, polling, opening
 // the answer, the commit) lives in the apps, and no route of it has a caller in this bundle (api/wire.ts). These are the
-// web twins of core `AssistedRecovery.openV3` and `AssistedRecovery.commitHash` (spec 04 §7 steps 3 to 5),
-// kept so that the web crypto stays graded against the same vectors as every other engine
-// (`spec/test-vectors/recovery-v3.json`, recovery-v3.vectors.test.ts) and is ready the day the web carries the flow.
+// web twins of core `AssistedRecovery.commitHash` and of the answer the version-4 opener returns (spec 04 §7 steps 3 to 5;
+// the older v2/v3 answer openers are gone, as in core: a ":3" token is `old_seal`), kept so that the web crypto stays graded
+// against the same vectors as every other engine and is ready the day the web carries the flow.
 
-/** A version-3 answer that passed every check of {@link openAssistedRecoveryV3}. The caller wipes `uvk` and `commit`. */
+/** A version-3 statement answer that passed every check of {@link openAssistedRecoveryV4}. The caller wipes `uvk` and `commit`. */
 export interface OpenedAssistedRecoveryV3 extends OpenedAssistedRecovery {
   /** The `emailNorm` the answer names: the address the person typed when asking. */
   readonly email: string;
@@ -384,33 +331,67 @@ export function commitHash(commit: Uint8Array): string {
   return toHexLower(sha256Sync(utf8(COMMIT_DOMAIN + toB64(commit))));
 }
 
+// ---- 0x09 under the hybrid seal: the version-4 answer token (spec 04 section 7) ----------------------------------
+
+/** The request as the device holds it for a version-4 answer: both one-time key pairs, X25519 `(rPub, rSec)` and ML-KEM `(rKem, rKemSecret)`. */
+export interface AssistedRequestV4 extends AssistedRequest {
+  /** The one-time ML-KEM-768 encapsulation key (1,184 bytes) the request code covers. */
+  readonly rKem: Uint8Array;
+  /** Its decapsulation key. */
+  readonly rKemSecret: Uint8Array;
+}
+
+/** The token version of an answer under the hybrid seal (core `AnswerToken.VERSION`). */
+const ANSWER_TOKEN_VERSION = "4";
+/** The token version of an answer in the older seal: never opened (core `OLD_TOKEN_VERSION`). */
+const OLD_ANSWER_TOKEN_VERSION = "3";
+
 /**
- * The requesting device's checks on a VERSION-3 answer (spec 04 §7 step 4), the only form a device accepts, in
- * {@link openAssistedRecovery}'s order; the first failure is the verdict:
- * 1. `unopenable`;
- * 2. the 0x09 frame and strict parse under the version-3 template only (`bad_frame`, `unknown_format`, `non_canonical`,
- *    `bad_statement`: a statement canonical under the old version-2 template is `bad_statement`, whatever its `v`);
- * 3. `signer_not_pinned_key`, `bad_signature`;
- * 4. `request_mismatch`: `instanceId`, `requestId`, `requestKey`, `userId` when the device holds one, and `email`
- *    decoding to exactly `emailNorm(typedEmail)`, the address the person typed when asking, on a fresh install too (a
- *    typed address with no `emailNorm` matches nothing);
- * 5. `identity_mismatch`.
- *
- * Twin of core `AssistedRecovery.openV3`. The frame, its parts and every copy of the key and the commit value this
- * function makes are wiped before it returns, except the two it hands back.
+ * What {@link openAssistedRecoveryV4} returns: the house {@link Checked} shape, the opened answer or exactly one
+ * `verdict` (core's `RecoveryVerdict` codes, unchanged).
  */
-export function openAssistedRecoveryV3(
-  request: AssistedRequest,
+export type AssistedV4Result = Checked<OpenedAssistedRecoveryV3, RecoveryVerdict>;
+
+const refusedV4 = (verdict: RecoveryVerdict): AssistedV4Result => refused(verdict);
+
+/**
+ * The requesting device's checks on a version-4 answer (spec 04 section 7 step 4); the first failure is the verdict.
+ * Twin of core `AssistedRecovery.openV4`, in its order:
+ * 0. `tokenVersion` "3" (the older seal) is `old_seal` and nothing is opened; any other version but "4" is `unopenable`;
+ * 1. 0x02 followed by `sealedPart` opens with the hybrid seal, purpose `recovery-answer`, with both request key pairs
+ *    (`unopenable` for any failure);
+ * 2. the 0x09 frame parses under the version-3 template (`bad_frame`, `unknown_format`, `non_canonical`, `bad_statement`);
+ * 3. the recovery fingerprint over the signer's X25519 image and `servedRecoveryEkSha256` is `pinnedRecoveryFp` at full
+ *    length (`signer_not_pinned_key`), and the signature verifies (`bad_signature`);
+ * 4. `instanceId`, `requestId`, `requestKey` (b64url of `rPub`), `userId` when the device holds one, and `email` decoding to
+ *    exactly `emailNorm(typedEmail)` (`request_mismatch`); a `commit` that is not a `b64_32` is `non_canonical`;
+ * 5. an all-zero key, or a served seed that does not open under the delivered key to the served `identityPub`, is
+ *    `identity_mismatch`.
+ *
+ * The blob, the frame, its parts and every copy of the key and the commit value made here are wiped before it returns,
+ * except the two it hands back.
+ */
+export async function openAssistedRecoveryV4(
+  request: AssistedRequestV4,
+  tokenVersion: string,
   typedEmail: string,
-  sealed: Uint8Array,
+  sealedPart: Uint8Array,
   pinnedRecoveryFp: string | null,
+  servedRecoveryEkSha256: Uint8Array,
   served: ServedIdentity,
-): Checked<OpenedAssistedRecoveryV3, RecoveryVerdict> {
+): Promise<AssistedV4Result> {
+  if (tokenVersion === OLD_ANSWER_TOKEN_VERSION) return refusedV4("old_seal");
+  if (tokenVersion !== ANSWER_TOKEN_VERSION) return refusedV4("unopenable");
+  const blob = new Uint8Array(sealedPart.length + 1);
+  blob[0] = HybridSeal.ID;
+  blob.set(sealedPart, 1);
   let frame: Uint8Array;
   try {
-    frame = sealOpen(request.rPub, request.rSec, sealed);
+    frame = await HybridSeal.open("recovery-answer", request.rSec, request.rPub, request.rKemSecret, request.rKem, blob);
   } catch {
-    return refused("unopenable");
+    return refusedV4("unopenable");
+  } finally {
+    blob.fill(0);
   }
   let parsed: ParsedFrame | null = null;
   let uvk: Uint8Array | null = null;
@@ -418,24 +399,28 @@ export function openAssistedRecoveryV3(
   let handedOver = false;
   try {
     const p = parseFrame(frame, "assisted-recovery", 3);
-    if (!p.ok) return p;
+    if (!p.ok) return refusedV4(p.verdict);
     parsed = p.value;
     const { raw, parts } = parsed;
-    if (!signerHasFingerprint(parts, pinnedRecoveryFp)) return refused("signer_not_pinned_key");
-    if (!signatureValid(parts)) return refused("bad_signature");
-    if (raw.instanceId !== request.instanceId || raw.requestId !== request.requestId || raw.requestKey !== toB64(request.rPub)) {
-      return refused("request_mismatch");
+    const image = signerImage(parts);
+    if (pinnedRecoveryFp === null || image === null || !recoveryKeyMatchesEkHash(pinnedRecoveryFp, image, servedRecoveryEkSha256)) {
+      return refusedV4("signer_not_pinned_key");
     }
-    if (request.userId !== null && raw.userId !== request.userId) return refused("request_mismatch");
+    if (!signatureValid(parts)) return refusedV4("bad_signature");
+    if (raw.instanceId !== request.instanceId || raw.requestId !== request.requestId || raw.requestKey !== toB64(request.rPub)) {
+      return refusedV4("request_mismatch");
+    }
+    if (request.userId !== null && raw.userId !== request.userId) return refusedV4("request_mismatch");
     // The address the answer restores is the one the person asked with, with or without a held account.
     const named = decodeEmail(raw.email!)?.email ?? null;
     const asked = emailNorm(typedEmail);
-    if (named === null || asked === null || named !== asked) return refused("request_mismatch");
+    if (named === null || asked === null || named !== asked) return refusedV4("request_mismatch");
     commit = fromB64Canonical(raw.commit!);
-    if (commit === null || commit.length !== 32) return refused("non_canonical");
+    if (commit === null || commit.length !== 32) return refusedV4("non_canonical");
 
     uvk = secretOf(parsed, "uvk");
-    if (!identityHolds(uvk, raw.userId!, served)) return refused("identity_mismatch");
+    // An all-zero key is no account's key: the identity check's verdict, with nothing opened under it.
+    if (allZero(uvk) || !identityHolds(uvk, raw.userId!, served)) return refusedV4("identity_mismatch");
     handedOver = true;
     return ok({ userId: raw.userId!, uvk, issuedAt: Number(raw.issuedAt), email: named, commit });
   } finally {

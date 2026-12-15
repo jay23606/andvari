@@ -11,7 +11,8 @@
     "Changed on 2026-11-15, third batch, with the rule that every device checks the genesis signer as an Ed25519 key (design \u00a72.4, the Signer binding row 0x05; spec 01 \u00a75.1): the `why` of the valid row account-genesis and of the two binding rows that begin \"account genesis\" now say that every client compares signerPub with the Ed25519 key it derives from the seed, and that the X25519 form is the server's, which holds no seed. No expectation and no other byte changed: the genesis frame still verifies under both forms, and both predicates are still graded.",
     "Changed on 2026-11-15, fourth batch, with the dot-atom and domain rule of emailNorm (spec 01 \u00a75.5), which email_b64n requires (\"emailNorm of them must equal them exactly\"): an address with no emailNorm at all is non_canonical. One expectation changed: the email_b64n grammar row whose token decodes to a@b was ok (\"the shortest emailNorm, 3 bytes\") and is now non_canonical (a one-label domain); its `why` says so. Six email_b64n rows are new, at the end of grammar: a display-name form, a quoted local part, a comment, a trailing dot in the local part and on the domain (all non_canonical), and a@b.c, the shortest emailNorm now (ok). No other row changed.",
     "Changed on 2026-12-09, with the version-3 genesis (spec 01 \u00a75.4; accountgenesis.json): purpose 0x05 is read under its version-3 template only, {\"v\":3,\"purpose\":\"account-genesis\",\"userId\",\"identityKey\",\"kemKey\",\"pqSig\",\"instanceId\",\"personalVaultId\",\"createdAt\"}, so `templates` lists that key set, the valid row account-genesis is alice's version-3 genesis (kemKey = hexLower(SHA-256(ek)) of her seed's ML-KEM-768 key, pqSig \"none\"), and every row that carried the version-2 genesis carries its version-3 twin with the same verdict. One row changed its token: \"canonical, but v is 3\" of account-genesis is now \"canonical, but v is 4\" (v 3 is the template itself), still bad_statement. No other row changed.",
-    "Changed on 2026-12-10, with the version-3 contact links (spec 01 \u00a76.9; links.json): purposes 0x06 (link-offer) and 0x07 (link-answer) are read under their version-3 templates only. The offer names fromKem (hexLower(SHA-256(ek)) of the creator's ML-KEM-768 key, from its seed) and fromPqSig \"none\" after fromKey; the answer names toKem and toPqSig after toKey and fromKem and fromPqSig after fromKey. So `templates` lists those key sets, the valid rows link-offer/connect, link-offer/register and link-answer are their version-3 twins, and every grammar, parse and frame row that carried a link statement carries its version-3 twin with the same verdict. Two rows changed their token: \"canonical, but v is 3\" of link-offer and of link-answer are now \"canonical, but v is 4\", still bad_statement. No other row changed."
+    "Changed on 2026-12-10, with the version-3 contact links (spec 01 \u00a76.9; links.json): purposes 0x06 (link-offer) and 0x07 (link-answer) are read under their version-3 templates only. The offer names fromKem (hexLower(SHA-256(ek)) of the creator's ML-KEM-768 key, from its seed) and fromPqSig \"none\" after fromKey; the answer names toKem and toPqSig after toKey and fromKem and fromPqSig after fromKey. So `templates` lists those key sets, the valid rows link-offer/connect, link-offer/register and link-answer are their version-3 twins, and every grammar, parse and frame row that carried a link statement carries its version-3 twin with the same verdict. Two rows changed their token: \"canonical, but v is 3\" of link-offer and of link-answer are now \"canonical, but v is 4\", still bad_statement. No other row changed.",
+    "Changed on 2026-12-13, with the version-3 recovery rotation (spec 04 section 5): purpose 0x08 is read under its version-3 template only, {\"v\":3,\"purpose\":\"recovery-rotation\",\"instanceId\",\"fromFp\",\"fromKem\",\"fromPqSig\",\"toFp\",\"issuedAt\"}, where fromKem is hexLower(SHA-256(ek)) of the OUTGOING recovery key's ML-KEM-768 key (made from recoveryA's seed) and fromPqSig is \"none\". So `templates` lists that key set, the valid row recovery-rotation is its version-3 twin (fromFp and toFp keep the fingerprints of `keys`: this file grades the statement and the frame only, not whether the signer and fromKem give fromFp), and every parse, frame and binding row that carried the rotation carries its version-3 twin with the same verdict. One row changed its token: \"canonical, but v is 3\" of recovery-rotation is now \"canonical, but v is 4\", still bad_statement. One parse row is new, after the two \"none is not allowed\" rows: the version-2 rotation of before, canonical under its old template, is bad_statement. No other row changed."
   ],
   "domainAscii": "andvari/v2|signed-statement",
   "magicHex": "61767302",
@@ -703,7 +704,7 @@
     "recovery-rotation": [
       [
         "v",
-        "2"
+        "3"
       ],
       [
         "purpose",
@@ -716,6 +717,14 @@
       [
         "fromFp",
         "hex64"
+      ],
+      [
+        "fromKem",
+        "hex64"
+      ],
+      [
+        "fromPqSig",
+        "pqsig"
       ],
       [
         "toFp",
@@ -1434,21 +1443,23 @@
     },
     {
       "name": "recovery-rotation",
-      "why": "purpose 0x08: signed by the OUTGOING recovery seed's Ed25519 key; the expected key is the recovery public key that fromFp names",
+      "why": "purpose 0x08, version 3 (fromKem, fromPqSig \"none\"): signed by the OUTGOING recovery seed's Ed25519 key; the expected key is the recovery public key that fromFp names",
       "purposeCode": 8,
       "purpose": "recovery-rotation",
       "signer": "recoveryA",
       "fields": {
         "instanceId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
         "fromFp": "a7779e43e8b7d91e0b4aa6926d086594d9578e51666ecebce58a75ff0640e987",
+        "fromKem": "1e6e8f4514f1b1f34c3c51aaf046b155bcbf5caf72162593067ba35d271ffcba",
+        "fromPqSig": "none",
         "toFp": "db874944da06eac5dd19d3523722d47299717de359c72a50364598fb3aa698ed",
         "issuedAt": 1763172000000
       },
-      "statementUtf8": "{\"v\":2,\"purpose\":\"recovery-rotation\",\"instanceId\":\"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee\",\"fromFp\":\"a7779e43e8b7d91e0b4aa6926d086594d9578e51666ecebce58a75ff0640e987\",\"toFp\":\"db874944da06eac5dd19d3523722d47299717de359c72a50364598fb3aa698ed\",\"issuedAt\":1763172000000}",
-      "messageHex": "616e64766172692f76327c7369676e65642d73746174656d656e74006176730208611107c78d478ef4bbb4363ec484844b97af8b5e0ebc499b9b17a91bffa10aba7b2276223a322c22707572706f7365223a227265636f766572792d726f746174696f6e222c22696e7374616e63654964223a2265656565656565652d656565652d346565652d386565652d656565656565656565656565222c2266726f6d4670223a2261373737396534336538623764393165306234616136393236643038363539346439353738653531363636656365626365353861373566663036343065393837222c22746f4670223a2264623837343934346461303665616335646431396433353233373232643437323939373137646533353963373261353033363435393866623361613639386564222c226973737565644174223a313736333137323030303030307d",
-      "signatureB64": "KBo4FfcoZIQCTMzvMf77hJsy3FLJCncoJCnWp284ZesR4ES1Z7Im6jAOZGSME26n1SfpE8C_rmfuyeMGKWYBBQ",
-      "frameB64": "YXZzAghhEQfHjUeO9Lu0Nj7EhIRLl6-LXg68SZubF6kb_6EKuigaOBX3KGSEAkzM7zH--4SbMtxSyQp3KCQp1qdvOGXrEeBEtWeyJuowDmRkjBNup9Un6RPAv65n7snjBilmAQV7InYiOjIsInB1cnBvc2UiOiJyZWNvdmVyeS1yb3RhdGlvbiIsImluc3RhbmNlSWQiOiJlZWVlZWVlZS1lZWVlLTRlZWUtOGVlZS1lZWVlZWVlZWVlZWUiLCJmcm9tRnAiOiJhNzc3OWU0M2U4YjdkOTFlMGI0YWE2OTI2ZDA4NjU5NGQ5NTc4ZTUxNjY2ZWNlYmNlNThhNzVmZjA2NDBlOTg3IiwidG9GcCI6ImRiODc0OTQ0ZGEwNmVhYzVkZDE5ZDM1MjM3MjJkNDcyOTk3MTdkZTM1OWM3MmE1MDM2NDU5OGZiM2FhNjk4ZWQiLCJpc3N1ZWRBdCI6MTc2MzE3MjAwMDAwMH0",
-      "frameHash": "33ee0a260eca99f8513549e95860c93cf65fad2804d482d2c9ea95373249b5d9",
+      "statementUtf8": "{\"v\":3,\"purpose\":\"recovery-rotation\",\"instanceId\":\"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee\",\"fromFp\":\"a7779e43e8b7d91e0b4aa6926d086594d9578e51666ecebce58a75ff0640e987\",\"fromKem\":\"1e6e8f4514f1b1f34c3c51aaf046b155bcbf5caf72162593067ba35d271ffcba\",\"fromPqSig\":\"none\",\"toFp\":\"db874944da06eac5dd19d3523722d47299717de359c72a50364598fb3aa698ed\",\"issuedAt\":1763172000000}",
+      "messageHex": "616e64766172692f76327c7369676e65642d73746174656d656e74006176730208611107c78d478ef4bbb4363ec484844b97af8b5e0ebc499b9b17a91bffa10aba7b2276223a332c22707572706f7365223a227265636f766572792d726f746174696f6e222c22696e7374616e63654964223a2265656565656565652d656565652d346565652d386565652d656565656565656565656565222c2266726f6d4670223a2261373737396534336538623764393165306234616136393236643038363539346439353738653531363636656365626365353861373566663036343065393837222c2266726f6d4b656d223a2231653665386634353134663162316633346333633531616166303436623135356263626635636166373231363235393330363762613335643237316666636261222c2266726f6d5071536967223a226e6f6e65222c22746f4670223a2264623837343934346461303665616335646431396433353233373232643437323939373137646533353963373261353033363435393866623361613639386564222c226973737565644174223a313736333137323030303030307d",
+      "signatureB64": "8chGKJql8pmgsT3tyAKpEnR929-hMKlmaZcFhkMhXCB142xCRnuKkOPxgVCTkBcyOMhZWkqdLh09k4QLd4sqAA",
+      "frameB64": "YXZzAghhEQfHjUeO9Lu0Nj7EhIRLl6-LXg68SZubF6kb_6EKuvHIRiiapfKZoLE97cgCqRJ0fdvfoTCpZmmXBYZDIVwgdeNsQkZ7ipDj8YFQk5AXMjjIWVpKnS4dPZOEC3eLKgB7InYiOjMsInB1cnBvc2UiOiJyZWNvdmVyeS1yb3RhdGlvbiIsImluc3RhbmNlSWQiOiJlZWVlZWVlZS1lZWVlLTRlZWUtOGVlZS1lZWVlZWVlZWVlZWUiLCJmcm9tRnAiOiJhNzc3OWU0M2U4YjdkOTFlMGI0YWE2OTI2ZDA4NjU5NGQ5NTc4ZTUxNjY2ZWNlYmNlNThhNzVmZjA2NDBlOTg3IiwiZnJvbUtlbSI6IjFlNmU4ZjQ1MTRmMWIxZjM0YzNjNTFhYWYwNDZiMTU1YmNiZjVjYWY3MjE2MjU5MzA2N2JhMzVkMjcxZmZjYmEiLCJmcm9tUHFTaWciOiJub25lIiwidG9GcCI6ImRiODc0OTQ0ZGEwNmVhYzVkZDE5ZDM1MjM3MjJkNDcyOTk3MTdkZTM1OWM3MmE1MDM2NDU5OGZiM2FhNjk4ZWQiLCJpc3N1ZWRBdCI6MTc2MzE3MjAwMDAwMH0",
+      "frameHash": "29a0e8f88e0a0ce8d20e409bc2f9d12fba1f7ff0269956657f7d930155631d4f",
       "signerPubB64": "YREHx41HjvS7tDY-xISES5evi14OvEmbmxepG_-hCro",
       "expectedKeys": [
         {
@@ -4508,28 +4519,28 @@
       "why": "recovery-rotation, untouched",
       "template": "recovery-rotation",
       "purposeCode": 8,
-      "statementB64": "eyJ2IjoyLCJwdXJwb3NlIjoicmVjb3Zlcnktcm90YXRpb24iLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwiZnJvbUZwIjoiYTc3NzllNDNlOGI3ZDkxZTBiNGFhNjkyNmQwODY1OTRkOTU3OGU1MTY2NmVjZWJjZTU4YTc1ZmYwNjQwZTk4NyIsInRvRnAiOiJkYjg3NDk0NGRhMDZlYWM1ZGQxOWQzNTIzNzIyZDQ3Mjk5NzE3ZGUzNTljNzJhNTAzNjQ1OThmYjNhYTY5OGVkIiwiaXNzdWVkQXQiOjE3NjMxNzIwMDAwMDB9",
+      "statementB64": "eyJ2IjozLCJwdXJwb3NlIjoicmVjb3Zlcnktcm90YXRpb24iLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwiZnJvbUZwIjoiYTc3NzllNDNlOGI3ZDkxZTBiNGFhNjkyNmQwODY1OTRkOTU3OGU1MTY2NmVjZWJjZTU4YTc1ZmYwNjQwZTk4NyIsImZyb21LZW0iOiIxZTZlOGY0NTE0ZjFiMWYzNGMzYzUxYWFmMDQ2YjE1NWJjYmY1Y2FmNzIxNjI1OTMwNjdiYTM1ZDI3MWZmY2JhIiwiZnJvbVBxU2lnIjoibm9uZSIsInRvRnAiOiJkYjg3NDk0NGRhMDZlYWM1ZGQxOWQzNTIzNzIyZDQ3Mjk5NzE3ZGUzNTljNzJhNTAzNjQ1OThmYjNhYTY5OGVkIiwiaXNzdWVkQXQiOjE3NjMxNzIwMDAwMDB9",
       "verdict": "ok"
     },
     {
-      "why": "recovery-rotation: canonical, but v is 3",
+      "why": "recovery-rotation: canonical, but v is 4",
       "template": "recovery-rotation",
       "purposeCode": 8,
-      "statementB64": "eyJ2IjozLCJwdXJwb3NlIjoicmVjb3Zlcnktcm90YXRpb24iLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwiZnJvbUZwIjoiYTc3NzllNDNlOGI3ZDkxZTBiNGFhNjkyNmQwODY1OTRkOTU3OGU1MTY2NmVjZWJjZTU4YTc1ZmYwNjQwZTk4NyIsInRvRnAiOiJkYjg3NDk0NGRhMDZlYWM1ZGQxOWQzNTIzNzIyZDQ3Mjk5NzE3ZGUzNTljNzJhNTAzNjQ1OThmYjNhYTY5OGVkIiwiaXNzdWVkQXQiOjE3NjMxNzIwMDAwMDB9",
+      "statementB64": "eyJ2Ijo0LCJwdXJwb3NlIjoicmVjb3Zlcnktcm90YXRpb24iLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwiZnJvbUZwIjoiYTc3NzllNDNlOGI3ZDkxZTBiNGFhNjkyNmQwODY1OTRkOTU3OGU1MTY2NmVjZWJjZTU4YTc1ZmYwNjQwZTk4NyIsImZyb21LZW0iOiIxZTZlOGY0NTE0ZjFiMWYzNGMzYzUxYWFmMDQ2YjE1NWJjYmY1Y2FmNzIxNjI1OTMwNjdiYTM1ZDI3MWZmY2JhIiwiZnJvbVBxU2lnIjoibm9uZSIsInRvRnAiOiJkYjg3NDk0NGRhMDZlYWM1ZGQxOWQzNTIzNzIyZDQ3Mjk5NzE3ZGUzNTljNzJhNTAzNjQ1OThmYjNhYTY5OGVkIiwiaXNzdWVkQXQiOjE3NjMxNzIwMDAwMDB9",
       "verdict": "bad_statement"
     },
     {
       "why": "recovery-rotation: the literal of another purpose",
       "template": "recovery-rotation",
       "purposeCode": 8,
-      "statementB64": "eyJ2IjoyLCJwdXJwb3NlIjoidmF1bHQtbG9nIiwiaW5zdGFuY2VJZCI6ImVlZWVlZWVlLWVlZWUtNGVlZS04ZWVlLWVlZWVlZWVlZWVlZSIsImZyb21GcCI6ImE3Nzc5ZTQzZThiN2Q5MWUwYjRhYTY5MjZkMDg2NTk0ZDk1NzhlNTE2NjZlY2ViY2U1OGE3NWZmMDY0MGU5ODciLCJ0b0ZwIjoiZGI4NzQ5NDRkYTA2ZWFjNWRkMTlkMzUyMzcyMmQ0NzI5OTcxN2RlMzU5YzcyYTUwMzY0NTk4ZmIzYWE2OThlZCIsImlzc3VlZEF0IjoxNzYzMTcyMDAwMDAwfQ",
+      "statementB64": "eyJ2IjozLCJwdXJwb3NlIjoidmF1bHQtbG9nIiwiaW5zdGFuY2VJZCI6ImVlZWVlZWVlLWVlZWUtNGVlZS04ZWVlLWVlZWVlZWVlZWVlZSIsImZyb21GcCI6ImE3Nzc5ZTQzZThiN2Q5MWUwYjRhYTY5MjZkMDg2NTk0ZDk1NzhlNTE2NjZlY2ViY2U1OGE3NWZmMDY0MGU5ODciLCJmcm9tS2VtIjoiMWU2ZThmNDUxNGYxYjFmMzRjM2M1MWFhZjA0NmIxNTViY2JmNWNhZjcyMTYyNTkzMDY3YmEzNWQyNzFmZmNiYSIsImZyb21QcVNpZyI6Im5vbmUiLCJ0b0ZwIjoiZGI4NzQ5NDRkYTA2ZWFjNWRkMTlkMzUyMzcyMmQ0NzI5OTcxN2RlMzU5YzcyYTUwMzY0NTk4ZmIzYWE2OThlZCIsImlzc3VlZEF0IjoxNzYzMTcyMDAwMDAwfQ",
       "verdict": "bad_statement"
     },
     {
       "why": "recovery-rotation: no issuedAt",
       "template": "recovery-rotation",
       "purposeCode": 8,
-      "statementB64": "eyJ2IjoyLCJwdXJwb3NlIjoicmVjb3Zlcnktcm90YXRpb24iLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwiZnJvbUZwIjoiYTc3NzllNDNlOGI3ZDkxZTBiNGFhNjkyNmQwODY1OTRkOTU3OGU1MTY2NmVjZWJjZTU4YTc1ZmYwNjQwZTk4NyIsInRvRnAiOiJkYjg3NDk0NGRhMDZlYWM1ZGQxOWQzNTIzNzIyZDQ3Mjk5NzE3ZGUzNTljNzJhNTAzNjQ1OThmYjNhYTY5OGVkIn0",
+      "statementB64": "eyJ2IjozLCJwdXJwb3NlIjoicmVjb3Zlcnktcm90YXRpb24iLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwiZnJvbUZwIjoiYTc3NzllNDNlOGI3ZDkxZTBiNGFhNjkyNmQwODY1OTRkOTU3OGU1MTY2NmVjZWJjZTU4YTc1ZmYwNjQwZTk4NyIsImZyb21LZW0iOiIxZTZlOGY0NTE0ZjFiMWYzNGMzYzUxYWFmMDQ2YjE1NWJjYmY1Y2FmNzIxNjI1OTMwNjdiYTM1ZDI3MWZmY2JhIiwiZnJvbVBxU2lnIjoibm9uZSIsInRvRnAiOiJkYjg3NDk0NGRhMDZlYWM1ZGQxOWQzNTIzNzIyZDQ3Mjk5NzE3ZGUzNTljNzJhNTAzNjQ1OThmYjNhYTY5OGVkIn0",
       "verdict": "non_canonical"
     },
     {
@@ -4613,15 +4624,22 @@
       "why": "recovery-rotation: toFp is hex64, so none is not allowed",
       "template": "recovery-rotation",
       "purposeCode": 8,
-      "statementB64": "eyJ2IjoyLCJwdXJwb3NlIjoicmVjb3Zlcnktcm90YXRpb24iLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwiZnJvbUZwIjoiYTc3NzllNDNlOGI3ZDkxZTBiNGFhNjkyNmQwODY1OTRkOTU3OGU1MTY2NmVjZWJjZTU4YTc1ZmYwNjQwZTk4NyIsInRvRnAiOiJub25lIiwiaXNzdWVkQXQiOjE3NjMxNzIwMDAwMDB9",
+      "statementB64": "eyJ2IjozLCJwdXJwb3NlIjoicmVjb3Zlcnktcm90YXRpb24iLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwiZnJvbUZwIjoiYTc3NzllNDNlOGI3ZDkxZTBiNGFhNjkyNmQwODY1OTRkOTU3OGU1MTY2NmVjZWJjZTU4YTc1ZmYwNjQwZTk4NyIsImZyb21LZW0iOiIxZTZlOGY0NTE0ZjFiMWYzNGMzYzUxYWFmMDQ2YjE1NWJjYmY1Y2FmNzIxNjI1OTMwNjdiYTM1ZDI3MWZmY2JhIiwiZnJvbVBxU2lnIjoibm9uZSIsInRvRnAiOiJub25lIiwiaXNzdWVkQXQiOjE3NjMxNzIwMDAwMDB9",
       "verdict": "non_canonical"
     },
     {
       "why": "recovery-rotation: fromFp is hex64, so none is not allowed",
       "template": "recovery-rotation",
       "purposeCode": 8,
-      "statementB64": "eyJ2IjoyLCJwdXJwb3NlIjoicmVjb3Zlcnktcm90YXRpb24iLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwiZnJvbUZwIjoibm9uZSIsInRvRnAiOiJkYjg3NDk0NGRhMDZlYWM1ZGQxOWQzNTIzNzIyZDQ3Mjk5NzE3ZGUzNTljNzJhNTAzNjQ1OThmYjNhYTY5OGVkIiwiaXNzdWVkQXQiOjE3NjMxNzIwMDAwMDB9",
+      "statementB64": "eyJ2IjozLCJwdXJwb3NlIjoicmVjb3Zlcnktcm90YXRpb24iLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwiZnJvbUZwIjoibm9uZSIsImZyb21LZW0iOiIxZTZlOGY0NTE0ZjFiMWYzNGMzYzUxYWFmMDQ2YjE1NWJjYmY1Y2FmNzIxNjI1OTMwNjdiYTM1ZDI3MWZmY2JhIiwiZnJvbVBxU2lnIjoibm9uZSIsInRvRnAiOiJkYjg3NDk0NGRhMDZlYWM1ZGQxOWQzNTIzNzIyZDQ3Mjk5NzE3ZGUzNTljNzJhNTAzNjQ1OThmYjNhYTY5OGVkIiwiaXNzdWVkQXQiOjE3NjMxNzIwMDAwMDB9",
       "verdict": "non_canonical"
+    },
+    {
+      "why": "recovery-rotation: the version-2 statement of before 2026-12-13 (no fromKem, no fromPqSig), canonical under its old template; a client reads only the version-3 rotation, so it is bad_statement (spec 04 section 5)",
+      "template": "recovery-rotation",
+      "purposeCode": 8,
+      "statementB64": "eyJ2IjoyLCJwdXJwb3NlIjoicmVjb3Zlcnktcm90YXRpb24iLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwiZnJvbUZwIjoiYTc3NzllNDNlOGI3ZDkxZTBiNGFhNjkyNmQwODY1OTRkOTU3OGU1MTY2NmVjZWJjZTU4YTc1ZmYwNjQwZTk4NyIsInRvRnAiOiJkYjg3NDk0NGRhMDZlYWM1ZGQxOWQzNTIzNzIyZDQ3Mjk5NzE3ZGUzNTljNzJhNTAzNjQ1OThmYjNhYTY5OGVkIiwiaXNzdWVkQXQiOjE3NjMxNzIwMDAwMDB9",
+      "verdict": "bad_statement"
     },
     {
       "why": "a setup offer",
@@ -4895,7 +4913,7 @@
     },
     {
       "why": "a valid recovery-rotation frame where an assisted-recovery payload is expected",
-      "frameB64": "YXZzAghhEQfHjUeO9Lu0Nj7EhIRLl6-LXg68SZubF6kb_6EKuigaOBX3KGSEAkzM7zH--4SbMtxSyQp3KCQp1qdvOGXrEeBEtWeyJuowDmRkjBNup9Un6RPAv65n7snjBilmAQV7InYiOjIsInB1cnBvc2UiOiJyZWNvdmVyeS1yb3RhdGlvbiIsImluc3RhbmNlSWQiOiJlZWVlZWVlZS1lZWVlLTRlZWUtOGVlZS1lZWVlZWVlZWVlZWUiLCJmcm9tRnAiOiJhNzc3OWU0M2U4YjdkOTFlMGI0YWE2OTI2ZDA4NjU5NGQ5NTc4ZTUxNjY2ZWNlYmNlNThhNzVmZjA2NDBlOTg3IiwidG9GcCI6ImRiODc0OTQ0ZGEwNmVhYzVkZDE5ZDM1MjM3MjJkNDcyOTk3MTdkZTM1OWM3MmE1MDM2NDU5OGZiM2FhNjk4ZWQiLCJpc3N1ZWRBdCI6MTc2MzE3MjAwMDAwMH0",
+      "frameB64": "YXZzAghhEQfHjUeO9Lu0Nj7EhIRLl6-LXg68SZubF6kb_6EKuvHIRiiapfKZoLE97cgCqRJ0fdvfoTCpZmmXBYZDIVwgdeNsQkZ7ipDj8YFQk5AXMjjIWVpKnS4dPZOEC3eLKgB7InYiOjMsInB1cnBvc2UiOiJyZWNvdmVyeS1yb3RhdGlvbiIsImluc3RhbmNlSWQiOiJlZWVlZWVlZS1lZWVlLTRlZWUtOGVlZS1lZWVlZWVlZWVlZWUiLCJmcm9tRnAiOiJhNzc3OWU0M2U4YjdkOTFlMGI0YWE2OTI2ZDA4NjU5NGQ5NTc4ZTUxNjY2ZWNlYmNlNThhNzVmZjA2NDBlOTg3IiwiZnJvbUtlbSI6IjFlNmU4ZjQ1MTRmMWIxZjM0YzNjNTFhYWYwNDZiMTU1YmNiZjVjYWY3MjE2MjU5MzA2N2JhMzVkMjcxZmZjYmEiLCJmcm9tUHFTaWciOiJub25lIiwidG9GcCI6ImRiODc0OTQ0ZGEwNmVhYzVkZDE5ZDM1MjM3MjJkNDcyOTk3MTdkZTM1OWM3MmE1MDM2NDU5OGZiM2FhNjk4ZWQiLCJpc3N1ZWRBdCI6MTc2MzE3MjAwMDAwMH0",
       "expectedPurposeCode": 9,
       "verdict": "bad_frame"
     },
@@ -4991,7 +5009,7 @@
     },
     {
       "why": "the valid recovery-rotation frame parses",
-      "frameB64": "YXZzAghhEQfHjUeO9Lu0Nj7EhIRLl6-LXg68SZubF6kb_6EKuigaOBX3KGSEAkzM7zH--4SbMtxSyQp3KCQp1qdvOGXrEeBEtWeyJuowDmRkjBNup9Un6RPAv65n7snjBilmAQV7InYiOjIsInB1cnBvc2UiOiJyZWNvdmVyeS1yb3RhdGlvbiIsImluc3RhbmNlSWQiOiJlZWVlZWVlZS1lZWVlLTRlZWUtOGVlZS1lZWVlZWVlZWVlZWUiLCJmcm9tRnAiOiJhNzc3OWU0M2U4YjdkOTFlMGI0YWE2OTI2ZDA4NjU5NGQ5NTc4ZTUxNjY2ZWNlYmNlNThhNzVmZjA2NDBlOTg3IiwidG9GcCI6ImRiODc0OTQ0ZGEwNmVhYzVkZDE5ZDM1MjM3MjJkNDcyOTk3MTdkZTM1OWM3MmE1MDM2NDU5OGZiM2FhNjk4ZWQiLCJpc3N1ZWRBdCI6MTc2MzE3MjAwMDAwMH0",
+      "frameB64": "YXZzAghhEQfHjUeO9Lu0Nj7EhIRLl6-LXg68SZubF6kb_6EKuvHIRiiapfKZoLE97cgCqRJ0fdvfoTCpZmmXBYZDIVwgdeNsQkZ7ipDj8YFQk5AXMjjIWVpKnS4dPZOEC3eLKgB7InYiOjMsInB1cnBvc2UiOiJyZWNvdmVyeS1yb3RhdGlvbiIsImluc3RhbmNlSWQiOiJlZWVlZWVlZS1lZWVlLTRlZWUtOGVlZS1lZWVlZWVlZWVlZWUiLCJmcm9tRnAiOiJhNzc3OWU0M2U4YjdkOTFlMGI0YWE2OTI2ZDA4NjU5NGQ5NTc4ZTUxNjY2ZWNlYmNlNThhNzVmZjA2NDBlOTg3IiwiZnJvbUtlbSI6IjFlNmU4ZjQ1MTRmMWIxZjM0YzNjNTFhYWYwNDZiMTU1YmNiZjVjYWY3MjE2MjU5MzA2N2JhMzVkMjcxZmZjYmEiLCJmcm9tUHFTaWciOiJub25lIiwidG9GcCI6ImRiODc0OTQ0ZGEwNmVhYzVkZDE5ZDM1MjM3MjJkNDcyOTk3MTdkZTM1OWM3MmE1MDM2NDU5OGZiM2FhNjk4ZWQiLCJpc3N1ZWRBdCI6MTc2MzE3MjAwMDAwMH0",
       "expectedPurposeCode": 8,
       "verdict": "ok"
     },
@@ -5179,7 +5197,7 @@
     },
     {
       "why": "recovery rotation: the expected key is the recovery public key (X25519) of the outgoing seed",
-      "frameB64": "YXZzAghhEQfHjUeO9Lu0Nj7EhIRLl6-LXg68SZubF6kb_6EKuigaOBX3KGSEAkzM7zH--4SbMtxSyQp3KCQp1qdvOGXrEeBEtWeyJuowDmRkjBNup9Un6RPAv65n7snjBilmAQV7InYiOjIsInB1cnBvc2UiOiJyZWNvdmVyeS1yb3RhdGlvbiIsImluc3RhbmNlSWQiOiJlZWVlZWVlZS1lZWVlLTRlZWUtOGVlZS1lZWVlZWVlZWVlZWUiLCJmcm9tRnAiOiJhNzc3OWU0M2U4YjdkOTFlMGI0YWE2OTI2ZDA4NjU5NGQ5NTc4ZTUxNjY2ZWNlYmNlNThhNzVmZjA2NDBlOTg3IiwidG9GcCI6ImRiODc0OTQ0ZGEwNmVhYzVkZDE5ZDM1MjM3MjJkNDcyOTk3MTdkZTM1OWM3MmE1MDM2NDU5OGZiM2FhNjk4ZWQiLCJpc3N1ZWRBdCI6MTc2MzE3MjAwMDAwMH0",
+      "frameB64": "YXZzAghhEQfHjUeO9Lu0Nj7EhIRLl6-LXg68SZubF6kb_6EKuvHIRiiapfKZoLE97cgCqRJ0fdvfoTCpZmmXBYZDIVwgdeNsQkZ7ipDj8YFQk5AXMjjIWVpKnS4dPZOEC3eLKgB7InYiOjMsInB1cnBvc2UiOiJyZWNvdmVyeS1yb3RhdGlvbiIsImluc3RhbmNlSWQiOiJlZWVlZWVlZS1lZWVlLTRlZWUtOGVlZS1lZWVlZWVlZWVlZWUiLCJmcm9tRnAiOiJhNzc3OWU0M2U4YjdkOTFlMGI0YWE2OTI2ZDA4NjU5NGQ5NTc4ZTUxNjY2ZWNlYmNlNThhNzVmZjA2NDBlOTg3IiwiZnJvbUtlbSI6IjFlNmU4ZjQ1MTRmMWIxZjM0YzNjNTFhYWYwNDZiMTU1YmNiZjVjYWY3MjE2MjU5MzA2N2JhMzVkMjcxZmZjYmEiLCJmcm9tUHFTaWciOiJub25lIiwidG9GcCI6ImRiODc0OTQ0ZGEwNmVhYzVkZDE5ZDM1MjM3MjJkNDcyOTk3MTdkZTM1OWM3MmE1MDM2NDU5OGZiM2FhNjk4ZWQiLCJpc3N1ZWRBdCI6MTc2MzE3MjAwMDAwMH0",
       "purposeCode": 8,
       "form": "x25519",
       "expectedKeyB64": "IYaZ2mbw6uxdwZJw63Cde9SNZA63NZKcfWok-u1fhzM",
@@ -5188,7 +5206,7 @@
     },
     {
       "why": "recovery rotation: the incoming key is not the signer",
-      "frameB64": "YXZzAghhEQfHjUeO9Lu0Nj7EhIRLl6-LXg68SZubF6kb_6EKuigaOBX3KGSEAkzM7zH--4SbMtxSyQp3KCQp1qdvOGXrEeBEtWeyJuowDmRkjBNup9Un6RPAv65n7snjBilmAQV7InYiOjIsInB1cnBvc2UiOiJyZWNvdmVyeS1yb3RhdGlvbiIsImluc3RhbmNlSWQiOiJlZWVlZWVlZS1lZWVlLTRlZWUtOGVlZS1lZWVlZWVlZWVlZWUiLCJmcm9tRnAiOiJhNzc3OWU0M2U4YjdkOTFlMGI0YWE2OTI2ZDA4NjU5NGQ5NTc4ZTUxNjY2ZWNlYmNlNThhNzVmZjA2NDBlOTg3IiwidG9GcCI6ImRiODc0OTQ0ZGEwNmVhYzVkZDE5ZDM1MjM3MjJkNDcyOTk3MTdkZTM1OWM3MmE1MDM2NDU5OGZiM2FhNjk4ZWQiLCJpc3N1ZWRBdCI6MTc2MzE3MjAwMDAwMH0",
+      "frameB64": "YXZzAghhEQfHjUeO9Lu0Nj7EhIRLl6-LXg68SZubF6kb_6EKuvHIRiiapfKZoLE97cgCqRJ0fdvfoTCpZmmXBYZDIVwgdeNsQkZ7ipDj8YFQk5AXMjjIWVpKnS4dPZOEC3eLKgB7InYiOjMsInB1cnBvc2UiOiJyZWNvdmVyeS1yb3RhdGlvbiIsImluc3RhbmNlSWQiOiJlZWVlZWVlZS1lZWVlLTRlZWUtOGVlZS1lZWVlZWVlZWVlZWUiLCJmcm9tRnAiOiJhNzc3OWU0M2U4YjdkOTFlMGI0YWE2OTI2ZDA4NjU5NGQ5NTc4ZTUxNjY2ZWNlYmNlNThhNzVmZjA2NDBlOTg3IiwiZnJvbUtlbSI6IjFlNmU4ZjQ1MTRmMWIxZjM0YzNjNTFhYWYwNDZiMTU1YmNiZjVjYWY3MjE2MjU5MzA2N2JhMzVkMjcxZmZjYmEiLCJmcm9tUHFTaWciOiJub25lIiwidG9GcCI6ImRiODc0OTQ0ZGEwNmVhYzVkZDE5ZDM1MjM3MjJkNDcyOTk3MTdkZTM1OWM3MmE1MDM2NDU5OGZiM2FhNjk4ZWQiLCJpc3N1ZWRBdCI6MTc2MzE3MjAwMDAwMH0",
       "purposeCode": 8,
       "form": "x25519",
       "expectedKeyB64": "cgJW-OUfTMgUpnV4SN-AVkPh2RxcLjnxOn8WbOi4Yzk",

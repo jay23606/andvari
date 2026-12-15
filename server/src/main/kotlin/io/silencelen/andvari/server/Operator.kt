@@ -394,11 +394,21 @@ fun Route.operatorRoutes(s: Services) {
                     val (email, genesis) = c.queryOne("SELECT email,genesis FROM users WHERE userId=?", r.account) { it.getString(1) to it.getString(2) }!!
                     fps[r.requestId] = c.queryOne("SELECT fingerprint FROM escrow WHERE userId=?", r.account) { it.getString(1) }
                     AdminRecoveryRequest(r.requestId, r.account, email, Mail.accountId(genesis), r.rPub, r.platform, r.createdAt, r.verifiedAt!!, r.holdEndsAt!!,
-                        Assisted.stateOf(r, now))
+                        Assisted.stateOf(r, now), rKem = r.rKem)
                 }
         }
         val list = WireJson.json.encodeToJsonElement(kotlinx.serialization.builtins.ListSerializer(AdminRecoveryRequest.serializer()), rows) as kotlinx.serialization.json.JsonArray
-        respondJsonText(kotlinx.serialization.json.JsonArray(list.mapIndexed { i, row -> withEscrowFingerprint(row as JsonObject, "escrowFingerprint", fps[rows[i].requestId]) }).toString())
+        // Each row carries the request's rKem (spec 03 section 18.6; core's AdminRecoveryRequest.rKem), read by LEFT JOIN:
+        // null for a request with no key row, made before the table, which cannot be answered. The wire codec leaves a
+        // null default out (encodeDefaults = false), so that null is written here, as the spec lists it.
+        respondJsonText(
+            kotlinx.serialization.json.JsonArray(
+                list.mapIndexed { i, row ->
+                    val withFp = withEscrowFingerprint(row as JsonObject, "escrowFingerprint", fps[rows[i].requestId])
+                    if ("rKem" in withFp) withFp else JsonObject(withFp + ("rKem" to JsonNull))
+                },
+            ).toString(),
+        )
     }
 
     /**
@@ -426,7 +436,8 @@ fun Route.operatorRoutes(s: Services) {
 
     /**
      * `POST /admin/recovery-requests/{requestId}/fulfil` (spec 03 §18.6), operator†, **R**: the sealed 0x09
-     * answer (at most 1 KiB decoded) for a verified request past its hold and not vetoed (`409 request_state`).
+     * answer (at most [Assisted.SEALED_MAX_BYTES] decoded) for a verified request past its hold, not vetoed and with
+     * its key row (`409 request_state`).
      */
     api(WireRoute.ADMIN_RECOVERY_FULFIL, s) {
         // The tree, so that a part that is absent, null or not a string gets that part's own refusal (spec 03 §18.6).
@@ -446,6 +457,8 @@ fun Route.operatorRoutes(s: Services) {
             val answerable = r.userId != null && ((r.state == "verified" && st == RecoveryRequestState.AWAITING_OPERATOR) ||
                 (r.state == "fulfilled" && st == RecoveryRequestState.READY))
             if (!answerable) conflict(WireErrors.REQUEST_STATE)
+            // A request with no key row was made before the table: it can never be answered.
+            if (r.rKem == null) conflict(WireErrors.REQUEST_STATE)
             // An answer made for another request's key.
             if (requestKey != r.rPub) badRequest(WireErrors.REQUEST_KEY_MISMATCH)
             // Exactly the one size for this account's address: a cut or over-long answer, or one made for another address.

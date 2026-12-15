@@ -34,7 +34,7 @@ class AssistedRecoveryTest {
     private suspend fun fixture(c: HttpClient, s: Services, clock: MutableClock, key: ByteArray): Fixture {
         val op = Flow.finishSetup(c, s)
         val me = Me("me@example.com")
-        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, sha256Hex(key)))
+        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, TestKit.recoveryFp(key)))
         Flow.sink(s)
         return Fixture(c, s, clock, op, me)
     }
@@ -48,7 +48,7 @@ class AssistedRecoveryTest {
     private suspend fun openVerified(f: Fixture): Pair<String, String> {
         val poll = TestKit.crypto.randomBytes(32)
         val rPub = b32()
-        val body = """{"email":"${f.me.email}","rPub":"$rPub","pollHash":"${sha256Hex(poll)}","platform":"android"}"""
+        val body = """{"email":"${f.me.email}","rPub":"$rPub","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(poll)}","platform":"android"}"""
         val reqId = WireJson.json.decodeFromString(RecoveryRequestCreated.serializer(), f.c.proved(HttpMethod.Post, "/api/v1/recovery/requests", body).bodyAsText()).requestId
         val code = Flow.codeIn(Flow.sink(f.s).last { it.first == "recovery_request_code" }.third)
         assertEquals(200, f.c.call(HttpMethod.Post, "/api/v1/recovery/requests/$reqId/verify", """{"code":"$code"}""").status.value)
@@ -177,7 +177,7 @@ class AssistedRecoveryTest {
         val (vetoed, _) = openVerified(f)
         assertEquals(200, f.c.call(HttpMethod.Post, "/api/v1/recovery/requests/$vetoed/veto", veto(f.me, vetoed), f.me.token).status.value)
         // A request for a private-posture account: its notice.
-        val body = """{"email":"${other.email}","rPub":"${b32()}","pollHash":"${sha256Hex(TestKit.crypto.randomBytes(32))}","platform":"android"}"""
+        val body = """{"email":"${other.email}","rPub":"${b32()}","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(TestKit.crypto.randomBytes(32))}","platform":"android"}"""
         assertEquals(202, f.c.proved(HttpMethod.Post, "/api/v1/recovery/requests", body).status.value)
         // A request answered and committed: the reset "with the operator's help".
         val (reqId, poll) = openVerified(f)
@@ -354,7 +354,7 @@ class AssistedRecoveryTest {
         val poll2 = TestKit.crypto.randomBytes(32)
         val req2 = WireJson.json.decodeFromString(
             RecoveryRequestCreated.serializer(),
-            f.c.call(HttpMethod.Post, "/api/v1/recovery/requests", """{"email":"${f.me.email}","rPub":"${b32()}","pollHash":"${sha256Hex(poll2)}","platform":"ios"}""").bodyAsText(),
+            f.c.call(HttpMethod.Post, "/api/v1/recovery/requests", """{"email":"${f.me.email}","rPub":"${b32()}","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(poll2)}","platform":"ios"}""").bodyAsText(),
         ).requestId
         val code2 = Flow.codeIn(Flow.sink(f.s).last { it.first == "recovery_request_code" }.third)
         val v = WireJson.json.decodeFromString(

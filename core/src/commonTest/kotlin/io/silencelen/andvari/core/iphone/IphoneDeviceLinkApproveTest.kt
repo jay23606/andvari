@@ -470,7 +470,7 @@ class IphoneDeviceLinkApproveTest {
         d.crashes.none()
     }
 
-    /** Attack: an answer said in other words or elsewhere, a wrong password moving the link, a road to fingerprint or face, or Done not closing. */
+    /** Attack: an answer said in other words or elsewhere, a wrong password moving the link, a road to fingerprint or face, or an answer the link's end already says drawn again in place, or Done not closing. */
     @Test
     fun eachResultIsSaidWithAndroidsWordsAndDoneDismisses() {
         val scripted = ProofResult.entries.filter { it != ProofResult.DONE }
@@ -483,6 +483,12 @@ class IphoneDeviceLinkApproveTest {
             b.type(WRONG_WORD)
             val said = assertNotNull(b.m.saidIn(b.api.snapshot, SaidSection.DEVICE_LINK), "$r: said under the link")
             assertEquals(r, said.result)
+            if (r in IphoneOutcomeWords.saysNothing) {
+                // The link's end says it already ([IphoneOutcomeWords.saysNothing]): no line of the answer's own here.
+                assertTrue(b.all().none { it.id == SAID }, "$r: drawn as nothing in place")
+                b.crashes.none()
+                continue
+            }
             val own = when (r) {
                 ProofResult.WRONG_PASSWORD -> IphonePlaceholder.DEVICE_LINK_WRONG_PASSWORD
                 ProofResult.CHANGED_ELSEWHERE -> IphonePlaceholder.DEVICE_LINK_CHANGED_ELSEWHERE

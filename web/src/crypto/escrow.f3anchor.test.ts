@@ -7,9 +7,10 @@ import { adIdkey } from "./ad";
 import { toB64 } from "./bytes";
 import { seal as sealEnvelope } from "./envelope";
 import { EscrowOpenError, sealUvkV3, UNANCHORED_ACK } from "./escrow";
-import { Oracle, toHex } from "./pqrows.testkit";
+import { toHex } from "./pqrows.testkit";
 import { withSpy } from "./pqspy.testkit";
 import { boxKeypairFromSeed, type KeyPairBytes, randomBytes, signKeypairFromSeed } from "./provider";
+import { RecoveryKeys, recoveryFingerprint } from "./recoverykeys";
 import { initSodium } from "./sodium";
 
 /**
@@ -43,6 +44,9 @@ let bob: RigAccount;
 let accounts: RigAccount[];
 let org: KeyPairBytes;
 let otherOrg: KeyPairBytes;
+/** The ML-KEM-768 halves of the two recovery keys, each from its key's own seed (spec 04 section 1). */
+let orgKem: KeyPairBytes;
+let otherOrgKem: KeyPairBytes;
 
 /** An account's recovery copy as its client seals it (spec 04 §3), its UVK, and its identity seed sealed under that UVK. */
 interface Copy {
@@ -55,7 +59,7 @@ interface Copy {
 async function copyOf(a: RigAccount): Promise<Copy> {
   const uvk = randomBytes(32);
   const sealed = await sealUvkV3({
-    recoveryPub: org.publicKey, verifiedRecoveryFp: toHex(Oracle.sha256(org.publicKey)), userId: USER, emailNorm: EMAIL,
+    recoveryPub: org.publicKey, recoveryEk: orgKem.publicKey, verifiedRecoveryFp: recoveryFingerprint(org.publicKey, orgKem.publicKey), userId: USER, emailNorm: EMAIL,
     identityPub: a.identityPub, signer: signKeypairFromSeed(a.seed.slice()), uvk: uvk.slice(), issuedAt: CREATED_AT,
   });
   return { a, uvk, sealed, encryptedIdentitySeedB64: toB64(sealEnvelope(uvk.slice(), a.seed.slice(), adIdkey(USER))) };
@@ -67,9 +71,9 @@ function parts(c: Copy, genesisB64: string | null): Seam.IdentityFileParts {
 }
 
 /** `ok` or the verdict: anything but the opener's own refusal fails the test. */
-async function verdict(sealed: Uint8Array, anchor: string | null, p: Seam.IdentityFileParts | null, kp: KeyPairBytes = org, ack: string | null = null): Promise<string> {
+async function verdict(sealed: Uint8Array, anchor: string | null, p: Seam.IdentityFileParts | null, kp: KeyPairBytes = org, ack: string | null = null, kem: KeyPairBytes = kp === org ? orgKem : otherOrgKem): Promise<string> {
   try {
-    const o = await Seam.open(kp, sealed.slice(), USER, anchor, p, ack);
+    const o = await Seam.open(kp, sealed.slice(), USER, anchor, p, ack, kem);
     o.uvk.fill(0);
     return "ok";
   } catch (e) {
@@ -100,8 +104,12 @@ beforeAll(async () => {
   await initSodium();
   accounts = f3Accounts();
   [alice, bob] = accounts as [RigAccount, RigAccount];
-  org = boxKeypairFromSeed(randomBytes(32));
-  otherOrg = boxKeypairFromSeed(randomBytes(32));
+  const orgSeed = randomBytes(32);
+  const otherOrgSeed = randomBytes(32);
+  org = boxKeypairFromSeed(orgSeed.slice());
+  otherOrg = boxKeypairFromSeed(otherOrgSeed.slice());
+  orgKem = await RecoveryKeys.kemFromSeed(orgSeed);
+  otherOrgKem = await RecoveryKeys.kemFromSeed(otherOrgSeed);
 });
 
 describe("EscrowF3AnchorTest", () => {
@@ -112,7 +120,7 @@ describe("EscrowF3AnchorTest", () => {
       const c = await copyOf(a);
       const p = parts(c, honestGenesisB64(a));
       for (const n of [32, 33, 40, 48, 63, 64]) {
-        const o = await Seam.open(org, c.sealed.slice(), USER, a.f3.slice(0, n), p);
+        const o = await Seam.open(org, c.sealed.slice(), USER, a.f3.slice(0, n), p, null, orgKem);
         try {
           expect(o.anchored, `${a.name}, ${n} hex: anchored`).toBe(true);
           expect(o.format, `${a.name}, ${n} hex: the version-3 copy`).toBe("v3");
@@ -139,11 +147,12 @@ describe("EscrowF3AnchorTest", () => {
       await refusedAtTheAnchor(c, wrongLast, p, "identity_fp_mismatch", `${a.name}: F3 with its last digit changed`);
       await refusedAtTheAnchor(c, accounts[1 - i]!.shortForm, p, "identity_fp_mismatch", `${a.name}: the other account's ID`);
       // Control: the right anchor under a key that does not open the copy is the seal's verdict, and the spy saw the
-      // sealed box opened; so the lines above were decided at the anchor and the spy sees what it claims to.
+      // sealed copy opened (its ML-KEM half: one engine call); so the lines above were decided at the anchor and the spy
+      // sees what it claims to.
       expect(await verdict(c.sealed, a.shortForm, p, otherOrg), `${a.name}: control`).toBe("unopenable");
       const w = await watched(c.sealed, a.shortForm, p);
       expect(w.verdict, `${a.name}: control`).toBe("ok");
-      expect(w.sealOpens, `${a.name}: control, the spy sees the sealed box opened`).toBe(1);
+      expect(w.engineCalls, `${a.name}: control, the spy sees the sealed copy opened`).toBe(1);
       expect(w.aeadDecrypts, `${a.name}: control, the spy sees the identity seed opened`).toBeGreaterThan(0);
     }
   });
@@ -228,7 +237,7 @@ describe("EscrowF3AnchorTest", () => {
   it("unanchoredTheGenesisIsNotRead", async () => {
     const c = await copyOf(alice);
     for (const [what, genesis] of [["no genesis", null], ["bytes that are no frame", "YXZzAgU"], ["another account's genesis", honestGenesisB64(bob)]] as const) {
-      const o = await Seam.open(org, c.sealed.slice(), USER, null, parts(c, genesis), UNANCHORED_ACK);
+      const o = await Seam.open(org, c.sealed.slice(), USER, null, parts(c, genesis), UNANCHORED_ACK, orgKem);
       expect(o.anchored, what).toBe(false);
       expect(toHex(o.uvk), what).toBe(toHex(c.uvk));
       o.uvk.fill(0);

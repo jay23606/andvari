@@ -22,6 +22,8 @@ import io.silencelen.andvari.core.client.pin.PinRoot
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KeyPairBytes
+import io.silencelen.andvari.core.crypto.RecoveryKeys
+import io.silencelen.andvari.core.crypto.RecoverySpec
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.RecoveryPollRequest
 import io.silencelen.andvari.core.model.wire.RecoveryPollResponse
@@ -59,7 +61,15 @@ class AssistedRecoveryTest {
     private val strong = "correct horse Battery 9 staple"
     private val newPw = "a whole new Passphrase 42 here"
     private val recoverySigner: KeyPairBytes = crypto.signKeypairFromSeed(ByteArray(32) { 2 })
-    private val recoveryFp = Escrow.fingerprint(crypto, crypto.boxKeypairFromSeed(ByteArray(32) { 2 }).publicKey)
+    // The operator's recovery key: one seed gives the X25519 key and the ML-KEM key, and the fingerprint covers both (spec 04 §1).
+    private val recoveryPub = crypto.boxKeypairFromSeed(ByteArray(32) { 2 }).publicKey
+    private val recoveryEk = RecoveryKeys.kemFromSeed(crypto, ByteArray(32) { 2 }).publicKey
+    private val recoveryFp = Escrow.recoveryFingerprint(crypto, recoveryPub, recoveryEk)
+
+    /** `GET /recovery-pubkey` serves the two keys as `<x25519>.<mlkem>` (spec 03 §17.4), as RecoveryCopyClientTest serves them. */
+    private fun serve(server: FakeInstance, pub: ByteArray, ek: ByteArray) {
+        server.override[WireRoute.RECOVERY_PUBKEY] = WireResult.Ok(RecoverySpec.servedText(pub, ek), 200)
+    }
 
     private class Sink : SessionSink {
         val sessions = ArrayList<EstablishedSession>()
@@ -69,7 +79,7 @@ class AssistedRecoveryTest {
     /** The §18 routes as an honest server answers them, over [inner]; the test plays the operator through [fulfil]. */
     private inner class Assist(val inner: FakeInstance) : WireClient {
         override val origin: String get() = inner.origin
-        inner class Req(val email: String, val rPub: String, val pollHash: String, val userId: String) {
+        inner class Req(val email: String, val rPub: String, val pollHash: String, val userId: String, val rKem: String?) {
             var state = "unverified"
             /** The owner cancelled it before its code was entered: its poll stays `unverified`, its right code is `409`. */
             var cancelled = false
@@ -126,7 +136,7 @@ class AssistedRecoveryTest {
                     val b = WireJson.json.decodeFromString(RecoveryRequestCreate.serializer(), bodyJson!!)
                     n++
                     val requestId = Bytes.toB64(ByteArray(16) { (it + n).toByte() })
-                    inner.accounts[io.silencelen.andvari.core.trust.TrustGrammar.emailNorm(b.email)]?.let { reqs[requestId] = Req(b.email, b.rPub, b.pollHash, it.userId) }
+                    inner.accounts[io.silencelen.andvari.core.trust.TrustGrammar.emailNorm(b.email)]?.let { reqs[requestId] = Req(b.email, b.rPub, b.pollHash, it.userId, b.rKem) }
                     WireResult.Ok(decode(WireJson.json.encodeToString(RecoveryRequestCreated.serializer(), RecoveryRequestCreated(requestId))), 202)
                 }
                 WireRoute.RECOVERY_REQUEST_VERIFY -> {
@@ -206,8 +216,8 @@ class AssistedRecoveryTest {
         }
 
         /**
-         * The operator's `recovery-cli assist` and `fulfil`: a 0x09 payload for [account] signed by [signer], sealed to
-         * the request's `rPub` (or [sealTo]), with the served identity fields of [served].
+         * The operator's `recovery-cli assist` and `fulfil`: a 0x09 payload for [account] signed by [signer], sealed under
+         * the hybrid seal to the request's `rPub` (or [sealTo] in its place) and its `rKem`, with the served identity fields of [served].
          */
         fun fulfil(
             requestId: String, account: FakeInstance.Account, uvk: ByteArray, signer: KeyPairBytes = recoverySigner, payloadRequestId: String = requestId,
@@ -217,10 +227,11 @@ class AssistedRecoveryTest {
         ) {
             val r = reqs.getValue(requestId)
             val rPub = Bytes.fromB64(r.rPub)
+            val rKem = Bytes.fromB64(assertNotNull(r.rKem, "the request carries its ML-KEM key"))
             val commit = crypto.randomBytes(32)
             val frame = AssistedRecoveryTrust.sign(crypto, signer, AssistedRecoveryFields(inner.instanceId, account.userId, payloadRequestId, r.rPub, uvk, inner.now,
                 email = email, commit = email?.let { commit }))
-            r.sealed = Bytes.toB64(AssistedRecoveryTrust.seal(crypto, sealTo ?: rPub, frame))
+            r.sealed = Bytes.toB64(AssistedRecoveryTrust.seal(crypto, sealTo ?: rPub, rKem, frame))
             r.commitHash = AssistedRecoveryTrust.commitHash(crypto, commit)
             r.served = served
         }
@@ -247,7 +258,8 @@ class AssistedRecoveryTest {
         return Fresh(engine, sink, pins, secure)
     }
 
-    private fun setup(kind: InstanceKind = InstanceKind.PRIVATE): Assist = Assist(FakeInstance(crypto, kind = kind, recoveryFp = recoveryFp))
+    private fun setup(kind: InstanceKind = InstanceKind.PRIVATE): Assist =
+        Assist(FakeInstance(crypto, kind = kind, recoveryFp = recoveryFp).also { serve(it, recoveryPub, recoveryEk) })
 
     /** Start, pass the Trust Gate, request and verify the emailed code: the request is holding. */
     private suspend fun holding(a: Assist, f: Fresh, email: String = "alice@example.com"): Pair<String, AssistedStep.Waiting> {
@@ -273,7 +285,7 @@ class AssistedRecoveryTest {
         assertEquals(PinRoot.TRUST_GATE, a.inner.trust(f.pins).pinFor(a.origin)!!.root)
         val (requestId, req) = a.reqs.entries.single().toPair()
         // The request code is derived from this device's request key, as the operator's CLI will check it.
-        assertTrue(AssistedRecoveryTrust.requestCodeMatches(crypto, requested.requestCode, Bytes.fromB64(req.rPub)))
+        assertTrue(AssistedRecoveryTrust.requestCodeMatches(crypto, requested.requestCode, Bytes.fromB64(req.rPub), Bytes.fromB64(assertNotNull(req.rKem))))
         assertEquals(6, requested.requestCode.split(' ').size)
         // A wrong code and a code that cannot be one are the same answer, and the step stays.
         assertEquals("bad_code", assertIs<AssistedStep.Stopped>(f.engine.verifyCode(requested, "000000")).reason)
@@ -1276,10 +1288,19 @@ class AssistedRecoveryTest {
 
     private val newSeed = ByteArray(32) { 5 }
     private val newSigner: KeyPairBytes = crypto.signKeypairFromSeed(newSeed)
-    private val newFp = Escrow.fingerprint(crypto, crypto.boxKeypairFromSeed(newSeed).publicKey)
+    private val newPub = crypto.boxKeypairFromSeed(newSeed.copyOf()).publicKey
+    private val newEk = RecoveryKeys.kemFromSeed(crypto, newSeed.copyOf()).publicKey
+    private val newFp = Escrow.recoveryFingerprint(crypto, newPub, newEk)
 
-    /** The operator signs the next card naming [newFp]; [rotation], when given, is served beside the chain. */
+    /** The rotation's `fromKem` (spec 04 §5): hex SHA-256 of the outgoing key's ML-KEM key. */
+    private val fromKem = Bytes.toHexLower(crypto.sha256(recoveryEk))
+
+    /**
+     * The operator signs the next card naming [newFp], and the server serves the new key's two keys from now on;
+     * [rotation], when given, is served beside the chain.
+     */
     private fun rotateTo(a: Assist, rotation: ByteArray?) {
+        serve(a.inner, newPub, newEk)
         val prev = a.inner.cards.last()
         a.inner.cards += io.silencelen.andvari.core.trust.InstanceCard.sign(crypto, a.inner.operatorSign, io.silencelen.andvari.core.trust.CardFields(
             a.inner.instanceId, a.inner.cards.size.toLong(), io.silencelen.andvari.core.trust.SignedFrame.hash(crypto, prev), a.origin, "Home", a.inner.kind,
@@ -1289,7 +1310,7 @@ class AssistedRecoveryTest {
 
     /** The genuine statement: the outgoing key (the one the request was made under) moves to [newFp]. */
     private fun signedRotation(a: Assist, at: Long): ByteArray = io.silencelen.andvari.core.trust.RecoveryRotation.sign(crypto, recoverySigner,
-        io.silencelen.andvari.core.trust.RotationFields(a.inner.instanceId, recoveryFp, newFp, at))
+        io.silencelen.andvari.core.trust.RotationFields(a.inner.instanceId, recoveryFp, newFp, at, fromKem))
 
     /** [frame]'s statement, unchanged, signed by [signer] instead (what a holder of the new key alone can make). */
     private fun resigned(frame: ByteArray, signer: KeyPairBytes): ByteArray {
@@ -1351,7 +1372,7 @@ class AssistedRecoveryTest {
                 "altered" -> good.copyOf().also { it[60] = (it[60].toInt() xor 1).toByte() } // a byte of the signature
                 "signed_by_the_new_key" -> resigned(good, newSigner)
                 else -> io.silencelen.andvari.core.trust.RecoveryRotation.sign(crypto, recoverySigner,
-                    io.silencelen.andvari.core.trust.RotationFields("5d1f0c2e-7a3b-4c4d-9e5f-6a7b8c9d0e1f", recoveryFp, newFp, a.inner.now))
+                    io.silencelen.andvari.core.trust.RotationFields("5d1f0c2e-7a3b-4c4d-9e5f-6a7b8c9d0e1f", recoveryFp, newFp, a.inner.now, fromKem))
             }
             rotateTo(a, served)
             a.inner.now += 7 * 86_400_000L

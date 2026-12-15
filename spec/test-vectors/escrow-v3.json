@@ -11,7 +11,8 @@
     "assist: the whole `recovery-cli assist` run (spec 04 \u00a77 step 3), in this order: the command line as it is read (unknown_option, legacy_refused, more_than_one_copy, whichever comes first; a flag given last with no value is an absent argument); its own three request arguments (bad_instance, bad_request_id, bad_request_key, low_order_request_key), each exactly as given; \u00a74 step 0 in its order, then a copy given on the command line (bad_copy); the request code (request_code_mismatch: spaces, tabs and dashes removed, letters compared without regard to case) and the clock (bad_clock outside 10^12 <= t < 10^13), before anything is read; the identity file as it is read (bad_identity_file: it cannot be read, is not strict UTF-8, or is not a download {userId, sealed, encryptedIdentitySeed, identityPub} with userId a lowercase uuid and encryptedIdentitySeed canonical base64url; identity_file_mismatch: its userId is not --user; identity_check_failed: its identityPub is not 32 bytes; bad_copy: the copy it carries, or the one given in its place, is not canonical base64url); the seed (bad_seed: not 32 bytes of base64url); \u00a74 steps 2 to 8; the typed RECOVER <first 8 of the userId> (space and tab removed from both ends, then exact: not_confirmed); then the answer, which signs the clock checked above. The command line is args in the order --instance, --request, --request-key, --request-code, --user, --identity-fp, --identity-file, --email, each that is not null as its flag and its value; then --no-identity-anchor when args.noIdentityAnchor; then extraArgs, when the row has them, exactly as given (an option, or a copy given on the command line). The identity file at the path args.identityFile is the row's identityFileB64 (its exact bytes) when it has one; otherwise, when args.identityFile names an entry of identityFiles, the download {\"userId\",\"sealed\",\"encryptedIdentitySeed\",\"identityPub\"} of that entry's userId, encryptedIdentitySeedB64 and identityPubB64 with the row's sealedB64 as its sealed, as JSON text in UTF-8; otherwise the file cannot be read. The seed typed is seedTyped when the row has it, else sheet.seedB64. typed.unanchoredAck and typed.confirmation are the lines the operator types, clock the machine's ms, sealedB64 the copy. The request key is recovery.json's (rSec = SHA-256(\"andvari-vector-oracle|recovery/request-secret\")); the typed code is requestCode(rPub) of recovery.json. On ok, expect.answer gives the statement's values except the commit (a fresh random value), its size, the sealed size and the token's head up to the commit hash.",
     "Changed with the specification's corrections of 2026-11-16: the six `pending` rows are settled and moved into `open` (the pre-signed form, the anchor as typed, the order of step 0, a plaintext under four bytes); new open rows for the anchor as typed (tabs, capitals, colons), for a plaintext under four bytes (empty plaintext, magic only), for both anchors given, for the fleet verify (it asks for nothing; its rows carry no anchor or acknowledgment), for the acknowledgment trimmed and for the order of steps 0 and 2; `expectOpener` (the shared opener of spec 04 \u00a74 \"Two layers\"); and the `assist` table.",
     "Changed after the comparison with the code (spec 04 \u00a74 \"Who reads what a person typed\", \"Files\", \"Every refusal has a name\", \"Reading the identity file\"; \u00a77 step 3.0 and 3.2): expectShared on the five open rows where the shared check differs from the command line, and expectOpener on the two acknowledgment rows (unanchored_not_acknowledged: the opener compares exactly); identityFiles entries carry the userId of their download, and a new entry has an identityPub of 31 bytes; new open rows for the identity file's key (identity_check_failed at step 0), an acknowledgment followed by a form feed, and the fleet dump's own refusals (recovery_fp_mismatch, bad_copy); the assist rows are read through the whole command line, the identity file and the seed (extraArgs, identityFileB64, seedTyped), and the clock is checked with the arguments, before anything is read; new assist rows for every refusal the text names (unknown_option, legacy_refused, more_than_one_copy, bad_copy, bad_identity_file, identity_file_mismatch, identity_check_failed, bad_seed, a flag given last with no value) and for how a typed request code and a typed confirmation are read.",
-    "Changed on 2026-12-09, with the anchor's move to F3 (spec 04 \u00a74 step 2): every identityFiles entry carries genesisB64, the account's honest version-3 genesis as the server keeps it (users.genesis), and the download of an entry carries it as `genesis`; accounts.<name> gains kemKey and accountIdF3 (identityFingerprint stays the old form, hex(SHA-256(identityPub)), which no anchor accepts). Every anchor that was a prefix of the old form is now the same prefix of the account's F3, so those rows keep their verdicts with new identityFp bytes. New identity files alice-without-genesis and alice-with-bob-genesis; new open rows anchor-is-the-old-form-32-hex and -64-hex, identity-file-without-genesis and identity-file-with-another-accounts-genesis (identity_fp_mismatch), unanchored-identity-file-without-genesis (ok: only the anchor reads the genesis); new assist rows anchor-is-the-old-form and download-without-genesis (identity_fp_mismatch)."
+    "Changed on 2026-12-09, with the anchor's move to F3 (spec 04 \u00a74 step 2): every identityFiles entry carries genesisB64, the account's honest version-3 genesis as the server keeps it (users.genesis), and the download of an entry carries it as `genesis`; accounts.<name> gains kemKey and accountIdF3 (identityFingerprint stays the old form, hex(SHA-256(identityPub)), which no anchor accepts). Every anchor that was a prefix of the old form is now the same prefix of the account's F3, so those rows keep their verdicts with new identityFp bytes. New identity files alice-without-genesis and alice-with-bob-genesis; new open rows anchor-is-the-old-form-32-hex and -64-hex, identity-file-without-genesis and identity-file-with-another-accounts-genesis (identity_fp_mismatch), unanchored-identity-file-without-genesis (ok: only the anchor reads the genesis); new assist rows anchor-is-the-old-form and download-without-genesis (identity_fp_mismatch).",
+    "Changed on 2026-12-12, with recovery copies of today's form (spec 01 \u00a76.8, spec 04 \u00a71 and \u00a73): new open rows hybrid-*, the F3-anchored rows again with a whole copy of today's form as input.sealedB64: its id byte 0x02 first, the hybrid seal (purpose recovery-copy) to both keys of the sheet (its X25519 key and its ML-KEM-768 key, both from sheet.seedB64), the ephemeral X25519 secret \"escrow-v3/hybrid/eph/<row name>\" and the ML-KEM message \"escrow-v3/hybrid/m/<row name>\", and a statement naming the sheet's fingerprint over both keys. A row's copy is of today's form when it starts with 0x02 and is at least 1,137 bytes; every other row keeps its bare seal of the old form unchanged, as history (a reader of today gives it the id 0x01 and refuses it as old_seal)."
   ],
   "templates": {
     "escrow-uvk v3": [
@@ -2563,6 +2564,313 @@
       },
       "expect": {
         "verdict": "bad_copy"
+      }
+    },
+    {
+      "name": "hybrid-valid-anchored-32-hex",
+      "why": "valid-anchored-32-hex with alice's copy of today's form: sealed with the hybrid seal to both keys of recovery key A, naming its fingerprint over both keys; her account ID as a 32-hex anchor. Every step passes.",
+      "statementUtf8": "{\"v\":3,\"purpose\":\"escrow-uvk\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"email\":\"YWxpY2VAZXhhbXBsZS5vcmc\",\"identityKey\":\"dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio\",\"recoveryFp\":\"2f1c4887923053b192426bfe293db9719d9818647b75e368cc8ba8df4d71629b\",\"issuedAt\":1763524800000,\"key\":\"vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI\"}",
+      "signer": "alice",
+      "input": {
+        "mode": "assist",
+        "user": "11111111-1111-4111-8111-111111111111",
+        "identityFp": "21c1ac4aa8644ea7fd792314e43be281",
+        "noIdentityAnchor": false,
+        "identityFile": "alice",
+        "email": "alice@example.org",
+        "sealedB64": "AlbVcguQELU-nCXbbLMQr5xa2ldl1RQaRtpTZPy0oIsH-UvmRbi9YTGxk7ppUEsKlYtU1o8dgbliMVaOQ991QZegEYr25jaH5KtPI3wztTFKdy45SBuzOsb8sy79gSscwkGlFKgfdKqBEN6G8AybDmQOZFtIdiGwXFnGtSkWWP9uUArNHraJnlWPGxSm7-4ZRXzsAkjOSngjSdxUWtfpUbFcjlLRRXQ5Fd5UWh-RqJURAGSyga_Y5BGAOwMQa3FVbpOohyKAROyZkPQvlBKoaf3mGEiWaCs-Ltp33QBmPDp6OqzeGqQl_9SUFnTrA1dS3f6XuDS0ZB9K0lMfkG6y6dL1gMlE4kgH8f-onxW-18ozuov_CRIWTALS82dDVEcVcFXEiT7burTqY0tkvCvmgEFpa9wb4Gej4H4e7bNmGpFv_DzjQwxB4KTaXsOCCnp4mz4MDSfzsmCPwW30z1v4BowpWgt8vsvQ6EiJLa1jKR4OZBPSZxACZ8NHY7s2N_313BliSG4IaYKH9y6ofMfoj59IqHDCvgSPZp243mcrqjKLRERFHgnIpEFpNCmxZK6OPbXM29FfgG6R_Lw7wh_ifxmNzUQ3q4SRGC68MBkX6ajC-RMd37EOL_hLEL5CMZDYmc_KHf28ooE9fHDg8-gRYGuMqJLGs81gmPnKz6ACtSaOONrd72IxVqOqANwb4gYSi1GqRrTxT4Z9UHATOPfRwu3p77rl-4AE3OI8Y7UU3kXowbktTWBH6DUwYcamP2l0BQ6OoJugvieO8ZZNEozX1ImNNPZxG8b2fLMu9aIzorXZoPX7YqXMXPQy0tSUhacfQsHTrwlQ1y0-H1XmJPLwHDMdd4v4h4BRXsfyZcVk7vEW2PA-2eXJWZpjQzJXq4jHjvyjYkf2eHC4NISHJWjKHoTobBEVKzSEBPbMXrhTvNlWV3mV-muUXmZTVLRdKpQX9q_48JV9JB2qaLB3Qch4mN7X11vZnu9ktHMO05URPoWUGOfjkT1V0hoVChuXFY2Ex-dQEEZBHPvhaAA5AwmcefLy5UsXs12pp52CEx-S0FknwrXg3Q4r8IDOcLMMii--8y2th_70ivA5ljbuI5JmGqIq6dXK0ajFOIL8nhZOOosg-oPbkCurZiuSilZ43eACuc8hVS86y1Ok2b4ur7KXgIHW8hw7RWSQt1bRBts2UkpMShYUg7aiITwxbz5BCiZ4Jfut_3bIq9n_dT1SLVBdeoZPvDlyH6MnOjXFFR9kkG48wJwI3ULX0mtC8ewhBsQgCSetyuPfL50BvSYDpaM4NImflOkKwGmtnO-0fLCioJgXQttmmaZA07IJM2iXa18zR-CK_xnq0HNBe8SnwmDe-zwFLfleGaQ1ncCGhP-KEBxTp90k4zKAPCn0KhhpjG45VUHuJ6B1ZmpZGqC-vlCeT7C7hr6jLCad8zaHHXr_n_7gCPXc8rRmJYuie-6UOcxAEKlM6TyVG2sELJSj7OlYTLcgTzjN0uhI6-oHBfHWSrS19jbUMUfASI1GZvRMmH16DSaWNb_v9d5mpHrAXh9X6wNShXRSIvoZajKVXGx1RgjD5pCtu_z2Dklka80Op3xe4j_NJSroLPPBO_-gUDPkG7qtKcF4tgSPaZwJRAgDfSInxtsOHkFf5kPUmFL2zQaskBDzacxOV6N96tU2GMNlP9fcQ0PIp47Hyt4l5QsuHSYJwbfUnHBE4BRbMkhG3QmNGyjL6eFZnJ6M1xR_BuGoIreXXQPIu-7mubMIfAUqYY33pUe1pB50-JKaPaaZDTKuYwioaMlb01FChjm4wzxN4ImrxoFLSYo65d-ok_pYCi2xFGR1Ah561nw84Y30Ay8SB1faKn4CWIERoiyjsdCG37DNin2AVZGC0llW7XZi0Wf_5AoKdS74S3iA2PNpojZTXWE6OchVESr09n8_KLyrNRAyKzk3OWcMi5eMu6REFgNrjRbhkN_1yqsAuFaj3rwysLYs5sJVl_mkOzbDt34xuSext-QZiQrTlbWw7cRkNnt_1HFsJUpU2geozchwv43Pv__nh4EcFDisO9fo7a28yl4i-DvOW_aYVDXY7e3NfA"
+      },
+      "expect": {
+        "verdict": "ok",
+        "userId": "11111111-1111-4111-8111-111111111111",
+        "email": "alice@example.org",
+        "emailB64": "YWxpY2VAZXhhbXBsZS5vcmc",
+        "uvkB64": "vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI",
+        "identityKeyB64": "dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio",
+        "anchored": true
+      },
+      "expectOpener": {
+        "verdict": "ok",
+        "format": "v3",
+        "userId": "11111111-1111-4111-8111-111111111111",
+        "email": "alice@example.org",
+        "uvkB64": "vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI",
+        "identityKeyB64": "dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio",
+        "anchored": true
+      }
+    },
+    {
+      "name": "hybrid-valid-anchored-64-hex",
+      "why": "The same with the full 64-hex account ID as the anchor.",
+      "statementUtf8": "{\"v\":3,\"purpose\":\"escrow-uvk\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"email\":\"YWxpY2VAZXhhbXBsZS5vcmc\",\"identityKey\":\"dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio\",\"recoveryFp\":\"2f1c4887923053b192426bfe293db9719d9818647b75e368cc8ba8df4d71629b\",\"issuedAt\":1763524800000,\"key\":\"vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI\"}",
+      "signer": "alice",
+      "input": {
+        "mode": "assist",
+        "user": "11111111-1111-4111-8111-111111111111",
+        "identityFp": "21c1ac4aa8644ea7fd792314e43be281d44f23d852ed572318d6cea96a74dc75",
+        "noIdentityAnchor": false,
+        "identityFile": "alice",
+        "email": "alice@example.org",
+        "sealedB64": "AjeyTSTF3xl4BfJWoyZhFINrn4X5OqvNwiNDWyI2V-hAuZs9NTEwEfshnVoy35ZB6hvv-qZ7BqJwPGI1qFpsZaqQ4ds4fG-DZRrYku3IwK3sTiy8ve4kkUq1k4lWdPG-v2biTlw-d9MSULvZ-tdm9r3T6Kc0SHi_WonG-i-mNVd1dYSPKM3_YDI4JQsa6g0jO6w4AqWfLOQJwB94AARq7iV7p2a_B05ZNKZzAYfVNc5nicZZCCifViVvLUpBrGWoMGwbcvhIct04BA9tVJQWF4oGcan4iZWae27QRcmL-d5JDaXuxmRJe1Z_ukRGYnoEHV7_b4suTK5L98oZAaGJNHEfJV3qO0p5Y8Ya4P3nNJYZesSyOD0S0GMGdBv-N2hsAqzIaEewTRionIDt0wxHrW8zD8xkEHKkrwvbeDftaSAx163Kn8LR4oy2biR7ximOijKvEPcwaphpclKhcI7x4EtBgrULCfqxLv8UoMPgeWZ-EDwFP59MOtD-RcmPPmfLWcs2fpF6Wx7h5Jb3e6qJR1OFkMFEZLLNxIas498HvxwYnZmjh8sROv2P2wyD5_f4sslotQMhKuFZQma9dWOBEVYGZ8ScCVLGzAA1at7-No99MTECM-LXjvZbUlEnVwHO19Yq9jaue4-c4bCTWeZfWYvr_xsgJVVwAxeAQurIBPaw5n-tfNJ1gg44_Kh1wOlcQqEXaSWXB0IAVowhuegSfarAMd75PHFnONz-yu7N7MUoZQGSOqIhlRQuCGB99r5W0YfMcvN4D-T0qb4CuML7MOAUno7Stf1gvrHkTuBLX9ybZP8rSlbqkFHXxuPRP_z-3gA8M_xhoPUGJgo6ENhzK1ejVSLZvkj4YoDIsQEaSanAvQAbgL9xy0LkyD4PMFxbIpB_uxzlJQdhDgbdRUkz9RpUDcSkxG8EGgMHvxEUlxUky86xiA26jhJPxDCoSSEZJr-HXCli1JtyMBNqm9Af7Dpkxdn-n7R9gChkB-EnpBc-mVEdq3s6ElbI_SohIodeNfjOsAK_-gFVvTL4lrOGMfcBSFNRsVL1GPw1gC8fOKrp-zaS_Nudb9G9Bwl5bAuOPSyo1RoKrnwNe7_cSAMeA45kBdMBYOqiOSo8l60fKjznDUFnTGTfKKPrHDgdz_3y-vNwL6M_csIrAJiggOBfuul6YyQANh8Qu5jLeQG08dBxt7EKKyQemy7aC3tsOfjt-CvXYOYkrg7LzpEZ5K0aew9ylOvS1IFnaWGH2pDTqyYZ9Hs8SWq0JYFrs8sIesZmudxSUK7cgGXtaXeGwhMDmOWa5SrG0vC9YDwaOC21ryZsbJyzg7BlhDdh6YlT65Cpe7g_Huh-yo6b8Rd7SAT0Iflye-z83hIeCRvtE1Ex3yY4ZpwaoV11a39cbLHsvlWHnOKK7bfYP_0gOXu4T5lbMVFbZtxs-VF-g4iJFfWwn2Ffp7MXgGNRNwPdxrwTD0vnO9p4m8iIdSA5oFtzETEltsMJDCBDEMCL5VAzbWAU5CWG3VjSqPOMjJsjCvkiqY-4JfdUHqZxwugIcCBoVPmOtrP9pfHPm-EYRiy00-tamUzxl4sVW63Wqvqp1kcnRe7bDWGJjqSBUjtdOlpm8KOx6XX6uen_bFBvkEFxIs9lOh-EJQbnmEUdxFmo_xqQpfZZvKR5hdXUPPhQdPAx8c4bxaSljUnwqSEDXHcae2egw_il24U1kGuKqGq31MJ_lNAoppDXNHz7IVWOnrzLpCyuFYDoql4rU0wULrBAYdJU--O2Qx6yFwSbMYipKZjYiq7Uptmo4b9fOrfg0Elg_k-i27h2HMtF0LVG3H787Hn6xpGDcx1JbDkyNCL6M_4Lu_WIooEubtrqeZf-BMz1BPbq4LUyA5dVVklrsQmdin-WbjUvIYfCBUzo4Os3BLUIt5AXuAtL2Js9UHwlQsWeLQm4BSh7boE9WOfGFUTSXvINFqL9zHgwTWM4yPoykPA4wWMf5erOuOO4UaT4W9roFwyjv8bUo78qEtPBIdNmLPl26xfjxCPCvEbgkK07exL7vAU2m-LwfxfSc675EKvAVcc_U9cQID0epmMl7iN1xA2jXA"
+      },
+      "expect": {
+        "verdict": "ok",
+        "userId": "11111111-1111-4111-8111-111111111111",
+        "email": "alice@example.org",
+        "emailB64": "YWxpY2VAZXhhbXBsZS5vcmc",
+        "uvkB64": "vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI",
+        "identityKeyB64": "dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio",
+        "anchored": true
+      },
+      "expectOpener": {
+        "verdict": "ok",
+        "format": "v3",
+        "userId": "11111111-1111-4111-8111-111111111111",
+        "email": "alice@example.org",
+        "uvkB64": "vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI",
+        "identityKeyB64": "dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio",
+        "anchored": true
+      }
+    },
+    {
+      "name": "hybrid-valid-typed-address-in-another-form",
+      "why": "The same, and the address typed with capitals and spaces around it.",
+      "statementUtf8": "{\"v\":3,\"purpose\":\"escrow-uvk\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"email\":\"YWxpY2VAZXhhbXBsZS5vcmc\",\"identityKey\":\"dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio\",\"recoveryFp\":\"2f1c4887923053b192426bfe293db9719d9818647b75e368cc8ba8df4d71629b\",\"issuedAt\":1763524800000,\"key\":\"vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI\"}",
+      "signer": "alice",
+      "input": {
+        "mode": "assist",
+        "user": "11111111-1111-4111-8111-111111111111",
+        "identityFp": "21c1ac4aa8644ea7fd792314e43be281",
+        "noIdentityAnchor": false,
+        "identityFile": "alice",
+        "email": "  ALICE@Example.Org ",
+        "sealedB64": "An5JCXys20aDnFobenvEBiaLz9AhdDNhyIJPGfAblN1DI2YKQKFfI1d_KYyHiyym4h2i_38kiCsI63oytgDepaaJGkQ9tZRfAJrdyvdbpyakHkBJ2zKBdLv9QczDXzKGTzxawNXs22TwqUPoPnE5TprmNROMsvyFwNY7bvfgJcITiZ3Iyy7CmLAx77z94FQSJqSvZuWFVLHQ91Gd6ME8qWUMU1I1NiRzKEMzk-hu1nMJqucyqo4nwhXsTO2n3BEXh1yi-Ez3pB6KsCNcIh-QPhzmLGPx2CXVNXyV7vNsRpuTub0ec-NGfNups8kbVoud7_H5WYAykYa_jQrrame8_P_Y9Iy8p0kkI0vTI0SS9p-U7EiO8C9Cd1LtporVbs6X2jaTd1Tpr2tCwkBWuq0Jb-Ynuua_wc86lgiAsraaXs8pdeg7YIAzBZOziV_mS-bcFZ1Nb94YYIqQYoI_ITjjzlYC5K56Q3QN9Ij9q4YFG4P0dVKKbdMC81h4yt85t-TWCd-RWrlrpaIGdOI5ktpF4QCwUkA0Y-9ht8jKa1lkJofcKv08_wAQN74o4LqezXB80QJVu7q8ZFKZqZgLYXYl9Z_vnBUl1M6sdsNioeHfKCAA5Qf-_fOpFYhaOWLV9W6liULsEpFBNoz0esAa5Caq8k_jfp8855YQZC3AeSTJfRQ9KZO38fMDx-s54gNPm7s5DxtkJCc8JYwOfZsvpP5yL1hJ6wNCyO3z-zUBBnQyALH9e8pABoMye0AHRpILnMInNBuc45ZbPD_-c8lzH8muPVR3FB61F3fFCEZY8bbz9w-0aC_M4aQgJk-yQYUbg-B9Z5jrhjWASrieXPUSsvJVUfyO4NaA1LzlP5ldzZWKkwnLwQ4Y4ISYDDBhQTangC23LtZWPxzdrMO3pZ_o4J-byvAePpkwlHmopQ1lyRL587NShyrqP5yrMaD1xVI12cxd4_vKGDvqig2TdZ_7v1yA7Ve_GCrV7tl97a11zBKHCgJLw0Z2ZSQzK9URSGgOpbuasXs7ZhN50sdtQ2aMXaTitG4u3LCjvRO_iG7bTmaMYT6Ud9BL4sxtt5a-0252F7KJAL3oP9o6SChpgMUxIiBtn1yb9mMVapkVV02s29tXiMKg-Vav4o41jVPRzZOWdhfxEG5WhUHXeT7aW0Jpy4mg8D7hn4bR7L6PQgAS1XVga2yMWYLfPfYukEXq1epdOkoTTirojF_vepisyqxyp0Fjq-nPRsC97oTP235veQsI8GQeMFyQ4WOrmwNl1iq2TvbL_8QUZ95u2DqdR4pk2y2L_3vRwC-ifiskjgfTeQpOriwwa8c3HbtcS7mdy4ant0jEIeCqYxneqZDovBlaHdCu_SBSG1AhtaDBnSndWs9sBU_P9tis2ZZBDuYEt2hEbeQGzIIGI_AZ5lQ5avm3gxCwAfClOGmCdUSoy7Y177beYuOAMjLmELSifrVEc2_9SBdEywKZIMS4dESBwsBtVsyO7V9d6KXEaYHSNQks8dkKsWCnoMPfeniDqE8yrtJLA9sE8meKrD_s0XB80Jsa-HK0ZC4lLLaj2MAzsPbRtlSbWvjI2GVaFcp0eOKolw_SzVPrYuA_Ukyxcl1DcIF8fHwBSG99lKTVNpvZk44V0HqYTzYNaZEmL_4cvH05z9Ilz2VkNnFsnHhwCIYlBw4B5qy00pjDi1qgU_QbOAlxsRiTJ3G4dLOZNVPoDqahuHxLgaN68aEv5l2t9QbngFSIGpgjE6v_mZmKlljAvVE4cP4-6B5MtZ2QAjyHShTq40Qtnwb8wAl9TeJ_pu2qrXBggp795TMm6F5RIhIdqKT5AMqcgL-8gM8Nr11ELlunN2dGoJsvQUpy2yrqGGiepJwesxGVB3CFaZLbfTkQ-6OT-C_DEiJdJAvQPGzefG9rkPa75zUA-hZOZChDPxfbEsr4zlwtRVXStd0VycL0wDvX3-h64mVClMx7kFvCzfmnUUfo1v2_ImaEND8Y_NBhbqmHeR9zDVqsoDn8MJhF1f_KeZXatmPLH31Oji2-BBbTa5PLgok0Mki3_4132JUa_stDW-DtV9g2RwR_One4i9yXnW90Kw"
+      },
+      "expect": {
+        "verdict": "ok",
+        "userId": "11111111-1111-4111-8111-111111111111",
+        "email": "alice@example.org",
+        "emailB64": "YWxpY2VAZXhhbXBsZS5vcmc",
+        "uvkB64": "vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI",
+        "identityKeyB64": "dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio",
+        "anchored": true
+      },
+      "expectOpener": {
+        "verdict": "ok",
+        "format": "v3",
+        "userId": "11111111-1111-4111-8111-111111111111",
+        "email": "alice@example.org",
+        "uvkB64": "vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI",
+        "identityKeyB64": "dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio",
+        "anchored": true
+      }
+    },
+    {
+      "name": "hybrid-valid-longest-address",
+      "why": "A copy of today's form naming the 254-octet address, opened with that address typed.",
+      "statementUtf8": "{\"v\":3,\"purpose\":\"escrow-uvk\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"email\":\"eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eEBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEuYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiLmNjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M\",\"identityKey\":\"dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio\",\"recoveryFp\":\"2f1c4887923053b192426bfe293db9719d9818647b75e368cc8ba8df4d71629b\",\"issuedAt\":1763524800000,\"key\":\"vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI\"}",
+      "signer": "alice",
+      "input": {
+        "mode": "assist",
+        "user": "11111111-1111-4111-8111-111111111111",
+        "identityFp": "21c1ac4aa8644ea7fd792314e43be281",
+        "noIdentityAnchor": false,
+        "identityFile": "alice",
+        "email": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "sealedB64": "AoGLwM8-RnuotHMTLrIXV0mbpR434GXbnoEK2yqF-CNvLfG-Riyi8mF0Gvak3O-RMvLPMev7vzYWttiJxpfBPMRCFOrvHQN9dkDRF3hS9wFOm8UFE0z2ThJcdF-9dZkQulzW6Lwtrt26vzr7MgGxLBEg3swmPeFW911uEyoYiuAAr5rV3KODiKsDFEP3VgAmvHBIXAie4Du_jxnbsghLwOh_gNlHYs5My0-hxjJRbO7BRF5JDGrqtKbMSoHon1xPD1I2qLh6Svf-ts8CZMK-E9NyxXkFs5HH3G48d1EIWQ8itV7EKwPZcreyvONv2PTkYjO6aP3nRv7ybYg33P2TEP84V9RgmcAq3Q8wA3zOGKPt999vi1TNkfoWk2nwTsMlbb1Mm8XVdVSGiKn5tlU-fYGn9uqvnZ0WTUOLYETRNyiJBGmT_AKuxvzPPaYNpyGUaQWoKCnkJMkFXQ9D9get54uzLft5rfpkthyyXYm2PC0mVATglK88bpZlFfCMDWShVKs9IihC0O1ATovlWQq6wlYZiD-N99q1uiu68WF3dPy25FeLBkYP_ECILnsJs0-JjBZVU8U8iSnbytz5-VcHajHinzI1RUm5Tji_fr17giEfksPY9uB6tSKw7z5VW_ISmAd0yoxo6AUeYKCHuCnjDKd5XQRi1rJBhNU46mnFgyNvPYk9aysFi2fQSlt1vvR_V96jwMsWHu24I1dRahBchKTlMK_j0MjH0xMTSBsGT6r_KD2AFu46CJEeXI9qhHrdisR3e4NCK0_Rp6unfPqOiQm8UM3WkhdT04yOqFW_2htjXYwMuT-TJbE1E-N_7AM5Kj8yJqJnmBnKSBm2USHosVoheQ0o8qDuiRYkWCUYe0CK0BrB2NlqvLZ-nq-PrOsAhSIuG6n3sqtDinBwAZ1bbDrvPp10LAOIeZSR3t0tJZCT6FbauzOf1Nv_o_CAUskevGjkp-d0uvC-Yjrp3K8KNfbB131hlrgDEGrGw4dvZkDp3h-uuxRUS5Cb3f8xvFdkHyBVExzIm-mYQ5-kmOGP2IItaGrsNFmYkqCTBfLpxpz9q0xAtbtEQsRlfzalKxFoAgWgurzhfhjgjJ3-FlzQ47AyjCK_5w-_pMEonUVmQWOM-RAO5DR8C0W3MKUeJvBtjX4KVj745Ru0JxnpHo9Bol_TOlcCCzeYhglLK_KhQY-Qs3WOq-U8W2WGvhqnMPoelqAhgHYkNyWc2L2l0Ig9EhBEy29AeRAeONg5Glr3_I2tseTwCjykYKxcYuMmgAsmJz6cEixarPYQ1g_6vYz1laVthBIN3zPHks--PYAG_AcakXAHQBoXBFNshLGgq62u4-m2vbT_Z3LZSmCxXD19ERggaX2_DokGRfA-fjEbc-ntToXz2M_MH7-7_rVhwzu0k0iAts8w0YuPENhw1PwuK_eG-JmmmAX6Qanlyo05pVcfvg5-_xb4McjXxFoas6R3SgzienNgsRVIaoz_je0C8DzlAV0iBe2bMYl_Ah5sC29PIgKc_F__V0vmLol_TVJcktAzcUgu2AN2W6LjeHHpZe0pXUhG0gikWVl26yPY7J93f_qmBhAMSwQybVgUOkCOPaStunBmlhhmJ_fGkh-qTiDtO_gFGkQ84d2jl8lD2Y_pN_hWxKQqqVoSNHqX-7e-RjfOzAqxiS3uL78zoBKeabQDaddjlh1G9gcVG78oH7LLkdtUrsR-zp1agm9ryr7erel2hmd-MKeo7rFs7rQuPdZJHiyMT2QmZTqYHVm7BnOSJrrne19-yqp7MGgjV1EfeKbiloe7j4-jr5RwvBdkcjmoCb_PjUBujCanirydAh27TXl8UXzhXdIpNipo_e6aKIaiISbkqlFn0nGfqu-iCtfkQvU3WJKdOlqqicio6RaB8p55Z97DRHGV2dHcmdiV76_c9N5dbQru0SPNVbqjg8ylVYEt34oKV9L_yLkoMnkT0k58dXHACm9uj21OlNTv7d8odYNtZeZp_AHg1gscyN7ieAaOt3ufRU0uqwt6EpTqtBm6glXZT8le-_Gvel_Y9M4f21-NzgFCC02_iXBBFCTuiHp-bPVCZSk85skM2LH2YuwuAUgnMqdqbkTQv1OhtYB5hpJ6UYHeAvhD4WZJon0EQsH2OWJ2V_iXiQ1J7vYR9wCj8awPy32BJC7cqpun-WUmiCrFQXsv3gMItafLsxG_QpoMDM1qr4t-ff3dgHglqvx5I_bZtReUoHeoRSC3Wml5v-sni5eMZ1YDHz9_2zusn-la4ORyzHL1u8_Syn1TIsTjKGG8jIwrk4jM_LpCFUCPv7M2G32owt0tRBTQa9C-CUi7B17ekUFZtqMCOQ6XAfC0f6fyJVK8IXi9eIbIzUhVTdHQm-ZRj__zm6q4FeTA8dD0OqvCEvD3oOcNAV1NXuc_7hu3GWpyO4naA8nEEzV3eeUo85HUnSWlvQ7pqLnENBlYAMQs-0N0_JLL4Nk52QsaHKWIJVMb-fSp80rXPNvNaWvHDsy45UA"
+      },
+      "expect": {
+        "verdict": "ok",
+        "userId": "11111111-1111-4111-8111-111111111111",
+        "email": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "emailB64": "eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eHh4eEBhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWEuYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiYmJiLmNjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2NjY2M",
+        "uvkB64": "vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI",
+        "identityKeyB64": "dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio",
+        "anchored": true
+      },
+      "expectOpener": {
+        "verdict": "ok",
+        "format": "v3",
+        "userId": "11111111-1111-4111-8111-111111111111",
+        "email": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+        "uvkB64": "vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI",
+        "identityKeyB64": "dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio",
+        "anchored": true
+      }
+    },
+    {
+      "name": "hybrid-anchor-is-the-old-form-32-hex",
+      "why": "A copy of today's form, anchored on the first 32 hex of the old form hex(SHA-256(identityPub)): refused at step 2, before the seal.",
+      "statementUtf8": "{\"v\":3,\"purpose\":\"escrow-uvk\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"email\":\"YWxpY2VAZXhhbXBsZS5vcmc\",\"identityKey\":\"dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio\",\"recoveryFp\":\"2f1c4887923053b192426bfe293db9719d9818647b75e368cc8ba8df4d71629b\",\"issuedAt\":1763524800000,\"key\":\"vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI\"}",
+      "signer": "alice",
+      "input": {
+        "mode": "assist",
+        "user": "11111111-1111-4111-8111-111111111111",
+        "identityFp": "ab2fa2ebe95dbddf0f6aaccedbcdd89d",
+        "noIdentityAnchor": false,
+        "identityFile": "alice",
+        "email": "alice@example.org",
+        "sealedB64": "AtQyoE1K7GBvJFl5wCmNx2Dzyke5hyocz6U2tKhci6UsXZYui7Ef2D42Qp-G84UTpifYLTLRx2Hynpj9txgXbyV9p_beQQNRSAcoIYkTgMYex6wQO16cpQP7sSptiyQjBsalpoFhWf4ZIXWxxtkRE_Ro9At2MRhDp2HiI3iSA5W4GPwS-TL5vmhYMd9K0o6TRqGFLy7R0r07m_fX5dA-ysgrToSZNr7t6-64_9X8NV9BW3iTKeBWYKeJMnfIlDctGiN7q2cB4S3bGktNMSsXT9xyhLErzkTjx3p49un4THyW0MvnwWl_TbjFe5QTB4N2FzOaQ1LzExwfLo4D-Yu0iv1V1r87flaoaQsvpAJoNLYAwMz833WJHGbm4ahRARDyHCGbfV5o9Ax4h9XFK8zso0J2pv31A3CWpX3s-as1ia8J4hc2LK34dCPVyV0h3v8Gm4J0cgp_18fpPVY-LaTzp9hJyHpErn8p3S0fUFFee20txlUbmvjhTYVTfNMvwclS4xNrz6uBgEyv5PRjm4ji5CDZB9UxqJxrcbIuUsqmGeWAwZn5IcmUtYMd9r_Q0LtvE6Qn6MPva48hQzfQcxM_tMjrgLiqa0v4nRsqtIYukIbg1AiezssU81e57TszeIQbtaQm0oGyu7NAQ0U3LCca3QXI9OdeJiDWdnzXNEnFTJ4g2MDu6jV67B9uLK0_Xfd3s-8l6yEU9Uh-4OYqnQVh3GbeA8G74R-el6Cjl21R_AgfSEak79UCVHbqqj8HXeSuzMBuyy-EKQNia1TkN14hUt1JtSXdL4RFB9oqDIf0SOYE74zrrcUHMxrjkRrFpczGeTIVJvauhRLqNTg7jUmOjMZmpy7qPJoKVHn61bCPdSHWLep9ZBFPRQmq31WB-E5WfZKfUbSRXXE4Styu7PjOz4fguAuovyKjorBYeYps7DWIrwB645uCMHdtKTCYU5tGD8AJidHbJHcpnqywQmv7_5vHy_1wTMVNC1Z2nxzNAxuRFW7sTd-9Aqgoowxw88uZ2EWTVZWBudEkmHTSYJQJ8nWr5Wq9qkf65CbA3xpnNxhj1nbAubzJqyef7XFulomfv_fTljZzkLDhucXzAWXGoayO6QEwqqIQLrn1N78ITn6esi64_Xd_-Fv3spfNIWNQRGRwTRyp6AtOPaWFnx1hVTcVdLeJ7escUrwHdifMGtT1HxIBmHnYtnXAgOBJ3HLW43Xlw7Ao0UvAjFH7asAgYA1unJVWgtZ2s5BKjT5WF80uMfRPsYD7WS1ojXttEmFEkdiXOMv-8P82Rd3hRw7FmSUiNDFsEHMASjMir3sPzdhHwTp2m6C1bbSdA5quzeW4WHzPgUle4TbCZPLGze_hBIip_7AhqftA8UwoWNntbAWOUKENOtDIgW5X4fS0OfIZ43ZgO3Oshs6NPHbvNu3KBVkTCEqVFvGHeH_MumUA5_fQftXRXN1H3KzHGUVWZCmQE0eBY8v65pGqYZ2TlJVYrNZr4boPyK0ZfLwlHC1IJB8wrC9_GLefCst5GsJ_-oeihwIEwuqBFlMCDAG0HR8h8fyzlc-qzzEli9g6ta1QR9aa_Z1COItWPR2ZOmKCThq6y7_FQrDsVqkw2-lvY1KLG7_eHJSOD3lW8PJr6O78wUG7MMl9gof-rj40ZBpUEw4asepaf45t3JWxJCOxwdwn80Z1n6kE4cVu8xDrjOsbbaadZHTv9h8gkNx8iUQtC6Man3t_1xPafrXs8MSIkByVSC_rbjuey0MUr3AEFQaintx99QUmIMjFZ6dsDxnvUbilSHy9oFEdwtFvovtrmprQzn_QXHAmqj2MQbNXrycQnkLoXAXg_8A4T_uDPCceE4eo2thFDJ-TU0ZoDyJDzCnqVAr1ou8AJdHtWStJVPRmAxkvLuMTz7kFiISRfyFCXVqXSMs7bn0rCYRTg0OUyMcQ6sBENYtpPYIW8v50ZyyIZw_I34Em19NFemaFXgShJpoZSTib0GDgwxFqvcTm1JWEzdN2sv3tWwIVHJNpRz2iKqPX19bVY0jCgMLQ0QsAZ2hqySOIQqtTvqshrh2VxmOhcTCvD7ZDHgnaLaHrFc_oEg"
+      },
+      "expect": {
+        "verdict": "identity_fp_mismatch"
+      },
+      "expectOpener": {
+        "verdict": "identity_fp_mismatch"
+      }
+    },
+    {
+      "name": "hybrid-anchor-is-the-old-form-64-hex",
+      "why": "The same with the whole 64-hex old form.",
+      "statementUtf8": "{\"v\":3,\"purpose\":\"escrow-uvk\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"email\":\"YWxpY2VAZXhhbXBsZS5vcmc\",\"identityKey\":\"dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio\",\"recoveryFp\":\"2f1c4887923053b192426bfe293db9719d9818647b75e368cc8ba8df4d71629b\",\"issuedAt\":1763524800000,\"key\":\"vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI\"}",
+      "signer": "alice",
+      "input": {
+        "mode": "assist",
+        "user": "11111111-1111-4111-8111-111111111111",
+        "identityFp": "ab2fa2ebe95dbddf0f6aaccedbcdd89d57142a368d2a495c3bc9048711cc4eda",
+        "noIdentityAnchor": false,
+        "identityFile": "alice",
+        "email": "alice@example.org",
+        "sealedB64": "ApY7c4BdUvnNVcBIVvQSRX5hrf9uv7Jz0ZDVEfnHUhx9JqF6JmufugyMm3uKUco0M6Wc-H1nbDgmMXkXZG9hVHbnwN-PIsHj0AdxQnVn_SS4fNxRirsIzBKmcQvuM9TgO5xID18JqCDjZJBJmViqML0GPqYuk-ifHShkVc-OWNMn_5mrZ7yuG3fT-gv77Vrv2s1Vd7FFpsxTvEnp3gLHEhIVrU9JJRcW3DFhTHkVes7hUBL8QySTRe08IoBl4kZjqgOSgeEaldrXVuPPQbIVocNfk6XHk2QE3LOh1G6UiufrPvDbsf93Im5XtgEdqWtmlNrEY_pwte9lM79xKx9zMwaFEU3Eg3lN7aAZbXCxSe_7JUXcTKQaXa2cd7ihM3YhGIeSCFFEcSGr1y_a6OMcC_brrKSaBdTzUWsm1Ixduhd6Zdc9m-FL8l3nOcyD7LLXKafDcewyuwejqEQ_6-GyVUiq-JE0IuhBH6MtTzCwhMH6dDTsKHKTtekxk5lchf3mcFmLzmrGeYB_Q0yH4kEY2NtUu6mM7VacghLsf3Y1GC-5L9phsty5OcvqvnsRdm6IPbjmRSTBCjT_62VcK2CuDqS7jq8QMEqY5VuJFOdHJhHwAqnMTyTXnXX4weWVld1cTgtQQXGYADArD9BS0fr2Om818Tj6fJFKR5P5hPndez3eCvSj7Vzts30P329XTuLADieGzNisJZb8VWq6puStBedqTvH7NVTx4TKQUDIJ8N3yRsaPM0fa4mYWTNvlvIt20NbImMxTq3G0EoqpLzL-mUl9-VBvuz-1axBMRNG-0F-gIeljh6aBX84i4T0Cicqq2DIQXkjCvw0zehFHjQxGxKZCM10OCMafUxpCtN-w7eif_uS68uruxuuqcANVyV_t5W4qFgfy3dMUgC6TryCO5_yl_nVkbZmu2ltS5esAa-9uKZ6XiKJpvzS5nGv40sTa06rc-89SU5ezJojhtcOThr8pfI8oz8qHpq9vMWZrUFVBZXWYweVnDxaghw8_jeuharjh1Jdnql_ZjzlXImIuQntrAW5_0-nt_HJqPtDZunI-N4AmCqQ2ZjNDsnf3zy9kP-JJ6HjQ-JdL-vbUSbbF-3cafsqR_zYfSbzlJJKAZp31e_fjz6b_4e6MENe8nWS2n19mkIny8Ma1b1B12VlGWxdtRYmXuQ6kWsq_wztUOA-CJU_s5_d6X-L_fUmwMSvHY564H5bmYeOXTQHyTB__WLQOuju8I5UwtvEAIdbUzJCzKCI3kDzbq7chMXkGi-ZiJ2dt9f8-4ojsLP4lxQF_CLATbgu9c2ZKRgPeuPhVpoPVUuqffuW3ZUZEAu484PNScIrPKNsRQERnj4kKVi3ENx4mF8Vn2jed6WNZlnU5UaNRvmMcPdgYA-pi6QXTxiXct0jaOiWuoaovjiMdeoiYHoJdbD8Z5eRc0G7iQbOPq61JCk2XGSb8IjihZ2SO49dgx0ETY320Rn-3o8tjG3Hk6lfhznM6ebAreOdesW2JOt1LTnKBBfBplg91ly8mwPCw3Po7avbleUYJf4abWitowdE6i2Z2-v7FmYGOj3kZKRDc0l17CnJfcGosqK0I7J86mK685H9H4_ISJ-tzprXC_EAYLZ7sDfZHzDaZVZcXeGPjyrb4OFiPGYbk4E7EpduKjXTlof0BfDVlYoXnJLlNEiu_hG5iDG_aiURKS_MU2B9O0-R4A5mtxIR8AcYtitZkPdWOjaS6Mqmvg2hsDweZjt5N1KpE2FCfqnA3IGP1DxUZOi00Rd_qX_VeTjh_0yb4Bj5wjcEadPdtcdlVmfYOvzsPDMaASdQoPkeTF-6cTWmSK8iiVdnr-6bEPmkNWmeHLAL2-9a-htXqiYz7Jq1cbVmKoQ9lAKL_DBS5w4hLxu-ZcawMdGHjbj6dOmG-e7oMkN4-mQOJzYZkoJYAK_s3OWyt5Twnr0dKt6o4V_XnNXCX_7yOJiL6n4YsSCWKYqhdhLMUFqcYSgUnrh5F2lwfL1qZowYOwE9G5DgjjQk8SHIVHvTk0RL6rTrDwZ6rgPaFSZJ-iR1f1NdMugfYh-f0y0aWN9JeMhYoO0HAINHH4A"
+      },
+      "expect": {
+        "verdict": "identity_fp_mismatch"
+      },
+      "expectOpener": {
+        "verdict": "identity_fp_mismatch"
+      }
+    },
+    {
+      "name": "hybrid-anchor-is-another-account",
+      "why": "A copy of today's form, anchored on bob's account ID.",
+      "statementUtf8": "{\"v\":3,\"purpose\":\"escrow-uvk\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"email\":\"YWxpY2VAZXhhbXBsZS5vcmc\",\"identityKey\":\"dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio\",\"recoveryFp\":\"2f1c4887923053b192426bfe293db9719d9818647b75e368cc8ba8df4d71629b\",\"issuedAt\":1763524800000,\"key\":\"vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI\"}",
+      "signer": "alice",
+      "input": {
+        "mode": "assist",
+        "user": "11111111-1111-4111-8111-111111111111",
+        "identityFp": "6eae9f724f84adadea40735316629eff",
+        "noIdentityAnchor": false,
+        "identityFile": "alice",
+        "email": "alice@example.org",
+        "sealedB64": "AuDp_7DQ3qfvIG9_o691S1V0qXgikoOdsFDoFsBh_ko3Z7_FlmDDb1dpFLl3iZjT9F5EwWyuZmVFJ6vjMaJsxb1oxE1-sLCq6gQ9jNvhexFFq3XIAu2XHeQgw_GFJuAfQ7dfS0WksqXiRrNJO6juysw_5e77wRCU1L7uOBrqSRX5hrz0CMlpe-y5D9ho-bzwz26EM3zKpOk6UykdCh5F_ipepJHFKgQCTLax8SkhIz07YrPg_e7Llrj4fp6cvRPuvgQu5oJ_aZ-CGlpE__fdpEQK0qyd4uf4w_pkNaF8GhA5np3yS4T4E7xJ33BsJBJlO9cNl62swriOCQj9FS7d-DX6IHCBqoCU1YmweMwyFc1Ex1XbNtNViTk9RQFAZ6RN2_rAToejnN1y5tYy4OLCfpq7uB79-bPlyCZY34QaZUi_Gjge-t1fW0bOqxr1YxbC9z7b8ROlwtnzEKkGilJSsf9wnWeNf3_SVgaPIBYwguZCM8K614Rgfkm3TtsVPvJxTHQnCG6i9CQXNM8QUjDsFVDanE3HXFfTIirDYjHY3TkREQcFX5McscbQASAMCy1n34PVNGCy99Qrh7SkXlstiFuPfnBVEVTqPcQaCeE_f3BYn6X-WNnqSU5ErOl9qvgTIdC5IFwUxWMvmNbirTNC5hMCnW-hMSiqjS3Cjmr39OCtL7O3U2Qi9MXLLG9mw3EPm5fjvt935HcT_qInqxR-BDP0OegLrm2gF9oso8XqeyzdM8KtH8-PB17Zb-HdjG5r-1dPj0s0MqlCC6HeICVIv4ewwOi92AiBTQFvnvwvrDy7lhqFouFO1fLkjzikvEo_k9RVTYdIINFZLEFrzyKBDxGtmc3f6rMONszPcpf0eiQK-C8s-FjiTybeZxa4LBPhvsEI9C_-Bx085o1vjK3uuvNSP1XJyDllXzCjy_qlhYIhWXLEWegAaze1TIX5oCnyH3PO8WNLRftPV66wvaOmacah42KjM4XI9UQhdc7frOQo_i9MoEHABHhjrQG5-byMPmYW4pq8k3ivNUKUWwxnG7-JTOADj_y77CAx76m2YtteGqXmYYUPiA7v8Dxii998695qLV67EZztSEDc2BGI41OBnmRlW9HzKEoSKeMSvQniBYxqVG2C5W6dSLqIT0b2WcD2qZljzKOV7eMNqzdXXwsj8nzsFIcUZDr-t0g1_kzDneD16L1oQwbzwKo9zCZRMDBLtGtn-KRo0C8iDNLRrbPrzVK6II0tmR11PTjAuLD5W_NKw_q8LgmlxhoJft9jco2VcJKfnsa0V9sPAgiaQhKTZpyGj9kRyPnW_CuccQjHBzCzu67xbmFlvy-1NghBqe3gR-zfkdrrSIoyUJSNo0e6UXERzdKNOkLSFh-zFRzn8LlcI-_AV8wHceD8J6pdTUJaUuWrfzifkUYpJ6ZUeoIGroCKPlrOv0mdP6HlXUdnpYuj9dSVRSjQ4qXkpK8E-eMZHihQ_d4Bjc33sWBAkHesQnPRLJxwtdu_iMjTN5tCGzqNdkd10yk3ibGyCx6T5JCQDIfEs3u5owd-Q1V8f3U3SuLObzXzN2DReba12P7lAdU2_llsKxXhNuPe0HpPJ6a-HMd2EomqtvkoDGeR14e1f3jAF3oilP_9Fxj-V4OtIkhXothXHFgqrrGpPyDsAH6BcAfOD4bcNxgvcFJR6fZnpMFfVVP0ihvxNRLrNNwboheFFzmy5HD6PKNcWO2syX8uzOqe-9h-mKlnklz2_0aBh_AggNGzQW9w1BgfL0NpfnGUCt3R1ZvY3-ruxnvu6h_tLRFD-Tnzns-P5ty3VrG7AWEEg-ow0Tj88FyduE77-8BRS1RwWMltSh9l4Rh8p0dRtZp1xK1Icm7sz247_4-lRRXLV-l3FZwwV_On8rkpgGc4VJi0lt9N0lKwmkn7hTKX2LCGqDME7OqOjUfQfixtotk0T1tx7jRK-l8ZLgnyz1PIV066K97tcxhGcfxCF1hOjbTCSQGxLI_5eKC6FkvV0skdaQFqYG5ckFz2OWqTjSflR6I-rVRcrmfBAY2xCqh6M11EkjfSW0YKM73G67jo5WEXPYDqqq-iz2O9DA"
+      },
+      "expect": {
+        "verdict": "identity_fp_mismatch"
+      },
+      "expectOpener": {
+        "verdict": "identity_fp_mismatch"
+      }
+    },
+    {
+      "name": "hybrid-identity-file-without-genesis",
+      "why": "A copy of today's form, anchored, and an identity file served with no genesis: no account ID, refused at step 2.",
+      "statementUtf8": "{\"v\":3,\"purpose\":\"escrow-uvk\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"email\":\"YWxpY2VAZXhhbXBsZS5vcmc\",\"identityKey\":\"dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio\",\"recoveryFp\":\"2f1c4887923053b192426bfe293db9719d9818647b75e368cc8ba8df4d71629b\",\"issuedAt\":1763524800000,\"key\":\"vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI\"}",
+      "signer": "alice",
+      "input": {
+        "mode": "assist",
+        "user": "11111111-1111-4111-8111-111111111111",
+        "identityFp": "21c1ac4aa8644ea7fd792314e43be281",
+        "noIdentityAnchor": false,
+        "identityFile": "alice-without-genesis",
+        "email": "alice@example.org",
+        "sealedB64": "AtDlvLezKlEwxNI18Os9pceFq3dFzBKvKmlhu5BzuWhgNiZ6ziZtSe4KT1zco5n4IPrt9ozMSNpLqaY9tw_2CSzklZgLS7ZXpfrLjngSaZZfksOdMrVZo8kNwby_sXwNVdiDInmy8XhXTplJBVnOMRe-NOJ-9KDIH1ZtZepwB5DTwrwosGmmgSZ22lejDMg_E-oFoJ21383hcmtYNH0xkkfFs-yH_avoGlg4Alh4ypdxca0AIy1ETX-m-XvyO-z4l5f_IX5AMjz20jvjNkfhv2YUFvElgFbOUVczrMHMj31MbeMpB303On9Sgkr-VYDoLy81GI3Nv9SjVXnEkuqBbz01YRIj9Nv6dyBLMeXW1RsdHZgb1vJHkvOmwMZS_KbhAVn_UWUbJY0EaM9eRlBVPm3WHOjHxMxny-nZXyxDKCyGNuNlUAKeI45FPif_O0xO40d8y3WWc77ZOIvNP-7PegwFUTFCVbUsXFlMD8g_RF5quyjZsVXcB8lalRvXlVWrYnWYitiw3497qwaW1oJsqZxMbBHRBxZZ9vSFnb2bQV8DEI6KXGEhKwXR7KUxxgHVSdvsg8Y03AW_VycWBZLbwX4flSFd33XEWcoWtvkL3VM1qN5EAhUkBO9V9SjSSVqsXwLOBN4wiIfmZRZyDHfT5a0qnOCED4zadnM1nkZOf8QGITAZdiGpd9qgXYqXKFAVxYqGX6xtR5amnBiQbbyEp4wWG7r1IrMQ4BwFm2RUBuRLacZ_plmgSzrnI8Lh4bSRDomFY6yja8dNqCkbpVLGwTA5C0KHg0FcEL9ltmtTMUQOlLxqUjWG2DYQfMIA5XBSBPAB6QfB3i2d1TaM0GFDg4O4puNk_BAyKIYy1or_QbArWD6Tea56K9IfnNq2bhJ6qeo9-TNf4M3i5sfHz9LgzdcnbWButHQYjCzr2pDgTiD0k0CLp_ZZHo3mfpoUC29iziZ8TcLHfTWsBQLHBeT2zaE_amETjPvVpUJcXmB60JHTJkQ16tetnvLub_hpgvcffyNBWFTJwXV-oJUcpqZYx7-Xpk_3li4wR31SNFhx5ykPQDD8OqKdklvfCEBgHmK3-AjolCY7vXxcFseVI_O0YDOc7pCag-R5-lC6Dud1UfAbCy82e5neGxoXQeMlRJ5R7sg6B-mq0R9WndaJZgTUrfUaQdVt3cJWdFgDt80YpMArZAK3tnY7P_l18x-oap6Tl5mdbj9FHq50JYKnqnUynznQi7rzMryHBb_2yz9xSiD8bzDD_eC6iOKJWQFoscmo4eCJz3ZzqJSCOsqkGfhzeC3Aoojfyd3LAVahVHW10i66HNv8Omk6nLB28DcbPV3hba4saHlWVandmgHka6YM2CAgpSmmHs_h8xUFK0YktenKVueFELrEpQS1H6iec8GCrtCfx_LPF-DkPU3vUdHh2cjyaIHX1LLGKS2L32wFlEN1DAxQS6vnhqYmD8G3HdKesCHz895-2mq-nDAzBT8wAIN6MCcGiqVTdGTPejyw6UjezbHUkijoR1pNr4mPASuPlCX3MYjjI30Roafa3FgffbL636J-lgV-UdHcFBVhgi18v1yMlebZZigq4TJr0ErHJaOnqt4yY2AjfAdOSU8_djx29E2brhVL0h-tIPtTku36cQhfils1e_ROFSUVRE0G3ZXBfIvL1Zs5Bt0dhlq7m4frKHkYSniMmPbUeYwfus6Cp_iag38FVAPeEDIS4zPBisTNDn0oLcyhMgyDw0_9LzGbqKpL7Ra2HZC4nOSTXNKYGtAAATV6AeQDm4D7K0RF5Qv0E6B1qqkMGH4SHD9Uq4GzJKBn1-y2beUdgsx6L2-UPCN-7QdQ6SOPjIKM1i57WIeB2VBj67rz6Yih3emfBwAHmVtD045Fn0o9yv3xPwruBs6DPyI5hV8AGviveWMhBkVvI3RLS86Zgtp-qQMPTNsloIm0CoBtwYbapQa-1dtqATtiI1OPrUEJQmxQsTW_kSEcGOHmisOuMaiQT9WDsxplOcFeYs8e07z4GAx_8Cw2AArFQTzH2VCxR6XbweAJqCPC2iRQg-0DnMfmYG8eu0aihtNGVpqYcnOAExcIEQ"
+      },
+      "expect": {
+        "verdict": "identity_fp_mismatch"
+      },
+      "expectOpener": {
+        "verdict": "identity_fp_mismatch"
+      }
+    },
+    {
+      "name": "hybrid-sealed-to-another-recovery-key",
+      "why": "A copy of today's form sealed to both keys of recovery key B: the sheet of A does not open it.",
+      "statementUtf8": "{\"v\":3,\"purpose\":\"escrow-uvk\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"email\":\"YWxpY2VAZXhhbXBsZS5vcmc\",\"identityKey\":\"dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio\",\"recoveryFp\":\"2f1c4887923053b192426bfe293db9719d9818647b75e368cc8ba8df4d71629b\",\"issuedAt\":1763524800000,\"key\":\"vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI\"}",
+      "signer": "alice",
+      "input": {
+        "mode": "assist",
+        "user": "11111111-1111-4111-8111-111111111111",
+        "identityFp": "21c1ac4aa8644ea7fd792314e43be281",
+        "noIdentityAnchor": false,
+        "identityFile": "alice",
+        "email": "alice@example.org",
+        "sealedB64": "AmFxDtgd849ZT8pQ8rT2Cgd28Pc-d2AmeMGkbzG1Gs1CSXDxdv2hNYQSD6ifCw3F8Btu_2-no136Ytcl9WgptdifA6AY4BsEHdCDzHv0R0tgkxsgpVy8gaNBfGgvAjCjh7Ygq39iSKlpIvJ-bQ66vNyXfSm_TUPYuGqsdMfz5FOUOXapyhHB6pxR5LiFlyUgwIZaSWFvfPG2lDItpRxP3Shs-0hMj_A9kmSo7K3rFDXpzmgwjVlm1ewPaTAi7Wh9Nwnqzpy6YspVrloJ1xGIF2YsvWywmy1j42LYnrzw4fq9UZ4eyL5F8uUM04-cjaRvmQXj5f-849IDgR6tMa_WHPLC3eLUlFeTuTa6z8EdtDdvFFiqQIyplKg_92vcWGNGjS6Ri3loWXC11NjpLFigC6MQc8K1wo3smdnVXMvHOc2t1jK9fcfTmpsYH8IzFrao_g9exFGOm9W8uTBz0-KjFkUK2AoXx9ieoL-MgOTC_lJtZdtbD5c_Sr3V8s7cD6ZHs_kXGYc3Oa8mQ-YpPG7pKINsPKYn0g8Rls5Q3rYMsAgAaBc2mF7Wn5PnhPMgwv2ovI2CPnzZHF6S_BZog2oQQRJJw-SAvmbVOOqEEHiaKFKwlQfF71ZFNROh0Huo4Q9-3ge5SWazBlePg0edKb-dyGDhWNALa1UBCj7WoE0dvsR8jnKJgl59hhUfUIexRm19kAWnvaCpiWNB68OjJ318BRj5VNZ9Q5dWsa9yJTLhvYCT-KCvbAtpgMn3mfoMBx7tTexmdSlPA1MjypnBh15cIoDnmpLt52SieC0obmLZTTg-BSO6Lec80UYrjTcOydVZrcQ03Rp_KP22c6r3rLWlw9VW80zFem4c0innZyYdbfdY4Zl41j233tTCXbh-dlHPOW7qUCHYorFbN_qXIpvHf55PvG5SsNfWR_WZYXQzhAUNrFKTsyAA6kVNGx7lZAoMr0pVbkNjeK-Jzqe4_4sjce8bSp9VbUa6cvTAtyy-bHcZo9BvvoHeq_FGiHfIV1MOTd3hMWJtKr49YhioO_GPczwskPFjYjsce2OcGKBb0zXGSNbtaBkKKs-DnFATff3FyNWxqXtmQJWWguaPnNPrDEqSB6wvFTzsDnvaEQn06eHdf52KhTwaX1EipDy5Nfzg8HyG9pOrMWgjvPJteUTHbR6L7BpQxqCHZz3N2ZGtwhHM3ips6s9FB8DRty65w5c2YziYxGtNTpfUNcUsgYGdceUmzs31F9CLph_-I5y0jK6VbjE77ol_bjVqulC-bb5eOUdJZ_USDLgwueQ-3A7QBHDKXxP_OHmwX9mNV1LHqVGtIAgA4-5AHNkxKC8qaIijvO5ADM4ZI0MANmy1G-jBi1vCAvSzWV3cNAWVC1HVtmBL6i3TuBnWbCCYIi5nVJpCMndrbP0jX8l3G53f6CUnIZAjL0xDBCIHOUJKCJ2K6tyh7vDGnjtJQGfcB9gcA4CafrYEpl5W4_0roSo04wYXK9ap_80YJxT-jp0CJ5hxA8Z2qBm4gKfmqfNXCnYtCgVnglbYK2FUv6LMUtCJHDfLEj9_26Or5Lsn5KfKs3xlgTgHeLjzvkCE1yl26w1CKukYvUENGjKhNGh_NBK3Tk15X2pb8LQ_ik5QR5O9XBBdXTfEkM5N4b6faZpwWDJxv6b-_73f0tdw63jqB6pb70bk_pNF1JqyxPvrnx0xgzj5uB9OwHjXTFZtRvWEvMtY7Dx0t00aTKQiZslebWrbmrQVlCS3rxbtNDT5MoI7vtweCvaZBfhduKbvyxJrtB4gJPiWw-wBrC3Eh1FmghD1xXmTIs0o1le5rVCMNxr71GJKDBhKQWtEDXeK2TP7i66nB-pBA8a-82VUfE9D7CnupMwVE32fNSX4voEJAOpHVsHch1Vx8zm5LshKTGU2VVxd3ntvh5q_EEMv4Fj3BCt9FQ_ElFIH0Sr6irWJtV97rYvRlMWYQK18sHxb44nkLWDonzY4YKt_aBlf7bhnFH5N4TFnt_qmTnBr8rOkxbLvb90-pW002z-3RgzmjAsJxts5rI0X039LCIH9ZhJxKL-I_MvSyeA0ujxMGbJ32W7Y8lqNQw"
+      },
+      "expect": {
+        "verdict": "unopenable"
+      },
+      "expectOpener": {
+        "verdict": "unopenable"
+      }
+    },
+    {
+      "name": "hybrid-names-the-old-recovery-fp",
+      "why": "A copy of today's form whose statement names the old one-key fingerprint of recovery key A, hex(SHA-256(recoveryPub)), not the one over both keys.",
+      "statementUtf8": "{\"v\":3,\"purpose\":\"escrow-uvk\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"email\":\"YWxpY2VAZXhhbXBsZS5vcmc\",\"identityKey\":\"dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio\",\"recoveryFp\":\"a7779e43e8b7d91e0b4aa6926d086594d9578e51666ecebce58a75ff0640e987\",\"issuedAt\":1763524800000,\"key\":\"vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI\"}",
+      "signer": "alice",
+      "input": {
+        "mode": "assist",
+        "user": "11111111-1111-4111-8111-111111111111",
+        "identityFp": "21c1ac4aa8644ea7fd792314e43be281",
+        "noIdentityAnchor": false,
+        "identityFile": "alice",
+        "email": "alice@example.org",
+        "sealedB64": "AuQn3agkH_xtl_rVpRUZboF2ffFUAzyUDSSyx9EJc0APTo5swWvZKMRzzS0ErQoWbqfUlHLRP6TOIr1ku_iG7X9nqg1c3Z3SWJDp61Ma-Q-3lV4_S11fr6MYK4dBsYx-tAd0KjNO2ZGKUZ0fRRGKxCclPyQSYbp0zm6iApZRUmB4NpclVhDRIpUMtmh-4kSl0g2x1630HZYCTzXfRRW5aM7SiA_aY0-wBOY914yf_8QOm9C0YaUDqcsvPAFbSlzfXcpHtkkOGvAV4mH0BsPAeoqEynAzQA__X0CkVZQrnLZfZurKovKnMGT63QqXfRPCsgAFp_i2gvnOqon0nsllZcTUenqQm6tMmqtmM3wtlV0McXJJcwpc5GPPvh1YowTIRxqeRInh3OGEKFdfEC6W2dXKBm1I_Opm8VgKiNYR8bq_2U0EanongtM9ERGxGYn_djXsBjOXVtftVqcmLU8c0CTtO7EFFPXvOtpZWz-D-uIIGStKXudrqHkMbCKnIti33MkyHIBr7BSE4qtecFyg3NjO664vIuno_6KqQH4kOvgxmDckHb3XZCBDQvLj34GQUwpvFbLKg9aD4dU5uMXSwIBA3cGvwxvbR9z4YOj9Wt9Mbb_cVejrmcIFYk9Qe8NvLkm8RkpA3Y9vm0SQtFx13agxWr5zLSo2WHEGxKab8vtTfCUFB8UMbWtIBScW9aiJvpHBMSxDww_2EhVyrbpQCilT_Abk2JuB8SAMTZgSJG9ydk5UW_UQ3tcwaN758fcKnYaOFjtGRsLkedvl1B-hhyARcSSdtGBBmdjW6PVj2NUl4rwGbWiXImFyxhfLJS5ZtRf6g989k83ajvAehjuusOZ-i63dU612CoglwUfhGDZgjR9_aWjOwXM1mlEJ5ncD52sJ1YJagPJ1vQ9clK4OeTKBDLYyAvdG4XzFWvr_KrXnDYv9bMPpJbjLD-rwJ3rbMCHEBQZPzxfI2T6dQpBwPxvAggxMOVy-I9JUakLeq5_pR1HcNOsLV_y7hkh9bxm3gFzNDvhEROXMHjACppNyBOtcAz6x3g7A0Zky_LGncoJkK9WzVgv3XYJCu6iVvUmYa_jZijviACfmMLde9sWadgf7lIWZav_KYJDRTsfFGPLx-BHRxeuC9t8X3rRRCKFZaZVF5P47RDRg8d9rvM8D-phHhbVZhZIV6EkBGjR79vb9W_l1Cf5XW7s9ZQO5C0lUKa47vvcwFJZY0IpGqAn7m9zeHNJo1V9DkvL37rkqimFYESEDRIXDtLqcSUsyv186r3T-U764qo3W-4m3l5iXprgO-m_lWiHGSyP7Sqha4g3EshDbI72P5rpXoYcDU76Mxta0jY1IXzm1IkQ2dylG3l-59tMe1T2Ic2_P3J8YGnpzGjIhh8jBaDJZmb0EwCDibCdFTPDNpHRzERjqH6e3WwyCz9fD4_Y3-CfOpD0YCM5ubGwy3lKz0Wgt4Qi7VP4JShr9fb_BGGf3FBp2r0OdEGKElZfn8i6cQkIQ07FGkjwl5TJR-skYkZnWJ-Wk7XaelmOlEhuRc0XkMqucMwZEYo0FIfZZjnSCtZDafBFM5q3mRCRdxiSnoOojEayG03CkHaSFvT6bPMQym50ugFTnuokYdkZyevT_bgtglIUc6QwAqU-grHcbSxMF1Y7dIQHimmWTT1q_MkFw1kIJTfh2tCBtc14UworViNItue5v65tfxf1eD77ZXWQC4RG-NbrmMX7Cl60cOS1HEfWZcr5puYBySrqGTvO5aB---Fcx4Pgjz5MhHFXLPJTBJRzvsXogaNZyRLvlKICN03CeBtX--LFw6fxp_jWe4CjnIMJTFhZExy1ABvariwmr1ceqzhLupL_ocJYYGOKaGJrYnOvc78lm7AM_n0nSxNuztz1VRhh1IeA2Pclp7wXmlktnmOA5HmxBrwxoE96fxwqUX6UpjzM3hTX1EAbMezdT5R8HkLFMl05JDOVE1rowwcXlDclC8OT0UU4k35UnrwXZ5RXuGii4N2izNo18Wr0QpfcVogh-_wXh7L64j8U3jAokPmLCDYlEUi-MLkofHSdRMfUojyJMNL8GWVNIYOuKXNyBhw"
+      },
+      "expect": {
+        "verdict": "recovery_fp_mismatch"
+      },
+      "expectOpener": {
+        "verdict": "recovery_fp_mismatch"
+      }
+    },
+    {
+      "name": "hybrid-identity-seed-under-another-key",
+      "why": "A copy of today's form, and an identity file whose seed envelope is sealed under another key than her UVK.",
+      "statementUtf8": "{\"v\":3,\"purpose\":\"escrow-uvk\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"email\":\"YWxpY2VAZXhhbXBsZS5vcmc\",\"identityKey\":\"dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio\",\"recoveryFp\":\"2f1c4887923053b192426bfe293db9719d9818647b75e368cc8ba8df4d71629b\",\"issuedAt\":1763524800000,\"key\":\"vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI\"}",
+      "signer": "alice",
+      "input": {
+        "mode": "assist",
+        "user": "11111111-1111-4111-8111-111111111111",
+        "identityFp": "21c1ac4aa8644ea7fd792314e43be281",
+        "noIdentityAnchor": false,
+        "identityFile": "alice-seed-under-another-key",
+        "email": "alice@example.org",
+        "sealedB64": "ArgbJ1gibHTvmMxJt3JsTdVmBOacUOrc_p0ODJRl5_9u-J8t8glprcqEa1Jc_dWM5480LmdM0nsAvMDhpsyPJnaj6qEMHFWAxYCDvqn_thZ3oJcDVd189LmqumjzExnY2ns4Op4dsaaWE4i7UJtBGDy0V3Z17qroeQQlWT0c76BoE5Xew_NX6rgVFL5zkB7BOlczAlJ1y1lvINemmqPzcpGfoLt9edVEJb1ihekKqbd2l6iRnXJ9tOfhljrOmeCk7WTswF4NEPVdn8TDUlQ95YQliJiBVgIT8nffI60KrU1X4dknNnmlDAVM-d_N_zZ2xnLoc8nDiEqlNN4O9usdLJ1jCZg68E3nQ6bnAwQShDA_rw0e34Wmlah0Z16wXr3j7bYTabgwkx7-6LuuVNEgbbEe2IsdtMN9WxoE1azUmR8k5SSnZbKEQpVP6PaCL-2xTqSuIScCbC6IN-McL-M0uMF-9E6SUQ_93dJrQVKdax7GNsMgk2AeMjI5tZhr6uTz2NR0OE15mQ_UkyA_MsNgzY8fZBOGJEWFLSMG06rPU2L7_KKyRLf2OmvJsUg822zK-mQlAg7cVAoFTq0PIuO58jFKeJLyFPocXngfBdt8xXZArb_mgnRDmGMsNG74ApvjAziLfy_aClBT5PVCG2-95Kkd4l90Q1l-uRz7BXJfdyspTAGztci_PH_9NDtz8je5uVzQp-ivae05aEpzgodiQZZIdOJkZpCW_qSbRLbbBavRC-JZPK0HJh3NF8nvv6HLM44muETyNOauY_Yz3n7AMFlE-F7ZyJwNceAEiNM514opr0fBij6W4mzS0a27zmentfgbZjoudQZ9Af_2J2EY0iRZiQ_TaQbhvCyDT4UwGJM7biR4cn5dNT6rgY4tq247bQExK5nDPm3-7Z0xlfDIwvLXPHxY7D7_xN8tKIL-crZdtawOTmgi9MSTbcSI4iV5qZZuPWB41CzZhXwgyt2gVeqS7T3hhqOcrI7LcQa4Mle0dwk_mT9_rIG7YqzN_6QOpte7AJBkzfsgPaZkNO0MrfCIhzw2S8AlerAOEDWww-OTpL-PfxwCR9IDeVy3kkSSVDPMIMVaZy2ZBuCyaKT0OUrFJab-yown7sW7RHxl38Zq7MlZrUDdSn_km0A4-oQrzI3iKrtEwuN6wfaJnmL2GnjRDw6jHemgGokn-mSdqFAwZWBI3w1hrvLVFCV5siWL2BNNenEBhuLby34lHJk3M5KuYo5JR7W8CyUFsia_jSvVtezfgzw4XyuT3XUrzvVSe-3gb8uqvvtQ6m50nJSibBBnjLCCxc4-bDATh2LcD4QjZoZ7isscVJfhA4mvw0EMp-taHAx-9JtOfnhR3vsfEBuJeHcsm-JetzUBAwNUPF5cD91W4WuxCqNTZiCiDfECx1ErxeVIldldan3DU44FbSr9TCA9ehATDK4fK5aYK0Xmfe5bGmSMXGreXqMiftaCI82TjfOF0fZb5cVJQemjSLFuxIjgeR1WDc2vsYrw9pZo9coovC91ZyV8xdVKkkhMOluWVjs7418mfWfJTqbeh5rBJWSptTfixWqHz5nrC3lnQKF8pe1whc-5w9fIEGZX9Y1qKWpQiaAJAeaW4OPxCkjkn-7YUT1NoTJ-dnVCO6WBrHhEc9cbzFqtuI4sigEjQJHL4Y-bwAzPSoSHfEGqFlOd3zDpl2yGiucBxrHXpW48I4quI-SOt0QVdnvOjyLsL51WFU8jPp-pN9nW05T_vdHwq4NlD8CXDF3aTQkeTJMB0S-c3zSCSVGZsXrkNgUh-np7ZLyBNmXI2rM4X_uPRRWnyAJZ_KfoZopgqerIyChwFyLtDopldZ8-vMhgwVXesE5dF8vMRQU9Wrn64T8ba48pfhchC30z3jB8HqCS9sZ-E4COw7yOinfSXCtwQH_s3jnWb_hgASTWXvtytPa5IUFzrw0kw5JsWQxeIgSJxAnOp5NN4mcdxuAxb7no5DGKkCRuURaAW36OpwU1fLq14GecsGw17BtJTaTRRW2bGJi159riUCpwdrkFtG5rK-UW8b35S1P-A8DxT0rK3fiHgG3pU3r7uTBS7hRQPOLlrA"
+      },
+      "expect": {
+        "verdict": "identity_check_failed"
+      },
+      "expectOpener": {
+        "verdict": "identity_check_failed"
+      }
+    },
+    {
+      "name": "hybrid-copy-of-another-address",
+      "why": "A copy of today's form, and bob's address typed: the tool says whose copy it is; the shared opener, which reads no address, opens it.",
+      "statementUtf8": "{\"v\":3,\"purpose\":\"escrow-uvk\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"email\":\"YWxpY2VAZXhhbXBsZS5vcmc\",\"identityKey\":\"dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio\",\"recoveryFp\":\"2f1c4887923053b192426bfe293db9719d9818647b75e368cc8ba8df4d71629b\",\"issuedAt\":1763524800000,\"key\":\"vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI\"}",
+      "signer": "alice",
+      "input": {
+        "mode": "assist",
+        "user": "11111111-1111-4111-8111-111111111111",
+        "identityFp": "21c1ac4aa8644ea7fd792314e43be281",
+        "noIdentityAnchor": false,
+        "identityFile": "alice",
+        "email": "bob@example.org",
+        "sealedB64": "AhjkVpolQ9m1zPRRH_kA1y_w6MVjZBc6GM1hZpiHCnpljWCSVllTX51ruxK98U7CsY4_sxeCTDxNk_3FExTHNqHjL_zzpkkpwTclpSp11di8cPvyvk29yWfwfC3Mb5d0WuGXHzqJfCrpXNk4BFB9Ii4CwBqc1rc-8K2Y4RnCVpOj7gLh8DmkJgLwuRrs6qNochxz_DB4jaCXfyJiUfduOarifq2Y9U-WuIQMHcaWl_ytyu9fwUT-YGUgdsSExuuM7UZz5wa-hCnTe69jhcCMsHcqOLt9h5bK2rXksGT-vuccyiQZlnKWL1JKvpDWTp4aqqWiNxCZfsxHO8BSDCP-M_uHzmKX0a8JZM1G02q25AnTNgrMXEL3yLDP_UnSB3rP7e1OBEOy7L3xwzmHXpC5jbp9aUxxSV1llD5zWDu51g9lBA0m9XTuU-95cQCYwgJCYEcL1bb7IQe7kPwuRiQX2VYC0k93VkjCacWYJgYQcUMJd9ZhdHp2kISRtZW2TqdcO-7GUNOHUInsf05OuyrqchWXiTMdm5gVWMEELZMuumOwp-5qwBMdVBeYhxc9RLq0R0zA6_YDkMfi3tbU7p4gQF59ncKgZ1PSmx17khPdr9LeqFJAeRFT5vZgZgajLVW3y5l8yO9kbDIbvBR2Q0Z0cE2n8I5aoE5SO1kMlEUdZu3P7yIMpBYmDwLkbm5mP98t2oIK0D1BgdvJNvDz_M_tVoCZvBl_NLdDDuAI4PA46Q1PHHPmoA-QDrRjLjQsShkuU1D4QOtipkQGNYU-EMYPgNde7aj4btXrz3PCO7F7cNygc4kvCQB2WFVTWKkoOmCjwm4NXWRa6RqPfXbgGSzhaYvCBHAiu7eZ9nAOuVe240UZpay4DT52XZqq-kD7wzXpHSSIZGE_go-KVPzCk-gehluD3rQclsfwAgjIhA9nWjm-HHeJyoXfK4jgCY6APPI-5dCjLgeTSL1PP6D_Q09s67giDwqOCHD8EZ_Z7WUFoA6lLbrH_96RCI99EsNNhvD6BYfUs1LOZALbZZKnRRnKDXUvaE1gb6dlHQxTbqJdA8VIc_QXY3klGasFeBMvZsnnVRodmRfBhhRUcyAbX-qBecSTkstBJcBQOk0ouw446GeCCet5f-oid4AzZo8wXbMHrOK4Zfj_tDB31Z8FfyASyiNx6ZRPgtNTvTaAY_XFZsbtjkwB9PmVOsibKt4vJt_e2AtlxFkWOUFy0d-UHM1_LFsiC5lQ94vh_L5Ei91OWJ6RHfL0MzhucCkOvlwYSuuYqsQGk2iTOtDEQxO9NSex_UkgmJLSkqihupChQp3YoYoFomw1q3JGdnvaP_zd8w75JXgvgZ5D1r8EkKGFJOFvn30m-JNOLnwV-gyDcENfU13OzkiNt1vxFyfp0lfODKp-Qk8MemfHTBfaVLRPsSmruW0r0O-7P9k68LOjRx9XUDeJAS80JW0U395eodg_DqoGSvjAxwtAXqeal3DuA9eSkd4EJw-EPDctWmgfbsmQVcgS7hgR_Rh4az4sBItTiNmEQguSGmITc3MJkJ5qoYpqyMA0b4G6vQXayMa2GzrEH0u47hK-YOrcu2ZjNE9xBwNFi4syQEtLBSLLjZOLdDFEFjEg5Nhf9FMRMZHS76JsEwzfGDqNbbq1yFrITIp0zdKNhgzk_dmSrSjVaZ4fgX4LRTTQfCvxY62t-jGoIkzk4MBKKY0LPQHuVF5rQE6NvTOz58DX-wVI0XRts3_IA5S0hxinL7wrRglFhr_HNwINNYoEnVupxYh2rxNVc0RiTnFet10Yvt_9zBQDfjshbLGzjD_sKMXerQg_3t3iOxzoRv_Pn41u-juHtfNvZhuTCyPQoXntyYLejsnn7mptjxqRYB1LpTHp-f6Vc-T-1_CAsom-kZYcJgwKzXfo1uuYqeskf8H61XzMq6pi_EhjqBzh2HcCsrAd95WfxP6NZRwOaERxqvku8Ny6K3aJ55ern0G_gGcX7RmvPvnpL_VbFRqVSvHs5ajppoVFiHdHDs1euzFa2Cb5FC8JWzm6KgZuWCjbs-NmMmN9c5RUETaRcEd2h-sOeiZ1QQk-eov5e2VO5Q"
+      },
+      "expect": {
+        "verdict": "email_mismatch",
+        "copyEmail": "alice@example.org"
+      },
+      "expectOpener": {
+        "verdict": "ok",
+        "format": "v3",
+        "userId": "11111111-1111-4111-8111-111111111111",
+        "email": "alice@example.org",
+        "uvkB64": "vUR1s3OZVF2WKuFVIXbjKsae9vD-j2Wy0FTt8yGTENI",
+        "identityKeyB64": "dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGio",
+        "anchored": true
       }
     }
   ],

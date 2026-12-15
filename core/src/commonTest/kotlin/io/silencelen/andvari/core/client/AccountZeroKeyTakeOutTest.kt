@@ -13,7 +13,6 @@ import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoException
 import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.Envelope
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.Keys
 import io.silencelen.andvari.core.crypto.MemberRecovery
@@ -46,13 +45,11 @@ class AccountZeroKeyTakeOutTest {
     private class Enrolled(val reg: RegisterRequest, val account: Account, val keys: AccountKeys)
 
     private fun enroll(email: String, provider: CryptoProvider = crypto): Enrolled {
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val fp = Escrow.fingerprint(crypto, recovery.publicKey)
-        val (reg, account) = Account.enroll("inv", email, email, password, kdf, recovery.publicKey, fp, "dev", provider)
+        val (reg, account) = Account.enroll("inv", email, email, password, kdf, null, null, "dev", provider)
         val keys = AccountKeys(
             kdfSalt = reg.kdfSalt, kdfParams = reg.kdfParams, wrappedUvk = reg.wrappedUvk,
             encryptedIdentitySeed = reg.encryptedIdentitySeed, identityPub = reg.identityPub,
-            escrowFingerprint = reg.escrow!!.fingerprint,
+            escrowFingerprint = "",
         )
         return Enrolled(reg, account, keys)
     }

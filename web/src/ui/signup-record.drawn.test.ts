@@ -21,7 +21,7 @@ import { CREATE_ACCOUNT_HERE, KIT_TITLE } from "./copy";
 import { buttonNamed, click, closePage, draw, type Drawn, openPage, pressEnter, settle, type } from "./dom.testkit";
 import { browserStorages, KDF, ORIGIN, pinnedStore, RemakeServer } from "./forget-earlier.testkit";
 import { writeSignupRecovery } from "./opensession";
-import { FreshStart } from "./Welcome";
+import { FreshStart, recordStepLine } from "./Welcome";
 
 /**
  * The sign-up's recovery record where the server takes its write and this browser's storage then refuses to keep it:
@@ -191,9 +191,12 @@ describe("the sign-up's recovery record, kept by the server and refused by this 
     // Storage writes for the try's read, and refuses once the server has taken the try's write.
     server.afterPut = keeps.refuse;
     await tryAgain(page, server, 0);
-    expect({ puts: server.puts, mirrored: mirrored(keeps), screen: screen(page, line) }).toEqual({
+    // The first write's line: its outcome is not known. The try's: the server took it, and this browser didn't keep it.
+    const after = page.querySelector(".msg.err")?.textContent ?? null;
+    expect({ puts: server.puts, mirrored: mirrored(keeps), lines: [line, after], screen: screen(page, after) }).toEqual({
       puts: 1,
       mirrored: false,
+      lines: [recordStepLine({ kind: "unknown", error: null, sent: true }), recordStepLine({ kind: "unknown", error: null, sent: true, notKept: true })],
       screen: { kit: false, errors: 1, recordLine: true, primary: 1, fields: 0 },
     });
   }, 180_000);

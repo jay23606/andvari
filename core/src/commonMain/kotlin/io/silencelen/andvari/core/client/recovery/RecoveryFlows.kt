@@ -207,7 +207,10 @@ data class EscrowInputs(
     val escrowFp: String?,
     /** Every 0x08 rotation frame served with the chain (`GET /instance`), oldest first. */
     val servedRotations: List<ByteArray>,
-    /** `SHA-256` (full length) of the served recovery public key, or null when not fetched. */
+    /**
+     * The two-key recovery fingerprint (full length) the served recovery key was matched against, that is the pinned
+     * card's `recoveryFp` once the served key's two parts hash to it; null when not fetched or when it did not match.
+     */
     val servedRecoveryKeyFp: String?,
 )
 
@@ -340,9 +343,9 @@ sealed class AssistedStep {
  *   the new key (the first card after the last one naming another key; the operator's own signed time, ms), not the
  *   rotation statement's. [fromFp] is the key the request was made under.
  * - [signed] false: no verified rotation covers it. The request is stopped at every look ([WireAssistedRecovery.RECOVERY_KEY_CHANGED]):
- *   nothing is polled, picked up or opened, and the app shows the warning of spec 04 §5, "The recovery key for *name*
- *   (*origin*) changed without the old key's signature. This can mean the operator lost the old key. It can also mean
- *   someone has taken over this server's identity.", with the choice to stop the request (default) or to keep waiting
+ *   nothing is polled, picked up or opened, and the app shows the warning of spec 04 §5 (AppCopy
+ *   RECOVERY_KEY_CHANGED_TITLE and RECOVERY_KEY_CHANGED_BODY: a move to a new form of the recovery key, a lost old key,
+ *   or a taken-over server identity), with the choice to stop the request (default) or to keep waiting
  *   only if the operator has told the person why it changed. The request stays kept until its lifetime ends or the person
  *   stops it ([AssistedRecovery.cancel]); a rotation served later that covers the change lets it go on. [fromFp] is null for
  *   a request kept before devices recorded the key, and [rotatedAt] is null.

@@ -5,6 +5,11 @@ import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoException
 import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.Envelope
+import io.silencelen.andvari.core.crypto.HybridPurpose
+import io.silencelen.andvari.core.crypto.HybridRecipientKeyRefusedException
+import io.silencelen.andvari.core.crypto.HybridSeal
+import io.silencelen.andvari.core.crypto.MlKem768
+import io.silencelen.andvari.core.crypto.MlKemRefusedException
 import io.silencelen.andvari.core.crypto.IdentityCheck
 import io.silencelen.andvari.core.crypto.KeyFloor
 import io.silencelen.andvari.core.crypto.KeyPairBytes
@@ -18,6 +23,12 @@ import io.silencelen.andvari.core.crypto.X25519
 enum class RecoveryVerdict(val code: String) {
     /** 0x09 only: the sealed box does not open with the request key pair. */
     UNOPENABLE("unopenable"),
+
+    /** 0x09 only: an answer in the older form (a version-3 token, or a request kept without its ML-KEM key): never opened. */
+    OLD_SEAL("old_seal"),
+
+    /** 0x08 only: the rotation names a post-quantum signature key, which a later version reads. */
+    NEEDS_NEWER_ANDVARI("needs_newer_andvari"),
 
     /** The §2 parse: see [FrameVerdict]. */
     BAD_FRAME("bad_frame"),
@@ -62,11 +73,12 @@ enum class RecoveryVerdict(val code: String) {
 }
 
 /**
- * A recovery-key rotation as its statement says it (design 2026-11-15 §4.5, purpose 0x08):
- * `{"v":2,"purpose":"recovery-rotation","instanceId":<uuid>,"fromFp":<hex64>,"toFp":<hex64>,"issuedAt":<ms>}`.
- * Both fingerprints are `hexLower(SHA-256(recovery public key))`.
+ * A recovery-key rotation as its version-3 statement says it (spec 04 §5, purpose 0x08): `instanceId`, `fromFp`,
+ * `fromKem`, `fromPqSig`, `toFp`, `issuedAt`, in that order. Both fingerprints are the two-key recovery fingerprint
+ * ([io.silencelen.andvari.core.crypto.Escrow.recoveryFingerprint]: the X25519 key and the SHA-256 of the ML-KEM key);
+ * `fromKem` is the lowercase hex SHA-256 of the outgoing key's ML-KEM half. A version-2 statement is `bad_statement`.
  */
-data class RotationFields(val instanceId: String, val fromFp: String, val toFp: String, val issuedAt: Long)
+data class RotationFields(val instanceId: String, val fromFp: String, val toFp: String, val issuedAt: Long, val fromKem: String)
 
 /** A rotation that passed [RecoveryRotation.verify]. */
 class VerifiedRotation internal constructor(val fields: RotationFields, val hash: String)
@@ -95,28 +107,36 @@ object RecoveryRotation {
             TrustPurpose.RECOVERY_ROTATION,
             mapOf(
                 "instanceId" to rotation.instanceId, "fromFp" to rotation.fromFp, "toFp" to rotation.toFp,
-                "issuedAt" to rotation.issuedAt.toString(),
+                "fromKem" to rotation.fromKem, "fromPqSig" to "none", "issuedAt" to rotation.issuedAt.toString(),
             ),
         )
-        require(signerIsRecoveryKey(crypto, outgoingSigner.publicKey, rotation.fromFp)) { "a rotation is signed by the recovery key its fromFp names" }
+        require(signerIsRecoveryKey(crypto, outgoingSigner.publicKey, rotation.fromFp, rotation.fromKem)) { "a rotation is signed by the recovery key its fromFp names" }
         return SignedFrame.sign(crypto, outgoingSigner, TrustPurpose.RECOVERY_ROTATION, statement)
     }
 
     /**
-     * The signer binding of 0x08 and 0x09 (§2.1, §2.3): the Ed25519 key [signerPub] maps to the recovery
-     * public key that [recoveryFp] names, that is, `SHA-256(ed25519_pk_to_curve25519(signerPub))` is
+     * The signer binding of 0x08 and 0x09 (§2.1, §2.3): the Ed25519 key [signerPub] maps to the two-key
+     * recovery key that [recoveryFp] names, that is, the two-key recovery fingerprint over
+     * `ed25519_pk_to_curve25519(signerPub)` and the ML-KEM key's SHA-256 ([fromKemHex], lowercase hex) is
      * [recoveryFp] at full length. A fingerprint names its key, so no stored copy of the key is needed.
      * False for a key with no curve image, and for a fingerprint that is not a `hex64` (`none` names no
      * key). `A` and `-A` share an image, so this is never authentication alone: the signature check
      * always follows it.
      */
-    internal fun signerIsRecoveryKey(crypto: CryptoProvider, signerPub: ByteArray, recoveryFp: String): Boolean {
+    internal fun signerIsRecoveryKey(crypto: CryptoProvider, signerPub: ByteArray, recoveryFp: String, fromKemHex: String): Boolean {
+        if (!TrustGrammar.isHex64(fromKemHex)) return false
+        val hash = Bytes.fromHexLower(fromKemHex) ?: return false
+        return signerIsRecoveryKey(crypto, signerPub, recoveryFp, hash)
+    }
+
+    /** [signerIsRecoveryKey] with the SHA-256 of the recovery ML-KEM key as bytes. */
+    internal fun signerIsRecoveryKey(crypto: CryptoProvider, signerPub: ByteArray, recoveryFp: String, recoveryEkSha256: ByteArray): Boolean {
         val image = try {
             crypto.ed25519PkToCurve25519(signerPub)
         } catch (e: CryptoException) {
             return false
         }
-        return InstanceCard.recoveryKeyMatches(crypto, recoveryFp, image)
+        return InstanceCard.recoveryKeyMatches(crypto, recoveryFp, image, recoveryEkSha256)
     }
 
     /**
@@ -145,11 +165,12 @@ object RecoveryRotation {
         // The fingerprint is inside the statement, and it decides which key the helper is handed (§2.4).
         if (raw.str("fromFp") != currentFp) return Checked.Refused(RecoveryVerdict.FP_MISMATCH)
         // The recovery key of the current fingerprint: the signer maps to it, then the signature.
-        if (!signerIsRecoveryKey(crypto, parsed.parts.signerPubRaw(), currentFp)) return Checked.Refused(RecoveryVerdict.SIGNER_NOT_PINNED_KEY)
+        if (raw.str("fromPqSig") != "none") return Checked.Refused(RecoveryVerdict.NEEDS_NEWER_ANDVARI)
+        if (!signerIsRecoveryKey(crypto, parsed.parts.signerPubRaw(), currentFp, raw.str("fromKem"))) return Checked.Refused(RecoveryVerdict.SIGNER_NOT_PINNED_KEY)
         if (!SignedFrame.signatureValid(crypto, parsed.parts)) return Checked.Refused(RecoveryVerdict.BAD_SIGNATURE)
         // Last: what the outgoing seed really signed, for another instance.
         if (raw.str("instanceId") != instanceId) return Checked.Refused(RecoveryVerdict.INSTANCE_MISMATCH)
-        val fields = RotationFields(raw.str("instanceId"), raw.str("fromFp"), raw.str("toFp"), raw.long("issuedAt"))
+        val fields = RotationFields(raw.str("instanceId"), raw.str("fromFp"), raw.str("toFp"), raw.long("issuedAt"), raw.str("fromKem"))
         return Checked.Ok(VerifiedRotation(fields, SignedFrame.hash(crypto, frame)))
     }
 
@@ -359,13 +380,18 @@ object AssistedRecovery {
     private const val CODE_LENGTH = 24
 
     /**
-     * The request code (§2.3): `hexLower(SHA-256("andvari/v2|recovery-request|code|" + b64url(rPub)))[0..24]`,
+     * The request code (spec 04 section 7), over BOTH request keys:
+     * `hexLower(SHA-256("andvari/v2|recovery-request|code|" + b64url(rPub) + "|" + hexLower(SHA-256(rKem))))[0..24]`,
      * 96 bits. The person reads it to the operator; the operator types it into `recovery-cli assist`.
-     * The panel and the CLI never display it (T2-R-c).
+     * The panel and the CLI never display it. Refuses (`IllegalArgumentException`) an [rPub] that is not 32 bytes and
+     * an [rKem] the FIPS 203 checks refuse.
      */
-    fun requestCode(crypto: CryptoProvider, rPub: ByteArray): String {
+    fun requestCode(crypto: CryptoProvider, rPub: ByteArray, rKem: ByteArray): String {
         require(rPub.size == 32) { "the request key must be 32 bytes" }
-        return Bytes.toHexLower(crypto.sha256((CODE_DOMAIN + Bytes.toB64(rPub)).encodeToByteArray())).substring(0, CODE_LENGTH)
+        val ek = rKem.copyOf()
+        require(MlKem768.ekPasses(ek)) { "the request ML-KEM key is not one the FIPS 203 checks pass" }
+        val text = CODE_DOMAIN + Bytes.toB64(rPub) + "|" + Bytes.toHexLower(crypto.sha256(ek))
+        return Bytes.toHexLower(crypto.sha256(text.encodeToByteArray())).substring(0, CODE_LENGTH)
     }
 
     /** The display form of a request [code] (its 24 lowercase hex characters): six groups of four, separated by single spaces. */
@@ -375,13 +401,13 @@ object AssistedRecovery {
     }
 
     /**
-     * `recovery-cli assist`'s reading of the code a HUMAN typed (spec 04 §7 step 3.2: one person reads it out, another
-     * types it): spaces, tabs and dashes in [typed] are removed and its letters compare without regard to case;
-     * what is left must be exactly the 24 hex characters. Any other character (a line break, a no-break space) is no
-     * match, and so is an [rPub] that is not 32 bytes. This is what stops a server that swapped `rPub`. Total.
+     * `recovery-cli assist`'s reading of the code a HUMAN typed (spec 04 section 7 step 3.2): spaces, tabs and dashes in
+     * [typed] are removed and its letters compare without regard to case; what is left must be exactly the 24 hex
+     * characters. Any other character is no match, and so is an [rPub] that is not 32 bytes or an [rKem] the FIPS 203
+     * checks refuse. This is what stops a server that swapped either request key. Total.
      */
-    fun requestCodeMatches(crypto: CryptoProvider, typed: String, rPub: ByteArray): Boolean {
-        if (rPub.size != 32) return false
+    fun requestCodeMatches(crypto: CryptoProvider, typed: String, rPub: ByteArray, rKem: ByteArray): Boolean {
+        if (rPub.size != 32 || !MlKem768.ekPasses(rKem.copyOf())) return false
         val entry = StringBuilder(CODE_LENGTH)
         for (c in typed) {
             when {
@@ -392,7 +418,7 @@ object AssistedRecovery {
             }
             if (entry.length > CODE_LENGTH) return false
         }
-        return entry.length == CODE_LENGTH && Bytes.ctEquals(entry.toString().encodeToByteArray(), requestCode(crypto, rPub).encodeToByteArray())
+        return entry.length == CODE_LENGTH && Bytes.ctEquals(entry.toString().encodeToByteArray(), requestCode(crypto, rPub, rKem).encodeToByteArray())
     }
 
     /**
@@ -468,130 +494,61 @@ object AssistedRecovery {
     fun requestKeyUsable(rPub: ByteArray): Boolean = X25519.isUsablePublicKey(rPub)
 
     /**
-     * `crypto_box_seal` of the signed [frame] to the request key [rPub], the `requestKey` the payload
-     * names. Refuses (`IllegalArgumentException`, the caller's contract) an [rPub] that
-     * [requestKeyUsable] refuses: a wrong length or a low-order point, so the provider's own
-     * `CryptoException` is never what a caller meets.
+     * The answer's seal (spec 04 section 7): the hybrid seal, purpose `recovery-answer`, of the signed [frame] to the
+     * request keys [rPub] and [rKem], returned WITHOUT its id byte (the sealed part the token carries). Refuses
+     * (`IllegalArgumentException`) an [rPub] that is not 32 bytes; the hybrid seal refuses a low-order X25519 key
+     * ([HybridRecipientKeyRefusedException]) and an ML-KEM key the FIPS 203 checks refuse ([MlKemRefusedException]).
      */
-    fun seal(crypto: CryptoProvider, rPub: ByteArray, frame: ByteArray): ByteArray {
+    fun seal(crypto: CryptoProvider, rPub: ByteArray, rKem: ByteArray, frame: ByteArray): ByteArray {
         require(rPub.size == 32) { "the request key must be 32 bytes" }
-        require(requestKeyUsable(rPub)) { "the request key is a low-order point: nothing may be sealed to it" }
-        return crypto.sealTo(rPub, frame)
+        val ek = rKem.copyOf()
+        val blob = HybridSeal.seal(crypto, HybridPurpose.RECOVERY_ANSWER, rPub, ek, crypto.sha256(ek), frame)
+        return blob.copyOfRange(1, blob.size)
     }
 
     /**
-     * The requesting device's checks once the poll answers `ready` (§9.3 step 4), in §2.4's order
-     * ("Assisted recovery"); the first failure is the verdict:
-     * 1. [sealed] opens with ([rPub], [rSec]) (`unopenable`);
-     * 2. the 0x09 frame parses (`bad_frame`, `unknown_format`, `non_canonical`, `bad_statement`);
-     * 3. the signer maps to the recovery public key that [recoveryFp] names, where [recoveryFp] is
-     *    the PINNED card's `recoveryFp` (`signer_not_pinned_key`; a card with `none` names no key, so
-     *    nothing passes), and the signature verifies (`bad_signature`). A hostile server that holds
-     *    no recovery key cannot pass this;
-     * 4. `instanceId` is [instanceId] (the pinned card's), `requestId` is [requestId], `requestKey` is
-     *    [rPub], and when [userId] is given `userId` is it (`request_mismatch`);
-     * 5. the identity seed of [identity] opens under the delivered UVK with the statement's `userId`
-     *    in its AD, and its X25519 key equals the served `identityPub` (`identity_mismatch` for either,
-     *    R27, and for a served value that is not canonical base64url).
-     *
-     * [userId] has no default, so that the comparison is never skipped by leaving an argument out. A
-     * fresh install holds no `userId` of its own and passes an explicit null: that comparison is then
-     * skipped (§2.4 "Small cases"), and the account is the one the recovery key signed for, bound to
-     * the served identity seed by step 5's AD. A device that holds one passes it.
-     *
-     * Passing this does not tie the delivered account to the address the person typed. The app shows
-     * the delivered account ID for the person to check before any new password is set (§9.3 step 4).
-     *
-     * The opened frame, the statement the parser worked on, the decoded UVK and the identity seed are
-     * zeroed before this returns, on every path; the result holds its own copy of the UVK, which
-     * [OpenedAssistedRecovery.wipe] zeroes. One copy is out of reach: the provider's, on its way
-     * through the native calls that open the seal and the seed's envelope.
-     */
-    fun open(
-        crypto: CryptoProvider,
-        rPub: ByteArray,
-        rSec: ByteArray,
-        sealed: ByteArray,
-        recoveryFp: String,
-        instanceId: String,
-        requestId: String,
-        identity: IdentityCheck,
-        userId: String?,
-    ): Checked<OpenedAssistedRecovery, RecoveryVerdict> {
-        // 1. The seal.
-        val frame = try {
-            crypto.sealOpen(rPub, rSec, sealed)
-        } catch (e: Exception) {
-            return refuse(RecoveryVerdict.UNOPENABLE)
-        }
-        // The frame holds the account's UVK in the clear. Whatever the outcome, the frame and its split
-        // parts are zeroed before this returns; the key is read from the statement bytes into one array,
-        // which is zeroed too once the result holds its own copy.
-        var parts: FrameParts? = null
-        try {
-            // 2. The frame and the strict parse. Nothing below is trusted until the signature verified.
-            val parsed = when (val p = StatementCodec.parseFrame(frame, TrustPurpose.ASSISTED_RECOVERY)) {
-                is Checked.Ok -> p.value
-                is Checked.Refused -> return refuse(RecoveryVerdict.of(p.verdict))
-            }
-            parts = parsed.parts
-            val raw = parsed.raw
-            // 3. Signed by the recovery key the pinned card names.
-            if (!RecoveryRotation.signerIsRecoveryKey(crypto, parsed.parts.signerPubRaw(), recoveryFp)) return refuse(RecoveryVerdict.SIGNER_NOT_PINNED_KEY)
-            if (!SignedFrame.signatureValid(crypto, parsed.parts)) return refuse(RecoveryVerdict.BAD_SIGNATURE)
-            // 4. For this instance, this request and this device's one-time key; and for this account, where the device holds one.
-            if (raw.str("instanceId") != instanceId || raw.str("requestId") != requestId || raw.str("requestKey") != Bytes.toB64(rPub)) {
-                return refuse(RecoveryVerdict.REQUEST_MISMATCH)
-            }
-            if (userId != null && raw.str("userId") != userId) return refuse(RecoveryVerdict.REQUEST_MISMATCH)
-            // 5. The delivered key opens this account's identity seed, and the seed's key is the served one.
-            //    The key is read straight from the statement bytes: no String is ever made of it.
-            val uvk = raw.secret("uvk")
-            try {
-                // An all-zero key is no account's key: the identity check's verdict, with nothing opened under it.
-                if (KeyFloor.allZero(uvk) || !identityHolds(crypto, uvk, raw.str("userId"), identity)) return refuse(RecoveryVerdict.IDENTITY_MISMATCH)
-                return Checked.Ok(OpenedAssistedRecovery(raw.str("userId"), uvk, raw.long("issuedAt")))
-            } finally {
-                uvk.fill(0)
-            }
-        } finally {
-            frame.fill(0) // the frame carries the UVK in base64
-            parts?.wipe() // and so does the statement the parser worked on
-        }
-    }
-
-    /**
-     * The requesting device's checks on a VERSION-3 answer (spec 04 §7 step 4), the
-     * only form a device accepts, in [open]'s order; the first failure is the verdict:
-     * 1. [sealed] opens with ([rPub], [rSec]) (`unopenable`);
+     * The requesting device's checks on an answer (spec 04 section 7 step 4); the first failure is the verdict:
+     * 0. [tokenVersion] "3" (an answer in the older seal) is `old_seal` and nothing is opened; any other version
+     *    but [AnswerToken.VERSION] is `unopenable`;
+     * 1. 0x02 followed by [sealedPart] opens with the hybrid seal, purpose `recovery-answer`, with ([rPub], [rSec])
+     *    and ([rKem], [rKemSecret]) (`unopenable` for any failure);
      * 2. the 0x09 frame parses under the version-3 template (`bad_frame`, `unknown_format`, `non_canonical`,
-     *    `bad_statement`; a statement canonical under the old version-2 template is `bad_statement`);
-     * 3. the signer maps to the recovery key the pinned card's [recoveryFp] names (`signer_not_pinned_key`), and the
-     *    signature verifies (`bad_signature`);
+     *    `bad_statement`);
+     * 3. the recovery fingerprint over the signer's X25519 image and [servedRecoveryEkSha256] is the pinned card's
+     *    [recoveryFp] at full length (`signer_not_pinned_key`), and the signature verifies (`bad_signature`);
      * 4. `instanceId` is [instanceId], `requestId` is [requestId], `requestKey` is [rPub], `userId` is [userId] when
-     *    given, and `email` decodes to exactly `emailNorm(`[typedEmail]`)`, the address the person typed when asking, on
-     *    a fresh install too (`request_mismatch` for any of them; an [typedEmail] with no `emailNorm` matches nothing);
+     *    given, and `email` decodes to exactly `emailNorm(`[typedEmail]`)` (`request_mismatch`);
      * 5. the identity seed opens under the delivered UVK to the served `identityPub` (`identity_mismatch`).
      *
-     * The result carries the commit value, which the device presents at the commit (spec 03 §18.5). The frame, the
-     * statement and the decoded key are zeroed before this returns, on every path, as in [open].
+     * The frame, the statement and the decoded key are zeroed before this returns, on every path.
      */
-    fun openV3(
+    fun openV4(
         crypto: CryptoProvider,
         rPub: ByteArray,
         rSec: ByteArray,
-        sealed: ByteArray,
+        rKem: ByteArray,
+        rKemSecret: ByteArray,
+        tokenVersion: String,
+        sealedPart: ByteArray,
         recoveryFp: String,
+        servedRecoveryEkSha256: ByteArray,
         instanceId: String,
         requestId: String,
         typedEmail: String,
         identity: IdentityCheck,
         userId: String?,
     ): Checked<OpenedAssistedRecovery, RecoveryVerdict> {
+        if (tokenVersion == OLD_TOKEN_VERSION) return refuse(RecoveryVerdict.OLD_SEAL)
+        if (tokenVersion != AnswerToken.VERSION) return refuse(RecoveryVerdict.UNOPENABLE)
+        val blob = ByteArray(sealedPart.size + 1)
+        blob[0] = HybridSeal.ID.toByte()
+        sealedPart.copyInto(blob, 1)
         val frame = try {
-            crypto.sealOpen(rPub, rSec, sealed)
+            HybridSeal.open(crypto, HybridPurpose.RECOVERY_ANSWER, rSec, rPub, rKemSecret, rKem, blob)
         } catch (e: Exception) {
             return refuse(RecoveryVerdict.UNOPENABLE)
+        } finally {
+            blob.fill(0)
         }
         var parts: FrameParts? = null
         try {
@@ -601,7 +558,9 @@ object AssistedRecovery {
             }
             parts = parsed.parts
             val raw = parsed.raw
-            if (!RecoveryRotation.signerIsRecoveryKey(crypto, parsed.parts.signerPubRaw(), recoveryFp)) return refuse(RecoveryVerdict.SIGNER_NOT_PINNED_KEY)
+            if (!RecoveryRotation.signerIsRecoveryKey(crypto, parsed.parts.signerPubRaw(), recoveryFp, servedRecoveryEkSha256)) {
+                return refuse(RecoveryVerdict.SIGNER_NOT_PINNED_KEY)
+            }
             if (!SignedFrame.signatureValid(crypto, parsed.parts)) return refuse(RecoveryVerdict.BAD_SIGNATURE)
             if (raw.str("instanceId") != instanceId || raw.str("requestId") != requestId || raw.str("requestKey") != Bytes.toB64(rPub)) {
                 return refuse(RecoveryVerdict.REQUEST_MISMATCH)
@@ -626,6 +585,9 @@ object AssistedRecovery {
             parts?.wipe()
         }
     }
+
+    /** The token version of an answer in the older seal: never opened. */
+    private const val OLD_TOKEN_VERSION = "3"
 
     /**
      * §9.3 step 4, the last check (R27): the served identity seed opens under [uvk] with [userId] in

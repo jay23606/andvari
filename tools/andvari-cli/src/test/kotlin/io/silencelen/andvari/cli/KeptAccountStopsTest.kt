@@ -34,7 +34,7 @@ import kotlin.test.assertTrue
 class KeptAccountStopsTest {
     private val crypto = createCryptoProvider()
     private val seed = crypto.randomBytes(32)
-    private val pub = crypto.boxKeypairFromSeed(seed).publicKey
+    private val pub = TestRecoveryKey(crypto, seed)
 
     /** The sessions of [email]'s account the server still takes: not ended, and not given up for a newer one by a refresh. */
     private fun live(s: TestServer, email: String): Long = s.services.db.read { c ->
@@ -151,7 +151,7 @@ class KeptAccountStopsTest {
      */
     @Test fun anAnswerThatNamesAnotherAccountThanTheOneKeptForTheAddressIsRefusedAtThePickUp() {
         val bob = "bob@example.org"
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(pub))).use { s ->
+        TestServer(extraSetup = pub.setup).use { s ->
             val instanceId = s.setup["instanceId"]!!.toString().trim('"')
             val w = CliWorld(s)
             val ann = w.account("ann@example.org")
@@ -165,7 +165,10 @@ class KeptAccountStopsTest {
 
             s.advance(7 * 86_400_000L + 60_000)
             val listed = w.run(w.op, "operator", "recovery-requests").ok()
-            val (request, key, _) = Regex("^(\\S+)\\s+for ann@example.org\\s+request key (\\S+)\\s+user (\\S+)", RegexOption.MULTILINE).find(listed)!!.destructured
+            val (request, listedKey, _) = Regex("^(\\S+)\\s+for ann@example.org\\s+request key (\\S+)\\s+user (\\S+)", RegexOption.MULTILINE).find(listed)!!.destructured
+            // The listed request key is `<rPub>.<rKem>`: the answer names rPub and is sealed to both.
+            val key = listedKey.substringBefore('.')
+            val rKem = Bytes.fromB64Exact(listedKey.substringAfter('.'), 1184)!!
             val boUser = w.userId(bob)
             val boAccountId = Regex("account ([0-9a-f]{32})").find(w.kit(bob).readLines().first())!!.groupValues[1]
             // The honest offline tool will not make it (it holds the answer to the copy's own address), so it is made here
@@ -180,7 +183,7 @@ class KeptAccountStopsTest {
                 instanceId, boUser, request, key, uvk, s.now(), email = "ann@example.org", commit = commit.copyOf(),
             ))
             val answer = AnswerToken.format(request, key, AssistedRecovery.commitHash(crypto, commit),
-                AssistedRecovery.seal(crypto, Bytes.fromB64Exact(key, 32)!!, frame))
+                AssistedRecovery.seal(crypto, Bytes.fromB64Exact(key, 32)!!, rKem, frame))
             val sealed = File(w.tmp, "answer.txt").apply { writeText(answer + "\n") }
             w.run(w.op, "operator", "fulfil", request, "--sealed-file", sealed.path).ok()
 

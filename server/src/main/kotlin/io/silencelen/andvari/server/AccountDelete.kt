@@ -197,7 +197,8 @@ object AccountDeletion {
         // any unverified request: so its poll answers as before the deletion, exactly as a decoy's does, and does not
         // tell whoever opened it that the address had an account. Every other request goes.
         c.exec("UPDATE recovery_requests SET userId=NULL, codeMac=NULL, cancelledAt=NULL WHERE userId=? AND state='unverified'", userId)
-        c.exec("DELETE FROM recovery_requests WHERE userId=?", userId)
+        // Each request's key row first (a decoy left above keeps its own), in this transaction.
+        Assisted.deleteRequests(c, "userId=?", userId)
         // The address's mailbox values go with the account (spec 03 §18.1), before its row does.
         Assisted.forgetMailboxValuesOf(c, s.config, userId)
         // No column keeps the id (§13), and `changes` named it as the entity of its
@@ -287,8 +288,10 @@ fun Route.accountDeleteRoutes(s: Services) {
      * first (`403 reauth_required`, `429` from the proofs' back-off, `403 reauth_failed`); then the body's shape and its
      * leaves (`400 bad_leaves`); then the typed address (`400 confirm_email_mismatch`); then the credential the proof
      * matched (`401 credential_changed`); then the code (`400 totp_code_required`, `429` from the
-     * `totp_verify` bucket or the codes' back-off, `400 bad_totp_code`). Then one transaction: the credential and the
-     * session must still be live (`401 credential_changed`), the TOTP step is consumed, the refusal rules
+     * `totp_verify` bucket or the codes' back-off, `400 bad_totp_code`). Then one transaction: the credential must still
+     * be the one the proof matched (`401 credential_changed`, audited), checked first, since a password change or a
+     * recovery ends this session too; then the session must still be live and the account still active
+     * (`401 invalid_credentials` of spec 03 section 0.1, not audited); the TOTP step is consumed, the refusal rules
      * (`409 account_delete_blocked`, committed with its audit row), the leaves through §10.3's checks exempt
      * from every bucket (`409 account_delete_log_stale {vaultIds}`, or `400 at_ahead`), and only then the
      * deletion. `account_deleted` goes to the address captured here.
@@ -338,10 +341,18 @@ fun Route.accountDeleteRoutes(s: Services) {
         val nowMs = now
         s.raceHook?.invoke("delete.afterGate")
         val result: Result<AccountDeletion.Outcome> = try { s.db.tx { c ->
-            val still = c.queryOne("SELECT verifier FROM users WHERE userId=?", principal.userId) { it.getString(1) }
-            if (still != verifier || !s.sessions.sessionLive(c, principal.sessionId)) {
+            // The account row as it stands now: its sign-in key and its status, both null once the account is gone.
+            val (still, status) = c.queryOne("SELECT verifier,status FROM users WHERE userId=?", principal.userId) { it.getString(1) to it.getString(2) } ?: (null to null)
+            // The credential first: a password change or a recovery committed in between ends this session too, and it is
+            // answered as the change it is, with its audit row.
+            if (still != null && still != verifier) {
                 s.audit.on(c, "account_delete_reauth_fail", principal.userId, principal.deviceId, ip, "credential_changed")
                 return@tx Result.failure(ApiException(401, WireErrors.CREDENTIAL_CHANGED))
+            }
+            // Then the session and the account, answered as at the start of every request (spec 03 section 0.1): a
+            // revocation, a sign-out everywhere, a disable or a deletion committed in between, with nothing written.
+            if (status != "active" || !s.sessions.sessionLive(c, principal.sessionId)) {
+                return@tx Result.failure(ApiException(401, WireErrors.INVALID_CREDENTIALS))
             }
             if (step != null && !TotpCheck.consume(c, principal.userId, step)) {
                 return@tx Result.failure(ApiException(400, WireErrors.BAD_TOTP_CODE))

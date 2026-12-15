@@ -105,16 +105,16 @@ the threat model in [`spec/05-threat-model.md`](spec/05-threat-model.md).
 | `core/` | Kotlin Multiplatform: crypto, models, sync engine |
 | `server/` | the server |
 | `app-android/`, `app-desktop/` | the Android and desktop apps |
-| `web/` | the web version, an independent TypeScript implementation of the spec |
+| `web/` | the web version, a second implementation of the spec, in TypeScript |
 | `extension/` | the browser extension for Chrome, Edge and Firefox |
 | `app-ios/` | the iPhone app (coming) |
 | `deploy/` | the self-hosting bundle |
-| `tools/` | offline recovery and backup tools, the vector generator, the update signer |
+| `tools/` | andvari-cli (the command-line client), offline recovery and backup tools, the vector generator, the update signer |
 | `scripts/` | the test gate (`verify.sh`) and the build and release scripts |
 
-Two independent crypto implementations, Kotlin and TypeScript, are held in step by the vectors in
-`spec/test-vectors/`. [`CONTRIBUTING.md`](CONTRIBUTING.md) walks from a clone to a passing test run,
-and [`CHANGELOG.md`](CHANGELOG.md) lists what changed in each release.
+The protocol is implemented twice, in Kotlin and in TypeScript, and both are checked against the
+shared test vectors in `spec/test-vectors/`. [`CONTRIBUTING.md`](CONTRIBUTING.md) walks from a clone
+to a passing test run, and [`CHANGELOG.md`](CHANGELOG.md) lists what changed in each release.
 Screen-reader support differs by app: [`docs/accessibility.md`](docs/accessibility.md). Report
 security problems privately, as [`SECURITY.md`](SECURITY.md) describes.
 

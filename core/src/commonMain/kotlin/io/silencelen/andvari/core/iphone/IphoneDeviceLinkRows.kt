@@ -4,6 +4,7 @@ import io.silencelen.andvari.core.app.AppSnapshot
 import io.silencelen.andvari.core.app.CopyKey
 import io.silencelen.andvari.core.app.DeviceLinkHost
 import io.silencelen.andvari.core.app.DeviceLinkHostEnd
+import io.silencelen.andvari.core.app.DeviceLinkLateCancel
 import io.silencelen.andvari.core.app.content.ItemText
 
 /**
@@ -162,8 +163,16 @@ internal object IphoneDeviceLinkRows {
                 }
             }
             is DeviceLinkHost.Approved -> {
-                rows += IphoneRow.Line(APPROVED_LINE, IphoneText.ph(IphonePlaceholder.DEVICE_LINK_APPROVED, ItemText.label(host.deviceName)), IphoneLineLook.PLAIN)
-                rows += IphoneRow.Line(APPROVED_NEXT, IphoneSentences.placeholder(IphonePlaceholder.DEVICE_LINK_APPROVED_NEXT), IphoneLineLook.QUIET)
+                // A cancel that came after the approval left and did not drop the link says its own line in place of the
+                // approval's, alone: the new device may be approved.
+                val said = when (host.lateCancel) {
+                    null -> IphonePlaceholder.DEVICE_LINK_APPROVED
+                    DeviceLinkLateCancel.NOT_CONFIRMED -> IphonePlaceholder.DEVICE_LINK_APPROVED_CANCEL_UNCONFIRMED
+                }
+                rows += IphoneRow.Line(APPROVED_LINE, IphoneText.ph(said, ItemText.label(host.deviceName)), IphoneLineLook.PLAIN)
+                if (host.lateCancel == null) {
+                    rows += IphoneRow.Line(APPROVED_NEXT, IphoneSentences.placeholder(IphonePlaceholder.DEVICE_LINK_APPROVED_NEXT), IphoneLineLook.QUIET)
+                }
                 rows += closePress(form, DONE, IphonePlaceholder.DONE, number, actions)
             }
             is DeviceLinkHost.Ended -> {
@@ -210,5 +219,6 @@ internal object IphoneDeviceLinkRows {
             DeviceLinkHostEnd.EXPIRED -> listOf(IphoneSentences.placeholder(IphonePlaceholder.DEVICE_LINK_EXPIRED))
             DeviceLinkHostEnd.DID_NOT_CHECK_OUT -> listOf(IphoneSentences.placeholder(IphonePlaceholder.DEVICE_LINK_DID_NOT_CHECK_OUT))
             DeviceLinkHostEnd.CLAIM_BEFORE_UPDATE -> listOf(IphoneSentences.placeholder(IphonePlaceholder.DEVICE_LINK_CLAIM_BEFORE_UPDATE))
+            DeviceLinkHostEnd.PROOF_REFUSED -> listOf(IphoneSentences.key(CopyKey.DEVICE_LINK_PROOF_REFUSED))
         }
 }

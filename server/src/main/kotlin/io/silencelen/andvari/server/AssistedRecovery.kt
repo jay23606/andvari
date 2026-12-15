@@ -32,7 +32,31 @@ object Assisted {
     const val HOLD_MS = 7 * Clock.DAY_MS
     const val AFTER_HOLD_TTL_MS = 30 * Clock.DAY_MS
     const val ATTEMPTS = 5
-    const val SEALED_MAX_BYTES = 1024
+    /** The shape cap of an answer's `sealed` (spec 03 section 18.6); the exact size per address is the authority. */
+    const val SEALED_MAX_BYTES = 1_952
+    /** The request's `rKem` (spec 03 section 18.1): an ML-KEM-768 encapsulation key, 1,184 bytes, 1,579 unpadded base64url characters. */
+    const val RKEM_BYTES = 1_184
+    const val RKEM_CHARS = 1_579
+    /** The table that keeps a request's `rKem`, one row per request, no foreign key (Db.SCHEMA). */
+    const val KEM_TABLE = "recovery_request_kems"
+
+    /**
+     * The request's `rKem` from the body's tree, or `400 bad_r_kem`: absent, null, not a string, not exactly
+     * [RKEM_CHARS] canonical unpadded base64url characters of [RKEM_BYTES] bytes, or failing the FIPS 203 modulus check.
+     */
+    fun requireRKem(v: kotlinx.serialization.json.JsonElement?): String {
+        val s = (v as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.length == RKEM_CHARS }
+            ?: badRequest(WireErrors.badField("rKem"))
+        val b = Grammar.b64Bytes(s, RKEM_BYTES, RKEM_BYTES) ?: badRequest(WireErrors.badField("rKem"))
+        if (!io.silencelen.andvari.core.crypto.RecoveryKeys.ekPasses(b)) badRequest(WireErrors.badField("rKem"))
+        return s
+    }
+
+    /** Deletes the requests [where] selects, each request's key row first, in the caller's transaction; the requests deleted. */
+    fun deleteRequests(c: Connection, where: String, vararg args: Any?): Int {
+        c.exec("DELETE FROM $KEM_TABLE WHERE requestId IN (SELECT requestId FROM recovery_requests WHERE $where)", *args)
+        return c.exec("DELETE FROM recovery_requests WHERE $where", *args)
+    }
 
     /**
      * `POST /recovery/requests` per address (design §9.3): 5 a day, keyed on the address hash; silent. "A day" is a window
@@ -161,17 +185,21 @@ object Assisted {
         val commitHash: String? = null,
         /** When this request was cancelled before its code was entered ([cancelPending], or the host's `andvari admin restored`); null otherwise. */
         val cancelledAt: Long? = null,
+        /** The request's rKem from [KEM_TABLE], joined on the request id; null when no key row exists (a request from before the table). */
+        val rKem: String? = null,
     ) {
         /** The account of a request past verification; only a real request ever gets there. */
         val account: String get() = userId ?: error("a decoy recovery request has no account")
     }
 
-    fun row(c: Connection, requestId: String): Row? = c.queryOne("SELECT * FROM recovery_requests WHERE requestId=?", requestId) { rs ->
+    fun row(c: Connection, requestId: String): Row? = c.queryOne(
+        "SELECT r.*, k.rKem AS kemRKem FROM recovery_requests r LEFT JOIN $KEM_TABLE k ON k.requestId = r.requestId WHERE r.requestId=?", requestId,
+    ) { rs ->
         Row(
             rs.getString("requestId"), rs.getString("userId"), rs.getString("emailHash"), rs.getString("rPub"), rs.getString("pollHash"),
             rs.getString("platform"), rs.getString("codeMac"), rs.longOrNull("codeExpiresAt"), rs.getInt("attempts"), rs.getString("state"),
             rs.getLong("createdAt"), rs.longOrNull("verifiedAt"), rs.longOrNull("holdEndsAt"), rs.getString("sealed"),
-            rs.getString("commitHash"), rs.longOrNull("cancelledAt"),
+            rs.getString("commitHash"), rs.longOrNull("cancelledAt"), rs.getString("kemRKem"),
         )
     }
 
@@ -247,8 +275,8 @@ object Assisted {
         stored != null && MessageDigest.isEqual(presentedHash.encodeToByteArray(), stored.encodeToByteArray())
 
     /**
-     * spec 03 §18.6: the one size of a sealed version-3 answer for the account of [emailNorm] (the address the request
-     * was made for): `525 + E`, `E` the length of the address's unpadded base64url.
+     * spec 03 §18.6: the one size of a sealed version-4 answer (the hybrid seal to both request keys) for the account of
+     * [emailNorm] (the address the request was made for): `1,613 + E`, `E` the length of the address's unpadded base64url.
      */
     fun answerBytes(emailNorm: String): Int = io.silencelen.andvari.core.trust.AnswerToken.sealedBytes(emailNorm)
 
@@ -297,7 +325,8 @@ fun Route.assistedRecoveryRoutes(s: Services) {
      */
     api(WireRoute.RECOVERY_REQUEST_CREATE, s, SharedBuckets.RECOVERY_REQUEST) {
         // `mailboxValue` is read from the tree: absent or null is none, a string of at most 64 characters is a value as
-        // typed, anything else is `400 bad_mailbox_value`. The rest decodes as the route's body.
+        // typed, anything else is `400 bad_mailbox_value`. `rKem` is read from the tree too (right after rPub, so any
+        // wrong value is `400 bad_r_kem`, never the decoder's `bad_request`). The rest decodes as the route's body.
         val tree = jsonBody() as? kotlinx.serialization.json.JsonObject ?: badRequest(WireErrors.BAD_REQUEST)
         val typedValue = when (val v = tree["mailboxValue"]) {
             null, kotlinx.serialization.json.JsonNull -> null
@@ -306,12 +335,14 @@ fun Route.assistedRecoveryRoutes(s: Services) {
             else -> badRequest(WireErrors.badField("mailboxValue"))
         }
         val req = try {
-            io.silencelen.andvari.core.model.wire.WireJson.json.decodeFromJsonElement(RecoveryRequestCreate.serializer(), kotlinx.serialization.json.JsonObject(tree - "mailboxValue"))
+            io.silencelen.andvari.core.model.wire.WireJson.json.decodeFromJsonElement(RecoveryRequestCreate.serializer(), kotlinx.serialization.json.JsonObject(tree - "mailboxValue" - "rKem"))
         } catch (_: Throwable) {
             badRequest(WireErrors.BAD_REQUEST)
         }
         val email = Grammar.requireEmail(req.email)
         Grammar.requireB64_32(req.rPub, "rPub")
+        // Right after rPub, for every address alike: no row, no audit, no mail.
+        val rKem = Assisted.requireRKem(tree["rKem"])
         Grammar.requireHex64(req.pollHash, "pollHash")
         Grammar.requirePlatform(req.platform)
         if (s.db.read { c -> s.mail.stalled(c) }) unavailable(WireErrors.MAIL_UNAVAILABLE)
@@ -374,6 +405,8 @@ fun Route.assistedRecoveryRoutes(s: Services) {
                    VALUES(?,?,?,?,?,?,?,?,0,'unverified',?)""",
                 requestId, if (real) acct!![0] else null, recordHash, req.rPub, req.pollHash, req.platform, if (real) mac else null, at + Assisted.CODE_TTL_MS, at,
             )
+            // The key row in the same transaction, for a decoy too (the same work).
+            c.exec("INSERT INTO ${Assisted.KEM_TABLE}(requestId, rKem) VALUES(?,?)", requestId, rKem)
             if (real) {
                 // No account ID in this mail (MailTemplates.carriesAccountId). A request taken by a
                 // value has a per-recipient mail cap of its own, as it has a ceiling of its own. The next value is stored
@@ -546,7 +579,7 @@ fun Route.assistedRecoveryRoutes(s: Services) {
             if (!Assisted.commitMatches(presented, r.commitHash)) return@tx null
             val out = commitRecovery(s, c, r.account, reset, req.newKdfSalt, req.newKdfParams, req.newWrappedUvk, req.device,
                 headerPlatform ?: req.device.platform, clientVersion, MailTemplates.HOW_ASSISTED)
-            c.exec("DELETE FROM recovery_requests WHERE requestId=?", requestId)
+            Assisted.deleteRequests(c, "requestId=?", requestId)
             s.audit.on(c, "recovery_request_commit", r.account, out.deviceId, ip)
             out
         }

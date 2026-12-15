@@ -1,14 +1,12 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import type { ApiClient } from "../api/client";
 import type { ItemDoc, Mutation, PushResponse, SyncResponse, WireItem } from "../api/types";
-import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { boundVault } from "../vault/itemhome";
 import { type ItemWire, VaultStore } from "../vault/store";
 import { SNOOZE_MS, passwordForCopy, planCheck, planUnsnooze, saveCheckPlan } from "./staleness";
-import { signedEnroll } from "../testing/signedaccount.testkit";
+import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
  * A verdict, a snooze and an unsnooze are planned from the list, which holds every item closed, and saved through a
@@ -35,7 +33,7 @@ class FakeApi {
 }
 
 async function storeWith(docs: Record<string, ItemDoc>): Promise<{ store: VaultStore; ids: Record<string, string> }> {
-  const recovery = boxKeypairFromSeed(randomBytes(32));
+  const recovery = await testOperatorKey();
   const { account } = await signedEnroll({
     inviteToken: "stl-t1",
     email: "staleness@example.com",
@@ -43,7 +41,7 @@ async function storeWith(docs: Record<string, ItemDoc>): Promise<{ store: VaultS
     password: "pw-enrl",
     kdfParams: KDF,
     recoveryPublicKey: recovery.publicKey,
-    recoveryFingerprint: await fingerprint(recovery.publicKey),
+    recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp,
   });
   const vaultId = account.personalVaultId;
   const ids: Record<string, string> = {};

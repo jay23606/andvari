@@ -14,7 +14,6 @@ import io.silencelen.andvari.core.client.items.PasskeyKeptRig.PASSWORD
 import io.silencelen.andvari.core.client.items.PasskeyKeptRig.loginJson
 import io.silencelen.andvari.core.client.items.PasskeyKeptRig.recordJson
 import io.silencelen.andvari.core.client.items.PasskeyKeptRig.str
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.ItemUpload
@@ -50,9 +49,7 @@ class SyncEnginePasskeyDeadRecordRoadsTest {
     private fun decoded(text: String): ItemDoc = json.decodeFromString(ItemDoc.serializer(), text)
 
     private fun enroll(email: String): Account {
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val fp = Escrow.fingerprint(crypto, recovery.publicKey)
-        return Account.enroll("test-invite", email, email, "pw $email", kdf, recovery.publicKey, fp, "test-device", crypto).account
+        return Account.enroll("test-invite", email, email, "pw $email", kdf, null, null, "test-device", crypto).account
     }
 
     /** An in-memory cache that says it is durable, so a save while offline is queued. */

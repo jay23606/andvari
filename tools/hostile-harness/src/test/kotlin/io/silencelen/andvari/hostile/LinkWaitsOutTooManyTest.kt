@@ -65,7 +65,7 @@ class LinkWaitsOutTooManyTest {
         for (w in links) {
             val type = assertIs<ExistingStep.TypeDigits>(w.eh.deviceLinks.advance(w.fixed))
             val ok = assertIs<ExistingStep.Approvable>(w.eh.deviceLinks.typeDigits(type, w.code.code))
-            assertIs<ExistingStep.Approved>(w.eh.deviceLinks.approve(ok))
+            assertIs<ExistingStep.Approved>(w.eh.reauth(w.eh.session(origin)!!).proven(Steps.PASSWORD.toCharArray()) { k -> w.eh.deviceLinks.approve(ok, assertIs<io.silencelen.andvari.core.client.account.ReauthKey.Key>(k)) })
             var step: NewStep = w.code
             for (i in 0 until 5) {
                 step = w.nh.deviceLinks.advance(w.code)

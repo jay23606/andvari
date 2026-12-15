@@ -41,12 +41,17 @@ class EscrowF3AnchorTest {
     private val otherOrg = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
     private val email = "alice@example.org"
     private val mismatch = EscrowVerdict.IDENTITY_FP_MISMATCH.code
+    private val orgKem = RecoveryKeys.kemFromSeed(crypto, crypto.randomBytes(32))
+    private val otherOrgKem = RecoveryKeys.kemFromSeed(crypto, crypto.randomBytes(32))
+
+    /** The ML-KEM pair that belongs with the sheet's X25519 pair [kp]. */
+    private fun kemOf(kp: KeyPairBytes): KeyPairBytes = if (kp === org) orgKem else otherOrgKem
 
     /** An account's recovery copy as its client seals it (spec 04 §3), its UVK, and its sealed identity seed. */
     private inner class Copy(val k: G3Keys) {
         val uvk: ByteArray = crypto.randomBytes(32)
         val sealed: ByteArray = Escrow.sealUvkV3(
-            crypto, org.publicKey, Escrow.fingerprint(crypto, org.publicKey), G3.USER, email, k.identityPub,
+            crypto, org.publicKey, orgKem.publicKey, Escrow.recoveryFingerprint(crypto, org.publicKey, orgKem.publicKey), G3.USER, email, k.identityPub,
             crypto.signKeypairFromSeed(k.seed.copyOf()), uvk.copyOf(), 1_791_590_400_000L,
         )
         val encryptedIdentitySeedB64: String = Envelope.sealB64(crypto, uvk.copyOf(), k.seed.copyOf(), Ad.idkey(G3.USER))
@@ -67,8 +72,8 @@ class EscrowF3AnchorTest {
 
     /** `ok` or the verdict code: the tool's check and the shared opener must answer alike. */
     private fun verdict(sealed: ByteArray, anchor: String?, parts: IdentityFileParts, kp: KeyPairBytes = org): String {
-        val tool = answer { Seam.openForAssist(crypto, kp, sealed.copyOf(), G3.USER, email, anchor, parts) }
-        val opener = answer { Seam.open(crypto, kp, sealed.copyOf(), G3.USER, anchor, parts) }
+        val tool = answer { Seam.openForAssist(crypto, kp, kemOf(kp), sealed.copyOf(), G3.USER, email, anchor, parts) }
+        val opener = answer { Seam.open(crypto, kp, kemOf(kp), sealed.copyOf(), G3.USER, anchor, parts) }
         assertEquals(tool, opener, "the tool's check and the shared opener answer alike for anchor $anchor")
         return tool
     }
@@ -84,7 +89,7 @@ class EscrowF3AnchorTest {
             val f3 = Bytes.toHexLower(row.f3)
             assertEquals(row.shortForm, f3.take(32), "${row.name}: the kit's account ID is F3's first 32 hex")
             for (n in listOf(32, 33, 40, 48, 63, 64)) {
-                val o = Seam.openForAssist(crypto, org, copy.sealed.copyOf(), G3.USER, email, f3.take(n), copy.parts(genesis))
+                val o = Seam.openForAssist(crypto, org, orgKem, copy.sealed.copyOf(), G3.USER, email, f3.take(n), copy.parts(genesis))
                 try {
                     assertTrue(o.anchored, "${row.name}, $n hex: anchored")
                     assertTrue(EscrowCheck.IDENTITY_ANCHOR in o.checks, "${row.name}, $n hex: the anchor step ran: ${o.checks}")

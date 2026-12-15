@@ -1,5 +1,6 @@
 package io.silencelen.andvari.core.client.devicelink
 
+import io.silencelen.andvari.core.client.account.ReauthKey
 import io.silencelen.andvari.core.client.pin.FirstPin
 import io.silencelen.andvari.core.client.pin.GateEntry
 
@@ -61,6 +62,9 @@ enum class DeviceLinkStop(val code: String) {
      * other keys for the account than this device knows. Within the link's time the link stays and the step is
      * [NewStep.WrongPassword] with `proofRefused`; this stop is that refusal once the link's time is past. Nothing was
      * linked.
+     *
+     * E: the server refused the approval's proof of the master password (`403 reauth_failed`, or `403 reauth_required`
+     * for an approval that carried none). Nothing was approved, and the link ended on this device.
      */
     PROOF_REFUSED("reauth_failed"),
     /** The link's origin is blocked here (a forked or damaged pin, design §4.4): nothing claimed. */
@@ -171,8 +175,26 @@ sealed class ExistingStep {
     /** The typed digits matched: approve after Face ID, fingerprint or the master password. */
     class Approvable internal constructor(val name: String, val platform: String, internal val token: DeviceLinkToken) : ExistingStep()
 
-    /** Approved: the server holds `outer`, `inner` and `approveMac`; N picks up with its password. */
-    data class Approved(val name: String) : ExistingStep()
+    /**
+     * Approved: the server holds `outer`, `inner` and `approveMac`; N picks up with its password. [lateCancel]: a cancel
+     * came while the approval was on its way, and its own answer did not say that the server dropped the link (null
+     * otherwise). Additive.
+     */
+    data class Approved(val name: String, val lateCancel: LateCancel? = null) : ExistingStep()
+}
+
+/**
+ * E: how a cancel went that came after the link's approval had left, where its answer did not say that the server
+ * dropped the link ([ExistingStep.Approved.lateCancel], [DeviceLinks.cancelAsked]). A cancel the server answered by
+ * dropping the link is a cancel like any other: the link is gone, and nothing can be picked up.
+ */
+enum class LateCancel {
+    /**
+     * Any answer to the cancel but the server's Ok: none came, or a refusal of any status, a 404 among them (the server
+     * deletes a link at a pickup, at another link of the account and at the account's deletion alike, so a 404 does not
+     * tell a pickup). The approval may stand at the server.
+     */
+    NOT_CONFIRMED,
 }
 
 /** N's side. */
@@ -291,8 +313,24 @@ interface DeviceLinks {
     /** The person typed N's digits into E. A mismatch cancels the link. */
     suspend fun typeDigits(step: ExistingStep.TypeDigits, digits: String): ExistingStep
 
-    /** Approve after the local unlock the app performed; builds `outer`, the bundle and `approveMac`. */
+    /**
+     * Approve after the local unlock the app performed; builds `outer`, the bundle and `approveMac`. Sent with no proof:
+     * the server takes the approval only on a fresh password proof (spec 03 row 65, a route that asks for the password
+     * again), so it refuses this one and the link ends as [ExistingStep.Stopped] with [DeviceLinkStop.PROOF_REFUSED].
+     * Kept for callers that have no password to prove; the approval that goes through is [approve] with a key.
+     */
     suspend fun approve(step: ExistingStep.Approvable): ExistingStep
+
+    /**
+     * Approve on a fresh proof of the master password (spec 03 row 65, a route that asks for the password again;
+     * section 2.1): [key] is the session's re-authentication key
+     * ([io.silencelen.andvari.core.client.account.Reauth.proven]), and the approval goes through
+     * [io.silencelen.andvari.core.client.net.ProvedCalls.reauth]: a row-94 nonce for this link's approval purpose, then
+     * the approval with the proof over its exact body. A refused proof (`403 reauth_failed`, or `reauth_required`) ends
+     * the link here as [ExistingStep.Stopped] with [DeviceLinkStop.PROOF_REFUSED], never the same step back: nothing
+     * was approved, and the approval is not sent again.
+     */
+    suspend fun approve(step: ExistingStep.Approvable, key: ReauthKey.Key): ExistingStep
 
     // ---- N ----
 
@@ -319,4 +357,16 @@ interface DeviceLinks {
 
     /** Cancel from either side (E deletes the link; N stops polling and forgets its keys). */
     suspend fun cancel(token: DeviceLinkToken)
+
+    /**
+     * E: the person's own cancel of the link of [token], as [cancel], answered. Where the link's approval had already
+     * left, the server is still told to drop the link, and the answer says how that went: null where the server dropped
+     * it or no approval of it can stand (nothing can be picked up), a [LateCancel] otherwise. A cancel that came while
+     * the approval was on its way gets the answer of the cancel the approval sent after it. Additive: by default, [cancel]
+     * and null.
+     */
+    suspend fun cancelAsked(token: DeviceLinkToken): LateCancel? {
+        cancel(token)
+        return null
+    }
 }

@@ -8,7 +8,6 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.AccountKeys
@@ -57,15 +56,13 @@ class PersonalChoiceHardeningTest {
 
     private fun enroll(tag: String, params: KdfParams = kdf): Enrolled {
         val email = "$tag-${crypto.randomBytes(4).joinToString("") { (it.toInt() and 0xff).toString(16) }}@example.com"
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val fp = Escrow.fingerprint(crypto, recovery.publicKey)
-        val (reg, account) = Account.enroll("inv", email, email, password, params, recovery.publicKey, fp, "dev", crypto)
+        val (reg, account) = Account.enroll("inv", email, email, password, params, null, null, "dev", crypto)
         return Enrolled(
             reg, account,
             AccountKeys(
                 kdfSalt = reg.kdfSalt, kdfParams = reg.kdfParams, wrappedUvk = reg.wrappedUvk,
                 encryptedIdentitySeed = reg.encryptedIdentitySeed, identityPub = reg.identityPub,
-                escrowFingerprint = reg.escrow!!.fingerprint,
+                escrowFingerprint = "",
             ),
         )
     }

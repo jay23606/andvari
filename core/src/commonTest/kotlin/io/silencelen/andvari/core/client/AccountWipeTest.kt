@@ -1,7 +1,6 @@
 package io.silencelen.andvari.core.client
 
 import io.silencelen.andvari.core.crypto.Bytes
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.AccountKeys
@@ -18,16 +17,13 @@ import kotlin.test.assertTrue
  */
 class AccountWipeTest {
     private val crypto = createCryptoProvider()
-    private val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-    private val fingerprint = Escrow.fingerprint(crypto, recovery.publicKey)
-
     private fun enroll(): EnrollResult =
-        Account.enroll("inv", "w@example.com", "w", "pw", KdfParams(ops = 1, memBytes = 8192), recovery.publicKey, fingerprint, "dev", crypto)
+        Account.enroll("inv", "w@example.com", "w", "pw", KdfParams(ops = 1, memBytes = 8192), null, null, "dev", crypto)
 
     private fun keysOf(e: EnrollResult) = AccountKeys(
         kdfSalt = e.request.kdfSalt, kdfParams = e.request.kdfParams, wrappedUvk = e.request.wrappedUvk,
         encryptedIdentitySeed = e.request.encryptedIdentitySeed, identityPub = e.request.identityPub,
-        escrowFingerprint = e.request.escrow!!.fingerprint,
+        escrowFingerprint = "",
     )
 
     private fun ByteArray.isZero() = all { it == 0.toByte() }
@@ -66,7 +62,6 @@ class AccountWipeTest {
             "a personal wrap" to { a.buildPersonalWrap(vaultId) },
             "a rename" to { a.buildRenameMeta(vaultId, "", "renamed") },
             "a recovery piece over the UVK" to { a.setupMemberRecovery() },
-            "an escrow re-seal of the UVK" to { a.resealEscrowFor(Bytes.toB64(recovery.publicKey), fingerprint) },
         )
         for ((what, call) in refused) {
             assertFailsWith<AccountWipedException>(what) { call() }

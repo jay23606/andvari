@@ -946,6 +946,13 @@ class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)?
             "CREATE INDEX idx_audit_user ON audit(userId)",
             "CREATE INDEX idx_audit_type_at ON audit(type, at)",
             "CREATE TABLE policies(id INTEGER PRIMARY KEY CHECK(id=1), json TEXT NOT NULL)",
+            // The ML-KEM-768 encapsulation key of a recovery request (spec 02 section 5, spec 03 section 18.1), unpadded
+            // base64url, one row per request. A table of its own, never a column of `recovery_requests`, so the server one
+            // version back still takes the database (spec 02 section 5.1); no foreign key, so that version's deletes are
+            // never blocked. Written in the request's transaction, decoys too; deleted before its request's row, in the same
+            // transaction; a row whose request is gone is swept by the janitor. Read by LEFT JOIN: no row is rKem null.
+            // The last table, so the start-up step creates it after every other one on an older database.
+            "CREATE TABLE recovery_request_kems(requestId TEXT PRIMARY KEY, rKem TEXT NOT NULL)",
             "INSERT INTO meta(key,value) VALUES('baseline','$BASELINE')",
             "INSERT INTO meta(key,value) VALUES('oldestRetainedRev','0')",
         )

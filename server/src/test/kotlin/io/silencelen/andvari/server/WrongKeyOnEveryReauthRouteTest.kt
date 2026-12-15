@@ -35,7 +35,7 @@ class WrongKeyOnEveryReauthRouteTest {
         val rightKey = mapOf(op.userId to ProofKit.keysOf(born.authKey).privateKey, me.userId to meAcct.keys!!.secret)
         val ids = listOf(born.userId, meAcct.userId, target)
         val steps = ReauthRoutes.steps(op, me, meAcct.email, meOther, target, targetDevice, policy)
-        assertEquals(17, steps.size)
+        assertEquals(18, steps.size)
         ReauthRoutes.assertTheWholeReauthSet(steps.map { it.method.value to it.path })
         for (step in steps) {
             assertTrue(SigninKit.verifierOf(s, step.who.userId).startsWith(SigninSpec.VERIFIER_PREFIX), "${step.name}: a signing-form account")

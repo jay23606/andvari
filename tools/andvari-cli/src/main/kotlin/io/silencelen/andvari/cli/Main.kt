@@ -159,7 +159,7 @@ object Cli {
         |    operator accounts | status     the server's own JSON rows
         |    operator audit  {rows: [the server's own rows], more, after}   (more: older rows exist; after: the --after for them, else null)
         |    operator recovery-requests   [{requestId, userId, email, rPub, platform, createdAt, verifiedAt, holdEndsAt,
-        |                                   state: holding|awaiting_operator|ready|null}]
+        |                                   state: holding|awaiting_operator|ready|null, rKem}]
         |                    (never a request code, never the server's account ID: what you check comes from the person)
         |  (The rows marked as the server's own may leave out a field at its default, as linkedFrom?.)
         |    restore         {exportedAt, origin, vaults: [{vaultId, name, type, items, chosen}], attachments, attachmentsOverCap,

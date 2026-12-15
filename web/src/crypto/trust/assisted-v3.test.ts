@@ -5,14 +5,16 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { adIdkey } from "../ad";
 import { fromUtf8, toB64, toHexLower, utf8 } from "../bytes";
 import { seal as envelopeSeal } from "../envelope";
-import { EscrowOpenError, fingerprint, openEscrow, sealUvkV2, sealUvkV3, UNANCHORED_ACK } from "../escrow";
+import { EscrowOpenError, fingerprint, openEscrow, sealUvkV3, UNANCHORED_ACK } from "../escrow";
+import { HybridSeal } from "../hybridseal";
 import { boxKeypairFromSeed, sealTo, signKeypairFromSeed } from "../provider";
-import { Sealed } from "../sealed";
+import { RecoveryKeys, recoveryFingerprint } from "../recoverykeys";
 import { buildSignedStatement, parseFrame as parseStatementFrame, parseStatement as parseEscrowStatement, SignedStatementError } from "../signedstatement";
 import { initSodium } from "../sodium";
 import { encodeStatement, parseStatement as parseTrustStatement } from "./codec";
 import { signFrame } from "./frame";
-import { commitHash, openAssistedRecovery, openAssistedRecoveryV3 } from "./recovery";
+import { commitHash } from "./recovery";
+import { sealOldFormCopy } from "../oldformcopy.testkit";
 
 /**
  * Assisted recovery, version 3 (spec 04 §3 and §7; spec 01 §5.1 "Version-3 templates"): the recovery copy
@@ -72,7 +74,7 @@ describe("assisted recovery, version 3: the Kotlin implementation's worked examp
     expect(toB64(REQUEST_ID_BYTES)).toBe("RERERERERERERERERERERA");
   });
 
-  it("the recovery copy: statement (329 bytes), frame (430) and sealed copy (479 with its algorithm id), and the browser's seal opens to that frame", async () => {
+  it("the recovery copy: statement (329 bytes) and frame (430) of the example's one-key fingerprint; the hybrid copy sealUvkV3 makes opens to the same statement under the two-key fingerprint", async () => {
     const k = keys();
     const st = { purpose: "escrow-uvk" as const, userId: USER_ID, identityKey: k.identity.publicKey, recoveryFp: await fingerprint(k.recovery.publicKey), issuedAt: ISSUED_AT, key: UVK, email: EMAIL };
     const frame = buildSignedStatement(k.signer, st);
@@ -84,12 +86,16 @@ describe("assisted recovery, version 3: the Kotlin implementation's worked examp
     expect(hex(frame)).toBe(hex(frame.subarray(0, 101)) + hex(statement));
     expect(hex(frame.subarray(0, 101))).toBe(ESCROW_FRAME_HEAD.slice(0, 202));
 
-    // sealUvkV3 (what every seal site calls) seals exactly that frame.
-    const sealed = await sealUvkV3({ recoveryPub: k.recovery.publicKey, verifiedRecoveryFp: st.recoveryFp, userId: USER_ID, emailNorm: EMAIL, identityPub: k.identity.publicKey, signer: k.signer, uvk: UVK, issuedAt: ISSUED_AT });
-    // 478 is the bare seal's size; a copy written today has its algorithm id in front (spec 01 §6.7).
-    expect(sealed.length).toBe(479);
-    expect(sealed[0]).toBe(0x01);
-    expect(hex(Sealed.open(k.recovery.publicKey, k.recovery.privateKey, sealed))).toBe(hex(frame));
+    // sealUvkV3 (what every seal site calls) seals that statement with the fingerprint over both keys (spec 04 §1), under
+    // the hybrid seal (id 0x02, purpose recovery-copy, spec 01 §6.8): the frame it holds is the same frame with that fp.
+    const kem = await RecoveryKeys.kemFromSeed(RECOVERY_SEED);
+    const fp = recoveryFingerprint(k.recovery.publicKey, kem.publicKey);
+    const sealed = await sealUvkV3({ recoveryPub: k.recovery.publicKey, recoveryEk: kem.publicKey, verifiedRecoveryFp: fp, userId: USER_ID, emailNorm: EMAIL, identityPub: k.identity.publicKey, signer: k.signer, uvk: UVK, issuedAt: ISSUED_AT });
+    const today = buildSignedStatement(k.signer, { ...st, recoveryFp: fp });
+    expect(fromUtf8(today.subarray(101))).toBe(ESCROW_STATEMENT.replace(st.recoveryFp, fp));
+    expect(sealed.length).toBe(today.length + HybridSeal.OVERHEAD);
+    expect(sealed[0]).toBe(HybridSeal.ID);
+    expect(hex(await HybridSeal.open("recovery-copy", k.recovery.privateKey, k.recovery.publicKey, kem.privateKey, kem.publicKey, sealed))).toBe(hex(today));
   });
 
   it("the answer: statement (399 = 376 + 23), frame (500), sealed (548 = 525 + 23), commit hash and the token's head", () => {
@@ -122,30 +128,32 @@ describe("assisted recovery, version 3: the browser's twins", () => {
     const identity = boxKeypairFromSeed(IDENTITY_SEED);
     const signer = signKeypairFromSeed(IDENTITY_SEED);
     const recovery = boxKeypairFromSeed(RECOVERY_SEED);
+    // fp: the old one-key form the answer openers of this file still pin; copyFp: the recovery fingerprint over both keys.
     const fp = await fingerprint(recovery.publicKey);
+    const kem = await RecoveryKeys.kemFromSeed(RECOVERY_SEED);
+    const copyFp = recoveryFingerprint(recovery.publicKey, kem.publicKey);
     const identityCheck = { encryptedIdentitySeedB64: toB64(envelopeSeal(UVK, IDENTITY_SEED, adIdkey(USER_ID))), identityPubB64: toB64(identity.publicKey) };
-    return { identity, signer, recovery, fp, identityCheck };
+    return { identity, signer, recovery, fp, kem, copyFp, identityCheck };
   };
 
   it("an address that is not already its own emailNorm seals nothing", async () => {
     const t = await setup();
     for (const bad of ["Alice@example.org", " alice@example.org", "alice@example.org ", "alice", "", "alice@localhost"]) {
       await expect(
-        sealUvkV3({ recoveryPub: t.recovery.publicKey, verifiedRecoveryFp: t.fp, userId: USER_ID, emailNorm: bad, identityPub: t.identity.publicKey, signer: t.signer, uvk: UVK, issuedAt: ISSUED_AT }),
+        sealUvkV3({ recoveryPub: t.recovery.publicKey, recoveryEk: t.kem.publicKey, verifiedRecoveryFp: t.copyFp, userId: USER_ID, emailNorm: bad, identityPub: t.identity.publicKey, signer: t.signer, uvk: UVK, issuedAt: ISSUED_AT }),
         bad,
       ).rejects.toThrow(/not an emailNorm/);
     }
   });
 
-  it("opening a copy of the new form returns its address; the old form opens as v2 with none", async () => {
+  it("opening a copy of the new form returns its address; the old form (0x01) is old_seal", async () => {
     const t = await setup();
-    const open = (sealed: Uint8Array) => openEscrow({ recoveryKeypair: t.recovery, sealed, expectedUserId: USER_ID, expectedIdentityFpPrefix: null, unanchoredAcknowledgment: UNANCHORED_ACK, identityCheck: t.identityCheck });
-    const v3 = await sealUvkV3({ recoveryPub: t.recovery.publicKey, verifiedRecoveryFp: t.fp, userId: USER_ID, emailNorm: EMAIL, identityPub: t.identity.publicKey, signer: t.signer, uvk: UVK, issuedAt: ISSUED_AT });
+    const open = (sealed: Uint8Array) => openEscrow({ recoveryKeypair: t.recovery, recoveryKem: t.kem, sealed, expectedUserId: USER_ID, expectedIdentityFpPrefix: null, unanchoredAcknowledgment: UNANCHORED_ACK, identityCheck: t.identityCheck });
+    const v3 = await sealUvkV3({ recoveryPub: t.recovery.publicKey, recoveryEk: t.kem.publicKey, verifiedRecoveryFp: t.copyFp, userId: USER_ID, emailNorm: EMAIL, identityPub: t.identity.publicKey, signer: t.signer, uvk: UVK, issuedAt: ISSUED_AT });
     const a = await open(v3);
     expect([a.format, a.email, toB64(a.uvk)]).toEqual(["v3", EMAIL, toB64(UVK)]);
-    const v2 = await sealUvkV2({ recoveryPub: t.recovery.publicKey, verifiedRecoveryFp: t.fp, userId: USER_ID, identityPub: t.identity.publicKey, signer: t.signer, uvk: UVK, issuedAt: ISSUED_AT });
-    const b = await open(v2);
-    expect([b.format, b.email]).toEqual(["v2", null]);
+    const v2 = await sealOldFormCopy({ recoveryPub: t.recovery.publicKey, verifiedRecoveryFp: t.fp, userId: USER_ID, identityPub: t.identity.publicKey, signer: t.signer, uvk: UVK, issuedAt: ISSUED_AT });
+    await expect(open(v2)).rejects.toMatchObject({ name: "EscrowOpenError", verdict: "old_seal" });
   });
 
   it("the escrow reader picks the template by its key set; a version-2 key set marked 3 and a version-3 key set marked 2 are bad_statement", () => {
@@ -184,35 +192,11 @@ describe("assisted recovery, version 3: the browser's twins", () => {
     expect(verdict(utf8(ANSWER_STATEMENT.replace("YWxpY2VAZXhhbXBsZS5vcmc", "none")), 3)).toBe("non_canonical");
   });
 
-  it("the device opens an answer for the address the person typed, and refuses it for another; the old opener refuses a version-3 answer", async () => {
-    const t = await setup();
-    const request = boxKeypairFromSeed(REQUEST_SEED);
-    const recoverySigner = signKeypairFromSeed(RECOVERY_SEED);
-    const statement = utf8(ANSWER_STATEMENT);
-    const sealed = sealTo(request.publicKey, signFrame(recoverySigner, "assisted-recovery", statement));
-    const req = { instanceId: INSTANCE_ID, userId: null, requestId: toB64(REQUEST_ID_BYTES), rPub: request.publicKey, rSec: request.privateKey };
-    const served = { encryptedIdentitySeed: envelopeSeal(UVK, IDENTITY_SEED, adIdkey(USER_ID)), identityPub: t.identity.publicKey };
-    const ok = openAssistedRecoveryV3(req, " Alice@Example.org ", sealed, t.fp, served);
-    expect(ok.ok).toBe(true);
-    if (ok.ok) expect([ok.value.email, toB64(ok.value.commit), toB64(ok.value.uvk), ok.value.userId]).toEqual([EMAIL, toB64(COMMIT), toB64(UVK), USER_ID]);
-    const other = openAssistedRecoveryV3(req, "bob@example.org", sealed, t.fp, served);
-    expect(other.ok ? "ok" : other.verdict).toBe("request_mismatch");
-    const notAnAddress = openAssistedRecoveryV3(req, "alice", sealed, t.fp, served);
-    expect(notAnAddress.ok ? "ok" : notAnAddress.verdict).toBe("request_mismatch");
-    const old = openAssistedRecovery(req, sealed, t.fp, served);
-    expect(old.ok ? "ok" : old.verdict).toBe("bad_statement");
-    // A version-2 answer is refused by the device's opener.
-    const v2 = encodeStatement("assisted-recovery", { instanceId: INSTANCE_ID, userId: USER_ID, requestId: req.requestId, requestKey: toB64(request.publicKey), issuedAt: String(ISSUED_AT) }, { uvk: UVK });
-    const v2sealed = sealTo(request.publicKey, signFrame(recoverySigner, "assisted-recovery", v2));
-    const refused = openAssistedRecoveryV3(req, EMAIL, v2sealed, t.fp, served);
-    expect(refused.ok ? "ok" : refused.verdict).toBe("bad_statement");
-  });
-
   it("an opener refusal leaves EscrowOpenError's verdicts as they were (the copy of another account is user_mismatch)", async () => {
     const t = await setup();
-    const sealed = await sealUvkV3({ recoveryPub: t.recovery.publicKey, verifiedRecoveryFp: t.fp, userId: USER_ID, emailNorm: EMAIL, identityPub: t.identity.publicKey, signer: t.signer, uvk: UVK, issuedAt: ISSUED_AT });
+    const sealed = await sealUvkV3({ recoveryPub: t.recovery.publicKey, recoveryEk: t.kem.publicKey, verifiedRecoveryFp: t.copyFp, userId: USER_ID, emailNorm: EMAIL, identityPub: t.identity.publicKey, signer: t.signer, uvk: UVK, issuedAt: ISSUED_AT });
     await expect(
-      openEscrow({ recoveryKeypair: t.recovery, sealed, expectedUserId: "22222222-2222-4222-8222-222222222222", expectedIdentityFpPrefix: null, unanchoredAcknowledgment: UNANCHORED_ACK, identityCheck: t.identityCheck }),
+      openEscrow({ recoveryKeypair: t.recovery, recoveryKem: t.kem, sealed, expectedUserId: "22222222-2222-4222-8222-222222222222", expectedIdentityFpPrefix: null, unanchoredAcknowledgment: UNANCHORED_ACK, identityCheck: t.identityCheck }),
     ).rejects.toBeInstanceOf(EscrowOpenError);
   });
 });
@@ -236,13 +220,13 @@ function productSources(): { path: string; text: string }[] {
 }
 
 describe("the old form is sealed nowhere in the product (spec 04 §3: every seal is version 3)", () => {
-  it("no product file calls sealUvkV2 or sealUvkV1; the three seal sites call sealUvkV3 with the account's address", () => {
+  it("no product file defines or calls sealUvkV2 or sealUvkV1; the three seal sites call sealUvkV3 with the account's address", () => {
     const files = productSources();
-    const oldCallers = files.filter((f) => /sealUvkV[12]\s*\(/.test(f.text) && !f.path.endsWith("crypto/escrow.ts")).map((f) => f.path);
+    const oldCallers = files.filter((f) => /sealUvkV[12]\s*\(/.test(f.text)).map((f) => f.path);
     expect(oldCallers).toEqual([]);
-    // In escrow.ts itself, the old seal is defined and never called by the new one's path.
+    // escrow.ts itself no longer defines the old sealers (gone from web main, as in core; tests build old copies in oldformcopy.testkit.ts).
     const escrow = files.find((f) => f.path.endsWith("crypto/escrow.ts"))!.text;
-    expect(escrow.match(/sealUvkV2\s*\(/g)).toHaveLength(1); // its own definition
+    expect(escrow).not.toMatch(/function sealUvkV[12]\b/);
     const sites = files.flatMap((f) => [...f.text.matchAll(/sealUvkV3\(\{[^}]*\}/g)].map((m) => ({ path: f.path, call: m[0] }))).filter((s) => !s.path.endsWith("crypto/escrow.ts"));
     // vault/account.ts sealed one at the old enrolment, which is closed: it seals none now.
     expect(sites.map((s) => s.path).sort()).toEqual(["vault/registration.ts", "vault/settingsflow.ts", "vault/settingsflow.ts"]);

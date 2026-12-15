@@ -138,20 +138,23 @@ class Janitor(private val s: Services) {
         // know the key table. Never served (the view joins on a live link), and removed here in the same pass.
         step("device link keys") { prune(DeviceLinks.KEM_TABLE, "linkId NOT IN (SELECT linkId FROM device_links)") }
         step("recovery requests") {
-            prune(
-                "recovery_requests",
-                """(state='unverified' AND createdAt<=?1) OR (state IN ('verified','fulfilled') AND holdEndsAt<=?2) OR (state='vetoed' AND createdAt<=?3)""",
-                purgeMs - Assisted.UNVERIFIED_TTL_MS, purgeMs - Assisted.AFTER_HOLD_TTL_MS, purgeMs - Assisted.AFTER_HOLD_TTL_MS,
-            ).also { n ->
+            val where = """(state='unverified' AND createdAt<=?1) OR (state IN ('verified','fulfilled') AND holdEndsAt<=?2) OR (state='vetoed' AND createdAt<=?3)"""
+            val args = arrayOf<Any?>(purgeMs - Assisted.UNVERIFIED_TTL_MS, purgeMs - Assisted.AFTER_HOLD_TTL_MS, purgeMs - Assisted.AFTER_HOLD_TTL_MS)
+            // Each request's key row goes first, in the same transaction.
+            if (dry) s.db.read { c -> c.count("SELECT COUNT(*) FROM recovery_requests WHERE $where", *args) }
+            else s.db.tx { c -> Assisted.deleteRequests(c, where, *args).toLong() }.also { n ->
                 // Spec 04 §3: an answered request that ran out goes with its sealed answer, and the write-ahead file may
                 // still hold that answer and any one a repeated upload replaced, so a removal is followed by the
                 // write-ahead truncate, as a vault's purge is. A failed truncate logs a line of its own, since the rows
                 // are gone by then.
-                if (n > 0 && !dry) runCatching { s.db.checkpointTruncate() }.onFailure {
+                if (n > 0) runCatching { s.db.checkpointTruncate() }.onFailure {
                     System.err.println("[andvari] janitor: recovery requests: write-ahead truncate failed: $it")
                 }
             }
         }
+        // A key row whose request is gone: deleted by a server of the version before, which does not know the key table.
+        // Never read for a live request (the read joins on the request), and removed here in the same pass.
+        step("recovery request keys") { prune(Assisted.KEM_TABLE, "requestId NOT IN (SELECT requestId FROM recovery_requests)") }
         step("item tombstones") {
             if (dry) 0 else s.db.tx { c ->
                 val cutoff = purgeMs - ITEM_TOMBSTONE_RETENTION_MS

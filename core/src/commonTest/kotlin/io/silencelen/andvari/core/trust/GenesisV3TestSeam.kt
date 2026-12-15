@@ -208,16 +208,16 @@ internal object GenesisV3TestSeam {
      * genesis to the opener another way than inside the identity check.
      */
     fun open(
-        crypto: CryptoProvider, recoveryKeypair: KeyPairBytes, sealed: ByteArray, expectedUserId: String, anchor: String?,
+        crypto: CryptoProvider, recoveryBox: KeyPairBytes, recoveryKem: KeyPairBytes, sealed: ByteArray, expectedUserId: String, anchor: String?,
         parts: IdentityFileParts?, unanchoredAck: String? = null,
-    ): EscrowOpened = Escrow.open(crypto, recoveryKeypair, sealed, expectedUserId, anchor, identityCheckOf(parts), unanchoredAck)
+    ): EscrowOpened = Escrow.open(crypto, recoveryBox, recoveryKem, sealed, expectedUserId, anchor, identityCheckOf(parts), unanchoredAck)
 
     /** EXISTS TODAY (E3): `recovery-cli assist`'s opener, with the address the operator typed. Aligned as [open] is. */
     fun openForAssist(
-        crypto: CryptoProvider, recoveryKeypair: KeyPairBytes, sealed: ByteArray, expectedUserId: String, typedEmail: String,
+        crypto: CryptoProvider, recoveryBox: KeyPairBytes, recoveryKem: KeyPairBytes, sealed: ByteArray, expectedUserId: String, typedEmail: String,
         anchor: String?, parts: IdentityFileParts?, unanchoredAck: String? = null,
     ): EscrowOpened =
-        Escrow.openForAssist(crypto, recoveryKeypair, sealed, expectedUserId, typedEmail, anchor, identityCheckOf(parts), unanchoredAck)
+        Escrow.openForAssist(crypto, recoveryBox, recoveryKem, sealed, expectedUserId, typedEmail, anchor, identityCheckOf(parts), unanchoredAck)
 
     /**
      * PLACEHOLDER E4: the ONE verdict of an anchored open whose identity file gives no F3: no genesis, a version-2 genesis,

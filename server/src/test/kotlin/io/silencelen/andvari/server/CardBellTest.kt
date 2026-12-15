@@ -38,7 +38,7 @@ class CardBellTest {
     @Test
     fun everyKindOfChainChange_ringsEverySocketOfEveryAccount_withAFreshRev() = testApplication {
         val recovery = TestKit.Identity()
-        val fp = sha256Hex(recovery.curvePub)
+        val fp = TestKit.recoveryFp(recovery.curvePub)
         val s = TestKit.services(TestKit.config(recoveryKey = recovery.curvePub))
         application { andvariModule(s) }
         val op = Flow.finishSetup(client, s)
@@ -77,8 +77,8 @@ class CardBellTest {
         changeRings("a kind change") { assertEquals(200, putCard(op, origin = "https://vault.example.org", kind = "public", recoveryFp = fp)) }
         // A signed rotation first (it changes what GET /instance serves), then the card that names the new key.
         val nextKey = TestKit.Identity()
-        val nextFp = sha256Hex(nextKey.curvePub)
-        val rotation = Bytes.toB64(recovery.frame(8, """{"v":2,"purpose":"recovery-rotation","instanceId":"${setup.instanceId}","fromFp":"$fp","toFp":"$nextFp","issuedAt":1800000000000}"""))
+        val nextFp = TestKit.recoveryFp(nextKey.curvePub)
+        val rotation = Bytes.toB64(recovery.frame(8, TestKit.rotationStatement(setup.instanceId, fp, nextFp)))
         suspend fun putRotation() = s.limiter.clear().let { client.proved(HttpMethod.Put, "/api/v1/instance/rotation", """{"statement":"$rotation","currentAuthKey":"${op.authKey}"}""", op.token) }
         changeRings("a rotation statement") { assertEquals(200, putRotation().status.value) }
         // A byte-identical repeat stores nothing, so it rings nothing either: the next frame is the recovery card's.

@@ -676,42 +676,45 @@ class EngineDeviceLinkTest {
     private fun World.approvals() = server.calls.count { it.second == WireRoute.DEVICE_LINK_APPROVE }
 
     /**
-     * §8.2 step 6 with the device's own lock: the session code's check behind the system's prompt.
-     * A cancelled prompt leaves the link as it is; a lockout asks for the password; only a confirmed check approves,
-     * and the prompt says what the app passed. Before, every call answered "use the password" and showed no prompt.
+     * Design section 8.2 step 6 with the fingerprint or face check: the server takes an approval only on a fresh proof of
+     * the master password (spec 03 row 65), so whatever the system's prompt would answer, none is shown and nothing is
+     * approved; quick unlock stays on, and the master password, asked at once, approves.
      */
-    @Test fun aNewDeviceIsApprovedWithTheFingerprintOrFaceCheckOnlyWhenItConfirms() = runBlocking<Unit> {
+    @Test fun aNewDeviceIsNeverApprovedWithTheFingerprintOrFaceCheckOnlyWithTheMasterPassword() = runBlocking<Unit> {
         val w = world()
         val wrap = io.silencelen.andvari.core.client.session.TestKeyWrap()
         val (e, approvable) = w.approvableOn(wrap)
         assertTrue(approvable.biometricsOffered, "quick unlock is on here")
         wrap.next = io.silencelen.andvari.core.client.session.TestKeyWrap.Next.CANCEL
-        assertEquals(io.silencelen.andvari.core.app.ProofResult.CANCELLED, e.devices.approveWithBiometrics(approvable, "Add Pixel 9 (android)?"))
+        assertEquals(io.silencelen.andvari.core.app.ProofResult.BIOMETRICS_NOT_USED, e.devices.approveWithBiometrics(approvable, "Add Pixel 9 (android)?"))
         assertTrue(e.snapshot.account!!.deviceLink === approvable, "the link is as it was")
         wrap.next = io.silencelen.andvari.core.client.session.TestKeyWrap.Next.REFUSE
         assertEquals(io.silencelen.andvari.core.app.ProofResult.BIOMETRICS_NOT_USED, e.devices.approveWithBiometrics(approvable, null))
         assertEquals(0, w.approvals(), "nothing was approved")
-        assertEquals(io.silencelen.andvari.core.app.QuickUnlockState.ON, e.snapshot.account!!.quickUnlock.state, "a lockout keeps quick unlock")
-        assertEquals(io.silencelen.andvari.core.app.ProofResult.DONE, e.devices.approveWithBiometrics(approvable, "Add Pixel 9 (android)?"))
+        assertEquals(io.silencelen.andvari.core.app.QuickUnlockState.ON, e.snapshot.account!!.quickUnlock.state, "quick unlock stays on")
+        wrap.next = io.silencelen.andvari.core.client.session.TestKeyWrap.Next.OK
+        assertEquals(io.silencelen.andvari.core.app.ProofResult.BIOMETRICS_NOT_USED, e.devices.approveWithBiometrics(approvable, "Add Pixel 9 (android)?"))
+        assertEquals(0, w.approvals(), "a check that would confirm approves nothing either")
+        assertEquals(io.silencelen.andvari.core.app.ProofResult.DONE, e.devices.approveWithPassword(approvable, password))
         assertEquals(1, w.approvals())
         assertIs<io.silencelen.andvari.core.app.DeviceLinkHost.Approved>(e.snapshot.account!!.deviceLink)
-        assertEquals(3, wrap.confirmPrompts, "each was the confirmation prompt, never an unlock")
-        assertEquals(listOf("Add Pixel 9 (android)?", null, "Add Pixel 9 (android)?"), wrap.reasons)
+        assertEquals(0, wrap.confirmPrompts, "no prompt was shown")
+        assertTrue(wrap.reasons.isEmpty(), "no prompt was asked")
         assertTrue(wrap.released.all { s -> s.all { it == 0.toByte() } }, "every opened key was wiped")
         assertEquals(AppPhase.UNLOCKED, e.snapshot.phase)
     }
 
-    /** A record that no longer opens switches quick unlock off and asks for the password; so does quick unlock never set up. */
-    @Test fun aSwitchedOffOrMissingQuickUnlockAsksForTheMasterPasswordAndApprovesNothing() = runBlocking<Unit> {
+    /** The master password is asked at once: a record that no longer opens is never tried and stays on; so with quick unlock never set up. */
+    @Test fun aBrokenOrMissingQuickUnlockAsksForTheMasterPasswordAndApprovesNothing() = runBlocking<Unit> {
         val w = world()
         val wrap = io.silencelen.andvari.core.client.session.TestKeyWrap()
         val (e, approvable) = w.approvableOn(wrap)
         wrap.next = io.silencelen.andvari.core.client.session.TestKeyWrap.Next.INVALIDATED
         assertEquals(io.silencelen.andvari.core.app.ProofResult.BIOMETRICS_NOT_USED, e.devices.approveWithBiometrics(approvable, null))
-        assertEquals(io.silencelen.andvari.core.app.QuickUnlockState.OFF, e.snapshot.account!!.quickUnlock.state, "switched off by the check")
+        assertEquals(io.silencelen.andvari.core.app.QuickUnlockState.ON, e.snapshot.account!!.quickUnlock.state, "never tried, so never switched off")
         val prompts = wrap.confirmPrompts
         assertEquals(io.silencelen.andvari.core.app.ProofResult.BIOMETRICS_NOT_USED, e.devices.approveWithBiometrics(approvable, null))
-        assertEquals(prompts, wrap.confirmPrompts, "no prompt once it is off")
+        assertEquals(prompts, wrap.confirmPrompts, "no prompt")
         assertEquals(0, w.approvals())
         assertEquals(io.silencelen.andvari.core.app.ProofResult.DONE, e.devices.approveWithPassword(approvable, password))
         assertEquals(1, w.approvals())
@@ -725,19 +728,14 @@ class EngineDeviceLinkTest {
         assertEquals(0, w2.approvals())
     }
 
-    /** A lock while the prompt is up wins (spec 01, rule 5): nothing is approved and the link goes with the session. */
-    @Test fun aLockWhileTheFingerprintOrFacePromptIsUpApprovesNothing() = runBlocking<Unit> {
+    /** A lock wins (spec 01, rule 5): the fingerprint or face road then answers as overtaken, shows no prompt and approves nothing. */
+    @Test fun aLockBeforeTheFingerprintOrFaceApprovalApprovesNothing() = runBlocking<Unit> {
         val w = world()
         val wrap = io.silencelen.andvari.core.client.session.TestKeyWrap()
         val (e, approvable) = w.approvableOn(wrap)
-        val up = kotlinx.coroutines.CompletableDeferred<Unit>()
-        wrap.openUp = up
-        var result: io.silencelen.andvari.core.app.ProofResult? = null
-        val job = kotlinx.coroutines.CoroutineScope(Dispatchers.Unconfined).launch { result = e.devices.approveWithBiometrics(approvable, null) }
-        assertEquals(1, wrap.confirmPrompts, "the prompt is up")
         e.lock()
-        up.complete(Unit)
-        job.join()
+        val result = e.devices.approveWithBiometrics(approvable, null)
+        assertEquals(0, wrap.confirmPrompts, "no prompt")
         assertEquals(io.silencelen.andvari.core.app.ProofResult.STALE, result)
         assertEquals(0, w.approvals(), "nothing was approved")
         assertNull(e.snapshot.account)
@@ -915,11 +913,11 @@ class EngineDeviceLinkTest {
     }
 
     /**
-     * The fingerprint or face prompt is answered after the step that waits for the approval ran out at the server: the
+     * The approval with the master password reaches the server after the step that waits for it ran out there: the
      * server's refusal says so, the result says that the link expired, the screen shows the link ended as expired, and
      * nothing is cancelled for it.
      */
-    @Test fun aFingerprintAnsweredAfterTheLinksTimeRanOutSaysTheLinkExpired() = runBlocking<Unit> {
+    @Test fun anApprovalAfterTheLinksTimeRanOutSaysTheLinkExpired() = runBlocking<Unit> {
         val w = world()
         val wrap = io.silencelen.andvari.core.client.session.TestKeyWrap()
         val clocks = io.silencelen.andvari.core.client.session.TestClocks(wall = w.instance.now)
@@ -927,7 +925,7 @@ class EngineDeviceLinkTest {
         val (e, approvable) = w.approvableOn(wrap, clocks = clocks, wire = wire)
         clocks.advance(60 * 60_000L)
         wire.approvalStepRanOut = true
-        val r = e.devices.approveWithBiometrics(approvable, "Add Pixel 9 (android)?")
+        val r = e.devices.approveWithPassword(approvable, password)
         assertEquals(io.silencelen.andvari.core.app.ProofResult.LINK_EXPIRED, r)
         assertEquals(io.silencelen.andvari.core.app.CopyKey.DEVICE_APPROVAL_LINK_EXPIRED, r.sentence)
         assertTrue(w.server.rows.values.none { it.state == "approved" }, "nothing was approved")
@@ -938,18 +936,19 @@ class EngineDeviceLinkTest {
 
     /**
      * The server gives each step of a link its own five minutes, counted from when that step began. A link claimed four
-     * minutes after it was made and approved by fingerprint two minutes later is still in time: it is approved, as with
-     * the master password, and nothing is cancelled. Before, the device judged it by the time the link was made, refused
-     * it as expired and cancelled the link.
+     * minutes after it was made and approved two minutes later is still in time: it is approved with the master password,
+     * also where the fingerprint or face check was tried first (it asks for the master password), and nothing is
+     * cancelled. Before, the device judged it by the time the link was made, refused it as expired and cancelled the link.
      */
-    @Test fun aFingerprintApprovalInTheStepsOwnTimeIsApprovedWhateverTheLinksFirstTimeSaid() = runBlocking<Unit> {
+    @Test fun anApprovalInTheStepsOwnTimeIsApprovedWhateverTheLinksFirstTimeSaid() = runBlocking<Unit> {
         for (byFingerprint in listOf(true, false)) {
             val w = world()
             val wrap = io.silencelen.andvari.core.client.session.TestKeyWrap()
             val clocks = io.silencelen.andvari.core.client.session.TestClocks(wall = w.instance.now)
             val (e, approvable) = w.approvableOn(wrap, clocks = clocks, beforeClaimMs = 4 * 60_000L)
             clocks.advance(2 * 60_000L)
-            val r = if (byFingerprint) e.devices.approveWithBiometrics(approvable, "Add Pixel 9 (android)?") else e.devices.approveWithPassword(approvable, password)
+            if (byFingerprint) assertEquals(io.silencelen.andvari.core.app.ProofResult.BIOMETRICS_NOT_USED, e.devices.approveWithBiometrics(approvable, "Add Pixel 9 (android)?"))
+            val r = e.devices.approveWithPassword(approvable, password)
             assertEquals(io.silencelen.andvari.core.app.ProofResult.DONE, r, "fingerprint: $byFingerprint")
             assertEquals(1, w.approvals())
             assertIs<io.silencelen.andvari.core.app.DeviceLinkHost.Approved>(e.snapshot.account!!.deviceLink)

@@ -1,7 +1,10 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { concat, utf8 } from "../bytes";
-import { openCanary, openEscrow, UNANCHORED_ACK } from "../escrow";
-import { boxKeypairFromSeed } from "../provider";
+import { openEscrow, UNANCHORED_ACK } from "../escrow";
+import { openCanary } from "../canary.testkit";
+import { HybridSeal } from "../hybridseal";
+import { boxKeypairFromSeed, sha256Sync } from "../provider";
+import { RecoveryKeys } from "../recoverykeys";
 import { Sealed } from "../sealed";
 import { parseStatement as parseSpec01Statement, SignedStatementError } from "../signedstatement";
 import { CryptoError, initSodium } from "../sodium";
@@ -136,14 +139,17 @@ describe("nesting never reaches a JSON parser", () => {
       const sealed = Sealed.seal(keys.publicKey, utf8(text));
       await expect(openCanary(keys, sealed), text.slice(0, 12)).rejects.toThrow(CryptoError);
     }
-    // The v1 escrow payload starts with `{`; anything else is refused by its first byte.
+    // The v1 JSON branch is gone: a recovery copy of today's form (the hybrid seal to both keys) that holds deep JSON
+    // instead of a signed statement is unknown_format, never a RangeError.
+    const kem = await RecoveryKeys.kemFromSeed(new Uint8Array(32).fill(0x21));
     const identityCheck = { encryptedIdentitySeedB64: "AAAA", identityPubB64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" };
     for (const text of ['{"a":'.repeat(200_000), '{"v":1,"x":' + "[".repeat(200_000) + "]".repeat(200_000) + "}"]) {
+      const sealed = await HybridSeal.seal("recovery-copy", keys.publicKey, kem.publicKey, sha256Sync(kem.publicKey), utf8(text));
       const opened = openEscrow({
-        recoveryKeypair: keys, sealed: Sealed.seal(keys.publicKey, utf8(text)), expectedUserId: VAULT, expectedIdentityFpPrefix: null,
+        recoveryKeypair: keys, recoveryKem: kem, sealed, expectedUserId: VAULT, expectedIdentityFpPrefix: null,
         identityCheck, unanchoredAcknowledgment: UNANCHORED_ACK,
       });
-      await expect(opened, text.slice(0, 12)).rejects.toMatchObject({ name: "EscrowOpenError", verdict: "v1_malformed" });
+      await expect(opened, text.slice(0, 12)).rejects.toMatchObject({ name: "EscrowOpenError", verdict: "unknown_format" });
     }
   });
 });

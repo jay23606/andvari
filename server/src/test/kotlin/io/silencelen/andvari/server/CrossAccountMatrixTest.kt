@@ -43,7 +43,7 @@ class CrossAccountMatrixTest {
         val op = Flow.finishSetup(c, s)
         val a = Flow.member(c, s, "a@example.com")
         val b = Me("b@example.com")
-        Flow.register(c, s, b, Flow.enrolAuth(s), "operator", Flow.escrow(b, sha256Hex(recoveryKey)))
+        Flow.register(c, s, b, Flow.enrolAuth(s), "operator", Flow.escrow(b, TestKit.recoveryFp(recoveryKey)))
         val v = SharedVault(c, s, b).create()
         // An item with an attachment, and a tombstoned item.
         val live = uuid(); val att = uuid()
@@ -63,7 +63,7 @@ class CrossAccountMatrixTest {
         val poll = TestKit.crypto.randomBytes(32)
         val reqId = WireJson.json.decodeFromString(
             RecoveryRequestCreated.serializer(),
-            c.call(post, "/api/v1/recovery/requests", """{"email":"${b.email}","rPub":"${b32()}","pollHash":"${sha256Hex(poll)}","platform":"ios"}""").bodyAsText(),
+            c.call(post, "/api/v1/recovery/requests", """{"email":"${b.email}","rPub":"${b32()}","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(poll)}","platform":"ios"}""").bodyAsText(),
         ).requestId
         val code = Flow.codeIn(Flow.sink(s).last { it.first == "recovery_request_code" }.third)
         assertEquals(200, c.call(post, "/api/v1/recovery/requests/$reqId/verify", """{"code":"$code"}""").status.value)
@@ -93,7 +93,7 @@ class CrossAccountMatrixTest {
             Expect("26/27 revoke a device that does not exist", post, "/api/v1/account/devices/${uuid()}/revoke", t, 404, "no_such_device", """{"currentAuthKey":"${a.authKey}"}"""),
             Expect("60 read B's device link", get, "/api/v1/device-links/${w.deviceLink}", t, 404, "link_unknown"),
             Expect("62 nonce on B's device link", post, "/api/v1/device-links/${w.deviceLink}/nonce", t, 404, "link_unknown", """{"nonceE":"${b32()}","proofHash":"${"a".repeat(64)}"}"""),
-            Expect("65 approve B's device link", post, "/api/v1/device-links/${w.deviceLink}/approve", t, 404, "link_unknown", """{"outer":"QUFB","inner":"QUFB","approveMac":"${b32()}"}"""),
+            Expect("65 approve B's device link", post, "/api/v1/device-links/${w.deviceLink}/approve", t, 404, "link_unknown", """{"currentAuthKey":"${a.authKey}","outer":"QUFB","inner":"QUFB","approveMac":"${b32()}"}"""),
             Expect("67 cancel B's device link", del, "/api/v1/device-links/${w.deviceLink}", t, 404, "link_unknown"),
             // Link.
             Expect("55 reveal on B's link", post, "/api/v1/links/${w.link}/reveal", t, 404, "link_unknown", """{"nonce":"${b32()}"}"""),

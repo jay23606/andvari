@@ -59,7 +59,7 @@ class CliHardeningTest {
         val seed = ByteArray(32) { 1 }
         val sheet = keygenSheet(seed, LocalDate.of(2026, 10, 10))
         val crypto = io.silencelen.andvari.core.crypto.createCryptoProvider()
-        val fp = io.silencelen.andvari.core.crypto.Escrow.fingerprint(crypto, crypto.boxKeypairFromSeed(seed).publicKey)
+        val fp = Sheet.fpOf(crypto, seed)
         val shortLine = sheet.lines().dropWhile { !it.startsWith("Short fingerprint") }.drop(1).first().trim()
         assertEquals(fp.take(32), shortLine.replace(" ", ""), "32 hex, grouped")
         assertTrue(fp in sheet, "the full fingerprint is on the sheet")

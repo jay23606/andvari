@@ -41,7 +41,9 @@ class AssistAnswerTest {
     private val requestId = "x_e_no79jN8HmxjZMG_TjQ"
     private val email = "bo@family.example"
     private val requestKey = crypto.boxKeypairFromSeed(crypto.randomBytes(32)).publicKey
-    private val row = AdminRecoveryRequest(requestId, UUID.randomUUID().toString(), email, "0".repeat(32), Bytes.toB64(requestKey), "android", 1, 1, 1)
+    /** The request's ML-KEM key (an answer is sealed to both request keys). */
+    private val requestKem = io.silencelen.andvari.core.crypto.MlKem768.keypairFromSeed(crypto, crypto.randomBytes(64)).publicKey
+    private val row = AdminRecoveryRequest(requestId, UUID.randomUUID().toString(), email, "0".repeat(32), Bytes.toB64(requestKey), "android", 1, 1, 1, rKem = Bytes.toB64(requestKem))
 
     /** A real version-3 answer of the shared code's own making, signed by a recovery key and sealed to [key], as its token. */
     private fun realToken(issuedAt: Long = 1_794_858_966_854L, request: String = requestId, key: ByteArray = requestKey, address: String = email): String {
@@ -49,7 +51,7 @@ class AssistAnswerTest {
         val commit = crypto.randomBytes(32)
         val fields = AssistedRecoveryFields(UUID.randomUUID().toString(), UUID.randomUUID().toString(), request, Bytes.toB64(key), crypto.randomBytes(32), issuedAt,
             email = address, commit = commit)
-        return AnswerToken.format(request, Bytes.toB64(key), AssistedRecovery.commitHash(crypto, commit), AssistedRecovery.seal(crypto, key, AssistedRecovery.sign(crypto, signer, fields)))
+        return AnswerToken.format(request, Bytes.toB64(key), AssistedRecovery.commitHash(crypto, commit), AssistedRecovery.seal(crypto, key, requestKem, AssistedRecovery.sign(crypto, signer, fields)))
     }
 
     /** What `recovery-cli assist` writes to standard output: lines of its own, then the token as the last line. */
@@ -69,8 +71,8 @@ class AssistAnswerTest {
         for (at in listOf(1_000_000_000_000L, 1_794_858_966_854L, 9_999_999_999_999L)) {
             assertEquals(AnswerToken.sealedBytes(email), Bytes.fromB64(sealedOf(realToken(at))).size)
         }
-        assertEquals(525 + 23, AnswerToken.sealedBytes(email), "17 octets: 23 characters of base64url")
-        assertEquals(525 + 26, Bytes.fromB64(sealedOf(realToken(address = "bobb@family.example"))).size, "19 octets: 26 characters")
+        assertEquals(AnswerToken.SEALED_BYTES_WITHOUT_ADDRESS + 23, AnswerToken.sealedBytes(email), "17 octets: 23 characters of base64url")
+        assertEquals(AnswerToken.SEALED_BYTES_WITHOUT_ADDRESS + 26, Bytes.fromB64(sealedOf(realToken(address = "bobb@family.example"))).size, "19 octets: 26 characters")
     }
 
     @Test
@@ -121,7 +123,7 @@ class AssistAnswerTest {
         assertEquals(Placeholder.OP_ANSWER_NOT_ONE, refused(token.dropLast(1) + "+").why)
         assertEquals(Placeholder.OP_ANSWER_NOT_ONE, refused("$token=").why)
         assertEquals(Placeholder.OP_ANSWER_NOT_ONE, refused("$token:AAAA").why)
-        assertEquals(Placeholder.OP_ANSWER_NOT_ONE, refused(token.replace("andvari-answer:3:", "andvari-answer:2:")).why)
+        assertEquals(Placeholder.OP_ANSWER_OLD, refused(token.replace("andvari-answer:4:", "andvari-answer:3:")).why)
         assertEquals(Placeholder.OP_ANSWER_NOT_ONE, refused(toolOutput(token) + toolOutput(token)).why)
     }
 
@@ -228,14 +230,17 @@ class AssistAnswerTest {
     private fun saidAt(m: TrustModel, id: String): Placeholder =
         assertIs<UiText.Ph>(assertNotNull(m.operator.answerAt(OperatorModel.Area.REQUESTS, id)).text).placeholder
 
-    /** Each of the shared reader's eight refusals has its own sentence, here and for core's result of the same refusal. */
+    /** Each of the shared reader's nine refusals has its own sentence, here and for core's result of the same refusal. */
     @Test
-    fun eachOfTheEightRefusalsHasItsOwnSentence() {
+    fun eachOfTheNineRefusalsHasItsOwnSentence() {
         val refusals = io.silencelen.andvari.core.trust.AnswerRefusal.entries
-        assertEquals(8, refusals.size)
+        assertEquals(9, refusals.size)
         val sentences = refusals.map { AssistAnswer.words(it) }
-        assertEquals(8, sentences.toSet().size, "$sentences")
+        assertEquals(9, sentences.toSet().size, "$sentences")
+        // A ':3' token has no result of its own in core (it is core's not-an-answer); this console's reader stops it first.
+        assertEquals(OperatorResult.ANSWER_NOT_AN_ANSWER, OperatorResult.of(io.silencelen.andvari.core.trust.AnswerRefusal.OLD_ANSWER))
         for (r in refusals) {
+            if (r == io.silencelen.andvari.core.trust.AnswerRefusal.OLD_ANSWER) continue
             val result = OperatorResult.of(r)
             assertEquals(AssistAnswer.words(r), AssistAnswer.words(result))
             // Core reads the answer again before it sends: its result is said in the same words, never as "trouble".
@@ -261,16 +266,18 @@ class AssistAnswerTest {
             realToken(key = crypto.boxKeypairFromSeed(crypto.randomBytes(32)).publicKey) to AnswerRefusalWords.OTHER_REQUEST_KEY,
             token.removeSuffix(sealed) + sealed.take(sealed.length - 8) to AnswerRefusalWords.CUT_SHORT,
             realToken(address = "bobby@family.example") to AnswerRefusalWords.TOO_LONG,
+            token.replace("andvari-answer:4:", "andvari-answer:3:") to AnswerRefusalWords.OLD_ANSWER,
         )
         for ((text, which) in reached) assertEquals(which.words, refused(text).why, text.take(40))
-        assertEquals(refusals.toSet(), reached.values.map { it.refusal }.toSet(), "all eight reached")
+        assertEquals(refusals.toSet(), reached.values.map { it.refusal }.toSet(), "all nine reached")
     }
 
     private enum class AnswerRefusalWords(val refusal: io.silencelen.andvari.core.trust.AnswerRefusal) {
         EMPTY(io.silencelen.andvari.core.trust.AnswerRefusal.EMPTY), IS_THE_COPY(io.silencelen.andvari.core.trust.AnswerRefusal.IS_THE_COPY),
         NOT_AN_ANSWER(io.silencelen.andvari.core.trust.AnswerRefusal.NOT_AN_ANSWER), BARE(io.silencelen.andvari.core.trust.AnswerRefusal.BARE),
         OTHER_REQUEST(io.silencelen.andvari.core.trust.AnswerRefusal.OTHER_REQUEST), OTHER_REQUEST_KEY(io.silencelen.andvari.core.trust.AnswerRefusal.OTHER_REQUEST_KEY),
-        CUT_SHORT(io.silencelen.andvari.core.trust.AnswerRefusal.CUT_SHORT), TOO_LONG(io.silencelen.andvari.core.trust.AnswerRefusal.TOO_LONG);
+        CUT_SHORT(io.silencelen.andvari.core.trust.AnswerRefusal.CUT_SHORT), TOO_LONG(io.silencelen.andvari.core.trust.AnswerRefusal.TOO_LONG),
+        OLD_ANSWER(io.silencelen.andvari.core.trust.AnswerRefusal.OLD_ANSWER);
 
         val words: Placeholder get() = AssistAnswer.words(refusal)
     }
@@ -335,7 +342,7 @@ class AssistAnswerTest {
             if (g.contains("account id")) assertFalse(g.contains("copy") || g.contains("paste") || g.contains("type "), "${p.name}: $g")
         }
         assertFalse(Placeholder.entries.any { it.name == "OP_FULFIL_CHECKED_NAMED" })
-        assertEquals(listOf(requestId, row.rPub), requestValues(row).map { it.second }, "only the request's id and key are offered to copy")
+        assertEquals(listOf(requestId, "${row.rPub}.${row.rKem}"), requestValues(row).map { it.second }, "only the request's id and key are offered to copy")
         val screens = File("src/main/kotlin/io/silencelen/andvari/desktop/trust/OperatorScreens.kt").readText()
         val section = screens.substringAfter("private fun RequestRows(").substringBefore("\n}\n")
         assertFalse(section.contains("accountId") || section.contains("userId"), "nothing of the account's identity is drawn")

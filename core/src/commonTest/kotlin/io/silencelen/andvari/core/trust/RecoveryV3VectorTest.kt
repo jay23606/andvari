@@ -1,9 +1,7 @@
 package io.silencelen.andvari.core.trust
 
 import io.silencelen.andvari.core.crypto.Bytes
-import io.silencelen.andvari.core.crypto.Escrow
-import io.silencelen.andvari.core.crypto.IdentityCheck
-import io.silencelen.andvari.core.crypto.Sealed
+import io.silencelen.andvari.core.crypto.RecoveryKeys
 import io.silencelen.andvari.core.crypto.SignedStatement
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.readVector
@@ -16,7 +14,6 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 
 /**
  * The version-3 answer (spec 04 §7 steps 3 and 4, spec 01 §5.1 and §5.5 as corrected on 2026-11-16), graded off `recovery-v3.json`,
@@ -39,7 +36,9 @@ class RecoveryV3VectorTest {
     private val keys = v.o("keys")
     private val recoverySeed = keys.o("recoveryA").b("seedB64")
     private val rPub = v.o("requestKey").b("rPubB64")
-    private val rSec = v.o("requestKey").b("rSecB64")
+
+    /** The file names no request ML-KEM key (it is history); a fixed one, only for this seal's size. */
+    private val rKem = RecoveryKeys.kemFromSeed(crypto, ByteArray(RecoveryKeys.SEED_BYTES) { 0x52 }).publicKey
 
     @Test
     fun answers_signGivesThePinnedFrame_theCommitHash_theSize_andTheToken() {
@@ -55,18 +54,23 @@ class RecoveryV3VectorTest {
             assertEquals(e.s("statementUtf8"), frame.copyOfRange(SignedStatement.STATEMENT_OFFSET, frame.size).decodeToString(), name)
             assertEquals(e.s("commitHash"), AssistedRecovery.commitHash(crypto, i.b("commitB64")), "$name: commit hash")
             assertEquals(e.s("commitHash"), AssistedRecovery.commitHashOf(crypto, i.s("commitB64")), "$name: commit hash of the text")
-            assertEquals(e.s("sealedBytes").toInt(), AnswerToken.sealedBytes(email), "$name: the one size")
-            assertEquals(e.s("token"), AnswerToken.format(i.s("requestId"), i.s("requestKey"), e.s("commitHash"), e.b("sealedB64")), "$name: token")
-            assertContentEquals(frame, crypto.sealOpen(rPub, rSec, e.b("sealedB64")), "$name: the oracle's seal opens to the frame")
-            assertEquals(e.s("sealedBytes").toInt(), AssistedRecovery.seal(crypto, rPub, frame).size, "$name: this seal's size")
+            // The file's size is the old seal's 525 + E; the address's share E is unchanged, the rest is the hybrid seal's.
+            assertEquals(today(e.s("sealedBytes").toInt()), AnswerToken.sealedBytes(email), "$name: the one size")
+            // The file's token is version 3; today's names version 4 and is otherwise the same parts.
+            assertEquals(e.s("token").replaceFirst("andvari-answer:3:", "andvari-answer:${AnswerToken.VERSION}:"),
+                AnswerToken.format(i.s("requestId"), i.s("requestKey"), e.s("commitHash"), e.b("sealedB64")), "$name: token")
+            assertEquals(AnswerToken.sealedBytes(email), AssistedRecovery.seal(crypto, rPub, rKem, frame).size, "$name: this seal's size")
         }
     }
+
+    /** The file's old answer size (525 + E) as today's (the hybrid seal without its id byte, + E). */
+    private fun today(oldSealed: Int): Int = oldSealed - 525 + AnswerToken.SEALED_BYTES_WITHOUT_ADDRESS
 
     @Test
     fun sizes_525PlusE() {
         for (row in v.rows("sizes")) {
             val address = row.sOrNull("checkedWith") ?: continue
-            assertEquals(row.s("sealed").toInt(), AnswerToken.sealedBytes(address), address)
+            assertEquals(today(row.s("sealed").toInt()), AnswerToken.sealedBytes(address), address)
         }
     }
 
@@ -90,59 +94,22 @@ class RecoveryV3VectorTest {
     }
 
     @Test
-    fun workedExample_sealUvkV3AndSignGiveTheExamplesFrames() {
+    fun workedExample_signGivesTheExamplesAnswerFrame() {
         val w = v.rows("workedExample").single()
         val i = w.o("input")
         val e = w.o("expect")
-        val idSeed = Bytes.fromHexLower(i.s("identitySeedHex"))!!
         val recSeed = Bytes.fromHexLower(i.s("recoverySeedHex"))!!
         val uvk = Bytes.fromHexLower(i.s("uvkHex"))!!
-        val recovery = crypto.boxKeypairFromSeed(recSeed)
         val request = crypto.boxKeypairFromSeed(Bytes.fromHexLower(i.s("requestSeedHex"))!!)
         assertEquals(e.s("rPubB64"), Bytes.toB64(request.publicKey))
-        val sealed = Escrow.sealUvkV3(crypto, recovery.publicKey, e.s("recoveryFp"), i.s("userId"), i.s("address"), crypto.boxKeypairFromSeed(idSeed).publicKey,
-            crypto.signKeypairFromSeed(idSeed), uvk, i.s("issuedAt").toLong())
-        // The copy names its algorithm in its first byte (spec 01 §6.7); the example's size is the bare seal's, one less.
-        assertEquals(e.s("escrowFrameHex"), Bytes.toHexLower(Sealed.open(crypto, recovery.publicKey, recovery.privateKey, sealed)))
-        assertEquals(e.s("escrowSealedBytes").toInt() + 1, sealed.size)
+        // The example's recovery copy (one-key fingerprint, 0x01 seal) is history: sealUvkV3 seals the hybrid copy
+        // under the two-key fingerprint, which RecoveryCopyVectorTest grades byte for byte.
         val frame = AssistedRecovery.sign(crypto, crypto.signKeypairFromSeed(recSeed), AssistedRecoveryFields(i.s("instanceId"), i.s("userId"), i.s("requestId"),
             Bytes.toB64(request.publicKey), uvk, i.s("issuedAt").toLong(), email = i.s("address"), commit = Bytes.fromHexLower(i.s("commitHex"))!!))
         assertEquals(e.s("answerFrameHex"), Bytes.toHexLower(frame))
         assertEquals(e.s("commitHash"), AssistedRecovery.commitHash(crypto, Bytes.fromHexLower(i.s("commitHex"))!!))
     }
 
-    private fun device(row: JsonObject): JsonObject {
-        val r = row.o("request")
-        val got = AssistedRecovery.openV3(
-            crypto, rPub, rSec, row.b("sealedB64"), row.s("cardRecoveryFp"), r.s("instanceId"), r.s("requestId"), r.s("typedEmail"),
-            IdentityCheck(row.s("encryptedIdentitySeedB64"), row.s("identityPubB64")), r.sOrNull("userId"),
-        )
-        return when (got) {
-            is Checked.Ok -> JsonObject(mapOf(
-                "verdict" to kotlinx.serialization.json.JsonPrimitive("ok"),
-                "uvkB64" to kotlinx.serialization.json.JsonPrimitive(Bytes.toB64(got.value.uvk)),
-                "commitB64" to kotlinx.serialization.json.JsonPrimitive(got.value.commitB64),
-            )).also { got.value.wipe() }
-            is Checked.Refused -> JsonObject(mapOf("verdict" to kotlinx.serialization.json.JsonPrimitive(got.verdict.code)))
-        }
-    }
-
-    private fun differences(only: Set<String>? = null): List<String> = v.rows("open").mapNotNull { row ->
-        val name = row.s("name")
-        if (only != null && name !in only) return@mapNotNull null
-        if (only == null && name in KNOWN) return@mapNotNull null
-        val got = device(row)
-        if (got != row.o("expect")) "open/$name: the oracle expects ${row.o("expect")}, the code answers $got" else null
-    }
-
-    @Test
-    fun open_theDevice_everyRow() {
-        val d = differences()
-        assertTrue(d.isEmpty(), d.joinToString("\n"))
-    }
-
-    private companion object {
-        /** Row → finding, for a row the code answers otherwise (graded then in an `@Ignore`d test naming it). None in the specification as corrected on 2026-11-16. */
-        val KNOWN: Map<String, String> = mapOf()
-    }
+    // The file's `open` rows (AssistedRecovery.openV3 on 0x01 answers under ":3" tokens) are history: openV3 is deleted,
+    // and the device's version-4 opener is graded off recovery-hybrid.json by RecoveryCopyVectorTest.
 }

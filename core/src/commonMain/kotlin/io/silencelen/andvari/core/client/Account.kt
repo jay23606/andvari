@@ -403,6 +403,13 @@ class VaultKeyNotVerifiedException(val vaultId: String) :
  */
 class AccountWipedException : io.silencelen.andvari.core.crypto.KeysGoneException("the session ended and this account's keys were wiped")
 
+/**
+ * An enrolment or re-seal on the older line for an invite that requires a recovery copy (or a re-seal of one): this
+ * line seals no copy any more, since a copy is only ever the hybrid seal to both recovery keys. Refused before any key
+ * is made or anything is sent; the invite is taken by the onboarding path instead.
+ */
+class RequiredInviteOldLineException : Exception("required_invite_old_line: this path seals no recovery copy")
+
 /** §1.6: a v2 grant from a sender this account has not pinned (or whose pin is not current on this device). The
  *  vault is NOT adopted; [fromUserId] is unverified routing data naming whom to verify. */
 data class PendingGrant(val vaultId: String, val fromUserId: String, val grantIdB64: String)
@@ -754,12 +761,9 @@ class Account private constructor(
          * self-service recovery piece, CONDITIONALLY seal org escrow, and return the one-shot
          * register request plus the SHOWN-ONCE recovery secret.
          *
-         * Escrow is policy-driven by the org key: pass [recoveryPublicKey] (+ its verified
-         * [recoveryFingerprint]) for a `required` invite → the UVK is sealed to the org key with the
-         * existing verified-fingerprint discipline (spec 05 T10 / [resealEscrowFor]). Pass null (the
-         * `waived` posture) → NO org escrow blob (per-member piece only; server rejects escrow if the
-         * invite is waived). The member-recovery piece is MANDATORY regardless, so an account can
-         * never be created with neither recovery path.
+         * This line seals no recovery copy (spec 04 section 4): [recoveryPublicKey] and [recoveryFingerprint] must be
+         * null (a `waived` invite); a non-null one is refused with [RequiredInviteOldLineException] before any key is
+         * made. The member-recovery piece is MANDATORY regardless.
          *
          * Returns [EnrollResult] — `(request, account)` destructures as before; [EnrollResult.recoverySecret]
          * is the raw 32 bytes the UI must show ONCE and then drop.
@@ -780,6 +784,9 @@ class Account private constructor(
             // LAST so every existing positional caller keeps compiling.
             platform: String = "android",
         ): EnrollResult {
+            // The older line seals no recovery copy any more (spec 04 section 4): an invite that requires one is refused
+            // here, before any key is made or anything is sent. The copy is made by the onboarding path, to both keys.
+            if (recoveryPublicKey != null || recoveryFingerprint != null) throw RequiredInviteOldLineException()
             val userId = uuid(crypto)
             val personalVaultId = uuid(crypto)
             val kdfSalt = crypto.randomBytes(KdfParams.SALT_BYTES)
@@ -808,24 +815,6 @@ class Account private constructor(
                 signingForCleanup = signing.privateKey
                 val vk = crypto.randomBytes(32)
 
-                // Org escrow is CONDITIONAL (§F.4): sealed only for a `required` invite (org key present),
-                // preserving the verified-fingerprint discipline — refuse to seal the UVK to a key whose
-                // fingerprint the enrollee did not confirm out-of-band. Waived ⇒ no escrow blob.
-                // Escrow v2 from this release (security review 2026-10, root cause A §2.1, §8.4): the UVK
-                // travels inside a statement signed with the joint key, binding this account's userId and
-                // identity key and the FULL org fingerprint, so recovery can prove whose blob it is.
-                val escrow: EscrowUpload? = if (recoveryPublicKey != null) {
-                    val fp = requireNotNull(recoveryFingerprint) { "recoveryFingerprint is required when sealing org escrow" }
-                    val computedFp = Escrow.fingerprint(crypto, recoveryPublicKey)
-                    if (computedFp != fp) throw CryptoException("recovery public key does not match its fingerprint")
-                    EscrowUpload(
-                        Bytes.toB64(Escrow.sealUvkV2(crypto, recoveryPublicKey, fp, userId, identity.publicKey, signing, uvk, nowMs())),
-                        fp,
-                    )
-                } else {
-                    null
-                }
-
                 // Per-member self-service recovery piece — MANDATORY for every new account (§F.4). The
                 // 256-bit recoverySecret is GENERATED (never user input) and returned to be SHOWN ONCE.
                 val recovery = MemberRecovery.generate(crypto, userId, uvk)
@@ -845,7 +834,7 @@ class Account private constructor(
                     wrappedUvk = Envelope.sealB64(crypto, wrapKey, uvk, Ad.uvk(userId)),
                     identityPub = Bytes.toB64(identity.publicKey),
                     encryptedIdentitySeed = Envelope.sealB64(crypto, uvk, identitySeed, Ad.idkey(userId)),
-                    escrow = escrow,
+                    escrow = null,
                     memberRecovery = MemberRecoveryBlock(recovery.recoveryWrappedUvk, recoverySignPub = recoverySignPub),
                     personalVault = PersonalVaultUpload(
                         vaultId = personalVaultId,
@@ -2118,18 +2107,10 @@ class Account private constructor(
      * so a hostile server cannot redirect the UVK escrow to an attacker-held recovery key. The UVK
      * never leaves the client except sealed to the verified recovery public key (zero-knowledge).
      */
-    fun resealEscrowFor(recoveryPubB64: String, verifiedFingerprint: String): EscrowUpload = withKeys {
-        val pub = Bytes.fromB64(recoveryPubB64)
-        require(Escrow.fingerprint(crypto, pub) == verifiedFingerprint) {
-            "recovery public key does not match the verified fingerprint — refusing to re-seal escrow"
-        }
-        // Escrow v2 (security review 2026-10, root cause A §2.1 / §8.4): this is also the v1 → v2
-        // migration seal. The server keeps the previous blob as `escrow_legacy` until a fleet drill
-        // passes on this one, so a defective v2 seal cannot strand the member.
-        val sealed = Escrow.sealUvkV2(
-            crypto, pub, verifiedFingerprint, userId, identityPub, KeyPairBytes(signPub, signSecret), uvk, nowMs(),
-        )
-        EscrowUpload(Bytes.toB64(sealed), verifiedFingerprint)
+    fun resealEscrowFor(recoveryPubB64: String, verifiedFingerprint: String): EscrowUpload {
+        // The older one-key re-seal is gone (spec 04 section 4): a recovery copy is only ever the hybrid seal to both
+        // recovery keys, made where the account's recovery setting is kept. Refused before any key is touched.
+        throw RequiredInviteOldLineException()
     }
 
     /**

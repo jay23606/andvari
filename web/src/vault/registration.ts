@@ -56,11 +56,11 @@ export async function buildRegistration(params: {
   device: NewDevice;
   nowMs: number;
   /**
-   * The operator-recovery choice at sign-up (design §7.7): the offered key, already hashed to the pinned card's
-   * `recoveryFp` at full length by the offer. The UVK is sealed to it here, with the account's own signing key,
-   * since neither exists before this call.
+   * The operator-recovery choice at sign-up (design §7.7): the offered keys (X25519 and ML-KEM), whose fingerprint over
+   * both the offer already found to be the pinned card's `recoveryFp` at full length. The UVK is sealed to them here,
+   * with the account's own signing key, since neither exists before this call.
    */
-  operatorEscrow?: { readonly recoveryPub: Uint8Array; readonly fp: string };
+  operatorEscrow?: { readonly recoveryPub: Uint8Array; readonly recoveryEk: Uint8Array; readonly fp: string };
 }): Promise<Registration> {
   if (emailNorm(params.email) === null) throw new Error("invalid_email");
   // H1: the policy's KDF params are server-supplied; nothing derives under params outside the fence.
@@ -129,6 +129,7 @@ export async function buildRegistration(params: {
         // Spec 04 §3: the copy names the address this registration sends, in its emailNorm (checked above).
         const sealed = await sealUvkV3({
           recoveryPub: params.operatorEscrow.recoveryPub,
+          recoveryEk: params.operatorEscrow.recoveryEk,
           verifiedRecoveryFp: params.operatorEscrow.fp,
           userId,
           emailNorm: emailNorm(params.email) ?? "",

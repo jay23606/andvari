@@ -1133,11 +1133,13 @@ internal object IphoneEntryRows {
         OperatorHelpStage.VETOED -> IphoneSentences.key(CopyKey.ASSIST_REQUEST_ENDED)
         OperatorHelpStage.EXPIRED -> IphoneSentences.placeholder(IphonePlaceholder.OPERATOR_HELP_EXPIRED)
         OperatorHelpStage.DID_NOT_CHECK_OUT -> IphoneSentences.placeholder(IphonePlaceholder.OPERATOR_HELP_DID_NOT_CHECK_OUT)
+        OperatorHelpStage.OLD_SEAL -> IphoneSentences.placeholder(IphonePlaceholder.OPERATOR_HELP_OLD_SEAL)
     }
 
-    /** A request that is over (ended, expired, an answer that did not check out): nothing is left to wait for. */
+    /** A request that is over (ended, expired, an answer that did not check out, one made before this version): nothing is left to wait for. */
     private fun operatorHelpEnded(stage: OperatorHelpStage): Boolean =
-        stage == OperatorHelpStage.VETOED || stage == OperatorHelpStage.EXPIRED || stage == OperatorHelpStage.DID_NOT_CHECK_OUT
+        stage == OperatorHelpStage.VETOED || stage == OperatorHelpStage.EXPIRED || stage == OperatorHelpStage.DID_NOT_CHECK_OUT ||
+            stage == OperatorHelpStage.OLD_SEAL
 
     /**
      * The one line of a change of the server's recovery key that the old key signed, with the day of the signature as the

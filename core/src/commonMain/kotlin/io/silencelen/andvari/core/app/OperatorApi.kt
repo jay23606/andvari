@@ -85,22 +85,45 @@ class OperatorConsole internal constructor(
      * Additive. (The server's own message for the refusal does not reach this layer yet.)
      */
     val policyRefusal: CopyLine? = null,
+    /**
+     * The recovery keys (`hex64`) that signed rotation statements the server serves lead from to the one the pinned card
+     * names ([pinnedRecoveryFp]), each statement verified against this device's pin. Such a key is a two-key one, so the
+     * copy sealed to it opens with its sheet. A key not in this set (an older-form one-key fingerprint, say, or a key the
+     * statements do not reach) is one no sheet opens here. Read for [outgoingKeyLine]. Additive.
+     */
+    val linkedRecoveryFps: Set<String> = emptySet(),
 ) {
     val serverSentBadRowsLine: CopyKey? get() = if (serverSentBadRows) CopyKey.OPERATOR_SERVER_SENT_BAD_ROWS else null
+
+    /**
+     * Whether [request] can be answered at all (spec 03 §18.6): it holds its ML-KEM-768 request key, and that key is
+     * canonical base64url of 1,184 bytes that pass the FIPS 203 input check (the check andvari-cli runs). A request
+     * without one shows as made with an earlier version; it has no key to copy and no answer to upload.
+     */
+    fun answerable(request: AdminRecoveryRequest): Boolean = requestAnswerable(request)
+
+    companion object {
+        /** [answerable], for a caller that holds a row and not the console. */
+        fun requestAnswerable(request: AdminRecoveryRequest): Boolean =
+            request.rKem?.let { io.silencelen.andvari.core.app.engine.OperatorRows.kemOk(it) } ?: false
+    }
 
     /**
      * The sentence for a recovery request whose copy the server says is sealed to another recovery key than the one the
      * pinned card names ([AdminRecoveryRequest.escrowFingerprint] present and not [pinnedRecoveryFp]): both recovery
      * sheets are needed, the current one, which signs the answer, and the outgoing one, which opens the copy. {0} is the
      * outgoing key's fingerprint, {1} the current one's. Null when the two are the same, when the server sent no key,
-     * when no pin is read, or when the pinned card names no recovery key (`none`: no answer can be signed then). The
-     * fingerprint is the server's word: it chooses what is said, never what is trusted. Show it on the request's row and
-     * in its detail. Additive.
+     * when no pin is read, or when the pinned card names no recovery key (`none`: no answer can be signed then). Null as
+     * well when the copy's key is not in [linkedRecoveryFps]: only a key that signed rotation statements lead from is a
+     * two-key one whose sheet opens the copy; a copy under any other key (the older one-key form, spec 03 §18.6) is one
+     * no sheet opens, so no second sheet is asked for. The fingerprint is the server's word: it chooses what is said,
+     * never what is trusted. Show it on the request's row and in its detail. Additive.
      */
     fun outgoingKeyLine(request: AdminRecoveryRequest): CopyLine? {
         val sealed = request.escrowFingerprint ?: return null
         val current = pinnedRecoveryFp?.takeIf { it != "none" } ?: return null
         if (sealed == current) return null
+        if (sealed !in linkedRecoveryFps) return null
         return CopyLine.of(CopyKey.OPERATOR_COPY_ON_OUTGOING_KEY, sealed, current)
     }
 }
@@ -430,6 +453,8 @@ enum class OperatorResult(override val trouble: Trouble? = null, override val se
             io.silencelen.andvari.core.trust.AnswerRefusal.OTHER_REQUEST_KEY -> ANSWER_OTHER_REQUEST_KEY
             io.silencelen.andvari.core.trust.AnswerRefusal.CUT_SHORT -> ANSWER_CUT_SHORT
             io.silencelen.andvari.core.trust.AnswerRefusal.TOO_LONG -> ANSWER_TOO_LONG
+            // Its code is `not_an_answer`; a console says its own sentence from the reader's refusal, before core is asked.
+            io.silencelen.andvari.core.trust.AnswerRefusal.OLD_ANSWER -> ANSWER_NOT_AN_ANSWER
         }
     }
 }

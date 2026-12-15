@@ -1596,17 +1596,37 @@ internal object Shots {
         se(FakeScene.HOST_LINK_CLAIMED, "Linking: the new device claimed the link.")
         se(FakeScene.HOST_LINK_TYPE_DIGITS, "Linking: type the digits the new device shows.")
         se(FakeScene.HOST_LINK_APPROVABLE, "Linking: approve with the master password.")
-        fun approveWithCheck(api: FakeAppApi, m: TrustModel) {
+        // The approve card's answers, as its press runs them. The refused proof is drawn over the shared code's real
+        // engine: only a real approval ends a link that way.
+        fun approveFromCard(api: FakeAppApi, m: TrustModel, typed: String) {
             val host = requireNotNull(api.snapshot.account?.deviceLink as? io.silencelen.andvari.core.app.DeviceLinkHost.Approvable)
-            m.runIn(io.silencelen.andvari.app.trust.DEVICE_LINK_SECTION, { devices.approveWithBiometrics(host, io.silencelen.andvari.app.trust.deviceApprovalReason(host)) }, { io.silencelen.andvari.app.trust.deviceLinkProofWords(it, 0) })
+            io.silencelen.andvari.app.trust.approveDeviceFromCard(m, io.silencelen.andvari.app.trust.ApproveCard().also { it.type(typed) }, host, api.snapshot.busy)
         }
-        s(settings, "host-link-approvable-cancelled", "Linking: the fingerprint or face prompt was cancelled. Nothing was approved; the new device still waits, and the password or the check can approve it.", at(FakeScene.HOST_LINK_APPROVABLE, SignedInPage.SETTINGS) { api, m ->
-            api.script.biometricsCancelled = true
-            approveWithCheck(api, m)
+        s(settings, "host-link-approvable-busy", "Linking: the approval runs, and the card is busy until it answers.", at(FakeScene.HOST_LINK_APPROVABLE, SignedInPage.SETTINGS) { api, m ->
+            api.script.holdNext()
+            approveFromCard(api, m, FakeScenes.PASSWORD)
         })
-        s(settings, "host-link-approvable-check-not-used", "Linking: the fingerprint or face check can't be used now (a lockout, say): the master password approves.", at(FakeScene.HOST_LINK_APPROVABLE, SignedInPage.SETTINGS) { api, m ->
-            api.script.biometricsRefused = true
-            approveWithCheck(api, m)
+        s(settings, "host-link-approvable-wrong-password", "Linking: a wrong master password. The new device still waits, and the field is empty.", at(FakeScene.HOST_LINK_APPROVABLE, SignedInPage.SETTINGS) { api, m ->
+            approveFromCard(api, m, "not the password")
+        })
+        s(settings, "host-link-approvable-rate-limited", "Linking: the approval refused as one of too many requests. The link ends, with the wait.", at(FakeScene.HOST_LINK_APPROVABLE, SignedInPage.SETTINGS) { api, m ->
+            api.script.linkTooMany = true
+            approveFromCard(api, m, FakeScenes.PASSWORD)
+        })
+        s(settings, "host-link-approvable-proof-refused", "Linking: the server refused the approval's proof of the master password. The link ends, with its one line and Dismiss.", {
+            val walked = io.silencelen.andvari.app.trust.LinkAtApprovalOnEngine.walk()
+            walked.wire.approvalAnswer = io.silencelen.andvari.core.client.net.WireResult.Refused(
+                403,
+                io.silencelen.andvari.core.model.wire.WireError(io.silencelen.andvari.core.model.wire.WireErrors.REAUTH_FAILED, io.silencelen.andvari.core.model.wire.WireErrors.REAUTH_FAILED),
+            )
+            val host = requireNotNull(walked.host as? io.silencelen.andvari.core.app.DeviceLinkHost.Approvable)
+            val card = io.silencelen.andvari.app.trust.ApproveCard().also { it.type(io.silencelen.andvari.app.trust.LinkAtApprovalOnEngine.STRONG) }
+            val run = requireNotNull(io.silencelen.andvari.app.trust.approveDeviceFromCard(walked.model, card, host, walked.api.snapshot.busy))
+            runBlocking { run.join() }
+            check(walked.host is io.silencelen.andvari.core.app.DeviceLinkHost.Ended) { "the link ended: ${walked.host}" }
+            walked.closeNewDevice()
+            walked.model.onSnapshot(walked.api.snapshot)
+            Drawn(walked.model, SignedInPage.SETTINGS)
         })
         se(FakeScene.HOST_LINK_APPROVED, "Linking: approved.")
         se(FakeScene.HOST_LINK_CANCELLED, "Linking: cancelled.")

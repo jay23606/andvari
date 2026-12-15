@@ -68,7 +68,7 @@ class SharedCodeGainsTest {
     fun eachStageOfAnOperatorHelpRequestHasItsOwnLineAndAnEndedOneOffersNoRetry() {
         val lines = OperatorHelpStage.entries.map { operatorHelpStageLine(it).shown() }
         assertEquals(lines.size, lines.toSet().size, "one line per stage")
-        assertEquals(setOf(OperatorHelpStage.VETOED, OperatorHelpStage.EXPIRED, OperatorHelpStage.DID_NOT_CHECK_OUT), OperatorHelpStage.entries.filter { operatorHelpEnded(it) }.toSet())
+        assertEquals(setOf(OperatorHelpStage.VETOED, OperatorHelpStage.EXPIRED, OperatorHelpStage.DID_NOT_CHECK_OUT, OperatorHelpStage.OLD_SEAL), OperatorHelpStage.entries.filter { operatorHelpEnded(it) }.toSet())
         val screen = src("LinkAndRecoveryScreens.kt").substringAfter("internal fun OperatorHelpScreen(").substringBefore("\n}\n")
         assertTrue(screen.contains("} else if (!operatorHelpEnded(screen.stage)) {"))
         assertTrue(screen.contains("entry.abandonOperatorHelp(screen)"), "Start over stays")

@@ -3,15 +3,16 @@ import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import { concat, fromB64, fromUtf8, toB64, toHexLower, utf8 } from "../bytes";
 import { EscrowOpenError, fingerprint, openEscrow, sealUvkV3 } from "../escrow";
-import { boxKeypairFromSeed, signKeypairFromSeed } from "../provider";
-import { Sealed } from "../sealed";
+import { HybridSeal } from "../hybridseal";
+import { boxKeypairFromSeed, type KeyPairBytes, signKeypairFromSeed } from "../provider";
+import { RecoveryKeys, recoveryFingerprint } from "../recoverykeys";
 import { bareVerdict, withId01 } from "../sealforms.testkit";
 import { buildSignedStatement, signedMessage } from "../signedstatement";
 import { initSodium, sodium } from "../sodium";
 import { encodeStatement } from "./codec";
 import { signFrame } from "./frame";
 import { emailNorm } from "./grammar";
-import { commitHash, openAssistedRecoveryV3 } from "./recovery";
+import { commitHash } from "./recovery";
 import { expectSections, gradeEvery, gradeEveryAsync, hexBytes } from "./vectors";
 
 /**
@@ -60,6 +61,32 @@ beforeAll(async () => {
 (escrowV3 === null ? describe.skip : describe)(`escrow-v3.json${escrowV3 === null ? " is not on this branch yet: nothing graded" : ""}`, () => {
   const j = escrowV3;
   const account = (name: string) => j.accounts[name];
+  /** The sheet's ML-KEM-768 pair from its seed, and its recovery fingerprint over both keys (spec 04 section 1). */
+  let sheetKem: KeyPairBytes;
+  let sheetFp: string;
+  beforeAll(async () => {
+    await initSodium();
+    sheetKem = await RecoveryKeys.kemFromSeed(fromB64(j.sheet.seedB64));
+    sheetFp = recoveryFingerprint(boxKeypairFromSeed(fromB64(j.sheet.seedB64)).publicKey, sheetKem.publicKey);
+  });
+  /** A row's copy is a whole copy of today's form (hybrid-* rows: id 0x02 first, long enough), else a bare old seal. */
+  const wholeCopy = (b: Uint8Array): boolean => b.length >= HybridSeal.MIN_BLOB_BYTES && b[0] === HybridSeal.ID;
+  const BEFORE_THE_SEAL = new Set(["bad_user_id", "bad_anchor", "identity_check_required", "identity_fp_mismatch", "unanchored_not_acknowledged", "bad_email"]);
+  /** What an old (0x01) copy's row answers today: its own verdict when step 0 or 1 decides it, else old_seal (core EscrowV3VectorTest twin). */
+  const today = (want: Record<string, unknown>, file: { identityPubB64: string } | null): Record<string, unknown> => {
+    const verdict = want.verdict as string;
+    if (BEFORE_THE_SEAL.has(verdict)) return want;
+    if (verdict === "identity_check_failed") {
+      let pub: Uint8Array | null = null;
+      try {
+        pub = file === null ? null : fromB64(file.identityPubB64);
+      } catch {
+        pub = null;
+      }
+      if (pub === null || pub.length !== 32) return want;
+    }
+    return { verdict: "old_seal" };
+  };
 
   it("sections: exactly the ones graded or named here", () => {
     expectSections(j, ["_about", "templates", "unanchoredAck", "sheet", "accounts", "identityFiles", "seal", "sealRefuse", "requestKey", "open", "assist"]);
@@ -92,12 +119,15 @@ beforeAll(async () => {
       const sealed = sealWithEphemeral(fromB64(row.input.ephemeralSecretB64 as string), recoveryPub, frame);
       expect(toB64(sealed), row.name).toBe(row.expect.sealedB64);
       expect(sealed.length).toBe(row.expect.sealedBytes);
-      // What the seal sites call: the same frame inside a randomised seal.
-      const live = await sealUvkV3({ recoveryPub, verifiedRecoveryFp: fp, userId: row.input.userId as string, emailNorm: norm!, identityPub: identity.publicKey, signer, uvk: fromB64(row.input.uvkB64 as string), issuedAt: row.input.issuedAt as number });
-      // A copy written today names its algorithm in its first byte (spec 01 §6.7): the pinned size is the bare seal's, one less.
-      if (toB64(recoveryPub) === toB64(sheet.publicKey)) expect(toB64(Sealed.open(sheet.publicKey, sheet.privateKey, live)), row.name).toBe(row.expect.frameB64);
-      expect(live[0], row.name).toBe(Sealed.X25519_SEALED_BOX);
-      expect(live.length).toBe((row.expect.sealedBytes as number) + 1);
+      // The rows pin the old one-key fingerprint and the 0x01 seal (history, above). What the seal sites call today seals
+      // the same statement under the fingerprint over both keys, in the hybrid seal: checkable for the sheet's key only,
+      // whose ML-KEM key comes from its seed (spec 04 section 1).
+      if (toB64(recoveryPub) !== toB64(sheet.publicKey)) return;
+      const live = await sealUvkV3({ recoveryPub, recoveryEk: sheetKem.publicKey, verifiedRecoveryFp: sheetFp, userId: row.input.userId as string, emailNorm: norm!, identityPub: identity.publicKey, signer, uvk: fromB64(row.input.uvkB64 as string), issuedAt: row.input.issuedAt as number });
+      const today = buildSignedStatement(signer, { purpose: "escrow-uvk", userId: row.input.userId as string, identityKey: identity.publicKey, recoveryFp: sheetFp, issuedAt: row.input.issuedAt as number, key: fromB64(row.input.uvkB64 as string), email: norm });
+      expect(toB64(await HybridSeal.open("recovery-copy", sheet.privateKey, sheet.publicKey, sheetKem.privateKey, sheetKem.publicKey, live)), row.name).toBe(toB64(today));
+      expect(live[0], row.name).toBe(HybridSeal.ID);
+      expect(live.length, row.name).toBe(today.length + HybridSeal.OVERHEAD);
     });
   });
 
@@ -109,7 +139,7 @@ beforeAll(async () => {
       expect(row.expect.sealed).toBe(false);
       expect(emailNorm(row.address), row.name).toBeNull();
       await expect(
-        sealUvkV3({ recoveryPub, verifiedRecoveryFp: j.sheet.recoveryFp, userId: a.userId, emailNorm: row.address, identityPub: boxKeypairFromSeed(seed).publicKey, signer: signKeypairFromSeed(seed), uvk: fromB64(a.uvkB64), issuedAt: 1763524800000 }),
+        sealUvkV3({ recoveryPub, recoveryEk: sheetKem.publicKey, verifiedRecoveryFp: sheetFp, userId: a.userId, emailNorm: row.address, identityPub: boxKeypairFromSeed(seed).publicKey, signer: signKeypairFromSeed(seed), uvk: fromB64(a.uvkB64), issuedAt: 1763524800000 }),
         row.name,
       ).rejects.toThrow(/not an emailNorm/);
     });
@@ -130,7 +160,8 @@ beforeAll(async () => {
       try {
         const o = await openEscrow({
           recoveryKeypair: sheet,
-          sealed: bare ? rowBytes : withId01(rowBytes),
+          recoveryKem: sheetKem,
+          sealed: bare || wholeCopy(rowBytes) ? rowBytes : withId01(rowBytes),
           expectedUserId: input.user as string,
           // The opener's null anchor IS unanchored mode; an anchor not given without --no-identity-anchor is an empty anchor
           // "as given" (the oracle: "takes the anchor as given (32..64 lowercase hex, else bad_anchor)").
@@ -145,14 +176,19 @@ beforeAll(async () => {
       }
       return got;
     };
+    const isWhole = (row: OpenRow): boolean => wholeCopy(fromB64(row.input.sealedB64 as string));
+    const fileOf = (row: OpenRow) => (row.input.identityFile === null || row.input.identityFile === undefined ? null : j.identityFiles[row.input.identityFile as string]);
+    expect(mine.some(isWhole), "rows with a copy of today's form").toBe(true);
     await gradeEveryAsync("escrow-v3 open (opener)", mine, async (row) => {
-      expect(await openRow(row, false), row.name).toEqual(row.expectOpener);
+      // A whole copy of today's form is graded on the file's answer; an old copy (0x01 in front) on what it answers today.
+      const want = isWhole(row) ? row.expectOpener! : today(row.expectOpener!, fileOf(row));
+      expect(await openRow(row, false), row.name).toEqual(want);
     });
-    // The rows that open pass every check before the seal, so the seal's first byte is what decides them as bare bytes.
-    const opening = mine.filter((r) => r.expectOpener!.verdict === "ok");
+    // The old rows that once opened pass every check before the seal, so the seal's first byte decides them as bare bytes.
+    const opening = mine.filter((r) => r.expectOpener!.verdict === "ok" && !isWhole(r));
     expect(opening.length).toBeGreaterThan(0);
     await gradeEveryAsync("escrow-v3 open (opener, bare bytes)", opening, async (row) => {
-      expect((await openRow(row, true)).verdict, row.name).toBe(bareVerdict(fromB64(row.input.sealedB64 as string)));
+      expect((await openRow(row, true)).verdict, row.name).toBe(bareVerdict(fromB64(row.input.sealedB64 as string), "old_seal"));
     });
     nameForeign("recovery-cli (the tool's whole check, no expectOpener)", "escrow-v3 open", theTools.map((r) => ({ name: r.name, expect: (r as unknown as { expect: unknown }).expect })));
   });
@@ -229,18 +265,9 @@ beforeAll(async () => {
     });
   });
 
-  it("open: the device's opener of a version-3 answer, every row", () => {
-    const rPub = fromB64(j.requestKey.rPubB64);
-    const rSec = fromB64(j.requestKey.rSecB64);
-    expect(toB64(boxKeypairFromSeed(rSec).publicKey) === j.requestKey.rPubB64 || toB64(sodium().crypto_scalarmult_base(rSec)) === j.requestKey.rPubB64).toBe(true);
-    type Row = { name: string; sealedB64: string; cardRecoveryFp: string | null; request: { instanceId: string; userId: string | null; requestId: string; requestKey: string; typedEmail: string }; encryptedIdentitySeedB64: string; identityPubB64: string; expect: { verdict: string; uvkB64?: string; commitB64?: string } };
-    gradeEvery("recovery-v3 open", j.open, (row: Row) => {
-      const req = { instanceId: row.request.instanceId, userId: row.request.userId, requestId: row.request.requestId, rPub: row.request.requestKey === j.requestKey.rPubB64 ? rPub : fromB64(row.request.requestKey), rSec };
-      const r = openAssistedRecoveryV3(req, row.request.typedEmail, fromB64(row.sealedB64), row.cardRecoveryFp, { encryptedIdentitySeed: fromB64(row.encryptedIdentitySeedB64), identityPub: fromB64(row.identityPubB64) });
-      const got = r.ok ? { verdict: "ok", uvkB64: toB64(r.value.uvk), commitB64: toB64(r.value.commit) } : { verdict: r.verdict };
-      expect(got, row.name).toEqual(row.expect);
-    });
-  });
+  // The file's `open` rows (openAssistedRecoveryV3 on 0x01 answers) are history: that opener is gone from web main, as
+  // in core (core retired RecoveryV3VectorTest open_theDevice_everyRow); the device's version-4 opener
+  // is graded off recovery-hybrid.json by recoverycopy.vectors.test.ts.
 
   it("workedExample: the Kotlin implementation's worked example, recomputed from its inputs", async () => {
     await gradeEveryAsync("recovery-v3 workedExample", j.workedExample, async (row: { input: Record<string, string | number>; expect: Record<string, string | number> }) => {
@@ -259,10 +286,15 @@ beforeAll(async () => {
       const escrowFrame = buildSignedStatement(signer, { purpose: "escrow-uvk", userId: i.userId as string, identityKey: identity.publicKey, recoveryFp: fp, issuedAt: i.issuedAt as number, key: uvk, email: i.address as string });
       expect(fromUtf8(escrowFrame.subarray(101))).toBe(row.expect.escrowStatementUtf8);
       expect(toHexLower(escrowFrame)).toBe(row.expect.escrowFrameHex);
-      const sealedCopy = await sealUvkV3({ recoveryPub: recovery.publicKey, verifiedRecoveryFp: fp, userId: i.userId as string, emailNorm: i.address as string, identityPub: identity.publicKey, signer, uvk, issuedAt: i.issuedAt as number });
-      // The example's size is the bare seal's; a copy written today has the one-byte algorithm id in front (spec 01 §6.7).
-      expect(sealedCopy.length).toBe((row.expect.escrowSealedBytes as number) + 1);
-      expect(toHexLower(Sealed.open(recovery.publicKey, recovery.privateKey, sealedCopy))).toBe(row.expect.escrowFrameHex);
+      // The example's copy (one-key fp, 0x01 seal) is history, pinned above by its frame. Today's copy names the fingerprint
+      // over both keys (the ML-KEM key from the same recovery seed) and is the hybrid seal (spec 01 section 6.8).
+      const kem = await RecoveryKeys.kemFromSeed(hexBytes(i.recoverySeedHex as string));
+      const fp2 = recoveryFingerprint(recovery.publicKey, kem.publicKey);
+      const sealedCopy = await sealUvkV3({ recoveryPub: recovery.publicKey, recoveryEk: kem.publicKey, verifiedRecoveryFp: fp2, userId: i.userId as string, emailNorm: i.address as string, identityPub: identity.publicKey, signer, uvk, issuedAt: i.issuedAt as number });
+      const todayFrame = buildSignedStatement(signer, { purpose: "escrow-uvk", userId: i.userId as string, identityKey: identity.publicKey, recoveryFp: fp2, issuedAt: i.issuedAt as number, key: uvk, email: i.address as string });
+      expect(fromUtf8(todayFrame.subarray(101))).toBe((row.expect.escrowStatementUtf8 as string).replace(fp, fp2));
+      expect(sealedCopy.length).toBe(todayFrame.length + HybridSeal.OVERHEAD);
+      expect(toHexLower(await HybridSeal.open("recovery-copy", recovery.privateKey, recovery.publicKey, kem.privateKey, kem.publicKey, sealedCopy))).toBe(toHexLower(todayFrame));
       const commit = hexBytes(i.commitHex as string);
       const statement = encodeStatement(
         "assisted-recovery",

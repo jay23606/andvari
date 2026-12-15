@@ -1,6 +1,8 @@
 package io.silencelen.andvari.core.trust
 
 import io.silencelen.andvari.core.crypto.Bytes
+import io.silencelen.andvari.core.crypto.Escrow
+import io.silencelen.andvari.core.crypto.RecoveryKeys
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -231,13 +233,15 @@ class InstanceCardRulesTest {
     @Test
     fun recoveryKeyMatches_comparesTheWholeFingerprint() {
         val recovery = Party(crypto, Ids.DAVE, 5).box.publicKey
-        val fp = Bytes.toHexLower(crypto.sha256(recovery))
-        assertTrue(InstanceCard.recoveryKeyMatches(crypto, fp, recovery))
-        assertTrue(!InstanceCard.recoveryKeyMatches(crypto, null, recovery), "none: no operator recovery")
-        assertTrue(!InstanceCard.recoveryKeyMatches(crypto, fp, operator.box.publicKey))
-        assertTrue(!InstanceCard.recoveryKeyMatches(crypto, fp.take(32), recovery), "a prefix is never enough")
-        assertTrue(!InstanceCard.recoveryKeyMatches(crypto, fp.uppercase(), recovery))
-        assertTrue(!InstanceCard.recoveryKeyMatches(crypto, fp, recovery.copyOf(31)))
+        val ek = RecoveryKeys.kemFromSeed(crypto, ByteArray(RecoveryKeys.SEED_BYTES) { 5 }).publicKey
+        val ekHash = crypto.sha256(ek)
+        val fp = Escrow.recoveryFingerprint(crypto, recovery, ek)
+        assertTrue(InstanceCard.recoveryKeyMatches(crypto, fp, recovery, ekHash))
+        assertTrue(!InstanceCard.recoveryKeyMatches(crypto, null, recovery, ekHash), "none: no operator recovery")
+        assertTrue(!InstanceCard.recoveryKeyMatches(crypto, fp, operator.box.publicKey, ekHash))
+        assertTrue(!InstanceCard.recoveryKeyMatches(crypto, fp.take(32), recovery, ekHash), "a prefix is never enough")
+        assertTrue(!InstanceCard.recoveryKeyMatches(crypto, fp.uppercase(), recovery, ekHash))
+        assertTrue(!InstanceCard.recoveryKeyMatches(crypto, fp, recovery.copyOf(31), ekHash))
     }
 
     @Test

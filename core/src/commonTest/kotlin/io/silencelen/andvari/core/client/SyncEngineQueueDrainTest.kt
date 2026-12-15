@@ -7,7 +7,6 @@ import io.ktor.client.engine.mock.toByteArray
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.Mutation
@@ -47,9 +46,7 @@ class SyncEngineQueueDrainTest {
     private val doc = ItemDoc(type = "login", name = "Router", login = LoginData(username = "admin", password = "hunter2"))
 
     private fun enroll(email: String): Account {
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val fp = Escrow.fingerprint(crypto, recovery.publicKey)
-        return Account.enroll("test-invite", email, email, "pw $email", kdf, recovery.publicKey, fp, "test-device", crypto).account
+        return Account.enroll("test-invite", email, email, "pw $email", kdf, null, null, "test-device", crypto).account
     }
 
     /** An in-memory cache that CLAIMS durability — the H18 success-as-QUEUED gate, without SQLite. */

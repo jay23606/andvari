@@ -107,7 +107,7 @@ class ServerShortFormRoutesTest {
 
     /** A recovery request opened and verified for [a] (spec 03 §18.1, §18.2). */
     private suspend fun openVerified(c: HttpClient, s: Services, a: V3Account): String {
-        val body = """{"email":"${a.email}","rPub":"${Bytes.toB64(TestKit.crypto.randomBytes(32))}","pollHash":"${sha256Hex(TestKit.crypto.randomBytes(32))}","platform":"android"}"""
+        val body = """{"email":"${a.email}","rPub":"${Bytes.toB64(TestKit.crypto.randomBytes(32))}","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(TestKit.crypto.randomBytes(32))}","platform":"android"}"""
         val r = c.call(post, "/api/v1/recovery/requests", body)
         val reqId = WireJson.json.decodeFromString(RecoveryRequestCreated.serializer(), r.bodyAsText()).requestId
         val code = Flow.codeIn(Flow.sink(s).last { it.first == "recovery_request_code" && it.second == a.email }.third)
@@ -122,7 +122,7 @@ class ServerShortFormRoutesTest {
         val c = client
         val op = G3Flow.setup(c, s)
         val (alice, _, carol) = accounts()
-        for (a in listOf(alice, carol)) G3Flow.member(c, s, a, "operator", Flow.escrowFor(a.email, sha256Hex(key)))
+        for (a in listOf(alice, carol)) G3Flow.member(c, s, a, "operator", Flow.escrowFor(a.email, TestKit.recoveryFp(key)))
         G3Flow.storeGenesis(s, carol, carol.v2Genesis(G3Server.instanceId(s)))
         Flow.sink(s)
         val ids = listOf(alice, carol).associate { openVerified(c, s, it) to it }

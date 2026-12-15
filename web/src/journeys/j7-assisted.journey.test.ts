@@ -3,7 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { fromB64, toB64, toHexLower } from "../crypto/bytes";
-import { copyOf } from "../crypto/escrow-v3.testkit";
+import { copyOfHybrid } from "../crypto/escrow-v3.testkit";
+import { HybridSeal } from "../crypto/hybridseal";
+import { RecoveryKeys } from "../crypto/recoverykeys";
 import { IdentityF3 } from "../crypto/identityf3";
 import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
@@ -42,7 +44,9 @@ describe.skipIf(skip !== null)("journey 7: a browser-made account is helped by t
     await initSodium();
     seed = randomBytes(32);
     const recovery = boxKeypairFromSeed(seed);
-    inst = await TestInstance.start({ kind: "private", mode: "open", enrolOperator: false, setupArgs: ["--recovery-pubkey", toB64(recovery.publicKey)] });
+    // The recovery key's text as `recovery-cli keygen` writes it: the X25519 key and the ML-KEM key, both from the seed.
+    const kem = await RecoveryKeys.kemFromSeed(seed);
+    inst = await TestInstance.start({ kind: "private", mode: "open", enrolOperator: false, setupArgs: ["--recovery-pubkey", `${toB64(recovery.publicKey)}.${toB64(kem.publicKey)}`] });
     peer = await inst.assistPeer("operator@example.org", OPERATOR_PASSWORD);
     work = mkdtempSync(join(tmpdir(), "andvari-web-assist-"));
   }, HOOK.startWithPeer);
@@ -55,6 +59,7 @@ describe.skipIf(skip !== null)("journey 7: a browser-made account is helped by t
 
   it("signs up in the browser, turns operator recovery on there, and is helped: the tool takes its copy only for its own address", async () => {
     const recovery = boxKeypairFromSeed(seed);
+    const kem = await RecoveryKeys.kemFromSeed(seed);
     const home = new Browser(inst, "Firefox at home");
     const signed = await home.signUp(EMAIL, P1, "Erin");
     const s = home.settings(signed.opened, EMAIL, new SessionWrap(signed.wrap));
@@ -83,20 +88,20 @@ describe.skipIf(skip !== null)("journey 7: a browser-made account is helped by t
     await inst.advance(7 * 86_400_000 + 60_000);
 
     // The operator lists the request and downloads the copy the BROWSER sealed: version 3, naming the account's address.
-    const listed = await peer.cmd<{ requests: { requestId: string; userId: string; email: string; rPub: string }[] }>("requests");
+    const listed = await peer.cmd<{ requests: { requestId: string; userId: string; email: string; rPub: string; rKem: string }[] }>("requests");
     const req = listed.requests.find((r) => r.userId === userId)!;
     expect(req.email).toBe(EMAIL);
     const idFile = join(work, "escrow.json");
     const dl = await peer.cmd<{ sealedB64: string }>(`escrow ${userId} ${idFile}`);
-    expect(copyOf(dl.sealedB64, recovery)).toEqual({ v: 3, email: EMAIL });
-    // The copy names its algorithm in its first byte (0x01) and is one byte longer for it.
-    expect(fromB64(dl.sealedB64)[0]).toBe(0x01);
-    expect(fromB64(dl.sealedB64).length).toBe(456 + toB64(new TextEncoder().encode(EMAIL)).length);
+    expect(await copyOfHybrid(dl.sealedB64, recovery, kem)).toEqual({ v: 3, email: EMAIL });
+    // The copy is a hybrid recovery-copy: its id 0x02 in front, its signed frame (407 + E bytes) plus the seal's overhead.
+    expect(fromB64(dl.sealedB64)[0]).toBe(HybridSeal.ID);
+    expect(fromB64(dl.sealedB64).length).toBe(407 + toB64(new TextEncoder().encode(EMAIL)).length + HybridSeal.OVERHEAD);
 
     const instanceId = signed.pin.instanceId;
     const assist = (typed: string) =>
       inst.recoveryCli(
-        ["assist", "--instance", instanceId, "--request", req.requestId, "--request-key", req.rPub, "--request-code", asked.requestCode.replace(/[^0-9a-f]/g, ""),
+        ["assist", "--instance", instanceId, "--request", req.requestId, "--request-key", `${req.rPub}.${req.rKem}`, "--request-code", asked.requestCode.replace(/[^0-9a-f]/g, ""),
           "--email", typed, "--user", userId, "--identity-fp", accountId, "--identity-file", idFile],
         `${toB64(seed)}\nRECOVER ${userId.slice(0, 8)}\n`,
       );
@@ -110,7 +115,7 @@ describe.skipIf(skip !== null)("journey 7: a browser-made account is helped by t
     const right = assist(EMAIL);
     expect(right.status, right.stderr).toBe(0);
     const lastLine = right.stdout.trim().split("\n").pop()!;
-    expect(lastLine.startsWith(`andvari-answer:3:${req.requestId}:${req.rPub}:`)).toBe(true);
+    expect(lastLine.startsWith(`andvari-answer:4:${req.requestId}:${req.rPub}:`)).toBe(true);
 
     // The operator uploads it; the person's device opens it, checks the account and sets a new password.
     const tokenFile = join(work, "answer.txt");

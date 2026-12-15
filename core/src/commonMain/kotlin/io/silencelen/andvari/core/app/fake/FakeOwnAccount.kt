@@ -343,7 +343,8 @@ internal class FakeOwnAccount(private val app: FakeAppApi) : InstanceApi, Device
     override suspend fun approveWithBiometrics(screen: DeviceLinkHost.Approvable, reason: String?): ProofResult = app.act { s ->
         val host = approvable(s, screen) ?: return ProofResult.STALE
         val script = app.script
-        // As the engine: only a confirmed check approves; the password is asked wherever quick unlock cannot answer.
+        // Unlike the engine, which answers BIOMETRICS_NOT_USED at once, the fake still plays the check: the password
+        // is asked where quick unlock cannot answer, each scripted outcome answers below, and otherwise it approves.
         if (!app.quickUsable(s.server, s.account)) return ProofResult.BIOMETRICS_NOT_USED
         when {
             script.lockDuringPresence -> {
@@ -397,6 +398,15 @@ internal class FakeOwnAccount(private val app: FakeAppApi) : InstanceApi, Device
     override suspend fun cancelDeviceLink(): PlainResult = app.act { s ->
         val host = s.hostLink
         if (host == null || host.step == FakeHostStep.ENDED || host.pickedUp) return PlainResult.STALE
+        // As the engine where the approval had left and the cancel did not drop the link ([FakeScript.deviceLinkCancelLate]).
+        val late = app.script.deviceLinkCancelLate?.takeIf { host.step == FakeHostStep.APPROVABLE }
+        if (late != null) {
+            app.script.deviceLinkCancelLate = null
+            host.step = FakeHostStep.APPROVED
+            host.lateCancel = late
+            app.publish()
+            return PlainResult.DONE
+        }
         host.end(DeviceLinkHostEnd.CANCELLED)
         app.publish()
         PlainResult.DONE

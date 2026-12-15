@@ -2,6 +2,7 @@ package io.silencelen.andvari.cli.e2e
 
 import io.silencelen.andvari.cli.CardOps
 import io.silencelen.andvari.cli.CardWrite
+import io.silencelen.andvari.cli.TestRecoveryKey
 import io.silencelen.andvari.core.client.account.Fetched
 import io.silencelen.andvari.core.client.account.Reauthed
 import io.silencelen.andvari.core.client.account.RecoveryPostureView
@@ -28,16 +29,16 @@ class J7OperatorRecoveryTest {
     private val crypto = createCryptoProvider()
     private val seed1 = crypto.randomBytes(32)
     private val seed2 = crypto.randomBytes(32)
-    private val pub1 = crypto.boxKeypairFromSeed(seed1).publicKey
-    private val pub2 = crypto.boxKeypairFromSeed(seed2).publicKey
+    private val pub1 = TestRecoveryKey(crypto, seed1)
+    private val pub2 = TestRecoveryKey(crypto, seed2)
     private val newPw = "recovered by the Operator 77"
 
     @Test fun operatorRecoveryRotationAssistedRecoveryAndVeto() {
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(pub1))).use { it.journey { val s = this
+        TestServer(extraSetup = pub1.setup).use { it.journey { val s = this
             val instanceId = s.setup["instanceId"]!!.toString().trim('"')
             val oh = s.device("operator")
             Steps.registerThrough(oh, s.origin, s.setupLink, "op@example.org")
-            assertEquals(Escrow.fingerprint(crypto, pub1), oh.trust.pinFor(s.origin)!!.recoveryFp, "card 0 names the recovery key")
+            assertEquals(pub1.fp, oh.trust.pinFor(s.origin)!!.recoveryFp, "card 0 names the recovery key")
             val ah = s.device("alice laptop")
             val reg = Steps.registerThrough(ah, s.origin, Steps.enrolLink(s), "alice@example.org", trustGate = true)
 
@@ -48,13 +49,13 @@ class J7OperatorRecoveryTest {
             assertEquals("operator", assertIs<Reauthed.Done<*>>(on, "operator recovery on: $on").value.let { (it as io.silencelen.andvari.core.client.state.RecoveryRecord).posture })
 
             // A rotation of the recovery key: the offline statement, stored; card 1 names the new key; the server serves it.
-            val rotateOut = s.recoveryCli(listOf("rotate", "--instance", instanceId, "--to", Bytes.toB64(pub2)), Bytes.toB64(seed1) + "\n")
+            val rotateOut = s.recoveryCli(listOf("rotate", "--instance", instanceId, "--to", File(s.dir, "new-key.txt").apply { writeText(pub2.text + "\n") }.path), Bytes.toB64(seed1) + "\n")
             val statement = rotateOut.trim().lines().last()
             val ops = CardOps(oh, oh.session(s.origin)!!)
             assertIs<CardWrite.Stored>(ops.storeRotation(statement, Steps.PASSWORD.toCharArray()), "the rotation is stored")
-            val fp2 = Escrow.fingerprint(crypto, pub2)
+            val fp2 = pub2.fp
             assertEquals(1L, assertIs<CardWrite.Stored>(ops.sign(Steps.PASSWORD.toCharArray(), recoveryFp = fp2), "card 1").seq)
-            s.restart(mapOf("ANDVARI_RECOVERY_PUBKEY" to Bytes.toB64(pub2), "ANDVARI_RECOVERY_FINGERPRINT" to fp2))
+            s.restart(mapOf("ANDVARI_RECOVERY_PUBKEY" to pub2.text, "ANDVARI_RECOVERY_FINGERPRINT" to fp2))
             // Alice's device follows the signed rotation and re-seals her escrow to the new key without asking.
             val posture = assertIs<Fetched.Ok<RecoveryPostureView>>(ah.recoverySettings(ah.session(s.origin)!!).posture(), "posture").value
             assertEquals(fp2, posture.record?.fp, "the escrow follows the rotation: $posture")
@@ -74,7 +75,7 @@ class J7OperatorRecoveryTest {
             val escrow = assertIs<Reauthed.Done<AdminEscrowResponse>>(op.escrow(req.userId, Steps.PASSWORD.toCharArray()), "escrow download").value
             val idFile = File(s.dir, "escrow.json").also { it.writeText(WireJson.json.encodeToString(AdminEscrowResponse.serializer(), escrow)) }
             val assistOut = s.recoveryCli(
-                listOf("assist", "--instance", instanceId, "--request", req.requestId, "--request-key", req.rPub, "--request-code", requested.requestCode,
+                listOf("assist", "--instance", instanceId, "--request", req.requestId, "--request-key", "${req.rPub}.${req.rKem}", "--request-code", requested.requestCode,
                     "--email", "alice@example.org", "--user", req.userId, "--identity-fp", reg.kit.accountId, "--identity-file", idFile.path),
                 Bytes.toB64(seed2) + "\n" + "RECOVER ${req.userId.take(8)}\n",
             )

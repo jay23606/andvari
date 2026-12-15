@@ -73,6 +73,9 @@ class FakeVaultContent private constructor(
         return FakeVaultContent(fake, keeping, held)
     }
 
+    /** As the engine's lock, before [close]: an open editor that held work not saved yet is noted ([ContentController.editorAtLock]). */
+    internal fun editorAtLock() = controller.editorAtLock()
+
     /** As the engine's: what this content said and no report marked ([VaultContent.noticeShown]) waits for the next opening. */
     override fun close() {
         controller.giveBackUnseen()

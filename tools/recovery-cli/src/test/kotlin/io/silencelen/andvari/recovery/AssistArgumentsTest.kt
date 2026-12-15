@@ -27,7 +27,7 @@ class AssistArgumentsTest {
     fun theCommandLineAsGiven_producesTheAnswer() {
         val seen = r.run(r.args())
         assertEquals(0, seen.status, seen.toString())
-        assertTrue(seen.out.lines().last { it.isNotEmpty() }.startsWith("andvari-answer:3:${r.requestId}:${r.rPub}:"), seen.toString())
+        assertTrue(seen.out.lines().last { it.isNotEmpty() }.startsWith("andvari-answer:4:${r.requestId}:${r.rPub}:"), seen.toString())
     }
 
     @Test
@@ -36,7 +36,7 @@ class AssistArgumentsTest {
         for ((flag, value, verdict) in listOf(
             Triple("--instance", r.instanceId, "bad_instance"),
             Triple("--request", r.requestId, "bad_request_id"),
-            Triple("--request-key", r.rPub, "bad_request_key"),
+            Triple("--request-key", r.requestKey, "bad_request_key"),
             Triple("--user", r.member.userId, "bad_user_id"),
             Triple("--copy", copy, "bad_copy"),
         )) {
@@ -60,12 +60,15 @@ class AssistArgumentsTest {
     @Test
     fun rotateFingerprintAndCanary_takeTheirKeysExactlyAsGiven() {
         val key = Bytes.toB64(r.request.publicKey)
+        // rotate's --to is a file of the two-key text, read as the file holds it.
+        val toText = r.sheet.publicText()
+        fun rotateWith(fileText: String) = RotateCommand.parse(listOf("--instance", r.instanceId, "--to", "to.txt")) { fileText.encodeToByteArray() }
         for (spaced in listOf(" $key", "$key ")) {
-            assertFailsWith<RecoverRefused> { RotateCommand.parse(listOf("--instance", r.instanceId, "--to", spaced)) }
+            assertFailsWith<RecoverRefused> { rotateWith(spaced.replace(key, toText)) }
             assertTrue(assertFailsWith<RecoverRefused> { keyArg(spaced, "the public key") }.message!!.startsWith("REFUSED (bad_key)"))
             assertTrue(assertFailsWith<RecoverRefused> { blobArg(spaced, "the sealed canary") }.message!!.startsWith("REFUSED (bad_copy)"))
         }
-        assertEquals(key, Bytes.toB64(RotateCommand.parse(listOf("--instance", r.instanceId, "--to", key)).toPub))
+        assertEquals(Bytes.toB64(r.sheet.box.publicKey), Bytes.toB64(rotateWith(toText).toPub))
         assertEquals(key, Bytes.toB64(keyArg(key, "the public key")))
         assertFailsWith<RecoverRefused> { keyArg("$key=", "the public key") }
     }

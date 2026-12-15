@@ -218,11 +218,11 @@ class OldSignInKeyBodiesRefusedTest {
         val c = client
         val op = Flow.finishSetup(c, s)
         val me = Me("me@example.com")
-        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, sha256Hex(recoveryKey)))
+        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, TestKit.recoveryFp(recoveryKey)))
         Flow.sink(s)
         // A request opened, verified, past its hold, and answered by the operator; the commit value is the answer's.
         val poll = TestKit.crypto.randomBytes(32)
-        val opened = """{"email":"${me.email}","rPub":"${b32()}","pollHash":"${sha256Hex(poll)}","platform":"android"}"""
+        val opened = """{"email":"${me.email}","rPub":"${b32()}","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(poll)}","platform":"android"}"""
         val reqId = WireJson.json.decodeFromString(RecoveryRequestCreated.serializer(), c.proved(HttpMethod.Post, "/api/v1/recovery/requests", opened).bodyAsText()).requestId
         val mailed = Flow.codeIn(Flow.sink(s).last { it.first == "recovery_request_code" }.third)
         assertEquals(200, c.call(HttpMethod.Post, "/api/v1/recovery/requests/$reqId/verify", """{"code":"$mailed"}""").status.value)

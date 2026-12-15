@@ -275,7 +275,8 @@ object ContentCopy {
             LockCutKind.FILE -> return fillNames(CopyKey.LOCK_CUT_FILE_AT_REST)
             LockCutKind.RESTORE -> return fillNames(CopyKey.LOCK_CUT_RESTORE_AT_REST)
             LockCutKind.VERSION -> return fillNames(CopyKey.LOCK_CUT_VERSION_AT_REST)
-            LockCutKind.CSV_IMPORT, LockCutKind.VAULT_COPY, LockCutKind.PERSONAL_COPY -> Unit
+            LockCutKind.EDIT -> return counted(maxOf(c.total, 1), CopyKey.LOCK_CUT_EDIT_AT_REST_ONE, CopyKey.LOCK_CUT_EDIT_AT_REST)
+            LockCutKind.CSV_IMPORT, LockCutKind.VAULT_COPY, LockCutKind.PERSONAL_COPY, LockCutKind.ADDING -> Unit
         }
         fun q(s: String) = if (s.isBlank()) Slot("an item with no name", named = false) else Slot(s, named = true)
         fun v(s: String) = if (s.isBlank()) Slot("a vault", named = false) else Slot(s, named = true)
@@ -295,6 +296,9 @@ object ContentCopy {
             LockCutKind.FILE -> fillNames(CopyKey.LOCK_CUT_FILE, f(c.name))
             LockCutKind.RESTORE -> fillNames(CopyKey.LOCK_CUT_RESTORE, q(c.name))
             LockCutKind.VERSION -> fillNames(CopyKey.LOCK_CUT_VERSION, q(c.name))
+            LockCutKind.EDIT -> fillNames(CopyKey.LOCK_CUT_EDIT, q(c.name))
+            // A new item has no name: one or many, named or told from the record at rest, it reads the same.
+            LockCutKind.ADDING -> counted(maxOf(c.total, 1), CopyKey.LOCK_CUT_NEW_ITEM, CopyKey.LOCK_CUT_NEW_ITEMS)
         }
     }
 

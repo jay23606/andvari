@@ -5,9 +5,8 @@ import { adVaultMeta } from "../crypto/ad";
 import { concat, toB64, utf8 } from "../crypto/bytes";
 import { seal } from "../crypto/envelope";
 import { Sealed } from "../crypto/sealed";
-import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
+import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { type BackupPayload, buildBackup, openBackup } from "../export/export";
 import { Account } from "./account";
@@ -15,7 +14,7 @@ import { type FakeRole, FakeSharedLogs, vaultMadeBy } from "./fakesharedlogs.tes
 import { type ItemWire, SyncIntegrityError, VaultStore, conflictCopyId } from "./store";
 import { fill, ITEM_BROUGHT_BACK } from "../ui/copy";
 import { noticeBody } from "../ui/Vault";
-import { signedEnroll } from "../testing/signedaccount.testkit";
+import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
  * Store-level unit tests for shared vaults against the REAL Account crypto and a fake ApiClient. A shared vault's key
@@ -90,7 +89,7 @@ class FakeApi {
 }
 
 async function enroll(email: string): Promise<Account> {
-  const recovery = boxKeypairFromSeed(randomBytes(32));
+  const recovery = await testOperatorKey();
   const { account } = await signedEnroll({
     inviteToken: "test-invite",
     email,
@@ -98,7 +97,7 @@ async function enroll(email: string): Promise<Account> {
     password: `pw ${email}`,
     kdfParams: KDF,
     recoveryPublicKey: recovery.publicKey,
-    recoveryFingerprint: await fingerprint(recovery.publicKey),
+    recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp,
   });
   return account;
 }

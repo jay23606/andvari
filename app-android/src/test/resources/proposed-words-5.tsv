@@ -6,4 +6,3 @@ FILL_CONFIRM_APP_CHANGED	That app changed while this was open. Nothing was fille
 FILL_CONFIRM_LOGIN_NOT_FILLED	andvari couldn't fill that login. Open andvari and try again.
 FILL_CONFIRM_CARD_NOT_FILLED	andvari couldn't fill that card. Open andvari and try again.
 DEVICE_LINK_APPROVE	The digits matched. Add {0} ({1}) to your account? Enter your master password and press Add this device, or press Cancel and it isn't added.
-DEVICE_LINK_APPROVE_OR_BIOMETRIC	The digits matched. Add {0} ({1}) to your account? Enter your master password and press Add this device, or press Approve with fingerprint or face. Press Cancel and it isn't added.

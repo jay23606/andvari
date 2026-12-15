@@ -263,14 +263,17 @@ fun Route.deviceRoutes(s: Services) {
     }
 
     /**
-     * `POST /device-links/{linkId}/approve` (spec 03 §16.6): E's approval; no session is created here. Only
-     * the device that created the link may approve: any other session, of this account or another, is
-     * `404 link_unknown`. The approving device is recorded (`approvedBy`), so revoking it cancels the link
-     * and the pickup re-checks it.
+     * `POST /device-links/{linkId}/approve` (spec 03 section 16.6), a session route that asks for the password again:
+     * E's approval; no session is created here.
+     * The password proof is checked first ([Req.proofBody]), before the link id, the body's shape and the link:
+     * a request with no proof or a wrong one gets the same answer whatever link it names. Only the device that
+     * created the link may approve: any other session, of this account or another, is `404 link_unknown`. The
+     * approving device is recorded (`approvedBy`), so revoking it cancels the link and the pickup re-checks it.
      */
     api(WireRoute.DEVICE_LINK_APPROVE, s) {
+        val proved = proofBody()
         val linkId = DeviceLinks.pathId(param("linkId"))
-        val req = body<DeviceLinkApproveRequest>()
+        val req = decodeOf<DeviceLinkApproveRequest>(proved.body)
         Grammar.requireB64(req.outer, "outer", DeviceLinks.OUTER_MAX)
         Grammar.requireB64(req.inner, "inner", DeviceLinks.INNER_MAX)
         Grammar.requireB64_32(req.approveMac, "approveMac")

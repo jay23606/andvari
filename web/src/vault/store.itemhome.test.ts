@@ -7,16 +7,15 @@ import type { AccountKeys, ItemDoc, Mutation, PushResponse, SyncResponse, WireGr
 import { adItem, adVaultMeta } from "../crypto/ad";
 import { fromB64, toB64 } from "../crypto/bytes";
 import { open, seal } from "../crypto/envelope";
-import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
+import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { Account, VaultKeyNotVerifiedError } from "./account";
 import { memoryClientState } from "./accountstatesync";
 import { type FakeRole, FakeSharedLogs } from "./fakesharedlogs.testkit";
 import { openVaultCache, type VaultCache } from "./idbcache";
 import { type ItemWire, ItemChangedVaultsError, VaultStore } from "./store";
-import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
+import { escrowOf, signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
  * Item home (security review 2026-10, root cause A §5; branch A1b) on the path a real client takes — web twin of core
@@ -47,9 +46,9 @@ interface Enrolled {
 
 async function enroll(tag: string): Promise<Enrolled> {
   const email = `${tag}-${Math.random().toString(16).slice(2)}@example.com`;
-  const recovery = boxKeypairFromSeed(randomBytes(32));
+  const recovery = await testOperatorKey();
   const password = `pw ${email}`;
-  const { request, account } = await signedEnroll({ inviteToken: "t", email, displayName: email, password, kdfParams: KDF, recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey) });
+  const { request, account } = await signedEnroll({ inviteToken: "t", email, displayName: email, password, kdfParams: KDF, recoveryPublicKey: recovery.publicKey, recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp });
   return {
     account,
     keys: {

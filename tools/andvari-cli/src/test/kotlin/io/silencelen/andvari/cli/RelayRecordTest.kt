@@ -28,7 +28,7 @@ class RelayRecordTest {
 
     @Test fun aFailedRunNamesEachPathItAskedForWithItsStatus() {
         val crypto = createCryptoProvider()
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(crypto.boxKeypairFromSeed(crypto.randomBytes(32)).publicKey))).use { s ->
+        TestServer(extraSetup = TestRecoveryKey.random(crypto).setup).use { s ->
             val w = CliWorld(s)
             val a = w.account("asked@example.org")
             // Without --i-understand the tool shows the offer and stops short of a choice: not a success.

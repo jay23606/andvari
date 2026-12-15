@@ -177,7 +177,7 @@ object AddressLockKit {
      * A device link created and approved by the device whose session is [eToken], claimed and revealed by a new device:
      * (linkId, the new device's link proof). The clock does not move.
      */
-    suspend fun approvedLink(c: HttpClient, clock: MutableClock, eToken: String): Pair<String, String> {
+    suspend fun approvedLink(c: HttpClient, clock: MutableClock, eToken: String, eAuthKey: String): Pair<String, String> {
         val post = HttpMethod.Post
         val linkId = newLinkId()
         val cr = c.call(post, "/api/v1/device-links", "{\"linkId\":\"$linkId\",\"expiresAt\":${clock.now() + 300_000}}", eToken)
@@ -187,7 +187,7 @@ object AddressLockKit {
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/claim", claim, ip = nextIp()).status.value, "link claim")
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/nonce", "{\"nonceE\":\"${b32()}\",\"proofHash\":\"${sha256Hex(proof)}\"}", eToken).status.value, "link nonce")
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/reveal", "{\"nonceN\":\"${b32()}\",\"proof\":\"$proof\"}", ip = nextIp()).status.value, "link reveal")
-        val ap = c.call(post, "/api/v1/device-links/$linkId/approve", "{\"outer\":\"QUFBQUFB\",\"inner\":\"SU5ORVJJ\",\"approveMac\":\"${b32()}\"}", eToken)
+        val ap = c.proved(post, "/api/v1/device-links/$linkId/approve", "{\"currentAuthKey\":\"$eAuthKey\",\"outer\":\"QUFBQUFB\",\"inner\":\"SU5ORVJJ\",\"approveMac\":\"${b32()}\"}", eToken)
         assertEquals(200, ap.status.value, "link approve: ${ap.bodyAsText()}")
         return linkId to proof
     }

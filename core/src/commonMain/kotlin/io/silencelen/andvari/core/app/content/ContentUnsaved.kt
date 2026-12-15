@@ -78,6 +78,19 @@ enum class LockCutKind {
      * ones already copied too, so its line never says that a second run makes no duplicates.
      */
     PERSONAL_COPY,
+
+    /**
+     * An editor of the existing item [LockCut.name] that held work not saved yet ([VaultContent.editorUnsaved]) when a
+     * lock closed it: the work was not kept. Told from the record at rest ([LockCut.named] false) it names no item and
+     * stands for [LockCut.total] such editors.
+     */
+    EDIT,
+
+    /**
+     * An editor of a new item, never saved, that held something ([VaultContent.editorUnsaved]) when a lock closed it: the
+     * item was not saved. It has no name; [LockCut.total] is how many such editors, named or told from the record at rest.
+     */
+    ADDING,
 }
 
 /**
@@ -90,7 +103,7 @@ class LockCut internal constructor(
     val name: String,
     /** The vault written into, for COPY, MOVE and COPY_ITEM; "" otherwise. */
     val target: String,
-    /** COPY and IMPORT: how many were done (at least), of [total]; 0 otherwise. */
+    /** COPY and IMPORT: how many were done (at least), of [total]; 0 otherwise. EDIT and ADDING: [total] editors. */
     val done: Int,
     val total: Int,
     /**
@@ -108,7 +121,7 @@ class LockCut internal constructor(
  * Changes the person made that a lock overtook before this device kept them
  * ([io.silencelen.andvari.core.client.items.LockedBeforeKept]): a plain save (no files) not yet sealed, and the batches
  * of an import a lock stopped; and work a lock cut short before it finished (a copy into a vault with its counts, a move,
- * a delete, a file being added, a restore). Keeping them would need a seal the lock has taken away, and the screen that
+ * a delete, a file being added, a restore, an editor's work not saved yet). Keeping them would need a seal the lock has taken away, and the screen that
  * would have been told has gone, so the next unlock's content says it instead ([ContentState.notice], of kind
  * [ContentNoticeKind.LOCK], each in [ContentState.lockCut]).
  *
@@ -181,13 +194,14 @@ class UnsavedAtLock internal constructor(
         names.values.forEach { all += LockCut(LockCutKind.SAVE, it, "", 0, 0) }
         if (restSaves > 0) all += LockCut(LockCutKind.SAVE, "", "", 0, restSaves, named = false)
         if (importLost > 0) all += LockCut(LockCutKind.CSV_IMPORT, "", "", importKept, importKept + importLost)
-        all += cuts
+        val told = counted(cuts)
+        all += told
         val saves = listOf(
             ContentCopy.unsavedAtLock(names.values.toList(), 0, 0),
             if (restSaves > 0) ContentCopy.unsavedAtRest(restSaves) else "",
             ContentCopy.unsavedAtLock(emptyList(), importKept, importLost),
         )
-        val said = saves.filter { it.isNotEmpty() } + cuts.map { it.line }
+        val said = saves.filter { it.isNotEmpty() } + told.map { it.line }
         val t = Taken(said.joinToString(" "), all, LinkedHashMap(names), importKept, importLost, cuts.toList(), restSaves)
         names.clear()
         importKept = 0
@@ -196,6 +210,47 @@ class UnsavedAtLock internal constructor(
         restSaves = 0
         out += t
         t
+    }
+
+    /**
+     * An editor a lock closed with work not saved yet ([LockCutKind.EDIT] of the item named [name], [LockCutKind.ADDING]
+     * with no name), noted as [cut] notes work: the entry itself, so that a Save pressed as the lock came can take it
+     * back ([forget]) and be told alone.
+     */
+    internal fun editor(kind: LockCutKind, name: String): LockCut = synchronized(lock) {
+        LockCut(kind, ItemText.label(name), "", 0, 1).also {
+            cuts += it
+            persist()
+        }
+    }
+
+    /** The entry [cut] ([editor]) goes, here and at rest, unless it was taken to be said already. */
+    internal fun forget(cut: LockCut) = synchronized(lock) {
+        if (cuts.removeAll { it === cut }) persist()
+    }
+
+    /**
+     * The account signed out: the editors a lock closed ([LockCutKind.EDIT], [LockCutKind.ADDING]) go, here and at
+     * rest, since the person ended that session themselves. Everything else this holder holds stays, as before. What a
+     * notice took and no report marked was given back by the vault's close before the sign-out, so it is among them.
+     */
+    internal fun dropEditors() = synchronized(lock) {
+        if (cuts.removeAll { it.kind == LockCutKind.EDIT || it.kind == LockCutKind.ADDING }) persist()
+    }
+
+    /**
+     * [cuts] as they are said: the editors of new items ([LockCutKind.ADDING]) are one entry with their count, and so
+     * are the editors told from the record at rest ([LockCutKind.EDIT], named false), each where its first stood. An edit
+     * with its item's name stays one entry of its own. What is kept and given back is [cuts] as noted.
+     */
+    private fun counted(cuts: List<LockCut>): List<LockCut> {
+        val out = ArrayList<LockCut>()
+        for (c in cuts) {
+            val together = c.kind == LockCutKind.ADDING || (c.kind == LockCutKind.EDIT && !c.named)
+            val i = if (together) out.indexOfFirst { it.kind == c.kind && (c.kind == LockCutKind.ADDING || it.named == c.named) } else -1
+            if (i < 0) out += c else out[i] = LockCut(c.kind, "", "", 0, out[i].total + c.total, out[i].named && c.named)
+        }
+        return out
     }
 
     /**

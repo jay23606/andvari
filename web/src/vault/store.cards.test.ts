@@ -18,14 +18,13 @@ import type {
 import { adItem, adVaultMeta } from "../crypto/ad";
 import { toB64, utf8 } from "../crypto/bytes";
 import { seal } from "../crypto/envelope";
-import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
+import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { Account, ITEM_FORMAT_VERSION, docFloor } from "./account";
 import { FakeSharedLogs } from "./fakesharedlogs.testkit";
 import { type ItemWire, VaultStore } from "./store";
-import { signedEnroll } from "../testing/signedaccount.testkit";
+import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
  * Cards / formatVersion 2 (design 2026-07-09, "the degradation gate") — the web twin of
@@ -91,7 +90,7 @@ class FakeApi {
 }
 
 async function enroll(email: string): Promise<Account> {
-  const recovery = boxKeypairFromSeed(randomBytes(32));
+  const recovery = await testOperatorKey();
   const { account } = await signedEnroll({
     inviteToken: "cards-test",
     email,
@@ -99,7 +98,7 @@ async function enroll(email: string): Promise<Account> {
     password: `pw ${email}`,
     kdfParams: KDF,
     recoveryPublicKey: recovery.publicKey,
-    recoveryFingerprint: await fingerprint(recovery.publicKey),
+    recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp,
   });
   return account;
 }

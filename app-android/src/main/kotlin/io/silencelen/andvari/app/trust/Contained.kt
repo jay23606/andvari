@@ -127,6 +127,7 @@ internal class GuardedContent(
     override fun dismissVaultNotice(id: String) = unit { inner.dismissVaultNotice(id) }
     override fun openAttachmentDraft(itemId: String?) = unit { inner.openAttachmentDraft(itemId) }
     override fun closeAttachmentDraft() = unit { inner.closeAttachmentDraft() }
+    override fun editorUnsaved(unsaved: Boolean) = unit { inner.editorUnsaved(unsaved) }
     override suspend fun addAttachment(name: String, bytes: ByteArray): ActionResult = act { inner.addAttachment(name, bytes) }
     override fun removeAttachment(attachmentId: String) = unit { inner.removeAttachment(attachmentId) }
     override suspend fun readAttachment(itemId: String, attachmentId: String): AttachmentContent = try {

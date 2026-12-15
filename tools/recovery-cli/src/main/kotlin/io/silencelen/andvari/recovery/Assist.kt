@@ -4,6 +4,7 @@ import io.silencelen.andvari.core.client.TerminalText
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.Escrow
+import io.silencelen.andvari.core.crypto.RecoveryKeys
 import io.silencelen.andvari.core.crypto.EscrowVerdict
 import io.silencelen.andvari.core.trust.AssistedRecovery
 import io.silencelen.andvari.core.trust.TrustGrammar
@@ -31,6 +32,8 @@ internal class AssistOptions(
     val recover: RecoverOptions,
     val requestId: String,
     val requestKey: ByteArray,
+    /** The request's ML-KEM-768 key (the half after the '.' of `--request-key`): the answer is sealed to both. */
+    val requestKem: ByteArray,
     val instanceId: String,
     val email: String,
     /**
@@ -56,7 +59,7 @@ internal class AssistAnswer(val sealed: ByteArray, val commitHash: String)
  * offline.
  *
  * ```
- * assist --instance <uuid> --request <requestId> --request-key <rPub> --request-code <typed> --email <address>
+ * assist --instance <uuid> --request <requestId> --request-key <rPub>.<rKem> --request-code <typed> --email <address>
  *        --user <uuid> --identity-file <escrow-download.json> (--identity-fp <32+ hex> | --no-identity-anchor)
  * ```
  *
@@ -74,7 +77,7 @@ internal class AssistAnswer(val sealed: ByteArray, val commitHash: String)
  */
 internal object AssistCommand {
     const val USAGE =
-        "usage: assist --instance <uuid> --request <requestId> --request-key <rPub> --request-code <code> --email <their address> " +
+        "usage: assist --instance <uuid> --request <requestId> --request-key <rPub>.<rKem> --request-code <code> --email <their address> " +
             "--user <uuid> (--identity-fp <32+ hex> | --no-identity-anchor) --identity-file <escrow-download.json> " +
             "[--instance-file <the server's GET /api/v1/instance answer> (--card0-hash <64 hex> | --instance-file-unchecked)]"
 
@@ -138,7 +141,17 @@ internal object AssistCommand {
         // spec 04 §7 step 3.1: assist's own three request arguments, in this order; then §4 step 0; then the code (3.2).
         if (instance == null || !UUID_RE.matches(instance)) throw RecoverRefused("REFUSED (bad_instance): --instance must be the instance's lowercase uuid\n$USAGE")
         if (request == null || b64Exact(request, 16) == null) throw RecoverRefused("REFUSED (bad_request_id): --request must be the request id (22 base64url characters)\n$USAGE")
-        val rPub = key?.let { b64Exact(it, 32) } ?: throw RecoverRefused("REFUSED (bad_request_key): --request-key must be the request's 32-byte key in base64url\n$USAGE")
+        // `<rPub>.<rKem>`: exactly one '.', the 32-byte X25519 key, then the 1,184-byte ML-KEM key, each base64url.
+        val keyParts = key?.split('.')?.takeIf { it.size == 2 }
+        val rPub = keyParts?.let { b64Exact(it[0], 32) }
+        val rKem = keyParts?.let { b64Exact(it[1], RecoveryKeys.EK_BYTES) }
+        // A request made before the two-part key carries the X25519 key alone: it can't be answered.
+        if (key != null && '.' !in key && b64Exact(key, 32) != null) {
+            throw RecoverRefused("REFUSED (bad_request_key): This request was made with an earlier version of andvari and can't be answered. Nothing was opened, and your recovery sheet wasn't asked for.")
+        }
+        if (rPub == null || rKem == null || !RecoveryKeys.ekPasses(rKem.copyOf())) {
+            throw RecoverRefused("REFUSED (bad_request_key): --request-key must be the request's two keys, <rPub>.<rKem>: the 32-byte key and the 1,184-byte ML-KEM key, each in base64url\n$USAGE")
+        }
         // A low-order point would make the seal's shared secret a constant anyone can compute: refuse it here,
         // before the seed is asked for and the escrow opened (seal refuses it too, but only after both).
         if (!AssistedRecovery.requestKeyUsable(rPub)) {
@@ -160,7 +173,7 @@ internal object AssistCommand {
         // A copy given on the command line in place of the download's: exactly as given, canonical base64url.
         recover.sealedB64?.let { if (Bytes.fromB64Canonical(it).let { b -> b == null || b.isEmpty() }) throw RecoverRefused("REFUSED (bad_copy): ${RecoverCommand.BAD_COPY_SENTENCE}") }
         // The check that stops a server which swapped rPub: the person read this code from their own app.
-        if (code == null || !AssistedRecovery.requestCodeMatches(crypto, code, rPub)) {
+        if (code == null || !AssistedRecovery.requestCodeMatches(crypto, code, rPub, rKem)) {
             throw RecoverRefused(
                 "REFUSED (request_code_mismatch): the request code does not match this request key. Do not continue: the key the server showed " +
                     "is not the one on the person's device.",
@@ -169,7 +182,7 @@ internal object AssistCommand {
         // spec 04 §5: the instance file is checked from the hash of the first card the operator holds, or it is unchecked by
         // the operator's explicit word; decided here, before any file is read or any seed asked for.
         val anchor = KeyHistory.anchorOptions(instanceFile, card0Hash, unchecked, USAGE)
-        return AssistOptions(recover, request, rPub, instance, emailNorm, instanceFile, anchor)
+        return AssistOptions(recover, request, rPub, rKem, instance, emailNorm, instanceFile, anchor)
     }
 
     /**
@@ -191,7 +204,7 @@ internal object AssistCommand {
                 val frame = AssistedRecovery.sign(crypto, signer, fields)
                 fields.wipe()
                 try {
-                    return AssistAnswer(AssistedRecovery.seal(crypto, opts.requestKey, frame), AssistedRecovery.commitHash(crypto, commit))
+                    return AssistAnswer(AssistedRecovery.seal(crypto, opts.requestKey, opts.requestKem, frame), AssistedRecovery.commitHash(crypto, commit))
                 } finally {
                     frame.fill(0)
                 }
@@ -210,18 +223,21 @@ internal object AssistCommand {
  * OUTGOING recovery key (the seed read from its sheet) to the new public key.
  *
  * ```
- * rotate --instance <uuid> --to <newPubB64>
+ * rotate --instance <uuid> --to <file with the new key's two-part text, as `pubkey --out` writes it>
  * ```
  *
  * The output is the frame the operator stores with `PUT /instance/rotation` before signing the card that
  * names the new `recoveryFp`.
  */
 internal object RotateCommand {
-    const val USAGE = "usage: rotate --instance <uuid> --to <new recovery public key, base64url>"
+    const val USAGE = "usage: rotate --instance <uuid> --to <file: the new recovery key's text <x25519>.<mlkem>, as recovery-cli pubkey --out writes it>"
 
-    class Options(val instanceId: String, val toPub: ByteArray)
+    class Options(val instanceId: String, val toPub: ByteArray, val toKem: ByteArray)
 
-    fun parse(args: List<String>): Options {
+    /** The cap on the `--to` file: the two-key text (43 + 1 + 1,579 characters) and a line ending. */
+    private const val TO_FILE_MAX = 4096
+
+    fun parse(args: List<String>, readFile: (String) -> ByteArray = { ToolInput.readFile(it, TO_FILE_MAX) }): Options {
         var instance: String? = null
         var to: String? = null
         var i = 0
@@ -239,17 +255,21 @@ internal object RotateCommand {
             i++
         }
         if (instance == null || !UUID_RE.matches(instance)) throw RecoverRefused("REFUSED (bad_instance): --instance must be the instance's lowercase uuid\n$USAGE")
-        val pub = to?.let { b64Exact(it, 32) }
-            ?: throw RecoverRefused("REFUSED (bad_key): --to must be the new recovery public key: 32 bytes in base64url, exactly as given\n$USAGE")
-        return Options(instance, pub)
+        val keys = to?.let { path -> try { readRecoveryKeyFile(readFile(path)) } catch (e: Exception) { null } }
+            ?: throw RecoverRefused("REFUSED (bad_key): --to must be a file holding the new recovery key's text <x25519>.<mlkem>, as recovery-cli pubkey --out writes it\n$USAGE")
+        return Options(instance, keys.first, keys.second)
     }
 
     /** The signed rotation and its fields. [outgoingSeed] is the outgoing sheet's seed; the caller wipes it. */
     fun statement(crypto: CryptoProvider, outgoingSeed: ByteArray, opts: Options, issuedAt: Long): Pair<ByteArray, RotationFields> {
-        val fromFp = Escrow.fingerprint(crypto, crypto.boxKeypairFromSeed(outgoingSeed).publicKey)
-        val toFp = Escrow.fingerprint(crypto, opts.toPub)
+        val outgoing = Sheet.of(crypto, outgoingSeed)
+        val fromFp = outgoing.fp
+        val fromKem = Bytes.toHexLower(crypto.sha256(outgoing.kem.publicKey))
+        outgoing.wipe()
+        val toFp = Escrow.recoveryFingerprintOrNull(crypto, opts.toPub, opts.toKem)
+            ?: throw RecoverRefused("REFUSED (bad_key): the new recovery key is not a usable two-part key. Nothing was produced.")
         if (fromFp == toFp) throw RecoverRefused("REFUSED (same_key): the new key is the outgoing key: nothing to rotate. Nothing was produced.")
-        val fields = RotationFields(opts.instanceId, fromFp, toFp, issuedAt)
+        val fields = RotationFields(opts.instanceId, fromFp, toFp, issuedAt, fromKem)
         val signer = crypto.signKeypairFromSeed(outgoingSeed)
         try {
             return RecoveryRotation.sign(crypto, signer, fields) to fields

@@ -2,6 +2,7 @@ package io.silencelen.andvari.cli.e2e
 
 import io.silencelen.andvari.cli.CardOps
 import io.silencelen.andvari.cli.CardWrite
+import io.silencelen.andvari.cli.TestRecoveryKey
 import io.silencelen.andvari.core.client.account.Fetched
 import io.silencelen.andvari.core.client.account.Reauthed
 import io.silencelen.andvari.core.client.onboard.RecoveryChoiceKind
@@ -36,8 +37,8 @@ class J7RotationDuringRequestTest {
     private val crypto = createCryptoProvider()
     private val outgoing = crypto.randomBytes(32)
     private val current = crypto.randomBytes(32)
-    private val outgoingPub = crypto.boxKeypairFromSeed(outgoing).publicKey
-    private val currentPub = crypto.boxKeypairFromSeed(current).publicKey
+    private val outgoingPub = TestRecoveryKey(crypto, outgoing)
+    private val currentPub = TestRecoveryKey(crypto, current)
 
     /** The offline tool in its own process, as the operator runs it: its exit status, standard output and standard error. */
     private class Ran(val status: Int, val out: String, val err: String)
@@ -52,7 +53,7 @@ class J7RotationDuringRequestTest {
     }
 
     @Test fun aRotationWhileARequestIsOpen_isAnsweredWithTwoSheets() {
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(outgoingPub))).use { it.journey { val s = this
+        TestServer(extraSetup = outgoingPub.setup).use { it.journey { val s = this
             val instanceId = s.setup["instanceId"]!!.toString().trim('"')
             val oh = s.device("operator")
             Steps.registerThrough(oh, s.origin, s.setupLink, "op@example.org")
@@ -68,13 +69,13 @@ class J7RotationDuringRequestTest {
             val waiting = assertIs<AssistedStep.Waiting>(d.assisted.verifyCode(requested, Steps.awaitCode(s, "alice@example.org", "recovery_request_code")))
 
             // Meanwhile the operator rotates the recovery key, honestly: the statement stored, then card 1 signed.
-            val rotateOut = runTool(listOf("rotate", "--instance", instanceId, "--to", Bytes.toB64(currentPub)), Bytes.toB64(outgoing) + "\n")
+            val rotateOut = runTool(listOf("rotate", "--instance", instanceId, "--to", File(s.dir, "new-key.txt").apply { writeText(currentPub.text + "\n") }.path), Bytes.toB64(outgoing) + "\n")
             assertEquals(0, rotateOut.status, rotateOut.err)
             val ops = CardOps(oh, oh.session(s.origin)!!)
             assertIs<CardWrite.Stored>(ops.storeRotation(rotateOut.out.trim().lines().last(), Steps.PASSWORD.toCharArray()))
-            val currentFp = Escrow.fingerprint(crypto, currentPub)
+            val currentFp = currentPub.fp
             assertIs<CardWrite.Stored>(ops.sign(Steps.PASSWORD.toCharArray(), recoveryFp = currentFp))
-            s.restart(mapOf("ANDVARI_RECOVERY_PUBKEY" to Bytes.toB64(currentPub), "ANDVARI_RECOVERY_FINGERPRINT" to currentFp))
+            s.restart(mapOf("ANDVARI_RECOVERY_PUBKEY" to currentPub.text, "ANDVARI_RECOVERY_FINGERPRINT" to currentFp))
             // Alice does not unlock anywhere: her copy stays sealed to the outgoing key.
 
             s.advance(7 * 86_400_000L + 60_000)
@@ -83,7 +84,7 @@ class J7RotationDuringRequestTest {
             val escrow = assertIs<Reauthed.Done<AdminEscrowResponse>>(op.escrow(req.userId, Steps.PASSWORD.toCharArray())).value
             val idFile = File(s.dir, "escrow.json").also { f -> f.writeText(WireJson.json.encodeToString(AdminEscrowResponse.serializer(), escrow)) }
             val assist = listOf(
-                "assist", "--instance", instanceId, "--request", req.requestId, "--request-key", req.rPub, "--request-code", requested.requestCode,
+                "assist", "--instance", instanceId, "--request", req.requestId, "--request-key", "${req.rPub}.${req.rKem}", "--request-code", requested.requestCode,
                 "--email", "alice@example.org", "--user", req.userId, "--identity-fp", reg.kit.accountId, "--identity-file", idFile.path,
             )
             val confirm = "RECOVER ${req.userId.take(8)}\n"
@@ -111,7 +112,7 @@ class J7RotationDuringRequestTest {
             val card0 = oh.trust.pinFor(s.origin)!!.card0Hash
             val two = runTool(assist + listOf("--instance-file", instanceFile.path, "--card0-hash", card0), Bytes.toB64(current) + "\n" + Bytes.toB64(outgoing) + "\n" + confirm)
             assertEquals(0, two.status, two.err)
-            assertTrue("OUTGOING sheet: ${Escrow.fingerprint(crypto, outgoingPub).take(4)}" in two.err, two.err)
+            assertTrue("OUTGOING sheet: ${outgoingPub.fp.take(4)}" in two.err, two.err)
             val answer = assertIs<AnswerRead.Ok>(AnswerToken.read(two.out, req.requestId, req.rPub, req.email))
             assertIs<Reauthed.Done<Unit>>(op.fulfil(req.requestId, answer, Steps.PASSWORD.toCharArray()), "the upload is repeated until the commit")
             val check = assertIs<AssistedStep.CheckAccount>(d.assisted.poll(waiting), "the device takes the answer the current key signed")

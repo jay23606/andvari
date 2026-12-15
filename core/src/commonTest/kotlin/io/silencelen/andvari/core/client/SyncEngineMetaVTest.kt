@@ -10,7 +10,6 @@ import io.ktor.http.headersOf
 import io.silencelen.andvari.core.crypto.Ad
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Envelope
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.SharedGrant
 import io.silencelen.andvari.core.crypto.createCryptoProvider
@@ -42,9 +41,7 @@ class SyncEngineMetaVTest {
     private val doc = ItemDoc(type = "login", name = "Shared login", login = LoginData(username = "fam", password = "hunter2"))
 
     private fun enroll(email: String): Account {
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val fp = Escrow.fingerprint(crypto, recovery.publicKey)
-        return Account.enroll("test-invite", email, email, "pw $email", kdf, recovery.publicKey, fp, "test-device", crypto).account
+        return Account.enroll("test-invite", email, email, "pw $email", kdf, null, null, "test-device", crypto).account
     }
 
     /** Fake server: sync queue + a one-shot 410 knob (cursor gone → the engine resyncs from 0). */

@@ -11,7 +11,6 @@ import io.silencelen.andvari.core.client.pin.GateEntry
 import io.silencelen.andvari.core.client.recovery.AssistedStep
 import io.silencelen.andvari.core.client.recovery.KitRecoveryStep
 import io.silencelen.andvari.core.client.state.RecoveryRecord
-import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.AdminEscrowResponse
 import io.silencelen.andvari.core.model.wire.WireRoute
@@ -41,10 +40,9 @@ import kotlin.test.assertTrue
 class RecoveryRouteLiesTest {
     private val crypto = createCryptoProvider()
     private val password get() = Steps.PASSWORD.toCharArray()
-    private val seed = crypto.randomBytes(32)
-    private val recoveryPub = crypto.boxKeypairFromSeed(seed).publicKey
+    private val recoveryKey = TestRecoveryKey.random(crypto)
 
-    private fun recoveryWorld(block: suspend World.() -> Unit) = world(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(recoveryPub)), block = block)
+    private fun recoveryWorld(block: suspend World.() -> Unit) = world(extraSetup = recoveryKey.setup, block = block)
 
     private fun json(vararg fields: Pair<String, Any>): JsonObject = buildJsonObject {
         for ((k, v) in fields) put(k, if (v is Number) JsonPrimitive(v) else JsonPrimitive(v.toString()))

@@ -67,7 +67,6 @@ import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoException
 import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.CryptoUnavailableException
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.MemberRecovery
 import io.silencelen.andvari.core.crypto.Hibp
@@ -89,11 +88,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 // P5 (design 2026-07-10): copy for the blocking 426 "Update required" screen. Android updates
-// come from the DEVSTORE (not /downloads, which is the desktop/web/extension channel), so the
-// wording differs from desktop's. Set into UiState.upgradeRequired from op() and backgroundSync()
+// can come from more than one place, so the line names none: it holds for each. Set into
+// UiState.upgradeRequired from op() and backgroundSync()
 // when the server pins minVersion above this build; kept here so both catch sites stay identical.
 private const val UPGRADE_REQUIRED_MSG =
-    "This andvari server needs a newer version of the app. Update from the devstore, then reopen andvari."
+    "This andvari server needs a newer version of the app. Update andvari, then open it again."
 
 // F26 (N2 design 2026-07-10 §6/B6): the pinned lock/session-end reason strings — web's exact
 // copy ("Locked after inactivity." is native-only). The "device revoked" string is unreachable
@@ -429,7 +428,7 @@ data class UiState(
     val copyOpVaultId: String? = null,
     /** F19 move/copy attachment re-encryption progress (Detail screen). */
     val moveProgress: Pair<Int, Int>? = null,
-    // F57: the account's escrow is sealed to a superseded org recovery key (re-ceremony) — the
+    // The account's escrow is sealed to a superseded org recovery key (re-ceremony) — the
     // vault screen offers a re-seal. escrowFingerprint is the CURRENT org fingerprint (the re-seal
     // target + the value the user verifies against the new printed sheet).
     val escrowStale: Boolean = false,
@@ -512,7 +511,7 @@ internal fun UiState.sessionCleared(reason: String?): UiState = copy(
     // Trash holds DECRYPTED tombstone docs (incl. passwords) + item versions; now that
     // checkIdleLock routinely locks from the Trash screen, they must not outlive the lock.
     deletedItems = null, itemVersions = null,
-    // P4: the ReSealCard lives in the GLOBAL AttentionArea (it renders on Unlock and Welcome
+    // The ReSealCard lives in the GLOBAL AttentionArea (it renders on Unlock and Welcome
     // too), so escrowStale MUST clear here — else a "Later"-deferred re-seal card shows on the
     // lock screen with a dead action (engine torn down). A fresh unlock re-reads it.
     escrowStale = false, escrowFingerprint = "", escrowNeedsV2 = false,
@@ -1254,26 +1253,9 @@ class AndvariViewModel(
 
     fun clearNotice() { _ui.value = _ui.value.copy(notice = null) }
 
-    /**
-     * F57: re-seal this account's UVK to the CURRENT org recovery key after a re-ceremony. The user
-     * must have TYPED the new recovery fingerprint's short form from their PRINTED sheet (spec 04
-     * §2(3)); we re-check that, then [Account.resealEscrowFor] binds the server-fetched recovery
-     * pubkey to that verified fingerprint (refusing on mismatch) so a hostile server can't redirect
-     * the escrow. Non-blocking: on success the banner clears; a failure surfaces as an error.
-     */
-    fun resealEscrow(shortFormEntry: String) = op {
-        val fp = _ui.value.escrowFingerprint
-        val a = api ?: throw IllegalStateException("not connected")
-        val acct = account ?: throw IllegalStateException("locked")
-        if (!Escrow.shortFormMatches(shortFormEntry, fp)) {
-            _ui.value = _ui.value.copy(busy = false, error = "That doesn't match this server's recovery key — check your printed recovery sheet.")
-            return@op
-        }
-        val pub = withContext(Dispatchers.Default) { a.recoveryPubkey() }
-        val upload = withContext(Dispatchers.Default) { acct.resealEscrowFor(pub, fp) }
-        a.escrowSelf(upload)
-        _ui.value = _ui.value.copy(busy = false, escrowStale = false, escrowNeedsV2 = false, notice = "Account re-protected — your recovery is up to date.")
-    }
+    // Spec 04 section 4: the old one-key re-seal (`resealEscrow`) is gone. A recovery copy is only ever the
+    // hybrid seal to both recovery keys, made where the account's recovery setting is kept; core's
+    // Account.resealEscrowFor only refuses now, so this screen model no longer offers it.
 
     /** Item history (feature): load + decrypt the currently-viewed item's archived versions. */
     fun loadItemVersions(itemId: String, vaultId: String) = op {

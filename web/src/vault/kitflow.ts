@@ -191,6 +191,17 @@ export interface KitVerified {
   readonly accountId: string;
 }
 
+/**
+ * The commit's refusal made here when the kit's ticket ended before the commit (a `401 invalid_ticket`, as the server
+ * would answer): nothing was sent. Told apart by its type from the server's own `invalid_ticket`, a plain ApiError.
+ */
+export class KitTicketEndedError extends ApiError {
+  constructor() {
+    super(401, "invalid_ticket", "the kit's ticket ended");
+    this.name = "KitTicketEndedError";
+  }
+}
+
 export function abandonKit(v: KitVerified): void {
   v.endTicket();
   v.kitSignSecret.fill(0);
@@ -340,7 +351,10 @@ export type KitCommitResult =
    * its secret only once the person has seen it. Never "nothing was changed".
    */
   | { readonly kind: "stored_unchecked"; readonly reason: string; readonly kit: FreshKit; readonly accountId: string }
-  /** The commit was refused by the server (a 4xx answer): nothing was stored, and the kit the person typed still works. */
+  /**
+   * The commit was refused by the server (a 4xx answer), or here as a {@link KitTicketEndedError} before anything was
+   * sent: nothing was stored, and the kit the person typed still works.
+   */
   | { readonly kind: "refused"; readonly error: ApiError }
   /**
    * This browser's traffic gate stopped the commit before it left the browser ([reason]: the server's record here was
@@ -395,7 +409,7 @@ async function commitOnce(params: Parameters<typeof commitKitRecovery>[0]): Prom
   if (allZero(v.kitSignSecret) || Date.now() >= v.ticketUntil) {
     v.kitSignSecret.fill(0);
     v.uvk.fill(0);
-    return { kind: "refused", error: new ApiError(401, "invalid_ticket", "the kit's ticket ended") };
+    return { kind: "refused", error: new KitTicketEndedError() };
   }
   assertServerKdfParams(params.kdfParams);
   const salt = randomBytes(16);

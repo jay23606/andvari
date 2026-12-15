@@ -64,7 +64,7 @@ class DeviceLinkPaceTest {
         val seen = ArrayList<Int>()
         val (linkId, proof) = showCode(c, clock, e, seen)
         wait(c, clock, e, linkId, proof, 3 * 60_000L, seen)
-        assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/approve", """{"outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", e.token).status.value)
+        assertEquals(200, c.proved(post, "/api/v1/device-links/$linkId/approve", """{"currentAuthKey":"${e.authKey}","outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", e.token).status.value)
         clock.advance(2_000)
         assertTrue(c.call(post, "/api/v1/device-links/$linkId/poll", """{"proof":"$proof"}""", ip = newDeviceIp).bodyAsText().contains("\"outer\""))
         val pk = c.pickUp(post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${e.authKey}","device":{"deviceSecret":"${b32()}"}}""", ip = newDeviceIp)
@@ -90,6 +90,6 @@ class DeviceLinkPaceTest {
         seen.clear()
         wait(c, clock, e, linkId, proof, 5 * 60_000L, seen)
         assertEquals(setOf(410), seen.toSet())
-        assertEquals("link_expired", c.call(post, "/api/v1/device-links/$linkId/approve", """{"outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", e.token).errorCode())
+        assertEquals("link_expired", c.proved(post, "/api/v1/device-links/$linkId/approve", """{"currentAuthKey":"${e.authKey}","outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", e.token).errorCode())
     }
 }

@@ -59,11 +59,11 @@ class RoutesLinksTest {
         if (upTo == "nonce") return linkId to proof
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/reveal", """{"nonceN":"${b32()}","proof":"$proof"}""").status.value)
         if (upTo == "revealed") return linkId to proof
-        assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/approve", """{"outer":"QUFB","inner":"QUFB","approveMac":"${b32()}"}""", e.token).status.value)
+        assertEquals(200, c.proved(post, "/api/v1/device-links/$linkId/approve", """{"currentAuthKey":"${e.authKey}","outer":"QUFB","inner":"QUFB","approveMac":"${b32()}"}""", e.token).status.value)
         return linkId to proof
     }
 
-    private fun approve() = """{"outer":"QUFB","inner":"QUFB","approveMac":"${b32()}"}"""
+    private fun approve(e: Me) = """{"currentAuthKey":"${e.authKey}","outer":"QUFB","inner":"QUFB","approveMac":"${b32()}"}"""
 
     @Test
     fun rows61to66_unknownIds_expiry_wrongProof_wrongState() = testApplication {
@@ -86,11 +86,11 @@ class RoutesLinksTest {
         val (l1, _) = drive(c, s, e, "nonce")
         assertEquals("bad_proof", c.call(post, "/api/v1/device-links/$l1/reveal", """{"nonceN":"${b32()}","proof":"${b32()}"}""").errorCode())
         // Approve before the reveal is link_state.
-        assertEquals("link_state", c.call(post, "/api/v1/device-links/$l1/approve", approve(), e.token).errorCode())
+        assertEquals("link_state", c.proved(post, "/api/v1/device-links/$l1/approve", approve(e), e.token).errorCode())
         val (l2, p2) = drive(c, s, e, "approved")
         assertEquals("bad_proof", c.pickUp(post, "/api/v1/device-links/$l2/pickup", """{"proof":"${b32()}","authKey":"${e.authKey}","device":{"deviceSecret":"${b32()}"}}""").errorCode())
         // A second approval is link_state.
-        assertEquals("link_state", c.call(post, "/api/v1/device-links/$l2/approve", approve(), e.token).errorCode())
+        assertEquals("link_state", c.proved(post, "/api/v1/device-links/$l2/approve", approve(e), e.token).errorCode())
         // Every later state expires five minutes after it was entered: approved here.
         clock.advance(DeviceLinks.STATE_TTL_MS)
         c.expectAll(listOf(
@@ -106,7 +106,7 @@ class RoutesLinksTest {
         clock.advance(DeviceLinks.STATE_TTL_MS - 1)
         assertEquals(200, c.call(HttpMethod.Get, "/api/v1/device-links/$l4", token = e.token).status.value, "one millisecond before the deadline")
         clock.advance(1)
-        val late = c.call(post, "/api/v1/device-links/$l4/approve", approve(), e.token)
+        val late = c.proved(post, "/api/v1/device-links/$l4/approve", approve(e), e.token)
         assertEquals(410, late.status.value, late.bodyAsText()); assertEquals("link_expired", late.errorCode())
     }
 

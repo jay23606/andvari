@@ -1,14 +1,16 @@
 // recovery.json: 0x08 rotations (alone, in chains, and against the card chain at first consent),
 // the 0x09 assisted-recovery payload, the 0x0A veto and the request code (design §4.5, §9.3, §2.4).
 
-import { b64u, mustUnb64u, utf8 } from '../bytes.mjs';
+import { b64u, mustUnb64u, utf8, hex } from '../bytes.mjs';
 import { boxSeal, envelopeSeal, x25519Base } from '../prims.mjs';
 import { verifyRotation, checkEscrowRotations, firstConsentWalk, requestCode, openAssistedRecovery, verifyVeto, identitySeedAd } from '../recovery.mjs';
 import { verifyCardChain } from '../card.mjs';
 import { assembleFrame, PURPOSE_CODES } from '../frame.mjs';
 import { ZERO_HASH } from '../vaultlog.mjs';
 import { signed, signedRaw, tokens, withToken, rawStatement, nameOf } from '../build.mjs';
-import { alice, bob, operator, recoveryA, recoveryB, recoveryC, ids, fixed, T0, HOUR, describe } from '../cast.mjs';
+import { signedV, tokensOfV } from '../versioned.mjs';
+import { sheetOf } from '../recoveryhybrid.mjs';
+import { alice, bob, operator, recoveryA as castA, recoveryB as castB, recoveryC as castC, ids, fixed, T0, HOUR, describe } from '../cast.mjs';
 
 export const file = 'recovery.json';
 
@@ -21,10 +23,26 @@ const flip = (frame) => {
   out[37 + 10] ^= 0x01;
   return out;
 };
-const keyOf = (k) => ({ seedB64: b64u(k.seed), publicKeyB64: b64u(k.publicKey), signPubB64: b64u(k.signPub), fingerprint: k.fp });
+// spec 04 section 1: each recovery key also has its ML-KEM-768 key, made from its own seed, and its fingerprint
+// covers both keys. oneKeyFp is the form before (SHA-256 of the X25519 key alone), kept for the refused rows.
+function twoKey(k) {
+  const sheet = sheetOf(k.name, k.seed);
+  if (b64u(sheet.publicKey) !== b64u(k.publicKey) || sheet.oldFp !== k.fp) throw new Error('recovery: the sheet of ' + k.name + ' is not its cast key');
+  return { ...k, fp: sheet.fp, oneKeyFp: k.fp, kemHex: hex(sheet.ekSha256) };
+}
+const recoveryA = twoKey(castA);
+const recoveryB = twoKey(castB);
+const recoveryC = twoKey(castC);
+const keyOf = (k) => ({ seedB64: b64u(k.seed), publicKeyB64: b64u(k.publicKey), kemSha256Hex: k.kemHex, signPubB64: b64u(k.signPub), fingerprint: k.fp });
 
+// spec 04 section 5: the version-3 rotation; fromKem is the OUTGOING key's ML-KEM hash, fromPqSig "none".
 function rotation(signer, from, to, overrides = {}) {
-  return signed('recovery-rotation', signer, { instanceId: ids.instance, fromFp: from.fp, toFp: to.fp, issuedAt: at(10), ...overrides });
+  const values = { instanceId: ids.instance, fromFp: from.fp, fromKem: from.kemHex, fromPqSig: 'none', toFp: to.fp, issuedAt: at(10), ...overrides };
+  return { ...signedV('recovery-rotation', 3, signer, values), purposeCode: ROT };
+}
+// The version-2 rotation of before (no fromKem, no fromPqSig): only for the refused rows.
+function rotationV2(signer, fromFp, toFp) {
+  return signed('recovery-rotation', signer, { instanceId: ids.instance, fromFp, toFp, issuedAt: at(10) });
 }
 
 function cardChain(steps) {
@@ -77,9 +95,17 @@ export function build() {
   rot('assisted-recovery-frame', 'bad_frame', 'A 0x09 frame where a rotation is expected.',
     signed('assisted-recovery', recoveryA, { instanceId: ids.instance, userId: alice.userId, requestId: b64u(fixed('recovery/request-id', 16)), requestKey: alice.key, uvk: b64u(fixed('recovery/uvk')), issuedAt: at(30) }));
   rot('not-canonical', 'non_canonical', 'A signed rotation with a space after a colon.', signedRaw(ROT, recoveryA, rotAB.statement.replace('"fromFp":', '"fromFp": ')));
-  rot('to-fp-none', 'non_canonical', 'toFp "none": both fingerprints are hex64, so no rotation statement can turn operator recovery off or on.', signedRaw(ROT, recoveryA, rawStatement(withToken(tokens('recovery-rotation', rotAB.values), 'toFp', '"none"'))));
-  rot('version-3', 'bad_statement', 'A signed, canonical rotation with "v":3.', signedRaw(ROT, recoveryA, rawStatement(withToken(tokens('recovery-rotation', rotAB.values), 'v', '3'))));
+  rot('to-fp-none', 'non_canonical', 'toFp "none": both fingerprints are hex64, so no rotation statement can turn operator recovery off or on.', signedRaw(ROT, recoveryA, rawStatement(withToken(tokensOfV('recovery-rotation', 3, rotAB.values), 'toFp', '"none"'))));
+  rot('version-4', 'bad_statement', 'A signed rotation, canonical under the version-3 template, with "v":4.', signedRaw(ROT, recoveryA, rawStatement(withToken(tokensOfV('recovery-rotation', 3, rotAB.values), 'v', '4'))));
+  rot('version-2-rotation', 'bad_statement', 'A version-2 rotation (no fromKem, no fromPqSig) from A to B over the two-key fingerprints, signed by the outgoing seed A: a client reads only the version-3 rotation (spec 04 section 5), so a version-2 one is bad_statement.', rotationV2(recoveryA, recoveryA.fp, recoveryB.fp));
+  rot('version-2-rotation-over-one-key-fingerprints', 'bad_statement', 'The version-2 rotation as it was made before, over the one-key fingerprints (SHA-256 of the X25519 key alone), for a verifier whose fingerprint is still the one-key fingerprint of A: bad_statement, so no rotation leads from a one-key fingerprint (spec 04 section 1).',
+    rotationV2(recoveryA, recoveryA.oneKeyFp, recoveryB.oneKeyFp), { consented: { fp: recoveryA.oneKeyFp, publicKey: recoveryA.publicKey } });
+  rot('from-pq-sig-filled', 'needs_newer_andvari', 'A version-3 rotation from A to B, signed by A, with fromPqSig filled ("mldsa:x" in place of "none"): a post-quantum signature this version cannot check.', rotation(recoveryA, recoveryA, recoveryB, { fromPqSig: 'mldsa:x' }));
+  rot('from-kem-is-not-the-outgoing-key', 'signer_not_pinned_key', 'A rotation from A to B, signed by A, whose fromKem is the hash of the incoming key B\'s ML-KEM key, not of the outgoing key A\'s: the recovery fingerprint of the signer\'s X25519 image with that fromKem is not fromFp.', rotation(recoveryA, recoveryA, recoveryB, { fromKem: recoveryB.kemHex }));
   rot('order-parse-before-fp', 'non_canonical', 'Not canonical, and from another fingerprint.', signedRaw(ROT, recoveryB, rotBC.statement.replace('"fromFp":', '"fromFp": ')));
+  rot('order-version-before-fp', 'bad_statement', 'A version-2 rotation from B to C, signed by B, for a verifier at A: the version is refused with the parse, before the fingerprint.', rotationV2(recoveryB, recoveryB.fp, recoveryC.fp));
+  rot('order-fp-before-pq-sig', 'fp_mismatch', 'From another fingerprint (B), with fromPqSig filled as well.', rotation(recoveryB, recoveryB, recoveryC, { fromPqSig: 'mldsa:x' }));
+  rot('order-pq-sig-before-signer', 'needs_newer_andvari', 'fromPqSig filled, and signed by the incoming seed B: the filled place is decided before the signer.', rotation(recoveryB, recoveryA, recoveryB, { fromPqSig: 'mldsa:x' }));
   rot('order-fp-before-signer', 'fp_mismatch', 'From another fingerprint (B), and signed by a seed that is not B either.', rotation(recoveryC, recoveryB, recoveryC));
   rot('order-signer-before-signature', 'signer_not_pinned_key', 'Signed by the incoming seed, with the signature broken as well.', { frame: flip(rotation(recoveryB, recoveryA, recoveryB).frame), signerNote: 'recoveryB, then one signature bit flipped' });
   rot('order-signature-before-instance', 'bad_signature', 'For another instance, with a broken signature.', { frame: flip(rotation(recoveryA, recoveryA, recoveryB, { instanceId: ids.otherInstance }).frame), signerNote: 'recoveryA, then one signature bit flipped' });
@@ -250,8 +276,8 @@ export function build() {
     _about: [
       'Operator recovery of design 2026-11-15-onboarding-trust §4.5 and §9.3, with the verdict strings and order of §2.4. It applies to private instances; under variant R the public instance has none of it.',
       'Hand-authored from the independent oracle in tools/vector-gen/oracle (Node WebCrypto and @noble; no andvari code). Regenerate with `npm run generate` there; `npm run check` fails on any difference. Seals use fixed ephemeral keys.',
-      'keys: three instance recovery keys. One seed gives the X25519 recovery key (crypto_box_seed_keypair) and the Ed25519 recovery-key signing key (crypto_sign_seed_keypair); fingerprint = hexLower(SHA-256(the X25519 public key)), the value a card carries as recoveryFp.',
-      'rotation: a 0x08 statement checked by a verifier whose current fingerprint is `currentFp` (its consent, the card\'s, or the fingerprint of the account\'s current escrow), on instance `instanceId`. Order: the parse verdicts; fp_mismatch (fromFp is not currentFp); signer_not_pinned_key (the signer does not map to the recovery key currentFp names, given as recoveryPubB64; equivalently SHA-256 of the signer\'s X25519 image is not currentFp); bad_signature; instance_mismatch. On ok the verifier\'s fingerprint becomes expect.toFp.',
+      'keys: three instance recovery keys. One seed gives the X25519 recovery key (crypto_box_seed_keypair), the Ed25519 recovery-key signing key (crypto_sign_seed_keypair) and the ML-KEM-768 recovery key (HKDF-SHA-256(seed, empty salt, "andvari/v2|recovery-mlkem768", 64) as the d || z of FIPS 203 KeyGen_internal; kemSha256Hex = hexLower(SHA-256(its ek))). fingerprint = the recovery fingerprint over both keys (spec 04 section 1), the value a card carries as recoveryFp and a rotation as fromFp and toFp.',
+      'rotation: a 0x08 statement, version 3 (spec 04 section 5: instanceId, fromFp, fromKem, fromPqSig, toFp, issuedAt; fromKem = hexLower(SHA-256) of the OUTGOING key\'s ML-KEM key, fromPqSig "none"), checked by a verifier whose current fingerprint is `currentFp` (its consent, the card\'s, or the fingerprint of the account\'s current escrow), on instance `instanceId`. Order: the parse verdicts (only the version-3 template is read; a version-2 rotation, canonical under its old template, is bad_statement); fp_mismatch (fromFp is not currentFp); needs_newer_andvari (a filled fromPqSig); signer_not_pinned_key (the recovery fingerprint of the signer\'s X25519 image with the statement\'s fromKem is not currentFp; recoveryPubB64 is the X25519 key currentFp names); bad_signature; instance_mismatch. On ok the verifier\'s fingerprint becomes expect.toFp.',
       'escrowRotations: the `rotations` array of PUT /escrow/self (FI-R1), by the names in `rotationFrames`: the chain from the fingerprint of the account\'s current escrow to `fingerprint`, oldest first. The server stores the new escrow only when every link verifies in order (each against the fingerprint the chain has reached) and the last toFp equals `fingerprint`; otherwise 409 escrow_not_due. expect.failedAt and expect.linkVerdict name the link that fails, where one does.',
       'firstConsent (FS-R2, FC-2): when a person turns operator recovery on, the client walks the served card chain (`cardChains[cards]`) FROM CARD 0, whatever its pin root, with the served rotations. Every change of recoveryFp between two cards must be matched by a valid rotation from the old value to the new one, or by a chain of valid rotations that leads from the old value to the new one, whatever order they are served in (a card may jump from A to C while the rotations go A to B and B to C). expect.uncovered lists the changes that are not; expect.warning says whether the unsigned-change warning shows (with "Only me" preselected). `pin` is this device\'s pin and is there to show that it does not matter. A change to or from none can have no rotation.',
       'requestCode: hexLower(SHA-256("andvari/v2|recovery-request|code|" + b64url(rPub)))[0..24], shown as six groups of four.',
@@ -259,6 +285,7 @@ export function build() {
       'veto: the 0x0A statement as the server verifies it, against the account\'s stored identity key, the session\'s userId and the request id of the path. Order: the parse verdicts; signer_not_pinned_key; bad_signature; user_mismatch; request_mismatch. On the wire (spec 03 §18.3) signer_not_pinned_key, user_mismatch and request_mismatch all answer 400 bad_signer, and bad_signature is its own 400 bad_signature; the parse answers 400 bad_frame, 400 non_canonical or 400 bad_statement.',
       'Not graded: PUT /escrow/self with an empty rotations array.',
       'The extension handles none of this: it never seals an escrow and cannot verify a 0x08 statement (§12.2).',
+      'Changed on 2026-12-13, with the version-3 rotation (spec 04 sections 1 and 5): every rotation is version 3 and every fingerprint is the two-key recovery fingerprint, so `keys` (fingerprint, and the new kemSha256Hex), the rotation frames, the card chains\' frames and recoveryFps and the fingerprints in every row are new bytes. No row of escrowRotations or firstConsent changed its verdict, and no assisted row did (cardRecoveryFp is the two-key fingerprint). rotation: the row version-3 ("v":3 is the template now) is version-4 ("v":4), still bad_statement; new rows: version-2-rotation, version-2-rotation-over-one-key-fingerprints and order-version-before-fp (bad_statement), from-pq-sig-filled and order-pq-sig-before-signer (needs_newer_andvari), order-fp-before-pq-sig (fp_mismatch), from-kem-is-not-the-outgoing-key (signer_not_pinned_key). No other verdict changed.',
     ],
     instanceId: ids.instance,
     keys: { recoveryA: keyOf(recoveryA), recoveryB: keyOf(recoveryB), recoveryC: keyOf(recoveryC), operator: describe(operator), alice: describe(alice), bob: describe(bob) },

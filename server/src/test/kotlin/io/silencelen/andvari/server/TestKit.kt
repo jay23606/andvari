@@ -31,6 +31,9 @@ import java.nio.file.Files
 object TestKit {
     val crypto = createCryptoProvider()
 
+    /** A fresh recovery request's `rKem` (spec 03 section 18.1): a real ML-KEM-768 encapsulation key, unpadded base64url. */
+    fun rKem(): String = Bytes.toB64(io.silencelen.andvari.core.crypto.MlKem768.keypairFromSeed(crypto, crypto.randomBytes(64)).publicKey)
+
     /** Fast Argon2 parameters for test accounts (the floor is off in [config]). */
     val FAST_KDF = KdfParams(ops = 1, memBytes = 8 * 1024 * 1024)
 
@@ -39,11 +42,35 @@ object TestKit {
 
     fun tempDir(prefix: String = "andvari-l3"): File = Files.createTempDirectory(prefix).toFile().also { it.deleteOnExit() }
 
+    /**
+     * The ML-KEM-768 half of a test server's recovery key when a test names only the X25519 half ([config]'s
+     * `recoveryKey`): one fixed key, so such a server is configured as the two-part key requires (spec 04 §1).
+     */
+    val DEFAULT_RECOVERY_KEM: ByteArray by lazy {
+        io.silencelen.andvari.core.crypto.MlKem768.keypairFromSeed(crypto, ByteArray(64) { 5 }).publicKey
+    }
+
+    /** The recovery fingerprint over both keys (core's, spec 04 §1) of [pub] and [kem]: what `andvari setup` writes. */
+    fun recoveryFp(pub: ByteArray, kem: ByteArray = DEFAULT_RECOVERY_KEM): String =
+        io.silencelen.andvari.core.crypto.Escrow.recoveryFingerprint(crypto, pub, kem)
+
+    /** The hex SHA-256 of [DEFAULT_RECOVERY_KEM]: a rotation's `fromKem` when the outgoing key is a test server's. */
+    val DEFAULT_RECOVERY_KEM_HASH: String by lazy { sha256Hex(DEFAULT_RECOVERY_KEM) }
+
+    /**
+     * A canonical v3 recovery-rotation statement (spec 04 §5), the only form a rotation is signed in:
+     * [fromKem] is the hex SHA-256 of the OUTGOING key's ML-KEM half, `fromPqSig` is `none`.
+     */
+    fun rotationStatement(instanceId: String, fromFp: String, toFp: String, fromKem: String = DEFAULT_RECOVERY_KEM_HASH, issuedAt: Long = 1_800_000_000_000): String =
+        "{\"v\":3,\"purpose\":\"recovery-rotation\",\"instanceId\":\"$instanceId\",\"fromFp\":\"$fromFp\",\"fromKem\":\"$fromKem\"," +
+            "\"fromPqSig\":\"none\",\"toFp\":\"$toFp\",\"issuedAt\":$issuedAt}"
+
     fun config(
         dir: File = tempDir(),
         kind: String = "private",
         mode: String = "links",
         recoveryKey: ByteArray? = null,
+        recoveryKem: ByteArray? = null,
         totpRequired: Boolean = false,
         requireAgeConfirm: Boolean = false,
         signupCap: Long = 200,
@@ -69,7 +96,8 @@ object TestKit {
         canonicalOrigin = ORIGIN,
         instanceKind = kind,
         recoveryPublicKey = recoveryKey ?: ByteArray(0),
-        recoveryFingerprint = recoveryKey?.let { sha256Hex(it) } ?: "",
+        recoveryFingerprint = recoveryKey?.let { io.silencelen.andvari.core.crypto.Escrow.recoveryFingerprintOrNull(crypto, it, recoveryKem ?: DEFAULT_RECOVERY_KEM) ?: sha256Hex(it) } ?: "",
+        recoveryKem = recoveryKey?.let { recoveryKem ?: DEFAULT_RECOVERY_KEM } ?: ByteArray(0),
         enumSecret = ByteArray(32) { 7 },
         signupSecret = ByteArray(32) { 9 },
         signupMode = mode,

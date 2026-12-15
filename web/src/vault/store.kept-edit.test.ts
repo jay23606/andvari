@@ -1,13 +1,11 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { ApiClient } from "../api/client";
 import type { ItemDoc, Mutation, PushResponse, SyncResponse, WireItem } from "../api/types";
-import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { KEPT_MARK, cardLastFour, keptFields } from "./itemclosed";
 import { type ItemWire, VaultStore } from "./store";
-import { signedEnroll } from "../testing/signedaccount.testkit";
+import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
  * The editor of an item opens with its hidden fields closed: the store hands it the item without the values of its
@@ -40,7 +38,7 @@ class FakeApi {
 }
 
 async function storeWith(docs: Record<string, ItemDoc>): Promise<{ store: VaultStore; ids: Record<string, string>; vaultId: string }> {
-  const recovery = boxKeypairFromSeed(randomBytes(32));
+  const recovery = await testOperatorKey();
   const { account } = await signedEnroll({
     inviteToken: "kpt-t1",
     email: "kept@example.com",
@@ -48,7 +46,7 @@ async function storeWith(docs: Record<string, ItemDoc>): Promise<{ store: VaultS
     password: "pw-enrl",
     kdfParams: KDF,
     recoveryPublicKey: recovery.publicKey,
-    recoveryFingerprint: await fingerprint(recovery.publicKey),
+    recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp,
   });
   const vaultId = account.personalVaultId;
   const ids: Record<string, string> = {};

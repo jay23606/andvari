@@ -3,14 +3,13 @@ import type { ApiClient } from "../api/client";
 import type { AttachmentRef, ItemDoc } from "../api/types";
 import { encryptAttachment, fileKeyOf } from "../crypto/attachments";
 import { concat, toB64 } from "../crypto/bytes";
-import { fingerprint } from "../crypto/escrow";
 import { KeysGoneError } from "../crypto/keyfloor";
 import type { KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
+import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { SessionClosedError } from "./sessionfence";
 import { DamagedAttachmentError, type ItemWire, VaultStore, type VaultItem } from "./store";
-import { signedEnroll } from "../testing/signedaccount.testkit";
+import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
  * The shared code's rule (core AttachmentFileKeyTest, ItemCodec.fileKeyOf): an attachment's file key, as
@@ -24,7 +23,7 @@ const ATT = "0f8e2c1a-3b4d-4e5f-8a9b-0c1d2e3f4a5b";
 const zeroFileKey = (): string => toB64(new Uint8Array(32));
 
 async function rig() {
-  const recovery = boxKeypairFromSeed(randomBytes(32));
+  const recovery = await testOperatorKey();
   const { account } = await signedEnroll({
     inviteToken: "filekey-test",
     email: "filekey@example.com",
@@ -32,7 +31,7 @@ async function rig() {
     password: "pw filekey",
     kdfParams: KDF,
     recoveryPublicKey: recovery.publicKey,
-    recoveryFingerprint: await fingerprint(recovery.publicKey),
+    recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp,
   });
   const key = randomBytes(32);
   const data = randomBytes(1000);

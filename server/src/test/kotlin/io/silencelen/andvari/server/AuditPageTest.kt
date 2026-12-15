@@ -51,7 +51,7 @@ class AuditPageTest {
         val c = client
         val op = Flow.finishSetup(c, s)
         val me = Me("me@example.com")
-        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, sha256Hex(key)))
+        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, TestKit.recoveryFp(key)))
         // A real read of the copy writes its row.
         val read = c.proved(post, "/api/v1/admin/accounts/${me.userId}/escrow", """{"currentAuthKey":"${op.authKey}"}""", op.token)
         assertEquals(200, read.status.value, read.bodyAsText())

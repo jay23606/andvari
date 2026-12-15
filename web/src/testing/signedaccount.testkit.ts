@@ -8,6 +8,7 @@ import { sealUvkV3 } from "../crypto/escrow";
 import { authSignKeypair, type KdfParams, masterKey, wrapKey as deriveWrapKey } from "../crypto/keys";
 import { checkedSignPubB64, generate as generateMemberRecovery } from "../crypto/member-recovery";
 import { boxKeypairFromSeed, randomBytes, signKeypairFromSeed } from "../crypto/provider";
+import { RecoveryKeys, recoveryFingerprint } from "../crypto/recoverykeys";
 import { initSodium } from "../crypto/sodium";
 import { AccountKem } from "../crypto/identityf3";
 import { kemKeyOf, signGenesis } from "../crypto/trust/genesis";
@@ -77,6 +78,17 @@ export function escrowOf(request: RegisterRequestV2): EscrowUpload {
 }
 
 /**
+ * A test org recovery key: the X25519 key and the ML-KEM-768 key from one random seed, and the fingerprint over both
+ * (spec 04 section 3), the three things {@link signedEnroll} needs for an operator copy. Test-only.
+ */
+export async function testOperatorKey(): Promise<{ readonly publicKey: Uint8Array; readonly ek: Uint8Array; readonly fp: string }> {
+  const seed = randomBytes(32);
+  const publicKey = boxKeypairFromSeed(seed).publicKey;
+  const ek = (await RecoveryKeys.kemFromSeed(seed)).publicKey;
+  return { publicKey, ek, fp: recoveryFingerprint(publicKey, ek) };
+}
+
+/**
  * Register a test account on the live road and open its session. [inviteToken] travels as the sign-up ticket; an org
  * recovery key with its fingerprint makes an operator copy, as the old enrolment sealed an escrow.
  */
@@ -88,12 +100,14 @@ export async function signedEnroll(params: {
   kdfParams: KdfParams;
   recoveryPublicKey?: Uint8Array | null;
   recoveryFingerprint?: string | null;
+  /** The org recovery ML-KEM key (1,184 bytes): an operator copy needs it with [recoveryPublicKey]; the fingerprint covers both. */
+  recoveryEk?: Uint8Array | null;
   installId?: string;
   instanceId?: string;
 }): Promise<SignedEnrolled> {
   const instanceId = params.instanceId ?? TEST_INSTANCE_ID;
   const pub = params.recoveryPublicKey ?? null;
-  if (pub !== null && params.recoveryFingerprint == null) throw new Error("an operator copy needs its fingerprint");
+  if (pub !== null && (params.recoveryFingerprint == null || params.recoveryEk == null)) throw new Error("an operator copy needs its fingerprint and its ML-KEM key");
   const reg = await testRegistration({
     email: params.email,
     displayName: params.displayName,
@@ -103,7 +117,7 @@ export async function signedEnroll(params: {
     instanceId,
     deviceSecret: toB64(randomBytes(32)),
     nowMs: Date.now(),
-    operatorEscrow: pub !== null ? { recoveryPub: pub, fp: params.recoveryFingerprint! } : null,
+    operatorEscrow: pub !== null ? { recoveryPub: pub, recoveryEk: params.recoveryEk!, fp: params.recoveryFingerprint! } : null,
   });
   const keys = keysOf(reg.request);
   const opened = await openAccount(reg.userId, reg.uvk, keys, instanceId, fromB64(reg.request.identityPub));
@@ -128,7 +142,7 @@ export async function testRegistration(params: {
   instanceId: string;
   deviceSecret: string;
   nowMs: number;
-  operatorEscrow: { readonly recoveryPub: Uint8Array; readonly fp: string } | null;
+  operatorEscrow: { readonly recoveryPub: Uint8Array; readonly recoveryEk: Uint8Array; readonly fp: string } | null;
 }): Promise<{ request: RegisterRequestV2; userId: string; uvk: Uint8Array; recoverySecret: Uint8Array }> {
   const norm = emailNorm(params.email);
   if (norm === null) throw new Error("invalid_email");
@@ -177,6 +191,7 @@ export async function testRegistration(params: {
     if (params.operatorEscrow !== null) {
       const sealed = await sealUvkV3({
         recoveryPub: params.operatorEscrow.recoveryPub,
+        recoveryEk: params.operatorEscrow.recoveryEk,
         verifiedRecoveryFp: params.operatorEscrow.fp,
         userId,
         emailNorm: norm,

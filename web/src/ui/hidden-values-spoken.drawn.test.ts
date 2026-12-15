@@ -7,11 +7,9 @@ import { createElement } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ApiClient } from "../api/client";
 import type { ItemDoc, Mutation, PushResponse, SyncResponse, WireItem } from "../api/types";
-import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
-import { signedEnroll } from "../testing/signedaccount.testkit";
+import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 import { type ItemWire, VaultStore } from "../vault/store";
 import { CARD_NUMBER_HIDDEN_SPOKEN, HIDDEN_SPOKEN, HIDE_FIELD_NAMED, SHOW_FIELD_NAMED } from "./copy";
 import { buttonsNamed, click, closePage, draw, type Drawn, openPage, settle, type } from "./dom.testkit";
@@ -34,7 +32,7 @@ class FakeApi {
 }
 
 async function storeWith(docs: Record<string, ItemDoc>): Promise<{ store: VaultStore; ids: Record<string, string> }> {
-  const recovery = boxKeypairFromSeed(randomBytes(32));
+  const recovery = await testOperatorKey();
   const { account } = await signedEnroll({
     inviteToken: "hvs-t1",
     email: "spoken@example.com",
@@ -42,7 +40,7 @@ async function storeWith(docs: Record<string, ItemDoc>): Promise<{ store: VaultS
     password: "pw-enrl",
     kdfParams: KDF,
     recoveryPublicKey: recovery.publicKey,
-    recoveryFingerprint: await fingerprint(recovery.publicKey),
+    recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp,
   });
   const vaultId = account.personalVaultId;
   const ids: Record<string, string> = {};

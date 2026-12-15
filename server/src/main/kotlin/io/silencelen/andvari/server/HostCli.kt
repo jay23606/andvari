@@ -4,6 +4,7 @@ import io.ktor.server.engine.connector
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
 import io.silencelen.andvari.core.crypto.Bytes
+import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.InstanceKind
 import io.silencelen.andvari.core.model.wire.SignupMode
@@ -98,7 +99,7 @@ object HostCli {
 
     /** The option names this command reads, as `--<name>` or `--<name>=<value>`. */
     private val OPTION_NAMES: Set<String> by lazy {
-        SWITCHES + WRITTEN_FLAGS + setOf("cli", "enrol", "env-file", "help") + MAIL_SECRETS.map { "$it-file" }
+        SWITCHES + WRITTEN_FLAGS + setOf("cli", "enrol", "env-file", "help", "recovery-pubkey-file") + MAIL_SECRETS.map { "$it-file" }
     }
 
     private fun isOwnOption(arg: String): Boolean =
@@ -150,7 +151,8 @@ object HostCli {
         |  --name TEXT             the instance's name (default andvari)
         |  --cap N                 the sign-up cap; --age-confirm to require the age confirmation
         |  --register-links ...    see the self-hosting guide
-        |  --recovery-pubkey KEY   operator recovery (private instances with mail only)
+        |  --recovery-pubkey KEY   operator recovery (private instances with mail only): the recovery key's text, <x25519>.<mlkem>
+        |  --recovery-pubkey-file PATH  the same, read from the file recovery-cli wrote (recovery-key.txt)
         |  --env-file PATH         where to write andvari.env (default ./andvari.env, created mode 0600)
         |  --data-dir DIR, --db PATH
         |  --test [--port N]       a loopback test instance (test mode, mail sink, test clock); it enrols a test
@@ -266,12 +268,22 @@ object HostCli {
         if (!test) lines["ANDVARI_STRICT_ENV"] = "1"
         // Step 4 (design §9.5): operator recovery only on a private instance with mail; under variant R
         // never with --kind public. The key itself comes from `recovery-cli keygen` run offline.
-        if ("recovery-pubkey" in a.switches) throw Refused("--recovery-pubkey must be a 32-byte key in base64url")
-        a.opt("recovery-pubkey")?.let { pub ->
+        // The key is both parts, `<x25519>.<mlkem>` as `recovery-cli pubkey` writes it (1,623 characters), given as
+        // the value or as the first line of `--recovery-pubkey-file`; the fingerprint is core's, over both keys.
+        val badKey = "--recovery-pubkey must be the recovery key's two parts, <x25519>.<mlkem> (a 32-byte and a 1,184-byte key, each in base64url, joined by one '.'), as recovery-cli writes them; or give the file with --recovery-pubkey-file"
+        if ("recovery-pubkey" in a.switches || "recovery-pubkey-file" in a.switches) throw Refused(badKey)
+        if (a.opt("recovery-pubkey") != null && a.opt("recovery-pubkey-file") != null) throw Refused("give --recovery-pubkey or --recovery-pubkey-file, not both")
+        val pubText = a.opt("recovery-pubkey") ?: a.opt("recovery-pubkey-file")?.let { path ->
+            val f = File(path)
+            if (!f.isFile) throw Refused("--recovery-pubkey-file: $path is not a readable file")
+            f.readLines().firstOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: throw Refused("--recovery-pubkey-file: $path is empty")
+        }
+        pubText?.let { text ->
             if (kind == InstanceKind.PUBLIC) throw Refused("a public instance has no operator recovery")
-            val key = runCatching { Bytes.fromB64(pub) }.getOrNull()?.takeIf { it.size == 32 } ?: throw Refused("--recovery-pubkey must be a 32-byte key in base64url")
-            lines["ANDVARI_RECOVERY_PUBKEY"] = pub
-            lines["ANDVARI_RECOVERY_FINGERPRINT"] = sha256Hex(key)
+            val (pub, kem) = runCatching { Config.parseRecoveryPubkey(text) }.getOrNull() ?: throw Refused(badKey)
+            val fp = if (pub.size == 32 && kem.size == Config.RECOVERY_KEM_BYTES) Escrow.recoveryFingerprintOrNull(crypto, pub, kem) else null
+            lines["ANDVARI_RECOVERY_PUBKEY"] = text
+            lines["ANDVARI_RECOVERY_FINGERPRINT"] = fp ?: throw Refused(badKey)
         }
         for (k in MAIL_FLAGS) {
             val key = "ANDVARI_" + k.uppercase().replace('-', '_')

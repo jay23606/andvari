@@ -78,6 +78,11 @@ class OperatorRecoveryOffer internal constructor(
     internal val pinHash: String,
     internal val fp: String,
     internal val recoveryPub: ByteArray,
+    internal val recoveryKem: ByteArray,
+)
+
+/** The served recovery key pair whose fingerprint over both keys is the pinned one: the X25519 key and the ML-KEM-768 key. */
+class RecoveryKeyPair internal constructor(val x25519: ByteArray, val mlKem: ByteArray
 )
 
 /**

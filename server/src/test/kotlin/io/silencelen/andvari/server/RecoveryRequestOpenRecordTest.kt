@@ -31,7 +31,7 @@ class RecoveryRequestOpenRecordTest {
         val c = client
         Flow.finishSetup(c, s)
         val real = Me("real@example.com")
-        Flow.register(c, s, real, Flow.enrolAuth(s), "operator", Flow.escrow(real, sha256Hex(key)))
+        Flow.register(c, s, real, Flow.enrolAuth(s), "operator", Flow.escrow(real, TestKit.recoveryFp(key)))
         val priv = Flow.member(c, s, "private@example.com")
         Flow.sink(s)
         block(Fix(c, s, real, priv))
@@ -39,7 +39,7 @@ class RecoveryRequestOpenRecordTest {
 
     /** One request, from a fresh caller address (the per-IP bucket is not what this test is about; the per-address cap is). */
     private suspend fun open(f: Fix, email: String): Opened {
-        val body = """{"email":"$email","rPub":"${b32()}","pollHash":"${sha256Hex(TestKit.crypto.randomBytes(32))}","platform":"android"}"""
+        val body = """{"email":"$email","rPub":"${b32()}","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(TestKit.crypto.randomBytes(32))}","platform":"android"}"""
         val ip = randomIp()
         val r = f.c.call(post, "/api/v1/recovery/requests", body, ip = ip)
         val text = r.bodyAsText()

@@ -9,7 +9,6 @@ import io.silencelen.andvari.core.client.onboard.RecoveryChoiceKind
 import io.silencelen.andvari.core.client.recovery.AssistedStep
 import io.silencelen.andvari.core.client.recovery.WireAssistedRecovery
 import io.silencelen.andvari.core.crypto.Bytes
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KeyPairBytes
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.WireRoute
@@ -36,12 +35,12 @@ import kotlin.test.assertTrue
  */
 class RecoveryKeyChangeLiesTest {
     private val crypto = createCryptoProvider()
-    private val seed = crypto.randomBytes(32)
-    private val recoveryPub = crypto.boxKeypairFromSeed(seed).publicKey
-    private val fp = Escrow.fingerprint(crypto, recoveryPub)
+    private val recoveryKey = TestRecoveryKey.random(crypto)
+    private val seed = recoveryKey.seed
+    private val fp = recoveryKey.fp
     private val newSeed = crypto.randomBytes(32)
     private val newSigner: KeyPairBytes = crypto.signKeypairFromSeed(newSeed)
-    private val newFp = Escrow.fingerprint(crypto, crypto.boxKeypairFromSeed(newSeed).publicKey)
+    private val newFp = TestRecoveryKey(crypto, newSeed).fp
 
     /** A fresh device's verified request for Alice, as [tag]. */
     private suspend fun World.asking(tag: String): Pair<Host, AssistedStep.Waiting> {
@@ -67,7 +66,7 @@ class RecoveryKeyChangeLiesTest {
      *   unsigned-change warning, nothing is polled (so nothing of an answer is fetched or opened), and the request is kept.
      */
     @Test fun aRecoveryKeyRotatedWhileARequestIsOpenIsFollowedOnlyThroughARotationTheDeviceVerifies() =
-        world(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(recoveryPub))) {
+        world(extraSetup = recoveryKey.setup) {
             val oh = operator()
             val ah = member("alice")
             val settings = ah.recoverySettings(ah.session(origin)!!)
@@ -77,7 +76,7 @@ class RecoveryKeyChangeLiesTest {
             val asked = tags.associateWith { asking(it) }
 
             val at = server.now()
-            val genuine = RecoveryRotation.sign(crypto, crypto.signKeypairFromSeed(seed), RotationFields(instanceId, fp, newFp, at))
+            val genuine = RecoveryRotation.sign(crypto, crypto.signKeypairFromSeed(seed), RotationFields(instanceId, fp, newFp, at, recoveryKey.fromKem))
             val ops = CardOps(oh, oh.session(origin)!!)
             assertIs<CardWrite.Stored>(ops.storeRotation(Bytes.toB64(genuine), Steps.PASSWORD.toCharArray()), "the server takes the genuine rotation")
             assertIs<CardWrite.Stored>(ops.sign(Steps.PASSWORD.toCharArray(), recoveryFp = newFp), "and the card that names the new key")

@@ -10,7 +10,6 @@ import io.ktor.http.headersOf
 import io.silencelen.andvari.core.crypto.Ad
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Envelope
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.RegisterRequest
@@ -44,9 +43,7 @@ class SyncEngineMemberVaultProvenanceTest {
     private class Enrolled(val reg: RegisterRequest, val account: Account)
 
     private fun enroll(email: String): Enrolled {
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val fp = Escrow.fingerprint(crypto, recovery.publicKey)
-        val (reg, account) = Account.enroll("inv", email, email, masterPhrase, kdf, recovery.publicKey, fp, "dev", crypto)
+        val (reg, account) = Account.enroll("inv", email, email, masterPhrase, kdf, null, null, "dev", crypto)
         return Enrolled(reg, account)
     }
 

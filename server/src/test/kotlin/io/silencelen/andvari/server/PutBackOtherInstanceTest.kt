@@ -62,7 +62,7 @@ class PutBackOtherInstanceTest {
             CardField.KIND -> mapOf(field.setting to "public", "ANDVARI_REQUIRE_AGE_CONFIRM" to "1")
             CardField.RECOVERY_FP -> {
                 val key = ByteArray(32) { 3 }
-                mapOf("ANDVARI_RECOVERY_PUBKEY" to Bytes.toB64(key), field.setting to sha256Hex(key))
+                mapOf("ANDVARI_RECOVERY_PUBKEY" to Bytes.toB64(key) + "." + Bytes.toB64(TestKit.DEFAULT_RECOVERY_KEM), field.setting to TestKit.recoveryFp(key))
             }
         }
         HostCli.editEnvFile(s.env, values)

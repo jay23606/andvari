@@ -719,6 +719,9 @@ internal class EngineVault private constructor(
         // next opening ([keepUsesAtLock]); nothing is sent for the lock. Any other end drops them with the opening.
         if (keepUses) step { keepUsesAtLock() }
         step { usageRecorder.clear() }
+        // A lock ([keepUses], set on the lock's road alone) notes an open editor that held work not saved yet, for the
+        // next unlock to say; a sign-out, another account, a wipe, a moved vault or a close says nothing of it.
+        if (keepUses) step { content.editorAtLock() }
         // What the opening took to say and the app never reported shown is said by the next one.
         step { content.giveBackUnseen() }
         step { content.close() }

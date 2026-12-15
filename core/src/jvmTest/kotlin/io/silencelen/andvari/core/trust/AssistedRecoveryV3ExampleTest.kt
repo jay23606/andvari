@@ -5,8 +5,10 @@ import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Envelope
 import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.EscrowFormat
+import io.silencelen.andvari.core.crypto.HybridPurpose
+import io.silencelen.andvari.core.crypto.HybridSeal
 import io.silencelen.andvari.core.crypto.IdentityCheck
-import io.silencelen.andvari.core.crypto.Sealed
+import io.silencelen.andvari.core.crypto.RecoveryKeys
 import io.silencelen.andvari.core.crypto.SignedStatement
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import kotlin.test.Test
@@ -32,11 +34,13 @@ class AssistedRecoveryV3ExampleTest {
         val identity = crypto.boxKeypairFromSeed(identitySeed)
         val signer = crypto.signKeypairFromSeed(identitySeed)
         val recovery = crypto.boxKeypairFromSeed(recoverySeed)
-        val recoveryFp = Escrow.fingerprint(crypto, recovery.publicKey)
+        // The sheet's ML-KEM pair comes from the same seed (spec 04 §1); the fingerprint covers both keys.
+        val recoveryKem = RecoveryKeys.kemFromSeed(crypto, recoverySeed)
+        val recoveryFp = Escrow.recoveryFingerprint(crypto, recovery.publicKey, recoveryKem.publicKey)
 
-        val escrowSealed = Escrow.sealUvkV3(crypto, recovery.publicKey, recoveryFp, userId, email, identity.publicKey, signer, uvk, issuedAt)
-        // The copy names its algorithm in its first byte (spec 01 §6.7), so it is opened through Sealed.
-        val escrowFrame = Sealed.open(crypto, recovery.publicKey, recovery.privateKey, escrowSealed)
+        val escrowSealed = Escrow.sealUvkV3(crypto, recovery.publicKey, recoveryKem.publicKey, recoveryFp, userId, email, identity.publicKey, signer, uvk, issuedAt)
+        // The copy is the hybrid seal (id 0x02, spec 01 §6.8), purpose recovery-copy, to the two keys.
+        val escrowFrame = HybridSeal.open(crypto, HybridPurpose.RECOVERY_COPY, recovery.privateKey, recovery.publicKey, recoveryKem.privateKey, recoveryKem.publicKey, escrowSealed)
         val escrowStatement = escrowFrame.copyOfRange(SignedStatement.STATEMENT_OFFSET, escrowFrame.size).decodeToString()
         assertEquals(
             """{"v":3,"purpose":"escrow-uvk","userId":"$userId","email":"YWxpY2VAZXhhbXBsZS5vcmc","identityKey":"${Bytes.toB64(identity.publicKey)}","recoveryFp":"$recoveryFp","issuedAt":$issuedAt,"key":"${Bytes.toB64(uvk)}"}""",
@@ -44,12 +48,13 @@ class AssistedRecoveryV3ExampleTest {
         )
         // The account's identity file with its stored genesis, and its own account ID as the anchor.
         val check = io.silencelen.andvari.core.crypto.EscrowAnchorRig.check(crypto, identitySeed, userId, Envelope.sealB64(crypto, uvk, identitySeed, Ad.idkey(userId)))
-        val opened = Escrow.openForAssist(crypto, recovery, escrowSealed, userId, email, io.silencelen.andvari.core.crypto.EscrowAnchorRig.accountF3(crypto, identitySeed), check)
+        val opened = Escrow.openForAssist(crypto, recovery, recoveryKem, escrowSealed, userId, email, io.silencelen.andvari.core.crypto.EscrowAnchorRig.accountF3(crypto, identitySeed), check)
         assertEquals(EscrowFormat.V3, opened.format)
 
         val instanceId = "5d1f0c2e-7a3b-4c4d-9e5f-6a7b8c9d0e1f"
         val requestId = Bytes.toB64(ByteArray(16) { 0x44 })
         val request = crypto.boxKeypairFromSeed(ByteArray(32) { 0x55 })
+        val requestKem = RecoveryKeys.kemFromSeed(crypto, ByteArray(32) { 0x55 })
         val commit = ByteArray(32) { 0x66 }
         val recoverySigner = crypto.signKeypairFromSeed(recoverySeed)
         val answerFrame = AssistedRecovery.sign(crypto, recoverySigner,
@@ -60,22 +65,26 @@ class AssistedRecoveryV3ExampleTest {
             answerStatement,
         )
         assertEquals(376 + 23, answerStatement.length)
-        val sealed = AssistedRecovery.seal(crypto, request.publicKey, answerFrame)
+        val sealed = AssistedRecovery.seal(crypto, request.publicKey, requestKem.publicKey, answerFrame)
         assertEquals(AnswerToken.sealedBytes(email), sealed.size)
         val commitHash = AssistedRecovery.commitHash(crypto, commit)
         val token = AnswerToken.format(requestId, Bytes.toB64(request.publicKey), commitHash, sealed)
         assertIs<AnswerRead.Ok>(AnswerToken.read(token, requestId, Bytes.toB64(request.publicKey), email))
         val got = assertIs<Checked.Ok<OpenedAssistedRecovery>>(
-            AssistedRecovery.openV3(crypto, request.publicKey, request.privateKey, sealed, recoveryFp, instanceId, requestId, email, check, null),
+            AssistedRecovery.openV4(
+                crypto, request.publicKey, request.privateKey, requestKem.publicKey, requestKem.privateKey, AnswerToken.VERSION, sealed,
+                recoveryFp, crypto.sha256(recoveryKem.publicKey), instanceId, requestId, email, check, null,
+            ),
         ).value
         assertEquals(Bytes.toB64(commit), got.commitB64)
 
         println("EXAMPLE identitySeed=${Bytes.toHexLower(identitySeed)} uvk=${Bytes.toHexLower(uvk)} recoverySeed=${Bytes.toHexLower(recoverySeed)}")
-        println("EXAMPLE identityPub=${Bytes.toB64(identity.publicKey)} signerPub=${Bytes.toB64(signer.publicKey)} recoveryPub=${Bytes.toB64(recovery.publicKey)} recoveryFp=$recoveryFp")
+        println("EXAMPLE identityPub=${Bytes.toB64(identity.publicKey)} signerPub=${Bytes.toB64(signer.publicKey)} recoveryPub=${Bytes.toB64(recovery.publicKey)} recoveryKemSha256=${Bytes.toHexLower(crypto.sha256(recoveryKem.publicKey))} recoveryFp=$recoveryFp")
+        println("EXAMPLE recoveryKey=${Bytes.toB64(recovery.publicKey)}.${Bytes.toB64(recoveryKem.publicKey)}")
         println("EXAMPLE escrowStatement=$escrowStatement")
         println("EXAMPLE escrowStatementLength=${escrowStatement.length} escrowFrameLength=${escrowFrame.size} escrowSealedLength=${escrowSealed.size}")
         println("EXAMPLE escrowFrameHex=${Bytes.toHexLower(escrowFrame)}")
-        println("EXAMPLE recoverySignerPub=${Bytes.toB64(recoverySigner.publicKey)} rPub=${Bytes.toB64(request.publicKey)} requestId=$requestId")
+        println("EXAMPLE recoverySignerPub=${Bytes.toB64(recoverySigner.publicKey)} rPub=${Bytes.toB64(request.publicKey)} rKemSha256=${Bytes.toHexLower(crypto.sha256(requestKem.publicKey))} requestId=$requestId")
         println("EXAMPLE answerStatement=$answerStatement")
         println("EXAMPLE answerStatementLength=${answerStatement.length} answerFrameLength=${answerFrame.size} answerSealedLength=${sealed.size}")
         println("EXAMPLE answerFrameHex=${Bytes.toHexLower(answerFrame)}")

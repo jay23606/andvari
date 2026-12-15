@@ -248,7 +248,10 @@ class KeyMaterialTest {
     private class Pairing(val nh: Host, val fixed: ExistingStep.ClaimFixed, val code: NewStep.ShowCode)
 
     /** E shows a link, N claims it (through its Trust Gate), E fixes the claim, N shows its code, E approves the typed code. */
-    private suspend fun pairAndApprove(eh: Host, nh: Host): Pairing {
+    private suspend fun World.pairAndApprove(eh: Host, nh: Host, pw: CharArray = password): Pairing {
+        // An approval asks for the password again, and the server takes 5 approvals a minute from one device, by its
+        // clock, which a test holds still: each link starts a minute on, so no number of links in one test meets that.
+        server.advance(61_000)
         val shown = assertIs<ExistingStep.Shown>(eh.deviceLinks.create())
         var n = nh.deviceLinks.start(shown.url, GateEntry.LINK_DEVICE_SCREEN)
         if (n is NewStep.TrustGate) n = nh.deviceLinks.afterTrustGate(n, confirmed = true)
@@ -257,7 +260,7 @@ class KeyMaterialTest {
         val code = assertIs<NewStep.ShowCode>(nh.deviceLinks.advance(claimed))
         val type = assertIs<ExistingStep.TypeDigits>(eh.deviceLinks.advance(fixed))
         val approvable = assertIs<ExistingStep.Approvable>(eh.deviceLinks.typeDigits(type, code.code))
-        assertIs<ExistingStep.Approved>(eh.deviceLinks.approve(approvable))
+        assertIs<ExistingStep.Approved>(eh.reauth(eh.session(origin)!!).proven(pw) { k -> eh.deviceLinks.approve(approvable, assertIs<io.silencelen.andvari.core.client.account.ReauthKey.Key>(k)) })
         return Pairing(nh, fixed, code)
     }
 
@@ -277,9 +280,9 @@ class KeyMaterialTest {
         val earlierPickup = answerOf(WireRoute.DEVICE_LINK_PICKUP, "x")
         val earlierPoll = assertNotNull(proxy.log().lastOrNull { it.req.route == WireRoute.DEVICE_LINK_POLL && it.req.tag == "x" && it.upstream?.json?.str("outer") != null }?.upstream?.json)
         val oldKeys = earlierPickup.obj("session")!!.obj("accountKeys")!!
-        changePassword(eh)
+        assertIs<Reauthed.Done<Unit>>(eh.changePassword(eh.session(origin)!!, password, newPassword), "the password change of alice, through the host")
 
-        val p = pairAndApprove(eh, device("poll"))
+        val p = pairAndApprove(eh, device("poll"), newPassword)
         proxy.on(WireRoute.DEVICE_LINK_POLL, "poll", handler = whole(earlierPoll))
         val mark = proxy.mark()
         val polled = assertIs<NewStep.Stopped>(p.nh.deviceLinks.advance(p.code), "the earlier link's poll answer")
@@ -294,7 +297,7 @@ class KeyMaterialTest {
         )
         for ((i, lie) in lies.withIndex()) {
             val tag = "n$i"
-            val n = pairAndApprove(eh, device(tag))
+            val n = pairAndApprove(eh, device(tag), newPassword)
             val needed = assertIs<NewStep.PasswordNeeded>(n.nh.deviceLinks.advance(n.code))
             proxy.on(WireRoute.DEVICE_LINK_PICKUP, tag, handler = lie.second)
             val r = n.nh.deviceLinks.pickup(needed, newPassword)
@@ -303,7 +306,7 @@ class KeyMaterialTest {
             assertNull(n.nh.session(origin), "${lie.first}: no session")
             assertNull(n.nh.devices.deviceId(origin, "alice@example.org"), "${lie.first}: no device row is remembered")
         }
-        val honest = pairAndApprove(eh, device("honest"))
+        val honest = pairAndApprove(eh, device("honest"), newPassword)
         assertIs<NewStep.Linked>(honest.nh.deviceLinks.pickup(assertIs<NewStep.PasswordNeeded>(honest.nh.deviceLinks.advance(honest.code)), newPassword))
     }
 

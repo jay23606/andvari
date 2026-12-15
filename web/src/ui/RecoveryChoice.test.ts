@@ -15,6 +15,7 @@ const offer = (unsigned = false): OperatorOffer => ({
   pinHash: "c".repeat(64),
   fp: "d".repeat(64),
   recoveryPub: new Uint8Array(32),
+  recoveryEk: new Uint8Array(1184),
 });
 
 const text = (html: string) => html.replace(/<[^>]+>/g, "").replace(/&#x27;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&");

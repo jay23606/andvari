@@ -13,7 +13,6 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.silencelen.andvari.core.crypto.Ad
 import io.silencelen.andvari.core.crypto.Envelope
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.LifecycleProof
 import io.silencelen.andvari.core.crypto.RemovalProof
@@ -49,9 +48,7 @@ class RemovalProofV2Test {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
     private fun enroll(email: String): Account {
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val fp = Escrow.fingerprint(crypto, recovery.publicKey)
-        return Account.enroll("test-invite", email, email, "pw $email", kdf, recovery.publicKey, fp, "test-device", crypto).account
+        return Account.enroll("test-invite", email, email, "pw $email", kdf, null, null, "test-device", crypto).account
     }
 
     /** A scripted server: a sync queue, the account-state blob, and the lifecycle bodies a client posts. */

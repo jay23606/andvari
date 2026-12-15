@@ -15,7 +15,6 @@ import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.account.Reauthed
 import io.silencelen.andvari.core.client.onboard.RecoveryChoiceKind
 import io.silencelen.andvari.core.client.recovery.AssistedStep
-import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.RecoveryRequestState
 import io.silencelen.andvari.core.model.wire.WireRoute
@@ -35,8 +34,7 @@ import kotlin.test.assertTrue
  */
 class RecoveryRequestAlertTest {
     private val crypto = createCryptoProvider()
-    private val seed = crypto.randomBytes(32)
-    private val recoveryPub = crypto.boxKeypairFromSeed(seed).publicKey
+    private val recoveryKey = TestRecoveryKey.random(crypto)
 
     private fun World.phone(tag: String): EngineAppApi {
         val state = MemoryDeviceState()
@@ -63,7 +61,7 @@ class RecoveryRequestAlertTest {
         snapshot.account?.prompts?.filterIsInstance<AccountPrompt.RecoveryRequest>()?.singleOrNull()
 
     @Test fun aRequestForAnAccountIsShownOnItsSignedInPhoneWhichCancelsItAndItCanNoLongerBeAnswered() =
-        world(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(recoveryPub))) {
+        world(extraSetup = recoveryKey.setup) {
             operator()
             val ah = member("alice")
             // Alice opts in to operator recovery, so a request in her name is a real one.

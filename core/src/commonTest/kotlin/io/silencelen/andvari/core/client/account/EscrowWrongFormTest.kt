@@ -19,6 +19,8 @@ import io.silencelen.andvari.core.client.recovery.EscrowDecision
 import io.silencelen.andvari.core.client.state.RecoveryRecord
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Escrow
+import io.silencelen.andvari.core.crypto.KeyPairBytes
+import io.silencelen.andvari.core.crypto.RecoveryKeys
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.PreloginRequest
 import io.silencelen.andvari.core.model.wire.PreloginResponse
@@ -53,8 +55,15 @@ class EscrowWrongFormTest {
     private val seedB = crypto.randomBytes(32)
     private val orgA = crypto.boxKeypairFromSeed(seedA)
     private val orgB = crypto.boxKeypairFromSeed(seedB)
-    private val fpA = Escrow.fingerprint(crypto, orgA.publicKey)
-    private val fpB = Escrow.fingerprint(crypto, orgB.publicKey)
+    private val kemA = RecoveryKeys.kemFromSeed(crypto, seedA)
+    private val kemB = RecoveryKeys.kemFromSeed(crypto, seedB)
+    private val fpA = Escrow.recoveryFingerprint(crypto, orgA.publicKey, kemA.publicKey)
+    private val fpB = Escrow.recoveryFingerprint(crypto, orgB.publicKey, kemB.publicKey)
+
+    /** The server's `GET /recovery-pubkey` text for a recovery key: `<x25519>.<mlkem>`. */
+    private fun serveKey(server: FakeInstance, box: KeyPairBytes, kem: KeyPairBytes) {
+        server.override[WireRoute.RECOVERY_PUBKEY] = WireResult.Ok("${Bytes.toB64(box.publicKey)}.${Bytes.toB64(kem.publicKey)}", 200)
+    }
     private val wrongForm = WireResult.Refused(400, WireError(WireErrors.ESCROW_WRONG_FORM, "this copy is not of the form the server stores"))
 
     @Test fun theCodeIsTheServers() {
@@ -63,7 +72,7 @@ class EscrowWrongFormTest {
 
     @Test fun aCopyOfAFormTheServerNoLongerStoresIsARefusalNamedAtEachOfTheThreePlaces() = runBlocking<Unit> {
         val server = FakeInstance(crypto, recoveryFp = fpA)
-        server.recoveryPub = orgA.publicKey
+        serveKey(server, orgA, kemA)
         val state = MemoryDeviceState()
         val trust = server.pinnedTrust(state)
         val sessions = ArrayList<EstablishedSession>()
@@ -114,7 +123,7 @@ class EscrowWrongFormTest {
         val c0 = server.cards[0]
         server.cards += InstanceCard.sign(crypto, server.operatorSign, CardFields(server.instanceId, 1, SignedFrame.hash(crypto, c0), server.origin, "Home", server.kind,
             "99999999-9999-4999-8999-999999999999", Bytes.toB64(server.operatorSign.publicKey), fpB, server.now))
-        server.rotations += RecoveryRotation.sign(crypto, crypto.signKeypairFromSeed(seedA), RotationFields(server.instanceId, fpA, fpB, server.now))
-        server.recoveryPub = orgB.publicKey
+        server.rotations += RecoveryRotation.sign(crypto, crypto.signKeypairFromSeed(seedA), RotationFields(server.instanceId, fpA, fpB, server.now, Bytes.toHexLower(crypto.sha256(kemA.publicKey))))
+        serveKey(server, orgB, kemB)
     }
 }

@@ -138,13 +138,14 @@ fun Route.instanceRoutes(s: Services) {
     }
 
     /**
-     * `GET /recovery-pubkey` (spec 03 §17.4), **R**: the configured key as bare base64url, only while the
-     * newest card's `recoveryFp` names that very key; `404 not_found` otherwise.
+     * `GET /recovery-pubkey` (spec 03 §17.4), **R**: the configured key as `<x25519>.<mlkem>` (unpadded base64url of
+     * each, 43 + 1 + 1,579 characters), only while the newest card's `recoveryFp` names that very key (the fingerprint
+     * over both); `404 not_found` otherwise.
      */
     api(WireRoute.RECOVERY_PUBKEY, s, SharedBuckets.RECOVERY_PUBKEY) {
         val fp = s.db.read { c -> s.instance.recoveryFp(c) }
         if (!s.config.recoveryConfigured || (fp != null && fp != s.config.recoveryFingerprint) || fp == "none") notFound()
-        call.respondText(Bytes.toB64(s.config.recoveryPublicKey), ContentType.Text.Plain)
+        call.respondText(Bytes.toB64(s.config.recoveryPublicKey) + "." + Bytes.toB64(s.config.recoveryKem), ContentType.Text.Plain)
     }
 
     /**

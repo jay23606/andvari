@@ -86,7 +86,7 @@ class RecoveryAndDeletionTest {
         val c = client
         Flow.finishSetup(c, s)
         val me = Flow.member(c, s, "me@example.com")
-        val fp = sha256Hex(key)
+        val fp = TestKit.recoveryFp(key)
         val esc = Flow.escrow(me, fp)
         val body = { posture: String, escrow: String, base: Long -> """{"posture":"$posture"$escrow,"currentAuthKey":"${me.authKey}","accountState":{"sealedState":"AAAA","baseSeq":$base}}""" }
         assertEquals("bad_escrow", c.proved(HttpMethod.Put, "/api/v1/account/recovery", body("operator", ""","escrow":{"sealed":"AAAA","fingerprint":"$fp"}""", 0), me.token).errorCode())
@@ -94,9 +94,9 @@ class RecoveryAndDeletionTest {
         assertEquals("stale_state", c.proved(HttpMethod.Put, "/api/v1/account/recovery", body("private", "", 0), me.token).errorCode())
         // A re-seal needs a rotation chain from the stored fingerprint.
         val next = TestKit.Identity()
-        val nextFp = sha256Hex(next.curvePub)
+        val nextFp = TestKit.recoveryFp(next.curvePub)
         val instanceId = s.db.read { s.instance.instanceId(it) }
-        val rot = recovery.frame(8, """{"v":2,"purpose":"recovery-rotation","instanceId":"$instanceId","fromFp":"$fp","toFp":"$nextFp","issuedAt":1800000000000}""")
+        val rot = recovery.frame(8, TestKit.rotationStatement(instanceId, fp, nextFp))
         assertEquals("escrow_not_due", c.call(HttpMethod.Put, "/api/v1/escrow/self", """{"sealed":"${esc.sealed}","fingerprint":"$nextFp","rotations":[]}""", me.token).errorCode())
         assertEquals(200, c.call(HttpMethod.Put, "/api/v1/escrow/self", """{"sealed":"${esc.sealed}","fingerprint":"$nextFp","rotations":["${Bytes.toB64(rot)}"]}""", me.token).status.value)
         assertEquals(200, c.proved(HttpMethod.Put, "/api/v1/account/recovery", body("private", "", 1), me.token).status.value)
@@ -113,7 +113,7 @@ class RecoveryAndDeletionTest {
         application { andvariModule(s) }
         val c = client
         Flow.finishSetup(c, s)
-        val fp = sha256Hex(key)
+        val fp = TestKit.recoveryFp(key)
         val good = Flow.escrowFor("op@example.com", fp).sealed
         val priv = Flow.member(c, s, "private@example.com")
         val op = Me("op@example.com")
@@ -144,11 +144,11 @@ class RecoveryAndDeletionTest {
         val c = client
         Flow.finishSetup(c, s)
         val me = Me("me@example.com")
-        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, sha256Hex(key)))
+        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, TestKit.recoveryFp(key)))
         val priv = Flow.member(c, s, "private@example.com")
         Flow.sink(s)
         val poll = TestKit.crypto.randomBytes(32)
-        val create = { email: String -> """{"email":"$email","rPub":"${b32()}","pollHash":"${sha256Hex(poll)}","platform":"android"}""" }
+        val create = { email: String -> """{"email":"$email","rPub":"${b32()}","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(poll)}","platform":"android"}""" }
         val unknown = c.call(HttpMethod.Post, "/api/v1/recovery/requests", create("nobody@example.com"))
         assertEquals(202, unknown.status.value)
         c.call(HttpMethod.Post, "/api/v1/recovery/requests", create(priv.email))

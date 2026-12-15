@@ -21,6 +21,7 @@ import io.silencelen.andvari.core.client.recovery.RecoveryMirror
 import io.silencelen.andvari.core.client.state.StoredAccountState
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Escrow
+import io.silencelen.andvari.core.crypto.RecoveryKeys
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.PreloginRequest
 import io.silencelen.andvari.core.model.wire.PreloginResponse
@@ -50,14 +51,21 @@ class RecoverySettingsTest {
     private val seedB = ByteArray(32) { 3 }
     private val keyA = crypto.boxKeypairFromSeed(seedA).publicKey
     private val keyB = crypto.boxKeypairFromSeed(seedB).publicKey
-    private val fpA = Escrow.fingerprint(crypto, keyA)
-    private val fpB = Escrow.fingerprint(crypto, keyB)
+    private val kemA = RecoveryKeys.kemFromSeed(crypto, seedA).publicKey
+    private val kemB = RecoveryKeys.kemFromSeed(crypto, seedB).publicKey
+    private val fpA = Escrow.recoveryFingerprint(crypto, keyA, kemA)
+    private val fpB = Escrow.recoveryFingerprint(crypto, keyB, kemB)
+
+    /** The server's `GET /recovery-pubkey` text for a recovery key: `<x25519>.<mlkem>`. */
+    private fun serveKey(server: FakeInstance, pub: ByteArray, ek: ByteArray) {
+        server.override[WireRoute.RECOVERY_PUBKEY] = WireResult.Ok("${Bytes.toB64(pub)}.${Bytes.toB64(ek)}", 200)
+    }
 
     private class Env(val server: FakeInstance, val state: MemoryDeviceState, val trust: CardTrust, val session: EstablishedSession, val settings: WireRecoverySettings)
 
     private suspend fun env(kind: InstanceKind = InstanceKind.PRIVATE, operator: Boolean = false): Env {
         val server = FakeInstance(crypto, kind = kind, recoveryFp = fpA)
-        server.recoveryPub = keyA
+        serveKey(server, keyA, kemA)
         val state = MemoryDeviceState()
         val trust = server.pinnedTrust(state)
         val sessions = ArrayList<EstablishedSession>()
@@ -84,8 +92,8 @@ class RecoverySettingsTest {
         val c0 = server.cards[0]
         server.cards += InstanceCard.sign(crypto, server.operatorSign, CardFields(server.instanceId, 1, SignedFrame.hash(crypto, c0), server.origin, "Home", server.kind,
             "99999999-9999-4999-8999-999999999999", Bytes.toB64(server.operatorSign.publicKey), fp, server.now))
-        if (rotate) server.rotations += RecoveryRotation.sign(crypto, crypto.signKeypairFromSeed(seedA), RotationFields(server.instanceId, fpA, fp, server.now))
-        server.recoveryPub = if (fp == fpB) keyB else crypto.boxKeypairFromSeed(ByteArray(32) { 9 }).publicKey
+        if (rotate) server.rotations += RecoveryRotation.sign(crypto, crypto.signKeypairFromSeed(seedA), RotationFields(server.instanceId, fpA, fp, server.now, Bytes.toHexLower(crypto.sha256(kemA))))
+        if (fp == fpB) serveKey(server, keyB, kemB) else serveKey(server, crypto.boxKeypairFromSeed(ByteArray(32) { 9 }).publicKey, RecoveryKeys.kemFromSeed(crypto, ByteArray(32) { 9 }).publicKey)
     }
 
     @Test fun turningOperatorRecoveryOffOnADeviceWhoseClockRunsBehindStillSticks() = runBlocking<Unit> {
@@ -179,7 +187,7 @@ class RecoverySettingsTest {
 
     @Test fun anUnsignedKeyChangeShowsTheTakeoverWarningAndTurningOffIsPrivate() = runBlocking<Unit> {
         val e = env(operator = true)
-        val fpC = Escrow.fingerprint(crypto, crypto.boxKeypairFromSeed(ByteArray(32) { 9 }).publicKey)
+        val fpC = Escrow.recoveryFingerprint(crypto, crypto.boxKeypairFromSeed(ByteArray(32) { 9 }).publicKey, RecoveryKeys.kemFromSeed(crypto, ByteArray(32) { 9 }).publicKey)
         newCard(e.server, fpC, rotate = false)
         val warn = assertIs<EscrowDecision.UnsignedChange>(assertIs<Fetched.Ok<RecoveryPostureView>>(e.settings.posture()).value.pending)
         assertEquals(fpA, warn.fromFp)

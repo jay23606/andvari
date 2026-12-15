@@ -403,7 +403,7 @@ class WireOnboarding(
             val kitPub = MemberRecovery.checkedSignPubB64(crypto, p.recoverySecret)
             if (kitPub == null || !AuthProof.selfCheck(crypto, keys.authSign)) return Registration.Refused(WireErrors.BAD_AUTH_PUB)
             val recovery = if (operator != null) {
-                RecoveryChoice("operator", EscrowUpload(Bytes.toB64(Escrow.sealUvkV3(crypto, operator.recoveryPub, operator.fp, userId, emailNorm, identity.publicKey, signing, uvk, now)), operator.fp))
+                RecoveryChoice("operator", EscrowUpload(Bytes.toB64(Escrow.sealUvkV3(crypto, operator.recoveryPub, operator.recoveryKem, operator.fp, userId, emailNorm, identity.publicKey, signing, uvk, now)), operator.fp))
             } else {
                 RecoveryChoice("private")
             }

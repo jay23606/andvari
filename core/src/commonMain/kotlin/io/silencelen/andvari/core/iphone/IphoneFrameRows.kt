@@ -8,8 +8,9 @@ import io.silencelen.andvari.core.app.SignInAnswer
 
 /**
  * The rows that stand above every screen, in front of the screen's own rows, in the order the phone stacks them: the
- * first notice of old data that could not be deleted, the update notice, a contained fault with its close, then what was said on the screen on show and, under it, what can be
- * done about it ([waysOut]). Built inside the list's
+ * first notice of old data that could not be deleted, the update notice, a contained fault with its close, the notice of
+ * a wiped kit, the notice that the server's policy removed this device's copy, then what was said on the screen on show
+ * and, under it, what can be done about it ([waysOut]). Built inside the list's
  * build, so that a tap acts on the frame as it stands at that moment.
  */
 internal object IphoneFrameRows {
@@ -34,6 +35,8 @@ internal object IphoneFrameRows {
             }
             // A recovery kit that was on show was wiped: said above whatever is on show, in every phase, until dismissed.
             addAll(kitWiped(form, model, s))
+            // The server's policy removed this device's copy: said above whatever is on show, in every phase, until dismissed.
+            addAll(policyWipe(form, model, s))
             // An answer a part of the screen shows in place is not repeated here, nor a line the fault above already says.
             val said = shownSaid(model, s, fault)
             val text = said?.let { IphoneSentences.said(it) }
@@ -106,6 +109,32 @@ internal object IphoneFrameRows {
         notice.whyHere?.let { rows += IphoneRow.Line("frame.kitWiped.line.2", IphoneText.of(it), IphoneLineLook.PLAIN) }
         rows += form.press("frame.kitWiped.dismiss.$mark", IphoneSentences.placeholder(IphonePlaceholder.DISMISS), null, IphonePressStyle.QUIET, true, false, emptyList()) { _, run ->
             model.dismissKitWiped(notice)
+            run.done()
+        }
+        return rows
+    }
+
+    /**
+     * The notice that the server's policy forbids a copy of the vault on devices and this device's copy is gone
+     * ([AppSnapshot.policyWipe]), as the phone's other app draws it above every screen, a block of its own: a gap that
+     * keeps it out of the box of any line above it, the shared code's lines
+     * ([io.silencelen.andvari.core.app.PolicyWipeNotice.lines]) in its order and words, none added, dropped or reordered,
+     * each in the plain look (it says what happened, it is not a fault), then one quiet dismiss (drawn as a link, as the
+     * wiped kit's), the only thing that takes it away ([IphoneTrustModel.dismissPolicyWipe]). The ids hold the notice's mark ([IphoneForm.policyWipeMark]), never
+     * the server's name, so that a dismiss kept from an earlier drawing finds no row once another notice stands, and the
+     * model's dismiss acts only on the notice it is handed. Nothing otherwise.
+     */
+    private fun policyWipe(form: IphoneForm, model: IphoneTrustModel, s: AppSnapshot): List<IphoneRow> {
+        val notice = s.policyWipe
+        val mark = form.policyWipeMark(notice) ?: return emptyList()
+        if (notice == null) return emptyList()
+        val rows = ArrayList<IphoneRow>()
+        rows += IphoneRow.Gap("frame.policyWipe.gap")
+        notice.lines.forEachIndexed { i, line ->
+            rows += IphoneRow.Line("frame.policyWipe.line.${i + 1}", IphoneText.of(line), IphoneLineLook.PLAIN)
+        }
+        rows += form.press("frame.policyWipe.dismiss.$mark", IphoneSentences.placeholder(IphonePlaceholder.DISMISS), null, IphonePressStyle.QUIET, true, false, emptyList()) { _, run ->
+            model.dismissPolicyWipe(notice)
             run.done()
         }
         return rows

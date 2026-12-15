@@ -1105,6 +1105,13 @@ enum class OperatorHelpStage {
 
     /** The operator's answer was not signed by the recovery key this device's pinned card names, or did not match the request. Nothing was applied. */
     DID_NOT_CHECK_OUT,
+
+    /**
+     * `old_seal` (spec 04 section 7 step 4): the kept request was made before the hybrid answer (it holds no ML-KEM request
+     * key), so it can never be finished. The engine dropped it at this stop: its record is gone and its secrets wiped.
+     * Nothing is left to wait for; the way back in is the recovery kit. Additive.
+     */
+    OLD_SEAL,
 }
 
 /**

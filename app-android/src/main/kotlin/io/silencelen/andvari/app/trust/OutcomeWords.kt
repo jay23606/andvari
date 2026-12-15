@@ -10,6 +10,7 @@ import io.silencelen.andvari.core.app.KitScanResult
 import io.silencelen.andvari.core.app.LinkDeviceEnd
 import io.silencelen.andvari.core.app.LinkPasswordResult
 import io.silencelen.andvari.core.app.MoveResult
+import io.silencelen.andvari.core.app.ProofResult
 import io.silencelen.andvari.core.app.QuickEnrolResult
 import io.silencelen.andvari.core.app.QuickUnlockResult
 import io.silencelen.andvari.core.app.ServerResult
@@ -55,6 +56,7 @@ internal object OutcomeWords {
         SignInAnswer.LINK_REQUIRED,
         SignInAnswer.TRUST_GATE_FIRST,
         LinkPasswordResult.ENDED,
+        ProofResult.PROOF_REFUSED_LINK_ENDED,
         ComparisonResult.LINK_FAILED,
         ServerResult.SERVER_CHANGED,
         InviteResult.SERVER_CHANGED,

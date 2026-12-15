@@ -124,9 +124,8 @@ internal object PhoneCryptoCheck {
         val seal = load("seal.json")
         out += Row("sealed box keys") {
             val kp = crypto.boxKeypairFromSeed(seal.b("recoverySeedB64"))
-            seal.b("recoveryPubB64").contentEquals(kp.publicKey) && seal.b("recoveryPrivB64").contentEquals(kp.privateKey) &&
-                seal.s("fingerprint") == Escrow.fingerprint(crypto, kp.publicKey) &&
-                seal.s("shortFingerprint") == Escrow.shortFingerprint(crypto, kp.publicKey)
+            // The file's fingerprints are of the one X25519 key, a form no app shows since recovery keys have two parts.
+            seal.b("recoveryPubB64").contentEquals(kp.publicKey) && seal.b("recoveryPrivB64").contentEquals(kp.privateKey)
         }
         seal.arr("open").forEachIndexed { n, c ->
             out += Row("sealed box open ${n + 1}") {

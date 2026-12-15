@@ -16,7 +16,6 @@ import io.silencelen.andvari.core.client.pin.PinState
 import io.silencelen.andvari.core.client.pin.TrustGateWording
 import io.silencelen.andvari.core.client.recovery.AssistedStep
 import io.silencelen.andvari.core.client.recovery.KitRecoveryStep
-import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.WireRoute
 import io.silencelen.andvari.core.trust.RecoveryKit
@@ -228,8 +227,8 @@ class PasswordRuleTest {
      */
     @Test fun assistedRecoveryOpensNoRequestBeforeTheTrustGateAndAKitPinDoesNotStandInForIt() {
         val crypto = createCryptoProvider()
-        val recoveryPub = crypto.boxKeypairFromSeed(crypto.randomBytes(32)).publicKey
-        world(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(recoveryPub))) {
+        val recoveryKey = TestRecoveryKey.random(crypto)
+        world(extraSetup = recoveryKey.setup) {
             operator()
             val ah = member("alice")
             val fresh = device("fresh")

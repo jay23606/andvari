@@ -4,7 +4,6 @@ import io.silencelen.andvari.core.readVector
 import io.silencelen.andvari.core.crypto.Ad
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Envelope
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.Keys
 import io.silencelen.andvari.core.crypto.SharedGrant
@@ -44,14 +43,13 @@ class KeyPrecedenceVectorTest {
     }
 
     private fun enroll(email: String): Enrolled {
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val (reg, account) = Account.enroll("inv", email, email, password, kdf, recovery.publicKey, Escrow.fingerprint(crypto, recovery.publicKey), "dev", crypto)
+        val (reg, account) = Account.enroll("inv", email, email, password, kdf, null, null, "dev", crypto)
         return Enrolled(
             reg, account,
             AccountKeys(
                 kdfSalt = reg.kdfSalt, kdfParams = reg.kdfParams, wrappedUvk = reg.wrappedUvk,
                 encryptedIdentitySeed = reg.encryptedIdentitySeed, identityPub = reg.identityPub,
-                escrowFingerprint = reg.escrow!!.fingerprint, personalWrap = reg.personalWrap,
+                escrowFingerprint = "", personalWrap = reg.personalWrap,
             ),
         )
     }

@@ -25,7 +25,8 @@ interface TrustVerifiers {
 
     /**
      * Strict parse and signature of a 0x08 rotation (spec 04 §5, spec 03 §3.2): the signer is the recovery
-     * key [currentFp] names (`fromFp == currentFp`, `SHA-256(ed25519_pk_to_curve25519(signerPub)) == fromFp`),
+     * key [currentFp] names (`fromFp == currentFp`, the version-3 statement only, and `fromFp` the recovery fingerprint
+     * over both keys of the signer, `ed25519_pk_to_curve25519(signerPub)` and the statement's `fromKem`, spec 04 §5),
      * the signature, then `instanceId` (design §2.4's order: parse, fp_mismatch, signer, signature, instance).
      */
     fun verifyRotation(frame: ByteArray, instanceId: String, currentFp: String): ParsedRotation?

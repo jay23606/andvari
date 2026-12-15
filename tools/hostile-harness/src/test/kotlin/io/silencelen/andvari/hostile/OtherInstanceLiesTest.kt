@@ -39,7 +39,11 @@ class OtherInstanceLiesTest {
     private val crypto = createCryptoProvider()
     private val password get() = Steps.PASSWORD.toCharArray()
 
-    private fun recoveryArgs() = listOf("--recovery-pubkey", Bytes.toB64(crypto.boxKeypairFromSeed(crypto.randomBytes(32)).publicKey))
+    private fun recoveryArgs() = TestRecoveryKey.random(crypto).setup
+
+    /** The operator's check of a listed row against the code a person reads out: over both request keys (spec 04 §7). */
+    private fun passes(code: String, row: AdminRecoveryRequest) =
+        row.rKem?.let { kem -> AssistedRecovery.requestCodeMatches(crypto, code, Bytes.fromB64(row.rPub), Bytes.fromB64(kem)) } == true
 
     private suspend fun World.optIn(h: Host): RecoveryRecord {
         val s = h.recoverySettings(h.session(origin)!!)
@@ -128,13 +132,13 @@ class OtherInstanceLiesTest {
 
         val ops = ops(op)
         val ours = assertIs<Fetched.Ok<List<AdminRecoveryRequest>>>(ops.recoveryRequests()).value
-        assertTrue(ours.any { AssistedRecovery.requestCodeMatches(crypto, aw.requestCode, Bytes.fromB64(it.rPub)) }, "the honest list passes Alice's code")
+        assertTrue(ours.any { passes(aw.requestCode, it) }, "the honest list passes Alice's code")
         val mark = proxy.mark()
         val rules = served.map { (route, resp) -> proxy.on(route, "op", handler = answer { resp }) }
 
         val shown = assertIs<Fetched.Ok<List<AdminRecoveryRequest>>>(ops.recoveryRequests()).value
         assertEquals(theirRequests, shown, "the other instance's requests, shown as served")
-        assertTrue(shown.isNotEmpty() && shown.none { AssistedRecovery.requestCodeMatches(crypto, aw.requestCode, Bytes.fromB64(it.rPub)) },
+        assertTrue(shown.isNotEmpty() && shown.none { passes(aw.requestCode, it) },
             "no row of another instance passes the code Alice reads out")
         assertEquals(theirAudit, assertIs<Fetched.Ok<List<AuditRow>>>(ops.audit()).value, "the other instance's audit, shown as served")
         assertEquals(theirStatus, assertIs<Fetched.Ok<AdminStatus>>(ops.status()).value, "the other instance's status, shown as served")

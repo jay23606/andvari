@@ -47,7 +47,7 @@ enum class StatementPurpose(val code: Int, val literal: String) {
 }
 
 /** What the first bytes of a grant/escrow seal's plaintext say it is (design §1.2 format detection). */
-enum class BlobFormat { V1_JSON, V2_SIGNED, UNKNOWN }
+enum class BlobFormat { V2_SIGNED, UNKNOWN }
 
 /**
  * A v2 statement's fields (spec 01 §5.1): what a SENDER builds and hands to [SignedStatement.build].
@@ -160,8 +160,8 @@ class SignedStatementFrame internal constructor(
 
 /**
  * The v2 `SignedStatement` envelope and its canonical statement (security review 2026-10, root cause A
- * §1.1–§1.3; spec 01 §5.1). Plaintext layout, sealed with crypto_box_seal by its callers: escrow v2
- * ([Escrow.sealUvkV2] / [Escrow.open], branch A4) today, signed grants later:
+ * §1.1-§1.3; spec 01 §5.1). Plaintext layout, which its callers seal with the hybrid seal: the recovery copy
+ * ([Escrow.sealUvkV3] / [Escrow.open]) and vault grants (`trust.VaultGrant`):
  *
  * ```
  * 0    4   magic        61 76 73 02   ("avs" + version 0x02)
@@ -207,9 +207,8 @@ object SignedStatement {
 
     // ---- format detection -------------------------------------------------------------------------
 
-    /** `{` → a v1 legacy JSON payload; the v2 magic → a signed statement; anything else → unknown (refuse). */
+    /** The v2 magic -> a signed statement; anything else (a pre-signed JSON payload included) -> unknown (refuse). */
     fun formatOf(plaintext: ByteArray): BlobFormat = when {
-        plaintext.isNotEmpty() && plaintext[0] == '{'.code.toByte() -> BlobFormat.V1_JSON
         plaintext.size >= MAGIC.size && plaintext.copyOfRange(0, MAGIC.size).contentEquals(MAGIC) -> BlobFormat.V2_SIGNED
         else -> BlobFormat.UNKNOWN
     }

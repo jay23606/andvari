@@ -119,30 +119,4 @@ class CanonAndLengthGuardsTest {
         assertFailsWith<CryptoException> { crypto.sealOpen(ByteArray(31), kp.privateKey, sealed) }
         assertFailsWith<CryptoException> { crypto.sealOpen(kp.publicKey, ByteArray(31), sealed) }
     }
-
-    /**
-     * The sha256 self-check inside the v1 parse ([Escrow.parseV1], behind [Escrow.open]) passes for a key of ANY length — it only proves
-     * the blob is internally consistent. recovery-cli's `recover` re-wraps whatever comes back as
-     * the victim's temporary wrappedUvk, so a short key would reach libsodium at their next
-     * unlock; the length assertion belongs in the shared helper, not in one CLI subcommand.
-     */
-    @Test
-    fun escrowOpenRejectsAShortUvkEvenWhenItsSelfCheckPasses() {
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val shortKey = ByteArray(16) { 7 }
-        // Built exactly as a buggy/hostile enrolling client would: consistent, just too short.
-        val sealed = crypto.sealTo(
-            recovery.publicKey,
-            Escrow.canonicalPayload(userId, Escrow.KEY_TYPE_UVK, shortKey, crypto),
-        )
-        val e = assertFailsWith<EscrowOpenException> {
-            Escrow.parseV1(crypto, crypto.sealOpen(recovery.publicKey, recovery.privateKey, sealed))
-        }
-        assertEquals(EscrowVerdict.V1_MALFORMED, e.verdict)
-        assertTrue(e.message!!.contains("not 32 bytes"), "expected a length refusal, got: ${e.message}")
-        // A well-formed blob still parses — the guard adds a rule, it doesn't change the format. The copy names its
-        // algorithm in its first byte (spec 01 §6.7), so it is opened through Sealed.
-        val good = Escrow.sealUvkV1(crypto, recovery.publicKey, userId, crypto.randomBytes(32))
-        assertEquals(Escrow.KEY_TYPE_UVK, Escrow.parseV1(crypto, Sealed.open(crypto, recovery.publicKey, recovery.privateKey, good)).keyType)
-    }
 }

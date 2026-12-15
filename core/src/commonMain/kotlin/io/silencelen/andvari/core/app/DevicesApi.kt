@@ -86,11 +86,11 @@ sealed class DeviceLinkHost {
         val line: CopyLine get() = CopyLine.of(CopyKey.DEVICE_LINK_ADD, deviceName, platform.wireName)
     }
 
-    /** `ExistingStep.Approvable`: the typed digits matched. Approve after Face ID, fingerprint or the master password. */
+    /** `ExistingStep.Approvable`: the typed digits matched. Approve with the master password (spec 03 row 65). */
     class Approvable internal constructor(
         val deviceName: String,
         val platform: AppPlatform,
-        /** Quick unlock is set up on this device, so the approval can use it. */
+        /** Quick unlock is set up on this device; an approval still takes the master password. */
         val biometricsOffered: Boolean,
     ) : DeviceLinkHost()
 
@@ -99,8 +99,12 @@ sealed class DeviceLinkHost {
      * to prove the master password; no device and no session exists until it does, and this device is not told
      * when it has: the new device appears in [DevicesScreen] once it is there ([DevicesApi.openDevices]).
      * [DevicesApi.dismissDeviceLink] closes the screen.
+     *
+     * [lateCancel]: the person cancelled (or left the link) after the approval had left, and the cancel did not drop the
+     * link at the server, so the device may be approved ([DeviceLinkLateCancel]); its own line is said in place of the
+     * approval's lines, alone. Null for an approval nobody cancelled. Additive.
      */
-    class Approved internal constructor(val deviceName: String) : DeviceLinkHost()
+    class Approved internal constructor(val deviceName: String, val lateCancel: DeviceLinkLateCancel? = null) : DeviceLinkHost()
 
     /** The link ended without an approval (`ExistingStep.Stopped`). */
     class Ended internal constructor(
@@ -128,6 +132,19 @@ sealed class DeviceLinkHost {
     }
 }
 
+/**
+ * A cancel that came after this device's approval had left, and that did not drop the link at the server
+ * ([DeviceLinkHost.Approved.lateCancel]). A cancel the server answered by dropping the link is said as cancelled
+ * ([DeviceLinkHostEnd.CANCELLED]): nothing can be picked up then. Otherwise "Your devices", where open, is read again.
+ */
+enum class DeviceLinkLateCancel {
+    /**
+     * The cancel got any answer but the server's Ok (none, a refusal, a 404, a 5xx): it was not confirmed, so the new
+     * device may be approved. Its line is said alone.
+     */
+    NOT_CONFIRMED,
+}
+
 /** How a device link ended on the existing device without being approved. */
 enum class DeviceLinkHostEnd(val sentence: CopyKey?) {
     /**
@@ -150,6 +167,12 @@ enum class DeviceLinkHostEnd(val sentence: CopyKey?) {
      * nothing was posted, approved or sealed, and the link was cancelled. Additive.
      */
     CLAIM_BEFORE_UPDATE(null),
+
+    /**
+     * The server refused the approval's proof of the master password, after that password opened this account here:
+     * nothing was approved, and the link has ended. Never the new device's doing. Additive.
+     */
+    PROOF_REFUSED(sentence = CopyKey.DEVICE_LINK_PROOF_REFUSED),
 }
 
 interface DevicesApi {
@@ -192,19 +215,28 @@ interface DevicesApi {
      */
     suspend fun submitDeviceDigits(screen: DeviceLinkHost.TypeDigits, digits: String): DigitsResult
 
-    /** Approve with the master password. */
+    /**
+     * Approve with the master password: checked on this device first ([ProofResult.WRONG_PASSWORD] sends nothing and
+     * leaves the link as it is), then sent on a fresh proof of it (spec 03 row 65). A proof the server refuses ends the
+     * link ([ProofResult.PROOF_REFUSED_LINK_ENDED]).
+     */
     suspend fun approveWithPassword(screen: DeviceLinkHost.Approvable, password: String): ProofResult
 
     /**
-     * Approve with Face ID or fingerprint, where quick unlock is set up ([DeviceLinkHost.Approvable.biometricsOffered]):
-     * the system's prompt opens this device's quick-unlock key, which must be the open account's own. Never the device's
-     * PIN or passcode. [ProofResult.DONE] approved; [ProofResult.CANCELLED] leaves the link as it is;
-     * [ProofResult.BIOMETRICS_NOT_USED] asks for the master password ([approveWithPassword]); [ProofResult.STALE] (a
-     * lock overtook it) approved nothing. [reason] is what the prompt says, naming the new device; null for the default.
+     * In the engine, Face ID or fingerprint ([DeviceLinkHost.Approvable.biometricsOffered]) approves nothing; the
+     * stand-in app interface for the screens' tests still plays that check and approves on it.
+     * The server takes an approval only on a fresh proof of the master password (spec 03 row 65), which this road cannot
+     * make: it answers [ProofResult.BIOMETRICS_NOT_USED] at once, which asks for the master password
+     * ([approveWithPassword]). No prompt is shown and nothing is sent; the link stays as it is, and so does quick
+     * unlock. [ProofResult.STALE]: the vault is locked, or this link is no longer the one on show. [reason] is not used.
      */
     suspend fun approveWithBiometrics(screen: DeviceLinkHost.Approvable, reason: String?): ProofResult
 
-    /** Cancel the running link, in any state before the new device picked up. */
+    /**
+     * Cancel the running link, in any state before the new device picked up. Where its approval had already left, the
+     * server is still told to drop the link, and that cancel's answer decides what shows: cancelled where the server
+     * dropped it; otherwise the link shows as approved with [DeviceLinkHost.Approved.lateCancel]. DONE either way.
+     */
     suspend fun cancelDeviceLink(): PlainResult
 
     /** Close the screen of a link that is approved ([DeviceLinkHost.Approved]) or ended ([DeviceLinkHost.Ended]). */
@@ -233,18 +265,25 @@ enum class ProofResult(override val trouble: Trouble? = null, override val sente
      */
     PROOF_REFUSED(sentence = CopyKey.SERVER_REFUSED_PROOF),
 
+    /** Approving a new device: the server refused the approval's proof, and the link has ended. Additive. */
+    PROOF_REFUSED_LINK_ENDED,
+
     /**
-     * The fingerprint or face check cannot answer now (quick unlock is not on here, was switched off by this check, is
-     * locked out, or waits for the periodic master password): ask for the master password. Nothing was approved.
+     * Approving a new device with the fingerprint or face check: ask for the master password. It is the answer every time,
+     * at once, because the server takes an approval only on a fresh proof of the master password (spec 03 row 65).
+     * Nothing was approved or sent, and quick unlock stays as it was.
      */
     BIOMETRICS_NOT_USED,
 
-    /** The person cancelled the fingerprint or face prompt: nothing was approved and the link stays as it is. Additive. */
+    /**
+     * The person cancelled the fingerprint or face prompt: nothing was approved and the link stays as it is. No road of
+     * the engine answers it now (an approval takes the master password); only the fake's scripted check does. Additive.
+     */
     CANCELLED(sentence = CopyKey.DEVICE_APPROVAL_CANCELLED),
 
     /**
-     * Approving a new device: the link's time ran out before the approval (a fingerprint or face prompt answered late, or
-     * the server found it expired). Nothing was approved; the link ended ([DeviceLinkHostEnd.EXPIRED]). Additive.
+     * Approving a new device: the link's time ran out before the approval, and the link stopped as expired. Nothing was
+     * approved; the link ended ([DeviceLinkHostEnd.EXPIRED]). Additive.
      */
     LINK_EXPIRED(sentence = CopyKey.DEVICE_APPROVAL_LINK_EXPIRED),
 

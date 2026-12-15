@@ -4,7 +4,6 @@ import io.silencelen.andvari.core.crypto.Ad
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.Envelope
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.Keys
 import io.silencelen.andvari.core.crypto.createCryptoProvider
@@ -22,7 +21,6 @@ import kotlin.test.assertTrue
  */
 class AccountProofLockTest {
     private val base = createCryptoProvider()
-    private val recovery = base.boxKeypairFromSeed(base.randomBytes(32))
 
     /** The provider, with a step that runs on ANOTHER thread, and is waited for, right after the argon2 pass. */
     private class DuringKdf(private val inner: CryptoProvider) : CryptoProvider by inner {
@@ -44,11 +42,11 @@ class AccountProofLockTest {
 
     private fun open(): Open {
         val crypto = DuringKdf(base)
-        val e = Account.enroll("inv", "w@example.com", "w", RIGHT, KdfParams.DEFAULT, recovery.publicKey, Escrow.fingerprint(base, recovery.publicKey), "dev", crypto)
+        val e = Account.enroll("inv", "w@example.com", "w", RIGHT, KdfParams.DEFAULT, null, null, "dev", crypto)
         val keys = AccountKeys(
             kdfSalt = e.request.kdfSalt, kdfParams = e.request.kdfParams, wrappedUvk = e.request.wrappedUvk,
             encryptedIdentitySeed = e.request.encryptedIdentitySeed, identityPub = e.request.identityPub,
-            escrowFingerprint = e.request.escrow!!.fingerprint,
+            escrowFingerprint = "",
         )
         return Open(e.account, keys, crypto)
     }

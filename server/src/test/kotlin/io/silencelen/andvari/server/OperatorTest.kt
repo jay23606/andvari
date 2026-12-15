@@ -97,13 +97,13 @@ class OperatorTest {
         val c = client
         val op = Flow.finishSetup(c, s)
         val me = Me("me@example.com")
-        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, sha256Hex(key)))
+        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, TestKit.recoveryFp(key)))
         val priv = Flow.member(c, s, "p@example.com")
         assertEquals("no_escrow", c.proved(HttpMethod.Post, "/api/v1/admin/accounts/${priv.userId}/escrow", reauth(op), op.token).errorCode())
         assertTrue(c.proved(HttpMethod.Post, "/api/v1/admin/accounts/${me.userId}/escrow", reauth(op), op.token).bodyAsText().contains("\"sealed\""))
         val poll = TestKit.crypto.randomBytes(32)
         val rPub = b32()
-        val reqId = WireJson.json.decodeFromString(RecoveryRequestCreated.serializer(), c.call(HttpMethod.Post, "/api/v1/recovery/requests", """{"email":"${me.email}","rPub":"$rPub","pollHash":"${sha256Hex(poll)}","platform":"ios"}""").bodyAsText()).requestId
+        val reqId = WireJson.json.decodeFromString(RecoveryRequestCreated.serializer(), c.call(HttpMethod.Post, "/api/v1/recovery/requests", """{"email":"${me.email}","rPub":"$rPub","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(poll)}","platform":"ios"}""").bodyAsText()).requestId
         val code = Flow.codeIn(Flow.sink(s).last { it.first == "recovery_request_code" }.third)
         assertEquals(200, c.call(HttpMethod.Post, "/api/v1/recovery/requests/$reqId/verify", """{"code":"$code"}""").status.value)
         val listed = c.call(HttpMethod.Get, "/api/v1/admin/recovery-requests", token = op.token).bodyAsText()

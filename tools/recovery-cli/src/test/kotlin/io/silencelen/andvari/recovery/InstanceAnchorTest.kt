@@ -28,7 +28,7 @@ class InstanceAnchorTest {
     /** A chain the server made up under the real instance ID: its own card key, a recovery key of its own made "outgoing". */
     private val made = crypto.randomBytes(32)
     private val madeUp = ServedInstance(crypto, r.instanceId).card(made, 1_790_000_000_000L).rotate(made, current, 1_793_000_000_000L).card(current, 1_793_000_060_000L)
-    private val madeFp = Escrow.fingerprint(crypto, crypto.boxKeypairFromSeed(made).publicKey)
+    private val madeFp = Sheet.fpOf(crypto, made)
 
     private fun assist(file: ByteArray, vararg anchor: String): AssistRun.Seen {
         r.files["instance.json"] = file
@@ -101,9 +101,9 @@ class InstanceAnchorTest {
     // ---- the fleet check, given the file ----
 
     private fun fleet(file: ByteArray, vararg anchor: String): Pair<Int, String> {
-        val damaged = Member(crypto, crypto.boxKeypairFromSeed(crypto.randomBytes(32)).publicKey, "cy@family.example")
+        val damaged = Member(crypto, randomSheet(crypto), "cy@family.example")
         val rows = listOf(
-            EscrowDumpRow(r.member.userId, r.member.sealed, Escrow.fingerprint(crypto, r.org.publicKey), 1L, r.member.download.encryptedIdentitySeed, r.member.download.identityPub),
+            EscrowDumpRow(r.member.userId, r.member.sealed, r.sheet.fp, 1L, r.member.download.encryptedIdentitySeed, r.member.download.identityPub),
             // Labelled with the key the server made up and made "outgoing".
             EscrowDumpRow(damaged.userId, damaged.sealed, madeFp, 1L, damaged.download.encryptedIdentitySeed, damaged.download.identityPub),
         )

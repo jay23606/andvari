@@ -22,13 +22,13 @@ import kotlin.test.assertTrue
 class AssistedRecoveryCommandsTest {
     private val crypto = createCryptoProvider()
     private val seed = crypto.randomBytes(32)
-    private val pub = crypto.boxKeypairFromSeed(seed).publicKey
+    private val pub = TestRecoveryKey(crypto, seed)
     private val newPw = "recovered by the Operator 77"
 
     private fun pw(p: String): (String) -> String? = { if (it == "ANDVARI_PASSWORD") p else null }
 
     @Test fun assistedRecoveryFromBothSidesThenAVetoAndACancel() {
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(pub))).use { s ->
+        TestServer(extraSetup = pub.setup).use { s ->
             val instanceId = s.setup["instanceId"]!!.toString().trim('"')
             val tmp = Files.createTempDirectory("andvari-cli").toFile()
             val op = File(tmp, "operator")
@@ -77,7 +77,7 @@ class AssistedRecoveryCommandsTest {
                     "--email", "alice@example.org", "--user", userId, "--identity-fp", accountId, "--identity-file", escrow.path),
                 Bytes.toB64(seed) + "\n" + "RECOVER ${userId.take(8)}\n",
             )
-            assertTrue(assistOut.trim().lines().last().startsWith("andvari-answer:3:$requestId:$rPub:"), assistOut)
+            assertTrue(assistOut.trim().lines().last().startsWith("andvari-answer:4:$requestId:${rPub.substringBefore('.')}:"), assistOut)
             // The tool's whole output, as `assist … > answer.txt` writes it: the shared reader takes its last line.
             val sealed = File(tmp, "answer.txt").apply { writeText(assistOut) }
             CliRun.run(s, op, "operator", "fulfil", requestId, "--sealed-file", sealed.path).ok()
@@ -147,7 +147,7 @@ class AssistedRecoveryCommandsTest {
      * operator types the address of the person they are helping, and the offline tool refuses the copy, saying whose it is.
      */
     @Test fun eachAnswerIsRefusedAtTheOtherRequestsRow_andAnotherMembersCopyIsRefusedByTheTypedAddress() {
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(pub))).use { s ->
+        TestServer(extraSetup = pub.setup).use { s ->
             val instanceId = s.setup["instanceId"]!!.toString().trim('"')
             val tmp = Files.createTempDirectory("andvari-cli").toFile()
             val op = File(tmp, "operator")

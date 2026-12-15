@@ -46,9 +46,9 @@ class RecoveryMailboxValueTest {
         val c = client
         val op = Flow.finishSetup(c, s)
         val real = Me("real@example.com")
-        Flow.register(c, s, real, Flow.enrolAuth(s), "operator", Flow.escrow(real, sha256Hex(key)))
+        Flow.register(c, s, real, Flow.enrolAuth(s), "operator", Flow.escrow(real, TestKit.recoveryFp(key)))
         val other = Me("other@example.com")
-        Flow.register(c, s, other, Flow.enrolAuth(s), "operator", Flow.escrow(other, sha256Hex(key)))
+        Flow.register(c, s, other, Flow.enrolAuth(s), "operator", Flow.escrow(other, TestKit.recoveryFp(key)))
         val priv = Flow.member(c, s, "private@example.com")
         Flow.sink(s)
         block(Fix(c, s, clock, real, other, priv, op, ticking))
@@ -65,7 +65,7 @@ class RecoveryMailboxValueTest {
             value != null -> ""","mailboxValue":"$value""""
             else -> ""
         }
-        val body = """{"email":"$email","rPub":"${b32()}","pollHash":"${sha256Hex(poll)}","platform":"android"$extra}"""
+        val body = """{"email":"$email","rPub":"${b32()}","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(poll)}","platform":"android"$extra}"""
         val ip = randomIp()
         val r = f.c.proved(post, "/api/v1/recovery/requests", body, ip = ip)
         val text = r.bodyAsText()

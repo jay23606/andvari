@@ -348,13 +348,15 @@ class SameAccountUnderAnotherKeyOnPhoneTest {
     // ---- (c) a recovery with the operator's help ----
 
     private val recoverySigner: KeyPairBytes = crypto.signKeypairFromSeed(ByteArray(32) { 2 })
-    private val recoveryFp = Escrow.fingerprint(crypto, crypto.boxKeypairFromSeed(ByteArray(32) { 2 }).publicKey)
+    private val recoveryPubKey = crypto.boxKeypairFromSeed(ByteArray(32) { 2 }).publicKey
+    private val recoveryKemKey = io.silencelen.andvari.core.crypto.RecoveryKeys.kemFromSeed(crypto, ByteArray(32) { 2 }).publicKey
+    private val recoveryFp = Escrow.recoveryFingerprint(crypto, recoveryPubKey, recoveryKemKey)
 
     /** The request routes of a recovery with the operator's help, as an honest server answers them, over [inner]. */
     private class Assist(val inner: FakeInstance, val crypto: CryptoProvider) : WireClient {
         override val origin: String get() = inner.origin
 
-        class Req(val rPub: String, val pollHash: String, val userId: String) {
+        class Req(val rPub: String, val rKem: String?, val pollHash: String, val userId: String) {
             var state = "unverified"
             var holdEndsAt: Long? = null
             var sealed: String? = null
@@ -382,7 +384,7 @@ class SameAccountUnderAnotherKeyOnPhoneTest {
                     val b = WireJson.json.decodeFromString(RecoveryRequestCreate.serializer(), bodyJson!!)
                     n++
                     val requestId = Bytes.toB64(ByteArray(16) { (it + n).toByte() })
-                    inner.accounts[TrustGrammar.emailNorm(b.email)]?.let { reqs[requestId] = Req(b.rPub, b.pollHash, it.userId) }
+                    inner.accounts[TrustGrammar.emailNorm(b.email)]?.let { reqs[requestId] = Req(b.rPub, b.rKem, b.pollHash, it.userId) }
                     WireResult.Ok(decode(WireJson.json.encodeToString(RecoveryRequestCreated.serializer(), RecoveryRequestCreated(requestId))), 202)
                 }
                 WireRoute.RECOVERY_REQUEST_VERIFY -> {
@@ -413,7 +415,7 @@ class SameAccountUnderAnotherKeyOnPhoneTest {
             val email = inner.accounts.entries.first { it.value.userId == r.userId }.key
             val frame = AssistedRecoveryTrust.sign(crypto, signer, AssistedRecoveryFields(inner.instanceId, r.userId, requestId, r.rPub, uvk, inner.now,
                 email = email, commit = crypto.randomBytes(32)))
-            r.sealed = Bytes.toB64(AssistedRecoveryTrust.seal(crypto, Bytes.fromB64(r.rPub), frame))
+            r.sealed = Bytes.toB64(AssistedRecoveryTrust.seal(crypto, Bytes.fromB64(r.rPub), Bytes.fromB64(checkNotNull(r.rKem) { "the device sent no rKem" }), frame))
         }
     }
 
@@ -426,7 +428,7 @@ class SameAccountUnderAnotherKeyOnPhoneTest {
      */
     @Test
     fun anOperatorsAnswerForTheKnownAccountUnderAnotherKeyOffersNothingAnywhere() = walk { for (keyRecord in listOf(true, false)) {
-        val inner = FakeInstance(crypto, kind = InstanceKind.PRIVATE, recoveryFp = recoveryFp)
+        val inner = FakeInstance(crypto, kind = InstanceKind.PRIVATE, recoveryFp = recoveryFp).also { it.recoveryPub = recoveryPubKey; it.recoveryKem = recoveryKemKey }
         val server = Assist(inner, crypto)
         val now = { inner.now }
         model(app(server, now)).register(bob)

@@ -28,7 +28,9 @@ import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.session.BearerTransport
+import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
+import io.silencelen.andvari.core.crypto.RecoveryKeys
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.AccountSummary
 import io.silencelen.andvari.core.model.wire.AdminEscrowResponse
@@ -74,6 +76,9 @@ class EngineOperatorTest {
 
     /** The request's key, and the token `recovery-cli assist` prints for it (spec 04 §7 step 3; the engine never opens the seal). */
     private val requestKey = Bytes.toB64(ByteArray(32) { 3 })
+
+    /** The request's ML-KEM key: 1,184 bytes whose coefficients (all zero) pass the FIPS 203 input check. */
+    private val requestKem = Bytes.toB64(ByteArray(1184))
     private val token = io.silencelen.andvari.core.trust.AnswerToken.format(request, requestKey, "ab".repeat(32),
         ByteArray(io.silencelen.andvari.core.trust.AnswerToken.sealedBytes("bob@example.com")) { 7 })
 
@@ -166,11 +171,16 @@ class EngineOperatorTest {
 
     private inline fun <reified T : EntryScreen> EngineAppApi.at(): T = assertIs<T>(snapshot.entry, "on ${snapshot.entry}")
 
-    /** A recovery key's Ed25519 pair, and the fingerprint of its X25519 image (design §2.3, §4.5). */
+    /** A recovery seed's Ed25519 pair and the recovery fingerprint of its X25519 and ML-KEM keys (spec 04 section 1). */
     private fun recoveryKey(seed: Int): Pair<KeyPairBytes, String> {
         val pair = crypto.signKeypairFromSeed(ByteArray(32) { seed.toByte() })
-        return pair to Bytes.toHexLower(crypto.sha256(crypto.ed25519PkToCurve25519(pair.publicKey)))
+        val kem = RecoveryKeys.kemFromSeed(crypto, ByteArray(32) { seed.toByte() })
+        return pair to Escrow.recoveryFingerprint(crypto, crypto.ed25519PkToCurve25519(pair.publicKey), kem.publicKey)
     }
+
+    /** A rotation's `fromKem`: the SHA-256 of the outgoing seed's ML-KEM key, lowercase hex. */
+    private fun kemHash(seed: Int): String =
+        Bytes.toHexLower(crypto.sha256(RecoveryKeys.kemFromSeed(crypto, ByteArray(32) { seed.toByte() }).publicKey))
 
     /**
      * Alice registers on a phone, is made the operator, and signs in on the desktop: the console's session. With
@@ -214,7 +224,7 @@ class EngineOperatorTest {
         admin.accounts = listOf(summary(alice, "alice@example.com", "operator"), summary(bob, "bob@example.com", "member"))
         admin.devicePage = { after -> if (after == null) listOf(Device(bobsPhone, "android", "Bob's phone", "0.30.0", 1, 2, live = true, how = "registered")) else emptyList() }
         // A row of the wire's grammar (the app interface's row check), whose key the test's answer token names.
-        admin.requests = listOf(AdminRecoveryRequest(request, bob, "bob@example.com", "0".repeat(32), requestKey, "android", 1, 2, 3))
+        admin.requests = listOf(AdminRecoveryRequest(request, bob, "bob@example.com", "0".repeat(32), requestKey, "android", 1, 2, 3, rKem = requestKem))
         return Env(server, admin, transport, d, aliceSignKey)
     }
 
@@ -244,6 +254,42 @@ class EngineOperatorTest {
     }
 
     /**
+     * Spec 03 §18.6: the additive `rKem`, when sent, is checked as andvari-cli checks it (1,184 bytes of canonical
+     * base64url that pass the FIPS 203 input check). A row whose key fails is kept without it, so it is not answerable,
+     * and counted as bad; a good key is kept as it is.
+     */
+    @Test fun aRequestRowsRKemThatFailsItsCheckIsDroppedFromTheRowAndCounted() {
+        val base = AdminRecoveryRequest(Bytes.toB64(ByteArray(16) { 1 }), "11111111-1111-4111-8111-111111111111", "bob@example.com", "0".repeat(32),
+            Bytes.toB64(ByteArray(32) { 2 }), "android", 1, 2, 3, rKem = requestKem)
+        val big = base.copy(requestId = Bytes.toB64(ByteArray(16) { 3 }), rKem = Bytes.toB64(ByteArray(1184) { 0xff.toByte() }))
+        val short = base.copy(requestId = Bytes.toB64(ByteArray(16) { 4 }), rKem = Bytes.toB64(ByteArray(1183)))
+        val none = base.copy(requestId = Bytes.toB64(ByteArray(16) { 5 }), rKem = null)
+        val checked = assertNotNull(OperatorRows.requests(listOf(base, big, short, none)))
+        assertEquals(listOf(base.requestId, big.requestId, short.requestId, none.requestId), checked.rows.map { it.requestId })
+        assertEquals(listOf(requestKem, null, null, null), checked.rows.map { it.rKem })
+        assertEquals(2, checked.bad, "the two bad keys; a row with none is an earlier request, not a bad one")
+    }
+
+    /**
+     * A request without its ML-KEM key, or with one that fails its check, can't be answered: fulfil stops before the
+     * answer is read and before the password is used, and nothing is sent, as andvari-cli's
+     * fulfil does.
+     */
+    @Test fun fulfilOnARequestWithoutAGoodRKemStopsBeforeThePassword() = runBlocking<Unit> {
+        for (kem in listOf(null, Bytes.toB64(ByteArray(1184) { 0xff.toByte() }))) {
+            val e = env()
+            val op = e.desk.operatorApi
+            e.admin.requests = e.admin.requests.map { it.copy(rKem = kem) }
+            assertEquals(OperatorResult.DONE, op.openConsole())
+            assertNull(op.console!!.recoveryRequests.single().rKem, "the bed: the row is shown without a key")
+            val before = e.admin.calls.size
+            // The right password and this request's own answer: without the stop, this is the fulfil that is sent and DONE.
+            assertEquals(OperatorResult.REQUEST_NOT_READY, op.fulfilRecovery(request, token, strong), kem?.take(8) ?: "none")
+            assertEquals(before, e.admin.calls.size, "nothing was sent, not even the password's proof")
+        }
+    }
+
+    /**
      * A request whose copy the server says is sealed to another recovery key than the pinned card's: the console says
      * that both sheets are needed, naming the outgoing key and the current one; no line when they match, when the server
      * sent no key, or when the pinned card names none. Before, nothing in the console said it.
@@ -253,11 +299,14 @@ class EngineOperatorTest {
         val outgoing = "ab".repeat(32)
         val base = AdminRecoveryRequest(Bytes.toB64(ByteArray(16) { 1 }), "11111111-1111-4111-8111-111111111111", "bob@example.com", "0".repeat(32),
             Bytes.toB64(ByteArray(32) { 2 }), "android", 1, 2, 3)
-        fun console(fp: String?) = io.silencelen.andvari.core.app.OperatorConsole(
+        fun console(fp: String?, linked: Set<String> = setOf(outgoing)) = io.silencelen.andvari.core.app.OperatorConsole(
             io.silencelen.andvari.core.app.InstanceLabel("Home", "https://h.example", io.silencelen.andvari.core.app.ServerKind.PRIVATE_SERVER, selfNamed = false),
             io.silencelen.andvari.core.app.InstanceDetails("", 0L, ""), false, null, emptyList(), null, emptyList(), listOf(base), null, emptyList(),
-            pinnedRecoveryFp = fp,
+            pinnedRecoveryFp = fp, linkedRecoveryFps = linked,
         )
+        // Spec 03 §18.6: a copy under a key no signed rotation leads from (the older one-key form) is one no sheet opens,
+        // so no second sheet is asked for; the line is said only for a key the served rotations link to the pin.
+        assertEquals(null, console(current, linked = emptySet()).outgoingKeyLine(base.copy(escrowFingerprint = outgoing)), "not linked: no line")
         val line = assertNotNull(console(current).outgoingKeyLine(base.copy(escrowFingerprint = outgoing)))
         assertEquals(io.silencelen.andvari.core.app.CopyKey.OPERATOR_COPY_ON_OUTGOING_KEY, line.key)
         assertEquals(listOf(outgoing, current), line.values)
@@ -313,7 +362,7 @@ class EngineOperatorTest {
         val f = env(handOver = true)
         val fop = f.desk.operatorApi
         assertEquals(OperatorResult.DONE, fop.openConsole())
-        val rotation = RecoveryRotation.sign(crypto, seedA, RotationFields(f.server.instanceId, fpA, fpB, f.server.now))
+        val rotation = RecoveryRotation.sign(crypto, seedA, RotationFields(f.server.instanceId, fpA, fpB, f.server.now, kemHash(31)))
         f.admin.hold = WireRoute.INSTANCE_ROTATION_PUT
         val rotating = async(start = CoroutineStart.UNDISPATCHED) { fop.changeRecoveryKey(fpB, Bytes.toB64(rotation), strong) }
         f.admin.reached.await()
@@ -495,7 +544,7 @@ class EngineOperatorTest {
 
         // A rotation statement that leads to B, with C typed: refused before anything is sent.
         val rotation = io.silencelen.andvari.core.trust.RecoveryRotation.sign(crypto, seedA,
-            io.silencelen.andvari.core.trust.RotationFields(e.server.instanceId, fpA, fpB, e.server.now))
+            io.silencelen.andvari.core.trust.RotationFields(e.server.instanceId, fpA, fpB, e.server.now, kemHash(31)))
         val statement = Bytes.toB64(rotation)
         assertEquals(OperatorResult.ROTATION_REFUSED, op.changeRecoveryKey(recoveryKey(33).second, statement, strong))
         assertEquals(OperatorResult.ROTATION_REFUSED, op.changeRecoveryKey("", statement, strong))

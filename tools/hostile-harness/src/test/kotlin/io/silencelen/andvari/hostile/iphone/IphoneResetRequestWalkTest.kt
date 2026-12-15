@@ -8,10 +8,10 @@ import io.silencelen.andvari.core.app.PlainResult
 import io.silencelen.andvari.core.client.account.Reauthed
 import io.silencelen.andvari.core.client.onboard.RecoveryChoiceKind
 import io.silencelen.andvari.core.client.recovery.AssistedStep
-import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.RecoveryRequestState
 import io.silencelen.andvari.core.model.wire.WireRoute
+import io.silencelen.andvari.hostile.TestRecoveryKey
 import io.silencelen.andvari.hostile.World
 import io.silencelen.andvari.hostile.world
 import kotlinx.coroutines.delay
@@ -29,10 +29,9 @@ import kotlin.test.assertTrue
  */
 class IphoneResetRequestWalkTest {
     private val crypto = createCryptoProvider()
-    private val seed = crypto.randomBytes(32)
-    private val recoveryPub = crypto.boxKeypairFromSeed(seed).publicKey
+    private val recoveryKey = TestRecoveryKey.random(crypto)
 
-    private fun recoveryWorld(block: suspend World.() -> Unit) = world(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(recoveryPub)), block = block)
+    private fun recoveryWorld(block: suspend World.() -> Unit) = world(extraSetup = recoveryKey.setup, block = block)
 
     /** The operator, and Alice made with the command-line tool and opted in to the operator's help. */
     private suspend fun World.aliceOptedIn() {

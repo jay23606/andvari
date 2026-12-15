@@ -475,10 +475,11 @@ object InstanceCard {
     }
 
     /**
-     * §4.5 condition 3: the served recovery public key [recoveryPub] hashes to the card's [recoveryFp]
-     * at full length (`hexLower(SHA-256(key))`, all 64 characters). False for a `none` fingerprint.
+     * §4.5 condition 3: the recovery fingerprint over the X25519 key [recoveryPub] and the ML-KEM key whose SHA-256 is
+     * [recoveryEkSha256] (spec 04 section 1) is the card's [recoveryFp]
+     * at full length, all 64 characters. False for a `none` fingerprint.
      */
-    fun recoveryKeyMatches(crypto: CryptoProvider, recoveryFp: String?, recoveryPub: ByteArray): Boolean =
+    fun recoveryKeyMatches(crypto: CryptoProvider, recoveryFp: String?, recoveryPub: ByteArray, recoveryEkSha256: ByteArray): Boolean =
         recoveryFp != null && recoveryPub.size == 32 && TrustGrammar.isHex64(recoveryFp) &&
-            Bytes.toHexLower(crypto.sha256(recoveryPub)) == recoveryFp
+            io.silencelen.andvari.core.crypto.Escrow.recoveryFingerprintFromEkHash(crypto, recoveryPub, recoveryEkSha256) == recoveryFp
 }

@@ -140,14 +140,15 @@ class HybridSealSourceGuardTest {
     /** Hybrid purposes still on the X25519-only form: each leaves with the change named, and none joins. */
     private val hybridStillOnTheOldForm = setOf(
         "$core/trust/VaultGrant.kt", "$core/crypto/SignedGrant.kt", "$core/crypto/SharedGrant.kt", // grant
-        "$core/crypto/Escrow.kt", "tools/recovery-cli/src/main/kotlin/io/silencelen/andvari/recovery/Main.kt", // recovery copy
-        "$core/trust/Recovery.kt", // recovery answer
     )
+
+    /** The canary keeps its own older form for good (spec 04 section 4): it names no hybrid purpose and holds no one's key. */
+    private val canaryOwnOlderForm = setOf("$core/crypto/Canary.kt")
 
     @Test
     fun theX25519OnlySealedBoxGainsNoCaller() {
         val callers = productSources().filter { (_, t) -> oldSealer.containsMatchIn(code(t)) }.keys
-        val added = callers - notCovered - hybridStillOnTheOldForm
+        val added = callers - notCovered - hybridStillOnTheOldForm - canaryOwnOlderForm
         assertEquals(emptySet(), added, "a new caller of the X25519-only sealed box")
         assertTrue(H.SEALER_SOURCE !in callers, "the hybrid sealer never calls the X25519-only sealed box")
     }

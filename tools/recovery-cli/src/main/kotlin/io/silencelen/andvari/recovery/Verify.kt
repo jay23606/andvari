@@ -117,12 +117,12 @@ object EscrowVerify {
         history: KeyHistory? = null,
         outgoing: Map<String, ByteArray?>? = null,
     ): List<EscrowVerifyResult> {
-        val kp = crypto.boxKeypairFromSeed(seed)
-        val fp = Escrow.fingerprint(crypto, kp.publicKey)
-        val sheets = LinkedHashMap<String, io.silencelen.andvari.core.crypto.KeyPairBytes>()
+        val kp = Sheet.of(crypto, seed)
+        val fp = kp.fp
+        val sheets = LinkedHashMap<String, Sheet>()
         sheets[fp] = kp
         val gone = HashSet<String>()
-        outgoing?.forEach { (k, s) -> if (s == null) gone += k else sheets.getOrPut(k) { crypto.boxKeypairFromSeed(s) } }
+        outgoing?.forEach { (k, s) -> if (s == null) gone += k else sheets.getOrPut(k) { Sheet.of(crypto, s) } }
         val current = history?.current ?: fp
         fun standing(key: String?): KeyStanding = when {
             key == null -> KeyStanding.UNKNOWN
@@ -153,14 +153,14 @@ object EscrowVerify {
                                     (if (claimed.keyStanding == KeyStanding.OUTGOING) " (add --outgoing-sheets)" else "") + " to check it",
                             )
                         }
-                        return@map claimed.copy(detail = "refused: ${EscrowVerdict.RECOVERY_FP_MISMATCH.code} (row fingerprint != this key ($fp) — sealed to a different recovery key)")
+                        return@map claimed.copy(detail = "refused: ${EscrowVerdict.RECOVERY_FP_MISMATCH.code} (row fingerprint != this key ($fp)): sealed to a different recovery key, or made before this server moved to the two-part recovery key. A copy from before the move is replaced when the person keeps operator recovery at their device's prompt; until then this account can't be recovered with this key.")
                     }
                     val sheet = standing(openerFp)
                     val sealed = Bytes.fromB64Canonical(row.sealed)?.takeIf { it.isNotEmpty() }
                         ?: return@map claimed.copy(detail = "refused: bad_copy (${RecoverCommand.BAD_COPY_SENTENCE})")
                     if (row.userId == Escrow.CANARY_USER_ID) {
                         return@map try {
-                            Escrow.openCanary(crypto, opener, sealed)
+                            Escrow.openCanary(crypto, opener.box, sealed)
                             claimed.copy(pass = true, detail = "canary ok", keyFp = openerFp, keyStanding = sheet, keyProven = true)
                         } catch (e: Exception) {
                             claimed.copy(detail = "refused: canary_failed (the canary does not open to its fixed payload with this sheet: ${e::class.simpleName})")
@@ -174,7 +174,7 @@ object EscrowVerify {
                     // magic is read; a copy that does not say whose it is (version 2) cannot be used by assist. The opener
                     // requires the copy's own statement to name this sheet's key, so the key is proven from here on.
                     val check = IdentityCheck(row.encryptedIdentitySeed, row.identityPub, row.genesis)
-                    val opened = Escrow.openForFleet(crypto, opener, sealed, row.userId, check)
+                    val opened = Escrow.openForFleet(crypto, opener.box, opener.kem, sealed, row.userId, check)
                     opened.wipe()
                     // The account ID (F3) from the stored genesis, or nothing: the old form is never shown.
                     val accountF3 = Escrow.accountF3Of(crypto, check)
@@ -186,6 +186,7 @@ object EscrowVerify {
                     claimed.copy(detail = "refused: ${e.verdict.code}" + when (e.verdict) {
                         EscrowVerdict.NO_ADDRESS -> " (${RecoverCommand.NO_ADDRESS_SENTENCE})"
                         EscrowVerdict.UNKNOWN_FORMAT -> " (${RecoverCommand.UNKNOWN_FORMAT_SENTENCE})"
+                        EscrowVerdict.OLD_SEAL -> " (${RecoverCommand.OLD_SEAL_SENTENCE})"
                         else -> ""
                     })
                 } catch (e: Throwable) {
@@ -194,7 +195,7 @@ object EscrowVerify {
                 }
             }
         } finally {
-            sheets.values.forEach { it.privateKey.fill(0) }
+            sheets.values.forEach { it.wipe() }
         }
     }
 
@@ -283,7 +284,7 @@ object EscrowVerify {
         }
         val verdict = when {
                 fails > 0 ->
-                    "$fails escrow blob(s) FAILED — those accounts are NOT recoverable with this key (spec 04 §4: P1 incident, re-ceremony + re-escrow)" +
+                    "$fails escrow blob(s) FAILED — those accounts are NOT recoverable with this key. After a move to the two-part key, each is fixed when its person keeps operator recovery; otherwise see spec 04 §4." +
                         (if (skips > 0) "; and $skips more NOT CHECKED" else "")
                 skips > 0 ->
                     "NOT ALL CHECKED: $skips of the ${results.size} copies in this download were not opened here, so not every account is proven " +

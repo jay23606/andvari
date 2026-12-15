@@ -316,7 +316,8 @@ internal fun OperatorHelpScreen(model: TrustModel, s: AppSnapshot, screen: Entry
             Quiet(UiText.of(CopyKey.EMAIL_CHECK_SPAM))
             Field(UiText.ph(Placeholder.CODE_FIELD), code, mono = true, onEnter = { submit() }) { code = it }
             Main(UiText.ph(Placeholder.VERIFY_CODE), enabled = code.isNotBlank() && !s.busy, busy = s.busy) { submit() }
-        } else {
+        } else if (screen.stage != OperatorHelpStage.OLD_SEAL) {
+            // A request made by an earlier version is over and gone from this computer: only Start over.
             Second(UiText.ph(Placeholder.TRY_AGAIN), enabled = !s.busy) { model.run({ entry.refreshOperatorHelp(screen) }) }
         }
         SaidHere(model, s)
@@ -337,6 +338,7 @@ internal fun operatorHelpStageLine(screen: EntryScreen.OperatorHelp): UiText =
         io.silencelen.andvari.core.app.OperatorHelpStage.AWAITING_OPERATOR -> UiText.ph(Placeholder.OPERATOR_HELP_AWAITING_OPERATOR)
         io.silencelen.andvari.core.app.OperatorHelpStage.EXPIRED -> UiText.ph(Placeholder.OPERATOR_HELP_EXPIRED)
         io.silencelen.andvari.core.app.OperatorHelpStage.DID_NOT_CHECK_OUT -> UiText.ph(Placeholder.OPERATOR_HELP_DID_NOT_CHECK_OUT)
+        io.silencelen.andvari.core.app.OperatorHelpStage.OLD_SEAL -> UiText.ph(Placeholder.OPERATOR_HELP_OLD_SEAL)
         // An ended request: the shared code's line for it, the same one its ended line carries.
         io.silencelen.andvari.core.app.OperatorHelpStage.VETOED -> UiText.of(io.silencelen.andvari.core.app.CopyKey.ASSIST_REQUEST_ENDED)
     }

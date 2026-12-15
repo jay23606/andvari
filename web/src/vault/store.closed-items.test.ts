@@ -2,16 +2,15 @@ import nodeCrypto, { createHash } from "node:crypto";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiClient } from "../api/client";
 import type { ItemDoc, Mutation, PushResponse, SyncResponse, WireItem } from "../api/types";
-import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
+import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { healthRows } from "../ui/Health";
 import { duplicateClusters } from "../ui/duplicates";
 import { Account } from "./account";
 import { NOTES_KEPT_FOR_SEARCH, closeItemDoc, isClosedDoc } from "./itemclosed";
 import { type ItemWire, VaultStore, type VaultItem } from "./store";
-import { signedEnroll } from "../testing/signedaccount.testkit";
+import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
  * The store keeps every item closed: after an unlock and a full read of the list, no hidden field of any item is held
@@ -163,7 +162,7 @@ class FakeApi {
 }
 
 async function unlocked(): Promise<{ store: VaultStore; account: Account; ids: Record<string, string> }> {
-  const recovery = boxKeypairFromSeed(randomBytes(32));
+  const recovery = await testOperatorKey();
   const { account } = await signedEnroll({
     inviteToken: "clsd-t1",
     email: "closed@example.com",
@@ -171,7 +170,7 @@ async function unlocked(): Promise<{ store: VaultStore; account: Account; ids: R
     password: "pw-enrl",
     kdfParams: KDF,
     recoveryPublicKey: recovery.publicKey,
-    recoveryFingerprint: await fingerprint(recovery.publicKey),
+    recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp,
   });
   const vaultId = account.personalVaultId;
   const docs: Record<string, ItemDoc> = { a: LOGIN_A, reuse: LOGIN_REUSE, b: LOGIN_B, note: NOTE, card: CARD, keys: PASSKEY_LOGIN };

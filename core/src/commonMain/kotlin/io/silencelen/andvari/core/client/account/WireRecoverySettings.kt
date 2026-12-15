@@ -5,6 +5,7 @@ import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
 import io.silencelen.andvari.core.client.onboard.OpenedAccount
 import io.silencelen.andvari.core.client.onboard.OperatorRecovery
+import io.silencelen.andvari.core.client.onboard.RecoveryKeyPair
 import io.silencelen.andvari.core.client.onboard.OperatorRecoveryOffer
 import io.silencelen.andvari.core.client.onboard.RecoveryChoiceKind
 import io.silencelen.andvari.core.client.onboard.RevealedKit
@@ -83,7 +84,10 @@ class WireRecoverySettings(
         }
         val served = OperatorRecovery.served(client, trust, crypto, origin) ?: return Fetched.Refused(CARD_UNVERIFIED)
         val pin = served.pin
-        val keyFp = OperatorRecovery.recoveryKey(client, crypto, pin.recoveryFp)?.let { pin.recoveryFp }
+        // A refreshed card that names no recovery key ("none") decides nothing and changes nothing: no key is fetched,
+        // no record is rewritten, no copy deleted, no consent turned off. A later key with no signed rotation from the
+        // consented one is the unsigned change, asked at that card.
+        val keyFp = if (!OperatorRecovery.offered(pin)) null else OperatorRecovery.recoveryKey(client, crypto, pin.recoveryFp)?.let { pin.recoveryFp }
         val inputs = EscrowInputs(pin, record, mirror.get(account.userId), seen.get(account.userId), served.rotations, keyFp)
         return Now(record, pin, rules.decide(inputs))
     }
@@ -99,7 +103,7 @@ class WireRecoverySettings(
             // §4.5: the own mirror agrees and signed rotations lead from the escrow to the card's key: re-seal, unasked.
             val key = OperatorRecovery.recoveryKey(client, crypto, decision.toFp) ?: return@withLock Fetched.Refused(OPERATOR_RECOVERY_UNAVAILABLE)
             // Under the account's guard, after the reads' waits; sent at once, with no wait between.
-            val sealed = account.signing.use { s -> account.uvk.use { u -> Escrow.sealUvkV3(crypto, key, decision.toFp, account.userId, kit.emailNorm, account.identity.publicKey, s, u, clock()) } }
+            val sealed = account.signing.use { s -> account.uvk.use { u -> Escrow.sealUvkV3(crypto, key.x25519, key.mlKem, decision.toFp, account.userId, kit.emailNorm, account.identity.publicKey, s, u, clock()) } }
             val body = WireJson.json.encodeToString(EscrowSelfPut.serializer(), EscrowSelfPut(Bytes.toB64(sealed), decision.toFp, decision.rotations))
             when (val r = client.call(WireRoute.ESCROW_SELF, bodyJson = body, decode = { })) {
                 is WireResult.Ok -> {}
@@ -139,7 +143,7 @@ class WireRecoverySettings(
                 password.fill('\u0000')
                 return@withLock Reauthed.Refused(refusal)
             }
-            put(RecoveryRecord(RecoveryPosture.OPERATOR, offer!!.fp, clock()), offer.recoveryPub, password)
+            put(RecoveryRecord(RecoveryPosture.OPERATOR, offer!!.fp, clock()), RecoveryKeyPair(offer.recoveryPub, offer.recoveryKem), password)
         }
 
     override suspend fun answerEscrowPrompt(prompt: EscrowDecision, keep: Boolean, password: CharArray): Reauthed<RecoveryRecord> = lock.withLock {
@@ -163,7 +167,7 @@ class WireRecoverySettings(
      * `PUT /account/recovery`† with [record] in the sealed account state and, for `operator`, an escrow sealed to
      * [recoveryPub] (checked against the card at full length by the caller). On success this device's own mirror is set.
      */
-    private suspend fun put(record: RecoveryRecord, recoveryPub: ByteArray?, password: CharArray): Reauthed<RecoveryRecord> =
+    private suspend fun put(record: RecoveryRecord, recoveryPub: RecoveryKeyPair?, password: CharArray): Reauthed<RecoveryRecord> =
         reauth.proven(password) { key ->
             when (key) {
                 is ReauthKey.Key -> putProved(record, recoveryPub, key)
@@ -174,10 +178,10 @@ class WireRecoverySettings(
         }
 
     /** [put] on [key]'s signed proof (spec 03 §2.1): each send fetches its own nonce, and no body names `currentAuthKey`. */
-    private suspend fun putProved(record: RecoveryRecord, recoveryPub: ByteArray?, key: ReauthKey.Key): Reauthed<RecoveryRecord> {
+    private suspend fun putProved(record: RecoveryRecord, recoveryPub: RecoveryKeyPair?, key: ReauthKey.Key): Reauthed<RecoveryRecord> {
         val escrow = recoveryPub?.let {
             // Under the account's guard, after the re-authentication's wait.
-            val sealed = account.signing.use { s -> account.uvk.use { u -> Escrow.sealUvkV3(crypto, it, record.fp, account.userId, kit.emailNorm, account.identity.publicKey, s, u, clock()) } }
+            val sealed = account.signing.use { s -> account.uvk.use { u -> Escrow.sealUvkV3(crypto, it.x25519, it.mlKem, record.fp, account.userId, kit.emailNorm, account.identity.publicKey, s, u, clock()) } }
             EscrowUpload(Bytes.toB64(sealed), record.fp)
         }
         // The new choice supersedes the record it replaces (design §5.4): stamped after the held one on every attempt,

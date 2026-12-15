@@ -845,7 +845,7 @@ export async function completeSignup(params: {
       ageConfirmed: params.ageConfirmed,
       device: params.wire.newDevice(params.deviceName),
       nowMs: params.nowMs,
-      ...(op !== null ? { operatorEscrow: { recoveryPub: op.offer.recoveryPub, fp: op.offer.fp } } : {}),
+      ...(op !== null ? { operatorEscrow: { recoveryPub: op.offer.recoveryPub, recoveryEk: op.offer.recoveryEk, fp: op.offer.fp } } : {}),
     });
   } catch (e) {
     return { kind: "failed", error: e };

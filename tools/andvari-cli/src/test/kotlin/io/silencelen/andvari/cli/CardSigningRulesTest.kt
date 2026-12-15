@@ -23,11 +23,11 @@ class CardSigningRulesTest {
 
     @Test fun theCardIsSignedByTheDesktopsRules() {
         val seed1 = crypto.randomBytes(32)
-        val pub1 = crypto.boxKeypairFromSeed(seed1).publicKey
-        val pub2 = crypto.boxKeypairFromSeed(crypto.randomBytes(32)).publicKey
-        val fp1 = Escrow.fingerprint(crypto, pub1)
-        val fp2 = Escrow.fingerprint(crypto, pub2)
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(pub1))).use { s ->
+        val k1 = TestRecoveryKey(crypto, seed1)
+        val k2 = TestRecoveryKey.random(crypto)
+        val fp1 = k1.fp
+        val fp2 = k2.fp
+        TestServer(extraSetup = k1.setup).use { s ->
             val w = CliWorld(s)
             val instanceId = s.setup["instanceId"]!!.toString().trim('"')
             fun card() = w.run(w.op, "card", "show").ok()
@@ -49,11 +49,11 @@ class CardSigningRulesTest {
             // Rotation statements are checked before the password is asked: one made for another instance, one that is not
             // a statement at all, and a good one with a typed fingerprint it does not lead to.
             val other = File(w.tmp, "other-instance.txt").apply {
-                writeText(s.recoveryCli(listOf("rotate", "--instance", "00000000-0000-4000-8000-000000000000", "--to", Bytes.toB64(pub2)), Bytes.toB64(seed1) + "\n"))
+                writeText(s.recoveryCli(listOf("rotate", "--instance", "00000000-0000-4000-8000-000000000000", "--to", File(w.tmp, "new-key.txt").apply { writeText(k2.text + "\n") }.path), Bytes.toB64(seed1) + "\n"))
             }
             val forged = File(w.tmp, "forged.txt").apply { writeText("Rotation for instance $instanceId\n\n${Bytes.toB64(crypto.randomBytes(200))}\n") }
             val good = File(w.tmp, "rotation.txt").apply {
-                writeText(s.recoveryCli(listOf("rotate", "--instance", instanceId, "--to", Bytes.toB64(pub2)), Bytes.toB64(seed1) + "\n"))
+                writeText(s.recoveryCli(listOf("rotate", "--instance", instanceId, "--to", File(w.tmp, "new-key.txt").apply { writeText(k2.text + "\n") }.path), Bytes.toB64(seed1) + "\n"))
             }
             for ((what, args) in listOf(
                 "another instance's statement" to listOf("--file", other.path),

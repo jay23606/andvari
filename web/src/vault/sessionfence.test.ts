@@ -3,16 +3,14 @@ import { fileURLToPath } from "node:url";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ApiClient } from "../api/client";
 import type { Mutation, PushResponse, SyncResponse } from "../api/types";
-import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { Account } from "./account";
 import { memoryClientState } from "./accountstatesync";
 import { FakeSharedLogs } from "./fakesharedlogs.testkit";
 import { boundTo, SessionClosedError, SessionFence } from "./sessionfence";
 import { type ItemWire, VaultStore } from "./store";
-import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
+import { escrowOf, signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
  * Before 2026-11-16, nothing ended a session's work at a lock or a sign-out. A lock now closes the session's
@@ -121,8 +119,8 @@ describe("VaultStore.close: a locked session's store sends nothing", () => {
   });
 
   it("after close a sync asks nothing and a save is refused before anything is sent", async () => {
-    const recovery = boxKeypairFromSeed(randomBytes(32));
-    const { request } = await signedEnroll({ inviteToken: "t", email: "f3@example.com", displayName: "f3", password: "pw", kdfParams: KDF, recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey) });
+    const recovery = await testOperatorKey();
+    const { request } = await signedEnroll({ inviteToken: "t", email: "f3@example.com", displayName: "f3", password: "pw", kdfParams: KDF, recoveryPublicKey: recovery.publicKey, recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp });
     const device = await Account.unlock(request.userId, "pw", { kdfSalt: request.kdfSalt, kdfParams: request.kdfParams, wrappedUvk: request.wrappedUvk, encryptedIdentitySeed: request.encryptedIdentitySeed, identityPub: request.identityPub, escrowFingerprint: escrowOf(request).fingerprint, personalWrap: request.personalWrap! });
     const api = new FakeApi();
     const fence = new SessionFence();

@@ -17,8 +17,8 @@ import {
   verifySignedStatement,
   type EscrowStatementVerifier,
 } from "./signedstatement";
-import { fingerprint as orgFingerprint } from "./escrow";
-import { Sealed } from "./sealed";
+import { HybridSeal } from "./hybridseal";
+import { RecoveryKeys, recoveryFingerprint } from "./recoverykeys";
 import { CryptoError, initSodium } from "./sodium";
 import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
 
@@ -149,7 +149,7 @@ describe("signedstatement.json — joint key + SignedStatement v2", () => {
 
   it("format detection", () => {
     for (const c of v.formatDetect) {
-      const want: BlobFormat = c.format === "v1" ? "v1-json" : c.format === "v2" ? "v2-signed" : "unknown";
+      const want: BlobFormat = c.format === "v2" ? "v2-signed" : "unknown"; // a "v1" (pre-signed JSON) row is unknown
       expect(formatOf(hex(c.firstBytesHex)), c.firstBytesHex).toBe(want);
     }
   });
@@ -218,12 +218,14 @@ describe("Account — joint signing key (owner decision: joint key)", () => {
 
     // The account's escrow v2 statement (A4) is signed by the joint key at enrolment, and verifies under the
     // account's own identity and no other.
-    const org = boxKeypairFromSeed(randomBytes(32));
-    const orgFp = await orgFingerprint(org.publicKey);
-    const c = await signedEnroll({ inviteToken: "inv", email: "c@x.example", displayName: "c", password: PASSWORD, kdfParams: KDF, recoveryPublicKey: org.publicKey, recoveryFingerprint: orgFp });
+    const orgSeed = randomBytes(32);
+    const org = boxKeypairFromSeed(orgSeed);
+    const orgKem = await RecoveryKeys.kemFromSeed(orgSeed);
+    const orgFp = recoveryFingerprint(org.publicKey, orgKem.publicKey);
+    const c = await signedEnroll({ inviteToken: "inv", email: "c@x.example", displayName: "c", password: PASSWORD, kdfParams: KDF, recoveryPublicKey: org.publicKey, recoveryEk: orgKem.publicKey, recoveryFingerprint: orgFp });
     expect(ed25519PkToCurve25519(c.account.signPub)).toEqual(c.account.identityPub);
-    // The copy names its algorithm in its first byte (spec 01 §6.7): only id 0x01 opens.
-    const frame = Sealed.open(org.publicKey, org.privateKey, fromB64(escrowOf(c.request).sealed));
+    // The copy is under the hybrid seal (id 0x02, purpose recovery-copy), opened with both recovery key pairs.
+    const frame = await HybridSeal.open("recovery-copy", org.privateKey, org.publicKey, orgKem.privateKey, orgKem.publicKey, fromB64(escrowOf(c.request).sealed));
     const verified = verifyEscrowStatement(frame, c.request.userId, c.account.identityPub, orgFp);
     expect(verified.signerPub).toEqual(c.account.signPub);
     expect(verdictOf(() => verifyEscrowStatement(frame, c.request.userId, b.account.identityPub, orgFp))).toBe("signer_not_pinned_key");

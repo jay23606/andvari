@@ -131,7 +131,7 @@ class BackoffWaitsTest {
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/claim", claim).status.value)
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/nonce", """{"nonceE":"${b32()}","proofHash":"${sha256Hex(proof)}"}""", e.token).status.value)
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/reveal", """{"nonceN":"${b32()}","proof":"$proof"}""").status.value)
-        assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/approve", """{"outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", e.token).status.value)
+        assertEquals(200, c.proved(post, "/api/v1/device-links/$linkId/approve", """{"currentAuthKey":"${e.authKey}","outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", e.token).status.value)
         return linkId to proof
     }
 

@@ -12,6 +12,7 @@ import io.silencelen.andvari.core.crypto.EscrowVerdict
 import io.silencelen.andvari.core.crypto.IdentityCheck
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.Keys
+import io.silencelen.andvari.core.crypto.RecoveryKeys
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.AccountKeys
 import kotlin.test.Test
@@ -21,11 +22,10 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 /**
- * Escrow v1 → v2 migration (security review 2026-10, root cause A §8.4) and the recovered-member
- * backstop (§2.4). The round trip: a member whose escrow is a v1 blob stays recoverable (Q3), re-seals
- * to v2 through the migration path, and the v2 blob recovers the SAME UVK and identity — end to end
- * through a temp-password re-wrap and an unlock, exactly the way the recovery CLI and the member's
- * next sign-in consume it. The legacy blob the server retains stays recoverable too.
+ * The recovery copy's round trip and the recovered-member backstop (§2.4). A member's copy (the hybrid seal to
+ * both recovery keys, spec 04 section 3) recovers the SAME UVK and identity, end to end through a temp-password
+ * re-wrap and an unlock, exactly the way the recovery CLI and the member's next sign-in consume it. The older
+ * one-key re-seal (the v1 → v2 migration path) is refused.
  */
 class EscrowMigrationTest {
     private val crypto = createCryptoProvider()
@@ -34,12 +34,32 @@ class EscrowMigrationTest {
 
     private class Member(val userId: String, val keys: AccountKeys, val account: Account)
 
-    /** A pre-A4 member: enrolled, with a v1 escrow blob (what every existing account holds today). */
-    private fun legacyMember(orgPub: ByteArray): Pair<Member, ByteArray> {
+    /** An enrolled member (a waived invite: the older line seals no recovery copy). */
+    private fun legacyMember(): Member {
         val r = Account.enroll("inv", "m@x.com", "m", password, kdf, null, null, "dev", crypto)
         val keys = AccountKeys(r.request.kdfSalt, r.request.kdfParams, r.request.wrappedUvk, r.request.encryptedIdentitySeed, r.request.identityPub, "")
-        val v1 = Escrow.sealUvkV1(crypto, orgPub, r.request.userId, r.account.uvkCopyForPlatformWrap())
-        return Member(r.request.userId, keys, r.account) to v1
+        return Member(r.request.userId, keys, r.account)
+    }
+
+    /** A recovery key from one seed: the X25519 pair and the ML-KEM pair (spec 04 section 1), and its fingerprint. */
+    private class Org(val box: io.silencelen.andvari.core.crypto.KeyPairBytes, val kem: io.silencelen.andvari.core.crypto.KeyPairBytes, val fp: String)
+    private fun org(): Org {
+        val seed = crypto.randomBytes(32)
+        val box = crypto.boxKeypairFromSeed(seed)
+        val kem = RecoveryKeys.kemFromSeed(crypto, seed)
+        return Org(box, kem, Escrow.recoveryFingerprint(crypto, box.publicKey, kem.publicKey))
+    }
+
+    /** [m]'s recovery copy as the client seals it (the version-3 statement, signed with the member's joint key). */
+    private fun copyOf(m: Member, org: Org): ByteArray {
+        val seed = seedOf(m)
+        try {
+            val uvk = m.account.uvkCopyForPlatformWrap()
+            return Escrow.sealUvkV3(crypto, org.box.publicKey, org.kem.publicKey, org.fp, m.userId, "m@x.com",
+                crypto.boxKeypairFromSeed(seed).publicKey, crypto.signKeypairFromSeed(seed), uvk, 1_791_590_400_000L)
+        } finally {
+            seed.fill(0)
+        }
     }
 
     // The member's own account ID (F3) as the anchor, and its identity file with its stored genesis beside it.
@@ -58,27 +78,14 @@ class EscrowMigrationTest {
     }
 
     @Test
-    fun v1MemberResealsToV2_andStaysRecoverable_endToEnd() {
-        val org = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val orgFp = Escrow.fingerprint(crypto, org.publicKey)
-        val (m, v1) = legacyMember(org.publicKey)
+    fun aRecoveryCopyRecoversTheSameAccount_endToEnd() {
+        val org = org()
+        val m = legacyMember()
         val realUvk = m.account.uvkCopyForPlatformWrap()
 
-        // Before migration: the v1 blob recovers, as V1_LEGACY, only through the identity check (Q3).
-        val legacy = Escrow.open(crypto, org, v1, m.userId, anchorOf(m), idCheck(m))
-        assertEquals(EscrowFormat.V1_LEGACY, legacy.format)
-        assertContentEquals(realUvk, legacy.uvk)
-
-        // Migration (§8.4): the member confirms the org key (32 hex from the sheet → the full fp the client
-        // holds) and the client re-seals v2. This is exactly Account.resealEscrowFor.
-        val upload = m.account.resealEscrowFor(Bytes.toB64(org.publicKey), orgFp)
-        assertEquals(orgFp, upload.fingerprint)
-        val v2 = Bytes.fromB64(upload.sealed)
-        assertTrue(v2.size != 226, "a v2 seal is not v1-sized (the server's migration hint keys on the v1 length)")
-
-        val opened = Escrow.open(crypto, org, v2, m.userId, anchorOf(m), idCheck(m))
-        assertEquals(EscrowFormat.V2, opened.format)
-        assertContentEquals(realUvk, opened.uvk, "the v2 blob recovers the SAME UVK")
+        val opened = Escrow.open(crypto, org.box, org.kem, copyOf(m, org), m.userId, anchorOf(m), idCheck(m))
+        assertEquals(EscrowFormat.V3, opened.format)
+        assertContentEquals(realUvk, opened.uvk, "the copy recovers the SAME UVK")
         assertContentEquals(m.account.identityPub, opened.identityKey, "…bound to the SAME identity")
 
         // The recovered account unlocks under a temp password and derives the same identity; the
@@ -86,39 +93,32 @@ class EscrowMigrationTest {
         val recovered = recoverAndUnlock(m, opened.uvk, selfIdentityPub = m.account.identityPub)
         assertContentEquals(m.account.identityPub, recovered.identityPub)
         assertContentEquals(m.account.signPub, recovered.signPub)
-
-        // The server retains the v1 blob (escrow_legacy) until a drill passes on the v2 one: it stays
-        // recoverable after the migration, so a defective v2 seal could never strand the member.
-        val stillLegacy = Escrow.open(crypto, org, v1, m.userId, anchorOf(m), idCheck(m))
-        assertContentEquals(realUvk, stillLegacy.uvk)
     }
 
     @Test
-    fun migrationSeal_refusesAnOrgKeyThatDoesNotMatchTheConfirmedFingerprint() {
-        val org = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val swapped = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val (m, _) = legacyMember(org.publicKey)
-        // A hostile server serves ITS key beside the fingerprint the member confirmed from the sheet.
-        assertFailsWith<IllegalArgumentException> {
-            m.account.resealEscrowFor(Bytes.toB64(swapped.publicKey), Escrow.fingerprint(crypto, org.publicKey))
-        }
+    fun migrationSeal_isRefusedOnTheOldLine() {
+        val org = org()
+        val swapped = org()
+        val m = legacyMember()
+        // The older one-key re-seal is gone: refused before any key is touched, for the confirmed key and for a swapped one.
+        assertFailsWith<RequiredInviteOldLineException> { m.account.resealEscrowFor(Bytes.toB64(org.box.publicKey), org.fp) }
+        assertFailsWith<RequiredInviteOldLineException> { m.account.resealEscrowFor(Bytes.toB64(swapped.box.publicKey), org.fp) }
     }
 
     @Test
-    fun v2Blob_ofOneMember_cannotRecoverAnother() {
-        val org = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val orgFp = Escrow.fingerprint(crypto, org.publicKey)
-        val (a, _) = legacyMember(org.publicKey)
-        val (x, _) = legacyMember(org.publicKey)
-        val aBlob = Bytes.fromB64(a.account.resealEscrowFor(Bytes.toB64(org.publicKey), orgFp).sealed)
+    fun aCopy_ofOneMember_cannotRecoverAnother() {
+        val org = org()
+        val a = legacyMember()
+        val x = legacyMember()
+        val aBlob = copyOf(a, org)
         // The admin asks for X (with X's anchor and identity file); the server serves A's genuine blob.
-        val e = assertFailsWith<EscrowOpenException> { Escrow.open(crypto, org, aBlob, x.userId, anchorOf(x), idCheck(x)) }
+        val e = assertFailsWith<EscrowOpenException> { Escrow.open(crypto, org.box, org.kem, aBlob, x.userId, anchorOf(x), idCheck(x)) }
         assertEquals(EscrowVerdict.USER_MISMATCH, e.verdict)
     }
 
     @Test
     fun backstop_aDeviceThatKnewTheRealIdentityRefusesAForgedRecovery() {
-        val (m, _) = legacyMember(crypto.boxKeypairFromSeed(crypto.randomBytes(32)).publicKey)
+        val m = legacyMember()
         // A forged recovery (A-3, unanchored): the server mints UVK' and a self-consistent seed' / identity'.
         val forgedUvk = crypto.randomBytes(32)
         val forgedSeed = crypto.randomBytes(32)
@@ -145,7 +145,7 @@ class EscrowMigrationTest {
         assertEquals(null, SelfIdentityPin.decode(null))
         assertEquals(null, SelfIdentityPin.decode("not base64 !!"))
         assertEquals(null, SelfIdentityPin.decode(Bytes.toB64(ByteArray(31))))
-        val (m, _) = legacyMember(crypto.boxKeypairFromSeed(crypto.randomBytes(32)).publicKey)
+        val m = legacyMember()
         assertContentEquals(m.account.identityPub, SelfIdentityPin.decode(SelfIdentityPin.encode(m.account)))
     }
 }

@@ -10,6 +10,8 @@ import okhttp3.OkHttpClient
 import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
+import java.security.Provider
+import java.security.Security
 import java.util.Base64
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
@@ -387,6 +389,43 @@ class AndroidBellSocketTest {
         WsTestServer(TestCerts.server(TestCerts.localhost)) { p -> p.upgrade(); p.text("over tls"); p.endsWithin(5_000) }.use { s ->
             val got = runBlocking { bell(timeouts = patient, tls = TestCerts.trustBoth.socketFactory).connect(url(s.port, "localhost", "wss"), headers, cap) { it.receive() } }
             assertEquals("over tls", got)
+        }
+    }
+
+    // A Robolectric test class left at its default puts Conscrypt first among the JVM's security providers, and it stays
+    // first for every later test class in the same test process. The test server and the test trust are made from the
+    // JDK's own TLS by name, so a TLS case here shakes hands over the JDK's TLS on both sides whatever an earlier class
+    // put first. The provider order is set by hand here, as that earlier class sets it, and put back after.
+    @Test
+    fun aTlsCaseShakesHandsOverTheJdksOwnTlsWhateverProviderAnEarlierTestPutFirst() {
+        // Made before the order changes: the HTTP client library picks its platform once per process, at its first use.
+        val b = bell(timeouts = patient, tls = TestCerts.trustBoth.socketFactory)
+        withConscryptFirst {
+            WsTestServer(TestCerts.server(TestCerts.localhost)) { p -> p.upgrade(); p.text("over tls"); p.endsWithin(5_000) }.use { s ->
+                val got = runCatching {
+                    runBlocking { b.connect(url(s.port, "localhost", "wss"), headers, cap) { it.receive() } }
+                }
+                assertEquals("over tls", got.getOrNull(), "the open: ${got.exceptionOrNull()?.message}; the server: ${s.failures}")
+                assertEquals(1, s.handshakes.get(), "the server's side of the handshake completed")
+                assertTrue(s.failures.isEmpty(), "the server: ${s.failures}")
+            }
+            assertEquals(TestCerts.JDK_TLS, TestCerts.server(TestCerts.localhost).provider.name)
+            assertEquals(TestCerts.JDK_TLS, TestCerts.trustBoth.provider.name)
+        }
+    }
+
+    /** Runs [block] with Conscrypt first among the JVM's security providers, and leaves the order as it found it. */
+    private fun <T> withConscryptFirst(block: () -> T): T {
+        val had = Security.getProvider("Conscrypt") != null
+        if (!had) {
+            val conscrypt = Class.forName("org.conscrypt.OpenSSLProvider").getDeclaredConstructor().newInstance() as Provider
+            Security.insertProviderAt(conscrypt, 1)
+        }
+        try {
+            assertEquals("Conscrypt", Security.getProviders().first().name, "Conscrypt is first, as an earlier Robolectric class leaves it")
+            return block()
+        } finally {
+            if (!had) Security.removeProvider("Conscrypt")
         }
     }
 

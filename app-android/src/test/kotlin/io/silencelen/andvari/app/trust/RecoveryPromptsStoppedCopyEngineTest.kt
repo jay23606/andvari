@@ -72,7 +72,8 @@ class RecoveryPromptsStoppedCopyEngineTest {
     private val alice = "alice@example.com"
     private val jump = 1_000_000_000L
     private val recoveryKey = crypto.boxKeypairFromSeed(ByteArray(32) { 2 })
-    private val fingerprint = Escrow.fingerprint(crypto, recoveryKey.publicKey)
+    private val recoveryKem = io.silencelen.andvari.core.crypto.RecoveryKeys.kemFromSeed(crypto, ByteArray(32) { 2 })
+    private val fingerprint = Escrow.recoveryFingerprint(crypto, recoveryKey.publicKey, recoveryKem.publicKey)
 
     private class CacheFiles : VaultCacheFiles {
         val caches = HashMap<String, VaultCache>()
@@ -156,7 +157,7 @@ class RecoveryPromptsStoppedCopyEngineTest {
      * second device, signed in with the password: it keeps a copy at rest and is asked "Keep that?".
      */
     private inner class Rig {
-        val instance = FakeInstance(crypto, recoveryFp = fingerprint).also { it.recoveryPub = recoveryKey.publicKey }
+        val instance = FakeInstance(crypto, recoveryFp = fingerprint).also { it.recoveryPub = recoveryKey.publicKey; it.recoveryKem = recoveryKem.publicKey }
         val server = PlaneServer(instance)
         val files = CacheFiles()
         val records = Records()

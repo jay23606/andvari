@@ -27,10 +27,12 @@ import kotlin.test.assertTrue
 class OutgoingKeyListingTest {
     private val crypto = createCryptoProvider()
     private fun b64(n: Int) = Bytes.toB64(crypto.randomBytes(n))
+    /** A real ML-KEM-768 request key: a row without one is an earlier request, listed with `EARLIER_REQUEST_ROW` instead. */
+    private val rKem = Bytes.toB64(TestRecoveryKey(crypto, ByteArray(32) { 9 }).kem.publicKey)
 
     private fun row(email: String, escrowFingerprint: String?): JsonObject = buildJsonObject {
         put("requestId", JsonPrimitive(b64(16))); put("userId", JsonPrimitive("11111111-2222-4333-8444-555555555555")); put("email", JsonPrimitive(email))
-        put("accountId", JsonPrimitive("0123456789abcdef0123456789abcdef")); put("rPub", JsonPrimitive(b64(32))); put("platform", JsonPrimitive("android"))
+        put("accountId", JsonPrimitive("0123456789abcdef0123456789abcdef")); put("rPub", JsonPrimitive(b64(32))); put("rKem", JsonPrimitive(rKem)); put("platform", JsonPrimitive("android"))
         put("createdAt", JsonPrimitive(1_700_000_000_000)); put("verifiedAt", JsonPrimitive(1_700_000_100_000)); put("holdEndsAt", JsonPrimitive(1_700_604_900_000))
         put("state", JsonPrimitive("awaiting_operator"))
         escrowFingerprint?.let { put("escrowFingerprint", JsonPrimitive(it)) }
@@ -38,7 +40,7 @@ class OutgoingKeyListingTest {
 
     @Test fun aCopySealedToAnOutgoingKeyIsSaidOnItsRowAndNeedsBothSheets() {
         // A server whose card 0 names a recovery key: the current one.
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(crypto.boxKeypairFromSeed(ByteArray(32) { 7 }).publicKey))).use { s -> LyingProxy(s).use { p ->
+        TestServer(extraSetup = TestRecoveryKey(crypto, ByteArray(32) { 7 }).setup).use { s -> LyingProxy(s).use { p ->
             val w = CliWorld(s)
             val current = Regex("recoveryFp:\\s+(\\S+)").find(w.run(w.op, "card", "show").ok())!!.groupValues[1]
             assertNotEquals("none", current, "this server's card names a recovery key")

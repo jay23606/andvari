@@ -1,13 +1,11 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import type { ApiClient } from "../api/client";
 import type { DeletedItemsResponse, ItemDoc, ItemVersion, ItemVersionsResponse, Mutation, PushResponse, SyncResponse } from "../api/types";
-import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { isClosedDoc } from "./itemclosed";
 import { type ItemWire, VaultStore } from "./store";
-import { signedEnroll } from "../testing/signedaccount.testkit";
+import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
  * An item's history and the trash hold each version and each deleted item in its closed form while they are open; one
@@ -43,7 +41,7 @@ class FakeWire {
 }
 
 async function setUp() {
-  const recovery = boxKeypairFromSeed(randomBytes(32));
+  const recovery = await testOperatorKey();
   const { account } = await signedEnroll({
     inviteToken: "hst-t1",
     email: "history@example.com",
@@ -51,7 +49,7 @@ async function setUp() {
     password: "pw-enrl",
     kdfParams: KDF,
     recoveryPublicKey: recovery.publicKey,
-    recoveryFingerprint: await fingerprint(recovery.publicKey),
+    recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp,
   });
   const vaultId = account.personalVaultId;
   const wire = new FakeWire();

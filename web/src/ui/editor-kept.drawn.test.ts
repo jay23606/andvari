@@ -6,15 +6,13 @@ import { act } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ApiClient } from "../api/client";
 import type { ItemDoc, Mutation, PushResponse, SyncResponse, WireItem } from "../api/types";
-import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { keptFields } from "../vault/itemclosed";
 import { type AskGate, type ItemWire, VaultStore } from "../vault/store";
 import { buttonNamed, buttonsNamed, click, closePage, draw, type Drawn, openPage, settle, type } from "./dom.testkit";
 import { Editor } from "./Vault";
-import { signedEnroll } from "../testing/signedaccount.testkit";
+import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 const KDF: KdfParams = { v: 1, alg: "argon2id13", ops: 1, memBytes: 8192 };
 const PW_E = "pw-e1";
@@ -37,7 +35,7 @@ class FakeApi {
 }
 
 async function storeWith(docs: Record<string, ItemDoc>): Promise<{ store: VaultStore; ids: Record<string, string> }> {
-  const recovery = boxKeypairFromSeed(randomBytes(32));
+  const recovery = await testOperatorKey();
   const { account } = await signedEnroll({
     inviteToken: "edt-t1",
     email: "editor@example.com",
@@ -45,7 +43,7 @@ async function storeWith(docs: Record<string, ItemDoc>): Promise<{ store: VaultS
     password: "pw-enrl",
     kdfParams: KDF,
     recoveryPublicKey: recovery.publicKey,
-    recoveryFingerprint: await fingerprint(recovery.publicKey),
+    recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp,
   });
   const vaultId = account.personalVaultId;
   const ids: Record<string, string> = {};

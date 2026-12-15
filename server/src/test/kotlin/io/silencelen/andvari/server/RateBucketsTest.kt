@@ -163,11 +163,11 @@ class RateBucketsTest {
         val c = client
         Flow.finishSetup(c, s)
         val me = Me("me@example.com")
-        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, sha256Hex(key)))
+        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, TestKit.recoveryFp(key)))
         suspend fun open(): Pair<String, String> {
             val id = WireJson.json.decodeFromString(
                 RecoveryRequestCreated.serializer(),
-                c.call(post, "/api/v1/recovery/requests", """{"email":"${me.email}","rPub":"${b32()}","pollHash":"${"a".repeat(64)}","platform":"ios"}""").bodyAsText(),
+                c.call(post, "/api/v1/recovery/requests", """{"email":"${me.email}","rPub":"${b32()}","rKem":"${TestKit.rKem()}","pollHash":"${"a".repeat(64)}","platform":"ios"}""").bodyAsText(),
             ).requestId
             return id to Flow.codeIn(Flow.sink(s).last { it.first == "recovery_request_code" }.third)
         }

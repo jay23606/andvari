@@ -43,6 +43,47 @@ object ProvedCalls {
         pathParams: Map<String, String> = emptyMap(),
         bodyJson: String?,
         decode: (String) -> T,
+    ): WireResult<T> = proved(client, crypto, signSecret, userId, route, pathParams, bodyJson, { true }, nonceUnansweredNeverLeft = false, decode)
+
+    /** [WireResult.Refused]'s code (status 0) when [reauthIf]'s [ready] said no once the nonce came: nothing was signed or sent. */
+    const val NOT_SENT = "not_sent"
+
+    /** [r] is [reauthIf]'s answer for a request it did not send. */
+    fun notSent(r: WireResult<*>): Boolean = r is WireResult.Refused && r.status == 0 && r.code == NOT_SENT
+
+    /**
+     * [reauth], with [ready] asked once more after the nonce came back and right before the request is signed and sent:
+     * the nonce's round trip is a wait, in which the caller's reason to send may go. False signs and sends nothing, and
+     * the answer is [NOT_SENT] (status 0). A nonce that got no answer is answered as no answer that never left
+     * ([WireResult.NoAnswer.neverLeft]): the request itself was not sent, so nothing of it was made.
+     */
+    suspend fun <T> reauthIf(
+        client: WireClient,
+        crypto: CryptoProvider,
+        signSecret: ByteArray,
+        userId: String,
+        route: WireRoute,
+        pathParams: Map<String, String>,
+        bodyJson: String?,
+        ready: () -> Boolean,
+        decode: (String) -> T,
+    ): WireResult<T> = proved(client, crypto, signSecret, userId, route, pathParams, bodyJson, ready, nonceUnansweredNeverLeft = true, decode)
+
+    /**
+     * [reauth] and [reauthIf]: [nonceUnansweredNeverLeft] answers a nonce that got no answer as never left; otherwise it
+     * is the nonce's answer as it came.
+     */
+    private suspend fun <T> proved(
+        client: WireClient,
+        crypto: CryptoProvider,
+        signSecret: ByteArray,
+        userId: String,
+        route: WireRoute,
+        pathParams: Map<String, String>,
+        bodyJson: String?,
+        ready: () -> Boolean,
+        nonceUnansweredNeverLeft: Boolean,
+        decode: (String) -> T,
     ): WireResult<T> {
         val purpose = AuthProof.reauthPurpose(route.method, path(route, pathParams))
         val challenge = client.call(
@@ -53,8 +94,10 @@ object ProvedCalls {
         val nonce = when (challenge) {
             is WireResult.Ok -> nonceOf(challenge.value.nonce) ?: return badNonce()
             is WireResult.Refused -> return challenge
-            is WireResult.NoAnswer -> return challenge
+            is WireResult.NoAnswer ->
+                return if (nonceUnansweredNeverLeft) WireResult.NoAnswer(challenge.kind, true, challenge.heldForCard) else challenge
         }
+        if (!ready()) return WireResult.Refused(0, WireError(NOT_SENT, "the request was no longer wanted"))
         val proof = AuthProof.sign(crypto, signSecret, purpose, client.origin, userId, nonce, bodyJson?.encodeToByteArray() ?: ByteArray(0))
         return client.callProved(route, pathParams, null, bodyJson, proof, decode = decode)
     }

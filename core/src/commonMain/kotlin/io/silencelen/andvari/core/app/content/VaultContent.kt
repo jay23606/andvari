@@ -153,6 +153,18 @@ interface VaultContent {
     fun closeAttachmentDraft()
 
     /**
+     * The open editor holds work not saved yet (true) or none (false): a typed field, a generated password, a picked file,
+     * anything the editor shows that the vault does not hold. Called whenever that turns, for the editor opened with
+     * [openAttachmentDraft] (an existing item, or a new one when its itemId was null). Without an open editor it does
+     * nothing. A Save that is kept, [closeAttachmentDraft] and the lock each end it. A lock that closes an editor holding
+     * such work says so once at the next unlock ([ContentState.lockCut]: [LockCutKind.EDIT] with the item's name as this
+     * content holds it, [LockCutKind.ADDING] for a new item); a sign-out, another account, a wipe or a close does not,
+     * and the account's sign-out takes such a record a lock made. A Save pressed as the lock came is told alone. The app
+     * passes no name and no value; nothing of the editor's values is kept.
+     */
+    fun editorUnsaved(unsaved: Boolean)
+
+    /**
      * Add a file to the open editor's item. [name] is what it is called (a path is cut to its last part). The file is
      * held to [attachmentLimits], encrypted under a key of its own and kept in memory, encrypted, until the item's
      * save sends it; [bytes] is zeroed. [ActionResult.NotDone] when no editor is open or its save runs.

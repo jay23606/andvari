@@ -1864,7 +1864,10 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
     /** Done or Close on the page of the approved or ended device link of [number] ([IphoneTrustModel.dismissDeviceLink]). */
     fun dismissDeviceLink(number: Long) = model.dismissDeviceLink(number)
 
-    /** The way back from a device link's page ([IphoneTrustModel.leaveDeviceLink]): a running link is cancelled, then closed. */
+    /**
+     * The way back from a device link's page ([IphoneTrustModel.leaveDeviceLink]): a running link is cancelled, then
+     * closed where that ended it; an approved step a late cancel left stays.
+     */
     fun leaveDeviceLink() = model.leaveDeviceLink()
 
     /**

@@ -57,10 +57,10 @@ class DeviceLinkTest {
     }
 
     /** The person types N's digits into E, and E approves. */
-    private suspend fun approve(p: Pairing) {
+    private suspend fun World.approve(p: Pairing) {
         val type = assertIs<ExistingStep.TypeDigits>(p.eh.deviceLinks.advance(p.fixed))
         val approvable = assertIs<ExistingStep.Approvable>(p.eh.deviceLinks.typeDigits(type, p.code.code), "the typed digits match")
-        assertIs<ExistingStep.Approved>(p.eh.deviceLinks.approve(approvable))
+        assertIs<ExistingStep.Approved>(p.eh.reauth(p.eh.session(origin)!!).proven(password) { k -> p.eh.deviceLinks.approve(approvable, assertIs<io.silencelen.andvari.core.client.account.ReauthKey.Key>(k)) })
     }
 
     private fun World.approval(tag: String): JsonObject = proxy.last(WireRoute.DEVICE_LINK_APPROVE, tag)!!.req.json!!

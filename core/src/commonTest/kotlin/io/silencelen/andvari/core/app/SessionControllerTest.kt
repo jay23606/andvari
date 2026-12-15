@@ -27,7 +27,6 @@ import io.silencelen.andvari.core.client.session.QuickGate
 import io.silencelen.andvari.core.client.session.QuickRecover
 import io.silencelen.andvari.core.client.session.SessionPersistence
 import io.silencelen.andvari.core.client.session.StoredSession
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Hkdf
 import io.silencelen.andvari.core.crypto.KdfParams
@@ -86,8 +85,7 @@ open class SessionControllerTest {
 
         /** One enrolled account, at the minimum KDF cost: the offline password unlock derives under its cached keys. */
         val enrolled by lazy {
-            val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-            Account.enroll("invite", EMAIL, "u", PASSWORD, KdfParams(ops = 1, memBytes = 8192), recovery.publicKey, Escrow.fingerprint(crypto, recovery.publicKey), "device", crypto)
+            Account.enroll("invite", EMAIL, "u", PASSWORD, KdfParams(ops = 1, memBytes = 8192), null, null, "device", crypto)
         }
         val reg: RegisterRequest get() = enrolled.request
 
@@ -95,7 +93,7 @@ open class SessionControllerTest {
         val cached: AccountKeys by lazy {
             AccountKeys(
                 kdfSalt = reg.kdfSalt, kdfParams = reg.kdfParams, wrappedUvk = reg.wrappedUvk, encryptedIdentitySeed = reg.encryptedIdentitySeed,
-                identityPub = reg.identityPub, escrowFingerprint = reg.escrow!!.fingerprint, recoveryConfirmed = true, personalWrap = reg.personalWrap,
+                identityPub = reg.identityPub, escrowFingerprint = "", recoveryConfirmed = true, personalWrap = reg.personalWrap,
             )
         }
 

@@ -9,7 +9,6 @@ import io.silencelen.andvari.core.client.AndvariApi
 import io.silencelen.andvari.core.client.InMemoryVaultCache
 import io.silencelen.andvari.core.client.SyncEngine
 import io.silencelen.andvari.core.client.Tokens
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import kotlin.test.Test
@@ -24,7 +23,7 @@ class SessionWipeTest {
     private val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
 
     private fun account(): Account =
-        Account.enroll("inv", "w@example.com", "w", "pw", KdfParams(ops = 1, memBytes = 8192), recovery.publicKey, Escrow.fingerprint(crypto, recovery.publicKey), "dev", crypto).account
+        Account.enroll("inv", "w@example.com", "w", "pw", KdfParams(ops = 1, memBytes = 8192), null, null, "dev", crypto).account
 
     private fun api() = AndvariApi("https://home.example", HttpClient(MockEngine { respond("{}", HttpStatusCode.OK) }), Tokens("a", "r"))
 

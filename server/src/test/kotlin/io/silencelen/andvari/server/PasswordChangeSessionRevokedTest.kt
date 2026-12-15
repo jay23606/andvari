@@ -10,7 +10,7 @@ import kotlin.test.assertTrue
 
 /**
  * A password change whose own session is revoked between the password check and the write (spec 03 §3): the
- * answer is `401 credential_changed`, and then nothing of the change may be kept. The stored sign-in key, salt,
+ * answer is `401 invalid_credentials`, and then nothing of the change may be kept. The stored sign-in key, salt,
  * KDF parameters and wrap stay as they were, no audit row and no mail are written, and the old password still
  * signs in, so the person is told the truth when the app says nothing changed.
  */
@@ -42,7 +42,7 @@ class PasswordChangeSessionRevokedTest {
         val r = c.proved(HttpMethod.Put, "/api/v1/account/password", body, me.token)
         s.raceHook = null
         assertEquals(401, r.status.value, r.bodyAsText())
-        assertEquals("credential_changed", r.errorCode())
+        assertEquals("invalid_credentials", r.errorCode())
         assertEquals(before, stored(s, me.userId), "the change was kept under a refusal")
         assertEquals(0L, s.db.read { it.count("SELECT COUNT(*) FROM audit WHERE type='password_change'") })
         assertEquals(mailsBefore, Flow.sink(s).count { it.first == "password_changed" })

@@ -79,8 +79,8 @@ class DeviceLinkHostTest {
 
         val view = src("DevicesScreens.kt").substringAfter("internal fun DeviceLinkHostView(")
         assertFalse(view.contains("QUICK_UNLOCK_BUTTON"), "approving is never worded as an unlock")
-        assertTrue(view.contains("if (host.biometricsOffered) {"), "fingerprint or face only where the shared code offers it")
-        assertTrue(view.contains("MasterPasswordField(s, password)"), "the password screen names the account and the instance")
+        assertFalse(view.contains("biometricsOffered") || view.contains("approveWithBiometrics"), "no fingerprint or face press: the master password every time")
+        assertTrue(view.contains("MasterPasswordField(s, card.typed) { card.type(it) }"), "the password screen names the account and the instance")
     }
 
     @Test

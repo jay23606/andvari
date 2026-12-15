@@ -1,6 +1,7 @@
 package io.silencelen.andvari.recovery
 
 import io.silencelen.andvari.core.crypto.Bytes
+import io.silencelen.andvari.core.crypto.MlKem768
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.AdminEscrowDownload
 import io.silencelen.andvari.core.trust.AssistedRecovery
@@ -14,17 +15,24 @@ internal class AssistRun {
     val crypto = createCryptoProvider()
     val seed: ByteArray = crypto.randomBytes(32)
     val org = crypto.boxKeypairFromSeed(seed)
+
+    /** The sheet of [seed]: [org] and the ML-KEM pair from the same seed, with the fingerprint over both. */
+    val sheet = Sheet.of(crypto, seed)
     val instanceId = "12345678-1234-4234-8234-123456789abc"
     val requestId: String = Bytes.toB64(crypto.randomBytes(16))
     val request = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
+    val requestKem = MlKem768.keypairFromSeed(crypto, crypto.randomBytes(64))
     val rPub: String = Bytes.toB64(request.publicKey)
-    val code = AssistedRecovery.requestCode(crypto, request.publicKey)
-    val member = Member(crypto, org.publicKey, "ann@family.example")
+
+    /** What `--request-key` carries: both request keys, `<rPub>.<rKem>`. */
+    val requestKey: String = rPub + "." + Bytes.toB64(requestKem.publicKey)
+    val code = AssistedRecovery.requestCode(crypto, request.publicKey, requestKem.publicKey)
+    val member = Member(crypto, sheet, "ann@family.example")
 
     /** The command line, each value replaceable by name (the copy, `--copy`, is the positional argument, absent by default). */
     fun args(vararg over: Pair<String, String>): List<String> {
         val v = linkedMapOf(
-            "--instance" to instanceId, "--request" to requestId, "--request-key" to rPub, "--request-code" to code,
+            "--instance" to instanceId, "--request" to requestId, "--request-key" to requestKey,"--request-code" to code,
             "--email" to member.email, "--user" to member.userId, "--identity-fp" to member.identityFp.take(32), "--identity-file" to "f.json",
         )
         var copy: String? = null

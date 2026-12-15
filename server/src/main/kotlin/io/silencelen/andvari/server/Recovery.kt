@@ -141,7 +141,9 @@ fun checkResetBody(s: Services, newAuthPub: String?, salt: String, params: io.si
 fun Route.recoveryRoutes(s: Services) {
     /**
      * `PUT /account/password` (spec 03 §3), session†: the verify-then-write is a compare-and-swap on the
-     * credential (`401 credential_changed` when it changed in between); every other session is revoked;
+     * credential (`401 credential_changed` when it changed in between, decided before the account's status and the
+     * session; an account disabled or deleted in between, or this session ended in between, answers
+     * `401 invalid_credentials`, spec 03 section 0.1); every other session is revoked;
      * `password_changed` is sent. The UVK is unchanged, so the escrow and the kit stay valid.
      */
     api(WireRoute.PASSWORD_CHANGE, s, Bucket.devicePerMinute("password_change", 5)) {
@@ -158,8 +160,17 @@ fun Route.recoveryRoutes(s: Services) {
         val principal = p
         s.raceHook?.invoke("password.afterGate")
         val r = s.db.tx { c ->
-            // The session first: a session revoked since the check refuses with nothing written, so a refusal never keeps the change.
-            if (!s.sessions.sessionLive(c, principal.sessionId)) return@tx false
+            // The stored credential first: a password change or a recovery committed in between ends this session too,
+            // and it is answered as the change it is.
+            val (still, status) = c.queryOne("SELECT verifier,status FROM users WHERE userId=?", principal.userId) { it.getString(1) to it.getString(2) } ?: (null to null)
+            if (still != null && still != verifier) return@tx false
+            // Then the account: one disabled or deleted in between, which ends every session too, is answered as at the
+            // start of every request (spec 03 section 0.1), with nothing written.
+            if (status != "active") unauthorized()
+            // Then the session: one ended since the check, in any way (for example this device removed, or the account
+            // signed out everywhere), answers 401 invalid_credentials, the answer at the start of every request (spec
+            // 03 section 0.1), with nothing written.
+            if (!s.sessions.sessionLive(c, principal.sessionId)) unauthorized()
             val n = c.exec(
                 "UPDATE users SET verifier=?, kdfSalt=?, kdfParams=?, wrappedUvk=? WHERE userId=? AND verifier=? AND status='active'",
                 newVerifier, req.newKdfSalt, encodeParams(req.newKdfParams), req.newWrappedUvk, principal.userId, verifier,

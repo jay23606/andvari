@@ -4,8 +4,11 @@ import io.silencelen.andvari.core.crypto.Ad
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.Envelope
+import io.silencelen.andvari.core.crypto.Escrow
+import io.silencelen.andvari.core.crypto.HybridRecipientKeyRefusedException
 import io.silencelen.andvari.core.crypto.IdentityCheck
 import io.silencelen.andvari.core.crypto.KeyPairBytes
+import io.silencelen.andvari.core.crypto.RecoveryKeys
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -33,7 +36,11 @@ class RecoveryRulesTest {
         private val seed = ByteArray(32) { (0x80 + n * 5 + it).toByte() }
         val sign: KeyPairBytes = crypto.signKeypairFromSeed(seed)
         val pub: ByteArray = crypto.boxKeypairFromSeed(seed).publicKey
-        val fp: String = Bytes.toHexLower(crypto.sha256(pub))
+        private val ek: ByteArray = RecoveryKeys.kemFromSeed(crypto, seed).publicKey
+
+        /** The hex SHA-256 of its ML-KEM key: a rotation's `fromKem` when this key is the outgoing one. */
+        val kemHex: String = Bytes.toHexLower(crypto.sha256(ek))
+        val fp: String = Escrow.recoveryFingerprint(crypto, pub, ek)
     }
 
     private val a = RecoverySeed(1)
@@ -56,16 +63,19 @@ class RecoveryRulesTest {
 
     /** The rotation [from] to [to], signed offline by the outgoing seed. */
     private fun rotation(from: RecoverySeed, to: RecoverySeed, instanceId: String = Ids.INSTANCE): ByteArray =
-        RecoveryRotation.sign(crypto, from.sign, RotationFields(instanceId, from.fp, to.fp, Ids.T0))
+        RecoveryRotation.sign(crypto, from.sign, RotationFields(instanceId, from.fp, to.fp, Ids.T0, from.kemHex))
 
     /** A canonical rotation statement signed by whoever: the builder refuses a signer that is not the outgoing key. */
-    private fun rotationSignedBy(signer: KeyPairBytes, fromFp: String, toFp: String, instanceId: String = Ids.INSTANCE): ByteArray {
+    private fun rotationSignedBy(signer: KeyPairBytes, fromFp: String, toFp: String, instanceId: String = Ids.INSTANCE, fromKem: String = kemOf(fromFp)): ByteArray {
         val statement = StatementCodec.encode(
             TrustPurpose.RECOVERY_ROTATION,
-            mapOf("instanceId" to instanceId, "fromFp" to fromFp, "toFp" to toFp, "issuedAt" to Ids.T0.toString()),
+            mapOf("instanceId" to instanceId, "fromFp" to fromFp, "toFp" to toFp, "fromKem" to fromKem, "fromPqSig" to "none", "issuedAt" to Ids.T0.toString()),
         )
         return SignedFrame.sign(crypto, signer, TrustPurpose.RECOVERY_ROTATION, statement)
     }
+
+    /** The `fromKem` of the test key whose fingerprint is [fp]. */
+    private fun kemOf(fp: String): String = listOf(a, b, c, d).first { it.fp == fp }.kemHex
 
     private fun rotationVerdict(frame: ByteArray, instanceId: String = Ids.INSTANCE, currentFp: String = a.fp): RecoveryVerdict? =
         RecoveryRotation.verify(crypto, frame, instanceId, currentFp).verdictOrNull()
@@ -74,10 +84,10 @@ class RecoveryRulesTest {
     fun rotation_theOutgoingSeedMovesAVerifierFromOneKeyToTheNext() {
         val frame = rotation(a, b)
         val verified = assertIs<Checked.Ok<VerifiedRotation>>(RecoveryRotation.verify(crypto, frame, Ids.INSTANCE, a.fp)).value
-        assertEquals(RotationFields(Ids.INSTANCE, a.fp, b.fp, Ids.T0), verified.fields)
+        assertEquals(RotationFields(Ids.INSTANCE, a.fp, b.fp, Ids.T0, a.kemHex), verified.fields)
         assertEquals(SignedFrame.hash(crypto, frame), verified.hash)
         assertEquals(
-            "{\"v\":2,\"purpose\":\"recovery-rotation\",\"instanceId\":\"${Ids.INSTANCE}\",\"fromFp\":\"${a.fp}\",\"toFp\":\"${b.fp}\",\"issuedAt\":${Ids.T0}}",
+            "{\"v\":3,\"purpose\":\"recovery-rotation\",\"instanceId\":\"${Ids.INSTANCE}\",\"fromFp\":\"${a.fp}\",\"fromKem\":\"${a.kemHex}\",\"fromPqSig\":\"none\",\"toFp\":\"${b.fp}\",\"issuedAt\":${Ids.T0}}",
             statementOf(frame),
         )
     }
@@ -94,9 +104,9 @@ class RecoveryRulesTest {
         assertEquals(RecoveryVerdict.UNKNOWN_FORMAT, rotationVerdict(statement.encodeToByteArray()), "the bare statement, not a frame")
         assertEquals(RecoveryVerdict.BAD_FRAME, rotationVerdict(good.copyOf(50)), "truncated")
         assertEquals(RecoveryVerdict.BAD_FRAME, rotationVerdict(veto), "a 0x0A frame")
-        assertEquals(RecoveryVerdict.NON_CANONICAL, rotationVerdict(signedRaw(a.sign, TrustPurpose.RECOVERY_ROTATION, statement.replace("\"v\":2", "\"v\": 2"))))
+        assertEquals(RecoveryVerdict.NON_CANONICAL, rotationVerdict(signedRaw(a.sign, TrustPurpose.RECOVERY_ROTATION, statement.replace("\"v\":3", "\"v\": 3"))))
         assertEquals(RecoveryVerdict.NON_CANONICAL, rotationVerdict(signedRaw(a.sign, TrustPurpose.RECOVERY_ROTATION, statement.replace(b.fp, "none"))), "no rotation names none")
-        assertEquals(RecoveryVerdict.BAD_STATEMENT, rotationVerdict(signedRaw(a.sign, TrustPurpose.RECOVERY_ROTATION, statement.replace("\"v\":2", "\"v\":3"))))
+        assertEquals(RecoveryVerdict.BAD_STATEMENT, rotationVerdict(signedRaw(a.sign, TrustPurpose.RECOVERY_ROTATION, statement.replace("\"v\":3", "\"v\":2"))))
 
         // fp_mismatch: the verifier stands at another fingerprint. A card's `none` equals no fromFp.
         assertEquals(RecoveryVerdict.FP_MISMATCH, rotationVerdict(good, currentFp = b.fp))
@@ -117,7 +127,7 @@ class RecoveryRulesTest {
         assertEquals(RecoveryVerdict.INSTANCE_MISMATCH, rotationVerdict(rotation(a, b, Ids.OTHER_INSTANCE)))
 
         // The first failing check decides.
-        val otherFpNotCanonical = signedRaw(c.sign, TrustPurpose.RECOVERY_ROTATION, statementOf(rotation(b, c)).replace("\"v\":2", "\"v\": 2"))
+        val otherFpNotCanonical = signedRaw(c.sign, TrustPurpose.RECOVERY_ROTATION, statementOf(rotation(b, c)).replace("\"v\":3", "\"v\": 3"))
         assertEquals(RecoveryVerdict.NON_CANONICAL, rotationVerdict(otherFpNotCanonical), "the parse before the fingerprint")
         assertEquals(RecoveryVerdict.FP_MISMATCH, rotationVerdict(rotationSignedBy(c.sign, b.fp, c.fp)), "the fingerprint before the signer")
         assertEquals(RecoveryVerdict.SIGNER_NOT_PINNED_KEY, rotationVerdict(flipSignatureBit(rotationSignedBy(b.sign, a.fp, b.fp))), "the signer before the signature")
@@ -128,17 +138,19 @@ class RecoveryRulesTest {
     fun rotation_signRefusesWhatTheVerifierWouldRefuse() {
         fun sign(signer: KeyPairBytes, fields: RotationFields) = RecoveryRotation.sign(crypto, signer, fields)
         // Outside the grammar. Both fingerprints are hex64: a rotation cannot turn operator recovery on or off.
-        assertFailsWith<IllegalArgumentException> { sign(a.sign, RotationFields(Ids.INSTANCE.uppercase(), a.fp, b.fp, Ids.T0)) }
-        assertFailsWith<IllegalArgumentException> { sign(a.sign, RotationFields(Ids.INSTANCE, a.fp, TrustGrammar.NONE, Ids.T0)) }
-        assertFailsWith<IllegalArgumentException> { sign(a.sign, RotationFields(Ids.INSTANCE, TrustGrammar.NONE, b.fp, Ids.T0)) }
-        assertFailsWith<IllegalArgumentException> { sign(a.sign, RotationFields(Ids.INSTANCE, a.fp, b.fp.uppercase(), Ids.T0)) }
-        assertFailsWith<IllegalArgumentException> { sign(a.sign, RotationFields(Ids.INSTANCE, a.fp, b.fp.take(32), Ids.T0)) }
-        assertFailsWith<IllegalArgumentException> { sign(a.sign, RotationFields(Ids.INSTANCE, a.fp, b.fp, 0)) }
+        assertFailsWith<IllegalArgumentException> { sign(a.sign, RotationFields(Ids.INSTANCE.uppercase(), a.fp, b.fp, Ids.T0, a.kemHex)) }
+        assertFailsWith<IllegalArgumentException> { sign(a.sign, RotationFields(Ids.INSTANCE, a.fp, TrustGrammar.NONE, Ids.T0, a.kemHex)) }
+        assertFailsWith<IllegalArgumentException> { sign(a.sign, RotationFields(Ids.INSTANCE, TrustGrammar.NONE, b.fp, Ids.T0, a.kemHex)) }
+        assertFailsWith<IllegalArgumentException> { sign(a.sign, RotationFields(Ids.INSTANCE, a.fp, b.fp.uppercase(), Ids.T0, a.kemHex)) }
+        assertFailsWith<IllegalArgumentException> { sign(a.sign, RotationFields(Ids.INSTANCE, a.fp, b.fp.take(32), Ids.T0, a.kemHex)) }
+        assertFailsWith<IllegalArgumentException> { sign(a.sign, RotationFields(Ids.INSTANCE, a.fp, b.fp, 0, a.kemHex)) }
         // Signed by the key fromFp names, and by no other: not the incoming seed, not an account key, not a key with no image.
-        assertFailsWith<IllegalArgumentException> { sign(b.sign, RotationFields(Ids.INSTANCE, a.fp, b.fp, Ids.T0)) }
-        assertFailsWith<IllegalArgumentException> { sign(operator.sign, RotationFields(Ids.INSTANCE, a.fp, b.fp, Ids.T0)) }
-        assertFailsWith<IllegalArgumentException> { sign(KeyPairBytes(ByteArray(32), a.sign.privateKey), RotationFields(Ids.INSTANCE, a.fp, b.fp, Ids.T0)) }
-        assertFailsWith<IllegalArgumentException> { sign(KeyPairBytes(ByteArray(31), a.sign.privateKey), RotationFields(Ids.INSTANCE, a.fp, b.fp, Ids.T0)) }
+        assertFailsWith<IllegalArgumentException> { sign(b.sign, RotationFields(Ids.INSTANCE, a.fp, b.fp, Ids.T0, a.kemHex)) }
+        assertFailsWith<IllegalArgumentException> { sign(operator.sign, RotationFields(Ids.INSTANCE, a.fp, b.fp, Ids.T0, a.kemHex)) }
+        assertFailsWith<IllegalArgumentException> { sign(KeyPairBytes(ByteArray(32), a.sign.privateKey), RotationFields(Ids.INSTANCE, a.fp, b.fp, Ids.T0, a.kemHex)) }
+        assertFailsWith<IllegalArgumentException> { sign(KeyPairBytes(ByteArray(31), a.sign.privateKey), RotationFields(Ids.INSTANCE, a.fp, b.fp, Ids.T0, a.kemHex)) }
+        // The outgoing key is both halves: its own fingerprint with another key's ML-KEM hash is not the key that signs.
+        assertFailsWith<IllegalArgumentException> { sign(a.sign, RotationFields(Ids.INSTANCE, a.fp, b.fp, Ids.T0, b.kemHex)) }
     }
 
     @Test
@@ -256,7 +268,7 @@ class RecoveryRulesTest {
         assertFrames(listOf(ab, bd), chain(listOf(ab, ac, cd, bd), a, d))
         assertFrames(listOf(ac, cd), chain(listOf(ac, ab, bd, cd), a, d))
         // Two statements for the same step: the one served first.
-        val abAgain = RecoveryRotation.sign(crypto, a.sign, RotationFields(Ids.INSTANCE, a.fp, b.fp, Ids.T0 + 1))
+        val abAgain = RecoveryRotation.sign(crypto, a.sign, RotationFields(Ids.INSTANCE, a.fp, b.fp, Ids.T0 + 1, a.kemHex))
         assertFrames(listOf(abAgain), chain(listOf(abAgain, ab), a, b))
         assertFrames(listOf(ab), chain(listOf(ab, abAgain), a, b))
         // A rotation back to an earlier key does not trap the search, and is not part of a shortest path.
@@ -376,13 +388,14 @@ class RecoveryRulesTest {
     @Test
     fun requestCode_theTypedCodeIsComparedAfterSpacesDashesAndCaseAreIgnored() {
         val rPub = crypto.boxKeypairFromSeed(ByteArray(32) { (0x60 + it).toByte() }).publicKey
-        val code = AssistedRecovery.requestCode(crypto, rPub)
+        val rKem = requestKem.publicKey
+        val code = AssistedRecovery.requestCode(crypto, rPub, rKem)
         assertEquals(24, code.length)
         assertTrue(code.all { it in '0'..'9' || it in 'a'..'f' })
-        assertEquals(Bytes.toHexLower(crypto.sha256(("andvari/v2|recovery-request|code|" + Bytes.toB64(rPub)).encodeToByteArray())).take(24), code)
+        assertEquals(Bytes.toHexLower(crypto.sha256(("andvari/v2|recovery-request|code|" + Bytes.toB64(rPub) + "|" + Bytes.toHexLower(crypto.sha256(rKem))).encodeToByteArray())).take(24), code)
         val grouped = AssistedRecovery.groupedRequestCode(code)
         assertEquals(code.chunked(4), grouped.split(' '))
-        fun matches(typed: String) = AssistedRecovery.requestCodeMatches(crypto, typed, rPub)
+        fun matches(typed: String) = AssistedRecovery.requestCodeMatches(crypto, typed, rPub, rKem)
 
         assertTrue(matches(code))
         assertTrue(matches(grouped))
@@ -405,9 +418,12 @@ class RecoveryRulesTest {
         assertFalse(matches(""))
         assertFalse(matches("    "))
         // Another request key has another code, and a key of another length has none.
-        assertFalse(AssistedRecovery.requestCodeMatches(crypto, grouped, alice.box.publicKey))
-        assertFalse(AssistedRecovery.requestCodeMatches(crypto, grouped, rPub.copyOf(31)))
-        assertFailsWith<IllegalArgumentException> { AssistedRecovery.requestCode(crypto, rPub.copyOf(31)) }
+        assertFalse(AssistedRecovery.requestCodeMatches(crypto, grouped, alice.box.publicKey, rKem))
+        assertFalse(AssistedRecovery.requestCodeMatches(crypto, grouped, rPub, otherKem), "another request ML-KEM key has another code")
+        assertFalse(AssistedRecovery.requestCodeMatches(crypto, grouped, rPub, rKem.copyOf(1183)))
+        assertFalse(AssistedRecovery.requestCodeMatches(crypto, grouped, rPub.copyOf(31), rKem))
+        assertFailsWith<IllegalArgumentException> { AssistedRecovery.requestCode(crypto, rPub.copyOf(31), rKem) }
+        assertFailsWith<IllegalArgumentException> { AssistedRecovery.requestCode(crypto, rPub, rKem.copyOf(1183)) }
         assertFailsWith<IllegalArgumentException> { AssistedRecovery.groupedRequestCode(grouped) }
         assertFailsWith<IllegalArgumentException> { AssistedRecovery.groupedRequestCode("ABCDEF".repeat(4)) }
         assertFailsWith<IllegalArgumentException> { AssistedRecovery.groupedRequestCode(code.dropLast(1)) }
@@ -422,6 +438,10 @@ class RecoveryRulesTest {
     private val request = crypto.boxKeypairFromSeed(ByteArray(32) { (0x60 + it).toByte() })
     private val requestKey = Bytes.toB64(request.publicKey)
 
+    /** The request's ML-KEM pair `(rKem, rKemSec)`, and another request's ML-KEM key. */
+    private val requestKem = RecoveryKeys.kemFromSeed(crypto, ByteArray(32) { (0x60 + it).toByte() })
+    private val otherKem = RecoveryKeys.kemFromSeed(crypto, ByteArray(32) { 0x77 }).publicKey
+
     /** What the poll serves beside the seal: [party]'s identity seed under [key] with [userId] in its AD, and its identity key. */
     private fun served(party: Party, key: ByteArray = uvk, userId: String = party.userId): IdentityCheck =
         IdentityCheck(Envelope.sealB64(crypto, key, party.seed, Ad.idkey(userId)), party.key)
@@ -434,7 +454,7 @@ class RecoveryRulesTest {
         delivered: ByteArray = uvk,
     ) = AssistedRecoveryFields(instanceId, userId, id, key, delivered, Ids.T0 + 9)
 
-    private fun sealed(frame: ByteArray): ByteArray = AssistedRecovery.seal(crypto, request.publicKey, frame)
+    private fun sealed(frame: ByteArray): ByteArray = AssistedRecovery.seal(crypto, request.publicKey, requestKem.publicKey, frame)
 
     // A request key that is a low-order point used to reach the provider,
     // whose CryptoException is no refusal a caller can show. Now the key is refused up front: by
@@ -457,162 +477,15 @@ class RecoveryRulesTest {
         for (key in points.flatMap { listOf(it, it.copyOf().also { k -> k[31] = (k[31].toInt() or 0x80).toByte() }) }) {
             val hex = Bytes.toHexLower(key)
             assertFalse(AssistedRecovery.requestKeyUsable(key), hex)
-            val thrown = assertFails(hex) { AssistedRecovery.seal(crypto, key, frame) }
-            assertIs<IllegalArgumentException>(thrown, "$hex: the caller's contract, not the provider's ${thrown::class.simpleName}")
+            val thrown = assertFails(hex) { AssistedRecovery.seal(crypto, key, requestKem.publicKey, frame) }
+            // The hybrid seal refuses the key with its own named refusal (spec 04 section 7), not the provider's raw error.
+            assertIs<HybridRecipientKeyRefusedException>(thrown, "$hex: the hybrid seal's named refusal, not ${thrown::class.simpleName}")
         }
     }
 
-    private fun open(
-        sealed: ByteArray,
-        recoveryFp: String = a.fp,
-        instanceId: String = Ids.INSTANCE,
-        id: String = requestId,
-        identity: IdentityCheck = served(alice),
-        userId: String? = null,
-    ) = AssistedRecovery.open(crypto, request.publicKey, request.privateKey, sealed, recoveryFp, instanceId, id, identity, userId)
-
-    @Test
-    fun assisted_thePayloadTheRecoveryKeySignedOpensToTheUvk() {
-        val frame = AssistedRecovery.sign(crypto, a.sign, payload())
-        assertEquals(
-            "{\"v\":2,\"purpose\":\"assisted-recovery\",\"instanceId\":\"${Ids.INSTANCE}\",\"userId\":\"${Ids.ALICE}\",\"requestId\":\"$requestId\"," +
-                "\"requestKey\":\"$requestKey\",\"uvk\":\"${Bytes.toB64(uvk)}\",\"issuedAt\":${Ids.T0 + 9}}",
-            statementOf(frame),
-        )
-        // A fresh install holds no userId; a device that holds one compares it too.
-        val opened = assertIs<Checked.Ok<OpenedAssistedRecovery>>(open(sealed(frame))).value
-        assertContentEquals(uvk, opened.uvk)
-        assertEquals(Ids.ALICE, opened.userId)
-        assertEquals(Ids.T0 + 9, opened.issuedAt)
-        assertIs<Checked.Ok<OpenedAssistedRecovery>>(open(sealed(frame), userId = Ids.ALICE))
-        // The key handed out is a copy; wipe clears the held one.
-        opened.uvk.fill(0)
-        assertContentEquals(uvk, opened.uvk)
-        opened.wipe()
-        assertContentEquals(ByteArray(32), opened.uvk)
-    }
-
-    @Test
-    fun assisted_eachCheckHasItsVerdict() {
-        val good = AssistedRecovery.sign(crypto, a.sign, payload())
-        val statement = statementOf(good)
-        val other = crypto.boxKeypairFromSeed(ByteArray(32) { 5 })
-        fun signed(fields: AssistedRecoveryFields, signer: KeyPairBytes = a.sign) = sealed(AssistedRecovery.sign(crypto, signer, fields))
-
-        // 1. The seal does not open: sealed to another key, or not a sealed box at all.
-        assertEquals(RecoveryVerdict.UNOPENABLE, open(AssistedRecovery.seal(crypto, other.publicKey, good)).verdictOrNull())
-        assertEquals(RecoveryVerdict.UNOPENABLE, open(ByteArray(0)).verdictOrNull())
-        assertEquals(RecoveryVerdict.UNOPENABLE, open(ByteArray(10)).verdictOrNull())
-        assertEquals(RecoveryVerdict.UNOPENABLE, open(ByteArray(200)).verdictOrNull())
-        assertEquals(RecoveryVerdict.UNOPENABLE, open(good).verdictOrNull(), "the frame itself, never sealed")
-
-        // 2. Not a frame of purpose 0x09, and the strict parse.
-        assertEquals(RecoveryVerdict.BAD_FRAME, open(sealed(rotation(a, b))).verdictOrNull(), "a 0x08 frame")
-        assertEquals(RecoveryVerdict.BAD_FRAME, open(sealed(good.copyOf(50))).verdictOrNull(), "truncated")
-        assertEquals(RecoveryVerdict.BAD_FRAME, open(sealed(ByteArray(2))).verdictOrNull(), "shorter than the magic")
-        assertEquals(RecoveryVerdict.UNKNOWN_FORMAT, open(sealed(statement.encodeToByteArray())).verdictOrNull(), "the bare statement")
-        fun raw(text: String) = sealed(signedRaw(a.sign, TrustPurpose.ASSISTED_RECOVERY, text))
-        assertEquals(RecoveryVerdict.NON_CANONICAL, open(raw(statement.replace("\"v\":2", "\"v\": 2"))).verdictOrNull())
-        assertEquals(RecoveryVerdict.NON_CANONICAL, open(raw(statement.replace(requestId, requestKey))).verdictOrNull(), "requestId is a b64_16")
-        assertEquals(RecoveryVerdict.BAD_STATEMENT, open(raw(statement.replace("\"v\":2", "\"v\":3"))).verdictOrNull())
-
-        // 3. Signed by anything but the recovery key the pinned card names. A card with `none` names no key.
-        assertEquals(RecoveryVerdict.SIGNER_NOT_PINNED_KEY, open(signed(payload(), alice.sign)).verdictOrNull(), "the account's own key")
-        assertEquals(RecoveryVerdict.SIGNER_NOT_PINNED_KEY, open(signed(payload(), operator.sign)).verdictOrNull(), "the operator account's key")
-        assertEquals(RecoveryVerdict.SIGNER_NOT_PINNED_KEY, open(signed(payload(), b.sign)).verdictOrNull(), "another recovery seed")
-        assertEquals(RecoveryVerdict.SIGNER_NOT_PINNED_KEY, open(sealed(good), recoveryFp = b.fp).verdictOrNull(), "the pinned card names another key")
-        assertEquals(RecoveryVerdict.SIGNER_NOT_PINNED_KEY, open(sealed(good), recoveryFp = TrustGrammar.NONE).verdictOrNull())
-        assertEquals(RecoveryVerdict.SIGNER_NOT_PINNED_KEY, open(sealed(good), recoveryFp = a.fp.take(32)).verdictOrNull(), "the short form names nothing")
-        assertEquals(RecoveryVerdict.SIGNER_NOT_PINNED_KEY, open(sealed(good), recoveryFp = a.fp.uppercase()).verdictOrNull())
-
-        // 4. The signature.
-        assertEquals(RecoveryVerdict.BAD_SIGNATURE, open(sealed(flipSignatureBit(good))).verdictOrNull())
-
-        // 5. For another instance, request or request key; for another account only where the device holds one.
-        assertEquals(RecoveryVerdict.REQUEST_MISMATCH, open(signed(payload(instanceId = Ids.OTHER_INSTANCE))).verdictOrNull())
-        assertEquals(RecoveryVerdict.REQUEST_MISMATCH, open(signed(payload(id = Ids.id16(4)))).verdictOrNull())
-        assertEquals(RecoveryVerdict.REQUEST_MISMATCH, open(signed(payload(key = Bytes.toB64(other.publicKey)))).verdictOrNull())
-        assertEquals(RecoveryVerdict.REQUEST_MISMATCH, open(sealed(good), instanceId = Ids.OTHER_INSTANCE).verdictOrNull())
-        assertEquals(RecoveryVerdict.REQUEST_MISMATCH, open(sealed(good), id = Ids.id16(4)).verdictOrNull())
-        assertEquals(RecoveryVerdict.REQUEST_MISMATCH, open(sealed(good), userId = Ids.BOB).verdictOrNull())
-
-        // 6. The identity seed does not open under the delivered key, or its key is not the served identityPub.
-        val seedEnvelope = served(alice).encryptedIdentitySeedB64
-        assertEquals(RecoveryVerdict.IDENTITY_MISMATCH, open(signed(payload(delivered = ByteArray(32) { 9 }))).verdictOrNull(), "another key delivered")
-        assertEquals(RecoveryVerdict.IDENTITY_MISMATCH, open(sealed(good), identity = served(alice, userId = Ids.BOB)).verdictOrNull(), "a seed bound to another account")
-        assertEquals(RecoveryVerdict.IDENTITY_MISMATCH, open(sealed(good), identity = IdentityCheck(seedEnvelope, bob.key)).verdictOrNull(), "another identityPub served")
-        val anotherSeed = Envelope.sealB64(crypto, uvk, bob.seed, Ad.idkey(Ids.ALICE))
-        assertEquals(RecoveryVerdict.IDENTITY_MISMATCH, open(sealed(good), identity = IdentityCheck(anotherSeed, alice.key)).verdictOrNull(), "the seed is another identity")
-    }
-
-    @Test
-    fun assisted_aFreshInstallIsBoundToTheAccountByTheSeedsAd() {
-        // The recovery key really signed bob's UVK for this request key (an opted-in member working with the server).
-        val bobUvk = ByteArray(32) { (0x50 + it).toByte() }
-        val forBob = sealed(AssistedRecovery.sign(crypto, a.sign, payload(userId = Ids.BOB, delivered = bobUvk)))
-        // A device that holds alice's userId refuses it at the request checks.
-        assertEquals(RecoveryVerdict.REQUEST_MISMATCH, open(forBob, identity = served(alice), userId = Ids.ALICE).verdictOrNull())
-        // A fresh install skips that comparison. Served alice's identity, the seed does not open: its AD names alice, the key is bob's.
-        assertEquals(RecoveryVerdict.IDENTITY_MISMATCH, open(forBob, identity = served(alice)).verdictOrNull())
-        assertEquals(RecoveryVerdict.IDENTITY_MISMATCH, open(forBob, identity = served(alice, key = bobUvk)).verdictOrNull(), "alice's seed re-sealed under bob's key keeps alice's AD")
-        // Served bob's own identity it opens, as bob's account: which is why the app shows the delivered account ID before any new password.
-        val opened = assertIs<Checked.Ok<OpenedAssistedRecovery>>(open(forBob, identity = served(bob, key = bobUvk))).value
-        assertEquals(Ids.BOB, opened.userId)
-        assertContentEquals(bobUvk, opened.uvk)
-    }
-
-    @Test
-    fun assisted_theFirstFailingCheckDecides() {
-        val other = crypto.boxKeypairFromSeed(ByteArray(32) { 5 })
-        val wrongIdentity = IdentityCheck(served(alice).encryptedIdentitySeedB64, bob.key)
-        // The parse before the signer: not canonical AND signed by an account key.
-        val notCanonical = statementOf(AssistedRecovery.sign(crypto, a.sign, payload())).replace("\"v\":2", "\"v\": 2")
-        assertEquals(RecoveryVerdict.NON_CANONICAL, open(sealed(signedRaw(alice.sign, TrustPurpose.ASSISTED_RECOVERY, notCanonical))).verdictOrNull())
-        // The signer before the signature: an account key AND a flipped bit.
-        assertEquals(RecoveryVerdict.SIGNER_NOT_PINNED_KEY, open(sealed(flipSignatureBit(AssistedRecovery.sign(crypto, alice.sign, payload())))).verdictOrNull())
-        // The signature before the request: another request key AND a flipped bit.
-        val otherKey = AssistedRecovery.sign(crypto, a.sign, payload(key = Bytes.toB64(other.publicKey)))
-        assertEquals(RecoveryVerdict.BAD_SIGNATURE, open(sealed(flipSignatureBit(otherKey))).verdictOrNull())
-        // The request before the identity: another request id AND another served identityPub.
-        val otherId = AssistedRecovery.sign(crypto, a.sign, payload(id = Ids.id16(4)))
-        assertEquals(RecoveryVerdict.REQUEST_MISMATCH, open(sealed(otherId), identity = wrongIdentity).verdictOrNull())
-    }
-
-    @Test
-    fun assisted_noServedValueMakesTheOpenerThrow() {
-        val good = sealed(AssistedRecovery.sign(crypto, a.sign, payload()))
-        val seedEnvelope = served(alice).encryptedIdentitySeedB64
-        fun identityVerdict(identity: IdentityCheck) = open(good, identity = identity).verdictOrNull()
-
-        // Served values that are not canonical base64url, or not of their length.
-        assertEquals(RecoveryVerdict.IDENTITY_MISMATCH, identityVerdict(IdentityCheck("not base64 !!", alice.key)))
-        assertEquals(RecoveryVerdict.IDENTITY_MISMATCH, identityVerdict(IdentityCheck("", alice.key)))
-        assertEquals(RecoveryVerdict.IDENTITY_MISMATCH, identityVerdict(IdentityCheck(seedEnvelope.dropLast(30), alice.key)))
-        assertEquals(RecoveryVerdict.IDENTITY_MISMATCH, identityVerdict(IdentityCheck("$seedEnvelope=", alice.key)), "a padded envelope")
-        assertEquals(RecoveryVerdict.IDENTITY_MISMATCH, identityVerdict(IdentityCheck(seedEnvelope, alice.key + "=")), "a padded key")
-        assertEquals(RecoveryVerdict.IDENTITY_MISMATCH, identityVerdict(IdentityCheck(seedEnvelope, "")))
-        assertEquals(RecoveryVerdict.IDENTITY_MISMATCH, identityVerdict(IdentityCheck(seedEnvelope, Bytes.toB64(ByteArray(31)))))
-        assertEquals(RecoveryVerdict.IDENTITY_MISMATCH, identityVerdict(IdentityCheck(seedEnvelope, Bytes.toB64(ByteArray(33)))))
-        // An envelope that opens under the delivered key and AD to something that is not a 32-byte seed.
-        for (length in listOf(0, 31, 33, 64)) {
-            val notASeed = Envelope.sealB64(crypto, uvk, ByteArray(length) { 1 }, Ad.idkey(Ids.ALICE))
-            assertEquals(RecoveryVerdict.IDENTITY_MISMATCH, identityVerdict(IdentityCheck(notASeed, alice.key)), "a seed of $length bytes")
-        }
-        // A request key pair of the wrong size opens nothing.
-        val identity = served(alice)
-        assertEquals(
-            RecoveryVerdict.UNOPENABLE,
-            AssistedRecovery.open(crypto, request.publicKey.copyOf(31), request.privateKey, good, a.fp, Ids.INSTANCE, requestId, identity, null).verdictOrNull(),
-        )
-        assertEquals(
-            RecoveryVerdict.UNOPENABLE,
-            AssistedRecovery.open(crypto, request.publicKey, ByteArray(0), good, a.fp, Ids.INSTANCE, requestId, identity, null).verdictOrNull(),
-        )
-        // Expectations that are not even of their type are a mismatch like any other.
-        assertEquals(RecoveryVerdict.REQUEST_MISMATCH, open(good, instanceId = "").verdictOrNull())
-        assertEquals(RecoveryVerdict.REQUEST_MISMATCH, open(good, id = "").verdictOrNull())
-        assertEquals(RecoveryVerdict.REQUEST_MISMATCH, open(good, userId = "").verdictOrNull())
-    }
+    // RETIRED here: open() and the five assisted_* opener tests (the payload opens to the UVK; each check's
+    // verdict; a fresh install bound by the seed's AD; the first failing check decides; no served value makes the opener
+    // throw). They drove AssistedRecovery.open (v2), which is gone now; the version-4 opener is RecoveryAnswerHybridTest's.
 
     @Test
     fun assisted_signAndSealRefuseWhatTheOpenerWouldRefuse() {
@@ -625,7 +498,7 @@ class RecoveryRulesTest {
         assertFailsWith<IllegalArgumentException> { sign(payload(userId = Ids.INSTANCE.uppercase())) }
         assertFailsWith<IllegalArgumentException> { sign(payload(instanceId = "")) }
         assertFailsWith<IllegalArgumentException> { sign(AssistedRecoveryFields(Ids.INSTANCE, Ids.ALICE, requestId, requestKey, uvk, 0)) }
-        assertFailsWith<IllegalArgumentException> { AssistedRecovery.seal(crypto, ByteArray(31), sign(payload())) }
+        assertFailsWith<IllegalArgumentException> { AssistedRecovery.seal(crypto, ByteArray(31), requestKem.publicKey, sign(payload())) }
         assertFalse(AssistedRecovery.requestKeyUsable(ByteArray(31)))
         // The fields hold their own copy of the key.
         val key = uvk.copyOf()
@@ -684,8 +557,6 @@ class RecoveryRulesTest {
         for (bytes in inputs) {
             assertFalse(RecoveryRotation.verify(crypto, bytes, Ids.INSTANCE, a.fp).isOk && !bytes.contentEquals(rotationFrame))
             assertFalse(RecoveryVeto.verify(crypto, bytes, alice.box.publicKey, Ids.ALICE, requestId).isOk)
-            assertFalse(open(sealed(bytes), identity = identity).isOk)
-            assertFalse(open(bytes, identity = identity).isOk)
             RecoveryRotation.follows(crypto, listOf(bytes), Ids.INSTANCE, a.fp, c.fp)
             RecoveryRotation.verifyChain(crypto, listOf(bytes, bytes), Ids.INSTANCE, a.fp, c.fp)
         }

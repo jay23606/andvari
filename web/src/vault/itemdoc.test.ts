@@ -2,12 +2,10 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { ItemDoc, WireItem } from "../api/types";
-import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { Account } from "./account";
-import { signedEnroll } from "../testing/signedaccount.testkit";
+import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
  * Consumes spec/test-vectors/itemdoc.json — the SAME file the Kotlin twin
@@ -108,7 +106,7 @@ describe("itemdoc.json (spec 02 §3 unknown-field round-trip)", () => {
 const KDF: KdfParams = { v: 1, alg: "argon2id13", ops: 1, memBytes: 8192 };
 
 async function enroll(): Promise<Account> {
-  const recovery = boxKeypairFromSeed(randomBytes(32));
+  const recovery = await testOperatorKey();
   const { account } = await signedEnroll({
     inviteToken: "itemdoc-test",
     email: "itemdoc@example.com",
@@ -116,7 +114,7 @@ async function enroll(): Promise<Account> {
     password: "itemdoc vectors password",
     kdfParams: KDF,
     recoveryPublicKey: recovery.publicKey,
-    recoveryFingerprint: await fingerprint(recovery.publicKey),
+    recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp,
   });
   return account;
 }

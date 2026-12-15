@@ -13,7 +13,6 @@ import io.silencelen.andvari.core.crypto.Ad
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoException
 import io.silencelen.andvari.core.crypto.Envelope
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.LifecycleProof
 import io.silencelen.andvari.core.crypto.RemovalProof
@@ -106,8 +105,7 @@ class AccountStateTest {
     }
 
     private fun account(): Account {
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val (_, a) = Account.enroll("inv", "state@example.com", "s", "pw pw pw pw", KdfParams(ops = 1, memBytes = 8192), recovery.publicKey, Escrow.fingerprint(crypto, recovery.publicKey), "dev", crypto)
+        val (_, a) = Account.enroll("inv", "state@example.com", "s", "pw pw pw pw", KdfParams(ops = 1, memBytes = 8192), null, null, "dev", crypto)
         return a
     }
 

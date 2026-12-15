@@ -39,6 +39,7 @@ import io.silencelen.andvari.core.crypto.IdentityCheck
 import io.silencelen.andvari.core.crypto.IdentityF3
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.MemberRecovery
+import io.silencelen.andvari.core.crypto.MlKem768
 import io.silencelen.andvari.core.model.wire.MemberRecoveryBlock
 import io.silencelen.andvari.core.model.wire.RecoveryPollRequest
 import io.silencelen.andvari.core.model.wire.RecoveryPollResponse
@@ -94,9 +95,17 @@ internal data class KeptAssistRequest(
     /** The key the request was made under, once a verified rotation moved [recoveryFp] on; with [keyChangedAt], the newest rotation's `issuedAt`. */
     val keyChangedFrom: String? = null,
     val keyChangedAt: Long? = null,
+    /**
+     * The request's ML-KEM-768 key and its secret (spec 04 section 7 step 1): both or neither. A record without them was
+     * made before the hybrid answer; its answer is never opened (`old_seal`, the record is dropped and `rSec` wiped).
+     */
+    val rKem: String? = null,
+    val rKemSec: String? = null,
 ) {
     fun valid(): Boolean = TrustGrammar.isOrigin(origin) && TrustGrammar.emailNorm(email) != null && TrustGrammar.isB64_16(requestId) &&
         TrustGrammar.isB64_32(rPub) && TrustGrammar.isB64_32(rSec) && TrustGrammar.isB64_32(pollSecret) &&
+        ((rKem == null && rKemSec == null) ||
+            (rKem != null && rKemSec != null && Bytes.fromB64Exact(rKem, MlKem768.EK_BYTES) != null && Bytes.fromB64Exact(rKemSec, MlKem768.DK_BYTES) != null)) &&
         ((instanceId == null && card0Hash == null) || (instanceId != null && TrustGrammar.isUuid(instanceId) && card0Hash != null && TrustGrammar.isHex64(card0Hash))) &&
         (recoveryFp == null || TrustGrammar.isHex64(recoveryFp)) &&
         ((keyChangedFrom == null && keyChangedAt == null) || (keyChangedFrom != null && TrustGrammar.isHex64(keyChangedFrom) && keyChangedAt != null && recoveryFp != null))
@@ -379,7 +388,19 @@ class WireAssistedRecovery(
         GateInput(GatePurpose.ASSISTED_RECOVERY, GateEntry.SERVER_CHOICE, null, origin, emailNorm, trust.gatePins()),
     )
 
-    private fun requestCode(rPub: String): String = Assisted.groupedRequestCode(Assisted.requestCode(crypto, Bytes.fromB64(rPub)))
+    /** The request code (spec 04 section 7 step 1) over both request keys. */
+    private fun requestCode(rPub: String, rKem: String): String =
+        Assisted.groupedRequestCode(Assisted.requestCode(crypto, Bytes.fromB64(rPub), Bytes.fromB64(rKem)))
+
+    /**
+     * A kept request made before the hybrid answer (no `rKem`, spec 04 section 7 step 4): it can never be finished. Its
+     * record is removed from the kept store here, and that removal is what drops `rSec` and `pollSecret` (they live only
+     * as text in the record, so there is no array of them to zero). Nothing is polled or opened: `old_seal`.
+     */
+    private fun oldRequestStop(k: KeptAssistRequest): AssistedStep.Stopped {
+        forget(k.origin)
+        return AssistedStep.Stopped(OLD_SEAL)
+    }
 
     /** Forget everything held for [origin]: the kept request, a delivered payload, and every handle. */
     private fun forget(origin: String) {
@@ -473,11 +494,14 @@ class WireAssistedRecovery(
         val seed = crypto.randomBytes(32)
         val pair = try { crypto.boxKeypairFromSeed(seed) } finally { seed.fill(0) }
         val pollSecret = crypto.randomBytes(32)
+        // The request's ML-KEM-768 key (spec 04 section 7 step 1): the answer is the hybrid seal to both keys.
+        val kemPair = io.silencelen.andvari.core.crypto.RecoveryKeys.requestKemPair(crypto)
         try {
             val rPub = Bytes.toB64(pair.publicKey)
             // The mailbox value rides with the request when given and is left out when not; nothing below reads anything
             // of the answer that could depend on it (the server answers alike, spec 03 §18.1).
-            val body = RecoveryRequestCreate(t.email, rPub, Bytes.toHexLower(crypto.sha256(pollSecret)), platform, mailboxValue)
+            val rKem = Bytes.toB64(kemPair.publicKey)
+            val body = RecoveryRequestCreate(t.email, rPub, Bytes.toHexLower(crypto.sha256(pollSecret)), platform, mailboxValue, rKem = rKem)
             val r = clientFor(t.origin).call(WireRoute.RECOVERY_REQUEST_CREATE, bodyJson = WireJson.json.encodeToString(RecoveryRequestCreate.serializer(), body),
                 decode = { WireJson.json.decodeFromString(RecoveryRequestCreated.serializer(), it) })
             // Left (or started over) while the request was on its way: the server may hold it and email its code, but this
@@ -498,10 +522,12 @@ class WireAssistedRecovery(
             // Bound to the server that issued it (see AssistRequests): the pin in force now, by instance and card 0.
             // And to the recovery key the pinned card names now: a later change is followed only through verified rotations.
             kept.put(KeptAssistRequest(t.origin, t.email, created.requestId, rPub, Bytes.toB64(pair.privateKey), Bytes.toB64(pollSecret), clock(),
-                instanceId = pin.instanceId, card0Hash = pin.card0Hash, recoveryFp = pin.recoveryFp))
-            return AssistedStep.Requested(t.origin, requestCode(rPub), handle(Ref(t.origin, Stage.REQUESTED, created.requestId)))
+                instanceId = pin.instanceId, card0Hash = pin.card0Hash, recoveryFp = pin.recoveryFp,
+                rKem = rKem, rKemSec = Bytes.toB64(kemPair.privateKey)))
+            return AssistedStep.Requested(t.origin, requestCode(rPub, rKem), handle(Ref(t.origin, Stage.REQUESTED, created.requestId)))
         } finally {
             pair.privateKey.fill(0)
+            kemPair.privateKey.fill(0)
             pollSecret.fill(0)
         }
     }
@@ -521,6 +547,7 @@ class WireAssistedRecovery(
     override suspend fun verifyCode(step: AssistedStep.Requested, code: String): AssistedStep {
         val ref = refs[step.handle]?.takeIf { it.stage == Stage.REQUESTED } ?: return AssistedStep.Stopped(STALE)
         val k = keptFor(ref) ?: return AssistedStep.Stopped(STALE)
+        val kem = k.rKem ?: return oldRequestStop(k)
         val pin = trust.pinFor(k.origin) ?: return AssistedStep.Stopped(TRUST_GATE_FIRST)
         notTheIssuer(k, pin)?.let { return it }
         if (!OperatorRecovery.offered(pin)) return AssistedStep.Stopped(NOT_OFFERED)
@@ -536,7 +563,7 @@ class WireAssistedRecovery(
             is WireResult.Ok -> {
                 kept.put(k.copy(holdEndsAt = r.value.holdEndsAt))
                 refs.remove(step.handle)
-                AssistedStep.Waiting(k.origin, RecoveryRequestState.HOLDING, r.value.holdEndsAt, requestCode(k.rPub), handle(Ref(k.origin, Stage.WAITING, k.requestId)))
+                AssistedStep.Waiting(k.origin, RecoveryRequestState.HOLDING, r.value.holdEndsAt, requestCode(k.rPub, kem), handle(Ref(k.origin, Stage.WAITING, k.requestId)))
             }
             is WireResult.Refused -> when {
                 // The server no longer knows this request (it lost the row, or lies): kept until its own lifetime ends.
@@ -592,6 +619,8 @@ class WireAssistedRecovery(
      * meanwhile is answered [STALE], and nothing is picked up, held in memory or handed on.
      */
     private suspend fun pollKept(kept0: KeptAssistRequest, still: () -> Boolean): AssistedStep {
+        // A request made before the hybrid answer is dropped at once: nothing is polled, nothing opened.
+        val kem0 = kept0.rKem ?: return oldRequestStop(kept0)
         val pin = currentPin(kept0.origin)
         if (!still()) return AssistedStep.Stopped(STALE)
         pin ?: return AssistedStep.Stopped(PIN_CHANGED)
@@ -618,13 +647,21 @@ class WireAssistedRecovery(
             }
             is WireResult.NoAnswer -> return AssistedStep.Stopped(UNREACHABLE)
         }
-        val code = requestCode(k.rPub)
+        val code = requestCode(k.rPub, kem0)
         return when (resp.state) {
             RecoveryRequestState.UNVERIFIED -> AssistedStep.Requested(k.origin, code, handle(Ref(k.origin, Stage.REQUESTED, k.requestId)))
             RecoveryRequestState.HOLDING, RecoveryRequestState.AWAITING_OPERATOR ->
                 AssistedStep.Waiting(k.origin, resp.state, resp.holdEndsAt, code, handle(Ref(k.origin, Stage.WAITING, k.requestId)))
             RecoveryRequestState.VETOED, RecoveryRequestState.EXPIRED -> { forget(k.origin); AssistedStep.Stopped(resp.state) }
-            RecoveryRequestState.READY -> pickUp(k, pin, resp)
+            RecoveryRequestState.READY -> {
+                // The served recovery ML-KEM key, taken only when the served pair's fingerprint is the pin's at full
+                // length (spec 03 section 17.4). Absent or another pair: stopped here as `signer_not_pinned_key`, before
+                // anything is opened, and the request is kept.
+                val served = OperatorRecovery.recoveryKey(clientFor(k.origin), crypto, pin.recoveryFp)
+                if (!still()) return AssistedStep.Stopped(STALE)
+                if (served == null) return AssistedStep.Stopped(io.silencelen.andvari.core.crypto.EscrowVerdict.SIGNER_NOT_PINNED_KEY.code)
+                pickUp(k, pin, resp, crypto.sha256(served.mlKem))
+            }
             else -> AssistedStep.Stopped(BAD_RESPONSE)
         }
     }
@@ -703,7 +740,7 @@ class WireAssistedRecovery(
     }
 
     /**
-     * §9.3 step 4 through the shared verifiers' [Assisted.openV3], in §2.4's order: `unopenable`; the parse verdicts (an answer of the
+     * §9.3 step 4 through the shared verifiers' [Assisted.openV4], in §2.4's order: `unopenable`; the parse verdicts (an answer of the
      * old version 2 is `bad_statement`); `signer_not_pinned_key` against the recovery key the pinned card's `recoveryFp`
      * names; `bad_signature`; `request_mismatch` (`instanceId`, `requestId`, `requestKey`, and the answer's address against
      * the one this person typed, on a fresh install too; no `userId` on a fresh install); `identity_mismatch`. The commit
@@ -730,7 +767,11 @@ class WireAssistedRecovery(
                 sink.refusalIsAnotherAccount(origin, emailNorm, userId, identityPub)
         }
 
-    private fun pickUp(k: KeptAssistRequest, pin: CardPin, resp: RecoveryPollResponse): AssistedStep {
+    private fun pickUp(k: KeptAssistRequest, pin: CardPin, resp: RecoveryPollResponse, servedRecoveryEkSha256: ByteArray): AssistedStep {
+        // Only a request that holds its ML-KEM key is ever opened: an older one is the old-request stop, never another open.
+        val kemText = k.rKem
+        val kemSecText = k.rKemSec
+        if (kemText == null || kemSecText == null) return oldRequestStop(k)
         val sealedText = resp.sealed
         val seedText = resp.encryptedIdentitySeed
         val pubText = resp.identityPub
@@ -738,12 +779,17 @@ class WireAssistedRecovery(
         val sealed = Bytes.fromB64Canonical(sealedText) ?: return AssistedStep.Stopped(UNOPENABLE)
         val identityPub = Bytes.fromB64Exact(pubText, 32) ?: return AssistedStep.Stopped(IDENTITY_MISMATCH)
         val rPub = Bytes.fromB64(k.rPub)
+        val rKem = Bytes.fromB64(kemText)
         val rSec = Bytes.fromB64(k.rSec)
+        val rKemSec = Bytes.fromB64(kemSecText)
         val opened = try {
-            // Only a version-3 answer, for the address this person typed when asking.
-            Assisted.openV3(crypto, rPub, rSec, sealed, pin.recoveryFp, pin.instanceId, k.requestId, k.email, IdentityCheck(seedText, pubText, genesisB64 = null), userId = null)
+            // Only a version-4 answer (the poll carries no version: a record with rKem reads it as version 4), for the
+            // address this person typed when asking; the signer is held to the pin through the served ML-KEM key.
+            Assisted.openV4(crypto, rPub, rSec, rKem, rKemSec, io.silencelen.andvari.core.trust.AnswerToken.VERSION, sealed,
+                pin.recoveryFp, servedRecoveryEkSha256, pin.instanceId, k.requestId, k.email, IdentityCheck(seedText, pubText, genesisB64 = null), userId = null)
         } finally {
             rSec.fill(0)
+            rKemSec.fill(0)
         }
         val ok = when (opened) {
             is Checked.Ok -> opened.value
@@ -776,7 +822,7 @@ class WireAssistedRecovery(
             // sealed under the account's key before the person is asked anything. Another key: what was opened goes, the
             // request stays.
             val given = ok.uvk // a copy
-            // The answer's identity key is the one its served seed opened to under the delivered key (checked by openV3).
+            // The answer's identity key is the one its served seed opened to under the delivered key (checked by openV4).
             val keptKey = try {
                 KeptAccountCheck.recoveredKeyRefusal(crypto, ok.userId, given, sink.keptForSignIn(k.origin), identityPub)
             } finally {
@@ -1110,6 +1156,8 @@ class WireAssistedRecovery(
          */
         const val REQUEST_CANCELLED = "request_cancelled"
         const val UNOPENABLE = "unopenable"
+        /** A kept request made before the hybrid answer: dropped, never finished (spec 04 section 7 step 4). */
+        const val OLD_SEAL = "old_seal"
         const val IDENTITY_MISMATCH = "identity_mismatch"
         /** Not a verdict string any more (design §2.4: one name each): a fault met when the session opens is named by its own verdict. */
         @Deprecated("use the opening's own verdict (identity_mismatch, no_genesis, a genesis verdict)")

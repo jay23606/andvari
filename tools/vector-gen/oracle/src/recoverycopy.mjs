@@ -144,7 +144,7 @@ export function verifyDumpRow({ user, sealedText, dumpFingerprint, identityFile,
 }
 
 function wholeCheck(input, strict) {
-  const { mode, user, identityFp, noIdentityAnchor, unanchoredAck, identityFile, email, recoverySeed, sealed } = input;
+  const { mode, user, identityFp, noIdentityAnchor, unanchoredAck, identityFile, email, recoverySeed, sealed, hybrid } = input;
   const verify = mode === 'verify';
   // ---- step 0: inputs, before the seed is asked for, in this order ----
   if (typeof user !== 'string' || !isUuid(user)) return { verdict: 'bad_user_id' };
@@ -169,7 +169,7 @@ function wholeCheck(input, strict) {
   if (input.stopAfterStep0) return { verdict: 'step0_ok' };
   if (identityFile.identityPub.length !== 32) return { verdict: 'identity_check_failed' };
   const ack = verify ? UNANCHORED_ACK : strict ? unanchoredAck : trimTyped(unanchoredAck);
-  return openFromStep1({ verify, anchor, unanchoredAck: ack, identityFile, user, typedNorm, recoverySeed, sealed, tool: true });
+  return openFromStep1({ verify, anchor, unanchoredAck: ack, identityFile, user, typedNorm, recoverySeed, sealed, hybrid, tool: true });
 }
 
 /**
@@ -180,7 +180,7 @@ function wholeCheck(input, strict) {
  * it): the oracle answers { verdict: 'pre_signed' } there and the rows carry no opener expectation.
  */
 export function openSharedCopy(input) {
-  const { user, identityFp, noIdentityAnchor, unanchoredAck, identityFile, recoverySeed, sealed } = input;
+  const { user, identityFp, noIdentityAnchor, unanchoredAck, identityFile, recoverySeed, sealed, hybrid } = input;
   if (typeof user !== 'string' || !isUuid(user)) return { verdict: 'bad_user_id' };
   let anchor = null;
   if (!noIdentityAnchor) {
@@ -189,13 +189,16 @@ export function openSharedCopy(input) {
   }
   if (!identityFile) return { verdict: 'identity_check_required' };
   if (identityFile.identityPub.length !== 32) return { verdict: 'identity_check_failed' };
-  return openFromStep1({ verify: false, anchor, unanchoredAck, identityFile, user, typedNorm: null, recoverySeed, sealed, tool: false });
+  return openFromStep1({ verify: false, anchor, unanchoredAck, identityFile, user, typedNorm: null, recoverySeed, sealed, hybrid, tool: false });
 }
 
-function openFromStep1({ anchor, unanchoredAck, identityFile, user, typedNorm, recoverySeed, sealed, tool }) {
+function openFromStep1({ anchor, unanchoredAck, identityFile, user, typedNorm, recoverySeed, sealed, hybrid, tool }) {
   // ---- step 1: the recovery key pair ----
+  // `hybrid`, when given, is a whole recovery copy of today's form (spec 01 section 6.8, id 0x02): { fp, open(blob) }, the
+  // sheet's fingerprint over both keys and its hybrid opener (recoveryhybrid.mjs). Without it the copy is a bare seal of
+  // the old form, read as it always was (the history rows).
   const recovery = boxKeypairFromSeed(recoverySeed);
-  const recoveryFp = hex(sha256(recovery.publicKey));
+  const recoveryFp = hybrid ? hybrid.fp : hex(sha256(recovery.publicKey));
   // ---- step 2: the anchor: a prefix of the account's F3 from the identity file's anchored genesis ----
   // (the old form, hex(SHA-256(identityPub)), is never computed; no F3 is identity_fp_mismatch)
   const anchoredIdentity = identityFile.identityPub;
@@ -206,8 +209,15 @@ function openFromStep1({ anchor, unanchoredAck, identityFile, user, typedNorm, r
     return { verdict: 'unanchored_not_acknowledged' };
   }
   // ---- step 3: open ----
-  const plain = boxSealOpen(recovery.publicKey, recovery.secretKey, sealed);
-  if (plain === null) return { verdict: 'unopenable' };
+  let plain;
+  if (hybrid) {
+    const opened = hybrid.open(sealed);
+    if (opened.verdict !== 'opens') return { verdict: opened.verdict };
+    plain = opened.plaintext;
+  } else {
+    plain = boxSealOpen(recovery.publicKey, recovery.secretKey, sealed);
+    if (plain === null) return { verdict: 'unopenable' };
+  }
   // ---- step 4: format; a plaintext under four bytes is unknown_format here ----
   if (plain.length < 4 || !bytesEqual(plain.slice(0, 4), MAGIC)) {
     // The tools read nothing of it; the shared opener still reads the pre-signed form.

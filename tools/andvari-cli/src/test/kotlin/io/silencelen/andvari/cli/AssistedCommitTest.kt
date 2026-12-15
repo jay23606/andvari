@@ -80,7 +80,7 @@ class AssistedCommitTest {
      * but marked as not confirmed (with the line that it may be the kit in force), the record unchanged, nothing offered.
      */
     @Test fun anAssistedCommitAnsweredWithTheKnownAccountUnderAnotherKeyIsRefusedAndWritesNoKit() {
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(crypto.boxKeypairFromSeed(recoverySeed).publicKey))).use { s ->
+        TestServer(extraSetup = TestRecoveryKey(crypto, recoverySeed).setup).use { s ->
             LyingProxy(s).use { p ->
                 val x = world(s)
                 val w = x.w
@@ -144,7 +144,7 @@ class AssistedCommitTest {
      * and the kit work; bo stays kept.
      */
     @Test fun anAssistedCommitTakenWhileAnotherAccountWasKeptHereKeepsTheKitAndSaysTheRequestIsUsed() {
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(crypto.boxKeypairFromSeed(recoverySeed).publicKey))).use { s ->
+        TestServer(extraSetup = TestRecoveryKey(crypto, recoverySeed).setup).use { s ->
             LyingProxy(s).use { p ->
                 val x = world(s)
                 val w = x.w

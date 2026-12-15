@@ -728,6 +728,8 @@ open class FakeAppApi(
         s.deletionRetrying = false
         // A two-step key being set up stays for the trip to the authenticator: the next unlock shows its confirm step.
         s.twoStepOpen = false
+        // As the engine: the lock, and no other end, notes an open editor that held work not saved yet.
+        contentNow?.editorAtLock()
         opening = Any()
         phase = AppPhase.LOCKED
         publish()
@@ -1741,7 +1743,7 @@ open class FakeAppApi(
                 FakeHostStep.APPROVABLE -> quickUsable(s.server, s.account).let { offered ->
                     keep("host", "approvable:${h.name}:$offered") { DeviceLinkHost.Approvable(h.name, h.platform, offered) }
                 }
-                FakeHostStep.APPROVED -> keep("host", "approved:${h.name}") { DeviceLinkHost.Approved(h.name) }
+                FakeHostStep.APPROVED -> keep("host", "approved:${h.name}:${h.lateCancel}") { DeviceLinkHost.Approved(h.name, h.lateCancel) }
                 FakeHostStep.ENDED -> keep("host", "ended:${h.end}:${h.endLine}") { DeviceLinkHost.Ended(h.end, h.endLine, h.endWait) }
             }
         }

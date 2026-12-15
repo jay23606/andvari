@@ -30,6 +30,48 @@ object AccountKem {
     }
 }
 
+/**
+ * The instance recovery ML-KEM-768 key (spec 04 section 1): derived from the recovery sheet's 32-byte seed under its own
+ * label, beside the X25519 pair the same seed gives. Never stored and never taken from a server on its own.
+ */
+object RecoveryKeys {
+    const val INFO = "andvari/v2|recovery-mlkem768"
+    const val SEED_BYTES = 32
+
+    /** The size of a recovery key's ML-KEM-768 part, and of a request's (spec 01 §6.8): 1,184 bytes. */
+    const val EK_BYTES: Int = MlKem768.EK_BYTES
+
+    /** True when [ek] is a usable ML-KEM-768 part of a recovery or request key: [EK_BYTES] long and passing the FIPS 203 check. */
+    fun ekPasses(ek: ByteArray): Boolean = MlKem768.ekPasses(ek)
+
+    /**
+     * The ML-KEM-768 pair of a sheet's [seed]. The 64-byte ML-KEM seed is wiped as soon as the pair is made; [seed]
+     * stays the caller's to wipe.
+     */
+    fun kemFromSeed(crypto: CryptoProvider, seed: ByteArray): KeyPairBytes {
+        if (seed.size != SEED_BYTES) throw CryptoException("recovery seed must be $SEED_BYTES bytes")
+        val kemSeed = Hkdf.sha256(crypto, seed, ByteArray(0), INFO.encodeToByteArray(), MlKem768.SEED_BYTES)
+        try {
+            return MlKem768.keypairFromSeed(crypto, kemSeed)
+        } finally {
+            kemSeed.fill(0)
+        }
+    }
+
+    /**
+     * A fresh ML-KEM-768 pair for one assisted-recovery request (spec 04 section 7 step 1): the device's own key that
+     * the answer is sealed to, beside `rPub`. Made from a random seed that is wiped as soon as the pair is made.
+     */
+    fun requestKemPair(crypto: CryptoProvider): KeyPairBytes {
+        val kemSeed = crypto.randomBytes(MlKem768.SEED_BYTES)
+        try {
+            return MlKem768.keypairFromSeed(crypto, kemSeed)
+        } finally {
+            kemSeed.fill(0)
+        }
+    }
+}
+
 /** What F3 is for a given set of keys and post-quantum signature place. */
 sealed interface F3Verdict {
     /** The 32-byte F3. */

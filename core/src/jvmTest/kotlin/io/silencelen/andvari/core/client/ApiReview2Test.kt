@@ -14,7 +14,6 @@ import io.silencelen.andvari.core.crypto.AuthProof
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.Envelope
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.KeyPairBytes
 import io.silencelen.andvari.core.crypto.Keys
@@ -85,16 +84,14 @@ class ApiReview2Test {
 
     private fun enroll(tag: String, params: KdfParams = kdf): Enrolled {
         val email = "$tag-${crypto.randomBytes(4).joinToString("") { (it.toInt() and 0xff).toString(16) }}@example.com"
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val fp = Escrow.fingerprint(crypto, recovery.publicKey)
-        val r = Account.enroll("inv", email, email, password, params, recovery.publicKey, fp, "dev", crypto)
+        val r = Account.enroll("inv", email, email, password, params, null, null, "dev", crypto)
         val reg = r.request
         return Enrolled(
             reg, r.account,
             AccountKeys(
                 kdfSalt = reg.kdfSalt, kdfParams = reg.kdfParams, wrappedUvk = reg.wrappedUvk,
                 encryptedIdentitySeed = reg.encryptedIdentitySeed, identityPub = reg.identityPub,
-                escrowFingerprint = reg.escrow!!.fingerprint, personalWrap = reg.personalWrap,
+                escrowFingerprint = "", personalWrap = reg.personalWrap,
             ),
             r.recoverySecret,
         )

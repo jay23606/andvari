@@ -1,5 +1,6 @@
-import { ctEquals, toHexLower } from "../bytes";
-import { ed25519PkToCurve25519, sha256Sync } from "../provider";
+import { ctEquals } from "../bytes";
+import { ed25519PkToCurve25519 } from "../provider";
+import { recoveryFingerprintFromEkHash, recoveryFingerprintOrNull } from "../recoverykeys";
 import { type Checked, ok, refused } from "./checked";
 import { compareCardPin } from "./checkpoints";
 import { parseFrame } from "./codec";
@@ -315,7 +316,16 @@ export function operatorIdentityKey(operatorSignKey: string): Uint8Array | null 
   }
 }
 
-/** §4.5 condition 3: `recoveryPub` hashes to `recoveryFp` at full length (`hexLower(SHA-256(key))`). False for `none`. */
-export function recoveryKeyMatches(recoveryFp: string | null, recoveryPub: Uint8Array): boolean {
-  return recoveryFp !== null && isHex64(recoveryFp) && recoveryPub.length === 32 && toHexLower(sha256Sync(recoveryPub)) === recoveryFp;
+/**
+ * §4.5 condition 3: the recovery fingerprint over the X25519 key `recoveryPub` and the ML-KEM key `recoveryEk` (spec 04
+ * section 1) is the card's `recoveryFp` at full length, all 64 characters. False for `none` and for keys the fingerprint
+ * refuses. Twin of core `InstanceCard.recoveryKeyMatches`, which takes the ML-KEM key's hash ({@link recoveryKeyMatchesEkHash}).
+ */
+export function recoveryKeyMatches(recoveryFp: string | null, recoveryPub: Uint8Array, recoveryEk: Uint8Array): boolean {
+  return recoveryFp !== null && isHex64(recoveryFp) && recoveryFingerprintOrNull(recoveryPub, recoveryEk) === recoveryFp;
+}
+
+/** {@link recoveryKeyMatches} with the SHA-256 of the recovery ML-KEM key (core's form; the rotation and answer signer binding). */
+export function recoveryKeyMatchesEkHash(recoveryFp: string | null, recoveryPub: Uint8Array, recoveryEkSha256: Uint8Array): boolean {
+  return recoveryFp !== null && isHex64(recoveryFp) && recoveryPub.length === 32 && recoveryFingerprintFromEkHash(recoveryPub, recoveryEkSha256) === recoveryFp;
 }

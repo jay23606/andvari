@@ -306,9 +306,9 @@ class AndvariApi(
     }
 
     /**
-     * F57: re-upload this account's escrow blob, re-sealed to the current org recovery key
-     * (`PUT /escrow/self`). The blob is built by [Account.resealEscrowFor], which binds the
-     * fetched [recoveryPubkey] to a fingerprint the USER verified against the printed sheet.
+     * Upload this account's recovery copy (`PUT /escrow/self`). The copy is the hybrid seal to both parts of the
+     * recovery key (spec 04 §3), made where the account's recovery setting is kept, and only to a key whose two parts
+     * hash to the pinned card's two-key fingerprint. [Account.resealEscrowFor] makes no copy any more: it only refuses.
      */
     suspend fun escrowSelf(upload: EscrowUpload) {
         val resp = request("PUT", "/api/v1/escrow/self", body = upload)

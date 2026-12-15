@@ -6,15 +6,14 @@ import type { AccountKeys, ItemDoc, Mutation, PushResponse, SyncResponse, WireGr
 import { adVaultMeta } from "../crypto/ad";
 import { toB64, utf8 } from "../crypto/bytes";
 import { seal } from "../crypto/envelope";
-import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
+import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { Account } from "./account";
 import { type FakeRole, FakeSharedLogs } from "./fakesharedlogs.testkit";
 import { IdbVaultCache, openVaultCache, type VaultCache } from "./idbcache";
 import { conflictCopyId, type ItemWire, VaultStore } from "./store";
-import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
+import { escrowOf, signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 // Hostile and racing servers against the queue of waiting changes: a value that a conflict displaced is never lost, it
 // is kept as a conflict copy, and the sends of one sync stay bounded.
@@ -106,11 +105,11 @@ class Server {
 
 interface Enrolled { account: Account; password: string; keys: AccountKeys; personalVault: WireVault; personalGrant: WireGrant }
 async function enroll(email: string): Promise<Enrolled> {
-  const recovery = boxKeypairFromSeed(randomBytes(32));
+  const recovery = await testOperatorKey();
   const password = `pw ${email}`;
   const { request, account } = await signedEnroll({
     inviteToken: "test-invite", email, displayName: email, password, kdfParams: KDF,
-    recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey),
+    recoveryPublicKey: recovery.publicKey, recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp,
   });
   return {
     account, password,

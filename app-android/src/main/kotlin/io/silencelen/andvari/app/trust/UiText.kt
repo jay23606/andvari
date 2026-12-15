@@ -378,6 +378,7 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     OPERATOR_HELP_AWAITING_OPERATOR("the wait is over: the operator has yet to act", words = "The wait is over. The server's admin will contact you. Read them the code above."),
     OPERATOR_HELP_EXPIRED("the request expired", words = "This request has expired. You can ask again."),
     OPERATOR_HELP_DID_NOT_CHECK_OUT("the operator's answer did not check out: nothing was applied", words = "The admin's answer didn't check out, so nothing changed. Ask the server's admin what happened."),
+    OPERATOR_HELP_OLD_SEAL("the request was made with an earlier version and cannot be finished; it was dropped from this device", words = "This request for help was made with an earlier version of andvari, so it can't be finished. It's gone from this device. To get back in, use your recovery kit."),
     FILL_CHOOSE_LOGIN("choose a login in andvari", words = "Choose a login from andvari"),
     FILL_CHOOSE_CARD("choose a card in andvari", words = "Choose a card from andvari"),
     FILL_CHOOSER_LOGINS("which login goes into this app", words = "Which login goes into this app?"),
@@ -655,10 +656,12 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     DONE("done", words = "Done"),
     DEVICE_LINK_CLAIMED("a new device picked up the link (name, platform)", words = "A new device opened the link: {0} ({1})."),
     DEVICE_LINK_APPROVE("approve adding (name, platform)", words = "The digits matched. Add {0} ({1}) to your account? Enter your master password and press Add this device, or press Cancel and it isn't added."),
-    DEVICE_LINK_APPROVE_OR_BIOMETRIC("approve adding (name, platform), fingerprint or face offered too", words = "The digits matched. Add {0} ({1}) to your account? Enter your master password and press Add this device, or press Approve with fingerprint or face. Press Cancel and it isn't added."),
+    DEVICE_LINK_APPROVE_WHY("why adding a device asks for the master password while andvari is unlocked", words = "Adding a device takes your master password, even though andvari is unlocked. That way, someone who picks up your unlocked device can't add one of their own."),
     DEVICE_LINK_APPROVE_BUTTON("approve", words = "Add this device"),
-    DEVICE_LINK_APPROVE_BIOMETRIC("approve with fingerprint or face", words = "Approve with fingerprint or face"),
     DEVICE_LINK_APPROVED("approved, waiting for the new device's password", words = "Approved. Now enter your master password on {0}."),
+
+    /** {0} the new device's name: in place of [DEVICE_LINK_APPROVED] where a cancel came after the approval and was not confirmed. */
+    DEVICE_LINK_APPROVED_CANCEL_UNCONFIRMED("the cancel was not confirmed: the new device (name) may be approved", words = "andvari couldn't confirm that canceling worked, so {0} may be approved. If it shows in Your devices and you didn't mean to add it, sign it out there."),
     VAULT_YOU("you", words = "You"),
     VAULT_OWNER("owner", words = "Owner: {0}"),
     /** Under a vault's name wherever a vault is chosen, for a vault another person owns: {0} is the owner core hands. */

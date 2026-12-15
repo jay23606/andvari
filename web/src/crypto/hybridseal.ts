@@ -153,7 +153,7 @@ const LOW_ORDER: readonly Uint8Array[] = [
  * True when `pub` is an X25519 key a seal may go to: 32 bytes and none of the low-order points, whose shared secret does
  * not depend on the other side's secret. Checked before anything is drawn or computed, as core does.
  */
-function x25519Usable(pub: Uint8Array): boolean {
+export function x25519Usable(pub: Uint8Array): boolean {
   if (pub.length !== X25519_BYTES) return false;
   for (const point of LOW_ORDER) {
     let difference = 0;

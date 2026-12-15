@@ -23,12 +23,12 @@ class SetupValueWithDashesTest {
         return code to buf.toString()
     }
 
-    /** A 32-byte key whose base64url text begins with two dashes. */
+    /** The recovery key's two-part text, `<x25519>.<mlkem>`, whose X25519 part (so the whole text) begins with two dashes. */
     private fun dashedKey(): String {
         val bytes = ByteArray(32) { (it * 7 + 3).toByte() }
         bytes[0] = 0xFB.toByte()
         bytes[1] = 0xEF.toByte()
-        val text = Bytes.toB64(bytes)
+        val text = Bytes.toB64(bytes) + "." + Bytes.toB64(TestKit.DEFAULT_RECOVERY_KEM)
         assertTrue(text.startsWith("--"), text)
         return text
     }
@@ -61,7 +61,7 @@ class SetupValueWithDashesTest {
         val env = File(TestKit.tempDir(), "andvari.env")
         val (code, out) = run("setup", "--test", "--stop-at-setup", "--env-file", env.path, "--recovery-pubkey", "--yes")
         assertEquals(1, code, out)
-        assertTrue(out.contains("--recovery-pubkey must be a 32-byte key in base64url"), out)
+        assertTrue(out.contains("--recovery-pubkey must be the recovery key's two parts, <x25519>.<mlkem>"), out)
         assertFalse(env.exists())
     }
 
@@ -129,7 +129,7 @@ class SetupValueWithDashesTest {
         val env = File(TestKit.tempDir(), "andvari.env")
         val (code, out) = run("setup", "--test", "--stop-at-setup", "--env-file", env.path, "--recovery-pubkey")
         assertEquals(1, code, out)
-        assertTrue(out.contains("--recovery-pubkey must be a 32-byte key in base64url"), out)
+        assertTrue(out.contains("--recovery-pubkey must be the recovery key's two parts, <x25519>.<mlkem>"), out)
         assertFalse(env.exists())
     }
 }

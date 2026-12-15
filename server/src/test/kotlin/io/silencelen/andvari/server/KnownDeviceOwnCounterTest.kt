@@ -128,7 +128,7 @@ class KnownDeviceOwnCounterTest {
         // approved (a new link replaces the first): the link proof is right each time, only the password is wrong.
         val statuses = ArrayList<Int>()
         for (link in 1..2) {
-            val (linkId, linkProof) = k.approvedLink(c, clock, m.token)
+            val (linkId, linkProof) = k.approvedLink(c, clock, m.token, m.authKey)
             for (i in 1..8) {
                 val st = AddressLockSeam.pickUp(c, linkId, k.pickupBody(linkProof, wrongKey), k.nextIp()).status.value
                 statuses += st

@@ -24,9 +24,12 @@ import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.EscrowFormat
 import io.silencelen.andvari.core.crypto.EscrowOpenException
 import io.silencelen.andvari.core.crypto.EscrowVerdict
+import io.silencelen.andvari.core.crypto.HybridPurpose
+import io.silencelen.andvari.core.crypto.HybridSeal
 import io.silencelen.andvari.core.crypto.IdentityCheck
+import io.silencelen.andvari.core.crypto.KeyPairBytes
 import io.silencelen.andvari.core.crypto.KeysGoneException
-import io.silencelen.andvari.core.crypto.Sealed
+import io.silencelen.andvari.core.crypto.RecoveryKeys
 import io.silencelen.andvari.core.crypto.SignedStatement
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.AccountRecoveryPut
@@ -49,7 +52,6 @@ import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
-import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -65,14 +67,21 @@ class RecoveryCopyAddressTest {
     private val seedB = crypto.randomBytes(32)
     private val orgA = crypto.boxKeypairFromSeed(seedA)
     private val orgB = crypto.boxKeypairFromSeed(seedB)
-    private val fpA = Escrow.fingerprint(crypto, orgA.publicKey)
-    private val fpB = Escrow.fingerprint(crypto, orgB.publicKey)
+    private val kemA = RecoveryKeys.kemFromSeed(crypto, seedA)
+    private val kemB = RecoveryKeys.kemFromSeed(crypto, seedB)
+    private val fpA = Escrow.recoveryFingerprint(crypto, orgA.publicKey, kemA.publicKey)
+    private val fpB = Escrow.recoveryFingerprint(crypto, orgB.publicKey, kemB.publicKey)
+
+    /** The server's `GET /recovery-pubkey` text for a recovery key: `<x25519>.<mlkem>`. */
+    private fun serveKey(server: FakeInstance, box: KeyPairBytes, kem: KeyPairBytes) {
+        server.override[WireRoute.RECOVERY_PUBKEY] = WireResult.Ok("${Bytes.toB64(box.publicKey)}.${Bytes.toB64(kem.publicKey)}", 200)
+    }
 
     private class Env(val server: FakeInstance, val session: EstablishedSession, val settings: WireRecoverySettings)
 
     private suspend fun env(operator: Boolean): Env {
         val server = FakeInstance(crypto, recoveryFp = fpA)
-        server.recoveryPub = orgA.publicKey
+        serveKey(server, orgA, kemA)
         val state = MemoryDeviceState()
         val trust = server.pinnedTrust(state)
         val sessions = ArrayList<EstablishedSession>()
@@ -114,8 +123,8 @@ class RecoveryCopyAddressTest {
         }
     }
 
-    private fun openAsTheTool(e: Env, sealed: String, org: io.silencelen.andvari.core.crypto.KeyPairBytes, typed: String) =
-        Escrow.openForAssist(crypto, org, Bytes.fromB64(sealed), e.session.userId, typed, anchor(e), identity(e))
+    private fun openAsTheTool(e: Env, sealed: String, org: KeyPairBytes, typed: String) =
+        Escrow.openForAssist(crypto, org, if (org === orgB) kemB else kemA, Bytes.fromB64(sealed), e.session.userId, typed, anchor(e), identity(e))
 
     @Test fun everyCopyAClientSealsNamesTheAccountsAddressAndTheToolComparesIt() = runBlocking<Unit> {
         // 1. Registration with operator recovery: the address the account was registered with, normalised.
@@ -158,31 +167,24 @@ class RecoveryCopyAddressTest {
         // The account's identity file with its stored genesis, and its own account ID as the anchor.
         val check = io.silencelen.andvari.core.crypto.EscrowAnchorRig.check(crypto, seed, userId, Envelope.sealB64(crypto, uvk, seed, Ad.idkey(userId)))
         val anchor = io.silencelen.andvari.core.crypto.EscrowAnchorRig.accountF3(crypto, seed)
-        val sealed = Escrow.sealUvkV3(crypto, orgA.publicKey, fpA, userId, "alice@example.com", identity.publicKey, signer, uvk, 1_791_590_400_000L)
-        // The copy names its algorithm in its first byte (spec 01 §6.7): it is opened, and forged below, in that form.
-        val frame = Sealed.open(crypto, orgA.publicKey, orgA.privateKey, sealed)
+        val sealed = Escrow.sealUvkV3(crypto, orgA.publicKey, kemA.publicKey, fpA, userId, "alice@example.com", identity.publicKey, signer, uvk, 1_791_590_400_000L)
+        // The copy names its algorithm in its first byte (spec 01 §6.7): the hybrid seal, purpose recovery-copy. It is
+        // opened, and forged below, in that form.
+        val frame = HybridSeal.open(crypto, HybridPurpose.RECOVERY_COPY, orgA.privateKey, orgA.publicKey, kemA.privateKey, kemA.publicKey, sealed)
         val statement = frame.copyOfRange(SignedStatement.STATEMENT_OFFSET, frame.size).decodeToString()
         assertTrue(statement.startsWith("""{"v":3,"purpose":"escrow-uvk","userId":"$userId","email":"${Bytes.toB64("alice@example.com".encodeToByteArray())}","identityKey":"""), statement)
-        assertContentEquals(uvk, Escrow.open(crypto, orgA, sealed, userId, anchor, check).uvk, "the round trip")
+        assertContentEquals(uvk, Escrow.open(crypto, orgA, kemA, sealed, userId, anchor, check).uvk, "the round trip")
 
         // The same copy with another address written into the signed statement: the signature no longer holds.
         val swapped = statement.replace(Bytes.toB64("alice@example.com".encodeToByteArray()), Bytes.toB64("bob@example.org".encodeToByteArray()))
-        val forged = Sealed.seal(crypto, orgA.publicKey, frame.copyOfRange(0, SignedStatement.STATEMENT_OFFSET) + swapped.encodeToByteArray())
-        assertEquals(EscrowVerdict.BAD_SIGNATURE, assertFailsWith<EscrowOpenException> { Escrow.open(crypto, orgA, forged, userId, anchor, check) }.verdict)
+        val forged = HybridSeal.seal(crypto, HybridPurpose.RECOVERY_COPY, orgA.publicKey, kemA.publicKey, crypto.sha256(kemA.publicKey),
+            frame.copyOfRange(0, SignedStatement.STATEMENT_OFFSET) + swapped.encodeToByteArray())
+        assertEquals(EscrowVerdict.BAD_SIGNATURE, assertFailsWith<EscrowOpenException> { Escrow.open(crypto, orgA, kemA, forged, userId, anchor, check) }.verdict)
         assertEquals(EscrowVerdict.BAD_SIGNATURE, assertFailsWith<EscrowOpenException> {
-            Escrow.openForAssist(crypto, orgA, forged, userId, "bob@example.org", anchor, check)
+            Escrow.openForAssist(crypto, orgA, kemA, forged, userId, "bob@example.org", anchor, check)
         }.verdict)
         // An address that is not normal is not sealed.
-        assertFailsWith<CryptoException> { Escrow.sealUvkV3(crypto, orgA.publicKey, fpA, userId, "Alice@example.com", identity.publicKey, signer, uvk, 1_791_590_400_000L) }
-
-        // The old form still opens where the vectors need it, says no address, and the tool's opener refuses it.
-        val old = Escrow.sealUvkV2(crypto, orgA.publicKey, fpA, userId, identity.publicKey, signer, uvk, 1_791_590_400_000L)
-        val v2 = Escrow.open(crypto, orgA, old, userId, anchor, check)
-        assertEquals(EscrowFormat.V2, v2.format)
-        assertNull(v2.email)
-        assertEquals(EscrowVerdict.NO_ADDRESS, assertFailsWith<EscrowOpenException> {
-            Escrow.openForAssist(crypto, orgA, old, userId, "alice@example.com", anchor, check)
-        }.verdict)
+        assertFailsWith<CryptoException> { Escrow.sealUvkV3(crypto, orgA.publicKey, kemA.publicKey, fpA, userId, "Alice@example.com", identity.publicKey, signer, uvk, 1_791_590_400_000L) }
     }
 
     @Test fun aCopyIsSealedOnlyInsideTheKeysLendAndNothingAfterALock() = runBlocking<Unit> {
@@ -202,7 +204,7 @@ class RecoveryCopyAddressTest {
         val c0 = server.cards[0]
         server.cards += InstanceCard.sign(crypto, server.operatorSign, CardFields(server.instanceId, 1, SignedFrame.hash(crypto, c0), server.origin, "Home", server.kind,
             "99999999-9999-4999-8999-999999999999", Bytes.toB64(server.operatorSign.publicKey), fpB, server.now))
-        if (rotate) server.rotations += RecoveryRotation.sign(crypto, crypto.signKeypairFromSeed(seedA), RotationFields(server.instanceId, fpA, fpB, server.now))
-        server.recoveryPub = orgB.publicKey
+        if (rotate) server.rotations += RecoveryRotation.sign(crypto, crypto.signKeypairFromSeed(seedA), RotationFields(server.instanceId, fpA, fpB, server.now, Bytes.toHexLower(crypto.sha256(kemA.publicKey))))
+        serveKey(server, orgB, kemB)
     }
 }

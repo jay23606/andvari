@@ -12,6 +12,7 @@ import io.silencelen.andvari.core.crypto.AccountKem
 import io.silencelen.andvari.core.crypto.HybridSeal
 import io.silencelen.andvari.core.crypto.IdentityCheck
 import io.silencelen.andvari.core.crypto.MlKem768
+import io.silencelen.andvari.core.crypto.RecoveryKeys
 import io.silencelen.andvari.core.crypto.SealedAlgorithmUnknownException
 import io.silencelen.andvari.core.crypto.SharedGrant
 import io.silencelen.andvari.core.crypto.createCryptoProvider
@@ -131,7 +132,8 @@ class SealedAlgorithmTest {
     // ---- escrow (the recovery copy sealed to the instance recovery key) ----
 
     private val org = crypto.boxKeypairFromSeed(ByteArray(32) { 0x31 })
-    private val orgFp = Escrow.fingerprint(crypto, org.publicKey)
+    private val orgKem = RecoveryKeys.kemFromSeed(crypto, ByteArray(32) { 0x31 })
+    private val orgFp = Escrow.recoveryFingerprint(crypto, org.publicKey, orgKem.publicKey)
     private val userId = "11111111-1111-4111-8111-111111111111"
     private val email = "ann@family.example"
     private val idSeed = ByteArray(32) { 0x41 }
@@ -140,31 +142,42 @@ class SealedAlgorithmTest {
     private val check = IdentityCheck(Envelope.sealB64(crypto, uvk, idSeed, Ad.idkey(userId)), Bytes.toB64(identityPub))
 
     private fun escrowV3(): ByteArray =
-        Escrow.sealUvkV3(crypto, org.publicKey, orgFp, userId, email, identityPub, crypto.signKeypairFromSeed(idSeed), uvk, 1_791_590_400_000L)
+        Escrow.sealUvkV3(crypto, org.publicKey, orgKem.publicKey, orgFp, userId, email, identityPub, crypto.signKeypairFromSeed(idSeed), uvk, 1_791_590_400_000L)
 
     private fun escrowVerdict(blob: ByteArray): String = assertFailsWith<EscrowOpenException> {
-        Escrow.openForAssist(crypto, org, blob, userId, email, null, check, Escrow.UNANCHORED_ACK)
+        Escrow.openForAssist(crypto, org, orgKem, blob, userId, email, null, check, Escrow.UNANCHORED_ACK)
     }.verdict.code
 
     @Test
-    fun anEscrowCopyIsWrittenWithId01AndOpens() {
+    fun anEscrowCopyIsWrittenWithId02AndOpens() {
         val sealed = escrowV3()
-        assertEquals(0x01, sealed[0].toInt())
-        val opened = Escrow.openForAssist(crypto, org, sealed, userId, email, null, check, Escrow.UNANCHORED_ACK)
+        // The recovery copy is the hybrid seal now (id 0x02); the canary alone keeps 0x01.
+        assertEquals(HybridSeal.ID, sealed[0].toInt())
+        val opened = Escrow.openForAssist(crypto, org, orgKem, sealed, userId, email, null, check, Escrow.UNANCHORED_ACK)
         assertEquals(email, opened.email)
         opened.wipe()
         assertEquals(0x01, Escrow.sealCanary(crypto, org.publicKey)[0].toInt())
-        assertEquals(0x01, Escrow.sealUvkV1(crypto, org.publicKey, userId, uvk)[0].toInt())
         Escrow.openCanary(crypto, org, Escrow.sealCanary(crypto, org.publicKey))
+    }
+
+    /** [bare], but its first byte is neither 0x01 nor the hybrid id, so no copy reader could take it for a form it knows. */
+    private fun bareCopy(pub: ByteArray, plain: ByteArray): ByteArray {
+        repeat(64) {
+            val b = bare(pub, plain)
+            if (b[0].toInt() != HybridSeal.ID) return b
+        }
+        error("every one of 64 bare seals started with 0x01 or 0x02")
     }
 
     @Test
     fun anEscrowCopyUnderAnUnknownIdOrWithoutTheByteNeedsANewerAndvari() {
         val sealed = escrowV3()
-        for (id in unknownIds) assertEquals(needsNewer, escrowVerdict(renamed(sealed, id)), "id $id")
+        for (id in unknownIds - HybridSeal.ID) assertEquals(needsNewer, escrowVerdict(renamed(sealed, id)), "id $id")
+        // The old id is a form of its own: old_seal, and no key is used.
+        assertEquals("old_seal", escrowVerdict(renamed(sealed, 0x01)), "id 1")
         assertEquals(needsNewer, escrowVerdict(ByteArray(0)), "empty")
-        assertEquals(needsNewer, escrowVerdict(bare(org.publicKey, "{}".encodeToByteArray())), "bare")
-        assertEquals(needsNewer, assertFailsWith<EscrowOpenException> { Escrow.open(crypto, org, renamed(sealed, 0x02), userId, null, check, Escrow.UNANCHORED_ACK) }.verdict.code)
+        assertEquals(needsNewer, escrowVerdict(bareCopy(org.publicKey, "{}".encodeToByteArray())), "bare")
+        assertEquals(needsNewer, assertFailsWith<EscrowOpenException> { Escrow.open(crypto, org, orgKem, renamed(sealed, 0x03), userId, null, check, Escrow.UNANCHORED_ACK) }.verdict.code)
         assertFailsWith<SealedAlgorithmUnknownException> { Escrow.openCanary(crypto, org, renamed(Escrow.sealCanary(crypto, org.publicKey), 0x02)) }
     }
 

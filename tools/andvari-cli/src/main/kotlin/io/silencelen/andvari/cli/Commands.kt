@@ -1,6 +1,7 @@
 package io.silencelen.andvari.cli
 
 import io.silencelen.andvari.core.client.account.Fetched
+import io.silencelen.andvari.core.client.account.ReauthKey
 import io.silencelen.andvari.core.client.account.Reauthed
 import io.silencelen.andvari.core.client.deletion.DeletionOutcome
 import io.silencelen.andvari.core.client.devicelink.DeviceLinkStop
@@ -1426,7 +1427,7 @@ class Commands(private val c: Ctx) {
     // ---------------------------------------------------------------------------------------------
 
     private suspend fun linkDevice() {
-        if (a.positional.getOrNull(1) == "show") return signedIn { showDeviceLink() }
+        if (a.positional.getOrNull(1) == "show") return signedIn { s -> showDeviceLink(s) }
         val arg = linkArg(1, "show, or the link from your other device")
         c.originFromLink(DeviceLinkUrl.parse(arg)?.let { p -> p.origin.also { p.wipe() } })
         var n = host.deviceLinks.start(arg, GateEntry.CLI_LINK_DEVICE)
@@ -1611,7 +1612,7 @@ class Commands(private val c: Ctx) {
         }
     }
 
-    private suspend fun showDeviceLink() {
+    private suspend fun showDeviceLink(s: AccountSession) {
         val mark = host.answersMark()
         var e = host.deviceLinks.create()
         (e as? ExistingStep.Stopped)?.takeIf { it.reason == DeviceLinkStop.TOO_MANY }?.let { throw linkTooManyError(origin, it.retryAfterSeconds, shown = true) }
@@ -1637,12 +1638,14 @@ class Commands(private val c: Ctx) {
                     val digits = a.opt("code") ?: String(c.secrets.read("code", "ANDVARI_DEVICE_CODE", "The code the new device shows: "))
                     host.deviceLinks.typeDigits(e, digits.filter { it.isDigit() })
                 }
-                // The approval's view waits out a refusal as too many as the checks above do; the step stays until then.
-                is ExistingStep.Approvable -> { host.deviceLinks.approve(e).also(waits::tell).also { if (it === e) delay(2000) } }
+                is ExistingStep.Approvable -> approveOnProof(s, e, waits, deadline)
                 is ExistingStep.Approved -> { say("approved: “${e.name}” can now finish with the master password"); return }
                 is ExistingStep.Stopped -> throw when (e.reason) {
-                    // A step that cannot wait (the nonce, the approval) refused as too many, with the wait the server named.
+                    // A step that cannot wait (the nonce, the approval) refused as too many, with the wait the server named:
+                    // the proofs' back-off on the approval's proof included.
                     DeviceLinkStop.TOO_MANY -> linkTooManyError(origin, e.retryAfterSeconds, shown = true)
+                    // The server refused the approval's proof of the master password: nothing was approved, the link ended.
+                    DeviceLinkStop.PROOF_REFUSED -> CliError(fill(LINK_APPROVE_PROOF_REFUSED, origin), EXIT_PROOF_REFUSED, KEY_PROOF_REFUSED)
                     // A wait for longer than the link has left: the link ran out waiting.
                     DeviceLinkStop.EXPIRED -> waits.lastTooMany()?.let { linkTooManyError(origin, it.retryAfterSeconds, shown = true) }
                     DeviceLinkStop.UNREACHABLE -> linkTooMany(host.answersSince(mark))?.let { linkTooManyError(origin, it.retryAfterSeconds, shown = true) }
@@ -1652,6 +1655,31 @@ class Commands(private val c: Ctx) {
         }
         throw CliError("the device link timed out")
     }
+
+    /**
+     * The approval of [e] (spec 03 row 65, re-authenticated): the master password asked once, with the prompt of every other
+     * password ask (`--password-file` and `ANDVARI_PASSWORD` work), proven on this device ([AccountSession.proven]), then
+     * the approval on a fresh proof of it. A wrong password ends the command with nothing sent; a refused proof ends the
+     * link (never the same step back), and the approval is never sent again. Only a wait the approval's view keeps (nothing
+     * sent for the approval) asks again, at the view's pace, with the same proven key and a new proof each time.
+     */
+    private suspend fun approveOnProof(s: AccountSession, e: ExistingStep.Approvable, waits: LinkWaits, deadline: Long): ExistingStep =
+        s.proven(c.password(s.held.emailNorm)) { key ->
+            when (key) {
+                is ReauthKey.Key -> {
+                    var next = host.deviceLinks.approve(e, key).also(waits::tell)
+                    while (next === e && System.currentTimeMillis() < deadline) {
+                        delay(2000)
+                        next = host.deviceLinks.approve(e, key).also(waits::tell)
+                    }
+                    next
+                }
+                ReauthKey.WrongPassword -> throw CliError(LINK_APPROVE_WRONG_PASSWORD)
+                // The gate refused at the entry, or no key could be made here (this tool's proof is local and never answers
+                // Unreachable): nothing was sent, said as for every other proof of this tool.
+                ReauthKey.Refused, ReauthKey.Unreachable -> done(Reauthed.NoSession)
+            }
+        }
 
     // ---------------------------------------------------------------------------------------------
     // Kit recovery (design §10; §12.1 "Forgot your master password? → Scan your recovery kit")
@@ -1860,8 +1888,10 @@ class Commands(private val c: Ctx) {
                     else -> throw first.afterNoCommit(WireRoute.RECOVERY_REQUEST_COMMIT, CliError("the recovery cannot continue here: $done"))
                 }
             }
-            // A stop at the pick-up for what this home keeps: the request is kept, and the sentence says why.
-            is AssistedStep.Stopped -> throw keeperStop(st.reason, origin, email?.let(TrustGrammar::emailNorm), ACT_RECOVERY)
+            // A stop at the pick-up for what this home keeps: the request is kept, and the sentence says why. A request made
+            // before the hybrid answer (`old_seal`): the shared flow dropped it there (record removed, secrets wiped).
+            is AssistedStep.Stopped -> throw if (st.reason == WireAssistedRecovery.OLD_SEAL) CliError(EARLIER_REQUEST_DROPPED, 1, KEY_OLD_SEAL)
+                else keeperStop(st.reason, origin, email?.let(TrustGrammar::emailNorm), ACT_RECOVERY)
                 ?: CliError(refusal("the request stopped", st.reason))
             else -> throw CliError("the request cannot continue here: $st")
         }
@@ -2402,12 +2432,17 @@ class Commands(private val c: Ctx) {
                 if (!f.isFile || f.length() > ANSWER_FILE_MAX) throw CliError("--sealed-file: $f is not an answer from recovery-cli assist; nothing was sent", 2)
                 val row = fetched(op.recoveryRequests()).firstOrNull { it.requestId == requestId }
                     ?: throw CliError("operator fulfil: no listed request has that id (it is still in its hold, was cancelled, or is gone); nothing was sent", 1)
+                // A request with no ML-KEM key was made before the hybrid answer: it can't be answered (spec 03 section 18.6).
+                if (row.rKem == null) throw CliError(EARLIER_REQUEST_STOP, 1, KEY_OLD_SEAL)
                 val emailNorm = io.silencelen.andvari.core.trust.TrustGrammar.emailNorm(row.email)
                     ?: throw CliError("operator fulfil: the server's row for that request names no address; nothing was sent", 1)
                 // The file's bytes as UTF-8; bytes that are not UTF-8 are no answer (spec 04 §7 step 3).
                 val answer = when (val r = io.silencelen.andvari.core.trust.AnswerToken.readFile(f.readBytes(), requestId, row.rPub, emailNorm)) {
                     is io.silencelen.andvari.core.trust.AnswerRead.Ok -> r
-                    is io.silencelen.andvari.core.trust.AnswerRead.Refused -> throw CliError("operator fulfil: ${answerRefusal(r)}; nothing was sent", 2)
+                    is io.silencelen.andvari.core.trust.AnswerRead.Refused ->
+                        // A version-3 token: its whole sentence alone, as the earlier-request stop above.
+                        throw if (r.refusal == io.silencelen.andvari.core.trust.AnswerRefusal.OLD_ANSWER) CliError(OLD_ANSWER_LINE, 2)
+                        else CliError("operator fulfil: ${answerRefusal(r)}; nothing was sent", 2)
                 }
                 done(op.fulfil(requestId, answer, pw()))
                 say("fulfilled: the person's device can now finish (until it does, you can upload a corrected answer the same way)")
@@ -2505,7 +2540,13 @@ class Commands(private val c: Ctx) {
             say("  --identity-file: the file `andvari-cli operator escrow <account> --out FILE` writes")
             val recoveryFp = host.trust.pinFor(origin)?.recoveryFp
             for (r in shown) {
-                say("${r.requestId}  for ${arg(r.email)}  request key ${r.requestKey}  user ${r.userId}  ${r.stateWords()}  from a ${r.platform} device (as it says)")
+                // The request key as recovery-cli assist takes it, `<rPub>.<rKem>`; a request with no ML-KEM key can't be answered.
+                val key = r.requestKey
+                if (key == null) {
+                    say("${r.requestId}  for ${arg(r.email)}  user ${r.userId}  $EARLIER_REQUEST_ROW  from a ${r.platform} device (as it says)")
+                    continue
+                }
+                say("${r.requestId}  for ${arg(r.email)}  request key $key  user ${r.userId}  ${r.stateWords()}  from a ${r.platform} device (as it says)")
                 r.outgoingKeyLine(recoveryFp)?.let { say("  $it") }
             }
         }
@@ -2754,4 +2795,5 @@ private fun answerRefusal(r: io.silencelen.andvari.core.trust.AnswerRead.Refused
         "this answer is shorter than recovery-cli assist makes one for this request's address: it is cut or damaged, or it was made for another address"
     io.silencelen.andvari.core.trust.AnswerRefusal.TOO_LONG ->
         "this answer is longer than recovery-cli assist makes one for this request's address: it is damaged, or it was made for another address"
+    io.silencelen.andvari.core.trust.AnswerRefusal.OLD_ANSWER -> OLD_ANSWER_LINE
 }

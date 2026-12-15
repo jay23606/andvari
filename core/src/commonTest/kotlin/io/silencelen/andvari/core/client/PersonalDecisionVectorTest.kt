@@ -10,7 +10,6 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.OutgoingContent
 import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.AccountKeys
@@ -62,13 +61,12 @@ class PersonalDecisionVectorTest {
 
     private fun world(): World {
         val email = "a11-${crypto.randomBytes(4).joinToString("") { (it.toInt() and 0xff).toString(16) }}@example.com"
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val r = Account.enroll("inv", email, email, password, kdf, recovery.publicKey, Escrow.fingerprint(crypto, recovery.publicKey), "dev", crypto)
+        val r = Account.enroll("inv", email, email, password, kdf, null, null, "dev", crypto)
         val reg = r.request
         val keys = AccountKeys(
             kdfSalt = reg.kdfSalt, kdfParams = reg.kdfParams, wrappedUvk = reg.wrappedUvk,
             encryptedIdentitySeed = reg.encryptedIdentitySeed, identityPub = reg.identityPub,
-            escrowFingerprint = reg.escrow!!.fingerprint, personalWrap = reg.personalWrap,
+            escrowFingerprint = "", personalWrap = reg.personalWrap,
         )
         val shared = r.account.buildCreateSharedVault("Household")
         val a = reg.personalVault.vaultId

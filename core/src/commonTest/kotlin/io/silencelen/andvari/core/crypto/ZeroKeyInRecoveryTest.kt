@@ -1,5 +1,6 @@
 package io.silencelen.andvari.core.crypto
 
+import io.silencelen.andvari.core.trust.AnswerToken
 import io.silencelen.andvari.core.trust.AssistedRecovery
 import io.silencelen.andvari.core.trust.AssistedRecoveryFields
 import io.silencelen.andvari.core.trust.RecoveryVerdict
@@ -16,7 +17,8 @@ import kotlin.test.assertFailsWith
 class ZeroKeyInRecoveryTest {
     private val crypto = createCryptoProvider()
     private val org = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-    private val orgFp = Escrow.fingerprint(crypto, org.publicKey)
+    private val orgKem = RecoveryKeys.kemFromSeed(crypto, crypto.randomBytes(32))
+    private val orgFp = Escrow.recoveryFingerprint(crypto, org.publicKey, orgKem.publicKey)
     private val userId = "11111111-1111-4111-8111-111111111111"
     private val email = "ann@family.example"
     private val idSeed = crypto.randomBytes(32)
@@ -43,50 +45,51 @@ class ZeroKeyInRecoveryTest {
      * is the one place it lists as expected for this class. Everything the device does with the answer happens outside
      * it, so a line from the code under test still fails the run.
      */
-    private fun sealedByTheRecoveryKey(recipientPublicKey: ByteArray, signer: KeyPairBytes, fields: AssistedRecoveryFields): ByteArray =
-        AssistedRecovery.seal(crypto, recipientPublicKey, AssistedRecovery.sign(crypto, signer, fields))
+    private fun sealedByTheRecoveryKey(rPub: ByteArray, rKem: ByteArray, signer: KeyPairBytes, fields: AssistedRecoveryFields): ByteArray =
+        AssistedRecovery.seal(crypto, rPub, rKem, AssistedRecovery.sign(crypto, signer, fields))
 
     @Test
     fun aCopyHoldingAnAllZeroKey_isIdentityCheckFailed_fromEveryOpener() {
         for (v3 in listOf(true, false)) {
-            // Signed by the account, sealed to the recovery key: everything about it is right except the key it holds.
+            // Signed by the account, sealed to both recovery keys: everything about it is right except the key it holds.
             val frame = SignedStatement.build(
                 crypto, crypto.signKeypairFromSeed(idSeed),
                 Statement.EscrowUvk(userId, identityPub, orgFp, 1_791_590_400_000L, ByteArray(32), if (v3) email else null),
             )
-            // In the form a copy is written in: its algorithm id, then the seal (spec 01 §6.7).
-            val sealed = Sealed.seal(crypto, org.publicKey, frame)
+            // In the form a copy is written in: the hybrid seal, purpose recovery-copy, its id byte first.
+            val sealed = HybridSeal.seal(crypto, HybridPurpose.RECOVERY_COPY, org.publicKey, orgKem.publicKey, crypto.sha256(orgKem.publicKey), frame)
             floorSilent {
-                assertEquals(EscrowVerdict.IDENTITY_CHECK_FAILED, assertFailsWith<EscrowOpenException> { Escrow.open(crypto, org, sealed, userId, null, check, Escrow.UNANCHORED_ACK) }.verdict)
-                assertEquals(EscrowVerdict.IDENTITY_CHECK_FAILED, assertFailsWith<EscrowOpenException> { Escrow.openForFleet(crypto, org, sealed, userId, check) }.verdict)
+                assertEquals(EscrowVerdict.IDENTITY_CHECK_FAILED, assertFailsWith<EscrowOpenException> { Escrow.open(crypto, org, orgKem, sealed, userId, null, check, Escrow.UNANCHORED_ACK) }.verdict)
+                assertEquals(EscrowVerdict.IDENTITY_CHECK_FAILED, assertFailsWith<EscrowOpenException> { Escrow.openForFleet(crypto, org, orgKem, sealed, userId, check) }.verdict)
                 assertEquals(
                     EscrowVerdict.IDENTITY_CHECK_FAILED,
-                    assertFailsWith<EscrowOpenException> { Escrow.openForAssist(crypto, org, sealed, userId, email, EscrowAnchorRig.accountF3(crypto, idSeed), check) }.verdict,
+                    assertFailsWith<EscrowOpenException> { Escrow.openForAssist(crypto, org, orgKem, sealed, userId, email, EscrowAnchorRig.accountF3(crypto, idSeed), check) }.verdict,
                 )
             }
         }
     }
 
     @Test
-    fun anAnswerHoldingAnAllZeroKey_isIdentityMismatch_inBothVersions() {
+    fun anAnswerHoldingAnAllZeroKey_isIdentityMismatch() {
         val instanceId = "12345678-1234-4234-8234-123456789abc"
         val requestId = Bytes.toB64(crypto.randomBytes(16))
         val request = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        // The recovery key that signs: its seed's X25519 key is the one the pinned card names.
+        val requestKem = RecoveryKeys.kemFromSeed(crypto, crypto.randomBytes(32))
+        // The recovery key that signs: its seed's X25519 key and ML-KEM key are the ones the pinned card names.
         val recoverySeed = crypto.randomBytes(32)
-        val recoveryFp = Escrow.fingerprint(crypto, crypto.boxKeypairFromSeed(recoverySeed).publicKey)
+        val recoveryEk = RecoveryKeys.kemFromSeed(crypto, recoverySeed).publicKey
+        val recoveryFp = Escrow.recoveryFingerprint(crypto, crypto.boxKeypairFromSeed(recoverySeed).publicKey, recoveryEk)
         val recoverySigner = crypto.signKeypairFromSeed(recoverySeed)
-        val v3 = AssistedRecoveryFields(instanceId, userId, requestId, Bytes.toB64(request.publicKey), ByteArray(32), 1_800_000_000_000L, email = email, commit = crypto.randomBytes(32))
-        val sealedV3 = sealedByTheRecoveryKey(request.publicKey, recoverySigner, v3)
+        val fields = AssistedRecoveryFields(instanceId, userId, requestId, Bytes.toB64(request.publicKey), ByteArray(32), 1_800_000_000_000L, email = email, commit = crypto.randomBytes(32))
+        val sealed = sealedByTheRecoveryKey(request.publicKey, requestKem.publicKey, recoverySigner, fields)
         assertEquals(
             RecoveryVerdict.IDENTITY_MISMATCH,
-            floorSilent { AssistedRecovery.openV3(crypto, request.publicKey, request.privateKey, sealedV3, recoveryFp, instanceId, requestId, email, check, null).verdictOrNull() },
-        )
-        val v2 = AssistedRecoveryFields(instanceId, userId, requestId, Bytes.toB64(request.publicKey), ByteArray(32), 1_800_000_000_000L)
-        val sealedV2 = sealedByTheRecoveryKey(request.publicKey, recoverySigner, v2)
-        assertEquals(
-            RecoveryVerdict.IDENTITY_MISMATCH,
-            floorSilent { AssistedRecovery.open(crypto, request.publicKey, request.privateKey, sealedV2, recoveryFp, instanceId, requestId, check, null).verdictOrNull() },
+            floorSilent {
+                AssistedRecovery.openV4(
+                    crypto, request.publicKey, request.privateKey, requestKem.publicKey, requestKem.privateKey, AnswerToken.VERSION, sealed,
+                    recoveryFp, crypto.sha256(recoveryEk), instanceId, requestId, email, check, null,
+                ).verdictOrNull()
+            },
         )
     }
 }

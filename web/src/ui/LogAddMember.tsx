@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { SharedLogSession } from "../vault/sharedlogs";
 import { ChangeNotStoredError, LogActionError, type VaultStore } from "../vault/store";
-import { LOG_ADD_NONE, LOG_ADD_TITLE, LOG_NOT_COMPARED } from "./copy";
+import { contactStandingText, LOG_ADD_NONE, LOG_ADD_TITLE, LOG_NOT_COMPARED } from "./copy";
 import { Msg } from "./Msg";
 import { logActionText } from "./logactiontext";
 
@@ -9,8 +9,10 @@ import { logActionText } from "./logactiontext";
  * Adding a member to a log-governed shared vault (design §3.7, §6.9): the person picks one of this browser's CURRENT
  * contacts, never an address the server resolves. The signed `add` seals the vault key to that contact's key. A
  * contact whose safety codes were not compared is shown but cannot be picked: the web offers no "share anyway"
- * release (the safer reading where the design names no web wording for it). Members of the verified log are left
- * out. Labels render as plain text only.
+ * release (the safer reading where the design names no web wording for it). A contact to connect with again, or one
+ * that uses something this version cannot check yet, is shown below the choices with why, never as a choice: such a
+ * row holds no control at all, and the add itself still refuses any contact that is not current here. Members of the
+ * verified log are left out. Labels render as plain text only.
  */
 /**
  * One addition from the panel: "" when it was made (after [onAdded]), else the line to show. An addition that is HELD
@@ -42,7 +44,9 @@ export function LogAddMember({ vaultId, store, shared, onAdded, onHeld }: { vaul
   const [err, setErr] = useState("");
 
   const members = shared.logs.verifiedState(vaultId)?.members ?? {};
-  const candidates = shared.contacts.list().filter((c) => c.current !== null && !(c.record.userId in members));
+  const listed = shared.contacts.list().filter((c) => !(c.record.userId in members));
+  const candidates = listed.filter((c) => c.current !== null);
+  const notAddable = listed.filter((c) => c.use === "link_again" || c.use === "needs_newer");
 
   const add = async () => {
     if (pick === null) return;
@@ -78,6 +82,19 @@ export function LogAddMember({ vaultId, store, shared, onAdded, onHeld }: { vaul
               {!c.record.compared && <span className="muted">{LOG_NOT_COMPARED}</span>}
             </label>
           ))}
+        </div>
+      )}
+      {notAddable.length > 0 && (
+        <div className="member-lines">
+          {notAddable.map((c) => {
+            const why = contactStandingText(c.use);
+            return (
+              <div className="member-line" key={c.record.userId}>
+                <span className="member-line-name">{c.labelText}</span>
+                {why.detail !== null && <span className="muted member-line-note">{why.detail}</span>}
+              </div>
+            );
+          })}
         </div>
       )}
       {candidates.length > 0 && (

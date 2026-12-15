@@ -15,12 +15,11 @@ seriously and we'd genuinely rather hear from you.
 - Preferred: **GitHub private vulnerability reporting** —
   <https://github.com/silencelen/andvari/security/advisories/new>
   (this opens a private advisory visible only to the maintainers and you).
-- If you cannot use GitHub advisories, open a normal issue titled *"security contact
-  request"* with **no details**, and a maintainer will arrange a private channel.
+- Or write to <support@andvaripass.com>.
 
 Please include, as far as you can:
 
-- the component and version/commit (server / web / Android / desktop / extension / core),
+- the component and version/commit (server / web / Android / desktop / iPhone / extension / CLI / core),
 - a description of the issue and its impact,
 - a minimal proof of concept or reproduction steps,
 - any suggested remediation.
@@ -31,13 +30,13 @@ one.
 ## Scope
 
 **In scope** — the andvari source in this repository: the server, the clients (web,
-Android, desktop, extension), the shared `core` crypto/protocol, the CLI `tools`, and
-the specs/test-vectors that define the wire and crypto contracts. We are especially
-interested in:
+Android, desktop, iPhone, extension, andvari-cli), the shared `core` crypto/protocol,
+the `tools`, and the specs/test-vectors that define the wire and crypto contracts. We
+are especially interested in:
 
 - anything that lets a **server** (including a hostile or compromised one) learn or
-  weaken a client's secrets — the zero-knowledge boundary is the crown jewel
-  (see `docs/design/` and `spec/`);
+  weaken a client's secrets: that boundary matters most (see `docs/design/` and
+  `spec/`);
 - cross-tenant / cross-origin data exposure, namespace or token bleed across a server
   switch, and the anti-phishing trust gate;
 - key-at-rest, quick-unlock, recovery/escrow, and offline-cache handling;
@@ -51,9 +50,9 @@ by automated scanners without a demonstrated impact.
 
 ## Supported versions
 
-andvari ships from `main`; only the latest released version of each component is
-supported. Fixes land on `main` and go out in the next release. (Version fields:
-`ANDVARI_CLIENT_VERSION` / the per-client manifests.)
+Only the latest release of each app and of the server is supported. Security fixes go
+out in the next release. (Version fields: `ANDVARI_CLIENT_VERSION` / the per-client
+manifests.)
 
 ## Disclosure
 

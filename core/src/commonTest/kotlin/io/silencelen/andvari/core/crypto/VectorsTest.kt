@@ -131,14 +131,6 @@ class VectorsTest {
         for (case in v.arr("open")) {
             assertContentEquals(case.b("plaintextB64"), crypto.sealOpen(kp.publicKey, kp.privateKey, case.b("sealedB64")))
         }
-        val escrow = v.getValue("escrowUvk").jsonObject
-        // The v1 legacy blob: its PAYLOAD layout is pinned here; recovering it (anchor + identity check)
-        // is graded by escrow-v2.json, where this very blob is the member's legacy escrow.
-        val payload = Escrow.parseV1(crypto, crypto.sealOpen(kp.publicKey, kp.privateKey, escrow.b("sealedB64")))
-        assertEquals(escrow.s("userId"), payload.userId)
-        assertEquals(Escrow.KEY_TYPE_UVK, payload.keyType)
-        assertContentEquals(escrow.b("uvkB64"), Bytes.fromB64(payload.key))
-
         val canary = v.getValue("canary").jsonObject
         assertEquals(Escrow.CANARY_USER_ID, canary.s("expectedUserId"))
         assertContentEquals(Escrow.CANARY_KEY, canary.b("expectedKeyB64"))

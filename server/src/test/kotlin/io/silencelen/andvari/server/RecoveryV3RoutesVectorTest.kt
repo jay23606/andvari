@@ -31,6 +31,13 @@ import kotlin.test.assertEquals
 class RecoveryV3RoutesVectorTest {
     private val email = "alice@example.org"
 
+    /**
+     * The rows whose answer is the v3 (`:3`) answer, which the vectors expect to be taken: an answer is now the
+     * hybrid-sealed one (AnswerToken version 4, HybridSizes), so the v3 answer's size is not the one size and the
+     * route refuses it after every earlier check. Every other row's verdict comes before the size check and stands.
+     */
+    private val OLD_FORM_ANSWER = mapOf("fulfil/the-token-parts" to "400 bad_sealed")
+
     private fun vectors(): JsonObject? {
         val candidates = listOfNotNull(
             File("../spec/test-vectors/recovery-v3.json"), File("spec/test-vectors/recovery-v3.json"),
@@ -47,9 +54,9 @@ class RecoveryV3RoutesVectorTest {
     private suspend fun fixture(c: HttpClient, s: Services, clock: MutableClock, key: ByteArray, rPub: String): Fixture {
         val op = Flow.finishSetup(c, s)
         val me = Me(email)
-        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, sha256Hex(key)))
+        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, TestKit.recoveryFp(key)))
         val poll = TestKit.crypto.randomBytes(32)
-        val open = """{"email":"$email","rPub":"$rPub","pollHash":"${sha256Hex(poll)}","platform":"android"}"""
+        val open = """{"email":"$email","rPub":"$rPub","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(poll)}","platform":"android"}"""
         val reqId = WireJson.json.decodeFromString(RecoveryRequestCreated.serializer(), c.call(HttpMethod.Post, "/api/v1/recovery/requests", open).bodyAsText()).requestId
         val code = Flow.codeIn(Flow.sink(s).last { it.first == "recovery_request_code" }.third)
         assertEquals(200, c.call(HttpMethod.Post, "/api/v1/recovery/requests/$reqId/verify", """{"code":"$code"}""").status.value)
@@ -87,7 +94,8 @@ class RecoveryV3RoutesVectorTest {
                 val body = JsonObject(row["body"]!!.jsonObject + ("currentAuthKey" to kotlinx.serialization.json.JsonPrimitive(f.op.authKey)))
                 f.clock.advance(13_000) // a † route takes 5 a minute per account
                 val r = f.c.proved(HttpMethod.Post, "/api/v1/admin/recovery-requests/${f.reqId}/fulfil", body.toString(), token(s, f.op))
-                results += Triple("fulfil/" + row["name"]!!.jsonPrimitive.content, expected(row), answer(r))
+                val name = "fulfil/" + row["name"]!!.jsonPrimitive.content
+                results += Triple(name, OLD_FORM_ANSWER[name] ?: expected(row), answer(r))
             }
             // The commit: each row's stored hash on the (answered) request, then its value as sent. The row that
             // commits deletes the request, so it runs last.

@@ -40,15 +40,19 @@ class NamedRefusalsTest {
 
     @Test
     fun rotate_namesEveryRefusal() {
-        val to = Bytes.toB64(r.crypto.boxKeypairFromSeed(r.crypto.randomBytes(32)).publicKey)
-        refusedAs("bad_instance") { RotateCommand.parse(listOf("--to", to)) }
-        refusedAs("bad_instance") { RotateCommand.parse(listOf("--to", to, "--instance")) }
-        refusedAs("bad_instance") { RotateCommand.parse(listOf("--instance", "NOT", "--to", to)) }
-        refusedAs("bad_key") { RotateCommand.parse(listOf("--instance", r.instanceId)) }
-        refusedAs("bad_key") { RotateCommand.parse(listOf("--instance", r.instanceId, "--to", "$to ")) }
-        refusedAs("unknown_option") { RotateCommand.parse(listOf("--instance", r.instanceId, "--to", to, "--frob")) }
-        refusedAs("repeated_option") { RotateCommand.parse(listOf("--instance", r.instanceId, "--to", to, "--to", to)) }
-        refusedAs("same_key") { RotateCommand.statement(r.crypto, r.seed, RotateCommand.Options(r.instanceId, r.org.publicKey), 1_800_000_000_000L) }
+        // --to names a file of the new key's two-key text (read here from the map, never from disk).
+        val to = "to.txt"
+        val toText = randomSheet(r.crypto).publicText()
+        val files = mapOf(to to toText, "spaced.txt" to "$toText ")
+        val read: (String) -> ByteArray = { p -> files[p]?.encodeToByteArray() ?: throw java.io.IOException("no file $p") }
+        refusedAs("bad_instance") { RotateCommand.parse(listOf("--to", to), read) }
+        refusedAs("bad_instance") { RotateCommand.parse(listOf("--to", to, "--instance"), read) }
+        refusedAs("bad_instance") { RotateCommand.parse(listOf("--instance", "NOT", "--to", to), read) }
+        refusedAs("bad_key") { RotateCommand.parse(listOf("--instance", r.instanceId), read) }
+        refusedAs("bad_key") { RotateCommand.parse(listOf("--instance", r.instanceId, "--to", "spaced.txt"), read) }
+        refusedAs("unknown_option") { RotateCommand.parse(listOf("--instance", r.instanceId, "--to", to, "--frob"), read) }
+        refusedAs("repeated_option") { RotateCommand.parse(listOf("--instance", r.instanceId, "--to", to, "--to", to), read) }
+        refusedAs("same_key") { RotateCommand.statement(r.crypto, r.seed, RotateCommand.Options(r.instanceId, r.sheet.box.publicKey, r.sheet.kem.publicKey), 1_800_000_000_000L) }
     }
 
     @Test

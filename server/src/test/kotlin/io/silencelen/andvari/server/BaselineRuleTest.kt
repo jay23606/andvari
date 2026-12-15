@@ -59,6 +59,6 @@ class BaselineRuleTest {
     }
 
     private companion object {
-        val PINNED = "onboarding-trust-1" to "a4710551a0d8e4df235dc8436f2af4078528cdc12f62683c9659a5626541ac67"
+        val PINNED = "onboarding-trust-1" to "16d80c734e595712c19e862561d3e6675f613884c21ea6625f046313ca91dd9c"
     }
 }

@@ -1,8 +1,5 @@
-CONTACT_LINK_AGAIN_DETAIL	andvari can't confirm {0}'s keys any more. Until you connect again with a new connect link, andvari shares nothing new with them and accepts nothing from them as theirs. Vaults you already share with them stay as they are.
-CONTACT_LINK_AGAIN_CHIP	Needs a new connect link
-CONTACT_NEEDS_NEWER_DETAIL	This contact uses something this version of andvari can't check yet. Update andvari.
-CONTACT_NEEDS_NEWER_CHIP	Update andvari to check
-PICK_LINK_AGAIN	Connect with this person again first: andvari can't confirm their keys any more.
+PICK_LINK_AGAIN	Connect with this person again in the andvari app first: andvari can't confirm their keys any more.
+LOG_NEEDS_NEWER_CONTACT	This person uses something this version of andvari can't check yet. Reload this page, and if it still says this, ask the operator to update this server.
 SHARE_FROM_LINK_AGAIN	{0} wants to share a vault with you. Connect with them again first: andvari can't confirm their keys any more. Then you can accept it.
 SHARE_FROM_LINK_AGAIN_UNNAMED	Someone wants to share a vault with you, but andvari can't confirm their keys any more. Connect again with the person who shared it, then you can accept it.
 SHARE_OLD_FORM	andvari can't open this shared vault: it was shared with you by an early test version of andvari, in a form this version no longer reads. The owner still has everything in it. Ask them to share it with you again.

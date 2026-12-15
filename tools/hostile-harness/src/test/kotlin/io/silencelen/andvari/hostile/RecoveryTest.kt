@@ -14,7 +14,6 @@ import io.silencelen.andvari.core.client.recovery.EscrowDecision
 import io.silencelen.andvari.core.client.recovery.KitRecoveryStep
 import io.silencelen.andvari.core.client.state.RecoveryRecord
 import io.silencelen.andvari.core.crypto.Bytes
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.WireRoute
 import io.silencelen.andvari.core.trust.AssistedRecovery
@@ -52,19 +51,20 @@ class RecoveryTest {
     private val password get() = Steps.PASSWORD.toCharArray()
 
     /** The instance recovery seed, which the operator keeps offline; the scenarios that need "the operator's answer" sign with it. */
-    private val seed = crypto.randomBytes(32)
-    private val recoveryPub = crypto.boxKeypairFromSeed(seed).publicKey
-    private val fp = Escrow.fingerprint(crypto, recoveryPub)
+    private val recoveryKey = TestRecoveryKey.random(crypto)
+    private val seed = recoveryKey.seed
+    private val fp = recoveryKey.fp
 
-    /** A recovery key of the server's own. */
-    private val evilSeed = crypto.randomBytes(32)
-    private val evilPub = crypto.boxKeypairFromSeed(evilSeed).publicKey
-    private val evilFp = Escrow.fingerprint(crypto, evilPub)
+    /** A recovery key of the server's own (both parts, served as `<x25519>.<mlkem>`). */
+    private val evilKey = TestRecoveryKey.random(crypto)
+    private val evilSeed = evilKey.seed
+    private val evilPub = evilKey.pub
+    private val evilFp = evilKey.fp
 
-    private fun recoveryWorld(block: suspend World.() -> Unit) = world(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(recoveryPub)), block = block)
+    private fun recoveryWorld(block: suspend World.() -> Unit) = world(extraSetup = recoveryKey.setup, block = block)
 
     private fun World.serveEvilRecoveryKey() =
-        proxy.on(WireRoute.RECOVERY_PUBKEY, handler = answer { Resp(200, mapOf("Content-Type" to "text/plain"), Bytes.toB64(evilPub).encodeToByteArray()) })
+        proxy.on(WireRoute.RECOVERY_PUBKEY, handler = answer { Resp(200, mapOf("Content-Type" to "text/plain"), evilKey.text.encodeToByteArray()) })
 
     /**
      * §4.5 condition 3: "the served recovery public key hashes to that `recoveryFp` at full length. No human types a
@@ -115,7 +115,7 @@ class RecoveryTest {
         serveEvilRecoveryKey()
         // A statement the outgoing seed really signed, for ANOTHER instance, replayed here. (A rotation signed by any
         // other key than the one its `fromFp` names cannot even be built with the trust layer's own builder.)
-        val otherInstance = Bytes.toB64(RecoveryRotation.sign(crypto, crypto.signKeypairFromSeed(seed), RotationFields("5d1f0c2e-7a3b-4c4d-9e5f-6a7b8c9d0e1f", fp, evilFp, server.now())))
+        val otherInstance = Bytes.toB64(RecoveryRotation.sign(crypto, crypto.signKeypairFromSeed(seed), RotationFields("5d1f0c2e-7a3b-4c4d-9e5f-6a7b8c9d0e1f", fp, evilFp, server.now(), recoveryKey.fromKem)))
 
         for ((what, rotations) in listOf("no rotation" to emptyList<String>(), "a genuine rotation made for another instance, replayed" to listOf(otherInstance))) {
             val serving = proxy.on(WireRoute.INSTANCE, "alice", handler = editAnswer { it.set("rotations", JsonArray((it.arr("rotations") ?: JsonArray(emptyList())) + rotations.map(::JsonPrimitive))) })
@@ -183,6 +183,7 @@ class RecoveryTest {
         val created = proxy.last(WireRoute.RECOVERY_REQUEST_CREATE, "d")!!
         val rPubText = created.req.json!!.str("rPub")!!
         val rPub = Frames.bytes(rPubText)
+        val rKem = Frames.bytes(created.req.json!!.str("rKem")!!)
         val requestId = created.upstream!!.json!!.str("requestId")!!
 
         // The server says "ready" at once (no code, no hold, no operator), with an answer of its choosing.
@@ -198,7 +199,7 @@ class RecoveryTest {
         fun payload(
             signer: io.silencelen.andvari.core.crypto.KeyPairBytes, request: String = requestId, key: String = rPubText, instance: String = instanceId,
             withUvk: ByteArray = uvk, email: String? = "alice@example.org",
-        ) = AssistedRecovery.seal(crypto, rPub, AssistedRecovery.sign(crypto, signer,
+        ) = AssistedRecovery.seal(crypto, rPub, rKem, AssistedRecovery.sign(crypto, signer,
             AssistedRecoveryFields(instance, alice.userId, request, key, withUvk, server.now(), email = email, commit = email?.let { crypto.randomBytes(32) })))
 
         val cases = listOf(

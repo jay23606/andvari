@@ -21,7 +21,7 @@ class OfferWaitTest {
 
     @Test fun aServerThatOffersRecoveryAnswersAndAskingAgainForTheSameAccountDoesNotFail() {
         val crypto = createCryptoProvider()
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(crypto.boxKeypairFromSeed(crypto.randomBytes(32)).publicKey))).use { s ->
+        TestServer(extraSetup = TestRecoveryKey.random(crypto).setup).use { s ->
             val w = CliWorld(s)
             val a = w.account("offered@example.org")
             val first = w.onceTheOfferComes(a, "recovery", "operator", "--i-understand").ok()

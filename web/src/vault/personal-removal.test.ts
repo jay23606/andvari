@@ -2,16 +2,14 @@ import "fake-indexeddb/auto";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { ApiClient } from "../api/client";
 import type { Mutation, PushResponse, SyncResponse, WireGrant, WireVault } from "../api/types";
-import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { Account } from "./account";
 import { memoryClientState } from "./accountstatesync";
 import { FakeSharedLogs } from "./fakesharedlogs.testkit";
 import { type IdbVaultCache, openVaultCache } from "./idbcache";
 import { type ItemWire, VaultStore } from "./store";
-import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
+import { escrowOf, signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
  * Before 2026-11-16, one sync answer naming the personal vault as removed took it away (its items left the list,
@@ -52,9 +50,9 @@ describe("a sync answer can never take the personal vault away", () => {
   });
 
   it("the items stay listed, the key stays, saves go on, and the offline copy keeps its rows across a reload", async () => {
-    const recovery = boxKeypairFromSeed(randomBytes(32));
+    const recovery = await testOperatorKey();
     const password = "pw personal-removal";
-    const { request } = await signedEnroll({ inviteToken: "t", email: "pv@example.com", displayName: "pv", password, kdfParams: KDF, recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey) });
+    const { request } = await signedEnroll({ inviteToken: "t", email: "pv@example.com", displayName: "pv", password, kdfParams: KDF, recoveryPublicKey: recovery.publicKey, recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp });
     const keys = { kdfSalt: request.kdfSalt, kdfParams: request.kdfParams, wrappedUvk: request.wrappedUvk, encryptedIdentitySeed: request.encryptedIdentitySeed, identityPub: request.identityPub, escrowFingerprint: escrowOf(request).fingerprint, personalWrap: request.personalWrap! };
     const pv = request.personalVault.vaultId;
     const row: WireVault = { vaultId: pv, type: "personal", rev: 2, metaBlob: request.personalVault.metaBlob, createdAt: 0 };

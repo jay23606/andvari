@@ -1,7 +1,6 @@
 package io.silencelen.andvari.core.app
 
 import io.silencelen.andvari.core.client.Account
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import kotlin.test.Test
@@ -15,8 +14,7 @@ class ItemAttachmentsTest {
     private val crypto = createCryptoProvider()
 
     private fun account(email: String): Account {
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        return Account.enroll("invite", email, "u", "correct horse battery staple 42!", KdfParams(ops = 1, memBytes = 8192), recovery.publicKey, Escrow.fingerprint(crypto, recovery.publicKey), "device", crypto).account
+        return Account.enroll("invite", email, "u", "correct horse battery staple 42!", KdfParams(ops = 1, memBytes = 8192), null, null, "device", crypto).account
     }
 
     @Test

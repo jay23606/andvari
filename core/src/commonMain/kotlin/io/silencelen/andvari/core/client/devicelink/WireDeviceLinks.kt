@@ -1,6 +1,7 @@
 package io.silencelen.andvari.core.client.devicelink
 
 import io.silencelen.andvari.core.client.DeviceState
+import io.silencelen.andvari.core.client.account.ReauthKey
 import io.silencelen.andvari.core.client.log.StoredVaultLogs
 import io.silencelen.andvari.core.client.link.ContactCurrency
 import io.silencelen.andvari.core.client.link.Currency
@@ -53,6 +54,7 @@ import io.silencelen.andvari.core.model.wire.LinkCreatedResponse
 import io.silencelen.andvari.core.model.wire.PickupDevice
 import io.silencelen.andvari.core.model.wire.PreloginRequest
 import io.silencelen.andvari.core.model.wire.PreloginResponse
+import io.silencelen.andvari.core.model.wire.WireErrors
 import io.silencelen.andvari.core.model.wire.WireJson
 import io.silencelen.andvari.core.model.wire.WireRoute
 import io.silencelen.andvari.core.trust.BundleContact
@@ -227,6 +229,15 @@ class WireDeviceLinks(
 
     private fun stopOf(r: WireResult<*>): DeviceLinkStop = (r as? WireResult.Refused)?.let(::stopOf) ?: DeviceLinkStop.UNREACHABLE
 
+    /**
+     * E's approval's stop: [stopOf], except that the approval is a route that asks for the password again (spec 03 row
+     * 65), so a refusal of its proof of the master password (`403 reauth_failed`, or `403 reauth_required` for an approval
+     * that carried none) is said as that. Only a 403 is: the proofs' back-off answers `429`, which stays too many requests.
+     */
+    private fun approvalStopOf(r: WireResult<*>): DeviceLinkStop =
+        if (r is WireResult.Refused && r.status == 403 && (r.code == WireErrors.REAUTH_FAILED || r.code == WireErrors.REAUTH_REQUIRED)) DeviceLinkStop.PROOF_REFUSED
+        else stopOf(r)
+
     /** The wait a refusal for too many requests named, for its stop ([DeviceLinkStop.TOO_MANY]); null for any other answer. */
     private fun waitOf(r: WireResult<*>): Long? = tooMany(r)?.retryAfterSeconds
 
@@ -253,6 +264,7 @@ class WireDeviceLinks(
             // Creating a link cancels every other of the account, server-side; this device forgets its own too.
             existing.values.forEach { it.keys.wipe() }
             existing.clear()
+            sent.clear()
             val flow = EFlow("e" + (++counter), acct, keys, keys.linkId, Hold(clock()))
             existing[flow.id] = flow
             // The served countdown is bounded by the lifetime this device asked for: a negative one would show
@@ -364,7 +376,18 @@ class WireDeviceLinks(
         ExistingStep.Approvable(claim.deviceName, claim.claim.platform, DeviceLinkToken(flow.id))
     }
 
-    override suspend fun approve(step: ExistingStep.Approvable): ExistingStep = lock.withLock {
+    override suspend fun approve(step: ExistingStep.Approvable): ExistingStep = approveSending(step, null)
+
+    override suspend fun approve(step: ExistingStep.Approvable, key: ReauthKey.Key): ExistingStep = approveSending(step, key)
+
+    /**
+     * The approval of [step]. With [key] it goes on that key's signed proof ([ProvedCalls.reauth]: a row-94 nonce for
+     * `reauth|POST|/api/v1/device-links/<linkId>/approve`, then the approval with the proof over its exact body, to the
+     * session's origin); without one it goes with no proof. Either way the flow ends once the bundle is sealed: a refusal
+     * of the nonce or of the approval ends the link as [ExistingStep.Stopped], and only a wait the view was told to keep
+     * (nothing sent for the approval) hands the same step back.
+     */
+    private suspend fun approveSending(step: ExistingStep.Approvable, key: ReauthKey.Key?): ExistingStep = lock.withLock {
         val flow = existing[step.token.id] ?: return@withLock ExistingStep.Stopped(DeviceLinkStop.STALE)
         val claim = flow.claim
         if (claim == null || !flow.matched) return@withLock ExistingStep.Stopped(DeviceLinkStop.STALE)
@@ -376,7 +399,7 @@ class WireDeviceLinks(
         val acct = flow.acct
         // The look was a wait: a cancel, a lock or a sign-out that came in it approves nothing,
         // and the server is told to drop the link by its id.
-        if (overtaken(step.token) || acct.uvk.guard.isWiped) return@withLock eStop(flow, DeviceLinkStop.CANCELLED)
+        if (!stillWanted(flow, step.token)) return@withLock eStop(flow, DeviceLinkStop.CANCELLED)
         val pin = trust.pinFor(acct.origin) ?: return@withLock eStop(flow, DeviceLinkStop.INSTANCE_BLOCKED)
         val personalVaultId = acct.personalVaultId ?: return@withLock eStop(flow, DeviceLinkStop.NO_SESSION)
         val bundle = fill(acct, personalVaultId, Checkpoint(pin.seq, pin.hash), pin.instanceId)
@@ -402,19 +425,63 @@ class WireDeviceLinks(
             Bytes.toB64(sealedBundle),
             DeviceLink.approveMac(crypto, flow.keys, sealedOuter),
         )
-        val r = clientFor(acct.origin).call(WireRoute.DEVICE_LINK_APPROVE, pathParams = mapOf("linkId" to flow.linkId),
-            bodyJson = WireJson.json.encodeToString(DeviceLinkApproveRequest.serializer(), body), decode = { })
+        val bodyJson = WireJson.json.encodeToString(DeviceLinkApproveRequest.serializer(), body)
+        val params = mapOf("linkId" to flow.linkId)
+        val client = clientFor(acct.origin)
+        // With a proof, the nonce's round trip is a wait too: right before the approval is sent the same check is made
+        // again, and a cancel, a lock or a sign-out that came in it sends no approval.
+        val r = if (key == null) client.call(WireRoute.DEVICE_LINK_APPROVE, pathParams = params, bodyJson = bodyJson, decode = { })
+            else ProvedCalls.reauthIf(client, crypto, key.signSecret, key.userId, WireRoute.DEVICE_LINK_APPROVE, params, bodyJson, { stillWanted(flow, step.token) }, decode = { })
+        if (ProvedCalls.notSent(r)) return@withLock eStop(flow, DeviceLinkStop.CANCELLED)
         existing.remove(flow.id)
         flow.keys.wipe()
-        // A cancel, a lock or a sign-out that came while the approval was on its way: the server holds the approval, so it
-        // is told to drop the link by its id; the new device then finds nothing to pick up.
+        // A cancel, a lock or a sign-out that came while the approval was on its way: the server may hold the approval, so
+        // it is told to drop the link by its id, and that cancel's own answer says how it went. Dropped, or an approval
+        // the server refused or that never left: cancelled, and nothing is left to pick up. Otherwise the approval may
+        // stand, and a cancel waiting on this link is answered so ([cancelAsked]).
         if (overtaken(step.token) || acct.uvk.guard.isWiped) {
-            clientFor(acct.origin).call(WireRoute.DEVICE_LINK_CANCEL, pathParams = mapOf("linkId" to flow.linkId), decode = { })
-            return@withLock ExistingStep.Stopped(DeviceLinkStop.CANCELLED)
+            val cancel = clientFor(acct.origin).call(WireRoute.DEVICE_LINK_CANCEL, pathParams = mapOf("linkId" to flow.linkId), decode = { })
+            val late = if (mayStand(r)) lateCancelOf(cancel) else null
+            if (late == null) return@withLock ExistingStep.Stopped(DeviceLinkStop.CANCELLED)
+            sent[flow.id] = Sent(acct.origin, flow.linkId, late)
+            return@withLock ExistingStep.Approved(claim.deviceName, late)
         }
-        if (r !is WireResult.Ok) return@withLock ExistingStep.Stopped(stopOf(r), waitOf(r))
+        // The approval stands at the server, or may: a cancel the person asks for after it still drops the link.
+        if (mayStand(r)) sent[flow.id] = Sent(acct.origin, flow.linkId)
+        if (r !is WireResult.Ok) return@withLock ExistingStep.Stopped(approvalStopOf(r), waitOf(r))
         ExistingStep.Approved(claim.deviceName)
     }
+
+    /**
+     * E's link of [flow] is still the one to approve: its flow stands, no cancel was asked for it ([cancel] marks it at
+     * once), and the account's key was not wiped (a lock or a sign-out).
+     */
+    private fun stillWanted(flow: EFlow, token: DeviceLinkToken): Boolean =
+        existing[flow.id] === flow && !overtaken(token) && !flow.acct.uvk.guard.isWiped
+
+    /**
+     * An approval's answer [r] leaves it standing at the server, or maybe: the server took it, or no answer came after it
+     * left. A request for its proof that got no answer sent no approval ([ProvedCalls.reauthIf]: never left).
+     */
+    private fun mayStand(r: WireResult<*>): Boolean = r is WireResult.Ok || (r is WireResult.NoAnswer && !r.neverLeft)
+
+    /**
+     * How the cancel of a link whose approval may stand went, by its answer [r]. Dropped (Ok): null, nothing can be picked
+     * up. Any other answer, a 404 among them (it does not tell a pickup from the server's other deletions of a link):
+     * [LateCancel.NOT_CONFIRMED].
+     */
+    private fun lateCancelOf(r: WireResult<*>): LateCancel? = if (r is WireResult.Ok) null else LateCancel.NOT_CONFIRMED
+
+    /**
+     * An approval of E that left for a link whose flow is gone, where it may stand at the server (the server took it, or
+     * its answer never came after it left). The person's cancel that comes after it ([cancelAsked]) still tells the server
+     * to drop the link. [answer]: the approval's own road already sent that cancel (one came while it was on its way),
+     * and this is how it went, for the cancel waiting on the link to answer with.
+     */
+    private class Sent(val origin: String, val linkId: String, val answer: LateCancel? = null)
+
+    /** [Sent] by flow id; forgotten at the next link this device makes (the server deletes every other link then). */
+    private val sent = HashMap<String, Sent>()
 
     /**
      * The bundle (§8.3): this device's CURRENT contacts, most recently verified first, then the account's vault records,
@@ -972,12 +1039,28 @@ class WireDeviceLinks(
     private fun overtaken(token: DeviceLinkToken): Boolean = synchronized(cancelledLock) { token.id in cancelled }
 
     override suspend fun cancel(token: DeviceLinkToken) {
-        // Marked before the wait: an approval that holds [lock] now sees it after its own wait, approves nothing (or, already
-        // sent, tells the server to drop the link), so the cancel is never "done" over an approval the server keeps.
+        cancelOf(token, asked = false)
+    }
+
+    override suspend fun cancelAsked(token: DeviceLinkToken): LateCancel? = cancelOf(token, asked = true)
+
+    /**
+     * [token]'s link cancelled; [asked]: the person's own cancel ([cancelAsked]), which also covers an approval of the link
+     * that already left ([sent]), and answers how that went. The cancels of a lock, an end or a new link leave it.
+     */
+    private suspend fun cancelOf(token: DeviceLinkToken, asked: Boolean): LateCancel? {
+        // Marked before the wait: an approval that holds [lock] now sees it after its own wait and approves nothing, or,
+        // already sent, tells the server to drop the link. Where the server's answer to that does not say it dropped the
+        // link, the approval may stand: the person's own cancel then answers so ([LateCancel.NOT_CONFIRMED]), never as
+        // cancelled.
         synchronized(cancelledLock) { cancelled += token.id }
-        lock.withLock {
+        return lock.withLock {
             existing[token.id]?.let { eStop(it, DeviceLinkStop.CANCELLED) }
             incoming[token.id]?.let { nStop(it, DeviceLinkStop.CANCELLED) }
+            if (!asked) return@withLock null
+            val s = sent.remove(token.id) ?: return@withLock null
+            // Already answered by the cancel the approval's road sent; otherwise the server is told now.
+            s.answer ?: lateCancelOf(clientFor(s.origin).call(WireRoute.DEVICE_LINK_CANCEL, pathParams = mapOf("linkId" to s.linkId), decode = { }))
         }
     }
 

@@ -289,7 +289,7 @@ class StandInWalksTest {
         val approvable = assertIs<DeviceLinkHost.Approvable>(host.snapshot.account?.deviceLink)
         host.script.linkTooMany = true
         var approved: ProofResult? = null
-        h.runSaying({ devices.approveWithPassword(approvable, pw) }, { deviceLinkApproveLine(it, h.api.retryAfterSeconds()) }) { approved = it }
+        approveDeviceFromCard(h, ApproveCard().also { it.type(pw) }, approvable, host.snapshot.busy) { approved = it }
         h.onSnapshot(host.snapshot)
         assertEquals(ProofResult.RATE_LIMITED, approved)
         val endedAtApproval = assertIs<DeviceLinkHost.Ended>(host.snapshot.account?.deviceLink)
@@ -298,7 +298,11 @@ class StandInWalksTest {
         draws("2e said beside it", listOf(said(host, h)))
         assertEquals(UiText.filled(CopyKey.DEVICE_LINK_HOST_TOO_MANY, waitText(host.retryAfterSeconds()).shown()).shown(), approvalEnd.shown())
         assertNull(said(host, h), "the link's end says it with the wait; no second line, and none without wording")
-        assertTrue(body("SettingsScreens.kt", "internal fun DeviceLinkHostView(").contains("model.runSaying({ devices.approveWithPassword(host, p) }, { deviceLinkApproveLine(it, model.api.retryAfterSeconds()) })"), "as the button runs it")
+        assertTrue(body("SettingsScreens.kt", "internal fun DeviceLinkHostView(").contains("approveDeviceFromCard(model, card, host, s.busy)"), "as the button runs it")
+        assertTrue(
+            body("SettingsScreens.kt", "internal fun approveDeviceFromCard(").contains("model.runSaying({ devices.approveWithPassword(host, String(chars)) }, { deviceLinkApproveLine(it, model.api.retryAfterSeconds()) }, after = after)"),
+            "the card's press says its answer with the wait",
+        )
     }
 
     /** The showing computer: a new link, claimed and revealed, at the digits. */

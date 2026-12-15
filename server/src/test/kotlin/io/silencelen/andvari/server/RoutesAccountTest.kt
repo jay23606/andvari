@@ -88,7 +88,7 @@ class RoutesAccountTest {
     @Test
     fun row22_recoveryPosture_eachRefusal() = testApplication {
         val key = TestKit.Identity().curvePub
-        val fp = sha256Hex(key)
+        val fp = TestKit.recoveryFp(key)
         val s = TestKit.services(TestKit.config(recoveryKey = key))
         application { andvariModule(s) }
         val c = client
@@ -266,7 +266,7 @@ class RoutesAccountTest {
         val c = client
         Flow.finishSetup(c, s)
         val me = Me("me@example.com")
-        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, sha256Hex(key)))
+        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, TestKit.recoveryFp(key)))
         assertEquals("[]", c.call(get, "/api/v1/account/recovery-requests", token = me.token).bodyAsText())
         val p = WireJson.json.decodeFromString(AccountDeletePreview.serializer(), c.call(get, "/api/v1/account/delete/preview", token = me.token).bodyAsText())
         assertEquals(emptyList(), p.blockers); assertEquals(listOf(me.personalVaultId), p.deletedVaults); assertEquals(false, p.totpRequired)

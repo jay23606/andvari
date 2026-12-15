@@ -6,6 +6,7 @@ import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.EscrowVerdict
 import io.silencelen.andvari.core.crypto.Fingerprint
+import io.silencelen.andvari.core.crypto.HybridSeal
 import io.silencelen.andvari.core.crypto.Sealed
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.trust.RecoveryRotation
@@ -24,8 +25,9 @@ import java.time.LocalDate
  *
  * Commands:
  *   keygen                              generate the org recovery keypair + printable sheet
- *   fingerprint <pubkeyB64>             show the fingerprint of a public key
- *   canary make <pubkeyB64>             seal the fixed canary blob (store server-side)
+ *   pubkey --out <file>                 write the two-part public key text (seed at a hidden prompt), print its fingerprint
+ *   fingerprint <file>                  show the fingerprint of the two-part public key text in a file
+ *   canary make <X25519 part>           seal the fixed canary blob (store server-side)
  *   canary verify <sealedB64>           open the canary with the printed seed (proves the sheet works)
  *   verify <seedFile> <dumpJson>        fleet canary: unseal EVERY escrow blob from a sqlite dump,
  *                                       PASS/FAIL per user, exit 1 on any FAIL (the drill is
@@ -47,6 +49,7 @@ fun main(args: Array<String>) {
         when (args.getOrNull(0)) {
             "keygen" -> keygen()
             "fingerprint" -> fingerprint(args.getOrNull(1) ?: "")
+            "pubkey" -> runPubkey(crypto, args.drop(1), { readSecret(it) }, ::writeNewPrivateFile) { print(it) }
             "canary" -> when (args.getOrNull(1)) {
                 "make" -> canaryMake(args.getOrNull(2) ?: "")
                 "verify" -> canaryVerify(args.getOrNull(2) ?: "")
@@ -59,12 +62,13 @@ fun main(args: Array<String>) {
                 """
                 andvari recovery-cli (OFFLINE — run air-gapped)
                   keygen
-                  fingerprint <pubkeyB64>
-                  canary make <pubkeyB64>
+                  pubkey --out <new file>
+                  fingerprint <file with the two-part key text>
+                  canary make <X25519 part, base64url>
                   canary verify <sealedB64>
                   verify <seedFile> <escrowDumpJson> [--instance-file <file> [--outgoing-sheets]]
-                  assist --instance <uuid> --request <requestId> --request-key <rPub> --request-code <code> --email <their address> --user <uuid> (--identity-fp <32+ hex> | --no-identity-anchor) --identity-file <escrow-download.json>
-                  rotate --instance <uuid> --to <newRecoveryPubB64>
+                  assist --instance <uuid> --request <requestId> --request-key <rPub>.<rKem> --request-code <code> --email <their address> --user <uuid> (--identity-fp <32+ hex> | --no-identity-anchor) --identity-file <escrow-download.json>
+                  rotate --instance <uuid> --to <file with the new two-part key text>
                 """.trimIndent(),
             )
         }
@@ -96,8 +100,70 @@ private const val HOST_LABEL = """[a-z0-9]([a-z0-9-]*[a-z0-9])?"""
 private val BARE_HOST = Regex("""$HOST_LABEL(\.$HOST_LABEL){2,}(:\d{1,5})?|$HOST_LABEL(\.$HOST_LABEL)+:\d{1,5}""")
 
 private fun keygen() {
-    print(keygenSheet(crypto.randomBytes(32)))
+    val seed = crypto.randomBytes(32)
+    try {
+        // The two-key text first: a refused file leaves nothing printed, and the seed is discarded.
+        val sheet = Sheet.of(crypto, seed)
+        val text = sheet.publicText()
+        sheet.wipe()
+        try {
+            writeNewPrivateFile(KEY_FILE, text + "\n")
+        } catch (e: RecoverRefused) {
+            die(e.message ?: "refused")
+        }
+        print(keygenSheet(seed))
+    } finally {
+        seed.fill(0)
+    }
 }
+
+/** The file `keygen` writes the server's two-key text to, in the working directory; the sheet names it. */
+internal const val KEY_FILE = "recovery-key.txt"
+
+/**
+ * Writes [text] to a NEW file at [path]: CREATE_NEW (an existing file, or a link in its place, is refused), links not
+ * followed, owner read and write only (0600) from the moment it exists.
+ */
+internal fun writeNewPrivateFile(path: String, text: String) {
+    val p = java.nio.file.Paths.get(path)
+    val opts = setOf(java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+    val attr = java.nio.file.attribute.PosixFilePermissions.asFileAttribute(java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"))
+    try {
+        java.nio.file.Files.newByteChannel(p, opts, attr).use { ch ->
+            val buf = java.nio.ByteBuffer.wrap(text.encodeToByteArray())
+            while (buf.hasRemaining()) ch.write(buf)
+        }
+    } catch (e: java.nio.file.FileAlreadyExistsException) {
+        throw RecoverRefused("REFUSED (file_exists): ${printable(path)} already exists (or is a link): nothing was written. Name a new file.")
+    } catch (e: Exception) {
+        throw RecoverRefused("REFUSED (cannot_write): ${printable(path)} cannot be written (${e::class.simpleName}): nothing was written.")
+    }
+}
+
+/**
+ * `pubkey --out <file>` (spec 04 section 1; the move to the two-part key): the seed is typed at the hidden prompt, from
+ * the printed sheet (there is no sheet file); the public two-key text goes to a new 0600 file and the fingerprint over
+ * both keys is printed. The seed is never written or printed.
+ */
+internal fun runPubkey(crypto: io.silencelen.andvari.core.crypto.CryptoProvider, args: List<String>, readSecretLine: (String) -> String?, write: (String, String) -> Unit, out: (String) -> Unit): Int {
+    if (args.size != 2 || args[0] != "--out" || args[1].isEmpty()) throw RecoverRefused("REFUSED (unknown_option): $PUBKEY_USAGE")
+    val file = args[1]
+    val seed = readSecretLine("Paste the recovery seed from its printed sheet (base64url): ")?.let { readSeed(it) }
+        ?: throw RecoverRefused("REFUSED (bad_seed): $BAD_SEED_SENTENCE")
+    val sheet = try {
+        Sheet.of(crypto, seed)
+    } finally {
+        seed.fill(0)
+    }
+    val text = sheet.publicText()
+    val fp = sheet.fp
+    sheet.wipe()
+    write(file, text + "\n")
+    out("Wrote the recovery key's public parts to ${printable(file)}. Fingerprint (covers both parts): $fp. On the server, set ANDVARI_RECOVERY_PUBKEY to the file's text and ANDVARI_RECOVERY_FINGERPRINT to this fingerprint. The file holds no secret, and your recovery sheet hasn't changed.\n")
+    return 0
+}
+
+internal const val PUBKEY_USAGE = "usage: pubkey --out <new file>"
 
 /**
  * The printable recovery sheet (spec 04 §1): seed (base64url + QR), pubkey, fingerprints,
@@ -105,8 +171,10 @@ private fun keygen() {
  * text builder so tests can pin the sheet's required fields without capturing stdout.
  */
 internal fun keygenSheet(seed: ByteArray, generatedOn: LocalDate = LocalDate.now()): String = buildString {
-    val kp = crypto.boxKeypairFromSeed(seed)
-    val fp = Escrow.fingerprint(crypto, kp.publicKey)
+    val sheet = Sheet.of(crypto, seed)
+    val kp = sheet.box
+    sheet.wipe()
+    val fp = sheet.fp
     // Security review 2026-10, root cause A (A5): the human short form is 32 hex (128 bits), never the
     // legacy 16-hex id, and every machine compare (the in-person QR rfp included) is the full value above.
     val short = Fingerprint.groupedShort(fp).replace("\n", " ")
@@ -123,10 +191,10 @@ internal fun keygenSheet(seed: ByteArray, generatedOn: LocalDate = LocalDate.now
     appendLine("Recovery seed (base64url) — SECRET:")
     appendLine("    ${Bytes.toB64(seed)}")
     appendLine()
-    appendLine("Public key (base64url) — pin in server config ANDVARI_RECOVERY_PUBKEY:")
+    appendLine("Public key, X25519 part only (base64url). ANDVARI_RECOVERY_PUBKEY needs both parts: use the text in $KEY_FILE.")
     appendLine("    ${Bytes.toB64(kp.publicKey)}")
     appendLine()
-    appendLine("Fingerprint (ANDVARI_RECOVERY_FINGERPRINT):")
+    appendLine("Fingerprint, covering both parts (ANDVARI_RECOVERY_FINGERPRINT):")
     appendLine("    $fp")
     appendLine("Short fingerprint (the first 32 characters: type these when confirming at enrollment or an invite):")
     appendLine("    $short")
@@ -135,26 +203,33 @@ internal fun keygenSheet(seed: ByteArray, generatedOn: LocalDate = LocalDate.now
     appendLine(qr(Bytes.toB64(seed)))
     appendLine()
     appendLine("Config snippet for /etc/andvari/andvari.env:")
-    appendLine("    ANDVARI_RECOVERY_PUBKEY=${Bytes.toB64(kp.publicKey)}")
+    appendLine("    ANDVARI_RECOVERY_PUBKEY=<the text in $KEY_FILE>")
     appendLine("    ANDVARI_RECOVERY_FINGERPRINT=$fp")
     appendLine()
-    appendLine("Next: (1) pin the pubkey+fingerprint in server config, (2) run")
-    appendLine("      'canary make <pubkey>' and store the sealed blob server-side, then")
+    appendLine("Next: (1) set ANDVARI_RECOVERY_PUBKEY (the text in recovery-key.txt) and the fingerprint in the server config, (2) run")
+    appendLine("      'canary make <the X25519 part above>' and store the sealed blob server-side, then")
     appendLine("      'canary verify <sealed>' FROM THE PRINTED SEED before any real account.")
     appendLine()
     appendLine("Assisted recovery (a member lost both the master password and the kit, and asked for help):")
     appendLine("      after the 7-day hold, check the request code with them over a channel you already had, then run")
-    appendLine("      'recovery-cli assist --instance <instance id> --request <request id> --request-key <rPub>")
+    appendLine("      'recovery-cli assist --instance <instance id> --request <request id> --request-key <rPub>.<rKem>")
     appendLine("      --request-code <the code they read to you> --email <their address, as YOU know it> --user <their id>")
     appendLine("      --identity-fp <32+ hex> --identity-file <escrow download>' and upload its last line with fulfil.")
     appendLine("      The identity fingerprint comes from YOUR pin of them or their own kit, never from the console.")
     appendLine("      No temporary password exists at any point.")
 }
 
-private fun fingerprint(pubB64: String) {
-    val pub = keyArg(pubB64, "the public key")
-    println("fingerprint: ${Escrow.fingerprint(crypto, pub)}")
-    println("short:       ${Fingerprint.groupedShort(Escrow.fingerprint(crypto, pub)).replace("\n", " ")}")
+private fun fingerprint(path: String) {
+    val bytes = try {
+        ToolInput.readFile(path, 4096)
+    } catch (e: Exception) {
+        null
+    }
+    val (pub, ek) = bytes?.let { readRecoveryKeyFile(it) }
+        ?: die("REFUSED (bad_key): ${printable(path)} must hold the recovery key's text <x25519>.<mlkem>, as recovery-cli pubkey --out writes it")
+    val fp = Escrow.recoveryFingerprint(crypto, pub, ek)
+    println("fingerprint: $fp")
+    println("short:       ${Fingerprint.groupedShort(fp).replace("\n", " ")}")
 }
 
 private fun canaryMake(pubB64: String) {
@@ -168,7 +243,7 @@ private fun canaryVerify(sealedB64: String) {
     canaryCheck(crypto, sealedB64) { readSecret("Paste the recovery seed from the PRINTED SHEET (base64url): ") }.forEach { println(printable(it)) }
 }
 
-internal const val CANARY_USAGE = "usage: canary make <pubkeyB64> | canary verify <sealedB64>"
+internal const val CANARY_USAGE = "usage: canary make <X25519 part, base64url> | canary verify <sealedB64>"
 
 /**
  * `canary verify` (spec 04 §4, genesis step 3): [sealedB64] exactly as given (`bad_copy`), then the seed [readSeedText]
@@ -185,7 +260,7 @@ internal fun canaryCheck(crypto: io.silencelen.andvari.core.crypto.CryptoProvide
         } catch (e: Exception) {
             throw RecoverRefused("REFUSED (canary_failed): the canary does not open to its fixed payload with this sheet (${e::class.simpleName}). Nothing proves this sheet can open the copies.")
         }
-        return listOf("CANARY VERIFIED ✓  print → restore → unseal works end-to-end.", "Fingerprint of the sheet's key: ${Escrow.fingerprint(crypto, kp.publicKey)}")
+        return listOf("CANARY VERIFIED ✓  print → restore → unseal works end-to-end.", "Fingerprint of the sheet's key: ${Sheet.fpOf(crypto, seed)}")
     } finally {
         kp.privateKey.fill(0)
         seed.fill(0)
@@ -261,9 +336,7 @@ internal fun runVerify(crypto: io.silencelen.andvari.core.crypto.CryptoProvider,
             null
         } ?: throw RecoverRefused("REFUSED (bad_seed): the seed file must contain the 32-byte seed in base64url, as UTF-8 text")
         seed = s
-        val kp = crypto.boxKeypairFromSeed(s)
-        val sheetFp = Escrow.fingerprint(crypto, kp.publicKey)
-        kp.privateKey.fill(0)
+        val sheetFp = Sheet.fpOf(crypto, s)
         if (opts.outgoingSheets && sheetFp != history!!.current) throw RecoverRefused(wrongSheet(sheetFp, "the CURRENT sheet", history.current).replace("Nothing was produced.", "Nothing was checked.") + note)
         io.out("Escrow fleet verify — recovery key ${Fingerprint.shortForm(sheetFp)} (${rows.size} blob(s))\n")
         history?.sayItFirst(forAssist = false)?.forEach { io.out("$it\n") }
@@ -283,9 +356,9 @@ internal fun runVerify(crypto: io.silencelen.andvari.core.crypto.CryptoProvider,
                 }
                 val o = readSeed(text) ?: throw RecoverRefused("REFUSED (bad_seed): the recovery seed is not the 32-byte seed in base64url printed on the sheet. Nothing was checked.")
                 outgoing[k.fp] = o
-                val okp = crypto.boxKeypairFromSeed(o)
-                val got = Escrow.fingerprint(crypto, okp.publicKey)
-                okp.privateKey.fill(0)
+
+                val got = Sheet.fpOf(crypto, o)
+
                 if (got != k.fp) throw RecoverRefused(wrongSheet(got, "the OUTGOING sheet", k.fp).replace("Nothing was produced.", "Nothing was checked.") + note)
             }
         }
@@ -466,17 +539,17 @@ internal fun runAssist(
         io.err("REFUSED (bad_seed): $BAD_SEED_SENTENCE")
         return 1
     }
-    var kp: io.silencelen.andvari.core.crypto.KeyPairBytes? = null
+    var kp: Sheet? = null
     var opened: io.silencelen.andvari.core.crypto.EscrowOpened? = null
     var outgoingSeed: ByteArray? = null
-    var outgoingKp: io.silencelen.andvari.core.crypto.KeyPairBytes? = null
+    var outgoingKp: Sheet? = null
     try {
         fault(stage)
         stage = AssistStage.KEYS
         fault(stage)
-        val keys = crypto.boxKeypairFromSeed(seed).also { kp = it }
+        val keys = Sheet.of(crypto, seed).also { kp = it }
         if (history != null) {
-            val got = Escrow.fingerprint(crypto, keys.publicKey)
+            val got = keys.fp
             if (got != history.current) throw RecoverRefused(wrongSheet(got, "the CURRENT sheet", history.current) + note)
         }
         stage = AssistStage.OPEN
@@ -489,7 +562,7 @@ internal fun runAssist(
             val sealedBytes = Bytes.fromB64Canonical(sealedB64) ?: throw RecoverRefused("REFUSED (bad_copy): ${RecoverCommand.BAD_COPY_SENTENCE}")
             // A copy sealed with an algorithm this tool does not open (spec 01 §6.7) asks for no sheet: the opener below
             // refuses it as needs_newer_andvari.
-            val known = Sealed.isKnown(sealedBytes)
+            val known = Sealed.algorithmOf(sealedBytes) == HybridSeal.ID
             if (known && opensWith(crypto, keys, sealedBytes)) {
                 io.err("This copy opens with the CURRENT sheet: the account sealed it after the change. The outgoing sheet is not needed.$note")
             } else if (known) {
@@ -497,12 +570,12 @@ internal fun runAssist(
                     io.err("This copy does not open with ${if (outgoing == null) "the CURRENT sheet" else "the OUTGOING sheet ${KeyHistory.short(outgoing.fp)}"}: it was sealed before ${KeyHistory.date(k.since)}.$note")
                     val text = io.readSecret("Paste the recovery seed from the OUTGOING sheet (${KeyHistory.short(k.fp)}, outgoing since ${KeyHistory.date(k.since)})$note (base64url): ")
                         ?: throw RecoverRefused("REFUSED (bad_seed): no recovery seed was given for the outgoing sheet. Nothing was produced.")
-                    outgoingKp?.privateKey?.fill(0)
+                    outgoingKp?.wipe()
                     outgoingSeed?.fill(0)
                     val s = readSeed(text) ?: throw RecoverRefused("REFUSED (bad_seed): $BAD_SEED_SENTENCE")
                     outgoingSeed = s
-                    val okp = crypto.boxKeypairFromSeed(s).also { outgoingKp = it }
-                    val got = Escrow.fingerprint(crypto, okp.publicKey)
+                    val okp = Sheet.of(crypto, s).also { outgoingKp = it }
+                    val got = okp.fp
                     if (got != k.fp) throw RecoverRefused(wrongSheet(got, "the OUTGOING sheet", k.fp) + note)
                     outgoing = k
                     if (opensWith(crypto, okp, sealedBytes)) {
@@ -531,7 +604,7 @@ internal fun runAssist(
                 throw RecoverRefused("REFUSED (rotation_chain_broken): the rotations from ${KeyHistory.short(k.fp)} to ${KeyHistory.short(history.current)} do not verify (${it.code}). Nothing was produced.$note")
             }
         }
-        outgoingKp?.privateKey?.fill(0)
+        outgoingKp?.wipe()
         outgoingSeed?.fill(0)
         val copyEmail = o.email ?: throw RecoverRefused("REFUSED (${EscrowVerdict.NO_ADDRESS.code}): ${RecoverCommand.NO_ADDRESS_SENTENCE}")
         stage = AssistStage.ANSWER
@@ -553,9 +626,9 @@ internal fun runAssist(
         return 1
     } finally {
         opened?.wipe()
-        kp?.privateKey?.fill(0)
+        kp?.wipe()
         seed.fill(0)
-        outgoingKp?.privateKey?.fill(0)
+        outgoingKp?.wipe()
         outgoingSeed?.fill(0)
     }
 }
@@ -575,13 +648,8 @@ internal fun readSeedFile(text: String): ByteArray? =
  * Whether [sealed] (its algorithm id, then the seal: spec 01 §6.7) opens with [keys]; what it opens to is wiped at once,
  * unread (the opener reads it, in its order).
  */
-private fun opensWith(crypto: io.silencelen.andvari.core.crypto.CryptoProvider, keys: io.silencelen.andvari.core.crypto.KeyPairBytes, sealed: ByteArray): Boolean =
-    try {
-        Sealed.open(crypto, keys.publicKey, keys.privateKey, sealed).fill(0)
-        true
-    } catch (e: io.silencelen.andvari.core.crypto.CryptoException) {
-        false
-    }
+private fun opensWith(crypto: io.silencelen.andvari.core.crypto.CryptoProvider, keys: Sheet, sealed: ByteArray): Boolean =
+    Escrow.opensWith(crypto, keys.box, keys.kem, sealed)
 
 /** spec 04 §5: the seed pasted is another sheet's than the one asked for. */
 internal fun wrongSheet(got: String, which: String, want: String): String =

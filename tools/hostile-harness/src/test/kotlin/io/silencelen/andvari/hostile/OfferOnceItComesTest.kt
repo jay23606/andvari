@@ -1,6 +1,5 @@
 package io.silencelen.andvari.hostile
 
-import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import kotlin.test.Test
 import kotlin.test.assertFailsWith
@@ -19,8 +18,8 @@ class OfferOnceItComesTest {
 
     @Test fun aServerThatOffersRecoveryAnswersWithTheOffer() {
         val crypto = createCryptoProvider()
-        val pub = crypto.boxKeypairFromSeed(crypto.randomBytes(32)).publicKey
-        world(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(pub))) {
+        val recoveryKey = TestRecoveryKey.random(crypto)
+        world(extraSetup = recoveryKey.setup) {
             operator()
             val ah = member("alice")
             val settings = ah.recoverySettings(ah.session(origin)!!)

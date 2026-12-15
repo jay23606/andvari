@@ -25,17 +25,20 @@ import kotlin.test.assertTrue
 class OperatorRecoveryListingTest {
     private val crypto = createCryptoProvider()
     private fun b64(n: Int) = Bytes.toB64(crypto.randomBytes(n))
+    /** A real ML-KEM-768 request key: a row without one is an earlier request, listed with `EARLIER_REQUEST_ROW` instead. */
+    private val realKem = Bytes.toB64(TestRecoveryKey(crypto, ByteArray(32) { 9 }).kem.publicKey)
     private val esc = Char(0x1b)
 
     private fun row(
         requestId: String = b64(16), email: String = "alice@example.org", accountId: String = "0123456789abcdef0123456789abcdef",
         rPub: String = b64(32), platform: String = "android", userId: String = "11111111-2222-4333-8444-555555555555",
-        state: String? = "awaiting_operator",
+        state: String? = "awaiting_operator", rKem: String? = realKem,
     ): JsonObject = buildJsonObject {
         put("requestId", JsonPrimitive(requestId)); put("userId", JsonPrimitive(userId)); put("email", JsonPrimitive(email))
         put("accountId", JsonPrimitive(accountId)); put("rPub", JsonPrimitive(rPub)); put("platform", JsonPrimitive(platform))
         put("createdAt", JsonPrimitive(1_700_000_000_000)); put("verifiedAt", JsonPrimitive(1_700_000_100_000)); put("holdEndsAt", JsonPrimitive(1_700_604_900_000))
         state?.let { put("state", JsonPrimitive(it)) }
+        rKem?.let { put("rKem", JsonPrimitive(it)) }
     }
 
     /**
@@ -124,7 +127,7 @@ class OperatorRecoveryListingTest {
             val only = rows.single().jsonObject
             assertEquals(goodId, (only["requestId"] as JsonPrimitive).content)
             assertFalse("accountId" in only, "the JSON row offers the server's account ID: $only")
-            assertEquals(setOf("requestId", "userId", "email", "rPub", "platform", "createdAt", "verifiedAt", "holdEndsAt", "state", "escrowFingerprint"), only.keys)
+            assertEquals(setOf("requestId", "userId", "email", "rPub", "platform", "createdAt", "verifiedAt", "holdEndsAt", "state", "escrowFingerprint", "rKem"), only.keys)
         } }
     }
 }

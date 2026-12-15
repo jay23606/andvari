@@ -2,19 +2,18 @@ package io.silencelen.andvari.core.crypto
 
 /**
  * The HUMAN short form of a fingerprint, shared by the recovery fingerprint (spec 04 §1,
- * [Escrow.fingerprint]) and the identity fingerprint (spec 01 §5, [SharedGrant.fingerprint]).
+ * [Escrow.recoveryFingerprint], over both recovery keys) and the identity fingerprint (spec 01 §5,
+ * [SharedGrant.fingerprint]).
  *
- * Security review 2026-10 (root cause A, §7): the short form a human READS or TYPES is the first
- * **32 lowercase hex = 128 bits**, not 16. A 64-bit (16-hex) truncated second preimage is grindable
- * by a hostile server; 128 bits is out of reach. The underlying construction is unchanged
- * (`SHA-256(pub)`); only the human-visible truncation length and the compare helper changed.
+ * The short form a human READS or TYPES is the first **32 lowercase hex = 128 bits**, not 16. A server
+ * could search for a different key whose first 64 bits (16 hex) match; 128 bits is out of reach. This helper only truncates and compares; the
+ * fingerprint itself is each one's own construction.
  *
  * **A prefix (short) match is accepted ONLY from a human-typed entry** ([matchesShort]). Every
  * machine-supplied value is compared at full 64-hex length with [matchesFull]: the in-person-QR `rfp`
  * and `ifp` (minted full-length by the admin client and checked full-length by the invitee), the admin
  * sheet-confirm (the typed 32 hex anchors a locally computed full fingerprint, which is what the QR
- * stamps), the identity QR, and [Account.resealEscrowFor]. No path compares a 16-hex id any more
- * (security review 2026-10, root cause A, branch A5).
+ * stamps), and the identity QR. No path compares a 16-hex id any more.
  *
  * One helper, two engines: the web twin is `web/src/crypto/fingerprint.ts`.
  */

@@ -104,7 +104,8 @@ async function writeChoice(
   } catch (e) {
     // The server took the record and this browser's storage refused to keep it: whether the record is in force cannot
     // be told here, so it is answered as a write whose outcome is not known (shown with a retry), and no mirror is set.
-    if (e instanceof StateNotKeptError) return { kind: "unknown", error: e.cause, sent: true };
+    // [notKept] tells it from a write whose answer never came: the server's answer said it took the record.
+    if (e instanceof StateNotKeptError) return { kind: "unknown", error: e.cause, sent: true, notKept: true };
     throw e;
   }
   if (w.kind === "written" && written !== null) writeMirror(storage, userId, written);

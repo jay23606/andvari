@@ -6,7 +6,6 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.SyncResponse
@@ -33,9 +32,7 @@ class SyncEngineLiveItemIdsTest {
     private val doc = ItemDoc(type = "login", name = "Readable", login = LoginData(username = "u", password = "p"))
 
     private fun enroll(): Account {
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val fp = Escrow.fingerprint(crypto, recovery.publicKey)
-        return Account.enroll("test-invite", "live@example.com", "live@example.com", "pw live", kdf, recovery.publicKey, fp, "test-device", crypto).account
+        return Account.enroll("test-invite", "live@example.com", "live@example.com", "pw live", kdf, null, null, "test-device", crypto).account
     }
 
     private fun envelope(id: String, vaultId: String, fv: Int, blob: String?, deleted: Boolean = false) = WireItem(

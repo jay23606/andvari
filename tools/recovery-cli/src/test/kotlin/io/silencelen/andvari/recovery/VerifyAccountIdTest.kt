@@ -18,9 +18,9 @@ import kotlin.test.assertTrue
 class VerifyAccountIdTest {
     private val crypto = createCryptoProvider()
     private val orgSeed = crypto.randomBytes(32)
-    private val org = crypto.boxKeypairFromSeed(orgSeed.copyOf())
-    private val member = Member(crypto, org.publicKey, "ann@family.example")
-    private val other = Member(crypto, org.publicKey, "bo@family.example")
+    private val org = Sheet.of(crypto, orgSeed.copyOf())
+    private val member = Member(crypto, org, "ann@family.example")
+    private val other = Member(crypto, org, "bo@family.example")
 
     /** The verify's answer for [member]'s row with [genesis] in the dump's genesis column. */
     private fun detailWith(genesis: String?): String {

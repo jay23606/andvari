@@ -8,7 +8,6 @@ import type { AccountKeys, ItemDoc, PersonalWrap, PushResponse, RecoveryVerifyRe
 import { adItem, adUvk, adVaultMeta, adVkPersonal } from "../crypto/ad";
 import { fromB64, toB64, utf8 } from "../crypto/bytes";
 import { open, seal } from "../crypto/envelope";
-import { fingerprint } from "../crypto/escrow";
 import { authKey, KdfPolicyError, type KdfParams, masterKey, wrapKey } from "../crypto/keys";
 import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
@@ -18,7 +17,7 @@ import { memoryClientState } from "./accountstatesync";
 import { decodeAccountState, emptyAccountState, isBlankAccountState, withPersonal } from "./accountstate";
 import { FakeSharedLogs, vaultMadeBy } from "./fakesharedlogs.testkit";
 import { type ItemWire, NoPersonalVaultError, ReauthStaleSessionError, VaultStore } from "./store";
-import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
+import { escrowOf, signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
  * Security review 2026-10, branch A9 (web twin of core `ApiReview2Test`): the second API-review round over
@@ -70,9 +69,9 @@ interface Enrolled {
 
 async function enroll(tag: string, kdfParams: KdfParams = KDF): Promise<Enrolled> {
   const email = `${tag}-${Math.random().toString(16).slice(2)}@example.com`;
-  const recovery = boxKeypairFromSeed(randomBytes(32));
+  const recovery = await testOperatorKey();
   const password = `pw ${email}`;
-  const { request, account, recoverySecret } = await signedEnroll({ inviteToken: "t", email, displayName: email, password, kdfParams, recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey) });
+  const { request, account, recoverySecret } = await signedEnroll({ inviteToken: "t", email, displayName: email, password, kdfParams, recoveryPublicKey: recovery.publicKey, recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp });
   return {
     account,
     keys: {

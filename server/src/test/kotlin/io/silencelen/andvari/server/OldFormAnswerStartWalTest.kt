@@ -41,7 +41,7 @@ class OldFormAnswerStartWalTest {
             Flow.finishSetup(client, s)
             val me = Me("pat@example.com")
             Flow.register(client, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, s.config.recoveryFingerprint))
-            val body = """{"email":"${me.email}","rPub":"$rPub","pollHash":"${sha256Hex(TestKit.crypto.randomBytes(32))}","platform":"android"}"""
+            val body = """{"email":"${me.email}","rPub":"$rPub","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(TestKit.crypto.randomBytes(32))}","platform":"android"}"""
             requestId = WireJson.json.decodeFromString(
                 RecoveryRequestCreated.serializer(), client.call(HttpMethod.Post, "/api/v1/recovery/requests", body).bodyAsText(),
             ).requestId

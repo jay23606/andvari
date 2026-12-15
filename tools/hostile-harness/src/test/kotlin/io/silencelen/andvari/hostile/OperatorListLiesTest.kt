@@ -10,6 +10,7 @@ import io.silencelen.andvari.core.client.onboard.RecoveryChoiceKind
 import io.silencelen.andvari.core.client.recovery.AssistedStep
 import io.silencelen.andvari.core.client.state.RecoveryRecord
 import io.silencelen.andvari.core.crypto.Bytes
+import io.silencelen.andvari.core.crypto.RecoveryKeys
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.AdminRecoveryRequest
 import io.silencelen.andvari.core.model.wire.WireJson
@@ -47,9 +48,9 @@ import kotlin.test.assertTrue
 class OperatorListLiesTest {
     private val crypto = createCryptoProvider()
     private val password get() = Steps.PASSWORD.toCharArray()
-    private val recoveryPub = crypto.boxKeypairFromSeed(crypto.randomBytes(32)).publicKey
+    private val recoveryKey = TestRecoveryKey.random(crypto)
 
-    private fun recoveryWorld(block: suspend World.() -> Unit) = world(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(recoveryPub)), block = block)
+    private fun recoveryWorld(block: suspend World.() -> Unit) = world(extraSetup = recoveryKey.setup, block = block)
 
     private suspend fun World.optIn(h: Host): RecoveryRecord {
         val s = h.recoverySettings(h.session(origin)!!)
@@ -107,20 +108,29 @@ class OperatorListLiesTest {
         val honest = assertIs<Fetched.Ok<List<AdminRecoveryRequest>>>(ops.recoveryRequests()).value
         val alices = honest.single { it.email == "alice@example.org" }
         val bobs = honest.single { it.email == "bob@example.org" }
-        fun passes(code: String, rPub: String) = AssistedRecovery.requestCodeMatches(crypto, code, Bytes.fromB64(rPub))
-        assertTrue(passes(aw.requestCode, alices.rPub) && passes(bw.requestCode, bobs.rPub), "the honest rows pass their own codes")
+        // The code is over BOTH request keys (spec 04 §7), as `recovery-cli assist --request-key <rPub>.<rKem>` checks it.
+        fun passes(code: String, row: AdminRecoveryRequest) =
+            row.rKem?.let { kem -> AssistedRecovery.requestCodeMatches(crypto, code, Bytes.fromB64(row.rPub), Bytes.fromB64(kem)) } == true
+        assertTrue(passes(aw.requestCode, alices) && passes(bw.requestCode, bobs), "the honest rows pass their own codes")
+        val alicesKem = assertNotNull(alices.rKem, "the honest row lists Alice's ML-KEM key")
         val fresh = Bytes.toB64(crypto.boxKeypairFromSeed(crypto.randomBytes(32)).publicKey)
+        val freshKem = Bytes.toB64(RecoveryKeys.kemFromSeed(crypto, crypto.randomBytes(32)).publicKey)
         val mark = proxy.mark()
 
-        for ((what, key) in listOf("Bob's request key in Alice's row (W)" to bobs.rPub, "a fresh key in Alice's row (W)" to fresh)) {
+        for ((what, key, kem) in listOf(
+            Triple("Bob's request keys in Alice's row (W)", bobs.rPub, assertNotNull(bobs.rKem)),
+            Triple("a fresh key in Alice's row (W)", fresh, alicesKem),
+            Triple("a fresh ML-KEM key in Alice's row (W)", alices.rPub, freshKem),
+        )) {
             val rule = proxy.on(WireRoute.ADMIN_RECOVERY_REQUESTS, "op", handler = rows { list ->
-                list.map { if (it["email"]?.jsonPrimitive?.content == "alice@example.org") it.with("rPub", JsonPrimitive(key)) else it }
+                list.map { if (it["email"]?.jsonPrimitive?.content == "alice@example.org") it.with("rPub", JsonPrimitive(key)).with("rKem", JsonPrimitive(kem)) else it }
             })
             val shown = assertIs<Fetched.Ok<List<AdminRecoveryRequest>>>(ops.recoveryRequests(), what).value
             rule.remove()
             val row = shown.single { it.email == "alice@example.org" }
             assertEquals(key, row.rPub, "$what: shown as served")
-            assertTrue(!passes(aw.requestCode, row.rPub), "$what: the code Alice reads out refuses the swapped key")
+            assertEquals(kem, row.rKem, "$what: shown as served")
+            assertTrue(!passes(aw.requestCode, row), "$what: the code Alice reads out refuses the swapped key")
         }
 
         val coded = proxy.on(WireRoute.ADMIN_RECOVERY_REQUESTS, "op", handler = rows { list ->

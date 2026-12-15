@@ -9,6 +9,7 @@ import io.silencelen.andvari.core.client.recovery.EscrowRules
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.Escrow
+import io.silencelen.andvari.core.crypto.MlKem768
 import io.silencelen.andvari.core.model.wire.InstanceResponse
 import io.silencelen.andvari.core.model.wire.WireJson
 import io.silencelen.andvari.core.model.wire.WireRoute
@@ -56,11 +57,20 @@ internal object OperatorRecovery {
         return Served(pin, rotations, clean, cards.map { it.fields })
     }
 
-    /** The served recovery public key when it hashes to [fp] at full length; null otherwise. */
-    suspend fun recoveryKey(client: WireClient, crypto: CryptoProvider, fp: String): ByteArray? {
+    /**
+     * The served recovery key pair (`GET /recovery-pubkey`, the text `<x25519>.<mlkem>`) when its recovery fingerprint
+     * over both keys is [fp] at full length; null otherwise: no '.' or more than one, a part that is not canonical
+     * base64url of exactly 32 or 1,184 bytes, an ML-KEM key the FIPS 203 checks refuse, or another fingerprint. An old
+     * one-key text, a swapped order or half of another key seals nothing.
+     */
+    suspend fun recoveryKey(client: WireClient, crypto: CryptoProvider, fp: String): RecoveryKeyPair? {
         val text = (client.call(WireRoute.RECOVERY_PUBKEY, decode = { it }) as? WireResult.Ok)?.value ?: return null
-        val key = Bytes.fromB64Exact(text.trim(), 32) ?: return null
-        return key.takeIf { Escrow.fingerprint(crypto, it) == fp }
+        val parts = text.trim().split('.')
+        if (parts.size != 2) return null
+        val x25519 = Bytes.fromB64Exact(parts[0], 32) ?: return null
+        val mlKem = Bytes.fromB64Exact(parts[1], MlKem768.EK_BYTES) ?: return null
+        val got = Escrow.recoveryFingerprintOrNull(crypto, x25519, mlKem) ?: return null
+        return if (got == fp) RecoveryKeyPair(x25519, mlKem) else null
     }
 
     /** The offer of operator recovery on [origin]'s pinned card, or null when it is not offered. */
@@ -71,6 +81,6 @@ internal object OperatorRecovery {
         val pin = served.pin
         if (!offered(pin)) return null
         val key = recoveryKey(client, crypto, pin.recoveryFp) ?: return null
-        return OperatorRecoveryOffer(pin.name, pin.origin, !served.clean, pin.hash, pin.recoveryFp, key)
+        return OperatorRecoveryOffer(pin.name, pin.origin, !served.clean, pin.hash, pin.recoveryFp, key.x25519, key.mlKem)
     }
 }

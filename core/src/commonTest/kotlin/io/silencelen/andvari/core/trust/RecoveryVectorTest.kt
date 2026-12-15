@@ -1,7 +1,8 @@
 package io.silencelen.andvari.core.trust
 
 import io.silencelen.andvari.core.crypto.Bytes
-import io.silencelen.andvari.core.crypto.IdentityCheck
+import io.silencelen.andvari.core.crypto.Escrow
+import io.silencelen.andvari.core.crypto.RecoveryKeys
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -34,6 +35,9 @@ class RecoveryVectorTest {
         )
     }
     private val keys = v.o("keys")
+
+    /** The file names no request ML-KEM key (it is history); a fixed one for the request code over both keys. */
+    private val rKem = RecoveryKeys.kemFromSeed(crypto, ByteArray(RecoveryKeys.SEED_BYTES) { 0x52 }).publicKey
     private val rotationFrames: Map<String, ByteArray> =
         v.o("rotationFrames").entries.associate { (name, frame) -> name to Bytes.fromB64(frame.jsonPrimitive.content) }
 
@@ -56,11 +60,17 @@ class RecoveryVectorTest {
             val sign = crypto.signKeypairFromSeed(seed)
             assertEquals(k.s("publicKeyB64"), Bytes.toB64(box.publicKey), name)
             assertEquals(k.s("signPubB64"), Bytes.toB64(sign.publicKey), name)
-            assertEquals(k.s("fingerprint"), Bytes.toHexLower(crypto.sha256(box.publicKey)), name)
+            // The file's fingerprint covers both keys of the seed: the X25519 key and the ML-KEM key.
+            val ekHash = crypto.sha256(RecoveryKeys.kemFromSeed(crypto, seed).publicKey)
+            assertEquals(k.s("kemSha256Hex"), Bytes.toHexLower(ekHash), name)
+            assertEquals(k.s("fingerprint"), twoKeyFp(name), name)
             // The signing key maps to the recovery key, so a fingerprint alone names the key that must sign.
             assertContentEquals(box.publicKey, crypto.ed25519PkToCurve25519(sign.publicKey), name)
-            assertTrue(RecoveryRotation.signerIsRecoveryKey(crypto, sign.publicKey, k.s("fingerprint")), name)
-            assertTrue(InstanceCard.recoveryKeyMatches(crypto, k.s("fingerprint"), box.publicKey), name)
+            val fp = k.s("fingerprint")
+            assertTrue(RecoveryRotation.signerIsRecoveryKey(crypto, sign.publicKey, fp, ekHash), name)
+            assertTrue(InstanceCard.recoveryKeyMatches(crypto, fp, box.publicKey, ekHash), name)
+            val oneKey = Bytes.toHexLower(crypto.sha256(box.publicKey))
+            assertFalse(InstanceCard.recoveryKeyMatches(crypto, oneKey, box.publicKey, ekHash), "$name: a one-key fingerprint names no recovery key")
         }
         for (name in listOf("operator", "alice", "bob")) {
             val k = keys.o(name)
@@ -68,9 +78,16 @@ class RecoveryVectorTest {
             assertEquals(k.s("signPubB64"), Bytes.toB64(signerOf(crypto, keys, name).publicKey), name)
             // An identity key is no recovery key: its signer names none of the three fingerprints.
             for (recovery in listOf("recoveryA", "recoveryB", "recoveryC")) {
-                assertFalse(RecoveryRotation.signerIsRecoveryKey(crypto, signerOf(crypto, keys, name).publicKey, keys.o(recovery).s("fingerprint")), name)
+                val ekHash = crypto.sha256(RecoveryKeys.kemFromSeed(crypto, keys.o(recovery).b64("seedB64")).publicKey)
+                assertFalse(RecoveryRotation.signerIsRecoveryKey(crypto, signerOf(crypto, keys, name).publicKey, twoKeyFp(recovery), ekHash), name)
             }
         }
+    }
+
+    /** The recovery fingerprint today of the file's recovery key [name]: over its X25519 key and the ML-KEM key of the same seed. */
+    private fun twoKeyFp(name: String): String {
+        val seed = keys.o(name).b64("seedB64")
+        return Escrow.recoveryFingerprint(crypto, crypto.boxKeypairFromSeed(seed).publicKey, RecoveryKeys.kemFromSeed(crypto, seed).publicKey)
     }
 
     // ---- §4.5 rotation (purpose 0x08) --------------------------------------------------------------
@@ -84,8 +101,11 @@ class RecoveryVectorTest {
             val frame = r.b64("frameB64")
             val expect = r.o("expect")
             val expected = expect.s("verdict")
-            // The verifier is handed a fingerprint, and the key that fingerprint names is the row's recoveryPubB64.
-            assertTrue(InstanceCard.recoveryKeyMatches(crypto, r.s("currentFp"), r.b64("recoveryPubB64")), why)
+            // The verifier is handed a fingerprint, and the X25519 key that fingerprint names is the row's recoveryPubB64:
+            // the fingerprint over both keys of a file key, or (a refused row) its one-key form of before.
+            val pub = r.b64("recoveryPubB64")
+            val key = keys.entries.single { (_, k) -> k.jsonObject["publicKeyB64"]?.jsonPrimitive?.content == Bytes.toB64(pub) }.value.jsonObject
+            assertTrue(r.s("currentFp") in setOf(key.s("fingerprint"), Bytes.toHexLower(crypto.sha256(pub))), why)
             r.sOrNull("statementUtf8")?.let { assertEquals(it, statementOf(frame), why) }
 
             val result = RecoveryRotation.verify(crypto, frame, r.s("instanceId"), r.s("currentFp"))
@@ -95,6 +115,7 @@ class RecoveryVectorTest {
                 assertEquals(expect.s("toFp"), rotation.fields.toFp, why)
                 assertEquals(r.s("currentFp"), rotation.fields.fromFp, why)
                 assertEquals(r.s("instanceId"), rotation.fields.instanceId, why)
+                assertEquals(key.s("kemSha256Hex"), rotation.fields.fromKem, why)
                 assertEquals(SignedFrame.hash(crypto, frame), rotation.hash, why)
                 // The typed fields are the statement: the outgoing seed signs them to the same bytes.
                 assertContentEquals(frame, RecoveryRotation.sign(crypto, signerOf(crypto, keys, r.s("signer")), rotation.fields), "$why: re-sign")
@@ -104,7 +125,8 @@ class RecoveryVectorTest {
             seen += expected
         }
         assertEveryVerdictHasARow(
-            seen, "ok", "bad_frame", "non_canonical", "bad_statement", "fp_mismatch", "signer_not_pinned_key", "bad_signature", "instance_mismatch",
+            seen, "ok", "bad_frame", "non_canonical", "bad_statement", "fp_mismatch", "needs_newer_andvari", "signer_not_pinned_key", "bad_signature",
+            "instance_mismatch",
         )
     }
 
@@ -115,7 +137,7 @@ class RecoveryVectorTest {
             val parsed = assertIs<Checked.Ok<ParsedFrame>>(StatementCodec.parseFrame(frame, TrustPurpose.RECOVERY_ROTATION), name).value
             assertEquals(TrustPurpose.RECOVERY_ROTATION, parsed.parts.purpose, name)
         }
-        // The two the chains are built from verify for the verifier standing at their own fromFp.
+        // The ones the chains are built from verify for the verifier standing at their own fromFp.
         val a = keys.o("recoveryA").s("fingerprint")
         val b = keys.o("recoveryB").s("fingerprint")
         val c = keys.o("recoveryC").s("fingerprint")
@@ -132,9 +154,9 @@ class RecoveryVectorTest {
             val why = "${r.s("name")}: ${r.s("why")}"
             val frames = named(r, "rotations")
             val instanceId = r.s("instanceId")
+            val verdict = RecoveryRotation.verifyChain(crypto, frames, instanceId, r.s("currentEscrowFp"), r.s("fingerprint"))
             val expect = r.o("expect")
 
-            val verdict = RecoveryRotation.verifyChain(crypto, frames, instanceId, r.s("currentEscrowFp"), r.s("fingerprint"))
             assertEquals(expect.bool("accepted"), verdict == null, why)
 
             // The link that fails, where one does: each link is verified against the fingerprint the chain has reached.
@@ -208,110 +230,29 @@ class RecoveryVectorTest {
         gradeEvery("recovery.requestCode", rows) { r ->
             val why = r.s("why")
             val rPub = r.b64("rPubB64")
-            val code = AssistedRecovery.requestCode(crypto, rPub)
-            assertEquals(r.s("code"), code, why)
+            // The file's code is the old one over rPub alone (history: its input string still hashes to it). Today's
+            // code covers both request keys, so the old code is no match for the same rPub.
             assertEquals(r.s("code"), Bytes.toHexLower(crypto.sha256(r.s("inputUtf8").encodeToByteArray())).take(24), why)
-            assertEquals(r.s("grouped"), AssistedRecovery.groupedRequestCode(code), why)
-            // recovery-cli assist: the code as displayed, typed back, is the one the request key gives.
-            assertTrue(AssistedRecovery.requestCodeMatches(crypto, r.s("grouped"), rPub), why)
-            assertTrue(AssistedRecovery.requestCodeMatches(crypto, r.s("code"), rPub), why)
+            assertFalse(AssistedRecovery.requestCodeMatches(crypto, r.s("code"), rPub, rKem), "$why: the old one-key code")
+            val code = AssistedRecovery.requestCode(crypto, rPub, rKem)
+            val grouped = AssistedRecovery.groupedRequestCode(code)
+            assertEquals(code, grouped.replace(" ", ""), why)
+            // recovery-cli assist: the code as displayed, typed back, is the one the request keys give.
+            assertTrue(AssistedRecovery.requestCodeMatches(crypto, grouped, rPub, rKem), why)
+            assertTrue(AssistedRecovery.requestCodeMatches(crypto, code, rPub, rKem), why)
         }
         // Another request key gives another code, which is how a swapped rPub is caught.
-        assertFalse(AssistedRecovery.requestCodeMatches(crypto, rows[0].s("grouped"), rows[1].b64("rPubB64")))
-        assertFalse(AssistedRecovery.requestCodeMatches(crypto, rows[1].s("grouped"), rows[0].b64("rPubB64")))
+        val code0 = AssistedRecovery.groupedRequestCode(AssistedRecovery.requestCode(crypto, rows[0].b64("rPubB64"), rKem))
+        val code1 = AssistedRecovery.groupedRequestCode(AssistedRecovery.requestCode(crypto, rows[1].b64("rPubB64"), rKem))
+        assertFalse(AssistedRecovery.requestCodeMatches(crypto, code0, rows[1].b64("rPubB64"), rKem))
+        assertFalse(AssistedRecovery.requestCodeMatches(crypto, code1, rows[0].b64("rPubB64"), rKem))
         // The first row is the request key of this file's requests.
         assertEquals(v.o("requestKey").s("rPubB64"), rows[0].s("rPubB64"))
     }
 
     // ---- §9.3 step 4: the assisted-recovery payload (purpose 0x09) --------------------------------
-
-    /** The requesting device opens the row's seal; [userId] is the account it holds, or null on a fresh install. */
-    private fun open(r: JsonObject, userId: String?): Checked<OpenedAssistedRecovery, RecoveryVerdict> {
-        val requestKey = v.o("requestKey")
-        val request = r.o("request")
-        return AssistedRecovery.open(
-            crypto, requestKey.b64("rPubB64"), requestKey.b64("rSecB64"), r.b64("sealedB64"), r.s("cardRecoveryFp"),
-            request.s("instanceId"), request.s("requestId"), IdentityCheck(r.s("encryptedIdentitySeedB64"), r.s("identityPubB64")), userId,
-        )
-    }
-
-    @Test
-    fun assisted_everyRowGetsItsExactVerdict() {
-        val rows = v.rows("assisted")
-        val requestKey = v.o("requestKey")
-        val rPub = requestKey.b64("rPubB64")
-        val rSec = requestKey.b64("rSecB64")
-        val seen = HashSet<String>()
-        gradeEvery("recovery.assisted", rows) { r ->
-            val why = "${r.s("name")}: ${r.s("why")}"
-            val request = r.o("request")
-            val expect = r.o("expect")
-            val expected = expect.s("verdict")
-            assertEquals(requestKey.s("rPubB64"), request.s("requestKey"), "$why: the request names this device's key")
-            // The function is handed the pinned card's recoveryFp; the key it names is the row's recoveryPubB64.
-            assertTrue(InstanceCard.recoveryKeyMatches(crypto, r.s("cardRecoveryFp"), r.b64("recoveryPubB64")), why)
-
-            // A fresh install holds no userId: the row's request.userId is null (§2.4 "Small cases").
-            val heldUserId = request.sOrNull("userId")
-            val result = open(r, heldUserId)
-            if (expected == "ok") {
-                val opened = assertIs<Checked.Ok<OpenedAssistedRecovery>>(result, why).value
-                assertEquals(expect.s("uvkB64"), Bytes.toB64(opened.uvk), why)
-                // The account comes from the payload, which the seed's AD bound; on a fresh install it is the one learned.
-                assertEquals(heldUserId ?: keys.o("alice").s("userId"), opened.userId, why)
-                // The frame inside the seal: its statement, and the recovery seed signs the same fields to the same bytes.
-                val frame = crypto.sealOpen(rPub, rSec, r.b64("sealedB64"))
-                assertEquals(r.s("statementUtf8"), statementOf(frame), why)
-                val fields = AssistedRecoveryFields(request.s("instanceId"), opened.userId, request.s("requestId"), request.s("requestKey"), opened.uvk, opened.issuedAt)
-                assertContentEquals(frame, AssistedRecovery.sign(crypto, signerOf(crypto, keys, r.s("signer")), fields), "$why: re-sign")
-                // A seal made here opens to the same payload.
-                val resealed = AssistedRecovery.open(
-                    crypto, rPub, rSec, AssistedRecovery.seal(crypto, rPub, frame), r.s("cardRecoveryFp"), request.s("instanceId"),
-                    request.s("requestId"), IdentityCheck(r.s("encryptedIdentitySeedB64"), r.s("identityPubB64")), heldUserId,
-                )
-                assertEquals(expect.s("uvkB64"), Bytes.toB64(assertIs<Checked.Ok<OpenedAssistedRecovery>>(resealed, why).value.uvk), why)
-                opened.wipe()
-                assertContentEquals(ByteArray(32), opened.uvk, why)
-            } else {
-                assertEquals(expected, assertIs<Checked.Refused<RecoveryVerdict>>(result, why).verdict.code, why)
-            }
-            seen += expected
-        }
-        assertEveryVerdictHasARow(
-            seen, "ok", "unopenable", "bad_frame", "unknown_format", "non_canonical", "signer_not_pinned_key", "bad_signature",
-            "request_mismatch", "identity_mismatch",
-        )
-    }
-
-    /**
-     * §2.4 "Small cases": a device that holds no `userId` (a fresh install) skips the `userId` comparison,
-     * because the identity seed's AD binds it. The file has two such rows of its own; here every row that
-     * holds a `userId` is opened again without one, and keeps its verdict except a payload whose ONLY
-     * fault is the account it names: that one passes the request checks, and the served seed then does
-     * not open under another account's AD.
-     */
-    @Test
-    fun assisted_aFreshInstallSkipsTheUserIdComparison_andTheSeedsAdStillBindsTheAccount() {
-        var boundByTheSeed = 0
-        for (r in v.rows("assisted")) {
-            val why = "${r.s("name")} on a fresh install"
-            val request = r.o("request")
-            val expected = r.o("expect").s("verdict")
-            val onlyTheUserDiffers = expected == "request_mismatch" && r.sOrNull("statementUtf8")?.let { text ->
-                val statement = Json.parseToJsonElement(text).jsonObject
-                statement.s("instanceId") == request.s("instanceId") && statement.s("requestId") == request.s("requestId") &&
-                    statement.s("requestKey") == request.s("requestKey") && statement.s("userId") != request.sOrNull("userId")
-            } == true
-            val result = open(r, userId = null)
-            if (onlyTheUserDiffers) {
-                boundByTheSeed++
-                assertEquals(RecoveryVerdict.IDENTITY_MISMATCH, result.verdictOrNull(), why)
-            } else {
-                assertEquals(expected, result.verdictOrNull()?.code ?: "ok", why)
-            }
-        }
-        assertTrue(boundByTheSeed >= 1, "the corpus has a payload for another account")
-    }
+    // The file's `assisted` rows (AssistedRecovery.open, v2, on 0x01 answers) are history: that opener is deleted, and the
+    // device's version-4 opener is graded off recovery-hybrid.json by RecoveryCopyVectorTest and by RecoveryAnswerHybridTest.
 
     // ---- §9.3 step 2: the veto (purpose 0x0A) ------------------------------------------------------
 

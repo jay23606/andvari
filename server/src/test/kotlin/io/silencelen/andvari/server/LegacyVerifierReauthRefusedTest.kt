@@ -21,7 +21,7 @@ internal object ReauthRoutes {
     fun who(s: Services, userId: String): Who = SigninKit.mintSession(s, userId).let { (dev, token) -> Who(userId, dev, token) }
 
     /**
-     * The 17 † rows: the operator's on [op], the account's own on [me]. [target] is an account the operator acts on,
+     * The 18 † rows: the operator's on [op], the account's own on [me]. [target] is an account the operator acts on,
      * [targetDevice] a device of it, [meOther] another device of [me], [policy] the policy as read.
      */
     fun steps(op: Who, me: Who, meEmail: String, meOther: String, target: String, targetDevice: String, policy: String): List<Step> {
@@ -44,6 +44,7 @@ internal object ReauthRoutes {
             Step("row 28", HttpMethod.Put, "/api/v1/account/require-link", "{\"enabled\":false}", me),
             Step("row 31", HttpMethod.Post, "/api/v1/account/delete", "{\"confirmEmail\":\"$meEmail\",\"leaves\":[]}", me),
             Step("row 34", HttpMethod.Put, "/api/v1/recovery/self-setup", "{}", me),
+            Step("row 65", HttpMethod.Post, "/api/v1/device-links/${SigninKit.b64(SigninKit.random(16))}/approve", "{\"outer\":\"QUFBQUFB\",\"inner\":\"SU5ORVJJ\",\"approveMac\":\"${SigninKit.b64(SigninKit.random(32))}\"}", me),
         )
     }
 
@@ -112,7 +113,7 @@ class LegacyVerifierReauthRefusedTest {
         val keyOf = mapOf(op.userId to opAcct.authKey, me.userId to meAcct.authKey)
         val ids = listOf(opAcct.userId, meAcct.userId, target)
         val steps = ReauthRoutes.steps(op, me, meAcct.email, meOther, target, targetDevice, policy)
-        assertEquals(17, steps.size)
+        assertEquals(18, steps.size)
         ReauthRoutes.assertTheWholeReauthSet(steps.map { it.method.value to it.path })
         for (step in steps) {
             val before = ReauthRoutes.state(s, ids)

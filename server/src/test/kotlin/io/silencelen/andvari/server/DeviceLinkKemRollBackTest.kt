@@ -129,7 +129,7 @@ class DeviceLinkKemRollBackTest {
             assertEquals(200, c.call(post, "/api/v1/device-links/$approved/poll", """{"proof":"$proof"}""").status.value)
             assertEquals(200, c.call(post, "/api/v1/device-links/$approved/nonce", """{"nonceE":"${b32()}","proofHash":"${sha256Hex(proof)}"}""", ff.token).status.value)
             assertEquals(200, c.call(post, "/api/v1/device-links/$approved/reveal", """{"nonceN":"${b32()}","proof":"$proof"}""").status.value)
-            assertEquals(200, c.call(post, "/api/v1/device-links/$approved/approve", """{"outer":"${Bytes.toB64(crypto.randomBytes(6))}","inner":"${Bytes.toB64(crypto.randomBytes(48))}","approveMac":"${b32()}"}""", ff.token).status.value)
+            assertEquals(200, c.proved(post, "/api/v1/device-links/$approved/approve", """{"currentAuthKey":"${ff.authKey}","outer":"${Bytes.toB64(crypto.randomBytes(6))}","inner":"${Bytes.toB64(crypto.randomBytes(48))}","approveMac":"${b32()}"}""", ff.token).status.value)
             s.db.close()
         }
 

@@ -8,13 +8,15 @@ import { ESCROW_KEEP, ESCROW_LATER, ESCROW_NOT_NOW, ESCROW_TURN_OFF, ESCROW_UNSI
 const here = (p: string) => fileURLToPath(new URL(p, import.meta.url));
 const design = readFileSync(here("../../../docs/design/2026-11-15-onboarding-trust.md"), "utf8");
 const prompt = readFileSync(here("./EscrowPrompt.tsx"), "utf8");
+// The unsigned-change reason sentence is core's line byte for byte (one line on every app).
+const core = readFileSync(here("../../../core/src/commonMain/kotlin/io/silencelen/andvari/core/app/AppCopy.kt"), "utf8");
 
 /** Design §4.5 at unlock (the flow itself is graded in vault/settingsflow.test.ts). */
 describe("the escrow prompt at unlock", () => {
-  it("uses the design's own words for both prompts and their buttons", () => {
+  it("uses the design's own words for both prompts' buttons, and core's line for the unsigned-change reason", () => {
     expect(design).toContain("Keep that?\" with [Not now]");
     for (const b of [ESCROW_NOT_NOW, ESCROW_KEEP, ESCROW_TURN_OFF, ESCROW_UNSIGNED_OFF, ESCROW_UNSIGNED_KEEP, ESCROW_LATER]) expect(design).toContain(`[${b}]`.replace("[Turn off operator recovery]", "[ Turn off operator recovery ]").replace("[Keep it with the new key]", "[ Keep it with the new key ]").replace("[Later]", "[ Later ]"));
-    expect(design).toContain(ESCROW_UNSIGNED_BODY);
+    expect(core).toContain(`RECOVERY_KEY_CHANGED_BODY("${ESCROW_UNSIGNED_BODY}")`);
   });
 
   it("empties its password field after any ending: a refusal, the back-off, a thrown failure, the unsigned-change turn", () => {

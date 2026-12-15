@@ -26,6 +26,7 @@ import io.silencelen.andvari.core.client.session.BearerTransport
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KeyPairBytes
+import io.silencelen.andvari.core.crypto.RecoveryKeys
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.RecoveryPollRequest
 import io.silencelen.andvari.core.model.wire.RecoveryPollResponse
@@ -52,18 +53,27 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import io.silencelen.andvari.core.trust.AssistedRecovery as AssistedRecoveryTrust
 
+/** `GET /recovery-pubkey`'s text for the recovery sheet [seed]: `<x25519>.<mlkem>`, both keys from the one seed. */
+private fun servedRecoveryKey(crypto: io.silencelen.andvari.core.crypto.CryptoProvider, seed: ByteArray): WireResult<String> =
+    WireResult.Ok("${Bytes.toB64(crypto.boxKeypairFromSeed(seed).publicKey)}.${Bytes.toB64(RecoveryKeys.kemFromSeed(crypto, seed).publicKey)}", 200)
+
 /** Assisted recovery on the engine (design §9.3): the journey from "Ask the operator" to a new password and kit. */
 class EngineAssistedRecoveryTest {
     private val crypto = createCryptoProvider()
     private val strong = "correct horse Battery 9 staple"
     private val newPw = "a whole new Passphrase 42 here"
     private val recoverySigner: KeyPairBytes = crypto.signKeypairFromSeed(ByteArray(32) { 2 })
-    private val recoveryFp = Escrow.fingerprint(crypto, crypto.boxKeypairFromSeed(ByteArray(32) { 2 }).publicKey)
+    private val recoveryKem = RecoveryKeys.kemFromSeed(crypto, ByteArray(32) { 2 })
+    private val recoveryFp = Escrow.recoveryFingerprint(crypto, crypto.boxKeypairFromSeed(ByteArray(32) { 2 }).publicKey, recoveryKem.publicKey)
 
     /** The §18 routes as an honest server answers them, over [inner]; the test plays the operator through [fulfil]. */
     private class Assist(val inner: FakeInstance, val crypto: io.silencelen.andvari.core.crypto.CryptoProvider) : WireClient {
         override val origin: String get() = inner.origin
-        class Req(val rPub: String, val pollHash: String, val userId: String) {
+
+        // The served recovery key pair (`<x25519>.<mlkem>`) of the first card's key: the device takes the served ML-KEM
+        // key's hash to hold the answer's signer to the pin (spec 03 section 17.4).
+        init { inner.override[WireRoute.RECOVERY_PUBKEY] = servedRecoveryKey(crypto, ByteArray(32) { 2 }) }
+        class Req(val rPub: String, val rKem: String?, val pollHash: String, val userId: String) {
             var state = "unverified"
             var holdEndsAt: Long? = null
             var sealed: String? = null
@@ -115,7 +125,7 @@ class EngineAssistedRecoveryTest {
                     created += b
                     n++
                     val requestId = Bytes.toB64(ByteArray(16) { (it + n).toByte() })
-                    inner.accounts[io.silencelen.andvari.core.trust.TrustGrammar.emailNorm(b.email)]?.let { reqs[requestId] = Req(b.rPub, b.pollHash, it.userId) }
+                    inner.accounts[io.silencelen.andvari.core.trust.TrustGrammar.emailNorm(b.email)]?.let { reqs[requestId] = Req(b.rPub, b.rKem, b.pollHash, it.userId) }
                     WireResult.Ok(decode(WireJson.json.encodeToString(RecoveryRequestCreated.serializer(), RecoveryRequestCreated(requestId))), 202)
                 }
                 WireRoute.RECOVERY_REQUEST_VERIFY -> {
@@ -178,7 +188,7 @@ class EngineAssistedRecoveryTest {
             val email = inner.accounts.entries.first { it.value.userId == r.userId }.key
             val frame = AssistedRecoveryTrust.sign(crypto, signer, AssistedRecoveryFields(inner.instanceId, r.userId, requestId, r.rPub, uvk, inner.now,
                 email = email, commit = crypto.randomBytes(32)))
-            r.sealed = Bytes.toB64(AssistedRecoveryTrust.seal(crypto, Bytes.fromB64(r.rPub), frame))
+            r.sealed = Bytes.toB64(AssistedRecoveryTrust.seal(crypto, Bytes.fromB64(r.rPub), Bytes.fromB64(r.rKem!!), frame))
         }
     }
 
@@ -228,7 +238,7 @@ class EngineAssistedRecoveryTest {
         assertEquals("alice@example.com", requested.email)
         // The request code comes from this device's own request key, as the operator's CLI checks it.
         assertEquals(6, requested.requestCode.size)
-        assertTrue(AssistedRecoveryTrust.requestCodeMatches(crypto, requested.requestCode.joinToString(" "), Bytes.fromB64(server.reqs.values.single().rPub)))
+        assertTrue(AssistedRecoveryTrust.requestCodeMatches(crypto, requested.requestCode.joinToString(" "), Bytes.fromB64(server.reqs.values.single().rPub), Bytes.fromB64(server.reqs.values.single().rKem!!)))
         assertEquals(CodeResult.WRONG_CODE, b.entry.verifyOperatorHelp(requested, "000000"))
         assertEquals(CodeResult.DONE, b.entry.verifyOperatorHelp(b.at(), server.code))
         val holding = b.at<EntryScreen.OperatorHelp>()
@@ -423,7 +433,7 @@ class EngineAssistedRecoveryTest {
 
     private val newSeed = ByteArray(32) { 5 }
     private val newSigner: KeyPairBytes = crypto.signKeypairFromSeed(newSeed)
-    private val newFp = Escrow.fingerprint(crypto, crypto.boxKeypairFromSeed(newSeed).publicKey)
+    private val newFp = Escrow.recoveryFingerprint(crypto, crypto.boxKeypairFromSeed(newSeed).publicKey, RecoveryKeys.kemFromSeed(crypto, newSeed).publicKey)
 
     /** The operator signs the next card, naming [newFp]; [rotation], when given, is served beside the chain. */
     private fun rotateTo(a: Assist, rotation: ByteArray?) {
@@ -433,10 +443,12 @@ class EngineAssistedRecoveryTest {
             i.instanceId, i.cards.size.toLong(), io.silencelen.andvari.core.trust.SignedFrame.hash(crypto, prev), i.origin, "Home", i.kind,
             "99999999-9999-4999-8999-999999999999", Bytes.toB64(i.operatorSign.publicKey), newFp, i.now))
         rotation?.let { i.rotations += it }
+        // The server now serves the new card's key pair, as an honest one does after a rotation.
+        i.override[WireRoute.RECOVERY_PUBKEY] = servedRecoveryKey(crypto, newSeed)
     }
 
     private fun signedRotation(a: Assist, at: Long): ByteArray = io.silencelen.andvari.core.trust.RecoveryRotation.sign(crypto, recoverySigner,
-        io.silencelen.andvari.core.trust.RotationFields(a.inner.instanceId, recoveryFp, newFp, at))
+        io.silencelen.andvari.core.trust.RotationFields(a.inner.instanceId, recoveryFp, newFp, at, Bytes.toHexLower(crypto.sha256(recoveryKem.publicKey))))
 
     /**
      * The card names another recovery key and no signed rotation covers it. The request's
@@ -766,6 +778,36 @@ class EngineAssistedRecoveryTest {
         b.publish()
         assertEquals(PlainResult.DONE, b.instance.forgetServer(assertNotNull(b.snapshot.instance)))
         assertTrue(requests.keys().none { it.startsWith("ovh.assist|") }, "both requests of the forked server go: ${requests.keys()}")
+    }
+
+    /**
+     * A kept request made before the hybrid answer (its record holds no ML-KEM request key, as an earlier version kept
+     * it): at its first look after the restart the engine stops at OLD_SEAL (spec 04 section 7 step 4), and the request is
+     * gone from this device, its record removed and its `rSec` held nowhere.
+     */
+    @Test fun aKeptRequestWithoutItsKemKeyStopsAtOldSealAndIsDropped() = runBlocking<Unit> {
+        val server = Assist(FakeInstance(crypto, kind = InstanceKind.PRIVATE, recoveryFp = recoveryFp), crypto)
+        alice(server)
+        val state = MemoryDeviceState()
+        val requests = MemoryDeviceState()
+        val b = app(server, state, MemoryDeviceState(), requests)
+        askAndVerify(b, server)
+        val kept = io.silencelen.andvari.core.client.recovery.AssistRequests(requests, { server.inner.now }, b.trust)
+        val mine = assertNotNull(kept.get(server.origin))
+        assertNotNull(mine.rKem, "the bed: a request of this version holds its ML-KEM key")
+        kept.put(mine.copy(rKem = null, rKemSec = null))
+        assertNull(assertNotNull(kept.get(server.origin), "the bed: the earlier form is kept").rKem)
+
+        val c = app(server, state, MemoryDeviceState(), requests)
+        val first = c.at<EntryScreen.FirstRun>()
+        assertTrue(first.operatorHelpWaiting, "the bed: the request is kept across the restart")
+        assertEquals(ServerResult.DONE, c.entry.resumeOperatorHelp(first))
+        assertEquals(OperatorHelpStage.OLD_SEAL, c.at<EntryScreen.OperatorHelp>().stage)
+        assertTrue(c.assisted.keptOrigins().isEmpty(), "the request is gone from this device")
+        assertTrue(requests.keys().none { it.startsWith("ovh.assist|") }, "its record is removed: ${requests.keys()}")
+        for (s in listOf(state, requests)) {
+            assertTrue(s.keys().none { k -> s.get(k).orEmpty().contains(mine.rSec) }, "rSec is held nowhere")
+        }
     }
 
     /** "Ask the operator for help" from the first screen, through the server's gate when one stands, up to the address. */

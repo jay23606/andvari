@@ -45,7 +45,7 @@ class DeviceLinkTest {
         assertEquals(200, c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/reveal", """{"nonceN":"${b32()}","proof":"$proof"}""").status.value)
         assertTrue(c.call(HttpMethod.Get, "/api/v1/device-links/$linkId", token = e.token).bodyAsText().contains("\"state\":\"revealed\""))
         assertEquals("link_state", c.pickUp(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${e.authKey}","device":{"deviceSecret":"${b32()}"}}""").errorCode())
-        assertEquals(200, c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/approve", """{"outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", e.token).status.value)
+        assertEquals(200, c.proved(HttpMethod.Post, "/api/v1/device-links/$linkId/approve", """{"currentAuthKey":"${e.authKey}","outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", e.token).status.value)
         assertTrue(c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/poll", """{"proof":"$proof"}""").bodyAsText().contains("\"outer\":\"QUFBQUFB\""))
         // A wrong password is the uniform 401; the right one picks up, once.
         assertEquals("invalid_credentials", c.pickUp(HttpMethod.Post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${b32()}","device":{"deviceSecret":"${b32()}"}}""").errorCode())
@@ -97,12 +97,12 @@ class DeviceLinkTest {
         assertTrue(!c.call(HttpMethod.Get, "/api/v1/device-links/$linkId", token = e.token).bodyAsText().contains("nonceE"), "the refused nonce changed nothing")
         assertEquals(200, c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/nonce", """{"nonceE":"${b32()}","proofHash":"${sha256Hex(proof)}"}""", e.token).status.value)
         assertEquals(200, c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/reveal", """{"nonceN":"${b32()}","proof":"$proof"}""").status.value)
-        val approve = """{"outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}"""
-        val other = c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/approve", approve, e2.accessToken)
+        val approve = """{"currentAuthKey":"${e.authKey}","outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}"""
+        val other = c.proved(HttpMethod.Post, "/api/v1/device-links/$linkId/approve", approve, e2.accessToken)
         assertEquals(404, other.status.value, other.bodyAsText())
         assertEquals("link_unknown", other.errorCode())
         assertTrue(c.call(HttpMethod.Get, "/api/v1/device-links/$linkId", token = e.token).bodyAsText().contains("\"state\":\"revealed\""), "the refused approval changed nothing")
-        assertEquals(200, c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/approve", approve, e.token).status.value)
+        assertEquals(200, c.proved(HttpMethod.Post, "/api/v1/device-links/$linkId/approve", approve, e.token).status.value)
     }
 
     @Test

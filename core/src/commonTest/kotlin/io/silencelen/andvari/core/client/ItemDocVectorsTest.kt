@@ -2,7 +2,6 @@ package io.silencelen.andvari.core.client
 
 import io.silencelen.andvari.core.readVector
 import io.silencelen.andvari.core.crypto.CryptoException
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.WireItem
@@ -130,15 +129,14 @@ class ItemDocVectorsTest {
      *  doc pipeline, not argon2id. Same shape as the server-module engine tests. */
     private fun enrolledAccount(): Account {
         val crypto = createCryptoProvider()
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
         val (_, account) = Account.enroll(
             inviteToken = "itemdoc-test",
             email = "itemdoc@x.com",
             displayName = "ItemDoc",
             password = "itemdoc vectors password",
             params = KdfParams(ops = 1, memBytes = 8 * 1024 * 1024),
-            recoveryPublicKey = recovery.publicKey,
-            recoveryFingerprint = Escrow.fingerprint(crypto, recovery.publicKey),
+            recoveryPublicKey = null,
+            recoveryFingerprint = null,
             deviceName = "itemdoc-device",
             crypto = crypto,
         )

@@ -3,7 +3,6 @@ package io.silencelen.andvari.cli
 import io.silencelen.andvari.cli.e2e.Steps
 import io.silencelen.andvari.cli.e2e.TestServer
 import io.silencelen.andvari.core.client.JsonDeviceState
-import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.WireRoute
 import kotlinx.serialization.json.Json
@@ -40,7 +39,7 @@ import kotlin.test.assertTrue
 class SealedSecureStoreTest {
     private val crypto = createCryptoProvider()
     private val seed = crypto.randomBytes(32)
-    private val serverRecoveryKey = crypto.boxKeypairFromSeed(seed).publicKey
+    private val serverRecoveryKey = TestRecoveryKey(crypto, seed)
     private val newPassword = Steps.PASSWORD + " again"
 
     /** One server with a recording proxy in front, an operator, and the key place of "this machine". */
@@ -196,7 +195,7 @@ class SealedSecureStoreTest {
      * same home and the same key place still finds it and polls it. A request lost at a reboot is a lost recovery.
      */
     @Test fun control_aWaitingRequestSurvivesTheProcessAndARestart() {
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(serverRecoveryKey))).use { s ->
+        TestServer(extraSetup = serverRecoveryKey.setup).use { s ->
             LyingProxy(s).use { p ->
                 val w = World(s, p)
                 val a = asked(w)
@@ -249,7 +248,7 @@ class SealedSecureStoreTest {
 
     /** While an assisted recovery waits, no file of the device holds the request's secret key or its poll secret readable. */
     @Test fun aWaitingRecoveryRequestKeepsNeitherSecretReadable() {
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(serverRecoveryKey))).use { s ->
+        TestServer(extraSetup = serverRecoveryKey.setup).use { s ->
             LyingProxy(s).use { p ->
                 val w = World(s, p)
                 val a = asked(w)
@@ -271,7 +270,7 @@ class SealedSecureStoreTest {
             System.err.println("aCopyOfTheHomeAloneCannotCollectTheRequestWhereAKeyringKeepsTheKey: no OS key store; a copied home and key file open (stated limit)")
             return
         }
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(serverRecoveryKey))).use { s ->
+        TestServer(extraSetup = serverRecoveryKey.setup).use { s ->
             LyingProxy(s).use { p ->
                 val w = World(s, p)
                 val a = asked(w)

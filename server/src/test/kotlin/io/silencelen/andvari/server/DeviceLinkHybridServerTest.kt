@@ -69,7 +69,7 @@ class DeviceLinkHybridServerTest {
         return linkId to proof
     }
 
-    private fun approval(outer: String) = """{"outer":"$outer","inner":"${Bytes.toB64(crypto.randomBytes(48))}","approveMac":"${b32()}"}"""
+    private fun approval(outer: String, key: String) = """{"currentAuthKey":"$key","outer":"$outer","inner":"${Bytes.toB64(crypto.randomBytes(48))}","approveMac":"${b32()}"}"""
 
     @Test
     fun theOuterCapIs2851_bySpecAndBySizesFile() {
@@ -99,13 +99,13 @@ class DeviceLinkHybridServerTest {
         val e = Flow.member(c, s, "e@example.com")
         val (linkId, proof) = toApproval(c, clock, e)
 
-        val over = c.call(post, "/api/v1/device-links/$linkId/approve", approval(outerOf(2_139)), e.token)
+        val over = c.proved(post, "/api/v1/device-links/$linkId/approve", approval(outerOf(2_139), e.authKey), e.token)
         assertEquals(400, over.status.value, "2,852 characters is refused")
         val polled = c.call(post, "/api/v1/device-links/$linkId/poll", """{"proof":"$proof"}""", ip = newDeviceIp).bodyAsText()
         assertFalse(polled.contains("\"outer\""), "nothing of the refused approval is served")
 
         val atCap = outerOf(2_138)
-        assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/approve", approval(atCap), e.token).status.value, "2,851 characters is taken")
+        assertEquals(200, c.proved(post, "/api/v1/device-links/$linkId/approve", approval(atCap, e.authKey), e.token).status.value, "2,851 characters is taken")
         val served = Json.parseToJsonElement(c.call(post, "/api/v1/device-links/$linkId/poll", """{"proof":"$proof"}""", ip = newDeviceIp).bodyAsText()).jsonObject
         assertEquals(atCap, served.getValue("outer").jsonPrimitive.content, "served byte for byte")
     }

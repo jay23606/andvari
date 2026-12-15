@@ -19,8 +19,10 @@ recovery paths:
   `tools/recovery-cli keygen` on an **offline machine** — never the server, and never any always-on
   host that administers it. The same seed yields the **recovery-key signing key**
   `crypto_sign_seed_keypair(seed)` (spec 01 §5.5), which signs rotation statements (§5) and
-  assisted-recovery payloads (§7); verifiers require `ed25519_pk_to_curve25519(signerPub)` to equal
-  the recovery public key that the pinned card's `recoveryFp` names.
+  assisted-recovery payloads (§7); verifiers require the recovery fingerprint (below) of
+  `ed25519_pk_to_curve25519(signerPub)` and `SHA-256(recoveryKem)` to equal the pinned card's
+  `recoveryFp` at full length (a rotation carries that hash as its own `fromKem`, §5; an answer's
+  reader takes it from the served key, §7 step 4).
 - **The recovery ML-KEM key.** The same seed yields an ML-KEM-768 key pair:
   `HKDF-SHA-256(ikm = seed, salt = empty, info = "andvari/v2|recovery-mlkem768", L = 64)` is the
   64-byte `d ‖ z` of FIPS 203 `KeyGen_internal`, as for an account's key (spec 01 §5.6). So the
@@ -33,14 +35,22 @@ recovery paths:
   the card: an ML-KEM key the fingerprint did not cover could be swapped by the server. The **short
   form** is its first **32 hex chars (128 bits)**, grouped in 4s. A card that names a fingerprint of
   the form before this one (`SHA-256(recoveryPub)` alone) matches no served key, so clients seal
-  nothing to it until the operator rotates to a new key (§5).
+  nothing to it. No rotation leads from it (a rotation proves its `fromFp` from the signer and
+  `fromKem`, which a one-key fingerprint never covers, and a version-2 rotation is `bad_statement`,
+  §5): the instance moves by **new cards from the same sheet** (spec 01 §6.8, "Moving a running
+  instance"), and every opted-in device then sees the unsigned-change warning (§5).
 - The instance card carries `recoveryFp` (spec 01 §5.2), or `none` when the instance offers no
   operator recovery. `andvari setup` offers the key ceremony only on a private instance with mail
   configured (assisted recovery needs the emailed code); without it, and on a public instance under
   variant R, `recoveryFp = none`.
 - **Recovery sheet** (printed ×2 + one USB copy, stored separately — safe / fire box): seed as
-  base64url AND as a QR code, pubkey base64url, full fingerprint, generation date, and the one-liner
-  ("run `recovery-cli assist` and follow prompts"). The operator account's own recovery kit is printed
+  base64url AND as a QR code, the X25519 pubkey base64url, the full fingerprint over both keys and
+  its short form (never the one-key form), the name of the file that holds the `<x25519>.<mlkem>`
+  text for the server's env (1,623 characters are not a sheet line; `keygen` writes it), generation
+  date, and the one-liner ("run `recovery-cli assist` and follow prompts"). `recovery-cli pubkey`
+  remakes that text from the seed, typed at a hidden prompt, and writes it only with `--out <file>`
+  (0600, created new, no link followed); it prints the fingerprint and never writes or prints the
+  seed. The operator account's own recovery kit is printed
   twice and stored with it.
 - The private seed MUST NEVER exist in: git, any backup system, any object store or cloud, the server,
   or the disk of any always-on machine. `recovery-cli` holds it in memory only during a ceremony.
@@ -178,13 +188,15 @@ address, inside what the account's own key signs:
   It does not say whose copy it is, so `recovery-cli assist` and the fleet `verify` refuse it after
   opening (`no_address`, §4); no client seals it. The owner chose a clean break: no account is carried
   over, and an account whose copy is of the old form seals a new one (turn operator recovery off and
-  on again). The shared opener still reads it, for `spec/test-vectors/escrow-v2.json` and the released
-  tool's `recover` only, and likewise the pre-signed JSON form, which
-  does not start with the magic and which the tools refuse unread at §4 step 4 (`unknown_format`).
+  on again). The shared opener still reads a version-2 statement it finds inside a `0x02` copy (the
+  tools then refuse it as `no_address`). The pre-signed JSON form is gone: nothing can carry it inside
+  a `0x02` copy, so a plaintext that does not start with the magic is `unknown_format` (step 4), and
+  every copy written before the hybrid seal is `0x01`, `old_seal`, never opened.
 - Uploaded at registration (`recovery.escrow`, spec 03 §14.3) or on `PUT /account/recovery`, and
   re-uploaded only after a signed rotation (`PUT /escrow/self`, spec 03 §3.2). UVK stability (spec 01
-  §4) keeps blobs valid across password changes. Test vectors: `spec/test-vectors/escrow-v2.json`
-  (the old form); the version-3 form's vectors are added in files of their own.
+  §4) keeps blobs valid across password changes. Test vectors: `spec/test-vectors/recovery-hybrid.json`
+  (the hybrid copy and answer); `escrow-v2.json` and `escrow-v3.json` hold `0x01` copies, kept as
+  history and graded `old_seal`.
 - **No copy is retained.** A replaced or deleted blob is gone. Every path that destroys or replaces key
   material (an escrow change, a re-seal, a password change, a kit or assisted recovery, a kit rotation,
   a vault purge, an account deletion, a member's removal from or leave of a shared vault, a veto of an
@@ -241,13 +253,13 @@ ORDER; the first failure aborts with its verdict.
 
 **Two layers.** The **shared opener** (core `Escrow.open`, and the web
 twin) is a parser and verifier of the copy: steps 0 to 6 below without `--email`, answering what it
-opened and in which form (version 3 with its address, version 2, or the pre-signed form). The
+opened and in which form (version 3 with its address, or version 2). The
 **tool's whole check** is steps 0 to 8: the tools (`assist`, `verify`) refuse at step 4 anything that
 does not start with the magic, refuse at step 7 a form that is not version 3, and `assist` compares the
 address at step 8. Core gives the tool's whole check as `Escrow.openForAssist` (steps 0 to 8) and the
 fleet check as `Escrow.openForFleet` (steps 0 to 7, unanchored, no `--email`), so the two tools and the
-web twin cannot differ. `escrow-v2.json` grades the shared opener; the version-3 vectors' `open` rows
-grade the tool's whole check.
+web twin cannot differ. `recovery-hybrid.json` grades the shared opener and the tool's whole check;
+the `0x01` copies of `escrow-v2.json` and `escrow-v3.json` are graded `old_seal`.
 
 **Who reads what a person typed.** Reading human input is the
 **command line's** job, and the shared check is strict. The command line removes spaces, tabs and
@@ -371,9 +383,15 @@ or an out-of-memory error: the limits come before the reading, and anything else
    check is unanchored and what that means. **Unanchored**, "the anchored identity key"
    in steps 5 and 6 is the identity file's own `identityPub`: steps 5 and 6 still bind the copy to the
    file, and nothing binds the file to the person, which is the stated residual below;
-3. the algorithm id: the first byte is 0x01 (`needs_newer_andvari` for any other id, an empty copy,
-   or a copy sealed without the id, spec 01 §6.7; never opened another way), then
-   `crypto_box_seal_open` of the rest (`unopenable`);
+3. the algorithm id: the first byte is 0x02 (0x01 is `old_seal` and is never opened, no key is used
+   for it; any other id, an empty copy or a copy sealed without the id is `needs_newer_andvari`, spec
+   01 §6.7; never opened another way), then the hybrid seal's open (spec 01 §6.8, purpose
+   `recovery-copy`) with the sheet's X25519 and ML-KEM keys (`unopenable`). The two-sheet trial open
+   and the fleet `verify` decide the same way from the id byte. For `old_seal`, `assist` and `verify`
+   say: "This recovery copy was sealed in an older form that this version no longer opens. If the
+   person can still sign in on some device, they can make a new copy there, by keeping operator
+   recovery when andvari asks or by turning it off and on again, and you download the copy again. If
+   they can't sign in anywhere, you can't recover this account; only their recovery kit can.";
 4. format: the opened plaintext must start with the four bytes `avs\x02`, or it is `unknown_format`;
    a plaintext shorter than four bytes is `unknown_format` too, decided here before spec 01 §5.1's
    frame rules (whose `bad_frame` for a frame under four bytes applies where no owning section checks
@@ -383,12 +401,10 @@ or an out-of-memory error: the limits come before the reading, and anything else
    still sign in on some device, they can seal a new copy there by turning operator recovery off and
    on again, and you download the copy again. If they cannot sign in anywhere, the operator cannot
    recover this account." (Turning operator recovery off and on needs the master password, which a
-   locked-out person has lost.)
-   The shared opener's reading of the pre-signed form stays for the released tool's `recover` and the
-   old vectors only;
+   locked-out person has lost.) No opener reads the pre-signed form any more;
 5. frame, purpose `0x02`, strict parse (`bad_frame`, `non_canonical`, `bad_statement`); the
-   statement's `userId == --user` (`user_mismatch`) and `recoveryFp == SHA-256(recovery pub)`
-   (`recovery_fp_mismatch`); the signer maps to the ANCHORED identity key (`signer_not_pinned_key`);
+   statement's `userId == --user` (`user_mismatch`) and `recoveryFp` equal to the recovery
+   fingerprint of the sheet's two keys (§1) (`recovery_fp_mismatch`); the signer maps to the ANCHORED identity key (`signer_not_pinned_key`);
    the signature (`bad_signature`); and after it, the statement's `userId`, `identityKey` and
    `recoveryFp` EQUAL the anchor (`identity_mismatch`). The reader tries both templates of 0x02: the
    key set picks one (a statement with `email` is matched against the version-3 template, one without
@@ -421,7 +437,10 @@ or an out-of-memory error: the limits come before the reading, and anything else
    column naming an outgoing key whose sheet the operator said is no longer held is
    `outgoing_sheet_gone`; with `--instance-file`, a column naming the current key or an outgoing key
    the rotations prove, whose sheet was not given, is `SKIP`, **not checked** (see "Which key each
-   copy is sealed to"); any other column is `recovery_fp_mismatch`. Then the copy's grammar (`sealed` canonical unpadded base64url exactly as
+   copy is sealed to"); any other column is `recovery_fp_mismatch`. A sheet's key here is its
+   recovery fingerprint over both keys (§1), so a row written before the instance moved (its column
+   the one-key form) is `recovery_fp_mismatch`, and that line's text says it may be a copy from before
+   the change. Then the copy's grammar (`sealed` canonical unpadded base64url exactly as
    given, `bad_copy`); for the canary row only, the canary's own opener (`canary_failed`); the
    identity columns (`identity_check_required`); then steps 0 to 7 above.
 
@@ -435,7 +454,7 @@ refuses that forgery at the next unlock (spec 01 §5 self-identity backstop).
 
 **Annual drill** (calendar it — an instance with no drill has an untested recovery path): `canary
 verify` from the printed sheet; a fleet `verify <seedFile> <escrowDumpJson>` pass over every escrowed
-account (steps 0–7 above, unanchored, so a copy of the old form FAILs with `no_address`; the dump carries each account's identity columns:
+account (steps 0 to 7 above, unanchored, so a `0x01` copy FAILs as `old_seal` and a version-2 statement as `no_address`; the dump carries each account's identity columns:
 `SELECT e.userId, e.sealed, e.fingerprint, e.updatedAt, u.encryptedIdentitySeed, u.identityPub, u.genesis FROM
 escrow e LEFT JOIN users u ON u.userId = e.userId`, the genesis only to show each account's ID; after a rotation, with `--instance-file` and the
 server's `GET /api/v1/instance` answer, `--card0-hash` and, while any account is on an outgoing key,
@@ -507,7 +526,8 @@ verifier needs to recompute `fromFp` from the signer, since the fingerprint now 
 §17.3), then signs the card with the new `recoveryFp` (spec 03 §17.2). The server serves rotations beside the
 card chain.
 
-- A client verifies, in order: the parse; `fromFp` is its current fingerprint
+- A client verifies, in order: the parse (only the version-3 template; a version-2 rotation, which
+  names no `fromKem`, is `bad_statement`); `fromFp` is its current fingerprint
   (`fp_mismatch`); the signer against the key `fromFp` names
   (the recovery fingerprint of `ed25519_pk_to_curve25519(signerPub)` with `fromKem` and `fromPqSig`
   equals `fromFp`, `signer_not_pinned_key`; a filled `fromPqSig` is `needs_newer_andvari`); the signature
@@ -630,19 +650,30 @@ happens. The app shows:
 
 > **The recovery key for *name* (*origin*) changed without the old key's signature.**
 >
-> This can mean the operator lost the old key. It can also mean someone has taken over this server's
-> identity. Keep operator recovery only if the operator has told you why it changed.
+> This can happen when the operator moves the server to a new form of its recovery key, or has lost
+> the old key. It can also mean someone has taken over this server's identity. Keep operator recovery
+> only if the operator has told you why it changed.
 >
 > [ Turn off operator recovery ] *(default)* [ Keep it with the new key ] [ Later ]
 
 Both changes need the master password (`PUT /account/recovery`). [Later] changes nothing and seals
-nothing; the prompt returns at the next unlock. A thief of the operator key can publish such a card;
+nothing; the prompt returns at the next unlock. [Keep it with the new key] seals one fresh `0x02`
+copy to the served keys only when their recovery fingerprint equals the pinned card's at full length
+(§2 condition 3). A thief of the operator key can publish such a card;
 every opted-in person then sees this prompt, which defaults to off (spec 05 R30).
+
+**A card that names `none`.** A device whose consent names a fingerprint and whose pinned card now
+names `none` decides that the card offers no operator recovery and changes nothing: it rewrites no
+record, deletes no copy, turns no consent off and seals nothing. When a later card names a key that
+no rotation leads to from the consented fingerprint, it shows the unsigned-change prompt above like
+every other opted-in device. This is the path of an instance moving to the fingerprint over both keys
+(§1; spec 01 §6.8): card `none`, then the card naming the new fingerprint.
 
 **`recovery-cli`** is an offline-first fat jar (`tools/recovery-cli`): no network I/O ever
 (compile-time — no HTTP client on the classpath); it refuses to run if it detects an andvari server URL
 argument. Input/output via files + stdin/QR. Commands: `keygen`, `canary make` / `canary verify`, the
-fleet `verify <seedFile> <escrowDumpJson>`, `assist` (§7), `rotate`, `fingerprint <pubkey>`. It uses
+fleet `verify <seedFile> <escrowDumpJson>`, `assist` (§7), `rotate`, `pubkey --out <file>` (§1),
+`fingerprint <file>` (the `<x25519>.<mlkem>` text read from a file; the fingerprint over both). It uses
 the same `:core` crypto as everything else, so the vectors pin its behavior too.
 
 ## 6. The recovery kit (per-member self-service recovery)
@@ -741,9 +772,15 @@ answer; and copy that says plainly who can ask.
    **The hybrid answer (token version 4).** The answer is sealed with the hybrid seal (spec 01 §6.8,
    purpose `recovery-answer`) to `rPub` and `rKem`, and its sealed part is the seal without its id
    byte, exactly `1,613 + E` bytes, because the token's version names the seal. The token is
-   `andvari-answer:4:<requestId>:<requestKey>:<commitHash>:<sealed>`, with every rule below that names
-   version 3 or `525 + E` reading version 4 and `1,613 + E`; a version-3 token is refused as
-   `not_an_answer` by the reader and as `old_seal` by the device. `<requestKey>` stays the text of
+   `andvari-answer:4:<requestId>:<requestKey>:<commitHash>:<sealed>` (step 3, items 4 to 6); a version-3 token is refused as
+   `not_an_answer` by the reader (whose sentence for a `:3` token says it was made by an earlier
+   version of `recovery-cli` and that a request that can still be answered is answered again with the
+   current one) and as `old_seal` by the device. The request sends `rKem` (spec 03 §18.1: `400
+   bad_r_kem`, checked right after `rPub`). A request made before the hybrid answer (the device's kept
+   record has no `rKem`, the server has no `rKem` for it) can never be answered: `fulfil` refuses it
+   (`409 request_state`), the operator consoles mark its row as made by an earlier version, `assist`
+   stops before the sheet is asked for, and the device that holds it stops at its pick-up with
+   `old_seal` and drops it there: the kept record is removed and `rSec` is wiped. `<requestKey>` stays the text of
    `rPub`; `recovery-cli assist` takes the request key as `--request-key <rPub>.<rKem>` (the 43
    characters of `rPub`, a `.`, the 1,579 characters of `rKem`), copied, not typed, and checks the
    request code against both before it seals.
@@ -779,11 +816,14 @@ answer; and copy that says plainly who can ask.
       §4 "Two layers";
    1. its own three request arguments, in this order (absent or malformed), each **exactly as given**,
       nothing removed (an id or a key with white space around it is malformed): `--instance` a lowercase
-      uuid (`bad_instance`); `--request` a `b64_16` (`bad_request_id`); `--request-key` a canonical
-      `b64_32` (`bad_request_key`) that is not a low-order point (`low_order_request_key`); then §4
-      step 0, in its order. The values checked are the values the answer carries;
-   2. `--request-code` present and equal to the one it computes from `--request-key`
-      (`request_code_mismatch`; this stops a server that swapped `rPub`), **before** it reads the
+      uuid (`bad_instance`); `--request` a `b64_16` (`bad_request_id`); `--request-key` the text
+      `<rPub>.<rKem>`, exactly one `.`, `rPub` a canonical `b64_32` and `rKem` canonical base64url of
+      exactly 1,184 bytes passing the FIPS 203 modulus check (`bad_request_key` for anything else,
+      a bare `rPub` included: a request with no `rKem` cannot be answered), `rPub` not a low-order point
+      (`low_order_request_key`); then §4 step 0, in its order. The values checked are the values the
+      answer carries (`requestKey` is the `rPub` part);
+   2. `--request-code` present and equal to the one it computes from both keys of `--request-key`
+      (§7 step 1; `request_code_mismatch`; this stops a server that swapped `rPub` or `rKem`), **before** it reads the
       identity file or asks for the recovery seed. A person reads the code out and another types it,
       so the command line removes spaces, tabs and dashes from what was typed and compares its letters
       without regard to case; any other character (a line break, a no-break space) is no match. Then
@@ -802,17 +842,18 @@ answer; and copy that says plainly who can ask.
       **version 3**:
       `{"v":3,"purpose":"assisted-recovery","instanceId":<uuid>,"userId":<uuid>,"email":<email_b64>,"requestId":<b64_16>,"requestKey":<b64_32>,"commit":<b64_32>,"uvk":<b64_32>,"issuedAt":<ms>}`,
       keys in exactly this order: `userId` = `--user`; `email` = the copy's own `email` field, copied
-      byte for byte (step 8 proved it is the typed address); `requestKey` = `--request-key`; `commit` =
+      byte for byte (step 8 proved it is the typed address); `requestKey` = the `rPub` part of `--request-key`; `commit` =
       `b64url(commit)`; `uvk` = the copy's key; `issuedAt` the tool's clock in ms as item 2 checked it
       (exactly 13 digits, `bad_clock` otherwise). **Signed by the
-      recovery-key signing key** and sealed with `crypto_box_seal` to `rPub`. With `n` the octets of the
-      address and `E = ceil(4n / 3)` the length of its unpadded base64url, the statement is
-      `376 + E` bytes, the frame `477 + E` and the sealed answer exactly **`525 + E` bytes** (548 for a
-      17-octet address);
+      recovery-key signing key** and sealed with the hybrid seal (spec 01 §6.8, purpose
+      `recovery-answer`) to `rPub` and `rKem`; the sealed answer is the seal without its id byte. With
+      `n` the octets of the address and `E = ceil(4n / 3)` the length of its unpadded base64url, the
+      statement is `376 + E` bytes, the frame `477 + E` and the sealed answer exactly **`1,613 + E`
+      bytes** (1,636 for a 17-octet address);
    5. the **commit hash** `commitHash = hexLower(SHA-256("andvari/v2|recovery-request|commit|" + b64url(commit)))`;
       the commit value itself is never printed, and is zeroed once sealed;
    6. the output, whose **last line is the answer token**, with nothing after it on standard
-      output: `andvari-answer:3:<requestId>:<requestKey>:<commitHash>:<sealed>`, where `<requestId>` and
+      output: `andvari-answer:4:<requestId>:<requestKey>:<commitHash>:<sealed>`, where `<requestId>` and
       `<requestKey>` are as given, `<commitHash>` as in 5 and `<sealed>` the unpadded base64url of the
       sealed answer. None of the four parts can contain `:`. The lines before it name the request, the
       account and the address, and say that only the person's device can open the answer.
@@ -845,11 +886,11 @@ answer; and copy that says plainly who can ask.
       **100** characters together, `answer_bare` (a sealed answer without its request, as the old tool
       printed it, or a token's tail: longer than an id, a key or a hash, shorter than any sealed
       answer); otherwise `not_an_answer`;
-   4. the token split at `:` has exactly six parts: `andvari-answer`, `3`, a `b64_16`, a `b64_32`, a
+   4. the token split at `:` has exactly six parts: `andvari-answer`, `4`, a `b64_16`, a `b64_32`, a
       `hex64` and a non-empty run of base64url characters; otherwise `not_an_answer`;
    5. the third part is not the request's id: `answer_other_request` (the reader names the id the token
       carries); the fourth is not the request's `rPub`, compared as text: `answer_other_request_key`;
-   6. the size: the sixth part is canonical unpadded base64url of exactly `525 + E` bytes for the
+   6. the size: the sixth part is canonical unpadded base64url of exactly `1,613 + E` bytes for the
       request's address. Otherwise, with `L` its decoded length when it is canonical and
       `floor(3 * characters / 4)` when it is not: `L` smaller is `answer_cut_short`, larger
       `answer_too_long`, equal `not_an_answer`. The words for the first two say both possibilities: the
@@ -859,15 +900,22 @@ answer; and copy that says plainly who can ask.
    The reader yields the four parts, and a client uploads exactly those. Nothing is sent and no password
    is asked for a refusal. It is a convenience, not a boundary: the check inside the seal on the
    person's device stays the authority.
-4. **The app picks it up** (spec 03 §18.4) and requires, in order: the seal opening with `rSec`
-   (`unopenable`); the 0x09 frame and strict parse, with spec 01 §5.1's verdicts in its checking order
+4. **The app picks it up** (spec 03 §18.4) and requires, in order: a kept record with `rKem` (one
+   without is a request from before the hybrid answer: `old_seal`, nothing is opened, and the record is
+   dropped and `rSec` wiped, step 1); the hybrid seal, `0x02` put back in front of the sealed part,
+   opening with `rSec` and `rKemSecret` (spec 01 §6.8, purpose `recovery-answer`; any failure
+   `unopenable`); the 0x09 frame and strict parse, with spec 01 §5.1's verdicts in its checking order
    (`bad_frame` for a frame under four bytes, `unknown_format`, `bad_frame`, `non_canonical`,
    `bad_statement`). The reader tries both templates of 0x09: the key set picks one, and the version
    this section does not accept is `bad_statement`. So a statement canonical under the old
    version-2 template, which has no `email` and no `commit`, is `bad_statement` whatever its `v`, and a
    version-3 key set marked `"v":2` is `bad_statement` too: a device takes only a version-3 answer. Then
-   the **signer mapping to the recovery public key the pinned card's `recoveryFp`
-   names** (`signer_not_pinned_key`): no server can sign an answer without that recovery key, but on a
+   the **signer mapping to the recovery key the pinned card's `recoveryFp` names**: the recovery
+   fingerprint (§1) of `ed25519_pk_to_curve25519(signerPub)` and `SHA-256` of the served recovery
+   ML-KEM key equals `recoveryFp` at full length, the served key taken only when the served pair's
+   own fingerprint equals that pin (§2 condition 3); a served key that is absent or does not give the
+   pin is `signer_not_pinned_key` too, and the request is kept for the next poll
+   (`signer_not_pinned_key`): no server can sign an answer without that recovery key, but on a
    fresh install pinned by typed address the pin is whatever card chain the server served, so this binds
    only a server that does not hold the key the pin names (see "What these checks do not cover"); the
    signature (`bad_signature`); then `instanceId`, `userId`, `requestId` and `requestKey` matching, and
@@ -877,7 +925,8 @@ answer; and copy that says plainly who can ask.
    does not open under that key at all). A device that holds no `userId` (a fresh install) skips the
    `userId` comparison, because the identity seed's AD binds it. The device keeps the `commit` value
    with the delivered key, in memory only, until the commit or until the person leaves. Vectors:
-   `spec/test-vectors/recovery.json` (the old form) and the version-3 rows added beside it.
+   `spec/test-vectors/recovery-hybrid.json` (the version-4 answer); `recovery.json` and
+   `recovery-v3.json` hold the older forms, kept as history.
 5. **The person sets a new password** (spec 03 §18.5). The commit carries the `commit` value from the
    answer the device opened; the server refuses a value whose commit hash is not the one
    stored with the newest upload (`403 commit_mismatch`), so a reset is accepted only from a device that

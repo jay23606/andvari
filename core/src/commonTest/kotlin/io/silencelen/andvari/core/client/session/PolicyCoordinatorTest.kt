@@ -13,7 +13,6 @@ import io.silencelen.andvari.core.client.OriginProbeFence
 import io.silencelen.andvari.core.client.SyncEngine
 import io.silencelen.andvari.core.client.Tokens
 import io.silencelen.andvari.core.client.VaultCache
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.ClientPolicy
@@ -64,9 +63,7 @@ class PolicyCoordinatorTest {
     private companion object {
         val crypto = createCryptoProvider()
         val account: Account by lazy {
-            val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-            val fp = Escrow.fingerprint(crypto, recovery.publicKey)
-            Account.enroll("invite", "u@example.com", "u", "pw", KdfParams(ops = 1, memBytes = 8192), recovery.publicKey, fp, "device", crypto).account
+            Account.enroll("invite", "u@example.com", "u", "pw", KdfParams(ops = 1, memBytes = 8192), null, null, "device", crypto).account
         }
     }
 

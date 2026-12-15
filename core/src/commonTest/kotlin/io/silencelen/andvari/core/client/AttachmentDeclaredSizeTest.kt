@@ -10,7 +10,6 @@ import io.ktor.utils.io.ByteReadChannel
 import io.silencelen.andvari.core.crypto.Attachments
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoException
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import kotlinx.coroutines.runBlocking
@@ -66,9 +65,7 @@ class AttachmentDeclaredSizeTest {
     }
 
     private fun account(): Account {
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val fp = Escrow.fingerprint(crypto, recovery.publicKey)
-        return Account.enroll("t", "size@x.test", "s", "pw size", KdfParams(ops = 1, memBytes = 8 * 1024 * 1024), recovery.publicKey, fp, "d", crypto).account
+        return Account.enroll("t", "size@x.test", "s", "pw size", KdfParams(ops = 1, memBytes = 8 * 1024 * 1024), null, null, "d", crypto).account
     }
 
     private fun engineServing(body: ByteArray, repeat: Int = 1): SyncEngine {

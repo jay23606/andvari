@@ -8,7 +8,6 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.silencelen.andvari.core.crypto.Bytes
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.Fingerprint
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.SharedGrant
@@ -90,9 +89,8 @@ class ContactPinTest {
     @Test
     fun aSyncNeverAutoPinsAServedKey() = runBlocking<Unit> {
         val kdf = KdfParams(ops = 1, memBytes = 8192)
-        val rk = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val (vReg, victim) = Account.enroll("inv", "v@example.com", "v", "pw pw pw pw", kdf, rk.publicKey, Escrow.fingerprint(crypto, rk.publicKey), "d", crypto)
-        val (_, owner) = Account.enroll("inv", "o@example.com", "o", "pw pw pw pw", kdf, rk.publicKey, Escrow.fingerprint(crypto, rk.publicKey), "d", crypto)
+        val (vReg, victim) = Account.enroll("inv", "v@example.com", "v", "pw pw pw pw", kdf, null, null, "d", crypto)
+        val (_, owner) = Account.enroll("inv", "o@example.com", "o", "pw pw pw pw", kdf, null, null, "d", crypto)
         val shared = owner.buildCreateSharedVault("Household")
         // The member's row carries its own UVK self-wrap of the vault's key (the owner's wrap opened under the owner's UVK).
         val vk = io.silencelen.andvari.core.crypto.Envelope.openB64(crypto, owner.uvkCopyForPlatformWrap(), shared.request.wrappedVk, io.silencelen.andvari.core.crypto.Ad.vk(shared.vaultId, owner.userId))

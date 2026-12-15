@@ -141,7 +141,13 @@ fun Route.upgradeRoutes(s: Services) {
         val accepted = proofOk && frame != null &&
             UpgradeStatement.check(frame, account!!.identityPub, entry!!.userId, origin, req.newAuthPub, B64Url.encode(ticket!!))
         if (!accepted) {
-            s.db.tx { c -> s.audit.on(c, "login_fail", entry?.userId, null, ip, "upgrade") }
+            // A ticket the server does not know (spent, expired or made up): the caller proved nothing, so the refusal is
+            // counted per caller and period, naming no account ([FailureRows]). A known ticket keeps its own row.
+            if (entry == null) {
+                s.failureRows.note("login_fail", ip)
+            } else {
+                s.db.tx { c -> s.audit.on(c, "login_fail", entry.userId, null, ip, "upgrade") }
+            }
             unauthorized()
         }
         val userId = entry!!.userId

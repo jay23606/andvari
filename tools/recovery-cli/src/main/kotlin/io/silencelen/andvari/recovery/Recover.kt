@@ -4,13 +4,11 @@ import io.silencelen.andvari.core.client.TerminalText
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.Escrow
-import io.silencelen.andvari.core.crypto.EscrowFormat
 import io.silencelen.andvari.core.crypto.EscrowOpenException
 import io.silencelen.andvari.core.crypto.EscrowOpened
 import io.silencelen.andvari.core.crypto.EscrowVerdict
 import io.silencelen.andvari.core.crypto.Fingerprint
 import io.silencelen.andvari.core.crypto.IdentityCheck
-import io.silencelen.andvari.core.crypto.KeyPairBytes
 import kotlinx.serialization.json.Json
 
 /**
@@ -176,8 +174,10 @@ internal object RecoverCommand {
     fun abortMessage(v: EscrowVerdict, opts: RecoverOptions, detail: String?): String = when (v) {
         EscrowVerdict.UNOPENABLE -> "not sealed to this household recovery key"
         EscrowVerdict.UNKNOWN_FORMAT -> UNKNOWN_FORMAT_SENTENCE
+        // spec 01 section 6.8: a 0x01 copy is never opened.
+        EscrowVerdict.OLD_SEAL -> OLD_SEAL_SENTENCE
         EscrowVerdict.BAD_FRAME, EscrowVerdict.NON_CANONICAL, EscrowVerdict.BAD_STATEMENT,
-        EscrowVerdict.V1_MALFORMED, EscrowVerdict.V1_SELF_CHECK_FAILED, EscrowVerdict.NEEDS_NEWER_ANDVARI,
+        EscrowVerdict.NEEDS_NEWER_ANDVARI,
         -> "malformed backstop key (${v.code})"
         EscrowVerdict.USER_MISMATCH -> "this backstop key belongs to another account, not ${opts.userId}: the server substituted it"
         EscrowVerdict.RECOVERY_FP_MISMATCH -> "sealed for a different recovery key"
@@ -194,7 +194,11 @@ internal object RecoverCommand {
         // spec 04 §4 step 7: the sentence the specification gives.
         EscrowVerdict.NO_ADDRESS -> NO_ADDRESS_SENTENCE
         EscrowVerdict.EMAIL_MISMATCH -> "this recovery copy is another account's, not that of the address you typed. Do not continue: the server gave you another account's copy"
-    } + (detail?.let { " [$it]" } ?: "")
+    } +(detail?.let { " [$it]" } ?: "")
+
+    /** spec 01 section 6.8 / spec 04 section 4: what `assist` and `verify` say for a copy in the old 0x01 form. */
+    const val OLD_SEAL_SENTENCE =
+        "This recovery copy was sealed in an older form that this version no longer opens. If the person can still sign in on some device, they can make a new copy there, by keeping operator recovery when andvari asks or by turning it off and on again, and you download the copy again. If they can't sign in anywhere, you can't recover this account; only their recovery kit can."
 
     /** What both sentences below end with. */
     private const val ONLY_A_SIGNED_IN_PERSON =
@@ -226,7 +230,7 @@ internal object RecoverCommand {
      */
     fun openAndConfirm(
         crypto: CryptoProvider,
-        org: KeyPairBytes,
+        org: Sheet,
         opts: RecoverOptions,
         /** The `emailNorm` of the address the operator typed (`--email`): the copy must name it (spec 04 §4 steps 7 and 8). */
         typedEmail: String,
@@ -241,7 +245,7 @@ internal object RecoverCommand {
         out: (String) -> Unit,
     ): EscrowOpened {
         // Step 1: print the org key the sheet opens, grouped, so the admin sees which household key this is.
-        out("Recovery key (from the sheet): ${Fingerprint.groupedShort(Escrow.fingerprint(crypto, org.publicKey)).replace("\n", " / ")}")
+        out("Recovery key (from the sheet): ${Fingerprint.groupedShort(org.fp).replace("\n", " / ")}")
         signedWith?.let(out)
         var ack: String? = null
         if (opts.unanchored) {
@@ -254,7 +258,7 @@ internal object RecoverCommand {
         }
         val sealed = Bytes.fromB64Canonical(sealedB64)?.takeIf { it.isNotEmpty() } ?: throw RecoverRefused("REFUSED (bad_copy): $BAD_COPY_SENTENCE")
         val opened = try {
-            Escrow.openForAssist(crypto, org, sealed, opts.userId, typedEmail, opts.identityFpPrefix, identityCheck, ack)
+            Escrow.openForAssist(crypto, org.box, org.kem, sealed, opts.userId, typedEmail, opts.identityFpPrefix, identityCheck, ack)
         } catch (e: EscrowOpenException) {
             val copyEmail = e.copyEmail
             if (e.verdict == EscrowVerdict.EMAIL_MISMATCH && copyEmail != null) {

@@ -53,8 +53,8 @@ class JsonMoreCommandsTest {
     }
 
     @Test fun theVetoOfARecoveryRequestIsAnObject() {
-        val pub = createCryptoProvider().let { it.boxKeypairFromSeed(it.randomBytes(32)).publicKey }
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(pub))).use { s ->
+        val pub = TestRecoveryKey.random(createCryptoProvider())
+        TestServer(extraSetup = pub.setup).use { s ->
             val w = CliWorld(s)
             val me = w.account("me@example.org")
             w.onceTheOfferComes(me, "recovery", "operator", "--i-understand").ok()

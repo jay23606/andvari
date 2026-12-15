@@ -126,7 +126,7 @@ class HeldChangeWordsTest {
      */
     @Test fun aRequestForAnotherAddressKeepsTheServerAtADeletion() {
         val crypto = createCryptoProvider()
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(crypto.boxKeypairFromSeed(crypto.randomBytes(32)).publicKey))).use { s ->
+        TestServer(extraSetup = TestRecoveryKey.random(crypto).setup).use { s ->
             val w = CliWorld(s)
             val other = "asking@example.org"
             w.onceTheOfferComes(w.account(other), "recovery", "operator", "--i-understand").ok()

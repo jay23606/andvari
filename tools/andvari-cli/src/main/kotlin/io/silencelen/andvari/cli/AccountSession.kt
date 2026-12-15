@@ -120,6 +120,14 @@ class AccountSession(val host: Host, val held: HeldSession) {
     )
 
     /**
+     * [password] proven on this device for a re-authenticated action of this session (spec 01 section 7) by the host's
+     * one re-authentication path ([Host.reauth]), then [use] with what that came to: the approval of a device link
+     * (spec 03 row 65) is sent on the key it hands over. The password and the key are wiped after.
+     */
+    suspend fun <R> proven(password: CharArray, use: suspend (io.silencelen.andvari.core.client.account.ReauthKey) -> R): R =
+        host.reauth(held).proven(password, use)
+
+    /**
      * One sync cycle of the item engine: queued writes pushed, the delta pulled, every shared vault's log fetched and
      * verified where its served head moved. The first call rebuilds the working set from the cache.
      */

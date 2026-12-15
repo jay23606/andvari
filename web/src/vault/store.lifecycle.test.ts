@@ -14,9 +14,8 @@ import type {
 import { adVaultMeta } from "../crypto/ad";
 import { toB64, utf8 } from "../crypto/bytes";
 import { seal } from "../crypto/envelope";
-import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
+import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { Account } from "./account";
 import { type FakeRole, FakeSharedLogs } from "./fakesharedlogs.testkit";
@@ -26,7 +25,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { deletedNoteText, RecentlyRemoved } from "../ui/Sharing";
 import { DELETED_NOTE_ALONE, DELETED_NOTE_ALONE_NO_DAY, DELETED_NOTE_NO_DAY, fill } from "../ui/copy";
 import { fmtDay } from "../ui/format";
-import { signedEnroll } from "../testing/signedaccount.testkit";
+import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
  * Lifecycle (Skipti, spec 03 §11) store tests against the REAL Account crypto and a fake
@@ -135,7 +134,7 @@ class FakeApi {
 }
 
 async function enroll(email: string): Promise<Account> {
-  const recovery = boxKeypairFromSeed(randomBytes(32));
+  const recovery = await testOperatorKey();
   const { account } = await signedEnroll({
     inviteToken: "test-invite",
     email,
@@ -143,7 +142,7 @@ async function enroll(email: string): Promise<Account> {
     password: `pw ${email}`,
     kdfParams: KDF,
     recoveryPublicKey: recovery.publicKey,
-    recoveryFingerprint: await fingerprint(recovery.publicKey),
+    recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp,
   });
   return account;
 }

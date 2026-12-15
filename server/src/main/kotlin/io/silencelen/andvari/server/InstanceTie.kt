@@ -127,11 +127,17 @@ object InstanceTie {
             return if (held == "none") {
                 "the newest server card in this database names no recovery key, but andvari.env sets " +
                     "ANDVARI_RECOVERY_FINGERPRINT=$inEnv: take ANDVARI_RECOVERY_PUBKEY and ANDVARI_RECOVERY_FINGERPRINT out of " +
-                    "andvari.env, or put back a backup of this server"
+                    "andvari.env and start again. To offer operator recovery, sign a card that names this key, then put them back."
             } else {
                 "the newest server card in this database names the recovery key $held, but andvari.env sets " +
-                    "${if (inEnv == "none") "no ANDVARI_RECOVERY_FINGERPRINT" else "ANDVARI_RECOVERY_FINGERPRINT=$inEnv"}: set ANDVARI_RECOVERY_PUBKEY and " +
-                    "ANDVARI_RECOVERY_FINGERPRINT to that key, or put back a backup of this server"
+                    "${if (inEnv == "none") "no ANDVARI_RECOVERY_FINGERPRINT" else "ANDVARI_RECOVERY_FINGERPRINT=$inEnv"}. " +
+                    // The server cannot tell a move to the two-part key from any other mismatch.
+                    "If you are moving this server to the two-part recovery key, the new cards must be signed first, with the " +
+                    "previous version: put the previous version back with its old andvari.env (this refused start changed nothing), " +
+                    "sign one card that removes the recovery key and then one that names the new fingerprint, then start this " +
+                    "version again. Otherwise set ANDVARI_RECOVERY_PUBKEY and ANDVARI_RECOVERY_FINGERPRINT to the key the card " +
+                    "names, or put back a backup of this server. Step by step: \"Moving a server with operator recovery to 1.0.0\" " +
+                    "in docs/self-hosting.md."
             }
         }
         return null

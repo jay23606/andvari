@@ -187,7 +187,7 @@ enum class CopyKey(
 
     /** §4.5, an unsigned change of the recovery key: {0} the name, {1} the origin (T2-R-f). */
     RECOVERY_KEY_CHANGED_TITLE("The recovery key for {0} ({1}) changed without the old key's signature."),
-    RECOVERY_KEY_CHANGED_BODY("This can mean the operator lost the old key. It can also mean someone has taken over this server's identity. Keep operator recovery only if the operator has told you why it changed."),
+    RECOVERY_KEY_CHANGED_BODY("This can happen when the operator moves the server to a new form of its recovery key, or has lost the old key. It can also mean someone has taken over this server's identity. Keep operator recovery only if the operator has told you why it changed."),
     RECOVERY_KEY_CHANGED_TURN_OFF("Turn off operator recovery"),
     RECOVERY_KEY_CHANGED_KEEP("Keep it with the new key"),
     RECOVERY_KEY_CHANGED_LATER("Later"),
@@ -389,7 +389,7 @@ enum class CopyKey(
     /** The first button on desktop. */
     FIRST_PASTE_INVITE_LINK("Paste an invite link"),
     FIRST_CREATE_ACCOUNT("Create an account on andvari"),
-    FIRST_CREATE_ACCOUNT_LINE("Free · best effort · US only · 13+"),
+    FIRST_CREATE_ACCOUNT_LINE("Free · best effort · offered in the US · 13+"),
 
     /** The second button's label when `signup.full` is set; the button is then disabled. */
     FIRST_SIGNUP_FULL("Sign-up is full right now"),
@@ -1095,6 +1095,15 @@ enum class CopyKey(
     /** {0} the item. */
     LOCK_CUT_VERSION("The earlier version of “{0}” wasn't put back: andvari locked first. Put it back again from the item's history."),
 
+    /** {0} the item an editor held work not saved yet for when a lock closed it. */
+    LOCK_CUT_EDIT("andvari locked while you were editing “{0}”, so the changes you hadn't saved weren't kept."),
+
+    /** An editor of a new item that held something when a lock closed it; one, named or told from the record at rest. */
+    LOCK_CUT_NEW_ITEM("andvari locked while you were adding an item, so it wasn't saved."),
+
+    /** {0} editors of new items that held something when a lock closed them (more than one). */
+    LOCK_CUT_NEW_ITEMS("andvari locked while you were adding {0} items, so they weren't saved."),
+
     // What a lock cut short in an earlier run of the app, told from the record this device keeps of it, which holds
     // kinds and numbers and no name ([io.silencelen.andvari.core.app.content.UnsavedAtLock]).
 
@@ -1121,6 +1130,12 @@ enum class CopyKey(
 
     /** An earlier version not put back because a lock came first, before andvari was last closed; no item is named. */
     LOCK_CUT_VERSION_AT_REST("Before andvari was last closed, an earlier version of an item wasn't put back: andvari locked first, and this device no longer knows which item it was. Put it back again from the item's history."),
+
+    /** An editor that held work not saved yet when a lock closed it, before andvari was last closed; no item is named. */
+    LOCK_CUT_EDIT_AT_REST_ONE("Before andvari was last closed, it locked while you were editing an item, so the changes you hadn't saved weren't kept. This device no longer knows which item it was."),
+
+    /** {0} such editors, before andvari was last closed; no item is named. */
+    LOCK_CUT_EDIT_AT_REST("Before andvari was last closed, it locked while you were editing {0} items, so the changes you hadn't saved weren't kept. This device no longer knows which items they were."),
 
     /** A held vault's line when this account, its owner, deleted it. {0} until when this device keeps the copy (a sentence). */
     HELD_DELETED_BY_YOU("You deleted this vault. {0}"),
@@ -1680,6 +1695,12 @@ enum class CopyKey(
      * run out ([NamedWait.over]). In place of [DEVICE_LINK_HOST_TOO_MANY]; never "the server named no wait".
      */
     DEVICE_LINK_HOST_TOO_MANY_WAIT_OVER("The server refused this link's requests as too many for now, so the link stopped and nothing was linked. The wait it asked for is over: show a new link."),
+
+    /**
+     * [DeviceLinkHostEnd.PROOF_REFUSED], on the device that showed the link: the server refused the approval's proof of
+     * the master password after that password opened this account here. Nothing was approved, and the link has ended.
+     */
+    DEVICE_LINK_PROOF_REFUSED("The server didn't accept your master password, so the new device wasn't added. To try again, choose Add a device. If this keeps happening, sign in again."),
 
     /** [LinkPasswordResult.CODE_REFUSED_LINK_STAYS]: the link's password screen is back at the password, and the link stays. */
     DEVICE_LINK_CODE_REFUSED_LINK_STAYS("That two-step code didn't work, and the link is still open. Enter your master password and the current code again."),

@@ -85,7 +85,6 @@ const TEMPLATES: Readonly<Partial<Record<Purpose, readonly Field[]>>> = {
   "account-genesis": [
     ...HEAD, ["userId", "uuid"], ["identityKey", "b64_32"], ["instanceId", "uuid"], ["personalVaultId", "uuid"], ["createdAt", "ms"],
   ],
-  "recovery-rotation": [...HEAD, ["instanceId", "uuid"], ["fromFp", "hex64"], ["toFp", "hex64"], ["issuedAt", "ms"]],
   "assisted-recovery": [
     ...HEAD, ["instanceId", "uuid"], ["userId", "uuid"], ["requestId", "b64_16"], ["requestKey", "b64_32"], ["uvk", "secret_b64_32"],
     ["issuedAt", "ms"],
@@ -145,11 +144,22 @@ const LINK_V2_TEMPLATES: Readonly<Partial<Record<Purpose, readonly Field[]>>> = 
     ...HEAD, ["linkId", "b64_16"], ["offerHash", "hex64"], ["to", "uuid"], ["toKey", "b64_32"], ["from", "uuid"],
     ["fromKey", "b64_32"], ["name", "name"], ["nonce", "b64_32"], ["issuedAt", "ms"],
   ],
+  // The rotation before version 3: read only to name it `bad_statement`, never written. Twin of core `ROTATION_V2`.
+  "recovery-rotation": [...HEAD, ["instanceId", "uuid"], ["fromFp", "hex64"], ["toFp", "hex64"], ["issuedAt", "ms"]],
 };
+
+/**
+ * Spec 04 section 5, version 3: the only rotation a reader of 0x08 takes; it names the outgoing ML-KEM key by its hash.
+ * Twin of core `StatementCodec.ROTATION`.
+ */
+const ROTATION_V3: readonly Field[] = [
+  ...HEAD, ["instanceId", "uuid"], ["fromFp", "hex64"], ["fromKem", "hex64"], ["fromPqSig", "pqsig"], ["toFp", "hex64"], ["issuedAt", "ms"],
+];
 
 /** The purposes with a version-3 template here, and that template. */
 const V3_TEMPLATES: Readonly<Partial<Record<Purpose, readonly Field[]>>> = {
   "assisted-recovery": ASSISTED_V3, "account-genesis": GENESIS_V3, "link-offer": LINK_OFFER_V3, "link-answer": LINK_ANSWER_V3,
+  "recovery-rotation": ROTATION_V3,
 };
 
 /** The statement versions a reader takes. 0x09, 0x05, 0x06 and 0x07 have a version-3 template here (0x02's live in signedstatement.ts). */
@@ -160,7 +170,7 @@ export type StatementVersion = 2 | 3;
  * as core's codec does; every other purpose under version 2.
  */
 function defaultVersionOf(purpose: Purpose): StatementVersion {
-  return purpose === "account-genesis" || purpose === "link-offer" || purpose === "link-answer" ? 3 : 2;
+  return purpose === "account-genesis" || purpose === "link-offer" || purpose === "link-answer" || purpose === "recovery-rotation" ? 3 : 2;
 }
 
 export type HostOfferPurpose = "setup-offer" | "enrol-offer";

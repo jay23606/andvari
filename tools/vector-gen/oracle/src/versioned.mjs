@@ -48,6 +48,7 @@ function insertAfter(fields, after, extra) {
 
 const LINK_OFFER_V2 = v2Fields('link-offer');
 const LINK_ANSWER_V2 = v2Fields('link-answer');
+const ROTATION_V2 = v2Fields('recovery-rotation');
 
 /** Field lists after the fixed `"v":N,"purpose":…` pair, per purpose and version, in template order. */
 export const TEMPLATES = {
@@ -60,6 +61,12 @@ export const TEMPLATES = {
   'link-answer': {
     2: LINK_ANSWER_V2,
     3: insertAfter(insertAfter(LINK_ANSWER_V2, 'toKey', [['toKem', T.hex64], ['toPqSig', T.pqsig]]), 'fromKey', [['fromKem', T.hex64], ['fromPqSig', T.pqsig]]),
+  },
+  // spec 04 section 5: the version-3 rotation names the outgoing recovery key's ML-KEM key by its hash (fromKem) and its
+  // post-quantum signature place (fromPqSig) right after fromFp: instanceId, fromFp, fromKem, fromPqSig, toFp, issuedAt.
+  'recovery-rotation': {
+    2: ROTATION_V2,
+    3: insertAfter(ROTATION_V2, 'fromFp', [['fromKem', T.hex64], ['fromPqSig', T.pqsig]]),
   },
   'escrow-uvk': {
     2: [['userId', T.uuid], ['identityKey', T.b64_32], ['recoveryFp', T.hex64], ['issuedAt', T.ms], ['key', T.b64_32]],
@@ -90,6 +97,8 @@ export const GENESIS_READER = { purpose: 'account-genesis', tries: [3, 2], accep
 /** spec 03 §15: a device reads only the version-3 link offer and answer; an honest version-2 one is bad_statement. */
 export const LINK_OFFER_READER = { purpose: 'link-offer', tries: [3, 2], accepts: [3] };
 export const LINK_ANSWER_READER = { purpose: 'link-answer', tries: [3, 2], accepts: [3] };
+/** spec 04 section 5: a client reads only the version-3 rotation of 0x08; a version-2 one (no fromKem) is bad_statement. */
+export const ROTATION_READER = { purpose: 'recovery-rotation', tries: [3, 2], accepts: [3] };
 
 export function describeTemplate(purpose, v) {
   return [['v', String(v)], ['purpose', JSON.stringify(purpose)], ...TEMPLATES[purpose][v].map(([k, t]) => [k, t.name])];

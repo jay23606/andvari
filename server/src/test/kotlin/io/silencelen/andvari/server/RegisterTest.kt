@@ -104,11 +104,11 @@ class RegisterTest {
         application { andvariModule(s) }
         val c = client
         // The operator account itself can never take operator recovery (S3-C8), at setup too.
-        val esc = Flow.escrowFor("z@example.com", sha256Hex(key))
+        val esc = Flow.escrowFor("z@example.com", TestKit.recoveryFp(key))
         assertEquals("operator_recovery_unavailable", c.reg(s, Me("op@example.com"), Flow.setupAuth(s), "operator", esc).errorCode())
         Flow.finishSetup(c, s)
         assertEquals("bad_escrow", c.reg(s, Me("x@example.com"), Flow.enrolAuth(s), "operator", EscrowUpload(Bytes.toB64(ByteArray(200)), "b".repeat(64))).errorCode())
-        assertEquals("bad_escrow", c.reg(s, Me("y@example.com"), Flow.enrolAuth(s), "operator", EscrowUpload("AAAA", sha256Hex(key))).errorCode())
+        assertEquals("bad_escrow", c.reg(s, Me("y@example.com"), Flow.enrolAuth(s), "operator", EscrowUpload("AAAA", TestKit.recoveryFp(key))).errorCode())
         val m = Me("z@example.com")
         Flow.register(c, s, m, Flow.enrolAuth(s), "operator", esc)
         assertEquals("operator", s.db.read { db -> db.queryOne("SELECT recovery FROM users WHERE userId=?", m.userId) { it.getString(1) } })

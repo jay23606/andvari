@@ -17,10 +17,13 @@ import io.silencelen.andvari.core.app.SignUpStartResult
 import io.silencelen.andvari.core.app.VaultUnlockResult
 import io.silencelen.andvari.core.app.WhoCanRecover
 import io.silencelen.andvari.core.client.MemoryDeviceState
+import io.silencelen.andvari.core.client.net.WireResult
 import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.onboard.FakeInstance
 import io.silencelen.andvari.core.client.session.BearerTransport
+import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Escrow
+import io.silencelen.andvari.core.crypto.RecoveryKeys
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.WireRoute
 import kotlinx.coroutines.Dispatchers
@@ -37,10 +40,14 @@ class EngineRecoveryTest {
     private val crypto = createCryptoProvider()
     private val strong = "correct horse Battery 9 staple"
     private val recovery = crypto.boxKeypairFromSeed(ByteArray(32) { 2 })
-    private val fp = Escrow.fingerprint(crypto, recovery.publicKey)
+    private val recoveryKem = RecoveryKeys.kemFromSeed(crypto, ByteArray(32) { 2 })
+    private val fp = Escrow.recoveryFingerprint(crypto, recovery.publicKey, recoveryKem.publicKey)
 
+    // The served recovery key is the two-key text `<x25519>.<mlkem>` (spec 04 section 1).
     private fun server(withKey: Boolean = true): FakeInstance =
-        (if (withKey) FakeInstance(crypto, recoveryFp = fp) else FakeInstance(crypto)).also { if (withKey) it.recoveryPub = recovery.publicKey }
+        (if (withKey) FakeInstance(crypto, recoveryFp = fp) else FakeInstance(crypto)).also {
+            if (withKey) it.override[WireRoute.RECOVERY_PUBKEY] = WireResult.Ok("${Bytes.toB64(recovery.publicKey)}.${Bytes.toB64(recoveryKem.publicKey)}", 200)
+        }
 
     private fun app(server: FakeInstance, front: io.silencelen.andvari.core.client.net.WireClient = server): EngineAppApi = EngineAppApi(
         AppEngine(AppPlatform.ANDROID, "Pixel", BearerTransport(mapOf(server.origin to front)), MemoryDeviceState(), MemoryDeviceState(), crypto,

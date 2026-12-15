@@ -6,6 +6,11 @@ import { accountKemFromIdentitySeed } from "./pqseam.testkit";
 import { Oracle, readVector, toHex } from "./pqrows.testkit";
 import { boxKeypairFromSeed } from "./provider";
 import { withId01 } from "./sealforms.testkit";
+import { HybridSeal } from "./hybridseal";
+import { RecoveryKeys } from "./recoverykeys";
+
+/** The verdicts a check before the seal decides (the inputs of step 0, the anchor of step 1), as the vector tests grade them. */
+const BEFORE_THE_SEAL = new Set(["bad_user_id", "bad_anchor", "identity_check_required", "identity_fp_mismatch", "unanchored_not_acknowledged", "bad_email"]);
 import { initSodium } from "./sodium";
 import nacl from "tweetnacl";
 
@@ -196,6 +201,7 @@ describe("EscrowF3AnchorVectorTest", () => {
   it("everyAnchoredRowGetsItsVerdictFromTheWebsOpener", async () => {
     for (const [file, layout] of layouts) {
       const org = boxKeypairFromSeed(fromB64(layout.orgSeedB64));
+      const orgKem = await RecoveryKeys.kemFromSeed(fromB64(layout.orgSeedB64));
       const graded = layout.rows.filter((r) => r.anchor !== null && r.openerVerdict !== null);
       expect(graded.length, `${file}: anchored rows with an opener expectation`).toBeGreaterThan(0);
       const differences: string[] = [];
@@ -207,17 +213,26 @@ describe("EscrowF3AnchorVectorTest", () => {
         const parts: Seam.IdentityFileParts | null = f === null
           ? null
           : { encryptedIdentitySeedB64: str(f, "encryptedIdentitySeedB64")!, identityPubB64: str(f, "identityPubB64")!, genesisB64: str(f, Seam.VECTOR_GENESIS_KEY) };
+        // A row's copy is either a whole hybrid copy (0x02, graded as the file says) or a bare seal of the old form,
+        // written before the algorithm id (spec 01 §6.7): graded with 0x01 in front, so it keeps its own verdict where a
+        // check before the seal decides it, and is old_seal everywhere else (core's EscrowF3AnchorVectorTest, the same rule).
+        const whole = bare[0] === HybridSeal.ID && bare.length >= HybridSeal.OVERHEAD;
+        const sealed = whole ? bare : withId01(bare);
+        const pub = f === null ? null : str(f, "identityPubB64");
+        const pubLength = pub === null ? -1 : fromB64(pub).length;
+        const want = whole || BEFORE_THE_SEAL.has(r.openerVerdict!) || (r.openerVerdict === "identity_check_failed" && pubLength !== 32)
+          ? r.openerVerdict
+          : "old_seal";
         let got: string;
         try {
-          // The rows' copies are bare seals, written before the algorithm id (spec 01 §6.7): graded with 0x01 in front.
-          const o = await Seam.open(org, withId01(bare), r.userId, r.anchor, parts, r.ack);
+          const o = await Seam.open(org, sealed, r.userId, r.anchor, parts, r.ack, orgKem);
           o.uvk.fill(0);
           got = "ok";
         } catch (e) {
           if (!(e instanceof EscrowOpenError)) throw e;
           got = e.verdict;
         }
-        if (got !== r.openerVerdict) differences.push(`${r.name}: the file says ${r.openerVerdict}, the opener answers ${got}`);
+        if (got !== want) differences.push(`${r.name}: expected ${want} (the file says ${r.openerVerdict}), the opener answers ${got}`);
       }
       expect(differences, `${file}: anchored rows`).toEqual([]);
     }

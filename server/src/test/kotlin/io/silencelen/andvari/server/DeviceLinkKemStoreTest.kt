@@ -46,8 +46,8 @@ class DeviceLinkKemStoreTest {
     private val name = Grammar.nameOf("Pixel 9")!!
 
     /** An approval: the server cannot open `outer` or `inner`, so random bytes stand for them. */
-    private fun approval(): String =
-        """{"outer":"${Bytes.toB64(crypto.randomBytes(6))}","inner":"${Bytes.toB64(crypto.randomBytes(48))}","approveMac":"${b32()}"}"""
+    private fun approval(key: String): String =
+        """{"currentAuthKey":"$key","outer":"${Bytes.toB64(crypto.randomBytes(6))}","inner":"${Bytes.toB64(crypto.randomBytes(48))}","approveMac":"${b32()}"}"""
 
     private fun claimJson(kem: String): String =
         """{"nPub":"${b32()}","${S.CLAIM_KEM_FIELD}":"$kem","name":"$name","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}"""
@@ -164,7 +164,7 @@ class DeviceLinkKemStoreTest {
         val proof = b32()
         assertEquals(200, c.call(post, "/api/v1/device-links/$picked/nonce", """{"nonceE":"${b32()}","proofHash":"${sha256Hex(proof)}"}""", p.token).status.value)
         assertEquals(200, c.call(post, "/api/v1/device-links/$picked/reveal", """{"nonceN":"${b32()}","proof":"$proof"}""").status.value)
-        assertEquals(200, c.call(post, "/api/v1/device-links/$picked/approve", approval(), p.token).status.value)
+        assertEquals(200, c.proved(post, "/api/v1/device-links/$picked/approve", approval(p.authKey), p.token).status.value)
         assertTrue(picked in kemRows(s), "an approved link keeps its key row until it ends")
         val pk = c.pickUp(post, "/api/v1/device-links/$picked/pickup","""{"proof":"$proof","authKey":"${p.authKey}","device":{"deviceSecret":"${b32()}"}}""")
         assertEquals(200, pk.status.value, pk.bodyAsText())

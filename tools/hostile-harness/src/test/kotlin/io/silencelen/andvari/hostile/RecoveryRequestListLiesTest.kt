@@ -30,6 +30,7 @@ import kotlinx.serialization.json.Json
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 
 /**
  * The account's own list of recovery requests (`GET /account/recovery-requests`, index row 29): an
@@ -38,8 +39,8 @@ import kotlin.test.assertIs
  */
 class RecoveryRequestListLiesTest {
     private val crypto = createCryptoProvider()
-    private val seed = crypto.randomBytes(32)
-    private val recoveryPub = crypto.boxKeypairFromSeed(seed).publicKey
+    private val recoveryKey = TestRecoveryKey.random(crypto)
+    private val seed = recoveryKey.seed
 
     private suspend fun World.asking(tag: String): Pair<Host, AssistedStep.Waiting> {
         val d = device(tag)
@@ -53,7 +54,7 @@ class RecoveryRequestListLiesTest {
     private fun answerFor(row: AdminRecoveryRequest, instanceId: String, uvk: ByteArray): AnswerRead.Ok {
         val commit = crypto.randomBytes(32)
         val fields = AssistedRecoveryFields(instanceId, row.userId, row.requestId, row.rPub, uvk, 1_800_000_000_000L, email = row.email, commit = commit)
-        val sealed = AssistedRecovery.seal(crypto, Bytes.fromB64(row.rPub), AssistedRecovery.sign(crypto, crypto.signKeypairFromSeed(seed), fields))
+        val sealed = AssistedRecovery.seal(crypto, Bytes.fromB64(row.rPub), Bytes.fromB64(assertNotNull(row.rKem)), AssistedRecovery.sign(crypto, crypto.signKeypairFromSeed(seed), fields))
         val token = AnswerToken.format(row.requestId, row.rPub, AssistedRecovery.commitHash(crypto, commit), sealed)
         return assertIs<AnswerRead.Ok>(AnswerToken.read(token, row.requestId, row.rPub, row.email))
     }
@@ -66,7 +67,7 @@ class RecoveryRequestListLiesTest {
      * row unreadable (an empty list that says how many were dropped); a body that is not a list (no answer, `Unreachable`).
      */
     @Test fun anAnsweredRequestIsListedAndCancelledAndOneUnreadableRowNeverEmptiesTheList() =
-        world(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(recoveryPub))) {
+        world(extraSetup = recoveryKey.setup) {
             val oh = operator()
             val ah = member("alice")
             val settings = ah.recoverySettings(ah.session(origin)!!)

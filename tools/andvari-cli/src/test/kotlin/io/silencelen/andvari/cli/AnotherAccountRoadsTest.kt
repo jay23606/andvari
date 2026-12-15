@@ -29,7 +29,7 @@ class AnotherAccountRoadsTest {
     private fun pw(p: String): (String) -> String? = { if (it == "ANDVARI_PASSWORD") p else null }
     private val email = "roads@example.org"
 
-    private fun server() = TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(crypto.boxKeypairFromSeed(recoverySeed).publicKey)))
+    private fun server() = TestServer(extraSetup = TestRecoveryKey(crypto, recoverySeed).setup)
 
     /** [email] made on [home] and signed in there, with operator recovery on; answers (its user id, its kit's account id). */
     private fun made(w: CliWorld, home: File, kit: File): Pair<String, String> {

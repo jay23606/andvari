@@ -1348,6 +1348,21 @@ const val LINK_PROOF_REFUSED_ASK_AGAIN = "The server at {0} refused the master p
     "password opens this device's copy of the account. That isn't a wrong password: the account's password on the server may " +
     "have been changed on another device since this device last opened it. The link stays: type the account's current master password."
 
+/**
+ * `link-device show`, at the approval (spec 03 row 65, re-authenticated): the master password typed does not open this
+ * device's copy of the account, so nothing was sent, and the command ends (exit 1, as every wrong password this device
+ * finds).
+ */
+const val LINK_APPROVE_WRONG_PASSWORD = "that master password isn't right: nothing was sent, and the new device wasn't added"
+
+/**
+ * `link-device show`, at the approval: the server refused the approval's proof of the master password (`403 reauth_failed`,
+ * or `403 reauth_required`) after the password opened this device's copy of the account. Nothing was approved, and the link
+ * ended on this device. Said in place of [proofRefusedError] for this command, under [EXIT_PROOF_REFUSED] and
+ * [KEY_PROOF_REFUSED]. `{0}` is the server's address.
+ */
+const val LINK_APPROVE_PROOF_REFUSED = "the server at {0} didn't accept your master password, so the new device wasn't added. To try again, run `andvari-cli link-device show` again. If the server keeps refusing, sign in again with `andvari-cli sign-in`"
+
 /** The message key of [RECOVERY_COMMITTED_NOT_KEPT] and [REGISTRATION_COMMITTED_NOT_KEPT]. */
 const val KEY_COMMITTED_NOT_KEPT = "committed_session_not_kept"
 

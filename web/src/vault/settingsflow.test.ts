@@ -10,14 +10,14 @@ import { authSignKeypair, masterKey, wrapKey } from "../crypto/keys";
 import { allZero } from "../crypto/keyfloor";
 import { namesOldKey, signPubFor, signsFor } from "../api/fakeproofs.testkit";
 import { BAD_NONCE, BAD_ORIGIN, type Prover, UnreadableAnswerError } from "../api/wireclient";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
-import { copyOf, copyOfAny } from "../crypto/escrow-v3.testkit";
+import { randomBytes } from "../crypto/provider";
+import { copyOfHybrid } from "../crypto/escrow-v3.testkit";
+import { copyOfAnyHybrid, twoKeyRecovery, type TwoKeyRecovery } from "../testing/operatorcard.testkit";
 import { initSodium } from "../crypto/sodium";
 import { fromB64Canonical, NONE } from "../crypto/trust/grammar";
 import { verifyCardChain } from "../crypto/trust/instancecard";
 import { verifyVeto } from "../crypto/trust/recovery";
 import { parseLogEntry, signLogEntryChecked, type VaultState, vkCommit } from "../crypto/trust/vaultlog";
-import { vector } from "../crypto/trust/vectors";
 import { openAccount, type OpenedAccount } from "./accountopen";
 import { AccountStateStore } from "./accountdocstore";
 import { PinStore } from "./pinstore";
@@ -43,13 +43,13 @@ import { EscrowPrompt } from "../ui/EscrowPrompt";
  * recovery posture with its first consent, the veto, and the deletion's leaves. The journeys run the same flows
  * against the real server; these tests pin what must hold whatever a server answers.
  */
-const rec = vector("recovery.json");
 const KDF = { v: 1, alg: "argon2id13", ops: 3, memBytes: 67_108_864 };
 const EMAIL = "alice@example.com";
-const RECOVERY_SEEDS = ["recoveryA", "recoveryB", "recoveryC"].map((k) => rec.keys[k].seedB64 as string);
+/** recovery.json's operator instance with two-key recovery keys: its chains over the fingerprints of both keys, its version-3 rotations (testing/operatorcard.testkit). */
+let two: TwoKeyRecovery;
 const PASSWORD = "correct horse battery";
 const NOW = 1_763_164_800_000;
-const framesOf = (chain: string): string[] => rec.cardChains[chain].frames as string[];
+const framesOf = (chain: string): string[] => two.cardChains[chain]!;
 /** The origin the vector's cards name; read from card 0 once sodium is up. */
 let ORIGIN = "";
 
@@ -57,8 +57,8 @@ class FakeWire implements SettingsWire {
   calls: string[] = [];
   keys!: AccountKeysV2;
   cards: string[] = framesOf("rotated-once");
-  rotations: string[] = [rec.rotationFrames["A-to-B"]];
-  pubkey: string = rec.keys.recoveryB.publicKeyB64;
+  rotations: string[] = [two.rotationFrames["A-to-B"]];
+  pubkey: string = two.keys.recoveryB.keyText;
   password: PasswordChangeRequestV2 | null = null;
   recovery: AccountRecoveryPut | null = null;
   preview: AccountDeletePreviewV2 = { blockers: [], deletedVaults: [], leftVaults: [], memberships: [], totpRequired: false };
@@ -196,6 +196,12 @@ async function honestSecret(reg: Registration): Promise<string> {
   return toB64((await authSignKeypair(masterKey(PASSWORD, fromB64(reg.request.kdfSalt), reg.request.kdfParams))).privateKey);
 }
 
+// Every FakeWire serves the two-key chains and key: built once, before either describe's own setup.
+beforeAll(async () => {
+  await initSodium();
+  two = await twoKeyRecovery(["rotated-once", "turned-on-later"]);
+});
+
 describe("settings flows", () => {
   beforeAll(async () => {
     await initSodium();
@@ -271,16 +277,16 @@ describe("settings flows", () => {
   it("offers operator recovery only from the pinned private card, with the first-consent walk and the served key at full length", async () => {
     const { wire, s } = await setup();
     const clean = await operatorOffer(s);
-    expect(clean).toMatchObject({ kind: "offer", offer: { fp: rec.keys.recoveryB.fingerprint, origin: ORIGIN, unsignedChanges: [] } });
+    expect(clean).toMatchObject({ kind: "offer", offer: { fp: two.keys.recoveryB.fingerprint, origin: ORIGIN, unsignedChanges: [] } });
     // The same chain without the rotation: the change at card 2 is unsigned, which the offer carries for the warning.
     wire.rotations = [];
     const warn = await operatorOffer(s);
-    expect(warn.kind === "offer" && warn.offer.unsignedChanges).toEqual([{ seq: 2, fromFp: rec.keys.recoveryA.fingerprint, toFp: rec.keys.recoveryB.fingerprint }]);
+    expect(warn.kind === "offer" && warn.offer.unsignedChanges).toEqual([{ seq: 2, fromFp: two.keys.recoveryA.fingerprint, toFp: two.keys.recoveryB.fingerprint }]);
     // A served key that does not hash to the card's recoveryFp is no offer.
-    wire.pubkey = rec.keys.recoveryA.publicKeyB64;
+    wire.pubkey = two.keys.recoveryA.keyText;
     expect(await operatorOffer(s)).toEqual({ kind: "unavailable", reason: "recovery_key_mismatch" });
     // A served chain that is not the pin's own (another chain's card 0) is no offer.
-    wire.pubkey = rec.keys.recoveryB.publicKeyB64;
+    wire.pubkey = two.keys.recoveryB.keyText;
     const pinned = wire.cards;
     const original = wire.instance.bind(wire);
     wire.instance = async () => ({ ...(await original()), cards: framesOf("turned-on-later") });
@@ -306,7 +312,7 @@ describe("settings flows", () => {
     expect(on).toMatchObject({ kind: "done", value: { posture: "operator", fp: o.offer.fp, at: NOW } });
     expect(wire.recovery).toMatchObject({ posture: "operator", escrow: { fingerprint: o.offer.fp } });
     // Spec 04 §3: turning operator recovery on seals the version-3 copy, naming the session's address.
-    expect(copyOfAny((wire.recovery as { escrow: { sealed: string } }).escrow.sealed, RECOVERY_SEEDS)).toEqual({ v: 3, email: EMAIL });
+    expect(await copyOfAnyHybrid((wire.recovery as { escrow: { sealed: string } }).escrow.sealed, Object.values(two.keys))).toEqual({ v: 3, email: EMAIL });
     expect(wire.recovery!.accountState.baseSeq).toBe(0);
     expect(readMirror(storage, opened.userId)).toEqual({ posture: "operator", fp: o.offer.fp, at: NOW });
     // Off again, on a browser whose clock is behind: the record is stamped past the one it replaces, with no escrow.
@@ -477,20 +483,20 @@ describe("settings flows", () => {
   async function consentedToA(opts: { mirror: boolean; seen: string | null }) {
     const t = await setup();
     const state = new AccountStateStore(t.opened.userId, t.opened.uvk, t.wire, t.storage);
-    const A = rec.keys.recoveryA.fingerprint;
+    const A = two.keys.recoveryA.fingerprint;
     expect((await recordRecoveryChoice(state, t.storage, t.opened.userId, { posture: "operator", fp: A }, NOW)).kind).toBe("written");
     if (!opts.mirror) t.storage.remove(`andvari.recmirror.${t.opened.userId}`);
     writeEscrowSeen(t.storage, t.opened.userId, opts.seen);
     t.wire.calls = [];
-    return { ...t, state, A, B: rec.keys.recoveryB.fingerprint };
+    return { ...t, state, A, B: two.keys.recoveryB.fingerprint };
   }
 
   it("§4.5 at unlock: with its own mirror, a signed rotation re-seals unasked through PUT /escrow/self, and the consent follows", async () => {
-    const { wire, s, state, storage, opened, A, B } = await consentedToA({ mirror: true, seen: rec.keys.recoveryA.fingerprint });
+    const { wire, s, state, storage, opened, A, B } = await consentedToA({ mirror: true, seen: two.keys.recoveryA.fingerprint });
     expect(await escrowAtUnlock(s, state, storage, NOW + 10)).toEqual({ kind: "settled", resealed: true });
-    expect(wire.escrowSelf).toMatchObject({ fingerprint: B, rotations: [rec.rotationFrames["A-to-B"]] });
+    expect(wire.escrowSelf).toMatchObject({ fingerprint: B, rotations: [two.rotationFrames["A-to-B"]] });
     // The re-seal after a rotation is version 3 too (spec 04 §3), under key B.
-    expect(copyOf(wire.escrowSelf!.sealed, boxKeypairFromSeed(fromB64(rec.keys.recoveryB.seedB64)))).toEqual({ v: 3, email: EMAIL });
+    expect(await copyOfHybrid(wire.escrowSelf!.sealed, two.keys.recoveryB.box, two.keys.recoveryB.kem)).toEqual({ v: 3, email: EMAIL });
     expect(wire.calls).not.toContain("putRecovery");
     expect(readEscrowSeen(storage, opened.userId)).toBe(B);
     expect(readMirror(storage, opened.userId)).toMatchObject({ posture: "operator", fp: B });
@@ -503,7 +509,7 @@ describe("settings flows", () => {
   }, 120_000);
 
   it("spec 04 §3: a session whose address is not already an emailNorm seals nothing, at the re-seal or when turning operator recovery on", async () => {
-    const t = await consentedToA({ mirror: true, seen: rec.keys.recoveryA.fingerprint });
+    const t = await consentedToA({ mirror: true, seen: two.keys.recoveryA.fingerprint });
     const odd = { ...t.s, account: "Alice@Example.com" };
     expect(await escrowAtUnlock(odd, t.state, t.storage, NOW + 10)).toEqual({ kind: "unavailable", reason: "operator_recovery_unavailable" });
     expect(t.wire.calls).not.toContain("putEscrowSelf");
@@ -516,7 +522,7 @@ describe("settings flows", () => {
   }, 120_000);
 
   it("§4.5 at unlock: without its own mirror, or without a seen escrow to chain from, it asks and seals nothing", async () => {
-    for (const opts of [{ mirror: false, seen: rec.keys.recoveryA.fingerprint }, { mirror: true, seen: null }]) {
+    for (const opts of [{ mirror: false, seen: two.keys.recoveryA.fingerprint }, { mirror: true, seen: null }]) {
       const { wire, s, state, storage } = await consentedToA(opts);
       const r = await escrowAtUnlock(s, state, storage, NOW + 10);
       expect(r).toMatchObject({ kind: "ask", decision: { kind: "ask", origin: ORIGIN } });
@@ -526,7 +532,7 @@ describe("settings flows", () => {
   }, 240_000);
 
   it("§4.5 at unlock: a key change no rotation covers is the unsigned-change warning, and a private record does nothing", async () => {
-    const { wire, s, state, storage, opened, A, B } = await consentedToA({ mirror: true, seen: rec.keys.recoveryA.fingerprint });
+    const { wire, s, state, storage, opened, A, B } = await consentedToA({ mirror: true, seen: two.keys.recoveryA.fingerprint });
     wire.rotations = [];
     expect(await escrowAtUnlock(s, state, storage, NOW + 10)).toMatchObject({ kind: "ask", decision: { kind: "unsigned_change", fromFp: A, toFp: B } });
     expect(wire.calls).not.toContain("putEscrowSelf");
@@ -557,7 +563,7 @@ describe("settings flows", () => {
   }, 120_000);
 
   it("§4.5 at unlock: the re-seal's consent is taken by the server and this browser's storage refuses to keep it: the unlock is settled, as when it is kept", async () => {
-    const { wire, s, state, storage, B } = await consentedToA({ mirror: true, seen: rec.keys.recoveryA.fingerprint });
+    const { wire, s, state, storage, B } = await consentedToA({ mirror: true, seen: two.keys.recoveryA.fingerprint });
     storageRefusesAfter(wire, storage, "putAccountState");
     expect(await escrowAtUnlock(s, state, storage, NOW + 10)).toEqual({ kind: "settled", resealed: true });
     expect(wire.escrowSelf).toMatchObject({ fingerprint: B });
@@ -565,7 +571,7 @@ describe("settings flows", () => {
   }, 120_000);
 
   it("§4.5 at unlock, drawn: the person turns operator recovery off, the server takes the write and this browser's storage refuses to keep it: the prompt says the outcome is not known", async () => {
-    const { wire, s, state, storage } = await consentedToA({ mirror: false, seen: rec.keys.recoveryA.fingerprint });
+    const { wire, s, state, storage } = await consentedToA({ mirror: false, seen: two.keys.recoveryA.fingerprint });
     openPage();
     let drawn: Drawn | null = null;
     try {
@@ -728,7 +734,7 @@ describe("the recovery record missing: every browser asks", () => {
   it("(b) a failed PUT, unanswered or 409 stale_state: the card still asks, the escrow is untouched, and a stale state is read again and asked again with no second PUT", async () => {
     for (const failure of [new ApiError(0, "network", "no answer"), new ApiError(409, "stale_state", "stale")]) {
       const t = await noRecord();
-      writeEscrowSeen(t.storage, t.opened.userId, rec.keys.recoveryB.fingerprint);
+      writeEscrowSeen(t.storage, t.opened.userId, two.keys.recoveryB.fingerprint);
       t.wire.fail.putRecovery = failure;
       openPage();
       let drawn: Drawn | null = null;
@@ -751,7 +757,7 @@ describe("the recovery record missing: every browser asks", () => {
           writes: [],
           card: { question: true, chosen: [], saved: false },
           escrowCalls: [],
-          seen: rec.keys.recoveryB.fingerprint,
+          seen: two.keys.recoveryB.fingerprint,
           record: null,
         });
       } finally {
@@ -782,8 +788,8 @@ describe("the recovery record missing: every browser asks", () => {
         puts: 1,
         separate: [],
       });
-      expect(t.wire.recovery).toMatchObject({ posture: "operator", escrow: { fingerprint: rec.keys.recoveryB.fingerprint } });
-      expect((await t.state.read()).document.recovery).toMatchObject({ posture: "operator", fp: rec.keys.recoveryB.fingerprint });
+      expect(t.wire.recovery).toMatchObject({ posture: "operator", escrow: { fingerprint: two.keys.recoveryB.fingerprint } });
+      expect((await t.state.read()).document.recovery).toMatchObject({ posture: "operator", fp: two.keys.recoveryB.fingerprint });
     } finally {
       await drawn?.unmount();
       await closePage();
@@ -791,7 +797,7 @@ describe("the recovery record missing: every browser asks", () => {
   }, 120_000);
 
   it("the sign-up stash never replaces a record: one another browser wrote while the stash's write was on its way (409, read again) stays, and so does one there at the first read; the stash is dropped", async () => {
-    const B = rec.keys.recoveryB.fingerprint;
+    const B = two.keys.recoveryB.fingerprint;
     const fpOf = (p: "private" | "operator") => (p === "operator" ? B : NONE);
     const seen: unknown[] = [];
     for (const [stash, theirs] of [["private", "operator"], ["operator", "private"]] as const) {
@@ -909,7 +915,7 @@ describe("the recovery record missing: every browser asks", () => {
   /** A public pin over a record written while the card was private: [posture]'s record, then the card pinned as public. */
   async function publicOver(posture: "private" | "operator") {
     const t = await noRecord();
-    const fp = posture === "operator" ? rec.keys.recoveryA.fingerprint : NONE;
+    const fp = posture === "operator" ? two.keys.recoveryA.fingerprint : NONE;
     expect((await recordRecoveryChoice(t.state, t.storage, t.opened.userId, { posture, fp }, NOW)).kind).toBe("written");
     t.storage.set("andvari.pin2." + ORIGIN, JSON.stringify({ ...t.pin, kind: "public" }));
     t.wire.calls = [];

@@ -198,7 +198,7 @@ class World(
             WireRoute.DEVICE_LINK_CLAIM, WireRoute.DEVICE_LINK_POLL, WireRoute.DEVICE_LINK_REVEAL, WireRoute.DEVICE_LINK_PICKUP,
             WireRoute.RECOVERY_SELF_VERIFY, WireRoute.RECOVERY_SELF_COMMIT,
             WireRoute.RECOVERY_REQUEST_CREATE, WireRoute.RECOVERY_REQUEST_VERIFY, WireRoute.RECOVERY_REQUEST_POLL, WireRoute.RECOVERY_REQUEST_COMMIT,
-            WireRoute.PASSWORD_CHANGE, WireRoute.ACCOUNT_RECOVERY_PUT, WireRoute.RECOVERY_SELF_SETUP, WireRoute.DEVICE_REVOKE, WireRoute.REQUIRE_LINK,
+            WireRoute.PASSWORD_CHANGE, WireRoute.ACCOUNT_RECOVERY_PUT, WireRoute.RECOVERY_SELF_SETUP, WireRoute.DEVICE_REVOKE, WireRoute.REQUIRE_LINK, WireRoute.DEVICE_LINK_APPROVE,
             WireRoute.ACCOUNT_DELETE,
             // Two-step sign-in: setting it up carries a password proof (`currentAuthKey`, when already enrolled) and a code.
             WireRoute.TOTP_SETUP, WireRoute.TOTP_CONFIRM, WireRoute.TOTP_DISABLE,

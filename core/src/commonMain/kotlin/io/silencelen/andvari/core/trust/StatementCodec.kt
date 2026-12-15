@@ -199,8 +199,14 @@ internal object StatementCodec {
         "issuedAt" to FieldType.MS,
     )
 
-    /** §4.5. */
+    /** Spec 04 section 5, version 3: the only rotation a reader of 0x08 accepts; it names the outgoing ML-KEM key by its hash. */
     private val ROTATION = t(
+        *HEAD, "instanceId" to FieldType.UUID, "fromFp" to FieldType.HEX64, "fromKem" to FieldType.HEX64, "fromPqSig" to FieldType.PQSIG, "toFp" to FieldType.HEX64,
+        "issuedAt" to FieldType.MS,
+    )
+
+    /** The rotation before version 3: read only to name it `bad_statement`, never written. */
+    private val ROTATION_V2 = t(
         *HEAD, "instanceId" to FieldType.UUID, "fromFp" to FieldType.HEX64, "toFp" to FieldType.HEX64, "issuedAt" to FieldType.MS,
     )
 
@@ -452,6 +458,7 @@ internal object StatementCodec {
         if (!isPrintableAscii(statement)) return Checked.Refused(FrameVerdict.NON_CANONICAL)
         if (purpose == TrustPurpose.ACCOUNT_GENESIS) return parseGenesis(statement, storedVersion2 = false)
         if (purpose == TrustPurpose.LINK_OFFER || purpose == TrustPurpose.LINK_ANSWER) return parseLink(statement, purpose)
+        if (purpose == TrustPurpose.RECOVERY_ROTATION) return parseRotation(statement)
         if (version == 3) {
             // Spec 04 §7 step 4: only the version-3 answer; one canonical under the old template is an old version.
             val raw = matchWhole(statement, ASSISTED_V3, TrustPurpose.LITERALS)
@@ -491,6 +498,18 @@ internal object StatementCodec {
         val v2 = matchWhole(statement, GENESIS, TrustPurpose.LITERALS) ?: return Checked.Refused(FrameVerdict.NON_CANONICAL)
         if (storedVersion2 && v2.str("v") == "2" && v2.str("purpose") == TrustPurpose.ACCOUNT_GENESIS.literal) return Checked.Ok(v2)
         return Checked.Refused(FrameVerdict.BAD_STATEMENT)
+    }
+
+    /**
+     * Spec 04 section 5 for 0x08: only the version-3 template is a rotation; one canonical under the version-2 template,
+     * or the version-3 key set under another `v`, is `bad_statement`.
+     */
+    private fun parseRotation(statement: ByteArray): Checked<RawStatement, FrameVerdict> {
+        val raw = matchWhole(statement, ROTATION, TrustPurpose.LITERALS)
+            ?: return Checked.Refused(if (matchWhole(statement, ROTATION_V2, TrustPurpose.LITERALS) != null) FrameVerdict.BAD_STATEMENT else FrameVerdict.NON_CANONICAL)
+        if (raw.str("v") != "3" || raw.str("purpose") != TrustPurpose.RECOVERY_ROTATION.literal) return Checked.Refused(FrameVerdict.BAD_STATEMENT)
+        if (!sectionRulesHold(TrustPurpose.RECOVERY_ROTATION, raw)) return Checked.Refused(FrameVerdict.BAD_STATEMENT)
+        return Checked.Ok(raw)
     }
 
     /**
@@ -633,10 +652,11 @@ internal object StatementCodec {
             purpose == TrustPurpose.ACCOUNT_GENESIS -> GENESIS_V3
             purpose == TrustPurpose.LINK_OFFER -> LINK_OFFER
             purpose == TrustPurpose.LINK_ANSWER -> LINK_ANSWER
+            purpose == TrustPurpose.RECOVERY_ROTATION -> ROTATION
             version != 2 -> throw IllegalArgumentException("no version-$version template for ${purpose.literal}")
             else -> templateOf(purpose) ?: throw IllegalArgumentException("no template for ${purpose.literal}")
         }
-        val written = if (purpose == TrustPurpose.ACCOUNT_GENESIS || purpose == TrustPurpose.LINK_OFFER || purpose == TrustPurpose.LINK_ANSWER) 3 else version
+        val written = if (purpose == TrustPurpose.ACCOUNT_GENESIS || purpose == TrustPurpose.LINK_OFFER || purpose == TrustPurpose.LINK_ANSWER || purpose == TrustPurpose.RECOVERY_ROTATION) 3 else version
         val bytes = render(template, purpose.literal, fields, secrets, written)
         val back = parse(purpose, bytes, version)
         if (back !is Checked.Ok) {

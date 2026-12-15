@@ -14,7 +14,7 @@ import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { fromB64Canonical } from "../crypto/trust/grammar";
 import { verifyCardChain } from "../crypto/trust/instancecard";
-import { vector } from "../crypto/trust/vectors";
+import { twoKeyRecovery, type TwoKeyRecovery } from "../testing/operatorcard.testkit";
 import { DELETE_NO_SESSION, deletionWithoutSession } from "../ui/account-delete";
 import { passwordChangedText, passwordChangeText } from "../ui/reauthtext";
 import { Account, ReauthStaleSessionError } from "./account";
@@ -46,7 +46,6 @@ import type { Reauthed } from "./settingsflow";
  * Every request is counted here: every method of the wire (whatever its name: an unknown one is recorded and fails),
  * the pin store's card fetch, and the browser's own `fetch`.
  */
-const rec = vector("recovery.json");
 const KDF: KdfParams = { v: 1, alg: "argon2id13", ops: 3, memBytes: 67_108_864 };
 const WEAK: KdfParams = { v: 1, alg: "argon2id13", ops: 1, memBytes: 8192 };
 const RAISED: KdfParams = { v: 1, alg: "argon2id13", ops: 4, memBytes: 67_108_864 };
@@ -55,7 +54,9 @@ const PASSWORD = "correct horse battery";
 const NEW_PASSWORD = "a brand new Password 1";
 const NOW = 1_763_164_800_000;
 const DEVICE = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
-const frames: string[] = rec.cardChains["rotated-once"].frames as string[];
+/** recovery.json's rotated-once chain with two-key recovery fingerprints and its version-3 A-to-B rotation (testing/operatorcard.testkit). */
+let two: TwoKeyRecovery;
+let frames: string[] = [];
 let ORIGIN = "";
 
 interface World {
@@ -94,7 +95,7 @@ async function world(): Promise<World> {
   const w = { calls: [] as string[], sent: {} as Record<string, unknown[][]>, lie: true, fail: {} as Partial<Record<string, unknown>>, pinFetches: 0, handed: [] as Prover[] } as World;
   const pins = new PinStore(storage, async () => {
     w.pinFetches++;
-    return { cards: frames, rotations: [rec.rotationFrames["A-to-B"]] };
+    return { cards: frames, rotations: [two.rotationFrames["A-to-B"]] };
   }, null);
   const g = await pins.begin(ORIGIN);
   if (g.kind !== "needs_trust_gate") throw new Error(g.kind);
@@ -123,8 +124,8 @@ async function world(): Promise<World> {
     recoverySelfConfirm: () => undefined,
     deletePreview: () => preview,
     deleteAccountWithLeaves: () => 5,
-    instance: () => ({ cards: frames, rotations: [rec.rotationFrames["A-to-B"]] }),
-    recoveryPubkey: () => rec.keys.recoveryB.publicKeyB64,
+    instance: () => ({ cards: frames, rotations: [two.rotationFrames["A-to-B"]] }),
+    recoveryPubkey: () => two.keys.recoveryB.keyText,
     accountState: () => ({ sealedState: sealed, seq }),
     putAccountState: (s: string) => ((sealed = s), { sealedState: s, seq: ++seq }),
     putRecovery: (req: AccountRecoveryPut) => ((sealed = req.accountState.sealedState), { sealedState: sealed, seq: ++seq }),
@@ -215,6 +216,13 @@ function allProofKeysZeroed(w: World, what: string): void {
   for (const p of w.handed) expect(allZero(p.signSecret), what).toBe(true);
   expect(namesOldKey(w.sent), what).toBe(false);
 }
+
+// Every world below serves the two-key chain: built once, before either describe's own setup.
+beforeAll(async () => {
+  await initSodium();
+  two = await twoKeyRecovery(["rotated-once"]);
+  frames = two.cardChains["rotated-once"]!;
+});
 
 describe("spec 01 §7: every re-authentication is proven on this device against the session's own wrap", () => {
   const fetchSpy = vi.fn(async () => {

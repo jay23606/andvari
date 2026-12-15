@@ -3,13 +3,12 @@ import type { ApiClient } from "../api/client";
 import type { AttachmentRef, ItemDoc } from "../api/types";
 import { encryptAttachment } from "../crypto/attachments";
 import { fromB64, toB64 } from "../crypto/bytes";
-import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
+import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { planAttachments } from "../export/plan";
 import { type ItemWire, VaultStore, type VaultItem } from "./store";
-import { signedEnroll } from "../testing/signedaccount.testkit";
+import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
  * Security review 2026-10 (root cause D): `AttachmentRef.size` is the item author's claim — a
@@ -25,7 +24,7 @@ describe("a declared attachment size is checked against the bytes", () => {
   });
 
   it("store.downloadAttachment refuses a body that contradicts the declared size", async () => {
-    const recovery = boxKeypairFromSeed(randomBytes(32));
+    const recovery = await testOperatorKey();
     const { account } = await signedEnroll({
       inviteToken: "size-test",
       email: "size@example.com",
@@ -33,7 +32,7 @@ describe("a declared attachment size is checked against the bytes", () => {
       password: "pw size",
       kdfParams: KDF,
       recoveryPublicKey: recovery.publicKey,
-      recoveryFingerprint: await fingerprint(recovery.publicKey),
+      recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp,
     });
     const key = randomBytes(32);
     const data = randomBytes(100_000);

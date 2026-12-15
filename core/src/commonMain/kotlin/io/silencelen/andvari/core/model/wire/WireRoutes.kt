@@ -150,7 +150,7 @@ enum class WireRoute(
     DEVICE_LINK_NONCE(62, "POST", "/api/v1/device-links/{linkId}/nonce", Caller.SESSION, true, false, 200, BodyShape.JSON, DeviceLinkNonceRequest::class, BodyShape.OK, null),
     DEVICE_LINK_POLL(63, "POST", "/api/v1/device-links/{linkId}/poll", Caller.NONE, true, false, 200, BodyShape.JSON, DeviceLinkPollRequest::class, BodyShape.JSON, DeviceLinkPollResponse::class),
     DEVICE_LINK_REVEAL(64, "POST", "/api/v1/device-links/{linkId}/reveal", Caller.NONE, true, false, 200, BodyShape.JSON, DeviceLinkRevealRequest::class, BodyShape.OK, null),
-    DEVICE_LINK_APPROVE(65, "POST", "/api/v1/device-links/{linkId}/approve", Caller.SESSION, true, false, 200, BodyShape.JSON, DeviceLinkApproveRequest::class, BodyShape.OK, null),
+    DEVICE_LINK_APPROVE(65, "POST", "/api/v1/device-links/{linkId}/approve", Caller.SESSION_REAUTH, true, false, 200, BodyShape.JSON, DeviceLinkApproveRequest::class, BodyShape.OK, null),
     DEVICE_LINK_PICKUP(66, "POST", "/api/v1/device-links/{linkId}/pickup", Caller.NONE, true, false, 200, BodyShape.JSON, DeviceLinkPickupRequest::class, BodyShape.JSON, DeviceLinkPickupResponse::class),
     DEVICE_LINK_CANCEL(67, "DELETE", "/api/v1/device-links/{linkId}", Caller.SESSION, true, false, 200, BodyShape.NONE, null, BodyShape.OK, null),
 

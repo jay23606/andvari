@@ -142,9 +142,7 @@ function mixHits(files: Map<string, string>): string[] {
 const notCovered = new Set(["web/src/crypto/provider.ts", "web/src/crypto/sealed.ts"]);
 
 /** Hybrid purposes still on the X25519-only form: each leaves with the change that moves it, and none joins. */
-const hybridStillOnTheOldForm = new Set([
-  "web/src/crypto/escrow.ts", // recovery copy
-  "web/src/crypto/trust/recovery.ts", // recovery answer
+const hybridStillOnTheOldForm = new Set<string>([
 ]);
 
 // ------------------------------------------------------------------ 4, 5. exported functions, read at run time

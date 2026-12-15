@@ -2644,6 +2644,8 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
             RecoveryRequestState.VETOED -> OperatorHelpStage.VETOED
             RecoveryRequestState.EXPIRED -> OperatorHelpStage.EXPIRED
             WireAssistedRecovery.UNOPENABLE, WireAssistedRecovery.BAD_RESPONSE -> OperatorHelpStage.DID_NOT_CHECK_OUT
+            // A kept request made before the hybrid answer: the link engine already dropped it (record removed, secrets wiped).
+            WireAssistedRecovery.OLD_SEAL -> OperatorHelpStage.OLD_SEAL
             WireAssistedRecovery.UNREACHABLE -> return ServerResult.UNREACHABLE
             WireAssistedRecovery.STALE -> return ServerResult.STALE
             // The server or its pin no longer serves this request here: a plain refusal (the engine forgot a request a
@@ -2863,6 +2865,13 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
                 }
                 WireAssistedRecovery.UNREACHABLE -> CodeResult.UNREACHABLE
                 WireAssistedRecovery.STALE -> CodeResult.STALE
+                // A kept request made before the hybrid answer, dropped by the link engine: its screen moves to that stage.
+                WireAssistedRecovery.OLD_SEAL -> {
+                    flow.assistStep = null
+                    swap(helpScreen(flow, OperatorHelpStage.OLD_SEAL, shownCode(flow).joinToString(" "), null))
+                    app.publish()
+                    CodeResult.DONE
+                }
                 else -> common(r.reason, r.retryAfterSeconds)?.let { troubleOf<CodeResult>(it) } ?: CodeResult.FAILED
             }
             else -> CodeResult.FAILED

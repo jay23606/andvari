@@ -2,28 +2,34 @@
 // of rotations, the first-consent walk of the card chain, the 0x09 assisted-recovery payload, the
 // 0x0A veto, and the request code.
 
-import { b64u, mustUnb64u, hex, bytesEqual } from './bytes.mjs';
+import { b64u, mustUnb64u, hex, unhex, bytesEqual } from './bytes.mjs';
 import { sha256, edPubToX25519, boxSealOpen, envelopeOpen, boxKeypairFromSeed } from './prims.mjs';
 import { parseFrame, signerMapsTo, signatureValid, PURPOSE_CODES } from './frame.mjs';
 import { verifyCardChain } from './card.mjs';
+import { parseFrameV, ROTATION_READER } from './versioned.mjs';
+import { recoveryFpOf } from './recoveryhybrid.mjs';
 
 class Undefined extends Error {}
 
 /**
  * A 0x08 rotation checked by a verifier whose current fingerprint is `currentFp` (its consent, the
- * card's, or the fingerprint of the account's current escrow). §2.4's order: the parse verdicts;
- * fp_mismatch (fromFp is not that fingerprint); signer_not_pinned_key (the signer does not map to
- * the recovery key that fingerprint names); bad_signature; instance_mismatch.
- * The key a fingerprint names is the X25519 key whose SHA-256 it is, so the binding needs no stored
- * copy of the outgoing key: SHA-256(ed25519_pk_to_curve25519(signerPub)) must be currentFp.
+ * card's, or the fingerprint of the account's current escrow). Spec 04 section 5's order: the parse
+ * (the version-3 template only; a version-2 rotation, which names no fromKem, is bad_statement);
+ * fp_mismatch (fromFp is not that fingerprint); needs_newer_andvari (a filled fromPqSig);
+ * signer_not_pinned_key (the signer does not map to the recovery key that fingerprint names);
+ * bad_signature; instance_mismatch.
+ * The fingerprint covers both recovery keys (spec 04 section 1), so the binding needs no stored copy of
+ * the outgoing key: the recovery fingerprint of ed25519_pk_to_curve25519(signerPub) with the
+ * statement's fromKem (the SHA-256 of the outgoing ML-KEM key) must be currentFp.
  */
 export function verifyRotation({ frame, currentFp, instanceId }) {
-  const parsed = parseFrame(frame, PURPOSE_CODES['recovery-rotation']);
+  const parsed = parseFrameV(frame, ROTATION_READER);
   if (parsed.verdict !== 'ok') return { verdict: parsed.verdict };
   const r = parsed.values;
   if (r.fromFp !== currentFp) return { verdict: 'fp_mismatch' };
+  if (r.fromPqSig !== 'none') return { verdict: 'needs_newer_andvari' };
   const image = edPubToX25519(parsed.signerPub);
-  if (image === null || hex(sha256(image)) !== currentFp) return { verdict: 'signer_not_pinned_key' };
+  if (image === null || recoveryFpOf(image, unhex(r.fromKem)) !== currentFp) return { verdict: 'signer_not_pinned_key' };
   if (!signatureValid(parsed)) return { verdict: 'bad_signature' };
   if (r.instanceId !== instanceId) return { verdict: 'instance_mismatch' };
   return { verdict: 'ok', toFp: r.toFp };

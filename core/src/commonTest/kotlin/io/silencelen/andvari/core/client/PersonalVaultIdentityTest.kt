@@ -11,7 +11,6 @@ import io.ktor.http.headersOf
 import io.silencelen.andvari.core.crypto.Ad
 import io.silencelen.andvari.core.crypto.CryptoException
 import io.silencelen.andvari.core.crypto.Envelope
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.AccountKeys
@@ -52,15 +51,13 @@ class PersonalVaultIdentityTest {
     private val floor = KdfParams(ops = KdfUpgrade.MIN_OPS, memBytes = KdfUpgrade.MIN_MEM_BYTES)
 
     private fun enroll(email: String, params: KdfParams = kdf): Enrolled {
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val fp = Escrow.fingerprint(crypto, recovery.publicKey)
-        val (reg, account) = Account.enroll("inv", email, email, password, params, recovery.publicKey, fp, "dev", crypto)
+        val (reg, account) = Account.enroll("inv", email, email, password, params, null, null, "dev", crypto)
         return Enrolled(
             reg, account,
             AccountKeys(
                 kdfSalt = reg.kdfSalt, kdfParams = reg.kdfParams, wrappedUvk = reg.wrappedUvk,
                 encryptedIdentitySeed = reg.encryptedIdentitySeed, identityPub = reg.identityPub,
-                escrowFingerprint = reg.escrow!!.fingerprint,
+                escrowFingerprint = "",
             ),
         )
     }

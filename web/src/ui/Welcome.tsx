@@ -11,7 +11,8 @@ import { accountId, SELF_IDENTITY_MISMATCH, wipeOpened, type OpenedAccount } fro
 import { boundAccountAt } from "../vault/selfidentity";
 import { EarlierAccountOffer, type EarlierOffer, earlierOfferFor, identityRefusal } from "./ForgetEarlier";
 import { kitOwedAtEntry } from "../vault/kithold";
-import { abandonKit, commitKitRecovery, confirmKit, captureProver, type FreshKit, type KitCommitResult, type KitInput, type KitVerified, parseKitInput, PasswordRuleRefused, rotateKit, verifyKit } from "../vault/kitflow";
+import { abandonKit, commitKitRecovery, confirmKit, captureProver, type FreshKit, type KitCommitResult, type KitInput, KitTicketEndedError, type KitVerified, parseKitInput, PasswordRuleRefused, rotateKit, verifyKit } from "../vault/kitflow";
+import type { StateWrite } from "../vault/accountdocstore";
 import { CaptureEndedError, captureWhileMounted, KitCaptureHold } from "../vault/kitcapture";
 import { wipeAtLock } from "../vault/lockwipe";
 import type { UnknownWhy } from "../vault/afterstore";
@@ -167,20 +168,23 @@ export const WRONG_PASSWORD = "Wrong master password.";
 /** The unlock card's session end when no App handler is wired (App passes onSessionEnded). */
 const SESSION_EXPIRED_NOTICE = "Session expired — sign in again.";
 const DEVICE_PROBLEM = "Something went wrong on this device while unsealing your vault — your password is probably fine. Reload this page and try again.";
-/** PLACEHOLDER: a refused sign-up step (spec 03 §14.1 codes the design gives no sentence for). */
+/**
+ * A refused sign-up step (spec 03 section 14.1 codes): the apps' line where the apps answer the same code. signup_full
+ * is a sentence of its own; SIGNUP_FULL stays the button's label.
+ */
 const SIGNUP_REFUSALS: Record<string, string> = {
-  signup_closed: "This server isn't taking new accounts.",
-  signup_full: SIGNUP_FULL,
+  signup_closed: "This server isn't taking new accounts right now.",
+  signup_full: "Sign-up is full right now.",
   invalid_email: "That doesn't look like an email address.",
-  email_domain_blocked: "This server doesn't take sign-ups from that email domain.",
-  age_confirm_required: "Please confirm you are 13 or older.",
-  pow_required: "Something went wrong getting ready to send the code. Try again.",
-  bad_pow: "Something went wrong getting ready to send the code. Try again.",
+  email_domain_blocked: "This server doesn't take sign-ups from addresses at that email domain.",
+  age_confirm_required: "To create an account, confirm that you are 13 or older.",
+  pow_required: "andvari couldn't get ready to send the code. Try again.",
+  bad_pow: "andvari couldn't get ready to send the code. Try again.",
   mail_unavailable: MAIL_UNAVAILABLE,
-  bad_code: "That code is wrong or has expired.",
-  bad_ticket: "This sign-up took too long. Start again.",
-  email_taken: "An account with this email already exists. Sign in instead.",
-  signup_daily_max: "This server has taken all the new accounts it can today. Try again tomorrow.",
+  bad_code: "That code didn't work. Check it, or send a new one. Codes last 15 minutes.",
+  bad_ticket: "Your email check expired before the account was made (it lasts 30 minutes). Start again.",
+  email_taken: "An account with this email address already exists. Sign in instead.",
+  signup_daily_max: "This server has taken all the new accounts it can for today. Try again tomorrow.",
   rate_limited: SIGNIN_BACKOFF,
   kdf_too_weak: WEAK_KDF_MESSAGE,
   [ESCROW_WRONG_FORM]: ESCROW_WRONG_FORM_TEXT,
@@ -197,11 +201,28 @@ export function refusalText(e: unknown): string {
     if (known) return known;
     if (e.status === 0) return "The server's answer didn't make sense, so nothing was changed.";
     if (e.status >= 500) return "The server had a problem answering. Try again in a moment.";
-    return `The server refused this (${e.code}).`;
+    return "The server refused this, so nothing was changed.";
   }
   // The address grammar (spec 01 §5.5) refused locally, before anything was sent: the same sentence as the server's.
   if (e instanceof Error && e.message === "invalid_email") return SIGNUP_REFUSALS.invalid_email!;
   return DEVICE_PROBLEM;
+}
+
+/**
+ * The sign-up's record step's line, by what the write of the recovery choice answered ([w]; null when not told). Each
+ * case has its own line: the account is made in all of them.
+ */
+export function recordStepLine(w: StateWrite | null): string {
+  // The server took the choice, and this browser's storage refused to keep it (StateNotKeptError).
+  if (w !== null && w.kind === "unknown" && w.sent && w.notKept === true) {
+    return "Your account was made and your recovery choice was saved to it, but this browser couldn't store it. Try again.";
+  }
+  // The write went out and its outcome is not known (no answer, an answer cut off, a 5xx): it may have landed.
+  if (w !== null && w.kind === "unknown" && w.sent && w.notKept !== true) {
+    return "Your account was made, but andvari can't tell whether your recovery choice was saved to it. Try again.";
+  }
+  // The write was refused (nothing stored), or never sent (the read before it failed): the choice is not saved.
+  return "Your account was made, but andvari couldn't save your recovery choice to it yet. Try again.";
 }
 
 /**
@@ -1870,10 +1891,12 @@ function SignUp({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitted }
   // record is sealed with (already derived) and no password; an end that lands inside waits for the write to end before
   // the answer is wiped. Bounded by the state store's own attempts, each a request with its own time limit.
   const recordSpan = useRef(false);
-  const writeSpan = async (opened: OpenedAccount): Promise<string> => {
+  const writeSpan = async (opened: OpenedAccount): Promise<{ kind: string; told: StateWrite | null }> => {
     recordSpan.current = true;
+    const seen: { w: StateWrite | null } = { w: null };
     try {
-      return await writeSignupRecovery(ctx, opened, Date.now(), chosen.current);
+      const kind = await writeSignupRecovery(ctx, opened, Date.now(), chosen.current, (w) => (seen.w = w));
+      return { kind, told: seen.w };
     } finally {
       recordSpan.current = false;
     }
@@ -1882,8 +1905,9 @@ function SignUp({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitted }
     // After the hold's end nothing more is written and no step follows: "Try again" never makes a fresh hold.
     if (s.hold.ended !== null) return;
     let kind: string;
+    let told: StateWrite | null;
     try {
-      kind = await writeSpan(s.opened);
+      ({ kind, told } = await writeSpan(s.opened));
     } catch (e) {
       if (s.hold.ended !== null || !mounted.current) wipeAnswer(flow);
       throw e;
@@ -1894,8 +1918,8 @@ function SignUp({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitted }
     // The kit step is built from the registration's own parts alone: from "Try again" [s] is the record step, and nothing
     // of it (its kind, its line) is carried into the kit step. It keeps the registration's own hold.
     if (kind === "written" || kind === "unchanged") setStep({ kind: "kit", opened: s.opened, keys: s.keys, wrap: s.wrap, kit: s.kit, pin: s.pin, hold: s.hold });
-    // PLACEHOLDER copy: the recovery record did not reach the account state.
-    else setStep({ kind: "record", ...s, error: `Your recovery choice couldn't be saved to your account (${kind}).` });
+    // The recovery record is not known to be in the account state and kept here: the line says which way.
+    else setStep({ kind: "record", ...s, error: recordStepLine(told) });
   };
 
   const register = async (e: React.FormEvent) => {
@@ -2242,7 +2266,7 @@ function KitRecover({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitt
           return;
         case "invalid_credentials":
           setStep({ kind: "input" });
-          setErr("That kit doesn't open an account here."); // PLACEHOLDER
+          setErr("This kit doesn't open an account on this server. It may be for another account, or a newer kit may have replaced it.");
           return;
         case "wrong_server":
           setStep({ kind: "input" });
@@ -2469,6 +2493,9 @@ export function kitCommitScreen(r: Exclude<KitCommitResult, { kind: "recovered" 
       // The gate stopped the commit before it left: nothing was sent, no kit is shown, the old kit and password stand.
       return { show: "form", err: KIT_RECOVERY_NOT_SENT, endSession: false };
     case "refused":
+      // The ticket ended before the commit (marked here, never the server's own invalid_ticket): nothing was sent.
+      if (r.error instanceof KitTicketEndedError) return { show: "form", err: "This recovery took too long, so nothing was sent. Start again with your kit.", endSession: false };
+      return { show: "form", err: refusalText(r.error), endSession: false };
     case "failed":
       return { show: "form", err: refusalText(r.error), endSession: false };
   }

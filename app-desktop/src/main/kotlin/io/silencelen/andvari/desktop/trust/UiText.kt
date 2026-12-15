@@ -235,6 +235,7 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     OPERATOR_HELP_AWAITING_OPERATOR("the wait is over: the operator has yet to act", words = "The wait is over. The server's admin will contact you. Read them the code above."),
     OPERATOR_HELP_EXPIRED("the request expired", words = "This request has expired. You can ask again."),
     OPERATOR_HELP_DID_NOT_CHECK_OUT("the operator's answer did not check out: nothing was applied", words = "The admin's answer didn't check out, so nothing changed. Ask the server's admin what happened."),
+    OPERATOR_HELP_OLD_SEAL("the request was made with an earlier version and cannot be finished; it was dropped from this device", words = "This request for help was made with an earlier version of andvari, so it can't be finished. It's gone from this device. To get back in, use your recovery kit."),
     RECOVERY_IDLE_DROPPED("the recovery was left unattended and was dropped", words = "This recovery took too long, so it was stopped. Nothing changed. Start again."),
 
     // ---- the kit ----
@@ -633,8 +634,12 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     DEVICE_LINK_WRONG_PASSWORD("the master password is wrong; nothing was approved and the link still waits", words = "That master password isn't right. The new device is still waiting: try again."),
     DEVICE_LINK_CLAIMED("a new device picked up the link (name, platform)", words = "A new device opened the link: {0} ({1})."),
     DEVICE_LINK_APPROVE("approve adding (name, platform)", words = "The digits matched. Add {0} ({1}) to your account? Enter your master password and press Add this device, or press Cancel and it isn't added."),
+    DEVICE_LINK_APPROVE_WHY("why adding a device asks for the master password while andvari is unlocked", words = "Adding a device takes your master password, even though andvari is unlocked. That way, someone who picks up your unlocked device can't add one of their own."),
     DEVICE_LINK_APPROVE_BUTTON("approve", words = "Add this device"),
     DEVICE_LINK_APPROVED("approved, waiting for the new device's password", words = "Approved. Now enter your master password on {0}."),
+
+    /** {0} the new device's name: in place of [DEVICE_LINK_APPROVED] where a cancel came after the approval and was not confirmed. */
+    DEVICE_LINK_APPROVED_CANCEL_UNCONFIRMED("the cancel was not confirmed: the new device (name) may be approved", words = "andvari couldn't confirm that canceling worked, so {0} may be approved. If it shows in Your devices and you didn't mean to add it, sign it out there."),
     RECOVERY_SETTINGS("recovery", words = "Recovery"),
     RECOVERY_ME_OR_OPERATOR("you or the operator can recover this account", words = "You or the operator can recover this account."),
 
@@ -1035,6 +1040,7 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     OP_REQUEST_STATE_NOT_GIVEN("the server did not say whether this request was answered", words = "The server didn't say whether this request was answered."),
     OP_REQUEST_ROW_NOT_VALID("the server's row for this request has no valid address, so no answer can be checked against it; nothing was sent", words = "The server's row for this request has no valid address, so no answer can be checked against it. Nothing was sent."),
     OP_ANSWER_NOT_ONE("this is not an answer: copy only the last line recovery-cli assist printed (it starts andvari-answer:); nothing was sent", words = "This isn't an answer. Copy only the last line recovery-cli assist printed, which starts andvari-answer:. Nothing was sent."),
+    OP_ANSWER_OLD("this answer was made by an earlier recovery-cli (andvari-answer:3:) and cannot be used; nothing was sent", words = "This answer was made by an earlier version of recovery-cli and can't be used. If the request can still be answered, answer it again with the current recovery-cli."),
     OP_ANSWER_BARE("this is an answer without its request: give the whole last line recovery-cli assist printed (andvari-answer:…), not only its end; nothing was sent", words = "This is an answer without its request. Paste the whole last line recovery-cli assist printed (andvari-answer:…), not only its end. Nothing was sent."),
     OP_ANSWER_IS_THE_COPY("this is the recovery copy, which recovery-cli assist reads, not the answer it writes; nothing was sent", words = "This is the recovery copy, which recovery-cli assist reads, not the answer it writes. Nothing was sent."),
     OP_ANSWER_OTHER_REQUEST("this answer names another request; nothing was sent", words = "This answer names another request. Nothing was sent."),

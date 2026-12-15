@@ -24,7 +24,7 @@ class RecoveryVerifyFailTest {
 
     private suspend fun open(c: HttpClient, email: String): String {
         val poll = Bytes.toB64(TestKit.crypto.randomBytes(32))
-        val r = c.call(post, "/api/v1/recovery/requests", """{"email":"$email","rPub":"${b32()}","pollHash":"${sha256Hex(Bytes.fromB64(poll))}","platform":"android"}""")
+        val r = c.call(post, "/api/v1/recovery/requests", """{"email":"$email","rPub":"${b32()}","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(Bytes.fromB64(poll))}","platform":"android"}""")
         assertEquals(202, r.status.value, r.bodyAsText())
         return WireJson.json.decodeFromString(RecoveryRequestCreated.serializer(), r.bodyAsText()).requestId
     }
@@ -47,7 +47,7 @@ class RecoveryVerifyFailTest {
         val c = client
         Flow.finishSetup(c, s)
         val me = Me("me@example.com")
-        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, sha256Hex(key)))
+        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, TestKit.recoveryFp(key)))
         Flow.member(c, s, "private@example.com")
         Flow.sink(s)
         val real = open(c, me.email)
@@ -86,7 +86,7 @@ class RecoveryVerifyFailTest {
         val c = client
         Flow.finishSetup(c, s)
         val me = Me("me@example.com")
-        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, sha256Hex(key)))
+        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, TestKit.recoveryFp(key)))
         Flow.sink(s)
         val real = open(c, me.email)
         val code = Flow.codeIn(Flow.sink(s).last { it.first == "recovery_request_code" }.third)

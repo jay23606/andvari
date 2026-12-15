@@ -55,7 +55,8 @@ final class N9cSavePromptTests: UITestCase {
     }
 
     /// AutoFill in an app that has no website: the lock screen's password field. The key above the keyboard opens the
-    /// provider's list with every login, and choosing one puts its password in the field.
+    /// provider's list with every login, and choosing one, then its confirm (an app names no website, so every pick is a
+    /// login of another site), puts its password in the field.
     func test02_TheLockScreensPasswordFieldIsFilledFromTheProvidersList() {
         step("provider-on") {
             requireNewAutoFillProvider()
@@ -101,6 +102,17 @@ final class N9cSavePromptTests: UITestCase {
             dumpTree(app, as: "app-list")
             XCTAssertTrue(shown, "andvari's list of logins did not appear over the app; on show: \(newScreenOnShow())")
             row()?.tap()
+        }
+        step("other-site-confirmed") {
+            // An app names no website, so every pick from the list is a login of another site: the list asks before it
+            // fills (the shared code's confirm, its yes FILL_OTHER_SITE_FILL "Fill anyway"), and only that yes fills.
+            let yes = { [self] in [app, springboard].map { $0.alerts.buttons["Fill anyway"].firstMatch }.first { $0.exists } }
+            if !waitUntil(10, { yes() != nil }) {
+                dumpTree(app, as: "no-other-site-confirm")
+                XCTFail("the list did not ask before filling a login of another site within 10 s; on show: \(newScreenOnShow())")
+                return
+            }
+            yes()?.tap()
         }
         step("field-filled") {
             let filled = waitUntil(10) {

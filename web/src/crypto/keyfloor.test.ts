@@ -2,7 +2,8 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { encryptAttachment, decryptAttachment } from "./attachments";
 import { toB64 } from "./bytes";
 import { open, seal } from "./envelope";
-import { fingerprint, sealUvkV1, sealUvkV2 } from "./escrow";
+import { sealUvkV3 } from "./escrow";
+import { RecoveryKeys, recoveryFingerprint } from "./recoverykeys";
 import { hkdfSha256 } from "./hkdf";
 import { HybridSeal } from "./hybridseal";
 import { AccountKem } from "./identityf3";
@@ -111,15 +112,18 @@ describe("spec 01 rule 4 at each operation", () => {
     }
   });
 
-  it("no escrow seal of a zero UVK, v1 or v2", async () => {
-    const org = boxKeypairFromSeed(randomBytes(32));
-    await expectKeysGone(() => sealUvkV1(org.publicKey, "11111111-1111-4111-8111-111111111111", ZERO()));
+  it("no escrow seal of a zero UVK (sealUvkV3, the one sealer web main keeps)", async () => {
+    const orgSeed = randomBytes(32);
+    const org = boxKeypairFromSeed(orgSeed);
+    const ek = (await RecoveryKeys.kemFromSeed(orgSeed)).publicKey;
     const seed = randomBytes(32);
     await expectKeysGone(async () =>
-      sealUvkV2({
+      sealUvkV3({
         recoveryPub: org.publicKey,
-        verifiedRecoveryFp: await fingerprint(org.publicKey),
+        recoveryEk: ek,
+        verifiedRecoveryFp: recoveryFingerprint(org.publicKey, ek),
         userId: "11111111-1111-4111-8111-111111111111",
+        emailNorm: "alice@example.org",
         identityPub: boxKeypairFromSeed(seed).publicKey,
         signer: signKeypairFromSeed(seed),
         uvk: ZERO(),

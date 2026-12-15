@@ -31,7 +31,9 @@ import io.silencelen.andvari.core.client.pin.TrustCardChainVerifier
 import io.silencelen.andvari.core.crypto.AuthProof
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
+import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KeyPairBytes
+import io.silencelen.andvari.core.crypto.RecoveryKeys
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.InstanceCardPut
 import io.silencelen.andvari.core.model.wire.InstanceCardPutResponse
@@ -212,11 +214,16 @@ class OperatorCardsTest {
 
     private fun pw() = strong.toCharArray()
 
-    /** A recovery seed's Ed25519 pair and the fingerprint of its X25519 key (design §2.3, §4.5). */
+    /** A recovery seed's Ed25519 pair and the recovery fingerprint of its X25519 and ML-KEM keys (spec 04 section 1). */
     private fun recoveryKey(seed: Int): Pair<KeyPairBytes, String> {
         val pair = crypto.signKeypairFromSeed(ByteArray(32) { seed.toByte() })
-        return pair to Bytes.toHexLower(crypto.sha256(crypto.ed25519PkToCurve25519(pair.publicKey)))
+        val kem = RecoveryKeys.kemFromSeed(crypto, ByteArray(32) { seed.toByte() })
+        return pair to Escrow.recoveryFingerprint(crypto, crypto.ed25519PkToCurve25519(pair.publicKey), kem.publicKey)
     }
+
+    /** A rotation's `fromKem`: the SHA-256 of the outgoing seed's ML-KEM key, lowercase hex. */
+    private fun kemHash(seed: Int): String =
+        Bytes.toHexLower(crypto.sha256(RecoveryKeys.kemFromSeed(crypto, ByteArray(32) { seed.toByte() }).publicKey))
 
     @Test fun renameBuildsTheNextCardAndBothThisDeviceAndAnotherAccountFollow() = runBlocking<Unit> {
         val e = operator()
@@ -354,11 +361,11 @@ class OperatorCardsTest {
         // A change of key needs its rotation: a bare card is refused here.
         assertEquals(CardChangeResult.Invalid(WireOperatorCards.RECOVERY_KEY_SET), e.cards.setRecoveryKey(fpB, pw()))
         // A statement not signed by the key the card names is refused before anything is sent.
-        val forged = RecoveryRotation.sign(crypto, recoveryKey(33).first, RotationFields(e.instance.instanceId, recoveryKey(33).second, fpB, e.instance.now))
+        val forged = RecoveryRotation.sign(crypto, recoveryKey(33).first, RotationFields(e.instance.instanceId, recoveryKey(33).second, fpB, e.instance.now, kemHash(33)))
         assertEquals(CardChangeResult.BadRotation("fp_mismatch"), e.cards.rotateRecoveryKey(listOf(forged), pw()))
         assertEquals(CardChangeResult.BadRotation("fp_mismatch"), e.cards.rotateRecoveryKey(emptyList(), pw()))
         // The real one, as `recovery-cli rotate` printed it offline.
-        val rotation = RecoveryRotation.sign(crypto, seedA, RotationFields(e.instance.instanceId, fpA, fpB, e.instance.now))
+        val rotation = RecoveryRotation.sign(crypto, seedA, RotationFields(e.instance.instanceId, fpA, fpB, e.instance.now, kemHash(31)))
         e.server.calls.clear()
         assertIs<CardChangeResult.Changed>(e.cards.rotateRecoveryKey(listOf(rotation), pw()))
         val order = e.server.calls.filter { it == WireRoute.INSTANCE_ROTATION_PUT || it == WireRoute.INSTANCE_CARD_PUT }
@@ -385,7 +392,7 @@ class OperatorCardsTest {
         val (seedA, fpA) = recoveryKey(31)
         val (_, fpB) = recoveryKey(32)
         assertIs<CardChangeResult.Changed>(e.cards.setRecoveryKey(fpA, pw()))
-        val rotation = RecoveryRotation.sign(crypto, seedA, RotationFields(e.instance.instanceId, fpA, fpB, e.instance.now))
+        val rotation = RecoveryRotation.sign(crypto, seedA, RotationFields(e.instance.instanceId, fpA, fpB, e.instance.now, kemHash(31)))
         val cardsBefore = e.instance.cards.size
         e.server.duringRotationPut = { e.session.account.wipe() }
         val r = e.cards.rotateRecoveryKey(listOf(rotation), pw())
@@ -400,7 +407,7 @@ class OperatorCardsTest {
         val e = operator(InstanceKind.PUBLIC)
         val (seedA, fpA) = recoveryKey(31)
         assertEquals(CardChangeResult.PublicRefusesRecoveryKey, e.cards.setRecoveryKey(fpA, pw()))
-        val rotation = RecoveryRotation.sign(crypto, seedA, RotationFields(e.instance.instanceId, fpA, recoveryKey(32).second, e.instance.now))
+        val rotation = RecoveryRotation.sign(crypto, seedA, RotationFields(e.instance.instanceId, fpA, recoveryKey(32).second, e.instance.now, kemHash(31)))
         assertEquals(CardChangeResult.PublicRefusesRecoveryKey, e.cards.rotateRecoveryKey(listOf(rotation), pw()))
         assertEquals(1, e.instance.cards.size)
         // The rest of the card still changes on a public instance.
@@ -444,7 +451,7 @@ class OperatorCardsTest {
         val (seedA, fpA) = recoveryKey(31)
         assertIs<CardChangeResult.Changed>(e.cards.setRecoveryKey(fpA, pw()))
         e.instance.override[WireRoute.INSTANCE_ROTATION_PUT] = WireResult.Refused(400, WireError("bad_rotation", "x"))
-        val rotation = RecoveryRotation.sign(crypto, seedA, RotationFields(e.instance.instanceId, fpA, recoveryKey(32).second, e.instance.now))
+        val rotation = RecoveryRotation.sign(crypto, seedA, RotationFields(e.instance.instanceId, fpA, recoveryKey(32).second, e.instance.now, kemHash(31)))
         e.server.calls.clear()
         assertEquals(CardChangeResult.BadRotation(null), e.cards.rotateRecoveryKey(listOf(rotation), pw()))
         assertTrue(WireRoute.INSTANCE_CARD_PUT !in e.server.calls, "no card after a refused rotation")

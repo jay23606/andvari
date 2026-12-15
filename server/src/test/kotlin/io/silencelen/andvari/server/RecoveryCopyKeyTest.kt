@@ -32,14 +32,14 @@ class RecoveryCopyKeyTest {
     private val get = HttpMethod.Get
 
     private val recovery = TestKit.Identity()
-    private val fp = sha256Hex(recovery.curvePub)
+    private val fp = TestKit.recoveryFp(recovery.curvePub)
     private val next = TestKit.Identity()
-    private val nextFp = sha256Hex(next.curvePub)
+    private val nextFp = TestKit.recoveryFp(next.curvePub)
 
     /** Opens and verifies a request for [me]; returns its id. */
     private suspend fun request(c: HttpClient, s: Services, me: Me): String {
         s.limiter.clear()
-        val created = c.call(post, "/api/v1/recovery/requests", """{"email":"${me.email}","rPub":"${b32()}","pollHash":"${"a".repeat(64)}","platform":"android"}""")
+        val created = c.call(post, "/api/v1/recovery/requests", """{"email":"${me.email}","rPub":"${b32()}","rKem":"${TestKit.rKem()}","pollHash":"${"a".repeat(64)}","platform":"android"}""")
         val reqId = WireJson.json.decodeFromString(RecoveryRequestCreated.serializer(), created.bodyAsText()).requestId
         val code = Flow.codeIn(Flow.sink(s).last { it.first == "recovery_request_code" && it.second == me.email }.third)
         assertEquals(200, c.call(post, "/api/v1/recovery/requests/$reqId/verify", """{"code":"$code"}""").status.value)
@@ -64,7 +64,7 @@ class RecoveryCopyKeyTest {
         // The rotation: the signed statement, then the card that names the new key.
         val setup = s.db.read { s.instance.setupOn(it)!! }
         val card0 = s.db.read { db -> db.queryOne("SELECT frame FROM instance_cards WHERE seq=0") { Bytes.fromB64(it.getString(1)) }!! }
-        val rotation = Bytes.toB64(recovery.frame(8, """{"v":2,"purpose":"recovery-rotation","instanceId":"${setup.instanceId}","fromFp":"$fp","toFp":"$nextFp","issuedAt":1800000000000}"""))
+        val rotation = Bytes.toB64(recovery.frame(8, TestKit.rotationStatement(setup.instanceId, fp, nextFp)))
         s.limiter.clear()
         assertEquals(200, c.proved(HttpMethod.Put, "/api/v1/instance/rotation", """{"statement":"$rotation","currentAuthKey":"${op.authKey}"}""", op.token).status.value)
         val card1 = op.identity.frame(

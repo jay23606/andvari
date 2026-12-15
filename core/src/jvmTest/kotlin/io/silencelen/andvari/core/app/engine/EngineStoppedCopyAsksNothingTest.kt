@@ -206,6 +206,7 @@ class EngineStoppedCopyAsksNothingTest {
         w("VaultContent.addAttachment/2") { c().addAttachment("a.txt", byteArrayOf(1, 2, 3)) }
         w("VaultContent.removeAttachment/1") { c().removeAttachment("AAAAAAAAAAAAAAAAAAAAAA") }
         w("VaultContent.closeAttachmentDraft/0") { c().closeAttachmentDraft() }
+        w("VaultContent.editorUnsaved/1") { c().editorUnsaved(true) }
         w("VaultContent.readAttachment/2") { c().readAttachment(bank(), "AAAAAAAAAAAAAAAAAAAAAA") }
         w("VaultContent.openTrash/0") { c().openTrash() }
         w("VaultContent.restoreFromTrash/1") { c().restoreFromTrash(bank()) }

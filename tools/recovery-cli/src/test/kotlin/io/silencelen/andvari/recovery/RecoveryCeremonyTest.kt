@@ -1,10 +1,8 @@
 package io.silencelen.andvari.recovery
 
-import io.silencelen.andvari.core.client.Account
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.IdentityCheck
-import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
@@ -32,24 +30,21 @@ class RecoveryCeremonyTest {
 
     @Test
     fun escrowOpensOffline_toTheAccountsOwnUvk() {
-        // Enrollment: a real enrolment (escrow v2 since security review 2026-10, root cause A).
-        val recoverySeed = crypto.randomBytes(32)
-        val recovery = crypto.boxKeypairFromSeed(recoverySeed)
-        val fp = Escrow.fingerprint(crypto, recovery.publicKey)
-        val r = Account.enroll("inv", "m@x.com", "m", "pw", KdfParams(ops = 1, memBytes = 8192), recovery.publicKey, fp, "dev", crypto)
-        val userId = r.request.userId
-        val uvk = r.account.uvkCopyForPlatformWrap()
-        val sealed = Bytes.fromB64(r.request.escrow!!.sealed)
+        // The copy a client seals now (spec 04 §3: version 3, the hybrid seal to both keys of the sheet). Enrolment no
+        // longer seals one (the old line refuses a recovery key), so the copy is sealed as the clients seal it.
+        val recovery = randomSheet(crypto)
+        val m = Member(crypto, recovery, "m@x.com")
+        val sealed = Bytes.fromB64(m.sealed)
 
         // Unseal offline, bound to the named account, its anchor (its own account ID) and its identity file with the
         // account's stored genesis beside it.
-        val (accountId, genesis) = accountIdAndGenesis(crypto, uvk, userId, r.request.encryptedIdentitySeed)
+        val (accountId, genesis) = accountIdAndGenesis(crypto, m.uvk.copyOf(), m.userId, m.download.encryptedIdentitySeed)
         val opened = Escrow.open(
-            crypto, recovery, sealed, userId, accountId.take(32),
-            IdentityCheck(r.request.encryptedIdentitySeed, r.request.identityPub, genesis),
+            crypto, recovery.box, recovery.kem, sealed, m.userId, accountId.take(32),
+            IdentityCheck(m.download.encryptedIdentitySeed, m.download.identityPub, genesis),
         )
-        assertEquals(userId, opened.userId)
-        assertContentEquals(uvk, opened.uvk, "the escrow opens to the account's own UVK")
+        assertEquals(m.userId, opened.userId)
+        assertContentEquals(m.uvk, opened.uvk, "the escrow opens to the account's own UVK")
     }
 
     @Test

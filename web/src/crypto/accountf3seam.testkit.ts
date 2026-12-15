@@ -78,8 +78,9 @@ export function open(
   anchor: string | null,
   parts: IdentityFileParts | null,
   unanchoredAcknowledgment: string | null = null,
+  recoveryKem: KeyPairBytes = { publicKey: new Uint8Array(0), privateKey: new Uint8Array(0) },
 ): Promise<EscrowOpened> {
-  return openEscrow({ recoveryKeypair, sealed, expectedUserId, expectedIdentityFpPrefix: anchor, identityCheck: identityCheckOf(parts), unanchoredAcknowledgment });
+  return openEscrow({ recoveryKeypair, recoveryKem, sealed, expectedUserId, expectedIdentityFpPrefix: anchor, identityCheck: identityCheckOf(parts), unanchoredAcknowledgment });
 }
 
 /**

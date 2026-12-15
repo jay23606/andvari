@@ -243,6 +243,9 @@ class SessionEntry(
     suspend fun enroll(request: EnrollRequest, firstSync: suspend (SyncEngine) -> Unit): EnrollOutcome {
         val r = request
         if (!Strength.meetsMasterPasswordFloor(r.password)) return EnrollOutcome.WeakPassword
+        // The older line seals no recovery copy any more (spec 04 section 4): a `required` invite is refused here with
+        // its typed cause, before any network; it is taken by the onboarding path, which seals to both recovery keys.
+        if (!r.waived) return EnrollOutcome.Failed(io.silencelen.andvari.core.client.RequiredInviteOldLineException())
         // CR-06: the policy the form's gate validated the typed sheet against; the fallback fetch only fires when
         // the gate had none (the waived path still needs its kdfParams).
         val policy = try {
@@ -277,19 +280,15 @@ class SessionEntry(
         var issued = false // gap 5, as in sign-in: register answered, nothing saved yet
         var saved = false
         val c = try {
-            // §F.1 posture: `waived` seals NO org escrow (the key is not even fetched); `required` keeps the
-            // verified-fingerprint ceremony, and Account.enroll refuses a served key whose fingerprint differs.
-            val recoveryPub = if (r.waived) null else Bytes.fromB64(runBounded(BoundedOps.FLAT_MS) { a.recoveryPubkey() })
+            // Only a waived invite enrols on this path (a required one was refused above): no recovery key is fetched.
             // Key generation and the KDF are CPU-bound (argon2id): off the caller's thread. The third part is the
             // SHOWN-ONCE recovery piece (§F.4).
             val enrolled = handOff({
                 Account.enroll(
                     inviteToken = r.invite, email = r.email, displayName = r.name.ifBlank { r.email.substringBefore('@') },
                     password = r.password, params = policy.kdfParams,
-                    recoveryPublicKey = recoveryPub,
-                    // The human-anchored value: the in-person link's full rfp, or the advertised fingerprint the
-                    // typed 32 hex matched (A4 binding, A5 anchor).
-                    recoveryFingerprint = if (r.waived) null else (r.affirmedRfp ?: policy.recoveryFingerprint),
+                    recoveryPublicKey = null,
+                    recoveryFingerprint = null,
                     deviceName = clients.deviceName,
                     platform = clients.wirePlatform,
                 )

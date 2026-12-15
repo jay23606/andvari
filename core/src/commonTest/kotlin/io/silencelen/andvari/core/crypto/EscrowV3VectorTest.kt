@@ -37,7 +37,29 @@ class EscrowV3VectorTest {
 
     private val sheet = v.getValue("sheet").jsonObject
     private val org get() = crypto.boxKeypairFromSeed(sheet.b("seedB64"))
+    private val orgKem get() = RecoveryKeys.kemFromSeed(crypto, sheet.b("seedB64"))
     private val files = v.getValue("identityFiles").jsonObject
+
+    /** The verdicts decided before the seal is read (spec 04 §4 steps 0 and 1); every later one is `old_seal` for these copies. */
+    private val beforeTheSeal = setOf(
+        EscrowVerdict.BAD_USER_ID.code, EscrowVerdict.BAD_ANCHOR.code, EscrowVerdict.IDENTITY_CHECK_REQUIRED.code,
+        EscrowVerdict.IDENTITY_FP_MISMATCH.code, EscrowVerdict.UNANCHORED_NOT_ACKNOWLEDGED.code, EscrowVerdict.BAD_EMAIL.code,
+    )
+
+    /**
+     * The file's copies are one-key seals (id 0x01), which no sheet opens: a row's answer today is its own where step 0
+     * or 1 decides it, and `old_seal` (decided at the seal's id byte, before any key is used) everywhere else.
+     */
+    private fun today(row: JsonObject, want: JsonObject): JsonObject {
+        val verdict = want.getValue("verdict").jsonPrimitive.content
+        if (verdict in beforeTheSeal) return want
+        if (verdict == EscrowVerdict.IDENTITY_CHECK_FAILED.code) {
+            // Step 0 only for an identity key that is not 32 bytes; otherwise it was step 10.
+            val pub = identityCheck(row.getValue("input").jsonObject.sOrNull("identityFile"))?.identityPubB64?.let { runCatching { Bytes.fromB64(it) }.getOrNull() }
+            if (pub == null || pub.size != 32) return want
+        }
+        return JsonObject(mapOf("verdict" to JsonPrimitive(EscrowVerdict.OLD_SEAL.code)))
+    }
 
     private fun identityCheck(name: String?): IdentityCheck? =
         name?.let { files.getValue(it).jsonObject }?.let { IdentityCheck(it.s("encryptedIdentitySeedB64"), it.s("identityPubB64"), (it["genesisB64"] as? JsonPrimitive)?.content) }
@@ -73,13 +95,13 @@ class EscrowV3VectorTest {
         if (i.sOrNull("dumpFingerprint") != null) return null
         val user = i.sOrNull("user") ?: return null
         val check = identityCheck(i.sOrNull("identityFile"))
-        if (i.s("mode") == "verify") return describe({ Escrow.openForFleet(crypto, org, sealed, user, check) }, opener = false)
+        if (i.s("mode") == "verify") return describe({ Escrow.openForFleet(crypto, org, orgKem, sealed, user, check) }, opener = false)
         val email = i.sOrNull("email") ?: return null
         val noAnchor = i["noIdentityAnchor"]?.jsonPrimitive?.booleanOrNull == true
         val fp = i.sOrNull("identityFp")
         // Both anchors, or none without --no-identity-anchor: a null prefix here IS the unanchored mode.
         if (noAnchor == (fp != null)) return null
-        return describe({ Escrow.openForAssist(crypto, org, sealed, user, email, if (noAnchor) null else fp, check, i.sOrNull("unanchoredAck")) }, opener = false)
+        return describe({ Escrow.openForAssist(crypto, org, orgKem, sealed, user, email, if (noAnchor) null else fp, check, i.sOrNull("unanchoredAck")) }, opener = false)
     }
 
     /** The shared opener's answer to [row], its copy given 0x01 in front as in [tool]; [bare] hands it the row's bytes as they are. */
@@ -89,7 +111,7 @@ class EscrowV3VectorTest {
         if (!noAnchor && i.sOrNull("identityFp") == null) return null
         val sealed = i.b("sealedB64").let { if (bare) it else withId01(it) }
         return describe({
-            Escrow.open(crypto, org, sealed, i.s("user"), if (noAnchor) null else i.sOrNull("identityFp"), identityCheck(i.sOrNull("identityFile")), i.sOrNull("unanchoredAck"))
+            Escrow.open(crypto, org, orgKem, sealed, i.s("user"), if (noAnchor) null else i.sOrNull("identityFp"), identityCheck(i.sOrNull("identityFile")), i.sOrNull("unanchoredAck"))
         }, opener = true)
     }
 
@@ -104,38 +126,21 @@ class EscrowV3VectorTest {
         val name = row.s("name")
         if (only != null && name !in only) return@mapNotNull null
         if (only == null && "$which/$name" in KNOWN) return@mapNotNull null
-        val want = (if (which == "expect") row["expectShared"] ?: row[which] else row[which])?.jsonObject ?: return@mapNotNull null
+        val want = (if (which == "expect") row["expectShared"] ?: row[which] else row[which])?.jsonObject?.let { today(row, it) } ?: return@mapNotNull null
         val got = (if (which == "expect") tool(row) else opener(row)) ?: return@mapNotNull null
         if (got != want) "$which/$name: the oracle expects $want, the code answers $got" else null
-    }
-
-    @Test
-    fun seal_sealUvkV3ProducesThePinnedFrame_andTheOraclesSealOpensToIt() {
-        val accounts = v.getValue("accounts").jsonObject
-        for (row in v.getValue("seal").jsonArray.map { it.jsonObject }) {
-            val i = row.getValue("input").jsonObject
-            val e = row.getValue("expect").jsonObject
-            val seed = accounts.getValue(i.s("account")).jsonObject.b("seedB64")
-            val sealed = Escrow.sealUvkV3(
-                crypto, i.b("recoveryPubB64"), sheet.s("recoveryFp"), i.s("userId"), e.s("emailNorm"), crypto.boxKeypairFromSeed(seed).publicKey,
-                crypto.signKeypairFromSeed(seed), i.b("uvkB64"), i.s("issuedAt").toLong(),
-            )
-            // The pinned size is the bare seal's; a copy written today has the one-byte algorithm id in front.
-            assertEquals(e.s("sealedBytes").toInt() + 1, sealed.size, row.s("name"))
-            assertContentEquals(e.b("frameB64"), Sealed.open(crypto, org.publicKey, org.privateKey, sealed), row.s("name"))
-            assertContentEquals(e.b("frameB64"), crypto.sealOpen(org.publicKey, org.privateKey, e.b("sealedB64")), row.s("name") + " (the oracle's seal)")
-            val frame = e.b("frameB64")
-            assertEquals(e.s("statementUtf8"), frame.copyOfRange(SignedStatement.STATEMENT_OFFSET, frame.size).decodeToString(), row.s("name"))
-        }
     }
 
     @Test
     fun sealRefuse_anAddressThatIsNotAnEmailNormSealsNothing() {
         val alice = v.getValue("accounts").jsonObject.getValue("alice").jsonObject
         val seed = alice.b("seedB64")
+        val pub = Bytes.fromB64(sheet.s("recoveryPubB64"))
+        val ek = orgKem.publicKey
+        val fp = Escrow.recoveryFingerprint(crypto, pub, ek)
         for (row in v.getValue("sealRefuse").jsonArray.map { it.jsonObject }) {
             assertFailsWith<CryptoException>(row.s("name")) {
-                Escrow.sealUvkV3(crypto, Bytes.fromB64(sheet.s("recoveryPubB64")), sheet.s("recoveryFp"), alice.s("userId"), row.s("address"),
+                Escrow.sealUvkV3(crypto, pub, ek, fp, alice.s("userId"), row.s("address"),
                     crypto.boxKeypairFromSeed(seed).publicKey, crypto.signKeypairFromSeed(seed), alice.b("uvkB64"), 1_763_524_800_000L)
             }
         }
@@ -157,14 +162,16 @@ class EscrowV3VectorTest {
     @Test
     fun open_everyRowThatOpensIsAFormThatNeedsANewerAndvariAsItsBareBytes() {
         // The rows that open pass every check before the seal, so the seal's first byte is what decides them here.
+        // Only the bare seals: a whole hybrid copy (0x02, the regenerated hybrid-* rows) is graded whole by the F3 tests.
         val opening = rows.filter { it["expectOpener"]?.jsonObject?.get("verdict")?.jsonPrimitive?.content == "ok" }
+            .filterNot { row -> row.getValue("input").jsonObject.b("sealedB64").let { it.isNotEmpty() && it[0].toInt() == HybridSeal.ID && it.size >= HybridSeal.OVERHEAD } }
         assertTrue(opening.isNotEmpty())
         for (row in opening) {
             val name = row.s("name")
             val got = opener(row, bare = true)!!.getValue("verdict").jsonPrimitive.content
-            // A bare seal that happens to start with 0x01 is read as that id; the rest of it is no seal, so it does not open.
+            // A bare seal that happens to start with 0x01 is read as that id: an old seal, never opened.
             val first = Sealed.algorithmOf(row.getValue("input").jsonObject.b("sealedB64"))
-            assertEquals(if (first == Sealed.X25519_SEALED_BOX) "unopenable" else "needs_newer_andvari", got, name)
+            assertEquals(if (first == Sealed.X25519_SEALED_BOX) "old_seal" else "needs_newer_andvari", got, name)
         }
     }
 

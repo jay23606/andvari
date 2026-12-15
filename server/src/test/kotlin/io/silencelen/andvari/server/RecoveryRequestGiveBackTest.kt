@@ -25,11 +25,11 @@ class RecoveryRequestGiveBackTest {
         val c = client
         Flow.finishSetup(c, s)
         val me = Me("me@example.com")
-        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, sha256Hex(key)))
+        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, TestKit.recoveryFp(key)))
         Flow.sink(s)
         suspend fun open() = c.call(
             post, "/api/v1/recovery/requests",
-            """{"email":"${me.email}","rPub":"${b32()}","pollHash":"${sha256Hex(TestKit.crypto.randomBytes(32))}","platform":"android"}""",
+            """{"email":"${me.email}","rPub":"${b32()}","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(TestKit.crypto.randomBytes(32))}","platform":"android"}""",
         )
         // The transaction fails at the code mail's insert, after both draws were made.
         s.db.tx { it.exec("CREATE TRIGGER probe_fail BEFORE INSERT ON mail_outbox BEGIN SELECT RAISE(ABORT, 'probe'); END") }

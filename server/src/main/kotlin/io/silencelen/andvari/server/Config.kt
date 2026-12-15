@@ -1,6 +1,8 @@
 package io.silencelen.andvari.server
 
 import io.silencelen.andvari.core.crypto.Bytes
+import io.silencelen.andvari.core.crypto.Escrow
+import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.InstanceKind
 import io.silencelen.andvari.core.model.wire.SignupMode
 import io.silencelen.andvari.core.model.wire.WireGrammar
@@ -31,10 +33,12 @@ class Config(
     /** `ANDVARI_INSTANCE_NAME`: decorative only (§1.1); the signed name is the card's. */
     val instanceName: String? = null,
     val selfHostDocsUrl: String? = null,
-    /** 32-byte X25519 recovery public key, or empty: `ANDVARI_RECOVERY_PUBKEY`. Never on a public instance. */
+    /** 32-byte X25519 recovery public key, or empty: the first part of `ANDVARI_RECOVERY_PUBKEY` (`<x25519>.<mlkem>`). Never on a public instance. */
     val recoveryPublicKey: ByteArray = ByteArray(0),
-    /** `ANDVARI_RECOVERY_FINGERPRINT`: hex SHA-256 of [recoveryPublicKey], or empty. */
+    /** `ANDVARI_RECOVERY_FINGERPRINT`: the recovery fingerprint over both keys (spec 04 §1, `Escrow.recoveryFingerprint`), or empty. */
     val recoveryFingerprint: String = "",
+    /** The ML-KEM-768 recovery key (1,184 bytes), or empty: the second part of `ANDVARI_RECOVERY_PUBKEY`. */
+    val recoveryKem: ByteArray = ByteArray(0),
     /** `ANDVARI_ENUM_SECRET`: fake prelogin salts (spec 01 §3). */
     val enumSecret: ByteArray,
     /** `ANDVARI_SIGNUP_SECRET`: the 32-byte key of sign-up and recovery-request code MACs (§14.1). */
@@ -139,7 +143,8 @@ class Config(
     val vaultGraceMs: Long get() = vaultGraceDays * Clock.DAY_MS
 
     /** True when this instance offers operator recovery at all: private, with a recovery key. */
-    val recoveryConfigured: Boolean get() = !isPublic && recoveryPublicKey.size == 32 && recoveryFingerprint.isNotEmpty()
+    val recoveryConfigured: Boolean get() =
+        !isPublic && recoveryPublicKey.size == 32 && recoveryKem.size == RECOVERY_KEM_BYTES && recoveryFingerprint.isNotEmpty()
 
     /** `recoveryFp` as card 0 must carry it (spec 03 §17.2): the fingerprint, or `none`. */
     val recoveryFpOrNone: String get() = if (recoveryConfigured) recoveryFingerprint else "none"
@@ -162,7 +167,9 @@ class Config(
      *  - `open` needs a mail transport and a sign-up secret (§14.4, §14.1);
      *  - a public instance never carries a recovery key: variant R can never be switched into operator
      *    recovery by configuration alone (§18.6);
-     *  - the recovery fingerprint must be the key's own SHA-256 (spec 04 §1).
+     *  - the recovery key is both keys, `<x25519>.<mlkem>` (32 + 1,184 bytes, canonical, the ML-KEM key passing the
+     *    FIPS 203 checks), and the recovery fingerprint is exactly the one over both (spec 04 §1): a single key of the
+     *    earlier form is refused with the steps of the move ([ONE_KEY_FORM]), any other fingerprint with [FINGERPRINT_NOT_OVER_BOTH].
      */
     private fun check(warn: (String) -> Unit) {
         if (!WireGrammar.isOrigin(canonicalOrigin)) throw ConfigError("ANDVARI_CANONICAL_ORIGIN must be an https address with a domain name (got '$canonicalOrigin'): andvari needs an https address with a domain name for this server.")
@@ -179,13 +186,22 @@ class Config(
         if (signupSecret != null && signupSecret.size != 32) throw ConfigError("ANDVARI_SIGNUP_SECRET must decode to exactly 32 bytes")
         if (enumSecret.size < 32) throw ConfigError("ANDVARI_ENUM_SECRET must decode to at least 32 bytes")
         if (signupPowBits !in 0..32) throw ConfigError("ANDVARI_SIGNUP_POW_BITS must be 0..32")
-        if (recoveryPublicKey.isNotEmpty() && recoveryPublicKey.size != 32) throw ConfigError("ANDVARI_RECOVERY_PUBKEY must be a 32-byte X25519 public key")
-        if (isPublic && (recoveryPublicKey.isNotEmpty() || recoveryFingerprint.isNotEmpty())) {
+        // The public-instance line comes first, so a public server with an old key gets it, not ONE_KEY_FORM's steps.
+        if (isPublic && (recoveryPublicKey.isNotEmpty() || recoveryKem.isNotEmpty() || recoveryFingerprint.isNotEmpty())) {
             throw ConfigError("a public instance has no operator recovery (variant R): unset ANDVARI_RECOVERY_PUBKEY and ANDVARI_RECOVERY_FINGERPRINT")
         }
+        if (recoveryPublicKey.size == 32 && recoveryKem.isEmpty()) throw ConfigError(ONE_KEY_FORM)
+        if (recoveryPublicKey.isNotEmpty() != recoveryKem.isNotEmpty() || (recoveryPublicKey.isNotEmpty() && recoveryPublicKey.size != 32)) {
+            throw ConfigError(PUBKEY_SHAPE)
+        }
+        if (recoveryKem.isNotEmpty() && recoveryKem.size != RECOVERY_KEM_BYTES) {
+            throw ConfigError(PUBKEY_SHAPE)
+        }
         if (recoveryPublicKey.isNotEmpty() != recoveryFingerprint.isNotEmpty()) throw ConfigError("set both ANDVARI_RECOVERY_PUBKEY and ANDVARI_RECOVERY_FINGERPRINT, or neither")
-        if (recoveryPublicKey.size == 32 && recoveryFingerprint != sha256Hex(recoveryPublicKey)) {
-            throw ConfigError("ANDVARI_RECOVERY_FINGERPRINT is not the SHA-256 of ANDVARI_RECOVERY_PUBKEY")
+        if (recoveryPublicKey.isNotEmpty()) {
+            val overBoth = Escrow.recoveryFingerprintOrNull(createCryptoProvider(), recoveryPublicKey, recoveryKem)
+                ?: throw ConfigError(PUBKEY_SHAPE)
+            if (recoveryFingerprint != overBoth) throw ConfigError(FINGERPRINT_NOT_OVER_BOTH)
         }
         if (quotaAccountBytes <= 0 || quotaItems <= 0 || quotaOwnedSharedVaults < 0 || quotaOpenLinks < 0) throw ConfigError("quota defaults must be positive")
         if (vaultLogMaxEntries < 1) throw ConfigError("ANDVARI_VAULT_LOG_MAX_ENTRIES must be positive")
@@ -209,6 +225,40 @@ class Config(
     internal val trustedProxyNets: List<CidrBlock> by lazy { trustedProxyCidrs.mapNotNull { CidrBlock.parse(it) } }
 
     companion object {
+        /** The ML-KEM-768 recovery key's size (spec 04 §1). */
+        const val RECOVERY_KEM_BYTES = 1_184
+
+        /**
+         * Every other malformed `ANDVARI_RECOVERY_PUBKEY` (the parts' sizes or order, the `.`, the FIPS 203 checks).
+         */
+        const val PUBKEY_SHAPE = "ANDVARI_RECOVERY_PUBKEY must be the recovery key's two parts, <x25519>.<mlkem> (a 32-byte and a 1,184-byte key, each in base64url, joined by one '.'), as recovery-cli writes them"
+
+        /** `ANDVARI_RECOVERY_PUBKEY` is a single 32-byte key, the form before the two-part key. */
+        const val ONE_KEY_FORM = "ANDVARI_RECOVERY_PUBKEY holds a single key, the form earlier versions used; this version needs both parts of the recovery key. On the offline recovery machine, run recovery-cli pubkey with your recovery sheet, then set ANDVARI_RECOVERY_PUBKEY to the text it writes and ANDVARI_RECOVERY_FINGERPRINT to the fingerprint it prints. If this server's cards still name the old key, first sign two new cards with the previous version: one that removes the recovery key, then one that names the new fingerprint. Step by step: \"Moving a server with operator recovery to 1.0.0\" in docs/self-hosting.md. Nothing was opened or changed."
+
+        /** The fingerprint is not the one over both keys in `ANDVARI_RECOVERY_PUBKEY`. */
+        const val FINGERPRINT_NOT_OVER_BOTH = "ANDVARI_RECOVERY_FINGERPRINT is not the fingerprint of the recovery key in ANDVARI_RECOVERY_PUBKEY: set it to the fingerprint recovery-cli pubkey printed for that key. Nothing was opened or changed."
+
+        /**
+         * `ANDVARI_RECOVERY_PUBKEY` read as (X25519, ML-KEM): `<x25519>.<mlkem>` with exactly one `.`, each part canonical
+         * unpadded base64url; a text with no `.` is the earlier single key (X25519 only, refused by [check] with [ONE_KEY_FORM] after
+         * the public-instance line). Sizes and the FIPS 203 checks are [check]'s.
+         */
+        internal fun parseRecoveryPubkey(text: String?): Pair<ByteArray, ByteArray> {
+            val t = text?.trim()?.takeIf { it.isNotEmpty() } ?: return ByteArray(0) to ByteArray(0)
+            fun part(p: String): ByteArray {
+                val b = runCatching { Bytes.fromB64(p) }.getOrNull()
+                if (b == null || b.isEmpty() || Bytes.toB64(b) != p) throw ConfigError("ANDVARI_RECOVERY_PUBKEY has a part that is not base64url")
+                return b
+            }
+            val parts = t.split('.')
+            return when (parts.size) {
+                1 -> part(parts[0]) to ByteArray(0)
+                2 -> part(parts[0]) to part(parts[1])
+                else -> throw ConfigError(PUBKEY_SHAPE)
+            }
+        }
+
         /**
          * The default and the highest [vaultLogMaxEntries] (spec 03 section 10.2). With frames of at most 1,500 characters,
          * a log stays at or under about 88 MB even in the worst case: the cap, the margin of deletes, one `restore` for
@@ -383,6 +433,7 @@ class Config(
                 runCatching { Bytes.fromB64(it) }.getOrElse { throw ConfigError("$name is not base64url") }
             }
             val enumSecret = b64("ANDVARI_ENUM_SECRET") ?: throw ConfigError("ANDVARI_ENUM_SECRET must be set (32 random bytes, base64url)")
+            val (recoveryPub, recoveryKem) = parseRecoveryPubkey(env("ANDVARI_RECOVERY_PUBKEY"))
             val testMode = bool(env, "ANDVARI_TEST_MODE", false)
             // Read by the start before the configuration (Main), and checked here with every other switch.
             bool(env, "ANDVARI_STRICT_ENV", false)
@@ -397,8 +448,9 @@ class Config(
                 instanceKind = choice(env, "ANDVARI_INSTANCE_KIND", InstanceKind.PRIVATE)!!,
                 instanceName = text(env, "ANDVARI_INSTANCE_NAME"),
                 selfHostDocsUrl = text(env, "ANDVARI_SELFHOST_DOCS_URL"),
-                recoveryPublicKey = b64("ANDVARI_RECOVERY_PUBKEY") ?: ByteArray(0),
+                recoveryPublicKey = recoveryPub,
                 recoveryFingerprint = env("ANDVARI_RECOVERY_FINGERPRINT")?.trim() ?: "",
+                recoveryKem = recoveryKem,
                 enumSecret = enumSecret,
                 signupSecret = b64("ANDVARI_SIGNUP_SECRET"),
                 signupMode = choice(env, "ANDVARI_SIGNUP_MODE", SignupMode.LINKS)!!,

@@ -24,7 +24,7 @@ import kotlin.test.assertTrue
  */
 class MailboxAndSyncPageWordsTest {
     private val email = "alice@example.org"
-    private val pub = createCryptoProvider().let { it.boxKeypairFromSeed(it.randomBytes(32)).publicKey }
+    private val pub = TestRecoveryKey.random(createCryptoProvider())
 
     private fun requests(proxy: LyingProxy, from: Int) = proxy.seen.drop(from).map { it.substringBefore('?') }
         .count { it == "${WireRoute.RECOVERY_REQUEST_CREATE.method} ${WireRoute.RECOVERY_REQUEST_CREATE.path}" }
@@ -37,7 +37,7 @@ class MailboxAndSyncPageWordsTest {
     }
 
     @Test fun aRequestWithAValue_isFollowedByTheSentWords() {
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(pub))).use { s -> LyingProxy(s).use { proxy ->
+        TestServer(extraSetup = pub.setup).use { s -> LyingProxy(s).use { proxy ->
             val w = CliWorld(s)
             val alice = w.account(email)
             w.onceTheOfferComes(alice, "recovery", "operator", "--i-understand").ok()
@@ -51,7 +51,7 @@ class MailboxAndSyncPageWordsTest {
     }
 
     @Test fun aValueThatCannotBeOne_isRefusedInTheWords_andNoRequestIsSent() {
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(pub))).use { s -> LyingProxy(s).use { proxy ->
+        TestServer(extraSetup = pub.setup).use { s -> LyingProxy(s).use { proxy ->
             val home = Files.createTempDirectory("andvari-cli").toFile()
             val r = CliRun.run(s, home, "recover", "assist", "--email", email, "--trust-card", "0".repeat(64),
                 env = { if (it == MailboxValue.ENV) "hello" else null }, dial = proxy.address)

@@ -19,7 +19,6 @@ import io.silencelen.andvari.core.client.state.AccountStateStore
 import io.silencelen.andvari.core.client.state.ContactRecord
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.HybridKeyNotAnchoredException
 import io.silencelen.andvari.core.crypto.HybridRecipientKeyRefusedException
 import io.silencelen.andvari.core.crypto.HybridSizes
@@ -267,10 +266,8 @@ object HybridGrantTestSeam {
 
     /** EXISTS TODAY: an enrolled account of the old line, as `AccountZeroVaultKeyTest` makes one. */
     fun enroll(crypto: CryptoProvider, email: String): Pair<RegisterRequest, Account> {
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val fp = Escrow.fingerprint(crypto, recovery.publicKey)
         val password = "word".repeat(6)
-        val (reg, account) = Account.enroll("inv", email, email, password, KdfParams(ops = 1, memBytes = 8192), recovery.publicKey, fp, "dev", crypto)
+        val (reg, account) = Account.enroll("inv", email, email, password, KdfParams(ops = 1, memBytes = 8192), null, null, "dev", crypto)
         return reg to account
     }
 

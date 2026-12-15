@@ -1,7 +1,6 @@
 package io.silencelen.andvari.recovery
 
 import io.silencelen.andvari.core.crypto.Bytes
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.trust.AnswerRead
 import io.silencelen.andvari.core.trust.AnswerToken
 import io.silencelen.andvari.core.trust.AssistedRecovery
@@ -23,11 +22,15 @@ class AssistOutgoingKeyTest {
     private val crypto = r.crypto
     private val current = r.seed
     private val outgoing = crypto.randomBytes(32)
-    private val currentFp = Escrow.fingerprint(crypto, r.org.publicKey)
-    private val outgoingFp = Escrow.fingerprint(crypto, crypto.boxKeypairFromSeed(outgoing).publicKey)
+    private val outgoingSheet = Sheet.of(crypto, outgoing)
+    private val currentFp = r.sheet.fp
+    private val outgoingFp = outgoingSheet.fp
+
+    /** What a device holds beside the pinned card: the SHA-256 of the ML-KEM key the served text names, by fingerprint. */
+    private val ekHashOf = mapOf(currentFp to crypto.sha256(r.sheet.kem.publicKey), outgoingFp to crypto.sha256(outgoingSheet.kem.publicKey))
 
     /** Ann sealed her copy before the rotation and has not unlocked since: it is sealed to the outgoing key. */
-    private val ann = Member(crypto, crypto.boxKeypairFromSeed(outgoing).publicKey, "ann@family.example")
+    private val ann = Member(crypto, outgoingSheet, "ann@family.example")
 
     private val t0 = 1_790_000_000_000L
     private val rotatedAt = 1_793_000_000_000L
@@ -63,7 +66,7 @@ class AssistOutgoingKeyTest {
 
     /** A device pinned to the card that names [fp] opens the answer, or says why not. */
     private fun device(sealed: ByteArray, fp: String, m: Member = ann) =
-        AssistedRecovery.openV3(crypto, r.request.publicKey, r.request.privateKey, sealed, fp, r.instanceId, r.requestId, m.email, m.check, null)
+        AssistedRecovery.openV4(crypto, r.request.publicKey, r.request.privateKey, r.requestKem.publicKey, r.requestKem.privateKey, "4", sealed, fp, ekHashOf.getValue(fp), r.instanceId, r.requestId, m.email, m.check, null)
 
     private fun nothingAskedOrProduced(seen: AssistRun.Seen, name: String) {
         assertEquals(1, seen.status, seen.toString())
@@ -147,7 +150,7 @@ class AssistOutgoingKeyTest {
 
     @Test
     fun aCopySealedToAKeyTheHistoryDoesNotShow_isUnopenable_afterBothSheets() {
-        val stranger = Member(crypto, crypto.boxKeypairFromSeed(crypto.randomBytes(32)).publicKey, "ann@family.example")
+        val stranger = Member(crypto, randomSheet(crypto), "ann@family.example")
         val seen = runWith(rotated().json(), listOf(current, outgoing), m = stranger)
         assertEquals(1, seen.status)
         assertTrue(seen.err.lines().last { it.isNotEmpty() }.startsWith("REFUSED (unopenable): this copy opens with neither the current sheet nor any outgoing sheet"), seen.toString())

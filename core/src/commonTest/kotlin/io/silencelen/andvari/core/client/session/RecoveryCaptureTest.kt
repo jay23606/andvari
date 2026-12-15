@@ -13,7 +13,6 @@ import io.silencelen.andvari.core.client.AndvariApi
 import io.silencelen.andvari.core.client.InMemoryVaultCache
 import io.silencelen.andvari.core.client.SyncEngine
 import io.silencelen.andvari.core.client.Tokens
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.MemberRecovery
 import io.silencelen.andvari.core.crypto.createCryptoProvider
@@ -68,8 +67,7 @@ class RecoveryCaptureTest {
     )
 
     private val enrolled = run {
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        Account.enroll("invite", "u@example.com", "u", "pw", KdfParams(ops = 1, memBytes = 8192), recovery.publicKey, Escrow.fingerprint(crypto, recovery.publicKey), "device", crypto)
+        Account.enroll("invite", "u@example.com", "u", "pw", KdfParams(ops = 1, memBytes = 8192), null, null, "device", crypto)
     }
     private val account: Account = enrolled.account
 

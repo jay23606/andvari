@@ -28,7 +28,7 @@ class DeviceLinkRaceTest {
         assertEquals(200, c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/claim", """{"nPub":"${b32()}","nKem":"${TestKit.nKem}","name":"$name","platform":"android","commitN":"${"c".repeat(64)}","mac":"${b32()}"}""").status.value)
         assertEquals(200, c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/nonce", """{"nonceE":"${b32()}","proofHash":"${sha256Hex(proof)}"}""", e.token).status.value)
         assertEquals(200, c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/reveal", """{"nonceN":"${b32()}","proof":"$proof"}""").status.value)
-        assertEquals(200, c.call(HttpMethod.Post, "/api/v1/device-links/$linkId/approve", """{"outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", approverToken).status.value)
+        assertEquals(200, c.proved(HttpMethod.Post, "/api/v1/device-links/$linkId/approve", """{"currentAuthKey":"${e.authKey}","outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", approverToken).status.value)
         return linkId to proof
     }
 

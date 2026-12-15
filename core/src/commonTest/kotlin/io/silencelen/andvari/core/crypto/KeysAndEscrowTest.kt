@@ -40,33 +40,6 @@ class KeysAndEscrowTest {
     }
 
     @Test
-    fun escrowSealOpenAndSelfCheck() {
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val uvk = crypto.randomBytes(32)
-        val userId = "55555555-5555-4555-8555-555555555555"
-
-        val sealed = Escrow.sealUvkV1(crypto, recovery.publicKey, userId, uvk)
-        // The copy names its algorithm in its first byte (spec 01 §6.7), so it is opened through Sealed.
-        val payload = Escrow.parseV1(crypto, Sealed.open(crypto, recovery.publicKey, recovery.privateKey, sealed))
-        assertEquals(userId, payload.userId)
-        assertEquals(Escrow.KEY_TYPE_UVK, payload.keyType)
-        assertContentEquals(uvk, Bytes.fromB64(payload.key))
-
-        val wrongKey = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val e = assertFailsWith<CryptoException> { Sealed.open(crypto, wrongKey.publicKey, wrongKey.privateKey, sealed) }
-        assertTrue(e !is SealedAlgorithmUnknownException, e.message)
-    }
-
-    @Test
-    fun escrowSelfCheckCatchesBadSha() {
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-        val bogus = """{"v":1,"userId":"x","keyType":"uvk","key":"${Bytes.toB64(crypto.randomBytes(32))}","sha256":"${Bytes.toB64(crypto.randomBytes(32))}"}"""
-        val sealed = crypto.sealTo(recovery.publicKey, bogus.encodeToByteArray())
-        val e = assertFailsWith<EscrowOpenException> { Escrow.parseV1(crypto, crypto.sealOpen(recovery.publicKey, recovery.privateKey, sealed)) }
-        assertEquals(EscrowVerdict.V1_SELF_CHECK_FAILED, e.verdict)
-    }
-
-    @Test
     fun canaryRoundTrip() {
         val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
         val sealed = Escrow.sealCanary(crypto, recovery.publicKey)

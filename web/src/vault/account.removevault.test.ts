@@ -1,9 +1,8 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
+import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
-import { signedEnroll } from "../testing/signedaccount.testkit";
+import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
  * A removed vault's key is wiped before its map entry goes. The store drops a removed vault through
@@ -19,7 +18,7 @@ beforeAll(async () => {
 
 describe("a removed vault's key is wiped", () => {
   it("removeVault zero-fills the key, also when the log key ring's delete comes after it", async () => {
-    const recovery = boxKeypairFromSeed(randomBytes(32));
+    const recovery = await testOperatorKey();
     const { account } = await signedEnroll({
       inviteToken: "n3",
       email: "n3@example.com",
@@ -27,7 +26,7 @@ describe("a removed vault's key is wiped", () => {
       password: "n3 removal password",
       kdfParams: KDF,
       recoveryPublicKey: recovery.publicKey,
-      recoveryFingerprint: await fingerprint(recovery.publicKey),
+      recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp,
     });
     const vk = randomBytes(32);
     vk[0] = 1;

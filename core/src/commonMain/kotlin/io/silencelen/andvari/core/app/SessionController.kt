@@ -1160,6 +1160,14 @@ open class SessionController(
         update { it.copy(attachmentDraft = null) }
     }
 
+    /**
+     * The open editor holds work not saved yet, or none ([io.silencelen.andvari.core.app.content.VaultContent.editorUnsaved]),
+     * taken here so that the same app code reaches this controller. This controller keeps no record of what a lock cut
+     * short, so it notes nothing and the next unlock says nothing of it.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun editorUnsaved(unsaved: Boolean) {}
+
     private fun discardDraft(live: VaultSession.Unlocked) {
         val d = draft ?: return
         draft = null

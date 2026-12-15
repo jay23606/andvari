@@ -337,7 +337,7 @@ class DeviceNamesInMailsTest {
             val c = client
             val op = Flow.finishSetup(c, s)
             val me = Me("me@example.com")
-            Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, sha256Hex(key)))
+            Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, TestKit.recoveryFp(key)))
             val box = Outbox(s)
             box.sink()
             box.mails.clear()
@@ -359,7 +359,7 @@ class DeviceNamesInMailsTest {
             assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/claim", claim).status.value)
             assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/nonce", """{"nonceE":"${b32()}","proofHash":"${sha256Hex(proof)}"}""", me.token).status.value)
             assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/reveal", """{"nonceN":"${b32()}","proof":"$proof"}""").status.value)
-            assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/approve", """{"outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", me.token).status.value)
+            assertEquals(200, c.proved(post, "/api/v1/device-links/$linkId/approve", """{"currentAuthKey":"${me.authKey}","outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", me.token).status.value)
             val pk = c.pickUp(post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${me.authKey}","device":{"deviceSecret":"${b32()}"}}""")
             assertEquals(200, pk.status.value, pk.bodyAsText())
             val linked = WireJson.json.decodeFromString(io.silencelen.andvari.core.model.wire.DeviceLinkPickupResponse.serializer(), pk.bodyAsText()).session.deviceId
@@ -376,7 +376,7 @@ class DeviceNamesInMailsTest {
             suspend fun openVerified(platform: String): Triple<String, String, String> {
                 val poll = TestKit.crypto.randomBytes(32)
                 val rPub = b32()
-                val body = """{"email":"${me.email}","rPub":"$rPub","pollHash":"${sha256Hex(poll)}","platform":"$platform"}"""
+                val body = """{"email":"${me.email}","rPub":"$rPub","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(poll)}","platform":"$platform"}"""
                 val reqId = WireJson.json.decodeFromString(RecoveryRequestCreated.serializer(), c.call(post, "/api/v1/recovery/requests", body).bodyAsText()).requestId
                 val code = Flow.codeIn(box.sink().last { it.first == "recovery_request_code" }.third)
                 assertEquals(200, c.call(post, "/api/v1/recovery/requests/$reqId/verify", """{"code":"$code"}""").status.value)
@@ -547,7 +547,7 @@ class DeviceNamesInMailsTest {
         assertNull(io.silencelen.andvari.core.trust.TrustGrammar.decodeName(unreadable))
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/nonce", """{"nonceE":"${b32()}","proofHash":"${sha256Hex(proof)}"}""", me.token).status.value)
         assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/reveal", """{"nonceN":"${b32()}","proof":"$proof"}""").status.value)
-        assertEquals(200, c.call(post, "/api/v1/device-links/$linkId/approve", """{"outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", me.token).status.value)
+        assertEquals(200, c.proved(post, "/api/v1/device-links/$linkId/approve", """{"currentAuthKey":"${me.authKey}","outer":"QUFBQUFB","inner":"SU5ORVJJ","approveMac":"${b32()}"}""", me.token).status.value)
         val pk = c.pickUp(post, "/api/v1/device-links/$linkId/pickup", """{"proof":"$proof","authKey":"${me.authKey}","device":{"deviceSecret":"${b32()}"}}""")
         assertEquals(200, pk.status.value, pk.bodyAsText())
         box.collect()

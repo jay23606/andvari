@@ -4,7 +4,6 @@ import io.silencelen.andvari.core.readVector
 import io.silencelen.andvari.core.crypto.Ad
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Envelope
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.SharedGrant
 import io.silencelen.andvari.core.crypto.createCryptoProvider
@@ -91,15 +90,14 @@ class ItemDocShapeVectorTest {
     }
 
     private fun enrolledAccount(): Account {
-        val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
         val (_, account) = Account.enroll(
             inviteToken = "shape-test",
             email = "shape@x.com",
             displayName = "Shape",
             password = "shape test password",
             params = KdfParams(ops = 1, memBytes = 8 * 1024 * 1024),
-            recoveryPublicKey = recovery.publicKey,
-            recoveryFingerprint = Escrow.fingerprint(crypto, recovery.publicKey),
+            recoveryPublicKey = null,
+            recoveryFingerprint = null,
             deviceName = "shape-device",
             crypto = crypto,
         )

@@ -184,39 +184,6 @@ class SecretWipeTest {
     }
 
     @Test
-    fun openingAnAssistedRecovery_zeroesTheOpenedFrame_onSuccessAndOnRefusal() {
-        val recoverySeed = ByteArray(32) { (0x51 + it).toByte() }
-        val recoverySigner = crypto.signKeypairFromSeed(recoverySeed)
-        val recoveryFp = Bytes.toHexLower(crypto.sha256(crypto.boxKeypairFromSeed(recoverySeed).publicKey))
-        val request = crypto.boxKeypairFromSeed(ByteArray(32) { 0x33 })
-        val requestId = Ids.id16(4)
-        val uvk = ByteArray(32) { (0x70 + it).toByte() }
-        val identity = IdentityCheck(Envelope.sealB64(crypto, uvk, alice.seed, Ad.idkey(Ids.ALICE)), alice.key)
-
-        val payload = AssistedRecoveryFields(Ids.INSTANCE, Ids.ALICE, requestId, Bytes.toB64(request.publicKey), uvk, Ids.T0)
-        val frame = AssistedRecovery.sign(crypto, recoverySigner, payload)
-        payload.wipe()
-        assertTrue(isZero(payload.uvk))
-        val sealed = AssistedRecovery.seal(crypto, request.publicKey, frame)
-
-        fun open(instanceId: String): Pair<Checked<OpenedAssistedRecovery, RecoveryVerdict>, ByteArray> {
-            val recording = Recording(crypto)
-            val result = AssistedRecovery.open(recording, request.publicKey, request.privateKey, sealed, recoveryFp, instanceId, requestId, identity, null)
-            return result to recording.sealOpened.single()
-        }
-        val (ok, openedFrame) = open(Ids.INSTANCE)
-        val opened = assertIs<Checked.Ok<OpenedAssistedRecovery>>(ok).value
-        assertTrue(isZero(openedFrame), "the opened frame")
-        assertContentEquals(uvk, opened.uvk)
-        opened.wipe()
-        assertTrue(isZero(opened.uvk))
-
-        val (refused, refusedFrame) = open(Ids.OTHER_INSTANCE)
-        assertEquals(RecoveryVerdict.REQUEST_MISMATCH, refused.verdictOrNull())
-        assertTrue(isZero(refusedFrame), "the opened frame after a refusal")
-    }
-
-    @Test
     fun hkdf_zeroesThePseudorandomKey_everyBlock_andEveryBlockInput() {
         val recording = Recording(crypto)
         val ikm = crypto.randomBytes(32)

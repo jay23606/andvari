@@ -30,6 +30,13 @@ enum class AnswerRefusal(val code: String) {
 
     /** The sealed part is longer than an answer for this request's address. */
     TOO_LONG("answer_too_long"),
+
+    /**
+     * A token of version 3 (`andvari-answer:3:...`, sealed to `rPub` alone by a recovery-cli from before the hybrid
+     * answer), every other part in its grammar: its own refusal, so the reader can say an earlier recovery-cli made it.
+     * Its code stays `not_an_answer`, as spec 04 section 7 names it; the device never opens one (`old_seal`).
+     */
+    OLD_ANSWER("not_an_answer"),
 }
 
 /** What [AnswerToken.read] made of the operator's text. */
@@ -48,19 +55,22 @@ sealed class AnswerRead {
  * The answer token and its one shared reader (spec 04 §7 step 3): the console and
  * `andvari-cli operator fulfil` both read what the operator gives through [read], before the master password is asked.
  *
- * The token is the last line `recovery-cli assist` prints: `andvari-answer:3:<requestId>:<requestKey>:<commitHash>:<sealed>`.
+ * The token is the last line `recovery-cli assist` prints: `andvari-answer:4:<requestId>:<requestKey>:<commitHash>:<sealed>`.
  * It binds an answer to its request outside the seal, as a convenience and not as a boundary: the check inside the seal
  * on the person's device stays the authority, and the commit value inside the answer is what lets the commit through.
  */
 object AnswerToken {
     const val PREFIX = "andvari-answer:"
-    const val VERSION = "3"
+    const val VERSION = "4"
 
-    /** The bytes of a sealed version-3 answer besides the address: seal 48, frame header 101, statement 376 (spec 04 §7 step 3). */
-    const val SEALED_BYTES_WITHOUT_ADDRESS = 525
+    /** The version of a token from before the hybrid answer: refused as [AnswerRefusal.OLD_ANSWER] (code `not_an_answer`). */
+    const val OLD_VERSION = "3"
+
+    /** The bytes of a sealed answer besides the address: the hybrid seal without its id byte, frame header 101, statement 376 (spec 04 section 7 step 3). */
+    const val SEALED_BYTES_WITHOUT_ADDRESS = io.silencelen.andvari.core.crypto.HybridSizes.ANSWER_SEALED_BYTES_WITHOUT_ADDRESS
 
     /**
-     * The one size of a sealed version-3 answer for an account whose `emailNorm` is [emailNorm]: `525 + E`, with `E` the
+     * The one size of a sealed answer (the hybrid seal without its id byte) for an account whose `emailNorm` is [emailNorm]: `1,613 + E`, with `E` the
      * length of the unpadded base64url of its octets (`ceil(4n / 3)`), and a 13-digit `issuedAt`.
      */
     fun sealedBytes(emailNorm: String): Int {
@@ -122,13 +132,12 @@ object AnswerToken {
             lines.all(::isB64urlChars) && lines.sumOf { it.length } >= BARE_MIN_CHARS -> return AnswerRead.Refused(AnswerRefusal.BARE)
             else -> return AnswerRead.Refused(AnswerRefusal.NOT_AN_ANSWER)
         }
-        // 4. Six parts, each in its grammar.
+        // 4. Six parts, each in its grammar. A version-3 token so shaped is still not an answer, said as its own refusal.
         val parts = token.split(':')
-        if (parts.size != 6 || parts[0] != PREFIX.dropLast(1) || parts[1] != VERSION || !TrustGrammar.isB64_16(parts[2]) ||
-            !TrustGrammar.isB64_32(parts[3]) || !TrustGrammar.isHex64(parts[4]) || !isB64urlChars(parts[5])
-        ) {
-            return AnswerRead.Refused(AnswerRefusal.NOT_AN_ANSWER)
-        }
+        val shaped = parts.size == 6 && parts[0] == PREFIX.dropLast(1) && TrustGrammar.isB64_16(parts[2]) &&
+            TrustGrammar.isB64_32(parts[3]) && TrustGrammar.isHex64(parts[4]) && isB64urlChars(parts[5])
+        if (shaped && parts[1] == OLD_VERSION) return AnswerRead.Refused(AnswerRefusal.OLD_ANSWER)
+        if (!shaped || parts[1] != VERSION) return AnswerRead.Refused(AnswerRefusal.NOT_AN_ANSWER)
         // 5. This request, and this request's key.
         if (parts[2] != requestId) return AnswerRead.Refused(AnswerRefusal.OTHER_REQUEST, parts[2])
         if (parts[3] != requestKey) return AnswerRead.Refused(AnswerRefusal.OTHER_REQUEST_KEY)

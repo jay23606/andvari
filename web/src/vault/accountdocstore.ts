@@ -53,9 +53,10 @@ export type StateWrite =
   /**
    * Not known to be written. [sent] true: the write went out and its outcome cannot be told (no answer, an answer cut
    * off or not the server's, a 5xx): it may have landed, and the next read merges either way. [sent] false: the read
-   * before it failed, so the write itself was never sent and nothing changed.
+   * before it failed, so the write itself was never sent and nothing changed. [notKept] true: the server took the write
+   * and this browser's storage refused to keep it (a {@link StateNotKeptError}, answered so by recoverymirror.ts).
    */
-  | { readonly kind: "unknown"; readonly error: unknown; readonly sent: boolean }
+  | { readonly kind: "unknown"; readonly error: unknown; readonly sent: boolean; readonly notKept?: true }
   /** Refused: `account_state_full`, `account_state_damaged`, `unopenable`, or the server's code. */
   | { readonly kind: "refused"; readonly code: string };
 

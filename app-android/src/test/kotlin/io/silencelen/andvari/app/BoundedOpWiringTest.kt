@@ -94,7 +94,7 @@ class BoundedOpWiringTest {
         val enroll = span("private fun enrollOp(", "\n    // Shown-once recovery secret")
         assertTrue(enroll.contains("timeoutMs = null)"))
         val coreEnroll = coreSpan(entry, "suspend fun enroll(", "\n    }\n")
-        assertTrue(coreEnroll.contains("runBounded(BoundedOps.FLAT_MS) { a.recoveryPubkey() }"))
+        assertTrue(!coreEnroll.contains("recoveryPubkey()"), "no recovery key is fetched on this path any more, so no unbounded server call is left")
         assertTrue(coreEnroll.contains("runBounded(BoundedOps.FLAT_MS) { a.register(enrolled.request) }"))
         assertTrue(coreEnroll.contains("try { coordinator.boundedPolicy(probe) } finally { probe.close() }"))
         assertEntryLandsAfterTheFirstSync(coreEnroll, "return EnrollOutcome.EndedBeforeLanding", "return EnrollOutcome.Enrolled(")

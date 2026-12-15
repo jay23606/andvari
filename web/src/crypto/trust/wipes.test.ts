@@ -8,7 +8,6 @@ import { encodeStatement, parseFrame, parseStatement, secretOf } from "./codec";
 import { signFrame, wipeFrameParts } from "./frame";
 import { fromB64Canonical } from "./grammar";
 import { openVaultGrant, sealVaultGrant, signVaultGrant } from "./grant";
-import { openAssistedRecovery } from "./recovery";
 import { composeKitQr } from "./recoverykit";
 import { NONE_HELD, replayLog } from "./vaultlog";
 import { vector } from "./vectors";
@@ -50,7 +49,6 @@ vi.mock("../provider", async (importOriginal) => {
 const isZero = (bytes: Uint8Array): boolean => bytes.every((b) => b === 0);
 const grants = vector("next/sharedgrant-v2.json");
 const hybridGrants = vector("next/sharedgrant-hybrid.json");
-const recovery = vector("recovery.json");
 
 beforeAll(async () => {
   await initSodium();
@@ -160,25 +158,8 @@ describe("what an opener leaves behind", () => {
     expect(isZero(vk)).toBe(false); // the caller's own key is not touched
   });
 
-  it("an assisted recovery: the opened frame is wiped on success and on every refusal after the seal", () => {
-    const rPub = fromB64(recovery.requestKey.rPubB64);
-    const rSec = fromB64(recovery.requestKey.rSecB64);
-    let afterTheSeal = 0;
-    for (const r of recovery.assisted) {
-      seen.opened.length = 0;
-      const result = openAssistedRecovery(
-        { instanceId: r.request.instanceId, userId: r.request.userId, requestId: r.request.requestId, rPub, rSec },
-        fromB64(r.sealedB64), r.cardRecoveryFp,
-        { encryptedIdentitySeed: fromB64(r.encryptedIdentitySeedB64), identityPub: fromB64(r.identityPubB64) },
-      );
-      expect(result.ok ? "ok" : result.verdict, r.name).toBe(r.expect.verdict);
-      if (r.expect.verdict === "unopenable") continue;
-      afterTheSeal++;
-      expect(isZero(seen.opened[0]!), `${r.name}: the opened frame`).toBe(true);
-      if (result.ok) expect(toB64(result.value.uvk), r.name).toBe(r.expect.uvkB64);
-    }
-    expect(afterTheSeal).toBeGreaterThan(10);
-  });
+  // The assisted-recovery case (openAssistedRecovery, v2, on recovery.json's 0x01 answers) is retired: that opener is gone
+  // from web main, as in core. GAP: the version-4 opener's frame wipe has no web test yet.
 
   it("HKDF: the pseudorandom key, every block and every block input", async () => {
     seen.macs.length = 0;

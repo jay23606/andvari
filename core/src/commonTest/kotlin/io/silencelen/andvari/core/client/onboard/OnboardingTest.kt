@@ -2,6 +2,7 @@ package io.silencelen.andvari.core.client.onboard
 
 import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.link.RecipientStep
+import io.silencelen.andvari.core.client.net.WireResult
 import io.silencelen.andvari.core.client.net.passOn
 import io.silencelen.andvari.core.client.pin.CardTrust
 import io.silencelen.andvari.core.client.pin.PinRoot
@@ -9,6 +10,7 @@ import io.silencelen.andvari.core.client.recovery.RecoveryMirror
 import io.silencelen.andvari.core.client.state.StoredAccountState
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.Escrow
+import io.silencelen.andvari.core.crypto.RecoveryKeys
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.wire.RegisterAuth
 import io.silencelen.andvari.core.model.wire.WireRoute
@@ -397,9 +399,14 @@ class OnboardingTest {
 
     @Test fun operatorRecoveryIsOfferedOnlyFromThePinnedCardAndNeedsConsent() = runBlocking<Unit> {
         val recovery = crypto.boxKeypairFromSeed(ByteArray(32) { 2 })
-        val fp = Escrow.fingerprint(crypto, recovery.publicKey)
+        val recoveryKem = RecoveryKeys.kemFromSeed(crypto, ByteArray(32) { 2 })
+        val fp = Escrow.recoveryFingerprint(crypto, recovery.publicKey, recoveryKem.publicKey)
+        // The server's `GET /recovery-pubkey` text: `<x25519>.<mlkem>`.
+        fun serve(s: FakeInstance, pub: ByteArray, ek: ByteArray) {
+            s.override[WireRoute.RECOVERY_PUBKEY] = WireResult.Ok("${Bytes.toB64(pub)}.${Bytes.toB64(ek)}", 200)
+        }
         val server = FakeInstance(crypto, recoveryFp = fp)
-        server.recoveryPub = recovery.publicKey
+        serve(server, recovery.publicKey, recoveryKem.publicKey)
         val e = pinned(server)
         val offer = assertNotNull(e.onboarding.operatorRecoveryOffer())
         assertFalse(offer.unsignedChange)
@@ -414,11 +421,11 @@ class OnboardingTest {
         assertEquals(fp, body.recovery.escrow!!.fingerprint)
         assertEquals(fp, RecoveryMirror(e.state).get(reg.userId)!!.fp)
         // A served key that does not hash to the card's recoveryFp: not offered.
-        server.recoveryPub = crypto.boxKeypairFromSeed(ByteArray(32) { 3 }).publicKey
+        serve(server, crypto.boxKeypairFromSeed(ByteArray(32) { 3 }).publicKey, RecoveryKeys.kemFromSeed(crypto, ByteArray(32) { 3 }).publicKey)
         assertNull(e.onboarding.operatorRecoveryOffer())
         // A public card never offers it.
         val pub = FakeInstance(crypto, kind = InstanceKind.PUBLIC, recoveryFp = fp)
-        pub.recoveryPub = recovery.publicKey
+        serve(pub, recovery.publicKey, recoveryKem.publicKey)
         assertNull(pinned(pub).onboarding.operatorRecoveryOffer())
     }
 

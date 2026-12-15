@@ -5,12 +5,11 @@ import type { AccountKeys, WireGrant } from "../api/types";
 import { adItem, adUvk, adVk } from "../crypto/ad";
 import { fromB64, toB64 } from "../crypto/bytes";
 import { open, seal } from "../crypto/envelope";
-import { fingerprint } from "../crypto/escrow";
 import { masterKey, wrapKey, type KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
+import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { Account } from "./account";
-import { escrowOf, signedEnroll } from "../testing/signedaccount.testkit";
+import { escrowOf, signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
  * Consumes spec/test-vectors/keyprecedence.json (security review 2026-10, root cause A §3.1), the SAME file core
@@ -66,9 +65,9 @@ interface Enrolled {
 
 async function enroll(tag: string): Promise<Enrolled> {
   const email = `${tag}-${Math.random().toString(16).slice(2)}@example.com`;
-  const recovery = boxKeypairFromSeed(randomBytes(32));
+  const recovery = await testOperatorKey();
   const password = `pw ${email}`;
-  const { request } = await signedEnroll({ inviteToken: "t", email, displayName: email, password, kdfParams: KDF, recoveryPublicKey: recovery.publicKey, recoveryFingerprint: await fingerprint(recovery.publicKey) });
+  const { request } = await signedEnroll({ inviteToken: "t", email, displayName: email, password, kdfParams: KDF, recoveryPublicKey: recovery.publicKey, recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp });
   return {
     userId: request.userId,
     password,

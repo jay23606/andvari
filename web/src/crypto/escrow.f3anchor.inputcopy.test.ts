@@ -6,8 +6,9 @@ import { toB64 } from "./bytes";
 import { seal as sealEnvelope } from "./envelope";
 import { EscrowOpenError, sealUvkV3 } from "./escrow";
 import { lookalikes, ownPropertyLiars, pointsOf, sealedCopy, swap, swappedAt, type Swap, type SwapMode, viewAt } from "./pqhooks.testkit";
-import { f3File, hex, Oracle, toHex } from "./pqrows.testkit";
+import { f3File, hex, toHex } from "./pqrows.testkit";
 import { boxKeypairFromSeed, type KeyPairBytes, randomBytes, signKeypairFromSeed } from "./provider";
+import { RecoveryKeys, recoveryFingerprint } from "./recoverykeys";
 import { initSodium } from "./sodium";
 
 /**
@@ -34,12 +35,19 @@ let alice: RigAccount;
 let bob: RigAccount;
 let org: KeyPairBytes;
 let otherOrg: KeyPairBytes;
+/** The ML-KEM-768 halves of the two recovery keys, each from its key's own seed (spec 04 section 1). */
+let orgKem: KeyPairBytes;
+let otherOrgKem: KeyPairBytes;
 
 beforeAll(async () => {
   await initSodium();
   [alice, bob] = f3Accounts() as [RigAccount, RigAccount];
-  org = boxKeypairFromSeed(randomBytes(32));
-  otherOrg = boxKeypairFromSeed(randomBytes(32));
+  const orgSeed = randomBytes(32);
+  const otherOrgSeed = randomBytes(32);
+  org = boxKeypairFromSeed(orgSeed.slice());
+  otherOrg = boxKeypairFromSeed(otherOrgSeed.slice());
+  orgKem = await RecoveryKeys.kemFromSeed(orgSeed);
+  otherOrgKem = await RecoveryKeys.kemFromSeed(otherOrgSeed);
 });
 
 function describeF3(o: Seam.F3Outcome): string {
@@ -136,7 +144,7 @@ describe("the opener, inputs as at entry", () => {
   async function twoCopies(): Promise<{ uvk: Uint8Array; sealed: Uint8Array; otherSealed: Uint8Array; parts: Seam.IdentityFileParts }> {
     const seal = async (uvk: Uint8Array) =>
       sealUvkV3({
-        recoveryPub: org.publicKey, verifiedRecoveryFp: toHex(Oracle.sha256(org.publicKey)), userId: USER, emailNorm: EMAIL, identityPub: alice.identityPub,
+        recoveryPub: org.publicKey, recoveryEk: orgKem.publicKey, verifiedRecoveryFp: recoveryFingerprint(org.publicKey, orgKem.publicKey), userId: USER, emailNorm: EMAIL, identityPub: alice.identityPub,
         signer: signKeypairFromSeed(alice.seed.slice()), uvk: uvk.slice(), issuedAt: CREATED_AT,
       });
     const uvk = randomBytes(32);
@@ -166,12 +174,15 @@ describe("the opener, inputs as at entry", () => {
       swap("the copy", c.sealed, c.otherSealed),
       swap("the recovery private key", org.privateKey, otherOrg.privateKey),
       swap("the recovery public key", org.publicKey, otherOrg.publicKey),
+      swap("the recovery ML-KEM private key", orgKem.privateKey, otherOrgKem.privateKey),
+      swap("the recovery ML-KEM public key", orgKem.publicKey, otherOrgKem.publicKey),
     ];
-    const call = (s: Swap[]) => () => Seam.open({ publicKey: s[2]!.target, privateKey: s[1]!.target }, s[0]!.target, USER, alice.shortForm, c.parts);
+    const call = (s: Swap[]) => () =>
+      Seam.open({ publicKey: s[2]!.target, privateKey: s[1]!.target }, s[0]!.target, USER, alice.shortForm, c.parts, null, { publicKey: s[4]!.target, privateKey: s[3]!.target });
     expect(await outcome(call(make())), "control: the entry values open").toBe(entry);
     const points = await pointsOf(call(make()));
     expect(points.length, "the call has points").toBeGreaterThan(1);
-    for (const one of [0, 1, 2, -1]) {
+    for (const one of [0, 1, 2, 3, 4, -1]) {
       for (const mode of MODES) {
         for (let k = 0; k < points.length; k++) {
           const all = make();
@@ -181,5 +192,5 @@ describe("the opener, inputs as at entry", () => {
         }
       }
     }
-  });
+  }, 60_000); // six swap sets x two modes x every point, each a whole hybrid open (an ML-KEM decapsulation): past vitest's 5 s default
 });

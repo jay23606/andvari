@@ -23,6 +23,7 @@ import io.silencelen.andvari.hostile.proxy.str
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -31,8 +32,8 @@ import kotlin.test.assertTrue
  */
 class ReadyAnswerLiesTest {
     private val crypto = createCryptoProvider()
-    private val seed = crypto.randomBytes(32)
-    private val recoveryPub = crypto.boxKeypairFromSeed(seed).publicKey
+    private val recoveryKey = TestRecoveryKey.random(crypto)
+    private val seed = recoveryKey.seed
 
     private suspend fun World.asking(tag: String): Pair<Host, AssistedStep.Waiting> {
         val d = device(tag)
@@ -46,7 +47,7 @@ class ReadyAnswerLiesTest {
     private fun answerFor(row: AdminRecoveryRequest, instanceId: String, uvk: ByteArray): AnswerRead.Ok {
         val commit = crypto.randomBytes(32)
         val fields = AssistedRecoveryFields(instanceId, row.userId, row.requestId, row.rPub, uvk, 1_800_000_000_000L, email = row.email, commit = commit)
-        val sealed = AssistedRecovery.seal(crypto, Bytes.fromB64(row.rPub), AssistedRecovery.sign(crypto, crypto.signKeypairFromSeed(seed), fields))
+        val sealed = AssistedRecovery.seal(crypto, Bytes.fromB64(row.rPub), Bytes.fromB64(assertNotNull(row.rKem)), AssistedRecovery.sign(crypto, crypto.signKeypairFromSeed(seed), fields))
         val token = AnswerToken.format(row.requestId, row.rPub, AssistedRecovery.commitHash(crypto, commit), sealed)
         return assertIs<AnswerRead.Ok>(AnswerToken.read(token, row.requestId, row.rPub, row.email))
     }
@@ -60,7 +61,7 @@ class ReadyAnswerLiesTest {
      *   goes on.
      */
     @Test fun aReadyAnswerNamingAnotherCommitHashOrA404IsSaidAndTheRequestKept() =
-        world(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(recoveryPub))) {
+        world(extraSetup = recoveryKey.setup) {
             val oh = operator()
             val ah = member("alice")
             val settings = ah.recoverySettings(ah.session(origin)!!)
@@ -89,7 +90,9 @@ class ReadyAnswerLiesTest {
             val mark = proxy.mark()
             assertEquals(AssistedStep.Stopped(WireAssistedRecovery.COMMIT_MISMATCH), d.assisted.poll(awaiting), "W: said before any question")
             assertEquals(listOf(origin), d.assisted.keptOrigins(), "the request is kept")
-            assertTrue(proxy.requests(tag = "d", since = mark).all { it.route == WireRoute.RECOVERY_REQUEST_POLL || it.route == WireRoute.INSTANCE }, "nothing more is sent")
+            // Reads only: the poll, the card, and the served recovery key the answer is opened against (spec 04 §7 step 4).
+            val reads = setOf(WireRoute.RECOVERY_REQUEST_POLL, WireRoute.INSTANCE, WireRoute.RECOVERY_PUBKEY)
+            assertTrue(proxy.requests(tag = "d", since = mark).all { it.route in reads }, "nothing more is sent")
             wrong.remove()
             val right = proxy.on(WireRoute.RECOVERY_REQUEST_POLL, "d", times = 1, handler = editAnswer { it.set("commitHash", answer.commitHash) })
             assertIs<AssistedStep.CheckAccount>(d.assisted.poll(awaiting), "the stored answer's own hash: on")

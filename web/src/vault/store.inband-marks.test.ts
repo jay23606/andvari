@@ -1,13 +1,11 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import type { ApiClient } from "../api/client";
 import type { ItemDoc, Mutation, PushResponse, SyncResponse, WireItem } from "../api/types";
-import { fingerprint } from "../crypto/escrow";
 import type { KdfParams } from "../crypto/keys";
-import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { KEPT_MARK, cardLastFour, hasCardCode, hasNotes, hasPassword, hasTotp, isClosedDoc, keptFields } from "./itemclosed";
 import { type ItemWire, VaultStore } from "./store";
-import { signedEnroll } from "../testing/signedaccount.testkit";
+import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
  * Whether an item is held closed, and which hidden fields an edit keeps, is decided by the store itself, never by a key
@@ -41,7 +39,7 @@ class FakeApi {
 
 /** A store whose items were sealed by another writer of the vault, as their documents say, byte for byte. */
 async function storeWith(docs: Record<string, unknown>): Promise<{ store: VaultStore; ids: Record<string, string>; vaultId: string }> {
-  const recovery = boxKeypairFromSeed(randomBytes(32));
+  const recovery = await testOperatorKey();
   const { account } = await signedEnroll({
     inviteToken: "mrk-t1",
     email: "marks@example.com",
@@ -49,7 +47,7 @@ async function storeWith(docs: Record<string, unknown>): Promise<{ store: VaultS
     password: "pw-enrl",
     kdfParams: KDF,
     recoveryPublicKey: recovery.publicKey,
-    recoveryFingerprint: await fingerprint(recovery.publicKey),
+    recoveryEk: recovery.ek, recoveryFingerprint: recovery.fp,
   });
   const vaultId = account.personalVaultId;
   const ids: Record<string, string> = {};

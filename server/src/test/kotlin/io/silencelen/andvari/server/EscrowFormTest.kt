@@ -35,21 +35,21 @@ class EscrowFormTest {
 
     private val recovery = TestKit.Identity()
     private val key = recovery.curvePub
-    private val fp = sha256Hex(key)
+    private val fp = TestKit.recoveryFp(key)
     private val uvk = TestKit.crypto.randomBytes(32)
 
     private fun v3(me: Me, emailNorm: String = me.email, pub: ByteArray = key, pubFp: String = fp): EscrowUpload = EscrowUpload(
-        Bytes.toB64(Escrow.sealUvkV3(TestKit.crypto, pub, pubFp, me.userId, emailNorm, me.identity.curvePub, me.identity.sign, uvk, 1_800_000_000_000)),
+        Bytes.toB64(Escrow.sealUvkV3(TestKit.crypto, pub, TestKit.DEFAULT_RECOVERY_KEM, pubFp, me.userId, emailNorm, me.identity.curvePub, me.identity.sign, uvk, 1_800_000_000_000)),
         pubFp,
     )
 
     private fun v2(me: Me, pub: ByteArray = key, pubFp: String = fp): EscrowUpload = EscrowUpload(
-        Bytes.toB64(Escrow.sealUvkV2(TestKit.crypto, pub, pubFp, me.userId, me.identity.curvePub, me.identity.sign, uvk, 1_800_000_000_000)),
+        Bytes.toB64(ByteArray(445) { if (it == 0) 0x01 else 3 }), // Escrow.sealUvkV2 is gone from core; the old form's 445 bytes only
         pubFp,
     )
 
     /** [sealedBytes] of filler, for the sizes either side of the one size. */
-    private fun filler(bytes: Int, pubFp: String = fp) = EscrowUpload(Bytes.toB64(ByteArray(bytes) { 7 }), pubFp)
+    private fun filler(bytes: Int, pubFp: String = fp) = EscrowUpload(Bytes.toB64(ByteArray(bytes) { if (it == 0) io.silencelen.andvari.core.crypto.HybridSeal.ID.toByte() else 7 }), pubFp)
 
     private fun size(e: EscrowUpload) = Bytes.fromB64(e.sealed).size
 
@@ -77,8 +77,8 @@ class EscrowFormTest {
             assertEquals(445, size(v2(me)), "the old form has no address")
             assertNotEquals(445, EscrowCopy.sealedBytes(address))
         }
-        assertEquals(463, EscrowCopy.sealedBytes(shortest))
-        assertEquals(795, EscrowCopy.sealedBytes(longest))
+        assertEquals(1_551, EscrowCopy.sealedBytes(shortest))
+        assertEquals(1_883, EscrowCopy.sealedBytes(longest))
         assertEquals(longest, Grammar.emailNorm(longest))
     }
 
@@ -98,8 +98,10 @@ class EscrowFormTest {
             val emailNorm = expect["emailNorm"]!!.jsonPrimitive.content
             val sealed = expect["sealedBytes"]!!.jsonPrimitive.int
             // The rows hold the bare seal of the form before the algorithm id (spec 01 §6.7), which readers now
-            // refuse; a stored copy is that seal with its one-byte id in front.
-            assertEquals(sealed + 1, EscrowCopy.sealedBytes(emailNorm), emailNorm)
+            // refuse; a stored copy is the same signed frame under the hybrid seal (spec 01 §6.8): its overhead
+            // (id, ephemeral key, ML-KEM ciphertext, tag) in front of and after the frame.
+            val frameBytes = expect["frameBytes"]!!.jsonPrimitive.int
+            assertEquals(frameBytes + io.silencelen.andvari.core.crypto.HybridSeal.OVERHEAD, EscrowCopy.sealedBytes(emailNorm), emailNorm)
             assertEquals(sealed, Bytes.fromB64(expect["sealedB64"]!!.jsonPrimitive.content).size, emailNorm)
             octetsSeen += expect["emailOctets"]!!.jsonPrimitive.int
         }
@@ -132,7 +134,18 @@ class EscrowFormTest {
             assertEquals(0L, s.db.read { it.count("SELECT COUNT(*) FROM users WHERE userId=?", me.userId) }, "$address: no account")
             // A malformed copy and a wrong fingerprint keep their own answer, before the size.
             assertEquals("bad_escrow", c.register(s, me, EscrowUpload("AAAA", fp)).errorCode())
-            assertEquals("bad_escrow", c.register(s, me, v2(me).let { EscrowUpload(it.sealed, "b".repeat(64)) }).errorCode())
+            // A new-form copy: an old-form one (id 0x01) is escrow_wrong_form at its id byte, before the fingerprint.
+            assertEquals("bad_escrow", c.register(s, me, v3(me).let { EscrowUpload(it.sealed, "b".repeat(64)) }).errorCode())
+            assertEquals("escrow_wrong_form", c.register(s, me, v2(me).let { EscrowUpload(it.sealed, "b".repeat(64)) }).errorCode())
+            // The id byte comes before the size: an old-form copy (0x01) over the hybrid cap is still escrow_wrong_form;
+            // a hybrid copy (0x02) or any other id over the cap is bad_escrow.
+            for (over in listOf(Caps.ESCROW_SEALED_MAX_BYTES + 1, 4_000)) {
+                val old = EscrowUpload(Bytes.toB64(ByteArray(over) { if (it == 0) Caps.ESCROW_OLD_SEAL_ID else 3 }), fp)
+                assertEquals("escrow_wrong_form", c.register(s, me, old).errorCode(), "$address, a 0x01 copy of $over bytes")
+                assertEquals("bad_escrow", c.register(s, me, filler(over)).errorCode(), "$address, a 0x02 copy of $over bytes")
+                val other = EscrowUpload(Bytes.toB64(ByteArray(over) { if (it == 0) 0x05 else 3 }), fp)
+                assertEquals("bad_escrow", c.register(s, me, other).errorCode(), "$address, a 0x05 copy of $over bytes")
+            }
             val good = v3(me)
             assertEquals(one, size(good))
             val r = c.register(s, me, good)
@@ -189,9 +202,9 @@ class EscrowFormTest {
         val c = client
         Flow.finishSetup(c, s)
         val next = TestKit.Identity()
-        val nextFp = sha256Hex(next.curvePub)
+        val nextFp = TestKit.recoveryFp(next.curvePub)
         val instanceId = s.db.read { s.instance.instanceId(it) }
-        val rot = Bytes.toB64(recovery.frame(8, """{"v":2,"purpose":"recovery-rotation","instanceId":"$instanceId","fromFp":"$fp","toFp":"$nextFp","issuedAt":1800000000000}"""))
+        val rot = Bytes.toB64(recovery.frame(8, TestKit.rotationStatement(instanceId, fp, nextFp)))
         for (address in listOf(shortest, longest)) {
             val me = Me(address)
             val first = v3(me)

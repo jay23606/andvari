@@ -2,7 +2,6 @@ package io.silencelen.andvari.core.app
 
 import io.silencelen.andvari.core.client.Account
 import io.silencelen.andvari.core.client.AccountWipedException
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import kotlin.test.Test
@@ -20,11 +19,10 @@ import kotlin.test.assertFailsWith
  */
 class OldLineLockPassesThroughTest {
     private val crypto = createCryptoProvider()
-    private val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
 
     private fun wipedAccount(): Account =
-        Account.enroll("inv", "w@example.com", "w", "pw", KdfParams(ops = 1, memBytes = 8192), recovery.publicKey,
-            Escrow.fingerprint(crypto, recovery.publicKey), "dev", crypto).account.also { it.wipe() }
+        Account.enroll("inv", "w@example.com", "w", "pw", KdfParams(ops = 1, memBytes = 8192), null,
+            null, "dev", crypto).account.also { it.wipe() }
 
     /** A file of app-private storage, in memory, that counts its deletes. */
     private class File(var bytes: ByteArray?) : FillSnapshotStore {

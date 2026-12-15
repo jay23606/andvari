@@ -3,7 +3,9 @@ import type { AccountKeys } from "../api/types";
 import { adIdkey, adUvk } from "../crypto/ad";
 import { fromB64, toB64, toHexLower } from "../crypto/bytes";
 import { open, seal } from "../crypto/envelope";
-import { EscrowOpenError, fingerprint, openEscrow, sealUvkV1, sealUvkV3 } from "../crypto/escrow";
+import { EscrowOpenError, openEscrow, sealUvkV3 } from "../crypto/escrow";
+import { sealOldFormCopyV1 } from "../crypto/oldformcopy.testkit";
+import { RecoveryKeys, recoveryFingerprint } from "../crypto/recoverykeys";
 import { AccountKem, IdentityF3 } from "../crypto/identityf3";
 import { masterKey, wrapKey, type KdfParams } from "../crypto/keys";
 import { boxKeypairFromSeed, randomBytes, signKeypairFromSeed } from "../crypto/provider";
@@ -49,21 +51,28 @@ async function ownGenesisAndAnchor(r: SignedEnrolled): Promise<{ genesisB64: str
   return { genesisB64: toB64(genesis), anchor: toHexLower(f3.f3).slice(0, 32) };
 }
 
+/** An org recovery key: X25519 and ML-KEM from one seed, the fingerprint over both (spec 04 section 3). */
+async function orgKey() {
+  const seed = randomBytes(32);
+  const org = boxKeypairFromSeed(seed);
+  const kem = await RecoveryKeys.kemFromSeed(seed);
+  return { org, kem, fp: recoveryFingerprint(org.publicKey, kem.publicKey) };
+}
+
 describe("escrow v2 migration + backstop", () => {
   beforeAll(async () => {
     await initSodium();
   });
 
   it("a new enrolment seals the version-3 copy, naming its address (spec 04 §3)", async () => {
-    const org = boxKeypairFromSeed(randomBytes(32));
-    const fp = await fingerprint(org.publicKey);
+    const { org, kem, fp } = await orgKey();
     // The old enrolment refuses before anything is sealed or sent (old road fails closed).
     await expect(Account.enroll({ inviteToken: "inv", email: "a@x.example", displayName: "a", password: PASSWORD, kdfParams: KDF, recoveryPublicKey: org.publicKey, recoveryFingerprint: fp })).rejects.toBeInstanceOf(OldSignInRoadClosedError);
     // The registration on the live road seals the version-3 copy.
-    const r = await signedEnroll({ email: "a@x.example", displayName: "a", password: PASSWORD, kdfParams: KDF, recoveryPublicKey: org.publicKey, recoveryFingerprint: fp });
+    const r = await signedEnroll({ email: "a@x.example", displayName: "a", password: PASSWORD, kdfParams: KDF, recoveryPublicKey: org.publicKey, recoveryEk: kem.publicKey, recoveryFingerprint: fp });
     const own = await ownGenesisAndAnchor(r);
     const opened = await openEscrow({
-      recoveryKeypair: org, sealed: fromB64(escrowOf(r.request).sealed), expectedUserId: r.request.userId,
+      recoveryKeypair: org, recoveryKem: kem, sealed: fromB64(escrowOf(r.request).sealed), expectedUserId: r.request.userId,
       expectedIdentityFpPrefix: own.anchor,
       identityCheck: { encryptedIdentitySeedB64: r.request.encryptedIdentitySeed, identityPubB64: r.request.identityPub, genesisB64: own.genesisB64 },
     });
@@ -74,42 +83,43 @@ describe("escrow v2 migration + backstop", () => {
     const seed = randomBytes(32);
     for (const norm of ["", "not an address"]) {
       await expect(sealUvkV3({
-        recoveryPub: org.publicKey, verifiedRecoveryFp: fp, userId: r.request.userId, emailNorm: norm, identityPub: boxKeypairFromSeed(seed).publicKey,
+        recoveryPub: org.publicKey, recoveryEk: kem.publicKey, verifiedRecoveryFp: fp, userId: r.request.userId, emailNorm: norm, identityPub: boxKeypairFromSeed(seed).publicKey,
         signer: signKeypairFromSeed(seed), uvk: randomBytes(32), issuedAt: Date.now(),
       })).rejects.toThrow(/not an emailNorm/);
     }
   });
 
-  it("a v1 blob recovers only through the identity check, and the recovered member unlocks with the same identity", async () => {
-    const org = boxKeypairFromSeed(randomBytes(32));
-    const fp = await fingerprint(org.publicKey);
+  it("a v1 copy (the 0x01 seal) is old_seal, whatever key it holds; the version-3 copy recovers the account, and the recovered member unlocks with the same identity", async () => {
+    const { org, kem, fp } = await orgKey();
     const { r } = await legacyMember(org.publicKey);
     const uvk = open(await wrapKey(masterKey(PASSWORD, fromB64(r.request.kdfSalt), KDF)), fromB64(r.request.wrappedUvk), adUvk(r.request.userId));
     const userId = r.request.userId;
     const own = await ownGenesisAndAnchor(r);
     const anchor = own.anchor;
     const identityCheck = { encryptedIdentitySeedB64: r.request.encryptedIdentitySeed, identityPubB64: r.request.identityPub, genesisB64: own.genesisB64 };
+    const openCopy = (sealed: Uint8Array) => openEscrow({ recoveryKeypair: org, recoveryKem: kem, sealed, expectedUserId: userId, expectedIdentityFpPrefix: anchor, identityCheck });
 
-    // A v1 blob is recoverable ONLY through the identity check (Q3): one naming this account but holding
-    // some other key is refused.
-    const wrongKeyV1 = await openEscrow({
-      recoveryKeypair: org, sealed: (await sealUvkV1(org.publicKey, userId, new Uint8Array(32).fill(7))), expectedUserId: userId,
-      expectedIdentityFpPrefix: anchor, identityCheck,
-    }).catch((e) => e);
-    // (a v1 blob carrying the WRONG key cannot pass the identity check)
-    expect(wrongKeyV1).toBeInstanceOf(EscrowOpenError);
-    expect((wrongKeyV1 as EscrowOpenError).verdict).toBe("identity_check_failed");
+    // A v1 copy is decided by its id byte and never opened: one holding some other key and one holding the account's
+    // own UVK are both old_seal (spec 01 section 6.8).
+    for (const key of [new Uint8Array(32).fill(7), uvk]) {
+      const refused = await openCopy(await sealOldFormCopyV1(org.publicKey, userId, key)).catch((e) => e);
+      expect(refused).toBeInstanceOf(EscrowOpenError);
+      expect((refused as EscrowOpenError).verdict).toBe("old_seal");
+    }
 
-    // A v1 blob for the account's own uvk recovers as v1_legacy.
-    const v1 = await sealUvkV1(org.publicKey, userId, uvk);
-    const legacy = await openEscrow({ recoveryKeypair: org, sealed: v1, expectedUserId: userId, expectedIdentityFpPrefix: anchor, identityCheck });
-    expect(legacy.format).toBe("v1_legacy");
-    expect(legacy.uvk).toEqual(uvk);
+    // The version-3 copy of the account's own UVK recovers it.
+    const v3 = await sealUvkV3({
+      recoveryPub: org.publicKey, recoveryEk: kem.publicKey, verifiedRecoveryFp: fp, userId, emailNorm: "m@x.example",
+      identityPub: fromB64(r.request.identityPub), signer: signKeypairFromSeed(open(uvk, fromB64(r.request.encryptedIdentitySeed), adIdkey(userId))), uvk, issuedAt: Date.now(),
+    });
+    const recoveredCopy = await openCopy(v3);
+    expect(recoveredCopy.format).toBe("v3");
+    expect(recoveredCopy.uvk).toEqual(uvk);
 
     // Round trip: recover (temp-password re-wrap) and unlock — same identity, accepted by the pinned device.
     const salt = randomBytes(16);
     const mk = masterKey("temp password", salt, KDF);
-    const wrappedUvk = toB64(seal(await wrapKey(mk), legacy.uvk, adUvk(userId)));
+    const wrappedUvk = toB64(seal(await wrapKey(mk), recoveredCopy.uvk, adUvk(userId)));
     const keys: AccountKeys = {
       kdfSalt: toB64(salt), kdfParams: KDF, wrappedUvk, encryptedIdentitySeed: r.request.encryptedIdentitySeed,
       identityPub: r.request.identityPub, escrowFingerprint: fp,

@@ -291,9 +291,16 @@ private fun memberRecovery(): JsonObject = buildJsonObject {
     put("recoveryWrappedUvkB64", b64(Envelope.sealWithNonce(crypto, recoveryWrapKey, nonce, uvk, ad)))
 }
 
+/**
+ * seal.json is the OLD one-key file and stays as committed: the X25519 recovery pair only, the one-key fingerprint
+ * ([Escrow.fingerprint]) and its 16-hex short id, the v1 escrow payload, and BARE seals (no algorithm id; readers put
+ * 0x01 in front). Its readers pin exactly that, and escrow-v2.json reuses its escrowUvk blob. The two-key recovery
+ * key set and recovery copy are graded by recovery-hybrid.json (the version-3 statement by escrow-v3.json), not here.
+ * Seals are random per run; every other field matches the committed file.
+ */
 private fun seal(): JsonObject = buildJsonObject {
     val recoverySeed = pat(32, 21)
-    val recovery = crypto.boxKeypairFromSeed(recoverySeed)
+    val recovery = crypto.boxKeypairFromSeed(recoverySeed.copyOf())
     put("recoverySeedB64", b64(recoverySeed))
     put("recoveryPubB64", b64(recovery.publicKey))
     put("recoveryPrivB64", b64(recovery.privateKey))
@@ -312,10 +319,13 @@ private fun seal(): JsonObject = buildJsonObject {
     putJsonObject("escrowUvk") {
         put("userId", escrowUserId)
         put("uvkB64", b64(escrowUvk))
-        put("sealedB64", b64(Escrow.sealUvkV1(crypto, recovery.publicKey, escrowUserId, escrowUvk)))
+        // The v1 escrow payload, bare crypto_box_seal (the legacy form escrow-v2.json recovers).
+        put("sealedB64", b64(crypto.sealTo(recovery.publicKey, Escrow.canonicalPayload(escrowUserId, Escrow.KEY_TYPE_UVK, escrowUvk, crypto))))
     }
     putJsonObject("canary") {
-        put("sealedB64", b64(Escrow.sealCanary(crypto, recovery.publicKey)))
+        // Bare too: Escrow.sealCanary writes the 0x01 id in front, which this file's blobs do not carry.
+        val canary = Escrow.canonicalPayload(Escrow.CANARY_USER_ID, Escrow.KEY_TYPE_CANARY, Escrow.CANARY_KEY, crypto)
+        put("sealedB64", b64(crypto.sealTo(recovery.publicKey, canary)))
         put("expectedKeyB64", b64(Escrow.CANARY_KEY))
         put("expectedUserId", Escrow.CANARY_USER_ID)
     }

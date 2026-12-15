@@ -89,6 +89,7 @@ class ProofOnEveryReauthRouteTest {
             Step("row 14", HttpMethod.Post, "/api/v1/account/totp/setup", "{}", me),
             Step("row 16", HttpMethod.Post, "/api/v1/account/totp/disable", "{\"code\":\"000000\"}", me),
             Step("row 31", HttpMethod.Post, "/api/v1/account/delete", "{\"confirmEmail\":\"member@example.org\",\"leaves\":[]}", me),
+            Step("row 65", HttpMethod.Post, "/api/v1/device-links/${SigninKit.b64(SigninKit.random(16))}/approve", "{\"outer\":\"QUFBQUFB\",\"inner\":\"SU5ORVJJ\",\"approveMac\":\"${SigninKit.b64(SigninKit.random(32))}\"}", me),
         )
         // Every † route of the server and row 14 (a plain session route that also takes a proof), each once.
         ReauthRoutes.assertTheWholeReauthSet(steps.map { it.method.value to it.path }, alsoOnAProof = setOf(WireRoute.TOTP_SETUP))
@@ -148,7 +149,7 @@ class ProofOnEveryReauthRouteTest {
         assertEquals(200, c.call(HttpMethod.Post, "$base/claim", claim).status.value)
         assertEquals(200, c.call(HttpMethod.Post, "$base/nonce", "{\"nonceE\":\"${b32()}\",\"proofHash\":\"${sha256Hex(linkProof)}\"}", e.token).status.value)
         assertEquals(200, c.call(HttpMethod.Post, "$base/reveal", "{\"nonceN\":\"${b32()}\",\"proof\":\"$linkProof\"}").status.value)
-        assertEquals(200, c.call(HttpMethod.Post, "$base/approve", "{\"outer\":\"QUFBQUFB\",\"inner\":\"SU5ORVJJ\",\"approveMac\":\"${b32()}\"}", e.token).status.value)
+        assertEquals(200, proven(c, s, Step("row 65", HttpMethod.Post, "$base/approve", "{\"outer\":\"QUFBQUFB\",\"inner\":\"SU5ORVJJ\",\"approveMac\":\"${b32()}\"}", e)).status.value)
         val purpose = "device-link-pickup|$linkId"
         val email = e.acct.email
         suspend fun pickup(body: String, signed: String = purpose): HttpResponse {

@@ -47,9 +47,18 @@ class AnswerReaderVectorTest {
             if (only != null && name !in only) return@mapNotNull null
             if (only == null && name in KNOWN) return@mapNotNull null
             val got = read(row, table)
-            if (got != row.getValue("expect").jsonObject) "$name: the oracle expects ${row.getValue("expect")}, the code answers $got" else null
+            val want = today(row.getValue("expect").jsonObject)
+            if (got != want) "$name: the oracle expects ${row.getValue("expect")} (today $want), the code answers $got" else null
         }
     }
+
+    /**
+     * The file is history: its tokens are version 3. A row the old reader carried past step 4 (six parts, version "3")
+     * to `ok` or to a step 5/6 refusal now stops at step 4, because the version must be [AnswerToken.VERSION] ("4"):
+     * `not_an_answer` (as recovery-hybrid.json's `v3-prefix` token row). A row that stopped at steps 1 to 4 is unchanged.
+     */
+    private fun today(expect: JsonObject): JsonObject =
+        if (expect.getValue("verdict").jsonPrimitive.content in PAST_STEP_4) JsonObject(mapOf("verdict" to JsonPrimitive("not_an_answer"))) else expect
 
     @Test
     fun bareAnswers_theBoundIsTheSame() = assertEquals(v.s("bareMinChars").toInt(), AnswerToken.BARE_MIN_CHARS)
@@ -64,5 +73,8 @@ class AnswerReaderVectorTest {
     private companion object {
         /** Row → finding, for a row the code answers otherwise (graded then in an `@Ignore`d test naming it). None in the specification as corrected on 2026-11-16. */
         val KNOWN: Map<String, String> = mapOf()
+
+        /** The verdicts only a version-3 token that passed step 4 could reach in the history file. */
+        val PAST_STEP_4 = setOf("ok", "answer_other_request", "answer_other_request_key", "answer_cut_short", "answer_too_long")
     }
 }

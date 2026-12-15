@@ -116,6 +116,13 @@ class FakeScript internal constructor(private val app: FakeAppApi) {
     var linkTooMany: Boolean = false
 
     /**
+     * As the engine where the person cancels (or leaves) a link of this device at its approval after the approval had
+     * left, and the cancel does not drop the link at the server: the cancel answers DONE, and the link shows as approved
+     * with this ([io.silencelen.andvari.core.app.DeviceLinkHost.Approved.lateCancel]). Used once.
+     */
+    var deviceLinkCancelLate: io.silencelen.andvari.core.app.DeviceLinkLateCancel? = null
+
+    /**
      * As the engine's keeper when another account is kept here by the time the next recovery's commit is about to go (with
      * the kit or the operator's help): nothing is committed. The kit's recovery goes back to where the kit is handed in;
      * the operator's help back to the request's screen, which keeps the request and says why.
@@ -1522,6 +1529,9 @@ internal class FakeHostLink(val payload: String, var expiresAtMs: Long, val code
 
     /** The new device picked up: nothing tells this device, and the link's screen stays on Approved. */
     var pickedUp = false
+
+    /** [io.silencelen.andvari.core.app.DeviceLinkHost.Approved.lateCancel]: approved over a cancel that came too late. */
+    var lateCancel: io.silencelen.andvari.core.app.DeviceLinkLateCancel? = null
 
     /** [io.silencelen.andvari.core.app.DeviceLinkHost.Ended.wait]: the wait the server named with a too-many end. */
     var endWait: io.silencelen.andvari.core.app.NamedWait? = null

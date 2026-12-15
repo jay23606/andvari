@@ -54,8 +54,15 @@ class KeyChangeWalWorld(val s: Services, val clock: MutableClock, val c: HttpCli
     /** A wrap of the account key as a client sends one: fresh random text. */
     fun wrap(name: String) = KeyChangeWalText(name, fresh())
 
-    /** A recovery copy of the one size stored for [a]'s address: random bytes, since the instance cannot open a copy. */
-    fun copy(a: KeyChangeWalAccount, name: String) = KeyChangeWalText(name, fresh(EscrowCopy.sealedBytes(Grammar.emailNorm(a.me.email)!!)))
+    /**
+     * Fresh text of a recovery copy of the one size stored for [email]'s address, as unpadded base64url: the hybrid
+     * seal's id byte, which the instance reads first, then random bytes, since the instance cannot open a copy.
+     */
+    fun freshCopy(email: String): String =
+        Bytes.toB64(TestKit.crypto.randomBytes(EscrowCopy.sealedBytes(Grammar.emailNorm(email)!!)).also { it[0] = io.silencelen.andvari.core.crypto.HybridSeal.ID.toByte() })
+
+    /** A recovery copy of the one size stored for [a]'s address ([freshCopy]). */
+    fun copy(a: KeyChangeWalAccount, name: String) = KeyChangeWalText(name, freshCopy(a.me.email))
 
     /** A sealed answer of the one size for [a]'s address: random bytes, since the instance cannot open one. */
     fun answer(a: KeyChangeWalAccount, name: String) = KeyChangeWalText(name, fresh(AnswerToken.sealedBytes(Grammar.emailNorm(a.me.email)!!)))
@@ -66,7 +73,7 @@ class KeyChangeWalWorld(val s: Services, val clock: MutableClock, val c: HttpCli
     /** A member that chose operator recovery at registration, with a recovery copy of its own. */
     suspend fun memberWithOperatorRecovery(email: String): KeyChangeWalAccount {
         val me = Me(email)
-        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", EscrowUpload(fresh(EscrowCopy.sealedBytes(Grammar.emailNorm(email)!!)), fp))
+        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", EscrowUpload(freshCopy(email), fp))
         Flow.sink(s)
         return KeyChangeWalAccount(me)
     }
@@ -141,9 +148,9 @@ class KeyChangeWalWorld(val s: Services, val clock: MutableClock, val c: HttpCli
      * signed from the stored copy's fingerprint to the next one.
      */
     suspend fun reseal(a: KeyChangeWalAccount, copy: String): HttpResponse {
-        val nextFp = sha256Hex(TestKit.Identity().curvePub)
+        val nextFp = TestKit.recoveryFp(TestKit.Identity().curvePub)
         val instanceId = s.db.read { s.instance.instanceId(it) }
-        val rotation = recovery.frame(8, """{"v":2,"purpose":"recovery-rotation","instanceId":"$instanceId","fromFp":"$fp","toFp":"$nextFp","issuedAt":1800000000000}""")
+        val rotation = recovery.frame(8, TestKit.rotationStatement(instanceId, fp, nextFp))
         return c.call(HttpMethod.Put, "/api/v1/escrow/self", """{"sealed":"$copy","fingerprint":"$nextFp","rotations":["${Bytes.toB64(rotation)}"]}""", a.me.token)
     }
 
@@ -151,7 +158,7 @@ class KeyChangeWalWorld(val s: Services, val clock: MutableClock, val c: HttpCli
     suspend fun openRequest(a: KeyChangeWalAccount): KeyChangeWalRequest {
         val poll = TestKit.crypto.randomBytes(32)
         val requestKey = fresh(32)
-        val r = c.call(HttpMethod.Post, "/api/v1/recovery/requests", """{"email":"${a.me.email}","rPub":"$requestKey","pollHash":"${sha256Hex(poll)}","platform":"android"}""")
+        val r = c.call(HttpMethod.Post, "/api/v1/recovery/requests", """{"email":"${a.me.email}","rPub":"$requestKey","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(poll)}","platform":"android"}""")
         assertEquals(202, r.status.value, "the request: ${r.bodyAsText()}")
         val id = WireJson.json.decodeFromString(RecoveryRequestCreated.serializer(), r.bodyAsText()).requestId
         val code = Flow.codeIn(Flow.sink(s).last { it.first == "recovery_request_code" }.third)

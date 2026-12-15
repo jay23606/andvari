@@ -991,8 +991,11 @@ class TrustModel(
 
     /**
      * The device-link screen was left (Back, or it left the screen for any other reason): a running link is cancelled at
-     * the server and closed; an approved or ended one is closed. Nothing is said: the person left. A lock and the end of
-     * the session cancel it in core, and the screen is gone by then, so this finds no link.
+     * the server, and closed where that ended it; an approved or ended one is closed. Nothing is said: the person left.
+     * A cancel that came after the link's approval had left and did not drop the link leaves the approved step on show
+     * with its own line, for the person to see when they come back; so does an approval that came in just before the
+     * cancel took the link, which then sends nothing and the approval stands. A lock and the end of the session cancel
+     * it in core, and the screen is gone by then, so this finds no link.
      */
     fun leaveDeviceLink() {
         val host = api.snapshot.account?.deviceLink ?: return
@@ -1001,9 +1004,11 @@ class TrustModel(
             scope.launchOvertakable {
                 val r = api.devices.cancelDeviceLink()
                 when {
-                    r.done -> api.devices.dismissDeviceLink()
-                    // The link ended meanwhile (approved, or another end): closing it is all that is left.
-                    r == io.silencelen.andvari.core.app.PlainResult.STALE -> api.devices.dismissDeviceLink()
+                    // Only an ended link is closed, never an approved one: an approved step that a late cancel left (the
+                    // new device may be approved), or an approval that came in just before the cancel (no cancel was
+                    // sent, so it stands), stays, so its line shows. A link that ended meanwhile is closed the same way.
+                    r.done || r == io.silencelen.andvari.core.app.PlainResult.STALE ->
+                        if (api.snapshot.account?.deviceLink is io.silencelen.andvari.core.app.DeviceLinkHost.Ended) api.devices.dismissDeviceLink()
                     // Never swallowed: the link is still on show, and the screen says why it was not cancelled.
                     else -> note(placeOf(api.snapshot), r, wordsFor(r), DEVICE_LINK_SECTION)
                 }

@@ -16,7 +16,6 @@ import io.silencelen.andvari.core.client.OriginProbeFence
 import io.silencelen.andvari.core.client.onboard.PasswordKeys
 import io.silencelen.andvari.core.crypto.AuthProof
 import io.silencelen.andvari.core.crypto.Bytes
-import io.silencelen.andvari.core.crypto.Escrow
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.AccountKeys
@@ -110,8 +109,7 @@ class SessionEntryTest {
 
         /** Enrolled once at the policy floor: the server's KDF fence refuses anything weaker, and sign-in derives under it. */
         val reg: RegisterRequest by lazy {
-            val recovery = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
-            Account.enroll("invite", EMAIL, "u", PASSWORD, KdfParams(), recovery.publicKey, Escrow.fingerprint(crypto, recovery.publicKey), "device", crypto).request
+            Account.enroll("invite", EMAIL, "u", PASSWORD, KdfParams(), null, null, "device", crypto).request
         }
 
         fun keysOf(r: RegisterRequest, confirmed: Boolean = true) = AccountKeys(
@@ -315,7 +313,9 @@ class SessionEntryTest {
     fun aSheetThatNoLongerMatchesThePolicySendsNothing() = runBlocking<Unit> {
         val policy = ClientPolicy(recoveryFingerprint = "ab".repeat(32))
         val request = EnrollRequest("invite", "new@example.com", "", PASSWORD, waived = false, typedShortFp = "cd".repeat(16), gatePolicy = policy)
-        assertEquals(EnrollOutcome.AnchorMismatch, entry.enroll(request, engineSync))
+        // This line seals no recovery copy: an invite that requires one is refused before the sheet is even compared.
+        val failed = assertIs<EnrollOutcome.Failed>(entry.enroll(request, engineSync))
+        assertIs<io.silencelen.andvari.core.client.RequiredInviteOldLineException>(failed.cause)
         assertTrue(calls.isEmpty(), "CR-06: no escrow is sealed to a fingerprint the person did not check")
     }
 

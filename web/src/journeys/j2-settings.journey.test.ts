@@ -27,6 +27,8 @@ import { kitRotateText } from "../ui/reauthtext";
 import { Browser } from "./browser";
 import { journeysUnavailable, TestInstance } from "./harness";
 import { HOOK } from "./wait";
+import { testOperatorKey } from "../testing/signedaccount.testkit";
+import { RecoveryKeys } from "../crypto/recoverykeys";
 
 /**
  * Journey 2: Settings on a private instance whose card names a recovery key. One person changes the master
@@ -58,10 +60,11 @@ describe.skipIf(skip !== null)("journey 2: settings, recovery and deletion on a 
 
   beforeAll(async () => {
     await initSodium();
-    // The instance recovery key pair, as `recovery-cli keygen` makes it offline; only the public half goes to setup.
-    const recovery = boxKeypairFromSeed(randomBytes(32));
-    recoveryFp = toHexLower(sha256Sync(recovery.publicKey));
-    inst = await TestInstance.start({ kind: "private", mode: "open", setupArgs: ["--recovery-pubkey", toB64(recovery.publicKey)] });
+    // The instance recovery key, as `recovery-cli keygen` makes it offline: the X25519 key and the ML-KEM key from one
+    // seed; only the public text `<x25519>.<mlkem>` goes to setup, and the pin names the fingerprint over both.
+    const recovery = await testOperatorKey();
+    recoveryFp = recovery.fp;
+    inst = await TestInstance.start({ kind: "private", mode: "open", setupArgs: ["--recovery-pubkey", `${toB64(recovery.publicKey)}.${toB64(recovery.ek)}`] });
     home = new Browser(inst, "Firefox at home");
     const signed = await home.signUp(EMAIL, P1, "Dave");
     opened = signed.opened;
@@ -230,12 +233,14 @@ describe.skipIf(skip !== null)("journey 2: settings, recovery and deletion on a 
 
     // Someone who can read the mailbox asks the operator for a reset (a native app's request, sent here as plain HTTP).
     const r = boxKeypairFromSeed(randomBytes(32));
+    // The request's ML-KEM key too: a request without one is refused (bad_r_kem). This request is only vetoed.
+    const rKem = (await RecoveryKeys.kemFromSeed(randomBytes(32))).publicKey;
     const pollSecret = toB64(randomBytes(32));
     const headers = { "Content-Type": "application/json", "X-Andvari-Client": "cli/1.0.0" };
     const seen = inst.mailCount(EMAIL, "recovery_request_code");
     const made = await fetch(`${inst.origin}/api/v1/recovery/requests`, {
       method: "POST", headers,
-      body: JSON.stringify({ email: EMAIL, rPub: toB64(r.publicKey), pollHash: toHexLower(sha256Sync(new TextEncoder().encode(pollSecret))), platform: "cli" }),
+      body: JSON.stringify({ email: EMAIL, rPub: toB64(r.publicKey), rKem: toB64(rKem), pollHash: toHexLower(sha256Sync(new TextEncoder().encode(pollSecret))), platform: "cli" }),
     });
     expect(made.status).toBe(202);
     const requestId = ((await made.json()) as { requestId: string }).requestId;

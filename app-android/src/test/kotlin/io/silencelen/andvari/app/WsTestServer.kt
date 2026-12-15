@@ -202,8 +202,16 @@ internal object TestCerts {
     val localhost: KeyStore by lazy { make("localhost") }
     val other: KeyStore by lazy { make("other.example") }
 
-    fun server(ks: KeyStore): SSLContext = SSLContext.getInstance("TLS").apply {
-        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(ks, PASS.toCharArray()) }
+    /**
+     * The JDK's own TLS, asked for by name. A Robolectric test class left at its default puts Conscrypt first among the
+     * JVM's providers for every later class in the same test process, and a Conscrypt server on this JVM fails its
+     * handshake (it reaches into java.net, which the module system refuses) and closes the connection. Named here,
+     * the server and the trust are the JDK's whatever an earlier class put first.
+     */
+    const val JDK_TLS = "SunJSSE"
+
+    fun server(ks: KeyStore): SSLContext = SSLContext.getInstance("TLS", JDK_TLS).apply {
+        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm(), JDK_TLS).apply { init(ks, PASS.toCharArray()) }
         init(kmf.keyManagers, null, null)
     }
 
@@ -214,8 +222,8 @@ internal object TestCerts {
             setCertificateEntry("localhost", localhost.getCertificate("k") as X509Certificate)
             setCertificateEntry("other", other.getCertificate("k") as X509Certificate)
         }
-        SSLContext.getInstance("TLS").apply {
-            init(null, TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(trust) }.trustManagers, null)
+        SSLContext.getInstance("TLS", JDK_TLS).apply {
+            init(null, TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm(), JDK_TLS).apply { init(trust) }.trustManagers, null)
         }
     }
 }

@@ -269,13 +269,16 @@ extension UITestCase {
         step("allowed") {
             let allow = settings.switches.matching(NSPredicate(format: "label CONTAINS[c] 'Allow Extension'")).firstMatch
             require(allow, "the Allow Extension switch")
-            // A tap that lands while the screen is still sliding in changes nothing: look, and try again.
-            for _ in 0..<3 where !isOn(allow) {
+            // A tap that lands while the screen is still sliding in changes nothing: look, and try again. Settings can
+            // take several seconds to report the switch on (its row and the switch inside it each carry a value), and a
+            // second flip before then turns it off again, so each flip waits long for either to read on.
+            let reads = { self.isOn(allow) || self.isOn(allow.switches.firstMatch) }
+            for _ in 0..<3 where !reads() {
                 Thread.sleep(forTimeInterval: 1.5)
                 flip(allow)
-                _ = waitUntil(5) { self.isOn(allow) }
+                _ = waitUntil(12) { reads() }
             }
-            on = isOn(allow)
+            on = reads()
             XCTAssertTrue(on, "the extension did not turn on")
             dumpTree(settings, as: "settings-andvari-extension-on")
         }

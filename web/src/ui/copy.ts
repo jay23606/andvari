@@ -793,7 +793,7 @@ export const RECOVERY_FAMILY_UNDERSTAND = "I understand that the person who runs
 /** §4.5's unsigned-change warning (T2-R-f). `{name}` and `{origin}` are the pinned card's, as plain text. */
 export const RECOVERY_UNSIGNED_TITLE = "The recovery key for {name} ({origin}) changed without the old key's signature.";
 export const RECOVERY_UNSIGNED_BODY =
-  "This can mean the operator lost the old key. It can also mean someone has taken over this server's identity. Keep operator recovery only if the operator has told you why it changed.";
+  "This can happen when the operator moves the server to a new form of its recovery key, or has lost the old key. It can also mean someone has taken over this server's identity. Keep operator recovery only if the operator has told you why it changed.";
 export const RECOVERY_KEEP_NEW_KEY = "Keep it with the new key";
 
 /** The operator-recovery choice at sign-up was refused before anything was sent (stale offer, box not ticked). */
@@ -1182,18 +1182,16 @@ export const RESEND_NOT_MADE_ADD = "Adding {0} to “{1}” didn't happen. andva
 export const RESEND_NOT_MADE_REMOVE = "Removing {0} from “{1}” didn't happen. andvari kept it to send again, and it wasn't made, so {0} is still a member and can still open this vault. Remove them again if you still want to.";
 /** PLACEHOLDER: the same for any other change of a shared vault (a role, an ownership offer, a deletion...). {0} the vault. */
 export const RESEND_NOT_MADE_CHANGE = "A change to “{0}” that andvari kept to send again didn't happen. Nothing changed. Make it again if you still want it.";
-/** Approved wording: the detail of a contact whose keys this browser can no longer confirm. {0} the contact's name as shown. */
-export const CONTACT_LINK_AGAIN_DETAIL = "andvari can't confirm {0}'s keys any more. Until you connect again with a new connect link, andvari shares nothing new with them and accepts nothing from them as theirs. Vaults you already share with them stay as they are.";
-/** Approved wording: the chip beside the name of such a contact. */
-export const CONTACT_LINK_AGAIN_CHIP = "Needs a new connect link";
-/** Approved wording: the detail of a contact that uses something this version cannot check yet. */
-export const CONTACT_NEEDS_NEWER_DETAIL = "This contact uses something this version of andvari can't check yet. Update andvari.";
-/** Approved wording: the chip beside the name of such a contact. */
-export const CONTACT_NEEDS_NEWER_CHIP = "Update andvari to check";
-/** Approved wording: why a contact whose keys can no longer be confirmed cannot be picked to share with or to add. */
-export const PICK_LINK_AGAIN = "Connect with this person again first: andvari can't confirm their keys any more.";
-/** Approved wording: an add or a share refused because the contact uses something this version cannot check yet. */
-export const LOG_NEEDS_NEWER_CONTACT = "Update andvari first: this person uses something this version of andvari can't check yet.";
+/**
+ * Approved wording: why a contact whose keys can no longer be confirmed cannot be picked to share with or to add, on the
+ * add-member picker's row and when an add is refused for it. The web cannot connect people, so it names the app.
+ */
+export const PICK_LINK_AGAIN = "Connect with this person again in the andvari app first: andvari can't confirm their keys any more.";
+/**
+ * Approved wording: a contact that uses something this version cannot check yet, on the add-member picker's row and when
+ * an add or a share is refused for it. The web's build comes from its server: a reload, then the server's operator.
+ */
+export const LOG_NEEDS_NEWER_CONTACT = "This person uses something this version of andvari can't check yet. Reload this page, and if it still says this, ask the operator to update this server.";
 /** Approved wording: a vault offered by a contact whose keys can no longer be confirmed. {0} the sender as named. */
 export const SHARE_FROM_LINK_AGAIN = "{0} wants to share a vault with you. Connect with them again first: andvari can't confirm their keys any more. Then you can accept it.";
 /** Approved wording: the same, where the sender is not named. */
@@ -1235,6 +1233,20 @@ export function resendText(o: ResendOutcome, vaultName: string, known: HeldKnown
   if (o.reason === "old_form_may_be_made") return fill(HELD_OLD_FORM_MAY_BE_MADE, vaultName);
   if (o.reason === "contact_changed") return fill(known === "not_stored" ? RESEND_CONTACT_CHANGED_NOT_MADE : RESEND_CONTACT_CHANGED, vaultName);
   return null;
+}
+
+/**
+ * The line and the chip the add-member picker shows on the row of a contact of [standing], or null where the standing
+ * shows none. The web has no contact page: the picker is where a contact to connect with again, or one that uses
+ * something this version cannot check yet, is shown with why it cannot be added rather than left out. The picker's own
+ * line says why, so no chip is shown beside it.
+ */
+export function contactStandingText(
+  standing: "current" | "not_current" | "link_again" | "needs_newer",
+): { readonly detail: string | null; readonly chip: string | null } {
+  if (standing === "link_again") return { detail: PICK_LINK_AGAIN, chip: null };
+  if (standing === "needs_newer") return { detail: LOG_NEEDS_NEWER_CONTACT, chip: null };
+  return { detail: null, chip: null };
 }
 /**
  * PLACEHOLDER: an ADDITION whose outcome could not be told waited a day and was given up (not sent again); whether it
@@ -1380,7 +1392,7 @@ export const ESCROW_KEEP = "Keep operator recovery";
 export const ESCROW_TURN_OFF = "Turn it off";
 /** §4.5, the unsigned-change warning (T2-R-f; the design's words). {0} name, {1} origin. */
 export const ESCROW_UNSIGNED_TITLE = "The recovery key for {0} ({1}) changed without the old key's signature.";
-export const ESCROW_UNSIGNED_BODY = "This can mean the operator lost the old key. It can also mean someone has taken over this server's identity. Keep operator recovery only if the operator has told you why it changed.";
+export const ESCROW_UNSIGNED_BODY = "This can happen when the operator moves the server to a new form of its recovery key, or has lost the old key. It can also mean someone has taken over this server's identity. Keep operator recovery only if the operator has told you why it changed.";
 export const ESCROW_UNSIGNED_OFF = "Turn off operator recovery";
 export const ESCROW_UNSIGNED_KEEP = "Keep it with the new key";
 export const ESCROW_LATER = "Later";

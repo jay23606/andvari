@@ -65,7 +65,7 @@ class RoutesRecoveryTest {
     private suspend fun assisted(c: HttpClient, s: Services, clock: MutableClock, key: ByteArray): Assisted {
         val op = Flow.finishSetup(c, s)
         val me = Me("me@example.com")
-        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, sha256Hex(key)))
+        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, TestKit.recoveryFp(key)))
         Flow.sink(s)
         return Assisted(s, clock, op, me)
     }
@@ -75,7 +75,7 @@ class RoutesRecoveryTest {
         val rPub = b32()
         val reqId = WireJson.json.decodeFromString(
             RecoveryRequestCreated.serializer(),
-            c.call(post, "/api/v1/recovery/requests", """{"email":"${a.me.email}","rPub":"$rPub","pollHash":"${sha256Hex(poll)}","platform":"android"}""").bodyAsText(),
+            c.call(post, "/api/v1/recovery/requests", """{"email":"${a.me.email}","rPub":"$rPub","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(poll)}","platform":"android"}""").bodyAsText(),
         ).requestId
         rPubs[reqId] = rPub
         val code = Flow.codeIn(Flow.sink(a.s).last { it.first == "recovery_request_code" }.third)
@@ -154,7 +154,7 @@ class RoutesRecoveryTest {
         application { andvariModule(s) }
         val c = client
         val a = assisted(c, s, clock, key)
-        val body = { email: String -> """{"email":"$email","rPub":"${b32()}","pollHash":"${"a".repeat(64)}","platform":"android"}""" }
+        val body = { email: String -> """{"email":"$email","rPub":"${b32()}","rKem":"${TestKit.rKem()}","pollHash":"${"a".repeat(64)}","platform":"android"}""" }
         val bad = c.call(post, "/api/v1/recovery/requests", body("not an address"))
         assertEquals(400, bad.status.value); assertEquals("invalid_email", bad.errorCode())
         // 5 a day per address, then still 202 but nothing is sent: a decoy is stored.
@@ -184,7 +184,7 @@ class RoutesRecoveryTest {
         // Before ten minutes: both routes accept.
         clock.advance(Mail.STALL_MS - 1)
         suspend fun start(email: String) = c.call(post, "/api/v1/signup/start", """{"email":"$email","ageConfirmed":true}""")
-        suspend fun request(email: String) = c.call(post, "/api/v1/recovery/requests", """{"email":"$email","rPub":"${b32()}","pollHash":"${"a".repeat(64)}","platform":"android"}""")
+        suspend fun request(email: String) = c.call(post, "/api/v1/recovery/requests", """{"email":"$email","rPub":"${b32()}","rKem":"${TestKit.rKem()}","pollHash":"${"a".repeat(64)}","platform":"android"}""")
         assertEquals(202, start("new1@example.com").status.value)
         assertEquals(202, request(me.email).status.value)
         clock.advance(1)
@@ -213,7 +213,7 @@ class RoutesRecoveryTest {
         clock.advance(Clock.DAY_MS)
         assertEquals(true, s.db.read { it.count("SELECT COUNT(*) FROM mail_outbox") } > 0)
         assertEquals(false, s.db.read { s.mail.stalled(it) })
-        val r = c.call(post, "/api/v1/recovery/requests", """{"email":"${me.email}","rPub":"${b32()}","pollHash":"${"a".repeat(64)}","platform":"android"}""")
+        val r = c.call(post, "/api/v1/recovery/requests", """{"email":"${me.email}","rPub":"${b32()}","rKem":"${TestKit.rKem()}","pollHash":"${"a".repeat(64)}","platform":"android"}""")
         assertEquals(202, r.status.value, r.bodyAsText())
         // A fresh notice is a live row again: ten minutes on, with the transport still down, the outbox stalls.
         c.login(me)

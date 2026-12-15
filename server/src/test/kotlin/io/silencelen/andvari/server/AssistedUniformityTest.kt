@@ -22,7 +22,7 @@ class AssistedUniformityTest {
 
     private suspend fun open(c: HttpClient, email: String): Opened {
         val poll = Bytes.toB64(TestKit.crypto.randomBytes(32))
-        val r = c.call(post, "/api/v1/recovery/requests", """{"email":"$email","rPub":"${b32()}","pollHash":"${sha256Hex(Bytes.fromB64(poll))}","platform":"android"}""")
+        val r = c.call(post, "/api/v1/recovery/requests", """{"email":"$email","rPub":"${b32()}","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(Bytes.fromB64(poll))}","platform":"android"}""")
         assertEquals(202, r.status.value, r.bodyAsText())
         return Opened(WireJson.json.decodeFromString(RecoveryRequestCreated.serializer(), r.bodyAsText()).requestId, poll)
     }
@@ -39,7 +39,7 @@ class AssistedUniformityTest {
         val c = client
         Flow.finishSetup(c, s)
         val operatorPosture = Me("op-posture@example.com")
-        Flow.register(c, s, operatorPosture, Flow.enrolAuth(s), "operator", Flow.escrow(operatorPosture, sha256Hex(key)))
+        Flow.register(c, s, operatorPosture, Flow.enrolAuth(s), "operator", Flow.escrow(operatorPosture, TestKit.recoveryFp(key)))
         val privatePosture = Flow.member(c, s, "private@example.com")
         val answers = HashMap<String, List<String>>()
         for (email in listOf(operatorPosture.email, privatePosture.email, "nobody@example.com")) {
@@ -69,7 +69,7 @@ class AssistedUniformityTest {
         val c = client
         Flow.finishSetup(c, s)
         val me = Me("me@example.com")
-        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, sha256Hex(key)))
+        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, TestKit.recoveryFp(key)))
         Flow.sink(s)
         // A stranger opens two requests for the address and posts ten wrong codes.
         repeat(2) {

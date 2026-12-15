@@ -207,14 +207,16 @@ class UITestCase: XCTestCase {
         (application ?? app).descendants(matching: .any).matching(identifier: identifier).firstMatch
     }
 
-    /// Wait for [condition], answering the system's own alerts meanwhile.
+    /// Wait for [condition], answering the system's own alerts meanwhile: after every look that finds it false, the
+    /// deadline included, so a short wait whose one look outlasts it (a press checked for where a tap reaches it takes
+    /// seconds on a slow runner) still answers an alert that covers what it waits for.
     @discardableResult
     func waitUntil(_ timeout: TimeInterval = 20, _ condition: () -> Bool) -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while true {
             if condition() { return true }
-            if Date() >= deadline { return false }
             answerSystemAlerts()
+            if Date() >= deadline { return false }
             Thread.sleep(forTimeInterval: 0.3)
         }
     }

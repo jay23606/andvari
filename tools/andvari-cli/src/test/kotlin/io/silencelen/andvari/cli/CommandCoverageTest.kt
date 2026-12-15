@@ -88,22 +88,22 @@ class CommandCoverageTest {
 
     @Test fun cardRotationFromTheOfflineToolsStatementFile() {
         val seed1 = crypto.randomBytes(32)
-        val pub1 = crypto.boxKeypairFromSeed(seed1).publicKey
-        val pub2 = crypto.boxKeypairFromSeed(crypto.randomBytes(32)).publicKey
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(pub1))).use { s ->
+        val k1 = TestRecoveryKey(crypto, seed1)
+        val k2 = TestRecoveryKey.random(crypto)
+        TestServer(extraSetup = k1.setup).use { s ->
             val w = CliWorld(s)
             val instanceId = s.setup["instanceId"]!!.toString().trim('"')
-            assertTrue(w.run(w.op, "card", "show").ok().contains("recoveryFp:  ${Escrow.fingerprint(crypto, pub1)}"))
+            assertTrue(w.run(w.op, "card", "show").ok().contains("recoveryFp:  ${k1.fp}"))
 
             assertEquals(2, w.run(w.op, "card", "rotation").code, "--file is required")
             val junk = File(w.tmp, "junk.txt").apply { writeText("not a rotation statement\n") }
             assertEquals(1, w.run(w.op, "card", "rotation", "--file", junk.path).code, "a file that holds no statement is refused")
 
             val statement = File(w.tmp, "rotation.txt").apply {
-                writeText(s.recoveryCli(listOf("rotate", "--instance", instanceId, "--to", Bytes.toB64(pub2)), Bytes.toB64(seed1) + "\n"))
+                writeText(s.recoveryCli(listOf("rotate", "--instance", instanceId, "--to", File(w.tmp, "new-key.txt").apply { writeText(k2.text + "\n") }.path), Bytes.toB64(seed1) + "\n"))
             }
             // One command: the statement checked, then uploaded with the card that names the new key.
-            val fp2 = Escrow.fingerprint(crypto, pub2)
+            val fp2 = k2.fp
             assertTrue(w.run(w.op, "card", "rotation", "--file", statement.path, "--recovery-fp", fp2).ok().contains("card 1 stored"))
             assertTrue(w.run(w.op, "card", "show").ok().contains("recoveryFp:  $fp2"))
         }

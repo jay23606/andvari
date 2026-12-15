@@ -16,7 +16,7 @@ import kotlin.test.assertTrue
  */
 class MailCapTest {
     private fun b32() = Bytes.toB64(TestKit.crypto.randomBytes(32))
-    private fun create(email: String) = """{"email":"$email","rPub":"${b32()}","pollHash":"${sha256Hex(TestKit.crypto.randomBytes(32))}","platform":"android"}"""
+    private fun create(email: String) = """{"email":"$email","rPub":"${b32()}","rKem":"${TestKit.rKem()}","pollHash":"${sha256Hex(TestKit.crypto.randomBytes(32))}","platform":"android"}"""
 
     @Test
     fun recoveryRequests_forAPrivateAccount_cannotExhaustItsSecurityNotices() = testApplication {
@@ -46,7 +46,7 @@ class MailCapTest {
         val c = client
         Flow.finishSetup(c, s)
         val me = Me("me@example.com")
-        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, sha256Hex(key)))
+        Flow.register(c, s, me, Flow.enrolAuth(s), "operator", Flow.escrow(me, TestKit.recoveryFp(key)))
         Flow.sink(s)
         val answers = (1..8).map { c.call(HttpMethod.Post, "/api/v1/recovery/requests", create(me.email)) }
         // The answer is uniform: 202 with a request id every time.

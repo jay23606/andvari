@@ -40,13 +40,13 @@ import kotlin.test.assertTrue
 class AssistF3AnchorJourneyTest {
     private val crypto = createCryptoProvider()
     private val seed = crypto.randomBytes(32)
-    private val pub = crypto.boxKeypairFromSeed(seed).publicKey
+    private val pub = TestRecoveryKey(crypto, seed)
     private val newPw = "recovered by the Operator 77"
 
     private fun pw(p: String): (String) -> String? = { if (it == "ANDVARI_PASSWORD") p else null }
 
     @Test fun theOperatorAnchorsOnTheKitsF3AccountId_andTheOldFormIsRefused() {
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(pub))).use { s ->
+        TestServer(extraSetup = pub.setup).use { s ->
             val instanceId = s.setup["instanceId"]!!.toString().trim('"')
             val tmp = Files.createTempDirectory("andvari-cli").toFile()
             val op = File(tmp, "operator")
@@ -103,10 +103,10 @@ class AssistF3AnchorJourneyTest {
                 assertTrue("andvari-answer" !in why, "nothing produced: $why")
             }
             // All of F3: an answer.
-            assertTrue(assist(f3).getOrThrow().trim().lines().last().startsWith("andvari-answer:3:$requestId:$rPub:"), "the full F3 anchors")
+            assertTrue(assist(f3).getOrThrow().trim().lines().last().startsWith("andvari-answer:4:$requestId:${rPub.substringBefore('.')}:"), "the full F3 anchors")
             // The kit's ID as the person reads it out, in groups: the answer that is uploaded.
             val out = assist(accountId.chunked(4).joinToString(" ")).getOrThrow()
-            assertTrue(out.trim().lines().last().startsWith("andvari-answer:3:$requestId:$rPub:"), out)
+            assertTrue(out.trim().lines().last().startsWith("andvari-answer:4:$requestId:${rPub.substringBefore('.')}:"), out)
             val sealed = File(tmp, "answer.txt").apply { writeText(out) }
             CliRun.run(s, op, "operator", "fulfil", requestId, "--sealed-file", sealed.path).ok()
 

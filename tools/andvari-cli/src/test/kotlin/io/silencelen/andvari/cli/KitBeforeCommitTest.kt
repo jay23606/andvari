@@ -369,7 +369,7 @@ class KitBeforeCommitTest {
 
     private val crypto = createCryptoProvider()
     private val operatorSeed = crypto.randomBytes(32)
-    private fun assistServer() = TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(crypto.boxKeypairFromSeed(operatorSeed).publicKey)))
+    private fun assistServer() = TestServer(extraSetup = TestRecoveryKey(crypto, operatorSeed).setup)
 
     /** `recover assist`: the new kit is on disk before `POST /recovery/requests/{id}/commit` sets the new password. */
     @Test fun assistedRecoveryKitIsOnDiskBeforeTheServerTakesIt() {

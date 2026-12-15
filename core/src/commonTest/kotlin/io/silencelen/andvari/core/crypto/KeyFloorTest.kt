@@ -34,7 +34,6 @@ class KeyFloorTest {
         assertFailsWith<KeysGoneException> { Envelope.seal(crypto, key, ByteArray(32), byteArrayOf(1)) }
         assertFailsWith<KeysGoneException> { Envelope.seal(crypto, key, ByteArray(64), byteArrayOf(1)) }
         assertFailsWith<KeysGoneException> { MemberRecovery.generate(crypto, "u", ByteArray(32)) }
-        assertFailsWith<KeysGoneException> { Escrow.sealUvkV1(crypto, crypto.boxKeypairFromSeed(key).publicKey, "u", ByteArray(32)) }
         // Zeros that are not a key's length are ordinary plaintext.
         Envelope.seal(crypto, key, ByteArray(31), byteArrayOf(1))
     }

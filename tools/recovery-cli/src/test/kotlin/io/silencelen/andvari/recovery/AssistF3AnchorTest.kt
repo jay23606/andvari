@@ -85,7 +85,7 @@ class AssistF3AnchorTest {
         private val uvk = crypto.randomBytes(32)
         val sealed: String = Bytes.toB64(
             Escrow.sealUvkV3(
-                crypto, r.org.publicKey, Escrow.fingerprint(crypto, r.org.publicKey), userId, email, identityPub,
+                crypto, r.org.publicKey, r.sheet.kem.publicKey, r.sheet.fp, userId, email, identityPub,
                 crypto.signKeypairFromSeed(seed.copyOf()), uvk.copyOf(), 1_791_590_400_000L,
             ),
         )
@@ -124,7 +124,7 @@ class AssistF3AnchorTest {
 
     private fun produced(seen: AssistRun.Seen, what: String) {
         assertEquals(0, seen.status, "$what: $seen")
-        assertTrue(seen.out.toString().trim().lines().last().startsWith("andvari-answer:3:${r.requestId}:${r.rPub}:"), "$what: the answer token: $seen")
+        assertTrue(seen.out.toString().trim().lines().last().startsWith("andvari-answer:4:${r.requestId}:${r.rPub}:"), "$what: the answer token: $seen")
     }
 
     private fun refused(seen: AssistRun.Seen, codes: Set<String>, what: String) {

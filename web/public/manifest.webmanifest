@@ -2,7 +2,7 @@
   "id": "/",
   "name": "andvari",
   "short_name": "andvari",
-  "description": "andvari — your household's zero-knowledge password manager.",
+  "description": "andvari is a free, open-source password manager.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

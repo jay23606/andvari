@@ -26,11 +26,13 @@ import io.silencelen.andvari.core.app.AccountSnapshot
 import io.silencelen.andvari.core.app.AppSnapshot
 import io.silencelen.andvari.core.app.DeviceLinkHost
 import io.silencelen.andvari.core.app.DeviceLinkHostEnd
+import io.silencelen.andvari.core.app.DeviceLinkLateCancel
 import io.silencelen.andvari.core.app.DigitsResult
 import io.silencelen.andvari.core.app.ProofResult
 import io.silencelen.andvari.core.app.DeviceRow
 import io.silencelen.andvari.core.app.DevicesScreen
 import io.silencelen.andvari.core.app.HowDeviceJoined
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import java.text.DateFormat
 import java.util.Date
@@ -160,17 +162,88 @@ internal fun deviceLinkProofWords(r: ProofResult, retryAfterSeconds: Int): UiTex
 }
 
 /**
- * The title of the system prompt that approves a new device with fingerprint or face: design §8.2 step 5's words,
- * "Add *name* (*platform*)?". A system prompt cannot show the placeholder style.
+ * The approve card's master password and its press. What is typed lives in the field only. The press hands it on as
+ * characters and empties the field at once; the characters are wiped when the approval's run ends, however it ends (an
+ * answer, a fault, a lock, the run cancelled). From the press until then the card is busy, across both of the approval's
+ * local derivations of the password and the moment between them, when the app itself is not busy: the press is off and
+ * the field takes nothing typed. Nothing of it is logged.
  */
-internal fun deviceApprovalReason(host: DeviceLinkHost.Approvable): String =
-    fillTemplate(DEVICE_APPROVAL_PROMPT, listOf(host.deviceName, host.platform.wireName))
+internal class ApproveCard {
+    /** What the field shows: what was typed since the card showed, or since the last press. */
+    var typed: String by mutableStateOf("")
+        private set
 
-internal const val DEVICE_APPROVAL_PROMPT = "Add {0} ({1})?"
+    /** An approval pressed on this card is running. */
+    var busy: Boolean by mutableStateOf(false)
+        private set
+
+    /** The field's change, taken only while no approval runs. */
+    fun type(text: String) {
+        if (!busy) typed = text
+    }
+
+    /** The press is on: something is typed, and neither this card nor the app is busy. */
+    fun canPress(appBusy: Boolean): Boolean = typed.isNotEmpty() && !busy && !appBusy
+
+    /** The field emptied: the card goes, or the link is cancelled from it. */
+    fun clear() {
+        typed = ""
+    }
+
+    /**
+     * The press. [approve] gets the password as characters and answers the run of the approval it started; when that run
+     * ends, the characters are wiped and the card is free again. Answers that run; nothing happens, and null is
+     * answered, unless [canPress].
+     */
+    fun press(appBusy: Boolean, approve: (CharArray) -> Job): Job? {
+        if (!canPress(appBusy)) return null
+        val chars = typed.toCharArray()
+        typed = ""
+        busy = true
+        val run = try {
+            approve(chars)
+        } catch (t: Throwable) {
+            ended(chars)
+            throw t
+        }
+        run.invokeOnCompletion { ended(chars) }
+        return run
+    }
+
+    private fun ended(chars: CharArray) {
+        chars.fill(Char(0))
+        busy = false
+    }
+}
+
+/**
+ * The approve card's press, as its button runs it: the master password typed on [card] approves [host], and the answer
+ * is said in place by the device-link section ([deviceLinkProofWords]). [after] sees the answer.
+ */
+internal fun approveDeviceFromCard(model: TrustModel, card: ApproveCard, host: DeviceLinkHost.Approvable, appBusy: Boolean, after: (ProofResult) -> Unit = {}) =
+    card.press(appBusy) { chars ->
+        model.runIn(DEVICE_LINK_SECTION, { devices.approveWithPassword(host, String(chars)) }, { deviceLinkProofWords(it, model.api.retryAfterSeconds()) }, after)
+    }
+
+/** A running link's Cancel, as its button runs it: the approve card's field is emptied, then the link is cancelled. */
+internal fun cancelDeviceLinkFromCard(model: TrustModel, card: ApproveCard) {
+    card.clear()
+    model.runIn(DEVICE_LINK_SECTION, { devices.cancelDeviceLink() })
+}
 
 /** What typed digits answered, in place. A mismatch says nothing here: the link ended, and its end says it. */
 internal fun deviceDigitsWords(r: DigitsResult, retryAfterSeconds: Int): UiText? =
     if (r == DigitsResult.MISMATCH) null else UiText.forResult(r, retryAfterSeconds)
+
+/**
+ * What the showing phone says once the new device is approved: the line, then the quiet line under it where there is
+ * one. A cancel that came after the approval left and did not drop the link says its own line in place of the
+ * approval's, alone: the new device may be approved.
+ */
+internal fun approvedLines(host: DeviceLinkHost.Approved): Pair<UiText, UiText?> = when (host.lateCancel) {
+    null -> UiText.ph(Placeholder.DEVICE_LINK_APPROVED, host.deviceName) to UiText.ph(Placeholder.DEVICE_LINK_APPROVED_NEXT)
+    DeviceLinkLateCancel.NOT_CONFIRMED -> UiText.ph(Placeholder.DEVICE_LINK_APPROVED_CANCEL_UNCONFIRMED, host.deviceName) to null
+}
 
 /** How the link ended, each end its own line: the design's "Linking was cancelled" where it applies. */
 /**
@@ -187,6 +260,7 @@ internal fun deviceLinkEndLines(end: DeviceLinkHostEnd): List<UiText> = when (en
     DeviceLinkHostEnd.EXPIRED -> listOf(UiText.ph(Placeholder.DEVICE_LINK_EXPIRED))
     DeviceLinkHostEnd.DID_NOT_CHECK_OUT -> listOf(UiText.ph(Placeholder.DEVICE_LINK_DID_NOT_CHECK_OUT))
     DeviceLinkHostEnd.CLAIM_BEFORE_UPDATE -> listOf(UiText.Plain("Nothing was linked: the new device's request was made before an update to andvari, so it can't be used. Make sure the new device has the latest andvari, then start a new link from this device."))
+    DeviceLinkHostEnd.PROOF_REFUSED -> listOf(UiText.of(io.silencelen.andvari.core.app.CopyKey.DEVICE_LINK_PROOF_REFUSED))
 }
 
 /**
@@ -215,6 +289,9 @@ internal fun DeviceLinkHostPage(model: TrustModel, s: AppSnapshot, account: Acco
 @Composable
 internal fun DeviceLinkHostView(model: TrustModel, s: AppSnapshot, account: AccountSnapshot, host: DeviceLinkHost) {
     val cancel = UiText.of(io.silencelen.andvari.core.app.CopyKey.CANCEL)
+    // The approve card's password and press ([ApproveCard]) for as long as this step of the link shows; emptied when it goes.
+    val card = remember(host) { ApproveCard() }
+    DisposableEffect(card) { onDispose { card.clear() } }
     if (deviceLinkRunning(host)) {
         var left by remember(host) { mutableLongStateOf(model.api.devices.deviceLinkTimeLeftMs()) }
         LaunchedEffect(host) {
@@ -254,35 +331,21 @@ internal fun DeviceLinkHostView(model: TrustModel, s: AppSnapshot, account: Acco
             }
         }
         is DeviceLinkHost.Approvable -> {
-            var password by remember(host) { mutableStateOf("") }
-            DisposableEffect(host) { onDispose { password = "" } }
-            // The line names the fingerprint-or-face press only where that press is drawn below.
-            Say(
-                UiText.ph(
-                    if (host.biometricsOffered) Placeholder.DEVICE_LINK_APPROVE_OR_BIOMETRIC else Placeholder.DEVICE_LINK_APPROVE,
-                    host.deviceName,
-                    host.platform.wireName,
-                ),
-            )
+            Say(UiText.ph(Placeholder.DEVICE_LINK_APPROVE, host.deviceName, host.platform.wireName))
+            // Why the master password is asked while the vault is open: every time the card shows, just above the field.
+            Quiet(UiText.ph(Placeholder.DEVICE_LINK_APPROVE_WHY))
             // §4.4: a screen that asks for the master password names the account and the instance.
-            MasterPasswordField(s, password) { password = it }
+            MasterPasswordField(s, card.typed) { card.type(it) }
             SaidIn(model, s, DEVICE_LINK_SECTION)
-            Main(UiText.ph(Placeholder.DEVICE_LINK_APPROVE_BUTTON), enabled = password.isNotEmpty() && !s.busy, busy = s.busy) {
-                val p = password
-                password = ""
-                model.runIn(DEVICE_LINK_SECTION, { devices.approveWithPassword(host, p) }, { deviceLinkProofWords(it, model.api.retryAfterSeconds()) })
-            }
-            // §8.2 step 6: fingerprint or face where the shared code offers it; the system prompt names the device
-            // being added ([deviceApprovalReason]), never "Unlock".
-            if (host.biometricsOffered) {
-                Second(UiText.ph(Placeholder.DEVICE_LINK_APPROVE_BIOMETRIC), enabled = !s.busy) {
-                    model.runIn(DEVICE_LINK_SECTION, { devices.approveWithBiometrics(host, deviceApprovalReason(host)) }, { deviceLinkProofWords(it, model.api.retryAfterSeconds()) })
-                }
+            // The master password every time: the server takes an approval only on a fresh proof of it.
+            Main(UiText.ph(Placeholder.DEVICE_LINK_APPROVE_BUTTON), enabled = card.canPress(s.busy), busy = s.busy || card.busy) {
+                approveDeviceFromCard(model, card, host, s.busy)
             }
         }
         is DeviceLinkHost.Approved -> {
-            Say(UiText.ph(Placeholder.DEVICE_LINK_APPROVED, host.deviceName))
-            Quiet(UiText.ph(Placeholder.DEVICE_LINK_APPROVED_NEXT))
+            val (said, under) = approvedLines(host)
+            Say(said)
+            under?.let { Quiet(it) }
             Main(UiText.ph(Placeholder.DONE), enabled = true, busy = false) { model.act { devices.dismissDeviceLink() } }
         }
         is DeviceLinkHost.Ended -> {
@@ -292,6 +355,6 @@ internal fun DeviceLinkHostView(model: TrustModel, s: AppSnapshot, account: Acco
     }
     if (deviceLinkRunning(host)) {
         if (host is DeviceLinkHost.Shown || host is DeviceLinkHost.Claimed) SaidIn(model, s, DEVICE_LINK_SECTION)
-        Quieter(cancel, enabled = !s.busy) { model.runIn(DEVICE_LINK_SECTION, { devices.cancelDeviceLink() }) }
+        Quieter(cancel, enabled = !s.busy && !card.busy) { cancelDeviceLinkFromCard(model, card) }
     }
 }

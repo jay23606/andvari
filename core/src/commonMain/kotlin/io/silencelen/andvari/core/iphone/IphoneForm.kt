@@ -184,6 +184,32 @@ internal class IphoneForm(
         return oldDataNumber
     }
 
+    /**
+     * The notice that the server's policy removed this device's copy [policyWipeMark] was last asked for, and the mark
+     * it was given: a slot of its own, apart from the wiped kit's and the old data's, so that the notices on show
+     * together keep their marks.
+     */
+    private var policyWipeNotice: Any? = null
+    private var policyWipeNumber = 0L
+
+    /**
+     * The mark of [of], the notice that the server's policy removed this device's copy
+     * ([io.silencelen.andvari.core.app.AppSnapshot.policyWipe]), for the ids of its rows, as [noticeMark] gives one: the
+     * same while [of] is the very object asked for last, a number never given before once another object is asked for.
+     * Compared by identity only; never the server it names. Null for no notice, which lets go of the one held.
+     */
+    fun policyWipeMark(of: Any?): Long? {
+        if (of == null) {
+            policyWipeNotice = null
+            return null
+        }
+        if (of !== policyWipeNotice) {
+            policyWipeNotice = of
+            policyWipeNumber++
+        }
+        return policyWipeNumber
+    }
+
     /** The ids the newest list draws as an echoed input and as an enabled tick: only these take [typed] and [tick]. */
     private var echoIds: Set<String> = emptySet()
     private var tickIds: Set<String> = emptySet()

@@ -47,9 +47,11 @@ class OperatorIdsTest {
     @Test
     fun theServersAccountIdIsNeverOfferedToCopyOrCheckAgainst() {
         val r = io.silencelen.andvari.core.model.wire.AdminRecoveryRequest(
-            "req-1", "user-1", "bo@run.example", "a".repeat(32), "k".repeat(43), "cli", 1L, 2L, 3L,
+            "req-1", "user-1", "bo@example.com", "a".repeat(32), "k".repeat(43), "cli", 1L, 2L, 3L, rKem = "A".repeat(1579),
         )
-        assertEquals(listOf("request" to "req-1", "request key" to "k".repeat(43)), requestValues(r))
+        assertEquals(listOf("request" to "req-1", "request key" to "k".repeat(43) + "." + "A".repeat(1579)), requestValues(r))
+        // A row without rKem (an earlier request) offers only its id: there is no key to copy for it.
+        assertEquals(listOf("request" to "req-1"), requestValues(r.copy(rKem = null)))
         val screens = File("src/main/kotlin/io/silencelen/andvari/desktop/trust/OperatorScreens.kt").readText()
         assertFalse(screens.contains("r.accountId") || screens.contains("r.userId"), "neither id of the account is drawn")
         for (p in Placeholder.entries.filter { it.name.startsWith("OP_") }) {

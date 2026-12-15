@@ -728,6 +728,9 @@ enum class IphonePlaceholder(val gloss: String, val words: String? = null) {
     DEVICE_LINK_APPROVE_BIOMETRIC("approve with fingerprint or face", words = "Approve with fingerprint or face"),
     DEVICE_LINK_APPROVED("approved, waiting for the new device's password", words = "Approved. Now enter your master password on {0}."),
     DEVICE_LINK_APPROVED_NEXT("the new device now asks for your master password; it shows in Your devices once it has signed in", words = "The new device shows in Your devices once it has signed in."),
+
+    /** {0} the new device's name: in place of [DEVICE_LINK_APPROVED] where a cancel came after the approval and was not confirmed. */
+    DEVICE_LINK_APPROVED_CANCEL_UNCONFIRMED("the cancel was not confirmed: the new device (name) may be approved", words = "andvari couldn't confirm that canceling worked, so {0} may be approved. If it shows in Your devices and you didn't mean to add it, sign it out there."),
     KIT_MAKING("making your recovery kit", words = "Making your recovery kit…"),
     KIT_NOT_MADE("the recovery kit could not be saved", words = "andvari couldn't save your recovery kit to the server, so it won't work yet. Make it again."),
     KIT_REPLACED_ELSEWHERE("another device made a newer kit", words = "A newer recovery kit was made on another of your devices, so the one shown here doesn't work. Make a new one here, and throw away any copy of the old one."),
@@ -946,6 +949,9 @@ enum class IphonePlaceholder(val gloss: String, val words: String? = null) {
     OPERATOR_HELP_AWAITING_OPERATOR("the wait is over: the operator has yet to act", words = "The wait is over. The server's admin will contact you. Read them the code above."),
     OPERATOR_HELP_EXPIRED("the request expired", words = "This request has expired. You can ask again."),
     OPERATOR_HELP_DID_NOT_CHECK_OUT("the operator's answer did not check out: nothing was applied", words = "The admin's answer didn't check out, so nothing changed. Ask the server's admin what happened."),
+
+    /** A kept request made before the hybrid answer, dropped at its stop: the short form, and the full one. */
+    OPERATOR_HELP_OLD_SEAL("made with an earlier version; use your recovery kit", words = "This request for help was made with an earlier version of andvari, so it can't be finished. It's gone from this device. To get back in, use your recovery kit."),
     TRY_AGAIN("try again", words = "Try again"),
 
     /** {0} the person whose link this account answered, {1} why the answer was not posted. */
@@ -1111,6 +1117,7 @@ internal object IphoneOutcomeWords {
         SignInAnswer.LINK_REQUIRED,
         SignInAnswer.TRUST_GATE_FIRST,
         LinkPasswordResult.ENDED,
+        ProofResult.PROOF_REFUSED_LINK_ENDED,
         ComparisonResult.LINK_FAILED,
         ServerResult.SERVER_CHANGED,
         InviteResult.SERVER_CHANGED,
@@ -1356,6 +1363,7 @@ internal object IphoneOutcomeWords {
         ProofResult.BIOMETRICS_NOT_USED to "fingerprint or face cannot be used for this now: enter your master password",
         ProofResult.CHANGED_ELSEWHERE to "the master password was changed on another device meanwhile; nothing was approved",
         ProofResult.NOT_POSSIBLE to "that device is gone already, or it is this one",
+        ProofResult.PROOF_REFUSED_LINK_ENDED to "the server did not accept the proof of the master password; nothing was approved, and the link has ended",
 
         // ---- links someone sent ----
         InviteResult.NOT_AN_INVITE to "this is not a link andvari knows",

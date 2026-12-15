@@ -140,9 +140,9 @@ class InstanceCardTest {
         application { andvariModule(s) }
         val r = client.call(HttpMethod.Get, "/api/v1/recovery-pubkey")
         assertEquals(200, r.status.value)
-        assertEquals(Bytes.toB64(key), r.bodyAsText())
+        assertEquals(Bytes.toB64(key) + "." + Bytes.toB64(TestKit.DEFAULT_RECOVERY_KEM), r.bodyAsText())
         val op = TestKit.seedAccount(s, "op@example.com", role = "operator")
-        val c0 = card0(s, op, recoveryFp = sha256Hex(key))
+        val c0 = card0(s, op, recoveryFp = TestKit.recoveryFp(key))
         assertEquals(200, client.proved(HttpMethod.Put, "/api/v1/instance/card", put(c0, op.authKey), TestKit.session(s, op)).status.value)
         assertEquals(200, client.call(HttpMethod.Get, "/api/v1/recovery-pubkey").status.value)
     }

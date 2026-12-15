@@ -19,6 +19,7 @@ import { runAssist, commandLine, downloadBytes } from '../assist.mjs';
 import { makeAnswer } from '../answer3.mjs';
 import { requestCode } from '../recovery.mjs';
 import { x25519Base } from '../prims.mjs';
+import { sheetOf, hybridSeal, hybridOpen, PURPOSE_COPY, OVERHEAD } from '../recoveryhybrid.mjs';
 import { alice, bob, recoveryA, recoveryB, fixed, ids, T0, HOUR, describe } from '../cast.mjs';
 
 export const file = 'escrow-v3.json';
@@ -48,6 +49,18 @@ const oldFpOf = (a) => hex(sha256(a.identityPub));
 const genesisOf = (a) => signedV('account-genesis', 3, a, {
   userId: a.userId, identityKey: b64u(a.identityPub), kemKey: kemKeyOf(a), pqSig: 'none', instanceId: ids.instance, personalVaultId: ids.personalVault, createdAt: T0,
 }).frame;
+
+/**
+ * A row's copy is a whole recovery copy of today's form (spec 01 section 6.8) when its first byte is the hybrid id 0x02 and it
+ * is at least the hybrid seal's overhead long; every other copy here is a bare seal of the old form (each under 1,137 bytes).
+ */
+const isWholeCopy = (b) => b != null && b.length >= OVERHEAD && b[0] === 0x02;
+/** The hybrid opener of the sheet of `seed` (its X25519 and ML-KEM keys from that one seed) for a whole copy, else undefined. */
+const hybridFor = (seed, sealed) => {
+  if (!isWholeCopy(sealed)) return undefined;
+  const s = sheetOf('sheet', seed);
+  return { fp: s.fp, open: (blob) => hybridOpen(PURPOSE_COPY, s.secretKey, s.publicKey, s.dk, s.ek, blob) };
+};
 
 /** The statement values of a version-3 copy of `who`, before any override. */
 function copyValues(who, overrides = {}) {
@@ -173,7 +186,7 @@ export function build() {
     }
     delete input.sealed;
     const sealedText = ctx.sealedText ?? b64u(sealed);
-    const withFile = { ...input, identityFile: input.identityFile === null ? null : fileBytes[input.identityFile], recoverySeed: recoveryA.seed, sealed };
+    const withFile = { ...input, identityFile: input.identityFile === null ? null : fileBytes[input.identityFile], recoverySeed: recoveryA.seed, sealed, hybrid: hybridFor(recoveryA.seed, sealed) };
     const got = input.mode === 'verify' ? verifyDumpRow({ ...withFile, sealedText }) : openRecoveryCopy(withFile);
     const gotExpect = got.verdict === 'ok' ? got : got.verdict === 'email_mismatch' ? { verdict: got.verdict, copyEmail: got.copyEmail } : { verdict: got.verdict };
     if (JSON.stringify(gotExpect) !== JSON.stringify(want)) throw new Error(`escrow-v3 open "${name}": the text says ${JSON.stringify(want)}, the oracle says ${JSON.stringify(gotExpect)}`);
@@ -205,7 +218,7 @@ export function build() {
   // canonical base64url (the shared check is handed bytes).
   function sharedExpect(input, sealed, sealedText) {
     if (!sharedCarries({ ...input, sealedB64: sealedText })) return null;
-    return verdictOf(openStrictCopy({ ...input, identityFile: input.identityFile === null ? null : fileBytes[input.identityFile], recoverySeed: recoveryA.seed, sealed }));
+    return verdictOf(openStrictCopy({ ...input, identityFile: input.identityFile === null ? null : fileBytes[input.identityFile], recoverySeed: recoveryA.seed, sealed, hybrid: hybridFor(recoveryA.seed, sealed) }));
   }
   // What the shared opener (steps 0 to 6 without --email, spec 04 §4 "Two layers") answers for an assist row's
   // inputs; null where the row is not one the opener's inputs can carry or the text leaves its answer
@@ -215,7 +228,7 @@ export function build() {
   function openerExpect(input, sealed) {
     if (input.mode !== 'assist') return null;
     if (input.noIdentityAnchor && input.identityFp != null) return null;
-    const got = openSharedCopy({ ...input, identityFile: input.identityFile === null ? null : fileBytes[input.identityFile], recoverySeed: recoveryA.seed, sealed });
+    const got = openSharedCopy({ ...input, identityFile: input.identityFile === null ? null : fileBytes[input.identityFile], recoverySeed: recoveryA.seed, sealed, hybrid: hybridFor(recoveryA.seed, sealed) });
     return got.verdict === 'pre_signed' ? null : got;
   }
   const ok = (who, anchored, extra = {}) => ({
@@ -358,6 +371,28 @@ export function build() {
   open(N, 'acknowledgment-followed-by-a-form-feed', V('unanchored_not_acknowledged'), 'The acknowledgment and a form feed (U+000C) after it: only space and tab are removed from the ends of a typed line, by the tool, and the shared check removes nothing.', aliceCopy, { input: { identityFp: null, noIdentityAnchor: true, unanchoredAck: UNANCHORED_ACK + '\f' } });
   open(N, 'verify-dump-names-another-recovery-key', V('recovery_fp_mismatch'), 'The fleet verify, and a dump row whose fingerprint column is recovery key B\'s: the row says its copy is sealed to another recovery key than this sheet\'s.', aliceCopy, { input: { mode: 'verify', dumpFingerprint: recoveryB.fp } });
   open(N, 'verify-copy-with-a-space-after', V('bad_copy'), 'The fleet verify, and a dump row whose sealed column has a space after it: not canonical base64url exactly as given.', aliceCopy, { input: { mode: 'verify' }, sealedText: b64u(sealCopy('verify-copy-with-a-space-after', aliceCopy.frame)) + ' ' });
+
+  // ---- the F3-anchored rows as whole recovery copies of today's form: id 0x02, the hybrid seal (spec 01 §6.8) to both keys of
+  // the sheet, the statement naming the fingerprint over both keys (spec 04 §1, §3). The rows above keep their bare seals of
+  // the old form as history. ----
+  const sheetA = sheetOf('recoveryA', recoveryA.seed);
+  const sheetB = sheetOf('recoveryB', recoveryB.seed);
+  const hybridCopy = (label, frame, to) => hybridSeal(PURPOSE_COPY, to.publicKey, to.ek, frame, fixed('escrow-v3/hybrid/eph/' + label), fixed('escrow-v3/hybrid/m/' + label));
+  const h3 = (who, overrides = {}) => v3(who, { recoveryFp: sheetA.fp, ...overrides });
+  const H = (name, want, why, made, ctx = {}) => open(N, name, want, why, made, { ...ctx, sealed: hybridCopy(name, made.frame ?? made, ctx.to ?? sheetA) });
+  const aliceHybrid = h3('alice');
+  H('hybrid-valid-anchored-32-hex', ok('alice', true), 'valid-anchored-32-hex with alice\'s copy of today\'s form: sealed with the hybrid seal to both keys of recovery key A, naming its fingerprint over both keys; her account ID as a 32-hex anchor. Every step passes.', aliceHybrid);
+  H('hybrid-valid-anchored-64-hex', ok('alice', true), 'The same with the full 64-hex account ID as the anchor.', aliceHybrid, { input: { identityFp: fpOf(alice) } });
+  H('hybrid-valid-typed-address-in-another-form', ok('alice', true), 'The same, and the address typed with capitals and spaces around it.', aliceHybrid, { input: { email: '  ALICE@Example.Org ' } });
+  H('hybrid-valid-longest-address', ok('alice', true, { email: LONGEST }), 'A copy of today\'s form naming the 254-octet address, opened with that address typed.', h3('alice', { email: emailB64Of(LONGEST) }), { input: { email: LONGEST } });
+  H('hybrid-anchor-is-the-old-form-32-hex', V('identity_fp_mismatch'), 'A copy of today\'s form, anchored on the first 32 hex of the old form hex(SHA-256(identityPub)): refused at step 2, before the seal.', aliceHybrid, { input: { identityFp: oldFpOf(alice).slice(0, 32) } });
+  H('hybrid-anchor-is-the-old-form-64-hex', V('identity_fp_mismatch'), 'The same with the whole 64-hex old form.', aliceHybrid, { input: { identityFp: oldFpOf(alice) } });
+  H('hybrid-anchor-is-another-account', V('identity_fp_mismatch'), 'A copy of today\'s form, anchored on bob\'s account ID.', aliceHybrid, { input: { identityFp: fpOf(bob).slice(0, 32) } });
+  H('hybrid-identity-file-without-genesis', V('identity_fp_mismatch'), 'A copy of today\'s form, anchored, and an identity file served with no genesis: no account ID, refused at step 2.', aliceHybrid, { input: { identityFile: 'alice-without-genesis' } });
+  H('hybrid-sealed-to-another-recovery-key', V('unopenable'), 'A copy of today\'s form sealed to both keys of recovery key B: the sheet of A does not open it.', aliceHybrid, { to: sheetB });
+  H('hybrid-names-the-old-recovery-fp', V('recovery_fp_mismatch'), 'A copy of today\'s form whose statement names the old one-key fingerprint of recovery key A, hex(SHA-256(recoveryPub)), not the one over both keys.', v3('alice'));
+  H('hybrid-identity-seed-under-another-key', V('identity_check_failed'), 'A copy of today\'s form, and an identity file whose seed envelope is sealed under another key than her UVK.', aliceHybrid, { input: { identityFile: 'alice-seed-under-another-key' } });
+  H('hybrid-copy-of-another-address', { verdict: 'email_mismatch', copyEmail: ALICE }, 'A copy of today\'s form, and bob\'s address typed: the tool says whose copy it is; the shared opener, which reads no address, opens it.', aliceHybrid, { input: { email: BOB } });
 
   // ---- the whole `recovery-cli assist` run (spec 04 §7 step 3 with §4) ----
   const rSec = fixed('recovery/request-secret');
@@ -503,6 +538,7 @@ export function build() {
       'Changed with the specification\'s corrections of 2026-11-16: the six `pending` rows are settled and moved into `open` (the pre-signed form, the anchor as typed, the order of step 0, a plaintext under four bytes); new open rows for the anchor as typed (tabs, capitals, colons), for a plaintext under four bytes (empty plaintext, magic only), for both anchors given, for the fleet verify (it asks for nothing; its rows carry no anchor or acknowledgment), for the acknowledgment trimmed and for the order of steps 0 and 2; `expectOpener` (the shared opener of spec 04 §4 "Two layers"); and the `assist` table.',
       'Changed after the comparison with the code (spec 04 §4 "Who reads what a person typed", "Files", "Every refusal has a name", "Reading the identity file"; §7 step 3.0 and 3.2): expectShared on the five open rows where the shared check differs from the command line, and expectOpener on the two acknowledgment rows (unanchored_not_acknowledged: the opener compares exactly); identityFiles entries carry the userId of their download, and a new entry has an identityPub of 31 bytes; new open rows for the identity file\'s key (identity_check_failed at step 0), an acknowledgment followed by a form feed, and the fleet dump\'s own refusals (recovery_fp_mismatch, bad_copy); the assist rows are read through the whole command line, the identity file and the seed (extraArgs, identityFileB64, seedTyped), and the clock is checked with the arguments, before anything is read; new assist rows for every refusal the text names (unknown_option, legacy_refused, more_than_one_copy, bad_copy, bad_identity_file, identity_file_mismatch, identity_check_failed, bad_seed, a flag given last with no value) and for how a typed request code and a typed confirmation are read.',
       'Changed on 2026-12-09, with the anchor\'s move to F3 (spec 04 §4 step 2): every identityFiles entry carries genesisB64, the account\'s honest version-3 genesis as the server keeps it (users.genesis), and the download of an entry carries it as `genesis`; accounts.<name> gains kemKey and accountIdF3 (identityFingerprint stays the old form, hex(SHA-256(identityPub)), which no anchor accepts). Every anchor that was a prefix of the old form is now the same prefix of the account\'s F3, so those rows keep their verdicts with new identityFp bytes. New identity files alice-without-genesis and alice-with-bob-genesis; new open rows anchor-is-the-old-form-32-hex and -64-hex, identity-file-without-genesis and identity-file-with-another-accounts-genesis (identity_fp_mismatch), unanchored-identity-file-without-genesis (ok: only the anchor reads the genesis); new assist rows anchor-is-the-old-form and download-without-genesis (identity_fp_mismatch).',
+      'Changed on 2026-12-12, with recovery copies of today\'s form (spec 01 §6.8, spec 04 §1 and §3): new open rows hybrid-*, the F3-anchored rows again with a whole copy of today\'s form as input.sealedB64: its id byte 0x02 first, the hybrid seal (purpose recovery-copy) to both keys of the sheet (its X25519 key and its ML-KEM-768 key, both from sheet.seedB64), the ephemeral X25519 secret "escrow-v3/hybrid/eph/<row name>" and the ML-KEM message "escrow-v3/hybrid/m/<row name>", and a statement naming the sheet\'s fingerprint over both keys. A row\'s copy is of today\'s form when it starts with 0x02 and is at least 1,137 bytes; every other row keeps its bare seal of the old form unchanged, as history (a reader of today gives it the id 0x01 and refuses it as old_seal).',
     ],
     templates: { 'escrow-uvk v3': describeTemplate('escrow-uvk', 3), 'escrow-uvk v2': describeTemplate('escrow-uvk', 2) },
     unanchoredAck: UNANCHORED_ACK,
@@ -554,7 +590,7 @@ export function grade(doc) {
   const seed = mustUnb64u(doc.sheet.seedB64);
   for (const row of doc.open) {
     const { sealedB64, ...input } = row.input;
-    const withFile = { ...input, identityFile: input.identityFile === null ? null : files[input.identityFile], recoverySeed: seed, sealed: unb64u(sealedB64) };
+    const withFile = { ...input, identityFile: input.identityFile === null ? null : files[input.identityFile], recoverySeed: seed, sealed: unb64u(sealedB64), hybrid: hybridFor(seed, unb64u(sealedB64)) };
     const got = input.mode === 'verify' ? verifyDumpRow({ ...withFile, sealedText: sealedB64 }) : openRecoveryCopy(withFile);
     const g = verdictOf(got);
     expect(JSON.stringify(g) === JSON.stringify(row.expect), `open ${row.name}: oracle says ${JSON.stringify(g)}`);

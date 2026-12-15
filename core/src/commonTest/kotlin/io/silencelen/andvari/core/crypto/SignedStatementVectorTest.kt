@@ -149,7 +149,7 @@ class SignedStatementVectorTest {
     fun formatDetection() {
         for (c in v.getValue("formatDetect").jsonArray.map { it.jsonObject }) {
             val expected = when (c.s("format")) {
-                "v1" -> BlobFormat.V1_JSON
+                "v1" -> BlobFormat.UNKNOWN // the pre-signed JSON form is no format a reader takes
                 "v2" -> BlobFormat.V2_SIGNED
                 else -> BlobFormat.UNKNOWN
             }

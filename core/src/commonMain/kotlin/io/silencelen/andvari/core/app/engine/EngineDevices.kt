@@ -2,10 +2,10 @@ package io.silencelen.andvari.core.app.engine
 
 import io.silencelen.andvari.core.app.AppPhase
 import io.silencelen.andvari.core.crypto.KeysGoneException
-import io.silencelen.andvari.core.client.session.PresenceOutcome
 import io.silencelen.andvari.core.app.AppPlatform
 import io.silencelen.andvari.core.app.DeviceLinkHost
 import io.silencelen.andvari.core.app.DeviceLinkHostEnd
+import io.silencelen.andvari.core.app.DeviceLinkLateCancel
 import io.silencelen.andvari.core.app.DeviceRow
 import io.silencelen.andvari.core.app.DevicesApi
 import io.silencelen.andvari.core.app.DevicesScreen
@@ -15,10 +15,12 @@ import io.silencelen.andvari.core.app.PlainResult
 import io.silencelen.andvari.core.app.ProofResult
 import io.silencelen.andvari.core.app.Trouble
 import io.silencelen.andvari.core.client.account.Fetched
+import io.silencelen.andvari.core.client.account.ReauthKey
 import io.silencelen.andvari.core.client.account.Reauthed
 import io.silencelen.andvari.core.client.account.WireAccountSettings
 import io.silencelen.andvari.core.client.devicelink.DeviceLinkStop
 import io.silencelen.andvari.core.client.devicelink.ExistingStep
+import io.silencelen.andvari.core.client.devicelink.LateCancel
 import io.silencelen.andvari.core.model.wire.Device
 import kotlinx.coroutines.launch
 import io.silencelen.andvari.core.model.wire.WireErrors
@@ -187,7 +189,7 @@ internal class EngineDevices(private val app: EngineAppApi) : DevicesApi {
     override suspend fun startDeviceLink(): PlainResult = stopAnswered { startDeviceLinkAsked() }
     override suspend fun submitDeviceDigits(screen: DeviceLinkHost.TypeDigits, digits: String): DigitsResult = stopAnswered { submitDeviceDigitsAsked(screen, digits) }
     override suspend fun approveWithPassword(screen: DeviceLinkHost.Approvable, password: String): ProofResult = stopAnswered { approveWithPasswordAsked(screen, password) }
-    override suspend fun approveWithBiometrics(screen: DeviceLinkHost.Approvable, reason: String?): ProofResult = stopAnswered { approveWithBiometricsAsked(screen, reason) }
+    override suspend fun approveWithBiometrics(screen: DeviceLinkHost.Approvable, reason: String?): ProofResult = stopAnswered { approveWithBiometricsAsked(screen) }
     override suspend fun cancelDeviceLink(): PlainResult = stopAnswered { cancelDeviceLinkAsked() }
 
     private suspend fun openDevicesAsked(): PlainResult {
@@ -315,6 +317,9 @@ internal class EngineDevices(private val app: EngineAppApi) : DevicesApi {
         DeviceLinkStop.EXPIRED -> DeviceLinkHostEnd.EXPIRED
         // A claim with no ML-KEM key, stored before the server's update: its own end, never "ran out of time".
         DeviceLinkStop.CLAIM_BEFORE_UPDATE -> DeviceLinkHostEnd.CLAIM_BEFORE_UPDATE
+        // The server refused this device's proof of the master password for the approval: its own end, never "a check
+        // failed", which would blame the new device. A refusal as too many requests keeps its own line ([showStep]).
+        DeviceLinkStop.PROOF_REFUSED -> DeviceLinkHostEnd.PROOF_REFUSED
         else -> DeviceLinkHostEnd.DID_NOT_CHECK_OUT
     }
 
@@ -475,74 +480,108 @@ internal class EngineDevices(private val app: EngineAppApi) : DevicesApi {
         }
         if (g != hostGeneration || !unlocked()) return ProofResult.STALE
         if (!proved) return ProofResult.WRONG_PASSWORD
-        return approveNow(s, g)
+        return approveNow(s, g, password)
     }
 
-    /** The person was proved on this device ([g] the link it was proved for): the link engine approves [s]. */
-    private suspend fun approveNow(s: ExistingStep.Approvable, g: Int): ProofResult {
+    /** What an approval came to: the link's next step, or, when nothing was sent, the answer that ended it here. */
+    private class ApprovalEnd(val next: ExistingStep?, val unsent: ProofResult = ProofResult.FAILED)
+
+    /**
+     * The person was proved on this device ([g] the link it was proved for): the link engine approves [s]. With
+     * [password] (the one the local check just took), the approval goes on a fresh proof of it made by the session's
+     * re-authentication (`keeper.reauth()`), as every action that asks for the password again does (spec 03 row 65);
+     * a password that check took and this one does not, a refused gate or no key sends nothing. So does a link left (a
+     * cancel, another link) or a lock while that proof was made: [ProofResult.STALE]. The link engine checks the same
+     * once more right before the approval is sent, after the proof's nonce came back. A link left or a lock while the
+     * approval was on its way is [ProofResult.STALE] too: the cancel's own answer is what the screen shows.
+     */
+    private suspend fun approveNow(s: ExistingStep.Approvable, g: Int, password: String): ProofResult {
+        val reauth = app.keeper.reauth() ?: return ProofResult.STALE
         // A lock during the approval approves nothing: it answers as overtaken, never as a crash.
-        val next = try {
-            app.working { app.deviceLinks.approve(s) }
+        val end = try {
+            app.working {
+                reauth.proven(password.toCharArray()) { key ->
+                    when (key) {
+                        // The proof takes a while: a cancel, another link or a lock that came meanwhile sends nothing.
+                        is ReauthKey.Key ->
+                            if (g != hostGeneration || !unlocked()) ApprovalEnd(null, ProofResult.STALE)
+                            else ApprovalEnd(app.deviceLinks.approve(s, key))
+                        ReauthKey.WrongPassword -> ApprovalEnd(null, ProofResult.WRONG_PASSWORD)
+                        ReauthKey.Refused -> ApprovalEnd(null, ProofResult.FAILED)
+                        ReauthKey.Unreachable -> ApprovalEnd(null, ProofResult.UNREACHABLE)
+                    }
+                }
+            }
         } catch (e: KeysGoneException) {
             return ProofResult.STALE
         }
+        val next = end.next
+        // The link was left (a cancel, another link) or the app locked while the approval was on its way: its answer is
+        // not shown here. A cancel says what happened by its own answer, which still drops a link the approval left for
+        // ([cancelDeviceLinkAsked]). A lock or an end that came while the approval was with the link engine has it tell
+        // the server to drop the link: where the server dropped it, nothing can be picked up; where that was not
+        // confirmed, the approval may stand. A lock or an end that came only after the link engine had returned, before
+        // the check below, tells the server nothing: its cancel ([dropHost]) does not cover an approval already sent, so
+        // the approval stands, or may, and nobody told the server to drop it. Either way, a new device that signs in
+        // with it shows in the device list the next time that is read.
         if (g != hostGeneration || !unlocked()) return ProofResult.STALE
+        if (next == null) return end.unsent
         showStep(next)
         app.publish()
         if (next is ExistingStep.Approved) refreshAfterLink()
         return when {
             next is ExistingStep.Approved -> ProofResult.DONE
             next is ExistingStep.Stopped && next.reason == DeviceLinkStop.UNREACHABLE -> ProofResult.UNREACHABLE
-            // The link's time ran out before the approval reached the server (a prompt answered late): said as that.
+            // The link's time ran out before the approval reached the server: said as that.
             next is ExistingStep.Stopped && next.reason == DeviceLinkStop.EXPIRED -> ProofResult.LINK_EXPIRED
             next is ExistingStep.Stopped && next.reason == DeviceLinkStop.TOO_MANY -> ProofResult.RATE_LIMITED
+            // The server refused the approval's proof of the master password: the link has ended.
+            next is ExistingStep.Stopped && next.reason == DeviceLinkStop.PROOF_REFUSED -> ProofResult.PROOF_REFUSED_LINK_ENDED
             else -> ProofResult.FAILED
         }
     }
 
     /**
-     * §8.2 step 6, with the device's own lock: the strong fingerprint or face check quick unlock
-     * uses, through the session code's one call that opens the sealed quick-unlock key behind the system's prompt and
-     * compares it with the open account's key; never the device's PIN or passcode. Only [PresenceOutcome.CONFIRMED]
-     * approves. A cancelled prompt leaves the link as it is; where quick unlock cannot answer (not on, switched off by
-     * this check, a lockout, the periodic password due) the master password is asked; a lock overtaking the prompt
-     * approves nothing. Nothing is sent before the approval itself.
+     * Approving with the fingerprint or face check: the server takes an approval only on a fresh proof of the master
+     * password (spec 03 row 65), which that check cannot make. So the master password is asked at once
+     * ([ProofResult.BIOMETRICS_NOT_USED]): no prompt is shown, nothing is sent, the link stays as it is and quick unlock
+     * stays as it was. A link no longer on show, or a locked vault, answers [ProofResult.STALE].
      */
-    private suspend fun approveWithBiometricsAsked(screen: DeviceLinkHost.Approvable, reason: String?): ProofResult {
-        val s = hostStep as? ExistingStep.Approvable
-        if (!unlocked() || host !== screen || s == null) return ProofResult.STALE
-        val g = hostGeneration
-        val outcome = try {
-            app.quick?.let { q -> app.working { q.confirmPresence(reason) } } ?: PresenceOutcome.USE_PASSWORD
-        } catch (e: KeysGoneException) {
-            PresenceOutcome.STALE
-        }
-        // A record the check found unusable was wiped: Settings' quick unlock follows.
-        if (outcome == PresenceOutcome.TURNED_OFF) app.publish()
-        if (g != hostGeneration || !unlocked() || host !== screen || hostStep !== s) return ProofResult.STALE
-        // A prompt answered late is not judged here: the server gives each step of the link its own time, counted from
-        // when that step began, which this device does not know. The approval goes out, and a step that ran out is the
-        // server's refusal, said as the link having expired ([approveNow]); nothing is cancelled for it.
-        return when (outcome) {
-            PresenceOutcome.CONFIRMED -> approveNow(s, g)
-            PresenceOutcome.CANCELLED -> ProofResult.CANCELLED
-            PresenceOutcome.USE_PASSWORD, PresenceOutcome.TURNED_OFF -> ProofResult.BIOMETRICS_NOT_USED
-            PresenceOutcome.STALE -> ProofResult.STALE
-        }
+    private fun approveWithBiometricsAsked(screen: DeviceLinkHost.Approvable): ProofResult {
+        if (!unlocked() || host !== screen || hostStep !is ExistingStep.Approvable) return ProofResult.STALE
+        return ProofResult.BIOMETRICS_NOT_USED
     }
 
+    /**
+     * The person's cancel of the running link (Cancel, or leaving it). Where its approval had already left, the cancel
+     * still tells the server to drop the link, and its own answer decides what is shown, written once that answer is in:
+     * dropped (or nothing left to drop), cancelled; any other answer, the new device may be approved
+     * ([DeviceLinkHost.Approved.lateCancel]), and "Your devices" is read again. Of that, nothing is shown where a lock, an
+     * end or another link came while the cancel was on its way: the cancel's own generation moved on.
+     */
     private suspend fun cancelDeviceLinkAsked(): PlainResult {
         val s = hostStep
         if (!unlocked() || s == null) return PlainResult.STALE
-        hostGeneration++
+        val g = ++hostGeneration
         hostPoll?.cancel()
         hostPoll = null
         hostStep = null
         hostUrl = null
-        app.working { tokenOf(s)?.let { app.deviceLinks.cancel(it) } }
-        host = DeviceLinkHost.Ended(DeviceLinkHostEnd.CANCELLED)
+        val late = app.working { tokenOf(s)?.let { app.deviceLinks.cancelAsked(it) } }
+        // Only a link at its approval can have an approval out: [late] is null for every other step.
+        val name = (s as? ExistingStep.Approvable)?.name
+        if (late == null || name == null) {
+            host = DeviceLinkHost.Ended(DeviceLinkHostEnd.CANCELLED)
+        } else if (g == hostGeneration) {
+            host = DeviceLinkHost.Approved(name, lateOf(late))
+            refreshAfterLink()
+        }
         app.publish()
         return PlainResult.DONE
+    }
+
+    private fun lateOf(late: LateCancel): DeviceLinkLateCancel = when (late) {
+        LateCancel.NOT_CONFIRMED -> DeviceLinkLateCancel.NOT_CONFIRMED
     }
 
     override fun dismissDeviceLink() {

@@ -89,6 +89,17 @@ class FakeInstance(
     /** True when [p] is below [minKdf] on either axis. */
     fun belowFloor(p: KdfParams): Boolean = minKdf?.let { p.ops < it.ops || p.memBytes < it.memBytes } ?: false
     var recoveryPub: ByteArray? = null
+
+    /** The recovery ML-KEM key served beside [recoveryPub]: the served text is `<x25519>.<mlkem>` by default. */
+    var recoveryKem: ByteArray? = null
+
+    /** True only where a test plays an older server, which serves the one-key text. */
+    var servesOneKeyRecoveryText = false
+
+    private fun servedRecoveryText(pub: ByteArray): String = when {
+        servesOneKeyRecoveryText -> Bytes.toB64(pub)
+        else -> Bytes.toB64(pub) + "." + Bytes.toB64(checkNotNull(recoveryKem) { "set recoveryKem, or servesOneKeyRecoveryText for an older server" })
+    }
     val rotations = ArrayList<ByteArray>()
     var setupBlock: io.silencelen.andvari.core.model.wire.InstanceSetup? = null
 
@@ -240,7 +251,7 @@ class FakeInstance(
             WireRoute.INSTANCE -> ok(WireJson.json.encodeToString(InstanceResponse.serializer(), InstanceResponse(cards.map { Bytes.toB64(it) }, rotations.map { Bytes.toB64(it) }, if (cards.isEmpty()) setupBlock else null)), decode)
             WireRoute.CLIENT_POLICY -> ok(WireJson.json.encodeToString(ClientPolicy.serializer(), ClientPolicy(emptyMap(), policyKdf, 300, 30, true, 3600, 30, 1, 1, now,
                 SignupPolicy(mode, false, true, powBits), false)), decode)
-            WireRoute.RECOVERY_PUBKEY -> recoveryPub?.let { ok(Bytes.toB64(it), decode) } ?: refuse(404, "not_found")
+            WireRoute.RECOVERY_PUBKEY -> recoveryPub?.let { pub -> ok(servedRecoveryText(pub), decode) } ?: refuse(404, "not_found")
             WireRoute.SIGNUP_START -> {
                 val b = WireJson.json.decodeFromString(SignupStartRequest.serializer(), bodyJson!!)
                 val norm = TrustGrammar.emailNorm(b.email) ?: return refuse(400, "invalid_email")

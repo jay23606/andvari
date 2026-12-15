@@ -2,7 +2,7 @@ package io.silencelen.andvari.recovery
 
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
-import io.silencelen.andvari.core.crypto.Escrow
+import io.silencelen.andvari.core.crypto.RecoveryKeys
 import io.silencelen.andvari.core.trust.CardFields
 import io.silencelen.andvari.core.trust.InstanceCard
 import io.silencelen.andvari.core.trust.InstanceKind
@@ -20,7 +20,11 @@ internal class ServedInstance(private val crypto: CryptoProvider, val instanceId
     val rotations = ArrayList<ByteArray>()
     private var prev = "0".repeat(64)
 
-    fun fp(seed: ByteArray): String = Escrow.fingerprint(crypto, crypto.boxKeypairFromSeed(seed).publicKey)
+    /** The recovery fingerprint over both keys of the sheet of [seed]. */
+    fun fp(seed: ByteArray): String = Sheet.fpOf(crypto, seed)
+
+    /** A rotation's fromKem for [seed]: hex SHA-256 of that sheet's ML-KEM key (spec 04 §5). */
+    fun kemHash(seed: ByteArray): String = Bytes.toHexLower(crypto.sha256(RecoveryKeys.kemFromSeed(crypto, seed).publicKey))
 
     /** The next card, naming the key of [recoverySeed] (null: `none`). */
     fun card(recoverySeed: ByteArray?, issuedAt: Long, forInstance: String = instanceId): ServedInstance = apply {
@@ -35,7 +39,7 @@ internal class ServedInstance(private val crypto: CryptoProvider, val instanceId
 
     /** A rotation from [fromSeed]'s key to [toSeed]'s, signed by [signer] (by default the outgoing seed itself). */
     fun rotate(fromSeed: ByteArray, toSeed: ByteArray, issuedAt: Long, signer: ByteArray = fromSeed, forInstance: String = instanceId): ServedInstance = apply {
-        val fields = RotationFields(forInstance, fp(fromSeed), fp(toSeed), issuedAt)
+        val fields = RotationFields(forInstance, fp(fromSeed), fp(toSeed), issuedAt, kemHash(fromSeed))
         rotations += if (signer === fromSeed) {
             RecoveryRotation.sign(crypto, crypto.signKeypairFromSeed(signer), fields)
         } else {

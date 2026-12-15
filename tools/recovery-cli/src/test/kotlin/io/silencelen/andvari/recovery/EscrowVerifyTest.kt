@@ -20,7 +20,8 @@ class EscrowVerifyTest {
     private val crypto = createCryptoProvider()
     private val seed = crypto.randomBytes(32)
     private val kp = crypto.boxKeypairFromSeed(seed)
-    private val fp = Escrow.fingerprint(crypto, kp.publicKey)
+    private val sheet = Sheet.of(crypto, seed)
+    private val fp = sheet.fp
 
     private class Member(val userId: String, val idSeed: ByteArray, val uvk: ByteArray)
 
@@ -32,37 +33,22 @@ class EscrowVerifyTest {
         identityPub = Bytes.toB64(crypto.boxKeypairFromSeed(m.idSeed).publicKey),
     )
 
-    private fun v2(m: Member, toPub: ByteArray = kp.publicKey) = Escrow.sealUvkV2(
-        crypto, toPub, Escrow.fingerprint(crypto, toPub), m.userId, crypto.boxKeypairFromSeed(m.idSeed).publicKey,
-        crypto.signKeypairFromSeed(m.idSeed), m.uvk, 1_791_590_400_000L,
-    )
-
-    /** The copy every client seals now (spec 04 §3): it names the account's address. */
-    private fun v3(m: Member, toPub: ByteArray = kp.publicKey) = Escrow.sealUvkV3(
-        crypto, toPub, Escrow.fingerprint(crypto, toPub), m.userId, "m@example.com", crypto.boxKeypairFromSeed(m.idSeed).publicKey,
+    /** The copy every client seals now (spec 04 §3): it names the account's address, sealed to both keys of [to]. */
+    private fun v3(m: Member, to: Sheet = sheet) = Escrow.sealUvkV3(
+        crypto, to.box.publicKey, to.kem.publicKey, to.fp, m.userId, "m@example.com", crypto.boxKeypairFromSeed(m.idSeed).publicKey,
         crypto.signKeypairFromSeed(m.idSeed), m.uvk, 1_791_590_400_000L,
     )
 
     private fun goodRow(userId: String): EscrowDumpRow = member(userId).let { row(it, v3(it)) }
 
     @Test
-    fun aV3CopyPasses_andTheOldFormsFailBecauseTheyDoNotSayWhoseTheyAre() {
-        val old = member("33333333-3333-4333-8333-333333333333")
-        val legacy = member("22222222-2222-4222-8222-222222222222")
+    fun aV3CopyPasses() {
         val rows = listOf(
             goodRow("11111111-1111-4111-8111-111111111111"),
-            row(old, v2(old)),
-            row(legacy, Escrow.sealUvkV1(crypto, kp.publicKey, legacy.userId, legacy.uvk)),
         )
         val results = EscrowVerify.verify(crypto, seed, rows)
-        assertEquals(3, results.size)
+        assertEquals(1, results.size)
         assertTrue(results[0].pass && results[0].detail.startsWith("v3 ok"), results[0].detail)
-        // spec 04 §4 steps 4 and 7: assist cannot use them, so the drill names
-        // them; the pre-signed form is not read at all.
-        assertFalse(results[1].pass)
-        assertTrue(results[1].detail.startsWith("refused: no_address") && "the operator cannot recover this account" in results[1].detail, results[1].detail)
-        assertFalse(results[2].pass)
-        assertTrue(results[2].detail.startsWith("refused: unknown_format") && "the operator cannot recover this account" in results[2].detail, results[2].detail)
     }
 
     @Test
@@ -79,7 +65,7 @@ class EscrowVerifyTest {
         // case the drill exists to catch before a real recovery depends on it.
         val a = member("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
         val b = member("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")
-        val r = EscrowVerify.verify(crypto, seed, listOf(row(b, v2(a)))).single()
+        val r = EscrowVerify.verify(crypto, seed, listOf(row(b, v3(a)))).single()
         assertFalse(r.pass)
         assertEquals("refused: user_mismatch", r.detail)
     }
@@ -120,7 +106,7 @@ class EscrowVerifyTest {
     fun identityFileThatTheEscrowedKeyDoesNotOpen_fails() {
         val m = member("cccccccc-cccc-4ccc-8ccc-cccccccccccc")
         val other = member(m.userId)
-        val r = EscrowVerify.verify(crypto, seed, listOf(row(m, v2(m)).copy(encryptedIdentitySeed = row(other, v2(other)).encryptedIdentitySeed))).single()
+        val r = EscrowVerify.verify(crypto, seed, listOf(row(m, v3(m)).copy(encryptedIdentitySeed = row(other, v3(other)).encryptedIdentitySeed))).single()
         assertFalse(r.pass)
         assertEquals("refused: identity_check_failed", r.detail)
     }
@@ -137,10 +123,10 @@ class EscrowVerifyTest {
 
     @Test
     fun blobSealedToDifferentKeyFails() {
-        val otherKp = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
+        val otherSeed = crypto.randomBytes(32)
         val m = member("dddddddd-dddd-4ddd-8ddd-dddddddddddd")
         // No fingerprint column → falls through to the unseal, which must fail.
-        val r = EscrowVerify.verify(crypto, seed, listOf(row(m, v2(m, otherKp.publicKey), recoveryFp = null))).single()
+        val r = EscrowVerify.verify(crypto, seed, listOf(row(m, v3(m, Sheet.of(crypto, otherSeed)), recoveryFp = null))).single()
         assertFalse(r.pass)
         assertEquals("refused: unopenable", r.detail)
     }

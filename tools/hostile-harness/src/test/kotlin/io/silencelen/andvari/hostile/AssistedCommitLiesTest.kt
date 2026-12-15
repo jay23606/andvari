@@ -27,11 +27,11 @@ import kotlin.test.assertTrue
  */
 class AssistedCommitLiesTest {
     private val crypto = createCryptoProvider()
-    private val seed = crypto.randomBytes(32)
-    private val recoveryPub = crypto.boxKeypairFromSeed(seed).publicKey
+    private val recoveryKey = TestRecoveryKey.random(crypto)
+    private val seed = recoveryKey.seed
 
     @Test fun anAssistedCommitAnswerOfAnotherAccountOrFromBeforeTheRecoveryIsNeverTheRecoveredSession() =
-        world(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(recoveryPub))) {
+        world(extraSetup = recoveryKey.setup) {
             val oh = operator()
             val ah = member("alice")
             member("bob")
@@ -50,9 +50,10 @@ class AssistedCommitLiesTest {
                 val requested = assertIs<AssistedStep.Requested>(d.assisted.request(target), "${lie.first}: the request is opened")
                 val created = proxy.last(WireRoute.RECOVERY_REQUEST_CREATE, tag)!!
                 val rPubText = created.req.json!!.str("rPub")!!
+                val rKem = Frames.bytes(created.req.json!!.str("rKem")!!)
                 val requestId = created.upstream!!.json!!.str("requestId")!!
                 // What only the offline key could have made, for this request and this identity: the device goes on.
-                val sealed = AssistedRecovery.seal(crypto, Frames.bytes(rPubText),
+                val sealed = AssistedRecovery.seal(crypto, Frames.bytes(rPubText), rKem,
                     AssistedRecovery.sign(crypto, signer, AssistedRecoveryFields(instanceId, alice.userId, requestId, rPubText, uvk, server.now(),
                         email = "alice@example.org", commit = crypto.randomBytes(32))))
                 val ready: JsonObject = buildJsonObject {

@@ -23,6 +23,7 @@ import { toB64 } from "../crypto/bytes";
 import { seal } from "../crypto/envelope";
 import { sealUvkV3 } from "../crypto/escrow";
 import { assertServerKdfParams, authSignKeypair, type KdfParams, KdfPolicyError, masterKey, wrapKey as deriveWrapKey } from "../crypto/keys";
+import { MlKem768 } from "../crypto/mlkem";
 import { randomBytes } from "../crypto/provider";
 import { emailNorm, fromB64Canonical, fromB64Exact, isB64_16, isUuid, NONE } from "../crypto/trust/grammar";
 import { recoveryKeyMatches, type VerifiedCard, verifyCardChain } from "../crypto/trust/instancecard";
@@ -557,6 +558,8 @@ export interface OperatorOffer {
   readonly pinHash: string;
   readonly fp: string;
   readonly recoveryPub: Uint8Array;
+  /** The served recovery ML-KEM-768 key (1,184 bytes); `fp` covers it and `recoveryPub`. */
+  readonly recoveryEk: Uint8Array;
 }
 
 /** True when [pin] offers operator recovery at all. */
@@ -574,16 +577,16 @@ export async function operatorOffer(s: Pick<SettingsSession, "wire" | "pins" | "
   if (r.kind !== "served") return r;
   const { pin, cards, rotations, key } = r;
   if (key === null) return { kind: "unavailable", reason: "recovery_key_mismatch" };
-  return { kind: "offer", offer: { name: pin.name, origin: pin.origin, unsignedChanges: unsignedChanges(cards, rotations), pinHash: pin.hash, fp: pin.recoveryFp, recoveryPub: key } };
+  return { kind: "offer", offer: { name: pin.name, origin: pin.origin, unsignedChanges: unsignedChanges(cards, rotations), pinHash: pin.hash, fp: pin.recoveryFp, recoveryPub: key.pub, recoveryEk: key.ek } };
 }
 
 /**
  * What the pinned origin serves for operator recovery, checked: the pin refreshed, the card chain verified from the
- * pin's own card 0 to the pinned card, the rotations as served, and the recovery key only when it hashes to the
- * pinned card's `recoveryFp` at full length (else `key` is null).
+ * pin's own card 0 to the pinned card, the rotations as served, and the recovery keys only when their fingerprint over
+ * both is the pinned card's `recoveryFp` at full length (else `key` is null).
  */
 async function servedRecovery(s: Pick<SettingsSession, "wire" | "pins" | "origin">): Promise<
-  | { readonly kind: "served"; readonly pin: WebPin; readonly cards: readonly VerifiedCard[]; readonly rotations: Uint8Array[]; readonly key: Uint8Array | null }
+  | { readonly kind: "served"; readonly pin: WebPin; readonly cards: readonly VerifiedCard[]; readonly rotations: Uint8Array[]; readonly key: ServedRecoveryKey | null }
   | { readonly kind: "unavailable"; readonly reason: string }
 > {
   const start = s.pins.pinFor(s.origin);
@@ -618,8 +621,30 @@ async function servedRecovery(s: Pick<SettingsSession, "wire" | "pins" | "origin
   if (chain.verdict !== null || cards.length === 0 || cards[0]!.hash !== pin.card0Hash || cards[cards.length - 1]!.hash !== pin.hash) {
     return { kind: "unavailable", reason: "card_unverified" };
   }
-  const key = fromB64Exact(keyText, 32);
-  return { kind: "served", pin, cards, rotations, key: key !== null && recoveryKeyMatches(pin.recoveryFp, key) ? key : null };
+  const key = parseServedRecoveryKey(keyText);
+  return { kind: "served", pin, cards, rotations, key: key !== null && recoveryKeyMatches(pin.recoveryFp, key.pub, key.ek) ? key : null };
+}
+
+/** The served recovery key pair: the X25519 key and the ML-KEM-768 key. */
+interface ServedRecoveryKey {
+  readonly pub: Uint8Array;
+  readonly ek: Uint8Array;
+}
+
+/**
+ * `GET /recovery-pubkey`'s text `<x25519>.<mlkem>` (twin of core `OperatorRecovery.recoveryKey`'s reading): null when it
+ * has no '.' or more than one, or a part that is not canonical base64url of exactly 32 or 1,184 bytes. An old one-key
+ * text, a swapped order or half of another key yields nothing. The fingerprint over both (which also runs the FIPS 203
+ * checks) is the caller's.
+ */
+function parseServedRecoveryKey(text: string): ServedRecoveryKey | null {
+  const parts = text.trim().split(".");
+  if (parts.length !== 2) return null;
+  const pub = fromB64Exact(parts[0]!, 32);
+  if (pub === null) return null;
+  const ek = fromB64Exact(parts[1]!, MlKem768.EK_BYTES);
+  if (ek === null) return null;
+  return { pub, ek };
 }
 
 export type PostureChoice =
@@ -742,7 +767,7 @@ async function writePostureWith(
     try {
       // Spec 04 §3: the copy names the signed-in session's address; one that is not already an emailNorm seals nothing.
       const sealed = await sealUvkV3({
-        recoveryPub: choice.offer.recoveryPub, verifiedRecoveryFp: fp, userId: s.opened.userId, emailNorm: s.account, identityPub: s.opened.identity.publicKey,
+        recoveryPub: choice.offer.recoveryPub, recoveryEk: choice.offer.recoveryEk, verifiedRecoveryFp: fp, userId: s.opened.userId, emailNorm: s.account, identityPub: s.opened.identity.publicKey,
         signer: s.opened.signing, uvk: s.opened.uvk, issuedAt: nowMs,
       });
       escrow = { sealed: toB64(sealed), fingerprint: fp };
@@ -933,7 +958,7 @@ export async function escrowAtUnlock(s: SettingsSession, state: AccountStateStor
   try {
     // The re-seal after a signed rotation is version 3 too (spec 04 §3), naming the session's address.
     sealed = await sealUvkV3({
-      recoveryPub: served.key!, verifiedRecoveryFp: d.toFp, userId, emailNorm: s.account, identityPub: s.opened.identity.publicKey, signer: s.opened.signing, uvk: s.opened.uvk, issuedAt: nowMs,
+      recoveryPub: served.key!.pub, recoveryEk: served.key!.ek, verifiedRecoveryFp: d.toFp, userId, emailNorm: s.account, identityPub: s.opened.identity.publicKey, signer: s.opened.signing, uvk: s.opened.uvk, issuedAt: nowMs,
     });
   } catch {
     return { kind: "unavailable", reason: "operator_recovery_unavailable" };

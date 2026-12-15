@@ -55,6 +55,9 @@ class EngineVaultContent private constructor(private val controller: ContentCont
     /** [ContentController.giveBackUnseen]. */
     internal fun giveBackUnseen() = controller.giveBackUnseen()
 
+    /** [ContentController.editorAtLock]: called on the lock's road only. */
+    internal fun editorAtLock() = controller.editorAtLock()
+
     /** [ContentController.settled]. */
     internal suspend fun settled() = controller.settled()
 }

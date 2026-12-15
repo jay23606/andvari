@@ -7,6 +7,7 @@ import { AccountKem } from "../crypto/identityf3";
 import { authSignKeypair, KDF_MIN_MEM_BYTES, KDF_MIN_OPS, type KdfParams, masterKey, wrapKey } from "../crypto/keys";
 import { checkedSignPubB64 } from "../crypto/member-recovery";
 import { boxKeypairFromSeed, randomBytes, sha256Sync, signKeypairFromSeed } from "../crypto/provider";
+import { RecoveryKeys, recoveryFingerprint } from "../crypto/recoverykeys";
 import { initSodium } from "../crypto/sodium";
 import { signGenesis, verifyGenesis } from "../crypto/trust/genesis";
 import type { WebPin } from "../vault/pinstore";
@@ -48,7 +49,15 @@ function fixedOf(r: RegisterRequestV2) {
   };
 }
 
-async function bothFor(operatorEscrow: { recoveryPub: Uint8Array; fp: string } | null) {
+/** An org recovery key: X25519 and ML-KEM from one seed, the fingerprint over both (spec 04 section 3). */
+async function operatorKey(): Promise<{ recoveryPub: Uint8Array; recoveryEk: Uint8Array; fp: string }> {
+  const seed = randomBytes(32);
+  const recoveryPub = boxKeypairFromSeed(seed).publicKey;
+  const recoveryEk = (await RecoveryKeys.kemFromSeed(seed)).publicKey;
+  return { recoveryPub, recoveryEk, fp: recoveryFingerprint(recoveryPub, recoveryEk) };
+}
+
+async function bothFor(operatorEscrow: { recoveryPub: Uint8Array; recoveryEk: Uint8Array; fp: string } | null) {
   const live = await buildRegistration({
     email: "dana@example.org",
     displayName: "Dana",
@@ -164,8 +173,8 @@ describe("the test registration follows the live builder", () => {
   }, 120_000);
 
   it("operator posture: the same body shape, keys and fixed values", async () => {
-    const key = boxKeypairFromSeed(randomBytes(32)).publicKey;
-    const { live, test } = await bothFor({ recoveryPub: key, fp: toHexLower(sha256Sync(key)) });
+    const op = await operatorKey();
+    const { live, test } = await bothFor(op);
     expect(live.recovery.posture).toBe("operator");
     expect(shapeOf(test)).toEqual(shapeOf(live));
     expect(fixedOf(test)).toEqual(fixedOf(live));
@@ -178,8 +187,8 @@ describe("the test registration follows the live builder", () => {
   }, 120_000);
 
   it("operator posture: in both bodies the wrappedUvk opens with its AD, the genesis holds and the kit sign key is the kit secret's", async () => {
-    const key = boxKeypairFromSeed(randomBytes(32)).publicKey;
-    const { live, test, liveKeys, testKeys } = await bothFor({ recoveryPub: key, fp: toHexLower(sha256Sync(key)) });
+    const op = await operatorKey();
+    const { live, test, liveKeys, testKeys } = await bothFor(op);
     expect(await deepProblems(live, liveKeys)).toEqual([]);
     expect(await deepProblems(test, testKeys)).toEqual([]);
   }, 120_000);

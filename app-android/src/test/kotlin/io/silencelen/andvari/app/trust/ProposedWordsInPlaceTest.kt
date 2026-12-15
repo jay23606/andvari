@@ -107,7 +107,7 @@ class ProposedWordsInPlaceTest {
 
     @Test
     fun everyLineOfTheThirdSetCarriesTheProposedWordsByteForByte() {
-        assertEquals(9, third.size, "one fixture row per line put in")
+        assertEquals(8, third.size, "one fixture row per line put in")
         for ((name, words) in third) {
             val p = assertNotNull(entry(name), name)
             assertTrue(words.toByteArray(Charsets.UTF_8).contentEquals(p.words?.toByteArray(Charsets.UTF_8)), name)
@@ -117,18 +117,14 @@ class ProposedWordsInPlaceTest {
 
     @Test
     fun theApprovalNamesTheDeviceAndThePressesOnShow() {
-        val withPassword = assertNotNull(entry("DEVICE_LINK_APPROVE")?.words)
-        val withFace = assertNotNull(entry("DEVICE_LINK_APPROVE_OR_BIOMETRIC")?.words)
-        for (p in listOf("DEVICE_LINK_APPROVE", "DEVICE_LINK_APPROVE_OR_BIOMETRIC")) {
-            val shown = UiText.ph(Placeholder.valueOf(p), "Pixel", "android").shown()
-            assertTrue("Pixel (android)" in shown && '{' !in shown, shown)
-        }
-        assertTrue(withFace != withPassword)
+        assertNotNull(entry("DEVICE_LINK_APPROVE")?.words)
+        val shown = UiText.ph(Placeholder.valueOf("DEVICE_LINK_APPROVE"), "Pixel", "android").shown()
+        assertTrue("Pixel (android)" in shown && '{' !in shown, shown)
+        assertNull(entry("DEVICE_LINK_APPROVE_OR_BIOMETRIC"), "the line that named a fingerprint-or-face press is gone with the press")
         val screen = File("src/main/kotlin/io/silencelen/andvari/app/trust/DevicesScreens.kt").readText()
         assertTrue(
-            Regex("""if \(host\.biometricsOffered\) Placeholder\.DEVICE_LINK_APPROVE_OR_BIOMETRIC else Placeholder\.DEVICE_LINK_APPROVE,""")
-                .containsMatchIn(screen),
-            "the line with the fingerprint-or-face press stands where that press is drawn",
+            "Say(UiText.ph(Placeholder.DEVICE_LINK_APPROVE, host.deviceName, host.platform.wireName))" in screen,
+            "the one approval line, whatever quick unlock says",
         )
     }
 

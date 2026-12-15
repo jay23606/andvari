@@ -232,15 +232,17 @@ internal fun operatorHelpStageLine(stage: OperatorHelpStage): UiText = when (sta
     OperatorHelpStage.VETOED -> UiText.of(CopyKey.ASSIST_REQUEST_ENDED)
     OperatorHelpStage.EXPIRED -> UiText.ph(Placeholder.OPERATOR_HELP_EXPIRED)
     OperatorHelpStage.DID_NOT_CHECK_OUT -> UiText.ph(Placeholder.OPERATOR_HELP_DID_NOT_CHECK_OUT)
+    OperatorHelpStage.OLD_SEAL -> UiText.ph(Placeholder.OPERATOR_HELP_OLD_SEAL)
 }
 
 /** The request's own line: the shared code's line for a request that is over where it gives one, the stage's otherwise. */
 internal fun operatorHelpLine(screen: EntryScreen.OperatorHelp): UiText =
     screen.endedLine?.let { UiText.of(it) } ?: operatorHelpStageLine(screen.stage)
 
-/** A request that ended (cancelled by a device, expired, an answer that did not check out): nothing to wait for. */
+/** A request that ended (cancelled by a device, expired, an answer that did not check out, made by an earlier version): nothing to wait for. */
 internal fun operatorHelpEnded(stage: OperatorHelpStage): Boolean =
-    stage == OperatorHelpStage.VETOED || stage == OperatorHelpStage.EXPIRED || stage == OperatorHelpStage.DID_NOT_CHECK_OUT
+    stage == OperatorHelpStage.VETOED || stage == OperatorHelpStage.EXPIRED || stage == OperatorHelpStage.DID_NOT_CHECK_OUT ||
+        stage == OperatorHelpStage.OLD_SEAL
 
 @Composable
 internal fun OperatorHelpScreen(model: TrustModel, s: AppSnapshot, screen: EntryScreen.OperatorHelp) {

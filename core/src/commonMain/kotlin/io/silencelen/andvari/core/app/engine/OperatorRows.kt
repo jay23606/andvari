@@ -1,5 +1,7 @@
 package io.silencelen.andvari.core.app.engine
 
+import io.silencelen.andvari.core.crypto.Bytes
+import io.silencelen.andvari.core.crypto.MlKem768
 import io.silencelen.andvari.core.model.wire.AccountSummary
 import io.silencelen.andvari.core.model.wire.AdminRecoveryRequest
 import io.silencelen.andvari.core.model.wire.Device
@@ -13,6 +15,7 @@ import io.silencelen.andvari.core.trust.TrustGrammar
  *   equals its own `emailNorm`); the request key (`rPub`) 32 bytes of canonical base64url; the server's account ID 32
  *   lowercase hex; the platform one of the closed list ([TrustGrammar.PLATFORMS]); the times whole and not negative. A
  *   row that fails any of these is not shown at all; a list that names one request twice is refused whole, as before.
+ *   A row whose ML-KEM key (`rKem`) fails its check is kept without that key, so it cannot be answered.
  * - **An account:** the address normalised; the role, status and recovery posture each one of their closed values. A row
  *   that fails is not shown. The display name is the server's text: shown only when it passes the `name` rule of §2.2
  *   (no control, direction-override, zero-width or line-separator characters, at most 64 bytes), and otherwise blanked.
@@ -51,7 +54,18 @@ internal object OperatorRows {
                 // The additive `escrowFingerprint`, when sent, is a hex64 key fingerprint.
                 (it.escrowFingerprint == null || hex64(it.escrowFingerprint))
         }
-        return Checked(rows, list.size - rows.size)
+        // spec 03 §18.6: the additive `rKem`, when sent, is canonical base64url of 1,184 bytes that pass the FIPS 203 input
+        // check ([kemOk], the check andvari-cli runs). A row whose rKem fails is kept without it, so it is not answerable:
+        // it shows as a request made with an earlier version, and its key is never drawn or copied. Counted as bad.
+        var badKem = 0
+        val kept = rows.map { if (it.rKem != null && !kemOk(it.rKem)) { badKem++; it.copy(rKem = null) } else it }
+        return Checked(kept, list.size - rows.size + badKem)
+    }
+
+    /** A request's ML-KEM-768 key as spec 03 §18.6 serves it: canonical base64url of exactly 1,184 bytes that FIPS 203's input check passes. */
+    fun kemOk(text: String): Boolean {
+        val ek = Bytes.fromB64Exact(text, MlKem768.EK_BYTES) ?: return false
+        return MlKem768.ekPasses(ek)
     }
 
     fun accounts(list: List<AccountSummary>): Checked<AccountSummary> {

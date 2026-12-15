@@ -17,7 +17,7 @@ import kotlin.test.assertTrue
 class EarlierRequestTest {
     @Test fun aKeptRequestUnderTheAddressIsListedAndGoesWithTheForgetting() {
         val crypto = createCryptoProvider()
-        TestServer(extraSetup = listOf("--recovery-pubkey", Bytes.toB64(crypto.boxKeypairFromSeed(crypto.randomBytes(32)).publicKey))).use { s ->
+        TestServer(extraSetup = TestRecoveryKey.random(crypto).setup).use { s ->
             val w = CliWorld(s)
             val me = "asked@example.org"
             val a = w.account(me)

@@ -219,6 +219,7 @@ class WireRoundTripTest {
 
     @Test fun assistedRecoveryAndOperator() {
         rt(RecoveryRequestCreate("a@b.example", b32, h64, WirePlatform.ANDROID))
+        rt(RecoveryRequestCreate("a@b.example", b32, h64, WirePlatform.ANDROID, rKem = b32))
         rt(RecoveryRequestCreated(b16))
         rt(RecoveryRequestVerify("123456"))
         rt(RecoveryRequestVerified(RecoveryRequestState.HOLDING, 9))

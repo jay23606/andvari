@@ -1,5 +1,7 @@
 package io.silencelen.andvari.cli
 
+import io.silencelen.andvari.core.crypto.Bytes
+import io.silencelen.andvari.core.crypto.MlKem768
 import io.silencelen.andvari.core.model.wire.AdminRecoveryRequest
 import io.silencelen.andvari.core.model.wire.RecoveryRequestState
 import io.silencelen.andvari.core.trust.TrustGrammar
@@ -12,6 +14,24 @@ import kotlinx.serialization.json.buildJsonObject
 const val KEY_SERVER_ROW_REFUSED = "server_row_refused"
 
 /**
+ * The message key of a request made before the hybrid answer (no ML-KEM request key, spec 03 section 18.6): it can't be
+ * answered (the console's stop), and a kept one is dropped at the person's pick-up (core's `old_seal`).
+ */
+const val KEY_OLD_SEAL = "old_seal"
+
+/** The console row of a request with no ML-KEM request key. */
+const val EARLIER_REQUEST_ROW = "Made with an earlier version of andvari: can't be answered"
+
+/** The console stop for such a request, before any file is read or password asked. */
+const val EARLIER_REQUEST_STOP = "This request was made with an earlier version of andvari and can't be answered. If the person kept operator recovery after the move, they can make a new request; otherwise only their recovery kit can get them back in."
+
+/** The person's stop at the pick-up of a kept request made before this version. */
+const val EARLIER_REQUEST_DROPPED = "This request for help was made with an earlier version of andvari, so it can't be finished. It's gone from this device. To get back in, use your recovery kit."
+
+/** The reader's refusal of a pasted version-3 answer token, core's `OLD_ANSWER`. */
+const val OLD_ANSWER_LINE = "This answer was made by an earlier version of recovery-cli and can't be used. If the request can still be answered, answer it again with the current recovery-cli."
+
+/**
  * A verified, live assisted-recovery request, as the operator's listing shows it (design §9.3).
  * Built only by [ServedRows.request], after every field was checked, so nothing unchecked reaches the terminal or a
  * script. The server's account ID is not kept at all: it is a value a server could offer as a check, and the check
@@ -22,26 +42,36 @@ const val KEY_SERVER_ROW_REFUSED = "server_row_refused"
  * row says its own state ([stateWords]) and no heading claims one for all of them.
  */
 class ShownRequest internal constructor(
-    val requestId: String, val userId: String, val email: String, val requestKey: String, val platform: String,
+    val requestId: String, val userId: String, val email: String, val rPub: String, val platform: String,
     val createdAt: Long, val verifiedAt: Long, val holdEndsAt: Long, val state: String?,
     /** The recovery key the server says the account's recovery copy is sealed to (`hex64`), or null when it sent none. */
     val escrowFingerprint: String? = null,
+    /** The request's ML-KEM-768 key (canonical base64url of 1,184 bytes), or null for a request made before the hybrid answer. */
+    val rKem: String? = null,
 ) {
-    /** The `--json` row: the wire row's names, without `accountId`; `state` and `escrowFingerprint` null when the server sent none. */
+    /** Whether the request can be answered at all: a request with no ML-KEM key can't ([EARLIER_REQUEST_ROW]). */
+    val answerable: Boolean get() = rKem != null
+
+    /** The request key recovery-cli assist takes, `<rPub>.<rKem>`; null when the request has no ML-KEM key. */
+    val requestKey: String? get() = rKem?.let { "$rPub.$it" }
+
+    /** The `--json` row: the wire row's names, without `accountId`; `state`, `escrowFingerprint` and `rKem` null when the server sent none. */
     fun json(): JsonObject = buildJsonObject {
         put("requestId", JsonPrimitive(requestId)); put("userId", JsonPrimitive(userId)); put("email", JsonPrimitive(email))
-        put("rPub", JsonPrimitive(requestKey)); put("platform", JsonPrimitive(platform))
+        put("rPub", JsonPrimitive(rPub)); put("platform", JsonPrimitive(platform))
         put("createdAt", JsonPrimitive(createdAt)); put("verifiedAt", JsonPrimitive(verifiedAt)); put("holdEndsAt", JsonPrimitive(holdEndsAt))
         put("state", state?.let(::JsonPrimitive) ?: JsonNull)
         put("escrowFingerprint", escrowFingerprint?.let(::JsonPrimitive) ?: JsonNull)
+        put("rKem", rKem?.let(::JsonPrimitive) ?: JsonNull)
     }
 
     /**
      * The line for a row whose recovery copy the server says is sealed to another recovery key than the one the pinned card
      * names ([pinnedRecoveryFp], from this device's pin): both recovery sheets are needed, the current one, which signs the
      * answer, and the outgoing one, which opens the copy. Null when the two are the same, when the server sent no key, when
-     * no pin is read, or when the pinned card names no recovery key (`none`). The rule of the shared code's console
-     * (`OperatorConsole.outgoingKeyLine`), in the tool's words. The fingerprint is the server's word: it chooses what is
+     * no pin is read, or when the pinned card names no recovery key (`none`). Not the shared code's console rule
+     * (`OperatorConsole.outgoingKeyLine` shows its line only for a key the served rotations link to the pinned one): the
+     * tool checks only that the two keys differ, and words its line conditionally. The fingerprint is the server's word: it chooses what is
      * said, never what is trusted.
      */
     fun outgoingKeyLine(pinnedRecoveryFp: String?): String? {
@@ -86,14 +116,22 @@ object ServedRows {
      * [r] when every field is what spec 03 says it is, else null: the request id `b64_16`, the user id a uuid, the address
      * an `emailNorm` already in its normal form, the server's account ID 32 lowercase hex digits (checked though never
      * shown), the request key canonical `b64_32`, the platform one of the closed list, the three times `ms`, and the state
-     * absent or one of the three a listed request can be in, and the recovery key the copy is sealed to absent or `hex64`.
+     * absent or one of the three a listed request can be in, the recovery key the copy is sealed to absent or `hex64`, and
+     * the request's ML-KEM key absent or canonical base64url of 1,184 bytes that pass the FIPS 203 check ([kemOk]).
      */
     fun request(r: AdminRecoveryRequest): ShownRequest? {
         val ok = TrustGrammar.isB64_16(r.requestId) && TrustGrammar.isUuid(r.userId) && TrustGrammar.emailNorm(r.email) == r.email &&
             ACCOUNT_ID.matches(r.accountId) && TrustGrammar.isB64_32(r.rPub) && TrustGrammar.isPlatform(r.platform) &&
             TrustGrammar.isMs(r.createdAt) && TrustGrammar.isMs(r.verifiedAt) && TrustGrammar.isMs(r.holdEndsAt) &&
-            (r.state == null || r.state in LISTED_STATES) && (r.escrowFingerprint == null || TrustGrammar.isHex64(r.escrowFingerprint!!))
-        return if (ok) ShownRequest(r.requestId, r.userId, r.email, r.rPub, r.platform, r.createdAt, r.verifiedAt, r.holdEndsAt, r.state, r.escrowFingerprint) else null
+            (r.state == null || r.state in LISTED_STATES) && (r.escrowFingerprint == null || TrustGrammar.isHex64(r.escrowFingerprint!!)) &&
+            (r.rKem == null || kemOk(r.rKem!!))
+        return if (ok) ShownRequest(r.requestId, r.userId, r.email, r.rPub, r.platform, r.createdAt, r.verifiedAt, r.holdEndsAt, r.state, r.escrowFingerprint, r.rKem) else null
+    }
+
+    /** A request ML-KEM key as spec 03 section 18.6 serves it: canonical base64url of exactly 1,184 bytes that FIPS 203's input check passes. */
+    fun kemOk(text: String): Boolean {
+        val ek = Bytes.fromB64Exact(text, MlKem768.EK_BYTES) ?: return false
+        return MlKem768.ekPasses(ek)
     }
 
     private val LISTED_STATES = setOf(RecoveryRequestState.HOLDING, RecoveryRequestState.AWAITING_OPERATOR, RecoveryRequestState.READY)

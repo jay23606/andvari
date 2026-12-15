@@ -105,7 +105,7 @@ index:
 |---|---|
 | every route | `400 bad_request` (the body is not JSON of the route's shape); `400 bad_<field>` (a field fails its type or limit; `<field>` is the field's name in snake_case, for example `bad_vault_id`, and the first failing field in body order decides); `413 body_too_large`; `429 rate_limited` with `Retry-After` (seconds) when the route's bucket (§0.2) is spent; `500 internal` |
 | session, session†, operator, operator† | `401 missing_token` (no bearer); `401 invalid_credentials` (an unknown, expired or revoked token, or an account that is not `active`); `403 totp_enrollment_required` (a restricted session, §2, on any route but TOTP setup, confirm and logout, and on row 94 for any purpose but row 14's) |
-| session†, operator† | `403 reauth_required` when the request carries no proof header at all (the proofs' back-off counts nothing, no nonce is spent and nothing is audited; the client then asks for the master password); `403 reauth_failed` (a malformed, wrong, expired, used or foreign proof, one answer for all; audited), on **every** re-authenticated route (`PUT /account/password`, `PUT /account/recovery`, `PUT /recovery/self-setup`, the device revoke, `PUT /account/require-link`, `POST /account/delete`, `POST /account/totp/disable` and the operator's † routes; the same answer on `POST /account/totp/setup`, row 14): a `401` on a live session would read as an expired session to the client's refresh logic. That is also why `401 credential_changed` (rows 21 and 31) stays a `401`: it means the session itself is no longer valid, because the credential was changed or recovered elsewhere, so the client must sign in again, which is exactly what a `401` tells the refresh logic. Routes with no session keep the uniform `401`: login, device-link pickup, and `POST /recovery/self/verify` and `/commit`, which run on a recovery ticket. On a † route a refusal for the request's own shape or size (a body that does not parse, an empty or oversized blob such as `400 bad_account_state`) may come before the password is checked. So may a refusal that tells the session only what that session can read for itself: `POST /account/totp/disable` says `400 totp_not_enrolled` (two-step sign-in is not set up, which `GET /account/totp` says too, §2), and `POST /account/delete` says `400 confirm_email_mismatch` (the typed address is not this account's, §13). Every other refusal that depends on what the server stores comes after the password is checked. Every † route has a bucket of 5 per minute per device, with the ceiling per account of the rate buckets' rule below (each verify is one signature check against the stored sign-in key), unless its row names another. **Every proof also draws on its device's own proof back-off (§8: per device), never the sign-in's**, on every route that takes one (the † routes and the proof on row 14), the operator's and an ordinary account's alike: a wrong proof is counted on it, and while it is in force the proof is refused before it is checked with `429 rate_limited`, whose `Retry-After` is its own device's real remaining wait (§8, "The waits a refusal names"). It has the sign-in back-off's curve, so the routes together give a session no more guesses than the sign-in gives, and no number of wrong sign-ins refuses a signed-in account's proof. A `currentAuthKey` field is no longer read; a body that still carries one, with a proof header, is refused `403 reauth_failed` in the same shape as a wrong proof, before anything in the body is checked |
+| session†, operator† | `403 reauth_required` when the request carries no proof header at all (the proofs' back-off counts nothing, no nonce is spent and nothing is audited; the client then asks for the master password); `403 reauth_failed` (a malformed, wrong, expired, used or foreign proof, one answer for all; audited), on **every** re-authenticated route (`PUT /account/password`, `PUT /account/recovery`, `PUT /recovery/self-setup`, the device revoke, the device-link approval, `PUT /account/require-link`, `POST /account/delete`, `POST /account/totp/disable` and the operator's † routes; the same answer on `POST /account/totp/setup`, row 14): a `401` on a live session would read as an expired session to the client's refresh logic. That is also why `401 credential_changed` (rows 21 and 31) stays a `401`: it means the session itself is no longer valid, because the credential was changed or recovered elsewhere, so the client must sign in again, which is exactly what a `401` tells the refresh logic. Routes with no session keep the uniform `401`: login, device-link pickup, and `POST /recovery/self/verify` and `/commit`, which run on a recovery ticket. On a † route a refusal for the request's own shape or size (a body that does not parse, an empty or oversized blob such as `400 bad_account_state`) may come before the password is checked. So may a refusal that tells the session only what that session can read for itself: `POST /account/totp/disable` says `400 totp_not_enrolled` (two-step sign-in is not set up, which `GET /account/totp` says too, §2), and `POST /account/delete` says `400 confirm_email_mismatch` (the typed address is not this account's, §13). Every other refusal that depends on what the server stores comes after the password is checked. Every † route has a bucket of 5 per minute per device, with the ceiling per account of the rate buckets' rule below (each verify is one signature check against the stored sign-in key), unless its row names another. **Every proof also draws on its device's own proof back-off (§8: per device), never the sign-in's**, on every route that takes one (the † routes and the proof on row 14), the operator's and an ordinary account's alike: a wrong proof is counted on it, and while it is in force the proof is refused before it is checked with `429 rate_limited`, whose `Retry-After` is its own device's real remaining wait (§8, "The waits a refusal names"). It has the sign-in back-off's curve, so the routes together give a session no more guesses than the sign-in gives, and no number of wrong sign-ins refuses a signed-in account's proof. A `currentAuthKey` field is no longer read; a body that still carries one, with a proof header, is refused `403 reauth_failed` in the same shape as a wrong proof, before anything in the body is checked |
 | operator, operator† | `403 not_operator` (the caller is not the operator account); `403 operator_web_refused` (the session was minted by a request whose `X-Andvari-Client` platform was `web`, §7) |
 | V | `426 upgrade_required` |
 | marked **R** in the index | on an instance whose `ANDVARI_INSTANCE_KIND` is `public`, the route answers `404 not_found` before anything else, and does nothing (§18.6: variant R) |
@@ -170,7 +170,7 @@ index is a defect.
 | 2 | `GET /instance` (`If-None-Match` honoured) | none | — | `200 {cards, rotations}`, or `200 {cards: [], setup}` before card 0; `304` on a matching ETag | — | `instance` 60/min per IP | §17.1 |
 | 3 | `PUT /instance/card` | operator†, V | `{card, accept?}` + proof | `200 {seq, hash}` | `400 bad_card`; `409 card_head_moved {seq, hash}`; `409 handover_target_invalid`; `400 bad_accept` | † | §17.2 |
 | 4 | `PUT /instance/rotation` | operator†, V, **R** | `{statement}` + proof | `200 ok` | `400 bad_rotation` | † | §17.3 |
-| 5 | `GET /recovery-pubkey` | none, **R** | — | `200` text: the recovery public key, `b64` | `404 not_found` (no recovery key) | `recovery_pubkey` 60/min per IP | §17.4 |
+| 5 | `GET /recovery-pubkey` | none, **R** | none | `200` text: the recovery public keys, `<x25519>.<mlkem>` | `404 not_found` (no recovery key) | `recovery_pubkey` 60/min per IP | §17.4 |
 | **Sign-up and registration** |
 | 6 | `POST /signup/start` | none | `{email, ageConfirmed, pow?}` | `202 {status: "sent"}` | `403 signup_closed`; `403 signup_full`; `400 invalid_email`; `400 email_domain_blocked`; `400 age_confirm_required`; `400 pow_required`; `400 bad_pow`; `503 mail_unavailable` | `signup_start_ceiling` 30/h per IP, never given back (§14.1); `signup_start` 3/h and 10/day per IP; 5 per 24-hour window per address (`signup_start_address`, which names its real wait, §8) | §14.1 |
 | 7 | `POST /signup/verify` | none | `{email, code}` | `200 {signupTicket, expiresAt}` | `400 bad_code` | `signup_verify` 20/h per IP | §14.2 |
@@ -242,11 +242,11 @@ index is a defect.
 | 62 | `POST /device-links/{linkId}/nonce` | session, V | `{nonceE, proofHash}` | `200 ok` | `404 link_unknown`; `410 link_expired`; `409 link_state` | write 60/h | §16.5 |
 | 63 | `POST /device-links/{linkId}/poll` | none, V | `{proof}` | `200 {state}`, `{state, nonceE}` or `{state, nonceE, outer, approveMac}` | `404 link_unknown`; `410 link_expired`; `403 bad_proof` | `device_link_poll` 60/min per IP | §16.5 |
 | 64 | `POST /device-links/{linkId}/reveal` | none, V | `{nonceN, proof}` | `200 ok` | `404 link_unknown`; `410 link_expired`; `403 bad_proof`; `409 link_state` | `device_link_poll` | §16.5 |
-| 65 | `POST /device-links/{linkId}/approve` | session, V | `{outer, inner, approveMac}` | `200 ok` | `404 link_unknown`; `410 link_expired`; `409 link_state` | write 60/h | §16.6 |
+| 65 | `POST /device-links/{linkId}/approve` | session†, V | `{outer, inner, approveMac}` + proof | `200 ok` | `403 reauth_required`; `403 reauth_failed`; `404 link_unknown`; `410 link_expired`; `409 link_state` | † | §16.6 |
 | 66 | `POST /device-links/{linkId}/pickup` | none, V | `{proof, totp?, device}` + `X-Andvari-Proof` (`device-link-pickup\|<linkId>`) | `200 {inner, session: SessionResponse}` | `404 link_unknown`; `410 link_expired`; `403 bad_proof`; `409 link_state`; `401 invalid_credentials`; `401 totp_required` | `login` per IP; email backoff (§8) | §16.6 |
 | 67 | `DELETE /device-links/{linkId}` | session, V | — | `200 ok` | `404 link_unknown` | write 60/h | §16.2 |
 | **Operator-assisted recovery** |
-| 68 | `POST /recovery/requests` | none, **R** | `{email, rPub, rKem, pollHash, platform, mailboxValue?}` | `202 {requestId}` | `400 bad_mailbox_value`; `400 invalid_email`; `503 mail_unavailable` | `recovery_request` 5/h per IP; 5 per 24-hour window per address, silent (still `202`); past it, with a mailbox value, 5 more per window (`recovery_request_mailbox`, §18.1) | §18.1 |
+| 68 | `POST /recovery/requests` | none, **R** | `{email, rPub, rKem, pollHash, platform, mailboxValue?}` | `202 {requestId}` | `400 bad_r_kem` (right after `rPub`'s check, §18.1); `400 bad_mailbox_value`; `400 invalid_email`; `503 mail_unavailable` | `recovery_request` 5/h per IP; 5 per 24-hour window per address, silent (still `202`); past it, with a mailbox value, 5 more per window (`recovery_request_mailbox`, §18.1) | §18.1 |
 | 69 | `POST /recovery/requests/{requestId}/verify` | none, **R** | `{code}` | `200 {state, holdEndsAt}` | `400 bad_code`; `409 request_state` (the right code of a request its owner cancelled) | 5 per request; `recovery_request_verify` 20/h per IP | §18.2 |
 | 70 | `POST /recovery/requests/{requestId}/veto` | session, **R** | `{statement}` | `200 ok` | `404 request_unknown`; `400 bad_frame`; `400 non_canonical`; `400 bad_statement`; `400 bad_signer`; `400 bad_signature` | write 60/h | §18.3 |
 | 71 | `POST /recovery/requests/{requestId}/poll` | none, **R** | `{pollSecret}` | `200 {state, holdEndsAt?}` or `200 {state: "ready", sealed, encryptedIdentitySeed, identityPub, commitHash}` | `404 request_unknown` | `recovery_poll` 60/min per IP | §18.4 |
@@ -265,7 +265,7 @@ index is a defect.
 | 83 | `GET /admin/status` | operator | — | `200 AdminStatus` | — | read 60/min | §7.3 |
 | 84 | `GET /admin/recovery-requests` | operator, **R** | — | `200 [AdminRecoveryRequest]` | — | read 60/min | §18.6 |
 | 85 | `POST /admin/accounts/{userId}/escrow` | operator†, V, **R** | — + proof | `200 {userId, sealed, encryptedIdentitySeed, identityPub}` | `400 no_such_user`; `404 no_escrow` | † | §18.6 |
-| 86 | `POST /admin/recovery-requests/{requestId}/fulfil` | operator†, V, **R** | `{sealed, requestKey, commitHash}` + proof | `200 ok` (repeatable until the commit) | `400 bad_sealed`; `400 bad_request_key`; `400 bad_commit_hash`; `404 request_unknown`; `409 request_state`; `400 request_key_mismatch` | † | §18.6 |
+| 86 | `POST /admin/recovery-requests/{requestId}/fulfil` | operator†, V, **R** | `{sealed, requestKey, commitHash}` + proof | `200 ok` (repeatable until the commit) | `400 bad_sealed`; `400 bad_request_key`; `400 bad_commit_hash`; `404 request_unknown`; `409 request_state` (also a request with no `rKem`); `400 request_key_mismatch` | † | §18.6 |
 | **Misc** |
 | 87 | `GET /api/v1/hibp/range/{prefix}` | session | — | `200` text | `400 bad_prefix`; `502 hibp_timeout` (HIBP did not answer in time or could not be reached at all: a refused or failed connection); `502 hibp_upstream_<status>` | `hibp` 600/min | §8 |
 | 88 | `GET /healthz` (at the origin's root, not under `/api/v1`) | none | — | `200 ok`, or `503` | — | — (not an API route) | §8 |
@@ -1056,7 +1056,7 @@ M = ASCII("andvari/v2|auth-proof") ‖ 0x00 ‖ ASCII(purpose) ‖ 0x00 ‖ ASCI
   client serialises once, hashes those bytes and sends those bytes. The server reads the raw bytes once, hashes them, and parses exactly those bytes:
   never a second read, never a re-serialisation (the `Req.body()`/`jsonBody()` paths of Api.kt:192-207 change to read bytes first).
 - **Purposes** (closed list; the server builds each from the route it is on, never from the request): `login` (row 10) · `device-link-pickup|<linkId>`
-  (row 66) · `reauth|<METHOD>|<path>` (the 17 † rows and row 14) · `recovery-verify` (row 32) · `recovery-commit` (row 33) · `auth-key-upgrade` (row 96).
+  (row 66) · `reauth|<METHOD>|<path>` (the 18 † rows and row 14) · `recovery-verify` (row 32) · `recovery-commit` (row 33) · `auth-key-upgrade` (row 96).
   **Path**: both sides build `<path>` from the route TEMPLATE (`WireRoute`, e.g. `/api/v1/admin/devices/{deviceId}/revoke`) with the parsed,
   validated parameters in canonical form (lowercase uuid; `linkId` as `b64_16`), never from the raw request line; a percent-encoded id, a double slash or
   a trailing slash never yields the purpose of a template. The sign-in key signs `login`, `device-link-pickup|…`, `reauth|…` and `auth-key-upgrade`; the
@@ -1175,9 +1175,11 @@ M = ASCII("andvari/v2|auth-proof") ‖ 0x00 ‖ ASCII(purpose) ‖ 0x00 ‖ ASCI
   and sends `password_changed`. Used for both password change
   and KDF upgrade (spec 01 §7). A missing proof is `403 reauth_required`, a wrong one `403 reauth_failed` (§0.1). UVK is
   unchanged, so an escrow (§3.2) and the member-recovery blob (§12) both stay valid (spec 01 §4). The
-  verify-then-write is a compare-and-swap on the credential:
-  a credential replaced in between (a recovery, another device's change) answers
-  `401 credential_changed`. **The notice on the open event sockets follows the revocation, session
+  verify-then-write is a compare-and-swap on the credential: a credential replaced in between (a recovery,
+  another device's change) answers `401 credential_changed`, decided before the account's status and the calling
+  session: an account disabled or deleted, or the calling session ended (a revocation or a sign-out everywhere),
+  in between answers `401 invalid_credentials` (§0.1) and writes nothing. **The notice on the open event sockets
+  follows the revocation, session
   by session** (rule of 2026-11-17): a socket whose session was ended gets `{"type":"revoked"}` and is
   closed, whichever device it belongs to, and the changing session's own sockets stay, also one
   opened before the session's last refresh (a socket follows its session through each refresh).
@@ -1225,9 +1227,13 @@ posture (spec 04 §2).
   - `private` with an `escrow` → `400 escrow_not_allowed`;
   - `operator` while the newest stored card's `recoveryFp` is `none`, on a `public` instance (§18.6),
     or for the operator account itself → `400 operator_recovery_unavailable`;
-  - `operator` with a missing or malformed escrow, or a `fingerprint` other than the newest card's
-    `recoveryFp` → `400 bad_escrow`;
-  - `operator` with an escrow whose `sealed` does not decode to exactly `1,544 + E` bytes (its
+  - `operator` with an escrow whose algorithm id (spec 01 §6.7), its first byte, is `0x01`, the old
+    form → `400 escrow_wrong_form` at any size; this byte is read first, before the size and the
+    fingerprint;
+  - `operator` with a missing or malformed escrow (any other id but `0x02` included, and a `0x02`
+    escrow shorter than 1,240 or longer than 2,262 bytes, the hybrid seals of the shortest and the
+    longest frame), or a `fingerprint` other than the newest card's `recoveryFp` → `400 bad_escrow`;
+  - `operator` with a `0x02` escrow within those bounds whose `sealed` does not decode to exactly `1,544 + E` bytes (its
     algorithm id `0x02` and the hybrid seal, spec 01 §6.7–§6.9, included), `E` the
     length of the unpadded base64url of the account's `emailNorm` (the one size of a version-3 copy,
     spec 04 §3) → `400 escrow_wrong_form`;
@@ -1249,8 +1255,10 @@ exists only to re-seal after a **rotation statement signed offline by the outgoi
   the fingerprint of the account's current escrow to `fingerprint`. At most **64**; a longer list gets
   the same answer as a chain that does not link (below).
 - **Checks, in order:** the account's posture mirror is `operator` (`400 escrow_not_allowed`); the
-  escrow blob's shape (`400 bad_escrow`), then its size for the account's address as in §3.1
-  (`400 escrow_wrong_form`); then each rotation, in order, must verify: purpose 0x08, its
+  escrow blob's algorithm id, read first (`0x01`, the old form: `400 escrow_wrong_form` at any size),
+  then its shape (`400 bad_escrow`, any other id but `0x02` included, and a `0x02` copy outside
+  1,240 to 2,262 bytes), then its size for the
+  account's address as in §3.1 (`400 escrow_wrong_form`); then each rotation, in order, must verify: purpose 0x08, its
   `instanceId` the instance's, its `fromFp` equal to the current escrow's fingerprint (for the first)
   or to the previous rotation's `toFp`, and its signer the recovery key `fromFp` names
   (the recovery fingerprint of `ed25519_pk_to_curve25519(signerPub)` with the statement's `fromKem`
@@ -3104,9 +3112,13 @@ then delete) and version-checked. Table `retired_ids` (below; spec 02 §5).
   shape and the typed address come after the proof too (§0.1 allows them before it, but the server checks the proof
   first): a wrong or missing proof gets the same answer whatever the body says.
 
-  Then **one transaction**: the verified credential must still be the account's and the calling session still live —
-  else `401 credential_changed` (a password change, a recovery or a revocation committed in between; audited
-  `account_delete_reauth_fail`, meta `credential_changed`) —, the TOTP step is consumed (a step another request
+  Then **one transaction**: the verified credential must still be the account's, else `401 credential_changed` (a
+  password change or a recovery committed in between; audited `account_delete_reauth_fail`, meta
+  `credential_changed`); then the calling session must still be live and the account still `active`, else
+  `401 invalid_credentials` (a revocation, a sign-out everywhere, a disable or a deletion committed in between; the
+  answer of §0.1, not audited), and nothing is deleted. The credential is checked first: a password change or a
+  recovery ends the calling session too, and is answered as the change it is. Then the TOTP step is consumed (a step
+  another request
   consumed in between is `400 bad_totp_code`), the refusal rules below are evaluated, the leaves are matched to the
   memberships (a leave that does not parse, names no vault of `memberships`, or names a vault twice is `400 bad_leaves`) and appended
   (below), and only then is anything deleted. Either every change below commits or none does.
@@ -4017,8 +4029,9 @@ on the new device". **The digits must be typed into E**, and are compared as tex
 
 ### 16.6 Approve and pickup
 
-- `POST /device-links/{linkId}/approve { outer, inner, approveMac }` → `ok`. E's session, after Face ID,
-  fingerprint or the master password on E. The state must be `revealed` (`409 link_state`).
+- `POST /device-links/{linkId}/approve { outer, inner, approveMac }` + a `reauth|POST|/api/v1/device-links/{linkId}/approve`
+  proof (§2.1, the id in canonical form) → `ok`. E's session, after the master password on E. The state must be
+  `revealed` (`409 link_state`).
   - `outer` = the hybrid seal (spec 01 §6.8, id `0x02`, purpose `device-link-outer`) to `nPub` and
     `nKem` of `{"v":2,"origin":…,"userId":…,"email":…}` (the algorithm id first, spec 01 §6.7: N
     refuses `0x01` as `old_seal` and any other id, and a seal without one, as `needs_newer_andvari`
@@ -4285,7 +4298,8 @@ it seals to it (spec 04 §2).
 ### 17.5 Setup and reset on the host
 
 - `andvari setup` writes `andvari.env` (origin, kind, mode, secrets, and when operator recovery is
-  chosen `ANDVARI_RECOVERY_PUBKEY` and `ANDVARI_RECOVERY_FINGERPRINT`), starts the server and writes a
+  chosen `ANDVARI_RECOVERY_PUBKEY`, whose value is the recovery key's `<x25519>.<mlkem>` text, and
+  `ANDVARI_RECOVERY_FINGERPRINT`, the fingerprint over both keys), starts the server and writes a
   **setup link** row directly into the database (24-hour expiry). The instance id and the setup name
   live in the database (`instance_setup`), written by `andvari setup`, or created at first boot if
   setup never ran; no environment variable holds them. The first
@@ -4324,7 +4338,13 @@ at most 64 characters, the mailbox value as the person typed it; anything else (
 longer string) is `400 bad_mailbox_value`, checked with the body's shape, before `invalid_email`, and
 alike for every address.
 
-**Checks:** the per-IP bucket (5 per hour, `429`); `400 bad_mailbox_value`; `400 invalid_email`; the mail outbox stalled
+**`rKem`** is checked with the body's shape, right after `rPub` (`400 bad_r_pub`) and before
+`pollHash`, for every address alike: absent, `null`, not a string, not canonical unpadded base64url of
+exactly 1,184 bytes, or failing the FIPS 203 modulus check (spec 01 §6.8) is **`400 bad_r_kem`**,
+with no row, no audit and no mail (the per-IP bucket is already spent). An accepted request, a decoy
+included, stores `rKem` in `recovery_request_kems` in the request's own transaction (spec 02 §5).
+
+**Checks:** the per-IP bucket (5 per hour, `429`); the body's shape, in this order: `400 bad_mailbox_value`, the rest of the body (`400 bad_request`), `400 invalid_email`, `400 bad_r_pub`, `400 bad_r_kem`, then `pollHash` and `platform`; the mail outbox stalled
 (`503 mail_unavailable`, for every address alike); then the per-address bucket, 5 per window of 24
 hours that starts at the first request it counts (not a calendar day), keyed on the email hash, for
 known and unknown addresses alike and applied **silently**: over it the server sends
@@ -4509,9 +4529,14 @@ it stays out of URLs and access logs.
 
 - Before fulfilment: `{ state, holdEndsAt? }`, `state` one of `unverified`, `holding` (verified, hold
   not over), `awaiting_operator` (hold over), `vetoed`, `expired`.
-- Once fulfilled: `{ state: "ready", sealed, encryptedIdentitySeed, identityPub, commitHash }`. The app opens
-  `sealed` with `rSec` and requires spec 04 §7's checks: the 0x09 frame, the signer mapping to the
-  recovery key the **pinned card's** `recoveryFp` names, `instanceId`, `userId`, `requestId` and
+- Once fulfilled: `{ state: "ready", sealed, encryptedIdentitySeed, identityPub, commitHash }`. The poll
+  carries no token version: the device reads `sealed` as version 4 only when its kept record has `rKem`;
+  a kept record without `rKem` (a request made before the hybrid answer) is `old_seal`, nothing is
+  opened, and the device drops the record and wipes `rSec` (spec 04 §7). The app opens
+  `sealed` with `rSec` and `rKemSecret` (the hybrid seal, purpose `recovery-answer`) and requires spec
+  04 §7's checks: the 0x09 frame, the signer mapping to the recovery key the **pinned card's**
+  `recoveryFp` names (with the served recovery ML-KEM key, taken only when the served pair gives that
+  fingerprint, §17.4), `instanceId`, `userId`, `requestId` and
   `requestKey` matching, and the identity seed opening under the UVK to the served `identityPub`.
   `commitHash` (additive) is the hash stored with the newest upload (§18.6). Before it asks its person
   for anything, the device compares it with the hash of the value it opened; a difference means the
@@ -4599,8 +4624,10 @@ kit through the capture gate before the vault opens.
 
 ### 18.6 The operator's side, and variant R on the public instance
 
-- `GET /admin/recovery-requests` → `[{ requestId, userId, email, accountId, rPub, platform, createdAt,
-  verifiedAt, holdEndsAt, state }]`: the verified, live requests: `holding`, `awaiting_operator`, and
+- `GET /admin/recovery-requests` → `[{ requestId, userId, email, accountId, rPub, rKem, platform, createdAt,
+  verifiedAt, holdEndsAt, state }]` (`rKem` the request's ML-KEM key, or `null` for a request made
+  before the hybrid answer, which the consoles mark as made by an earlier version and never answer;
+  they show the request key as `<rPub>.<rKem>` for `recovery-cli assist`): the verified, live requests: `holding`, `awaiting_operator`, and
   `ready` (an answer is stored and not yet committed, so it can still be replaced, below). `state` is
   new and additive: a client that does not find it reads the row as `holding` or `awaiting_operator`
   from `holdEndsAt`. `email` is the account's `emailNorm`, the address the request was made for.
@@ -4610,15 +4637,18 @@ kit through the capture gate before the vault opens.
   as a value to copy into `recovery-cli` or to check a person against (rule of 2026-11-16: nothing
   the server says is offered as something to check against), and `platform` is self-reported. Before
   a row is shown or copied, a client checks each field: `requestId` a `b64_16`, `userId` a uuid, `email` an `emailNorm`, `accountId` 32 lowercase
-  hex, `rPub` a `b64_32`, `platform` one of §0.1's list, `state` one of the three above; a row that
+  hex, `rPub` a `b64_32`, `rKem` `null` or canonical base64url of 1,184 bytes, `platform` one of
+  §0.1's list, `state` one of the three above; a row that
   fails is not shown. **It never carries the request code**: the operator must get it from the person
-  and type it into `recovery-cli assist`, which checks it against `rPub`.
+  and type it into `recovery-cli assist`, which checks it against `rPub` and `rKem`.
   **The operator sees which recovery key a copy is sealed to.** Each row also carries
   `escrowFingerprint` (additive): the `hex64` recovery-key fingerprint the account's stored copy was
   stored under, as the server has it, absent when the account has no copy; the copy download (below)
   carries the same value as `fingerprint`. It is the server's word: a console uses it only to choose
   what it says (a copy sealed before the server's recovery key changed needs both sheets, spec 04 §5),
   never as a key or as a check of the copy, which the offline tool reads from the copy's own named key.
+  A copy stored under a one-key fingerprint is the older form (`old_seal`): no sheet opens it, so a
+  console never asks for a second sheet for it.
   A present value that is not `hex64` fails the row's check. The server serves both fields, and the
   shared code reads them with that check. Both consoles say it on the row: where the served value is
   present, the pinned card names a recovery key, and the two differ, the row says that the account's
@@ -4633,15 +4663,18 @@ kit through the capture gate before the vault opens.
   `operator_escrow_read`. Audited `operator_escrow_read`.
 - `POST /admin/recovery-requests/{requestId}/fulfil { sealed, requestKey, commitHash }` + proof (§2.1)
   → `ok`. The three values are the token `recovery-cli assist` printed, as the shared reader yields
-  them (spec 04 §7 step 3): `sealed` the sealed version-3 0x09 statement (unpadded base64url),
-  `requestKey` the request key the tool sealed to (a `b64_32`), `commitHash` the `hex64` hash of the
+  them (spec 04 §7 step 3): `sealed` the sealed part of a version-4 token, the hybrid seal of the
+  0x09 statement without its id byte (unpadded base64url), `requestKey` the `rPub` the tool sealed to
+  (a `b64_32`), `commitHash` the `hex64` hash of the
   answer's commit value. **Checks, in order:** the password proof (`403 reauth_failed`); the body's
   shape, before anything stored is read, in this order: `400 bad_sealed` for a `sealed` that is not a
-  string of canonical base64url of 1 to 1,024 bytes, `400 bad_request_key` for a `requestKey` that is
+  string of canonical base64url of 1 to 1,952 bytes, `400 bad_request_key` for a `requestKey` that is
   not a string `b64_32`, `400 bad_commit_hash` for a `commitHash` that is not a string `hex64` (each
   absent, `null` or not a string is that field's refusal); an unknown request
   (`404 request_unknown`); the request is verified and past its hold, or fulfilled and not yet
-  committed, and in either case not vetoed and not past its lifetime (`409 request_state`);
+  committed, and in either case not vetoed and not past its lifetime (`409 request_state`); the
+  request has an `rKem` (`409 request_state` too: a request made before the hybrid answer, with no
+  row in `recovery_request_kems`, can never be answered, spec 02 §5);
   `requestKey` is the row's `rPub` (`400 request_key_mismatch`: an answer made for another request);
   `sealed` decodes to exactly `1,613 + E` bytes (the hybrid seal of a version-4 token, spec 04 §7),
   `E` the length of the unpadded base64url of the

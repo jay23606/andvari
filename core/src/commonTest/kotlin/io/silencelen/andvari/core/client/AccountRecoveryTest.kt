@@ -5,12 +5,11 @@ import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoException
 import io.silencelen.andvari.core.crypto.Envelope
 import io.silencelen.andvari.core.crypto.Escrow
-import io.silencelen.andvari.core.crypto.EscrowAnchorRig
-import io.silencelen.andvari.core.crypto.EscrowFormat
 import io.silencelen.andvari.core.crypto.IdentityCheck
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.Keys
 import io.silencelen.andvari.core.crypto.MemberRecovery
+import io.silencelen.andvari.core.crypto.RecoveryKeys
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.RecoveryVerifyResponse
 import kotlin.test.Test
@@ -34,33 +33,17 @@ class AccountRecoveryTest {
 
     private fun orgKey() = crypto.boxKeypairFromSeed(crypto.randomBytes(32))
 
+    /**
+     * The older enrolment line seals no recovery copy any more (spec 04 section 4): an invite that requires one (a
+     * recovery key, a fingerprint, or both) is refused before any key is made. The copy is the onboarding path's.
+     */
     @Test
-    fun requiredInviteSealsEscrowAndMemberRecovery() {
+    fun requiredInviteIsRefusedOnTheOldLine() {
         val org = orgKey()
-        val fp = Escrow.fingerprint(crypto, org.publicKey)
-        val r = Account.enroll("inv", "a@x.com", "a", password, kdf, org.publicKey, fp, "dev", crypto)
-
-        // Org escrow present (required) + member-recovery piece present (mandatory).
-        val escrow = r.request.escrow
-        assertNotNull(escrow, "required invite must seal org escrow")
-        assertEquals(fp, escrow.fingerprint)
-        val recovery = r.request.memberRecovery
-        assertNotNull(recovery, "member-recovery is mandatory")
-
-        // Both blobs open to the SAME UVK (the double-wrap-consistency invariant, §F.8). The anchor is the account's own
-        // ID, and the identity file comes with the account's genesis, as the server serves it.
-        val seed = EscrowAnchorRig.seedOf(crypto, r.account.uvkCopyForPlatformWrap(), r.request.userId, r.request.encryptedIdentitySeed)
-        val opened = Escrow.open(
-            crypto, org, Bytes.fromB64(escrow.sealed), r.request.userId,
-            EscrowAnchorRig.accountF3(crypto, seed),
-            EscrowAnchorRig.check(crypto, seed, r.request.userId, r.request.encryptedIdentitySeed),
-        )
-        seed.fill(0)
-        assertEquals(EscrowFormat.V2, opened.format, "a new enrolment seals escrow v2 (security review 2026-10, A4)")
-        val uvkFromEscrow = opened.uvk
-        val uvkFromPiece = MemberRecovery.openUvk(crypto, r.recoverySecret, recovery.recoveryWrappedUvk, r.request.userId)
-        assertTrue(uvkFromEscrow.contentEquals(uvkFromPiece), "escrow and member-recovery wrap the same UVK")
-        assertTrue(uvkFromPiece.contentEquals(r.account.uvkCopyForPlatformWrap()), "…which is the live account UVK")
+        val fp = Escrow.recoveryFingerprint(crypto, org.publicKey, RecoveryKeys.kemFromSeed(crypto, crypto.randomBytes(32)).publicKey)
+        assertFailsWith<RequiredInviteOldLineException> { Account.enroll("inv", "a@x.com", "a", password, kdf, org.publicKey, fp, "dev", crypto) }
+        assertFailsWith<RequiredInviteOldLineException> { Account.enroll("inv", "a@x.com", "a", password, kdf, org.publicKey, null, "dev", crypto) }
+        assertFailsWith<RequiredInviteOldLineException> { Account.enroll("inv", "a@x.com", "a", password, kdf, null, fp, "dev", crypto) }
     }
 
     @Test

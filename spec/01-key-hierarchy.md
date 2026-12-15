@@ -763,7 +763,7 @@ All new labels live in the `andvari/v2|` namespace. Every HKDF is HKDF-SHA-256 w
 | Sign-up code check | `HMAC-SHA-256(signupSecret, "andvari/v2\|signup-code\|" + emailNorm + "\|" + code)` |
 | Sign-up proof of work | `SHA-256("andvari/v2\|signup-pow\|" + emailNorm + "\|" + utcDate + "\|" + nonce)` |
 | Recovery-key signing key | `crypto_sign_seed_keypair(recovery seed)`: the seed that yields the instance recovery X25519 key (spec 04 §1), held only offline in `recovery-cli` |
-| Recovery request code | `hexLower(SHA-256("andvari/v2\|recovery-request\|code\|" + b64url(rPub)))[0..24]`, shown as six groups of four (96 bits) |
+| Recovery request code | `hexLower(SHA-256("andvari/v2\|recovery-request\|code\|" + b64url(rPub) + "\|" + hexLower(SHA-256(rKem))))[0..24]`, over both request keys (spec 04 §7 step 1; `rKem` must pass the FIPS 203 checks, or no code matches), shown as six groups of four (96 bits) |
 | Assisted-recovery commit hash | `commitHash = hexLower(SHA-256("andvari/v2\|recovery-request\|commit\|" + b64url(commit)))`, `commit` 32 CSPRNG bytes the offline tool puts in the answer (spec 04 §7 step 3) |
 | Sign-in key | `crypto_sign_seed_keypair(HKDF(ikm = MK, info = "andvari/v2\|auth-sign", L = 32))` (§2) |
 | Kit sign key | `crypto_sign_seed_keypair(HKDF(ikm = recoverySecret, info = "andvari/v2\|recovery-sign", L = 32))` (§2.1) |
@@ -1096,16 +1096,16 @@ Every blob sealed to a public key is `id ‖ seal`, with a one-byte algorithm id
 
 | id | seal |
 |---|---|
-| `0x01` | `crypto_box_seal` (X25519, XSalsa20-Poly1305): the form before the hybrid seal; no longer written or opened for grants, and still written and opened for the recovery copy and the device link's `outer` (§6.8, "Not kept yet") |
-| `0x02` | the hybrid seal, X25519 + ML-KEM-768 (§6.8): grants are sealed and opened only in it, under purpose `grant`; the other purposes below refuse it until each moves to it |
+| `0x01` | `crypto_box_seal` (X25519, XSalsa20-Poly1305): the form before the hybrid seal; no longer written or opened for grants, the recovery copy or the device link's `outer`: refused as `old_seal` (below) |
+| `0x02` | the hybrid seal, X25519 + ML-KEM-768 (§6.8): grants, the recovery copy and the device link's `outer` are sealed and opened only in it, each under its own purpose (§6.8) |
 | any other | unassigned |
 
 This covers grants (§6.3 and the account's older grant forms), the recovery copy (spec 04 §3) and the
 device link's `outer` (spec 03 §16). A reader reads the id first, before any key is used, and opens
-only an id it knows. **For grants a reader opens only `0x02`**: a `0x01` grant is refused as
+only an id it knows. **A reader opens only `0x02`**: a `0x01` grant or recovery copy is refused as
 **`old_seal`** and kept as found, never opened, because opening it would let whoever can break X25519
-alone choose the weaker form for a key the account expects under both. The recovery copy and the
-device link's `outer` are opened only as `0x01` until each moves to the hybrid seal. Any other id, an empty blob,
+alone choose the weaker form for a key the account expects under both, and a device link's `outer`
+as `0x01` is refused as `old_seal` before anything is opened (spec 03 §16.6). Any other id, an empty blob,
 and a seal written without the id are refused with
 the named state **`needs_newer_andvari`**: the data is a form a newer andvari wrote, never `unopenable`
 and never a crash. Such a blob is never retried under another id and never opened as a bare seal; a
@@ -1184,7 +1184,28 @@ used to tell which half failed.
 
 **No legacy read rule.** No reader opens `0x01` for these purposes, on any instance: every account
 that held such data is registered again, and a self-hosted instance with older data starts over the
-same way.
+same way. A recovery copy of the form before (`0x01`, `crypto_box_seal` to the X25519 key alone) is
+`old_seal` in every opener, the offline tool's two-sheet trial open and the fleet check, decided from
+the id byte before any key is used; it stays on record until the account replaces it.
+
+**Moving a running instance to the recovery fingerprint over both keys** (spec 04 §1). It is a clean
+break, with no signed path: a version-3 rotation proves its `fromFp` from the signer and `fromKem`,
+which a one-key fingerprint never covers, and a version-2 rotation is `bad_statement`. The operator
+remakes the two-key text offline from the same sheet (`recovery-cli pubkey --out <file>`, spec 04
+§1); then, with the build before still running, signs two cards back to back: card n+1 naming `none`,
+then card n+2 naming the new fingerprint (no card goes from one key straight to another:
+`recovery_key_set`); then sets `ANDVARI_RECOVERY_PUBKEY` and `ANDVARI_RECOVERY_FINGERPRINT` and starts
+the new build. A server whose configured fingerprint is not the recovery fingerprint of both
+configured keys (the one-key form included) refuses to start before the database is opened; one
+whose newest card names another fingerprint than its env refuses at the read-only check of the card
+before anything is written. A consent naming the one-key fingerprint matches no served key, so
+nothing is sealed or re-sealed to it: a device that sees card n+1 changes nothing (spec 04 §5), and at
+card n+2 every opted-in device shows the unsigned-change prompt (spec 04 §5); keeping operator
+recovery there needs the master password and seals a fresh `0x02` copy. Card n+2 is the point of no
+return for that instance: on card n+1 the build before starts only with the recovery variables taken
+out of its environment, and on card n+2 it never starts again. Copies on record stay `0x01`,
+`old_seal`, until each account replaces its copy; until then a member who forgets the password
+recovers with the kit only.
 
 **Overhead.** Exactly **1,137 bytes** over the plaintext: id 1, `eph` 32, `ct` 1,088, tag 16 (the `0x01`
 form's overhead was 49 bytes). No nonce is stored.
@@ -1206,9 +1227,10 @@ frame so that the other side can pin it (spec 03 §15.1).
 symmetric envelopes (§6.7, last paragraph). They are either symmetric, which ML-KEM does not
 strengthen, or sealed and opened on one device, which leaves nothing on the wire to collect.
 
-**Not kept yet.** Grants (purpose `0x01`, §6.3) are written and opened as `0x02`. For the other
-purposes no engine writes or opens `0x02` yet; until each one does, it refuses `0x02` as
-`needs_newer_andvari`, as §6.7 says of an id it does not know.
+**Kept.** Grants (purpose `0x01`, §6.3) are written and opened as `0x02`, and every engine
+writes and opens `0x02` for `recovery-copy` and `recovery-answer` (core, the server's size checks,
+`recovery-cli`, the web crypto layer). A device link's `outer` is sealed and opened as `0x02`, under
+`device-link-outer` (spec 03 §16.6). Every purpose in the table above is kept.
 
 ### 6.9 Sizes with the hybrid seal, and the server limits that change
 
@@ -2827,7 +2849,7 @@ through the same floor (rule 4); its password proof compares with the key inside
 guarded use, so a lock during the slow derivation answers "locked" and never a verdict on
 the password, and its readers of kept local records (unfinished moves, automatic saves,
 saves with files) pass a lock through instead of reading it as a record that is not the
-account's own (rule 5). The TypeScript clients erase no key at a lock: the last
+account's own (rule 5). The TypeScript clients follow their own rules at a lock: the last
 paragraph.
 
 1. **Keys are lent, never handed out.** The UVK, the identity and signing key pairs,
@@ -2926,16 +2948,22 @@ unread), and it goes when keeping is no longer allowed (the platform's consent t
 policy or consent that forbids keeping at the opening, a sign-out, another account
 opening on the device), and a followed move carries it.
 
-**The TypeScript clients** (the web client and the extension) erase no key in memory
-at a lock. The lock drops the session's references, and the runtime's garbage collector
-frees the arrays later. So they never hold a zeroed key and cannot seal under one. The
-cost is that the keys stay in memory until the collector frees them, readable by
-whatever can read the process's memory (T5's boundary, spec 05). In the web client a
-lock or a sign-out closes the session's fence: every later call through the session's
-transports refuses before anything is sent, a call already on its way finishes, and when
-the fence cut work short the unlock card says that a change may not have reached the
-server. Nothing in either client refuses a key to work that outlived the lock; what
-stops such work in the web client is the fence, at its next call.
+**The TypeScript clients** (the web client and the extension). The web client zero-fills
+the opened account's keys at a lock: the account key, the identity and signing private
+keys, the account's ML-KEM private key, the personal vault's key and every shared vault's
+key. It first closes the store, then waits until the work on its way has settled (the
+calls the session's fence still has on its way, the store's sync and queue, and every use
+of the keys held for a step), at most 30 seconds, and then erases. A step that resumes
+after the erase and tries to seal meets the key floor and fails, so nothing is ever
+sealed under a zeroed key. A lock or a sign-out also closes the session's fence: every
+later call through the session's transports refuses before anything is sent, a call
+already on its way finishes, and when the fence cut work short the unlock card says that
+a change may not have reached the server. The extension zero-fills only the shared
+vaults' keys at a lock; the account key, the identity keys and the personal vault's key
+are dropped by reference and stay in memory until the runtime's garbage collector frees
+them, readable until then by whatever can read the process's memory (T5's boundary, spec
+05). The extension has no key floor. WebCrypto's own copies and the collector's moves are
+out of reach of either client's erase, so in both the erase is best-effort.
 
 ## 9. Benchmarks (P0 gate)
 

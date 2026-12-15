@@ -104,7 +104,9 @@ public class AssistPeer {
                         for (AdminRecoveryRequest r : ((Fetched.Ok<List<AdminRecoveryRequest>>) f).getValue()) {
                             if (!first) sb.append(",");
                             first = false;
-                            sb.append("{\"requestId\":").append(q(r.getRequestId())).append(",\"userId\":").append(q(r.getUserId())).append(",\"email\":").append(q(r.getEmail())).append(",\"rPub\":").append(q(r.getRPub())).append("}");
+                            sb.append("{\"requestId\":").append(q(r.getRequestId())).append(",\"userId\":").append(q(r.getUserId())).append(",\"email\":").append(q(r.getEmail())).append(",\"rPub\":").append(q(r.getRPub()))
+                                // The request's ML-KEM key: the request key a console shows is `<rPub>.<rKem>` (null: a request made before the hybrid answer).
+                                .append(",\"rKem\":").append(r.getRKem() == null ? "null" : q(r.getRKem())).append("}");
                         }
                         System.out.println(sb.append("]}"));
                     }

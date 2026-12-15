@@ -1199,6 +1199,45 @@ update back but cannot make one up. Your server answers under `/downloads/` only
 set `ANDVARI_DOWNLOADS_DIR` to a folder of files you put there, for example
 `/data/downloads`. The other apps are updated the way they were installed.
 
+### Moving a server with operator recovery to 1.0.0
+
+This is for a server built from andvari's source before 1.0.0, with operator recovery set up. (A 0.x server doesn't move: see **From a 0.30.0 server** above.)
+
+From 1.0.0 the recovery key has two parts, and the server's settings and its signed identity card must name both. Your recovery sheet stays the same: the new public key is made from it. Do steps 1 to 5 in one sitting, and have 1.0.0 ready before you start step 3.
+
+**1. Snapshot, and close sign-up.** Take the snapshot and copy it aside as in step 1 under **Updates**, but leave the server running: skip its `docker compose stop`. Close sign-up so that nobody signs up during the move, then copy the settings aside:
+
+```sh
+docker run --rm -v "$PWD/data:/data" -v "$PWD/andvari.env:/andvari.env" \
+    <the image you run now> admin signup close --env-file /andvari.env
+docker compose up -d
+cp -p andvari.env andvari.env.before-move
+```
+
+**2. Make the new public key, offline.** On the offline computer, run 1.0.0's recovery-cli, and type the seed from your printed recovery sheet when it asks (it isn't shown as you type):
+
+```sh
+docker run --rm -it --network none --log-driver none -v "$PWD:/work" \
+    ghcr.io/silencelen/andvari-server:1.0.0 recovery-cli pubkey --out /work/recovery-key.txt
+```
+
+It writes the public key to `recovery-key.txt` and prints its fingerprint, which covers both parts. The file holds no secret. Take only `recovery-key.txt` to the server; the sheet stays offline.
+
+**3. Sign two identity cards, on the version you run now.** In the andvari desktop app, signed in as the operator account, one straight after the other: first **Stop offering operator recovery on** your server, then **Use this recovery key for** your server with the fingerprint from step 2, leaving the rotation statement empty. (With andvari-cli: `andvari-cli card sign --recovery-fp none`, then `andvari-cli card sign --recovery-fp <the fingerprint>`.) Don't restart the server between the two. If it restarts anyway, it refuses to start: take `ANDVARI_RECOVERY_PUBKEY` and `ANDVARI_RECOVERY_FINGERPRINT` out of `andvari.env`, run `docker compose up -d`, sign the second card, then go on.
+
+**4. Set the new key.** Stop the server (`docker compose stop`). In `andvari.env`, set `ANDVARI_RECOVERY_PUBKEY` to the text in `recovery-key.txt` and `ANDVARI_RECOVERY_FINGERPRINT` to the fingerprint from step 2.
+
+**5. Start 1.0.0**, as steps 2 to 4 under **Updates** say.
+- If the log says `ANDVARI_RECOVERY_PUBKEY holds a single key`, step 4 was missed: do it, then run `docker compose up -d`.
+- If it says the newest server card names no recovery key, the second card of step 3 is missing: take `ANDVARI_RECOVERY_PUBKEY` and `ANDVARI_RECOVERY_FINGERPRINT` out of `andvari.env`, run `docker compose up -d`, sign the second card as step 3 says, then do steps 4 and 5 again.
+- If it says the newest server card names a different recovery key, step 3 was missed: name your previous version in `.env` again, copy `andvari.env.before-move` back to `andvari.env`, and run `docker compose up -d` (the refused start changed nothing). Then do steps 3, 4 and 5.
+
+**6. Tell your members what comes next.** Everyone who chose operator recovery is asked at their next unlock whether to keep it; turning it off is the default, and keeping it needs their master password. Until a member keeps it, you can't recover their account: if they forget their master password, only their recovery kit can get them back in. Recovery copies and help requests from before the move can't be used.
+
+**7. Open sign-up again** as it was before step 1: the host command of step 1 with `open` or `links` in place of `close`, then `docker compose up -d`.
+
+**No way back.** Once both cards of step 3 are signed, the server can't go back to its previous version. Never put back the snapshot from step 1 once any device may have seen the new cards (see **Before you restore a backup**). If 1.0.0 won't start, read its refusal and fix `andvari.env`.
+
 ## Day-2 notes
 
 - **Health:** `GET /healthz` (the compose healthcheck uses it). **Metrics:**

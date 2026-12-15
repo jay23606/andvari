@@ -6,7 +6,7 @@ import { WireApi } from "../api/wireclient";
 import type { BakedInstance } from "../vault/publicinstance";
 import { Account } from "../vault/account";
 import { accountId, type OpenedAccount } from "../vault/accountopen";
-import { AccountStateStore } from "../vault/accountdocstore";
+import { AccountStateStore, type StateWrite } from "../vault/accountdocstore";
 import { bringHeldBack, type CopyAsItIs, endHeldCopies, HeldOnlyCache, heldStoreExists, heldStoreOwners, idbSupported, NullCache, openExistingVaultCache, openVaultCache, readCopyAsItIs, type VaultCache } from "../vault/idbcache";
 import { type CardStatus, cardNamesOperator, PinStore, type PinState, pinStopsTraffic, type WebPin } from "../vault/pinstore";
 import { recordRecoveryChoiceWhereNone, writeMirror } from "../vault/recoverymirror";
@@ -578,13 +578,15 @@ export async function copyAtUnlock(
  * The account-state `recovery` record of a sign-up on this browser and the browser's own mirror (§4.5, §7.7): the
  * choice made at sign-up, `{private, none, now}` by default or `{operator, fp, now}` when the registration sealed
  * the escrow to the offered key. Returns the write's kind; anything but
- * `written` or `unchanged` is shown to the person with a retry (it is never swallowed).
+ * `written` or `unchanged` is shown to the person with a retry (it is never swallowed). [told], when given, is handed
+ * the whole write before the kind is returned: the record step's line says which of those it was.
  */
 export async function writeSignupRecovery(
   ctx: Pick<WebContext, "wire" | "storage">,
   opened: OpenedAccount,
   nowMs: number,
   choice: { readonly posture: "private" | "operator"; readonly fp: string } = { posture: "private", fp: NONE },
+  told?: (w: StateWrite) => void,
 ): Promise<string> {
   const store = new AccountStateStore(opened.userId, opened.uvk, ctx.wire, ctx.storage);
   // Owed until it is seen written: a write that fails or never ends is written again at the next unlock (escrowAtUnlock).
@@ -600,6 +602,7 @@ export async function writeSignupRecovery(
   if (w.kind === "written" || same) writeEscrowSeen(ctx.storage, opened.userId, choice.posture === "operator" ? choice.fp : null);
   if (same) writeMirror(ctx.storage, opened.userId, { posture: found.posture, fp: found.fp, at: found.at });
   if (w.kind === "written" || w.kind === "unchanged") writeOwedRecord(ctx.storage, opened.userId, null);
+  told?.(w);
   return w.kind;
 }
 
