@@ -36,7 +36,19 @@ import java.util.Locale
  * is opened on this computer; nothing is sent before [confirm]. The passphrase is typed each time and kept nowhere: the
  * characters handed to [open] are zeroed.
  */
-internal class RestoreFlow(private val api: BackupRestoreApi, val content: VaultContent, val fileName: String, private val bytes: ByteArray) {
+internal class RestoreFlow private constructor(
+    private val api: BackupRestoreApi,
+    val content: VaultContent,
+    val fileName: String,
+    private val bytes: ByteArray?,
+    /** The file read part by part ([BackupRestoreApi.openFile]); null for a file held in memory ([bytes]). */
+    private val source: io.silencelen.andvari.core.client.BackupSource?,
+) {
+    constructor(api: BackupRestoreApi, content: VaultContent, fileName: String, bytes: ByteArray) : this(api, content, fileName, bytes, null)
+
+    constructor(api: BackupRestoreApi, content: VaultContent, fileName: String, source: io.silencelen.andvari.core.client.BackupSource) :
+        this(api, content, fileName, null, source)
+
     enum class Stage { PASSPHRASE, PREVIEW, RUNNING, STOPPED, ENDED }
 
     /** What the page shows. */
@@ -96,7 +108,7 @@ internal class RestoreFlow(private val api: BackupRestoreApi, val content: Vault
         }
         state.value = state.value.copy(busy = true, said = null)
         try {
-            when (val o = api.open(passphrase, bytes)) {
+            when (val o = if (source != null) api.openFile(passphrase, source) else api.open(passphrase, checkNotNull(bytes))) {
                 is RestoreOpening.Opened -> {
                     val p = api.preview(o.file)
                     if (p == null) {

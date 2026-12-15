@@ -26,7 +26,7 @@ vi.mock("../vault/pinstore", async (real) => {
   const r = await real<typeof import("../vault/pinstore")>();
   return { ...r, cardNamesOperator: (pin: unknown, userId: string) => (operatorFor !== null && userId === operatorFor) || r.cardNamesOperator(pin as never, userId) };
 });
-import { CARD_FORK, DEVICES_UNAVAILABLE, FORKED_COPY_OPEN, FORKED_COPY_READ, RESTORED_ASK_OPERATOR, RESTORED_KEEP_SAVES, RESTORED_STATUS, RESTORED_STOPPED, SESSION_ENDED_HELD, TWO_STEP_CHECK_FAILED, UNSENT_SEND_FIRST_SIGN_IN, UNSENT_SEND_FIRST_UNLOCK } from "./copy";
+import { CARD_FORK, DEVICES_UNAVAILABLE, FORKED_COPY_OPEN, FORKED_COPY_READ, RESTORED_ASK_OPERATOR, RESTORED_KEEP_SAVES, RESTORED_KEEP_SAVES_OPERATOR, RESTORED_STATUS, RESTORED_STOPPED, SESSION_ENDED_HELD, TWO_STEP_CHECK_FAILED, UNSENT_SEND_FIRST_SIGN_IN, UNSENT_SEND_FIRST_UNLOCK } from "./copy";
 import { buttonsNamed, click, closePage, draw, type Drawn, openPage, settle, type } from "./dom.testkit";
 import { UNREACHABLE } from "./errors";
 import { copyRestoreStopped, createWebContext, enterVault, type LoginMeta, type WebContext } from "./opensession";
@@ -54,6 +54,8 @@ const KDF = { v: 1, alg: "argon2id13", ops: 3, memBytes: 67_108_864 } as const;
 const PASSWORD = "correct horse battery";
 const EMAIL = "alice@example.org";
 const LINES = [RESTORED_STOPPED, RESTORED_KEEP_SAVES, RESTORED_ASK_OPERATOR];
+/** The same block on the card of an account the card names as the operator: its second line in that account's words. */
+const OPERATOR_LINES = [RESTORED_STOPPED, RESTORED_KEEP_SAVES_OPERATOR, RESTORED_ASK_OPERATOR];
 /** The open vault's read of the account's reset requests: a stopped copy still sends it. */
 const ALERT_READ = `GET ${ORIGIN}/api/v1/account/recovery-requests`;
 const CARD_READ = `GET ${ORIGIN}/api/v1/instance`;
@@ -865,7 +867,8 @@ describe("at the opening of a stopped copy, an operator's account is refused in 
     expect(notices).toEqual([]);
     expect(saysInForm(card.page, OPERATOR_NOT_ON_WEB)).toBe(true);
     expect(opened()).toBeNull();
-    expect(cardOf(card.page)).toMatchObject({ lines: LINES, signOut: 1 });
+    // The card is then that account's: the stop's block in its words (no backup file is made from a copy nothing opens).
+    expect(cardOf(card.page)).toMatchObject({ lines: OPERATOR_LINES, signOut: 1 });
     expect(await copyHolds(userId)).toEqual({ keys: true, mark: true });
     expect(restoreStopped(userId)).toBe(true);
     expect(server.traffic.filter((r) => !r.endsWith("/instance"))).toEqual([]);

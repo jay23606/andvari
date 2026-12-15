@@ -171,16 +171,24 @@ final class N1AppFlowTests: UITestCase {
             require(newElement(beginningWith: "vault.item.password.hide."), "the press that hides the password again")
         }
         step("one-time-code") {
+            // One row: the code heard as its six digits one at a time, the seconds it has left heard in words inside the
+            // same row, and the row's own copy press. No line of seconds and no copy press stand apart from it.
             let code = element("vault.item.code.value")
-            let left = element("vault.item.code.left")
             require(code, "the one-time code")
-            reachNewRow(left)
+            reachNewRow(code)
+            let copy = code.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "vault.item.code.copy.")).firstMatch
+            var labels: [String] = []
             var digits = ""
+            var left = ""
             let running = waitUntil(10) {
-                digits = code.staticTexts.allElementsBoundByIndex.map(\.label).filter { !$0.isEmpty && $0.allSatisfy(\.isNumber) }.joined()
-                return digits.count == 6 && left.exists && left.label.range(of: #"^\d+"#, options: .regularExpression) != nil
+                labels = code.staticTexts.allElementsBoundByIndex.map(\.label)
+                digits = labels.first { $0.range(of: #"^\d( \d){5}$"#, options: .regularExpression) != nil } ?? ""
+                left = labels.first { $0.range(of: #"^\d+\s*[^\d\s]"#, options: .regularExpression) != nil } ?? ""
+                return !digits.isEmpty && !left.isEmpty && copy.exists
             }
-            XCTAssertTrue(running, "a six-digit code with the seconds it has left; the code read \(digits)")
+            XCTAssertTrue(running, "a six-digit code with its seconds left and its copy press in one row; the row read \(labels), copy press \(copy.exists)")
+            XCTAssertFalse(element("vault.item.code.left").exists, "the seconds left stand inside the code's row, not on a line of their own")
+            XCTAssertFalse(left.hasSuffix("s") && left.dropLast().allSatisfy(\.isNumber), "the seconds left are heard in words, not as the drawn \(left)")
         }
         step("back-to-list") {
             pressNew(newItemBack, "the item page's way back")

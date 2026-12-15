@@ -356,7 +356,7 @@ internal class ContentPorts(
             val order = s.order().toSet()
             val held = all.filter { it.vaultId in order }
             val counts = all.groupingBy { it.vaultId }.eachCount()
-            exportView(s, null, 0, held.size, ExportPlanner.planAttachments(held), counts, host::vaultChoiceOwner)
+            exportView(s, null, 0, held.size, ExportPlanner.planAttachments(held), counts, host::vaultChoiceOwner, ExportPlanner.planAttachments(held, null, null))
         }
     }
 
@@ -405,7 +405,8 @@ internal class ContentPorts(
         }
     }
 
-    suspend fun backupFile(passphrase: String, confirm: String, published: () -> Unit, stillOpen: () -> Boolean): ExportFile? {
+    /** The backup's own checks before anything is made; the export session to make it in, now busy, or null (said). */
+    private fun backupStarts(passphrase: String, confirm: String, published: () -> Unit): ExportSession? {
         val s = exporting?.takeIf { it.kind == ExportKind.BACKUP && !it.busy } ?: return null
         s.done = null
         val refusal = when {
@@ -422,6 +423,41 @@ internal class ContentPorts(
         s.busy = true
         s.error = null
         published()
+        return s
+    }
+
+    /**
+     * The streaming backup (spec 07 §2), for desktop and Android: no total on the files. Each planned file is fetched
+     * (one retry, else named as not fetched), hashed, sealed once under its fresh key into [places]' parts file, and its
+     * plaintext zeroed; then the backup is written into [places]' container file, the parts file is deleted, and the
+     * container is opened again from what was written: the payload as sealed, the restore's own acceptance check, and
+     * every file part decrypted one at a time against its length and SHA-256 as fetched. The checked container is
+     * handed over, the caller's to move or copy and then delete; null when nothing was made (the screen says why). A
+     * lock or a closed screen at any step, and every failure, deletes both files, and the file keys are zeroed on every
+     * path, before anything is handed over.
+     */
+    suspend fun backupInto(passphrase: String, confirm: String, places: io.silencelen.andvari.core.client.BackupPlaces, published: () -> Unit, stillOpen: () -> Boolean): io.silencelen.andvari.core.client.BackupScratch? {
+        val s = backupStarts(passphrase, confirm, published) ?: return null
+        try {
+            val made = makeBackupInto(s, passphrase, places, stillOpen) ?: return null
+            if (!stillOpen() || exporting !== s) {
+                made.second.delete()
+                return null
+            }
+            s.made = made.first
+            return made.second
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (exporting === s) s.error = if (e is BackupVerifyException) ExportCopy.VERIFY_FAILED else ContentCopy.SOMETHING_WENT_WRONG
+            return null
+        } finally {
+            s.busy = false
+        }
+    }
+
+    suspend fun backupFile(passphrase: String, confirm: String, published: () -> Unit, stillOpen: () -> Boolean): ExportFile? {
+        val s = backupStarts(passphrase, confirm, published) ?: return null
         try {
             val made = makeBackup(s, passphrase)
             if (!stillOpen() || exporting !== s) {
@@ -460,8 +496,18 @@ internal class ContentPorts(
         s.error = if (written) ExportCopy.READ_BACK_FAILED else ExportCopy.WRITE_FAILED
     }
 
-    /** spec 07 §2: build in memory, then open again and read every file back; the made file and what it holds. */
-    private suspend fun makeBackup(s: ExportSession, passphrase: String): Pair<ExportMade, ByteArray> {
+    /** What a backup of the export [s] holds, made now: the vault lines, the items, and the plan of their files. */
+    private class BackupContents(
+        val lines: List<ExportVault>,
+        val items: List<VaultItem>,
+        val formatVersions: Map<String, Int>,
+        val undecryptable: List<BackupSkippedItem>,
+        val plan: AttachmentPlan,
+        val kept: KeptForBackup?,
+    )
+
+    /** [s]'s contents, its files planned under [cap] (null: no total, the streaming writer). */
+    private fun backupContents(s: ExportSession, cap: Long?): BackupContents {
         val order = s.order()
         val lines = s.lines.filter { it.vaultId in order }
         // §2.4: the items as this device holds them, the saves it keeps to finish included; their new files are read from
@@ -485,19 +531,159 @@ internal class ContentPorts(
         val rows = source.envelopes().filter { !it.deleted }.associate { it.itemId to it.attachmentIds.toSet() }
         val keptFiles = kept?.bound.orEmpty()
         val plan = if (s.includeAttachments) {
-            ExportPlanner.planAttachments(items) { id -> rows[id].orEmpty() + keptFiles[id].orEmpty() }
+            ExportPlanner.planAttachments(items, { id -> rows[id].orEmpty() + keptFiles[id].orEmpty() }, cap)
         } else {
             AttachmentPlan(emptyList(), 0L, emptyList())
         }
+        return BackupContents(lines, items, formatVersions, undecryptable, plan, kept)
+    }
+
+    /** One planned file's bytes: this device's copy of a kept save's file, else the server's, with one retry; null if neither. */
+    private suspend fun fetchForBackup(kept: KeptForBackup?, p: PlannedAttachment): ByteArray? {
+        var bytes: ByteArray? = fromDevice(kept, p.ref)
+        for (attempt in 0 until 2) {
+            if (bytes != null) break
+            bytes = (source.downloadAttachment(p.ref) as? ItemResult.Ok)?.value
+        }
+        return bytes
+    }
+
+    /** The backup's payload over [c] with [manifest] and the files it could not fetch. */
+    private fun backupPayload(c: BackupContents, manifest: List<BackupAttachmentEntry>, overCap: List<String>, fetchFailed: List<String>): BackupPayload =
+        BackupPayload(
+            exportedAt = host.wallMs(),
+            origin = host.origin(),
+            userId = host.userId(),
+            identityFingerprint = host.accountId(),
+            vaults = c.lines.map { BackupVault(it.vaultId, it.type, it.name, it.role) },
+            items = c.items.map { BackupItem(it.itemId, it.vaultId, c.formatVersions[it.itemId] ?: 1, it.updatedAt, it.doc) },
+            attachments = manifest,
+            skipped = BackupSkipped(c.undecryptable, overCap, fetchFailed),
+        )
+
+    /** The policy's KDF cost, within what a backup may ask of the device that opens it (spec 07 §2.2). */
+    private fun backupKdf(): KdfParams {
+        val policy = host.backupKdfParams() ?: KdfParams.DEFAULT
+        return if (policy.ops <= Backup.MAX_KDF_OPS && policy.memBytes <= Backup.MAX_KDF_MEM_BYTES) policy else KdfParams.DEFAULT
+    }
+
+    /** One file sealed into the parts file: what the check compares it with, its key, and where its part lies. */
+    private class SealedFile(val planned: PlannedAttachment, val size: Long, val digest: ByteArray, val key: ByteArray, val at: Long, val length: Long)
+
+    /**
+     * The streaming writer ([backupInto]): the checked container and what it holds, or null when the screen closed or
+     * the vault locked on the way (nothing handed over). Both files are deleted on every other end.
+     */
+    private suspend fun makeBackupInto(
+        s: ExportSession,
+        passphrase: String,
+        places: io.silencelen.andvari.core.client.BackupPlaces,
+        stillOpen: () -> Boolean,
+    ): Pair<ExportMade, io.silencelen.andvari.core.client.BackupScratch>? {
+        val c = backupContents(s, null)
+        val sealed = ArrayList<SealedFile>()
+        val fetchFailed = ArrayList<String>()
+        var container: io.silencelen.andvari.core.client.BackupScratch? = null
+        var handed = false
+        val parts = places.parts()
+        try {
+            var at = 0L
+            for (p in c.plan.included) {
+                if (!stillOpen()) return null
+                val bytes = fetchForBackup(c.kept, p)
+                if (bytes == null) {
+                    fetchFailed.add(AttachmentRules.safeFileName(p.ref.name))
+                    continue
+                }
+                // Hashed, then sealed once under a fresh key of its own (spec 07 §2.4); sealing zeroes the plaintext.
+                val part = withContext(Dispatchers.Default) {
+                    val size = bytes.size.toLong()
+                    val digest = try {
+                        crypto.sha256(bytes)
+                    } catch (e: Throwable) {
+                        bytes.fill(0)
+                        throw e
+                    }
+                    val key = crypto.randomBytes(32)
+                    val part = try {
+                        Backup.sealFilePart(crypto, key, bytes)
+                    } catch (e: Throwable) {
+                        key.fill(0)
+                        throw e
+                    }
+                    sealed.add(SealedFile(p, size, digest, key, at, part.size.toLong()))
+                    part
+                }
+                parts.write(part)
+                at += part.size
+            }
+            if (!stillOpen()) return null
+            return withContext(Dispatchers.Default) {
+                val manifest = sealed.mapIndexed { i, f ->
+                    BackupAttachmentEntry(section = i + 1, attachmentId = f.planned.ref.id, itemId = f.planned.item.itemId, name = f.planned.ref.name, size = f.size, fileKey = Bytes.toB64(f.key))
+                }
+                val payload = backupPayload(c, manifest, emptyList(), fetchFailed)
+                val partsRead = parts.source()
+                val out = places.container().also { container = it }
+                Backup.build(
+                    crypto = crypto, passphrase = passphrase, fileId = ContentController.freshId(crypto),
+                    kdfSalt = crypto.randomBytes(KdfParams.SALT_BYTES), kdfParams = backupKdf(), payload = payload,
+                    parts = sealed.map { f -> Backup.SealedPart(f.length) { emit -> copyRuns(partsRead, f.at, f.length, emit) } }.toTypedArray(),
+                ) { out.write(it) }
+                // Every part is in the container now: the parts file goes before the check.
+                parts.delete()
+                // Opened again from what was WRITTEN, under the same passphrase (spec 07 §2.6): only a backup that opens leaves.
+                val opened = try {
+                    Backup.open(crypto, passphrase, out.source())
+                } catch (e: Exception) {
+                    throw BackupVerifyException()
+                }
+                // The restore's own check of how the files are arranged, too: a file a restore would not take is not saved.
+                if (opened.payload != payload || BackupRestore.arrangementProblem(opened) != null) throw BackupVerifyException()
+                for ((i, entry) in opened.payload.attachments.withIndex()) {
+                    val plain = try {
+                        opened.readAttachment(entry)
+                    } catch (e: Exception) {
+                        throw BackupVerifyException()
+                    }
+                    val ok = plain.size.toLong() == sealed[i].size && crypto.sha256(plain).contentEquals(sealed[i].digest)
+                    plain.fill(0)
+                    if (!ok) throw BackupVerifyException()
+                }
+                if (!stillOpen()) return@withContext null
+                handed = true
+                ExportMade(0, c.items.size, c.lines.size, manifest.size, fetchFailed, c.undecryptable.size, c.plan.leftOut) to out
+            }
+        } finally {
+            sealed.forEach { it.key.fill(0) }
+            parts.delete()
+            if (!handed) container?.delete()
+        }
+    }
+
+    /** [length] bytes of [from] from [at], handed to [emit] in runs of at most 1 MiB. */
+    private fun copyRuns(from: io.silencelen.andvari.core.client.BackupSource, at: Long, length: Long, emit: (ByteArray) -> Unit) {
+        var done = 0L
+        while (done < length) {
+            val n = minOf(length - done, COPY_RUN.toLong()).toInt()
+            emit(from.read(at + done, n))
+            done += n
+        }
+    }
+
+    /** spec 07 §2: build in memory, then open again and read every file back; the made file and what it holds. */
+    private suspend fun makeBackup(s: ExportSession, passphrase: String): Pair<ExportMade, ByteArray> {
+        // The in-memory road keeps its total (the iPhone's: a phone backup is held in memory whole).
+        val c = backupContents(s, Backup.MAX_TOTAL_ATTACHMENT_PLAINTEXT)
+        val lines = c.lines
+        val items = c.items
+        val undecryptable = c.undecryptable
+        val plan = c.plan
         val fetched = ArrayList<Pair<PlannedAttachment, ByteArray>>()
         val fetchFailed = ArrayList<String>()
         try {
             for (p in plan.included) {
-                var bytes: ByteArray? = fromDevice(kept, p.ref)
-                for (attempt in 0 until 2) {
-                    if (bytes != null) break
-                    bytes = (source.downloadAttachment(p.ref) as? ItemResult.Ok)?.value
-                }
+                val bytes = fetchForBackup(c.kept, p)
                 if (bytes == null) fetchFailed.add(AttachmentRules.safeFileName(p.ref.name)) else fetched.add(p to bytes)
             }
             return withContext(Dispatchers.Default) {
@@ -506,19 +692,8 @@ internal class ContentPorts(
                 val manifest = fetched.mapIndexed { i, (p, bytes) ->
                     BackupAttachmentEntry(section = i + 1, attachmentId = p.ref.id, itemId = p.item.itemId, name = p.ref.name, size = bytes.size.toLong(), fileKey = Bytes.toB64(freshKeys[i]))
                 }
-                val payload = BackupPayload(
-                    exportedAt = host.wallMs(),
-                    origin = host.origin(),
-                    userId = host.userId(),
-                    identityFingerprint = host.accountId(),
-                    vaults = lines.map { BackupVault(it.vaultId, it.type, it.name, it.role) },
-                    items = items.map { BackupItem(it.itemId, it.vaultId, formatVersions[it.itemId] ?: 1, it.updatedAt, it.doc) },
-                    attachments = manifest,
-                    skipped = BackupSkipped(undecryptable, plan.overCap, fetchFailed),
-                )
-                // The policy's KDF cost, within what a backup may ask of the device that opens it (spec 07 §2.2).
-                val policy = host.backupKdfParams() ?: KdfParams.DEFAULT
-                val kdfParams = if (policy.ops <= Backup.MAX_KDF_OPS && policy.memBytes <= Backup.MAX_KDF_MEM_BYTES) policy else KdfParams.DEFAULT
+                val payload = backupPayload(c, manifest, plan.overCap, fetchFailed)
+                val kdfParams = backupKdf()
                 val chunks = ArrayList<ByteArray>()
                 val sections = fetched.mapIndexed { i, (_, bytes) -> Backup.AttachmentSection(freshKeys[i]) { bytes } }
                 Backup.build(
@@ -552,7 +727,9 @@ internal class ContentPorts(
                         throw BackupVerifyException()
                     }
                 }
-                ExportMade(0, items.size, lines.size, manifest.size, plan.overCap + fetchFailed, undecryptable.size, plan.leftOut) to file
+                // The done line names the files that would not download only (spec 07 §2.5): the files over this road's total
+                // are named in the file (attachmentsOverCap) and before it is made (ExportView.attachmentsLeftOut).
+                ExportMade(0, items.size, lines.size, manifest.size, fetchFailed, undecryptable.size, plan.leftOut) to file
             }
         } finally {
             fetched.forEach { it.second.fill(0) }
@@ -564,6 +741,11 @@ internal class ContentPorts(
 
     /** A made backup did not open again as made (spec 07 §2.6): nothing is handed over. */
     private class BackupVerifyException : Exception("the backup did not open again as made")
+
+    private companion object {
+        /** The run in which a sealed part is copied from the parts file into the backup. */
+        const val COPY_RUN = 1024 * 1024
+    }
 }
 
 /**

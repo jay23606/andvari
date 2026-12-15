@@ -11,12 +11,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import io.silencelen.andvari.core.app.content.VaultContent
 import io.silencelen.andvari.core.client.Backup
+import io.silencelen.andvari.core.client.BackupException
+import io.silencelen.andvari.core.client.FileBackupSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * The file dialog of "Restore a backup" (it shows `.andvari` files), then the file read off the UI thread, never past the
- * largest backup there can be (its size asked before a byte is read). What was picked is used only if [c] is still the
+ * The file dialog of "Restore a backup" (it shows `.andvari` files), then the file opened for reading part by part
+ * ([readBackup]), never read whole. What was picked is used only if [c] is still the
  * open vault. Null when the restore's page opened, or the dialog was cancelled; otherwise what to say in the card.
  */
 internal suspend fun pickBackup(model: TrustModel, c: VaultContent): String? {
@@ -25,17 +27,29 @@ internal suspend fun pickBackup(model: TrustModel, c: VaultContent): String? {
     return readBackup(model, c, file)
 }
 
-/** The picked [file] read off the UI thread for the restore over [c] (opened as its page), or what the card says instead. */
-internal suspend fun readBackup(model: TrustModel, c: VaultContent, file: java.io.File): String? =
-    when (val picked = withContext(Dispatchers.IO) { PickedFiles.read(file, Backup.MAX_FILE_BYTES) }) {
-        is PickedFiles.Picked.Read -> {
-            model.openRestore(c, picked.name, picked.bytes)
-            null
+/**
+ * The picked [file] for the restore over [c] (opened as its page), or what the card says instead. The file is read from
+ * the disk part by part ([FileBackupSource]), never whole; off the UI thread, only its header and its parts' lengths
+ * are read here ([Backup.frame]), so a file too large for any backup (its items part, or one file in it) has its own
+ * line before a passphrase is asked.
+ */
+internal suspend fun readBackup(model: TrustModel, c: VaultContent, file: java.io.File): String? {
+    val source = withContext(Dispatchers.IO) {
+        runCatching { if (file.isFile) FileBackupSource(file) else null }.getOrNull()
+    } ?: return UiText.ph(Placeholder.ATTACHMENT_NOT_READ).shown()
+    val tooLarge = withContext(Dispatchers.IO) {
+        try {
+            Backup.frame(source, partsCutShort = true)
+            false
+        } catch (e: BackupException) {
+            e.code == Backup.ERR_TOO_LARGE
         }
-        // Larger than any andvari backup can be: its own line, not "not a backup".
-        is PickedFiles.Picked.TooLarge -> UiText.ph(Placeholder.RESTORE_TOO_LARGE).shown()
-        PickedFiles.Picked.NotRead -> UiText.ph(Placeholder.ATTACHMENT_NOT_READ).shown()
     }
+    // Larger than any andvari backup can be: its own line, not "not a backup".
+    if (tooLarge) return UiText.ph(Placeholder.RESTORE_TOO_LARGE).shown()
+    model.openRestoreFile(c, file.name, source)
+    return null
+}
 
 /**
  * "Restore a backup", in the place of the backup card while it is open: the page [RestoreFlow.page] makes, drawn row by

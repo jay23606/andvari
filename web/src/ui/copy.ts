@@ -46,8 +46,18 @@ export const CARD_FORK = "This server's identity changed in a way andvari can't 
 export const FORGET_THIS_SERVER = "Forget this server";
 /** §4.4 "'Forget this server' says plainly that it deletes this copy". */
 export const FORGET_DELETES_COPY = "What andvari has in this browser stays readable until you forget this server. Forget this server removes it from this browser, including changes that haven't synced. Your account on the server is not affected.";
+/**
+ * Approved wording: in place of FORGET_DELETES_COPY on a forked server's card, for the account this browser's stored card
+ * names as the operator: no browser opens that account, so nothing of its copy is said to stay readable.
+ */
+export const FORGET_DELETES_COPY_OPERATOR = "Forget this server removes the copy from this browser, including changes that haven't synced. Your account on the server is not affected.";
 /** §4.4, the copy under a fork stays readable. */
 export const FORKED_COPY_READ = "This browser still has a copy of your vault. You can open it to read, copy and export what's in it. Nothing is sent to this server, and nothing can be changed.";
+/**
+ * Approved wording: in place of FORKED_COPY_READ on the copy form of a forked or stopped copy, for the account this
+ * browser's stored card names as the operator: no browser opens that account, so the form offers no open.
+ */
+export const FORKED_COPY_READ_OPERATOR = "This browser still has a copy of your vault. Nothing is sent to this server, and nothing can be changed.";
 /** The button that opens that copy. */
 export const FORKED_COPY_OPEN = "Open the copy in this browser";
 /** There is no copy to open. */
@@ -63,6 +73,11 @@ export const RESTORED_STOPPED = "This server looks as if it was restored from an
  * the first line of its sign-out ask. The browser's backup file holds the items, not their attached files.
  */
 export const RESTORED_KEEP_SAVES = "This device may hold saves the server no longer has. To keep them, make a backup file before you sign out; it holds your items, not their attached files. Then sign out and sign in again to see what the server holds.";
+/**
+ * Approved wording: in place of RESTORED_KEEP_SAVES as the second line of a stopped copy, for the account this browser's
+ * stored card names as the operator: a backup file needs the copy opened, and no browser opens that account.
+ */
+export const RESTORED_KEEP_SAVES_OPERATOR = "This device may hold saves the server no longer has. If you need them, make them again in the desktop app or andvari-cli.";
 /** The third line of a stopped copy, under {@link RESTORED_KEEP_SAVES}. */
 export const RESTORED_ASK_OPERATOR = "If nobody told you about a restore, ask the server's admin before you sign out: the server may be misbehaving.";
 /**
@@ -86,6 +101,13 @@ export const STOPPED_COPY_REMOVE = "Remove this browser's copy";
  * typed. The count of changes not sent follows it ({@link unsentLine}), then {@link STOPPED_COPY_REMOVE_KEEP_HINT}.
  */
 export const STOPPED_COPY_REMOVE_ASK = "Remove this browser's copy of {0}? Without your master password, andvari can't open it, so no backup file can be made from it. What only this copy holds is lost, such as saves the server may no longer have. Nothing is sent to the server.";
+/**
+ * Approved wording: in place of {@link STOPPED_COPY_REMOVE_ASK} for the account this browser's stored card names as the
+ * operator, whose copy no browser opens, with the master password or without it: the question less its sentence about
+ * that password. {0} the address that was typed. The count follows in that account's words ({@link operatorUnsentLine}),
+ * and no {@link STOPPED_COPY_REMOVE_KEEP_HINT}.
+ */
+export const STOPPED_COPY_REMOVE_ASK_OPERATOR = "Remove this browser's copy of {0}? What only this copy holds is lost, such as saves the server may no longer have. Nothing is sent to the server.";
 /**
  * Said after {@link STOPPED_COPY_REMOVE_ASK}, in its paragraph, only where something is held for that account (held
  * copies kept in this browser); left out where nothing is.
@@ -299,6 +321,18 @@ export const UNSENT_LOST_ONE = "1 change made in this browser hasn't been sent t
 export const UNSENT_LOST_MANY = "{0} changes made in this browser haven't been sent to the server yet. They are lost with this browser's copy.";
 /** As above, when this browser cannot read its copy to count them. Never said as none. */
 export const UNSENT_UNKNOWN = "This browser can't tell whether changes made in it haven't been sent to the server yet. Any that haven't are lost with this browser's copy.";
+/**
+ * Approved wording: in place of UNSENT_LOST_ONE after this browser ended the operator account's sign-in, on the card it
+ * lands on (OPERATOR_NOT_ON_WEB before it, SIGN_IN_ENDED_KEPT_OPERATOR after it), and in the Sign out question of each
+ * card of the account this browser's stored card names as the operator (that card, the same card after a reload, the
+ * card of its stopped copy): no browser opens that account, its copy here included, so a change made here can be
+ * neither sent nor opened from here. Picked by operatorUnsentLine.
+ */
+export const OPERATOR_UNSENT_ONE = "1 change made in this browser wasn't sent to the server, and a browser can't open this account to send it. If you need it, make it again in the desktop app or andvari-cli.";
+/** Approved wording: as above, in place of UNSENT_LOST_MANY. {0} the count. */
+export const OPERATOR_UNSENT_MANY = "{0} changes made in this browser weren't sent to the server, and a browser can't open this account to send them. If you need them, make them again in the desktop app or andvari-cli.";
+/** Approved wording: as above, in place of UNSENT_UNKNOWN, when this browser cannot read its copy to count them. */
+export const OPERATOR_UNSENT_UNKNOWN = "This browser can't tell whether changes made in it were all sent to the server, and a browser can't open this account to send any that weren't. If you need one, make it again in the desktop app or andvari-cli.";
 /** Under that line on the unlock card, where sending them needs the vault open: the way to send them first. */
 export const UNSENT_SEND_FIRST_UNLOCK = "To try sending them first, unlock instead: they're sent once the vault is open and the server answers.";
 /** Under that line where the server ended the session, or a sign-in is asked for: the way to send them first. */
@@ -309,6 +343,11 @@ export const UNSENT_SEND_FIRST_SIGN_IN = "To try sending them first, sign in aga
  * person lands on. Nothing is deleted until they sign out there.
  */
 export const SIGN_IN_ENDED_KEPT = "No session is open in this browser now. Its copy of your account, with anything not sent yet, stays here until you sign out of it below.";
+/**
+ * Approved wording: in place of SIGN_IN_ENDED_KEPT on the card after this browser ended the operator account's sign-in,
+ * after its count line: it says no later send, since no browser opens that account.
+ */
+export const SIGN_IN_ENDED_KEPT_OPERATOR = "No session is open in this browser now. Its copy of your account stays here until you sign out of it below.";
 /** The button beside that line in Settings, where the vault is open. */
 export const UNSENT_SEND_FIRST = "Try sending them first";
 /** After that button, when every change was sent: nothing is lost now, and the act needs one click again. */
@@ -406,11 +445,15 @@ export const CARD_RECORD_DAMAGED_FORGET_NO_SESSION = "If you went back to an old
 /**
  * The paragraphs of {@link STOPPED_COPY_REMOVE}'s question for [email], with today's count of [unsent] changes not sent
  * (null: cannot tell); where something is held for the account ([held]), the first paragraph ends with
- * {@link STOPPED_COPY_REMOVE_ASK_HELD}.
+ * {@link STOPPED_COPY_REMOVE_ASK_HELD}. For the account this browser's stored card names as the operator ([operator]):
+ * {@link STOPPED_COPY_REMOVE_ASK_OPERATOR} in place of the first line, the count in that account's words, and no hint
+ * to keep the copy.
  */
-export function stoppedCopyRemoveAsk(email: string, unsent: number | null, held = false): string[] {
-  const first = held ? `${fill(STOPPED_COPY_REMOVE_ASK, email)} ${STOPPED_COPY_REMOVE_ASK_HELD}` : fill(STOPPED_COPY_REMOVE_ASK, email);
-  return [first, unsentLine(unsent), STOPPED_COPY_REMOVE_KEEP_HINT].filter((l): l is string => l !== undefined);
+export function stoppedCopyRemoveAsk(email: string, unsent: number | null, held = false, operator = false): string[] {
+  const ask = fill(operator ? STOPPED_COPY_REMOVE_ASK_OPERATOR : STOPPED_COPY_REMOVE_ASK, email);
+  const first = held ? `${ask} ${STOPPED_COPY_REMOVE_ASK_HELD}` : ask;
+  const lines = operator ? [first, operatorUnsentLine(unsent)] : [first, unsentLine(unsent), STOPPED_COPY_REMOVE_KEEP_HINT];
+  return lines.filter((l): l is string => l !== undefined);
 }
 
 /** The line for [unsent] changes not sent: null = this browser cannot tell; none for 0. */
@@ -418,6 +461,16 @@ export function unsentLine(unsent: number | null): string | undefined {
   if (unsent === null) return UNSENT_UNKNOWN;
   if (unsent <= 0) return undefined;
   return unsent === 1 ? UNSENT_LOST_ONE : fill(UNSENT_LOST_MANY, String(unsent));
+}
+
+/**
+ * As {@link unsentLine}, for the account this browser's stored card names as the operator (after its end, at its Sign out
+ * and at Forget this server): its one, many and unknown forms, picked the same way.
+ */
+export function operatorUnsentLine(unsent: number | null): string | undefined {
+  if (unsent === null) return OPERATOR_UNSENT_UNKNOWN;
+  if (unsent <= 0) return undefined;
+  return unsent === 1 ? OPERATOR_UNSENT_ONE : fill(OPERATOR_UNSENT_MANY, String(unsent));
 }
 /** The line said once this account's own copy is removed after its one send try sent all of the [sent] changes that waited (none: no line). */
 export function offlineCopyOffSentLine(sent: number): string | undefined {
@@ -701,28 +754,49 @@ export const POLICY_WIPE_HELD_UNSENT_ONE =
 /** Approved wording: the same, for several. {0}: how many. No line when there is none. */
 export const POLICY_WIPE_HELD_UNSENT_MANY =
   "{0} changes that hadn't synced stay with what's kept, unsent.";
+/**
+ * Approved wording: for the account this browser's stored card names as the operator, in place of
+ * POLICY_WIPE_NOTHING_LOST, POLICY_WIPE_ALL_SENT and POLICY_WIPE_SENT_FOR_YOUR_VAULTS when no change waited: their first
+ * sentence alone, since no browser sends that account's changes. {0}: the server's name.
+ */
+export const POLICY_WIPE_REMOVED_OPERATOR =
+  "This browser removed its offline copy of your vault, because {0} asks browsers not to keep one.";
+/**
+ * Approved wording: for that account, in place of POLICY_WIPE_HELD_KEPT_ONE: its first sentence alone, since no browser
+ * unlocks that account.
+ */
+export const POLICY_WIPE_HELD_KEPT_ONE_OPERATOR =
+  "This browser still keeps 1 copy from Recently removed or Items set aside, sealed, for the rest of its 30 days.";
+/** Approved wording: the same, in place of POLICY_WIPE_HELD_KEPT. {0}: how many held copies were kept. */
+export const POLICY_WIPE_HELD_KEPT_OPERATOR =
+  "This browser still keeps {0} copies from Recently removed and Items set aside, sealed, for the rest of their 30 days.";
 
 /**
  * The notice for a copy a server's policy removed (vault/policywipe.ts): the lost changes and those that may or may not
- * have arrived, each number with a sentence of its own. "Cannot tell" when the copy could not be read.
+ * have arrived, each number with a sentence of its own. "Cannot tell" when the copy could not be read. [operator]: the
+ * notice counts a copy of the account this browser's stored card names as the operator, which no browser opens or sends
+ * from: no line says that a change was sent first, or that a held copy opens again at an unlock.
  */
-export function policyWipeText(n: { server: string; unsent: number | null; unsure: number; held?: number; parked?: number }): string {
+export function policyWipeText(n: { server: string; unsent: number | null; unsure: number; held?: number; parked?: number }, operator = false): string {
   const held = n.held ?? 0;
   const parked = n.parked ?? 0;
   // The held copies kept through the removal, and the changes parked with them, each said after the family's line;
   // never "nothing was lost" while any held copy is kept, and never "every change was sent" while changes stay parked
   // with them (they were never tried).
+  const keptOne = operator ? POLICY_WIPE_HELD_KEPT_ONE_OPERATOR : POLICY_WIPE_HELD_KEPT_ONE;
+  const keptMany = operator ? POLICY_WIPE_HELD_KEPT_OPERATOR : POLICY_WIPE_HELD_KEPT;
   const kept = [
-    held === 0 ? null : held === 1 ? POLICY_WIPE_HELD_KEPT_ONE : fill(POLICY_WIPE_HELD_KEPT, String(held)),
+    held === 0 ? null : held === 1 ? keptOne : fill(keptMany, String(held)),
     parked === 0 ? null : parked === 1 ? POLICY_WIPE_HELD_UNSENT_ONE : fill(POLICY_WIPE_HELD_UNSENT_MANY, String(parked)),
   ].filter((s): s is string => s !== null);
   const withKept = (text: string): string => [text, ...kept].join(" ");
   if (n.unsent === null) return withKept(fill(POLICY_WIPE_UNSENT_UNKNOWN, n.server));
   const unsure = n.unsure === 0 ? null : n.unsure === 1 ? fill(POLICY_WIPE_UNSURE_ONE, n.server) : fill(POLICY_WIPE_UNSURE_MANY, n.server, String(n.unsure));
+  const noneWaited = operator ? POLICY_WIPE_REMOVED_OPERATOR : held === 0 ? POLICY_WIPE_NOTHING_LOST : parked === 0 ? POLICY_WIPE_ALL_SENT : POLICY_WIPE_SENT_FOR_YOUR_VAULTS;
   const lead =
     n.unsent === 0
       ? unsure === null
-        ? fill(held === 0 ? POLICY_WIPE_NOTHING_LOST : parked === 0 ? POLICY_WIPE_ALL_SENT : POLICY_WIPE_SENT_FOR_YOUR_VAULTS, n.server)
+        ? fill(noneWaited, n.server)
         : fill(POLICY_WIPE_TRIED, n.server)
       : n.unsent === 1
         ? fill(POLICY_WIPE_UNSENT_ONE, n.server)

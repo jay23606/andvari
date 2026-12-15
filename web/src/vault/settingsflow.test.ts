@@ -182,7 +182,7 @@ async function setup(chain = "rotated-once") {
   });
   const r = reg.request;
   wire.keys = { kdfSalt: r.kdfSalt, kdfParams: r.kdfParams, wrappedUvk: r.wrappedUvk, encryptedIdentitySeed: r.encryptedIdentitySeed, identityPub: r.identityPub, recoveryConfirmed: true, personalWrap: r.personalWrap, genesis: r.genesis };
-  const o = await openAccount(reg.userId, reg.uvk.slice(), wire.keys, pin.instanceId, null);
+  const o = await openAccount(reg.userId, reg.uvk.slice(), wire.keys, pin.instanceId, null, () => false);
   if (o.kind !== "opened") throw new Error(o.reason);
   const opened: OpenedAccount = o.account;
   // The wrap the session keeps: the one sign-up sealed (spec 01 §7).

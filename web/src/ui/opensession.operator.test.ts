@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { OpenedAccount } from "../vault/accountopen";
-import type { WebPin } from "../vault/pinstore";
+import type { PinState, WebPin } from "../vault/pinstore";
 import { enterVault, OperatorAccountError, type WebContext } from "./opensession";
 
 /**
@@ -11,25 +11,32 @@ const U = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const OTHER = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
 const pinNaming = (operator: string) => ({ operator, origin: "https://vault.example.org" }) as unknown as WebPin;
 
-function ctx(stored: WebPin | null): WebContext {
+function ctx(stored: PinState): WebContext {
   // Nothing past the check may be reached: any other use of the context throws.
   const trap = new Proxy({}, { get: () => { throw new Error("reached past the operator check"); } });
-  return { client: trap, wire: trap, storage: trap, origin: "https://vault.example.org", pins: { pinFor: () => stored } } as unknown as WebContext;
+  // The pin store as this browser's storage holds the card: its state, a card kept under a fork included, and the card
+  // in force alone.
+  const pins = { state: () => stored, pinFor: () => (stored.kind === "pinned" ? stored.pin : null) };
+  return { client: trap, wire: trap, storage: trap, origin: "https://vault.example.org", pins } as unknown as WebContext;
 }
 
 const opened = { userId: U } as unknown as OpenedAccount;
 const WRAP = { kdfSalt: "c2FsdA", kdfParams: { v: 1, alg: "argon2id13", ops: 3, memBytes: 67108864 }, wrappedUvk: "" };
 
 describe("enterVault refuses the operator account by card", () => {
-  it("the pin the session was opened under names this account", async () => {
-    await expect(enterVault(ctx(null), { opened, keys: { kdfSalt: "c2FsdA" }, wrap: WRAP, email: "a@example.org", pin: pinNaming(U), cardNotice: null })).rejects.toBeInstanceOf(OperatorAccountError);
+  it("the card the road was opened under is not read: the card this browser stores decides", async () => {
+    await expect(enterVault(ctx({ kind: "pinned", pin: pinNaming(OTHER) }), { opened, keys: { kdfSalt: "c2FsdA" }, wrap: WRAP, email: "a@example.org", pin: pinNaming(U), cardNotice: null })).rejects.not.toBeInstanceOf(OperatorAccountError);
   });
 
   it("the stored pin advanced to a card naming this account", async () => {
-    await expect(enterVault(ctx(pinNaming(U)), { opened, keys: { kdfSalt: "c2FsdA" }, wrap: WRAP, email: "a@example.org", pin: pinNaming(OTHER), cardNotice: null })).rejects.toBeInstanceOf(OperatorAccountError);
+    await expect(enterVault(ctx({ kind: "pinned", pin: pinNaming(U) }), { opened, keys: { kdfSalt: "c2FsdA" }, wrap: WRAP, email: "a@example.org", pin: pinNaming(OTHER), cardNotice: null })).rejects.toBeInstanceOf(OperatorAccountError);
+  });
+
+  it("the stored card, kept under a fork, names this account", async () => {
+    await expect(enterVault(ctx({ kind: "forked", pin: pinNaming(U) }), { opened, keys: { kdfSalt: "c2FsdA" }, wrap: WRAP, email: "a@example.org", pin: pinNaming(OTHER), cardNotice: null })).rejects.toBeInstanceOf(OperatorAccountError);
   });
 
   it("another operator lets the session through the check", async () => {
-    await expect(enterVault(ctx(pinNaming(OTHER)), { opened, keys: { kdfSalt: "c2FsdA" }, wrap: WRAP, email: "a@example.org", pin: pinNaming(OTHER), cardNotice: null })).rejects.not.toBeInstanceOf(OperatorAccountError);
+    await expect(enterVault(ctx({ kind: "pinned", pin: pinNaming(OTHER) }), { opened, keys: { kdfSalt: "c2FsdA" }, wrap: WRAP, email: "a@example.org", pin: pinNaming(OTHER), cardNotice: null })).rejects.not.toBeInstanceOf(OperatorAccountError);
   });
 });

@@ -120,7 +120,7 @@ export async function signedEnroll(params: {
     operatorEscrow: pub !== null ? { recoveryPub: pub, recoveryEk: params.recoveryEk!, fp: params.recoveryFingerprint! } : null,
   });
   const keys = keysOf(reg.request);
-  const opened = await openAccount(reg.userId, reg.uvk, keys, instanceId, fromB64(reg.request.identityPub));
+  const opened = await openAccount(reg.userId, reg.uvk, keys, instanceId, fromB64(reg.request.identityPub), () => false);
   if (opened.kind !== "opened") throw new Error(`the test account did not open: ${opened.kind}`);
   const account = Account.fromOpened(opened.account, { kdfSalt: keys.kdfSalt, kdfParams: keys.kdfParams, wrappedUvk: keys.wrappedUvk });
   return { request: reg.request, account, recoverySecret: reg.recoverySecret, keys };

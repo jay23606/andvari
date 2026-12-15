@@ -1515,6 +1515,16 @@ export class VaultStore {
    *  (Rows a SIBLING tab settles never report back here — the L2 prune at sync end sweeps
    *  entries whose durable row is gone.) */
   private preEditByMutation = new Map<string, PreEditSnapshot>();
+  /** The queue rows whose change this page's own documents carry: the rows it queued itself, and the rows that the
+   *  envelopes it loaded name as held (each envelope records them when it is written). Only these are folded into a
+   *  later save of their item.
+   *  Every tab of the account shares the queue but no item updates, so a row another tab queued after this page
+   *  loaded is a change this page never saw: folded, its content would go unsent and nothing would tell. */
+  private foldableRows = new Set<string>();
+  /** For an item loaded from an envelope that holds queued rows: that envelope's revision and time (a guess, made by the
+   *  save that wrote it) and the base of the oldest of those rows. While the page still shows that envelope, a save or a
+   *  delete that folds nothing goes from that base, never from the guess. */
+  private carriedBase = new Map<string, { rev: number; updatedAt: number; base: number }>();
   /** M1 (2026-07-14 re-review): itemIds whose SERVER tombstone this session has applied
    *  (any pull — the epoch guard can defer a denial's classification past the pull that
    *  delivered the tombstone). Gates revertDeniedMutation's op:"delete" branch: a
@@ -3544,6 +3554,7 @@ export class VaultStore {
         if (this.cache.durable) {
           for (const m of ms) {
             if (!(await this.cache.enqueue(m))) break;
+            this.foldableRows.add(m.mutationId);
             queued.push(m);
           }
         }
@@ -3696,7 +3707,8 @@ export class VaultStore {
         if (tookChange(m, r.status)) this.takenByServer.add(m.mutationId);
         await this.cache.dequeue(m.mutationId); // applied / duplicate / handled conflict — definitive
         this.pendingSyncItemIds.delete(m.itemId);
-        this.markTakenSave(m);
+        // A put answered "conflict" won it: its change is the item's, at the revision the answer carries (core takes both).
+        this.markTakenSave(m, r.status === "applied" || (r.status === "conflict" && m.op === "put") ? r.newItemRev : undefined);
         this.preEditByMutation.delete(m.mutationId); // committed — the C2 snapshot is obsolete
       }
       progressed = true;
@@ -3707,15 +3719,19 @@ export class VaultStore {
   /**
    * The server took [m]: where the item still shows m's own optimistic apply (its snapshot's revision and time, and the
    * file list m sent), its file list is now the one the server binds, and it is marked so. Anything else (no snapshot, a
-   * newer row, another list) is left as it is, to be marked when its row is served.
+   * newer row, another list) is left as it is, to be marked when its row is served. The revision the server gave a save
+   * it took ([appliedRev]: applied, or a conflict the save won) is the item's known revision at once, as core's
+   * takenAtOnce does: a delete made before the next pull lands goes from it, not from the guessed one, which the server
+   * would answer as "edit beats delete".
    */
-  private markTakenSave(m: Mutation): void {
+  private markTakenSave(m: Mutation, appliedRev?: number): void {
     if (m.op !== "put" || m.item === undefined) return;
     const snap = this.preEditByMutation.get(m.mutationId);
     const cur = this.itemsById.get(m.itemId);
     if (snap === undefined || cur === undefined || cur.vaultId !== m.vaultId) return;
     if (cur.rev !== snap.optimisticRev || cur.updatedAt !== snap.optimisticUpdatedAt || !sameList(cur.attachmentIds, m.item.attachmentIds)) return;
-    this.itemsById.set(m.itemId, { ...cur, listServed: true });
+    const rev = appliedRev !== undefined && appliedRev > cur.rev ? appliedRev : cur.rev;
+    this.itemsById.set(m.itemId, { ...cur, rev, listServed: true });
   }
 
   /**
@@ -3986,12 +4002,16 @@ export class VaultStore {
         await this.cache.setRestoreStop({ at: Date.now(), cursor, served: 0 }).catch(() => false);
       }
     }
+    // Each envelope names the queue rows whose change it holds, read with it in one transaction: only those are carried
+    // by the page built from it (see foldableRows). Another tab's row that a later envelope write left out, and every
+    // row of an envelope written before the record existed, is not.
+    const kept = await this.cache.envelopesWithCarried();
     // Security review 2026-10, branch A11 (c12): the cached rows run the SAME wire id grammar a live /sync answer does
     // (api/wireids.ts). A row a pre-A10 server planted with a malformed id would otherwise reach the throwing
     // trust-record encoders and abort this hydrate and every later sync until sign-out. Such a row is dropped here,
     // removed from the cache (best effort), and reported once as the `bad-id` notice; nothing aborts.
     const cachedRows = sanitizeSync({
-      rev: 0, full: true, vaults: await this.cache.vaults(), grants: await this.cache.grants(), items: await this.cache.envelopes(), removedGrants: [],
+      rev: 0, full: true, vaults: await this.cache.vaults(), grants: await this.cache.grants(), items: kept.items, removedGrants: [],
     });
     if (cachedRows.refused.length > 0) {
       this.pushNotice({ id: this.account.newItemId(), vaultId: "", vaultName: "", kind: "bad-id", parkedCount: cachedRows.refused.length, reason: "cache" });
@@ -4065,9 +4085,14 @@ export class VaultStore {
     const atRest = new Map<string, WireItem>();
     // A kept row's file list counts as served only where a pull wrote the row (its mark names this very revision).
     const servedAtRest = await this.cache.servedLists().catch(() => new Map<string, { rev: number; updatedAt: number }>());
+    const queued = await this.cache.pending();
     for (const item of cachedRows.value.items) {
       if (!this.admitHome(item)) continue;
       atRest.set(item.itemId, item);
+      const carried = kept.carried.get(item.itemId) ?? [];
+      for (const id of carried) this.foldableRows.add(id);
+      const oldest = queued.find((q) => carried.includes(q.mutationId));
+      if (oldest !== undefined) this.carriedBase.set(item.itemId, { rev: item.rev, updatedAt: item.updatedAt, base: oldest.baseItemRev });
       const mark = servedAtRest.get(item.itemId);
       this.applyWireItem(item, undefined, mark !== undefined && mark.rev === item.rev && mark.updatedAt === item.updatedAt);
     }
@@ -5001,8 +5026,11 @@ export class VaultStore {
     } catch {
       return null; // a cache read failure must never fail a save — fall back to today's shape
     }
-    if (pending.length === 0) return null;
     if (pending.some((q) => q.op !== "put")) return null; // a queued delete — never reorder around it
+    // Only rows whose change this page's document carries (foldableRows). Another tab's row stays queued and is sent
+    // on its own ahead of this save's, which then meets it as a conflict, and the conflict copy keeps both.
+    pending = pending.filter((q) => this.foldableRows.has(q.mutationId));
+    if (pending.length === 0) return null;
     const oldest = pending[0]!;
     // The burst's original pre-edit value. A row with NO snapshot (pre-M2, or one whose sealed
     // twin would not open at hydrate) falls back to today's shape — the live row — rather than
@@ -5032,8 +5060,17 @@ export class VaultStore {
       await this.cache.dequeue(q.mutationId);
       this.preEditByMutation.delete(q.mutationId);
       this.rejectedMutationIds.delete(q.mutationId);
+      this.foldableRows.delete(q.mutationId);
     }
     return { baseItemRev: oldest.baseItemRev, pre, rows };
+  }
+
+  /** The base of a save or delete of [item] that folded nothing: the held rows' base while the page shows the envelope
+   *  it loaded them with (see carriedBase), else the item's revision. */
+  private unfoldedBase(item: VaultItem | undefined): number {
+    if (item === undefined) return 0;
+    const c = this.carriedBase.get(item.itemId);
+    return c !== undefined && c.rev === item.rev && c.updatedAt === item.updatedAt ? c.base : item.rev;
   }
 
   /**
@@ -5062,7 +5099,9 @@ export class VaultStore {
     // all), leaves its edit only in this page's memory; see above.
     for (const r of folded.rows) {
       try {
-        if ((await this.cache.enqueue(r.mutation, r.preEdit)) && r.snapshot) this.preEditByMutation.set(r.mutation.mutationId, r.snapshot);
+        if (!(await this.cache.enqueue(r.mutation, r.preEdit))) continue;
+        this.foldableRows.add(r.mutation.mutationId);
+        if (r.snapshot) this.preEditByMutation.set(r.mutation.mutationId, r.snapshot);
       } catch {
         // keep going: a partial restore is strictly better than none, and the caller is
         // already throwing the error the user will actually see.
@@ -5139,8 +5178,9 @@ export class VaultStore {
   /** §D.2a/§D.3: persist an item's optimistic WIRE envelope so a queued offline edit — or a
    *  committed edit whose reconcile pull failed — survives a restart (the queue row carries
    *  the mutation, not the item row; hydrate reads envelopes). The reconcile pull overwrites
-   *  it with the true server row once flushed. Guarded: a cache write must never fail a save. */
-  private async persistEnvelope(id: string, vaultId: string, updatedAt: number, rev: number, m: Mutation): Promise<void> {
+   *  it with the true server row once flushed. Guarded: a cache write must never fail a save. [carried]: the queue rows
+   *  whose change the envelope holds, recorded with it, so a page that loads it folds those and no other. */
+  private async persistEnvelope(id: string, vaultId: string, updatedAt: number, rev: number, m: Mutation, carried: readonly string[]): Promise<void> {
     try {
       await this.cache.upsertItem({
         itemId: id,
@@ -5153,7 +5193,7 @@ export class VaultStore {
         formatVersion: m.item!.formatVersion,
         attachmentIds: m.item!.attachmentIds,
         blob: m.item!.blob,
-      });
+      }, carried);
     } catch (e) {
       console.warn("offline-cache envelope persist failed (harmless — the row re-syncs / re-flushes)", e);
     }
@@ -5403,7 +5443,7 @@ export class VaultStore {
     let preEdit: VaultItem | null;
     let enqueued = false;
     try {
-      m = this.putMutation(provenance, id, doc, folded ? folded.baseItemRev : (existing?.rev ?? 0));
+      m = this.putMutation(provenance, id, doc, folded ? folded.baseItemRev : this.unfoldedBase(existing));
       mayQueue = newFiles.length === 0 && (await this.offlineQueueAllowed());
 
       committedAt = Date.now();
@@ -5428,6 +5468,7 @@ export class VaultStore {
       // empty queue and report SUCCESS. When the row did NOT land, demote the dead handle and refuse
       // the queue so the send below routes to the REAL flushChunk (refuse-not-degrade), never silent.
       enqueued = await this.cache.enqueue(m, this.durablePreEdit(preEdit, "put", optimisticRev, committedAt));
+      if (enqueued) this.foldableRows.add(m.mutationId);
       if (!enqueued) {
         this.demoteCache(); // no-op if already cache-less; else sever the dead handle
         mayQueue = false; // this write can't be durably queued — do the real send or refuse
@@ -5446,7 +5487,8 @@ export class VaultStore {
       this.keepItem({ itemId: id, vaultId: targetVaultId, rev: optimisticRev, updatedAt: committedAt, formatVersion: m.item!.formatVersion, attachmentIds: m.item!.attachmentIds }, doc, m.item!.blob);
       this.undecryptableById.delete(id); // it decrypts by construction — we wrote it
       this.pendingSyncItemIds.add(id);
-      await this.persistEnvelope(id, targetVaultId, committedAt, optimisticRev, m);
+      // The envelope holds m's change, and with it every row the fold took in: m is the one row it carries.
+      await this.persistEnvelope(id, targetVaultId, committedAt, optimisticRev, m, enqueued ? [m.mutationId] : []);
     } catch (e) {
       // Once m's row is in the queue it carries the backlog, and putting the folded rows back as well would replay
       // older drafts after it. Memory is left as it is: it shows the edits and keeps the item marked as waiting, which
@@ -5846,14 +5888,28 @@ export class VaultStore {
     const existing = this.openedItem(itemId);
     if (!existing) return;
     this.refuseIfMoveWaiting(existing.vaultId);
-    const m = this.deleteMutation(itemId, existing.vaultId, existing.rev);
+    // The item's waiting edits fold into the delete, as they fold into a later save (spec 03 section 5; core remove()):
+    // the delete goes from the revision the oldest of them was made on. Sent ahead of it instead, the first edit would
+    // move the item's revision past the delete's base, and the server would keep the item over the delete. Until the
+    // delete's own row is queued, every way out puts the folded edits back, as save() does. Only the edits this page
+    // carries are folded, as in save(); another tab's waiting edit is sent ahead of the delete and beats it.
+    const folded = await this.coalesceQueuedPuts(itemId);
+    // What a refused delete restores: with a fold, the value from before the folded edits, which a refusal refuses too.
+    const pre = folded ? folded.pre : existing;
+    const m = this.deleteMutation(itemId, existing.vaultId, folded ? folded.baseItemRev : this.unfoldedBase(existing));
     let mayQueue = await this.offlineQueueAllowed();
     // Durable, stable mutationId (idempotent retry); no-op on NullCache. M2: the pre-delete
     // snapshot rides the row (sealed, local-only) so a post-restart denial still restores.
     // CR-01 (breaker #1): as in save() — a verified-not-landed enqueue (a closed/force-wiped cache
     // that still reports durable=true) must refuse the queue and route to the real send, never
     // report a black-holed delete as success (a "deleted" item that silently resurrects on reload).
-    let enqueued = await this.cache.enqueue(m, this.durablePreEdit(existing, "delete", 0, 0));
+    let enqueued: boolean;
+    try {
+      enqueued = await this.cache.enqueue(m, this.durablePreEdit(pre, "delete", 0, 0));
+    } catch (e) {
+      if (folded) await this.restoreFoldedPuts(folded);
+      throw e;
+    }
     if (!enqueued) {
       this.demoteCache();
       mayQueue = false;
@@ -5864,7 +5920,7 @@ export class VaultStore {
     }
     // C2 (a): the pre-delete truth — a GENUINE denial restores the item live (memory + disk)
     // instead of leaving it locally-deleted forever while it stays live server-side.
-    this.preEditByMutation.set(m.mutationId, { pre: existing, op: "delete", optimisticRev: 0, optimisticUpdatedAt: 0 });
+    this.preEditByMutation.set(m.mutationId, { pre, op: "delete", optimisticRev: 0, optimisticUpdatedAt: 0 });
     // Optimistic apply: drop from the live view + the on-disk envelope (guarded).
     this.itemsById.delete(itemId);
     this.pendingSyncItemIds.add(itemId);
@@ -5876,6 +5932,7 @@ export class VaultStore {
     // C3 FIFO: durable cache ⇒ the send rides flushQueue (older queued rows drain first,
     // single-flighted, lock-wrapped); direct flushChunk only on NullCache (no-op enqueue).
     const displaced: Displaced[] = [];
+    if (folded) this.sendsWatched.set(m.mutationId, false);
     try {
       if (this.cache.durable && enqueued) {
         await this.flushQueue();
@@ -5887,14 +5944,36 @@ export class VaultStore {
       // delete flushes on reconnect). Otherwise refuse-not-degrade: drop the queued delete,
       // RESTORE the item to the live view, rethrow (today's push-or-throw).
       if (mayQueue && !(e instanceof ApiError)) return;
-      await this.cache.dequeue(m.mutationId);
+      // The folded edits go back first, as in save(), unless the server took the delete in an earlier part of the send:
+      // edits sent after it would bring the item back.
+      const putBack = folded !== null && this.sendsWatched.get(m.mutationId) !== true ? folded : null;
+      if (putBack) await this.restoreFoldedPuts(putBack);
+      try {
+        await this.cache.dequeue(m.mutationId);
+      } catch (removal) {
+        if (!putBack) throw removal;
+        // The delete's row stays queued and carries the folded edits: they are taken out again, and the delete waits.
+        await this.takeOutPutBack(putBack);
+        return;
+      }
       this.preEditByMutation.delete(m.mutationId);
       await this.restoreRemoved(itemId, existing);
+      if (putBack) this.pendingSyncItemIds.add(itemId); // the newest edit is shown, and waits again
       throw e;
+    } finally {
+      this.sendsWatched.delete(m.mutationId);
     }
     // A delete displaces no value (flushChunk collects only a put's); kept the way every send keeps one all the same.
     await this.keepConflictCopies(displaced, []);
-    await this.throwIfRejected(m);
+    // The server refused the delete's row alone: as in save(), the folded edits go back, the newest is shown as waiting,
+    // and they wait for the next drain (the reconcile is left out so this refused call does not send them).
+    const refusedWithFold = folded !== null && this.rejectedMutationIds.has(m.mutationId);
+    if (refusedWithFold) {
+      await this.restoreFoldedPuts(folded);
+      await this.restoreRemoved(itemId, existing);
+      this.pendingSyncItemIds.add(itemId);
+    }
+    await this.throwIfRejected(m, !refusedWithFold);
     try {
       await this.sync();
       // C2 (d): epoch-deferral — see save(). One more cycle so a joined stale pull can't

@@ -146,7 +146,7 @@ async function world(): Promise<World> {
       };
     },
   });
-  const o = await openAccount(reg.userId, reg.uvk.slice(), honest, pin.instanceId, null);
+  const o = await openAccount(reg.userId, reg.uvk.slice(), honest, pin.instanceId, null, () => false);
   if (o.kind !== "opened") throw new Error(o.reason);
   // As the app opens it (ui/opensession.ts): the Account keeps the wrap the sign-up sealed, and the Settings flows of the
   // same session prove against that same keeper.

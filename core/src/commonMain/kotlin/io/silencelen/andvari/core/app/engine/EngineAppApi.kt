@@ -4316,6 +4316,14 @@ class EngineDesktopAppApi(engine: AppEngine) : EngineAppApi(engine), io.silencel
                 passphrase.fill('\u0000')
             }
 
+        override suspend fun openFile(passphrase: CharArray, source: io.silencelen.andvari.core.client.BackupSource): io.silencelen.andvari.core.client.restore.RestoreOpening =
+            try {
+                val text = passphrase.concatToString()
+                kotlinx.coroutines.withContext(engine.work) { io.silencelen.andvari.core.client.restore.BackupRestore.open(engine.crypto, text, source) }
+            } finally {
+                passphrase.fill('\u0000')
+            }
+
         override suspend fun preview(file: io.silencelen.andvari.core.client.restore.RestoreFile) =
             restoreHost()?.let { io.silencelen.andvari.core.client.restore.BackupRestore(it).preview(file) }
 

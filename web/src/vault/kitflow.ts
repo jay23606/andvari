@@ -1,4 +1,4 @@
-import { ApiError, TrafficStoppedError } from "../api/client";
+import { ApiError, OperatorRefusedError, TrafficStoppedError } from "../api/client";
 import type { NewDevice, RecoveryCommitRequestV2, RecoverySelfSetupRequestV2, RecoveryVerifyResponseV2, SessionResponseV2 } from "../api/wire";
 import { adIdkey, adUvk } from "../crypto/ad";
 import { ctEquals, fromB64, toB64 } from "../crypto/bytes";
@@ -10,10 +10,11 @@ import { selfCheck } from "../crypto/authproof";
 import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { emailNorm, fromB64Exact } from "../crypto/trust/grammar";
 import { type Kit, parseKitQr, parseTypedSecret } from "../crypto/trust/recoverykit";
-import { type AccountOpenResult, accountIdOfSeed, openAccount, type OpenedAccount, SELF_IDENTITY_MISMATCH } from "./accountopen";
+import { accountIdOfSeed, type OpenedAccount, SELF_IDENTITY_MISMATCH } from "./accountopen";
 import { outcomeOfThrow, type UnknownWhy, unknownWhy } from "./afterstore";
+import { openAccountUnlessOperator, operatorCheckAt } from "./operatorcheck";
 import { decide, gatePinsOf, type GateDecision } from "./passwordgate";
-import type { PinStore, WebPin } from "./pinstore";
+import { type PinStore, type WebPin } from "./pinstore";
 import { loadSelfIdentityPub } from "./selfidentity";
 import { sameWrap, type SessionKeys, SessionWrap } from "./sessionwrap";
 import { BAD_RESPONSE, type Prover, type SessionInstalled, UnreadableAnswerError } from "../api/wireclient";
@@ -159,8 +160,11 @@ export interface KitRecoveryWire {
   newDevice(name: string): NewDevice;
   /** Row 32 on the kit's proof; [kitSignSecret] is zeroed on every path. */
   recoverySelfVerify(email: string, kitSignSecret: Uint8Array, origin: string): Promise<RecoveryVerifyResponseV2>;
-  /** Row 33 on the old kit's proof over the ticket; [kitSignSecret] is zeroed on every path. */
-  recoverySelfCommit(email: string, req: RecoveryCommitRequestV2, kitSignSecret: Uint8Array, origin: string, installed?: SessionInstalled): Promise<SessionResponseV2>;
+  /**
+   * Row 33 on the old kit's proof over the ticket; [kitSignSecret] is zeroed on every path. [account]: the account the
+   * kit's check answered for, which the commit speaks as (the transport refuses it unsent for the operator account).
+   */
+  recoverySelfCommit(email: string, req: RecoveryCommitRequestV2, kitSignSecret: Uint8Array, origin: string, installed?: SessionInstalled, account?: string): Promise<SessionResponseV2>;
 }
 
 /** How long the server keeps a kit's ticket (spec 03 §12): the held kit key is zeroed when it ends. */
@@ -242,6 +246,9 @@ export async function verifyKit(params: {
 }): Promise<KitVerifyResult> {
   const { input, pins, origin } = params;
   const secret = input.kind === "qr" ? input.kit.secret : input.secret;
+  // The one check of the operator account (vault/operatorcheck.ts), read after the check's answer, inside each open, and
+  // after the account ID's derivation, before the account is weighed and handed on.
+  const operator = operatorCheckAt(pins, origin);
   // The kit's sign secret, kept for the commit only once the check is verified; zeroed here on every other way out.
   let held: Uint8Array | null = null;
   try {
@@ -260,17 +267,31 @@ export async function verifyKit(params: {
       // The wire zeroes what it signs with: it is handed a copy, and the held secret stays for the commit.
       served = await params.wire.recoverySelfVerify(email, held.slice(), origin);
     } catch (e) {
+      // The transport refused the check unsent: this browser binds the typed address to the operator account.
+      if (e instanceof OperatorRefusedError) return { kind: "operator" };
       if (e instanceof ApiError && e.code === "invalid_credentials") return { kind: "invalid_credentials" };
       return e instanceof ApiError ? { kind: "refused", error: e } : { kind: "failed", error: e };
     }
-    // The operator account never recovers on the web (§9.1): its new master password would be typed into code
-    // the server serves. The card this browser pinned names that account, so this is decided before the commit.
-    if (served.userId === pin.operator) return { kind: "operator" };
+    // The operator account never recovers on the web: its new master password would be typed into code the server
+    // serves. The card this browser stores names that account (read now: one stored while the check was on its way, in
+    // this tab or another, counts), so this is decided before anything of it is opened and before the commit.
+    if (operator(served.userId)) return { kind: "operator" };
+    const answered = served.userId;
+    const refuseOperator = () => {
+      if (operator(answered)) throw new OperatorRefusedError();
+    };
     let uvk: Uint8Array;
     try {
-      uvk = await openUvk(secret, served.recoveryWrappedUvk, served.userId);
-    } catch {
+      // Read again inside the open, after the kit's key is derived and immediately before the UVK's open.
+      uvk = await openUvk(secret, served.recoveryWrappedUvk, served.userId, refuseOperator);
+    } catch (e) {
+      if (e instanceof OperatorRefusedError) return { kind: "operator" };
       return { kind: "identity_fault", reason: "uvk_unopenable" };
+    }
+    // And immediately before the identity seed's open.
+    if (operator(served.userId)) {
+      uvk.fill(0);
+      return { kind: "operator" };
     }
     let seed: Uint8Array;
     try {
@@ -291,6 +312,12 @@ export async function verifyKit(params: {
     }
     seed.fill(0);
     pair.privateKey.fill(0);
+    // A card stored while the account ID was derived (in this tab or another): nothing more of that account is weighed or
+    // handed on, and no new master password is asked for it.
+    if (operator(served.userId)) {
+      uvk.fill(0);
+      return { kind: "operator" };
+    }
     const servedPub = fromB64Exact(served.identityPub, 32);
     if (servedPub === null || !ctEquals(servedPub, pair.publicKey)) {
       uvk.fill(0);
@@ -339,9 +366,17 @@ export type KitCommitResult =
   /**
    * The answered session is the operator's although the pinned card named another account (the card this browser
    * holds is behind a handover). The web keeps no operator session (§9.1): the caller ends it at once. The commit
-   * already replaced the kit, which was never shown, so the person makes a new one on a native device.
+   * already replaced the kit, which was never shown, so the person makes a new one on a native device. The same when the
+   * card this browser stored, read again after the answer, names the account (it was stored while the commit was sent).
    */
   | { readonly kind: "operator" }
+  /**
+   * The card this browser stored for the origin, read again on the commit's road, names the account as the operator (a
+   * card stored after the kit's check, in this tab or another). The web never takes that account's new master password:
+   * nothing was derived from it once that card was stored, and nothing was sent, so the old master password and the old
+   * kit still work. The new kit, which nothing holds, is wiped.
+   */
+  | { readonly kind: "operator_not_sent" }
   /**
    * The server STORED the recovery (it answered the commit with success), and then this browser's own check of that
    * answer refused it: the answer, which named this account, carried keys other than the ones sent (`bad_answer`), did
@@ -399,6 +434,15 @@ export async function commitKitRecovery(params: {
 
 async function commitOnce(params: Parameters<typeof commitKitRecovery>[0]): Promise<KitCommitResult> {
   const { verified: v, pins, origin } = params;
+  // The one check of the operator account (vault/operatorcheck.ts): a card stored after the kit's check, by a refresh in
+  // this tab or another, is read at each step below, and by the transport immediately before the commit leaves.
+  const operator = operatorCheckAt(pins, origin);
+  // The card this browser stored is read again here, on the commit's road, before anything is derived from the new
+  // password: an account it names as the operator now stops before that, and nothing is sent.
+  if (operator(v.userId)) {
+    v.uvk.fill(0);
+    return { kind: "operator_not_sent" };
+  }
   const d = decide({ purpose: "kit_recovery", origin, account: v.email, pins: gatePinsOf(origin, pins.state(origin)), session: null });
   if (d !== "proceed") {
     v.uvk.fill(0);
@@ -451,7 +495,16 @@ async function commitOnce(params: Parameters<typeof commitKitRecovery>[0]): Prom
     if (recoverySignPub === null) throw new KitSelfCheckError();
     let session: SessionResponseV2;
     const wrap: SessionKeys = { kdfSalt: toB64(salt), kdfParams: params.kdfParams, wrappedUvk: toB64(seal(wk, v.uvk, adUvk(v.userId))) };
+    // And again after the derivations' last await, right before the commit is sent: a card stored meanwhile stops it here.
+    if (operator(v.userId)) {
+      kitSecret.fill(0);
+      kitSecret = null;
+      v.uvk.fill(0);
+      return { kind: "operator_not_sent" };
+    }
     try {
+      // The commit speaks as the account the kit's check answered for: the transport refuses it unsent where the card
+      // this browser stores names that account, after its own read of the chain in front of the commit.
       session = await params.wire.recoverySelfCommit(v.email, {
         recoveryTicket: v.ticket,
         newAuthPub,
@@ -460,8 +513,15 @@ async function commitOnce(params: Parameters<typeof commitKitRecovery>[0]): Prom
         newWrappedUvk: wrap.wrappedUvk,
         newMemberRecovery: { recoveryWrappedUvk: piece.recoveryWrappedUvk, recoverySignPub },
         device: params.wire.newDevice(params.deviceName),
-      }, v.kitSignSecret, origin, params.installed);
+      }, v.kitSignSecret, origin, params.installed, v.userId);
     } catch (e) {
+      // Refused unsent as the operator account's: as the reads above, nothing was sent, and the old kit still works.
+      if (e instanceof OperatorRefusedError) {
+        kitSecret.fill(0);
+        kitSecret = null;
+        v.uvk.fill(0);
+        return { kind: "operator_not_sent" };
+      }
       // A success answer that only this server could have given (it names this account) and that this browser could not
       // read is a stored recovery: its kit is the person's only one now.
       const outcome = outcomeOfThrow(e, v.userId);
@@ -481,13 +541,20 @@ async function commitOnce(params: Parameters<typeof commitKitRecovery>[0]): Prom
     // cost and wrapped key this browser sent (the shared code's KnownKdf at a recovery). Another salt would make the
     // right new password read as wrong at every later unlock here. Nothing is written, nothing more is derived.
     if (!sameWrap(wrap, session.accountKeys)) return storedUnchecked(BAD_RESPONSE);
-    if (session.role !== "member") {
+    // An operator session, or a card stored while the commit was on its way that names this account as the operator
+    // (read again after the answer, before anything is opened): the account is not opened here.
+    if (session.role !== "member" || operator(v.userId)) {
       kitSecret.fill(0);
       kitSecret = null;
       v.uvk.fill(0);
       return { kind: "operator" };
     }
-    const opened: AccountOpenResult = await openAccount(v.userId, v.uvk, session.accountKeys, v.pin.instanceId, v.identityPub);
+    const opened = await openAccountUnlessOperator(operator, v.userId, v.uvk, session.accountKeys, v.pin.instanceId, v.identityPub);
+    if (opened.kind === "operator") {
+      kitSecret.fill(0);
+      kitSecret = null;
+      return { kind: "operator" };
+    }
     if (opened.kind === "identity_fault") return storedUnchecked(opened.reason);
     const kit: FreshKit = { secret: kitSecret, pieceId: session.recoveryPieceId };
     kitSecret = null;

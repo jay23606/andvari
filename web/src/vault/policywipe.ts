@@ -751,14 +751,17 @@ function markGone(copy: string, storage: Store = localStorage): void {
 
 /**
  * The notices waiting to be said, for copies that are gone, taken as one: they are removed as they are read, so each is
- * said once. A copy whose wipe was not made yet keeps its notice, unsaid. Null when there is none.
+ * said once. A copy whose wipe was not made yet keeps its notice, unsaid. Null when there is none. [took] is told each
+ * copy whose notice is taken (its account's id, or the opaque key of a forgotten account's notice), so that the notice
+ * can be said in the words of the account it counts.
  */
-export function takePolicyWipeNotice(storage: Store = localStorage): PolicyWipeNotice | null {
+export function takePolicyWipeNotice(storage: Store = localStorage, took?: (copy: string) => void): PolicyWipeNotice | null {
   try {
     const all = readAll(storage);
     let said: PolicyWipeNotice | null = null;
     for (const [copy, n] of Object.entries(all)) {
       if (!n.gone) continue;
+      took?.(copy);
       said =
         said === null
           ? { server: n.server, unsent: n.unsent, unsure: n.unsure, held: n.held, parked: n.parked }

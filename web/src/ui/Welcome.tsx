@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { ApiError } from "../api/client";
 import type { AccountKeysV2, ClientPolicyV2 } from "../api/wire";
 import { KdfPolicyError, WEAK_KDF_MESSAGE } from "../crypto/keys";
@@ -17,7 +17,8 @@ import { CaptureEndedError, captureWhileMounted, KitCaptureHold } from "../vault
 import { wipeAtLock } from "../vault/lockwipe";
 import type { UnknownWhy } from "../vault/afterstore";
 import { canCreateAccount, completeSignup, openFromCopy, type PinOutcome, settlePin, signIn, startSignup, type TwoStepHold, type UnlockResult, unlockSession } from "../vault/onboardflow";
-import type { CardStatus, FirstPin, WebPin } from "../vault/pinstore";
+import { storedCardNamesOperator } from "../vault/operatorcheck";
+import { type CardStatus, type FirstPin, type WebPin } from "../vault/pinstore";
 import { runPow } from "../vault/pow";
 import type { SessionKeys } from "../vault/sessionwrap";
 import type { VaultStore } from "../vault/store";
@@ -49,6 +50,7 @@ import {
   fill,
   FORGET_ARMED_LABEL,
   FORGET_DELETES_COPY,
+  FORGET_DELETES_COPY_OPERATOR,
   FORGET_HELD_ARMED_LABEL,
   FORGET_HELD_ASK,
   FORGET_KEEP,
@@ -60,9 +62,11 @@ import {
   FORGET_THIS_SERVER,
   UNSENT_SEND_FIRST_SIGN_IN,
   UNSENT_SEND_FIRST_UNLOCK,
+  operatorUnsentLine,
   unsentLine,
   FORKED_COPY_OPEN,
   FORKED_COPY_READ,
+  FORKED_COPY_READ_OPERATOR,
   FORKED_NO_COPY,
   GATE_BASELINE,
   GATE_CALLS_ITSELF,
@@ -148,12 +152,12 @@ import { cachedAccountKeys, copyAsItIs, copyAtUnlock, type CopyStop, copyStopOf,
 import { RestoredStopLines } from "./RestoredStop";
 import { MasterPasswordHint } from "./passwordadvice";
 import { cachedPendingWraps, clearSession, heldCopiesHere, loadSession, lostKeepingHeld, offlineCopyStamp, removeStoppedCopy, revokeSessionBestEffort, saveSession, type Session, tokensKeptAcrossLock, unsentChangeCount, wipeVaultCache } from "./session";
-import { endedByServer, endedUnconfirmed } from "./sessionend";
+import { endedByServer, endedUnconfirmed, operatorEndLine } from "./sessionend";
 import { BrandSigil, Wordmark } from "./Sigil";
 import type { SessionHow } from "../vault/contactbook";
-import { copyStoppedHere, SignOutLink, type UnsentAsk, useUnsentArm } from "./SignOutLink";
+import { copyStoppedHere, OperatorCard, SignOutLink, type UnsentAsk, useUnsentArm } from "./SignOutLink";
 import { meetsMasterPasswordFloor } from "./strength";
-import { abandonSignIn as endFlowSession, beginSignIn, beginUnlock, nameTypedAddress, signInForm, type SignInFlow } from "./tabsession";
+import { abandonSignIn as endFlowSession, beginSignIn, beginUnlock, lockTabTokens, nameTypedAddress, signInForm, type SignInFlow } from "./tabsession";
 import { clearRestoreStop, restoreStopped } from "../vault/restorestop";
 
 export type { LoginMeta } from "./opensession";
@@ -319,15 +323,17 @@ export function Welcome(p: Props) {
           <h1><Wordmark /></h1>
         </div>
         {p.notice && <Msg kind="info">{p.notice}</Msg>}
-        <PinSettled ctx={p.ctx} forPassword={"unlock" in p.mode} onForgotten={() => void p.onRetryPolicy()} held={"unlock" in p.mode ? { session: p.mode.unlock, onReady: p.onReady, onForget: p.onForget } : undefined}>
-          {(pin, cardNotice) =>
-            "unlock" in p.mode ? (
-              <Unlock ctx={p.ctx} policy={p.policy} pin={pin} cardNotice={cardNotice} session={p.mode.unlock} onReady={p.onReady} onForget={p.onForget} onSessionEnded={p.onSessionEnded ?? (() => p.onForget(SESSION_EXPIRED_NOTICE))} endedByBrowser={p.endedByBrowser === true} />
-            ) : (
-              <FreshStart {...p} pin={pin} cardNotice={cardNotice} />
-            )
-          }
-        </PinSettled>
+        <OperatorLineAbove.Provider value={operatorEndLine(p.notice)}>
+          <PinSettled ctx={p.ctx} forPassword={"unlock" in p.mode} onForgotten={() => void p.onRetryPolicy()} held={"unlock" in p.mode ? { session: p.mode.unlock, onReady: p.onReady, onForget: p.onForget } : undefined}>
+            {(pin, cardNotice) =>
+              "unlock" in p.mode ? (
+                <Unlock ctx={p.ctx} policy={p.policy} pin={pin} cardNotice={cardNotice} session={p.mode.unlock} onReady={p.onReady} onForget={p.onForget} onSessionEnded={p.onSessionEnded ?? (() => p.onForget(SESSION_EXPIRED_NOTICE))} endedByBrowser={p.endedByBrowser === true} />
+              ) : (
+                <FreshStart {...p} pin={pin} cardNotice={cardNotice} />
+              )
+            }
+          </PinSettled>
+        </OperatorLineAbove.Provider>
       </div>
     </div>
   );
@@ -502,8 +508,9 @@ export function RecordDamaged({ origin, onForget, userId }: { origin: string; on
 }
 
 /** What "Forget this server" asked, and whether it asked over a stopped copy (vault/restorestop.ts), or, with nothing
- *  unsent, because held copies kept here go with the forgetting ([held]). */
-export type ForgetAsk = UnsentAsk & { readonly stopped?: true; readonly held?: true };
+ *  unsent, because held copies kept here go with the forgetting ([held]). [apart]: the ask's first line and the operator
+ *  account's count line under it, each said as a paragraph of its own. */
+export type ForgetAsk = UnsentAsk & { readonly stopped?: true; readonly held?: true; readonly apart?: readonly [string, string] };
 
 /**
  * Where a stopped copy's backup file can be made from the card that offers "Forget this server": `export`, the fork card,
@@ -520,12 +527,15 @@ export type ForgetWhere = "export" | "no_backup";
  * saves the server no longer has. Its question says, by [where], how a backup file is made first or that none can be
  * made from this screen, then the count. A stop that cannot be read is not said, as in the sign-out. On the fork card
  * (`export`), a copy that is not stopped with changes not sent (or a count it can't tell) is offered the backup file
- * first too, with its own line, then the count.
+ * first too, with its own line, then the count. [over.operator]: the account this browser's stored card names as the
+ * operator, whose copy opens in no browser: no backup file is offered (`no_backup`), and the count is said in that
+ * account's own words, as its Sign out says it, never as changes that can still be sent; under a line above it, the count
+ * is a paragraph of its own ([apart]).
  */
 export async function forgetServerAsk(
   userId: string | null,
   unsent: (userId: string) => Promise<number | null> = unsentChangeCount,
-  over: { readonly where: ForgetWhere; readonly stopped?: (userId: string) => Promise<boolean>; readonly held?: (userId: string) => Promise<boolean> } = { where: "no_backup" },
+  over: { readonly where: ForgetWhere; readonly operator?: boolean; readonly stopped?: (userId: string) => Promise<boolean>; readonly held?: (userId: string) => Promise<boolean> } = { where: "no_backup" },
 ): Promise<ForgetAsk | null> {
   if (!userId) return null;
   let stopped = false;
@@ -540,8 +550,13 @@ export async function forgetServerAsk(
   } catch {
     n = null;
   }
-  const line = unsentLine(n);
-  if (stopped) return { text: [over.where === "export" ? FORGET_STOPPED_EXPORT_FIRST : FORGET_STOPPED_NO_BACKUP, line].filter(Boolean).join(" "), unsent: n, stopped: true };
+  const operator = over.operator === true;
+  const where: ForgetWhere = operator ? "no_backup" : over.where;
+  const line = operator ? operatorUnsentLine(n) : unsentLine(n);
+  if (stopped) {
+    const first = where === "export" ? FORGET_STOPPED_EXPORT_FIRST : FORGET_STOPPED_NO_BACKUP;
+    return { text: [first, line].filter(Boolean).join(" "), unsent: n, stopped: true, ...(operator && line !== undefined ? { apart: [first, line] as const } : {}) };
+  }
   if (line === undefined) {
     // Nothing unsent, but held copies kept here (Recently removed, Items set aside) go with the forgetting: it asks first.
     let held: boolean;
@@ -554,8 +569,11 @@ export async function forgetServerAsk(
   }
   // On the fork card the copy opens here read-only and can be exported: the changes the forgetting would delete can be
   // kept in a backup file first, so that way is said before the count. The offer is a choice; the second click forgets.
-  return { text: over.where === "export" ? `${FORGET_FORK_EXPORT_FIRST} ${line}` : line, unsent: n };
+  return { text: where === "export" ? `${FORGET_FORK_EXPORT_FIRST} ${line}` : line, unsent: n };
 }
+
+/** The operator account's count line under a line above it: a paragraph of its own, 8 px under it, in the body's ink. */
+const COUNT_APART: React.CSSProperties = { margin: "8px 0 0", color: "var(--ink)" };
 
 /**
  * "Forget this server", armed by unsent changes or a stopped copy ({@link forgetServerAsk}). [onForget] resolves to the
@@ -563,9 +581,9 @@ export async function forgetServerAsk(
  * that line is said until the next click of this button (which "Keep this server" can only follow), and not again after it.
  * A forgetting that runs takes no click: the button stays disabled until [onForget] has settled, and a second act while it
  * runs (two clicks dispatched before the page is drawn again) is dropped, so it never meets the first one's lock and is
- * never refused for it.
+ * never refused for it. [operator]: the account this browser's stored card names as the operator ({@link forgetServerAsk}).
  */
-function ForgetServerButton({ userId, where, onForget }: { userId: string | null; where: ForgetWhere; onForget: () => void | Promise<string | void> }) {
+function ForgetServerButton({ userId, where, operator = false, onForget }: { userId: string | null; where: ForgetWhere; operator?: boolean; onForget: () => void | Promise<string | void> }) {
   const running = useRef(false);
   const [forgetting, setForgetting] = useState(false);
   const [notForgotten, setNotForgotten] = useState("");
@@ -583,7 +601,7 @@ function ForgetServerButton({ userId, where, onForget }: { userId: string | null
       }
     })();
   };
-  const { armed, busy, click, cancel } = useUnsentArm(() => forgetServerAsk(userId, undefined, { where }), forget, userId ? { userId, keepHeld: false } : undefined);
+  const { armed, busy, click, cancel } = useUnsentArm(() => forgetServerAsk(userId, undefined, { where, operator }), forget, userId ? { userId, keepHeld: false } : undefined);
   const ask = armed as ForgetAsk | null;
   // The approved armed label names unsent changes: over a stopped copy it is said only where some were counted.
   const armedLabel = ask?.stopped && !(ask.unsent !== null && ask.unsent > 0) ? FORGET_STOPPED_ARMED_LABEL : ask?.held ? FORGET_HELD_ARMED_LABEL : FORGET_ARMED_LABEL;
@@ -592,7 +610,18 @@ function ForgetServerButton({ userId, where, onForget }: { userId: string | null
       {/* Nothing was forgotten: said in the error strip, which a screen reader says by itself, so the polite region below
           does not say it again. */}
       {!armed && notForgotten && <Msg kind="err">{notForgotten}</Msg>}
-      {armed && <Msg kind="info">{armed.text}</Msg>}
+      {armed && (
+        <Msg kind="info">
+          {ask?.apart ? (
+            <>
+              <p style={{ marginBottom: 0 }}>{ask.apart[0]}</p>
+              <p style={COUNT_APART}>{ask.apart[1]}</p>
+            </>
+          ) : (
+            armed.text
+          )}
+        </Msg>
+      )}
       <Announcer text={armed?.text ?? ""} />
       {/* The armed press gives something up, so it is drawn in red words, as the offline copy card's are. */}
       <button
@@ -699,8 +728,13 @@ type StoppedAddress = { readonly userId: string; readonly email: string };
  * server's rule kept apart stay, and the copy's own are carried to them first; nothing is sent. Where a tab has the
  * account open, or the browser cannot tell, nothing is removed, the question closes, the refusal stays, and the first
  * screen's own line for that case is said ({@link STOPPED_COPY_NOT_REMOVED_OPEN}, {@link STOPPED_COPY_NOT_REMOVED_CANNOT_TELL}).
+ * For the account this browser's stored card names as the operator (read at each drawing, as that account's other cards
+ * read it), the question is that account's: no sentence that the copy opens with the master password, the count in that
+ * account's words as a paragraph of its own, and no hint to keep the copy. No password is asked on this road, and
+ * nothing is sent, for any account.
  */
-function StoppedCopyWayOut({ stopped, onRemoved }: { stopped: StoppedAddress; onRemoved: () => void }) {
+function StoppedCopyWayOut({ ctx, stopped, onRemoved }: { ctx: WebContext; stopped: StoppedAddress; onRemoved: () => void }) {
+  const operator = storedCardNamesOperator(ctx.pins, ctx.origin, stopped.userId);
   const [ask, setAsk] = useState<{ readonly unsent: number | null; readonly held: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [line, setLine] = useState("");
@@ -731,8 +765,8 @@ function StoppedCopyWayOut({ stopped, onRemoved }: { stopped: StoppedAddress; on
   }
   return (
     <div className="msg info" role="group" aria-label={STOPPED_COPY_REMOVE} style={{ display: "block" }} data-testid="stopped-copy-remove">
-      {stoppedCopyRemoveAsk(stopped.email, ask.unsent, ask.held).map((p) => (
-        <p key={p}>{p}</p>
+      {stoppedCopyRemoveAsk(stopped.email, ask.unsent, ask.held, operator).map((p, i) => (
+        <p key={p} style={operator && i > 0 ? COUNT_APART : undefined}>{p}</p>
       ))}
       <button type="button" className="ghost" disabled={busy} onClick={() => setAsk(null)}>{STOPPED_COPY_KEEP}</button>
       <button type="button" className="ghost" style={{ color: "var(--danger)" }} disabled={busy} onClick={() => void remove()}>{STOPPED_COPY_REMOVE_CONFIRM}</button>
@@ -774,13 +808,16 @@ export function PinStop({ ctx, first, held, onRetry, onForgotten }: { ctx: WebCo
     const forked = first.state.kind === "forked";
     // CARD_RECORD_DAMAGED: a record that does not decode checks nothing, so it stays blocked and offers no copy to open.
     if (!forked) return <RecordDamaged origin={ctx.origin} onForget={forget} userId={held?.session.userId ?? null} />;
+    // The account the stored record kept under the fork names as the operator: its copy opens in no browser, so nothing
+    // of it is said to stay readable, and Forget this server offers no backup file and counts in that account's words.
+    const operator = held !== undefined && storedCardNamesOperator(ctx.pins, ctx.origin, held.session.userId);
     return (
       <div>
         <Msg kind="err">{CARD_FORK}</Msg>
-        {forked && held && <HeldCopyUnlock ctx={ctx} held={held} mode="forked_copy" />}
+        {forked && held && <HeldCopyUnlock ctx={ctx} held={held} mode="forked_copy" operator={operator} />}
         {/* With no session kept, forgetting removes only this browser's record of the origin: no copy goes. */}
-        <p className="muted">{held ? FORGET_DELETES_COPY : FORGET_KEEPS_COPIES}</p>
-        <ForgetServerButton userId={held?.session.userId ?? null} where="export" onForget={forget} />
+        <p className="muted">{held ? (operator ? FORGET_DELETES_COPY_OPERATOR : FORGET_DELETES_COPY) : FORGET_KEEPS_COPIES}</p>
+        <ForgetServerButton userId={held?.session.userId ?? null} where="export" operator={operator} onForget={forget} />
       </div>
     );
   }
@@ -807,17 +844,33 @@ export function PinStop({ ctx, first, held, onRetry, onForgotten }: { ctx: WebCo
 }
 
 /**
+ * True under a card notice that already says the operator line (App's end of this browser's hold with it): the card
+ * below does not say that line again.
+ */
+const OperatorLineAbove = createContext(false);
+
+/**
  * Design §4.4 "A fork stops traffic, not reading" and "A session the server ends does not delete the device's copy":
  * the copy this browser holds opens with the master password, as an offline unlock does, and is read-only: nothing is
  * sent to the origin, nothing from it is accepted, nothing written. [mode] says which it is; the copy of an account
  * stopped after a jump of the server's counter (`restored_copy`, vault/restorestop.ts) says what a forked copy says.
+ * [operator]: the stored card names the account as the operator, which no browser opens, so the form opens nothing.
+ * [onOperator]: a stopped copy's opening that refused the operator account tells the card, which is then that account's.
  */
-function HeldCopyUnlock({ ctx, held, mode }: { ctx: WebContext; held: Held; mode: "forked_copy" | "ended_copy" | "restored_copy" }) {
+function HeldCopyUnlock({ ctx, held, mode, operator = false, onOperator }: { ctx: WebContext; held: Held; mode: "forked_copy" | "ended_copy" | "restored_copy"; operator?: boolean; onOperator?: () => void }) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const lineAbove = useContext(OperatorLineAbove);
   // A stopped copy's opening says an operator's account in its own error place (its "Sign out" stays the way out).
-  const enter = useEnter(ctx, held.onReady, held.onForget, null, mode === "restored_copy" ? setErr : undefined);
+  const refuseOperator =
+    mode === "restored_copy"
+      ? (line: string) => {
+          setErr(line);
+          onOperator?.();
+        }
+      : undefined;
+  const enter = useEnter(ctx, held.onReady, held.onForget, null, refuseOperator);
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -849,6 +902,12 @@ function HeldCopyUnlock({ ctx, held, mode }: { ctx: WebContext; held: Held; mode
         pending = await cachedPendingWraps(uid);
       }
       const copy = await openFromCopy({ keys, pending, pins: ctx.pins, origin: ctx.origin, userId: uid, password, knownIdentityPub: known });
+      if (copy.kind === "operator") {
+        // The stored card names this account as the operator: refused before anything opened, and ended as the vault's
+        // entry ends that refusal on this card (a stopped copy says it in its own error place).
+        endOperator(ctx, held.onForget, refuseOperator, { flow });
+        return;
+      }
       if (copy.kind === "opened") {
         await enter({ opened: copy.opened, keys: copy.keys, wrap: copy.wrap, pending: copy.pending, email: held.session.email, pin: copy.pin, cardNotice: null, mode, flow });
         return;
@@ -860,6 +919,18 @@ function HeldCopyUnlock({ ctx, held, mode }: { ctx: WebContext; held: Held; mode
     }
   };
   const ended = mode === "ended_copy";
+  // The operator account (the stored card names it, or this form refused it): the read line in that account's words, and
+  // neither the password field nor the open press. The operator line stands in their place in the form's own ink, once:
+  // not where this form's refusal says it in its error place, nor under a card notice that says it.
+  const refused = err === OPERATOR_NOT_ON_WEB;
+  if (operator || refused) {
+    return (
+      <form onSubmit={submit}>
+        <p>{FORKED_COPY_READ_OPERATOR}</p>
+        {refused ? <Msg kind="err">{err}</Msg> : !lineAbove && <p>{OPERATOR_NOT_ON_WEB}</p>}
+      </form>
+    );
+  }
   return (
     <form onSubmit={submit}>
       <p>{ended ? ENDED_COPY_READ : FORKED_COPY_READ}</p>
@@ -1226,6 +1297,26 @@ function putRecordBack(before: Session | null, userId: string): void {
   else saveSession({ ...before, tokens: null });
 }
 
+/**
+ * The operator account's end on the web, wherever the newest verified card is found to name it: at the vault's entry
+ * (the account was opened, and its keys are wiped here), or before a copy this browser holds is opened (openFromCopy's
+ * `operator`: nothing was opened). The held sign-in, where there is one, is ended at the server by its own token, and App
+ * ends this browser's hold with the operator line, as the unlock card ends that refusal. [refuseOperator]: a caller that
+ * opens a copy stopped after a jump of the server's counter, or the sign-in form's way into such a copy, says the refusal
+ * in its own form instead: nothing is sent and nothing is handed to App, so the copy, its marks and the person's own way
+ * out stay.
+ */
+function endOperator(ctx: WebContext, onForget: (notice?: string) => void, refuseOperator: ((line: string) => void) | undefined, c: { opened?: OpenedAccount; flow: SignInFlow | null }): void {
+  if (refuseOperator !== undefined) {
+    if (c.opened !== undefined) wipeOpened(c.opened);
+    refuseOperator(OPERATOR_NOT_ON_WEB);
+    return;
+  }
+  if (c.opened !== undefined) wipeOpened(c.opened);
+  void abandonSignIn(ctx.client, c.flow);
+  onForget(OPERATOR_NOT_ON_WEB);
+}
+
 /** [how]: how the session is made (§8.5, the one-tap contact list); null for the unlock of a held session. */
 /**
  * Design §12.2 rule 7: when the verified card names this account as the operator (a handover made this member the
@@ -1245,14 +1336,7 @@ export function useEnter(ctx: WebContext, onReady: Ready, onForget: (notice?: st
         r = await enterVault(ctx, { opened: c.opened, keys: c.keys, wrap: c.wrap, pendingWraps: c.pending, email: c.email, pin: c.pin, cardNotice: c.cardNotice, how, mode: c.mode, ...(c.serverKeysNotKnown === true ? { serverKeysNotKnown: true } : {}), ...(c.copySealedElsewhere === true ? { copySealedElsewhere: true } : {}), ...(c.signal !== undefined ? { signal: c.signal } : {}), ...(c.mode === undefined || c.mode === "online" ? { password: c.password } : {}) });
       } catch (e) {
         if (!(e instanceof OperatorAccountError)) throw e;
-        if (refuseOperator !== undefined) {
-          wipeOpened(c.opened);
-          refuseOperator(OPERATOR_NOT_ON_WEB);
-          return;
-        }
-        wipeOpened(c.opened);
-        void abandonSignIn(ctx.client, c.flow);
-        onForget(OPERATOR_NOT_ON_WEB);
+        endOperator(ctx, onForget, refuseOperator, c);
         return;
       }
       // A kit capture's entry asks its hold last: any end that landed while the vault was being entered (a sign-out, a
@@ -1328,6 +1412,15 @@ function SignIn({ ctx, pin, cardNotice, onReady, onForget, lockedEmail, initialE
       // read is a stopped one only where this browser's localStorage mark says the account is stopped; then nothing is
       // sent. Otherwise the sign-in goes on below, as for a copy without a stop.
       const uid = boundAccountAt(email);
+      // Where that record binds the address to the account the card this browser stores names as the operator, the form
+      // refuses at once, in its own operator form: nothing is derived from the password, nothing is read or sent.
+      if (uid !== null && storedCardNamesOperator(ctx.pins, ctx.origin, uid)) {
+        // The keys a request for the two-step code held go too.
+        twoStep.current?.drop();
+        twoStep.current = null;
+        setErr(OPERATOR_NOT_ON_WEB);
+        return;
+      }
       const held = uid === null ? null : await copyAsItIs(uid);
       if (uid !== null && held?.kind === "unreadable" && restoreStopped(uid)) {
         setErr(OFFLINE_COPY_UNREADABLE);
@@ -1344,6 +1437,12 @@ function SignIn({ ctx, pin, cardNotice, onReady, onForget, lockedEmail, initialE
             return;
           }
           const copy = await openFromCopy({ keys, pending: pendingKeysOf(held.pending), pins: ctx.pins, origin: ctx.origin, userId: uid, password, knownIdentityPub: known });
+          if (copy.kind === "operator") {
+            // The stored card names this account as the operator: refused before anything opened, and said in this
+            // form's error place as this way in says it at the vault's entry (enterCopy). No session was made here.
+            endOperator(ctx, onForget, setErr, { flow: null });
+            return;
+          }
           if (copy.kind === "opened") {
             await enterCopy({ opened: copy.opened, keys: copy.keys, wrap: copy.wrap, pending: copy.pending, email, pin: copy.pin, cardNotice: null, mode: "offline", flow: null });
             return;
@@ -1380,6 +1479,8 @@ function SignIn({ ctx, pin, cardNotice, onReady, onForget, lockedEmail, initialE
         // Spec 01 §7: a copy this browser holds of the answered account is compared with before anything is written over it.
         heldCopy: (userId) => copyAtUnlock(userId),
         installed: flow.installed,
+        // The account the address is bound to here: refused there too, after each await before the derivation.
+        typed: uid,
       });
       switch (r.kind) {
         case "opened": {
@@ -1498,6 +1599,35 @@ function SignIn({ ctx, pin, cardNotice, onReady, onForget, lockedEmail, initialE
 
 // ---- Unlock a session this browser holds ----------------------------------------------------------------
 
+/**
+ * The held session of the account this browser's stored card names as the operator, ended once when its unlock card is
+ * first drawn with the pair: the web has no use for that session (the account opens in no browser), and a live token
+ * left here is one a later served page could use. Its own refresh token ends it at the server (`end-session`, the call
+ * the operator refusal ends it with), best effort, and nothing else is sent. The pair goes from this tab and from the
+ * session record, so the card drawn again (a reload) holds no pair and ends nothing.
+ */
+function endOperatorHold(client: WebContext["client"]): void {
+  void lockTabTokens(client, { flush: null, flushWaitMs: 0, revoke: true });
+}
+
+/**
+ * The card of a session this browser holds, with its pair or without, for the account this browser's stored card names
+ * as the operator: that account opens in no browser, so neither an unlock nor a sign-in is offered. The operator line
+ * stands in their place, in the card's own ink, once (not under a notice that says it), and Sign out asks in that
+ * account's own words. No count is said on the card: each way that removes the changes says it first.
+ */
+function OperatorHeldCard({ session, onForget }: { session: Session; onForget: (notice?: string) => void }) {
+  const lineAbove = useContext(OperatorLineAbove);
+  return (
+    <>
+      {!lineAbove && <p>{OPERATOR_NOT_ON_WEB}</p>}
+      <OperatorCard.Provider value={true}>
+        <SignOutLink userId={session.userId} onSignOut={() => onForget()} />
+      </OperatorCard.Provider>
+    </>
+  );
+}
+
 function Unlock({ ctx, policy, pin, cardNotice, session, onReady, onForget, onSessionEnded, endedByBrowser = false }: { ctx: WebContext; policy: ClientPolicyV2 | null; pin: WebPin; cardNotice: CardStatus | null; session: Session; onReady: Ready; onForget: (notice?: string) => void; onSessionEnded: () => void; endedByBrowser?: boolean }) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -1509,6 +1639,9 @@ function Unlock({ ctx, policy, pin, cardNotice, session, onReady, onForget, onSe
   // The address is bound here to another account than this kept session's: the offer to forget that earlier account.
   const [earlier, setEarlier] = useState<EarlierOffer | null>(null);
   const [forgotLine, setForgotLine] = useState("");
+  // The stopped copy's opening refused the operator account (it read the stored card): the card is then that account's.
+  const [copyRefusedOperator, setCopyRefusedOperator] = useState(false);
+  const lineAbove = useContext(OperatorLineAbove);
   const enter = useEnter(ctx, onReady, onForget);
   const mounted = useMountedRef();
   const { name, origin } = instanceLabel(pin);
@@ -1546,17 +1679,38 @@ function Unlock({ ctx, policy, pin, cardNotice, session, onReady, onForget, onSe
     };
   }, [session.userId]);
   const stopped = copyStopped || restoreStopped(session.userId);
+  // The account this browser's own stored, verified card names as the operator (the settled pin, the card stored now, or
+  // the stopped copy's refusal, which read that card): no browser opens that account, its copy here included. Read from
+  // that card and never from a server's answer or App's notice, so no server can turn an account's card into this one,
+  // and the card after the operator account's end holds after a reload, when App's notice of that end is gone.
+  const operatorCard = copyRefusedOperator || storedCardNamesOperator(ctx.pins, ctx.origin, session.userId);
+  // That account's unlock card with its pair (drawn below as OperatorHeldCard): its held session is ended once, when the
+  // card is first drawn so, and only once the copy's own stop read has answered, since a stopped copy keeps its pair
+  // until its own sign-out. Not under a capture, and not while an unlock of this card is under way (it ends its own).
+  const holdEnded = useRef(false);
+  const endsHold = operatorCard && !stopped && !endedByServer(session) && !!session.tokens && capture === null && !busy;
+  useEffect(() => {
+    if (!endsHold || holdEnded.current) return;
+    holdEnded.current = true;
+    void stopRead.current.then((s) => {
+      if (s !== "stopped" && !restoreStopped(session.userId)) endOperatorHold(ctx.client);
+    });
+  }, [endsHold, ctx.client, session.userId]);
 
   if (stopped) {
     // The stopped copy asks this server nothing: no unlock and no sign-in are offered, and no card notice is said (the
-    // gate refused the card's pin refresh, which would read as a server out of reach). Its copy opens read-only.
+    // gate refused the card's pin refresh, which would read as a server out of reach). Its copy opens read-only. For the
+    // operator account (operatorCard) its copy opens nothing: the welcome and the stamp go, the stop's second line and
+    // the form say so, and its Sign out asks in that account's own words.
     return (
       <>
-        <p style={{ textAlign: "center" }}>Welcome back</p>
-        <OfflineCopyUnlockLine stamp={copyStamp} />
-        <RestoredStopLines />
-        <HeldCopyUnlock ctx={ctx} held={{ session, onReady, onForget }} mode="restored_copy" />
-        <SignOutLink userId={session.userId} onSignOut={() => onForget()} />
+        {!operatorCard && <p style={{ textAlign: "center" }}>Welcome back</p>}
+        {!operatorCard && <OfflineCopyUnlockLine stamp={copyStamp} />}
+        <RestoredStopLines operator={operatorCard} />
+        <HeldCopyUnlock ctx={ctx} held={{ session, onReady, onForget }} mode="restored_copy" operator={operatorCard} onOperator={() => setCopyRefusedOperator(true)} />
+        <OperatorCard.Provider value={operatorCard}>
+          <SignOutLink userId={session.userId} onSignOut={() => onForget()} />
+        </OperatorCard.Provider>
       </>
     );
   }
@@ -1567,14 +1721,22 @@ function Unlock({ ctx, policy, pin, cardNotice, session, onReady, onForget, onSe
     // "Sign out" is the person's own act, and deletes the copy (it asks first when changes are unsent).
     return (
       <>
-        <p style={{ textAlign: "center" }}>Welcome back</p>
-        <OfflineCopyUnlockLine stamp={copyStamp} />
+        {/* For the operator account (operatorCard): no browser opens that account, its copy here included, so neither the */}
+        {/* sign-in (its welcome, address, password and press) nor the copy (its stamp, read line and open) is offered, */}
+        {/* and nothing says that a sign-in or the copy follows; the line, the count, what stays and Sign out remain, and */}
+        {/* that Sign out asks in that account's own words. */}
+        {!operatorCard && <p style={{ textAlign: "center" }}>Welcome back</p>}
+        {!operatorCard && <OfflineCopyUnlockLine stamp={copyStamp} />}
         {/* Ended by this browser itself (App endByClient): the notice above says why, the count, and what stays. */}
         {/* A session this browser could not confirm in time ended here, not at the server: said as that end. */}
-        {!endedByBrowser && <Msg kind="info">{session.endedUnconfirmed === true || endedUnconfirmed(session.userId) ? SESSION_NOT_CONFIRMED : SESSION_ENDED_HELD}</Msg>}
-        <SignIn ctx={ctx} pin={pin} cardNotice={cardNotice} onReady={onReady} onForget={onForget} lockedEmail={session.email} />
-        <HeldCopyUnlock ctx={ctx} held={{ session, onReady, onForget }} mode="ended_copy" />
-        <SignOutLink userId={session.userId} onSignOut={() => onForget()} sendFirst={UNSENT_SEND_FIRST_SIGN_IN} />
+        {!operatorCard && <>{!endedByBrowser && <Msg kind="info">{session.endedUnconfirmed === true || endedUnconfirmed(session.userId) ? SESSION_NOT_CONFIRMED : SESSION_ENDED_HELD}</Msg>}</>}
+        {/* The operator account's card says that account's line, once: not under a notice that says it (App's end). */}
+        {operatorCard && !lineAbove && <Msg kind="info">{OPERATOR_NOT_ON_WEB}</Msg>}
+        {!operatorCard && <SignIn ctx={ctx} pin={pin} cardNotice={cardNotice} onReady={onReady} onForget={onForget} lockedEmail={session.email} />}
+        {!operatorCard && <HeldCopyUnlock ctx={ctx} held={{ session, onReady, onForget }} mode="ended_copy" />}
+        <OperatorCard.Provider value={operatorCard}>
+          <SignOutLink userId={session.userId} onSignOut={() => onForget()} sendFirst={UNSENT_SEND_FIRST_SIGN_IN} />
+        </OperatorCard.Provider>
       </>
     );
   }
@@ -1582,6 +1744,8 @@ function Unlock({ ctx, policy, pin, cardNotice, session, onReady, onForget, onSe
   if (!session.tokens || signInInstead) {
     // A browser without the offline copy keeps no token once locked: this is a full sign-in, the email fixed. And after
     // the server's keys could not be compared with anything here (spec 01 §7): the sign-in the unlock card offered.
+    // Not for the operator account (operatorCard): no sign-in is offered, so nothing is derived or sent.
+    if (operatorCard) return <OperatorHeldCard session={session} onForget={onForget} />;
     return (
       <>
         <p style={{ textAlign: "center" }}>Welcome back</p>
@@ -1674,6 +1838,13 @@ function Unlock({ ctx, policy, pin, cardNotice, session, onReady, onForget, onSe
           // The session every tab shares was gone from the record: the transport raised that end already (App lands the
           // tab as another tab's sign-out, or another account's sign-in, lands it); no refusal's line before the landing.
           return;
+        case "operator":
+          // The newest verified card names this account as the operator, refused before anything opened. The held
+          // session is ended at the server by its own token, then App ends this browser's hold on it with the operator
+          // line, as when the vault's entry finds the same card.
+          void abandonSignIn(ctx.client, flow);
+          onForget(OPERATOR_NOT_ON_WEB);
+          return;
         case "identity_fault":
           setErr(IDENTITY_FAULT);
           return;
@@ -1683,6 +1854,12 @@ function Unlock({ ctx, policy, pin, cardNotice, session, onReady, onForget, onSe
         case "failed": {
           // No answer (spec 02 §8): this browser's copy of the account keys opens offline, checked as online.
           const copy = await openFromCopy({ keys: await cachedAccountKeys(session.userId), pending: await cachedPendingWraps(session.userId), pins: ctx.pins, origin: ctx.origin, userId: session.userId, password, knownIdentityPub: known });
+          if (copy.kind === "operator") {
+            // The stored card names this account as the operator, moved there after the unlock's own check (a refresh
+            // beside it): refused before anything opened, and ended as this card ends that refusal.
+            endOperator(ctx, onForget, undefined, { flow });
+            return;
+          }
           if (copy.kind === "opened") {
             await enter({ opened: copy.opened, keys: copy.keys, wrap: copy.wrap, pending: copy.pending, email: session.email, pin: copy.pin, cardNotice: null, mode: "offline", flow });
             return;
@@ -1702,6 +1879,9 @@ function Unlock({ ctx, policy, pin, cardNotice, session, onReady, onForget, onSe
   };
 
   if (capture) return <CaptureGate ctx={ctx} capture={capture} enter={enter} onForget={onForget} onGone={() => setCapture(null)} />;
+  // The operator account's unlock card: no welcome, no stamp of the copy, no field and no press (a field that can only
+  // refuse would still take that account's master password into the page).
+  if (operatorCard) return <OperatorHeldCard session={session} onForget={onForget} />;
 
   return (
     <>
@@ -2124,6 +2304,7 @@ function SignUp({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitted }
       {removedLine && <Msg kind="info">{removedLine}</Msg>}
       {err === RESTORED_STOPPED && stoppedFor !== null && (
         <StoppedCopyWayOut
+          ctx={ctx}
           stopped={stoppedFor}
           onRemoved={() => {
             setStoppedFor(null);
@@ -2255,6 +2436,14 @@ function KitRecover({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitt
       return;
     }
     setStoppedFor(null);
+    // The address bound here to the account the card this browser stores names as the operator: refused in the kit's
+    // own operator form, before anything is derived from the kit and before anything is sent; the kit is wiped.
+    if (typed !== null && storedCardNamesOperator(ctx.pins, ctx.origin, typed)) {
+      (step.input.kind === "qr" ? step.input.kit.secret : step.input.secret).fill(0);
+      setStep({ kind: "input" });
+      setErr(OPERATOR_NOT_ON_WEB);
+      return;
+    }
     setBusy(true);
     setErr("");
     const unname = nameTypedAddress(ctx.client, { road: "kit_recovery", typed });
@@ -2416,11 +2605,14 @@ function KitRecover({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitt
         {removedLine && <Msg kind="info">{removedLine}</Msg>}
         {err === RESTORED_STOPPED && stoppedFor !== null && (
           <StoppedCopyWayOut
+            ctx={ctx}
             stopped={stoppedFor}
             onRemoved={() => {
               setStoppedFor(null);
               setErr("");
-              setRemovedLine(STOPPED_COPY_REMOVED);
+              // The kit's recovery of the account the stored card names as the operator is refused in a browser: the
+              // line ends where the sign-up's does, without going on with the kit.
+              setRemovedLine(storedCardNamesOperator(ctx.pins, ctx.origin, stoppedFor.userId) ? withoutLastSentence(STOPPED_COPY_REMOVED) : STOPPED_COPY_REMOVED);
             }}
           />
         )}
@@ -2485,6 +2677,9 @@ export function kitCommitScreen(r: Exclude<KitCommitResult, { kind: "recovered" 
     case "operator":
       // After the commit: the password was already reset and the kit replaced without being shown.
       return { show: "form", err: OPERATOR_KIT_RESET_NOT_ON_WEB, endSession: true };
+    case "operator_not_sent":
+      // Before the commit was sent: nothing changed at the server, so the line is the kit check's own for that account.
+      return { show: "form", err: OPERATOR_NOT_ON_WEB, endSession: false };
     case "password_rule":
       // Nothing was sent and no card failed: the rule's own line (CARD_REFUSED is the card's refusal, not true here). A
       // person recovering with the kit has no password to sign in with: the confirmation has a line of its own here.

@@ -1523,7 +1523,7 @@ describe("VaultStore keeps an item's queued edits when a save cannot be queued",
   });
 
   it("a delete whose own row cannot be queued leaves the item's queued edits in the queue, and a reload still sends them", async () => {
-    // A delete folds nothing: its first change to the queue is its own row, so a refusal there has removed nothing.
+    // A delete folds the item's queued edits before it queues its own row; a refusal there puts them back, in their order.
     const { s, api, cache, store } = await seeded("writer");
     const before = await twoQueuedEdits(s, api, cache, store);
     api.offline = false;
@@ -1818,15 +1818,15 @@ describe("VaultStore keeps an item's queued edits when a save cannot be queued",
     expect(await cache.pending()).toEqual([]);
   });
 
-  it("a delete of an item with queued edits folds nothing: the edits are sent ahead of it, in their order", async () => {
+  it("a delete of an item with queued edits folds them into the delete: one delete is sent, from the base the oldest edit was made on", async () => {
     const { s, api, cache, store } = await seeded("writer");
-    const before = await twoQueuedEdits(s, api, cache, store);
+    await twoQueuedEdits(s, api, cache, store);
     api.offline = false;
-    await store.remove(s.itemId).catch(() => undefined);
-    const sent = api.pushes.flat();
-    expect(sent.slice(0, 2).map((m) => m.mutationId)).toEqual(before.map((m) => m.mutationId));
-    expect(sent[2]!.op).toBe("delete");
-    expect(sent[2]!.itemId).toBe(s.itemId);
+    await store.remove(s.itemId);
+    const sent = api.pushes.flat().filter((m) => m.itemId === s.itemId);
+    expect(sent.map((m) => [m.op, m.baseItemRev])).toEqual([["delete", 4]]);
+    expect(store.get(s.itemId)).toBeUndefined();
+    expect(await cache.pending()).toEqual([]);
   });
 
   // Conflict copies when a later part of the send fails. The server answers a change that another device's newer value

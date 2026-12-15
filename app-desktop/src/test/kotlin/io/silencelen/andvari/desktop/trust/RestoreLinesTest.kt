@@ -160,10 +160,16 @@ internal class RestoreLinesTest : RestoreTestKit() {
         val cutLines = page(w, cut)
         has(cutLines, ph(Placeholder.RESTORE_CUT_SHORT))
         assertFalse("This is not an andvari backup file, or it is damaged." in cutLines)
-        // A real backup made larger than any backup may be (the file grown past the limit; it is not read).
+        // A real backup made larger than any backup may be: its items part's length set past the bound and the file grown
+        // to hold it (it is not read).
         val file = java.io.File(newDir("over-limit"), "big.andvari")
         file.writeBytes(bytes)
-        RandomAccessFile(file, "rw").use { it.setLength(Backup.MAX_FILE_BYTES + 1) }
+        val itemsLength = headerEnd.toLong()
+        RandomAccessFile(file, "rw").use {
+            it.seek(itemsLength)
+            it.write(java.nio.ByteBuffer.allocate(8).order(java.nio.ByteOrder.LITTLE_ENDIAN).putLong(Backup.MAX_ITEMS_PART_BYTES + 1).array())
+            it.setLength(itemsLength + 8 + Backup.MAX_ITEMS_PART_BYTES + 1)
+        }
         val said = runBlocking { readBackup(w.m, assertNotNull(w.m.content.value), file) }
         assertEquals(ph(Placeholder.RESTORE_TOO_LARGE), said)
         assertTrue(w.m.restoring.value === cut, "nothing opened")

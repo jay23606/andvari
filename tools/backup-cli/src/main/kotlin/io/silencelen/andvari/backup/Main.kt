@@ -2,6 +2,7 @@ package io.silencelen.andvari.backup
 
 import io.silencelen.andvari.core.client.Backup
 import io.silencelen.andvari.core.client.BackupException
+import io.silencelen.andvari.core.client.FileBackupSource
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import java.io.File
 
@@ -115,12 +116,21 @@ private fun extract(path: String, outDirPath: String) {
     println("${written.size} attachment(s) extracted to $outDirPath — plaintext now on disk; delete when done.")
 }
 
-private fun readBackupFile(path: String): ByteArray {
+/**
+ * The file read part by part, never whole: one part in memory at a time, so a backup of any size is read. Its header and
+ * its parts' lengths are read before the passphrase is asked, so a file too large for any backup (its items part, or
+ * one file in it) is refused first, unread past them.
+ */
+private fun readBackupFile(path: String): FileBackupSource {
     val f = File(path)
     if (!f.isFile) die("no such file: $path")
-    // Same cap Backup.open enforces — checked here so a mis-pointed path can't balloon memory.
-    if (f.length() > Backup.MAX_FILE_BYTES) throw BackupException(Backup.ERR_TOO_LARGE, "file exceeds 256 MiB")
-    return f.readBytes()
+    val source = FileBackupSource(f)
+    try {
+        Backup.frame(source, partsCutShort = true)
+    } catch (e: BackupException) {
+        if (e.code == Backup.ERR_TOO_LARGE) throw e
+    }
+    return source
 }
 
 /**

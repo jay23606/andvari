@@ -136,6 +136,16 @@ export function expectNeverNothingLost(n: PolicyWipeNotice): void {
   expect(text.toLowerCase(), "never 'nothing was lost' while held copies are kept").not.toContain("nothing was lost");
 }
 
+/**
+ * Whether the kept item blob [blob] holds [word]. A kept blob is the unpadded base64url of the sealed bytes, so the word's
+ * UTF-8 bytes are looked for in the bytes the blob decodes to, not in its base64 text: there a short word turns up by
+ * chance, and a text that is only base64-encoded is not found. A blob that is not base64 is searched as it is.
+ */
+export function blobHolds(blob: string, word: string): boolean {
+  if (!/^[A-Za-z0-9+/_-]*={0,2}$/.test(blob)) return blob.includes(word);
+  return Buffer.from(blob, "base64url").includes(word);
+}
+
 /** A server that takes every change it is sent. */
 export const takesAll = async (b: Mutation[]): Promise<PushResponse> => ({ rev: 1, results: b.map((m) => ({ mutationId: m.mutationId, status: "applied" as const })) });
 

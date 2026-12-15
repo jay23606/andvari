@@ -227,7 +227,7 @@ class IphoneItemPlainCopyTest {
         assertEquals(listOf(copyOf(IphoneItemRows.CARDHOLDER, b.halfCard)), plainCopies(b, h), "no expiry's and no blank postal code's press")
 
         val l = b.show(b.login)
-        assertEquals(listOf(copyOf(IphoneItemRows.USERNAME, b.login)), plainCopies(b, l), "the name and the addresses have none")
+        assertEquals(listOf(copyOf(IphoneItemRows.USERNAME, b.login), copyOf(IphoneItemRows.ADDRESS + ".0", b.login)), plainCopies(b, l), "the name has none; the website has its own")
 
         val n = b.show(b.note)
         assertEquals(emptyList(), plainCopies(b, n), "a note has none")

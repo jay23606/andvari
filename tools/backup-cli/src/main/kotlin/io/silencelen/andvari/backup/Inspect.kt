@@ -60,8 +60,13 @@ object BackupInspect {
      * with the spec error code; per-attachment failures are collected, never fatal, so
      * the summary names everything that is wrong in one pass.
      */
-    fun verify(crypto: CryptoProvider, passphrase: String, file: ByteArray): VerifyReport {
-        val opened = Backup.open(crypto, passphrase, file)
+    fun verify(crypto: CryptoProvider, passphrase: String, file: ByteArray): VerifyReport = verified(Backup.open(crypto, passphrase, file))
+
+    /** [verify] over a file read part by part ([io.silencelen.andvari.core.client.BackupSource]): no whole-file bound, one part in memory at a time. */
+    fun verify(crypto: CryptoProvider, passphrase: String, source: io.silencelen.andvari.core.client.BackupSource): VerifyReport =
+        verified(Backup.open(crypto, passphrase, source))
+
+    private fun verified(opened: Backup.OpenedBackup): VerifyReport {
         val payload = opened.payload
 
         val byVault = payload.items.groupingBy { it.vaultId }.eachCount()

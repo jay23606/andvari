@@ -54,7 +54,7 @@ describe("member-recovery.json — wrappedUvk ciphertext + round trip", () => {
       "recoveryWrappedUvk",
     ).toBe(v.recoveryWrappedUvkB64);
     // openUvk recovers the SAME UVK (covers the random-nonce production path too).
-    expect(toB64(await openUvk(secret, v.recoveryWrappedUvkB64, v.userId)), "openUvk round-trip").toBe(v.uvkB64);
+    expect(toB64(await openUvk(secret, v.recoveryWrappedUvkB64, v.userId, () => {})), "openUvk round-trip").toBe(v.uvkB64);
   });
 
   it("generate() produces a piece whose blob opens back to the UVK (nondeterministic nonce)", async () => {
@@ -64,14 +64,14 @@ describe("member-recovery.json — wrappedUvk ciphertext + round trip", () => {
     // The piece carries no key of the old sign-in form: only the secret and the wrapped UVK (the vectors above still
     // grade recoveryAuthKey).
     expect(Object.keys(piece).sort()).toEqual(["recoverySecret", "recoveryWrappedUvk"]);
-    expect(toB64(await openUvk(piece.recoverySecret, piece.recoveryWrappedUvk, v.userId))).toBe(v.uvkB64);
+    expect(toB64(await openUvk(piece.recoverySecret, piece.recoveryWrappedUvk, v.userId, () => {}))).toBe(v.uvkB64);
   });
 });
 
 describe("member-recovery.json — fails closed + confirm-only", () => {
   it("a wrong secret fails the AEAD tag (availability denial, T1)", async () => {
     const wrong = new Uint8Array(32).map((_, i) => (i + 1) & 0xff); // 01 02 … not the pinned secret
-    await expect(openUvk(wrong, v.recoveryWrappedUvkB64, v.userId)).rejects.toThrow();
+    await expect(openUvk(wrong, v.recoveryWrappedUvkB64, v.userId, () => {})).rejects.toThrow();
   });
 
   it("confirmMatches is a byte-equal confirmation that tolerates display whitespace", () => {

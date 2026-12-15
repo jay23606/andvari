@@ -274,7 +274,9 @@ describe("A9 — second API-review round (VaultStore / Account)", () => {
       // The fake server of the tests (api/fakeproofs.testkit.ts) derives the public key an account holds; it is test code only.
       // The test accounts (testing/signedaccount.testkit.ts) derive at the small cost a test names; test code only, and
       // the live builder's refusal of that cost is proved in vault/registration.escrow.test.ts.
-      .map(rel).filter((p) => !["vault/account.ts", "export/export.ts", "crypto/keys.ts", "vault/onboardflow.ts", "vault/registration.ts", "vault/kitflow.ts", "vault/settingsflow.ts", "vault/sessionwrap.ts", "api/fakeproofs.testkit.ts", "testing/signedaccount.testkit.ts"].includes(p));
+      // The operator refusal's test account (vault/operatorfirst.web.testkit.ts) derives a version-2 wrap from its test
+      // password at the default cost; test code only.
+      .map(rel).filter((p) => !["vault/account.ts", "export/export.ts", "crypto/keys.ts", "vault/onboardflow.ts", "vault/registration.ts", "vault/kitflow.ts", "vault/settingsflow.ts", "vault/sessionwrap.ts", "api/fakeproofs.testkit.ts", "testing/signedaccount.testkit.ts", "vault/operatorfirst.web.testkit.ts"].includes(p));
     expect(rawKdf).toEqual([]);
     // The pre-session login derivation: only at the sign-in site, over the prelogin values.
     const logins = files.flatMap((f) =>

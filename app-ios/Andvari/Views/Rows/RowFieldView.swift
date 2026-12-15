@@ -14,7 +14,8 @@ extension RowLook {
 /// fixed-width face, and while it is hidden its dots stand in that same face, on one line. While a value is hidden, a
 /// screen reader hears the row's spoken word in its place, never the dots. At the right stand the row's own presses,
 /// each where the row has one (under a hidden value instead, where its dots would not fit beside them): the eye,
-/// which shows or hides the value, then the copy, which turns to a check while the value is on the clipboard. Each is a
+/// which shows or hides the value, or the open press, which opens the web address the row shows; then the copy, which
+/// always stands at the far right and turns to a check while the value is on the clipboard. Each is a
 /// symbol with a tap area of at least 44 points square, heard as the press's own words, and drawn at half strength
 /// while it may not be pressed. The presses sit at the top of the row: level with a one-line field's words, beside the
 /// first lines of a longer one. Only the presses take a tap. The section draws the row's background and padding. When
@@ -72,15 +73,19 @@ struct RowFieldView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// The row's own presses side by side, the eye then the copy, each where the row has one.
+    /// The row's own presses side by side, each where the row has one: the eye or the open press (never both), then the
+    /// copy, which always stands at the far right.
     @ViewBuilder private var presses: some View {
-        if row.eyePress != nil || row.clipPress != nil {
+        if row.eyePress != nil || row.openPress != nil || row.clipPress != nil {
             HStack(spacing: 0) {
                 if let eye = row.eyePress {
-                    symbolPress(eye, symbol: row.masked ? "eye" : "eye.slash", color: Palette.goldText)
+                    RowFieldPress(press: eye, symbol: row.masked ? "eye" : "eye.slash", color: Palette.goldText, ctx: ctx, desk: desk)
+                }
+                if let open = row.openPress {
+                    RowFieldPress(press: open, symbol: "arrow.up.right.square", color: Palette.goldText, ctx: ctx, desk: desk)
                 }
                 if let clip = row.clipPress {
-                    symbolPress(clip, symbol: row.clipDone ? "checkmark" : "doc.on.doc", color: row.clipDone ? Palette.ok : Palette.goldText)
+                    RowFieldPress.copy(clip, done: row.clipDone, ctx: ctx, desk: desk)
                 }
             }
         }
@@ -110,12 +115,27 @@ struct RowFieldView: View {
     private var valueFont: Font {
         row.mono ? .body.monospaced() : .body
     }
+}
 
-    /// One of the row's presses as a symbol in a 32-point frame inside a tap area of at least 44 points square, with a
-    /// spinner in its place while the press is busy. A screen reader hears the press's own words, not the symbol's name.
-    private func symbolPress(_ press: IphoneRow.Press, symbol: String, color: Color) -> some View {
+/// One of a row's own presses (a field's eye or copy, a one-time code's copy) as a symbol in a 32-point frame inside a
+/// tap area of at least 44 points square, with a spinner in its place while the press is busy, drawn at half strength
+/// while it may not be pressed. A screen reader hears the press's own words, not the symbol's name.
+struct RowFieldPress: View {
+    let press: IphoneRow.Press
+    let symbol: String
+    let color: Color
+    let ctx: RowContext
+    @ObservedObject var desk: RowDesk
+
+    /// The copy press of a row: `doc.on.doc` in gold, turned to a check in the good colour while the row says the copy
+    /// is done.
+    static func copy(_ press: IphoneRow.Press, done: Bool, ctx: RowContext, desk: RowDesk) -> RowFieldPress {
+        RowFieldPress(press: press, symbol: done ? "checkmark" : "doc.on.doc", color: done ? Palette.ok : Palette.goldText, ctx: ctx, desk: desk)
+    }
+
+    var body: some View {
         let can = desk.canPress(press, shape: ctx.shape)
-        return Button {
+        Button {
             desk.press(press, shape: ctx.shape)
         } label: {
             ZStack {

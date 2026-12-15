@@ -234,8 +234,8 @@ class IphoneAboveKitAndMoveTest {
             "vault.syncNow", "vault.trash", "vault.sharing", "vault.settings", "vault.lock",
         )
         val SETTINGS_BEFORE = listOf(
-            "vault.settings.back", "vault.settings.title", "vault.settings.email", "vault.settings.accountId.title",
-            "vault.settings.accountId.line", "vault.settings.accountId.value", "vault.settings.server.title",
+            "vault.settings.back", "vault.settings.title", "vault.settings.email", "vault.settings.accountId",
+            "vault.settings.accountId.copy", "vault.settings.accountId.line", "vault.settings.server.title",
             "vault.settings.server.instance", "vault.settings.server.origin", "vault.settings.server.keyLabel",
             "vault.settings.server.key", "vault.settings.server.card", "vault.settings.server.hashLabel",
             "vault.settings.server.hash", "vault.settings.server.forget.forget", "vault.settings.appearance.title",

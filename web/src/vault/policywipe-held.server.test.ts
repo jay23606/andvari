@@ -7,7 +7,7 @@ import { initSodium } from "../crypto/sodium";
 import { BOB, heldOf, namesIn } from "./fakesyncserver.testkit";
 import { type PolicyWipeNotice, retryHeldPolicyWipes } from "./policywipe";
 import { heldAtRest } from "./policyWipeHeldSeam";
-import { bobHoldsFamily, familyWithBobsCopy, nextOpening, ruleAllows, ruleForbids } from "./policywipe-held.testkit";
+import { blobHolds, bobHoldsFamily, familyWithBobsCopy, nextOpening, ruleAllows, ruleForbids } from "./policywipe-held.testkit";
 
 /** The day of the held copy of [vaultId] at rest for Bob; undefined where none is kept. */
 const dayAtRest = async (vaultId: string): Promise<number | undefined> => (await heldAtRest(BOB)).find((h) => h.vaultId === vaultId && !h.setAside)?.expungeAt;
@@ -65,7 +65,7 @@ describe("the rule cannot be used to make a browser drop a held copy", () => {
     await retryHeldPolicyWipes();
     const kept = (await heldAtRest(BOB)).find((h) => h.vaultId === old && !h.setAside);
     expect(kept?.items, "the vault's copy is held at rest").toBe(1);
-    expect(kept!.blobs.some((b) => b.includes("bank") || b.includes("pw1")), "kept sealed").toBe(false);
+    expect(kept!.blobs.some((b) => blobHolds(b, "bank") || blobHolds(b, "pw1")), "kept sealed").toBe(false);
     const again = await nextOpening(server, bob);
     expect(again.store.heldVaults().find((h) => h.vaultId === old)?.itemCount, "the next opening reads it").toBe(1);
   });
@@ -81,7 +81,7 @@ describe("the rule cannot be used to make a browser drop a held copy", () => {
     expect(heldOf(open), "rig: the open store holds it").toEqual([old]);
     const kept = (await heldAtRest(BOB)).find((h) => h.vaultId === old && !h.setAside);
     expect(kept?.items, "held at rest at once").toBe(1);
-    expect(kept!.blobs.some((b) => b.includes("bank") || b.includes("pw1")), "kept sealed").toBe(false);
+    expect(kept!.blobs.some((b) => blobHolds(b, "bank") || blobHolds(b, "pw1")), "kept sealed").toBe(false);
     const reload = await nextOpening(server, open);
     const row = reload.store.heldVaults().find((h) => h.vaultId === old);
     expect({ items: row?.itemCount, day: row?.expungeAt }).toEqual({ items: 1, day: kept!.expungeAt });

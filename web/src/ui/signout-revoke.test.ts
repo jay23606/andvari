@@ -143,10 +143,12 @@ describe("H135 — the sign-out confirm is the inline arm, and App.signOut raise
   it("both user sign-out seams go through SignOutLink — nothing calls onForget()/onSignOut raw", () => {
     // The unlock card, its per-tab sign-in, and the card of a session the server ended (design §4.4), each saying how
     // to try sending unsent changes first from where the person is; and the card of a copy stopped after a jump of the
-    // server's counter, which offers no send-first line.
+    // server's counter and the card of a held session of the account this browser's stored card names as the operator,
+    // which offer no send-first line.
     expect(welcomeTsx.split("<SignOutLink userId={session.userId} onSignOut={() => onForget()} sendFirst={UNSENT_SEND_FIRST_SIGN_IN} />").length - 1).toBe(2);
     expect(welcomeTsx.split("<SignOutLink userId={session.userId} onSignOut={() => onForget()} sendFirst={UNSENT_SEND_FIRST_UNLOCK} />").length - 1).toBe(1);
-    expect(welcomeTsx.split("<SignOutLink ").length - 1).toBe(4);
+    expect(welcomeTsx.split("<SignOutLink userId={session.userId} onSignOut={() => onForget()} />").length - 1).toBe(2);
+    expect(welcomeTsx.split("<SignOutLink ").length - 1).toBe(5);
     // The old bare links are gone: a raw link would wipe with no confirm at all now.
     expect(welcomeTsx).not.toMatch(/className="link" onClick=\{\(\) => onForget\(\)\}/);
     expect(welcomeTsx).not.toMatch(/className="link" onClick=\{onSignOut\}/);

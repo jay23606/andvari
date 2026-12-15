@@ -8,7 +8,8 @@ import { Account } from "../vault/account";
 import { accountId, type OpenedAccount } from "../vault/accountopen";
 import { AccountStateStore, type StateWrite } from "../vault/accountdocstore";
 import { bringHeldBack, type CopyAsItIs, endHeldCopies, HeldOnlyCache, heldStoreExists, heldStoreOwners, idbSupported, NullCache, openExistingVaultCache, openVaultCache, readCopyAsItIs, type VaultCache } from "../vault/idbcache";
-import { type CardStatus, cardNamesOperator, PinStore, type PinState, pinStopsTraffic, type WebPin } from "../vault/pinstore";
+import { type CardStatus, PinStore, type PinState, pinStopsTraffic, type WebPin } from "../vault/pinstore";
+import { operatorCheckAt, storedCardNamesOperator } from "../vault/operatorcheck";
 import { recordRecoveryChoiceWhereNone, writeMirror } from "../vault/recoverymirror";
 import { clearRestoreStop, holdRestoreStopInTab, markRestoreStop, onRestoreStop, RESTORE_STOP, type RestoreStopMark, restoreStopped } from "../vault/restorestop";
 import { exclusiveForCopy } from "../vault/policywipe";
@@ -89,6 +90,9 @@ export function createWebContext(client: ApiClient, origin: string, storage: Key
     const st = pins.state(origin);
     return pinStopsTraffic(st) ?? (credentialed ? noPinInForce(st) : null) ?? hold?.() ?? null;
   };
+  // The one check of the operator account, asked immediately before every request leaves: nothing that speaks as the
+  // account the card this browser stores names as the operator is sent, but that account's session's end.
+  client.operatorCheck = operatorCheckAt(pins, origin);
   return { client, wire, pins, origin, storage };
 }
 
@@ -232,7 +236,26 @@ export const ENDED_COPY_STOP = "session_ended";
 export function endedCopyHold(screen: { readonly kind: string; readonly store?: Pick<VaultStore, "readOnlyCopyReason"> }): string | null {
   if (screen.kind !== "vault") return null;
   const reason = screen.store?.readOnlyCopyReason();
+  if (reason === "ended" && endingAsOperator.has(screen.store!)) return null;
   return reason === "ended" ? ENDED_COPY_STOP : reason === "restored" ? RESTORE_STOP : null;
+}
+
+/** The stores App froze as it ends the operator account's open session ({@link endsAsOperator}). */
+const endingAsOperator = new WeakSet<object>();
+
+/**
+ * App ends an open session whose account the card this browser stores names as the operator: its store is frozen as the
+ * copy of an ended session, so nothing of the store is sent, and the hold above then lets the session's own end go, by
+ * its own refresh token (`end-session`). The transport refuses every other request that speaks as that account, so the
+ * hold has nothing else of that session to keep.
+ */
+export function endsAsOperator(store: object): void {
+  endingAsOperator.add(store);
+}
+
+/** Whether App froze [store] as it ends the operator account's open session ({@link endsAsOperator}): that end is under way. */
+export function operatorEndUnderWay(store: object): boolean {
+  return endingAsOperator.has(store);
 }
 
 /**
@@ -668,7 +691,8 @@ export async function enterVault(
   const stoppedAtStart = asked !== "forked_copy" && restoreStopped(opened.userId);
   let mode = stoppedAtStart ? "restored_copy" : asked;
   // Design §12.2 rule 7: the pinned card names this account as the operator: nothing of the session is kept.
-  if (cardNamesOperator(params.pin, opened.userId) || cardNamesOperator(ctx.pins.pinFor(ctx.origin), opened.userId)) throw new OperatorAccountError();
+  // The one check reads the card as this browser stores it, in force or kept under a fork; the road's own card is not read.
+  if (storedCardNamesOperator(ctx.pins, ctx.origin, opened.userId)) throw new OperatorAccountError();
   const id = accountId(opened);
   // The shared-vault layer borrows the session's keys before the Account takes ownership of them.
   const parts = { userId: opened.userId, uvk: opened.uvk, identity: opened.identity, signing: opened.signing, kem: opened.kem };

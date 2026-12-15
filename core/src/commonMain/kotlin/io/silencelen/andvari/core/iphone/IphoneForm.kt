@@ -627,7 +627,8 @@ internal class IphoneForm(
     /**
      * A field whose value is never hidden: [label] over [value], with [clipPress] at its right where there is one
      * ([IphoneRow.Field]). [clipDone]: the clip press is drawn as done; refused without a clip press, and a press that
-     * gives no clip is refused as the clip press.
+     * gives no clip is refused as the clip press. [openPress]: the press that opens the address the row shows, to the
+     * clip press's left; a press that opens no address, or that gives a clip, is refused as the open press.
      */
     fun field(
         id: String,
@@ -636,9 +637,10 @@ internal class IphoneForm(
         mono: Boolean,
         clipPress: IphoneRow.Press? = null,
         clipDone: Boolean = false,
+        openPress: IphoneRow.Press? = null,
     ): IphoneRow.Field {
-        fieldPresses(null, clipPress, clipDone)
-        return IphoneRow.Field(id, label, value, id + VALUE, mono, false, null, clipPress, clipDone, null)
+        fieldPresses(null, clipPress, clipDone, openPress)
+        return IphoneRow.Field(id, label, value, id + VALUE, mono, false, null, clipPress, clipDone, null, openPress)
     }
 
     /**
@@ -666,11 +668,36 @@ internal class IphoneForm(
         return IphoneRow.Field(id, label, value, id + VALUE, mono, true, eyePress, clipPress, clipDone, spoken)
     }
 
-    /** The presses a field may hold: an eye that gives no clip, a clip press that gives one, done only with one. */
-    private fun fieldPresses(eyePress: IphoneRow.Press?, clipPress: IphoneRow.Press?, clipDone: Boolean) {
+    /**
+     * An item's one-time code as one row ([IphoneRow.Code.oneTime]): [groups] large and not numbered under [label], the
+     * ring's [secondsLeft] of [periodSeconds], the seconds left in words as the page has always written them ("28s") and
+     * as a screen reader says them ("28 seconds left", the words of the time left), and [clipPress], drawn as done while
+     * [clipDone]. The press must give a clip, as a field's clip press must.
+     */
+    fun oneTimeCode(
+        id: String,
+        label: IphoneText,
+        groups: List<String>,
+        secondsLeft: Int,
+        periodSeconds: Int,
+        clipPress: IphoneRow.Press,
+        clipDone: Boolean,
+    ): IphoneRow.Code {
+        fieldPresses(null, clipPress, clipDone)
+        val seconds = IphoneText.Plain("${secondsLeft}s")
+        val spoken = counted(secondsLeft.toLong(), IphonePlaceholder.DEVICE_LINK_TIME_LEFT, IphonePlaceholder.DEVICE_LINK_TIME_LEFT_ONE)
+        return IphoneRow.Code(id, label, groups, false, true, true, secondsLeft, periodSeconds, seconds, spoken, clipPress, clipDone)
+    }
+
+    /**
+     * The presses a field may hold: an eye that gives no clip, a clip press that gives one, done only with one, and an open
+     * press that opens an address and gives no clip, never beside an eye.
+     */
+    private fun fieldPresses(eyePress: IphoneRow.Press?, clipPress: IphoneRow.Press?, clipDone: Boolean, openPress: IphoneRow.Press? = null) {
         require(!clipDone || clipPress != null)
         require(clipPress == null || clipPress.givesClip)
         require(eyePress == null || !eyePress.givesClip)
+        require(openPress == null || (openPress.opensAddress && !openPress.givesClip && eyePress == null))
     }
 
     /**
@@ -1125,7 +1152,9 @@ internal class IphoneForm(
         /**
          * Every row of [rows] with its place: [place] for the rows of [rows] themselves; inside a question of id q, its
          * body at ("body", q) and its answers at ("yes", q) and ("no", q); inside a notice of id n, its controls at
-         * ("dismiss", n) and ("action", n); inside a field of id f, its presses at ("eye", f) and ("clip", f).
+         * ("dismiss", n) and ("action", n); inside a field of id f, its presses at ("eye", f) and ("clip", f); inside a
+         * code of id c, its press at ("clip", c).
+         * A field's open press stands at ("open", f).
          */
         private fun placed(rows: List<IphoneRow>, place: List<String>, each: (IphoneRow, List<String>) -> Unit) {
             for (r in rows) {
@@ -1142,14 +1171,16 @@ internal class IphoneForm(
                     }
                     is IphoneRow.Field -> {
                         r.eyePress?.let { each(it, listOf("eye", r.id)) }
+                        r.openPress?.let { each(it, listOf("open", r.id)) }
                         r.clipPress?.let { each(it, listOf("clip", r.id)) }
                     }
+                    is IphoneRow.Code -> r.clipPress?.let { each(it, listOf("clip", r.id)) }
                     else -> Unit
                 }
             }
         }
 
-        /** Every row of [rows], the rows inside an ask and the presses inside a notice and a field too. */
+        /** Every row of [rows], the rows inside an ask and the presses inside a notice, a field and a code too. */
         fun walk(rows: List<IphoneRow>, each: (IphoneRow) -> Unit) {
             for (r in rows) {
                 each(r)
@@ -1165,8 +1196,10 @@ internal class IphoneForm(
                     }
                     is IphoneRow.Field -> {
                         r.eyePress?.let(each)
+                        r.openPress?.let(each)
                         r.clipPress?.let(each)
                     }
+                    is IphoneRow.Code -> r.clipPress?.let(each)
                     else -> Unit
                 }
             }

@@ -3560,7 +3560,9 @@ open class SessionController(
                     throw BackupVerifyException()
                 }
             }
-            return ExportMade(0, items.size, lines.size, manifest.size, plan.overCap + fetchFailed, undecryptable.size, plan.leftOut) to file
+            // The done line names the files that would not download only; those over this road's total are named in the
+            // file (attachmentsOverCap) and before it is made (ExportView.attachmentsLeftOut).
+            return ExportMade(0, items.size, lines.size, manifest.size, fetchFailed, undecryptable.size, plan.leftOut) to file
         } finally {
             fetched.forEach { it.second.fill(0) } // Backup.build zeroes what it consumed; a throw before it leaves stragglers
         }

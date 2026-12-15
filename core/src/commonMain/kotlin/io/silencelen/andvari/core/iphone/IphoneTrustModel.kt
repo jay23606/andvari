@@ -685,6 +685,19 @@ class IphoneTrustModel(
     }
 
     /**
+     * The web address of a site of the item [itemId] to open, read now: [read] gives the site from the content this model
+     * hands now, only while that item is the one on show, of the same [opening], and the address is the one the iPhone's
+     * rule for an opened address gives ([IphoneSiteOpening]); null otherwise. Nothing is held, no secret is read, and no
+     * sign of a copy is set.
+     */
+    internal fun siteToOpen(itemId: String, opening: Any, read: (VaultContent) -> String?): String? {
+        val (held, shown) = pageIn(itemId) ?: return null
+        if (held.opening !== opening) return null
+        val site = read(shown) ?: return null
+        return (IphoneSiteOpening.of(site) as? IphoneSiteOpen.Address)?.address
+    }
+
+    /**
      * The one-time code of the item [itemId] for a copy, the engine's code of now: only while that item is the one on
      * show, of the same [opening]. Nothing of it is held, and the press that asks keeps only the id and the opening; where
      * a code is given, the page holds the sign of the copy at [mark] ([signCopy]).

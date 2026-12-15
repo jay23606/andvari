@@ -102,7 +102,15 @@ display. Restore validation, in order, **before running Argon2**:
    `memBytes ≤ 256 MiB && opsLimit ≤ 16` else `unsupported_kdf` (an attacker-supplied
    file must not be able to OOM the client; there is NO floor — weakening a header
    only breaks that file's own tag).
-4. Total file size ≤ 256 MiB before any JSON parse; headerLen ≤ 64 KiB.
+4. headerLen at most 64 KiB. Every section is framed from its 8 length bytes before any key is
+   derived, and each bound is checked from that length before a byte of the section is read:
+   the items part (section 0) at most 256 MiB and each file's part at most 2,147,450,751 bytes
+   (a file of just under 2 GiB), else `too_large`; at most 65,536 sections; each file's part at least
+   41 bytes (its 24-byte header and one 17-byte tag); a length that runs past the end, and
+   bytes after the last part that are not a whole part, are `truncated`. So the parts cover
+   the file exactly. There is no bound on the whole file: a reader reads it part by part. A
+   reader that holds the whole file in memory (the iPhone today) refuses a file over 256 MiB
+   as `too_large` before it reads it.
 
 AEAD failure downstream is reported as **"wrong passphrase or corrupted file"** —
 indistinguishable by design; no Bitwarden-style validation value (a passphrase-check
@@ -210,8 +218,12 @@ keyed by the manifest's fresh per-attachment `fileKey`. Producers fetch + decryp
 each attachment via the normal client path, or read and decrypt the device's own
 set-aside copy of a file a kept save names (no download), then re-encrypt to its section
 one-at-a-time (bounded memory); consumers verify/extract with the standard
-attachment decrypt. v1 caps **total embedded plaintext at 64 MiB** (Android heap and
-V8 string math; over-cap attachments are skipped **by name** — `attachmentsOverCap`).
+attachment decrypt. The desktop and Android apps put **every** attached file in: each
+file is sealed once, right after it is fetched, into a file of the app's own, and the
+backup is written from there, so only one file is held in memory at a time and there is
+no total. The iPhone app and the web app still make the backup in memory, so they keep a
+**total of 64 MiB of file plaintext**: files over it are skipped **by name**
+(`attachmentsOverCap`), until they stream too.
 A fetch failure is retried once, then skipped by name (`attachmentFetchFailed`),
 never silently and never fatal. AttachmentRefs stay in the docs either way, so an
 items-only backup still records what existed.
@@ -220,7 +232,12 @@ items-only backup still records what existed.
 
 Write fully, then **verify before declaring success**: re-open the items envelope
 and check every attachment section's final tag from the written bytes (or an
-in-memory equivalent), single pass. Export counts as user activity for the spec 01
+in-memory equivalent), single pass. A writer that streams writes the backup into a
+file of its own first (a random name, created new, owner-only where the system allows,
+holding only ciphertext), checks it there, every file's part against the length and
+SHA-256 of the file as fetched, and only then moves or copies it to the place chosen;
+its own files are deleted at every end, done or not, and what a run left behind is
+deleted at the next run. Export counts as user activity for the spec 01
 §8 auto-lock, or must abort cleanly — a lock mid-export MUST NOT leave a partial
 file. Filename: `andvari-backup-YYYY-MM-DD.andvari`; Android uses SAF
 `CreateDocument("application/octet-stream")` (a JSON MIME makes SAF mangle the
@@ -239,8 +256,8 @@ everything. **Not kept yet (2026-11-21):** no app has a restore entry in its Set
 shows that label; the one restore is `andvari-cli restore` (Implementations, below).
 
 - Preflight: after open, show the **authenticated** `exportedAt`, per-vault item counts, the
-  attachment manifest incl. named skips, and what a backup cannot carry (attachments over the 64 MiB
-  total, `attachmentsOverCap`, to re-attach by hand; server TOTP sign-in, which is re-enrolled; item
+  attachment manifest incl. named skips, and what a backup cannot carry (attachments a writer with
+  the 64 MiB total left out, `attachmentsOverCap`, to re-attach by hand; server TOTP sign-in, which is re-enrolled; item
   version history and trash, which are server-side) — the ImportPanel preview discipline — before
   touching the vault.
 - **Quota first.** The new instance's default quotas (spec 03 §14.4: 100 MiB, 5,000 items, 50 owned

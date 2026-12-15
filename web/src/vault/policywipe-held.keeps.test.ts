@@ -8,13 +8,14 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { SyncResponse } from "../api/types";
 import type { AccountKeysV2 } from "../api/wire";
+import { sealWithNonce } from "../crypto/envelope";
 import { initSodium } from "../crypto/sodium";
 import { fill, POLICY_WIPE_NOTHING_LOST } from "../ui/copy";
 import { BOB, heldOf, namesIn } from "./fakesyncserver.testkit";
 import { openVaultCache } from "./idbcache";
 import { takePolicyWipeNotice } from "./policywipe";
 import { heldAtRest, heldCountOf, liveAtRest, noticeText, offlineUnlockKeys, parkedCountOf } from "./policyWipeHeldSeam";
-import { bobHoldsFamily, DAY, expectNeverNothingLost, familyWithBobsCopy, nextOpening, offline, removeBob, ruleForbids } from "./policywipe-held.testkit";
+import { blobHolds, bobHoldsFamily, DAY, expectNeverNothingLost, familyWithBobsCopy, nextOpening, offline, removeBob, ruleForbids } from "./policywipe-held.testkit";
 
 /** A copy of the account keys in the form an unlock writes them (the shape idbcache.restore-stop-read.test.ts keeps). */
 const KDF = { v: 1, alg: "argon2id13", ops: 3, memBytes: 67_108_864 } as const;
@@ -46,7 +47,7 @@ describe("a held copy outlives the rule's removal", () => {
     // At rest: kept, with its day and its one item, sealed.
     const kept = (await heldAtRest(BOB)).find((h) => h.vaultId === old && !h.setAside);
     expect({ day: kept?.expungeAt, items: kept?.items }).toEqual({ day: expungeAt, items: 1 });
-    expect(kept!.blobs.some((b) => b.includes("bank") || b.includes("pw1")), "kept sealed").toBe(false);
+    expect(kept!.blobs.some((b) => blobHolds(b, "bank") || blobHolds(b, "pw1")), "kept sealed").toBe(false);
     // The next opening reads it, with the same day, and its item can be copied out.
     const again = await nextOpening(server, bob);
     const row = again.store.heldVaults().find((h) => h.vaultId === old);
@@ -154,5 +155,14 @@ describe("a held copy outlives the rule's removal", () => {
     const dayAfter = await nextOpening(server, bob);
     expect(heldOf(dayAfter), "gone after its day").toEqual([]);
     expect((await heldAtRest(BOB)).filter((h) => h.vaultId === old && !h.setAside), "gone from rest too").toEqual([]);
+  });
+
+  it("rig: the kept-sealed check reads each blob's decoded bytes: it finds the item's name and password in a blob that is only the base64 of a text holding them (and in that text kept as it is), and neither in the same text sealed", () => {
+    const text = JSON.stringify({ type: "login", name: "bank", login: { username: "a", password: "pw1" } });
+    const encoded = Buffer.from(text).toString("base64url");
+    expect(encoded.includes("bank") || encoded.includes("pw1"), "rig: the base64 text does not show them").toBe(false);
+    expect([blobHolds(encoded, "bank"), blobHolds(encoded, "pw1"), blobHolds(text, "bank"), blobHolds(text, "pw1")], "rig: found where only encoded, or not encoded").toEqual([true, true, true, true]);
+    const sealed = Buffer.from(sealWithNonce(new Uint8Array(32).fill(7), new Uint8Array(24).fill(9), new TextEncoder().encode(text), new Uint8Array(0))).toString("base64url");
+    expect([blobHolds(sealed, "bank"), blobHolds(sealed, "pw1")], "rig: not found in the same text sealed").toEqual([false, false]);
   });
 });

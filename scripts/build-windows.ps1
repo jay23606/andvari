@@ -10,12 +10,13 @@ Set-Location $repo
 # ANDVARI_RELEASE_JDK=<its folder>, as for scripts/build-linux.sh. Gradle ranks the JVM it runs on above
 # every other JDK it finds, so that folder is also JAVA_HOME for the Gradle run (a Temurin of another
 # patch installed on this box would win otherwise); JAVA_HOME is put back after it. Unset, nothing changes.
-$gradleArgs = @(':app-desktop:packageMsi', '--console=plain')
+$gradleArgs = @(':app-desktop:packageMsi', '--console=plain', '-PandvariNoAndroid=true')
 $savedJavaHome = $env:JAVA_HOME
 if ($env:ANDVARI_RELEASE_JDK) {
     $gradleArgs = @("-Porg.gradle.java.installations.paths=$($env:ANDVARI_RELEASE_JDK)") + $gradleArgs
     $env:JAVA_HOME = $env:ANDVARI_RELEASE_JDK
 }
+Write-Host "[build-windows] this build leaves out the Android app (-PandvariNoAndroid=true)"
 Write-Host "[build-windows] packaging MSI (gradlew :app-desktop:packageMsi)..."
 try {
     & .\gradlew.bat @gradleArgs

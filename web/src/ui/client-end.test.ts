@@ -133,7 +133,7 @@ describe("the wiring: every sign-in or session the browser ends by itself goes t
   });
 
   it("App: an open vault whose card turns out to name the operator goes the same way, revoked at the server as before", () => {
-    expect(app).toContain('if (cardNamesOperator(pin, vaultUserId)) void endByClient(OPERATOR_NOT_ON_WEB, "user");');
+    expect(app).toContain('if (storedCardNamesOperator(ctx.pins, ctx.origin, vaultUserId)) void endByClient(OPERATOR_NOT_ON_WEB, "user");');
     expect(app).not.toContain("void signOut(OPERATOR_NOT_ON_WEB");
   });
 

@@ -2075,6 +2075,11 @@ class FakeDesktopAppApi(
             return io.silencelen.andvari.core.client.restore.RestoreOpening.NotOpened(io.silencelen.andvari.core.client.Backup.ERR_UNKNOWN_FORMAT)
         }
 
+        override suspend fun openFile(passphrase: CharArray, source: io.silencelen.andvari.core.client.BackupSource): io.silencelen.andvari.core.client.restore.RestoreOpening {
+            passphrase.fill('\u0000')
+            return io.silencelen.andvari.core.client.restore.RestoreOpening.NotOpened(io.silencelen.andvari.core.client.Backup.ERR_UNKNOWN_FORMAT)
+        }
+
         override suspend fun preview(file: io.silencelen.andvari.core.client.restore.RestoreFile): io.silencelen.andvari.core.client.restore.RestorePreview? = null
 
         override fun recordInMemoryOnly(): Boolean? = null

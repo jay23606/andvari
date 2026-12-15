@@ -64,3 +64,31 @@ internal class ResolverPickedDocument(private val context: Context, private val 
         null
     }
 }
+
+/**
+ * Where Android's streaming backup puts its own files ([io.silencelen.andvari.core.client.BackupPlaces]): the folder
+ * `backup` of the app's own cache, which no other app reads. Each file has a random name, is created only where no file
+ * of that name was, never through a link, owner-only by its mode too ([io.silencelen.andvari.core.client.FileBackupScratch]),
+ * and holds ciphertext only. Nothing here is ever the picked document: the checked backup is copied into it.
+ */
+internal class AndroidBackupPlaces(cacheDir: java.io.File) : io.silencelen.andvari.core.client.BackupPlaces {
+    private val dir = java.io.File(cacheDir, "backup")
+
+    private fun folder(): java.io.File {
+        if (!dir.isDirectory && !dir.mkdirs() && !dir.isDirectory) throw java.io.IOException("the backup's cache folder could not be made")
+        return dir
+    }
+
+    override fun parts(): io.silencelen.andvari.core.client.BackupScratch = io.silencelen.andvari.core.client.FileBackupScratch.create(folder(), PARTS_PREFIX)
+
+    override fun container(): io.silencelen.andvari.core.client.BackupScratch = io.silencelen.andvari.core.client.FileBackupScratch.create(folder(), CONTAINER_PREFIX)
+
+    /** Removes what an earlier run left in the folder (an app that was killed): its own files only, by their name's shape. */
+    fun sweep(): Int = if (!dir.isDirectory) 0 else io.silencelen.andvari.core.client.FileBackupScratch.sweep(dir, PARTS_PREFIX) +
+        io.silencelen.andvari.core.client.FileBackupScratch.sweep(dir, CONTAINER_PREFIX)
+
+    companion object {
+        const val PARTS_PREFIX = "parts-"
+        const val CONTAINER_PREFIX = "backup-"
+    }
+}

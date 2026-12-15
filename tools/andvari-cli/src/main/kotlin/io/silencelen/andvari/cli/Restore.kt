@@ -1,6 +1,8 @@
 package io.silencelen.andvari.cli
 
 import io.silencelen.andvari.core.client.Backup
+import io.silencelen.andvari.core.client.BackupException
+import io.silencelen.andvari.core.client.FileBackupSource
 import io.silencelen.andvari.core.client.items.ItemFailure
 import io.silencelen.andvari.core.client.restore.BackupRestore
 import io.silencelen.andvari.core.client.restore.RestoreEvent
@@ -62,12 +64,21 @@ class Restore(private val c: Ctx, private val s: AccountSession) {
     suspend fun run(): Int {
         val path = c.a.opt("backup") ?: throw CliError("--backup FILE is required", 2)
         val source = File(path).takeIf { it.isFile } ?: throw CliError("$path is not a readable file")
-        // Asked of the file system before a byte is read: a file over the cap is refused unread.
-        if (source.length() > Backup.MAX_FILE_BYTES) throw CliError("the backup does not open: ${Backup.ERR_TOO_LARGE}")
-        val bytes = source.readBytes()
+        // Read part by part, never whole. Its header and its parts' lengths are read before the passphrase is asked: a file
+        // too large for any backup (its items part, or one file in it) is refused unread past them.
+        val backup = try {
+            FileBackupSource(source)
+        } catch (e: Exception) {
+            throw CliError("$path is not a readable file")
+        }
+        try {
+            Backup.frame(backup, partsCutShort = true)
+        } catch (e: BackupException) {
+            if (e.code == Backup.ERR_TOO_LARGE) throw CliError("the backup does not open: ${Backup.ERR_TOO_LARGE}")
+        }
         val pass = c.secrets.read("backup-passphrase", "ANDVARI_BACKUP_PASSPHRASE", "Backup passphrase: ")
         val file = try {
-            when (val o = BackupRestore.open(s.host.crypto, String(pass), bytes)) {
+            when (val o = BackupRestore.open(s.host.crypto, String(pass), backup)) {
                 is RestoreOpening.Opened -> o.file
                 is RestoreOpening.NotOpened -> throw CliError("the backup does not open: ${o.code}")
                 RestoreOpening.IdRefused -> throw CliError(FILE_ID_REFUSED)

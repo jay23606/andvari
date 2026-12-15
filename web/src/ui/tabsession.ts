@@ -21,7 +21,8 @@ type AbandonHolder = Pick<ApiClient, "getTokens" | "setTokens" | "endSession" | 
  * end this tab's session while the pair is still held (endSession() reads it synchronously), then drop it.
  * Spec 03 §2: the lock ends exactly this tab's session by its own refresh token (`end-session`, which
  * also lets a refresh on its way finish first and ends what it brings back, and closes the tab's events socket); the
- * logout would end every tab of this browser for the account. "Sign out" stays the logout ([revokeForSignOut]).
+ * logout would end every tab of this browser for the account. "Sign out" stays the logout ([revokeForSignOut]), but
+ * for the operator account, whose session a sign-out ends by that session's own refresh token too (ui/session.ts).
  * Resolves to `{ revoked }`: the end's own promise (true: the server confirmed it), wrapped so
  * the lock does not wait for it, for App to record for a later sign-out (W1) and to say when it
  * failed; null when this tab held no pair or [revoke] is false. Never throws, and never returns with the pair still in the client (W7): ApiClient.setTokens

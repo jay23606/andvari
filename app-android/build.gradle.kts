@@ -32,6 +32,24 @@ val devSigning: DevSigning? = run {
     }
 }
 
+// Paparazzi (in the plugins block below) is put on this module's build class path, not on the root's, so that a build
+// that leaves this module out (-PandvariNoAndroid=true in settings.gradle.kts) never resolves it. Resolved on its own,
+// it would bring the older Android Gradle plugin and Kotlin plugin it was built against; so this class path takes the
+// version the root's class path resolved for every module both hold (rootBuildClasspathVersions, set by the root build),
+// and the plugin resolves against the build's own AGP and Kotlin plugin versions, as when it was declared at the root.
+buildscript {
+    @Suppress("UNCHECKED_CAST")
+    val rootVersions = rootProject.extra["rootBuildClasspathVersions"] as Map<String, String>
+    configurations.getByName("classpath") {
+        resolutionStrategy.eachDependency {
+            rootVersions["${requested.group}:${requested.name}"]?.let {
+                useVersion(it)
+                because("the version the root build class path resolved")
+            }
+        }
+    }
+}
+
 plugins {
     alias(libs.plugins.androidApplication)
     alias(libs.plugins.kotlinAndroid)

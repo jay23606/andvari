@@ -593,6 +593,135 @@ final class DemoPicturesTests: UITestCase {
         expectKitGroupsWhole(adding: Self.largestTextArguments, for: "42-kit-groups-whole-largest-text")
     }
 
+    /// The page of the login with a one-time code, as the third picture shows it, in the light look.
+    func test43_LoginOneTimeCodeLight() {
+        pictureDemoCodePage(adding: Self.lightArguments, as: "43-login-one-time-code-light")
+    }
+
+    /// The page of the login with a one-time code at the largest text size, in the light look.
+    func test44_LoginOneTimeCodeLargestTextLight() {
+        pictureDemoCodePage(adding: Self.largestTextArguments + Self.lightArguments, as: "44-login-one-time-code-largest-text-light")
+    }
+
+    /// The page of the login with a one-time code, pictured while its code has two to five seconds left: the ring
+    /// nearly empty.
+    func test45_LoginOneTimeCodeNearZero() {
+        guard launchOverDemoVault() else { return }
+        step("45-login-one-time-code-near-zero") {
+            guard openNewEntry(named: Self.demoCodeLogin) != nil else {
+                XCTFail("the page of the demo's login with a one-time code did not open; on show: \(newScreenOnShow())")
+                return
+            }
+            let code = element(Self.codeValueId)
+            let near = waitUntil(45) {
+                guard let left = self.codeSecondsLeft(code) else { return false }
+                return (2...5).contains(left)
+            }
+            if !near {
+                dumpTree(app, as: "demo-code-not-near-zero")
+                XCTFail("the one-time code's row did not say two to five seconds left within 45 s; it said \(String(describing: codeSecondsLeft(code)))")
+            }
+        }
+    }
+
+    /// The one-time code's row at the largest text size: its code, its seconds left and its copy press all stand inside
+    /// the window, and the copy press can be pressed. No picture.
+    func test46_LoginOneTimeCodeWholeLargestText() {
+        guard launchOverDemoVault(adding: Self.largestTextArguments) else { return }
+        step("46-login-one-time-code-whole-largest-text") {
+            guard openNewEntry(named: Self.demoCodeLogin) != nil else {
+                XCTFail("the page of the demo's login with a one-time code did not open; on show: \(newScreenOnShow())")
+                return
+            }
+            let code = element(Self.codeValueId)
+            reachNewRow(code)
+            let copy = code.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "vault.item.code.copy.")).firstMatch
+            let seconds = code.staticTexts.matching(NSPredicate(format: "label MATCHES %@", #"^\d+\s*[^\d\s].*"#)).firstMatch
+            let digits = code.staticTexts.matching(NSPredicate(format: "label MATCHES %@", #"^\d( \d){5}$"#)).firstMatch
+            XCTAssertTrue(waitUntil(20) { copy.exists && seconds.exists && digits.exists }, "the code's row lacks its code, its seconds left or its copy press; on show: \(newScreenOnShow())")
+            let window = app.windows.firstMatch.frame
+            for (part, what) in [(digits, "the code"), (seconds, "the seconds left"), (copy, "the copy press")] where part.exists {
+                let frame = part.frame
+                XCTAssertTrue(frame.minX >= window.minX - 0.5 && frame.maxX <= window.maxX + 0.5, "\(what) stands outside the window's width: \(frame) in \(window)")
+            }
+            XCTAssertTrue(copy.isHittable, "the copy press cannot be pressed at the largest text size")
+        }
+    }
+
+    /// The website row of the login with a one-time code: its address, the press that opens it and its copy at the far
+    /// right, at the default text size.
+    func test47_WebsiteRow() {
+        pictureDemoWebsiteRow(adding: [], as: "47-website-row")
+    }
+
+    /// The same website row at the largest text size.
+    func test48_WebsiteRowLargestText() {
+        pictureDemoWebsiteRow(adding: Self.largestTextArguments, as: "48-website-row-largest-text")
+    }
+
+    /// The same website row in the light look.
+    func test49_WebsiteRowLight() {
+        pictureDemoWebsiteRow(adding: Self.lightArguments, as: "49-website-row-light")
+    }
+
+    /// The same website row at the largest text size, in the light look.
+    func test50_WebsiteRowLargestTextLight() {
+        pictureDemoWebsiteRow(adding: Self.largestTextArguments + Self.lightArguments, as: "50-website-row-largest-text-light")
+    }
+
+    /// Settings' account ID as a field row with its copy press, at the default text size.
+    func test51_AccountIdField() {
+        pictureDemoAccountId(adding: [], as: "51-account-id-field")
+    }
+
+    /// The same account ID at the largest text size.
+    func test52_AccountIdFieldLargestText() {
+        pictureDemoAccountId(adding: Self.largestTextArguments, as: "52-account-id-field-largest-text")
+    }
+
+    /// The same account ID in the light look.
+    func test53_AccountIdFieldLight() {
+        pictureDemoAccountId(adding: Self.lightArguments, as: "53-account-id-field-light")
+    }
+
+    /// The same account ID at the largest text size, in the light look.
+    func test54_AccountIdFieldLargestTextLight() {
+        pictureDemoAccountId(adding: Self.largestTextArguments + Self.lightArguments, as: "54-account-id-field-largest-text-light")
+    }
+
+    /// Over the demo vault with the arguments [extra] added: the page of the login with a one-time code, its website row
+    /// brought to where it shows and checked (an open press to the left of its copy, no line that it is not opened), and
+    /// pictured as [picture].
+    private func pictureDemoWebsiteRow(adding extra: [String], as picture: String) {
+        guard launchOverDemoVault(adding: extra) else { return }
+        step(picture) {
+            guard openNewEntry(named: Self.demoCodeLogin) != nil else {
+                XCTFail("the page of the demo's login with a one-time code did not open; on show: \(newScreenOnShow())")
+                return
+            }
+            expectNewWebsiteRow(opens: true)
+        }
+    }
+
+    /// Over the demo vault with the arguments [extra] added: Settings, its account ID brought to where it shows and
+    /// checked (one field row with its copy press), and pictured as [picture].
+    private func pictureDemoAccountId(adding extra: [String], as picture: String) {
+        guard launchOverDemoVault(adding: extra) else { return }
+        step(picture) {
+            openNewSettingsPage()
+            expectNewAccountIdField()
+        }
+    }
+
+    /// The seconds the one-time code's row says it has left, read off its spoken words of the time left (the words
+    /// begin with the number); nil where the row says none.
+    private func codeSecondsLeft(_ code: XCUIElement) -> Int? {
+        for label in code.staticTexts.allElementsBoundByIndex.map(\.label) where label.range(of: #"^\d+\s*[^\d\s]"#, options: .regularExpression) != nil {
+            return Int(String(label.prefix { $0.isNumber }))
+        }
+        return nil
+    }
+
     /// Over the made-up kit with the arguments [extra] added: its groups brought to where they show, pictured as
     /// [picture]. Where they do not come, the picture is taken of what stands under [picture] with "-not-there" at its end.
     private func pictureKitGroups(adding extra: [String], as picture: String) {

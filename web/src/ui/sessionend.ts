@@ -1,6 +1,6 @@
 import type { ApiClient, SessionEndKind } from "../api/client";
 import { restoreStopped } from "../vault/restorestop";
-import { fill, KEPT_CHANGES_MANY, KEPT_CHANGES_ONE, SESSION_NOT_CONFIRMED, SIGN_IN_ENDED_KEPT, UNSENT_LOST_NOT_CONFIRMED, UNSENT_LOST_NOT_CONFIRMED_ONE, unsentLine } from "./copy";
+import { fill, KEPT_CHANGES_MANY, KEPT_CHANGES_ONE, OPERATOR_NOT_ON_WEB, operatorUnsentLine, SESSION_NOT_CONFIRMED, SIGN_IN_ENDED_KEPT, SIGN_IN_ENDED_KEPT_OPERATOR, UNSENT_LOST_NOT_CONFIRMED, UNSENT_LOST_NOT_CONFIRMED_ONE, unsentLine } from "./copy";
 import { clearLockRevoke, clearTabTokens, endedUnconfirmedInThisDocument, loadSession, noteEndedUnconfirmed, saveSession, type Session, tokensKeptAcrossLock, unconfirmedRefresh } from "./session";
 
 /**
@@ -83,9 +83,32 @@ export function endByClientDecision(client: Pick<ApiClient, "setTokens"> | null,
   return { kind: "kept", session, line: clientEndLine(notice, unsent) };
 }
 
-/** The line on the card the person lands on after {@link endByClientDecision} kept the copy. */
+/**
+ * The line on the card the person lands on after {@link endByClientDecision} kept the copy. After the operator account's
+ * end the count and what stays are said in that account's own words ({@link operatorUnsentLine},
+ * SIGN_IN_ENDED_KEPT_OPERATOR): no browser opens it to send them.
+ */
 export function clientEndLine(notice: string, unsent: number | null): string {
+  if (operatorEndLine(notice)) return [notice, operatorUnsentLine(unsent), SIGN_IN_ENDED_KEPT_OPERATOR].filter((l): l is string => !!l).join(" ");
   return [notice, unsentLine(unsent), SIGN_IN_ENDED_KEPT].filter((l): l is string => !!l).join(" ");
+}
+
+/**
+ * The address the first screen offers "Sign in" to first after an end said with [notice] (App signOut's knownEmail):
+ * [email], the ended session's, except after the operator account's end. No browser opens that account, so the first
+ * screen then shows as for a browser that knows no account, the operator line its one notice.
+ */
+export function firstScreenAccount(notice: string | undefined, email: string | undefined): string | undefined {
+  return operatorEndLine(notice) ? undefined : email;
+}
+
+/**
+ * Whether [notice] is the operator account's end, as the browser says it: the operator line, alone or first in the
+ * card's line ({@link clientEndLine}). No browser opens that account, its copy here included, so the card after that end
+ * offers neither the sign-in nor the copy.
+ */
+export function operatorEndLine(notice: string | undefined): boolean {
+  return notice !== undefined && notice.startsWith(OPERATOR_NOT_ON_WEB);
 }
 
 /**

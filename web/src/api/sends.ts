@@ -128,6 +128,7 @@ export const WIRE_API_ROWS: RowsOf<WireApi> = {
 export const API_CLIENT_ROWS: RowsOf<ApiClient> = {
   trafficGate: not(TRANSPORT, REFUSED),
   stoppedCopyGate: not(TRANSPORT, REFUSED),
+  operatorCheck: not(TRANSPORT, REFUSED),
   assertTrafficAllowed: not(TRANSPORT, REFUSED),
   cutLiveTraffic: not(TRANSPORT, REFUSED),
   handedOn: not(TRANSPORT, REFUSED),

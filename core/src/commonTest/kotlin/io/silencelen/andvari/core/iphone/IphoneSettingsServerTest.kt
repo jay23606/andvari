@@ -171,7 +171,8 @@ private class SettingsServerBed(scene: FakeScene = FakeScene.VAULTS, wrap: Boole
     companion object {
         const val SETTINGS = "vault.settings"
         const val BACK = "vault.settings.back"
-        const val ID_VALUE = "vault.settings.accountId.value"
+        /** The last row of the account's ID: its line, under the ID's field row. */
+        const val ID_LAST = "vault.settings.accountId.line"
         const val POLICY_FIRST = "vault.settings.policy.0"
         val APPEARANCE = listOf(
             "vault.settings.appearance.title", "vault.settings.appearance.line", "vault.settings.appearance.auto",
@@ -239,7 +240,7 @@ class IphoneSettingsServerTest {
         val ids = b.ids()
         assertEquals(ids.distinct(), ids, "no id twice: $ids")
         assertEquals(expected, b.section(), "the section's rows")
-        val at = ids.indexOf(SettingsServerBed.ID_VALUE)
+        val at = ids.indexOf(SettingsServerBed.ID_LAST)
         assertEquals(expected, ids.subList(at + 1, at + 1 + expected.size), "directly after the account's ID: $ids")
         assertEquals(SettingsServerBed.APPEARANCE + SettingsServerBed.POLICY_FIRST, ids.subList(at + 1 + expected.size, at + 2 + expected.size + SettingsServerBed.APPEARANCE.size), "what followed the ID follows the section: $ids")
 
@@ -278,7 +279,7 @@ class IphoneSettingsServerTest {
         none.showWith(null, noServer = true)
         assertTrue(none.section().isEmpty(), "no server: no section: ${none.ids()}")
         val noneIds = none.ids()
-        val afterId = noneIds.indexOf(SettingsServerBed.ID_VALUE) + 1
+        val afterId = noneIds.indexOf(SettingsServerBed.ID_LAST) + 1
         assertEquals(SettingsServerBed.APPEARANCE + SettingsServerBed.POLICY_FIRST, noneIds.subList(afterId, afterId + 1 + SettingsServerBed.APPEARANCE.size), "no server: $noneIds")
         none.crashes.none()
 

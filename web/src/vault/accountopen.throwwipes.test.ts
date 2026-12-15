@@ -96,7 +96,7 @@ describe("the account ID step of an opening", () => {
     const { uvk, keys } = bed();
     rec.privateKeys.length = 0;
     rec.f3 = how;
-    await expect(openAccount(USER, uvk, keys, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", a.identityPub.slice())).rejects.toThrow();
+    await expect(openAccount(USER, uvk, keys, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", a.identityPub.slice(), () => false)).rejects.toThrow();
     expect(zeros(uvk), "uvk").toBe(true);
     expect(rec.privateKeys.length).toBe(2);
     expect(zeros(rec.privateKeys[0]!), "identity.privateKey").toBe(true);
@@ -109,7 +109,7 @@ describe("the account ID step of an opening", () => {
   ] as const)("%s: the account's ML-KEM decapsulation key is zeros too", async (_name, how) => {
     const { uvk, keys } = bed();
     rec.f3 = how;
-    await expect(openAccount(USER, uvk, keys, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", a.identityPub.slice())).rejects.toThrow();
+    await expect(openAccount(USER, uvk, keys, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", a.identityPub.slice(), () => false)).rejects.toThrow();
     expect(rec.kemKeys.length).toBe(1);
     expect(zeros(rec.kemKeys[0]!), "kem.privateKey").toBe(true);
   });
@@ -118,7 +118,7 @@ describe("the account ID step of an opening", () => {
 describe("an opening keeps the account's ML-KEM pair", () => {
   it("the opened account holds the pair its identity seed derives, the decapsulation key live", async () => {
     const { uvk, keys } = bed();
-    const r = await openAccount(USER, uvk, keys, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", a.identityPub.slice());
+    const r = await openAccount(USER, uvk, keys, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", a.identityPub.slice(), () => false);
     expect(r.kind).toBe("opened");
     if (r.kind !== "opened") return;
     const kem = r.account.kem;
@@ -142,7 +142,7 @@ describe("an opening reads the caller's inputs once, before the ML-KEM derivatio
     rec.during = () => {
       change(keys, known, otherWrap);
     };
-    const r = await openAccount(USER, uvk, keys, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", known);
+    const r = await openAccount(USER, uvk, keys, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", known, () => false);
     expect(r.kind).toBe("opened");
     if (r.kind !== "opened") return;
     expect(r.account.accountId).toBe(a.shortForm);

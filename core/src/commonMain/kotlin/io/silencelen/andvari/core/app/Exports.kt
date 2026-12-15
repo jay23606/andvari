@@ -30,7 +30,11 @@ data class ExportView(
     val warnings: List<ImportBucketView>,
     /** CSV: the cells a spreadsheet would run as formulas ("Password of “GitHub”"); writing waits for [ExportCopy.FORMULA_ACK]. */
     val formulaCells: List<String>,
-    /** Backup: whether the files attached to items go in, how much they hold, and the files left out by name. */
+    /**
+     * Backup: whether the files attached to items go in; how much they hold and the files left out by name on the
+     * IN-MEMORY road ([VaultContent.backupFile][io.silencelen.andvari.core.app.content.VaultContent.backupFile], the
+     * iPhone's, under its 64 MiB total).
+     */
     val includeAttachments: Boolean,
     val attachmentBytes: Long,
     val attachmentsLeftOut: List<String>,
@@ -39,6 +43,11 @@ data class ExportView(
     val error: String?,
     /** Saved: what was written, and where. */
     val done: String?,
+    /**
+     * Backup: how much every file the streaming writers take holds ([VaultContent.backupInto][io.silencelen.andvari.core.app.content.VaultContent.backupInto]:
+     * no total, so none is left out for size). The desktop's and Android's tick show this.
+     */
+    val attachmentBytesAll: Long = attachmentBytes,
 )
 
 data class ExportVaultView(
@@ -103,6 +112,8 @@ internal class ExportSession(val kind: ExportKind, val lines: List<ExportVault>,
 internal fun exportView(
     s: ExportSession, csv: ExportCsv.Warnings?, logins: Int, items: Int, plan: AttachmentPlan?, counts: Map<String, Int>? = null,
     ownerOf: (vaultId: String, personal: Boolean) -> VaultChoiceOwner? = { _, _ -> null },
+    /** The plan with no total (the streaming writers'); null: [plan]'s size. */
+    planAll: AttachmentPlan? = null,
 ): ExportView {
     fun bucket(title: String, names: List<String>) = ImportBucketView(title, names.size, names.take(ExportCopy.NAMES_SHOWN).map(ExportCopy::safeName))
     return ExportView(
@@ -128,6 +139,7 @@ internal fun exportView(
         busy = s.busy,
         error = s.error,
         done = s.done,
+        attachmentBytesAll = (planAll ?: plan)?.totalBytes ?: 0L,
     )
 }
 
@@ -189,8 +201,9 @@ object ExportCopy {
         "Saved “$fileName” to $folder: " + (if (items == 1) "1 item" else "$items items") + " from " +
             (if (vaults == 1) "1 vault" else "$vaults vaults") + (if (files > 0) (if (files == 1) ", with 1 file." else ", with $files files.") else ".")
 
+    /** The files a backup could not fetch, after one retry; the only files a backup leaves out for their own sake. */
     fun filesSkipped(names: List<String>): String =
-        "Files not in the backup (too large together, or they would not download): " + names.joinToString(", ") { "“${safeName(it)}”" } + "."
+        "These files wouldn't download, even on a second try, so the backup doesn't have them: " + names.joinToString(", ") { "“${safeName(it)}”" } + ". The items they belong to are in it."
 
     /**
      * Files named on an item that the server doesn't hold for that item, so the backup left them out

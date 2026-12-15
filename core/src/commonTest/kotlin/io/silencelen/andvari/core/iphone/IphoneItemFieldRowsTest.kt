@@ -195,7 +195,8 @@ class IphoneItemFieldRowsTest {
         val loginIds = listOf(
             "vault.item.username", "vault.item.username.value", "vault.item.username.copy.$l",
             "vault.item.password", "vault.item.password.value", "vault.item.password.show.$l", "vault.item.password.copy.$l",
-            "vault.item.address.0", "vault.item.address.0.value", "vault.item.address.1", "vault.item.address.1.value",
+            "vault.item.address.0", "vault.item.address.0.value", "vault.item.address.0.open.$l", "vault.item.address.0.copy.$l",
+            "vault.item.address.1", "vault.item.address.1.value", "vault.item.address.1.open.$l", "vault.item.address.1.copy.$l",
             "vault.item.passkey", "vault.item.passkey.value",
         )
         found(loginIds, "login")
@@ -203,7 +204,16 @@ class IphoneItemFieldRowsTest {
             mapOf("vault.item.username" to true, "vault.item.password" to true, "vault.item.address.0" to true, "vault.item.address.1" to true, "vault.item.passkey" to true),
             b.fields().associate { it.id to it.mono },
         )
-        assertEquals(listOf<String?>(null, null, null), listOf("vault.item.address.0", "vault.item.address.1", "vault.item.passkey").map { b.field(it).clipPress?.id }, "no press on a site")
+        assertEquals(
+            listOf("vault.item.address.0.copy.$l", "vault.item.address.1.copy.$l", null),
+            listOf("vault.item.address.0", "vault.item.address.1", "vault.item.passkey").map { b.field(it).clipPress?.id },
+            "a website's copy; no press on the passkey's site",
+        )
+        assertEquals(
+            listOf("vault.item.address.0.open.$l", "vault.item.address.1.open.$l", null),
+            listOf("vault.item.address.0", "vault.item.address.1", "vault.item.passkey").map { b.field(it).openPress?.id },
+            "a website's open press; none on the passkey's site",
+        )
         b.field("vault.item.password").eyePress?.tap?.press(emptyMap())
         found(listOf("vault.item.password.hide.$l"), "login shown")
         b.screens.actions.closeItem()

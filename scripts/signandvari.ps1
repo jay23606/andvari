@@ -1399,7 +1399,7 @@ $manRaw   = Get-Content -LiteralPath (Join-Path $BundleDir 'manifest.json') -Raw
 $SignedAt = if ($manRaw -match '"signedAt"\s*:\s*"([^"]+)"') { ConvertTo-Printable $matches[1] } else { '(unreadable)' }
 
 if ($NewSeq -ne $NextSeq) {
-    Write-Warn2 "bundle seq is $NewSeq but the live manifest implied $NextSeq - the channel moved under this run."
+    Die "bundle seq is $NewSeq, but the live manifest read at the start implied ${NextSeq}: someone published in between, or that read was stale. Nothing was recorded or dropped, so nothing is published. Don't run it again until you know why."
 }
 
 Write-Ok "all five files present in $BundleDir"
@@ -1581,7 +1581,7 @@ else {
     foreach ($plat in @('linux', 'linuxArch', 'windows')) {
         $node = $served.$plat
         if (-not $node -or -not $node.version) {
-            Write-Warn2 ("the served manifest names no '{0}' version - that platform reads as unpublished in every client's downloads hub." -f $plat)
+            $rbFail += ("{0}.version is missing, so the web vault's download list shows {0} as not published" -f $plat)
             continue
         }
         if ($node.version -ne $Version) {

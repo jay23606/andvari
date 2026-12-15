@@ -116,14 +116,19 @@ export async function generate(userId: string, uvk: Uint8Array): Promise<MemberR
  * fails the AEAD tag → throws (fail-closed; availability denial only, T1). Returns the SAME UVK that
  * was sealed at enroll — never a regenerated one (the UVK is invariant, so both the org-escrow and
  * member-recovery blobs stay valid across a password reset).
+ *
+ * [beforeOpen]: required, called after the wrap key's derivation, immediately before the open, with nothing awaited
+ * between: a throw from it opens nothing (the wrap key is wiped all the same) and is thrown on as it is.
  */
 export async function openUvk(
   recoverySecret: Uint8Array,
   recoveryWrappedUvkB64: string,
   userId: string,
+  beforeOpen: () => void,
 ): Promise<Uint8Array> {
   const wrapKey = await recoveryWrapKey(recoverySecret);
   try {
+    beforeOpen();
     // Core Account.recover twin: a recovery copy that opens to zeros recovers nothing (DamagedKeyError, fail-closed).
     return openKey(wrapKey, fromB64(recoveryWrappedUvkB64), adRecovery(userId), "the recovery copy");
   } finally {

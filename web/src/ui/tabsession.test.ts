@@ -563,14 +563,15 @@ describe("W3 — the caller's saveSession is the only writer of a fresh login pa
     // identity fault, refused, failed), the registration's stored and untold outcomes, and the kit recovery's
     // (kitCommitScreen's endSession), the end of the sign-up's and the kit recovery's kit step hold (StepKitGate), the end
     // of the same hold before the kit step once the answer is in (each screen's wipeAnswer: an end while the registration
-    // or the commit was in flight, or on the sign-up's record step), and the end of a capture's hold on the sign-in road
-    // (CaptureGate). Each is a call of Welcome's once-per-flow guard, the one caller of the server end (endFlowSession):
-    // 16 void calls and the refused answer's awaited one below.
-    serverEndOnlyThroughGuard(welcomeTsx, 17);
-    expect(welcomeTsx.split("void abandonSignIn(ctx.client, flow);").length - 1).toBe(14); // 7 + 2 + 1, the kit gate's own flow, the kit step hold's end, and the two wipeAnswer
+    // or the commit was in flight, or on the sign-up's record step), the end of a capture's hold on the sign-in road
+    // (CaptureGate), and the operator account the unlock card refuses before anything opens. Each is a call of
+    // Welcome's once-per-flow guard, the one caller of the server end (endFlowSession): 17 void calls and the refused
+    // answer's awaited one below.
+    serverEndOnlyThroughGuard(welcomeTsx, 18);
+    expect(welcomeTsx.split("void abandonSignIn(ctx.client, flow);").length - 1).toBe(15); // 7 + 2 + 1, the kit gate's own flow, the kit step hold's end, the two wipeAnswer, and the unlock card's operator refusal
     expect(welcomeTsx.split("void abandonSignIn(ctx.client, c.flow);").length - 1).toBe(1);
     expect(welcomeTsx.split("void abandonSignIn(ctx.client, capture.flow);").length - 1).toBe(1);
-    expect(welcomeTsx.split("void abandonSignIn(ctx.client, ").length - 1).toBe(16);
+    expect(welcomeTsx.split("void abandonSignIn(ctx.client, ").length - 1).toBe(17);
     // The two wipeAnswer: each ends the flow's own session after zeroing the answer and dropping the typed password.
     expect(welcomeTsx.match(/const wipeAnswer = \(flow: SignInFlow\) => \{\n\s*const a = answerRef\.current;\n\s*if \(a !== null\) \{\n\s*wipeOpened\(a\.opened\);\n\s*a\.kit\.secret\.fill\(0\);\n\s*\}\n\s*dropPassword\(\);\n\s*void abandonSignIn\(ctx\.client, flow\);/g) ?? []).toHaveLength(2);
     expect(welcomeTsx).not.toMatch(/abandonSignIn\(ctx\.client\)/);
@@ -608,7 +609,7 @@ describe("W3 — the caller's saveSession is the only writer of a fresh login pa
     // The pre-existing leak: a sign-in that fails after login() revokes and drops the pair it got, at the server through
     // the once-per-flow guard (abandonSignIn in Welcome calls tabsession's, imported as endFlowSession).
     expect(signIn).toContain("void abandonSignIn(ctx.client, flow);");
-    serverEndOnlyThroughGuard(welcomeTsx, 17);
+    serverEndOnlyThroughGuard(welcomeTsx, 18);
     for (const flow of ["const register = async", "const commit = async"]) {
       const at = welcomeTsx.indexOf(flow);
       expect(welcomeTsx.slice(at, at + 700)).toContain("const flow = beginSignIn(ctx.client);");

@@ -43,6 +43,7 @@ describe("accountopen", () => {
         row.personalWrap ? { vaultId: row.personalWrap.vaultId, wrappedVk: row.personalWrap.wrappedVkB64 } : null,
         row.pinnedInstanceId,
         null,
+        () => false,
       );
       if (row.expect.verdict === "ok") {
         expect(r.kind, row.name).toBe("opened");
@@ -58,11 +59,11 @@ describe("accountopen", () => {
     const uvk = () => fromB64(v.account.uvkB64);
     let k = keys();
     const other = boxKeypairFromSeed(new Uint8Array(32).fill(7)).publicKey;
-    expect(await checkOpened(row.sessionUserId, uvk(), k.identity, k.signing, await ekOf(), "dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGia", row.genesisB64, null, row.pinnedInstanceId, null)).toEqual({ kind: "identity_fault", reason: IDENTITY_PUB_MISMATCH });
+    expect(await checkOpened(row.sessionUserId, uvk(), k.identity, k.signing, await ekOf(), "dmn5TI1-jtERdRVMZoWG5QFr3LXPGreVJcHDayMnGia", row.genesisB64, null, row.pinnedInstanceId, null, () => false)).toEqual({ kind: "identity_fault", reason: IDENTITY_PUB_MISMATCH });
     expect([...k.identity.privateKey].every((b) => b === 0)).toBe(true);
     k = keys();
-    expect(await checkOpened(row.sessionUserId, uvk(), k.identity, k.signing, await ekOf(), v.account.identityPubB64, null, null, row.pinnedInstanceId, null)).toEqual({ kind: "identity_fault", reason: NO_GENESIS });
+    expect(await checkOpened(row.sessionUserId, uvk(), k.identity, k.signing, await ekOf(), v.account.identityPubB64, null, null, row.pinnedInstanceId, null, () => false)).toEqual({ kind: "identity_fault", reason: NO_GENESIS });
     k = keys();
-    expect(await checkOpened(row.sessionUserId, uvk(), k.identity, k.signing, await ekOf(), v.account.identityPubB64, row.genesisB64, null, row.pinnedInstanceId, other)).toEqual({ kind: "identity_fault", reason: SELF_IDENTITY_MISMATCH });
+    expect(await checkOpened(row.sessionUserId, uvk(), k.identity, k.signing, await ekOf(), v.account.identityPubB64, row.genesisB64, null, row.pinnedInstanceId, other, () => false)).toEqual({ kind: "identity_fault", reason: SELF_IDENTITY_MISMATCH });
   });
 });

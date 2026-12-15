@@ -52,7 +52,7 @@ class ItemEditAndExportCountWordsTest {
         assertEquals("Include attached files (0 B)", UiText.ph(Placeholder.EXPORT_FILES, sizeText(0)).shown())
         assertEquals("Include attached files (3 B)", UiText.ph(Placeholder.EXPORT_FILES, sizeText(3)).shown())
         assertEquals("Include attached files (2 KB)", UiText.ph(Placeholder.EXPORT_FILES, sizeText(1025)).shown())
-        assertTrue(src("VaultTransferScreens.kt").contains("Tick(UiText.ph(Placeholder.EXPORT_FILES, sizeText(v.attachmentBytes))"))
+        assertTrue(src("VaultTransferScreens.kt").contains("Tick(UiText.ph(Placeholder.EXPORT_FILES, sizeText(v.attachmentBytesAll))"))
     }
 
     @Test

@@ -2,6 +2,7 @@ package io.silencelen.andvari.desktop
 
 import io.silencelen.andvari.core.app.AppPhase
 import io.silencelen.andvari.core.app.AppSnapshot
+import io.silencelen.andvari.core.client.UpdateChannelRules
 import java.net.URI
 
 /**
@@ -59,25 +60,29 @@ internal fun recordUpdateReport(prefs: DesktopSessionStore, r: UpdateReport) {
     r.from?.let { prefs.recordUpdateCheck(r.atMs, it.shown, r.signedAt) }
 }
 
+/**
+ * The desktop's face of the update rules it shares with the phone ([UpdateChannelRules], in the shared code): the same
+ * names as before, each one the shared rule.
+ */
 object UpdateChannel {
     /**
      * The one switch: whether GitHub may be asked before any server is chosen. Off: before a server is attached,
      * nothing is asked (whether GitHub may be asked from first launch is still open).
      */
-    const val ASK_GITHUB_BEFORE_A_SERVER: Boolean = false
+    const val ASK_GITHUB_BEFORE_A_SERVER: Boolean = UpdateChannelRules.ASK_GITHUB_BEFORE_A_SERVER
 
-    const val GITHUB_REPOSITORY = "silencelen/andvari"
+    const val GITHUB_REPOSITORY = UpdateChannelRules.GITHUB_REPOSITORY
 
     /**
      * GitHub's address for an asset of the latest release (`/releases/latest/download/<name>`): it answers with a
      * redirect to the asset's storage. "Latest" is the newest release that is neither a draft nor a pre-release.
      */
-    const val GITHUB_MANIFEST_URL = "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/manifest.json"
+    const val GITHUB_MANIFEST_URL = UpdateChannelRules.GITHUB_MANIFEST_URL
 
-    const val GITHUB_RELEASES_PAGE = "https://github.com/$GITHUB_REPOSITORY/releases/latest"
+    const val GITHUB_RELEASES_PAGE = UpdateChannelRules.GITHUB_RELEASES_PAGE
 
     /** The pre-cut-over address. It is never asked, as a source or as a redirect's target. */
-    const val RETIRED_HOST = "andvari.monahanhosting.com"
+    const val RETIRED_HOST = UpdateChannelRules.RETIRED_HOST
 
     /**
      * The sources, in the order they are asked: the attached server (unless it is the retired address or not an
@@ -89,33 +94,19 @@ object UpdateChannel {
     }
 
     /** [origin] as a source's base (no trailing slash), or null when it may not be asked. */
-    internal fun serverOrigin(origin: String): String? {
-        val o = origin.trim().trimEnd('/')
-        val uri = runCatching { URI(o) }.getOrNull() ?: return null
-        if (uri.scheme?.lowercase() !in setOf("https", "http")) return null
-        if (uri.rawUserInfo != null || uri.host.isNullOrEmpty()) return null
-        // An origin only: a path, query or fragment would make the list's address another
-        // than the server's own two files.
-        if (!uri.rawPath.isNullOrEmpty() || uri.rawQuery != null || uri.rawFragment != null) return null
-        if (!mayAsk(uri)) return null
-        return o
-    }
+    internal fun serverOrigin(origin: String): String? = UpdateChannelRules.serverOrigin(origin)
 
     /**
      * Whether a request may go to [uri]: https, or http to the attached server's own origin when that is http (the
      * list is verified either way); never the retired host or a name under it.
      */
-    fun mayAsk(uri: URI): Boolean {
-        val host = uri.host?.lowercase()?.trimEnd('.') ?: return false
-        if (host == RETIRED_HOST || host.endsWith(".$RETIRED_HOST")) return false
-        return uri.scheme?.lowercase() in setOf("https", "http")
-    }
+    fun mayAsk(uri: URI): Boolean = UpdateChannelRules.mayAsk(uri)
 
     /**
      * GitHub's own hosts a release asset's address redirects to (`/releases/latest/download/…` answers with the asset's
      * storage). Nothing else is followed from GitHub.
      */
-    val GITHUB_ASSET_HOSTS: Set<String> = setOf("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com")
+    val GITHUB_ASSET_HOSTS: Set<String> get() = UpdateChannelRules.GITHUB_ASSET_HOSTS
 
     /**
      * The update fetch follows no redirect to another host. A source's request that
@@ -123,18 +114,10 @@ object UpdateChannel {
      * own asset hosts ([GITHUB_ASSET_HOSTS]), which its latest-release address needs. So an attached server cannot make
      * this computer ask an address of its choosing.
      */
-    fun mayRedirect(start: URI, to: URI): Boolean {
-        val from = start.host?.lowercase()?.trimEnd('.') ?: return false
-        val host = to.host?.lowercase()?.trimEnd('.') ?: return false
-        // The same host at the same port (another port of the same name is another service).
-        if (host == from) return portOf(start) == portOf(to)
-        return from == "github.com" && host in GITHUB_ASSET_HOSTS && portOf(to) == 443
-    }
-
-    private fun portOf(u: URI): Int = if (u.port != -1) u.port else if (u.scheme.equals("http", ignoreCase = true)) 80 else 443
+    fun mayRedirect(start: URI, to: URI): Boolean = UpdateChannelRules.mayRedirect(start, to)
 
     /** The publisher's hosts a download may be named on: the project's GitHub releases, and `andvaripass.com`. */
-    const val PUBLISHER_HOST = "andvaripass.com"
+    const val PUBLISHER_HOST = UpdateChannelRules.PUBLISHER_HOST
 
     /**
      * The banner's address. It is the download address the **signed list itself** carries
@@ -143,17 +126,5 @@ object UpdateChannel {
      * `andvaripass.com`. Anything else, a relative address included (which would read as the relaying server's own),
      * gives the project's GitHub releases page. Never an address made from the relaying server's origin.
      */
-    fun bannerAddress(listUrl: String?): String {
-        val uri = listUrl?.trim()?.let { runCatching { URI(it) }.getOrNull() } ?: return GITHUB_RELEASES_PAGE
-        val host = uri.host?.lowercase() ?: return GITHUB_RELEASES_PAGE
-        // A browser resolves dot segments (`/releases/../../another/repo`), plain or percent-encoded, and an
-        // encoded slash; none passes, so the path checked is the path opened.
-        val path = uri.rawPath.orEmpty()
-        if (uri.normalize().rawPath != path || path.contains("%2e", ignoreCase = true) || path.contains("%2f", ignoreCase = true) || path.contains("%5c", ignoreCase = true)) {
-            return GITHUB_RELEASES_PAGE
-        }
-        val ok = uri.isAbsolute && uri.scheme.equals("https", ignoreCase = true) && uri.rawUserInfo == null && uri.port == -1 &&
-            (host == PUBLISHER_HOST || (host == "github.com" && (uri.rawPath ?: "").startsWith("/$GITHUB_REPOSITORY/releases/")))
-        return if (ok) uri.toString() else GITHUB_RELEASES_PAGE
-    }
+    fun bannerAddress(listUrl: String?): String = UpdateChannelRules.bannerAddress(listUrl)
 }

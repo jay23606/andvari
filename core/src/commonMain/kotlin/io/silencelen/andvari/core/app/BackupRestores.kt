@@ -24,6 +24,13 @@ interface BackupRestoreApi {
      */
     suspend fun open(passphrase: CharArray, bytes: ByteArray): RestoreOpening
 
+    /**
+     * Open the backup read part by part from [source] (a file on this device) under [passphrase], on this device (the
+     * passphrase's characters are zeroed): no whole-file bound, only its header, its parts' lengths and its items part
+     * are read to open it ([BackupRestore.open]). Off the caller's thread: the key derivation takes seconds.
+     */
+    suspend fun openFile(passphrase: CharArray, source: io.silencelen.andvari.core.client.BackupSource): RestoreOpening
+
     /** What [file] holds and what of it this account already has; nothing is written. Null when no vault is open. */
     suspend fun preview(file: RestoreFile): RestorePreview?
 

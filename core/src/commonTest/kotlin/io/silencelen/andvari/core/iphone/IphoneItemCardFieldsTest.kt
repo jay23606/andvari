@@ -397,16 +397,33 @@ class IphoneItemCardFieldsTest {
     @Test
     fun idsScenesAndNothingHeld() {
         val b = Bed()
+        // What the page and the editor hold and what the rows show, read field by field: a class's default text is its
+        // name and a hash, which says nothing of what it holds, and a hash of hex digits can hold a field's digits by
+        // chance.
+        fun pageHolds(page: IphoneTrustModel.ItemOnShow): List<String> =
+            page.shown.values + page.versionShown.values + listOfNotNull(page.copied, page.deleteSaid, page.historySaid, page.moveSaid, page.passkeySaid)
+        fun rowWords(): List<String> = textsOf(b.rows()) + b.rows().map { it.id }
         for (item in listOf(b.card, b.bare, b.odd, b.raw, b.login, b.note)) {
             b.open(item)
+            if (item == b.card) {
+                // The control: a number the page shows is found by the same reads, so their finding nothing below
+                // means nothing is held, not that nothing is read.
+                b.actions.showSecret(item, SecretField.CARD_NUMBER)
+                val showing = assertNotNull(b.m.itemOnShow.value)
+                assertTrue(pageHolds(showing).any { it.contains(NUMBER) }, "the control: the page's hold shows the number")
+                assertTrue(rowWords().any { it.contains(NUMBER) }, "the control: a row shows the number")
+            }
             val n = b.edit(item)
             if (item == b.card) {
                 assertEquals(listOf(HOLDER, NUMBER, "07", "2031", CODE, POSTAL), FIELDS.map { b.start(n, it).start() }, "the bed: every start")
                 val page = assertNotNull(b.m.itemOnShow.value)
+                val editor = assertNotNull(page.editor)
+                val editorHolds = listOfNotNull(editor.said, editor.generated.text)
+                val rows = rowWords()
                 for (text in listOf(HOLDER, NUMBER, CODE, POSTAL)) {
-                    assertFalse(page.toString().contains(text), "the page's hold")
-                    assertFalse(assertNotNull(page.editor).toString().contains(text), "the editor's hold")
-                    assertTrue(b.rows().none { it.toString().contains(text) }, "no row")
+                    assertTrue(pageHolds(page).none { it.contains(text) }, "the page's hold")
+                    assertTrue(editorHolds.none { it.contains(text) }, "the editor's hold")
+                    assertTrue(rows.none { it.contains(text) }, "no row's words or id: $rows")
                 }
             }
             assertEquals(b.ids().toSet().size, b.ids().size, "$item: no id twice")
@@ -446,5 +463,21 @@ class IphoneItemCardFieldsTest {
         assertEquals("", after["expYear"], "the year as stored")
         assertEquals(before, after, "every value as stored")
         b.crashes.none()
+    }
+}
+
+/** Every text [rows] show, as shown (as IphoneItemHiddenFieldsTest reads them). */
+private fun textsOf(rows: List<IphoneRow>): List<String> = rows.flatMap { r ->
+    when (r) {
+        is IphoneRow.Title -> listOf(r.text.shown())
+        is IphoneRow.Line -> listOf(r.text.shown())
+        is IphoneRow.Notice -> listOf(r.text.shown())
+        is IphoneRow.Press -> listOfNotNull(r.label.shown(), r.under?.shown())
+        is IphoneRow.Back -> listOf(r.label.shown())
+        is IphoneRow.Input -> listOf(r.label.shown())
+        is IphoneRow.Waiting -> listOf(r.text.shown())
+        is IphoneRow.Many -> r.entries.flatMap { listOfNotNull(it.title.shown(), it.detail?.shown()) }
+        is IphoneRow.Field -> listOf(r.label.shown(), r.value.shown())
+        else -> emptyList()
     }
 }

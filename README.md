@@ -6,7 +6,7 @@
 </picture>
 
 <!-- Take this line out at the cut-over to 1.0.0. -->
-_This page describes andvari 1.0.0, which is not released yet. The apps, the public server and the store listings named below arrive with it._
+_This is the development branch for andvari 1.0.0, which is not released yet. The apps, the public server and the store listings named below arrive with it. The released version is 0.30.0: see Releases, or the `main` branch for its code._
 
 **the keeper of the hoard**
 

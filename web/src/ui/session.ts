@@ -1965,8 +1965,39 @@ export const REVOKE_UNCONFIRMED =
 export const LOCK_REVOKE_UNCONFIRMED =
   "The server didn't confirm it ended this tab's session. If this was a shared computer, change your master password from another device to end every session.";
 
-export async function revokeSessionBestEffort(client: Pick<ApiClient, "logout"> | null): Promise<boolean> {
+/**
+ * What a sign-out's end reads of the client that holds the session: its logout and, where the client has them, the end of
+ * its session by the pair's own refresh token, the one check of the operator account (ui/opensession.ts wires it) and the
+ * accounts that session speaks as.
+ */
+type SessionHolder = Pick<ApiClient, "logout"> & Partial<Pick<ApiClient, "endSession" | "operatorCheck" | "boundUserId" | "flowNames">>;
+
+/**
+ * Whether the session [client] holds is the operator account's: the account the card this browser stores names as the
+ * operator, by the client's own check. That session speaks as the account the client is bound to, and as the one a flow
+ * under way under that binding answered for, as the transport reads a request of it. A client without that check, or
+ * without the end by the refresh token, holds no such session.
+ */
+function operatorSessionIn(client: SessionHolder): client is SessionHolder & Pick<ApiClient, "endSession"> {
+  const check = client.operatorCheck;
+  if (check === undefined || client.endSession === undefined) return false;
+  const flow = client.flowNames != null && client.flowNames.binding === client.boundUserId ? client.flowNames : null;
+  return [client.boundUserId, flow?.answered].some((account) => account != null && check(account));
+}
+
+/**
+ * The end a sign-out sends for the session [client] holds. For the operator account it is one request: `end-session` by
+ * the pair's own refresh token, as the client's endSession() sends it, true only on the server's confirming answer. It is
+ * never the logout, which goes by the access token and renews the pair first where that token has expired; the transport
+ * sends neither for that account. It is bounded as the logout is. An end the server asks to try again after its named wait
+ * may still go once this gives up; it carries that session's own token, so it ends nothing else. Every other account's
+ * session ends by the logout, as above. Where the transport's own read of the card chain in front of that logout, or of
+ * the renewing behind it, stores the card that names the account, the transport sends that one end in its place, by the
+ * refresh token of the pair live at that point (api/client.ts logout).
+ */
+export async function revokeSessionBestEffort(client: SessionHolder | null): Promise<boolean> {
   if (!client) return false;
+  if (operatorSessionIn(client)) return Promise.race([client.endSession(), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), LOGOUT_TIMEOUT_MS))]);
   return Promise.race([
     // true only when the server CONFIRMED the revocation (security review 2026-10) — an expired
     // access token is refreshed once inside logout(), so false now means refused/unreachable/hung,

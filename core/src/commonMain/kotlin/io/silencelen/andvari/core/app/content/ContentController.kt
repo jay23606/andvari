@@ -2621,6 +2621,17 @@ internal class ContentController(
         confirm.fill(0.toChar())
     }
 
+    override suspend fun backupInto(passphrase: CharArray, confirm: CharArray, places: io.silencelen.andvari.core.client.BackupPlaces): io.silencelen.andvari.core.client.BackupScratch? {
+        try {
+            if (closed) return null
+            return ports.backupInto(passphrase.concatToString(), confirm.concatToString(), places, ::publish) { !closed }
+        } finally {
+            passphrase.fill(0.toChar())
+            confirm.fill(0.toChar())
+            publish()
+        }
+    }
+
     override fun exportSaved(fileName: String, folder: String) {
         ports.exportSaved(fileName, folder)
         publish()

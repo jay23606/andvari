@@ -166,9 +166,11 @@ internal object IphoneVaultRows {
     const val SETTINGS_BACK = "vault.settings.back"
     const val SETTINGS_TITLE = "vault.settings.title"
     const val SETTINGS_EMAIL = "vault.settings.email"
-    const val SETTINGS_ACCOUNT_ID_TITLE = "vault.settings.accountId.title"
+    /** The account ID's field row; its value's id is [SETTINGS_ACCOUNT_ID_VALUE], its copy press [SETTINGS_ACCOUNT_ID_COPY]. */
+    const val SETTINGS_ACCOUNT_ID = "vault.settings.accountId"
     const val SETTINGS_ACCOUNT_ID_LINE = "vault.settings.accountId.line"
-    const val SETTINGS_ACCOUNT_ID_VALUE = "vault.settings.accountId.value"
+    const val SETTINGS_ACCOUNT_ID_VALUE = "$SETTINGS_ACCOUNT_ID.value"
+    const val SETTINGS_ACCOUNT_ID_COPY = "$SETTINGS_ACCOUNT_ID.copy"
     const val SETTINGS_SERVER = "vault.settings.server"
     const val SETTINGS_SERVER_TITLE = "vault.settings.server.title"
     const val SETTINGS_SERVER_KEY_LABEL = "vault.settings.server.keyLabel"
@@ -752,7 +754,8 @@ internal object IphoneVaultRows {
 
     /**
      * The Settings page, in Android's order: a way back to the list ([IphoneActions.closeSettings]) and its title; the
-     * account's email; the account ID with its title and line, in groups of four ([accountIdGroups]); while a server is on
+     * account's email; the account ID as one field row under its title, in groups of four ([accountIdGroups]), with its
+     * copy press, then its line; while a server is on
      * show, its section ([serverRows]); the part Appearance ([appearanceRows]); on a copy stopped at
      * a jump of the server's counter, the note that the settings that ask the server are left out; the server's policy
      * ([policyLines]); the section Vault backup: its title, the answer of its last press [said] where there is one, in the
@@ -773,9 +776,12 @@ internal object IphoneVaultRows {
         rows += form.back(SETTINGS_BACK, IphoneSentences.placeholder(IphonePlaceholder.ITEM_BACK), !held) { actions.closeSettings() }
         rows += IphoneRow.Title(SETTINGS_TITLE, IphoneSentences.placeholder(IphonePlaceholder.SETTINGS), false, false)
         rows += IphoneRow.Line(SETTINGS_EMAIL, IphoneText.Plain(account.email), IphoneLineLook.PLAIN)
-        rows += IphoneRow.Title(SETTINGS_ACCOUNT_ID_TITLE, IphoneSentences.placeholder(IphonePlaceholder.ACCOUNT_ID_TITLE), true, false)
+        // The account ID as one field row, its title as the label, with its copy press: the copy gives the ID as the
+        // account holds it, with no space or line break, for the model's clipboard time.
+        val accountId = account.accountId
+        val idCopy = form.clipPress(SETTINGS_ACCOUNT_ID_COPY, IphoneSentences.placeholder(IphonePlaceholder.ITEM_COPY), null, IphonePressStyle.QUIET, true, { model.clipboardClearMs() }) { accountId }
+        rows += form.field(SETTINGS_ACCOUNT_ID, IphoneSentences.placeholder(IphonePlaceholder.ACCOUNT_ID_TITLE), IphoneText.Plain(accountIdGroups(accountId)), true, idCopy)
         rows += IphoneRow.Line(SETTINGS_ACCOUNT_ID_LINE, IphoneSentences.placeholder(IphonePlaceholder.ACCOUNT_ID_LINE), IphoneLineLook.QUIET)
-        rows += IphoneRow.Line(SETTINGS_ACCOUNT_ID_VALUE, IphoneText.Plain(accountIdGroups(account.accountId)), IphoneLineLook.PLAIN)
         s.instance?.let { rows += serverRows(form, it, s, state, actions) }
         rows += appearanceRows(form, model, actions)
         // As Android's: the note stands where the sections that ask the server are left out.

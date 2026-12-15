@@ -1,3 +1,4 @@
+import { OperatorRefusedError } from "../api/client";
 import type { AccountKeysV2 } from "../api/wire";
 import { adIdkey } from "../crypto/ad";
 import { copyOfBytes, ctEquals, fromB64, toB64 } from "../crypto/bytes";
@@ -87,8 +88,20 @@ export function wipeOpened(a: OpenedAccount): void {
   if (a.kem) a.kem.privateKey.fill(0);
 }
 
-/** Opens [keys] with [uvk] (taken: wiped on every refusal, owned by the result on success). */
-export async function openAccount(userId: string, uvk: Uint8Array, keys: AccountKeysV2, pinnedInstanceId: string, knownIdentityPub: Uint8Array | null): Promise<AccountOpenResult> {
+/**
+ * Opens [keys] with [uvk] (taken: wiped on every refusal, owned by the result on success).
+ *
+ * [operator]: the one check of the operator account (vault/operatorcheck.ts), required, read first, with nothing awaited
+ * between it and the identity seed's open below: for the account it names, [uvk] is wiped, nothing is opened, and
+ * {@link OperatorRefusedError} is thrown, before any other refusal. It is read again after each await of the opening (the
+ * ML-KEM key's derivation; the account ID's, immediately before the personal vault's key is opened; the weighing), so
+ * that no key of an account it names is opened after it names it, and none is handed on: every key opened is wiped first.
+ */
+export async function openAccount(userId: string, uvk: Uint8Array, keys: AccountKeysV2, pinnedInstanceId: string, knownIdentityPub: Uint8Array | null, operator: (userId: string) => boolean): Promise<AccountOpenResult> {
+  if (operator(userId)) {
+    uvk.fill(0);
+    throw new OperatorRefusedError();
+  }
   // Core Account.unlock / unlockFromUvk twin: an account key or a seed of zeros is damaged keys, refused as such on
   // every opening (password, copy, sign-in, recovery), never read as a lock.
   if (allZero(uvk)) return { kind: "identity_fault", reason: UVK_DAMAGED };
@@ -127,9 +140,18 @@ export async function openAccount(userId: string, uvk: Uint8Array, keys: Account
   } finally {
     seed.fill(0);
   }
+  // Read again after the ML-KEM key's derivation, before the account is weighed: a card stored meanwhile (in this tab or
+  // another) stops the opening here, every key of it wiped.
+  if (operator(userId)) {
+    uvk.fill(0);
+    identity.privateKey.fill(0);
+    signing.privateKey.fill(0);
+    kem.privateKey.fill(0);
+    throw new OperatorRefusedError();
+  }
   let r: AccountOpenResult;
   try {
-    r = await checkOpened(userId, uvk, identity, signing, kem.publicKey, servedIdentityPub, genesisB64, wrap, pinnedInstanceId, known);
+    r = await checkOpened(userId, uvk, identity, signing, kem.publicKey, servedIdentityPub, genesisB64, wrap, pinnedInstanceId, known, operator);
   } catch (e) {
     kem.privateKey.fill(0);
     throw e;
@@ -138,10 +160,20 @@ export async function openAccount(userId: string, uvk: Uint8Array, keys: Account
     kem.privateKey.fill(0);
     return r;
   }
-  return { kind: "opened", account: { ...r.account, kem } };
+  const account: OpenedAccount = { ...r.account, kem };
+  // And once it is weighed: an account the stored card names by then is not handed on.
+  if (operator(userId)) {
+    wipeOpened(account);
+    throw new OperatorRefusedError();
+  }
+  return { kind: "opened", account };
 }
 
-/** The checks after the seed is open (graded by accountopen.test.ts on accountgenesis.json). */
+/**
+ * The checks after the seed is open (graded by accountopen.test.ts on accountgenesis.json). [operator]: as
+ * {@link openAccount}'s, required, read again after the account ID's derivation, immediately before the personal vault's
+ * key is opened: for the account it names, every key here is wiped and {@link OperatorRefusedError} is thrown.
+ */
 export async function checkOpened(
   userId: string,
   uvk: Uint8Array,
@@ -153,6 +185,7 @@ export async function checkOpened(
   wrap: { vaultId: string; wrappedVk: string } | null,
   pinnedInstanceId: string,
   knownIdentityPub: Uint8Array | null,
+  operator: (userId: string) => boolean,
 ): Promise<AccountOpenResult> {
   let vk: Uint8Array | null = null;
   const wipe = (): void => {
@@ -181,6 +214,9 @@ export async function checkOpened(
     if (knownIdentityPub !== null && !ctEquals(knownIdentityPub, identity.publicKey)) return fault(SELF_IDENTITY_MISMATCH);
     // The personal vault's key is opened only after the account ID step.
     const id = await accountIdOfKeys(identity.publicKey, ek);
+    // A card stored while the account ID was derived (in this tab or another): nothing more of that account is opened,
+    // and every key is wiped on the way out (below).
+    if (operator(userId)) throw new OperatorRefusedError();
     let wrapped: Uint8Array | null = null;
     if (wrap) wrapped = fromB64Canonical(wrap.wrappedVk);
     vk = wrap && wrapped ? personalWrapInForce(v.value, uvk, { vaultId: wrap.vaultId, wrappedVk: wrapped }) : null;

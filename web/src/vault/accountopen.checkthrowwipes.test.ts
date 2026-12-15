@@ -88,7 +88,7 @@ describe("an engine throw in the checks after the seed is open", () => {
     const { uvk, keys } = bed();
     rec.privateKeys.length = 0;
     rec.fail = step;
-    await expect(openAccount(USER, uvk, keys, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", a.identityPub.slice())).rejects.toThrow(/^test: /);
+    await expect(openAccount(USER, uvk, keys, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", a.identityPub.slice(), () => false)).rejects.toThrow(/^test: /);
     expect(zeros(uvk), "uvk").toBe(true);
     expect(rec.privateKeys.length).toBe(2);
     expect(zeros(rec.privateKeys[0]!), "identity.privateKey").toBe(true);
@@ -97,7 +97,7 @@ describe("an engine throw in the checks after the seed is open", () => {
 
   it("with no throw the same bed opens", async () => {
     const { uvk, keys } = bed();
-    const r = await openAccount(USER, uvk, keys, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", a.identityPub.slice());
+    const r = await openAccount(USER, uvk, keys, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", a.identityPub.slice(), () => false);
     expect(r.kind).toBe("opened");
   });
 });

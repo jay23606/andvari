@@ -421,7 +421,7 @@ interface VaultContent {
     /** Put a shared vault in the export or leave it out; the personal vault is always in. */
     fun setExportVault(vaultId: String, included: Boolean)
 
-    /** Backup: whether the files attached to its items go in (up to the 64 MiB cap; the rest are named). */
+    /** Backup: whether the files attached to its items go in (every one when streamed, [backupInto]; up to the 64 MiB total in memory, [backupFile], the rest named). */
     fun setExportAttachments(include: Boolean)
 
     fun closeExport()
@@ -448,6 +448,16 @@ interface VaultContent {
      * runs; that copy is not held past the call.)
      */
     suspend fun backupFileChars(passphrase: CharArray, confirm: CharArray): ExportFile?
+
+    /**
+     * The backup for the place the person chose, streamed (spec 07 §2; desktop and Android): no total on the files, so
+     * none is left out for its size. Each file is fetched, sealed once into [places]' parts file and its plaintext
+     * zeroed; the backup is written into [places]' container file and opened again from what was written, every file
+     * part checked against the file as fetched. The checked container is returned: the caller moves or copies it to the
+     * place chosen, then deletes it. Null when nothing is to be written (the screen says why); every file made on the
+     * way is then deleted. Both arrays are zeroed before this returns, whatever happens.
+     */
+    suspend fun backupInto(passphrase: CharArray, confirm: CharArray, places: io.silencelen.andvari.core.client.BackupPlaces): io.silencelen.andvari.core.client.BackupScratch?
 
     /**
      * The file was written to [folder] as [fileName] and read back the same: the screen says what it holds. [folder]

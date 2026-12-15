@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { createContext, useContext, useState } from "react";
 import { restoreStopped } from "../vault/restorestop";
-import { RESTORED_KEEP_SAVES, unsentLine } from "./copy";
+import { operatorUnsentLine, RESTORED_KEEP_SAVES, unsentLine } from "./copy";
 import { Announcer, Msg } from "./Msg";
 import { confirmAtCopyLock, heldCopiesKeptApart, offlineCopyStamp, offlineCopyStopped, unsentChangeCount } from "./session";
 
@@ -35,6 +35,20 @@ import { confirmAtCopyLock, heldCopiesKeptApart, offlineCopyStamp, offlineCopySt
  *  the same thing about the same wipe. The line about unsent changes follows it when there are any. */
 export const SIGN_OUT_QUESTION =
   "Sign out of this device? This removes the vault copy and any unsynced changes from this device. You'll need your master password — and a connection to your server — to sign back in.";
+/**
+ * Approved wording: in place of SIGN_OUT_QUESTION on each card of the account this browser's stored card names as the
+ * operator ({@link OperatorCard}): the same question without its last sentence, since no browser can sign in to that
+ * account again.
+ */
+export const SIGN_OUT_QUESTION_OPERATOR = "Sign out of this device? This removes the vault copy and any unsynced changes from this device.";
+
+/**
+ * True on a card of the account this browser's stored card names as the operator (Welcome's card after that account's
+ * end, the same card after a reload, the card of its stopped copy): its sign-out asks in that account's own words
+ * ({@link SIGN_OUT_QUESTION_OPERATOR}, the count from operatorUnsentLine), with neither a stopped copy's backup line nor
+ * a way to send the changes first, since no browser opens that account.
+ */
+export const OperatorCard = createContext(false);
 
 /** What an armed confirmation says, and the count it was armed on (null: this browser cannot tell). */
 export type UnsentAsk = { readonly text: string; readonly unsent: number | null };
@@ -72,6 +86,8 @@ export async function signOutAsk(
     stopped?: (userId: string) => Promise<boolean>;
   },
   sendFirst?: string,
+  /** A card of the operator account ({@link OperatorCard}): its question and count in that account's words, with no backup line and no [sendFirst]. */
+  operator = false,
 ): Promise<UnsentAsk | null> {
   if (!userId) return null; // no session to lose anything from
   const unsentProbe = probes?.unsent ?? unsentChangeCount;
@@ -104,11 +120,13 @@ export async function signOutAsk(
     durableFailed = true;
   }
   if (unsent === 0 && !durable && !durableFailed) return null;
-  const line = unsentLine(unsent);
-  // A stopped copy asks about the backup file first.
-  const parts = stopped ? [RESTORED_KEEP_SAVES, SIGN_OUT_QUESTION, line] : [SIGN_OUT_QUESTION, line];
-  // A stopped copy never sends its changes, so it is not told how to try sending them first.
-  if (!stopped && line !== undefined) parts.push(sendFirst);
+  const line = operator ? operatorUnsentLine(unsent) : unsentLine(unsent);
+  const question = operator ? SIGN_OUT_QUESTION_OPERATOR : SIGN_OUT_QUESTION;
+  // A stopped copy asks about the backup file first, but the operator account's: a backup file needs the copy opened.
+  const parts = stopped && !operator ? [RESTORED_KEEP_SAVES, question, line] : [question, line];
+  // A stopped copy never sends its changes, so it is not told how to try sending them first; nor is the operator
+  // account, which no browser opens to send them.
+  if (!stopped && !operator && line !== undefined) parts.push(sendFirst);
   const text = parts.filter(Boolean).join(" ");
   return { text, unsent };
 }
@@ -169,7 +187,9 @@ export function useUnsentArm(probe: () => Promise<UnsentAsk | null>, act: () => 
  * `sendFirst`: how to try sending unsent changes first from this card.
  */
 export function SignOutLink({ userId, onSignOut, sendFirst }: { userId: string | null; onSignOut: () => void; sendFirst?: string }) {
-  const { armed, busy, click, cancel } = useUnsentArm(() => signOutAsk(userId, undefined, sendFirst), onSignOut, userId ? { userId, keepHeld: false } : undefined);
+  // On a card of the operator account: that account's own question, and no way to send the changes first.
+  const operator = useContext(OperatorCard);
+  const { armed, busy, click, cancel } = useUnsentArm(() => signOutAsk(userId, undefined, sendFirst, operator), onSignOut, userId ? { userId, keepHeld: false } : undefined);
   const question = armed?.text ?? null;
 
   return (

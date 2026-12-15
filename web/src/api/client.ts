@@ -119,6 +119,22 @@ export class TrafficStoppedError extends ApiError {
  */
 export class StoppedCopyRefusalError extends TrafficStoppedError {}
 
+/** The reason an {@link OperatorRefusedError} carries. */
+export const OPERATOR_STOP = "operator";
+
+/**
+ * Refused because the card this browser stores for the origin names the account as the operator, which the web never
+ * holds: a request that speaks as that account, stopped before it left ({@link ApiClient.operatorCheck}), or that
+ * account's keys, which an opening does not open. Nothing of it was sent or opened. A {@link TrafficStoppedError} that
+ * says nothing left, so a caller that only knows that reads it as a stop before anything was sent.
+ */
+export class OperatorRefusedError extends TrafficStoppedError {
+  constructor() {
+    super(OPERATOR_STOP, false);
+    this.name = "OperatorRefusedError";
+  }
+}
+
 /**
  * Design §4.4: what the transport asks before a request that carries a credential to a pinned origin
  * ({@link ApiClient.cardFirst}). The app wires it to the pin store of the origin it dials (ui/opensession.ts).
@@ -309,6 +325,47 @@ function refuseOverStoppedCopy(client: ApiClient, sent: SentRoute, wasSent: bool
 export interface ProvedBody {
   readonly text: string;
   readonly proof: string;
+  /**
+   * The account the request speaks as, where only its caller knows it (a kit's commit: the account its check answered
+   * for): the transport refuses it unsent where the card this browser stores names that account as the operator.
+   */
+  readonly speaksAs?: string;
+}
+
+/** What a request is to the refusal of the operator account ({@link ApiClient.operatorCheck}), where the request alone does not say it. */
+interface SpeaksAs {
+  /** The account it speaks as, named by its caller ({@link ProvedBody.speaksAs}). */
+  readonly account?: string;
+  /**
+   * A sign-out's logout, and the renewing behind it, only ({@link ApiClient.logout}): the end of its session by the
+   * refresh token of the pair live at that point, which the transport sends in its place where it refuses that request
+   * as the operator account's.
+   */
+  readonly endInstead?: () => Promise<Response>;
+}
+
+/**
+ * A session's end by its own refresh token, as {@link sentRouteOf} names it: never refused as the operator account's, and
+ * the only end of that account's session that leaves. Its logout is refused as every other request of that session is,
+ * and a sign-out's logout, or the renewing behind it, has this end sent in its place ({@link SpeaksAs.endInstead}).
+ */
+const SESSION_END = "POST /auth/end-session";
+
+/** The renewing of the session's pair, which carries its refresh token. */
+const RENEW_ROUTE = "POST /auth/refresh";
+
+/** The requests of a flow under way that speak as the account its typed address is bound to here ({@link FlowNames.typed}). */
+const TYPED_ROUTES: Readonly<Record<FlowNames["road"], readonly string[]>> = {
+  sign_in: ["POST /auth/prelogin", "POST /auth/login"],
+  kit_recovery: ["POST /auth/prelogin", "POST /recovery/self/verify"],
+  sign_up: [],
+};
+
+/** The `Authorization` header [init] carries, or null. */
+function bearerOf(init: RequestInit): string | null {
+  const h = init.headers;
+  const auth = h instanceof Headers ? h.get("Authorization") : h && !Array.isArray(h) ? (h as Record<string, string>)["Authorization"] : undefined;
+  return auth ? auth : null;
 }
 
 /** A served answer as the v2 routes read it (api/wireclient.ts): the status and the body text, unparsed. */
@@ -751,6 +808,13 @@ export class ApiClient {
    */
   cardFirst?: CardFirst;
 
+  /**
+   * The one check of the operator account (vault/operatorcheck.ts; the app wires it in ui/opensession.ts): true when the
+   * card this browser stores for the origin names [userId] as the operator. Asked by {@link send} immediately before
+   * every request leaves ({@link refuseOperator}). Unset, nothing is refused.
+   */
+  operatorCheck?: (userId: string) => boolean;
+
   /** The card check in flight: every request that carries a credential meanwhile waits for its answer. */
   private cardCheck: Promise<CardFirstAnswer> | null = null;
 
@@ -789,7 +853,7 @@ export class ApiClient {
    * follows no redirect: a redirect is an answer that is not the server's ({@link RedirectRefusedError}). It asks the
    * browser to keep no copy of the answer (`cache: "no-store"`, after the caller's options, so no caller can undo it).
    */
-  private async send(url: string, init: RequestInit, behind: string | null = null): Promise<Response> {
+  private async send(url: string, init: RequestInit, behind: string | null = null, as: SpeaksAs = {}): Promise<Response> {
     // The limit of this request (when the client set one) learns when it leaves and when its answer's head came.
     const watch = init.signal ? this.watches.get(init.signal) : undefined;
     watch?.sending(bodyBytes(init.body));
@@ -800,6 +864,18 @@ export class ApiClient {
     const sent = inFront !== undefined && CARD_READ_OVER_STOPPED_COPY && sentRouteOf(url, init.method).route === CARD_READ_ROUTE ? inFront : sentRouteOf(url, init.method, behind);
     refuseOverStoppedCopy(this, sent, false);
     await this.cardBeforeCredential(url, init, sent);
+    // After any read of the chain made for this request, and with nothing awaited from here to the fetch below: a request
+    // that speaks as the operator account does not leave. Judged by its own route: a read of the chain made in front of a
+    // request carries no credential and speaks as no account, so it goes, and the request it was read for is judged then.
+    try {
+      this.refuseOperator(sentRouteOf(url, init.method).route, bearerOf(init) !== null, as);
+    } catch (e) {
+      // A sign-out's logout of that account's session, or the renewing behind it (also where the read of the chain just
+      // made for it stored the card that names the account): nothing of that request leaves, and that session's one end
+      // goes in its place, by the refresh token the logout hands here with it.
+      if (e instanceof OperatorRefusedError && as.endInstead !== undefined) return as.endInstead();
+      throw e;
+    }
     // Past the card's check: handed on from here (a gate's refusal below says itself that nothing left).
     if (init.signal instanceof AbortSignal && !init.signal.aborted) this.handed.add(init.signal);
     const credentialed = carriesCredential(url, init);
@@ -843,6 +919,34 @@ export class ApiClient {
     if (cause instanceof StoppedCopyRefusalError) throw new StoppedCopyRefusalError(cause.reason, false);
     if (cause instanceof TrafficStoppedError) throw new TrafficStoppedError(cause.reason, false);
     throw new CardNotVerifiedError(answer.kind === "not_verified" ? answer.verdict : "not_verified", cause);
+  }
+
+  /**
+   * The web never sends as the operator account: immediately before a request leaves, after any read of the card chain
+   * made for it ({@link cardBeforeCredential}), a request that speaks as an account the card this browser stores names as
+   * the operator ({@link operatorCheck}) is refused unsent ({@link OperatorRefusedError}). A request speaks as:
+   *  - the account [as] names, where only its caller knows it (a kit's commit: the account its check answered for);
+   *  - the account whose session it carries ([session]: a bearer token, the renewing of the pair, the event socket on its
+   *    session's ticket): the account this client is bound to, and, under the binding a flow under way made, the account
+   *    that flow's call answered for;
+   *  - for a sign-in's prelogin and login, and a kit recovery's prelogin and check, the account this browser's own record
+   *    binds the typed address to ({@link FlowNames.typed}).
+   * A session's end by its own refresh token (`end-session`) is never refused: it ends that session, and it is the only
+   * end of that account's session that leaves. The logout of that session is refused, and {@link send} then sends that
+   * end in place of a sign-out's logout ({@link SpeaksAs.endInstead}). The renewing of its pair is refused, the logout's
+   * own renewal included, so nothing new is made for that account here; that end goes in place of the logout's own
+   * renewal too. For any other account nothing is
+   * refused. [route] is the request's own: a read of the card chain made in front of another request is judged as that
+   * read, which speaks as no account.
+   */
+  private refuseOperator(route: string, session: boolean, as: SpeaksAs): void {
+    const names = this.operatorCheck;
+    if (names === undefined || route === SESSION_END) return;
+    const f = this.flowNames !== null && this.flowNames.binding === this.boundUserId ? this.flowNames : null;
+    const speakers: (string | null | undefined)[] = [as.account];
+    if (session || route === RENEW_ROUTE) speakers.push(this.boundUserId, f?.answered);
+    if (f !== null && TYPED_ROUTES[f.road].includes(route)) speakers.push(f.typed);
+    for (const s of speakers) if (s != null && names(s)) throw new OperatorRefusedError();
   }
 
   /** The signals of the requests this client handed to the network ({@link handedOn}). */
@@ -1152,7 +1256,7 @@ export class ApiClient {
       body: proved !== null ? proved.text : body === undefined ? undefined : JSON.stringify(body),
       // Optional deadline (account deletion): one signal for the request and its re-send, so the whole call is bounded.
       ...(signal ? { signal } : {}),
-    });
+    }, null, proved?.speaksAs !== undefined ? { account: proved.speaksAs } : {});
     const route = sentRouteOf(this.baseUrl + path, method).route; // what a renewing of the pair is sent behind
     if (resp.status === 401 && auth && attempt < MAX_AUTH_ATTEMPTS && this.tokens && this.boundUserId === bound) {
       // A refresh that completed while this request was in flight (another caller's
@@ -1633,6 +1737,12 @@ export class ApiClient {
    *    through tryRefresh: that adopts and persists the new pair (setTokens), which would
    *    resurrect the session the caller is tearing down. A refused refresh (a dead pair, or the
    *    break-glass origin, which refuses refresh) ends it there — the 401 is returned;
+   *  - the operator account's session is never logged out, nor renewed: where the transport refuses this logout, or the
+   *    renewing behind it, as that account's (the card that names the account stored by the time it would leave, by the
+   *    transport's own read of the card chain made for it too), that session's one end goes in its place, by the
+   *    refresh token of the pair live at that point (the captured pair's, or the pair this call's own renewing made),
+   *    on the same signal, and its answer is the one this resolves with. Nothing is renewed after it, and no logout
+   *    follows;
    * Dropping the pair is each call site's own job, done synchronously right after (App's
    * signOut, Welcome's two capture teardowns). The pair is read HERE, synchronously at call
    * time (before the first await), so a fire-and-forget `void` call from a sync path still
@@ -1644,13 +1754,39 @@ export class ApiClient {
     // tab wrote on the same pair (the session every tab shares with the offline copy on), or a token kept as unconfirmed.
     const atCall = held ? this.asKept(held) : null;
     const signal = timeoutSignal(LOGOUT_TIMEOUT_MS);
-    const post = (accessToken: string | null) => {
-      const headers: Record<string, string> = { "X-Andvari-Client": CLIENT_HEADER };
-      if (accessToken) headers["Authorization"] = `Bearer ${accessToken}`;
-      return this.send(this.baseUrl + "/api/v1/auth/logout", { method: "POST", headers, signal });
+    // The end the transport sends in place of a request of this sign-out that it refuses as the operator account's
+    // ([send]), the logout of [pair] or the renewing of it: `end-session` by that pair's own refresh token, once. The
+    // captured pair's token leaves only where the renewing below would let it leave; otherwise nothing leaves, it is kept
+    // as the renewing keeps it, and the sign-out is not confirmed. The pair this call's own renewing made ([renewedHere])
+    // is this call's alone: never written to this browser's record, never marked or kept, held by no other tab. So
+    // neither decides whether its token leaves, and its end goes.
+    let endedInstead = false;
+    const endInstead = (pair: Tokens, renewedHere = false) => (): Promise<Response> => {
+      endedInstead = true;
+      const endBy = (refreshToken: string) =>
+        this.send(this.baseUrl + "/api/v1/auth/end-session", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Andvari-Client": CLIENT_HEADER },
+          body: JSON.stringify({ refreshToken }),
+          signal,
+        });
+      if (renewedHere) return endBy(pair.refreshToken);
+      if (!this.mayLeave(pair.refreshToken)) return Promise.reject(new OperatorRefusedError());
+      const kept = this.asKept(pair);
+      if (!this.spendable(pair) || !this.spendable(kept)) {
+        this.keepForNextSignIn(kept.refreshToken);
+        return Promise.reject(new OperatorRefusedError());
+      }
+      return endBy(kept.refreshToken);
     };
-    const first = await post(atCall?.accessToken ?? null);
-    if (first.status !== 401 || !atCall) return first;
+    const post = (pair: Tokens | null, renewedHere = false) => {
+      const headers: Record<string, string> = { "X-Andvari-Client": CLIENT_HEADER };
+      if (pair?.accessToken) headers["Authorization"] = `Bearer ${pair.accessToken}`;
+      return this.send(this.baseUrl + "/api/v1/auth/logout", { method: "POST", headers, signal }, null, pair ? { endInstead: endInstead(pair, renewedHere) } : {});
+    };
+    const first = await post(atCall);
+    // That end's answer is the sign-out's: nothing is renewed after it.
+    if (endedInstead || first.status !== 401 || !atCall) return first;
     // Where every tab shares the pair and the record no longer holds it (another tab signed out, ended it, or renewed it),
     // this tab's token never goes, and nothing is kept: the sign-out is not confirmed.
     if (!this.mayLeave(atCall.refreshToken)) return first;
@@ -1671,14 +1807,17 @@ export class ApiClient {
         signal,
       },
       sentRouteOf(this.baseUrl + "/api/v1/auth/logout", "POST").route, // the renewing inside the logout is behind it
+      { endInstead: endInstead(pair) },
     );
+    // That end's answer is the sign-out's, in place of the renewing: nothing is renewed, and no logout follows.
+    if (endedInstead) return refreshed;
     // Both the access and the refresh token refused: the session is already ended at the server (another tab of this
     // browser logged the device row out first). That is the confirmation a revoke wants, not
     // a failure to report; any other answer (5xx, 429, unreachable) stays unconfirmed.
     if (refreshed.status === 401) return new Response(null, { status: 204 });
     if (!refreshed.ok) return first;
     const fresh = (await refreshed.json()) as Tokens;
-    return post(fresh.accessToken);
+    return post(fresh, true);
   }
 
   async accountKeys() {
@@ -2070,6 +2209,9 @@ export class ApiClient {
         const t = await this.json<WsTicketResponse>("POST", "/api/v1/events/ticket");
         if (closed) return;
         refuseOverStoppedCopy(this, EVENT_SOCKET, true);
+        // The socket speaks as its session's account, as its ticket's request did: never as the operator account (a card
+        // stored while the ticket was on its way). Refused as a stop, so it is not opened again.
+        this.refuseOperator(EVENT_SOCKET.route, true, {});
         this.assertTrafficAllowed(true, true); // §4.4: the socket is traffic too (its ticket was minted with the bearer token, and that request went out)
         const sock = new WebSocket(this.baseUrl.replace(/^http/, "ws") + `/api/v1/events?ticket=${encodeURIComponent(t.ticket)}`);
         ws = sock;

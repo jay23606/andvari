@@ -90,7 +90,14 @@ class RestoreMisleadingFilesTest {
             val w = CliWorld(s)
             val me = w.account("me@example.org")
             val big = File(w.tmp, "big.andvari")
-            RandomAccessFile(big, "rw").use { it.setLength(Backup.MAX_FILE_BYTES + 1) }
+            // A real header, then an items part longer than any backup holds; the file grown (sparse) to hold it.
+            val header = """{"format":"andvari-backup","v":1,"fileId":"eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee","kdfSalt":"${Bytes.toB64(ByteArray(16))}","kdfParams":{"v":1,"alg":"argon2id13","opsLimit":1,"memBytes":8388608}}""".encodeToByteArray()
+            val lead = java.nio.ByteBuffer.allocate(Backup.MAGIC.size + 4 + header.size + 8).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                .put(Backup.MAGIC).putInt(header.size).put(header).putLong(Backup.MAX_ITEMS_PART_BYTES + 1).array()
+            RandomAccessFile(big, "rw").use {
+                it.write(lead)
+                it.setLength(lead.size + Backup.MAX_ITEMS_PART_BYTES + 1)
+            }
             // What this process read, as the kernel counts it: a read of the file would add more than 256 MiB.
             fun read(): Long = File("/proc/self/io").readLines().first { it.startsWith("rchar:") }.substringAfter(':').trim().toLong()
             val before = read()

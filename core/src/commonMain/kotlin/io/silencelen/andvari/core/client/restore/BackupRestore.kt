@@ -507,8 +507,30 @@ class BackupRestore(private val host: RestoreHost) {
             }
             if (!FILE_ID.matches(opened.header.fileId)) return RestoreOpening.IdRefused
             val whole = Bytes.toHexLower(crypto.sha256(bytes)).take(32)
-            val items = Bytes.toHexLower(crypto.sha256(bytes.copyOfRange(0, opened.itemsPartEnd))).take(32)
+            val items = Bytes.toHexLower(crypto.sha256(bytes.copyOfRange(0, opened.itemsPartEnd.toInt()))).take(32)
             return RestoreOpening.Opened(RestoreFile(opened, whole, items))
+        }
+
+        /**
+         * [open] over a file read part by part ([BackupSource]): no whole-file bound, and only the header, the parts'
+         * lengths and the items part are read to open it. Both digests are the SHA-256 of the same bytes as [open]
+         * takes them, read in runs, so a record made of the same file before still names it. A read that fails is
+         * `truncated`.
+         */
+        fun open(crypto: CryptoProvider, passphrase: String, source: io.silencelen.andvari.core.client.BackupSource): RestoreOpening {
+            val opened = try {
+                Backup.open(crypto, passphrase, source, partsCutShort = true)
+            } catch (e: BackupException) {
+                return RestoreOpening.NotOpened(e.code)
+            }
+            if (!FILE_ID.matches(opened.header.fileId)) return RestoreOpening.IdRefused
+            val (whole, items) = try {
+                source.sha256(crypto, source.size) to source.sha256(crypto, opened.itemsPartEnd)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                return RestoreOpening.NotOpened(Backup.ERR_TRUNCATED)
+            }
+            return RestoreOpening.Opened(RestoreFile(opened, Bytes.toHexLower(whole).take(32), Bytes.toHexLower(items).take(32)))
         }
 
         /**

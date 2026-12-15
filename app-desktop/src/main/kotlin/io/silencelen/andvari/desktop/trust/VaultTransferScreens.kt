@@ -204,12 +204,43 @@ internal fun PassphraseStrength(passphrase: String) {
 }
 
 /**
- * The backup's files tick (with the names left out) is drawn for the account open now: not where its copy is stopped at a
+ * The backup's files tick is drawn for the account open now: not where its copy is stopped at a
  * jump of the server's change counter ([io.silencelen.andvari.core.app.AccountSnapshot.restoredStop]), whose server is
  * asked for no file; the export starts with the files left out, so a tick not drawn leaves every file out. A forked or
  * offline copy keeps it.
  */
 internal fun filesTickShown(account: io.silencelen.andvari.core.app.AccountSnapshot?): Boolean = account?.restoredStop.isNullOrEmpty()
+
+/**
+ * The backup into [dest] (spec 07 §2.6), streamed: the content writes it into a file of its own beside [dest] and opens
+ * it again from there, every file part checked ([VaultContent.backupInto]; the parts file, beside it too, is gone by
+ * then); only then is the checked file moved onto [dest] ([moveIntoPlace]), and only while [c] is still the open vault.
+ * A run that ends any other way leaves nothing beside [dest]. What an earlier run left there (an app that was killed)
+ * is removed first. [pass] and [again] are zeroed by the content. The line to say beside the content's own, or null.
+ */
+internal suspend fun backupTo(model: TrustModel, c: VaultContent, dest: File, pass: CharArray, again: CharArray): String? {
+    val dir = dest.absoluteFile.parentFile
+    if (dir == null) {
+        pass.fill('\u0000')
+        again.fill('\u0000')
+        c.exportNotSaved(false)
+        return null
+    }
+    val places = BackupBeside(dir)
+    withContext(Dispatchers.IO) { runCatching { places.sweep() } }
+    val made = c.backupInto(pass, again, places) ?: return null
+    val written = withContext(NonCancellable + Dispatchers.IO) {
+        val file = (made as? BackupBeside.Made)?.file
+        if (file == null || !stillOpen(model, c)) {
+            made.delete()
+            null
+        } else {
+            moveIntoPlace(file, dest)
+        }
+    }
+    if (written?.result == ExportWrite.SAVED) c.exportSaved(dest.name, dest.absoluteFile.parent ?: "") else c.exportNotSaved(false)
+    return written?.keptAs?.let { UiText.ph(Placeholder.FILE_KEPT_ASIDE, it).shown() }
+}
 
 /** The slot for what the export screen says above its button. */
 private val EXPORT_SAID_SLOT = 64.dp
@@ -227,9 +258,10 @@ internal fun exportVaultLines(v: ExportVaultView): List<String> = listOfNotNull(
 
 /**
  * The export screen, while the content holds it open ([ContentState.exporting]). The file is made only after the
- * person picked where it goes (and agreed to replace a file already there), written there once off the UI thread,
- * read back and compared, and its bytes zeroed; a file that did not read back the same is removed ([writeVerified]).
- * The backup's passphrase reaches the content as characters ([VaultContent.backupFileChars]), which it zeroes.
+ * person picked where it goes (and agreed to replace a file already there). A CSV is written there once off the UI
+ * thread, read back and compared, and its bytes zeroed; a file that did not read back the same is removed
+ * ([writeVerified]). A backup is streamed into a file beside it and checked there before it is moved onto it ([backupTo]).
+ * The backup's passphrase reaches the content as characters ([VaultContent.backupInto]), which it zeroes.
  * A CSV holds every password in plain text: the screen warns first and asks for its own tick before the Save dialog
  * opens ([exportChoosePlace]); every opening starts without it, and a saved file turns it off again ([csvPlainTickAfter]).
  */
@@ -258,6 +290,10 @@ internal fun ExportPanel(model: TrustModel, c: VaultContent, v: ExportView) {
         }
         scope.launch {
             try {
+                if (v.kind == ExportKind.BACKUP) {
+                    backupTo(model, c, dest, pass, again)?.let { said = it }
+                    return@launch
+                }
                 // Made on the content's own thread, as every content call is; a backup's heavy work (key derivation,
                 // encryption, its own check) already runs on the content's Default dispatcher.
                 val file = if (v.kind == ExportKind.CSV) c.csvFile(ack, plainAck) else c.backupFileChars(pass, again)
@@ -318,8 +354,8 @@ internal fun ExportPanel(model: TrustModel, c: VaultContent, v: ExportView) {
     }
     if (v.kind == ExportKind.BACKUP) {
         if (filesTickShown(model.snapshots.collectAsState().value.account)) {
-            Tick(UiText.ph(Placeholder.EXPORT_FILES, sizeText(v.attachmentBytes)), v.includeAttachments, enabled = !v.busy) { c.setExportAttachments(it) }
-            if (v.attachmentsLeftOut.isNotEmpty()) Text(v.attachmentsLeftOut.joinToString(", "), style = MaterialTheme.typography.bodySmall)
+            // Every file goes in (the backup is streamed, with no total): the size is every file's, and none is left out for it.
+            Tick(UiText.ph(Placeholder.EXPORT_FILES, sizeText(v.attachmentBytesAll)), v.includeAttachments, enabled = !v.busy) { c.setExportAttachments(it) }
         }
         SecretField(UiText.ph(Placeholder.EXPORT_PASSPHRASE), passphrase) { passphrase = it }
         PassphraseStrength(passphrase)

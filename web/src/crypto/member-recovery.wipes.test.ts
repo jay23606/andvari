@@ -92,7 +92,7 @@ describe("making a recovery piece", () => {
     expect(zeros(rec.wrapKeys[0]!), "wrapKey").toBe(true);
     expect(rec.secrets[0]).toBe(piece.recoverySecret);
     expect(zeros(piece.recoverySecret)).toBe(false);
-    expect(await openUvk(piece.recoverySecret, piece.recoveryWrappedUvk, USER_ID)).toEqual(uvk);
+    expect(await openUvk(piece.recoverySecret, piece.recoveryWrappedUvk, USER_ID, () => {})).toEqual(uvk);
   });
 
   it("on success no auth key bytes are derived at all and the piece carries no key of the old sign-in form", async () => {
@@ -109,7 +109,7 @@ describe("opening the UVK from a recovery copy", () => {
     const uvk = randomBytes(32);
     const piece = await generate(USER_ID, uvk);
     rec.wrapKeys.length = 0;
-    expect(await openUvk(piece.recoverySecret, piece.recoveryWrappedUvk, USER_ID)).toEqual(uvk);
+    expect(await openUvk(piece.recoverySecret, piece.recoveryWrappedUvk, USER_ID, () => {})).toEqual(uvk);
     expect(rec.wrapKeys.length).toBe(1);
     expect(zeros(rec.wrapKeys[0]!), "wrapKey").toBe(true);
   });
@@ -117,7 +117,7 @@ describe("opening the UVK from a recovery copy", () => {
   it("a copy sealed for another account does not open, and the wrap key is zeros", async () => {
     const piece = await generate(USER_ID, randomBytes(32));
     rec.wrapKeys.length = 0;
-    await expect(openUvk(piece.recoverySecret, piece.recoveryWrappedUvk, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb")).rejects.toThrow();
+    await expect(openUvk(piece.recoverySecret, piece.recoveryWrappedUvk, "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", () => {})).rejects.toThrow();
     expect(rec.wrapKeys.length).toBe(1);
     expect(zeros(rec.wrapKeys[0]!), "wrapKey").toBe(true);
   });

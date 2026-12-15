@@ -349,6 +349,7 @@ const REQUEST_ID = "AAECAwQFBgcICQoLDA0ODw";
 const NOT_CALLED = new Set([
   "trafficGate",
   "stoppedCopyGate",
+  "operatorCheck",
   "onUpgradeRequired",
   "onRefreshRefused",
   "keepUnconfirmed",
@@ -562,7 +563,7 @@ async function walk(ctx: WebContext): Promise<Record<string, string[]>> {
 
 /** The private helpers of the two classes: no row of their own, reached only through the functions of the rows. */
 const PRIVATE: Record<"client" | "wire", string[]> = {
-  client: ["afterRefresh", "asKept", "cardBeforeCredential", "clearSecondTry", "emitRefused", "endOrphaned", "endOrphanedAnswer", "json", "keepForNextSignIn", "limited", "markKept", "postEndSession", "raw", "rawBytes", "rawBytesSend", "rawSend", "refreshExclusive", "refreshNow", "refreshSend", "refuseWire", "reported", "scheduleSecondTry", "send", "session", "spendable", "text", "throwApiError", "tryRefresh"],
+  client: ["afterRefresh", "asKept", "cardBeforeCredential", "clearSecondTry", "emitRefused", "endOrphaned", "endOrphanedAnswer", "json", "keepForNextSignIn", "limited", "markKept", "postEndSession", "raw", "rawBytes", "rawBytesSend", "rawSend", "refreshExclusive", "refreshNow", "refreshSend", "refuseOperator", "refuseWire", "reported", "scheduleSecondTry", "send", "session", "spendable", "text", "throwApiError", "tryRefresh"],
   wire: ["assertAnsweredKdf", "call", "callKeeping", "loginBody", "loginTaken", "ok", "pagedList", "reported", "sendProved", "signed"],
 };
 

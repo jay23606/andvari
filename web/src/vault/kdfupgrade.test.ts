@@ -138,7 +138,7 @@ async function world(own: KdfParams = FLOOR, policy: KdfParams = OPS_UP): Promis
   });
   const r = reg.request;
   const keys: AccountKeysV2 = { kdfSalt: r.kdfSalt, kdfParams: r.kdfParams, wrappedUvk: r.wrappedUvk, encryptedIdentitySeed: r.encryptedIdentitySeed, identityPub: r.identityPub, recoveryConfirmed: true, personalWrap: r.personalWrap, genesis: r.genesis };
-  const o = await openAccount(reg.userId, reg.uvk.slice(), keys, pin.instanceId, null);
+  const o = await openAccount(reg.userId, reg.uvk.slice(), keys, pin.instanceId, null, () => false);
   if (o.kind !== "opened") throw new Error(o.reason);
   const w = { calls: [] as string[], puts: [] as PasswordChangeRequestV2[], provers: [] as World["provers"], held: { kdfSalt: r.kdfSalt, kdfParams: r.kdfParams, wrappedUvk: r.wrappedUvk }, answer: "made", copyLog: [] as string[], copyPending: [] as readonly SessionKeys[], copyOwn: null as SessionKeys | null } as World;
   w.policy = async () => {

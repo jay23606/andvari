@@ -127,7 +127,7 @@ export const ANCHOR_SOURCES: readonly string[] = ["web/src/crypto/escrow.ts"];
  * the caller.
  */
 export async function openWith(userId: string, uvk: Uint8Array, keys: AccountKeysV2, pinnedInstanceId: string): Promise<AccountOpenResult> {
-  return openAccount(userId, uvk, keys, pinnedInstanceId, null);
+  return openAccount(userId, uvk, keys, pinnedInstanceId, null, () => false);
 }
 
 /**

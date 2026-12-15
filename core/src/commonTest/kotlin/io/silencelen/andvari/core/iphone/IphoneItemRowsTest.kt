@@ -128,7 +128,8 @@ class IphoneItemRowsTest {
         assertEquals(
             listOf(
                 IphoneItemRows.BACK, IphoneItemRows.NAME, IphoneItemRows.KIND, IphoneItemRows.HEALTH_STRENGTH, IphoneItemRows.HEALTH_USED,
-                IphoneItemRows.USERNAME, IphoneItemRows.USERNAME + ".value", IphoneItemRows.USERNAME + ".copy." + b.login, IphoneItemRows.ADDRESS + ".0", IphoneItemRows.ADDRESS + ".0.value", IphoneItemRows.HISTORY_OPEN + "." + b.login,
+                IphoneItemRows.USERNAME, IphoneItemRows.USERNAME + ".value", IphoneItemRows.USERNAME + ".copy." + b.login, IphoneItemRows.ADDRESS + ".0", IphoneItemRows.ADDRESS + ".0.value",
+                IphoneItemRows.ADDRESS + ".0.open." + b.login, IphoneItemRows.ADDRESS + ".0.copy." + b.login, IphoneItemRows.HISTORY_OPEN + "." + b.login,
                 IphoneItemEditRows.ROOT + "." + b.login, IphoneItemRows.DELETE + "." + b.login, IphoneItemRows.MOVE + "." + b.login, IphoneVaultRows.LOCK,
             ),
             pageIds(b, l),
@@ -234,7 +235,7 @@ class IphoneItemRowsTest {
         val fullCardIds = assertNotNull(ids[fullCard])
         /**
          * The ids of [item]'s page but its secrets' and its one-time code's rows and its password's strength, with the
-         * item's id taken off the copy presses of its plain fields and off its Edit, Delete, move or copy and earlier
+         * item's id taken off the copy and open presses of its plain fields and off its Edit, Delete, move or copy and earlier
          * versions' presses.
          */
         fun plain(item: String, of: List<String>) = of.filter { !ofASecret(it) && !it.startsWith(IphoneItemRows.CODE) && it != IphoneItemRows.HEALTH_STRENGTH }
@@ -243,6 +244,7 @@ class IphoneItemRowsTest {
             .map { if (it == "${IphoneItemEditRows.ROOT}.$item") IphoneItemEditRows.ROOT else it }
             .map { if (it == "${IphoneItemRows.HISTORY_OPEN}.$item") IphoneItemRows.HISTORY_OPEN else it }
             .map { it.removeSuffix(".copy.$item") + if (it.endsWith(".copy.$item")) ".copy" else "" }
+            .map { it.removeSuffix(".open.$item") + if (it.endsWith(".open.$item")) ".open" else "" }
         assertEquals(plain(bare, assertNotNull(ids[bare])), plain(full, fullIds), "a login with every secret draws the other rows of a bare login")
         assertEquals(secrets(full, IphoneItemRows.PASSWORD_ROW, IphoneItemRows.NOTES), fullIds.filter { ofASecret(it) }, "and its secrets' rows")
         assertTrue(assertNotNull(ids[bare]).none { ofASecret(it) }, "a bare login has no secret's row")

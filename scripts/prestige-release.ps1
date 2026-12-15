@@ -1020,8 +1020,9 @@ else {
         Write-Info 'removed the update-signer jar an earlier build left'
     }
     Write-Info 'building the update-signer from this tree (gradlew :tools:update-signer:shadowJar)'
+    Write-Info 'this build leaves out the Android app (-PandvariNoAndroid=true)'
     Push-Location $RepoRoot
-    try { Invoke-Native -Exe (Join-Path $RepoRoot 'gradlew.bat') -Arguments @(':tools:update-signer:shadowJar', '--console=plain') -What 'gradle :tools:update-signer:shadowJar' | Out-Null }
+    try { Invoke-Native -Exe (Join-Path $RepoRoot 'gradlew.bat') -Arguments @(':tools:update-signer:shadowJar', '--console=plain', '-PandvariNoAndroid=true') -What 'gradle :tools:update-signer:shadowJar' | Out-Null }
     finally { Pop-Location }
     if (-not (Test-Path -LiteralPath $SignerJar -PathType Leaf)) { Die "the update-signer build produced no jar at $SignerJar" }
     Write-Ok "update-signer built from this tree: $SignerJar"

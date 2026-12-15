@@ -8,9 +8,11 @@
 # a de-facto major, and the androidx train is a pinned crash lattice. LIFT an ignore when
 # its lane opens. Security *alerts* are unaffected by ignore — vulns still surface.
 version: 2
+# Version updates stay on main while the development branch is the default branch; security updates ignore target-branch and use the default branch.
 updates:
   - package-ecosystem: gradle
     directory: "/"
+    target-branch: main
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
@@ -53,6 +55,7 @@ updates:
 
   - package-ecosystem: npm
     directory: "/web"
+    target-branch: main
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
@@ -75,6 +78,7 @@ updates:
 
   - package-ecosystem: npm
     directory: "/extension"
+    target-branch: main
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
@@ -86,6 +90,7 @@ updates:
 
   - package-ecosystem: github-actions
     directory: "/"
+    target-branch: main
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
@@ -107,11 +112,13 @@ updates:
   # unpatched base, so Dependabot bumps both digests (one PR each, weekly, like everything else).
   - package-ecosystem: docker
     directory: "/"
+    target-branch: main
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
   - package-ecosystem: docker-compose
     directory: "/deploy"
+    target-branch: main
     schedule:
       interval: weekly
     open-pull-requests-limit: 5

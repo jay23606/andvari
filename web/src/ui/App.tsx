@@ -8,7 +8,7 @@ import { Account } from "../vault/account";
 import { wipeAtLock } from "../vault/lockwipe";
 import { dropHeldKit } from "../vault/kithold";
 import { endKitCaptures } from "../vault/kitcapture";
-import { cardNamesOperator } from "../vault/pinstore";
+import { storedCardNamesOperator } from "../vault/operatorcheck";
 import { ANOTHER_ACCOUNT_SIGNED_IN, fill, kdfRefusalText, LOCK_INTERRUPTED_WORK, OFFLINE_COPY_OFFER, OPERATOR_NOT_ON_WEB, policyWipeText, REMADE_ACCOUNT_REMEMBERED, RESTORED_STOPPED, SIGN_OUT_KEPT_NOT_REMOVED, SIGN_OUT_NOT_CONFIRMED } from "./copy";
 import { OFFLINE_COPY_OFF_ARMED_LABEL, OFFLINE_COPY_OFF_KEEP, offlineCopyOffAsk, offlineCopyOffSentLine } from "./copy";
 import { RESTORE_STOP } from "../vault/restorestop";
@@ -16,8 +16,8 @@ import { dismissRemembered, REMEMBERED_NOTICES_KEY, rememberedNotices } from "..
 import { onPolicyWipeMadeLater, type PolicyWipeNotice, retryHeldPolicyWipes, senderForCopy, serverNameOf, takePolicyWipeNotice } from "../vault/policywipe";
 import { bakedInstance } from "../vault/publicinstance";
 import { VaultStore } from "../vault/store";
-import { clientEndWaitsForStop, createWebContext, endedCopyHold, endRestoreStopAtSignOut, expireHeldCopies, heldWithoutPin, listenForRestoreStop, readStopAtStart, serverEndStopWithin, stopSessionTraffic, type WebContext } from "./opensession";
-import { endByClientDecision, endedUnconfirmed, endSessionByServer, heldEndNotice, keptChangesLine, lostChangesLine, sessionEndLine } from "./sessionend";
+import { clientEndWaitsForStop, createWebContext, endedCopyHold, endRestoreStopAtSignOut, endsAsOperator, expireHeldCopies, heldWithoutPin, listenForRestoreStop, operatorEndUnderWay, readStopAtStart, serverEndStopWithin, stopSessionTraffic, type WebContext } from "./opensession";
+import { endByClientDecision, endedUnconfirmed, endSessionByServer, firstScreenAccount, heldEndNotice, keptChangesLine, lostChangesLine, sessionEndLine } from "./sessionend";
 import { Welcome, type LoginMeta } from "./Welcome";
 import { BrandSigil } from "./Sigil";
 import { Busy } from "./Busy";
@@ -118,6 +118,27 @@ const CACHE_NUDGE_ACCEPTED = "Offline copy turned on — it will be created at y
 /** A14 (F5): how long a per-tab lock waits for the Vault's usage flush before revoking (H33 order). */
 const LOCK_USAGE_FLUSH_WAIT_MS = 2_000;
 
+/** The notice of copies a server's rule removed, with the copies it counts (each one's account id, as kept). */
+type WipeNotice = { readonly notice: PolicyWipeNotice; readonly copies: readonly string[] };
+
+/** The notices waiting to be said, taken as one with the copies they count (vault/policywipe.ts); null when none waits. */
+function takeWipeNotice(): WipeNotice | null {
+  const copies: string[] = [];
+  const notice = takePolicyWipeNotice(localStorage, (copy) => copies.push(copy));
+  return notice === null ? null : { notice, copies };
+}
+
+/**
+ * The notice's words: read against the card this browser stored for its origin (in force, or kept under a fork) when it
+ * is drawn, never against a server's answer. Where that card names the account of a copy the notice counts as the
+ * operator, the notice says nothing of a send or an unlock that no browser makes for that account. Said only once this
+ * tab can read that card.
+ */
+function wipeNoticeText(w: WipeNotice | null, ctx: WebContext | null): string {
+  if (w === null || ctx === null) return "";
+  return policyWipeText(w.notice, w.copies.some((copy) => storedCardNamesOperator(ctx.pins, ctx.origin, copy)));
+}
+
 export function App() {
   // UI-audit #26: apply the persisted theme preference before first paint, so every
   // phase (including the signed-out cards) honors it. Layout-effect, not effect —
@@ -138,7 +159,7 @@ export function App() {
   const [upgradeStale, setUpgradeStale] = useState(false);
   // A copy a server's policy removed: the notice kept apart from the copy, taken once when the
   // app starts (a tab closed before it could say it) and after each such wipe.
-  const [policyWipe, setPolicyWipe] = useState<PolicyWipeNotice | null>(() => takePolicyWipeNotice());
+  const [policyWipe, setPolicyWipe] = useState<WipeNotice | null>(() => takeWipeNotice());
   // After "Forget the earlier account on this device": the addresses whose new account this browser
   // now remembers, each said once and kept until dismissed, also across a reload, a lock and a closed tab.
   const [remembered, setRemembered] = useState<string[]>(() => rememberedNotices());
@@ -226,7 +247,7 @@ export function App() {
         const jump = p.lastJumpRev;
         void applyOrgOfflineCachePolicy(allowed, uid, sent, {}, jump).then(async (kept) => {
           // Said only now that the copy is gone; kept here too where storage refused to keep it.
-          if (kept !== null) setPolicyWipe(takePolicyWipeNotice() ?? kept);
+          if (kept !== null) setPolicyWipe(takeWipeNotice() ?? { notice: kept, copies: uid === null ? [] : [uid] });
           // The card stopped verifying since the read (the one try was held back for it): the wipe waits for the card,
           // and so do the wipes held from earlier runs.
           if (!allowed && !ctx.pins.checkedHere(ctx.origin)) {
@@ -237,7 +258,7 @@ export function App() {
           // after this read found the policy still forbidding the copy; a read that allows it ended those wipes above.
           if (!allowed) {
             await retryHeldPolicyWipes({}, localStorage, jump);
-            setPolicyWipe((n) => takePolicyWipeNotice() ?? n);
+            setPolicyWipe((n) => takeWipeNotice() ?? n);
           }
         });
       }
@@ -309,7 +330,7 @@ export function App() {
   }, [baseUrl, loadPolicy]);
 
   // A policy's wipe that was held up (a connection that did not close) and is made later: said then.
-  useEffect(() => onPolicyWipeMadeLater(() => setPolicyWipe((n) => takePolicyWipeNotice() ?? n)), []);
+  useEffect(() => onPolicyWipeMadeLater(() => setPolicyWipe((n) => takeWipeNotice() ?? n)), []);
 
   // The first screen probes the policy when nothing has yet (a boot that held a session with no pin record skipped it).
   const policyUnasked = policy === null && !policyError;
@@ -448,7 +469,8 @@ export function App() {
   //  - "revoked" (server WS revoked frame): cannot be blocked either (spec 03 §4 accepts the drop), and the count is
   //               said too: a copy no longer chosen still holds its queue until this wipe.
   // A14 review W1: the revocation the last per-tab lock made of the pair it dropped (lockTabTokens), so a
-  // sign-out with no pair left in the client reports THAT, rather than POSTing a logout with no token.
+  // sign-out with no pair left in the client reports THAT, rather than POSTing a logout with no token. The end of the
+  // operator account's open session (endByClient) is held here the same way, for the sign-out that follows it.
   const lockRevokeRef = useRef<Promise<boolean> | null>(null);
   // Account deletion (spec 03 §13): the account this tab just deleted, so a sign-out the server's `revoked` frame started
   // concurrently leaves the landing to onAccountDeleted. Cleared by the next unlock.
@@ -528,7 +550,9 @@ export function App() {
     // answer lands; onAccountDeleted then did the wipe and owns the landing (its notice), so don't overwrite it here.
     if (uid !== null && deletedAccountRef.current === uid) return;
     const line = keptStays ? [lostCount, SIGN_OUT_KEPT_NOT_REMOVED].filter(Boolean).join(" ") : keptDropped ? [lostCount, SIGN_OUT_NOT_CONFIRMED].filter(Boolean).join(" ") : revoked ? lostCount : [lostCount, REVOKE_UNCONFIRMED].filter(Boolean).join(" ");
-    setPhase(deletionUnknown ? { kind: "deletionUnknown", ...deletionUnknown, notice: line } : { kind: "welcome", notice: line, ...(knownEmail ? { knownEmail } : {}) });
+    // Not after the operator account's end: no browser opens that account, so the first screen does not offer it.
+    const offered = firstScreenAccount(notice, knownEmail);
+    setPhase(deletionUnknown ? { kind: "deletionUnknown", ...deletionUnknown, notice: line } : { kind: "welcome", notice: line, ...(offered ? { knownEmail: offered } : {}) });
   }, []);
 
   // Account deletion (spec 03 §13 client duty; design 2026-11-10 §11): the server CONFIRMED it, so this browser forgets
@@ -713,11 +737,24 @@ export function App() {
   );
   // `notice` (account deletion) replaces the kind's own line where the deletion's state says more.
   const endSession = useCallback((kind: SessionEndKind, notice?: string) => void endByServer(kind, notice), [endByServer]);
+  // A read-only copy open of the account this browser's stored card names as the operator (a fork, a copy stopped after a
+  // jump of the server's counter, the copy of a session the server ended) ends at the read that finds the card, as an open
+  // vault does: the tab leaves it, so the copy closes and its keys are wiped (the store's close and wipe below), and lands
+  // on that session's own card, which says the operator line once. Nothing is sent from here, and the pair and the session
+  // record stay as that copy keeps them, until its own way out.
+  const closeOperatorCopy = useCallback((store: VaultStore) => {
+    endKitCaptures("sign_out");
+    const session = loadSession();
+    setPhase((q) => {
+      if (q.kind !== "vault" || q.store !== store) return q;
+      return session !== null && session.userId === q.account.userId ? { kind: "unlock", session, notice: OPERATOR_NOT_ON_WEB } : { kind: "welcome", notice: OPERATOR_NOT_ON_WEB };
+    });
+  }, []);
   // Design §4.4: a sign-in, or an open session, that this browser ends by itself (the recovery kit
   // was not confirmed in time; the account is the operator's) says the number of unsent changes before anything is
-  // deleted. The sign-in's own session is already ended by its token (Welcome's abandonSignIn); an open one is revoked
-  // here as at a sign-out ([kind] "user"). With nothing unsent this is the sign-out it always was, as an end this browser
-  // decided (the held store stays: signOut's `byBrowser`). Otherwise the copy,
+  // deleted. The sign-in's own session is already ended by its token (Welcome's abandonSignIn); an open one is ended
+  // here by its own refresh token ([kind] "user"). With nothing unsent this is the sign-out it always was, as an end this
+  // browser decided (the held store stays: signOut's `byBrowser`). Otherwise the copy,
   // its queue and the session record stay without a pair, and the unlock card says the reason, the number (or that it
   // cannot tell) and what stays; only the person's own "Sign out" there deletes it, after its own count and second click.
   const endByClient = useCallback(
@@ -726,26 +763,49 @@ export function App() {
       // refused at its entry) is reached there, and its gate ends with it.
       endKitCaptures("sign_out");
       const p = phaseRef.current;
+      if (notice === OPERATOR_NOT_ON_WEB && p.kind === "vault") {
+        // That session's one end is already on its way (an earlier read found the card): that end lands the tab.
+        if (operatorEndUnderWay(p.store)) return;
+        // A read-only copy of that account (a fork, a copy stopped after a jump of the server's counter, the copy of a
+        // session the server ended) holds no session to end here: it closes, and nothing is sent.
+        if (p.store.isReadOnlyCopy()) {
+          closeOperatorCopy(p.store);
+          return;
+        }
+      }
       // An open vault stops now, as at a session the server ends: nothing queued goes out while the count is read.
       if (p.kind === "vault") {
         clientRef.current?.cutLiveTraffic();
         p.store.freezeAsReadOnlyCopy("ended");
+        // The operator account's open session still gets its one end below, by its own refresh token.
+        if (notice === OPERATOR_NOT_ON_WEB) endsAsOperator(p.store);
       }
       const uid = loadSession()?.userId ?? null;
-      // A copy stopped after a jump of the server's counter ends only at its person's own sign-out: this end waits.
+      // A copy stopped after a jump of the server's counter ends only at its person's own sign-out: this end waits. Where
+      // that copy is the operator account's, it closes as such a copy closes once its stop is found (the stop's listener).
       if (await clientEndWaitsForStop(uid, p.kind === "vault" ? p.store : null)) return;
       const unsent = uid === null ? 0 : await unsentChangeCount(uid);
+      // The operator account's open session ends by one request, `end-session` by its own refresh token, while the store
+      // frozen above is on screen (its hold lets that end go); never the logout, whose renewal would send a refresh for
+      // that account. The pair leaves this tab's client at once and the session record is left to what follows (the
+      // sign-out, or the card that keeps the copy), which sends nothing more and reads this end's answer (lockRevokeRef,
+      // as after a per-tab lock).
+      if (kind === "user" && notice === OPERATOR_NOT_ON_WEB && p.kind === "vault") {
+        lockRevokeRef.current = clientRef.current?.endSession() ?? null;
+        dropHeldPairLeavingRecord(clientRef.current);
+      }
       if (unsent === 0) {
         await signOut(notice, kind, undefined, true);
         return;
       }
       const revoked = kind === "user" ? await revokeForSignOut(clientRef.current, lockRevokeRef.current, lockRevokeUnconfirmed(uid)) : true;
-      lockRevokeRef.current = null;
       const end = endByClientDecision(clientRef.current, notice, unsent);
       if (end.kind === "sign_out") {
+        // The record went meanwhile: the sign-out reads the same answer (lockRevokeRef is let go only after it).
         await signOut(notice, kind, undefined, true);
         return;
       }
+      lockRevokeRef.current = null;
       usageFlushRef.current = null;
       clearBreachCache();
       if (deletedAccountRef.current === end.session.userId) return; // the deletion's own landing wins (see signOut)
@@ -753,7 +813,7 @@ export function App() {
       endedHereSeq.current += 1;
       setPhase({ kind: "unlock", session: end.session, notice: line, endedHere: endedHereSeq.current });
     },
-    [signOut],
+    [signOut, closeOperatorCopy],
   );
   // The account whose session this tab holds right now — the vault's, or the unlock card's (the tab may have locked while
   // a deletion request was in flight); null on the sign-in and outcome-unknown cards. Read off the latest render.
@@ -918,13 +978,17 @@ export function App() {
   // browser without the offline copy) runs the same policy idle timer; when it fires the tab takes the
   // per-tab lock, revoking and dropping the pair.
   const idleUserId = idleTimerUserId(vaultUserId, phase.kind === "unlock" ? phase.session : null, tokensKeptAcrossLock);
-  // Design §12.2 rule 7: after each card refresh in an open session, a verified card naming this account as the
-  // operator (a handover made this member the operator) signs it out with the operator sentence.
+  // A verified card naming this account as the operator (a handover made this member the operator) signs an open
+  // session out with the operator line. A card another tab stored is learned at this tab's next request: the transport
+  // reads the card chain in front of it and refuses the request, and the card that read verifies ends the session here.
+  // Until then the transport of every tab refuses that session's requests and the opening of its event socket.
   useEffect(() => {
-    const pins = ctxRef.current?.pins;
-    if (vaultUserId === null || !pins) return;
+    const ctx = ctxRef.current;
+    const pins = ctx?.pins;
+    if (vaultUserId === null || !ctx || !pins) return;
+    // The pin handed in is not read: the one check reads the card as this browser stores it.
     return pins.onPinned((pin) => {
-      if (cardNamesOperator(pin, vaultUserId)) void endByClient(OPERATOR_NOT_ON_WEB, "user"); // "user": revoked server-side too
+      if (storedCardNamesOperator(ctx.pins, ctx.origin, vaultUserId)) void endByClient(OPERATOR_NOT_ON_WEB, "user"); // "user": revoked server-side too
     });
   }, [vaultUserId, endByClient]);
   // Design §4.4: a fork (or a damaged pin) found while the vault is open — by the refresh beside a sync, the policy probe
@@ -937,13 +1001,19 @@ export function App() {
       const p = phaseRef.current;
       if (p.kind !== "vault" || !stopSessionTraffic(ctx, p.store)) return;
       usageFlushRef.current = null; // a lock now must not flush usage to the forked origin
+      // The card this browser keeps under the fork names this account as the operator: no browser opens that account, so
+      // the copy closes at this read instead of staying open read-only.
+      if (storedCardNamesOperator(ctx.pins, ctx.origin, vaultUserId)) {
+        closeOperatorCopy(p.store);
+        return;
+      }
       setPhase((q) => (q.kind === "vault" && q.store === p.store && !q.readOnlyCopy ? { ...q, readOnlyCopy: true } : q));
     };
     react(); // a mark another tab wrote before this effect ran
     return ctx.pins.onStopped((origin) => {
       if (origin === ctx.origin) react();
     });
-  }, [vaultUserId]);
+  }, [vaultUserId, closeOperatorCopy]);
   // A jump of the server's counter stopped this account's copy (vault/restorestop.ts), noticed by this tab's sync or by
   // another tab's: traffic stops at once, the store freezes as the read-only copy, and the usage flush and the events
   // socket go with it, as at a fork.
@@ -957,9 +1027,15 @@ export function App() {
     // A mark written before this effect ran is acted on at once.
     return listenForRestoreStop(ctx, vaultUserId, openStore, (store) => {
       usageFlushRef.current = null;
+      // The card this browser stores names this account as the operator (the stop found as App ends that session at the
+      // read of the card, or after it): the stopped copy closes instead of staying open read-only.
+      if (storedCardNamesOperator(ctx.pins, ctx.origin, vaultUserId)) {
+        closeOperatorCopy(store);
+        return;
+      }
       setPhase((q) => (q.kind === "vault" && q.store === store && !q.readOnlyCopy ? { ...q, readOnlyCopy: true } : q));
     });
-  }, [vaultUserId]);
+  }, [vaultUserId, closeOperatorCopy]);
   const fetchedAutoLock = policy ? policy.autoLockSeconds ?? 0 : null;
   useEffect(() => {
     if (vaultUserId === null || fetchedAutoLock === null) return;
@@ -1023,6 +1099,7 @@ export function App() {
   // The bar about a turn-off of the open account's own copy that waited: shown over that account's vault only.
   const copyOffOpen = phase.kind === "vault" && copyOff !== null && copyOff.userId === phase.account.userId ? { copyOff, account: phase.account, store: phase.store } : null;
   const copyOffText = copyOffOpen === null ? "" : copyOffOpen.copyOff.kind === "done" ? copyOffOpen.copyOff.line : offlineCopyOffAsk(copyOffOpen.copyOff.notSent, false, true).join(" ");
+  const policyWipeLine = wipeNoticeText(policyWipe, ctxRef.current);
   const withUpgradeBar = (content: JSX.Element): JSX.Element => (
     <>
       {/* BL-1: PERSISTENT polite announcers — always mounted (present + empty at first
@@ -1035,7 +1112,7 @@ export function App() {
       <Announcer text={phaseNotice ?? ""} />
       <Announcer text={lockWarning ? LOCK_WARNING_NOTICE : ""} />
       <Announcer text={cacheNudgeText} />
-      <Announcer text={policyWipe ? policyWipeText(policyWipe) : ""} />
+      <Announcer text={policyWipeLine} />
       <Announcer text={remembered.map((e) => fill(REMADE_ACCOUNT_REMEMBERED, e)).join(" ")} />
       <Announcer text={copyOffText} />
       {/* H137: print-only line (display:none on screen) — it explains the blanks a printed page
@@ -1047,9 +1124,9 @@ export function App() {
           <button className="link" onClick={() => window.location.reload()}>Reload</button>
         </div>
       )}
-      {policyWipe && (
+      {policyWipeLine && (
         <div className="banner">
-          <span>{policyWipeText(policyWipe)}</span>
+          <span>{policyWipeLine}</span>
           <button className="link" onClick={() => setPolicyWipe(null)}>OK</button>
         </div>
       )}

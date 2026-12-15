@@ -812,6 +812,53 @@ $OUT"
 no_raw "the served manifest" $'\e[2K' $'\e[8m'
 printf '%s\n' "$LIVE" > "$W/www/downloads/manifest.json"
 
+# ===================================================================== two stops (seq, a missing platform) ============
+# A bundle whose seq is not the one the live manifest implied, and a served manifest that names no version for a
+# platform, used to WARN and go on. Each is now a STOP: the first before the last-signed record and the drop, the
+# second as a MISMATCH row, so the run ends with its failure line and never prints the success line.
+SEQ_STOP="bundle seq is 6, but the live manifest read at the start implied 5: someone published in between, or that read was stale. Nothing was recorded or dropped, so nothing is published. Don't run it again until you know why."
+NO_VERSION="{0}.version is missing, so the web vault's download list shows {0} as not published"
+
+echo "==> signandvari seq: a bundle seq the live manifest did not imply stops the run before the record and the drop"
+fresh_ws; record "$C0" 9.9.8
+rm -rf "$W/drop"; mkdir -p "$W/drop"
+# The channel reads seq 4, so this run expects to mint 5; the stub ceremony's bundle says 6. Were the run to go on, the
+# drop would publish a manifest that passes the read-back.
+printf '{"seq": 4, "signedAt": "2026-10-01T00:00:00Z"}\n' > "$W/www/downloads/manifest.json"
+printf '{"seq": 6, "signedAt": "2026-10-22T00:00:00Z", "linux": {"version": "9.9.9"}, "linuxArch": {"version": "9.9.9"}, "windows": {"version": "9.9.9", "sha256": "@MSISHA@"}}\n' > "$W/publish.json"
+EXTRA_PATH="$W/dropbin" runpty 9.9.9 9.9.9 -Commit "$C1"
+[ "$RC" -ne 0 ] || fail "a bundle whose seq (6) is not the one the live manifest implied (5) did not stop the run:
+$OUT"
+has "signandvari: $SEQ_STOP" || fail "the seq stop does not end the run with the line \"$SEQ_STOP\":
+$OUT"
+[ "$(recorded)" = "$C0" ] || fail "a seq mismatch moved the last-signed record to $(recorded)"
+[ -z "$(ls -A "$W/drop")" ] || fail "a seq mismatch dropped files: $(ls -A "$W/drop" | tr '\n' ' ')"
+has "served manifest names 9.9.9 on" && fail "a seq mismatch reached the read-back's success line:
+$OUT"
+printf '%s\n' "$LIVE" > "$W/www/downloads/manifest.json"
+
+for gone in linuxArch windows; do
+  echo "==> signandvari read-back: a served manifest with no $gone version ends with a MISMATCH row, never the success line"
+  fresh_ws; record "$C0" 9.9.8
+  rm -rf "$W/drop"; mkdir -p "$W/drop"
+  case "$gone" in
+    linuxArch) printf '{"seq": 6, "signedAt": "2026-10-22T00:00:00Z", "linux": {"version": "9.9.9"}, "windows": {"version": "9.9.9", "sha256": "@MSISHA@"}}\n' ;;
+    windows)   printf '{"seq": 6, "signedAt": "2026-10-22T00:00:00Z", "linux": {"version": "9.9.9"}, "linuxArch": {"version": "9.9.9"}}\n' ;;
+  esac > "$W/publish.json"
+  EXTRA_PATH="$W/dropbin" runpty 9.9.9 9.9.9 -Commit "$C1"
+  [ "$RC" -ne 0 ] || fail "a served manifest with no $gone version passed the read-back:
+$OUT"
+  has "MISMATCH ${NO_VERSION//\{0\}/$gone}" || fail "a served manifest with no $gone version gave no MISMATCH row \"${NO_VERSION//\{0\}/$gone}\":
+$OUT"
+  has "does NOT describe this release" || fail "a served manifest with no $gone version did not end with the read-back's failure line:
+$OUT"
+  has "served manifest names 9.9.9 on" && fail "a served manifest with no $gone version printed the success line:
+$OUT"
+  has "andvari 9.9.9 - seq 6 - commit $C1" && fail "a served manifest with no $gone version reached the summary:
+$OUT"
+  printf '%s\n' "$LIVE" > "$W/www/downloads/manifest.json"
+done
+
 # ===================================================================== the fetch (RF7) ==============================
 echo "==> signandvari fetch: an unrelated tag that moved on the remote does not block the ceremony"
 fresh_ws; record "$C0" 9.9.8

@@ -7,10 +7,14 @@ plugins {
     alias(libs.plugins.kotlinAndroid) apply false
     alias(libs.plugins.kotlinCompose) apply false
     alias(libs.plugins.composeMultiplatform) apply false
-    // Declared here beside the Android and Kotlin plugins, so it resolves against the build's own AGP and Kotlin
-    // plugin versions instead of fetching the older ones it was built against. Applied in app-android only.
-    alias(libs.plugins.paparazzi) apply false
 }
+
+// The version this build class path resolved for each module ("group:name" to version), read here in the root's own
+// context. app-android puts the screen images' plugin on its own build class path and resolves every module both hold
+// at these versions, so that plugin runs against the build's own AGP and Kotlin plugin versions.
+extra["rootBuildClasspathVersions"] =
+    buildscript.configurations.getByName("classpath").incoming.resolutionResult.allComponents
+        .mapNotNull { it.moduleVersion }.associate { "${it.group}:${it.name}" to it.version }
 
 // checkReleaseWording: a release refuses while any line a person reads still waits for its approved words. The release
 // tasks of Android, the desktop and the command-line tool depend on it; see gradle/release-wording.gradle.kts.

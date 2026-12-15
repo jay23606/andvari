@@ -1,4 +1,4 @@
-import { ApiError, SessionEndedElsewhereError, SessionNotConfirmedError, TrafficStoppedError } from "../api/client";
+import { ApiError, OperatorRefusedError, SessionEndedElsewhereError, SessionNotConfirmedError, TrafficStoppedError } from "../api/client";
 import { AnsweredCostRefusedError, BAD_RESPONSE, type Replaces, type SessionInstalled, UnreadableAnswerError } from "../api/wireclient";
 import type { AccountKeysV2, ClientPolicyV2, NewDevice, PreloginResponseV2, RegisterRequestV2, SessionResponseV2, SignupStartRequest, SignupVerifyResponse } from "../api/wire";
 import { adUvk } from "../crypto/ad";
@@ -9,7 +9,8 @@ import { emailNorm, NONE, textRefusal } from "../crypto/trust/grammar";
 import { type AccountOpenResult, type OpenedAccount, openAccount, SELF_IDENTITY_MISMATCH, wipeOpened } from "./accountopen";
 import { outcomeOfThrow, type UnknownWhy, unknownWhy } from "./afterstore";
 import { decide, gatePinsOf } from "./passwordgate";
-import type { CardStatus, FirstPin, PinStore, WebPin } from "./pinstore";
+import { openAccountUnlessOperator, operatorCheckAt } from "./operatorcheck";
+import { type CardStatus, type FirstPin, type PinStore, type WebPin } from "./pinstore";
 import { buildRegistration } from "./registration";
 import { passesReKeyFence } from "./kdfupgrade";
 import { loadSelfIdentityPub } from "./selfidentity";
@@ -220,8 +221,17 @@ export async function signIn(params: {
   installed?: SessionInstalled;
   /** The session this tab held and this sign-in replaces (ui/tabsession.ts replacedSession), named in the login; null: none. */
   replaces?: Replaces | null;
+  /**
+   * The account this browser's own record binds the typed address to (ui/Welcome.tsx boundAccountAt); null or absent:
+   * none. Where the card this browser stores names it as the operator, nothing is derived from the password and nothing
+   * is sent: it is read at the start and again after each await before the derivation.
+   */
+  typed?: string | null;
 }): Promise<SignInResult> {
   const { wire, pins, origin, email } = params;
+  // The one check of the operator account (vault/operatorcheck.ts), for the address's account here and the answered one.
+  const operator = operatorCheckAt(pins, origin);
+  const typedIsOperator = () => params.typed != null && operator(params.typed);
   // A retry's keys are this call's from here on: zeroed at every exit below, unless handed on to a new hold.
   const held = params.twoStep?.take() ?? null;
   let signSecret: Uint8Array | null = held?.signSecret ?? null;
@@ -232,13 +242,17 @@ export async function signIn(params: {
     if (account === null) return { kind: "refused", error: new ApiError(400, "invalid_email", "invalid email") };
     // A hold that is spent, dropped or made for another address sends nothing.
     if (params.twoStep !== undefined && (held === null || params.twoStep.account !== account)) return { kind: "failed", error: new TwoStepHoldSpentError() };
+    if (typedIsOperator()) return { kind: "operator" };
     const settled = await settlePin(pins, origin);
     if (settled.kind === "stop") return { kind: "pin", first: settled };
+    if (typedIsOperator()) return { kind: "operator" };
     const decision = decide({ purpose: "sign_in", origin, account, pins: gatePinsOf(origin, pins.state(origin)), session: params.session });
     if (decision !== "proceed") return { kind: "password_rule", decision };
 
     // Every login takes a fresh prelogin nonce; a retry with the code takes only the nonce from it.
     const pre = await wire.prelogin(email);
+    // A card stored while the prelogin was on its way: nothing is derived for the address's account here.
+    if (typedIsOperator()) return { kind: "operator" };
     let kdf: Pick<SessionKeys, "kdfSalt" | "kdfParams">;
     if (params.twoStep !== undefined) {
       kdf = params.twoStep.kdf;
@@ -261,6 +275,8 @@ export async function signIn(params: {
     try {
       session = await wire.signedLogin(email, pre.nonce ?? null, copy, origin, params.deviceName, params.totp, params.installed, params.replaces ?? null);
     } catch (e) {
+      // The transport refused the login unsent: this browser binds the typed address to the operator account.
+      if (e instanceof OperatorRefusedError) return { kind: "operator" };
       // The login was answered and the answer's cost refused: the server's session is held, for the caller to end.
       if (e instanceof AnsweredCostRefusedError) return { kind: "answer_refused", reason: "cost" };
       if (e instanceof ApiError) {
@@ -276,6 +292,11 @@ export async function signIn(params: {
     } finally {
       copy.fill(0);
     }
+    // The card this browser stores names the answered account as the operator (a handover the role has not caught up
+    // with, or a card stored while the login was on its way, in this tab or another): the caller ends this session at
+    // once. Read first after the login's answer, so that no other fault's words stand in for it, and with nothing awaited
+    // from here to the account key's unwrap below: whatever the account's genesis, nothing of it is opened or weighed.
+    if (operator(session.userId)) return { kind: "operator" };
     // Spec 01 §7, as the shared code's `KnownKdf`: the login's answer carries exactly the salt and cost the first exchange
     // named, the ones the password was derived under. Another salt or cost would be written into this browser's copy, and
     // the right password would read as wrong at every later unlock: refused as the server's answer, before anything is
@@ -299,24 +320,32 @@ export async function signIn(params: {
       // under another key, whatever the address names: the fault without the account met, so nothing is offered.
       const own = loadSelfIdentityPub(session.userId);
       if (own !== null) {
-        const asOwn = await openAccount(session.userId, uvk, session.accountKeys, settled.pin.instanceId, own);
+        const asOwn = await openAccountUnlessOperator(operator, session.userId, uvk, session.accountKeys, settled.pin.instanceId, own);
+        if (asOwn.kind === "operator") return asOwn;
         if (asOwn.kind === "identity_fault") return asOwn;
         wipeOpened(asOwn.account);
       }
       uvk.fill(0);
       return { kind: "identity_fault", reason: "self_identity_mismatch", servedUserId: session.userId };
     }
-    const opened = await openAccount(session.userId, uvk, session.accountKeys, settled.pin.instanceId, known);
+    const opened = await openAccountUnlessOperator(operator, session.userId, uvk, session.accountKeys, settled.pin.instanceId, known);
+    if (opened.kind === "operator") return opened;
     if (opened.kind === "identity_fault") return opened.reason === SELF_IDENTITY_MISMATCH ? { ...opened, servedUserId: session.userId } : opened;
     const wrap: SessionKeys = { kdfSalt: kdf.kdfSalt, kdfParams: kdf.kdfParams, wrappedUvk: session.accountKeys.wrappedUvk };
     let copySealedElsewhere = false;
     if (params.heldCopy !== undefined) {
       let v: CopyVerdict;
       try {
-        v = await againstHeldCopy(await params.heldCopy(session.userId), opened.account, wrap, session.userId, params.password, settled.pin.instanceId, known);
+        const copyHere = await params.heldCopy(session.userId);
+        // A card stored while the copy was read: the copy's keys are not opened, and the opened account is wiped.
+        v = operator(session.userId) ? { kind: "operator" } : await againstHeldCopy(copyHere, opened.account, wrap, session.userId, params.password, settled.pin.instanceId, known, operator);
       } catch (e) {
         wipeOpened(opened.account);
         return { kind: "failed", error: e };
+      }
+      if (v.kind === "operator") {
+        wipeOpened(opened.account);
+        return { kind: "operator" };
       }
       if (v.kind === "other_account_key") {
         wipeOpened(opened.account);
@@ -330,6 +359,8 @@ export async function signIn(params: {
     }
     return { kind: "opened", session, opened: opened.account, pin: settled.pin, notice: settled.notice, wrap, ...(copySealedElsewhere ? { copySealedElsewhere: true as const } : {}) };
   } catch (e) {
+    // The transport refused a request unsent as the operator account's (the prelogin of an address bound to it here).
+    if (e instanceof OperatorRefusedError) return { kind: "operator" };
     // The wire's own fence refused a served cost (the prelogin's, before anything was derived at it).
     if (e instanceof KdfPolicyError) return { kind: "kdf_refused" };
     return e instanceof ApiError ? { kind: "refused", error: e } : { kind: "failed", error: e };
@@ -342,7 +373,7 @@ export async function signIn(params: {
 }
 
 type CopyVerdict =
-  | { readonly kind: "no_copy" | "same" | "sealed_elsewhere" | "other_account_key" }
+  | { readonly kind: "no_copy" | "same" | "sealed_elsewhere" | "other_account_key" | "operator" }
   | { readonly kind: "failed"; readonly error: unknown };
 
 /**
@@ -362,18 +393,21 @@ type CopyVerdict =
  *   one of them: nothing to tell.
  * - `sealed_elsewhere`: the same account key, and none of the copy's wraps opens with the typed password: the copy was
  *   sealed under another master password, and now follows the server's.
+ * - `operator`: the card this browser stores names the account as the operator ([operator], read before each open of the
+ *   copy's keys): nothing of the copy is opened.
  */
-async function againstHeldCopy(held: CopyAtUnlock, signedIn: OpenedAccount, wrap: SessionKeys, userId: string, password: string, instanceId: string, known: Uint8Array | null): Promise<CopyVerdict> {
+async function againstHeldCopy(held: CopyAtUnlock, signedIn: OpenedAccount, wrap: SessionKeys, userId: string, password: string, instanceId: string, known: Uint8Array | null, operator: (userId: string) => boolean): Promise<CopyVerdict> {
   if (held.kind !== "copy") return { kind: "no_copy" };
-  const asCopy = await openAccount(userId, signedIn.uvk.slice(), held.keys, instanceId, known);
+  const asCopy = await openAccountUnlessOperator(operator, userId, signedIn.uvk.slice(), held.keys, instanceId, known);
+  if (asCopy.kind === "operator") return asCopy;
   if (asCopy.kind === "identity_fault") return { kind: "other_account_key" };
   const sameIdentity = ctEquals(asCopy.account.identity.publicKey, signedIn.identity.publicKey);
   wipeOpened(asCopy.account);
   if (!sameIdentity) return { kind: "other_account_key" };
   const wraps = [wrapOf(held.keys), ...held.pending];
   if (wraps.some((w) => sameWrap(w, wrap))) return { kind: "same" };
-  const u = await firstOpening(wraps, userId, password);
-  if (u.kind === "failed") return u;
+  const u = await firstOpening(wraps, userId, password, operator);
+  if (u.kind === "failed" || u.kind === "operator") return u;
   if (u.kind === "uvk") {
     const same = ctEquals(u.uvk, signedIn.uvk);
     u.uvk.fill(0);
@@ -451,6 +485,12 @@ export type UnlockResult =
    * (ms since the epoch), or null when the copy recorded none.
    */
   | { readonly kind: "change_not_stored"; readonly at: number | null }
+  /**
+   * The newest verified card names this account as the operator, which the web never holds: refused before the account's
+   * keys are fetched, before the password is used and before the genesis is weighed. Nothing of the account was
+   * opened, derived or stored; the caller ends the held session.
+   */
+  | { readonly kind: "operator" }
   | { readonly kind: "identity_fault"; readonly reason: string }
   /** The session is gone server-side (a definitive 401 after the transport's one refresh). */
   | { readonly kind: "expired" }
@@ -487,7 +527,9 @@ export type CopyAtUnlock =
  * Unlocking a session this browser already holds (a reload or a lock that kept the tokens): the pin is settled,
  * the account keys are fetched with the session, and the password opens the UVK here. Nothing derived from the
  * password leaves the browser, so the password rule has nothing to decide; the unlock checks run as at sign-in.
- * Every served cost passes the whole fence ({@link passesReKeyFence}) before anything is derived at it.
+ * Every served cost passes the whole fence ({@link passesReKeyFence}) before anything is derived at it. The account the
+ * newest verified card names as the operator is refused once the pin is settled (`operator`), before anything else, and
+ * again once the keys are fetched, by the card stored by then, before anything is derived.
  *
  * Spec 01 §7, with the offline copy ([copy] `copy`): a served wrap equal to the copy's own or a pending one is opened as
  * always. A served wrap that is neither (a server that answered "done" for a change it never stored, or stored one and
@@ -507,12 +549,19 @@ export async function unlockSession(params: {
   knownIdentityPub: Uint8Array | null;
   copy?: CopyAtUnlock;
 }): Promise<UnlockResult> {
+  // The one check of the operator account (vault/operatorcheck.ts), read again after each await below and inside each open.
+  const operator = operatorCheckAt(params.pins, params.origin);
   const settled = await settlePin(params.pins, params.origin);
   if (settled.kind === "stop") return { kind: "pin", first: settled };
+  // The account the newest verified card names as the operator is refused first, whatever its genesis: before its keys
+  // are fetched, so that nothing of it is opened or weighed and nothing is derived from the password.
+  if (operator(params.userId)) return { kind: "operator" };
   let fetched: AccountKeysV2 | null;
   try {
     fetched = await params.wire.accountKeys();
   } catch (e) {
+    // The transport refused the keys' read unsent: a card stored on its way (its own read of the chain included).
+    if (e instanceof OperatorRefusedError) return { kind: "operator" };
     if (e instanceof SessionNotConfirmedError) return { kind: "not_confirmed" };
     if (e instanceof SessionEndedElsewhereError) return { kind: "ended_elsewhere" };
     if (e instanceof ApiError && e.status === 401) return { kind: "expired" };
@@ -520,19 +569,22 @@ export async function unlockSession(params: {
     if (e instanceof KdfPolicyError) fetched = null;
     else return e instanceof ApiError ? { kind: "refused", error: e } : { kind: "failed", error: e };
   }
+  // A card stored while the keys were on their way (a refresh beside this unlock: App's own, or another tab's) is read
+  // again here, before anything is derived from the password or opened: the account it names is refused as above.
+  if (operator(params.userId)) return { kind: "operator" };
   const copy = params.copy ?? { kind: "none" };
   if (copy.kind === "unreadable") return { kind: "keys_differ", reason: "copy_unreadable" };
   if (fetched === null && copy.kind === "none") return { kind: "kdf_refused" };
   const { pin, notice } = settled;
   if (fetched !== null && (copy.kind === "none" || [wrapOf(copy.keys), ...copy.pending].some((w) => sameWrap(w, wrapOf(fetched!))))) {
     // A sign-in's checks, or the wrap this browser already holds: the whole fence, the password, the identity checks.
-    const u = await unwrapUvk(fetched, params.userId, params.password);
+    const u = await unwrapUvk(fetched, params.userId, params.password, operator);
     if (u.kind === "uvk") return await take(fetched, u.uvk);
     if (u.kind === "wrong_password" && copy.kind === "copy" && sameWrap(wrapOf(copy.keys), wrapOf(fetched))) {
       // The server holds the copy's own wrap: a password change this browser sent got no answer and was not stored. When
       // the typed password opens the wrap that change left waiting here, it is the new password of a change that never
       // reached the server, and the earlier password is still the one: said as that, never as a wrong password.
-      const notStored = await changeNotStored(copy.pending.filter((w) => !sameWrap(w, wrapOf(fetched!))), params.userId, params.password);
+      const notStored = await changeNotStored(copy.pending.filter((w) => !sameWrap(w, wrapOf(fetched!))), params.userId, params.password, operator);
       if (notStored !== null) return notStored;
     }
     return u;
@@ -540,8 +592,8 @@ export async function unlockSession(params: {
   if (copy.kind !== "copy") return { kind: "kdf_refused" };
   // Neither: the password against this browser's own wraps first, for the key to compare with.
   const own = wrapOf(copy.keys);
-  const c = await firstOpening([own, ...copy.pending], params.userId, params.password);
-  if (c.kind === "failed") return c;
+  const c = await firstOpening([own, ...copy.pending], params.userId, params.password, operator);
+  if (c.kind === "failed" || c.kind === "operator") return c;
   if (c.kind === "kdf_refused") return c;
   if (fetched === null || !passesReKeyFence(fetched.kdfParams)) {
     if (c.kind === "uvk") return await fromCopy(c.uvk, "fence");
@@ -549,8 +601,8 @@ export async function unlockSession(params: {
     return { kind: "wrong_password_kdf_refused" };
   }
   const keys: AccountKeysV2 = fetched;
-  const u = await unwrapUvk(keys, params.userId, params.password);
-  if (u.kind === "failed") {
+  const u = await unwrapUvk(keys, params.userId, params.password, operator);
+  if (u.kind === "failed" || u.kind === "operator") {
     if (c.kind === "uvk") c.uvk.fill(0);
     return u;
   }
@@ -571,15 +623,15 @@ export async function unlockSession(params: {
   return await fromCopy(c.uvk, "other_key");
 
   async function take(keys: AccountKeysV2, uvk: Uint8Array): Promise<UnlockResult> {
-    const opened = await openAccount(params.userId, uvk, keys, pin.instanceId, params.knownIdentityPub);
-    if (opened.kind === "identity_fault") return opened;
+    const opened = await openAccountUnlessOperator(operator, params.userId, uvk, keys, pin.instanceId, params.knownIdentityPub);
+    if (opened.kind === "operator" || opened.kind === "identity_fault") return opened;
     return { kind: "opened", keys, opened: opened.account, pin, notice, wrap: wrapOf(keys) };
   }
 
   async function fromCopy(uvk: Uint8Array, cause: "fence" | "not_open" | "other_key"): Promise<UnlockResult> {
     if (copy.kind !== "copy") throw new Error("unreachable");
-    const opened = await openAccount(params.userId, uvk, copy.keys, pin.instanceId, params.knownIdentityPub);
-    if (opened.kind === "identity_fault") return opened;
+    const opened = await openAccountUnlessOperator(operator, params.userId, uvk, copy.keys, pin.instanceId, params.knownIdentityPub);
+    if (opened.kind === "operator" || opened.kind === "identity_fault") return opened;
     return { kind: "opened_from_copy", keys: copy.keys, opened: opened.account, pin, notice, wrap: own, pending: copy.pending.map(wrapOf), cause };
   }
 }
@@ -589,10 +641,10 @@ export async function unlockSession(params: {
  * of them the one the server holds. The first one [password] opens: `change_not_stored`, with the day it was kept when
  * the copy recorded one; the key it opened is wiped, and nothing is taken. None: null.
  */
-async function changeNotStored(pending: readonly (SessionKeys & { readonly at?: number })[], userId: string, password: string): Promise<UnlockResult | null> {
+async function changeNotStored(pending: readonly (SessionKeys & { readonly at?: number })[], userId: string, password: string, operator: (userId: string) => boolean): Promise<UnlockResult | null> {
   for (const w of pending) {
-    const u = await unwrapUvk(w, userId, password);
-    if (u.kind === "failed") return u;
+    const u = await unwrapUvk(w, userId, password, operator);
+    if (u.kind === "failed" || u.kind === "operator") return u;
     if (u.kind === "uvk") {
       u.uvk.fill(0);
       return { kind: "change_not_stored", at: typeof w.at === "number" ? w.at : null };
@@ -601,14 +653,15 @@ async function changeNotStored(pending: readonly (SessionKeys & { readonly at?: 
   return null;
 }
 
-type Unwrapped = { readonly kind: "uvk"; readonly uvk: Uint8Array } | { readonly kind: "wrong_password" } | { readonly kind: "kdf_refused" } | { readonly kind: "failed"; readonly error: unknown };
+/** `operator`: the card this browser stores names the account as the operator; nothing was opened, and every derived key is wiped. */
+type Unwrapped = { readonly kind: "uvk"; readonly uvk: Uint8Array } | { readonly kind: "wrong_password" } | { readonly kind: "kdf_refused" } | { readonly kind: "operator" } | { readonly kind: "failed"; readonly error: unknown };
 
 /** The UVK the first of [wraps] the password opens, or why none did. Each wrap was fenced when it was kept; it is fenced again. */
-async function firstOpening(wraps: readonly SessionKeys[], userId: string, password: string): Promise<Unwrapped> {
+async function firstOpening(wraps: readonly SessionKeys[], userId: string, password: string, operator: (userId: string) => boolean): Promise<Unwrapped> {
   let last: Unwrapped = { kind: "wrong_password" };
   for (const w of wraps) {
-    const u = await unwrapUvk({ kdfSalt: w.kdfSalt, kdfParams: w.kdfParams, wrappedUvk: w.wrappedUvk } as AccountKeysV2, userId, password);
-    if (u.kind === "uvk" || u.kind === "failed") return u;
+    const u = await unwrapUvk({ kdfSalt: w.kdfSalt, kdfParams: w.kdfParams, wrappedUvk: w.wrappedUvk } as AccountKeysV2, userId, password, operator);
+    if (u.kind === "uvk" || u.kind === "failed" || u.kind === "operator") return u;
     if (u.kind === "kdf_refused" && last.kind === "wrong_password") last = u;
   }
   return last;
@@ -616,9 +669,12 @@ async function firstOpening(wraps: readonly SessionKeys[], userId: string, passw
 
 /**
  * The UVK under [password], after the whole fence on the cost ({@link passesReKeyFence}): a cost outside it is
- * `kdf_refused` with nothing derived. The master and wrap keys are wiped on the way out.
+ * `kdf_refused` with nothing derived. The master and wrap keys are wiped on the way out. The one check of the operator
+ * account ([operator]) is read before anything is derived, and again after the derivation's await, immediately before
+ * the open: for the account it names, nothing is derived or opened (`operator`).
  */
-async function unwrapUvk(keys: Pick<AccountKeysV2, "kdfSalt" | "kdfParams" | "wrappedUvk">, userId: string, password: string): Promise<Unwrapped> {
+async function unwrapUvk(keys: Pick<AccountKeysV2, "kdfSalt" | "kdfParams" | "wrappedUvk">, userId: string, password: string, operator: (userId: string) => boolean): Promise<Unwrapped> {
+  if (operator(userId)) return { kind: "operator" };
   if (!passesReKeyFence(keys.kdfParams)) return { kind: "kdf_refused" };
   try {
     assertServerKdfParams(keys.kdfParams);
@@ -630,6 +686,8 @@ async function unwrapUvk(keys: Pick<AccountKeysV2, "kdfSalt" | "kdfParams" | "wr
       mk.fill(0);
     }
     try {
+      // A card stored while the key was derived (in this tab or another): that account's key is not opened.
+      if (operator(userId)) return { kind: "operator" };
       // A wrap the password opens to zeros is handed on as it is: openAccount refuses it as damaged keys
       // (accountopen.ts), never a wrong password and never a lock, and no comparison can match it.
       return { kind: "uvk", uvk: open(wk, fromB64(keys.wrappedUvk), adUvk(userId)) };
@@ -654,6 +712,12 @@ export type CopyOpenResult =
       /** The pending wraps kept beside the copy, held pending in the session too (either password proves). */
       readonly pending: readonly SessionKeys[];
     }
+  /**
+   * The stored card names this account as the operator, which the web never holds, its copy here included: refused
+   * before anything is derived from the password and before anything of the account is opened or weighed. The caller
+   * ends as the unlock card ends that refusal.
+   */
+  | { readonly kind: "operator" }
   /** This browser holds no copy of the account keys, or no pin to check its genesis against. */
   | { readonly kind: "no_copy" }
   | { readonly kind: "wrong_password" }
@@ -666,7 +730,8 @@ export type CopyOpenResult =
  * The offline unlock (spec 02 §8; design §4.4 "A fork stops traffic, not reading"): the account keys this browser
  * cached with their genesis, opened with the typed password and checked by openAccount against the STORED pin's
  * instance and this browser's own identity record, exactly as online. Nothing is fetched or sent. A `damaged` pin
- * checks nothing, so it opens nothing; a `forked` one still opens the copy (read-only, the caller's to enforce).
+ * checks nothing, so it opens nothing; a `forked` one still opens the copy (read-only, the caller's to enforce). The
+ * account the stored card names as the operator is refused first (`operator`), copy or none, before anything else.
  */
 export async function openFromCopy(params: {
   keys: AccountKeysV2 | null;
@@ -681,14 +746,18 @@ export async function openFromCopy(params: {
    */
   pending?: readonly SessionKeys[];
 }): Promise<CopyOpenResult> {
+  const operator = operatorCheckAt(params.pins, params.origin);
   const st = params.pins.state(params.origin);
   const pin = st.kind === "pinned" || st.kind === "forked" ? st.pin : null;
+  // The account the stored card names as the operator is refused before the password is used, so that nothing of it is
+  // derived, opened or weighed here, whatever its genesis; and again inside each open below.
+  if (operator(params.userId)) return { kind: "operator" };
   if (params.keys === null || pin === null) return { kind: "no_copy" };
   const pending = params.pending ?? [];
-  const u = await firstOpening([wrapOf(params.keys), ...pending], params.userId, params.password);
+  const u = await firstOpening([wrapOf(params.keys), ...pending], params.userId, params.password, operator);
   if (u.kind !== "uvk") return u;
-  const opened = await openAccount(params.userId, u.uvk, params.keys, pin.instanceId, params.knownIdentityPub);
-  if (opened.kind === "identity_fault") return opened;
+  const opened = await openAccountUnlessOperator(operator, params.userId, u.uvk, params.keys, pin.instanceId, params.knownIdentityPub);
+  if (opened.kind === "operator" || opened.kind === "identity_fault") return opened;
   return { kind: "opened", keys: params.keys, opened: opened.account, pin, wrap: wrapOf(params.keys), pending: pending.map(wrapOf) };
 }
 
@@ -881,7 +950,7 @@ export async function completeSignup(params: {
   if (!sameWrap(wrap, session.accountKeys)) return storedUnchecked(BAD_RESPONSE);
   let opened: AccountOpenResult;
   try {
-    opened = await openAccount(reg.userId, reg.uvk, session.accountKeys, params.pin.instanceId, fromB64(reg.request.identityPub));
+    opened = await openAccount(reg.userId, reg.uvk, session.accountKeys, params.pin.instanceId, fromB64(reg.request.identityPub), operatorCheckAt(params.pins, params.origin));
   } catch {
     return storedUnchecked("unexpected");
   }

@@ -304,7 +304,13 @@ internal fun ExportPanel(c: VaultContent, v: ExportView, copyStopped: Boolean = 
                     confirm = ""
                     p to k
                 }
-                ended = exportToPicked(c, v.kind, ack, plainAck, typed.first, typed.second, ResolverPickedDocument(context, uri)).also {
+                // A backup is streamed through the app's own cache folder (what an earlier run left there goes first).
+                val places = if (v.kind == ExportKind.BACKUP) {
+                    withContext(Dispatchers.IO) { AndroidBackupPlaces(context.cacheDir).also { runCatching { it.sweep() } } }
+                } else {
+                    null
+                }
+                ended = exportToPicked(c, v.kind, ack, plainAck, typed.first, typed.second, ResolverPickedDocument(context, uri), places).also {
                     plainAck = csvPlainTickAfter(plainAck, it)
                 }
             } finally {
@@ -423,7 +429,12 @@ internal fun exportEndLine(end: ExportEnd, kind: ExportKind): Placeholder? = whe
  * as the dialog holds it, besides the formula tick [ack]. [p] and [k], the backup passphrase typed twice, are zeroed
  * on every path.
  */
-internal suspend fun exportToPicked(c: VaultContent, kind: ExportKind, ack: Boolean, plainAck: Boolean, p: CharArray, k: CharArray, doc: PickedDocument): ExportEnd {
+internal suspend fun exportToPicked(
+    c: VaultContent, kind: ExportKind, ack: Boolean, plainAck: Boolean, p: CharArray, k: CharArray, doc: PickedDocument,
+    /** Where a backup is streamed ([backupToPicked]); null: made in memory, as a stand-in content makes it. */
+    places: io.silencelen.andvari.core.client.BackupPlaces? = null,
+): ExportEnd {
+    if (kind == ExportKind.BACKUP && places != null) return backupToPicked(c, p, k, doc, places)
     // The content is made on the content's own thread, as every content call is; a backup's heavy work (key derivation,
     // encryption, its own check) already runs on the content's Default dispatcher.
     val file = if (kind == ExportKind.CSV) {
@@ -462,13 +473,64 @@ internal suspend fun exportToPicked(c: VaultContent, kind: ExportKind, ack: Bool
             file.bytes.fill(0)
         }
     }
+    return ended(c, end, name ?: file.fileName)
+}
+
+/** Tells the content how an export into the picked document ended, [name] being the file's; [end] back. */
+private fun ended(c: VaultContent, end: ExportEnd, name: String): ExportEnd {
     when (end) {
         // The picker does not say which folder it was; the content's sentence names the file only.
-        ExportEnd.SAVED -> c.exportSaved(name ?: file.fileName, "")
+        ExportEnd.SAVED -> c.exportSaved(name, "")
         ExportEnd.FAILED_REMOVED, ExportEnd.FAILED_LEFT_EMPTY, ExportEnd.FAILED_REMOVAL_UNKNOWN, ExportEnd.FAILED_NOT_CLEARED -> c.exportNotSaved(true)
         ExportEnd.NOT_MADE, ExportEnd.NOT_OPENED, ExportEnd.PICKED_NOT_EMPTY -> c.exportNotSaved(false)
     }
     return end
+}
+
+/**
+ * [exportToPicked]'s backup, streamed: the content writes the backup into a file of the app's own cache and checks it
+ * there, every file part against the file as fetched ([VaultContent.backupInto]); then, as for any export, it is
+ * written only into an empty document, once, in runs, read back and compared run by run ([writeAndCheckFrom]), and a
+ * write that did not finish empties and removes the new document. The cache file is deleted on every path. [p] and [k]
+ * are zeroed by the content.
+ */
+private suspend fun backupToPicked(c: VaultContent, p: CharArray, k: CharArray, doc: PickedDocument, places: io.silencelen.andvari.core.client.BackupPlaces): ExportEnd {
+    val made = c.backupInto(p, k, places)
+    if (made == null) {
+        // Nothing to write (the screen says why); a document that is still empty is the picker's new one, and goes.
+        withContext(Dispatchers.IO) { runCatching { doc.removeIfStillEmpty() } }
+        return ExportEnd.NOT_MADE
+    }
+    val (end, name) = withContext(NonCancellable + Dispatchers.IO) {
+        try {
+            val e = when (runCatching { doc.holdsBytes() }.getOrNull()) {
+                null -> ExportEnd.NOT_OPENED
+                true -> ExportEnd.PICKED_NOT_EMPTY
+                false -> {
+                    val source = runCatching { made.source() }.getOrNull()
+                    if (source == null) {
+                        ExportEnd.NOT_OPENED
+                    } else {
+                        var cleanUp = ExportEnd.FAILED_NOT_CLEARED
+                        when (writeAndCheckFrom(
+                            open = { doc.openForWriting("wt") },
+                            readBack = { doc.openForReading() },
+                            delete = { cleanUp = emptyAndRemove(doc) },
+                            source = source,
+                        )) {
+                            ExportWrite.SAVED -> ExportEnd.SAVED
+                            ExportWrite.NOT_OPENED -> ExportEnd.NOT_OPENED
+                            ExportWrite.NOT_WRITTEN, ExportWrite.DIFFERS -> cleanUp
+                        }
+                    }
+                }
+            }
+            e to (if (e == ExportEnd.SAVED) runCatching { doc.name() }.getOrNull() else null)
+        } finally {
+            made.delete()
+        }
+    }
+    return ended(c, end, name ?: exportSuggestedName(ExportKind.BACKUP, LocalDate.now()))
 }
 
 /**
@@ -545,9 +607,9 @@ private fun ExportBody(
         if (backupFilesTickShown(v, copyStopped)) {
             Row(Modifier.fillMaxWidth().toggleable(value = v.includeAttachments, enabled = !v.busy, role = Role.Checkbox, onValueChange = { c.setExportAttachments(it) }), verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = v.includeAttachments, onCheckedChange = null, enabled = !v.busy, modifier = Modifier.minimumInteractiveComponentSize())
-                Say(Placeholder.EXPORT_FILES, sizeText(v.attachmentBytes))
+                // Every file goes in (the backup is streamed, with no total): the size is every file's, none left out for it.
+                Say(Placeholder.EXPORT_FILES, sizeText(v.attachmentBytesAll))
             }
-            if (v.attachmentsLeftOut.isNotEmpty()) Text(v.attachmentsLeftOut.joinToString(", "), style = MaterialTheme.typography.bodySmall)
         }
         SecretField(UiText.ph(Placeholder.EXPORT_PASSPHRASE).shown(), passphrase) { onPassphrase(it) }
         SecretField(UiText.ph(Placeholder.EXPORT_PASSPHRASE_AGAIN).shown(), confirm) { onConfirm(it) }
@@ -587,6 +649,57 @@ internal enum class ExportWrite {
     /** Written once and read back the same. */
     SAVED,
 }
+
+/**
+ * [writeAndCheck] from a file, for a streamed backup: [source] (ciphertext only) is written once through [open] in runs
+ * of 1 MiB, read back through [readBack] and compared run by run (never more than its length plus one byte); [delete]
+ * cleans up after a write or a comparison that failed. Blocking: call it off the main thread.
+ */
+internal fun writeAndCheckFrom(open: () -> OutputStream?, readBack: () -> InputStream?, delete: () -> Unit, source: io.silencelen.andvari.core.client.BackupSource): ExportWrite {
+    val out = runCatching { open() }.getOrNull() ?: return ExportWrite.NOT_OPENED
+    val wrote = runCatching {
+        out.use { o ->
+            var at = 0L
+            while (at < source.size) {
+                val n = minOf(source.size - at, COPY_RUN.toLong()).toInt()
+                o.write(source.read(at, n))
+                at += n
+            }
+        }
+    }
+    if (wrote.isFailure) {
+        delete()
+        return ExportWrite.NOT_WRITTEN
+    }
+    val same = runCatching { readBack()?.use { sameAs(it, source) } ?: false }.getOrDefault(false)
+    if (!same) {
+        delete()
+        return ExportWrite.DIFFERS
+    }
+    return ExportWrite.SAVED
+}
+
+/** Whether [input] holds exactly [source]'s bytes: compared run by run, never read past [source]'s length plus one byte. */
+private fun sameAs(input: InputStream, source: io.silencelen.andvari.core.client.BackupSource): Boolean {
+    val buf = ByteArray(COPY_RUN)
+    var at = 0L
+    while (at < source.size) {
+        val n = minOf(source.size - at, COPY_RUN.toLong()).toInt()
+        var got = 0
+        while (got < n) {
+            val r = input.read(buf, got, n - got)
+            if (r < 0) return false
+            got += r
+        }
+        val want = source.read(at, n)
+        for (i in 0 until n) if (buf[i] != want[i]) return false
+        at += n
+    }
+    return input.read() == -1
+}
+
+/** The run in which a streamed backup is copied into the picked document and compared. */
+private const val COPY_RUN = 1024 * 1024
 
 /**
  * Write [bytes] once through [open], read them back through [readBack] (never more than their own length plus one)

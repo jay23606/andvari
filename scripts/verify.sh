@@ -242,6 +242,9 @@ echo "==> Kotlin: :core + :server + :app-desktop + the tools/ CLIs (RFC pins, ve
 echo "==> Android: :app-android:testDebugUnitTest (originKey byte-parity pins) + assembleDebug (app/autofill compile gate)"
 (cd "$REPO_DIR" && flock "$LOCK" ./gradlew :app-android:testDebugUnitTest :app-android:assembleDebug --console=plain -q)
 
+echo "==> The Windows release builds leave the Android app out (-PandvariNoAndroid=true)"
+(cd "$REPO_DIR" && ANDVARI_GRADLE="flock $LOCK ./gradlew --console=plain" bash scripts/ci/no-android-build.test.sh)
+
 echo "==> TypeScript: web vitest (RFC pins + vector consumption + the journeys against a real server) + typecheck"
 # Every web journey starts the real server and the engine's own command-line module from this working
 # copy's Gradle output, and SKIPS itself when either is not built (journeysUnavailable() and

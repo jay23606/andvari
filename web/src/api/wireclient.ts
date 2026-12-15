@@ -594,8 +594,10 @@ export class WireApi {
   /**
    * Row 33 on the OLD kit's proof: purpose `recovery-commit`, subject the address's emailNorm, and as its nonce the
    * ticket's own 32 bytes. [kitSignSecret] is zeroed on every path; a ticket of another length signs and sends nothing.
+   * [account]: the account the kit's check answered for, which the commit speaks as: the transport refuses the commit
+   * unsent where the card this browser stores names that account as the operator.
    */
-  async recoverySelfCommit(email: string, req: RecoveryCommitRequestV2, kitSignSecret: Uint8Array, origin: string, installed?: SessionInstalled): Promise<SessionResponseV2> {
+  async recoverySelfCommit(email: string, req: RecoveryCommitRequestV2, kitSignSecret: Uint8Array, origin: string, installed?: SessionInstalled, account?: string): Promise<SessionResponseV2> {
     let proved: ProvedBody;
     try {
       const subject = emailNorm(email);
@@ -604,7 +606,7 @@ export class WireApi {
     } finally {
       kitSignSecret.fill(0);
     }
-    const kept = await this.callKeeping("POST", "/recovery/self/commit", undefined, (b) => decodeSession("recovery/self/commit", b), false, undefined, "small", proved);
+    const kept = await this.callKeeping("POST", "/recovery/self/commit", undefined, (b) => decodeSession("recovery/self/commit", b), false, undefined, "small", account === undefined ? proved : { ...proved, speaksAs: account });
     const s = kept.value;
     // The recovery is stored from here on: as at a registration, the pair is held first so a refused answer's session ends.
     this.transport.useSessionTokens({ accessToken: s.accessToken, refreshToken: s.refreshToken });

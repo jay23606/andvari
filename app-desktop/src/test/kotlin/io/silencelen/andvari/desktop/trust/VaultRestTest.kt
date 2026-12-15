@@ -176,7 +176,7 @@ class VaultRestTest {
         assertFalse(stillOpen(m, c), "the vault locked while the dialog was open: the pick goes")
         val screens = src("VaultItemsScreens.kt") + src("VaultTransferScreens.kt")
         // The import (the toolbar's icon and the menu share one dialog), the export, a file saved, a file added.
-        assertEquals(4, Regex("stillOpen\\(model, c\\)").findAll(screens).count(), "every file dialog checks")
+        assertEquals(5, Regex("stillOpen\\(model, c\\)").findAll(screens).count(), "every file dialog checks, and the streamed backup again before its move")
     }
 
     // ---- history, move and copy, recently removed ----

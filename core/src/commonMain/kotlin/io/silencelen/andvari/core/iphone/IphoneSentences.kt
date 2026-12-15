@@ -754,6 +754,9 @@ enum class IphonePlaceholder(val gloss: String, val words: String? = null) {
     ITEM_VIEW_ONLY("view only", words = "View only"),
     ITEM_USERNAME("user name", words = "Username"),
     ITEM_ADDRESS("web address", words = "Website"),
+
+    /** The iPhone's own: the Website row's open press, spoken only (its symbol is drawn). */
+    ITEM_OPEN_WEBSITE("open the saved website in the phone's browser", words = "Open website"),
     ITEM_CARDHOLDER("cardholder", words = "Name on card"),
     ITEM_EXPIRY("expiry", words = "Expiry"),
     ITEM_EXPIRED("expired", words = "Expired"),

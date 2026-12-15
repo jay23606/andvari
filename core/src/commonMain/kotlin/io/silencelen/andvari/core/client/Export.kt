@@ -336,19 +336,36 @@ object Backup {
     // §2.2 ceilings/caps — an attacker-supplied file must not OOM the client. There is
     // deliberately NO strength floor (a weakened header only breaks that file's own tag);
     // the sub-libsodium-minimum guard below rejects params argon2id cannot even run.
+    /** The whole-file bound of the IN-MEMORY reader only ([open] over bytes: the iPhone's road until its file source
+     *  lands, the vectors and the tests). A backup read from a file ([open] over a [BackupSource]) has no whole-file
+     *  bound: [MAX_ITEMS_PART_BYTES] and [MAX_FILE_PART_BYTES] bound what is ever held in memory. */
     const val MAX_FILE_BYTES = 256L * 1024 * 1024
     const val MAX_HEADER_BYTES = 64 * 1024
     const val MAX_KDF_MEM_BYTES = 256L * 1024 * 1024
     const val MAX_KDF_OPS = 16L
 
+    /** Section 0, the items part: it is parsed as JSON in memory, so it is bounded before a byte of it is read
+     *  (`too_large`), and a writer never makes a larger one. */
+    const val MAX_ITEMS_PART_BYTES = 256L * 1024 * 1024
+
+    /** The shortest file part a writer makes: its 24-byte secretstream header and one 17-byte tag. A shorter part is
+     *  `truncated` while framing, so a crafted file needs at least 49 bytes (with its length) per part. */
+    const val MIN_FILE_PART_BYTES = Attachments.HEADER_BYTES + Attachments.STREAM_ABYTES
+
+    /** The longest file part: the wire length of 32,759 full chunks (24 + 32,759 x 65,553 bytes, a file of just under
+     *  2 GiB), so the part and the file it holds each fit one array. Checked from the part's length before it is read
+     *  (`too_large`); a writer never makes a longer one. */
+    const val MAX_FILE_PART_BYTES = 2_147_450_751L
+
     /** Audit F34: the §2.2 ladder capped file size, header size and KDF params but never the
      *  SECTION COUNT, and a zero-length section advances the cursor by only its 8 length bytes —
      *  so a file of zeroes framed tens of millions of empty sections into the heap before the
-     *  first Argon2 cost gate could apply. Mirrors web `MAX_SECTIONS`. A legitimate container is
-     *  section 0 plus one per embedded attachment, all of them under the §2.5 64 MiB total, so
-     *  4096 is far above any real backup and [buildWithPayloadBytes] refuses to exceed it rather
-     *  than writing a file [open] would reject. */
-    const val MAX_SECTIONS = 4096
+     *  first Argon2 cost gate could apply. Mirrors web `MAX_SECTIONS`. A container is section 0
+     *  plus one per file; with no total on the files, 65,536 holds the largest real backup, and
+     *  with [MIN_FILE_PART_BYTES] a crafted file needs about 3 MiB to reach it, while framing
+     *  holds at most 1 MiB of offsets. [build] refuses to exceed it rather than writing a file
+     *  [open] would reject. */
+    const val MAX_SECTIONS = 65_536
 
     /**
      * The deepest nesting of arrays and objects [open] reads in the payload, the payload's own object counted as one;
@@ -364,8 +381,9 @@ object Backup {
     private const val MIN_KDF_MEM_BYTES = 8L * 1024 // libsodium crypto_pwhash minima,
     private const val MIN_KDF_OPS = 1L //              not a policy floor
 
-    /** §2.5: total embedded attachment PLAINTEXT cap — enforced by the producing caller
-     *  when planning sections (over-cap attachments are skipped by name). */
+    /** §2.5: the total file PLAINTEXT of the IN-MEMORY writer only (the iPhone's road until its file sink lands: it keeps
+     *  a phone backup in memory). Files past it are left out by name ([BackupSkipped.attachmentsOverCap]). The
+     *  streaming writers have no total. */
     const val MAX_TOTAL_ATTACHMENT_PLAINTEXT = 64L * 1024 * 1024
 
     const val ERR_UNKNOWN_FORMAT = "unknown_format"
@@ -386,6 +404,26 @@ object Backup {
      *  section is written — sections stream one at a time (bounded memory, §2 rationale);
      *  the returned buffer is zeroed after encryption (best-effort). */
     class AttachmentSection(val fileKey: ByteArray, val plaintext: () -> ByteArray)
+
+    /**
+     * One file's part, sealed once ([sealFilePart]) and kept where the writer put it: [length] bytes, which [copyTo]
+     * hands to the sink it is given, in runs, in order. The streaming writers' part source: no plaintext is held.
+     */
+    class SealedPart(val length: Long, val copyTo: (sink: (ByteArray) -> Unit) -> Unit)
+
+    /**
+     * Seal one file for its own part under its fresh [fileKey] (spec 07 §2.4): the part's bytes, its secretstream header
+     * then its ciphertext, exactly the bytes [build] writes for an [AttachmentSection]. CONSUMES [plain]: it is zeroed,
+     * whatever happens.
+     */
+    fun sealFilePart(crypto: CryptoProvider, fileKey: ByteArray, plain: ByteArray): ByteArray {
+        val enc = try {
+            Attachments.encrypt(crypto, fileKey, plain)
+        } finally {
+            plain.fill(0)
+        }
+        return enc.header + enc.ciphertext
+    }
 
     // ---- build ----
 
@@ -443,10 +481,88 @@ object Backup {
         envelopeNonce: ByteArray? = null,
         sink: (ByteArray) -> Unit,
     ) {
+        container(crypto, passphrase, fileId, kdfSalt, kdfParams, payloadUtf8, attachments.size, envelopeNonce, sink) {
+            for (a in attachments) {
+                val plain = a.plaintext()
+                val enc = try {
+                    Attachments.encrypt(crypto, a.fileKey, plain)
+                } finally {
+                    plain.fill(0)
+                }
+                sink(u64le((enc.header.size + enc.ciphertext.size).toLong()))
+                sink(enc.header)
+                sink(enc.ciphertext)
+            }
+        }
+    }
+
+    /**
+     * [build] over files already sealed ([sealFilePart]), each kept where the writer put it ([SealedPart]): the
+     * streaming writers' road, so no file's plaintext is held while the container is written. [parts] line up 1:1, in
+     * order, with `payload.attachments`. Every part's length is checked before it is written: a part shorter than
+     * [MIN_FILE_PART_BYTES] or longer than [MAX_FILE_PART_BYTES], or one whose bytes do not come to its length, is
+     * refused, so no writer makes a file its own [open] would refuse.
+     */
+    fun build(
+        crypto: CryptoProvider,
+        passphrase: String,
+        fileId: String,
+        kdfSalt: ByteArray,
+        kdfParams: KdfParams,
+        payload: BackupPayload,
+        parts: Array<SealedPart>,
+        envelopeNonce: ByteArray? = null,
+        sink: (ByteArray) -> Unit,
+    ) {
+        require(payload.attachments.size == parts.size) {
+            "manifest lists ${payload.attachments.size} attachments but ${parts.size} parts were supplied"
+        }
+        payload.attachments.forEachIndexed { i, entry ->
+            require(entry.section == i + 1) { "manifest section numbers must be 1..N in order (got ${entry.section} at index $i)" }
+        }
+        for (p in parts) require(p.length in MIN_FILE_PART_BYTES..MAX_FILE_PART_BYTES) { "a file part of ${p.length} bytes is one no reader takes" }
+        val payloadUtf8 = json.encodeToString(BackupPayload.serializer(), payload).encodeToByteArray()
+        container(crypto, passphrase, fileId, kdfSalt, kdfParams, payloadUtf8, parts.size, envelopeNonce, sink) {
+            for (p in parts) {
+                sink(u64le(p.length))
+                var written = 0L
+                p.copyTo { run ->
+                    written += run.size
+                    check(written <= p.length) { "a file part ran past its length" }
+                    sink(run)
+                }
+                check(written == p.length) { "a file part ended short of its length" }
+            }
+        }
+    }
+
+    /**
+     * The container every [build] writes: the magic, the header, section 0 sealed from [payloadUtf8] (CONSUMED: zeroed
+     * after sealing), then [writeParts] writes the [partCount] file parts. Section 0 above [MAX_ITEMS_PART_BYTES] and
+     * more parts than [MAX_SECTIONS] allows are refused before anything is written.
+     */
+    private fun container(
+        crypto: CryptoProvider,
+        passphrase: String,
+        fileId: String,
+        kdfSalt: ByteArray,
+        kdfParams: KdfParams,
+        payloadUtf8: ByteArray,
+        partCount: Int,
+        envelopeNonce: ByteArray?,
+        sink: (ByteArray) -> Unit,
+        writeParts: () -> Unit,
+    ) {
         // F34: never write a file our own [open] would refuse — section 0 plus one per
         // attachment must fit under the same ceiling the parser enforces.
-        require(1 + attachments.size <= MAX_SECTIONS) {
-            "a backup may hold at most ${MAX_SECTIONS - 1} attachment sections (got ${attachments.size})"
+        require(1 + partCount <= MAX_SECTIONS) {
+            "a backup may hold at most ${MAX_SECTIONS - 1} attachment sections (got $partCount)"
+        }
+        // The items part is read whole and parsed in memory: never written larger than [open] takes it (its seal adds
+        // under 64 bytes, so the plain payload is held a margin below).
+        if (payloadUtf8.size.toLong() > MAX_ITEMS_PART_BYTES - 64) {
+            payloadUtf8.fill(0)
+            throw IllegalArgumentException("the items part of a backup may hold at most ${MAX_ITEMS_PART_BYTES - 64} bytes")
         }
         val header = BackupHeader(
             format = FORMAT,
@@ -470,18 +586,7 @@ object Backup {
             payloadUtf8.fill(0)
             sink(u64le(envelope.size.toLong()))
             sink(envelope)
-
-            for (a in attachments) {
-                val plain = a.plaintext()
-                val enc = try {
-                    Attachments.encrypt(crypto, a.fileKey, plain)
-                } finally {
-                    plain.fill(0)
-                }
-                sink(u64le((enc.header.size + enc.ciphertext.size).toLong()))
-                sink(enc.header)
-                sink(enc.ciphertext)
-            }
+            writeParts()
         } finally {
             exportKey.fill(0)
         }
@@ -495,31 +600,33 @@ object Backup {
         val header: BackupHeader,
         val payload: BackupPayload,
         private val crypto: CryptoProvider,
-        private val file: ByteArray,
-        /** (offset, length) per section, section 0 first. */
-        private val sections: List<Pair<Int, Int>>,
+        private val file: BackupSource,
+        /** Where each section starts and how long it is, section 0 first. */
+        private val sections: Frames,
     ) {
-        val attachmentSectionCount: Int get() = sections.size - 1
+        val attachmentSectionCount: Int get() = sections.count - 1
 
         /** Where the items part (section 0) ends in the file: the header and the items part are the bytes before it. */
-        internal val itemsPartEnd: Int get() = sections[0].let { (off, len) -> off + len }
+        internal val itemsPartEnd: Long get() = sections.offset(0) + sections.length(0)
 
         /** Decrypt attachment section [section] (1-based, manifest numbering) with the
          *  manifest's fresh [fileKey]. Fails hard (`wrong_passphrase_or_corrupt`) on any
          *  tag failure, truncation, or reorder — spec 02 §6 discipline. */
         fun readAttachmentSection(section: Int, fileKey: ByteArray): ByteArray {
-            if (section !in 1 until sections.size) {
+            if (section !in 1 until sections.count) {
                 throw BackupException(ERR_TRUNCATED, "no such attachment section $section (file has $attachmentSectionCount)")
             }
-            val (off, len) = sections[section]
+            val off = sections.offset(section)
+            val len = sections.length(section)
             if (len <= Attachments.HEADER_BYTES) throw BackupException(ERR_WRONG_PASSPHRASE_OR_CORRUPT, "attachment section $section too short")
             // Spec 07 §2.4: the manifest's file keys are fresh random keys for the file's own sections. One of zeros is a
             // damaged backup, refused with the section's own code, never decrypted under it.
             if (io.silencelen.andvari.core.crypto.KeyFloor.allZero(fileKey)) {
                 throw BackupException(ERR_WRONG_PASSPHRASE_OR_CORRUPT, "attachment section $section has an all-zero file key")
             }
-            val header = file.copyOfRange(off, off + Attachments.HEADER_BYTES)
-            val ciphertext = file.copyOfRange(off + Attachments.HEADER_BYTES, off + len)
+            // Only this part is read from the file; framing bounded its length (MAX_FILE_PART_BYTES), so it fits an array.
+            val header = readAt(file, off, Attachments.HEADER_BYTES)
+            val ciphertext = readAt(file, off + Attachments.HEADER_BYTES, (len - Attachments.HEADER_BYTES).toInt())
             return try {
                 Attachments.decrypt(crypto, fileKey, header, ciphertext)
             } catch (e: CryptoException) {
@@ -556,7 +663,8 @@ object Backup {
      * Open a container. Enforces the §2.2 validation ladder — every check BEFORE Argon2
      * runs — with distinct error codes:
      *
-     *  0. total size ≤ 256 MiB (`too_large`; the spec's "before any JSON parse" cap)
+     *  0. total size at most 256 MiB (`too_large`): the IN-MEMORY reader only ([MAX_FILE_BYTES]); a file read through a
+     *     [BackupSource] has no whole-file bound
      *  1. magic == ANDVBK01 (`unknown_format`)
      *  2. headerLen ≤ 64 KiB (`too_large`), header parses as JSON (`unknown_format`),
      *     `format` (`unknown_format`), `v` (`unknown_version` — fail closed, never
@@ -564,30 +672,83 @@ object Backup {
      *  3. kdfParams v/alg (`unsupported_kdf`), ceilings memBytes ≤ 256 MiB и opsLimit ≤ 16
      *     (`unsupported_kdf`); params below libsodium's own minima are also
      *     `unsupported_kdf` (argon2id cannot run them — not a policy floor)
-     *  4. section framing complete, at most [MAX_SECTIONS] of them, section 0 present
-     *     (`truncated`). With [partsCutShort] (a restore's salvage of a file cut short), a
-     *     file that ends inside a part AFTER section 0 opens framed up to its last whole
-     *     part: the part the cut runs through is not framed, and an entry naming it or a
-     *     later part names a part the file does not hold. A cut inside the header or
-     *     section 0 is `truncated` all the same.
+     *  4. section framing complete, section 0 present (`truncated`), read from the 8 length
+     *     bytes of each part alone, with 64-bit offsets kept as they are read (never sized from
+     *     a claimed count): at most [MAX_SECTIONS] sections; a length that runs past the end
+     *     (an offset sum that would overflow included) or bytes after the last part that are no
+     *     whole part are `truncated`; a file part shorter than [MIN_FILE_PART_BYTES] is
+     *     `truncated`; section 0 longer than [MAX_ITEMS_PART_BYTES] and a file part longer than
+     *     [MAX_FILE_PART_BYTES] are `too_large`, each before a byte of it is read. With
+     *     [partsCutShort] (a restore's salvage of a file cut short), a file that ends inside a
+     *     part AFTER section 0 opens framed up to its last whole part: the part the cut runs
+     *     through is not framed, and an entry naming it or a later part names a part the file
+     *     does not hold. A cut inside the header or section 0 is `truncated` all the same.
      *
      * then derives MKx/exportKey and opens section 0; ANY AEAD failure — wrong
      * passphrase, corruption, or an AD/fileId mismatch — is the single combined
      * `wrong_passphrase_or_corrupt` (indistinguishable by design). Key material and the
      * decrypted payload buffer are zeroed before return (best-effort).
+     *
+     * This is the in-memory reader: [file] is opened through [BackupSource.of] after step 0.
      */
     fun open(crypto: CryptoProvider, passphrase: String, file: ByteArray, partsCutShort: Boolean = false): OpenedBackup {
         if (file.size.toLong() > MAX_FILE_BYTES) throw BackupException(ERR_TOO_LARGE, "file exceeds 256 MiB")
-        if (file.size < MAGIC.size || !file.copyOfRange(0, MAGIC.size).contentEquals(MAGIC)) {
+        return open(crypto, passphrase, BackupSource.of(file), partsCutShort)
+    }
+
+    /**
+     * [open] over a file read part by part ([BackupSource]): the same ladder from step 1, with no whole-file bound. Only
+     * the header, the 8 length bytes of each part and section 0 are read here; each file part is read when it is asked
+     * for ([OpenedBackup.readAttachmentSection]). A read of the source that fails is `truncated`.
+     */
+    fun open(crypto: CryptoProvider, passphrase: String, source: BackupSource, partsCutShort: Boolean = false): OpenedBackup {
+        val framed = frame(source, partsCutShort)
+        val header = framed.header
+        val kp = header.kdfParams
+        val sections = framed.sections
+        val exportKey = deriveExportKey(crypto, passphrase, framed.kdfSalt, KdfParams(v = kp.v, alg = kp.alg, ops = kp.opsLimit, memBytes = kp.memBytes))
+        val plain = try {
+            // Section 0's length was bounded while framing (MAX_ITEMS_PART_BYTES), so it fits an array.
+            val s0 = readAt(source, sections.offset(0), sections.length(0).toInt())
+            Envelope.open(crypto, exportKey, s0, Ad.export(header.v, header.fileId))
+        } catch (e: CryptoException) {
+            throw BackupException(ERR_WRONG_PASSPHRASE_OR_CORRUPT, "wrong passphrase or corrupted file")
+        } finally {
+            exportKey.fill(0)
+        }
+        val payload = try {
+            if (nestedDeeperThan(plain, MAX_PAYLOAD_DEPTH)) throw BackupException(ERR_BAD_PAYLOAD, "the payload is nested deeper than $MAX_PAYLOAD_DEPTH")
+            json.decodeFromString(BackupPayload.serializer(), plain.decodeToString())
+        } catch (e: Exception) {
+            throw BackupException(ERR_BAD_PAYLOAD, "authenticated payload is not valid backup JSON")
+        } finally {
+            plain.fill(0)
+        }
+        return OpenedBackup(header, payload, crypto, source, sections)
+    }
+
+    /** What [frame] read of a file: its header, its salt, and where each section lies. */
+    class Framed internal constructor(val header: BackupHeader, internal val kdfSalt: ByteArray, internal val sections: Frames) {
+        /** The sections framed, section 0 first. */
+        val sectionCount: Int get() = sections.count
+    }
+
+    /**
+     * Steps 1 to 4 of [open]'s ladder over [source], with no key derived and no part read: what a screen can say of a
+     * picked file before a passphrase is asked (a file too large for any backup, say). Throws [BackupException] as [open].
+     */
+    fun frame(source: BackupSource, partsCutShort: Boolean = false): Framed {
+        val size = source.size
+        if (size < MAGIC.size || !readAt(source, 0, MAGIC.size).contentEquals(MAGIC)) {
             throw BackupException(ERR_UNKNOWN_FORMAT, "not an andvari backup (bad magic)")
         }
-        if (file.size < MAGIC.size + 4) throw BackupException(ERR_TRUNCATED, "file ends inside headerLen")
-        val headerLen = u32leAt(file, MAGIC.size)
+        if (size < MAGIC.size + 4) throw BackupException(ERR_TRUNCATED, "file ends inside headerLen")
+        val headerLen = u32leAt(readAt(source, MAGIC.size.toLong(), 4), 0)
         if (headerLen > MAX_HEADER_BYTES) throw BackupException(ERR_TOO_LARGE, "headerLen exceeds 64 KiB")
-        val headerStart = MAGIC.size + 4
-        if (headerStart + headerLen > file.size) throw BackupException(ERR_TRUNCATED, "file ends inside header")
+        val headerStart = (MAGIC.size + 4).toLong()
+        if (headerStart + headerLen > size) throw BackupException(ERR_TRUNCATED, "file ends inside header")
         val header = try {
-            json.decodeFromString(BackupHeader.serializer(), file.copyOfRange(headerStart, headerStart + headerLen).decodeToString())
+            json.decodeFromString(BackupHeader.serializer(), readAt(source, headerStart, headerLen).decodeToString())
         } catch (e: Exception) {
             throw BackupException(ERR_UNKNOWN_FORMAT, "header is not valid backup JSON")
         }
@@ -604,50 +765,77 @@ object Backup {
         }
         if (kdfSalt.size != KdfParams.SALT_BYTES) throw BackupException(ERR_UNSUPPORTED_KDF, "kdfSalt must be ${KdfParams.SALT_BYTES} bytes")
 
-        // Frame every section before any crypto: a tampered/truncated length fails here.
-        val sections = ArrayList<Pair<Int, Int>>()
+        // Frame every section before any crypto: a tampered/truncated length fails here. Only the 8 length bytes of
+        // each section are read; the offsets are kept as they are read, so a crafted count costs nothing up front.
+        val sections = Frames()
         var off = headerStart + headerLen
-        while (off < file.size) {
-            if (off + 8 > file.size) {
-                if (partsCutShort && sections.isNotEmpty()) break
+        while (off < size) {
+            if (size - off < 8) {
+                if (partsCutShort && sections.count > 0) break
                 throw BackupException(ERR_TRUNCATED, "file ends inside a section length")
             }
-            val len = u64leAt(file, off)
-            // Compare against the remaining byte count (a non-negative Int, since off+8 ≤ size
-            // was just checked) rather than off+8+len — the latter overflows Long for a crafted
-            // length near 2^63 and slips past the guard, after which len.toInt() truncates to garbage.
-            val remaining = (file.size - off - 8).toLong()
+            val len = u64leAt(readAt(source, off, 8), 0)
+            // Compare against the remaining byte count (non-negative, since off+8 <= size was just checked) rather than
+            // off+8+len: the latter overflows Long for a crafted length near 2^63 and slips past the guard.
+            val remaining = size - off - 8
             if (len < 0 || len > remaining) {
-                if (partsCutShort && sections.isNotEmpty()) break
+                if (partsCutShort && sections.count > 0) break
                 throw BackupException(ERR_TRUNCATED, "section extends past end of file")
             }
-            // F34: bound the COUNT too, inside the loop — a zero-length section advances `off`
-            // by only 8, so without this a crafted file frames millions of them before section 0
-            // is ever opened.
-            if (sections.size >= MAX_SECTIONS) throw BackupException(ERR_TRUNCATED, "more than $MAX_SECTIONS sections")
-            sections.add((off + 8) to len.toInt())
-            off += 8 + len.toInt()
+            // F34: bound the COUNT too, inside the loop, before the section is kept.
+            if (sections.count >= MAX_SECTIONS) throw BackupException(ERR_TRUNCATED, "more than $MAX_SECTIONS sections")
+            // Each section's own bound, from its length alone, before any byte of it is read.
+            if (sections.count == 0) {
+                if (len > MAX_ITEMS_PART_BYTES) throw BackupException(ERR_TOO_LARGE, "its items part is over 256 MiB, larger than andvari writes")
+            } else {
+                if (len < MIN_FILE_PART_BYTES) throw BackupException(ERR_TRUNCATED, "a file part is shorter than its header and one tag")
+                if (len > MAX_FILE_PART_BYTES) throw BackupException(ERR_TOO_LARGE, "one attached file in it is larger than andvari writes (about 2 GiB)")
+            }
+            sections.add(off + 8, len)
+            // No overflow: len <= remaining, so off + 8 + len <= size.
+            off += 8 + len
         }
-        if (sections.isEmpty()) throw BackupException(ERR_TRUNCATED, "missing items section")
+        if (sections.count == 0) throw BackupException(ERR_TRUNCATED, "missing items section")
+        return Framed(header, kdfSalt, sections)
+    }
 
-        val exportKey = deriveExportKey(crypto, passphrase, kdfSalt, KdfParams(v = kp.v, alg = kp.alg, ops = kp.opsLimit, memBytes = kp.memBytes))
-        val plain = try {
-            val (s0off, s0len) = sections[0]
-            Envelope.open(crypto, exportKey, file.copyOfRange(s0off, s0off + s0len), Ad.export(header.v, header.fileId))
-        } catch (e: CryptoException) {
-            throw BackupException(ERR_WRONG_PASSPHRASE_OR_CORRUPT, "wrong passphrase or corrupted file")
-        } finally {
-            exportKey.fill(0)
+    /**
+     * Where each framed section starts and how long it is: two arrays of 64-bit numbers that grow as framing reads,
+     * never sized from a count the file claims. At [MAX_SECTIONS] they hold 1 MiB.
+     */
+    internal class Frames {
+        private var offsets = LongArray(16)
+        private var lengths = LongArray(16)
+        var count = 0
+            private set
+
+        fun add(offset: Long, length: Long) {
+            if (count == offsets.size) {
+                offsets = offsets.copyOf(count * 2)
+                lengths = lengths.copyOf(count * 2)
+            }
+            offsets[count] = offset
+            lengths[count] = length
+            count++
         }
-        val payload = try {
-            if (nestedDeeperThan(plain, MAX_PAYLOAD_DEPTH)) throw BackupException(ERR_BAD_PAYLOAD, "the payload is nested deeper than $MAX_PAYLOAD_DEPTH")
-            json.decodeFromString(BackupPayload.serializer(), plain.decodeToString())
+
+        fun offset(i: Int): Long = offsets[i]
+
+        fun length(i: Int): Long = lengths[i]
+    }
+
+    /** [length] bytes of [source] from [offset]; a read that fails (the file shrank, could not be read) is `truncated`. */
+    private fun readAt(source: BackupSource, offset: Long, length: Int): ByteArray {
+        val bytes = try {
+            source.read(offset, length)
+        } catch (e: BackupException) {
+            throw e
         } catch (e: Exception) {
-            throw BackupException(ERR_BAD_PAYLOAD, "authenticated payload is not valid backup JSON")
-        } finally {
-            plain.fill(0)
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            throw BackupException(ERR_TRUNCATED, "the file could not be read whole")
         }
-        return OpenedBackup(header, payload, crypto, file, sections)
+        if (bytes.size != length) throw BackupException(ERR_TRUNCATED, "the file could not be read whole")
+        return bytes
     }
 
     // ---- helpers ----

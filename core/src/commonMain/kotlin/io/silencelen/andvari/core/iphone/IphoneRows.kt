@@ -290,8 +290,30 @@ sealed class IphoneRow(val id: String) {
     /** Something is going on: a spinner, or a bar at [percent] where [hasPercent], or only the line. */
     class Waiting internal constructor(id: String, val text: IphoneText, val spinner: Boolean, val hasPercent: Boolean, val percent: Int) : IphoneRow(id)
 
-    /** Groups of characters a person reads off or compares, in a fixed-width face, each with its number where [numbered]. */
-    class Code internal constructor(id: String, val label: IphoneText, val groups: List<String>, val numbered: Boolean, val large: Boolean) : IphoneRow(id)
+    /**
+     * Groups of characters a person reads off or compares, in a fixed-width face, each with its number where [numbered].
+     *
+     * [oneTime]: an item's one-time code, as one row: the groups on one line, one space apart, with a ring that counts
+     * down [secondsLeft] of the code's [periodSeconds], [seconds] (its words of the seconds left) beside it, and at the
+     * right [clipPress], drawn as a copy symbol and as a check while [clipDone]. The press is an ordinary [Press] held by
+     * this row, offered and pressed as a [Field]'s presses are. A screen reader reads the code as its digits, then
+     * [secondsSpoken] (the seconds left in words, never drawn) in place of [seconds], then the press its own label. A
+     * code that is not [oneTime] has no seconds (0, 0 and null) and no press.
+     */
+    class Code internal constructor(
+        id: String,
+        val label: IphoneText,
+        val groups: List<String>,
+        val numbered: Boolean,
+        val large: Boolean,
+        val oneTime: Boolean = false,
+        val secondsLeft: Int = 0,
+        val periodSeconds: Int = 0,
+        val seconds: IphoneText? = null,
+        val secondsSpoken: IphoneText? = null,
+        val clipPress: Press? = null,
+        val clipDone: Boolean = false,
+    ) : IphoneRow(id)
 
     /**
      * One field of a page as one row: Swift draws [label] over [value] (in a fixed-width face where [mono]) and, at the
@@ -301,6 +323,10 @@ sealed class IphoneRow(val id: String) {
      * field. [valueId] is the value's own accessibility identifier. [spoken] is what a screen reader says as the row's
      * value in place of [value]; null where it reads [value] itself. The two presses are ordinary [Press] rows held by this
      * row, offered and pressed as any press is, as the presses inside a [Notice] are.
+     *
+     * [openPress]: a third kind of press, one that opens the web address the row shows ([Press.opensAddress]), drawn as
+     * `arrow.up.right.square`; a row holds it only without an eye, so a row holds at most two presses. The copy press always
+     * stands at the far right, and the eye or the open press to its left.
      */
     class Field internal constructor(
         id: String,
@@ -313,6 +339,7 @@ sealed class IphoneRow(val id: String) {
         val clipPress: Press?,
         val clipDone: Boolean,
         val spoken: IphoneText?,
+        val openPress: Press? = null,
     ) : IphoneRow(id)
 
     /**

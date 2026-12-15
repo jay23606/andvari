@@ -363,7 +363,11 @@ struct RowView: View {
         case let r as IphoneRow.Waiting:
             RowWaitingView(row: r)
         case let r as IphoneRow.Code:
-            RowCodeView(row: r)
+            if r.oneTime {
+                RowOneTimeCodeView(row: r, ctx: ctx, desk: desk)
+            } else {
+                RowCodeView(row: r)
+            }
         case let r as IphoneRow.Scan:
             RowScanView(row: r)
         case let r as IphoneRow.Picture:

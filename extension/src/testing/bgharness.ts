@@ -19,6 +19,7 @@ import { adVkShared } from "../wraps.ts";
 import { adAccountState } from "../accountstate.ts";
 import { b64Encode, b64Strict, frameHash, MAGIC, PURPOSE_CODES, signedMessage, ZERO_HASH } from "../statement.ts";
 import { vkCommit } from "../vaultlogchain.ts";
+import { useStoreBoundClockForTests } from "../trustedkv.ts";
 import { readFileSync } from "node:fs";
 
 // ---- the loader hook: background.ts imports "./api", node needs "./api.ts" ----
@@ -109,6 +110,26 @@ Date.now = () => realNow() + skewMs;
 /** Moves the wall clock [ms] forward, as a browser asleep or a person away would (a timer that never fired included). */
 export function passTime(ms) {
   skewMs += ms;
+}
+
+// ---- the store's bound (trustedkv.ts): armed on the harness's clock, whose time runs out only when a test says so ----
+// On real time, a machine slow to give the fake store its turns ran a start's first trusted-store open past the bound,
+// and the worker then had no trusted store for its whole life. A bound never armed on a real timer holds nothing open.
+const armedBounds = new Map();
+let boundsArmed = 0;
+useStoreBoundClockForTests({
+  arm: (fire) => {
+    const id = ++boundsArmed;
+    armedBounds.set(id, fire);
+    return id;
+  },
+  disarm: (id) => void armedBounds.delete(id),
+});
+/** Runs out the time of every store operation's bound still armed, as its real length passing would. */
+export function expireStoreBounds() {
+  const due = [...armedBounds.values()];
+  armedBounds.clear();
+  for (const fire of due) fire();
 }
 
 // ---- No promise rejection goes unhandled anywhere in the worker's tests ----
@@ -224,11 +245,18 @@ function fakeIdb(world) {
       const r = {};
       if (world.idbUnavailable) throw new Error("SecurityError: no IndexedDB here");
       later(() => {
-        const fresh = !dbs.has(name);
-        if (fresh) dbs.set(name, new Map());
-        r.result = makeDb(name);
-        if (fresh) r.onupgradeneeded?.();
-        r.onsuccess?.();
+        const answer = () => {
+          const fresh = !dbs.has(name);
+          if (fresh) dbs.set(name, new Map());
+          r.result = makeDb(name);
+          if (fresh) r.onupgradeneeded?.();
+          r.onsuccess?.();
+        };
+        // A test may hold an open (a slow disk at start, held by the test and not by a timer): it answers only once
+        // the promise the hook returned has settled.
+        const hold = world.idbOpenHold?.(name);
+        if (hold) void hold.then(answer, answer);
+        else answer();
       });
       return r;
     },
@@ -607,6 +635,7 @@ export class World {
     this.firefoxPatterns = false;
     this.idbFault = null; // (db, op, key) => boolean
     this.idbHold = null; // (db, op, key, value) => a promise the request waits on before it applies, or null
+    this.idbOpenHold = null; // (db) => a promise an open of that database waits on before it answers, or null
     this.idbUnavailable = false;
     this.kdfHook = null; // async () => void, runs while the KDF stand-in "derives"
     this.sockets = []; // every WebSocket the worker opened (a server answers tickets only with `ticketsOn`)

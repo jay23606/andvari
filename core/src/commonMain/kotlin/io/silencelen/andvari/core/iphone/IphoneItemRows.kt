@@ -128,8 +128,15 @@ internal object IphoneItemRows {
     /** What the line that says a copy was made adds to its press's mark. */
     private const val SAID = ".said"
 
-    /** What the one-time code's line of seconds adds to its label's id. */
-    private const val LEFT = ".left"
+    /** What a website's open press adds to its row's id, before a dot and the item's id. */
+    private const val OPEN = ".open"
+
+    /** What the line that says a website is not opened adds to its row's id. */
+    private const val REFUSED = ".refused"
+
+    /** What the gaps that make the one-time code a section of its own add to its label's id: before it, and after it. */
+    private const val CODE_GAP = ".gap"
+    private const val CODE_END = ".end"
 
     /** How many characters of the one-time code stand in a group, as Android's page cuts it. */
     private const val CODE_GROUP = 3
@@ -161,7 +168,7 @@ internal object IphoneItemRows {
         d.username?.let { addField(USERNAME, IphonePlaceholder.ITEM_USERNAME, it, true) { c -> c.itemDetail(itemId)?.username } }
         if (d.hasPassword) addSecret(PASSWORD_ROW, IphonePlaceholder.ITEM_PASSWORD, SecretField.PASSWORD, true)
         if (d.hasTotp && page != null) rows += codeRows(form, page, content, busy)
-        d.uris.forEachIndexed { i, uri -> addField("$ADDRESS.$i", IphonePlaceholder.ITEM_ADDRESS, uri, true) }
+        d.uris.forEachIndexed { i, uri -> rows += websiteRows(form, page, "$ADDRESS.$i", i, uri, busy) }
         d.card?.let { card ->
             card.cardholder?.let { addField(CARDHOLDER, IphonePlaceholder.ITEM_CARDHOLDER, it, false) { c -> c.itemDetail(itemId)?.card?.cardholder } }
             if (card.hasNumber) {
@@ -579,41 +586,69 @@ internal object IphoneItemRows {
     }
 
     /**
-     * The one-time code's rows, as Android's page draws them, read from [content] at this build and held nowhere: the
-     * engine's code of now in groups of three, large, under its label; one quiet line of the seconds it has left; and the
-     * quiet press that copies it, read from the engine at the tap while [page]'s item is still on show in the same
-     * opening ([IphoneTrustModel.codeToCopy]), for the model's time ([IphoneTrustModel.clipboardClearMs]). Where the
-     * content gives no code, the label stands alone as one quiet line. The model's tick builds the page again each second
-     * while the code is on show ([IphoneTrustModel.codeBeat]).
+     * The [n]th website the detail gives, [uri], as one field row of id [id] ([IphoneForm.field]): Website over the address
+     * as saved, whole, in the fixed-width face. Where [page] is the model's: its copy press as every plain field's
+     * ([plainRows]), the site read from the content at the tap ([IphoneTrustModel.plainToCopy]), with the line of a copy
+     * made after the row; and, as the iPhone's one rule for an opened address says ([IphoneSiteOpening]), for an address
+     * the open press to the copy's left, whose address is read from the content at the tap while [page]'s item is still on
+     * show in the same opening ([IphoneTrustModel.siteToOpen]) and handed out only while it is the address the press was
+     * drawn for; for a refused site no open press and, after the row and its line of a copy, the quiet line that it is not
+     * opened, as the Password health page draws it; for any other site neither. The presses carry the item's id, so a press
+     * kept from one item's page is never offered on another's.
+     */
+    private fun websiteRows(form: IphoneForm, page: IphoneTrustModel.ItemOnShow?, id: String, n: Int, uri: String, busy: Boolean): List<IphoneRow> {
+        val words = IphoneSentences.placeholder(IphonePlaceholder.ITEM_ADDRESS)
+        val text = IphoneText.Plain(uri)
+        if (page == null) return listOf(form.field(id, words, text, true))
+        val itemId = page.itemId
+        val opening = page.opening
+        val owner = page.owner
+        val read: (VaultContent) -> String? = { c -> c.itemDetail(itemId)?.uris?.getOrNull(n) }
+        val mark = id + COPY
+        val (clip, said) = fieldCopy(form, page, mark, busy) { owner.plainToCopy(itemId, opening, read, mark) }
+        val site = IphoneSiteOpening.of(uri)
+        val open = (site as? IphoneSiteOpen.Address)?.address?.let { drawn ->
+            form.addressPress("$id$OPEN.$itemId", IphoneSentences.placeholder(IphonePlaceholder.ITEM_OPEN_WEBSITE), null, IphonePressStyle.QUIET, !busy) {
+                owner.siteToOpen(itemId, opening, read)?.takeIf { it == drawn }
+            }
+        }
+        val refused = if (site is IphoneSiteOpen.Refused) {
+            IphoneRow.Line(id + REFUSED, IphoneSentences.placeholder(IphonePlaceholder.OPEN_SITE_REFUSED), IphoneLineLook.QUIET)
+        } else {
+            null
+        }
+        return listOfNotNull(form.field(id, words, text, true, clip, page.copied == mark, open), said, refused)
+    }
+
+    /**
+     * The one-time code as a section of its own, between two gaps, read from [content] at this build and held nowhere:
+     * one code row ([IphoneForm.oneTimeCode]) with the engine's code of now in groups of three, large, under its label,
+     * the seconds it has left of its period, and the copy press it holds, read from the engine at the tap while [page]'s
+     * item is still on show in the same opening ([IphoneTrustModel.codeToCopy]), for the model's time
+     * ([IphoneTrustModel.clipboardClearMs]), with the line of a copy made after the row. Where the content gives no code,
+     * the label stands alone as one quiet line. The model's tick builds the page again each second while the code is on
+     * show ([IphoneTrustModel.codeBeat]).
      */
     private fun codeRows(form: IphoneForm, page: IphoneTrustModel.ItemOnShow, content: VaultContent, busy: Boolean): List<IphoneRow> {
         val itemId = page.itemId
         val opening = page.opening
         val owner = page.owner
         val label = IphoneSentences.placeholder(IphonePlaceholder.ITEM_CODE)
-        val now = content.oneTimeCode(itemId) ?: return listOf(IphoneRow.Line(CODE, label, IphoneLineLook.QUIET))
+        val gap = IphoneRow.Gap(CODE + CODE_GAP)
+        val end = IphoneRow.Gap(CODE + CODE_END)
+        val now = content.oneTimeCode(itemId) ?: return listOf(gap, IphoneRow.Line(CODE, label, IphoneLineLook.QUIET), end)
         val mark = CODE + COPY
-        return listOf(
-            IphoneRow.Code(CODE + VALUE, label, now.code.chunked(CODE_GROUP), false, true),
-            IphoneRow.Line(CODE + LEFT, IphoneText.Plain("${now.secondsRemaining}s"), IphoneLineLook.QUIET),
-        ) + copyRows(form, page, mark, busy) { owner.codeToCopy(itemId, opening, mark) }
+        val (clip, said) = fieldCopy(form, page, mark, busy) { owner.codeToCopy(itemId, opening, mark) }
+        val code = form.oneTimeCode(CODE + VALUE, label, now.code.chunked(CODE_GROUP), now.secondsRemaining, now.periodSeconds, clip, page.copied == mark)
+        return listOfNotNull(gap, code, said, end)
     }
 
     /**
-     * The quiet press of the copy whose mark is [mark] on [page], for the model's time
-     * ([IphoneTrustModel.clipboardClearMs]), [give] read at the tap only. While the page holds that mark (a copy made
-     * there, its time not yet over), the press reads that it copied, and one quiet line stands directly after it: what the
-     * system does with the copy, counted over the clip's own time in whole seconds ([IphoneForm.clipTime]). The press's id
-     * is the mark and the item's id, with or without the sign.
-     */
-    private fun copyRows(form: IphoneForm, page: IphoneTrustModel.ItemOnShow, mark: String, busy: Boolean, give: () -> String?): List<IphoneRow> {
-        val (press, said) = fieldCopy(form, page, mark, busy, give)
-        return listOfNotNull(press, said)
-    }
-
-    /**
-     * A field's copy press of mark [mark] on [page] and, while the page holds that mark, the line that follows the field,
-     * as [copyRows] gives them: the press for the field row to hold, the line to stand after it.
+     * The quiet press of the copy whose mark is [mark] on [page], for a field or code row to hold, for the model's time
+     * ([IphoneTrustModel.clipboardClearMs]), [give] read at the tap only; and, while the page holds that mark (a copy made
+     * there, its time not yet over), the line to stand directly after that row: what the system does with the copy,
+     * counted over the clip's own time in whole seconds ([IphoneForm.clipTime]), while the press reads that it copied.
+     * The press's id is the mark and the item's id, with or without the sign.
      */
     private fun fieldCopy(form: IphoneForm, page: IphoneTrustModel.ItemOnShow, mark: String, busy: Boolean, give: () -> String?): Pair<IphoneRow.Press, IphoneRow.Line?> {
         val owner = page.owner

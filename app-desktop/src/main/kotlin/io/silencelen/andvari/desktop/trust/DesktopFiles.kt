@@ -347,6 +347,77 @@ internal fun writeVerified(
 }
 
 /**
+ * The last step of [writeVerified] for a file already written and checked elsewhere (the streamed backup's own file,
+ * made beside [dest] and on [TempsDeletedAtExit]): moved over [dest], atomically where the file system can; the only way
+ * a file appears under the chosen name. If the move fails, the checked copy is kept beside it under a name of its own
+ * ([FileWritten.keptAs]), taken off the exit's list. The same steps as [writeVerified]'s tail (pinned there by
+ * RegressionPins0262Test); keep the two in step.
+ */
+internal fun moveIntoPlace(
+    tmp: File,
+    dest: File,
+    survivorOf: (File) -> File = { File(it.absoluteFile.parentFile, "${it.name}.recovered-${System.currentTimeMillis()}") },
+): FileWritten {
+    return try {
+        try {
+            Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (e: AtomicMoveNotSupportedException) {
+            Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        }
+        // Note N3: the saved file carries the mark of the web on Windows. A file system without streams (FAT, a
+        // network share) cannot carry it; that is logged, and the file stays saved.
+        TempsDeletedAtExit.forget(tmp)
+        if (!SavedFileMarks.mark(dest)) io.silencelen.andvari.desktop.DesktopDiagnostics.log("a saved file could not be marked as from the web (Zone.Identifier)")
+        FileWritten(ExportWrite.SAVED)
+    } catch (e: Exception) {
+        // The checked copy is kept under a name of its own; where even that rename fails, under its temporary name. Either
+        // way it is taken off the exit's list, so the file the line names is still there after the app ends.
+        val survivor = survivorOf(dest)
+        val kept = runCatching { Files.move(tmp.toPath(), survivor.toPath()); survivor }.getOrDefault(tmp)
+        TempsDeletedAtExit.forget(tmp)
+        FileWritten(ExportWrite.NOT_WRITTEN, kept.name)
+    }
+}
+
+/**
+ * Where the desktop's streaming backup puts its own files ([io.silencelen.andvari.core.client.BackupPlaces]): both in
+ * [dir], the destination's folder (design §2), each with a random name, created only where no file of that name was,
+ * never through a link, owner-only where the file system has POSIX permissions
+ * ([io.silencelen.andvari.core.client.FileBackupScratch]), and on [TempsDeletedAtExit] while it lives, so an app that
+ * ends removes it. Only [moveIntoPlace] puts the checked backup under the chosen name.
+ */
+internal class BackupBeside(private val dir: File) : io.silencelen.andvari.core.client.BackupPlaces {
+    override fun parts(): io.silencelen.andvari.core.client.BackupScratch = made(PARTS_PREFIX)
+
+    override fun container(): io.silencelen.andvari.core.client.BackupScratch = made(CONTAINER_PREFIX)
+
+    private fun made(prefix: String): Made {
+        val f = io.silencelen.andvari.core.client.FileBackupScratch.create(dir, prefix)
+        TempsDeletedAtExit.add(f.file)
+        return Made(f)
+    }
+
+    /** One of these files: [file] is where it lies, for the move of the checked backup. */
+    class Made internal constructor(private val f: io.silencelen.andvari.core.client.FileBackupScratch) : io.silencelen.andvari.core.client.BackupScratch by f {
+        val file: File get() = f.file
+
+        override fun delete() {
+            f.delete()
+            TempsDeletedAtExit.forget(f.file)
+        }
+    }
+
+    /** Removes what an earlier run of the backup left in [dir] (an app that was killed): its own files only, by their name's shape. */
+    fun sweep(): Int = io.silencelen.andvari.core.client.FileBackupScratch.sweep(dir, PARTS_PREFIX) +
+        io.silencelen.andvari.core.client.FileBackupScratch.sweep(dir, CONTAINER_PREFIX)
+
+    companion object {
+        const val PARTS_PREFIX = "andvari-backup-parts-"
+        const val CONTAINER_PREFIX = "andvari-backup-"
+    }
+}
+
+/**
  * The temporary files of [writeVerified] that the app removes when it ends (a shutdown hook, as `deleteOnExit` would),
  * unless [forget] took one off the list: a checked copy kept beside a file it could not replace stays.
  */

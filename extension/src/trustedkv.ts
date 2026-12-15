@@ -47,6 +47,23 @@ export class TrustedStoreUnavailable extends Error {
  *  wedge the worker: serverReady waited on it, and every message (a lock included) waited on serverReady. */
 export const TRUSTED_OP_TIMEOUT_MS = 4000;
 
+/** What arms the bound of one store operation. The shipped worker always uses the platform's timers. */
+export interface StoreBoundClock {
+  arm(fire: () => void, ms: number): unknown;
+  disarm(handle: unknown): void;
+}
+const platformBoundClock: StoreBoundClock = {
+  arm: (fire, ms) => setTimeout(fire, ms),
+  disarm: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+};
+let boundClock: StoreBoundClock = platformBoundClock;
+/** For tests that run the worker in-process only (no bundle calls it): arm every later bound on [clock], whose time runs
+ *  out when the test says so rather than after [TRUSTED_OP_TIMEOUT_MS] of real time; null goes back to the platform's
+ *  timers. The bound's length and every place that arms one stay as they are. */
+export function useStoreBoundClockForTests(clock: StoreBoundClock | null): void {
+  boundClock = clock ?? platformBoundClock;
+}
+
 export const TRUSTED_DB_NAME = "andvari-trusted";
 export const TRUSTED_STORE_NAME = "kv";
 
@@ -66,15 +83,16 @@ export function openBoundedIdb(
   storeName: string,
   timeoutMs: number = TRUSTED_OP_TIMEOUT_MS,
 ): Promise<IDBDatabase> {
+  const clock = boundClock;
   return new Promise((res, rej) => {
     let settled = false;
     const finish = (f: () => void): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clock.disarm(timer);
       f();
     };
-    const timer = setTimeout(() => finish(() => rej(new TrustedStoreUnavailable(`opening ${name} took over ${timeoutMs} ms`, true))), timeoutMs);
+    const timer = clock.arm(() => finish(() => rej(new TrustedStoreUnavailable(`opening ${name} took over ${timeoutMs} ms`, true))), timeoutMs);
     let factory: IdbFactoryLike | null | undefined;
     try {
       factory = resolve();
@@ -126,6 +144,7 @@ async function runTx<T>(
 ): Promise<T> {
   const started = Date.now();
   const db = await openBoundedIdb(resolve, name, storeName, timeoutMs);
+  const clock = boundClock;
   return new Promise<T>((res, rej) => {
     let collect: () => T;
     let tx: IDBTransaction | undefined;
@@ -133,11 +152,11 @@ async function runTx<T>(
     const finish = (f: () => void): void => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clock.disarm(timer);
       db.close();
       f();
     };
-    const timer = setTimeout(
+    const timer = clock.arm(
       () =>
         finish(() => {
           try {

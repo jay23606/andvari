@@ -193,7 +193,7 @@ describe("the first screen's \"Remove this browser's copy\" of a stopped copy", 
   it("the first screen asks with that count, and says the held copies where there are some", () => {
     const welcome = read("./Welcome.tsx");
     expect(welcome).toContain("setAsk(await lostKeepingHeld(stopped.userId).catch(() => ({ unsent: null, held: false })));");
-    expect(welcome).toContain("stoppedCopyRemoveAsk(stopped.email, ask.unsent, ask.held)");
+    expect(welcome).toContain("stoppedCopyRemoveAsk(stopped.email, ask.unsent, ask.held, operator)");
     const s = read("./session.ts");
     const remove = s.slice(s.indexOf("export async function removeStoppedCopy("), s.indexOf("export async function settleForgettings("));
     expect(remove).toContain("await wipeVaultCache(userId, { keepHeld: held === undefined }).catch(() => {});");

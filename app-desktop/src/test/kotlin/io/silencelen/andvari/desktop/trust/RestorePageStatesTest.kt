@@ -146,6 +146,7 @@ internal class RestorePageStatesTest : RestoreTestKit() {
         val asked = ArrayList<Map<String, Int>>()
         val api = object : BackupRestoreApi {
             override suspend fun open(passphrase: CharArray, bytes: ByteArray): RestoreOpening = RestoreOpening.Opened(file).also { passphrase.fill('0') }
+            override suspend fun openFile(passphrase: CharArray, source: io.silencelen.andvari.core.client.BackupSource): RestoreOpening = RestoreOpening.Opened(file).also { passphrase.fill('0') }
             override suspend fun preview(file: RestoreFile): RestorePreview = description
             override suspend fun restore(file: RestoreFile, choice: RestoreChoice, events: (RestoreEvent) -> Unit): RestoreResult {
                 asked += choice.left

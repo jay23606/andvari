@@ -60,6 +60,8 @@ import io.silencelen.andvari.app.trust.labelRoom
 import io.silencelen.andvari.core.client.ANDVARI_CLIENT_VERSION
 import io.silencelen.andvari.core.client.Strength
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.launch
 
 /**
@@ -121,6 +123,14 @@ class MainActivity : FragmentActivity() {
                     model.tick()
                     delay(1_000)
                 }
+            }
+        }
+        // The direct download's update check: once the vault is open on a server, at most once a day (the notice keeps
+        // the time of its last verified list), never on a Play install. The notice's screen reads the same object.
+        lifecycleScope.launch {
+            val origin = model.snapshots.mapNotNull { io.silencelen.andvari.app.update.unlockedOrigin(it) }.first()
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                io.silencelen.andvari.app.update.AndroidUpdateNotice.forApp(applicationContext).checkIfDue(origin)
             }
         }
         setContent { AndvariTheme { io.silencelen.andvari.app.trust.TrustApp(model) } }

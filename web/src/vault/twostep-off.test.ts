@@ -141,7 +141,7 @@ async function setup(): Promise<{ server: TotpServer; s: SettingsSession }> {
   });
   const r = reg.request;
   const keys = { kdfSalt: r.kdfSalt, kdfParams: r.kdfParams, wrappedUvk: r.wrappedUvk, encryptedIdentitySeed: r.encryptedIdentitySeed, identityPub: r.identityPub, recoveryConfirmed: true, personalWrap: r.personalWrap, genesis: r.genesis };
-  const o = await openAccount(reg.userId, reg.uvk.slice(), keys, pin.instanceId, null);
+  const o = await openAccount(reg.userId, reg.uvk.slice(), keys, pin.instanceId, null, () => false);
   if (o.kind !== "opened") throw new Error(o.reason);
   const server = new TotpServer();
   server.proofs = new FakeProofs(ORIGIN, reg.userId, await signPubFor(PASSWORD, r.kdfSalt, r.kdfParams));

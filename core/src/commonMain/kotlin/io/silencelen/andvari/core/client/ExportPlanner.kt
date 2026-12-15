@@ -67,8 +67,8 @@ data class BackupResult(
 
 data class PlannedAttachment(val item: VaultItem, val ref: AttachmentRef)
 
-/** §2.5 attachment plan: what fits under the 64 MiB total-plaintext cap, plus the
- *  names of whatever does not (skipped BY NAME, spec 07 §2.5). */
+/** §2.5 attachment plan: what fits under the total-plaintext cap the plan was made with (the in-memory writer's
+ *  64 MiB; the streaming writers plan with none), plus the names of whatever does not (skipped BY NAME, spec 07 §2.5). */
 data class AttachmentPlan(
     val included: List<PlannedAttachment>,
     val totalBytes: Long,
@@ -132,7 +132,7 @@ object ExportPlanner {
             .map { engine.open(it.itemId) ?: it }
     }
 
-    /** Greedy §2.5 plan over [items] (already in export order): every attachment that
+    /** Greedy §2.5 plan of the in-memory writer over [items] (already in export order): every attachment that
      *  would push the total embedded plaintext past 64 MiB is skipped by name: the name as every app shows one
      *  (core `AttachmentRules.safeFileName`, round-11 review), since whoever added the file chose it.
      *
@@ -150,7 +150,17 @@ object ExportPlanner {
      * (the server never reads documents), and that reference is named [PlanLeftOutReason.OTHER_VAULT], never fetched
      * for it. Neither counts against the cap.
      */
-    fun planAttachments(items: List<VaultItem>, bound: ((String) -> Set<String>)?): AttachmentPlan {
+    fun planAttachments(items: List<VaultItem>, bound: ((String) -> Set<String>)?): AttachmentPlan =
+        planAttachments(items, bound, Backup.MAX_TOTAL_ATTACHMENT_PLAINTEXT)
+
+    /**
+     * The plan over [items] and [bound] as above, under the total [cap] of file plaintext: the in-memory writer's
+     * [Backup.MAX_TOTAL_ATTACHMENT_PLAINTEXT], or null for the streaming writers, which have none. With no cap every
+     * reference the plan takes is planned in, a claim of zero or less included: the download refuses a body that
+     * contradicts its claim, so such a file is named as one that could not be fetched, never written and never left
+     * out unsaid. [AttachmentPlan.overCap] is then empty, and [AttachmentPlan.totalBytes] stops at [Long.MAX_VALUE].
+     */
+    fun planAttachments(items: List<VaultItem>, bound: ((String) -> Set<String>)?, cap: Long?): AttachmentPlan {
         val included = ArrayList<PlannedAttachment>()
         val overCap = ArrayList<String>()
         val leftOut = ArrayList<PlanLeftOut>()
@@ -167,8 +177,14 @@ object ExportPlanner {
                     leftOut.add(PlanLeftOut(item.itemId, ref.name, PlanLeftOutReason.OTHER_VAULT))
                     continue
                 }
+                if (cap == null) {
+                    included.add(PlannedAttachment(item, ref))
+                    // For the size shown only: a claim of zero or less adds nothing, and the sum stops at Long.MAX_VALUE.
+                    if (ref.size > 0) total = if (ref.size > Long.MAX_VALUE - total) Long.MAX_VALUE else total + ref.size
+                    continue
+                }
                 // Overflow-safe: compared against the headroom, never summed first.
-                if (ref.size <= 0 || ref.size > Backup.MAX_TOTAL_ATTACHMENT_PLAINTEXT - total) {
+                if (ref.size <= 0 || ref.size > cap - total) {
                     overCap.add(io.silencelen.andvari.core.app.AttachmentRules.safeFileName(ref.name))
                 } else {
                     included.add(PlannedAttachment(item, ref))

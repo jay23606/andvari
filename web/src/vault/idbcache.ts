@@ -88,6 +88,8 @@ const STORE_TRANSFER = "transferSeq";
 const KV_ITEM_HOME = "itemHome:";
 const KV_QUARANTINE = "quarantine:";
 const KV_SERVED_LIST = "servedList:";
+/** The queue rows whose change a kept item row holds, written with that row (see VaultCache.upsertItem). */
+const KV_CARRIED = "carried:";
 const KV_LOG_RECORD = "logRecord:";
 
 /** Every §B.2 store — all created in version 1, all spanned by the pull tx. */
@@ -269,11 +271,16 @@ export interface VaultCache {
 
   /** WIRE row only — no decrypted twin at rest (§B.3; A2). Tombstone handling
    *  (delete vs upsert) is the caller's pull logic, as in core SyncEngine. A row written here is not a served one: its
-   *  {@link ServedListMark} goes in the same commit. */
-  upsertItem(wire: WireItem): Promise<void>;
+   *  {@link ServedListMark} goes in the same commit. [carried]: the mutation ids of the queue rows whose change this row
+   *  holds, kept beside it under `carried:<itemId>` in the same commit; a row written without them holds none (every
+   *  other writer, a pull included, and a row kept by an older build). */
+  upsertItem(wire: WireItem, carried?: readonly string[]): Promise<void>;
   deleteItem(itemId: string): Promise<void>;
   /** All persisted ciphertext envelopes — cold-start rehydration input. */
   envelopes(): Promise<WireItem[]>;
+  /** The envelopes and, read in the same transaction, the queue rows each one holds (by item id; none listed for a row
+   *  that holds none), so the rows named are the ones of the very envelope read. */
+  envelopesWithCarried(): Promise<{ items: WireItem[]; carried: Map<string, string[]> }>;
   /** The {@link ServedListMark} of each kept row a pull wrote, by item id. A row with none (any other writer, or a row
    *  kept by an older build) is not marked. */
   servedLists(): Promise<Map<string, ServedListMark>>;
@@ -1523,10 +1530,12 @@ export class IdbVaultCache implements VaultCache {
 
   // -- items (wire envelopes only) --
 
-  upsertItem(wire: WireItem): Promise<void> {
+  upsertItem(wire: WireItem, carried: readonly string[] = []): Promise<void> {
     return this.write([STORE_ITEMS, STORE_KV], (tx) => {
       tx.objectStore(STORE_ITEMS).put(wire);
       tx.objectStore(STORE_KV).delete(`${KV_SERVED_LIST}${wire.itemId}`);
+      if (carried.length > 0) tx.objectStore(STORE_KV).put({ key: `${KV_CARRIED}${wire.itemId}`, value: [...carried] } satisfies KvRow);
+      else tx.objectStore(STORE_KV).delete(`${KV_CARRIED}${wire.itemId}`);
     });
   }
 
@@ -1538,6 +1547,19 @@ export class IdbVaultCache implements VaultCache {
 
   envelopes(): Promise<WireItem[]> {
     return this.read([STORE_ITEMS], [], async (tx) => (await req(tx.objectStore(STORE_ITEMS).getAll())) as WireItem[]);
+  }
+
+  envelopesWithCarried(): Promise<{ items: WireItem[]; carried: Map<string, string[]> }> {
+    return this.read([STORE_ITEMS, STORE_KV], { items: [], carried: new Map<string, string[]>() }, async (tx) => {
+      const items = (await req(tx.objectStore(STORE_ITEMS).getAll())) as WireItem[];
+      const rows = (await req(tx.objectStore(STORE_KV).getAll())) as KvRow[];
+      const carried = new Map<string, string[]>();
+      for (const r of rows) {
+        if (!r.key.startsWith(KV_CARRIED) || !Array.isArray(r.value)) continue;
+        carried.set(r.key.slice(KV_CARRIED.length), r.value.filter((id): id is string => typeof id === "string"));
+      }
+      return { items, carried };
+    });
   }
 
   servedLists(): Promise<Map<string, ServedListMark>> {
@@ -1602,6 +1624,7 @@ export class IdbVaultCache implements VaultCache {
           const mark = `${KV_SERVED_LIST}${wire.itemId}`;
           if (served === true) tx.objectStore(STORE_KV).put({ key: mark, value: { rev: wire.rev, updatedAt: wire.updatedAt } } satisfies KvRow);
           else tx.objectStore(STORE_KV).delete(mark);
+          tx.objectStore(STORE_KV).delete(`${KV_CARRIED}${wire.itemId}`); // a row a pull writes holds no queued change
         }),
       deleteItem: (itemId) =>
         ops.push((tx) => {
@@ -2013,10 +2036,13 @@ export class NullCache implements VaultCache {
     return null;
   }
 
-  async upsertItem(_wire: WireItem): Promise<void> {}
+  async upsertItem(_wire: WireItem, _carried?: readonly string[]): Promise<void> {}
   async deleteItem(_itemId: string): Promise<void> {}
   async envelopes(): Promise<WireItem[]> {
     return [];
+  }
+  async envelopesWithCarried(): Promise<{ items: WireItem[]; carried: Map<string, string[]> }> {
+    return { items: [], carried: new Map() };
   }
   async servedLists(): Promise<Map<string, ServedListMark>> {
     return new Map();

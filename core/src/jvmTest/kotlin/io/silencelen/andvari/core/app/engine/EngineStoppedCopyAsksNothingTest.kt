@@ -261,6 +261,7 @@ class EngineStoppedCopyAsksNothingTest {
         w("VaultContent.setExportAttachments/1") { c().setExportAttachments(true) }
         w("VaultContent.backupFile/2") { c().backupFile("correct horse battery staple", "correct horse battery staple") }
         w("VaultContent.backupFileChars/2") { c().backupFileChars("correct horse battery staple".toCharArray(), "correct horse battery staple".toCharArray()) }
+        w("VaultContent.backupInto/3") { c().backupInto("correct horse battery staple".toCharArray(), "correct horse battery staple".toCharArray(), any()) }
         w("VaultContent.csvFile/2") { c().csvFile(true, true) }
         w("VaultContent.exportSaved/2") { c().exportSaved("backup.andvari", "Downloads") }
         w("VaultContent.exportNotSaved/1") { c().exportNotSaved(false) }
@@ -545,6 +546,7 @@ class EngineStoppedCopyAsksNothingTest {
         // BackupRestoreApi: a file that does not open.
         val rs = a.restores
         w("BackupRestoreApi.open/2") { rs.open("correct horse battery staple".toCharArray(), ByteArray(8)) }
+        w("BackupRestoreApi.openFile/2") { rs.openFile("correct horse battery staple".toCharArray(), io.silencelen.andvari.core.client.BackupSource.of(ByteArray(8))) }
         w("BackupRestoreApi.preview/1") { rs.preview(any()) }
         w("BackupRestoreApi.restore/3") { rs.restore(any(), any()) { } }
         w("BackupRestoreApi.restoreAgain/3") { rs.restoreAgain(any(), emptySet()) { } }

@@ -247,23 +247,36 @@ export const MAGIC: Uint8Array = utf8("ANDVBK01");
 // §2.2 ceilings/caps — an attacker-supplied file must not OOM the client. There is
 // deliberately NO strength floor (a weakened header only breaks that file's own tag);
 // the sub-libsodium-minimum guard below rejects params argon2id cannot even run.
+/** The whole-file bound of the IN-MEMORY reader only ([openBackup] over a Uint8Array: the vectors and the tests). A
+ *  backup read from a Blob ([openBackupSource]) has no whole-file bound: [MAX_ITEMS_PART_BYTES] and
+ *  [MAX_FILE_PART_BYTES] bound what is ever held in memory. */
 export const MAX_FILE_BYTES = 256 * 1024 * 1024;
 export const MAX_HEADER_BYTES = 64 * 1024;
 export const MAX_KDF_MEM_BYTES = 256 * 1024 * 1024;
 export const MAX_KDF_OPS = 16;
+/** Section 0, the items part: parsed as JSON in memory, so bounded before a byte of it is read (`too_large`); a writer
+ *  never makes a larger one. Mirrors core `Backup.MAX_ITEMS_PART_BYTES`. */
+export const MAX_ITEMS_PART_BYTES = 256 * 1024 * 1024;
+/** The shortest file part a writer makes: its 24-byte secretstream header and one 17-byte tag. A shorter part is
+ *  `truncated` while framing. Mirrors core `Backup.MIN_FILE_PART_BYTES`. */
+export const MIN_FILE_PART_BYTES = 24 + 17;
+/** The longest file part: the wire length of 32,759 full chunks (24 + 32,759 x 65,553 bytes, a file of just under
+ *  2 GiB). Checked from the part's length before it is read (`too_large`). Mirrors core `Backup.MAX_FILE_PART_BYTES`. */
+export const MAX_FILE_PART_BYTES = 2_147_450_751;
 /** Audit F34: the §2.2 ladder capped file size, header size and KDF params but never the
  *  SECTION COUNT, and a zero-length section advances the cursor by only its 8 length bytes —
  *  so a file of zeroes framed 33.5 million empty sections into the heap before the first
- *  Argon2 cost gate could apply. Mirrors core `Backup.MAX_SECTIONS`. A legitimate container
- *  is section 0 plus one per embedded attachment, all of them under the §2.5 64 MiB total,
- *  so 4096 is far above any real backup and the build path refuses to exceed it (see
- *  buildBackupWithPayloadBytes) rather than writing a file open() would reject. */
-export const MAX_SECTIONS = 4096;
+ *  Argon2 cost gate could apply. Mirrors core `Backup.MAX_SECTIONS`. A container is section 0
+ *  plus one per file; with no total on the files, 65,536 holds the largest real backup, and with
+ *  [MIN_FILE_PART_BYTES] a crafted file needs about 3 MiB to reach it. The build path refuses to
+ *  exceed it rather than writing a file open() would reject. */
+export const MAX_SECTIONS = 65_536;
 const MIN_KDF_MEM_BYTES = 8 * 1024; // libsodium crypto_pwhash minima,
 const MIN_KDF_OPS = 1; //              not a policy floor
 
 /** §2.5: total embedded attachment PLAINTEXT cap — enforced by the producing caller
- *  when planning sections (over-cap attachments are skipped by name). */
+ *  when planning sections (over-cap attachments are skipped by name). The web panel still
+ *  builds its backup in memory, so it keeps this total. */
 export const MAX_TOTAL_ATTACHMENT_PLAINTEXT = 64 * 1024 * 1024;
 
 // Error codes — MUST match core Backup.ERR_* exactly (cross-impl contract).
@@ -425,10 +438,102 @@ export async function buildBackupWithPayloadBytes(
   attachments: AttachmentSection[] = [],
   envelopeNonce?: Uint8Array,
 ): Promise<Uint8Array[]> {
+  const parts: Uint8Array[] = [];
+  await writeContainer(passphrase, fileId, kdfSalt, kdfParams, payloadUtf8, attachments.length, envelopeNonce, (run) => parts.push(run), () => {
+    for (const a of attachments) {
+      const plain = a.plaintext();
+      let enc;
+      try {
+        enc = encryptAttachment(a.fileKey, plain);
+      } finally {
+        plain.fill(0);
+      }
+      parts.push(u64le(enc.header.length + enc.ciphertext.length), enc.header, enc.ciphertext);
+    }
+  });
+  return parts;
+}
+
+/** One file's part, sealed once ([sealFilePart]): its [length] in bytes and its bytes as a Blob, which the browser keeps. */
+export interface SealedPart {
+  length: number;
+  blob: Blob;
+}
+
+/**
+ * Seal one file for its own part under its fresh [fileKey] (spec 07 §2.4): the part's bytes (its secretstream header then
+ * its ciphertext, exactly what [buildBackup] writes for an [AttachmentSection]) as a Blob. CONSUMES [plain]: it is
+ * zeroed, whatever happens.
+ */
+export function sealFilePart(fileKey: Uint8Array, plain: Uint8Array): SealedPart {
+  let enc;
+  try {
+    enc = encryptAttachment(fileKey, plain);
+  } finally {
+    plain.fill(0);
+  }
+  return { length: enc.header.length + enc.ciphertext.length, blob: new Blob([enc.header as BlobPart, enc.ciphertext as BlobPart]) };
+}
+
+/**
+ * [buildBackup] over files already sealed ([sealFilePart]): the streaming writer's road, so no file's plaintext is held
+ * while the container is made. The runs come back for `new Blob(runs)`; each part is its own Blob, never copied here.
+ * [parts] line up 1:1, in order, with `payload.attachments`; a part outside [MIN_FILE_PART_BYTES]..[MAX_FILE_PART_BYTES]
+ * is refused, so no writer makes a file its own open refuses.
+ */
+export async function buildBackupParts(
+  passphrase: string,
+  fileId: string,
+  kdfSalt: Uint8Array,
+  kdfParams: KdfParams,
+  payload: BackupPayload,
+  parts: SealedPart[],
+  envelopeNonce?: Uint8Array,
+): Promise<BlobPart[]> {
+  if (payload.attachments.length !== parts.length) {
+    throw new Error(`manifest lists ${payload.attachments.length} attachments but ${parts.length} parts were supplied`);
+  }
+  payload.attachments.forEach((entry, i) => {
+    if (entry.section !== i + 1) throw new Error(`manifest section numbers must be 1..N in order (got ${entry.section} at index ${i})`);
+  });
+  for (const p of parts) {
+    if (!(p.length >= MIN_FILE_PART_BYTES && p.length <= MAX_FILE_PART_BYTES) || p.blob.size !== p.length) {
+      throw new Error(`a file part of ${p.length} bytes is one no reader takes`);
+    }
+  }
+  const runs: BlobPart[] = [];
+  await writeContainer(passphrase, fileId, kdfSalt, kdfParams, utf8(JSON.stringify(payload)), parts.length, envelopeNonce, (run) => runs.push(run as BlobPart), () => {
+    for (const p of parts) runs.push(u64le(p.length) as BlobPart, p.blob);
+  });
+  return runs;
+}
+
+/**
+ * The container every build writes: the magic, the header, section 0 sealed from [payloadUtf8] (CONSUMED: zeroed after
+ * sealing), then [writeParts] writes the [partCount] file parts. Section 0 above [MAX_ITEMS_PART_BYTES] and more parts
+ * than [MAX_SECTIONS] allows are refused before anything is written.
+ */
+async function writeContainer(
+  passphrase: string,
+  fileId: string,
+  kdfSalt: Uint8Array,
+  kdfParams: KdfParams,
+  payloadUtf8: Uint8Array,
+  partCount: number,
+  envelopeNonce: Uint8Array | undefined,
+  sink: (run: Uint8Array) => void,
+  writeParts: () => void,
+): Promise<void> {
   // F34: never write a file our own open() would refuse — section 0 plus one per attachment
   // must fit under the same ceiling the parser enforces.
-  if (1 + attachments.length > MAX_SECTIONS) {
-    throw new Error(`a backup may hold at most ${MAX_SECTIONS - 1} attachment sections (got ${attachments.length})`);
+  if (1 + partCount > MAX_SECTIONS) {
+    throw new Error(`a backup may hold at most ${MAX_SECTIONS - 1} attachment sections (got ${partCount})`);
+  }
+  // The items part is read whole and parsed in memory: never written larger than open takes it (its seal adds under 64
+  // bytes, so the plain payload is held a margin below).
+  if (payloadUtf8.length > MAX_ITEMS_PART_BYTES - 64) {
+    payloadUtf8.fill(0);
+    throw new Error(`the items part of a backup may hold at most ${MAX_ITEMS_PART_BYTES - 64} bytes`);
   }
   // Canonical header bytes: compact JSON in the §2.2 key order — JSON.stringify emits
   // string keys in insertion order, so this in-order literal IS the pinned encoding.
@@ -441,7 +546,9 @@ export async function buildBackupWithPayloadBytes(
       kdfParams: { v: kdfParams.v, alg: kdfParams.alg, opsLimit: kdfParams.ops, memBytes: kdfParams.memBytes },
     }),
   );
-  const parts: Uint8Array[] = [MAGIC.slice(), u32le(headerBytes.length), headerBytes];
+  sink(MAGIC.slice());
+  sink(u32le(headerBytes.length));
+  sink(headerBytes);
 
   const exportKey = await deriveExportKey(passphrase, kdfSalt, kdfParams);
   try {
@@ -450,22 +557,12 @@ export async function buildBackupWithPayloadBytes(
       ? sealWithNonce(exportKey, envelopeNonce, payloadUtf8, ad)
       : envelopeSeal(exportKey, payloadUtf8, ad);
     payloadUtf8.fill(0);
-    parts.push(u64le(envelope.length), envelope);
-
-    for (const a of attachments) {
-      const plain = a.plaintext();
-      let enc;
-      try {
-        enc = encryptAttachment(a.fileKey, plain);
-      } finally {
-        plain.fill(0);
-      }
-      parts.push(u64le(enc.header.length + enc.ciphertext.length), enc.header, enc.ciphertext);
-    }
+    sink(u64le(envelope.length));
+    sink(envelope);
+    writeParts();
   } finally {
     exportKey.fill(0);
   }
-  return parts;
 }
 
 // ---- open ----
@@ -526,10 +623,63 @@ export class OpenedBackup {
 }
 
 /**
+ * [OpenedBackup] over a backup read part by part ([openBackupSource]): the same checks and errors, each file part read
+ * from the source only when it is asked for, one at a time.
+ */
+export class OpenedBackupSource {
+  constructor(
+    readonly header: BackupHeader,
+    readonly payload: BackupPayload,
+    private readonly source: BackupBlobSource,
+    /** [offset, length] per section, section 0 first. */
+    private readonly sections: [number, number][],
+  ) {}
+
+  get attachmentSectionCount(): number {
+    return this.sections.length - 1;
+  }
+
+  /** [OpenedBackup.readAttachmentSection], the part read from the source. */
+  async readAttachmentSection(section: number, fileKey: Uint8Array): Promise<Uint8Array> {
+    if (!(section >= 1 && section < this.sections.length)) {
+      throw new BackupError(ERR_TRUNCATED, `no such attachment section ${section} (file has ${this.attachmentSectionCount})`);
+    }
+    if (fileKey.length !== FILE_KEY_BYTES || allZero(fileKey)) {
+      throw new BackupError(ERR_WRONG_PASSPHRASE_OR_CORRUPT, `attachment section ${section} has a damaged file key`);
+    }
+    const [off, len] = this.sections[section]!;
+    if (len <= ATTACHMENT_HEADER_BYTES) {
+      throw new BackupError(ERR_WRONG_PASSPHRASE_OR_CORRUPT, `attachment section ${section} too short`);
+    }
+    // Only this part is read; framing bounded its length (MAX_FILE_PART_BYTES).
+    const part = await readAt(this.source, off, len);
+    try {
+      return decryptAttachment(fileKey, part.subarray(0, ATTACHMENT_HEADER_BYTES), part.subarray(ATTACHMENT_HEADER_BYTES));
+    } catch (e) {
+      if (e instanceof CryptoError) {
+        throw new BackupError(ERR_WRONG_PASSPHRASE_OR_CORRUPT, `attachment section ${section} failed to decrypt`);
+      }
+      throw e;
+    }
+  }
+
+  /** [OpenedBackup.readAttachment], the part read from the source. */
+  async readAttachment(entry: BackupAttachmentEntry): Promise<Uint8Array> {
+    const fileKey = fileKeyOf(entry.fileKey);
+    if (fileKey === null) throw new BackupError(ERR_WRONG_PASSPHRASE_OR_CORRUPT, `attachment section ${entry.section} has a damaged file key`);
+    try {
+      return await this.readAttachmentSection(entry.section, fileKey);
+    } finally {
+      fileKey.fill(0);
+    }
+  }
+}
+
+/**
  * Open a container. Enforces the §2.2 validation ladder — every check BEFORE Argon2
  * runs — with distinct error codes (mirrors core Backup.open):
  *
- *  0. total size ≤ 256 MiB (`too_large`)
+ *  0. total size at most 256 MiB (`too_large`): this in-memory reader only; [openBackupSource] has no whole-file bound
  *  1. magic == ANDVBK01 (`unknown_format`)
  *  2. headerLen ≤ 64 KiB (`too_large`), header parses/shapes as backup JSON
  *     (`unknown_format`), `format` (`unknown_format`), `v` (`unknown_version` — fail
@@ -538,7 +688,9 @@ export class OpenedBackup {
  *     (`unsupported_kdf`); params below libsodium's own minima are also
  *     `unsupported_kdf` (argon2id cannot run them — not a policy floor)
  *  4. section framing complete, at most [MAX_SECTIONS] of them, section 0 present
- *     (`truncated`)
+ *     (`truncated`); a file part shorter than [MIN_FILE_PART_BYTES] is `truncated`; section 0
+ *     over [MAX_ITEMS_PART_BYTES] and a file part over [MAX_FILE_PART_BYTES] are `too_large`,
+ *     each from its length alone, before a byte of it is read
  *
  * then derives MKx/exportKey and opens section 0; ANY AEAD failure — wrong passphrase,
  * corruption, or an AD/fileId mismatch — is the single combined
@@ -547,18 +699,77 @@ export class OpenedBackup {
  */
 export async function openBackup(passphrase: string, file: Uint8Array): Promise<OpenedBackup> {
   if (file.length > MAX_FILE_BYTES) throw new BackupError(ERR_TOO_LARGE, "file exceeds 256 MiB");
-  if (file.length < MAGIC.length || !bytesEqual(file.subarray(0, MAGIC.length), MAGIC)) {
+  const o = await openFrom(passphrase, bytesSource(file));
+  return new OpenedBackup(o.header, o.payload, file, o.sections);
+}
+
+/** Where a backup's bytes are read from, part by part (a Blob the browser keeps, [blobSource]; or bytes held in memory). */
+export interface BackupBlobSource {
+  readonly size: number;
+  /** Exactly [length] bytes from [offset]; rejects when they cannot be read. */
+  read(offset: number, length: number): Promise<Uint8Array>;
+}
+
+/** A source over [bytes] held in memory (views into them, no copy). */
+function bytesSource(bytes: Uint8Array): BackupBlobSource {
+  return {
+    size: bytes.length,
+    read: async (offset, length) => {
+      if (offset < 0 || length < 0 || offset + length > bytes.length) throw new RangeError("read past the end of the backup");
+      return bytes.subarray(offset, offset + length);
+    },
+  };
+}
+
+/** A source over [blob]: each read is one `slice().arrayBuffer()`, so only what is asked for is held. */
+export function blobSource(blob: Blob): BackupBlobSource {
+  return {
+    size: blob.size,
+    read: async (offset, length) => {
+      if (offset < 0 || length < 0 || offset + length > blob.size) throw new RangeError("read past the end of the backup");
+      return new Uint8Array(await blob.slice(offset, offset + length).arrayBuffer());
+    },
+  };
+}
+
+/**
+ * [openBackup] over a backup read part by part ([BackupBlobSource]): the same ladder from step 1, with no whole-file
+ * bound. Only the header, the 8 length bytes of each part and section 0 are read here; each file part is read when it
+ * is asked for ([OpenedBackupSource.readAttachment]). A read that fails is `truncated`.
+ */
+export async function openBackupSource(passphrase: string, source: BackupBlobSource): Promise<OpenedBackupSource> {
+  const o = await openFrom(passphrase, source);
+  return new OpenedBackupSource(o.header, o.payload, source, o.sections);
+}
+
+/** [length] bytes of [source] from [offset]; a read that fails is `truncated`. */
+async function readAt(source: BackupBlobSource, offset: number, length: number): Promise<Uint8Array> {
+  let bytes: Uint8Array;
+  try {
+    bytes = await source.read(offset, length);
+  } catch {
+    throw new BackupError(ERR_TRUNCATED, "the file could not be read whole");
+  }
+  if (bytes.length !== length) throw new BackupError(ERR_TRUNCATED, "the file could not be read whole");
+  return bytes;
+}
+
+/** The ladder of [openBackup] from step 1 over [source]: the header, the payload, and where each section lies. */
+async function openFrom(passphrase: string, source: BackupBlobSource): Promise<{ header: BackupHeader; payload: BackupPayload; sections: [number, number][] }> {
+  const size = source.size;
+  if (size < MAGIC.length || !bytesEqual(await readAt(source, 0, MAGIC.length), MAGIC)) {
     throw new BackupError(ERR_UNKNOWN_FORMAT, "not an andvari backup (bad magic)");
   }
-  if (file.length < MAGIC.length + 4) throw new BackupError(ERR_TRUNCATED, "file ends inside headerLen");
-  const dv = new DataView(file.buffer, file.byteOffset, file.byteLength);
-  const headerLen = dv.getUint32(MAGIC.length, true);
+  if (size < MAGIC.length + 4) throw new BackupError(ERR_TRUNCATED, "file ends inside headerLen");
+  const lenBytes = await readAt(source, MAGIC.length, 4);
+  const headerLen = new DataView(lenBytes.buffer, lenBytes.byteOffset, 4).getUint32(0, true);
   if (headerLen > MAX_HEADER_BYTES) throw new BackupError(ERR_TOO_LARGE, "headerLen exceeds 64 KiB");
   const headerStart = MAGIC.length + 4;
-  if (headerStart + headerLen > file.length) throw new BackupError(ERR_TRUNCATED, "file ends inside header");
+  if (headerStart + headerLen > size) throw new BackupError(ERR_TRUNCATED, "file ends inside header");
+  const headerBytes = await readAt(source, headerStart, headerLen);
   let header: BackupHeader;
   try {
-    header = decodeBackupHeader(JSON.parse(fromUtf8(file.subarray(headerStart, headerStart + headerLen))));
+    header = decodeBackupHeader(JSON.parse(fromUtf8(headerBytes)));
   } catch {
     throw new BackupError(ERR_UNKNOWN_FORMAT, "header is not valid backup JSON");
   }
@@ -580,19 +791,27 @@ export async function openBackup(passphrase: string, file: Uint8Array): Promise<
   }
   if (kdfSalt.length !== KDF_SALT_BYTES) throw new BackupError(ERR_UNSUPPORTED_KDF, `kdfSalt must be ${KDF_SALT_BYTES} bytes`);
 
-  // Frame every section before any crypto: a tampered/truncated length fails here.
-  // Lengths are u64 LE — read via BigInt so nothing is silently rounded; any length
-  // that runs past EOF (incl. bit-63 garbage) is `truncated` before Number() narrowing.
+  // Frame every section before any crypto: a tampered/truncated length fails here. Only the 8 length bytes of each
+  // section are read; the offsets are kept as they are read. Lengths are u64 LE, read via BigInt so nothing is silently
+  // rounded; any length that runs past EOF (incl. bit-63 garbage) is `truncated` before Number() narrowing.
   const sections: [number, number][] = [];
   let off = headerStart + headerLen;
-  while (off < file.length) {
-    if (off + 8 > file.length) throw new BackupError(ERR_TRUNCATED, "file ends inside a section length");
-    const len = dv.getBigUint64(off, true);
-    if (BigInt(off) + 8n + len > BigInt(file.length)) throw new BackupError(ERR_TRUNCATED, "section extends past end of file");
+  while (off < size) {
+    if (off + 8 > size) throw new BackupError(ERR_TRUNCATED, "file ends inside a section length");
+    const lb = await readAt(source, off, 8);
+    const len = new DataView(lb.buffer, lb.byteOffset, 8).getBigUint64(0, true);
+    if (BigInt(off) + 8n + len > BigInt(size)) throw new BackupError(ERR_TRUNCATED, "section extends past end of file");
     // F34: bound the COUNT too, inside the loop — a zero-length section advances `off` by
     // only 8, so without this a crafted file frames millions of them before section 0 is
     // ever opened.
     if (sections.length >= MAX_SECTIONS) throw new BackupError(ERR_TRUNCATED, `more than ${MAX_SECTIONS} sections`);
+    // Each section's own bound, from its length alone, before any byte of it is read.
+    if (sections.length === 0) {
+      if (len > BigInt(MAX_ITEMS_PART_BYTES)) throw new BackupError(ERR_TOO_LARGE, "its items part is over 256 MiB, larger than andvari writes");
+    } else {
+      if (len < BigInt(MIN_FILE_PART_BYTES)) throw new BackupError(ERR_TRUNCATED, "a file part is shorter than its header and one tag");
+      if (len > BigInt(MAX_FILE_PART_BYTES)) throw new BackupError(ERR_TOO_LARGE, "one attached file in it is larger than andvari writes (about 2 GiB)");
+    }
     sections.push([off + 8, Number(len)]);
     off += 8 + Number(len);
   }
@@ -606,8 +825,10 @@ export async function openBackup(passphrase: string, file: Uint8Array): Promise<
   });
   let plain: Uint8Array;
   try {
+    // Section 0's length was bounded while framing (MAX_ITEMS_PART_BYTES).
     const [s0off, s0len] = sections[0]!;
-    plain = envelopeOpen(exportKey, file.subarray(s0off, s0off + s0len), adExport(header.v, header.fileId));
+    const s0 = await readAt(source, s0off, s0len);
+    plain = envelopeOpen(exportKey, s0, adExport(header.v, header.fileId));
   } catch (e) {
     if (e instanceof CryptoError) throw new BackupError(ERR_WRONG_PASSPHRASE_OR_CORRUPT, "wrong passphrase or corrupted file");
     throw e;
@@ -622,7 +843,7 @@ export async function openBackup(passphrase: string, file: Uint8Array): Promise<
   } finally {
     plain.fill(0);
   }
-  return new OpenedBackup(header, payload, file, sections);
+  return { header, payload, sections };
 }
 
 // ---- decode helpers (the TS stand-in for kotlinx typed decode) ----

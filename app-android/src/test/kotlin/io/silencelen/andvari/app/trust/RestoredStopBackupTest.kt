@@ -147,9 +147,10 @@ class RestoredStopBackupTest {
         val body = src("VaultTransferScreens.kt").substringAfter("private fun ExportBody(").substringBefore("\n}\n")
         val asked = body.indexOf("if (backupFilesTickShown(v, copyStopped)) {")
         val tick = body.indexOf("Checkbox(checked = v.includeAttachments")
-        val leftOut = body.indexOf("v.attachmentsLeftOut")
-        assertTrue(asked > 0 && asked < tick && tick < leftOut, "the tick and the names under it, only where the function says")
-        assertTrue(body.indexOf("SecretField(UiText.ph(Placeholder.EXPORT_PASSPHRASE)") > leftOut, "the passphrase fields stay")
+        // No names under the tick: a streamed backup leaves no file out for its size.
+        assertFalse("v.attachmentsLeftOut" in body, "no left-out list under the tick")
+        assertTrue(asked > 0 && asked < tick, "the tick, only where the function says")
+        assertTrue(body.indexOf("SecretField(UiText.ph(Placeholder.EXPORT_PASSPHRASE)") > tick, "the passphrase fields stay")
         val panel = src("VaultTransferScreens.kt").substringAfter("internal fun ExportPanel(").substringBefore("\n}\n")
         assertTrue("copyStopped: Boolean = LocalRestoredStop.current" in panel)
         assertTrue("ExportBody(c, v, copyStopped," in panel)

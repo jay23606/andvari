@@ -408,6 +408,11 @@ class TrustModel(
         if (contentFlow.value === c) restoreFlow.value = RestoreFlow(api.restores, c, fileName, bytes)
     }
 
+    /** A backup file was picked for the vault open as [c], to be read part by part from [source] (never whole). */
+    fun openRestoreFile(c: VaultContent, fileName: String, source: io.silencelen.andvari.core.client.BackupSource) {
+        if (contentFlow.value === c) restoreFlow.value = RestoreFlow(api.restores, c, fileName, source)
+    }
+
     fun closeRestore() {
         restoreFlow.value = null
     }

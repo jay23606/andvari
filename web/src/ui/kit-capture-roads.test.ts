@@ -853,6 +853,11 @@ const OUTSIDE: Outside[] = [
   { at: "ui/Welcome.tsx :: PinSettled", kind: "no capture", why: "the damaged-record card's Forget, shown in place of any sign-in form" },
   { at: "ui/Welcome.tsx :: PinStop", kind: "no capture", why: "the pin stop card's Forget, shown in place of any sign-in form" },
   { at: "ui/Welcome.tsx :: dropSession", kind: "no capture", why: "called nowhere" },
+  {
+    at: "ui/Welcome.tsx :: endOperatorHold",
+    kind: "no capture",
+    why: "the unlock card of the account the stored card names as the operator ends its held session once when drawn, in place of any unlock or sign-in form, and never while a capture stands on that card",
+  },
   { at: "ui/Welcome.tsx :: forgetHeldSession", kind: "no capture", why: "the held-session cards' Forget (HeldWithoutPin, PinStop), shown in place of any sign-in form" },
   { at: "ui/Welcome.tsx :: putRecordBack", kind: "own cleanup", why: "a stopped entry puts the session record back as it was (useEnter, after handOver answered false)" },
   { at: "ui/session.ts :: claimTabTokens", kind: "no capture", why: "the boot's claim of this tab's own pair (a duplicated tab), before any screen is drawn" },

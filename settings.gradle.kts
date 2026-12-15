@@ -18,7 +18,11 @@ rootProject.name = "andvari"
 
 include(":core")
 include(":server")
-include(":app-android")
+// -PandvariNoAndroid=true leaves the Android app out of the build. The Windows release builds pass it (the desktop
+// installer and the update-signer, scripts/build-windows.ps1 and the release script beside it): they run on the machine
+// that holds the signing key, where no plugin that only the Android app applies (Paparazzi, for its screen images) is
+// to be resolved or run. Every other build leaves it unset. scripts/ci/no-android-build.test.sh checks both.
+if (providers.gradleProperty("andvariNoAndroid").orNull != "true") include(":app-android")
 include(":app-desktop")
 include(":tools:vector-gen")
 include(":tools:recovery-cli")

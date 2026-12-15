@@ -273,17 +273,19 @@ describe("backup round-trip (own impl — random params + attachment sections)",
     );
     const headerLen = new Uint8Array(4);
     new DataView(headerLen.buffer).setUint32(0, header.length, true);
-    const rawContainer = (sectionLengths: number[]) =>
-      concat(
-        utf8("ANDVBK01"),
-        headerLen,
-        header,
-        ...sectionLengths.flatMap((len) => {
-          const framed = new Uint8Array(8);
-          new DataView(framed.buffer).setBigUint64(0, BigInt(len), true);
-          return [framed, new Uint8Array(len)];
-        }),
-      );
+    // Laid out by one loop: a spread of one argument per section overflows the call stack at MAX_SECTIONS.
+    const rawContainer = (sectionLengths: number[]) => {
+      const lead = concat(utf8("ANDVBK01"), headerLen, header);
+      const out = new Uint8Array(lead.length + sectionLengths.reduce((n, len) => n + 8 + len, 0));
+      out.set(lead);
+      const dv = new DataView(out.buffer);
+      let at = lead.length;
+      for (const len of sectionLengths) {
+        dv.setBigUint64(at, BigInt(len), true);
+        at += 8 + len;
+      }
+      return out;
+    };
 
     // One over the ceiling: rejected in the framing loop, for the cost of the loop.
     await expect(openBackup(PASS, rawContainer(new Array(MAX_SECTIONS + 1).fill(0)))).rejects.toMatchObject({
@@ -301,7 +303,7 @@ describe("backup round-trip (own impl — random params + attachment sections)",
       .map(() => ({ fileKey: new Uint8Array(32), plaintext: () => new Uint8Array(0) }));
     await expect(
       buildBackupWithPayloadBytes(PASS, crypto.randomUUID(), randomBytes(16), KDF, utf8("{}"), tooMany),
-    ).rejects.toThrow(/at most 4095 attachment sections/);
+    ).rejects.toThrow(/at most 65535 attachment sections/);
   });
 });
 

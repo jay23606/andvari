@@ -1,5 +1,6 @@
 package io.silencelen.andvari.desktop
 
+import io.silencelen.andvari.core.client.UpdateChannelRules
 import io.silencelen.andvari.core.client.UpdateVerify
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.createCryptoProvider
@@ -13,7 +14,6 @@ import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.time.Duration
-import java.time.Instant
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -242,8 +242,6 @@ sealed interface Fetched {
     data object Failed : Fetched
 }
 
-/** §M-D4: a verified manifest signed longer ago than this can't prove the channel is fresh. */
-private const val UPDATE_STALE_AFTER_DAYS = 45L
 
 // Verify-only Ed25519 (jvm lazysodium); lazy so sodium loads on the verifier's IO thread, not at class init.
 private val updateCrypto by lazy { createCryptoProvider() }
@@ -386,10 +384,10 @@ internal fun updateHttpClient(): HttpClient =
     HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).followRedirects(HttpClient.Redirect.NEVER).build()
 
 /** q19: the signed downloads manifest is a few KiB; 256 KiB leaves room for growth and still cannot exhaust a heap. */
-internal const val UPDATE_MANIFEST_MAX_BYTES = 256 * 1024
+internal const val UPDATE_MANIFEST_MAX_BYTES = UpdateChannelRules.MANIFEST_MAX_BYTES
 
 /** q19: the detached signature is 64 bytes, i.e. 86 base64url characters plus a newline. */
-internal const val UPDATE_SIG_MAX_BYTES = 1024
+internal const val UPDATE_SIG_MAX_BYTES = UpdateChannelRules.SIGNATURE_MAX_BYTES
 
 /**
  * q19: GET [url] and return its body only when the status is 200 and the body is at most [limit] bytes; null
@@ -428,21 +426,9 @@ internal fun readBounded(input: java.io.InputStream, limit: Int): ByteArray? {
 
 /** §M-D4 freshness: true when `signedAt` is missing/unreadable or older than the window — a
  *  verified-but-old manifest is safe to be QUIETLY suspicious about, never loud. */
-private fun updateChannelStale(signedAt: String): Boolean = try {
-    Instant.parse(signedAt).isBefore(Instant.now().minus(Duration.ofDays(UPDATE_STALE_AFTER_DAYS)))
-} catch (_: Exception) {
-    true
-}
+private fun updateChannelStale(signedAt: String): Boolean = UpdateChannelRules.isStale(signedAt)
 
-private fun compareVersions(a: String, b: String): Int {
-    val pa = a.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
-    val pb = b.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
-    for (i in 0 until maxOf(pa.size, pb.size)) {
-        val x = pa.getOrElse(i) { 0 }; val y = pb.getOrElse(i) { 0 }
-        if (x != y) return x.compareTo(y)
-    }
-    return 0
-}
+private fun compareVersions(a: String, b: String): Int = UpdateChannelRules.compareVersions(a, b)
 
 /** Plain clipboard copy, NO auto-clear — for setup material the user pastes elsewhere (TOTP URI/secret).
  *  False = the write failed (ux-error--3: `setContents` throws IllegalStateException while another

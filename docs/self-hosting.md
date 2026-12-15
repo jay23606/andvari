@@ -153,6 +153,10 @@ image, `ghcr.io/silencelen/andvari-server`, with one tag per version (`1.0.0`). 
 pulling it, you can build it from the source; you can read every line of it at
 <https://github.com/silencelen/andvari> (AGPLv3 server, GPLv3 clients, see
 `LICENSING.md`). The build downloads the tools it uses, so it needs internet access too.
+
+<!-- Take this line out at the cut-over to 1.0.0. -->
+_Until 1.0.0 is released, the commands on this page that name version 1.0.0 fail: it isn't published yet. To run a server today, use 0.30.0 and the guide in that release, docs/self-hosting.md at the `v0.30.0` tag._
+
 Run these two lines in the folder where you will make the server's folder in step 1:
 
 ```sh

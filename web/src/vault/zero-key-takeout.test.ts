@@ -97,8 +97,8 @@ describe("a key of zeros taken out of a sealed structure is damage, never a lock
       ({ encryptedIdentitySeed: toB64(seed), identityPub: toB64(boxKeypairFromSeed(new Uint8Array(32)).publicKey), genesis: null, personalWrap: null }) as unknown as AccountKeysV2;
     const uvk = randomBytes(32);
     const zeroUvk = new Uint8Array(32);
-    expect(await openAccount(USER, zeroUvk, keys(seal(uvk, randomBytes(32), adIdkey(USER)), zeroUvk), "i", null)).toEqual({ kind: "identity_fault", reason: UVK_DAMAGED });
-    const r = await openAccount(USER, uvk, keys(sealedZeros(uvk, adIdkey(USER)), uvk), "i", null);
+    expect(await openAccount(USER, zeroUvk, keys(seal(uvk, randomBytes(32), adIdkey(USER)), zeroUvk), "i", null, () => false)).toEqual({ kind: "identity_fault", reason: UVK_DAMAGED });
+    const r = await openAccount(USER, uvk, keys(sealedZeros(uvk, adIdkey(USER)), uvk), "i", null, () => false);
     expect(r).toEqual({ kind: "identity_fault", reason: SEED_UNOPENABLE });
     expect(uvk.every((b) => b === 0), "the account key is wiped on the refusal").toBe(true);
   });
@@ -106,7 +106,7 @@ describe("a key of zeros taken out of a sealed structure is damage, never a lock
   it("a recovery copy that opens to zeros recovers nothing", async () => {
     const secret = randomBytes(32);
     const copy = toB64(sealedZeros(await recoveryWrapKey(secret), adRecovery(USER)));
-    await expect(openUvk(secret, copy, USER)).rejects.toBeInstanceOf(DamagedKeyError);
+    await expect(openUvk(secret, copy, USER, () => {})).rejects.toBeInstanceOf(DamagedKeyError);
   });
 
   it("a personal wrap of a vault key of zeros does not open, so no personal vault is in force; one non-zero byte still opens", async () => {
