@@ -26,12 +26,15 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import io.silencelen.andvari.app.copyToClipboard
+import io.silencelen.andvari.core.app.AskAgainApi
 import io.silencelen.andvari.core.app.ItemDetail
 import io.silencelen.andvari.core.app.ItemSummary
 import io.silencelen.andvari.core.app.OneTimeCode
+import io.silencelen.andvari.core.app.OneTimeCodeAnswer
 import io.silencelen.andvari.core.app.PendingSaveView
 import io.silencelen.andvari.core.client.autofill.AppFillGate
 import io.silencelen.andvari.core.app.SecretField
+import io.silencelen.andvari.core.app.SecretUse
 import io.silencelen.andvari.core.app.VaultChoiceOwner
 import io.silencelen.andvari.core.app.VaultChoiceView
 import io.silencelen.andvari.core.app.content.ContentCopy
@@ -46,6 +49,8 @@ import io.silencelen.andvari.core.app.GeneratorSettings
 import io.silencelen.andvari.core.app.LoginInput
 import io.silencelen.andvari.core.app.CardInput
 import io.silencelen.andvari.core.app.NoteInput
+import io.silencelen.andvari.core.app.edited
+import androidx.compose.runtime.CompositionLocalProvider
 import io.silencelen.andvari.core.app.TRASH_EXPLANATION
 import io.silencelen.andvari.core.app.TrashItemView
 import io.silencelen.andvari.core.app.ItemHistoryView
@@ -66,6 +71,7 @@ import io.silencelen.andvari.app.SecretField as MaskedField
 import io.silencelen.andvari.core.app.AttachmentDraftView
 import io.silencelen.andvari.core.app.AttachmentRules
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import io.silencelen.andvari.app.launchOvertakable
 import kotlinx.coroutines.withContext
@@ -171,7 +177,7 @@ internal fun VaultItemsSection(model: TrustModel, header: @Composable () -> Unit
             if (onList) {
                 VaultList(c, state, controls, { controls = it }, header = { above(!listState.canScrollBackward); VaultListLines(c, state, endLineStands) }, listState = listState, footer = {
                     RecentlyRemovedSection(c, state)
-                    AutofillSavesSection(c, state)
+                    AutofillSavesSection(c, state, model.askAgain)
                 }) { open = it }
             } else {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
@@ -340,6 +346,10 @@ internal fun attachmentSaveOpensPicker(copyStopped: Boolean): Boolean = !copySto
  * An item's files on its detail: each by name and size, saved on request to a place the person picks (the picker is
  * another app's screen, so the excursion is armed). The decrypted bytes live only for the write and are zeroed after.
  * On a stopped copy ([LocalRestoredStop]) the files stay listed, and Save says the stopped server's line at once.
+ *
+ * The picker makes its new document before the file is read, and the read waits on the ask outside the grace: the
+ * document is opened and written only after a yes. Where nothing was written (a cancel, a lock, no file to read), the
+ * picker's document goes while it is still empty; one that holds anything stays.
  */
 @Composable
 private fun AttachmentsOnDetail(c: VaultContent, d: ItemDetail) {
@@ -354,20 +364,27 @@ private fun AttachmentsOnDetail(c: VaultContent, d: ItemDetail) {
         pending = null
         if (uri != null && a != null) {
             scope.launchOvertakable {
-                val got = c.readAttachment(d.itemId, a.id)
-                val bytes = got.bytes
-                answer = if (bytes == null) {
-                    got.error
-                } else {
-                    try {
-                        writeTruncated(context, uri, bytes)
-                        null
-                    } catch (e: Exception) {
-                        // The platform's own words would not help here; the file was not written.
-                        UiText.ph(Placeholder.ATTACHMENT_NOT_WRITTEN).shown()
-                    } finally {
-                        bytes.fill(0)
+                var written = false
+                try {
+                    val got = c.readAttachment(d.itemId, a.id)
+                    val bytes = got.bytes
+                    answer = if (bytes == null) {
+                        got.error
+                    } else {
+                        try {
+                            writeTruncated(context, uri, bytes)
+                            written = true
+                            null
+                        } catch (e: Exception) {
+                            // The platform's own words would not help here; the file was not written.
+                            UiText.ph(Placeholder.ATTACHMENT_NOT_WRITTEN).shown()
+                        } finally {
+                            bytes.fill(0)
+                        }
                     }
+                } finally {
+                    // Also when the screen left or the lock came while the ask waited: the empty document goes.
+                    if (!written) withContext(NonCancellable + Dispatchers.IO) { runCatching { ResolverPickedDocument(context, uri).removeIfStillEmpty() } }
                 }
             }
         }
@@ -563,11 +580,13 @@ private fun MoveOrCopy(c: VaultContent, state: ContentState, d: ItemDetail, onMo
  * it has its own way back.
  */
 @Composable
-private fun HistoryView(model: TrustModel, c: VaultContent, state: ContentState, h: ItemHistoryView, inline: Boolean = false) {
+internal fun HistoryView(model: TrustModel, c: VaultContent, state: ContentState, h: ItemHistoryView, inline: Boolean = false) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var answer by remember(c, h.itemId) { mutableStateOf<String?>(null) }
     val shown = remember(c, h.itemId) { mutableStateMapOf<Long, String>() }
+    // An earlier password that comes back after the history left the screen is dropped.
+    val present = stillDrawn()
     // The version the person asked to restore (its rev and when it was archived), until they confirm or cancel.
     // A drawn screen may open on the question for the newest earlier version (FirstVaultView.restoreAsked).
     val drawnRestore = LocalFirstVaultView.current?.restoreAsked == true
@@ -625,12 +644,14 @@ private fun HistoryView(model: TrustModel, c: VaultContent, state: ContentState,
             ButtonRow {
                 if (v.hasPassword) {
                     if (shown[v.rev] == null) {
-                        Quieter(UiText.ph(Placeholder.ITEM_REVEAL)) { c.historyPassword(h.itemId, v.rev)?.let { shown[v.rev] = it } }
+                        Quieter(UiText.ph(Placeholder.ITEM_REVEAL)) { historyAsked(model.askAgain, h.itemId, v.rev, SecretUse.SHOW, present) { shown[v.rev] = it } }
                     } else {
                         Quieter(UiText.ph(Placeholder.ITEM_HIDE)) { shown.remove(v.rev) }
                     }
                     Quieter(UiText.ph(Placeholder.ITEM_COPY)) {
-                        c.historyPassword(h.itemId, v.rev)?.let { copyToClipboard(context, "password", it, maxOf(1, (model.clipboardClearMs() / 1000).toInt())) }
+                        historyAsked(model.askAgain, h.itemId, v.rev, SecretUse.CLIPBOARD_COPY, present) {
+                            copyToClipboard(context, "password", it, maxOf(1, (model.clipboardClearMs() / 1000).toInt()))
+                        }
                     }
                 }
                 if (h.canRestore) {
@@ -805,21 +826,34 @@ private fun ItemEditor(
     val lastRead = remember(opening, key) { arrayOfNulls<ItemDetail>(1) }
     if (found != null) lastRead[0] = found
     val d = found ?: lastRead[0]
-    fun secret(f: SecretField, has: Boolean) = d?.takeIf { has }?.let { c.revealSecret(it.itemId, f) } ?: ""
+    // An edit opens through the kept form: no secret is read into the editor. A secret set in the item stays kept (the
+    // fixed stand-in) until it is typed over, cleared, or shown after a yes; a save writes a kept one back as stored.
+    val form = remember(opening, key) { itemId?.let { keptForm(c, kind, it) } }
+    if (itemId != null && form == null) {
+        EditorCouldNotOpen(model, onDone)
+        return
+    }
+    val kept = remember(opening, key) { androidx.compose.runtime.mutableStateListOf<SecretField>().apply { addAll(keptFieldsOf(form)) } }
+    val present = stillDrawn()
+    fun keptDraw(f: SecretField, fill: (String) -> Unit) = KeptDraw(f in kept) { filled ->
+        if (itemId != null) model.askAgain?.requestSecret(itemId, f, SecretUse.SHOW) { value ->
+            value?.takeIf { present() && f in kept }?.let { fill(it); kept.remove(f); filled() }
+        }
+    }
     var name by remember(opening, key) { mutableStateOf(d?.name ?: "") }
     var username by remember(opening, key) { mutableStateOf(d?.username ?: "") }
     var password by remember(opening, key) {
-        mutableStateOf(if (generate) c.generatePassword(GeneratorSettings.standard) else secret(SecretField.PASSWORD, d?.hasPassword == true))
+        mutableStateOf(if (generate) c.generatePassword(GeneratorSettings.standard).also { kept.remove(SecretField.PASSWORD) } else "")
     }
     val passwordShown = remember(opening, key) { mutableStateOf(generate) }
     var uri by remember(opening, key) { mutableStateOf(d?.uris?.firstOrNull() ?: "") }
-    var notes by remember(opening, key) { mutableStateOf(secret(SecretField.NOTES, d?.hasNotes == true)) }
-    var totp by remember(opening, key) { mutableStateOf(secret(SecretField.TOTP_SECRET, d?.hasTotp == true)) }
+    var notes by remember(opening, key) { mutableStateOf("") }
+    var totp by remember(opening, key) { mutableStateOf("") }
     var holder by remember(opening, key) { mutableStateOf(d?.card?.cardholder ?: "") }
-    var number by remember(opening, key) { mutableStateOf(secret(SecretField.CARD_NUMBER, d?.card?.hasNumber == true)) }
+    var number by remember(opening, key) { mutableStateOf("") }
     var expMonth by remember(opening, key) { mutableStateOf(d?.card?.expMonth ?: "") }
     var expYear by remember(opening, key) { mutableStateOf(d?.card?.expYear ?: "") }
-    var code by remember(opening, key) { mutableStateOf(secret(SecretField.CARD_CODE, d?.card?.hasCode == true)) }
+    var code by remember(opening, key) { mutableStateOf("") }
     var postal by remember(opening, key) { mutableStateOf(d?.card?.postalCode ?: "") }
     // Read from the content on show, again when it changes or the copy's removal begins or ends: none is offered while
     // the copy is being removed (the screen then says the removal's line), and they come back with the new content.
@@ -867,12 +901,15 @@ private fun ItemEditor(
         "login" -> {
             Field(UiText.ph(Placeholder.ITEM_USERNAME), username) { username = it }
             // Masked like the master password, with its show control; Generate shows what will be saved.
-            MaskedField(UiText.ph(Placeholder.ITEM_PASSWORD).shown(), password, revealed = passwordShown) { password = it; confirmGenerate = false }
+            CompositionLocalProvider(LocalKeptField provides keptDraw(SecretField.PASSWORD) { password = it }) {
+                MaskedField(UiText.ph(Placeholder.ITEM_PASSWORD).shown(), password, revealed = passwordShown) { password = it; kept.remove(SecretField.PASSWORD); confirmGenerate = false }
+            }
             TextButton(onClick = {
-                if (password.isNotEmpty() && !confirmGenerate) {
+                if ((password.isNotEmpty() || SecretField.PASSWORD in kept) && !confirmGenerate) {
                     confirmGenerate = true
                 } else {
                     password = c.generatePassword(GeneratorSettings.standard)
+                    kept.remove(SecretField.PASSWORD)
                     passwordShown.value = true
                     confirmGenerate = false
                 }
@@ -888,22 +925,30 @@ private fun ItemEditor(
                 )
             }
             Field(UiText.ph(Placeholder.ITEM_ADDRESS), uri, KeyboardType.Uri) { uri = it }
-            MaskedField(UiText.ph(Placeholder.ITEM_TOTP).shown(), totp) { totp = it }
+            CompositionLocalProvider(LocalKeptField provides keptDraw(SecretField.TOTP_SECRET) { totp = it }) {
+                MaskedField(UiText.ph(Placeholder.ITEM_TOTP).shown(), totp) { totp = it; kept.remove(SecretField.TOTP_SECRET) }
+            }
         }
         "card" -> {
             Field(UiText.ph(Placeholder.ITEM_CARDHOLDER), holder) { holder = it }
             // The current app's label: "Card number · Visa" once the typed digits name a brand.
-            MaskedField(cardNumberLabel(c, number), number, digits = true) { number = it }
+            CompositionLocalProvider(LocalKeptField provides keptDraw(SecretField.CARD_NUMBER) { number = it }) {
+                MaskedField(cardNumberLabel(c, number), number, digits = true) { number = it; kept.remove(SecretField.CARD_NUMBER) }
+            }
             c.cardNumberWarning(number)?.let { Say(UiText.Plain(it), color = MaterialTheme.colorScheme.error) }
             Field(UiText.ph(Placeholder.ITEM_EXP_MONTH), expMonth, KeyboardType.Number) { expMonth = it }
             Field(UiText.ph(Placeholder.ITEM_EXP_YEAR), expYear, KeyboardType.Number) { expYear = it }
-            MaskedField(UiText.ph(Placeholder.ITEM_CARD_CODE).shown(), code, digits = true) { code = it }
+            CompositionLocalProvider(LocalKeptField provides keptDraw(SecretField.CARD_CODE) { code = it }) {
+                MaskedField(UiText.ph(Placeholder.ITEM_CARD_CODE).shown(), code, digits = true) { code = it; kept.remove(SecretField.CARD_CODE) }
+            }
             Field(UiText.ph(Placeholder.ITEM_POSTAL_CODE), postal) { postal = it }
         }
     }
     // Notes hold secrets too, so the keyboard is asked not to learn them (a password input
     // type, which keyboards keep out of their dictionaries and suggestions; nothing is masked). It holds lines.
-    LinesField(UiText.ph(Placeholder.ITEM_NOTES), notes) { notes = it }
+    CompositionLocalProvider(LocalKeptField provides keptDraw(SecretField.NOTES) { notes = it }) {
+        LinesField(UiText.ph(Placeholder.ITEM_NOTES), notes) { notes = it; kept.remove(SecretField.NOTES) }
+    }
     AttachmentsInEditor(c, state, itemId, key)
     Spacer(Modifier.height(16.dp))
     answer?.let { Say(UiText.Plain(it), color = MaterialTheme.colorScheme.error) }
@@ -912,12 +957,13 @@ private fun ItemEditor(
         // The vault chosen, or (where none could be offered when the editor opened) the content's own default now.
         val into = vaultId ?: choices.firstOrNull { it.personal }?.vaultId ?: choices.firstOrNull()?.vaultId
         scope.launchOvertakable {
-            val r = when (kind) {
+            val typed = when (kind) {
                 // Only the first web address is editable here; the others the login has are kept as they are.
-                "login" -> c.saveLogin(itemId, LoginInput(name, username, password, listOf(uri) + (d?.uris?.drop(1) ?: emptyList()), notes, totp, fav), into)
-                "card" -> c.saveCard(itemId, CardInput(name, holder, number, expMonth, expYear, code, postal, notes, fav), into)
-                else -> c.saveNote(itemId, NoteInput(name, notes, fav), into)
+                "login" -> LoginInput(name, username, password, listOf(uri) + (d?.uris?.drop(1) ?: emptyList()), notes, totp, fav)
+                "card" -> CardInput(name, holder, number, expMonth, expYear, code, postal, notes, fav)
+                else -> NoteInput(name, notes, fav)
             }
+            val r = saveTyped(c, itemId, typed, form, kept, into)
             when (r) {
                 is ActionResult.Ok -> onDone()
                 is ActionResult.Failed -> answer = r.message
@@ -926,6 +972,71 @@ private fun ItemEditor(
             }
         }
     }
+}
+
+/** The kept form an edit of [itemId] opens through, by its [kind]; null where none can be opened. */
+internal fun keptForm(c: VaultContent, kind: String, itemId: String): Any? = when (kind) {
+    "login" -> c.keptLoginForm(itemId)
+    "card" -> c.keptCardForm(itemId)
+    else -> c.keptNoteForm(itemId)
+}
+
+/** The fields [form] holds kept; none for a new item. */
+internal fun keptFieldsOf(form: Any?): Set<SecretField> = when (form) {
+    is LoginInput -> form.keptFields
+    is CardInput -> form.keptFields
+    is NoteInput -> form.keptFields
+    else -> emptySet()
+}
+
+/**
+ * What is typed here as an edit of the kept [form]: a field still [kept] is left out, so the save keeps it as stored.
+ * No form (a new item) gives what is typed; a form of another type gives null, and nothing is saved through it.
+ */
+internal fun LoginInput.keeping(form: Any?, kept: Collection<SecretField>): LoginInput? {
+    if (form == null) return this
+    val from = form as? LoginInput ?: return null
+    fun typed(f: SecretField, v: String) = v.takeIf { f !in kept }
+    return from.edited(name, username, uris, favorite,
+        password = typed(SecretField.PASSWORD, password), notes = typed(SecretField.NOTES, notes), totp = typed(SecretField.TOTP_SECRET, totp))
+}
+
+internal fun CardInput.keeping(form: Any?, kept: Collection<SecretField>): CardInput? {
+    if (form == null) return this
+    val from = form as? CardInput ?: return null
+    fun typed(f: SecretField, v: String) = v.takeIf { f !in kept }
+    return from.edited(name, cardholder, expMonth, expYear, postalCode, favorite,
+        number = typed(SecretField.CARD_NUMBER, number), securityCode = typed(SecretField.CARD_CODE, securityCode), notes = typed(SecretField.NOTES, notes))
+}
+
+internal fun NoteInput.keeping(form: Any?, kept: Collection<SecretField>): NoteInput? {
+    if (form == null) return this
+    val from = form as? NoteInput ?: return null
+    return from.edited(name, favorite, text = text.takeIf { SecretField.NOTES !in kept })
+}
+
+/**
+ * Saves [typed] as an edit of the kept [form] ([keeping]), or as a new item where there is no form. A form of another
+ * type than [typed] saves nothing and answers the save-failed line: the fields this editor never read are empty and
+ * would be written over the stored ones.
+ */
+internal suspend fun saveTyped(c: VaultContent, itemId: String?, typed: Any, form: Any?, kept: Collection<SecretField>, vaultId: String?): ActionResult =
+    when (typed) {
+        is LoginInput -> typed.keeping(form, kept)?.let { c.saveLogin(itemId, it, vaultId) }
+        is CardInput -> typed.keeping(form, kept)?.let { c.saveCard(itemId, it, vaultId) }
+        is NoteInput -> typed.keeping(form, kept)?.let { c.saveNote(itemId, it, vaultId) }
+        else -> null
+    } ?: ActionResult.Failed(ContentCopy.SAVE_FAILED)
+
+/**
+ * In place of an editor's fields when its form could not be opened: the line, in the error colour (an edit that failed),
+ * and Close under it. Nothing is shown or saved.
+ */
+@Composable
+private fun EditorCouldNotOpen(model: TrustModel, onDone: () -> Unit) {
+    ActiveBackHandler(model) { onDone() }
+    Say(UiText.ph(Placeholder.EDITOR_COULD_NOT_OPEN), color = MaterialTheme.colorScheme.error)
+    Quieter(UiText.ph(Placeholder.CLOSE)) { onDone() }
 }
 
 /** The line for how the last sync went, or null when there is nothing to say (synced, nothing waiting). */
@@ -958,6 +1069,8 @@ internal fun listSyncLine(state: ContentState, endLineStands: Boolean): UiText? 
  */
 @Composable
 private fun VaultListLines(c: VaultContent, state: ContentState, endLineStands: Boolean) {
+    // A newer version of the app on offer: the list's own notice, first of its lines (only the list draws these lines).
+    UpdateAvailableNotice()
     listSyncLine(state, endLineStands)?.let { Say(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     state.error?.let {
         Say(UiText.Plain(it), color = MaterialTheme.colorScheme.error)
@@ -1017,12 +1130,18 @@ internal fun pendingSaveControls(p: PendingSaveView): List<Placeholder> =
         listOf(Placeholder.PENDING_SAVE_SHOW, Placeholder.PENDING_SAVE_SAVE, Placeholder.PENDING_SAVE_DISCARD)
     }
 
+/** [AutofillSavesSection] alone, for a drawn test that hands in its own content and ask. */
 @Composable
-private fun AutofillSavesSection(c: VaultContent, state: ContentState) {
+internal fun AutofillSavesSectionAlone(c: VaultContent, state: ContentState, ask: AskAgainApi?) = AutofillSavesSection(c, state, ask)
+
+@Composable
+private fun AutofillSavesSection(c: VaultContent, state: ContentState, ask: AskAgainApi?) {
     if (state.pendingSaves.isEmpty() && state.appliedSaves.isEmpty()) return
     val scope = rememberCoroutineScope()
     var answer by remember(c) { mutableStateOf<String?>(null) }
     val shown = remember(c) { mutableStateMapOf<String, String>() }
+    // A caught password that comes back after the section left the screen is dropped.
+    val present = stillDrawn()
     // A shown password goes when the vault locks (a new content) or the row leaves.
     DisposableEffect(c) { onDispose { shown.clear() } }
     fun act(block: suspend () -> ActionResult) {
@@ -1061,7 +1180,7 @@ private fun AutofillSavesSection(c: VaultContent, state: ContentState) {
                     for (control in pendingSaveControls(p)) {
                         when (control) {
                             Placeholder.PENDING_SAVE_SHOW ->
-                                if (shown[p.id] == null) Quieter(UiText.ph(control)) { c.pendingSavePassword(p.id)?.let { shown[p.id] = it } }
+                                if (shown[p.id] == null) Quieter(UiText.ph(control)) { pendingAsked(ask, p.id, SecretUse.SHOW, present) { shown[p.id] = it } }
                             Placeholder.PENDING_SAVE_SAVE, Placeholder.APP_UPDATE_CONFIRM ->
                                 Quieter(UiText.ph(control), enabled = canSave(state) && !state.busy) { shown.remove(p.id); act { c.confirmPendingSave(p.id) } }
                             Placeholder.PENDING_SAVE_DISCARD, Placeholder.APP_UPDATE_KEEP ->
@@ -1122,23 +1241,23 @@ private fun ItemDetailView(model: TrustModel, c: VaultContent, state: ContentSta
     if (d.type == "login") LoginHealthLine(c, state, d.itemId)
     Spacer(Modifier.height(16.dp))
     d.username?.let { u -> PlainCopyRow(Placeholder.ITEM_USERNAME, u, clearSeconds) { copy("username", u) } }
-    if (d.hasPassword) SecretRow(Placeholder.ITEM_PASSWORD, SecretField.PASSWORD, c, d, shown, clearSeconds, ::copy)
-    if (d.hasTotp) OneTimeCodeRow(c, d.itemId, clearSeconds, ::copy)
+    if (d.hasPassword) SecretRow(Placeholder.ITEM_PASSWORD, SecretField.PASSWORD, c, d, shown, clearSeconds, model.askAgain, ::copy)
+    if (d.hasTotp) OneTimeCodeRow(c, d.itemId, clearSeconds, model.askAgain, ::copy)
     d.uris.forEach { LabelledValue(Placeholder.ITEM_ADDRESS, it) }
     // A login's passkey record, in whichever vault it is: after the web addresses, data only (never the key or the handle).
     passkeyRow(d, state)?.let { PasskeyRow(c, d, it, removable = passkeyRemoveOffered(d, state)) }
     d.card?.let { card ->
         card.cardholder?.let { h -> PlainCopyRow(Placeholder.ITEM_CARDHOLDER, h, clearSeconds) { copy("cardholder", h) } }
-        if (card.hasNumber) SecretRow(Placeholder.ITEM_CARD_NUMBER, SecretField.CARD_NUMBER, c, d, shown, clearSeconds, ::copy)
+        if (card.hasNumber) SecretRow(Placeholder.ITEM_CARD_NUMBER, SecretField.CARD_NUMBER, c, d, shown, clearSeconds, model.askAgain, ::copy)
         // The current app's ExpiryRow: the expiry, "expired" once its month is over, and Copy of the short form.
         val expiry = remember(state, d.itemId) { c.cardExpiry(d.itemId) }
         if (expiry != null) ExpiryRow(expiry, clearSeconds) { copy("expiry", it) }
         else card.expiry?.let { LabelledValue(Placeholder.ITEM_EXPIRY, it, mono = true) }
-        if (card.hasCode) SecretRow(Placeholder.ITEM_CARD_CODE, SecretField.CARD_CODE, c, d, shown, clearSeconds, ::copy)
+        if (card.hasCode) SecretRow(Placeholder.ITEM_CARD_CODE, SecretField.CARD_CODE, c, d, shown, clearSeconds, model.askAgain, ::copy)
         // The billing postal code, after the security code, as the current app's card shows it.
         card.postalCode?.takeIf { it.isNotBlank() }?.let { p -> PlainCopyRow(Placeholder.ITEM_POSTAL_CODE, p, clearSeconds) { copy("postal code", p) } }
     }
-    if (d.hasNotes) SecretRow(Placeholder.ITEM_NOTES, SecretField.NOTES, c, d, shown, clearSeconds, ::copy)
+    if (d.hasNotes) SecretRow(Placeholder.ITEM_NOTES, SecretField.NOTES, c, d, shown, clearSeconds, model.askAgain, ::copy)
     AttachmentsOnDetail(c, d)
     Spacer(Modifier.height(16.dp))
     val scope = rememberCoroutineScope()
@@ -1413,6 +1532,52 @@ private fun DeleteItem(c: VaultContent, d: ItemDetail, onGone: () -> Unit) {
     )
 }
 
+/**
+ * Show on a hidden value: the value is asked for through [ask] and put in [shown] only when it comes back (at once inside
+ * the grace, after a yes otherwise). A cancel, a lock, or an app interface without the ask shows nothing; a value that
+ * comes back when [present] says the row has left the screen is dropped.
+ */
+internal fun showAsked(
+    ask: AskAgainApi?,
+    itemId: String,
+    field: SecretField,
+    shown: MutableMap<SecretField, String>,
+    present: () -> Boolean = { true },
+) {
+    ask?.requestSecret(itemId, field, SecretUse.SHOW) { value -> value?.takeIf { present() }?.let { shown[field] = it } }
+}
+
+/** Copy of a hidden value: asked for through [ask] like [showAsked]; [copy] runs only with the value that comes back while [present]. */
+internal fun copyAsked(ask: AskAgainApi?, itemId: String, field: SecretField, present: () -> Boolean = { true }, copy: (String) -> Unit) {
+    ask?.requestSecret(itemId, field, SecretUse.CLIPBOARD_COPY) { value -> value?.takeIf { present() }?.let(copy) }
+}
+
+/**
+ * The current one-time code of [itemId] for [use], asked for through [ask]; [got] runs only with an answer that comes
+ * back while [present]: the code, or that the stored key makes none. A cancel or a lock gives no answer at all.
+ */
+internal fun codeAsked(ask: AskAgainApi?, itemId: String, use: SecretUse, present: () -> Boolean = { true }, got: (OneTimeCodeAnswer) -> Unit) {
+    ask?.requestOneTimeCode(itemId, use) { answer -> answer?.takeIf { present() }?.let(got) }
+}
+
+/** An earlier password of [itemId], its version [rev], for [use], asked for through [ask]; [got] runs only while [present]. */
+internal fun historyAsked(ask: AskAgainApi?, itemId: String, rev: Long, use: SecretUse, present: () -> Boolean = { true }, got: (String) -> Unit) {
+    ask?.requestHistoryPassword(itemId, rev, use) { value -> value?.takeIf { present() }?.let(got) }
+}
+
+/** The password of the caught save [saveId] for [use], asked for through [ask]; [got] runs only while [present]. */
+internal fun pendingAsked(ask: AskAgainApi?, saveId: String, use: SecretUse, present: () -> Boolean = { true }, got: (String) -> Unit) {
+    ask?.requestPendingSavePassword(saveId, use) { value -> value?.takeIf { present() }?.let(got) }
+}
+
+/** Whether the row that holds this is still on screen: false from the moment it leaves, for an answer that comes later. */
+@Composable
+internal fun stillDrawn(): () -> Boolean {
+    val here = remember { java.util.concurrent.atomic.AtomicBoolean(true) }
+    DisposableEffect(here) { onDispose { here.set(false) } }
+    return here::get
+}
+
 @Composable
 internal fun SecretRow(
     label: Placeholder,
@@ -1421,12 +1586,15 @@ internal fun SecretRow(
     d: ItemDetail,
     shown: MutableMap<SecretField, String>,
     clearSeconds: Int,
+    ask: AskAgainApi? = null,
     copy: (String, String) -> Unit,
 ) {
     // The current app's SecretCopyRow: the label above, the value masked, the eye to show or hide it, Copy beside.
     val value = shown[field]
     val name = UiText.ph(label).shown()
     var copied by remember { mutableStateOf(false) }
+    // A yes given after the row left the screen shows and copies nothing.
+    val present = stillDrawn()
     Column(Modifier.padding(vertical = 6.dp)) {
         Say(UiText.ph(label), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1442,15 +1610,15 @@ internal fun SecretRow(
                 Text(value, Modifier.weight(1f), fontFamily = FontFamily.Monospace)
             }
             IconButton(onClick = {
-                if (value == null) c.revealSecret(d.itemId, field)?.let { shown[field] = it } else shown.remove(field)
+                if (value == null) showAsked(ask, d.itemId, field, shown, present) else shown.remove(field)
             }) {
                 Icon(
                     if (value == null) Icons.Default.Visibility else Icons.Default.VisibilityOff,
                     UiText.ph(if (value == null) Placeholder.ITEM_REVEAL else Placeholder.ITEM_HIDE).shown(),
                 )
             }
-            // A copy reads the value afresh and keeps nothing on screen.
-            CopyButton(copied) { c.revealSecret(d.itemId, field)?.let { copy(field.name.lowercase(), it); copied = true } }
+            // A copy asks for the value afresh and keeps nothing on screen.
+            CopyButton(copied) { copyAsked(ask, d.itemId, field, present) { copy(field.name.lowercase(), it); copied = true } }
         }
         if (copied) CopiedLine(clearSeconds) { copied = false }
     }
@@ -1516,22 +1684,58 @@ internal fun Modifier.hiddenName(hidden: Boolean, name: String): Modifier =
 internal fun groupedCode(code: String): String = code.chunked(3).joinToString(" ")
 
 @Composable
-private fun OneTimeCodeRow(c: VaultContent, itemId: String, clearSeconds: Int, copy: (String, String) -> Unit) {
-    var code by remember(c, itemId) { mutableStateOf<OneTimeCode?>(c.oneTimeCode(itemId)) }
+internal fun OneTimeCodeRow(c: VaultContent, itemId: String, clearSeconds: Int, ask: AskAgainApi?, copy: (String, String) -> Unit) {
+    // Hidden until asked for: Show asks for the current code, and each new period asks again (at once inside the grace).
+    var got by remember(c, itemId) { mutableStateOf<OneTimeCode?>(null) }
+    var left by remember(c, itemId) { mutableStateOf(0) }
     var copied by remember { mutableStateOf(false) }
-    LaunchedEffect(c, itemId) {
-        while (true) {
-            code = c.oneTimeCode(itemId)
-            delay(1000)
+    // Known only after a yes: the stored key makes no code, so the row shows no stand-in and nothing to ask with,
+    // as the row showed no code for such a key before.
+    var unreadable by remember(c, itemId) { mutableStateOf(false) }
+    val present = stillDrawn()
+    val take: (OneTimeCodeAnswer) -> Unit = { answer ->
+        when (answer) {
+            is OneTimeCodeAnswer.Code -> { unreadable = false; got = answer.code }
+            OneTimeCodeAnswer.Unreadable -> { got = null; unreadable = true }
         }
     }
+    LaunchedEffect(c, itemId, got) {
+        val otp = got ?: return@LaunchedEffect
+        for (s in otp.secondsRemaining downTo 1) {
+            left = s
+            delay(1000)
+        }
+        got = null
+        codeAsked(ask, itemId, SecretUse.SHOW, present, take)
+    }
+    val code = got?.let { OneTimeCode(it.code, left, it.periodSeconds) }
+    val name = UiText.ph(Placeholder.ITEM_CODE).shown()
     Column(Modifier.padding(vertical = 8.dp)) {
         Say(UiText.ph(Placeholder.ITEM_CODE), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        // A stored key that does not make a code says so, with the repair, once a yes has been given.
+        if (unreadable) Say(UiText.ph(Placeholder.TOTP_KEY_MAKES_NO_CODE), color = MaterialTheme.colorScheme.error)
+        if (code == null && !unreadable) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(MASK, Modifier.weight(1f).hiddenName(true, name), fontFamily = FontFamily.Monospace, maxLines = 1, overflow = TextOverflow.Clip)
+                IconButton(onClick = { codeAsked(ask, itemId, SecretUse.SHOW, present, take) }) {
+                    Icon(Icons.Default.Visibility, UiText.ph(Placeholder.ITEM_REVEAL).shown())
+                }
+                CopyButton(copied) {
+                    codeAsked(ask, itemId, SecretUse.CLIPBOARD_COPY, present) { answer ->
+                        when (answer) {
+                            is OneTimeCodeAnswer.Code -> { copy("one-time code", answer.code.code); copied = true }
+                            OneTimeCodeAnswer.Unreadable -> unreadable = true
+                        }
+                    }
+                }
+            }
+        }
         code?.let { otp ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val tapToCopy = UiText.ph(Placeholder.ITEM_CODE_TAP_TO_COPY).shown()
                 TextButton(
-                    onClick = { c.oneTimeCode(itemId)?.let { copy("one-time code", it.code); copied = true } },
+                    // The code on show was handed after the ask; a tap copies that code, not a new read.
+                    onClick = { copy("one-time code", otp.code); copied = true },
                     modifier = Modifier.semantics { contentDescription = tapToCopy },
                 ) {
                     Text(groupedCode(otp.code), fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.secondary)

@@ -55,6 +55,7 @@ internal object OutcomeWords {
         QuickEnrolResult.CANCELLED,
         SignInAnswer.LINK_REQUIRED,
         SignInAnswer.TRUST_GATE_FIRST,
+        SignInAnswer.SERVER_MOVED,
         LinkPasswordResult.ENDED,
         ProofResult.PROOF_REFUSED_LINK_ENDED,
         ComparisonResult.LINK_FAILED,

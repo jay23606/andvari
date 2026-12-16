@@ -99,7 +99,7 @@ function decodeRows(sample) {
   add('vault-record-uppercase-hash', 'A vault record whose genesisHash is not lowercase hex.',
     compact(withPart('vaults', { ...sample.vaults, [ids.vault]: { ...sample.vaults[ids.vault], genesisHash: GEN_A.toUpperCase() } })), { dropped: 1, doc: withPart('vaults', { [ids.otherVault]: sample.vaults[ids.otherVault] }) });
   add('tombstone-is-a-string', 'A tombstone whose value is not a number of milliseconds.', compact(withPart('contactTombstones', { [dave.userId]: String(t(120)) })), { dropped: 1, doc: withPart('contactTombstones', {}) });
-  add('recovery-unknown-posture', 'A recovery record with an unknown posture is dropped like any other record.', compact(withPart('recovery', { posture: 'public', fp: 'none', at: t(10) })), { dropped: 1, doc: noRecovery });
+  add('recovery-unknown-posture', 'A recovery record with an unknown posture is counted as dropped and never acted on, but it is kept as it came: the writer writes it back unchanged, and every automatic write counts it as a record present.', compact(withPart('recovery', { posture: 'public', fp: 'none', at: t(10) })), { dropped: 1, doc: withPart('recovery', { posture: 'public', fp: 'none', at: t(10) }) });
   add('two-bad-records', 'Two bad records are both dropped and counted.',
     compact({ ...sample, contacts: contacts({ ...sample.contacts[bob.userId], method: 'setup' }, sample.contacts[carol.userId]), accepted: { ...sample.accepted, [ids.vault]: { ...sample.accepted[ids.vault], decision: 'maybe' } } }),
     { dropped: 2, doc: { ...dropBob, accepted: { [ids.otherVault]: sample.accepted[ids.otherVault] } } });

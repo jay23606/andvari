@@ -129,7 +129,7 @@ echo "==> §5.5 endpoint-agnostic docs (no reference-instance address or private
 (cd "$REPO_DIR" && bash scripts/ci/doc-leak-scan.sh)
 echo "    spec + docs + root/module prose carry no reference-instance address or private host name (7 stated exemptions — see EXEMPT in scripts/ci/doc-leak-scan.sh)"
 
-echo "==> CI tripwires: CodeQL Kotlin-emptiness + doc-leak scanner self-tests (fixtures + live tree)"
+echo "==> CI tripwires: CodeQL Kotlin-emptiness, doc-leak scanner (fixtures + live tree) and public gate (fixtures) self-tests"
 # The G18 tripwire's first version recognised exactly one YAML spelling of the empty Kotlin leg and
 # passed four others green (audit H40) — a gate that reports more than it ran. Its fixtures now
 # assert the coverage: every fail-* shape must trip, the live workflows must pass. Runs here so a
@@ -140,6 +140,11 @@ echo "==> CI tripwires: CodeQL Kotlin-emptiness + doc-leak scanner self-tests (f
 # still trips on every leak class and still lets the ratified instance labels through, so a
 # narrowing fails here rather than in the next audit.
 (cd "$REPO_DIR" && bash scripts/ci/doc-leak-scan.test.sh)
+# The hosted public gate (.github/workflows/public-gate.yml) runs the base branch's copy of its scanner on every pull
+# request, so a change that narrows a rule has to fail here first, on the machine that made it. Its fixtures prove
+# every rule trips and its near miss passes, on throwaway repositories with no network, and that a pull request
+# editing the scanner is still judged by the base copy.
+(cd "$REPO_DIR" && bash scripts/ci/public-gate.test.sh)
 # prune-artifacts.sh --downloads DELETES from a public directory on the instance (audit H107), and
 # its retention rule is a handful of regexes plus a keep-set. This drives the whole mode against a
 # fake /downloads on tmpfs (via the mode's test-harness env knobs) and asserts the three rules that

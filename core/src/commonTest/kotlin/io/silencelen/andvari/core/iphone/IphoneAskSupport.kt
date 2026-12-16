@@ -138,3 +138,18 @@ internal fun FakeAppApi.sendWaiting() {
 
 internal val SignOutAsk.step: SignOutStep get() = state.value.step
 internal val SignOutAsk.check: SignOutCheck? get() = state.value.check
+
+/**
+ * The fake's ask before a secret is shown or copied turned off, for a bed that tests what a page shows rather than the
+ * ask: turning it off is asked first, and answered with the scene's master password, as a person would.
+ */
+internal fun FakeAppApi.askOff() {
+    setAskAgain(false)
+    // A phone with quick unlock is asked by Face ID first; the answer here is the master password, as a person may choose.
+    useMasterPasswordForAsk()
+    answerAskWithPassword(io.silencelen.andvari.core.app.fake.FakeScenes.PASSWORD.toCharArray())
+    check(!askAgainOnNow()) { "the bed: the ask is still on" }
+}
+
+/** Whether the fake's ask setting stands on now, as its snapshot says. */
+private fun FakeAppApi.askAgainOnNow(): Boolean = snapshot.askAgainOn

@@ -396,6 +396,8 @@ private fun AccountSettingsPage(model: TrustModel, s: AppSnapshot, account: Acco
         s.instance?.let { SettingsCard { ServerSection(model, s, it) } }
         SettingsCard { AppearanceSection() }
         SettingsSections(model, s, account)
+        // The app's update line, quiet, at the foot of the settings: no heading over it.
+        UpdateSettingsLines()
         s.oldData?.let { old ->
             if (!old.tellNow) {
                 Say(UiText.Plain(Approved.OLD_DATA_NOT_REMOVED_TITLE))

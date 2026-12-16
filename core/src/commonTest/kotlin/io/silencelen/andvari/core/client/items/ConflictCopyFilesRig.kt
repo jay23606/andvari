@@ -221,8 +221,8 @@ class ConflictFilesRig(durable: Boolean = true) {
         repeat(times) { runBlocking { engine.sync() } }
     }
 
-    /** The live rows of the shared vault on the server. */
-    fun liveRows(): List<SyncItem> = r.server.itemRows.values.filter { !it.deleted && it.vaultId == r.shared }
+    /** The live rows of the shared vault on the server, read under the guard a push writes them under. */
+    fun liveRows(): List<SyncItem> = kotlinx.atomicfu.locks.synchronized(r.server.rowsLock) { r.server.itemRows.values.filter { !it.deleted && it.vaultId == r.shared } }
 
     /** [row] opened whole under the shared vault's key, as a member opens it. */
     fun open(row: SyncItem): ItemDoc = r.codec.open(r.sharedKey, row)

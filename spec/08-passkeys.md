@@ -53,7 +53,22 @@ The rest of this section is written with Android's passkey piece.
 
 ### 4.3 Browser extension
 
-Written with the browser extension's passkey piece.
+The extension trusts only what the browser says about a request: the page's origin, tab, frame and document
+come from the browser's record of the sender, never from the page. A request is taken only from a secure page whose
+origin is https with a host name. Its rpId must be that host, or a suffix of it that isn't a public suffix, by the
+same rule as on Android. The answer goes back only to the document that asked: another frame, or a page that has
+moved on, gets nothing.
+
+What a site can still tell: the extension's page script stands in for the browser's own create and get, and carries
+nothing of its own but their name and length. A site that looks closely can still tell that the extension is there:
+- the stand-in's source code, through Function.prototype.toString;
+- the extension's script file, named in the stack trace of an error. In Firefox that address is different for each
+  install, so a site that sees it can also tell one install from another;
+- the order in which the request's options are read, and, when andvari hands a request back to the browser, that
+  they're read twice;
+- the error's message: when andvari turns a request down, the NotAllowedError or InvalidStateError it gives has an empty message, where the browser's own has text;
+- the time a request takes, since the person answers in andvari's own window.
+So a site can learn that andvari's extension is installed. None of these lets it read anything from the vault.
 
 ## 5. Presence
 

@@ -1547,6 +1547,20 @@ fun fill(template: String, vararg args: Any): String =
  */
 const val WRONG_CODE_AT_LINK = "The server at {0} didn't take the two-step code. It was probably wrong or already used. Nothing was linked: start again with a new link from your other device and the current code."
 
+/**
+ * A sign-in the server answered with "moved" (spec 03 section 2.1: no password was checked and no wrong password was
+ * counted), after
+ * which the sign-in's own read of the card chain, never a lent verdict, verified a card naming the new address. Said only
+ * where the build may follow the move. `{0}` is the new address.
+ */
+const val SIGN_IN_SERVER_MOVED = "this server has moved to {0}, and andvari-cli checked that the move was signed by its operator. Your master password wasn't the problem. Run `andvari-cli card follow --yes` to follow it, then sign in again."
+
+/** The same where no card this device verified names a new address: nothing was followed or changed. */
+const val SIGN_IN_SERVER_MOVED_UNCONFIRMED = "this server says it has moved to a new address, but andvari-cli can't confirm the move yet, so it hasn't changed anything. Your master password wasn't the problem. Try again later, or ask the person who runs your server."
+
+/** A move of the baked public server, which a store build never follows (design section 4.4). */
+const val CARD_MOVED_UPDATE_TOOL = "this server says it moved. Update andvari-cli"
+
 /** The same at a sign-in ([WRONG_CODE_AT_LINK]). `{0}` is the server's address. */
 const val WRONG_CODE_AT_SIGN_IN = "The server at {0} didn't take the two-step code. It was probably wrong or already used. You're not signed in: run the command again with the current code."
 
@@ -1918,10 +1932,27 @@ const val COPY_UNSENT_FLAGGED_UNNAMED = "An item in “{0}” was changed in two
 /** A copy of a flagged row still unsent at the end of a command,MANY: {0} how many, {1} the vault. */
 const val COPY_UNSENT_FLAGGED_MANY = "{0} items in “{1}” were changed in two places, but andvari-cli couldn't save copies of them before this command ended. Nothing is lost: each copy would only have repeated a version of its item you can still see in the web vault and the andvari apps."
 
+/** A copy of the newer version this device held still unsent at the end of a command, one copy: {0} the item, {1} the vault. */
+const val COPY_UNSENT_HELD_NEWER_ONE = "“{0}” in “{1}” now shows a change made on another device to an older version. andvari-cli couldn't save this device's newer version as a copy before this command ended, so that version was removed from this device. It may still be in “{0}”'s history in the web vault and the andvari apps."
+
+/** A copy of the newer version this device held still unsent at the end of a command, item name unknown: {0} the vault. */
+const val COPY_UNSENT_HELD_NEWER_UNNAMED = "An item in “{0}” now shows a change made on another device to an older version. andvari-cli couldn't save this device's newer version as a copy before this command ended, so that version was removed from this device. It may still be in the item's history in the web vault and the andvari apps."
+
+/** Copies of the newer versions this device held still unsent at the end of a command, several: {0} how many, {1} the vault. */
+const val COPY_UNSENT_HELD_NEWER_MANY = "{0} items in “{1}” now show changes made on other devices to older versions. andvari-cli couldn't save this device's newer versions as copies before this command ended, so those versions were removed from this device. They may still be in the items' history in the web vault and the andvari apps."
+
+/**
+ * The exit code of a command that removed from this device a newer version it held: its copy was still unsent when the
+ * command ended ([COPY_UNSENT_HELD_NEWER_ONE]), or was given up during the command ([givenUpHeldNewerLines]). Said by
+ * those lines; never 0, so a script cannot miss it.
+ */
+const val EXIT_VERSION_REMOVED = 9
+
 /**
  * The end-of-command lines for the conflict copies still unsent ([copies]): one per vault and road, the push road's
- * words for a copy from a push answer and the flagged road's for one from a flagged row, each by its count (one named,
- * one unnamed, several). A copy of any other road is not said. A vault whose name this device cannot read ([vaultName] null) is "a vault", unquoted.
+ * words for a copy from a push answer, the flagged road's for one from a flagged row, and the held-newer road's for a
+ * copy of the newer version this device held, each by its count (one named, one unnamed, several). A copy of any other
+ * road is not said. A vault whose name this device cannot read ([vaultName] null) is "a vault", unquoted.
  */
 internal fun unsentCopyLines(copies: List<io.silencelen.andvari.core.client.items.ItemEngine.WaitingCopy>, vaultName: (String) -> String?): List<String> {
     val out = ArrayList<String>()
@@ -1930,6 +1961,7 @@ internal fun unsentCopyLines(copies: List<io.silencelen.andvari.core.client.item
         val forms = when (road) {
             io.silencelen.andvari.core.client.items.ItemNotice.ROAD_PUSH -> Triple(COPY_UNSENT_ONE, COPY_UNSENT_UNNAMED, COPY_UNSENT_MANY)
             io.silencelen.andvari.core.client.items.ItemNotice.ROAD_FLAGGED -> Triple(COPY_UNSENT_FLAGGED_ONE, COPY_UNSENT_FLAGGED_UNNAMED, COPY_UNSENT_FLAGGED_MANY)
+            io.silencelen.andvari.core.client.items.ItemNotice.ROAD_HELD_NEWER -> Triple(COPY_UNSENT_HELD_NEWER_ONE, COPY_UNSENT_HELD_NEWER_UNNAMED, COPY_UNSENT_HELD_NEWER_MANY)
             else -> continue
         }
         val vault = vaultName(vaultId)?.takeIf { it.isNotBlank() }
@@ -1984,6 +2016,18 @@ internal fun savedOverLines(notices: List<io.silencelen.andvari.core.client.item
     }
     return out
 }
+
+/**
+ * The lines for the copies of newer versions this device held that were given up during a command ([notices], the
+ * engine's): each said as the apps say its notice, word for word, once per copy. Every other notice is not said here.
+ */
+internal fun givenUpHeldNewerLines(notices: List<io.silencelen.andvari.core.client.items.ItemNotice>): List<String> =
+    notices.filter { it.kind == io.silencelen.andvari.core.client.items.ItemNotice.CONFLICT_COPY_GIVEN_UP && it.road == io.silencelen.andvari.core.client.items.ItemNotice.ROAD_HELD_NEWER }
+        .distinctBy { it.copyId ?: it.id }
+        .map { io.silencelen.andvari.core.app.content.ContentCopy.notice(it).first }
+
+/** The exit code of a command that ended with [code] and in which [versionRemoved] says a held newer version was removed. */
+internal fun exitAfterHeldCopies(code: Int, versionRemoved: Boolean): Int = if (code == 0 && versionRemoved) EXIT_VERSION_REMOVED else code
 
 /**
  * `vault keep` that could not withdraw it because its first request is still out, which ends (the tool's own sentence).

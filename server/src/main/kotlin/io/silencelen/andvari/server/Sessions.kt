@@ -34,6 +34,12 @@ internal object SessionChains {
     /** The chain of the session `s` in a query that joins `session_chains sc ON sc.sessionId=s.sessionId` (LEFT JOIN). */
     const val CHAIN_OF_S = "COALESCE(sc.chainId,s.sessionId)"
 
+    /** The refresh chain of the session [sessionId] (its own id when it has no row). */
+    fun of(c: Connection, sessionId: String): String =
+        c.queryOne("SELECT $CHAIN_OF_S FROM sessions s LEFT JOIN session_chains sc ON sc.sessionId=s.sessionId WHERE s.sessionId=?", sessionId) {
+            it.getString(1)
+        } ?: sessionId
+
     /**
      * The start-up step for a database a development build of 2026-11-17 ran on, which kept the chain in a column of
      * `sessions` (`chainId`): before the catch-up step rebuilds `sessions` without that column ([Db.RETIRED_COLUMNS]), what

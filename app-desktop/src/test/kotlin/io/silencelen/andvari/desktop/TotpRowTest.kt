@@ -108,6 +108,6 @@ class TotpRowTest {
      *  back into a bare token. */
     @Test
     fun theUnreadableNoticeNamesTheRepair() {
-        assertEquals("This one-time code isn't set up right — edit the item and add it again.", TOTP_URI_UNREADABLE)
+        assertEquals("andvari can't make a code from this item's setup key. Edit the item and enter the key again.", TOTP_URI_UNREADABLE)
     }
 }

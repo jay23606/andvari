@@ -107,6 +107,13 @@ data class AccountDocument(
     val accepted: Map<String, AcceptedRecord>,
     val recovery: RecoveryRecord?,
     val unknown: Map<String, String>,
+    /**
+     * A `recovery` value this build cannot read (a newer posture, a broken `fp` or `at`, not an object), as the compact
+     * JSON it came in; null when [recovery] holds a readable record or there is none. It is kept and written back as it
+     * came, never acted on, and counts as a record present for every automatic write: only a person's choice in
+     * Settings replaces it ([AccountMerge.settingsChoiceChange]).
+     */
+    val unreadableRecovery: String? = null,
 ) {
     companion object {
         const val MAX_CONTACTS = 1000
@@ -245,11 +252,11 @@ object AccountMerge {
             }
         }
         // Recovery.
-        val recovery = pickRecovery(local.recovery, served.recovery)
+        val (recovery, unreadableRecovery) = pickRecoveryKept(local, served)
         // Unknown keys: union, the higher-seq document wins a shared key.
         val (low, high) = if (served.seq > local.seq) local to served else served to local
         val unknown = low.unknown + high.unknown
-        val doc = AccountDocument(maxOf(local.seq, served.seq), contacts, tombs, vaults, accepted, recovery, unknown)
+        val doc = AccountDocument(maxOf(local.seq, served.seq), contacts, tombs, vaults, accepted, recovery, unknown, unreadableRecovery)
         val bounded = bound(doc, limits)
         return MergeResult(bounded.document, anomalies, bounded.fits)
     }
@@ -361,6 +368,58 @@ object AccountMerge {
     /** [next] stamped to supersede [held] ([supersedingAt]): a new recovery choice always wins the merge over the one it replaces. */
     fun supersedingRecovery(next: RecoveryRecord, held: RecoveryRecord?): RecoveryRecord =
         next.copy(at = supersedingAt(next.at, held?.at))
+
+    /**
+     * The recovery record a merge keeps of [local] and [served], readable or not, as (readable, unreadable) with at most
+     * one of them set; each copy holds one at most, a readable record first. Two readable records go by [pickRecovery],
+     * and a record this build cannot read is never dropped for no record. Against another record, where both hold an
+     * integer `at` the newest wins, a tie keeping the unreadable one (between two unreadable ones, the larger written
+     * text). Where either holds none, the record of the higher-seq copy is kept, the local copy's on a tie, as for unknown
+     * keys: a stale record held here never wins over the one served, and a choice made over it in Settings, written at a
+     * higher seq, wins every later merge.
+     */
+    fun pickRecoveryKept(local: AccountDocument, served: AccountDocument): Pair<RecoveryRecord?, String?> {
+        val l = local.recovery
+        val s = served.recovery
+        val ul = if (l == null) local.unreadableRecovery else null
+        val us = if (s == null) served.unreadableRecovery else null
+        if (ul == null && us == null) return pickRecovery(l, s) to null
+        if (l == null && ul == null) return s to us
+        if (s == null && us == null) return l to ul
+        if (ul != null && ul == us) return null to ul
+        val atL = l?.at ?: ul?.let(::unreadableRecoveryAt)
+        val atS = s?.at ?: us?.let(::unreadableRecoveryAt)
+        val keepLocal = when {
+            atL == null || atS == null -> local.seq >= served.seq
+            atL != atS -> atL > atS
+            ul != null && us != null -> byteCompare(ul, us) >= 0
+            else -> ul != null
+        }
+        return if (keepLocal) l to ul else s to us
+    }
+
+    /** The integer `at` of a recovery value this build cannot read, when it is an object that holds one; else null. */
+    fun unreadableRecoveryAt(raw: String): Long? =
+        (runCatching { io.silencelen.andvari.core.model.wire.WireJson.strict.parseToJsonElement(raw) }.getOrNull() as? kotlinx.serialization.json.JsonObject)
+            ?.let { io.silencelen.andvari.core.model.wire.WireGrammar.intOf(it["at"]) }
+
+    /**
+     * The change the sign-up's record write applies (WireOnboarding): it fills a missing record and supersedes a readable
+     * one ([supersedingRecovery]); a record this build cannot read counts as present, so it is left as it is.
+     */
+    fun signUpRecordChange(record: RecoveryRecord): (AccountDocument) -> AccountDocument = { doc ->
+        if (doc.unreadableRecovery != null) doc else doc.copy(recovery = supersedingRecovery(record, doc.recovery))
+    }
+
+    /**
+     * The change a person's recovery choice in Settings applies (WireRecoverySettings): the one road that replaces a
+     * record this build cannot read, stamped past the record it replaces ([supersedingAt]; an unreadable record with no
+     * integer `at` leaves the choice's own time).
+     */
+    fun settingsChoiceChange(record: RecoveryRecord): (AccountDocument) -> AccountDocument = { doc ->
+        val heldAt = doc.recovery?.at ?: doc.unreadableRecovery?.let(::unreadableRecoveryAt)
+        doc.copy(recovery = record.copy(at = supersedingAt(record.at, heldAt)), unreadableRecovery = null)
+    }
 
     /**
      * The `verifiedAt` of a contact for [userId] that [doc] is about to take ([supersedingAt]): later than the pin it

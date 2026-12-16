@@ -123,7 +123,7 @@ class VaultPagesFollowCurrentAppTest {
         assertTrue("if (history != null && history.itemId == d.itemId) HistoryView(model, c, state, history, inline = true)" in detail)
         val section = body(items, "internal fun VaultItemsSection(")
         assertTrue("history != null && (detail == null || detail.itemId != history.itemId) -> HistoryView(model, c, state, history)" in section)
-        val history = body(items, "private fun HistoryView(")
+        val history = body(items, "internal fun HistoryView(")
         assertTrue("if (inline) Quieter(UiText.ph(Placeholder.HISTORY_HIDE)) { c.closeItemHistory() }" in history)
         assertTrue("if (!inline) Quieter(UiText.ph(Placeholder.ITEM_BACK)) { c.closeItemHistory() }" in history)
         // A version's password stays hidden until shown.

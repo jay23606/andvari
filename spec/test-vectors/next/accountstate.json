@@ -1045,7 +1045,7 @@
     },
     {
       "name": "recovery-unknown-posture",
-      "why": "A recovery record with an unknown posture is dropped like any other record.",
+      "why": "A recovery record with an unknown posture is counted as dropped and never acted on, but it is kept as it came: the writer writes it back unchanged, and every automatic write counts it as a record present.",
       "plaintext": "{\"v\":2,\"userId\":\"11111111-1111-4111-8111-111111111111\",\"seq\":7,\"contacts\":{\"22222222-2222-4222-8222-222222222222\":{\"userId\":\"22222222-2222-4222-8222-222222222222\",\"identityPub\":\"RsR6kb6UC2AJ7ChOxdgGDzP6X19IpnQ_nXRkzWMXaRM\",\"label\":\"Qm9i\",\"method\":\"link\",\"verifiedAt\":1763164900000,\"compared\":true,\"madeOn\":\"d0000000-0000-4000-8000-000000000001\",\"kemKey\":\"XFKhaKxSN_xG0WfPvAp2jzh2M4uHSjp1oCsVQ9dtifOj3-bIJ4QygGMtpRRaC-G098efXMSdTQQAD7Cw9SGZz0DE_SQmW8mn6RY-wTxowIRbNpZECOsK6mRG7laW7SrAfzNFipNuijqyziEQ1BydH3UxRVtmC4pnGAoR8tPLm-RkgoVReaXGi2TOXwQsBMACdTyGAyyEblUPqiKEdZKTt9wMn4Ub1tlc2JKewXXAESg666A11CtF1iyJzMY2zpvFRgQ6zKRcB5p-aLStWxKUNIB12dCJrwAWivxugsJdtci7fHo9ltPB6gMYfhZ3TvJdaxbEKoKTlHrG2Wqgaclsl6s3EreQ_tqX1NNlEUA_uMmoeIzDk0lFqMlzFjzB-Jx4egOpJPmYEYemZboAIzuDvdEXVMqSIcGHmxqXMiSr9NhsnaMbZyEdT_FH5OOoMmxbyExe4Oojd0pXw1l2FTK-ksUgHVthm7CS1QvOHHGVW6EdPfjOxIFAZ4YDqmai4pXNqemSthAlKotBZXtu5lpMKRJckbiFTIBBVdU_b6fEf-Z7NqKSp_ZHvNiOXShiVvAbZ7C2m3O2w0ppmza_Tesaiikz79dtqDdquItssBmntHHDmas3sdF-E3KLJtQ-MeRVpDdnO3qg78BLEri6N8UK4oZpbBsXt7quCqKpNbQi4TOBzoINQ9N5XUIfAnmGMZEwG7W6UpOkE4gJGmlVZ7JNC9VSwZasP7DIqEBu7rJOgto5v3aW82aiZBUGv5YQvzhru_wDlVeUQNPILJlCjYsQBrlnZstZ83TLv5apAHJreBfB7RtTkLNs0rhydhFaTpBMtrvGmWVIxzGd7lV4yoRLJxSAwghrVnMBAHezMvxqg9FGxgtjITM4QDq7oVse97RD_wJQnzRzP1yJxdcay6Vjk3M9hos1cgqofRyRbiGx0xSplMan5UgXtTCOJph9_oo54OfDBuGh2cUuh2dQkPmid-GaSCg_GGmHzxwMz6ai4iZN3jSFEbuvX-NbcESOBwQseyiiDdt4RXEIfKCWlMdFAhUe5jICLeI8FaGwlOyDBBIuBdmjn5x6bOl8DIAvH7hzrsbJ4AAYRRCV7BwpvzOb82B2fYvB78gDbdBefzStN9WOinM9NZiTySogIotRcVE7QFY6VmWGc2hFrGs241EdN5iIG8OlPNdE0WiyJwmYyLhbv3Uu30xUJ9Jb4YGQXNAw2cC-dghlW_NQFpujiFJ3aDukZkIIzEGks9EeARu47AuKG4w1g8i0PSdBUsOujmAjsOlb4EyQbRvCJ_y4DjiATyIC3aN0Rro3ThOO0MuVzKeeBpRVHUtXVuUxN3hPltxoyCWZxrKoA5k3qvVnSxdsQlwQWftGIBZxRRkilcyTJoGpTERdSvx6ctSZ35Ii1UyNw7gR3bAZOZWtY6a0WIRzj2NCs3xEqOtlWUVVnEKtWUfJ8hnJAUGiTzJrZ4dzskBFB_QXQdvCW_QHZzU_A0yiZxSLaUZ6S5i5s8mza2sJXsUx30sqk3MEAwuxJ9ZTfaG-fZ8hc99jZghwJXDI8cJGhyxhBaioZC8vcG-QjMkoXXc\",\"pqSig\":\"none\"},\"33333333-3333-4333-8333-333333333333\":{\"userId\":\"33333333-3333-4333-8333-333333333333\",\"identityPub\":\"4PBOYZIKFB51vPHTy4JBKRT15qPVyKur_fjVjPI77Xk\",\"label\":\"Q2Fyb2w\",\"method\":\"link\",\"verifiedAt\":1763164950000,\"compared\":false,\"madeOn\":\"d0000000-0000-4000-8000-000000000002\"}},\"contactTombstones\":{\"44444444-4444-4444-8444-444444444444\":1763164920000},\"vaults\":{\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\":{\"genesisHash\":\"ee65fade6f8fc6a66497b4502e74d52c5a81daa4931c0a817a90d8408672a3f4\",\"seq\":4,\"hash\":\"b4fff77373e68aa208fb5aae993b5054a367b916cc8713847fe9cf60ff9427f6\"},\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\":{\"genesisHash\":\"5d33a55ddece38f460f9fb89c3a139547b342f7cd61871c3797c8b6c16ffc4da\",\"seq\":0,\"hash\":\"5d33a55ddece38f460f9fb89c3a139547b342f7cd61871c3797c8b6c16ffc4da\"}},\"accepted\":{\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\":{\"owner\":\"22222222-2222-4222-8222-222222222222\",\"addSeq\":1,\"at\":1763165000000,\"decision\":\"accept\"},\"bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\":{\"owner\":\"11111111-1111-4111-8111-111111111111\",\"addSeq\":0,\"at\":1763164850000,\"decision\":\"accept\"}},\"recovery\":{\"posture\":\"public\",\"fp\":\"none\",\"at\":1763164810000}}",
       "expect": {
         "refused": false,
@@ -1104,6 +1104,11 @@
               "at": 1763164850000,
               "decision": "accept"
             }
+          },
+          "recovery": {
+            "posture": "public",
+            "fp": "none",
+            "at": 1763164810000
           }
         }
       }

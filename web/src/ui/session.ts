@@ -39,6 +39,14 @@ export interface Session {
    * copy's notice say that end even where the kept token could not be written. Gone with the next session taken.
    */
   endedUnconfirmed?: true;
+  /**
+   * The sign-in that wrote the record: a value this browser makes for each entry of a session (a sign-in, a sign-up, a
+   * kit recovery or an unlock), never a value the server sent (ui/opensession.ts saveSignedInSession). Every other write of the
+   * record starts from the record it read and carries it unchanged (a renewal through the client's rotation hook, the
+   * offline copy turned on or off, the server's end of the session), so the other tabs can tell a renewal from a sign-in
+   * (ui/tabsession.ts anotherSignedInElsewhere). A record an older build wrote has none.
+   */
+  signInMark?: string;
 }
 
 /** Exported for App's cross-tab `storage` listener (F27): a removal of THIS key by
@@ -223,7 +231,15 @@ function readPersisted(): Session | null {
     if (typeof s.userId !== "string" || typeof s.email !== "string") return null;
     // A record written by a pre-cut-over build (it carries `isAdmin`) names an account on the old server: not ours.
     if ("isAdmin" in s) return null;
-    return { baseUrl: s.baseUrl ?? "", userId: s.userId, personalVaultId: s.personalVaultId ?? "", email: s.email, tokens: s.tokens ?? null, ...(s.endedUnconfirmed === true && !s.tokens ? { endedUnconfirmed: true as const } : {}) };
+    return {
+      baseUrl: s.baseUrl ?? "",
+      userId: s.userId,
+      personalVaultId: s.personalVaultId ?? "",
+      email: s.email,
+      tokens: s.tokens ?? null,
+      ...(s.endedUnconfirmed === true && !s.tokens ? { endedUnconfirmed: true as const } : {}),
+      ...(typeof s.signInMark === "string" ? { signInMark: s.signInMark } : {}),
+    };
   } catch {
     return null;
   }

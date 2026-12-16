@@ -804,6 +804,8 @@ open class SessionController(
     suspend fun saveLogin(itemId: String?, input: LoginInput, vaultId: String? = null): ActionResult = action {
         val live = session.get() ?: return@action ActionResult.NotDone(null)
         if (input.name.isBlank()) return@action ActionResult.Failed(NAME_REQUIRED)
+        // This save cannot write kept fields back: such an input would write them empty, so it fails and writes nothing.
+        if (input.keptFields.isNotEmpty()) return@action ActionResult.Failed(io.silencelen.andvari.core.app.content.ContentCopy.SAVE_FAILED)
         val totp = if (input.totp.isBlank()) "" else Totp.normalize(input.totp)
         if (totp.isNotEmpty() && runCatching { Totp.parseUri(totp) }.isFailure) return@action ActionResult.Failed(TOTP_INVALID)
         val existing = itemId?.let { live.engine.open(it) ?: return@action ActionResult.Failed(ITEM_GONE) }
@@ -829,7 +831,7 @@ open class SessionController(
         // Alone with respect to the save queue: an automatic save never writes over this edit from an older read.
         val outcome = saveWithFiles(live, itemId, doc, existing?.vaultId ?: vaultId)
         if (outcome == null || session.get() !== live) return@action notDone(live) // locked meanwhile, or this editor's save runs already
-        update { it.copy(busy = false, items = summaries(it.query), notice = if (outcome == SaveOutcome.QUEUED) HouseholdCopy.SAVE_OFFLINE else it.notice) }
+        update { it.copy(busy = false, items = summaries(it.query), notice = savedOutcomeLine(outcome) ?: it.notice) }
         writeFillSnapshot()
         ActionResult.Ok
     }
@@ -844,6 +846,8 @@ open class SessionController(
     suspend fun saveCard(itemId: String?, input: CardInput, vaultId: String? = null): ActionResult = action {
         val live = session.get() ?: return@action ActionResult.NotDone(null)
         if (input.name.isBlank()) return@action ActionResult.Failed(CARD_NAME_REQUIRED)
+        // This save cannot write kept fields back: such an input would write them empty, so it fails and writes nothing.
+        if (input.keptFields.isNotEmpty()) return@action ActionResult.Failed(io.silencelen.andvari.core.app.content.ContentCopy.SAVE_FAILED)
         val combined = if (input.expMonth.isNotBlank() && CardNormalize.padMonth(input.expMonth) == null && input.expYear.isBlank()) CardNormalize.parseExpiry(input.expMonth) else null
         val month = combined?.expMonth ?: CardNormalize.padMonth(input.expMonth)
         val year = combined?.expYear ?: CardNormalize.yearTo4(input.expYear)
@@ -875,7 +879,7 @@ open class SessionController(
         busy()
         val outcome = saveWithFiles(live, itemId, doc, existing?.vaultId ?: vaultId)
         if (outcome == null || session.get() !== live) return@action notDone(live) // locked meanwhile, or this editor's save runs already
-        update { it.copy(busy = false, items = summaries(it.query), notice = if (outcome == SaveOutcome.QUEUED) HouseholdCopy.SAVE_OFFLINE else it.notice) }
+        update { it.copy(busy = false, items = summaries(it.query), notice = savedOutcomeLine(outcome) ?: it.notice) }
         writeFillSnapshot()
         ActionResult.Ok
     }
@@ -902,6 +906,8 @@ open class SessionController(
     suspend fun saveNote(itemId: String?, input: NoteInput, vaultId: String? = null): ActionResult = action {
         val live = session.get() ?: return@action ActionResult.NotDone(null)
         if (input.name.isBlank()) return@action ActionResult.Failed(NOTE_NAME_REQUIRED)
+        // This save cannot write a kept body back: such an input would write it empty, so it fails and writes nothing.
+        if (input.keptFields.isNotEmpty()) return@action ActionResult.Failed(io.silencelen.andvari.core.app.content.ContentCopy.SAVE_FAILED)
         val existing = itemId?.let { live.engine.open(it) ?: return@action ActionResult.Failed(ITEM_GONE) }
         if (existing != null && existing.doc.type != "note") return@action ActionResult.Failed(ITEM_GONE)
         if (existing == null) newHomeRefusal(live, vaultId)?.let { return@action it }
@@ -912,7 +918,7 @@ open class SessionController(
         busy()
         val outcome = saveWithFiles(live, itemId, doc, existing?.vaultId ?: vaultId)
         if (outcome == null || session.get() !== live) return@action notDone(live) // locked meanwhile, or this editor's save runs already
-        update { it.copy(busy = false, items = summaries(it.query), notice = if (outcome == SaveOutcome.QUEUED) HouseholdCopy.SAVE_OFFLINE else it.notice) }
+        update { it.copy(busy = false, items = summaries(it.query), notice = savedOutcomeLine(outcome) ?: it.notice) }
         writeFillSnapshot()
         ActionResult.Ok
     }
@@ -1014,7 +1020,7 @@ open class SessionController(
         runBounded(BoundedOps.FLAT_MS) { live.engine.restoreDeleted(itemId, deleted.vaultId, doc) }
         if (session.get() !== live) return@action ActionResult.NotDone(null)
         trashRead = trashRead - itemId
-        update { it.copy(busy = false, items = summaries(it.query), vaultNotices = vaultNotices(live), trash = it.trash?.let { trashViews(live) }, notice = ItemCopy.TRASH_RESTORED) }
+        update { it.copy(busy = false, items = summaries(it.query), vaultNotices = vaultNotices(live), trash = it.trash?.let { trashViews(live) }, notice = ItemCopy.trashRestored(live.engine.keptDeletedFilesLeftOut)) }
         writeFillSnapshot()
         ActionResult.Ok
     }
@@ -1091,7 +1097,7 @@ open class SessionController(
         busy()
         val outcome = saves.exclusive { live.engine.save(itemId, doc, item.vaultId) }
         if (session.get() !== live) return@action ActionResult.NotDone(null)
-        update { it.copy(busy = false, items = summaries(it.query), notice = if (outcome == SaveOutcome.QUEUED) HouseholdCopy.SAVE_OFFLINE else ItemCopy.VERSION_RESTORED) }
+        update { it.copy(busy = false, items = summaries(it.query), notice = savedOutcomeLine(outcome) ?: ItemCopy.VERSION_RESTORED) }
         writeFillSnapshot()
         // The history again, best effort: the version just replaced is in it once the server has the restore.
         val fresh = runCatching { runBounded(BoundedOps.FLAT_MS) { live.engine.itemVersions(itemId, item.vaultId) } }
@@ -2783,7 +2789,7 @@ open class SessionController(
             live.engine.remove(itemId).also { if (session.get() === live) runCatching { saves.itemDeletedLocked(live, itemId) } }
         }
         if (session.get() !== live) return@action ActionResult.NotDone(null)
-        update { it.copy(busy = false, items = summaries(it.query), notice = if (outcome == SaveOutcome.QUEUED) HouseholdCopy.SAVE_OFFLINE else it.notice) }
+        update { it.copy(busy = false, items = summaries(it.query), notice = savedOutcomeLine(outcome) ?: it.notice) }
         writeFillSnapshot()
         ActionResult.Ok
     }
@@ -4211,7 +4217,7 @@ open class SessionController(
 
     private fun result(r: ImportResult): ActionResult = when (r) {
         is ImportResult.Done -> {
-            update { it.copy(busy = false, notice = if (r.queuedOffline) HouseholdCopy.SAVE_OFFLINE else it.notice) }
+            update { it.copy(busy = false, notice = savedOutcomeLine(r.outcome) ?: it.notice) }
             ActionResult.Ok
         }
         ImportResult.Gone -> {
@@ -4578,9 +4584,35 @@ internal object RecoverCopy {
     const val DONE = "Master password reset — sign in with your new password."
 }
 
+/**
+ * What a save or a deletion [SessionController]'s engine kept on this device to be sent later says ([SaveOutcome.waits]):
+ * no answer is the queued line; a rate limit, a fault of the server or its refusal to show the item's archived versions,
+ * while they were read, says why it waits and when it goes. Null when it reached the server.
+ */
+fun savedOutcomeLine(outcome: SaveOutcome): String? = when (outcome) {
+    SaveOutcome.APPLIED -> null
+    SaveOutcome.QUEUED -> HouseholdCopy.SAVE_OFFLINE
+    SaveOutcome.KEPT_TOO_MANY_REQUESTS -> CopyKey.SAVE_KEPT_TOO_MANY.english
+    SaveOutcome.KEPT_SERVER_FAULT -> CopyKey.SAVE_KEPT_SERVER_FAULT.english
+    SaveOutcome.KEPT_VERSIONS_REFUSED -> HouseholdCopy.SAVE_KEPT_VERSIONS_REFUSED
+}
+
 /** What the trash and the item history say. */
 internal object ItemCopy {
     const val TRASH_RESTORED = "Item restored."
+
+    /** A restore from the trash that left one file out: the server no longer holds it for this account (`403 no_grant`). */
+    const val TRASH_RESTORED_FILES_LEFT_OUT_ONE = "The item is restored, but 1 attached file was left out: the server no longer holds it for you."
+
+    /** The same with several files left out, {0} their number. */
+    const val TRASH_RESTORED_FILES_LEFT_OUT_MANY = "The item is restored, but {0} attached files were left out: the server no longer holds them for you."
+
+    /** What a restore from the trash says: [TRASH_RESTORED], or, where it left [leftOut] files out, how many. */
+    fun trashRestored(leftOut: Int): String = when {
+        leftOut <= 0 -> TRASH_RESTORED
+        leftOut == 1 -> TRASH_RESTORED_FILES_LEFT_OUT_ONE
+        else -> TRASH_RESTORED_FILES_LEFT_OUT_MANY.replace("{0}", leftOut.toString())
+    }
     const val TRASH_PURGED = "Item deleted for good."
     const val TRASH_GONE = "That item is no longer in the trash. Open the trash again."
     const val TRASH_UNREADABLE = "No readable version of this item is left, so it can only be deleted for good."

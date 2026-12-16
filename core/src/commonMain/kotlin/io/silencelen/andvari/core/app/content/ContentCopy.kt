@@ -71,6 +71,37 @@ object ContentCopy {
     /** The line for a copy or move of one item that did not finish, naming the press: a move when [move], else a copy. */
     fun moveRetry(move: Boolean): String = if (move) MOVE_RETRY_MOVE else MOVE_RETRY_COPY
     const val TRASH_RESTORED = "Item restored."
+
+    /** A restore from the trash that left one file out: the server no longer holds it for this account (`403 no_grant`). */
+    const val TRASH_RESTORED_FILES_LEFT_OUT_ONE = "The item is restored, but 1 attached file was left out: the server no longer holds it for you."
+
+    /** The same with several files left out, {0} their number. */
+    const val TRASH_RESTORED_FILES_LEFT_OUT_MANY = "The item is restored, but {0} attached files were left out: the server no longer holds them for you."
+
+    /** What a restore from the trash says: [TRASH_RESTORED], or, where it left [leftOut] files out, how many. */
+    fun trashRestored(leftOut: Int): String = when {
+        leftOut <= 0 -> TRASH_RESTORED
+        leftOut == 1 -> TRASH_RESTORED_FILES_LEFT_OUT_ONE
+        else -> fillText(TRASH_RESTORED_FILES_LEFT_OUT_MANY, number(leftOut))
+    }
+
+    /**
+     * A restore from the server's trash that left out files the deleted item named and the server no longer holds (an
+     * older server removed them when it deleted the item): {0} the item's name. Only where the item named exactly one
+     * file and it was left out.
+     */
+    const val TRASH_RESTORED_WITHOUT_FILE_ONE = "Restored “{0}” without its attached file: it was removed when the item was deleted."
+
+    /** The same in every other case, {1} how many of its files were left out. */
+    const val TRASH_RESTORED_WITHOUT_FILES_MANY = "Restored “{0}” without {1} of its attached files: they were removed when the item was deleted."
+
+    /**
+     * What a restore from the server's trash says that left out [leftOut] of the [named] files the deleted item named,
+     * by the item's name [itemName]: the one-file form only where the item named one file and it was left out.
+     */
+    fun trashRestoredWithoutFiles(itemName: String?, leftOut: Int, named: Int): String =
+        if (named == 1 && leftOut == 1) fillText(TRASH_RESTORED_WITHOUT_FILE_ONE, trashItem(itemName))
+        else fillText(TRASH_RESTORED_WITHOUT_FILES_MANY, trashItem(itemName), number(leftOut))
     const val TRASH_PURGED = "Item deleted for good."
     /** A deleted shared vault whose name this device cannot read (it holds no key for it). */
     const val DELETED_VAULT_UNNAMED = "Shared vault"
@@ -80,7 +111,7 @@ object ContentCopy {
     /** NEW: the server's deleted-items list did not come to an end ([io.silencelen.andvari.core.client.items.ItemTransport.TRASH_INCOMPLETE]). */
     const val TRASH_LIST_INCOMPLETE = "andvari couldn't load the whole trash from the server, so it isn't shown. Try again later, and tell the server's admin if it keeps happening."
     const val TRASH_EXPLANATION = "Deleted items are kept for 30 days, then removed automatically. " +
-        "Restoring brings the item back, but not its attachments — those were permanently removed when the item was deleted." +
+        "Restoring an item brings its attached files back too." +
         " \"Delete forever\" removes one now."
     const val HISTORY_GONE = "That version is no longer listed. Open the history again."
     const val VERSION_RESTORED = "Restored that version. The one it replaced is in the history."
@@ -176,6 +207,8 @@ object ContentCopy {
         io.silencelen.andvari.core.client.items.Written.KEPT_SESSION_ENDED -> fillNames(CopyKey.SAVE_KEPT_SESSION_ENDED)
         io.silencelen.andvari.core.client.items.Written.KEPT_TOO_MANY_REQUESTS -> fillNames(CopyKey.SAVE_KEPT_TOO_MANY)
         io.silencelen.andvari.core.client.items.Written.KEPT_SERVER_FAULT -> fillNames(CopyKey.SAVE_KEPT_SERVER_FAULT)
+        io.silencelen.andvari.core.client.items.Written.KEPT_VERSIONS_REFUSED -> fillNames(CopyKey.SAVE_KEPT_VERSIONS_REFUSED)
+        io.silencelen.andvari.core.client.items.Written.KEPT_RESEAL_REFUSED -> fillNames(CopyKey.SAVE_KEPT_RESEAL_REFUSED)
     }
 
     /**
@@ -652,48 +685,71 @@ object ContentCopy {
                 "The server sent an older name for one of your vaults than this device has already seen, so andvari kept the newer one. Tell your admin — the server may be misbehaving.",
                 true,
             )
+            // Item rows below this device's mark; shown on its vault, so the forms without a vault.
+            io.silencelen.andvari.core.client.items.ItemCounter.NOTICE_KIND ->
+                io.silencelen.andvari.core.client.HouseholdCopy.itemReplayNotice(n.reason, n.setAside, n.count ?: 1, n.itemName)
             ItemNotice.ROLLBACK -> Pair(ROLLBACK, true)
             ItemNotice.PERSONAL_KEPT -> Pair(PERSONAL_KEPT, true)
-            // The held-newer road has no words yet: nothing speaks for it, the general line neither (an empty line is not shown).
             ItemNotice.CONFLICT_COPY_WAITS, ItemNotice.CONFLICT_COPY_FILES_LEFT_OUT, ItemNotice.CONFLICT_COPY_GIVEN_UP ->
-                if (n.road == ItemNotice.ROAD_HELD_NEWER) Pair("", false)
-                else conflictCopy(n)?.let { Pair(it, false) } ?: Pair(fillNames(CopyKey.NOTICE_SOMETHING_CHANGED, name), true)
+                conflictCopy(n)?.let { Pair(it, false) } ?: Pair(fillNames(CopyKey.NOTICE_SOMETHING_CHANGED, name), true)
             ItemNotice.CONFLICT_COPY_SAVED_OVER -> Pair(savedOver(n), false)
             else -> Pair(fillNames(CopyKey.NOTICE_SOMETHING_CHANGED, name), true)
         }
     }
 
     /**
-     * A conflict copy's notice, its words chosen by the copy's road ([ItemNotice.road]): a push answer's or a flagged row's.
-     * Null for any other road (the held-newer road has no words yet, and a copy whose road is not known is said as
-     * neither), and for a copy of a flagged row given up with its vault gone whose item this device cannot name (there
-     * are no words for that case).
+     * A conflict copy's notice, its words chosen by the copy's road ([ItemNotice.road]): a push answer's, a flagged row's,
+     * or the newer version this device held (held-newer), each road's words for its own. Null for any other road (a copy
+     * whose road is not known is said as none of them, apart from a kept record that no longer opened, given up as
+     * unreadable).
      */
     internal fun conflictCopy(n: ItemNotice): String? {
-        val flagged = when (n.road) {
-            ItemNotice.ROAD_PUSH -> false
-            ItemNotice.ROAD_FLAGGED -> true
+        val road = when (n.road) {
+            ItemNotice.ROAD_PUSH -> PUSH_WORDS
+            ItemNotice.ROAD_FLAGGED -> FLAGGED_WORDS
+            ItemNotice.ROAD_HELD_NEWER -> HELD_NEWER_WORDS
             // A kept record that no longer opened: no road, vault or item is known.
             null -> return if (n.kind == ItemNotice.CONFLICT_COPY_GIVEN_UP && n.reason == ItemNotice.GIVEN_UP_UNREADABLE) fillNames(CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_UNOPENED) else null
             else -> return null
         }
         val vault = if (n.vaultName.isBlank()) Slot("a vault", named = false) else Slot(n.vaultName, named = true)
         return when (n.kind) {
-            ItemNotice.CONFLICT_COPY_WAITS -> copyWaits(n, flagged, vault)
-            ItemNotice.CONFLICT_COPY_FILES_LEFT_OUT -> copyLeftOut(n, flagged)
-            ItemNotice.CONFLICT_COPY_GIVEN_UP -> copyGivenUp(n, flagged)
+            ItemNotice.CONFLICT_COPY_WAITS -> copyWaits(n, road, vault)
+            ItemNotice.CONFLICT_COPY_FILES_LEFT_OUT -> copyLeftOut(n, road)
+            ItemNotice.CONFLICT_COPY_GIVEN_UP -> if (road === HELD_NEWER_WORDS) copyGivenUpHeldNewer(n) else copyGivenUp(n, road === FLAGGED_WORDS)
             else -> null
         }
     }
 
+    /**
+     * The words of one road of conflict copies: the waiting notice's openings ([waitsOne] named, [waitsUnnamed], [waitsMany])
+     * and the left-out notice's part that names the item ([prefix], or [prefixUnknown] where its name is not known).
+     */
+    private class RoadWords(val waitsOne: CopyKey, val waitsUnnamed: CopyKey, val waitsMany: CopyKey, val prefix: CopyKey, val prefixUnknown: CopyKey)
+
+    private val PUSH_WORDS = RoadWords(
+        CopyKey.NOTICE_CONFLICT_COPY_WAITS_ONE, CopyKey.NOTICE_CONFLICT_COPY_WAITS_UNNAMED, CopyKey.NOTICE_CONFLICT_COPY_WAITS_MANY,
+        CopyKey.NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX, CopyKey.NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX_UNKNOWN,
+    )
+
+    private val FLAGGED_WORDS = RoadWords(
+        CopyKey.NOTICE_CONFLICT_COPY_WAITS_FLAGGED_ONE, CopyKey.NOTICE_CONFLICT_COPY_WAITS_FLAGGED_UNNAMED, CopyKey.NOTICE_CONFLICT_COPY_WAITS_FLAGGED_MANY,
+        CopyKey.NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX_FLAGGED, CopyKey.NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX_FLAGGED_UNKNOWN,
+    )
+
+    private val HELD_NEWER_WORDS = RoadWords(
+        CopyKey.NOTICE_CONFLICT_COPY_WAITS_HELD_NEWER_ONE, CopyKey.NOTICE_CONFLICT_COPY_WAITS_HELD_NEWER_UNNAMED, CopyKey.NOTICE_CONFLICT_COPY_WAITS_HELD_NEWER_MANY,
+        CopyKey.NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX_HELD_NEWER, CopyKey.NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX_HELD_NEWER_UNKNOWN,
+    )
+
     /** The waiting notice: the opening by road and count, then the closing by where the copies wait. */
-    private fun copyWaits(n: ItemNotice, flagged: Boolean, vault: Slot): String {
+    private fun copyWaits(n: ItemNotice, road: RoadWords, vault: Slot): String {
         val count = n.count ?: 1
         val item = n.itemName?.takeIf { it.isNotBlank() }
         val opener = when {
-            count > 1 -> fillNames(if (flagged) CopyKey.NOTICE_CONFLICT_COPY_WAITS_FLAGGED_MANY else CopyKey.NOTICE_CONFLICT_COPY_WAITS_MANY, said(count.toString()), vault)
-            item != null -> fillNames(if (flagged) CopyKey.NOTICE_CONFLICT_COPY_WAITS_FLAGGED_ONE else CopyKey.NOTICE_CONFLICT_COPY_WAITS_ONE, said(item), vault)
-            else -> fillNames(if (flagged) CopyKey.NOTICE_CONFLICT_COPY_WAITS_FLAGGED_UNNAMED else CopyKey.NOTICE_CONFLICT_COPY_WAITS_UNNAMED, vault)
+            count > 1 -> fillNames(road.waitsMany, said(count.toString()), vault)
+            item != null -> fillNames(road.waitsOne, said(item), vault)
+            else -> fillNames(road.waitsUnnamed, vault)
         }
         val tail = when {
             n.memoryOnly -> if (count > 1) CopyKey.NOTICE_CONFLICT_COPY_WAITS_MEMORY_MANY else CopyKey.NOTICE_CONFLICT_COPY_WAITS_MEMORY_ONE
@@ -714,10 +770,10 @@ object ContentCopy {
 
     /**
      * The left-out notice, said once per copy: files the server no longer holds, files that would not open, or both; the
-     * part that names the item swapped where its name is not known, and on the flagged road. One file: its name, or the
-     * no-name form; several: every name only when every one is known, else the count-only form.
+     * part that names the item swapped for the road's own ([RoadWords.prefix]), and where its name is not known. One file:
+     * its name, or the no-name form; several: every name only when every one is known, else the count-only form.
      */
-    private fun copyLeftOut(n: ItemNotice, flagged: Boolean): String? {
+    private fun copyLeftOut(n: ItemNotice, road: RoadWords): String? {
         val gone = n.fileNames.orEmpty()
         val unopened = n.unopenableNames.orEmpty()
         val total = gone.size + unopened.size
@@ -735,12 +791,7 @@ object ContentCopy {
             }
         }
         val item = n.sourceName?.takeIf { it.isNotBlank() }
-        val prefix = when {
-            flagged && item != null -> CopyKey.NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX_FLAGGED
-            flagged -> CopyKey.NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX_FLAGGED_UNKNOWN
-            item != null -> CopyKey.NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX
-            else -> CopyKey.NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX_UNKNOWN
-        }
+        val prefix = if (item != null) road.prefix else road.prefixUnknown
         val template = key.english.replace(CopyKey.NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX.english, prefix.english)
         val second = if (total == 1) (gone + unopened).single() else total.toString()
         return fillText(template, said(item ?: ""), said(second), said(quotedList(gone.ifEmpty { unopened })), said(quotedList(unopened)))
@@ -792,6 +843,20 @@ object ContentCopy {
             item != null -> fillNames(CopyKey.NOTICE_CONFLICT_COPY_SAVED_OVER_ONE_NO_VAULT, said(item))
             vault != null -> fillNames(CopyKey.NOTICE_CONFLICT_COPY_SAVED_OVER_UNNAMED, vault)
             else -> fillNames(CopyKey.NOTICE_CONFLICT_COPY_SAVED_OVER_UNNAMED_NO_VAULT)
+        }
+    }
+
+    /**
+     * The given-up notice of a copy of the newer version this device held, one per copy (its count is not read):
+     * reader-only or unreadable, or its vault gone, each with the item named or not known.
+     */
+    private fun copyGivenUpHeldNewer(n: ItemNotice): String {
+        val gone = n.reason == ItemNotice.GIVEN_UP_GONE
+        val item = n.itemName?.takeIf { it.isNotBlank() }
+        return when {
+            item != null -> fillNames(if (gone) CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_HELD_NEWER_GONE else CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_HELD_NEWER, said(item))
+            gone -> fillNames(CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_HELD_NEWER_GONE_UNKNOWN)
+            else -> fillNames(CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_HELD_NEWER_UNKNOWN)
         }
     }
 

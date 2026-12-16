@@ -23,8 +23,10 @@ import kotlin.coroutines.cancellation.CancellationException
 
 /** How a save or an undo the person asked for ended. */
 internal sealed interface ImportResult {
-    /** Written; [queuedOffline] when the vault queued it for the next sync. */
-    data class Done(val queuedOffline: Boolean) : ImportResult
+    /** Written, as [outcome] says: kept on this device for a later sync where it waits ([queuedOffline]). */
+    data class Done(val outcome: SaveOutcome) : ImportResult {
+        val queuedOffline: Boolean get() = outcome.waits
+    }
 
     /** There was nothing to do it to (already gone, or the vault locked). */
     data object Gone : ImportResult
@@ -445,7 +447,7 @@ internal class SaveImporter(
         finish(live, id, record)
         wrote()
         publish(pendingViews(), appliedViews(), false)
-        ImportResult.Done(queuedOffline = lastOutcome == SaveOutcome.QUEUED)
+        ImportResult.Done(lastOutcome)
     }
 
     /** Discard one listed capture: it leaves the queue and nothing is written. */
@@ -476,10 +478,11 @@ internal class SaveImporter(
     /** [undo] for every listed save; a failure names how many could not be undone. */
     suspend fun undoAll(live: VaultSession.Unlocked, stillLive: () -> Boolean): ImportResult = op {
         var failed = 0
-        var queued = false
+        // The first undo that waits says how the undos wait.
+        var waiting = SaveOutcome.APPLIED
         for (id in applied.keys.toList()) {
             when (val r = undoLocked(live, id)) {
-                is ImportResult.Done -> queued = queued || r.queuedOffline
+                is ImportResult.Done -> if (!waiting.waits) waiting = r.outcome
                 else -> failed++
             }
             if (!stillLive()) return@op ImportResult.Gone
@@ -487,7 +490,7 @@ internal class SaveImporter(
         storeApplied(live, Persist.PERSON)
         wrote()
         publish(pendingViews(), appliedViews(), false)
-        if (failed == 0) ImportResult.Done(queued) else ImportResult.Failed(if (failed == 1) UNDO_CHANGED else "$failed of these have changed since, so they were not undone.")
+        if (failed == 0) ImportResult.Done(waiting) else ImportResult.Failed(if (failed == 1) UNDO_CHANGED else "$failed of these have changed since, so they were not undone.")
     }
 
     private suspend fun undoLocked(live: VaultSession.Unlocked, id: String): ImportResult {
@@ -507,7 +510,7 @@ internal class SaveImporter(
             live.engine.save(item.itemId, item.doc.copy(login = restored), item.vaultId)
         }
         applied.remove(id)
-        return ImportResult.Done(outcome == SaveOutcome.QUEUED)
+        return ImportResult.Done(outcome)
     }
 
     /**

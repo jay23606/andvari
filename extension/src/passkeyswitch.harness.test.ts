@@ -86,7 +86,7 @@ test("switched on in a test build: relay and page script registered with autofil
     // The relay is registered before the page script: the page script finds it listening.
     const ids = world.registered.map((r) => r.id);
     assert.ok(ids.indexOf("passkey-relay") < ids.indexOf("passkey-page"));
-    // The worker answers every request "not mine" in this build.
+    // The worker answers a request with no options "not mine".
     const w = await world.start();
     assert.deepEqual(await w.page({ type: "passkeyRequest", kind: "get" }, 7, "https://site.example"), { outcome: "notMine" });
   } finally {
@@ -94,9 +94,10 @@ test("switched on in a test build: relay and page script registered with autofil
   }
 });
 
-test("the release worker bundles no passkey registration; a test build's does", async () => {
+test("the release worker bundles no passkey registration, only the unregister of the two ids a switched-on build left; a test build's does", async () => {
   const off = await chromeWorker(false);
-  for (const marker of ["passkey-page", "passkey-relay", '"MAIN"']) assert.ok(!off.includes(marker), `the switched-off worker holds ${marker}`);
+  for (const marker of ["passkey-page.js", "passkey-relay.js", '"MAIN"', "andvari-passkey-request.", "andvari-passkey-prompt"]) assert.ok(!off.includes(marker), `the switched-off worker holds ${marker}`);
+  for (const id of ["passkey-page", "passkey-relay"]) assert.equal(off.split(`"${id}"`).length - 1, 1, `the switched-off worker names ${id} once, in its unregister`);
   const on = await chromeWorker(true);
   for (const marker of ["passkey-page.js", "passkey-relay.js", '"MAIN"']) assert.ok(on.includes(marker), `the switched-on worker lacks ${marker}`);
 });

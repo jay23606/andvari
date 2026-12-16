@@ -459,10 +459,12 @@ class AndvariApi(
     ): T {
         val nonce = ProvedCalls.nonceOf(nonceB64) ?: throw ApiException(0, ProvedCalls.BAD_NONCE, "the served nonce is not 32 bytes")
         val bytes = bodyJson.encodeToByteArray()
-        val proof = AuthProof.sign(crypto, signSecret, purpose, OriginCanon.canonicalOrigin(baseUrl), subject, nonce, bytes)
+        val origin = OriginCanon.canonicalOrigin(baseUrl)
+        val proof = AuthProof.sign(crypto, signSecret, purpose, origin, subject, nonce, bytes)
         val resp = http.post(baseUrl + path) {
             common(auth = false)
             header(AuthProof.HEADER, proof)
+            header(AuthProof.ORIGIN_HEADER, origin)
             setBody(ByteArrayContent(bytes, ContentType.Application.Json))
         }
         if (!resp.status.isSuccess()) throw errorFrom(resp)
@@ -481,10 +483,11 @@ class AndvariApi(
             call("POST", "/api/v1/account/challenge", io.silencelen.andvari.core.model.wire.ChallengeRequest(purpose))
         val nonce = ProvedCalls.nonceOf(c.nonce) ?: throw ApiException(0, ProvedCalls.BAD_NONCE, "the served nonce is not 32 bytes")
         val bytes = bodyJson.encodeToByteArray()
-        val proof = AuthProof.sign(createCryptoProvider(), signSecret, purpose, OriginCanon.canonicalOrigin(baseUrl), userId, nonce, bytes)
+        val origin = OriginCanon.canonicalOrigin(baseUrl)
+        val proof = AuthProof.sign(createCryptoProvider(), signSecret, purpose, origin, userId, nonce, bytes)
         return when (method) {
-            "POST" -> http.post(baseUrl + path) { common(auth = true); header(AuthProof.HEADER, proof); setBody(ByteArrayContent(bytes, ContentType.Application.Json)) }
-            "PUT" -> http.put(baseUrl + path) { common(auth = true); header(AuthProof.HEADER, proof); setBody(ByteArrayContent(bytes, ContentType.Application.Json)) }
+            "POST" -> http.post(baseUrl + path) { common(auth = true); header(AuthProof.HEADER, proof); header(AuthProof.ORIGIN_HEADER, origin); setBody(ByteArrayContent(bytes, ContentType.Application.Json)) }
+            "PUT" -> http.put(baseUrl + path) { common(auth = true); header(AuthProof.HEADER, proof); header(AuthProof.ORIGIN_HEADER, origin); setBody(ByteArrayContent(bytes, ContentType.Application.Json)) }
             else -> error("unsupported method $method")
         }
     }

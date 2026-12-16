@@ -75,8 +75,13 @@ test("H69 — the popup sends forCopy from the click path and NEVER from the tic
   assert.ok(copy.includes('ask({ type: "totp", itemId, forCopy: true })'), "the chip click must flag the copy");
   const tick = spanOf(popup, "async function tickTotp(", "/* ---- cards:");
   assert.ok(!tick.includes("forCopy"), "the 1 s display ticker must never flag a use");
-  // One flagged send in the whole surface — a second one would be a second, unreviewed use path.
-  assert.equal((popup.match(/forCopy: true/g) ?? []).length, 1, "exactly one forCopy call site");
+  // A password's Copy and a card detail's copy are copies too: the worker asks each as a copy.
+  const password = spanOf(popup, "async function copyPassword(", "/* ---- live TOTP chips");
+  assert.ok(password.includes("forCopy: true"), "a password's Copy flags the copy");
+  const card = spanOf(popup, "async function copyCardField(", "/* ---- the ask before");
+  assert.ok(card.includes("forCopy: true"), "a card detail's copy flags the copy");
+  // One flagged send per copy press, and none elsewhere: another would be another, unreviewed use path.
+  assert.equal((popup.match(/forCopy: true/g) ?? []).length, 3, "exactly three forCopy call sites: the code's, the password's and the card's copy");
 });
 
 // ---- H70: the G21 reader gate's input is refreshed by the periodic pull ----

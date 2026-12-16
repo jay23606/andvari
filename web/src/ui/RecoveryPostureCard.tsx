@@ -32,16 +32,20 @@ const answerFor = (r: KnownRecord): RecoveryChoiceValue | null => (isRecord(r) ?
 
 /**
  * Settings → who can restore this account (design §7.7, §4.5), and the same question at unlock where the account state
- * holds no recovery record (EscrowPrompt, with [onLater]). The offer is made fresh when the card opens (the card chain
- * is fetched and walked again) and the account state is read for the record in force; the choice, its box and any
- * unsigned-change keep are §7.7's RecoveryChoice; saving asks the master password and writes the choice to the account
- * state and this browser's mirror with the escrow change (setRecoveryPosture, the one PUT /account/recovery).
- * The card shows the record's answer. While no record is known (none held, or the state unread) it shows the question
- * with no answer chosen, whatever the server serves about recovery: "Only me" is offered even where the card offers no
- * operator recovery (its PUT deletes any escrow the server holds), and the card says it only once that PUT has
- * succeeded. A write that fails leaves the question up; a stale state (`409 stale_state`) is read again and the card
- * shows what it then holds, never sending the answer again unasked. With a record and no operator recovery offered the
- * card draws nothing; where the card chain or the key cannot be checked now it says so and changes nothing.
+ * holds no recovery record (EscrowPrompt, with [onLater]; a record this build cannot read is a record there, so the
+ * unlock does not ask). The offer is made fresh when the card opens (the card chain is fetched and walked again) and the
+ * account state is read for the record in force; the choice, its box and any unsigned-change keep are §7.7's
+ * RecoveryChoice; saving asks the master password and writes the choice to the account state and this browser's mirror
+ * with the escrow change (setRecoveryPosture, the one PUT /account/recovery).
+ * The card shows the record's answer. While no record is known (none held, a record this build cannot read, which stays
+ * as it came until a choice saved here replaces it, or the state unread) it shows the question with no answer chosen,
+ * whatever the server serves about recovery: "Only me" is offered even where the card offers no operator recovery (its
+ * PUT deletes any escrow the server holds), and the card says it only once that PUT has succeeded. A write that fails
+ * leaves the question up, with no answer chosen while no record is known; a stale state (`409 stale_state`) is read
+ * again and the card shows what it then holds, never sending the answer again unasked. Where no operator recovery is
+ * offered, an Only me record draws nothing (after the card's own save its saved line stays), and an operator record is
+ * drawn with Only me its one answer, since the escrow that may stand can only be removed here. Where the card chain or
+ * the key cannot be checked now it says so, shows no answer and changes nothing.
  */
 export function RecoveryPostureCard({ settings, shared, storage = browserStorage, onLater }: { settings: SettingsSession; shared: SharedLogSession; storage?: KeyValue; onLater?: () => void }) {
   const [offer, setOffer] = useState<OperatorOffer | null | "loading" | "none">("loading");

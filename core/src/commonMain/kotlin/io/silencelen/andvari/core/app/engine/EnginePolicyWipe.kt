@@ -7,12 +7,18 @@ import io.silencelen.andvari.core.app.PolicyWipeNotice
 import io.silencelen.andvari.core.app.content.PolicyRemovalWait
 import io.silencelen.andvari.core.client.VaultCache
 import io.silencelen.andvari.core.client.items.CopyDeletion
+import io.silencelen.andvari.core.client.items.ItemEngine
+import io.silencelen.andvari.core.client.items.ItemNotice
+import io.silencelen.andvari.core.client.items.ItemResult
 import io.silencelen.andvari.core.client.items.ItemStore
+import io.silencelen.andvari.core.client.items.ItemTransport
 import io.silencelen.andvari.core.client.items.WireItemTransport
+import io.silencelen.andvari.core.client.net.NoAnswerKind
 import io.silencelen.andvari.core.client.net.WireResult
 import io.silencelen.andvari.core.client.pin.OriginAccess
 import io.silencelen.andvari.core.client.session.KeptPolicy
 import io.silencelen.andvari.core.client.session.PolicyWipeMarks
+import io.silencelen.andvari.core.crypto.KeysGoneException
 import io.silencelen.andvari.core.model.wire.ItemUpload
 import io.silencelen.andvari.core.model.wire.MutationOp
 import io.silencelen.andvari.core.model.wire.MutationStatus
@@ -325,6 +331,20 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
         val out: io.silencelen.andvari.core.client.items.ItemEngine.Outbound?,
         /** The open content over the copy, if any. */
         val content: io.silencelen.andvari.core.app.content.EngineVaultContent?,
+        /** The queued puts made over a row that carries the conflict flag ([ItemEngine.overFlaggedRow]), by change id. */
+        val flagged: Set<String>,
+        /** The kept saves' puts made over such a row, by change id. */
+        val keptFlagged: Set<String>,
+        /** The item engine of the vault open over the copy, which seals such a put again above what the run read; if any. */
+        val items: ItemEngine?,
+        /**
+         * The copies of a newer version the copy held that wait ([ItemEngine.heldCopiesWaiting]), by the source's id (the
+         * id the item and the flagged rev give, as [ItemEngine.HeldRemovalTally] counts them): each runs once in the pass,
+         * and one the pass does not land is a change not sent, or one that may have arrived where its put got no answer.
+         */
+        val held: Set<String>,
+        /** The item engine whose cache is the copy, which runs those copies ([ItemEngine.runHeldBeforeRemoval]); if any. */
+        val heldBy: ItemEngine?,
     )
 
     /** Step 3 and 4. */
@@ -578,6 +598,74 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
             return true
         }
         val transport = WireItemTransport(app.clientFor(origin), null)
+        // A put over a row that carries the conflict flag goes only above its item's archived versions (spec 02 section 3):
+        // one read of them per item, on this pass's own transport and under its session and card checks. The highest
+        // counter among them that opens here, or null where the read failed or did not decode, or no engine is open over
+        // the copy to seal such a put again; a read the card held back, or one the session no longer allows, ends the pass
+        // as a push would.
+        val tops = HashMap<String, Long?>()
+        suspend fun archivedTop(itemId: String, vaultId: String): Long? {
+            if (tops.containsKey(itemId)) return tops[itemId]
+            val items = read.items
+            if (items == null) {
+                tops[itemId] = null
+                return null
+            }
+            if (cannotGoOn()) {
+                stopped = true
+                return null
+            }
+            val answer = withTimeoutOrNull(requestMs) { transport.versions(itemId) }
+            currentCoroutineContext().ensureActive()
+            if (cardHeld(answer)) {
+                heldForCard = true
+                stopped = true
+                return null
+            }
+            val versions = (answer as? WireResult.Ok)?.value
+            val top = if (versions == null) null else runCatching { items.archivedTopOf(itemId, vaultId, versions) }.getOrNull()
+            tops[itemId] = top
+            return top
+        }
+        // The queued puts sealed again above what the run read, by change id: each goes in place of the one queued.
+        val aboveTop = HashMap<String, io.silencelen.andvari.core.model.wire.Mutation>()
+        // The copies of a newer version the copy held that wait: each runs once, after the kept saves, through the engine
+        // whose cache is the copy, on this pass's own transport. Each request of theirs is checked as every request of the
+        // pass is: none once the pass ended or may not go on, each within one request's limit, the first that gets no
+        // answer ends the pass, and one the card held back ends it as a push would. A refusal is the copy's own run's to
+        // judge, as at any sync. What landed, or was given up for a reason of its own, is in [heldTally]. A copy's put
+        // that left and got no answer, or was still out when the whole limit struck, may have arrived (R11): that copy is
+        // kept in [heldMayHaveArrived], by its source's id ([ItemEngine.HeldRemovalTally.sourceOf]).
+        val heldTally = ItemEngine.HeldRemovalTally()
+        var heldInFlight = false
+        var heldPutsOut: List<String> = emptyList()
+        val heldMayHaveArrived = LinkedHashSet<String>()
+        suspend fun <T> checked(copies: List<String> = emptyList(), call: suspend () -> WireResult<T>): WireResult<T> {
+            if (stopped || cannotGoOn()) {
+                stopped = true
+                return WireResult.NoAnswer(NoAnswerKind.TRANSPORT, neverLeft = true)
+            }
+            heldInFlight = true
+            heldPutsOut = copies
+            val answer = withTimeoutOrNull(requestMs) { call() }
+            currentCoroutineContext().ensureActive()
+            heldInFlight = false
+            heldPutsOut = emptyList()
+            if (cardHeld(answer)) {
+                heldForCard = true
+                stopped = true
+            }
+            if (answer == null || (answer is WireResult.NoAnswer && !answer.neverLeft)) heldMayHaveArrived += copies
+            if (answer == null || answer is WireResult.NoAnswer) stopped = true
+            return answer ?: WireResult.NoAnswer(NoAnswerKind.TIMEOUT)
+        }
+        val heldTransport = object : ItemTransport by transport {
+            override suspend fun push(mutations: List<io.silencelen.andvari.core.model.wire.Mutation>) =
+                checked(mutations.mapNotNull { heldTally.sourceOf[it.itemId] }) { transport.push(mutations) }
+            override suspend fun uploadAttachment(attachmentId: String, itemId: String, vaultId: String, body: ByteArray) =
+                checked { transport.uploadAttachment(attachmentId, itemId, vaultId, body) }
+            override suspend fun downloadAttachment(attachmentId: String, expectedBytes: Long) = checked { transport.downloadAttachment(attachmentId, expectedBytes) }
+        }
         withTimeoutOrNull(wholeMs) {
             if (outOpen) {
                 // The request out comes first in the pass: its answer, as the engine settled it, within one request's limit.
@@ -607,6 +695,31 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
                     }
                 }
             }
+            // Each queued put over a row that carries the conflict flag goes above its item's archived versions, sealed again
+            // above them under its own change id. One whose versions cannot be read, or that cannot be sealed again, is not
+            // sent, and is counted as a row not sent is; the pass goes on with the rest.
+            if (!stopped && read.flagged.isNotEmpty()) {
+                val going = ArrayList<io.silencelen.andvari.core.model.Mutation>(rows.size)
+                for ((i, m) in rows.withIndex()) {
+                    if (m.mutationId !in read.flagged) {
+                        going += m
+                        continue
+                    }
+                    val top = archivedTop(m.itemId, m.vaultId)
+                    if (stopped) {
+                        going += rows.subList(i, rows.size)
+                        break
+                    }
+                    val above = if (top == null) null else sealedAbove(read.items, m, top)
+                    if (above == null) {
+                        notTaken(listOf(m))
+                    } else {
+                        aboveTop[m.mutationId] = above
+                        going += m
+                    }
+                }
+                rows = going
+            }
             while (!stopped && reached < rows.size) {
                 // Each request with the kept session of this copy's own account, checked now: an ended one sends nothing
                 // more. So is whether the server is stopped here (a fork another call found meanwhile stops the pass).
@@ -616,7 +729,7 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
                 }
                 val chunk = rows.subList(reached, minOf(rows.size, reached + BATCH))
                 inFlight = chunk.size
-                val answer = withTimeoutOrNull(requestMs) { transport.push(chunk.map { it.wire() }) }
+                val answer = withTimeoutOrNull(requestMs) { transport.push(chunk.map { aboveTop[it.mutationId] ?: it.wire() }) }
                 // The app interface closed meanwhile (the process ends): nothing is counted or removed; the mark stays,
                 // and the next opening runs the attempt again from the start (a transport may answer a cancel as no answer).
                 currentCoroutineContext().ensureActive()
@@ -659,7 +772,16 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
             while (!stopped && keptReached < kept.size) {
                 if (cannotGoOn()) break
                 val k = kept[keptReached]
-                val put = k.put
+                val made = k.put
+                // A kept save over a row that carries the conflict flag goes above its item's archived versions as a queued
+                // put does, sealed again above them before its files go up; where they cannot be read, it is not sent.
+                var above = made
+                if (made != null && made.mutationId in read.keptFlagged) {
+                    val top = archivedTop(made.itemId, made.vaultId)
+                    if (stopped) break
+                    above = if (top == null) null else k.sealAbove(top)
+                }
+                val put = above
                 if (put == null) {
                     notSent++
                     keptReached++
@@ -719,6 +841,19 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
             // The write or sync whose request was out answers what became of it (made, or not, or not known) before the copy
             // goes, as it would have while this run sent that request itself; within one request's limit.
             if (out != null) read.content?.let { c -> withTimeoutOrNull(requestMs) { c.settled() } }
+            // Then each copy of a newer version the copy held that waits, once, whatever its spacing says; its run counts
+            // under that spacing as any other. A lock ends them; a copy not run, or not landed, is a change not sent, but
+            // one whose put may have arrived.
+            val heldBy = read.heldBy
+            if (!stopped && heldBy != null && read.held.isNotEmpty()) {
+                try {
+                    heldBy.runHeldBeforeRemoval(heldTransport, { if (!stopped && cannotGoOn()) stopped = true; !stopped }, heldTally)
+                } catch (c: kotlin.coroutines.cancellation.CancellationException) {
+                    throw c
+                } catch (e: Exception) {
+                    // A copy that cannot be read for them runs none: each is counted below.
+                }
+            }
         }
         currentCoroutineContext().ensureActive()
         // A count rests on the server's card verified right before it, read once more now (one request per run that
@@ -736,7 +871,12 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
             val v = app.vault?.takeIf { !it.closed && it.origin == origin && it.userId == userId && it.wipeOwed }
             val fault = if (v != null) app.closeVaultForWipe() else null
             app.afterClose({ fault }) {
-                if (v != null && app.phase == AppPhase.UNLOCKED) app.reopenAfterWipe()
+                if (v != null && app.phase == AppPhase.UNLOCKED) {
+                    app.reopenAfterWipe()
+                    // A copy of a newer version that landed in the pass is told by the vault composed again; one that did not
+                    // waits in the copy, as before the rule.
+                    sayAfterRemoval(heldTally.said)
+                }
                 app.publish()
             }
             return
@@ -744,7 +884,7 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
         // The card, withheld or forked, held the one try back: nothing is counted and nothing removed; the removal stays
         // owed, the open vault stays closed for writing, and the try is made again once the card verifies ([cardVerified])
         // or at the next opening. So does a try the whole limit ended with a request out while the card no longer verifies.
-        if (!heldForCard && (outOpen || inFlight > 0 || keptInFlight) && cardNotVerifiedNow()) heldForCard = true
+        if (!heldForCard && (outOpen || inFlight > 0 || keptInFlight || heldInFlight) && cardNotVerifiedNow()) heldForCard = true
         // And so does every try while no card of this server has verified since this start, whatever road brought it
         // here: a card route the server answered with a refusal, a try that made no request carrying a credential, a
         // session its server ended. Nothing yet proves that the rules came from the pinned server, so nothing is counted
@@ -783,6 +923,16 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
         }
         notSent += kept.size - keptReached
         unsure += read.keptPlans
+        // A copy of a newer version the copy held that the pass did not land, or did not reach, is a change not sent; it
+        // goes with the copy, and is said given up beside the removal's notice. One whose put left and got no answer, or
+        // was still out when the whole limit struck, may have arrived: it goes with the copy too, counted as a change that
+        // may or may not have arrived, and that count is all that is said of it.
+        if (heldInFlight) heldMayHaveArrived += heldPutsOut
+        val heldNotLanded = read.held - heldTally.settled
+        val heldUnsure = heldNotLanded.filterTo(LinkedHashSet()) { it in heldMayHaveArrived }
+        val heldNotSent = heldNotLanded - heldUnsure
+        notSent += heldNotSent.size
+        unsure += heldUnsure.size
         // Before the count, and before anything is removed: the copy's held copies, and the vaults the server took away
         // from it, are written to the account's held store, apart from the copy (spec 02 section 10.6: a server can never
         // make a device drop a held copy). A store that cannot be written leaves the copy as it is, and the removal owed.
@@ -800,7 +950,10 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
         // The count is kept before anything is removed.
         marking { counted(origin, userId, count) }
         forgetCountedAtStart(origin, userId)
-        wipe(origin, userId)
+        // The given-up notices of the copies of a newer version the pass did not land, made while the engine that holds
+        // them is still open; none for a copy that may have arrived.
+        val heldGivenUp = runCatching { read.heldBy?.heldGivenUpForRemoval(heldNotSent) }.getOrNull().orEmpty()
+        wipe(origin, userId, heldTally.said, heldGivenUp)
     }
 
     /**
@@ -818,8 +971,19 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
         // The vaults the server took away from the copy (kept in place, read-only): held through the removal, with their
         // changes parked with them.
         var away: Set<String> = emptySet()
+        // The queued puts made over a row that carries the conflict flag, as the copy holds its rows: each goes only above
+        // its item's archived versions, read in the run.
+        var flagged: Set<String> = emptySet()
+        // The copies of a newer version the copy held that wait, as the copy holds their sources and landings.
+        var held: Set<String> = emptySet()
         val q: QueuedCarry? = if (v != null && v.keptAtRest) {
-            runCatching { v.queued().also { away = EngineHeldStore.takenAway(v.copyForRun()).toSet() } }.getOrNull()
+            runCatching {
+                v.queued().also {
+                    away = EngineHeldStore.takenAway(v.copyForRun()).toSet()
+                    flagged = flaggedPuts(v.copyForRun(), it.pending)
+                    held = ItemEngine.heldCopiesWaiting(v.copyForRun(), app.crypto)
+                }
+            }.getOrNull()
         } else {
             val files = app.engine.cacheFiles
             if (files == null) {
@@ -828,7 +992,11 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
                 var cache: VaultCache? = null
                 try {
                     cache = files.open(EngineVault.cacheName(app, origin, userId), userId)
-                    QueuedCarry(origin, userId, cache.pending(), cache.stagedDenied(), cache.heldVaults()).also { away = EngineHeldStore.takenAway(cache).toSet() }
+                    QueuedCarry(origin, userId, cache.pending(), cache.stagedDenied(), cache.heldVaults()).also {
+                        away = EngineHeldStore.takenAway(cache).toSet()
+                        flagged = flaggedPuts(cache, it.pending)
+                        held = ItemEngine.heldCopiesWaiting(cache, app.crypto)
+                    }
                 } catch (e: Exception) {
                     null
                 } finally {
@@ -851,6 +1019,11 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
         // Without the open content the kept saves cannot be read (they are sealed to the account): cannot tell, only where
         // a record of them is there (found without opening it). The known numbers are kept beside it.
         if (kept == null && app.mayHoldKeptRecords(origin, userId)) cannotTell = true
+        // The kept saves' puts made over a row that carries the conflict flag, as for the queue. Where the copy's rows
+        // cannot be read for one, it is taken as such: no put goes over a flagged row without a read.
+        val keptFlagged = if (v == null) emptySet() else kept.orEmpty().mapNotNull { it.put }.filter { p ->
+            runCatching { ItemEngine.overFlaggedRow(v.copyForRun(), p.itemId, p.vaultId, p.baseItemRev) }.getOrDefault(true)
+        }.mapTo(HashSet()) { it.mutationId }
         // Plans of a move or a copy into another vault kept to be finished: a plan is kept when its request got no answer
         // or a lock cut it, so the server may hold that copy, or the whole move. The attempt does not finish them, and the
         // wipe deletes them with the kept records, so each is one change that may or may not have arrived, never one not
@@ -862,15 +1035,38 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
         val moves = EngineSharedVaults.unfinishedMovesCounted(app.engine.state, origin, userId)
         if (moves == null) cannotTell = true
         val out = outNow?.takeIf { o -> rows.any { it.mutationId in o.mutationIds } }
-        return Read(rows, notSendable, cannotTell, q == null, moves ?: 0, kept.orEmpty(), keptMoves ?: 0, out, v?.content)
+        // Those copies run only in the engine whose cache is the copy; with none, each is a change not sent.
+        val heldBy = v?.takeIf { it.keptAtRest }?.items
+        return Read(rows, notSendable, cannotTell, q == null, moves ?: 0, kept.orEmpty(), keptMoves ?: 0, out, v?.content, flagged, keptFlagged, v?.items, held, heldBy)
     }
+
+    /**
+     * [m], a queued put over a row that carries the conflict flag, sealed again above [top] by [items], the engine open
+     * over the copy, under its own change id ([ItemEngine.sealedAbove]); null where it cannot be (no engine, a lock, or a
+     * seal the vault refuses).
+     */
+    private fun sealedAbove(items: ItemEngine?, m: io.silencelen.andvari.core.model.Mutation, top: Long): io.silencelen.andvari.core.model.wire.Mutation? {
+        if (items == null) return null
+        return try {
+            (items.sealedAbove(m.wire(), top) as? ItemResult.Ok)?.value
+        } catch (e: KeysGoneException) {
+            null
+        }
+    }
+
+    /** The change ids of the puts in [pending] made over a row that carries the conflict flag in [cache]. */
+    private fun flaggedPuts(cache: VaultCache, pending: List<io.silencelen.andvari.core.model.Mutation>): Set<String> =
+        pending.filter { it.op == MutationOp.PUT && ItemEngine.overFlaggedRow(cache, it.itemId, it.vaultId, it.baseItemRev) }.mapTo(HashSet()) { it.mutationId }
 
     /**
      * The wipe of a counted copy: the vault over it closes (it is composed again in memory, empty, while the account is
      * open), then its cache file and every kept record go. The mark ends and the notice is set only once the cache file is
      * gone; otherwise the mark stays and the wipe is tried again at the next start. Needs no key: works locked.
+     * [said]: what the one attempt said of the copies of a newer version the copy held ([ItemEngine.HeldRemovalTally]);
+     * [givenUp]: the given-up notices of those it did not land, said only once the copy is gone. Both are said by the
+     * vault composed again, while the account is open.
      */
-    private fun wipe(origin: String, userId: String) {
+    private fun wipe(origin: String, userId: String, said: List<ItemNotice>, givenUp: List<ItemNotice>) {
         val v = app.vault?.takeIf { !it.closed && it.origin == origin && it.userId == userId && (it.keptAtRest || it.wipeOwed) }
         // The wipe completes whatever the vault's close threw (the forbidden copy goes in this run), then throws it on.
         val fault = if (v != null) app.closeVaultForWipe() else null
@@ -883,8 +1079,24 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
             }
             // A deletion that refused (a stop that cannot be read at the deletion) leaves the copy at rest with its count:
             // the opening is composed in memory beside it, as after a wipe, and does not read that copy's stop again.
-            if (v != null && app.phase == AppPhase.UNLOCKED) app.reopenAfterWipe(besideCopy = !gone)
+            if (v != null && app.phase == AppPhase.UNLOCKED) {
+                app.reopenAfterWipe(besideCopy = !gone)
+                sayAfterRemoval(if (gone) said + givenUp else said)
+            }
             app.publish()
+        }
+    }
+
+    /**
+     * [notices], what the one attempt said of the copies of a newer version the copy held, said by the vault composed
+     * after the removal or the lift ([ItemEngine.sayAfterRemoval]): the vault it closed took its own notices with it.
+     */
+    private fun sayAfterRemoval(notices: List<ItemNotice>) {
+        if (notices.isEmpty()) return
+        val nv = app.vault?.takeIf { !it.closed } ?: return
+        nv.launch {
+            nv.items.sayAfterRemoval(notices)
+            nv.content.republish()
         }
     }
 
@@ -1108,7 +1320,8 @@ internal class EnginePolicyWipe(private val app: EngineAppApi) {
     /**
      * Whether the server took a change of [op] by its result [r]: a put over a newer version is stored (the displaced one
      * stays in the item's history); a deletion over a newer edit is not made; a refusal is not taken; a status this client
-     * does not know removes the row in the ordinary drain: taken. No conflict copy is made during the attempt.
+     * does not know removes the row in the ordinary drain: taken. No copy of a version a conflict displaces is made during
+     * the attempt; the copies of a newer version the copy held that already waited are sent once in it, by their own runs.
      */
     private fun taken(op: String, r: io.silencelen.andvari.core.model.wire.MutationResult?): Boolean = when {
         r == null -> false

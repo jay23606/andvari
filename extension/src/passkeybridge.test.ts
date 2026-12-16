@@ -1,6 +1,6 @@
 // node --test. The page side of passkeys: a page script in the page's own world wraps navigator.credentials.create
-// and .get for publicKey requests only, and asks the extension through a relay in the content-script world. This build
-// answers every request "not mine", so the browser's own function always runs, with the arguments the page gave.
+// and .get for publicKey requests only, and asks the extension through a relay in the content-script world. This file's
+// worker answers every request "not mine", so the browser's own function always runs, with the arguments the page gave.
 // A page here is an EventTarget window and a CredentialsContainer whose functions record their calls.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
@@ -61,10 +61,12 @@ test("create and get with publicKey go through the relay; not mine hands the sam
     const getOpts = publicKeyGet();
     const extra = { more: 1 };
     assert.equal(await b.credentials.get(getOpts, extra), "browser-get");
-    assert.deepEqual(b.asks, [
+    assert.deepEqual(b.asks.map((a: any) => ({ type: a.type, kind: a.kind })), [
       { type: "passkeyRequest", kind: "create" },
       { type: "passkeyRequest", kind: "get" },
     ]);
+    assert.deepEqual((b.asks[1] as any).options, { rpId: "example.com", challenge: "BAU", allowCredentials: [], userVerification: null, timeout: null }, "the options cross as read, once");
+    assert.ok(b.asks.every((a: any) => typeof a.token === "string"), "each ask names its own request");
     assert.equal(b.calls.length, 2);
     assert.equal(b.calls[0]!.name, "create");
     assert.equal(b.calls[0]!.self, b.credentials, "called on the page's own container");
@@ -177,8 +179,8 @@ test("an error in the relay, or any reply but not mine, falls back to the browse
       b.close();
     }
   }
-  // Options no message could carry (a function in them) still end at the browser's own call, unchanged: the relay
-  // carries only the kind of call, never the options.
+  // Options no message could carry (a function in them) still end at the browser's own call, unchanged: the page
+  // script reads only the members a passkey request needs, as text; one it does not read (an extension) never crosses.
   const b = bridged(notMine);
   try {
     const opts = { publicKey: { challenge: new Uint8Array([1]), extensions: { odd: () => 1 } } };
@@ -200,7 +202,7 @@ test("with no relay listening, the page script changes nothing", () => {
   assert.equal(relay.port(), null);
 });
 
-test("the wrapped functions keep what sites check: name, length, descriptor, toString, no own property, not a constructor", () => {
+test("the wrapped functions keep what sites check: name, length, descriptor, no own toString, no own property, not a constructor", () => {
   const b = bridged(notMine);
   try {
     for (const name of ["create", "get"] as const) {
@@ -208,7 +210,7 @@ test("the wrapped functions keep what sites check: name, length, descriptor, toS
       assert.notEqual(wrapped, b.own[name], `${name} is wrapped`);
       assert.equal(wrapped.name, name);
       assert.equal(wrapped.length, b.own[name].length);
-      assert.equal(String(wrapped), String(b.own[name]), "toString reads as the browser's own");
+      assert.deepEqual(Object.getOwnPropertyNames(wrapped).filter((p) => p === "toString"), [], "no own toString");
       assert.equal(wrapped.prototype, undefined);
       assert.throws(() => Reflect.construct(wrapped, []), TypeError);
       const d = Object.getOwnPropertyDescriptor(b.proto, name)!;

@@ -783,6 +783,18 @@ export async function passkeyCreate(
   };
 }
 
+/**
+ * What [passkeyCreate] would decline [request] with before it makes anything (its own precheck, in its order: the
+ * request's shape, then ES256 offered, then the exclude list against [existing]), or null when it would make one.
+ * Nothing is made and no key is read: an exclude-list check before the person answers.
+ */
+export function passkeyCreatePrecheck(request: PasskeyCreateRequest, existing: readonly PasskeyKeyRecord[]): Exclude<PasskeyCreateOutcome, { kind: "created" }> | null {
+  const checked = createRequestCopy(request);
+  const others: unknown = existing;
+  if (checked === null || !Array.isArray(others)) return { kind: "invalid", fault: "requestShape" };
+  return precheck(checked, others.map(recordFields)) as Exclude<PasskeyCreateOutcome, { kind: "created" }> | null;
+}
+
 function allowed(request: PasskeyGetRequest, record: RecordFields): boolean {
   return (
     idUsable(record) &&

@@ -498,7 +498,7 @@ object HostCli {
     private fun admin(a: Args, out: PrintStream, env: (String) -> String?) {
         val envFile = File(a.opt("env-file") ?: env("ANDVARI_ENV_FILE") ?: "andvari.env")
         val cmd = a.positional.firstOrNull() ?: throw Usage(
-            "usage: andvari admin status|accounts|disable <email>|enable <email>|signup open|links|close|cap <n>|" +
+            "usage: andvari admin status|accounts|disable <email>|enable <email>|two-step-unlock <email>|signup open|links|close|cap <n>|" +
                 "quota --account <email> [--bytes N] [--items N] [--vaults N] [--links N]|enrol-link [--email E] [--expires D] [--count N]|" +
                 "setup-link|operator|reset-instance-identity|audit|restored|backup [--keep N]|wipe-old-accounts <email>... [--yes]",
         )

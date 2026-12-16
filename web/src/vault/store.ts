@@ -6871,8 +6871,9 @@ export class VaultStore {
    * The restore of the archived version [rev] of [itemId] over the live item, in [vaultId] (core versionDocForRestore
    * twin): the version is opened whole from the last {@link itemVersions} read and saved as an ordinary put. Each file it
    * names is checked before the put: a file the live item names is kept as it is; each other file is downloaded and its
-   * bytes are dropped unread, and the server's 403 (it no longer holds the file for this vault) leaves that file out.
-   * Any other failure of a check stops the restore and sends nothing. Answers how many files were left out.
+   * bytes are dropped unread, and the server's 403 no_grant (it no longer holds the file for this vault) leaves that
+   * file out. Any other failure of a check, another 403 too, stops the restore and sends nothing. Answers how many files
+   * were left out.
    */
   async restoreItemVersion(itemId: string, vaultId: string, rev: number): Promise<{ filesLeftOut: number }> {
     this.assertWritable();
@@ -6893,7 +6894,7 @@ export class VaultStore {
         await this.wire.downloadAttachment(ref.id); // the answer is the check; its bytes are dropped unread
         kept.push(ref);
       } catch (e) {
-        if (!(e instanceof ApiError) || e.status !== 403) throw e;
+        if (!(e instanceof ApiError) || e.status !== 403 || e.code !== "no_grant") throw e;
         filesLeftOut += 1;
       }
     }

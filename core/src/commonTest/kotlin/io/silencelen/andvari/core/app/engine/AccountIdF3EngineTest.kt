@@ -104,6 +104,7 @@ class AccountIdF3EngineTest {
         assertEquals(ActionResult.Ok, c.saveLogin(null, login("Bank"), null))
         assertEquals(ActionResult.Ok, c.syncQuietly())
         assertEquals(ActionResult.Ok, c.openExport(ExportKind.BACKUP))
+        e.app.answerTheAskForSetup(RestoredStopRig.STRONG)
         val file = assertNotNull(c.backupFile(passphrase, passphrase), "the backup file is made")
         c.closeExport()
         val payload = Backup.open(base, passphrase, file.bytes).payload

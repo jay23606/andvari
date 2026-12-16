@@ -23,6 +23,13 @@ object WireErrors {
     const val UPGRADE_REQUIRED = "upgrade_required"
     const val NOT_FOUND = "not_found"
 
+    /**
+     * `421`: a request on a proof named an origin that is not the server's canonical origin (spec 03 section 2.1), as a device
+     * that has not followed a move does. One answer for every route and caller (on a † route, after the session's own token
+     * check); it names no origin.
+     */
+    const val ORIGIN_MOVED = "origin_moved"
+
     // ---- instance and card (§17) ----
     const val BAD_CARD = "bad_card"
     const val CARD_HEAD_MOVED = "card_head_moved"

@@ -61,8 +61,13 @@ internal object IphoneItemEditRows {
             val (name, label, kind) = look
             // A secret field is drawn hidden with the eye, of a kind the system offers no password of its own for.
             val eye = kind == IphoneInputKind.NO_LEARN
-            rows += form.input("$id.$name", IphoneSentences.placeholder(label), kind, false, eye, false, false, null) {
+            val labelText = IphoneSentences.placeholder(label)
+            val kept = keptHint(owner, editor, itemId, field, labelText)
+            rows += form.input("$id.$name", labelText, kind, false, eye, false, false, null, kept = kept) {
                 owner.editorStart(itemId, opening, number, field)
+            }
+            rows += showRows(form, "$id.$name", kept, labelText, leaving) { answered ->
+                actions.showInItemEditor(itemId, opening, number, field, answered)
             }
             if (field == IphoneTrustModel.EditField.PASSWORD) {
                 rows += generateRows(form, id, "$id.$name", editor.generateAsk != null, leaving) { typed ->
@@ -71,6 +76,8 @@ internal object IphoneItemEditRows {
             }
         }
         // Every kind ends with the notes (a note's text): of many lines, not learned by the keyboard, never echoed.
+        val notesLabel = IphoneSentences.placeholder(IphonePlaceholder.ITEM_NOTES)
+        val notesKept = keptHint(owner, editor, itemId, IphoneTrustModel.EditField.NOTES, notesLabel)
         rows += form.input(
             "$id.$NOTES",
             IphoneSentences.placeholder(IphonePlaceholder.ITEM_NOTES),
@@ -81,7 +88,11 @@ internal object IphoneItemEditRows {
             false,
             null,
             lines = true,
+            kept = notesKept,
         ) { owner.editorStart(itemId, opening, number, IphoneTrustModel.EditField.NOTES) }
+        rows += showRows(form, "$id.$NOTES", notesKept, notesLabel, leaving) { answered ->
+            actions.showInItemEditor(itemId, opening, number, IphoneTrustModel.EditField.NOTES, answered)
+        }
         rows += fileRows(form, state, actions.editorFilesSaid(number), !busy && !editor.saving, number, actions)
         editor.said?.let { rows += IphoneRow.Line("$id.said", IphoneText.Plain(it), IphoneLineLook.ERROR) }
         rows += savePress(form, id, itemId, opening, number, own, canSave && !busy && !editor.saving, editor.saving, actions)
@@ -132,6 +143,46 @@ internal object IphoneItemEditRows {
      * then the run ends spending the password input, so that its start is asked again and answers that password; else it
      * ends with the field untouched.
      */
+    /**
+     * The kept hint of [field] of [itemId], spoken while the field stays empty ("{0}, unchanged. Type a new one to
+     * replace it.", [IphonePlaceholder.EDITOR_SECRET_KEPT_HINT], named by its [label]); null where the editor keeps
+     * nothing of that field ([IphoneTrustModel.editorKeeps]).
+     */
+    private fun keptHint(
+        owner: IphoneTrustModel,
+        editor: IphoneTrustModel.ItemEditor,
+        itemId: String,
+        field: IphoneTrustModel.EditField,
+        label: IphoneText,
+    ): IphoneText? =
+        if (owner.editorKeeps(itemId, field) && field !in editor.revealed.shown) {
+            IphoneText.ph(IphonePlaceholder.EDITOR_SECRET_KEPT_HINT, label.shown())
+        } else {
+            null
+        }
+
+    /**
+     * Under a kept secret field, a quiet "Show {0}" press (named by its [label]): the stored secret comes through the ask
+     * and becomes the field's start ([IphoneActions.showInItemEditor]), the field's typed text forgotten, and from then
+     * on what is typed there is saved as typed. None where the field is not kept ([kept] null).
+     */
+    private fun showRows(
+        form: IphoneForm,
+        rowId: String,
+        kept: IphoneText?,
+        label: IphoneText,
+        enabled: Boolean,
+        show: ((Boolean) -> Unit) -> Unit,
+    ): List<IphoneRow> {
+        if (kept == null) return emptyList()
+        val words = IphoneText.ph(IphonePlaceholder.SHOW_FIELD_NAMED, label.shown())
+        return listOf(
+            form.press("$rowId.show", words, null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
+                show { ok -> if (ok) run.answered(listOf(rowId)) else run.done() }
+            },
+        )
+    }
+
     internal fun generateRows(form: IphoneForm, id: String, field: String, asked: Boolean, enabled: Boolean, generate: (String) -> Boolean): List<IphoneRow> {
         val label = if (asked) IphonePlaceholder.ITEM_GENERATE_REPLACE else IphonePlaceholder.ITEM_GENERATE
         val press = form.press("$id.generate", IphoneSentences.placeholder(label), null, IphonePressStyle.QUIET, enabled, false, emptyList(), listOf(field)) { typed, run ->

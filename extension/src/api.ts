@@ -1,5 +1,5 @@
 import { grantedVaultIdsOf, isUuid, refusedSession, sanitizeAccountKeys, sanitizeSync, type Refusal, type Sanitized } from "./wireids.ts";
-import { LOGIN_PURPOSE, PROOF_HEADER, PROOF_NONCE_BYTES, signProof, type KdfParams } from "./crypto.ts";
+import { LOGIN_PURPOSE, ORIGIN_HEADER, PROOF_HEADER, PROOF_NONCE_BYTES, signProof, type KdfParams } from "./crypto.ts";
 import { emailNorm, type DeviceObject } from "./device.ts";
 import { b64Strict, isOrigin } from "./statement.ts";
 import { decodeLogPage, logPagePath, readLogHeadHint, readServedLog, type LogHeadHint, type LogPage, type ServedLog } from "./vaultlogread.ts";
@@ -23,10 +23,14 @@ export interface PreloginResponse {
   /** When that nonce stops being accepted, as the server sent it. */
   expiresAt?: unknown;
 }
-/** A request body serialised once and the proof header signed over exactly those bytes. */
+/**
+ * A request body serialised once, the proof header signed over exactly those bytes, and the origin that proof was signed
+ * for, which the request names in {@link ORIGIN_HEADER} (spec 03 section 2.1).
+ */
 interface ProvedBody {
   text: string;
   proof: string;
+  origin: string;
 }
 export interface AccountKeys {
   kdfSalt: string;
@@ -356,7 +360,7 @@ export class AndvariApi {
   /** [proved]: a body serialised once and its proof header, sent as they are (a re-send after a refresh sends the same). */
   private async json<T>(method: string, path: string, body?: unknown, retrying = false, watch?: AnswerWatch, proved?: ProvedBody): Promise<T> {
     if (watch !== undefined) watch.headCame = false;
-    const headers: Record<string, string> = proved ? { "content-type": "application/json", [PROOF_HEADER]: proved.proof } : { "content-type": "application/json" };
+    const headers: Record<string, string> = proved ? { "content-type": "application/json", [PROOF_HEADER]: proved.proof, [ORIGIN_HEADER]: proved.origin } : { "content-type": "application/json" };
     const text = proved ? proved.text : body === undefined ? undefined : JSON.stringify(body);
     const resp = await this.send(method, path, headers, text, true, watch?.signal);
     if (watch !== undefined) watch.headCame = true;
@@ -633,7 +637,8 @@ export class AndvariApi {
         ...(totp ? { totp } : {}),
         ...(replaces && device.deviceId !== undefined ? { replacesRefreshToken: replaces } : {}),
       });
-      proved = { text, proof: signProof(signSecret, LOGIN_PURPOSE, this.baseUrl, subject, nonce, new TextEncoder().encode(text)) };
+      // The login names the very origin signed here (spec 03 section 2.1).
+      proved = { text, proof: signProof(signSecret, LOGIN_PURPOSE, this.baseUrl, subject, nonce, new TextEncoder().encode(text)), origin: this.baseUrl };
     } finally {
       signSecret.fill(0);
     }
@@ -904,6 +909,13 @@ async function refreshAnswer(resp: Response): Promise<RefreshAnswer> {
 export function isRedirect(resp: Pick<Response, "status" | "type" | "redirected">): boolean {
   return resp.type === "opaqueredirect" || resp.redirected === true || [301, 302, 303, 307, 308].includes(resp.status);
 }
+
+/**
+ * The server's one moved answer, `421 origin_moved` (spec 03 sections 0.1 and 2.1): a request on a proof named another
+ * origin than the server's own. It comes before the proof is checked, so it never means a wrong password; it counts
+ * nothing and names no address (core WireErrors.ORIGIN_MOVED).
+ */
+export const ORIGIN_MOVED = "origin_moved";
 
 export class ApiError extends Error {
   status: number;

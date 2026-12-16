@@ -24,6 +24,7 @@ import io.silencelen.andvari.core.client.BackupResult
 import io.silencelen.andvari.core.client.BackupSkipped
 import io.silencelen.andvari.core.client.BackupVault
 import io.silencelen.andvari.core.app.VaultMoves
+import io.silencelen.andvari.core.app.savedOutcomeLine
 import io.silencelen.andvari.core.client.CopyDeniedException
 import io.silencelen.andvari.core.client.ClientPolicyClamps
 import io.silencelen.andvari.core.client.CsvPreflight
@@ -32,7 +33,6 @@ import io.silencelen.andvari.core.client.Duplicates
 import io.silencelen.andvari.core.client.ExportPlanner
 import io.silencelen.andvari.core.client.ExportVault
 import io.silencelen.andvari.core.client.HouseholdCopy
-import io.silencelen.andvari.core.client.SaveOutcome
 import io.silencelen.andvari.core.client.KdfPolicyViolationException
 import io.silencelen.andvari.core.client.PlannedAttachment
 import io.silencelen.andvari.core.client.CsvImport
@@ -1831,7 +1831,9 @@ class AndvariViewModel(
         // online path, so the only thing left to say is the calm queued sentence. An offline
         // save on a NON-durable cache never gets here: the engine throws, forSaveError renders
         // the honest "couldn't be saved" line (H17) and the editor stays open.
-        if (outcome == SaveOutcome.QUEUED) _ui.value = _ui.value.copy(notice = HouseholdCopy.SAVE_OFFLINE)
+        // A put kept because the server asked to wait or had a fault while the item's archived versions were read says
+        // that instead.
+        savedOutcomeLine(outcome)?.let { _ui.value = _ui.value.copy(notice = it) }
     }
 
     /** Item history restore (H03): an ordinary save of the archived doc with every attachment
@@ -1842,7 +1844,7 @@ class AndvariViewModel(
     fun deleteItem(itemId: String) = op {
         val outcome = engine!!.remove(itemId)
         refreshItems()
-        if (outcome == SaveOutcome.QUEUED) _ui.value = _ui.value.copy(notice = HouseholdCopy.SAVE_OFFLINE)
+        savedOutcomeLine(outcome)?.let { _ui.value = _ui.value.copy(notice = it) }
     }
 
     /** Manual sync (the top-bar refresh icon). #24: lands a brief "Synced." notice — the

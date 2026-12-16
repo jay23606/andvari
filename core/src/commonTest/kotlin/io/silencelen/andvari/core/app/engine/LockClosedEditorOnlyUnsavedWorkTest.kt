@@ -92,6 +92,7 @@ class LockClosedEditorOnlyUnsavedWorkTest {
         assertEquals(ActionResult.Ok, c.saveLogin(id, login("Acme Bank", "new-Pw-2"), null), "the Save")
         lock(w.app)
         unlock(w)
+        w.app.showForSetup(id, SecretField.PASSWORD, EditorLockRig.STRONG)
         assertEquals("new-Pw-2", w.content.revealSecret(id, SecretField.PASSWORD), "the bed: the Save landed")
         assertEquals(emptyList(), aboutEditors(w), "the Save finished: nothing said of the editor")
     }

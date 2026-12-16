@@ -76,6 +76,7 @@ class EngineVaultEndCompletesTest {
         val v = assertNotNull(e.app.vault, "the vault is open")
         assertEquals(ActionResult.Ok, v.content.syncQuietly())
         val bank = v.content.state.items.single { it.name == "Bank" }.itemId
+        e.app.pickForAFillForSetup(bank, RestoredStopRig.STRONG)
         assertNotNull(v.content.fillCredential(bank), "a use is recorded")
         return v
     }

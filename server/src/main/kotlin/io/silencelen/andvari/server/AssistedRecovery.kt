@@ -578,7 +578,7 @@ fun Route.assistedRecoveryRoutes(s: Services) {
             // The refusal leaves this transaction with nothing written, so its audit row is written after it (below).
             if (!Assisted.commitMatches(presented, r.commitHash)) return@tx null
             val out = commitRecovery(s, c, r.account, reset, req.newKdfSalt, req.newKdfParams, req.newWrappedUvk, req.device,
-                headerPlatform ?: req.device.platform, clientVersion, MailTemplates.HOW_ASSISTED)
+                headerPlatform ?: req.device.platform, clientVersion, MailTemplates.HOW_ASSISTED, ip)
             Assisted.deleteRequests(c, "requestId=?", requestId)
             s.audit.on(c, "recovery_request_commit", r.account, out.deviceId, ip)
             out

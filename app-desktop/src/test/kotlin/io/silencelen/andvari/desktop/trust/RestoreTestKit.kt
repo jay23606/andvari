@@ -427,6 +427,19 @@ internal abstract class RestoreTestKit {
             return false
         }
 
+        /** Presses the control a screen reader names [name] (an icon's description), as a click on it does; false when none is. */
+        fun pressNamed(name: String): Boolean {
+            lines()
+            var n: SemanticsNode? = owners.toList().flatMap { it.getAllSemanticsNodes(mergingEnabled = false) }
+                .firstOrNull { name in it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() } ?: return false
+            while (n != null) {
+                val click = n.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+                if (click != null) return click.action?.invoke() ?: false
+                n = n.parent
+            }
+            return false
+        }
+
         /** Like [press], for the last node that draws [text]: a dialog whose title and button read the same is pressed at its button. */
         fun pressLast(text: String): Boolean {
             lines()

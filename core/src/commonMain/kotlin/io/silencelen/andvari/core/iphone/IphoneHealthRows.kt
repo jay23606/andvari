@@ -247,8 +247,8 @@ internal object IphoneHealthRows {
      * username ([nameLine]), its site as one safe line where it has one, and under it, as the iPhone's rule for an
      * opened address says ([IphoneSiteOpening]), the line that it is not opened, or a quiet press that hands Swift the
      * address to open, always enabled, made at the tap only from the run's login on show at this position
-     * ([IphoneActions.healthSiteToOpen]) and handed out only while it is the address the press was drawn for, or nothing; where it has a password the copy of it by the item page's road ([IphoneItemRows.clipRows], read at the tap only through
-     * [IphoneActions.healthPasswordToCopy]), the four answers in Android's order ([VERDICTS]), each enabled only while
+     * ([IphoneActions.healthSiteToOpen]) and handed out only while it is the address the press was drawn for, or nothing; where it has a password the copy of it by the item page's road for a stored secret ([IphoneItemRows.askedClipRows],
+     * asked through the ask only, by [IphoneActions.healthPasswordToCopy], and handed over as a clip), the four answers in Android's order ([VERDICTS]), each enabled only while
      * [writable], then Skip and Stop, always enabled. Every id holds the run's position and the login's id, and each
      * press carries the login it was drawn for, so a press kept from the login before asks nothing of the next.
      */
@@ -280,8 +280,8 @@ internal object IphoneHealthRows {
             val sign = (actions.healthCopied as? IphoneTrustModel.HealthCopySign)?.takeIf { it.mark == mark }
             // The time is read after the tap's text: the copy that gave it set its sign with the time of now.
             val clearMs = { (actions.healthCopied as? IphoneTrustModel.HealthCopySign)?.takeIf { it.mark == mark }?.clearMs ?: sign?.clearMs ?: 0L }
-            rows += IphoneItemRows.clipRows(form, mark, "$mark.said", sign != null, !free, clearMs) {
-                actions.healthPasswordToCopy(itemId, position, mark)
+            rows += IphoneItemRows.askedClipRows(form, mark, "$mark.said", sign != null, !free, clearMs) { given ->
+                actions.healthPasswordToCopy(itemId, position, mark, given)
             }
         }
         for (verdict in Verdict.entries) {

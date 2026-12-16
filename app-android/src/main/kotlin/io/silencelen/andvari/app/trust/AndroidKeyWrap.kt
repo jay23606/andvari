@@ -243,7 +243,7 @@ internal class AndroidKeyWrap(private val app: Context) : PlatformKeyWrap {
         // the owner approves copy (a system dialog cannot show the in-app placeholder style).
         private const val ENROL_TITLE = "Turn on quick unlock"
         internal const val UNLOCK_TITLE = "Unlock andvari"
-        private const val NEGATIVE = "Use master password"
+        internal const val NEGATIVE = "Use master password"
 
         /**
          * A confirmation's title when the shared code gives no reason. GAP, as the titles above: no approved words, and

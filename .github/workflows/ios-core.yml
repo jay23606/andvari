@@ -1,10 +1,18 @@
 # Compiles the shared Kotlin core for iOS and runs its tests on an iOS simulator, with libsodium built
 # from its signed release. No secrets, no signing: App Store builds happen elsewhere.
+#
+# The main branch's rules require the check named "ios-core", the last job here. A pull request runs this workflow
+# whatever it touches, so that check always reports. The job "decide" lists the files the pull request changes since
+# its merge base and says whether any of them is an iOS path (the list below). Only then do the two macOS jobs run.
+# "ios-core" passes only when "decide" passed and either both macOS jobs passed, or both were skipped because "decide"
+# found no iOS path. A failed, cancelled or missing result fails it. Pushes and manual runs always run the macOS jobs.
 name: iOS core
 
 on:
+  # A push result is not the required check, so pushes keep the path filter: no macOS run for a push that touches
+  # no iOS path.
   push:
-    branches: [ios, ios-ui, ios-swiftui, public-next]
+    branches: [ios, ios-ui, ios-swiftui, public-next, main]
     paths:
       - "app-ios/**"
       - "extension/**"
@@ -14,16 +22,9 @@ on:
       - "*.gradle.kts"
       - "scripts/ci/build-libsodium-ios.sh"
       - ".github/workflows/ios-core.yml"
+  # No path filter here: the job "decide" applies the same list.
   pull_request:
-    paths:
-      - "app-ios/**"
-      - "extension/**"
-      - "core/**"
-      - "spec/**"
-      - "gradle/**"
-      - "*.gradle.kts"
-      - "scripts/ci/build-libsodium-ios.sh"
-      - ".github/workflows/ios-core.yml"
+    branches: [main, public-next]
   workflow_dispatch:
 
 permissions:
@@ -34,8 +35,65 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  decide:
+    name: decide
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      ios: ${{ steps.paths.outputs.ios }}
+    steps:
+      # The whole history, so the merge base of the pull request's base and head is there.
+      - name: Checkout
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The same list as the push filter above. A rename counts both its old and its new path (--no-renames). As in a
+      # GitHub path filter, "*.gradle.kts" matches only files at the top of the tree.
+      - name: iOS paths changed
+        id: paths
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "event $EVENT: the macOS jobs run"
+            echo "ios=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          for SHA in "$BASE_SHA" "$HEAD_SHA"; do
+            [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "not a commit id: '$SHA'" >&2; exit 1; }
+          done
+          MERGE_BASE="$(git merge-base "$BASE_SHA" "$HEAD_SHA")"
+          echo "merge base: $MERGE_BASE"
+          CHANGED="$RUNNER_TEMP/ios-core-changed"
+          git diff --no-renames --name-only -z "$MERGE_BASE" "$HEAD_SHA" > "$CHANGED"
+          IOS=false
+          while IFS= read -r -d '' FILE; do
+            case "$FILE" in
+              app-ios/* | extension/* | core/* | spec/* | gradle/* | \
+              scripts/ci/build-libsodium-ios.sh | .github/workflows/ios-core.yml)
+                IOS=true ;;
+              */*) ;;
+              *.gradle.kts)
+                IOS=true ;;
+            esac
+            if [ "$IOS" = true ]; then
+              echo "iOS path changed: $FILE"
+              break
+            fi
+          done < "$CHANGED"
+          [ "$IOS" = true ] || echo "no iOS path changed: the macOS jobs are skipped"
+          echo "ios=$IOS" >> "$GITHUB_OUTPUT"
+
   core:
     name: core on iOS simulator
+    needs: decide
+    if: needs.decide.outputs.ios == 'true'
     runs-on: macos-26
     timeout-minutes: 120
     steps:
@@ -107,6 +165,8 @@ jobs:
   # and the Kotlin framework's generated header, the interface Swift calls.
   app:
     name: app builds for the iOS simulator
+    needs: decide
+    if: needs.decide.outputs.ios == 'true'
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -215,3 +275,36 @@ jobs:
             core/build/bin/iosSimulatorArm64/releaseFramework/AndvariCore.framework/Headers/AndvariCore.h
           if-no-files-found: warn
           retention-days: 7
+
+  # The check the main branch's rules require. It always runs and fails closed: it passes only when "decide" passed
+  # and either both macOS jobs passed, or both were skipped because "decide" found no iOS path.
+  ios-core:
+    name: ios-core
+    needs: [decide, core, app]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Results
+        env:
+          DECIDE: ${{ needs.decide.result }}
+          IOS: ${{ needs.decide.outputs.ios }}
+          CORE: ${{ needs.core.result }}
+          APP: ${{ needs.app.result }}
+        run: |
+          set -euo pipefail
+          echo "decide: '$DECIDE' (ios: '$IOS'), core: '$CORE', app: '$APP'"
+          if [ "$DECIDE" != success ]; then
+            echo "decide did not pass" >&2
+            exit 1
+          fi
+          if [ "$CORE" = success ] && [ "$APP" = success ]; then
+            echo "both macOS jobs passed"
+            exit 0
+          fi
+          if [ "$CORE" = skipped ] && [ "$APP" = skipped ] && [ "$IOS" = false ]; then
+            echo "no iOS path changed: both macOS jobs skipped"
+            exit 0
+          fi
+          echo "the macOS jobs did not pass" >&2
+          exit 1

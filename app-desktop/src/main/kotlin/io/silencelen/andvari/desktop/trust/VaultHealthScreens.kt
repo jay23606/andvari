@@ -163,7 +163,7 @@ private fun CheckRunPanel(model: TrustModel, c: VaultContent, state: ContentStat
         }
         if (r.hasPassword) {
             Quieter(UiText.ph(Placeholder.ITEM_COPY)) {
-                c.revealSecret(r.itemId, SecretField.PASSWORD)?.let { copyFailed = !copyWithAutoClear(it, clipboardSeconds(model)) }
+                copyAsked(model.askAgain, r.itemId, SecretField.PASSWORD) { copyFailed = !copyWithAutoClear(it, clipboardSeconds(model)) }
             }
             if (copyFailed) Say(UiText.Plain(CLIPBOARD_COPY_FAILED), color = MaterialTheme.colorScheme.error)
         }

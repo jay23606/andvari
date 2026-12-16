@@ -31,7 +31,7 @@ class RestoredStopContentTest {
     fun aSaveTakenJustBeforeTheJumpIsInTheStoppedCopyAndInABackupFileMadeAfterTheStop() = runBlocking<Unit> {
         val r = ItemRig()
         r.server.echo = true
-        val c = EngineVaultContent(r.engine, r.crypto, TestHost(r))
+        val c = EngineVaultContent(r.engine, r.crypto, TestHost(r)).also { it.gate = TestOnlyOpenGate }
         assertEquals(ActionResult.Ok, c.saveLogin(null, login("Bank"), null))
         // The next save is taken by the server, and the pull after it is answered with a jumped number.
         val jumped = r.server.rev + 1 + 1_000_000_000L

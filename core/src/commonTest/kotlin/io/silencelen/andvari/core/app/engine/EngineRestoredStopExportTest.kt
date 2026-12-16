@@ -29,6 +29,7 @@ class EngineRestoredStopExportTest {
         e.stoppedByMark()
         val c = assertNotNull(e.app.content)
         assertEquals(ActionResult.Ok, c.openExport(ExportKind.BACKUP))
+        e.app.answerTheAskForSetup(RestoredStopRig.STRONG)
         val view = assertNotNull(c.state.exporting)
         assertEquals(CopyKey.RESTORED_EXPORT_NOTE.english, view.offlineNote)
         val file = assertNotNull(c.backupFile(passphrase, passphrase))

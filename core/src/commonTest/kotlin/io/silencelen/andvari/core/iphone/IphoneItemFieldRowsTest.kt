@@ -61,6 +61,8 @@ class IphoneItemFieldRowsTest {
         val v = FakeVaultContent.PERSONAL_VAULT_ID
 
         init {
+            // These cases are of what the rows show, not of the ask (IphoneOneRoadTest has those): it is off.
+            api.askOff()
             m.onSnapshot(api.snapshot)
         }
 
@@ -158,7 +160,7 @@ class IphoneItemFieldRowsTest {
         assertEquals("$PW.copy.$item", press.id)
         assertEquals(IphonePlaceholder.ITEM_COPY, ph(press.label))
         assertFalse(b.field(PW).clipDone)
-        val clip = assertNotNull(press.tap.clip(), "a clip")
+        val clip = assertNotNull(b.screens.copyStored(press.tap), "a clip")
         assertEquals(HELD, clip.text)
         assertTrue(b.texts().none { it.contains(HELD) }, "the page holds only the mask")
         val f = b.field(PW)

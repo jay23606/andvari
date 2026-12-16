@@ -46,7 +46,10 @@ class IphoneItemLoginFieldsKeepNoTextTest {
         return walk(root, 0, "root")
     }
 
-    /** Attack: the editor's hold or a row keeping the answer of a field's start after the ask. */
+    /**
+     * Attack: the editor's hold or a row keeping the answer of a field's start after the ask; for a kept secret, the
+     * editor's hold of what its Show brought kept after the start handed it out.
+     */
     @Test
     fun afterTheAsksTheEditorAndTheRowsHoldNoText() {
         val crashes = Crashes()
@@ -58,6 +61,8 @@ class IphoneItemLoginFieldsKeepNoTextTest {
             FakeVaultContent.PERSONAL_VAULT_ID,
             ItemDoc(type = "login", name = "Bank", login = LoginData("rowan-k9", "k9-held-word", listOf("https://k9.example", "https://k9-two.example"), totp = "otpauth://totp/andvari?secret=JBSWY3DPEHPK3PXP")),
         )
+        // This case is of what the editor holds, not of the ask (IphoneOneRoadTest has those): it is off.
+        api.askOff()
         m.onSnapshot(api.snapshot)
         fun rows(): List<IphoneRow> = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(screens.rows.rows) { out += it } }
         assertIs<IphoneRow.Many>(rows().single { it.id == IphoneVaultRows.ITEMS }).entries.single { it.id == login }.tap.press(emptyMap())
@@ -65,6 +70,10 @@ class IphoneItemLoginFieldsKeepNoTextTest {
         val n = assertNotNull(m.itemOnShow.value?.editor).number
         val answered = HashSet<String>()
         for (field in listOf("username", "password", "address", "totp")) {
+            // A kept secret starts empty: its Show brings the stored text, which its start then hands out once.
+            if (field == "password" || field == "totp") {
+                assertIs<IphoneRow.Press>(rows().single { it.id == "vault.item.edit.$n.$field.show" }).tap.press(emptyMap())
+            }
             val input = assertIs<IphoneRow.Input>(rows().single { it.id == "vault.item.edit.$n.$field" })
             answered += assertNotNull(assertNotNull(input.start).start(), field)
         }

@@ -95,7 +95,8 @@ object AuditKinds {
         "recovery_self_commit", "recovery_self_confirm", "recovery_self_confirm_stale", "recovery_self_confirm_unbound", "recovery_self_setup",
         "recovery_self_setup_fail", "recovery_self_verify_fail",
         "refresh_grace", "refresh_reuse", "register", "require_link_set", "session_end", "signup_start", "signup_verify_fail",
-        "totp_disable", "totp_enroll", "totp_rotate", "totp_setup_reauth_fail", "totp_verify_fail", "totp_verify_wait",
+        "totp_disable", "totp_enroll", "totp_lock", "totp_rotate", "totp_setup_reauth_fail", "totp_unlock", "totp_verify_fail", "totp_verify_wait",
+        "totp_warn_mail",
         "vault_grant_self_wrap", "vault_log_append", "vault_purge", "vault_rename",
     )
 }

@@ -192,7 +192,13 @@ class IphoneItemGenerateTest {
             val b = Bed()
             val e = b.editor(existing)
             val ids = b.ids()
-            assertEquals("${e.id}.generate", ids[ids.indexOf(e.field) + 1], "$existing: directly after the password")
+            if (existing) {
+                // The stored password is kept: its Show press stands directly under it, the Generate press after that.
+                assertEquals("${e.field}.show", ids[ids.indexOf(e.field) + 1], "$existing: the Show press directly after the password")
+                assertEquals("${e.id}.generate", ids[ids.indexOf(e.field) + 2], "$existing: then the Generate press")
+            } else {
+                assertEquals("${e.id}.generate", ids[ids.indexOf(e.field) + 1], "$existing: directly after the password")
+            }
             val p = e.press()
             assertEquals(IphonePressStyle.QUIET, p.style, "$existing: quiet")
             assertEquals(IphonePlaceholder.ITEM_GENERATE, e.label(), "$existing: the label")
@@ -245,7 +251,10 @@ class IphoneItemGenerateTest {
             assertEquals(MADE, e.startTap().start(), "$existing: the start answers the generated text")
             if (existing) {
                 assertTrue(EditField.PASSWORD in assertNotNull(b.m.itemOnShow.value?.editor).handedOut, "handed out")
-                assertEquals(STORED, e.startTap().start(), "a second ask: the stored password again")
+                // The stored password is never read: a second ask starts the field empty and kept again.
+                assertEquals("", e.startTap().start(), "a second ask: empty, kept again")
+                assertNotNull(e.input().kept, "a second ask: drawn kept again")
+                assertEquals(STORED, b.stored(), "the stored password untouched before the Save")
             } else {
                 assertNull(e.startTap().start(), "a second ask: nothing")
             }
@@ -381,7 +390,9 @@ class IphoneItemGenerateTest {
             assertEquals(1, b.api.asked.size, "$existing: nothing made anew")
             assertEquals(MADE, e.startTap().start(), "$existing: the start answers the first generated text")
             if (existing) {
-                assertEquals(STORED, e.startTap().start(), "$existing: handed once")
+                // Never the stored password: after its one hand-out the field starts empty and kept again.
+                assertEquals("", e.startTap().start(), "$existing: handed once")
+                assertNotNull(e.input().kept, "$existing: kept again")
             } else {
                 assertNull(e.startTap().start(), "$existing: handed once")
             }

@@ -1250,7 +1250,8 @@ async function fillItem(itemId: string, f: LoginForm): Promise<FillOutcome> {
   const r = await safeSend({ type: "reveal", itemId, host: location.hostname });
   closeDropdown();
   if (!r) return { filled: "nothing", code: "unreachable" };
-  if (!r.ok || !r.secret) return { filled: "nothing", code: r.code ?? "not_allowed" };
+  // A fill never gets the popup's ask codes; any code but "locked" is a refusal here.
+  if (!r.ok || !r.secret) return { filled: "nothing", code: r.code === "locked" ? "locked" : "not_allowed" };
   return fillForm(f, r.secret);
 }
 

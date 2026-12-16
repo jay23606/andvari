@@ -384,7 +384,8 @@ test("the worker: a card only to a provider's card document, by the origin the b
 });
 
 test("the Safari lane releases no card number or security code to an extension page", () => {
-  const appLane = background.slice(background.indexOf('case "revealCardField": {'), background.indexOf('case "reveal":\n      return appVaultReveal(msg, sender);'));
-  assert.match(appLane, /if \(msg\.field === "number" \|\| msg\.field === "cvv"\) return \{ ok: false, error: "not in this build" \}/);
-  assert.ok(appLane.indexOf('msg.field === "number"') < appLane.indexOf("appVaultCard("), "refused before the app is asked");
+  const appRoad = background.slice(background.indexOf('case "revealCardField": {'), background.indexOf('case "reveal":\n      return appVaultReveal(msg, sender);'));
+  assert.match(appRoad, /if \(msg\.field === "number" \|\| msg\.field === "cvv"\) return \{ ok: false, error: "not in this build" \}/);
+  assert.ok(appRoad.includes("appVaultCardAnswer("), "the app is asked on this road");
+  assert.ok(appRoad.indexOf('msg.field === "number"') < appRoad.indexOf("appVaultCardAnswer("), "refused before the app is asked");
 });

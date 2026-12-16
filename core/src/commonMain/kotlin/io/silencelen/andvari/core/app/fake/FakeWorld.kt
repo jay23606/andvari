@@ -153,6 +153,9 @@ class FakeAccount internal constructor(
     var requireLink: Boolean = false
     var whoCanRecover: WhoCanRecover = WhoCanRecover.ONLY_ME
 
+    /** False while the account state holds no recovery record: the recovery screen then says not confirmed, never [whoCanRecover]. */
+    var recoveryRecorded: Boolean = true
+
     /** The account confirmed a kit (`recoveryConfirmed`). False: the next sign-in shows one. */
     var kitSaved: Boolean = true
 

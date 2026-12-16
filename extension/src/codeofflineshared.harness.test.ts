@@ -8,7 +8,7 @@
 // These state what the extension does today; they change nothing.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { settle, signedInWorld, utf8 } from "./testing/bgharness.ts";
+import { askOff, settle, signedInWorld, utf8 } from "./testing/bgharness.ts";
 import { drawPopup } from "./testing/popupkit.ts";
 import { adItem, fromB64, open, seal, toB64 } from "./crypto.ts";
 import { currentCode } from "./totp.ts";
@@ -43,7 +43,7 @@ async function filled(w: W, name: string): Promise<string | undefined> {
   return (await w.page({ type: "reveal", itemId: m.itemId, host: HOST }, 3, SITE)).secret?.password;
 }
 /** The password the popup shows for [itemId] on an explicit reveal. */
-const shownPassword = async (w: W, itemId: string) => (await w.popup({ type: "reveal", itemId, host: SITE, explicit: true })).secret?.password;
+const shownPassword = async (w: W, itemId: string) => (await w.popup({ type: "reveal", itemId, host: SITE, explicit: true, field: "password" })).secret?.password;
 function find(e: El, pred: (e: El) => boolean, depth = 0): El | undefined {
   if (depth > 40 || e === null || typeof e !== "object") return undefined;
   if (pred(e)) return e;
@@ -57,7 +57,8 @@ function find(e: El, pred: (e: El) => boolean, depth = 0): El | undefined {
 // ---- the one-time code ----
 
 test("a login's current one-time code is shown to the popup only, and the popup's copy press copies that code", async () => {
-  const { w } = (await signedInWorld({ setup: ({ acct }: any) => void acct.addItem(acct.personalVaultId, login("own", { totp: CODE_URI })) })) as { w: W };
+  const { w, acct } = (await signedInWorld({ setup: ({ acct }: any) => void acct.addItem(acct.personalVaultId, login("own", { totp: CODE_URI })) })) as { w: W; acct: any };
+  await askOff(w, acct.password); // the rig: this test is not about the ask before a show or copy
   const [own] = await listed(w);
   assert.equal(own!.hasTotp, true, "the login is listed with a code");
   const t0 = Date.now();
@@ -103,6 +104,7 @@ test("a one-time code added to a login that has none is sealed into that login w
   let ownId = "";
   const made = await signedInWorld({ setup: ({ acct }: any) => void (ownId = acct.addItem(acct.personalVaultId, login("own"))) });
   const w = made.w as W;
+  await askOff(w, (made as any).acct.password); // the rig: this test is not about the ask before a show or copy
   const acct = made.acct as any;
   const server = made.server as unknown as { pushes: { mutations: Mutation[] }[] };
   const [own] = await listed(w);
@@ -162,6 +164,7 @@ test("a save that clashes with a change made elsewhere keeps both versions: the 
   });
   const w = made.w as W;
   const acct = made.acct as any;
+  await askOff(w, acct.password); // the rig: this test is not about the ask before a show or copy
   const server = made.server as unknown as { override: ((m: string, p: string, body: any) => Response | null) | null };
   const vaultId = acct.personalVaultId as string;
   // Another device changed the same login meanwhile: the server applies this save over it and hands the other version back.
@@ -204,6 +207,7 @@ async function sharedPutBack() {
   });
   const w = made.w as W;
   const acct = made.acct as any;
+  await askOff(w, acct.password); // the rig: these tests are not about the ask before a show or copy
   assert.deepEqual(names(await listed(w)), ["own", "shared"]);
   const grants = acct.grants.filter((g: { vaultId: string }) => g.vaultId === v);
   const rows = acct.items.filter((it: { vaultId: string }) => it.vaultId === v);

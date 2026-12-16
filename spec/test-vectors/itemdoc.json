@@ -384,6 +384,75 @@
                     "valueJson": "\"jacob\""
                 }
             ]
+        },
+        {
+            "name": "item-counter-kept-by-a-client-that-does-not-write-it",
+            "docJson": "{\"type\":\"login\",\"name\":\"Router\",\"login\":{\"username\":\"admin\",\"password\":\"old-pass\",\"uris\":[]},\"itemV\":7}",
+            "edit": {
+                "setPassword": "new-pass"
+            },
+            "expectUnknownPaths": [
+                {
+                    "path": "/itemV",
+                    "valueJson": "7"
+                }
+            ],
+            "expectTyped": [
+                {
+                    "path": "/login/password",
+                    "valueJson": "\"new-pass\""
+                },
+                {
+                    "path": "/name",
+                    "valueJson": "\"Router\""
+                }
+            ]
+        },
+        {
+            "name": "item-counter-at-the-ceiling-kept-exactly",
+            "docJson": "{\"type\":\"login\",\"name\":\"Router\",\"login\":{\"username\":\"admin\",\"password\":\"pw\",\"uris\":[]},\"itemV\":9007199254740991}",
+            "edit": {
+                "setName": "Router (renamed)"
+            },
+            "expectUnknownPaths": [
+                {
+                    "path": "/itemV",
+                    "valueJson": "9007199254740991"
+                }
+            ],
+            "expectTyped": [
+                {
+                    "path": "/name",
+                    "valueJson": "\"Router (renamed)\""
+                },
+                {
+                    "path": "/login/username",
+                    "valueJson": "\"admin\""
+                }
+            ]
+        },
+        {
+            "name": "item-counter-that-is-not-a-number-kept-as-written",
+            "docJson": "{\"type\":\"login\",\"name\":\"Router\",\"favorite\":false,\"login\":{\"username\":\"admin\",\"password\":\"pw\",\"uris\":[]},\"itemV\":\"9\"}",
+            "edit": {
+                "setFavorite": true
+            },
+            "expectUnknownPaths": [
+                {
+                    "path": "/itemV",
+                    "valueJson": "\"9\""
+                }
+            ],
+            "expectTyped": [
+                {
+                    "path": "/favorite",
+                    "valueJson": "true"
+                },
+                {
+                    "path": "/name",
+                    "valueJson": "\"Router\""
+                }
+            ]
         }
     ]
 }

@@ -224,11 +224,10 @@ class IphoneDeviceLinkApproveTest {
         assertTrue(press.enabled, "free: enabled")
         assertFalse(b.press(approve, b.busyPage()).enabled, "busy: not enabled")
 
-        // Offered: the press of fingerprint or face under this one, and no quiet line.
+        // Offered: the same rows, no press of fingerprint or face, and no quiet line.
         b.offer(true)
-        val bio = BIOMETRIC + b.number()
-        assertEquals(listOf(BACK, TITLE, TIME, APPROVE_LINE, FIELD, approve, bio, CANCEL), b.page())
-        assertEquals(listOf(approve, bio, CANCEL), b.all().filterIsInstance<IphoneRow.Press>().map { it.id }.filter { it.startsWith(PAGE) })
+        assertEquals(listOf(BACK, TITLE, TIME, APPROVE_LINE, FIELD, approve, CANCEL), b.page())
+        assertEquals(listOf(approve, CANCEL), b.all().filterIsInstance<IphoneRow.Press>().map { it.id }.filter { it.startsWith(PAGE) })
         b.offer(false)
 
         // A hostile name and platform: text in their line, never in an id.
@@ -564,7 +563,7 @@ class IphoneDeviceLinkApproveTest {
         c.type(WRONG_WORD)
         val ids = c.ids()
         assertEquals(ids.size, ids.toSet().size, "once: $ids")
-        assertTrue(APPROVE_LINE in ids && FIELD in ids && c.approve() in ids && BIOMETRIC + c.number() in ids, "the bed: the new rows")
+        assertTrue(APPROVE_LINE in ids && FIELD in ids && c.approve() in ids, "the bed: the new rows")
         c.to(FakeHostStep.APPROVED)
         val after = c.ids()
         assertEquals(after.size, after.toSet().size, "once: $after")

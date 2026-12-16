@@ -35,7 +35,7 @@ extension UITestCase {
 
     /// An empty list's line [line], drawn in one block with its diamond: the block (the mark's row id, the line's id and
     /// ".mark") holds the line and no other words, the line stands under the diamond's 44 points and the gap of 8 inside
-    /// the block, and the line is centred in the window. The diamond itself is a shape a screen reader never stops on.
+    /// the block (measured from the drawn diamond, where the block's frame starts), and the line is centred in the window. The diamond itself is a shape a screen reader never stops on.
     func expectNewEmptyLine(_ line: XCUIElement, file: StaticString = #filePath, line callLine: UInt = #line) {
         let block = element(line.identifier + ".mark")
         require(block, "the empty list's block of its diamond and line", file: file, line: callLine)
@@ -44,7 +44,10 @@ extension UITestCase {
         XCTAssertEqual(frame.midX, window.midX, accuracy: 2, "the empty list's line is not centred: \(frame) in \(window)", file: file, line: callLine)
         guard block.exists else { return }
         XCTAssertTrue(block.frame.insetBy(dx: -0.5, dy: -0.5).contains(frame), "the empty list's line is not in the block of its diamond: line \(frame), block \(block.frame)", file: file, line: callLine)
-        XCTAssertGreaterThanOrEqual(frame.minY - block.frame.minY, 44 + 8 - 1, "the empty list's line has no room for its diamond above it: line \(frame), block \(block.frame)", file: file, line: callLine)
+        // The block's frame starts at the drawn diamond, not at the top of its 44 points: the diamond's top point stands at
+        // 4.5 of its 24-point grid, less half its 1.8 stroke, so (4.5 - 0.9) / 24 x 44 = 6.6 points into the box.
+        let drawnTop: CGFloat = (4.5 - 0.9) / 24 * 44
+        XCTAssertGreaterThanOrEqual(frame.minY - block.frame.minY, 44 + 8 - drawnTop - 1, "the empty list's line has no room for its diamond above it: line \(frame), block \(block.frame)", file: file, line: callLine)
         XCTAssertEqual(block.staticTexts.count, 1, "the empty list's block holds words other than its line", file: file, line: callLine)
     }
 }

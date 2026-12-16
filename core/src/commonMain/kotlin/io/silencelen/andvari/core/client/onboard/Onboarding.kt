@@ -326,6 +326,16 @@ sealed class SignIn {
      */
     data class Refused(val code: String, val retryAfterSeconds: Long? = null) : SignIn()
     data object Unreachable : SignIn()
+
+    /**
+     * The server answered `origin_moved` (spec 03 section 2.1): it no longer answers for the origin this sign-in signed
+     * for, and it checked no password. The sign-in moved nothing and opened no session; after that answer it only read
+     * the card chain again, from the pin, never from a verdict lent by an earlier read. [move] is the verified move the
+     * newest card names, which the person may follow with
+     * [io.silencelen.andvari.core.client.pin.InstanceTrust.followMove] (never where its `storeBuildMustUpdate` is set: that
+     * build is told to update). Null when no verified card names another origin: the server only says it has moved.
+     */
+    class ServerMoved internal constructor(val move: io.silencelen.andvari.core.client.pin.CardStatus.Moved?) : SignIn()
 }
 
 /** A sign-in waiting for its two-step code: the derived keys, held only in memory. */

@@ -733,7 +733,7 @@ internal val faultRows: List<FaultRow> = listOf(
     FaultRow("actions.unsnoozeLogin", FakeScene.VAULTS, setUp = { b -> b.actions.openHealth() }) { b -> { _ -> b.actions.unsnoozeLogin("k9-item") {} } },
     move("actions.startCheckRun", FakeScene.VAULTS, { b -> b.actions.openHealth() }) { b -> { b.actions.startCheckRun(false) } },
     move("actions.checkLogin", FakeScene.VAULTS, { b -> b.actions.openHealth() }) { b -> { b.actions.checkLogin("k9-item") } },
-    move("actions.healthPasswordToCopy", FakeScene.VAULTS, { b -> b.actions.openHealth() }) { b -> { b.actions.healthPasswordToCopy("k9-item", 1, "k9-mark") } },
+    move("actions.healthPasswordToCopy", FakeScene.VAULTS, { b -> b.actions.openHealth() }) { b -> { b.actions.healthPasswordToCopy("k9-item", 1, "k9-mark") {} } },
     move("actions.healthSiteToOpen", FakeScene.VAULTS, { b -> b.actions.openHealth() }) { b -> { b.actions.healthSiteToOpen("k9-item", 1) } },
     getter("actions.healthCopied") { it.healthCopied },
     FaultRow("actions.recordCheck", FakeScene.VAULTS, setUp = { b -> b.actions.openHealth() }) { b -> { _ -> b.actions.recordCheck("k9-item", 1, "ok") {} } },
@@ -981,7 +981,6 @@ internal val faultRows: List<FaultRow> = listOf(
     move("actions.leaveDeviceLink", FakeScene.VAULTS, { b -> b.actions.openSettings() }) { b -> { b.actions.leaveDeviceLink() } },
     FaultRow("actions.submitDeviceDigits", FakeScene.VAULTS, setUp = { b -> b.actions.openSettings() }) { b -> { _ -> b.actions.submitDeviceDigits(1L, "") {} } },
     FaultRow("actions.approveDeviceLink", FakeScene.VAULTS, setUp = { b -> b.actions.openSettings() }) { b -> { _ -> b.actions.approveDeviceLink(1L, "") {} } },
-    FaultRow("actions.approveDeviceLinkWithBiometrics", FakeScene.VAULTS, setUp = { b -> b.actions.openSettings() }) { b -> { _ -> b.actions.approveDeviceLinkWithBiometrics(1L) {} } },
     asking("actions.retryKit", FakeScene.KIT_NOT_MADE) { b ->
         val k = b.entry<EntryScreen.Kit>().kit; { cb -> b.actions.retryKit(k, FakeScenes.PASSWORD) { cb(it) } }
     },
@@ -1080,6 +1079,13 @@ internal val faultRows: List<FaultRow> = listOf(
         val (id, n) = editorOf(b)
         val opening: Any = b.m.itemOnShow.value?.opening ?: Any()
         ({ _ -> b.actions.generateInItemEditor(id, opening, n, "") })
+    },
+    // The Show press under a kept secret, a call of the ask as the save is a call of the content: made all the same
+    // where the page or its editor went (the note's text is the kept field).
+    FaultRow("actions.showInItemEditor", FakeScene.VAULTS, setUp = itemOpen, arm = editorOpen) { b ->
+        val (id, n) = editorOf(b)
+        val opening: Any = b.m.itemOnShow.value?.opening ?: Any()
+        ({ _ -> b.actions.showInItemEditor(id, opening, n, IphoneTrustModel.EditField.NOTES) {} })
     },
     move("actions.askAddKinds", FakeScene.VAULTS) { b -> { b.actions.askAddKinds() } },
     move("actions.cancelAddKinds", FakeScene.VAULTS, addKindsAsked) { b -> { b.actions.cancelAddKinds() } },

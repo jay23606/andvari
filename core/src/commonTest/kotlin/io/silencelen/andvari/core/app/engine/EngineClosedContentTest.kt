@@ -3,9 +3,11 @@ package io.silencelen.andvari.core.app.engine
 import io.silencelen.andvari.core.app.ActionResult
 import io.silencelen.andvari.core.app.AppPhase
 import io.silencelen.andvari.core.app.AppPlatform
+import io.silencelen.andvari.core.app.AskState
 import io.silencelen.andvari.core.app.CodeResult
 import io.silencelen.andvari.core.app.CreateAccountResult
 import io.silencelen.andvari.core.app.EntryScreen
+import io.silencelen.andvari.core.app.ExportKind
 import io.silencelen.andvari.core.app.KitConfirmResult
 import io.silencelen.andvari.core.app.LoginInput
 import io.silencelen.andvari.core.app.NewAccountInput
@@ -60,6 +62,7 @@ import kotlin.test.assertTrue
 class EngineClosedContentTest {
     private val crypto = createCryptoProvider()
     private val strong = "correct horse Battery 9 staple"
+    private val PHRASE = "correct horse battery staple"
 
     private class Files : VaultCacheFiles {
         override fun open(fileName: String, userId: String): VaultCache = InMemoryVaultCache()
@@ -319,6 +322,7 @@ class EngineClosedContentTest {
         val a = app()
         val (kept, id) = opened(a)
         assertEquals("Bank", kept.itemDetail(id)?.name, "it could")
+        a.showForSetup(id, SecretField.PASSWORD, strong)
         assertEquals("pw-bank", kept.revealSecret(id, SecretField.PASSWORD), "it could")
         end(a, End.LOCK)
         assertNull(kept.itemDetail(id), "the detail, with its files' names")
@@ -326,6 +330,29 @@ class EngineClosedContentTest {
         assertEquals(emptyList(), kept.passwordHistory(id), "the earlier passwords")
         assertNull(kept.previousPassword(id, 0), "an earlier password")
         assertNull(kept.oneTimeCode(id), "the one-time code")
+    }
+
+    /**
+     * An export's yes ends with its opening: after a lock, a sign-out or a sign-in to another account its file answers
+     * nothing, and the export of the next opening asks again.
+     */
+    @Test fun anExportsYesEndsWithItsOpening() = runBlocking<Unit> {
+        for (how in End.entries) {
+            val a = app()
+            val (kept, _) = opened(a)
+            assertEquals(ActionResult.Ok, kept.openExport(ExportKind.BACKUP), "$how: the export opens")
+            assertIs<AskState.Asking>(a.snapshot.ask, "$how: the export asks")
+            a.answerAskWithPassword(strong.toCharArray())
+            assertNull(a.snapshot.ask, "$how: the yes")
+            assertNotNull(kept.backupFile(PHRASE, PHRASE), "$how: it could")
+            end(a, how)
+            assertNull(kept.backupFile(PHRASE, PHRASE), "$how: the yes ended with its opening")
+            if (how == End.LOCK) assertEquals(VaultUnlockResult.DONE, a.unlock(assertNotNull(a.snapshot.locked), strong))
+            val next = a.content ?: continue
+            assertEquals(ActionResult.Ok, next.openExport(ExportKind.BACKUP), "$how: the next opening's export opens")
+            assertIs<AskState.Asking>(a.snapshot.ask, "$how: and asks again")
+            assertNull(next.backupFile(PHRASE, PHRASE), "$how: nothing before its own yes")
+        }
     }
 
     @Test fun aClosedContentOffersNothingToFill() = runBlocking<Unit> {

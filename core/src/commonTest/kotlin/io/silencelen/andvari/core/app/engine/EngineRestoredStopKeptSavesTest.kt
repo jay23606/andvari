@@ -48,6 +48,7 @@ class EngineRestoredStopKeptSavesTest {
     private suspend fun Env.backup(withFiles: Boolean = true): Made {
         val c = assertNotNull(app.content)
         assertEquals(ActionResult.Ok, c.openExport(ExportKind.BACKUP))
+        app.answerTheAskForSetup(RestoredStopRig.STRONG)
         c.setExportAttachments(withFiles)
         val file = assertNotNull(c.backupFile(passphrase, passphrase), "the backup file is made")
         c.closeExport()

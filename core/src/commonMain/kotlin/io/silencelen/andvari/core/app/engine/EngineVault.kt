@@ -854,7 +854,7 @@ internal class EngineVault private constructor(
             val allowed = app.policies.get(origin)?.offlineCacheAllowed == true
             val keeping = if (owed) app.stores.keepingForWipe(account, origin) else app.stores.keeping(account, origin, allowed, carry = !items.stoppedAtJump)
             return EngineVault(
-                app, origin, userId, link, contacts, store, logs, items, EngineVaultContent(items, crypto, host, keeping), rows,
+                app, origin, userId, link, contacts, store, logs, items, EngineVaultContent(items, crypto, host, keeping).also { it.gate = app.ask }, rows,
                 // A copy the server signed out rings no bell; otherwise a socket for THIS origin, asked anew at every opening.
                 account.genesis.fields.personalVaultId, atRest, if (byServer || haltForUpdate || owed) null else engine.transport.bellSocket(origin), byServer,
                 cache, haltForUpdate, answered, usage, usageRecorder,

@@ -502,8 +502,9 @@ internal fun SettingsSections(model: TrustModel, s: AppSnapshot, account: Accoun
     StorageSection(model)
     SettingsCard { AutofillTrustSection() }
     PasskeysCard()
-    // The ask before a secret is shown or copied has its switch row in the same card, under quick unlock.
-    SettingsCard { QuickUnlockSection(model, s, account.quickUnlock); AskAgainSetting(model, s) }
+    // The ask before a secret is shown or copied has its switch row in the same card, under quick unlock, and the
+    // fingerprint ask's switch under it.
+    SettingsCard { QuickUnlockSection(model, s, account.quickUnlock); AskAgainSetting(model, s); FingerprintAskSetting(model, s) }
     askingSectionsLeftOutNote(account)?.let { Say(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     if (askingSectionsOffered(account)) SettingsCard { TwoStepSection(model, s, account.twoStep) }
     if (askingSectionsOffered(account)) SettingsCard { DevicesSection(model, s, account) }

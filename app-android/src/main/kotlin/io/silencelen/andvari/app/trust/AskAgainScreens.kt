@@ -11,6 +11,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,20 +35,31 @@ import kotlinx.coroutines.delay
 
 // ---- the ask before a secret is shown or copied ----
 
-/** The ask's title by its use. A fill has none here, as the autofill window asks for it in its own words. */
+/** The ask's title by its use: showing, copying, filling (asked outside the 30 seconds too) and turning the ask off. */
 internal fun askTitle(use: SecretUse): UiText? = when (use) {
     SecretUse.SHOW -> UiText.ph(Placeholder.ASK_TITLE_SHOW)
     SecretUse.CLIPBOARD_COPY -> UiText.ph(Placeholder.ASK_TITLE_COPY)
+    SecretUse.FILL -> UiText.ph(Placeholder.ASK_TITLE_FILL)
     SecretUse.SETTING_OFF -> UiText.ph(Placeholder.ASK_TITLE_SETTING_OFF)
-    SecretUse.FILL -> null
 }
 
-/** Whether this dialog draws the ask for [use]: every use but a fill, which the autofill window asks for. */
+/**
+ * The ask's title: its own when it is the ask to turn the fingerprint ask on ([turnsOnFingerprint], whatever its use),
+ * else the title of its use.
+ */
+internal fun askTitleFor(use: SecretUse, turnsOnFingerprint: Boolean): UiText? =
+    if (turnsOnFingerprint) UiText.ph(Placeholder.ASK_TITLE_SETTING_ON) else askTitle(use)
+
+/** The line under the title: none for the ask to turn the fingerprint ask on, which opens no 30 seconds. */
+internal fun askLineFor(use: SecretUse, turnsOnFingerprint: Boolean): UiText? =
+    if (turnsOnFingerprint) null else askLine(use)
+
+/** Whether the dialog over the open vault draws the ask for [use]: every use but a fill, which the autofill window asks for. */
 internal fun askDrawnHere(use: SecretUse): Boolean = use != SecretUse.FILL
 
-/** The quiet line under the title, for showing and copying: one yes covers the next 30 seconds. Nothing for turning the ask off. */
+/** The quiet line under the title, for showing, copying and filling: one yes covers the next 30 seconds. Nothing for turning the ask off. */
 internal fun askLine(use: SecretUse): UiText? = when (use) {
-    SecretUse.SHOW, SecretUse.CLIPBOARD_COPY -> UiText.ph(Placeholder.ASK_LINE)
+    SecretUse.SHOW, SecretUse.CLIPBOARD_COPY, SecretUse.FILL -> UiText.ph(Placeholder.ASK_LINE)
     else -> null
 }
 
@@ -87,24 +99,43 @@ internal fun askSettingExplanation(): UiText = UiText.ph(Placeholder.ASK_SETTING
 /** Settings has the row only where the app interface carries the ask. */
 internal fun askAgainRowShown(model: TrustModel): Boolean = model.askAgain != null
 
-/** The ask on show in [s], over the open vault; nothing where the app interface has no ask or none is on show. */
+/**
+ * The ask on show in [s], over the open vault; nothing where the app interface has no ask or none is on show, and
+ * nothing for a fill, which the autofill window asks for.
+ */
 @Composable
 internal fun AskAgainDialog(model: TrustModel, s: AppSnapshot) {
     if (model.askAgain == null) return
     val ask = s.ask as? AskState.Asking ?: return
-    AskPasswordDialog(ask.use, model.askWrongShown(s), ask.waitUntilMs, onCancel = { model.cancelAsk() }) { model.answerAsk(it) }
+    if (!askDrawnHere(ask.use)) return
+    val fingerprint by model.fingerprint.state.collectAsState()
+    // While the fingerprint prompt is up, the master password dialog waits behind it.
+    if (fingerprint.promptUp) return
+    AskPasswordDialog(
+        ask.use, model.askWrongShown(s), ask.waitUntilMs, turnsOnFingerprint = ask.turnsOnFingerprint, keyGone = fingerprint.keyGone,
+        onCancel = { model.cancelAsk() },
+    ) { model.answerAsk(it) }
 }
 
 /**
  * The ask by master password, in the leave question's dialog form: the title, the quiet line under it, the field with
  * its eye, the wrong-password line (or, during a wait, the wait's line) in the error colour, then Cancel and Confirm.
  * The typed text lives only while the dialog is on show, never in saved state, and is emptied when it is handed over.
- * The field has the focus when the dialog opens, and the keyboard opens with it.
+ * The field has the focus when the dialog opens, and the keyboard opens with it. [turnsOnFingerprint]: the ask to turn
+ * the fingerprint ask on, under its own title and with no line. [keyGone]: the fingerprint key of this ask is gone, which
+ * its first line says.
  */
 @Composable
-internal fun AskPasswordDialog(use: SecretUse, wrong: Boolean, waitUntilMs: Long?, onCancel: () -> Unit, onConfirm: (CharArray) -> Unit) {
-    if (!askDrawnHere(use)) return
-    val title = askTitle(use)
+internal fun AskPasswordDialog(
+    use: SecretUse,
+    wrong: Boolean,
+    waitUntilMs: Long?,
+    turnsOnFingerprint: Boolean = false,
+    keyGone: Boolean = false,
+    onCancel: () -> Unit,
+    onConfirm: (CharArray) -> Unit,
+) {
+    val title = askTitleFor(use, turnsOnFingerprint)
     var typed by remember(use) { mutableStateOf("") }
     val field = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -135,7 +166,11 @@ internal fun AskPasswordDialog(use: SecretUse, wrong: Boolean, waitUntilMs: Long
         title = if (title != null) { { Say(title) } } else null,
         text = {
             Column {
-                askLine(use)?.let {
+                if (keyGone) {
+                    Say(UiText.ph(Placeholder.ASK_KEY_GONE), style = MaterialTheme.typography.bodyMedium)
+                    Gap(12)
+                }
+                askLineFor(use, turnsOnFingerprint)?.let {
                     Say(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Gap(16)
                 }

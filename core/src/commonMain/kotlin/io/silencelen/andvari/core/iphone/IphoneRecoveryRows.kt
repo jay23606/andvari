@@ -92,7 +92,7 @@ internal object IphoneRecoveryRows {
         screen.notReadLine?.let { rows += IphoneRow.Line(NOT_READ, IphoneSentences.key(it), IphoneLineLook.ERROR) }
         said?.let { rows += IphoneRow.Line(SAID, it, IphoneLineLook.ERROR) }
         when (offer(screen)) {
-            Offer.WARNING -> screen.warning?.let { rows += warningRows(form, it, appBusy, contentBusy, awaited, actions) }
+            Offer.WARNING -> screen.warning?.let { rows += warningRows(form, screen, it, appBusy, contentBusy, awaited, actions) }
             Offer.CHOICE -> screen.question?.let { question ->
                 rows += form.press(CHOICE, IphoneSentences.line(question.meOrOperator), null, IphonePressStyle.SECOND, !appBusy && !contentBusy && !awaited, false, emptyList()) { _, run ->
                     actions.openOperatorRecoveryWarning()
@@ -149,13 +149,14 @@ internal object IphoneRecoveryRows {
      * The warning that stands before operator recovery is turned on, in Android's order: the takeover lines in the error
      * look, only where the warning has a takeover title; its title; each paragraph; the tick; the master password, hidden
      * from the list, with no return key; Turn on in the main look ([IphoneActions.turnOnOperatorRecovery]), enabled only
-     * with the tick on, drawn off by the form while the field is empty and never drawn busy; and a quiet Keep it private
-     * ([IphoneActions.closeOperatorRecoveryWarning]). Every id of the tick, the field and the presses carries the warning's own
-     * number ([IphoneActions.recoveryWarningNumber]), so a tick or a password set under one warning never counts under a
-     * newer one. Turn on hands the engine the tick as the form holds it at the tap; the field forgets its text when the
-     * work ends, whatever its end.
+     * with the tick on, drawn off by the form while the field is empty and never drawn busy; and a quiet way out
+     * ([IphoneActions.closeOperatorRecoveryWarning]), labelled as Android and the desktop label it: Cancel while not
+     * confirmed (nothing proves the account private then), else the warning's Keep it private. Every id of the tick, the
+     * field and the presses carries the warning's own number ([IphoneActions.recoveryWarningNumber]), so a tick or a
+     * password set under one warning never counts under a newer one. Turn on hands the engine the tick as the form holds
+     * it at the tap; the field forgets its text when the work ends, whatever its end.
      */
-    private fun warningRows(form: IphoneForm, warning: OperatorRecoveryWarning, appBusy: Boolean, contentBusy: Boolean, awaited: Boolean, actions: IphoneActions): List<IphoneRow> {
+    private fun warningRows(form: IphoneForm, screen: RecoveryScreen, warning: OperatorRecoveryWarning, appBusy: Boolean, contentBusy: Boolean, awaited: Boolean, actions: IphoneActions): List<IphoneRow> {
         val n = actions.recoveryWarningNumber(warning)
         val enabled = !appBusy && !contentBusy && !awaited
         val tick = "$WARNING_TICK.$n"
@@ -173,7 +174,8 @@ internal object IphoneRecoveryRows {
         rows += form.press("$WARNING_TURN_ON.$n", IphoneSentences.key(warning.turnOn), null, IphonePressStyle.MAIN, enabled && form.ticked(tick), false, sent) { texts, run ->
             actions.turnOnOperatorRecovery(n, form.ticked(tick), texts[field].orEmpty()) { run.answered(sent) }
         }
-        rows += form.press("$WARNING_KEEP_PRIVATE.$n", IphoneSentences.key(warning.keepPrivate), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
+        val wayOut = if (screen.whoCanRecover == WhoCanRecover.NOT_CONFIRMED) CopyKey.CANCEL else warning.keepPrivate
+        rows += form.press("$WARNING_KEEP_PRIVATE.$n", IphoneSentences.key(wayOut), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
             actions.closeOperatorRecoveryWarning(n)
             run.done()
         }
@@ -184,6 +186,7 @@ internal object IphoneRecoveryRows {
     private fun whoCanRecover(screen: RecoveryScreen): IphoneText = when (screen.whoCanRecover) {
         WhoCanRecover.ONLY_ME -> IphoneSentences.key(CopyKey.RECOVERY_ONLY_ME)
         WhoCanRecover.ME_OR_OPERATOR -> screen.question?.let { IphoneSentences.line(it.meOrOperator) } ?: IphoneSentences.placeholder(IphonePlaceholder.RECOVERY_ME_OR_OPERATOR)
+        WhoCanRecover.NOT_CONFIRMED -> IphoneSentences.key(CopyKey.RECOVERY_NOT_CONFIRMED)
     }
 
     /**

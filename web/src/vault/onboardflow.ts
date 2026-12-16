@@ -1,5 +1,5 @@
 import { ApiError, OperatorRefusedError, SessionEndedElsewhereError, SessionNotConfirmedError, TrafficStoppedError } from "../api/client";
-import { AnsweredCostRefusedError, BAD_RESPONSE, type Replaces, type SessionInstalled, UnreadableAnswerError } from "../api/wireclient";
+import { AnsweredCostRefusedError, BAD_RESPONSE, ORIGIN_MOVED, type Replaces, type SessionInstalled, UnreadableAnswerError } from "../api/wireclient";
 import type { AccountKeysV2, ClientPolicyV2, NewDevice, PreloginResponseV2, RegisterRequestV2, SessionResponseV2, SignupStartRequest, SignupVerifyResponse } from "../api/wire";
 import { adUvk } from "../crypto/ad";
 import { ctEquals, fromB64, toB64 } from "../crypto/bytes";
@@ -75,6 +75,20 @@ export async function settlePin(pins: PinStore, origin: string): Promise<PinOutc
   return { kind: "stop", first };
 }
 
+/**
+ * After the server's moved answer: the card chain read again and verified forward from the pin. The origin a verified
+ * card names, or null when none names another origin (the chain unchanged, not verified, or not reached). The pin keeps
+ * its origin either way: a move is never followed here.
+ */
+async function movedTo(pins: PinStore, origin: string): Promise<string | null> {
+  try {
+    const s = await pins.refresh(origin);
+    return s.kind === "moved" ? s.newest.origin : null;
+  } catch {
+    return null;
+  }
+}
+
 export type SignInResult =
   | {
       readonly kind: "opened";
@@ -109,6 +123,13 @@ export type SignInResult =
   | { readonly kind: "kdf_refused" }
   | { readonly kind: "invalid_credentials" }
   | { readonly kind: "link_required" }
+  /**
+   * The login met the server's moved answer (spec 03 section 2.1): it was refused before the password was checked, so the
+   * password was never the problem, and no session was issued. The card chain was then read again and verified from the
+   * pin: [to] is the origin a verified card names, or null when no verified card names another origin. Nothing was
+   * pinned, followed or sent anywhere else, and no proof is sent again (the web cannot follow a move, design section 13).
+   */
+  | { readonly kind: "server_moved"; readonly to: string | null }
   /**
    * The server took the sign-in (it issued a session and, for a device it did not know, made a device row), and this
    * browser refused its ANSWER: `cost`, the answered cost is outside the fence; `other_kdf`, the answer names another salt
@@ -286,6 +307,8 @@ export async function signIn(params: {
         }
         if (e.code === "invalid_credentials") return { kind: "invalid_credentials" };
         if (e.code === "link_required") return { kind: "link_required" };
+        // The server moved: the chain is read again, and only a verified card says where (never the answer itself).
+        if (e.code === ORIGIN_MOVED) return { kind: "server_moved", to: await movedTo(pins, origin) };
         return { kind: "refused", error: e };
       }
       return { kind: "failed", error: e };

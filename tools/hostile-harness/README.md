@@ -21,7 +21,7 @@ design says, the test stays exactly as the design demands and is marked `@Ignore
 | `World.kt` | One scenario's world: server, proxy, devices; restart of a device; the list of secret-carrying routes. |
 | `Adversary.kt` | The adversaries that hold a key: T1 as the operator (cards), a member working with T1 (log entries). |
 | `ProxySelfTest.kt` | The proxy's own behaviours, each against the real server. |
-| `PasswordRuleTest.kt`, `CardForkTest.kt`, `WithholdingTest.kt`, `EquivocationTest.kt`, `DeviceLinkTest.kt`, `LinkTest.kt`, `SwappedEnvelopeTest.kt`, `RecoveryTest.kt`, `AccountStateTest.kt`, `PinRulesTest.kt`, `AnswerCapsTest.kt`, `SessionEndTest.kt`, `BellFrameTest.kt`, `LyingAnswersTest.kt`, `RedirectTest.kt`, `KeyMaterialTest.kt`, `LogReplayTest.kt`, `BellLiesTest.kt` | The scenarios. |
+| `PasswordRuleTest.kt`, `CardForkTest.kt`, `WithholdingTest.kt`, `EquivocationTest.kt`, `DeviceLinkTest.kt`, `LinkTest.kt`, `SwappedEnvelopeTest.kt`, `RecoveryTest.kt`, `AccountStateTest.kt`, `PinRulesTest.kt`, `AnswerCapsTest.kt`, `SessionEndTest.kt`, `BellFrameTest.kt`, `LyingAnswersTest.kt`, `RedirectTest.kt`, `KeyMaterialTest.kt`, `LogReplayTest.kt`, `BellLiesTest.kt`, `ItemReplayTest.kt` | The scenarios. |
 | `proxy/HostileBell.kt` | The hostile event bell: a raw WebSocket server on a real loopback socket, for the scenarios on the bell's frames. |
 
 ## The proxy
@@ -156,6 +156,11 @@ Status: **pass**, or the finding that keeps the test ignored.
 | An item blob or a vault name served in another slot is never shown there | `SwappedEnvelopeTest.anItemBlobOrVaultNameServedInAnotherSlotIsNeverShownThere` | pass |
 | A role the server reports, or an entry a colluding member signs, never changes who owns or holds a vault (`not_authorized`) | `SwappedEnvelopeTest.aRoleTheServerReportsOrAnEntryAColludingMemberSignsNeverChangesWhoOwnsOrHoldsAVault` | pass |
 | A substituted `identityPub`, a genesis of another account, instance or user, a missing or unsigned genesis, or a personal wrap the genesis does not name is the identity fault; a withheld or unopenable wrap is only "no personal vault" | `SwappedEnvelopeTest.aSubstitutedIdentityKeyGenesisOrPersonalWrapIsTheIdentityFaultAtSignIn` | pass |
+| An older version of an item, served again under a fresh rev, is never shown or filled: the device keeps the newer version, says so once, and its next edit puts the newer version back with no conflict | `ItemReplayTest.anOlderVersionOfAnItemServedUnderAFreshRevIsNeverShownAndTheDeviceSaysSo` | pass |
+| The same older version in the whole list after a `410 resync_required`: the rows the device holds are read before the resync replaces them, and the newer version stays | `ItemReplayTest.anOlderVersionInTheWholeListAfterAResyncDemandIsNeverShown` | pass |
+| A deleted item served live again with its last version stays deleted on a device that saw it deleted (not listed, not opened, said once; the cursor moves); a restore from the trash brings it back | `ItemReplayTest.aDeletedItemServedLiveAgainStaysDeletedOnADeviceThatSawItDeleted` | pass |
+| An older version served again with the conflict mark and no copy row is the item, and the newer version the device held is kept as a visible conflict copy; the device says so, and the other device shows both | `ItemReplayTest.anOlderVersionServedWithTheConflictMarkLeavesTheNewerOneAsAVisibleCopy` | pass |
+| A device that never held the item (a new sign-in) takes the version it is first served, with nothing said: the stated limit; the true row served again replaces it | `ItemReplayTest.aDeviceThatNeverHeldTheItemTakesTheVersionItIsFirstServed` | pass |
 
 ### Recovery (§4.5, §9.3, §10; R27, R30)
 
@@ -476,7 +481,7 @@ Rows are the routes whose answer the engine reads and acts on through the headle
 | `POST /auth/refresh` | SessionEnd | · | · | · | · | · | SessionEnd |
 | `GET /account/keys` (the command-line tool's reopen) | KeyMaterial | KeyMaterial | KeyMaterial | · | · | · | SessionEnd |
 | `GET /account/state` | AccountState | AccountState | AccountState | Lying | Lying | · | · |
-| `GET /sync` | SwappedEnvelope, Holding, AccountState, QuotaLies | SwappedEnvelope, QuotaLies | AccountState | Lying | Lying | AnswerCaps | AccountState (`410`), Redirect |
+| `GET /sync` | SwappedEnvelope, Holding, AccountState, QuotaLies | SwappedEnvelope, QuotaLies | AccountState, ItemReplay | Lying | Lying | AnswerCaps | AccountState (`410`), Redirect |
 | `POST /sync/push` | Holding | · | · | · | · | · | Holding |
 | `GET /vaults/{id}/log` | Withholding, Equivocation, SwappedEnvelope | Equivocation, Lying | Withholding, Equivocation, LogReplay | Lying | · | AnswerCaps | · |
 | `POST /vaults/{id}/log` | Equivocation, LogReplay | LogReplay | LogReplay | · | · | · | Equivocation |

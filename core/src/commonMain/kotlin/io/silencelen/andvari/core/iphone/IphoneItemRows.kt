@@ -517,9 +517,10 @@ internal object IphoneItemRows {
     /**
      * A hidden field, as one field row of id [id] ([IphoneForm.secretField]): [label] over its value, the mask while
      * hidden and the text [page] holds while shown, in the fixed-width face where [mono]; its eye the quiet press that
-     * shows or hides it ([IphoneActions.showSecret], [IphoneActions.hideSecret]); and its copy press, read from the engine
-     * at the tap while [page]'s item is still on show ([IphoneTrustModel.secretToCopy]), for the model's time
-     * ([IphoneTrustModel.clipboardClearMs]), with the line of a copy made after the row. The presses carry the item's id,
+     * shows or hides it ([IphoneActions.showSecret], [IphoneActions.hideSecret]); and its copy press, read through the
+     * ask while [page]'s item is still on show ([IphoneTrustModel.secretToCopy]) and handed over as a clip
+     * ([askedClipRows]), for the model's time ([IphoneTrustModel.clipboardClearMs]), with the line of a copy Swift wrote
+     * after the row. The presses carry the item's id,
      * so a press kept from one item's page is never offered on another's. [hiddenValue] and [hiddenSpoken], where given,
      * stand in place of the mask and of its spoken word while the field is hidden ([IphoneForm.secretField]).
      */
@@ -551,7 +552,9 @@ internal object IphoneItemRows {
                 run.done()
             }
         }
-        val (clip, said) = fieldCopy(form, page, mark, busy) { owner.secretToCopy(itemId, opening, f, mark) }
+        val (clip, said) = askedClipParts(form, "$mark.$itemId", mark + SAID, page.copied == mark, busy, { owner.clipboardClearMs() }) { given ->
+            owner.secretToCopy(itemId, opening, f, mark, given)
+        }
         val field = form.secretField(id, IphoneSentences.placeholder(label), value?.let { IphoneText.Plain(it) }, mono, eye, clip, page.copied == mark, hiddenValue, hiddenSpoken)
         return listOfNotNull(field, said)
     }
@@ -656,28 +659,54 @@ internal object IphoneItemRows {
     }
 
     /**
-     * The quiet press of a copy under [id], for the time [clearMs] gives, [give] read at the tap only; while [signed] (a
-     * copy of this press made, its time not yet over), the press reads that it copied and one quiet line stands under
-     * [said] directly after it: what the system does with the copy, counted over the clip's own time in whole seconds
-     * ([IphoneForm.clipTime]). The item's page and the check run of the Password health page copy by this one road, and so
-     * does Settings' account ID field ([clipParts]).
-     */
-    internal fun clipRows(form: IphoneForm, id: String, said: String, signed: Boolean, busy: Boolean, clearMs: () -> Long, give: () -> String?): List<IphoneRow> {
-        val (press, line) = clipParts(form, id, said, signed, busy, clearMs, give)
-        return listOfNotNull(press, line)
-    }
-
-    /**
-     * The press of [clipRows] and, while [signed], its line; null for no line. A field row holds the press and draws its
-     * check while [signed], and the line stands directly after that row.
+     * The quiet press of a copy under [id] that gives its text at the tap (a plain field, the one-time code, an earlier
+     * version's password, Settings' account ID field), for the time [clearMs] gives, [give] read at the tap only; and,
+     * while [signed] (a copy of this press made, its time not yet over), the press reads that it copied and one quiet line
+     * stands under [said]: what the system does with the copy, counted over the clip's own time in whole seconds
+     * ([IphoneForm.clipTime]). Null for no line. A field row holds the press and draws its check while [signed], and the
+     * line stands directly after that row.
      */
     internal fun clipParts(form: IphoneForm, id: String, said: String, signed: Boolean, busy: Boolean, clearMs: () -> Long, give: () -> String?): Pair<IphoneRow.Press, IphoneRow.Line?> {
         val label = IphoneSentences.placeholder(if (signed) IphonePlaceholder.ITEM_COPIED else IphonePlaceholder.ITEM_COPY)
         val press = form.clipPress(id, label, null, IphonePressStyle.QUIET, !busy, clearMs, give)
-        if (!signed) return press to null
+        return press to copiedLine(said, signed, clearMs)
+    }
+
+    /**
+     * The copy of a STORED secret, as [clipParts] draws a copy: the same press, words and line, but the text is never
+     * given at the tap. The press starts a run ([IphoneForm.clipRunPress]) whose [ask] reads the secret through the ask
+     * and hands it a clip or null; the run ends with that clip ([IphoneRun.doneWithClip]), which waits in the form for
+     * Swift to take once ([IphoneRowList.takeClip]), or with nothing. The press is drawn busy while the ask waits. The
+     * item's page and the check run of the Password health page copy a stored secret by this one road.
+     */
+    internal fun askedClipRows(form: IphoneForm, id: String, said: String, signed: Boolean, busy: Boolean, clearMs: () -> Long, ask: ((IphoneClip?) -> Unit) -> Unit): List<IphoneRow> {
+        val (press, line) = askedClipParts(form, id, said, signed, busy, clearMs, ask)
+        return listOfNotNull(press, line)
+    }
+
+    /** The press of [askedClipRows] and, while [signed], its line; null for no line. */
+    private fun askedClipParts(
+        form: IphoneForm,
+        id: String,
+        said: String,
+        signed: Boolean,
+        busy: Boolean,
+        clearMs: () -> Long,
+        ask: ((IphoneClip?) -> Unit) -> Unit,
+    ): Pair<IphoneRow.Press, IphoneRow.Line?> {
+        val label = IphoneSentences.placeholder(if (signed) IphonePlaceholder.ITEM_COPIED else IphonePlaceholder.ITEM_COPY)
+        val press = form.clipRunPress(id, label, null, IphonePressStyle.QUIET, !busy) { _, run ->
+            ask { clip -> if (clip != null) run.doneWithClip(clip) else run.done() }
+        }
+        return press to copiedLine(said, signed, clearMs)
+    }
+
+    /** While [signed], the quiet line under [said] of what the system does with the copy, in whole seconds; else null. */
+    private fun copiedLine(said: String, signed: Boolean, clearMs: () -> Long): IphoneRow.Line? {
+        if (!signed) return null
         val seconds = IphoneForm.clipTime(clearMs()) / 1_000L
         val note = counted(seconds, IphonePlaceholder.ITEM_COPIED_NOTE, IphonePlaceholder.ITEM_COPIED_NOTE_ONE)
-        return press to IphoneRow.Line(said, note, IphoneLineLook.QUIET)
+        return IphoneRow.Line(said, note, IphoneLineLook.QUIET)
     }
 
     /**

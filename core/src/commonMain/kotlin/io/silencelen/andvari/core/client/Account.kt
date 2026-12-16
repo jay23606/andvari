@@ -19,6 +19,7 @@ import io.silencelen.andvari.core.crypto.SharedGrant
 import io.silencelen.andvari.core.crypto.SignedStatement
 import io.silencelen.andvari.core.crypto.Statement
 import io.silencelen.andvari.core.crypto.createCryptoProvider
+import io.silencelen.andvari.core.client.items.ItemCounter
 import io.silencelen.andvari.core.model.AccountKeys
 import io.silencelen.andvari.core.model.CreateVaultRequest
 import io.silencelen.andvari.core.model.DeviceInfo
@@ -1981,12 +1982,12 @@ class Account private constructor(
      * so callers never thread fv explicitly: new docs seal at their floor, existing items re-seal monotonically
      * ([decryptItem]/[decryptItemVersion] feed the per-item memory).
      */
-    fun sealItem(provenance: SealProvenance, itemId: String, doc: ItemDoc): ItemUpload {
+    fun sealItem(provenance: SealProvenance, itemId: String, doc: ItemDoc, itemV: Long? = null): ItemUpload {
         val vaultId = provenance.vaultId
         // INV-WRITE-KEY (root cause A §5.1, A1b): never under a key only an unconfirmed v1 seal vouches for, and never
         // under a key that contradicts this device's vouch / held-key memory (vouchGate), on any path.
         if (!canSealUnder(vaultId)) throw VaultKeyNotVerifiedException(vaultId)
-        return sealUnder(vaultId, itemId, doc)
+        return sealUnder(vaultId, itemId, doc, itemV)
     }
 
     /**
@@ -1995,11 +1996,35 @@ class Account private constructor(
      */
     fun encryptItem(vaultId: String, itemId: String, doc: ItemDoc): ItemUpload = sealItem(SealProvenance.Chosen(vaultId), itemId, doc)
 
-    private fun sealUnder(vaultId: String, itemId: String, doc: ItemDoc): ItemUpload = withKeys {
+    /**
+     * [itemV]: the counter the seal writes ([ItemCounter.next]), in place of any the document carries; null seals the
+     * document as given.
+     */
+    private fun sealUnder(vaultId: String, itemId: String, doc: ItemDoc, itemV: Long?): ItemUpload = withKeys {
         val fv = maxOf(docFloor(doc), itemFv[itemId] ?: 1)
         itemFv[itemId] = fv
-        val blob = Envelope.sealB64(crypto, vk(vaultId), json.encodeToString(ItemDoc.serializer(), doc).encodeToByteArray(), Ad.item(vaultId, itemId, fv))
+        val text = if (itemV == null) {
+            json.encodeToString(ItemDoc.serializer(), doc)
+        } else {
+            ItemCounter.stamped(json.encodeToJsonElement(ItemDoc.serializer(), doc).jsonObject, itemV).toString()
+        }
+        val blob = Envelope.sealB64(crypto, vk(vaultId), text.encodeToByteArray(), Ad.item(vaultId, itemId, fv))
         ItemUpload(formatVersion = fv, attachmentIds = doc.attachments.map { it.id }, blob = blob)
+    }
+
+    /**
+     * The counter ([ItemCounter]) the envelope [blob] of [itemId] in [vaultId] at [formatVersion] carries; null when it
+     * does not open (a tombstone, a newer formatVersion, a key this account does not hold, no JSON). It reads only the
+     * counter: no shape check, and the per-item formatVersion memory is left as it is.
+     */
+    fun itemCounterOf(vaultId: String, itemId: String, formatVersion: Int, blob: String?): Long? {
+        if (wiped || blob == null || formatVersion > ITEM_FORMAT_VERSION) return null
+        val plain = runCatching { Envelope.openB64(crypto, vk(vaultId), blob, Ad.item(vaultId, itemId, formatVersion)) }.getOrNull() ?: return null
+        return try {
+            runCatching { ItemCounter.of(json.parseToJsonElement(plain.decodeToString())) }.getOrNull()
+        } finally {
+            plain.fill(0)
+        }
     }
 
     /** Random per-file key (spec 02 §6) — lives only inside item ciphertext. */
@@ -2063,7 +2088,10 @@ class Account private constructor(
     private fun localRecordKey(purpose: String): ByteArray =
         Hkdf.sha256(crypto, uvk, ByteArray(0), "andvari local record v1|$purpose".encodeToByteArray(), 32)
 
-    fun decryptItem(item: WireItem): ItemDoc {
+    fun decryptItem(item: WireItem): ItemDoc = decryptItemCounted(item).first
+
+    /** [decryptItem], with the counter ([ItemCounter]) the sealed document carried, which the document no longer holds (0: none). */
+    fun decryptItemCounted(item: WireItem): Pair<ItemDoc, Long> {
         // The suite's tripwire saw a sync overlay that outlived a lock (SessionControllerTest, an automatic
         // save the lock overtook) open an item under the wiped vault key; the floor refused it. Refuse it here, as a lock.
         if (wiped) throw AccountWipedException()
@@ -2084,7 +2112,8 @@ class Account private constructor(
         // Remember the fv monotonically (an OLDER archived version arriving via
         // decryptItemVersion must not lower it) so a later re-seal can't downgrade.
         itemFv[item.itemId] = maxOf(itemFv[item.itemId] ?: 1, item.formatVersion)
-        return doc
+        // The counter is the seal's alone ([ItemCounter]): no caller holds it, so none can seal an old one again.
+        return ItemCounter.without(doc) to ItemCounter.of(tree)
     }
 
     fun newItemId(): String = uuid(crypto)

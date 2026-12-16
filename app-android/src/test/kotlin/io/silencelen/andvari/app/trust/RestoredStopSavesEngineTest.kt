@@ -346,6 +346,9 @@ class RestoredStopSavesEngineTest {
         /** What the backup file made from the open copy, as the stop's line asks, holds: its items' names. */
         fun backupNames(): List<String> {
             assertEquals(ActionResult.Ok, runBlocking { content.openExport(ExportKind.BACKUP) })
+            // The export asks first: the yes typed into the app's ask covers this export's file.
+            m.answerAsk(strong.toCharArray())
+            assertNull(api.snapshot.ask, "the yes took the export's ask away")
             val file = assertNotNull(runBlocking { content.backupFile(passphrase, passphrase) })
             return Backup.open(crypto, passphrase, file.bytes).payload.items.map { it.doc.name }
         }

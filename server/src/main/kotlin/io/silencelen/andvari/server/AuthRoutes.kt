@@ -253,7 +253,8 @@ fun recordLoginWait(s: Services, email: String, userId: String?, ip: String, at:
 /**
  * The sign-in gate on a proof (spec 03 §2, §2.1), shared by login and the device-link pickup: the email back-off first,
  * then the proof check in one shape ([SignInProof.check]: one verify, never an Argon2 run), then the TOTP rules (a
- * missing code is `401 totp_required`, a wrong or replayed one the uniform `401`; the step is consumed). The key is the account's stored signing key only while the account is active and its
+ * missing code is `401 totp_required`, a wrong or replayed one the uniform `401`, counted on the account's two-step lock
+ * ([TwoStepLock]); while that lock holds, every code is answered as a wrong one, a right one too; the step is consumed). The key is the account's stored signing key only while the account is active and its
  * verifier is in the signing form; a legacy-form account, an unknown address and an inactive one are checked against the
  * dummy key and refused alike. [refuse] marks a body that still carries `authKey`: it is refused in the same shape, after
  * the same one verify, whatever the proof says (no downgrade).
@@ -305,11 +306,10 @@ suspend fun proofGate(
     if (u.totpSecret != null) {
         if (totp == null) unauthorized(WireErrors.TOTP_REQUIRED)
         val step = TotpCheck.verify(u.totpSecret, totp, u.totpLastStep, s.clock.now())
-        val consumed = step != null && s.db.tx { c -> TotpCheck.consume(c, u.userId, step) }
-        if (!consumed) {
-            s.db.tx { c -> s.audit.on(c, failAudit, u.userId, null, ip, "totp") }
-            unauthorized()
-        }
+        // A locked account's code is never consumed: every code is refused there, a right one too (§2.3). The lock's read
+        // and the consume or the counted refusal are one transaction; the answer comes after it.
+        val consumed = s.db.tx { c -> TwoStepLock.decide(s, c, u.userId, step, failAudit, ip) }
+        if (!consumed) unauthorized()
     }
     signInSucceeded(s, email, counter)
     return u
@@ -716,10 +716,13 @@ fun Route.authRoutes(s: Services) {
 
     // ---- server TOTP (spec 03 §2) ----
 
+    /** `GET /account/totp` (spec 03 §2): `pendingSetup` only while the waiting secret can still be confirmed ([TotpPending]). */
     api(WireRoute.TOTP_STATUS, s) {
         val principal = p
         val st = s.db.read { c ->
-            c.queryOne("SELECT totpSecret,totpPendingSecret FROM users WHERE userId=?", principal.userId) { TotpStatus(it.getString(1) != null, it.getString(2) != null) }
+            c.queryOne("SELECT totpSecret,totpPendingSecret FROM users WHERE userId=?", principal.userId) {
+                TotpStatus(it.getString(1) != null, it.getString(2)?.let { w -> s.totpPending.live(principal.userId, w) } == true)
+            }
         } ?: unauthorized()
         respond(st)
     }
@@ -749,7 +752,11 @@ fun Route.authRoutes(s: Services) {
             }
         }
         val secret = TotpCheck.newSecret()
-        s.db.tx { c -> c.exec("UPDATE users SET totpPendingSecret=? WHERE userId=?", secret, principal.userId) }
+        s.db.tx { c ->
+            c.exec("UPDATE users SET totpPendingSecret=? WHERE userId=?", secret, principal.userId)
+            // The waiting secret belongs to this session (its refresh chain) for TotpPending.TTL_MS.
+            s.totpPending.started(principal.userId, secret, SessionChains.of(c, principal.sessionId))
+        }
         respond(TotpSetupResponse(secret, "otpauth://totp/andvari:${row.third}?secret=$secret&issuer=andvari&algorithm=SHA1&digits=6&period=30"))
     }
 
@@ -760,6 +767,10 @@ fun Route.authRoutes(s: Services) {
      * code and a setup never confirmed send nothing. Neither the mail nor the audit holds the secret, a code or its link.
      * The secret is stored only if it is still the waiting one inside that transaction ([storeConfirmedTotp]), so of
      * two confirms of one setup sent at once only the first stores it and mails; the other ends `400 no_pending_totp`.
+     * Only the session that started the setup may confirm it, and only within [TotpPending.TTL_MS] of the setup
+     * ([TotpPending]); any other confirm is `400 no_pending_totp` before its code is looked at. A confirm that stores the
+     * factor ends every other session of the account (the other sessions on the confirming device's own row too), and
+     * their sockets are told; only the confirming session stays.
      */
     api(WireRoute.TOTP_CONFIRM, s, Bucket.devicePerMinute("totp_confirm", 5)) {
         val req = body<TotpCodeRequest>()
@@ -768,13 +779,20 @@ fun Route.authRoutes(s: Services) {
             c.queryOne("SELECT totpPendingSecret FROM users WHERE userId=?", principal.userId) { listOf(it.getString(1)) }
         } ?: unauthorized()
         val pending = row.single() ?: badRequest(WireErrors.NO_PENDING_TOTP)
+        // Only the session that started the setup, within its time: any other confirm is answered as if nothing waited.
+        val chain = s.db.read { c -> SessionChains.of(c, principal.sessionId) }
+        if (!s.totpPending.mayConfirm(principal.userId, pending, chain)) badRequest(WireErrors.NO_PENDING_TOTP)
         val step = checkSessionCode("confirm") { TotpCheck.verify(pending, req.code, 0, now) }
         s.db.tx { c ->
             val wasOn = storeConfirmedTotp(c, principal.userId, pending, now, step) ?: return@tx null
+            // Every other session of the account ends, the other sessions on this device's own row included (§2).
+            s.sessions.revokeAllOf(c, principal.userId, exceptSessionId = principal.sessionId)
             s.audit.on(c, if (wasOn) "totp_rotate" else "totp_enroll", principal.userId, principal.deviceId, ip)
             notify(s, c, principal.userId, if (wasOn) "two_step_replaced" else "two_step_on", MailDevices.of(c, principal.deviceId))
+            afterCommit(c) { s.notifier.notifyRevokedUserExceptSession(principal.userId, principal.sessionId) }
             wasOn
         } ?: badRequest(WireErrors.NO_PENDING_TOTP)
+        s.totpPending.clear(principal.userId)
         ok()
     }
 
@@ -801,6 +819,7 @@ fun Route.authRoutes(s: Services) {
             s.audit.on(c, "totp_disable", principal.userId, principal.deviceId, ip)
             notify(s, c, principal.userId, "two_step_off", MailDevices.of(c, principal.deviceId))
         }
+        s.totpPending.clear(principal.userId)
         ok()
     }
 }

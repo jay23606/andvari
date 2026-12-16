@@ -63,7 +63,7 @@ class KeptSaveAnswersTest {
     private fun content(r: ItemRig, s: Stores, restarted: Boolean, atRest: Boolean = false): EngineVaultContent {
         r.server.echo = true
         r.server.journal = true
-        return EngineVaultContent(if (restarted) r.restarted() else r.engine, r.crypto, TestHost(r, atRest), ContentKeeping(unlock(r), s.moves, s.keptSaves, s.files, s.applied, s.queue))
+        return EngineVaultContent(if (restarted) r.restarted() else r.engine, r.crypto, TestHost(r, atRest), ContentKeeping(unlock(r), s.moves, s.keptSaves, s.files, s.applied, s.queue)).also { it.gate = TestOnlyOpenGate }
     }
 
     private fun login(name: String) = LoginInput(name, "me", "pw", listOf("https://example.com"), "", "", false)

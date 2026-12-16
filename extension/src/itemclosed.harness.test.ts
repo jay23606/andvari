@@ -4,7 +4,7 @@
 // key, so the test reads exactly what the worker wrote.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { signedInWorld, settle } from "./testing/bgharness.ts";
+import { askOff, signedInWorld, settle } from "./testing/bgharness.ts";
 import { fromB64 } from "./crypto.ts";
 import { originKeyFor } from "./serverurl.ts";
 import { slotKey } from "./sessionseal.ts";
@@ -114,7 +114,8 @@ test("after the unlock and a full match pass, the worker's session copy holds cl
 });
 
 test("a fill and each card copy open the item for that use and give its values, in this worker life and the next", async () => {
-  const { world: wd, w } = await world();
+  const { world: wd, w, acct } = await world();
+  await askOff(w, acct.password); // the rig: this test is not about the ask before a show or copy
   wd.tabs.set(7, { id: 7, url: `${BANK}/login`, active: true });
   const bankId = (await w.page({ type: "matches", host: "bank.example" }, 7, BANK)).matches[0].itemId as string;
   const cardId = (await w.popup({ type: "cardItems" })).items[0].itemId as string;
@@ -173,7 +174,8 @@ test("an item sealed with the closed form's mark in its document is closed by th
 });
 
 test("a one-time code is worked out from the item opened for it", async () => {
-  const { world: wd, w } = await world();
+  const { world: wd, w, acct } = await world();
+  await askOff(w, acct.password); // the rig: this test is not about the ask before a show or copy
   wd.tabs.set(7, { id: 7, url: `${BANK}/login`, active: true });
   const bankId = (await w.page({ type: "matches", host: "bank.example" }, 7, BANK)).matches[0].itemId as string;
   const before = currentCode(CODE_URI, Date.now()).code;

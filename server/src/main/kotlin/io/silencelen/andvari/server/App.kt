@@ -136,6 +136,9 @@ class Services(
     /** The legacy upgrade's one-time tickets, in memory only (spec 03 §2.2). */
     val upgradeTickets = UpgradeTickets { clock.now() }
 
+    /** Which session may confirm each account's waiting two-step secret, and until when; in memory only (spec 03 §2). */
+    val totpPending = TotpPending(clock)
+
     /**
      * The password proofs' own back-off: per device ([deviceCounterKey]), the sign-in's curve, counted only by proofs
      * made on that device's own sessions ([Req.reauth]) and refusing only proofs. A caller without a session cannot
@@ -262,6 +265,7 @@ fun Application.andvariModule(s: Services) {
                 }
             }
             if (retry != null) call.response.headers.append(HttpHeaders.RetryAfter, retry.toString(), false)
+            if ((cause as? ApiException)?.noStore == true) call.response.headers.append(HttpHeaders.CacheControl, "no-store", false)
             call.respondText(WireJson.json.encodeToString(WireError.serializer(), body), ContentType.Application.Json, HttpStatusCode.fromValue(status))
         }
     }

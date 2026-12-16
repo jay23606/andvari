@@ -214,7 +214,13 @@ class KtorWireClient internal constructor(
             if (boundedFlat(route)) timeout { requestTimeoutMillis = BoundedOps.FLAT_MS }
             header("X-Andvari-Client", clientHeader)
             if (bearer != null) header("Authorization", "Bearer $bearer")
-            if (proof != null) header(AuthProof.HEADER, proof)
+            if (proof != null) {
+                header(AuthProof.HEADER, proof)
+                // The origin the proof was signed for ([ProvedCalls] signs for [origin]): a server that has moved answers
+                // it apart from a wrong password, before any check of the proof or the account (on a † route, after the
+                // session's own token check; spec 03 section 2.1).
+                header(AuthProof.ORIGIN_HEADER, this@KtorWireClient.origin)
+            }
             when (body) {
                 // A string body goes as its UTF-8 bytes (no charset named: UTF-8), the bytes a proof signs.
                 is String -> { contentType(ContentType.Application.Json); setBody(body) }

@@ -269,7 +269,16 @@ internal class FakeSharedVaults(private val app: FakeAppApi) : SharedVaultsApi, 
     override suspend fun createVault(name: String): VaultActionResult = app.act(asks = true) { s ->
         if (app.script.clockAhead) return VaultActionResult.CLOCK_AHEAD
         if (app.script.noSpaceForVaults) return VaultActionResult.OUT_OF_SPACE
-        s.account.addVault(name, RoleInVault.OWNER)
+        val made = s.account.addVault(name, RoleInVault.OWNER)
+        // As the engine has it: a vault made here is this account's own, verified and open for writing, so the open
+        // content lists it and a new item can go there.
+        app.fakeContent?.addSharedVault(
+            made.vaultId,
+            name,
+            io.silencelen.andvari.core.client.items.VaultAccess.ROLE_OWNER,
+            io.silencelen.andvari.core.client.items.VaultStanding.VERIFIED,
+            io.silencelen.andvari.core.app.content.FakeVaultContent.Owner.Me,
+        )
         app.publish()
         VaultActionResult.DONE
     }

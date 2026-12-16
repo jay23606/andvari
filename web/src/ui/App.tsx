@@ -898,6 +898,10 @@ export function App() {
         after: loadSession(),
         keptAcrossLock: tokensKeptAcrossLock,
       });
+      // An entry of a session elsewhere (a sign-in or an unlock in another tab, this tab's own account included, which
+      // the record's new sign-in mark tells from a renewal): a kit capture's entry here would write its session record
+      // over that one, so the capture ends, as at a switch of account, whatever this tab then does with the pair.
+      if (anotherSignedInElsewhere(e, activeUserIdRef.current, loadSession())) endKitCaptures("sign_out");
       switch (v.kind) {
         case "signedOutElsewhere":
           // A sign-out elsewhere ends a kit capture's hold first, as at a sign-out here: an entry running stops at its hand-over.
@@ -936,9 +940,6 @@ export function App() {
           clearTabTokens(); // A14 (F5): the shared pair supersedes this tab's own
           return;
         case "ignore":
-          // Another account signed in elsewhere: a kit capture's entry here would write its session record over that
-          // one, so the capture ends, as at a switch of account.
-          if (anotherSignedInElsewhere(e, activeUserIdRef.current, loadSession())) endKitCaptures("sign_out");
           return;
       }
     };

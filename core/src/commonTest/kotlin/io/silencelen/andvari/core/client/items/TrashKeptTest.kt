@@ -102,7 +102,7 @@ class TrashKeptTest {
         assertTrue(row.canRestore, "it can be restored: the restore reads it first")
         val reads = r.server.versionsRead.size
         assertEquals(ActionResult.Ok, c.restoreFromTrash(oldest))
-        assertEquals(reads + 1, r.server.versionsRead.size, "one read, for this row")
+        assertEquals(reads + 2, r.server.versionsRead.size, "two reads, for this row: one to open it, and one at the restore for the versions it goes above")
         val (restoredId, upload) = r.server.restored.single()
         assertEquals(oldest, restoredId)
         assertEquals("Site 0", r.pushedDoc(io.silencelen.andvari.core.model.wire.Mutation("m", "put", oldest, r.personal, 0, upload)).name)

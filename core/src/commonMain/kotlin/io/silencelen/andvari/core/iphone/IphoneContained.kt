@@ -264,6 +264,9 @@ internal class GuardedContent(
     override fun setQuery(query: String) = unit { inner.setQuery(query) }
     override fun itemDetail(itemId: String): ItemDetail? = quiet(null, null) { inner.itemDetail(itemId) }
     override fun revealSecret(itemId: String, field: SecretField): String? = quiet(null, null) { inner.revealSecret(itemId, field) }
+    override fun keptLoginForm(itemId: String): LoginInput? = quiet(null, null) { inner.keptLoginForm(itemId) }
+    override fun keptCardForm(itemId: String): CardInput? = quiet(null, null) { inner.keptCardForm(itemId) }
+    override fun keptNoteForm(itemId: String): NoteInput? = quiet(null, null) { inner.keptNoteForm(itemId) }
     override fun passwordHistory(itemId: String): List<Long> = quiet(null, emptyList()) { inner.passwordHistory(itemId) }
     override fun previousPassword(itemId: String, index: Int): String? = quiet(null, null) { inner.previousPassword(itemId, index) }
     override fun oneTimeCode(itemId: String): OneTimeCode? = quiet(null, null) { inner.oneTimeCode(itemId) }

@@ -418,6 +418,13 @@ interface InstanceTrust {
     suspend fun refresh(origin: String): CardStatus
 
     /**
+     * [refresh], always from a read of the chain made now: a verdict lent to the next read ([lendToNextRead]) is dropped
+     * first, never answered. For a moment where the server's own answer says the chain may have changed since that read
+     * (it moved, spec 03 section 2.1). A trust that lends nothing refreshes.
+     */
+    suspend fun refreshUnlent(origin: String): CardStatus = refresh(origin)
+
+    /**
      * One tap on a [CardStatus.Moved] prompt (not offered when `storeBuildMustUpdate`); re-judged first; [CardStatus.PinConflict]
      * when the new origin is pinned. Once the namespace moved the answer is [CardStatus.Ok] with `newKitDue` (the kit names
      * the old address), unless the new origin then answers a fork or a refusal, which is returned as it is.

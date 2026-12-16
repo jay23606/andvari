@@ -75,7 +75,7 @@ class TwoKeptSavesOfOneItemFinishTest {
     /** A content over a restarted engine of the same copy and stores (the app opened again). */
     private fun Walk.reopen() {
         c.close()
-        c = EngineVaultContent(r.restarted(), r.crypto, TestHost(r), ContentKeeping(unlock(r), s.moves, s.keptSaves, s.files, s.applied, s.queue))
+        c = EngineVaultContent(r.restarted(), r.crypto, TestHost(r), ContentKeeping(unlock(r), s.moves, s.keptSaves, s.files, s.applied, s.queue)).also { it.gate = TestOnlyOpenGate }
     }
 
     /** "Bank" saved and synced; then, offline, one kept save for each of [names] in their order, the app opened again after each. */
@@ -85,7 +85,7 @@ class TwoKeptSavesOfOneItemFinishTest {
         r.server.echo = true
         val s = Stores()
         val w = Walk(r, cache, s)
-        w.c = EngineVaultContent(r.engine, r.crypto, TestHost(r), ContentKeeping(unlock(r), s.moves, s.keptSaves, s.files, s.applied, s.queue))
+        w.c = EngineVaultContent(r.engine, r.crypto, TestHost(r), ContentKeeping(unlock(r), s.moves, s.keptSaves, s.files, s.applied, s.queue)).also { it.gate = TestOnlyOpenGate }
         assertEquals(ActionResult.Ok, w.c.saveLogin(null, login("Bank"), null))
         w.id = w.c.state.items.single { it.name == "Bank" }.itemId
         r.server.offline = true
@@ -108,7 +108,7 @@ class TwoKeptSavesOfOneItemFinishTest {
 
     /** Another device's change of the item at the server (a new revision), with no files. */
     private fun Walk.otherDevice(name: String) {
-        val up = r.codec.seal(r.personalKey, r.personal, id, ItemDoc(type = "login", name = name, login = LoginData(username = "me", password = "pw-$name")))
+        val up = r.codec.seal(r.personalKey, r.personal, id, ItemDoc(type = "login", name = name, login = LoginData(username = "me", password = "pw-$name")), itemV = (r.server.itemRows[id]?.let { r.codec.openCounted(r.personalKey, it).itemV } ?: 0) + 1)
         val rev = ++r.server.rev
         r.server.itemRows[id] = SyncItem(id, r.personal, rev, 0, rev, false, false, up.formatVersion, up.attachmentIds, up.blob)
     }

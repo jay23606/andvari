@@ -406,6 +406,7 @@ class EngineKeysAfterLockTest {
             assertEquals(ActionResult.Ok, c.saveLogin(null, io.silencelen.andvari.core.app.LoginInput("Shop", "me", "pw-other", listOf("https://shop.test"), "", "", false), null))
             val bank = c.state.items.single { it.name == "Bank" }.itemId
             val shop = c.state.items.single { it.name == "Shop" }.itemId
+            e.app.pickForAFillForSetup(bank, strong)
             assertNotNull(c.fillCredential(bank))
             assertEquals(0, e.server.usagePuts, "batched, never sent per use")
             e.app.vault!!.afterLogAction()
@@ -442,6 +443,7 @@ class EngineKeysAfterLockTest {
             val userId = assertNotNull(e.app.keeper.established).userId
             val key = EngineVault.keptUsesKey(e.instance.origin, userId)
 
+            e.app.pickForAFillForSetup(bank, strong)
             assertNotNull(c.fillCredential(bank))
             e.lockNow()
             assertEquals(puts, e.server.usagePuts, "nothing is sent for the lock")
@@ -471,6 +473,7 @@ class EngineKeysAfterLockTest {
             assertEquals(ActionResult.Ok, c.saveLogin(null, io.silencelen.andvari.core.app.LoginInput("Bank", "me", "pw-secret", listOf("https://bank.test"), "", "", false), null))
             val bank = c.state.items.single { it.name == "Bank" }.itemId
             val userId = assertNotNull(e.app.keeper.established).userId
+            e.app.pickForAFillForSetup(bank, strong)
             assertNotNull(c.fillCredential(bank))
             e.lockNow()
             assertEquals(emptyList(), e.sentAfterLock())
@@ -685,6 +688,7 @@ class EngineKeysAfterLockTest {
             val first = assertNotNull(e.app.content)
             assertEquals(ActionResult.Ok, first.saveLogin(null, LoginInput("Bank", "me", "pw-bank", listOf("https://bank.test"), "", "", false), null))
             val bank = first.state.items.single { it.name == "Bank" }.itemId
+            e.app.pickForAFillForSetup(bank, strong)
             assertEquals("pw-bank", first.fillCredential(bank)?.password)
             e.app.vault!!.afterLogAction()
             for (round in 1..2) {
@@ -693,6 +697,7 @@ class EngineKeysAfterLockTest {
                 assertEquals(VaultUnlockResult.DONE, e.app.unlock(e.app.snapshot.locked!!, strong), "round $round: the unlock")
                 val c = assertNotNull(e.app.content)
                 assertEquals(ActionResult.Ok, c.syncQuietly(), "round $round: a sync")
+                e.app.pickForAFillForSetup(bank, strong)
                 assertEquals("pw-bank", c.fillCredential(bank)?.password, "round $round: the first session's item opens")
                 assertEquals(ActionResult.Ok, c.saveLogin(null, LoginInput("Shop $round", "me", "pw-$round", listOf("https://shop.test"), "", "", false), null), "round $round: a save")
                 c.openAttachmentDraft(null)

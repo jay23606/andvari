@@ -16,11 +16,15 @@ import io.silencelen.andvari.core.client.autofill.FillTarget
 import io.silencelen.andvari.core.app.AppApi
 import io.silencelen.andvari.core.app.AppPhase
 import io.silencelen.andvari.core.app.AppPlatform
+import io.silencelen.andvari.core.app.AskMethod
+import io.silencelen.andvari.core.app.AskState
 import io.silencelen.andvari.core.app.CodeResult
 import io.silencelen.andvari.core.app.CreateAccountResult
 import io.silencelen.andvari.core.app.EntryScreen
 import io.silencelen.andvari.core.app.KitConfirmResult
 import io.silencelen.andvari.core.app.NewAccountInput
+import io.silencelen.andvari.core.app.SecretField
+import io.silencelen.andvari.core.app.SecretUse
 import io.silencelen.andvari.core.app.ServerResult
 import io.silencelen.andvari.core.app.SignInAnswer
 import io.silencelen.andvari.core.app.SignUpStartResult
@@ -65,6 +69,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 
 /**
  * The phone's own [TrustModel] over the real engine, its copy in memory (the server's policy forbids one): an import cut
@@ -446,8 +451,21 @@ class UnseenOpeningOnThePhoneModelTest {
         io.silencelen.andvari.app.autofill.ContentFillSession.ready(c)
         val held = linesOf(c)
         val offers = ContentFill.offersFor(c, listOf(FillTarget(webHost = "i1.test", packageName = "com.android.chrome")), listOf("i1.test"), cards = false)
+        answerTheFillsAsk(offers.first().itemId)
         assertNotNull(ContentFill.release(c, offers.first().itemId), "bed: a kept row is filled")
         return held
+    }
+
+    /**
+     * A fill on the phone is asked first: the FILL ask for [itemId], answered with the master password as the app's ask
+     * takes it. Its yes opens the grace in which the window's release reads the login.
+     */
+    private fun Phone.answerTheFillsAsk(itemId: String) {
+        api.requestSecret(itemId, SecretField.PASSWORD, SecretUse.FILL) {}
+        val ask = assertIs<AskState.Asking>(api.snapshot.ask, "bed: the fill is asked")
+        if (ask.method == AskMethod.BIOMETRIC) api.useMasterPasswordForAsk()
+        api.answerAskWithPassword(strong.toCharArray())
+        assertNull(api.snapshot.ask, "bed: the yes took the ask away")
     }
 
     private fun Phone.keptSentOnce() {
@@ -555,6 +573,7 @@ class UnseenOpeningOnThePhoneModelTest {
         io.silencelen.andvari.app.autofill.ContentFillSession.ready(c)
         val held = linesOf(c)
         val offers = ContentFill.offersFor(c, listOf(FillTarget(webHost = "i1.test", packageName = "com.android.chrome")), listOf("i1.test"), cards = false)
+        answerTheFillsAsk(offers.first().itemId)
         assertNotNull(ContentFill.release(c, offers.first().itemId), "bed: a kept row is filled")
         return held
     }

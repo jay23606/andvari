@@ -2,6 +2,7 @@ package io.silencelen.andvari.core.iphone
 
 import io.silencelen.andvari.core.app.AppApi
 import io.silencelen.andvari.core.app.AppPhase
+import io.silencelen.andvari.core.app.AskAgainApi
 import io.silencelen.andvari.core.app.ItemDetail
 import io.silencelen.andvari.core.app.SecretField
 import io.silencelen.andvari.core.app.content.FakeVaultContent
@@ -29,8 +30,8 @@ import kotlin.test.assertTrue
  * whatever lets go of the item.
  */
 class IphoneItemEditTest {
-    /** The fake, whose content can show an item under another name or kind, as view only, or not at all. */
-    private class Changing(val fake: FakeAppApi) : AppApi by fake {
+    /** The fake with its ask, whose content can show an item under another name or kind, as view only, or not at all. */
+    private class Changing(val fake: FakeAppApi) : AppApi by fake, AskAgainApi by fake {
         val viewOnly = HashSet<String>()
         val names = HashMap<String, String>()
         val kinds = HashMap<String, String>()
@@ -75,6 +76,8 @@ class IphoneItemEditTest {
             note = f.seedNote(v, "Plans", "k7-note-text")
             other = f.seedLogin(v, "Passport", "rowan-p", "k7-third-word", "")
             api.kinds[other] = "identity"
+            // These cases are of the editor's opening and leaving, not of the ask (IphoneOneRoadTest has those): it is off.
+            api.fake.askOff()
             seen()
         }
 
@@ -139,8 +142,11 @@ class IphoneItemEditTest {
 
     private fun ph(t: IphoneText): IphoneText.Ph = assertIs(t)
 
-    /** The rows of a login's editor: after the name, its four fields with the Generate press under the password, and the notes. */
-    private fun editorIds(n: Long) = listOf("$EDIT$n.back", "$EDIT$n.title", "$EDIT$n.name", "$EDIT$n.username", "$EDIT$n.password", "$EDIT$n.generate", "$EDIT$n.address", "$EDIT$n.totp", "$EDIT$n.notes", "$EDIT$n.save")
+    /**
+     * The rows of a login's editor: after the name, its four fields with the kept password's Show press and then the
+     * Generate press under the password, and the notes (this login holds no one-time key and no notes: neither is kept).
+     */
+    private fun editorIds(n: Long) = listOf("$EDIT$n.back", "$EDIT$n.title", "$EDIT$n.name", "$EDIT$n.username", "$EDIT$n.password", "$EDIT$n.password.show", "$EDIT$n.generate", "$EDIT$n.address", "$EDIT$n.totp", "$EDIT$n.notes", "$EDIT$n.save")
 
     private fun askIds(n: Long) = listOf("$EDIT$n.leave.ask", "$EDIT$n.leave.ask.line", "$EDIT$n.leave.yes", "$EDIT$n.leave.keep")
 
@@ -335,6 +341,10 @@ class IphoneItemEditTest {
         assertTrue(assertNotNull(b.m.itemOnShow.value).shown.isNotEmpty(), "the bed: a secret shown")
         val n = b.edit(b.login)
         assertTrue(assertNotNull(b.m.itemOnShow.value).shown.isEmpty(), "opening lets go of the secrets")
+        // The editor's own Show of the password holds it for the field alone, never for the page.
+        b.press("$EDIT$n.password.show").tap.press(emptyMap())
+        assertTrue(b.ids().none { it == "$EDIT$n.password.show" }, "the bed: the editor's Show answered")
+        assertTrue(assertNotNull(b.m.itemOnShow.value).shown.isEmpty(), "the editor's Show shows nothing on the page")
         b.back(n).tap.press(emptyMap())
         assertNotNull(b.leaveAsk(n)).yes.tap.press(emptyMap())
         assertNull(b.editor(), "the bed: the editor closed")
@@ -415,7 +425,9 @@ class IphoneItemEditTest {
         b.actions.showSecret(b.login, SecretField.PASSWORD)
         assertTrue(assertNotNull(b.m.itemOnShow.value).shown.isEmpty(), "a show holds nothing")
         assertNull(copy.tap.clip(), "a kept copy gives nothing")
-        assertNull(b.m.secretToCopy(b.login, opening, SecretField.PASSWORD, "${IphoneItemRows.PASSWORD_ROW}.copy"), "a copy handed directly gives nothing")
+        val handed = ArrayList<IphoneClip?>()
+        b.m.secretToCopy(b.login, opening, SecretField.PASSWORD, "${IphoneItemRows.PASSWORD_ROW}.copy") { handed += it }
+        assertEquals(listOf<IphoneClip?>(null), handed, "a copy handed directly gives nothing, once")
         assertNull(b.m.plainToCopy(b.login, opening, { c -> c.itemDetail(b.login)?.username }, "${IphoneItemRows.USERNAME}.copy"), "a copy handed directly gives nothing")
         assertNull(b.m.itemOnShow.value?.copied, "no sign of a copy")
         b.actions.askDeleteItem(b.login)
@@ -458,7 +470,7 @@ class IphoneItemEditTest {
             c.none()
         }
 
-        for (name in listOf("actions.openItemEditor", "actions.askLeaveItemEditor", "actions.keepItemEditor", "actions.leaveItemEditor")) {
+        for (name in listOf("actions.openItemEditor", "actions.askLeaveItemEditor", "actions.keepItemEditor", "actions.leaveItemEditor", "actions.showInItemEditor")) {
             assertEquals(1, faultRows.count { it.name == name }, "$name stands in the fault table")
         }
     }

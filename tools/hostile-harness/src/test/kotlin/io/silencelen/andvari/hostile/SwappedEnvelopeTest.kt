@@ -208,7 +208,7 @@ class SwappedEnvelopeTest {
         }
         b.synced()
         assertEquals(2, swapped, "both of the vault's item rows reached the device with the other's blob")
-        assertTrue(names(b, one).isEmpty(), "a blob under another item's id opens nowhere: ${names(b, one)}")
+        assertEquals(genuine, b.items(one).associate { it.itemId to it.doc["name"]!!.jsonPrimitive.content }, "a blob under another item's id opens nowhere: each item keeps the version this device held")
         rule.remove()
 
         // Across vaults: the other vault's item blob in this vault's slots, and the other vault's name on this vault.
@@ -225,7 +225,7 @@ class SwappedEnvelopeTest {
         }
         b.synced()
         assertEquals(3, swapped, "both item rows and the vault row reached the device with the other vault's ciphertext")
-        assertTrue(names(b, one).isEmpty(), "another vault's item opens nowhere here: ${names(b, one)}")
+        assertEquals(genuine, b.items(one).associate { it.itemId to it.doc["name"]!!.jsonPrimitive.content }, "another vault's item opens nowhere here: each item keeps the version this device held")
         // A name that does not open under this vault's key is shown as the engine's placeholder, never as what it says.
         assertEquals("Shared", b.vaultName(one), "another vault's name is not shown on this vault")
         rule.remove()

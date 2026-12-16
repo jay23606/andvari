@@ -2,6 +2,7 @@ package io.silencelen.andvari.core.iphone
 
 import io.silencelen.andvari.core.app.AppApi
 import io.silencelen.andvari.core.app.AppPhase
+import io.silencelen.andvari.core.app.AskAgainApi
 import io.silencelen.andvari.core.app.ItemDetail
 import io.silencelen.andvari.core.app.OneTimeCode
 import io.silencelen.andvari.core.app.SecretField
@@ -29,8 +30,8 @@ class IphoneItemCopiedSignTest {
     /** How the engine answers a read once the reads of a tap's build are done. */
     private enum class Answer { ENGINE, NULL, EMPTY, THROW }
 
-    /** The engine's fake, handing a content that counts its reads and answers every read after a turn as [answer] says. */
-    private class Turning(val fake: FakeAppApi) : AppApi by fake {
+    /** The engine's fake with its ask, handing a content that counts its reads and answers every read after a turn as [answer] says. */
+    private class Turning(val fake: FakeAppApi) : AppApi by fake, AskAgainApi by fake {
         var reads = 0
         /** Reads up to this count answer as the engine does; every later one answers as [answer] says. */
         var turnAfter = Int.MAX_VALUE
@@ -82,6 +83,13 @@ class IphoneItemCopiedSignTest {
                 val h = handed
                 return if (h != null && h.inner === c) h else Content(c).also { handed = it }
             }
+
+        /**
+         * The ask is off in this bed: a stored secret's copy, which reads only through the ask, is answered at once with
+         * the content's read, so that it is counted and turned as every other read of a tap.
+         */
+        override fun requestSecret(itemId: String, field: SecretField, use: io.silencelen.andvari.core.app.SecretUse, onResult: (String?) -> Unit) =
+            onResult(content?.revealSecret(itemId, field))
     }
 
     private class Bed {
@@ -101,6 +109,9 @@ class IphoneItemCopiedSignTest {
             val v = FakeVaultContent.PERSONAL_VAULT_ID
             coded = f.seed(v, ItemDoc(type = "login", name = "Bank", login = LoginData(name, word, listOf("https://bank.example"), KEY_ONE)))
             other = f.seed(v, ItemDoc(type = "login", name = "Mail", login = LoginData("rowan-m", "q9-other-word", listOf("https://mail.example"), KEY_TWO)))
+            // These cases are of the copied sign, not of the ask (IphoneOneRoadTest has those): it is off, so a Show
+            // (which comes through the ask) shows at once.
+            api.fake.askOff()
             seen()
         }
 
@@ -149,14 +160,25 @@ class IphoneItemCopiedSignTest {
 
         fun stillOpen() = assertEquals(AppPhase.UNLOCKED, api.snapshot.phase, "the bed: the vault stays open")
 
+        /** The tap of [copy] alone: the clip a plain field's or the code's press gives; a stored secret's press gives none at its tap. */
+        fun tapOf(copy: IphoneRow.Press): IphoneClip? = if (copy.givesClip) copy.tap.clip() else null.also { copy.tap.press(emptyMap()) }
+
+        /** The clip of a tap of [copy] as Swift gets it: [tapped] for a press that gives it at the tap, else taken from the list and written. */
+        fun taken(copy: IphoneRow.Press, tapped: IphoneClip?): IphoneClip? =
+            if (copy.givesClip) tapped else screens.rows.takeClip()?.also { it.written() }
+
+        /** A copy of [copy] as Swift makes it: the clip at the tap, or the stored secret's clip taken and written. */
+        fun give(copy: IphoneRow.Press): IphoneClip? = taken(copy, tapOf(copy))
+
         /**
          * A tap of [copy] whose list is built as the engine answers and whose own read answers [answer]. The reads of one
          * tap are counted first on a tap that answers as the engine does; the sign that tap set is let go at a tick.
          */
         fun tapAnswering(copy: IphoneRow.Press, answer: Answer): IphoneClip? {
             val before = api.reads
-            assertNotNull(copy.tap.clip(), "the bed: a tap as the engine answers")
+            val first = tapOf(copy)
             val ofATap = api.reads - before
+            assertNotNull(taken(copy, first), "the bed: a tap as the engine answers")
             assertTrue(ofATap >= 1, "the bed: a tap reads")
             move(COPIED_MS)
             m.tick()
@@ -164,12 +186,13 @@ class IphoneItemCopiedSignTest {
             parts.clear()
             api.answer = answer
             api.turnAfter = api.reads + ofATap - 1
-            try {
-                return copy.tap.clip()
+            val turned = try {
+                tapOf(copy)
             } finally {
                 api.turnAfter = Int.MAX_VALUE
                 api.answer = Answer.ENGINE
             }
+            return taken(copy, turned)
         }
     }
 
@@ -242,7 +265,7 @@ class IphoneItemCopiedSignTest {
             val before = b.rows(b.open(b.coded))
             assertNull(b.mark(), "$mark: the bed: no mark when the page opens")
             b.parts.clear()
-            assertNotNull(b.copy(mark).tap.clip(), "$mark: a clip")
+            assertNotNull(b.give(b.copy(mark)), "$mark: a clip")
             assertEquals(mark, b.mark(), "$mark: the model holds the press")
             assertTrue(IphoneScreenPart.ITEM in b.parts, "$mark: the part told: ${b.parts}")
             val after = b.rows()
@@ -265,7 +288,9 @@ class IphoneItemCopiedSignTest {
                 assertNull(b.tapAnswering(b.copy(mark), answer), "$what: no clip")
                 assertNull(b.mark(), "$what: no mark")
                 assertFalse(IphoneScreenPart.ITEM in b.parts, "$what: the part is not told: ${b.parts}")
-                if (answer != Answer.THROW) assertEquals(emptyList(), b.parts, "$what: no part told")
+                // A stored secret's copy is a press: its run in flight and its end are changes of the form, and nothing else is told.
+                val told = if (mark == HIDDEN_COPY) b.parts.filter { it != IphoneScreenPart.FORM } else b.parts
+                if (answer != Answer.THROW) assertEquals(emptyList(), told, "$what: no part told")
                 assertTrue(b.ids().none { it.endsWith(SAID) }, "$what: no said line")
                 b.crashes.none()
             }
@@ -277,7 +302,7 @@ class IphoneItemCopiedSignTest {
         b.back()
         b.open(b.other)
         b.parts.clear()
-        for (k in kept) assertNull(k.tap.clip(), "kept from another item's page: no clip")
+        for (k in kept) assertNull(b.give(k), "kept from another item's page: no clip")
         assertNull(b.mark(), "kept from another item's page: no mark")
         assertFalse(IphoneScreenPart.ITEM in b.parts, "kept from another item's page: the part is not told")
         b.back()
@@ -288,7 +313,7 @@ class IphoneItemCopiedSignTest {
         b.unlock()
         b.open(b.coded)
         b.parts.clear()
-        for (k in earlier) assertNull(k.tap.clip(), "a press of an earlier opening: no clip")
+        for (k in earlier) assertNull(b.give(k), "a press of an earlier opening: no clip")
         assertNull(b.mark(), "a press of an earlier opening: no mark")
         assertFalse(IphoneScreenPart.ITEM in b.parts, "a press of an earlier opening: the part is not told")
         assertTrue(b.ids().none { it.endsWith(SAID) }, "no said line")
@@ -301,7 +326,7 @@ class IphoneItemCopiedSignTest {
         val b = Bed()
         b.open(b.coded)
         val said = "$HIDDEN_COPY$SAID"
-        assertNotNull(b.copy(HIDDEN_COPY).tap.clip(), "the bed: a clip")
+        assertNotNull(b.give(b.copy(HIDDEN_COPY)), "the bed: a clip")
         b.move(3_400L)
         b.parts.clear()
         b.m.tick()
@@ -318,7 +343,7 @@ class IphoneItemCopiedSignTest {
         assertEquals(IphonePlaceholder.ITEM_COPY, label(b.copy(HIDDEN_COPY)), "the press reads the copy word again")
         assertFalse(said in b.ids(), "the said line is gone")
 
-        assertNotNull(b.copy(HIDDEN_COPY).tap.clip(), "the bed: a clip again")
+        assertNotNull(b.give(b.copy(HIDDEN_COPY)), "the bed: a clip again")
         b.move(60_000L)
         assertEquals(HIDDEN_COPY, b.mark(), "far on with no tick: the sign stands")
         assertTrue(said in b.ids(), "far on with no tick: the said line stands")
@@ -339,10 +364,10 @@ class IphoneItemCopiedSignTest {
     fun aCopyAtAnotherPressMovesTheSignAndACopyAgainStartsItsTimeAnew() {
         val b = Bed()
         b.open(b.coded)
-        assertNotNull(b.copy(HIDDEN_COPY).tap.clip(), "the bed: a clip")
+        assertNotNull(b.give(b.copy(HIDDEN_COPY)), "the bed: a clip")
         b.move(3_000L)
         b.parts.clear()
-        assertNotNull(b.copy(PLAIN_COPY).tap.clip(), "a clip at another press")
+        assertNotNull(b.give(b.copy(PLAIN_COPY)), "a clip at another press")
         assertEquals(PLAIN_COPY, b.mark(), "the sign moved")
         assertTrue(IphoneScreenPart.ITEM in b.parts, "the part told")
         val ids = b.ids()
@@ -358,10 +383,10 @@ class IphoneItemCopiedSignTest {
         b.m.tick()
         assertNull(b.mark(), "and ends 3,500 ms after it")
 
-        assertNotNull(b.copy(CODE_COPY).tap.clip(), "the bed: a clip of the code")
+        assertNotNull(b.give(b.copy(CODE_COPY)), "the bed: a clip of the code")
         b.move(3_000L)
         b.parts.clear()
-        assertNotNull(b.copy(CODE_COPY).tap.clip(), "the same press again")
+        assertNotNull(b.give(b.copy(CODE_COPY)), "the same press again")
         assertEquals(CODE_COPY, b.mark())
         b.move(3_400L)
         b.m.tick()
@@ -379,7 +404,7 @@ class IphoneItemCopiedSignTest {
     fun everyWayThePageGoesLetsTheSignGo() {
         val b = Bed()
         fun sign() {
-            assertNotNull(b.copy(HIDDEN_COPY).tap.clip(), "the bed: a clip")
+            assertNotNull(b.give(b.copy(HIDDEN_COPY)), "the bed: a clip")
             assertEquals(HIDDEN_COPY, b.mark(), "the bed: a sign")
         }
         fun reopened(what: String) {
@@ -427,13 +452,13 @@ class IphoneItemCopiedSignTest {
 
         val c = Bed()
         c.open(c.coded)
-        assertNotNull(c.copy(HIDDEN_COPY).tap.clip(), "the bed: a clip")
+        assertNotNull(c.give(c.copy(HIDDEN_COPY)), "the bed: a clip")
         c.m.close()
         noMarkHeld(c, "the model's close")
 
         val d = Bed()
         d.open(d.coded)
-        assertNotNull(d.copy(HIDDEN_COPY).tap.clip(), "the bed: a clip")
+        assertNotNull(d.give(d.copy(HIDDEN_COPY)), "the bed: a clip")
         val until = assertNotNull(d.m.itemOnShow.value).copiedUntil
         d.move(1_000L)
         d.press("${IphoneItemRows.PASSWORD_ROW}.show.${d.coded}").tap.press(emptyMap())
@@ -460,7 +485,7 @@ class IphoneItemCopiedSignTest {
         b.open(b.coded)
         val given = ArrayList<String>()
         for (mark in MARKS) {
-            given += assertNotNull(b.copy(mark).tap.clip(), "$mark: a clip").text
+            given += assertNotNull(b.give(b.copy(mark)), "$mark: a clip").text
             val held = assertNotNull(b.m.itemOnShow.value, "$mark: the item on show")
             assertTrue(held.shown.isEmpty(), "$mark: nothing shown")
             for (t in given) {
@@ -486,7 +511,7 @@ class IphoneItemCopiedSignTest {
         assertEquals(1_000L, b.m.clipboardClearMs(), "the bed: the policy is read")
         for (mark in MARKS) {
             val before = b.rows(b.open(b.coded))
-            assertNotNull(b.copy(mark).tap.clip(), "$mark: a clip")
+            assertNotNull(b.give(b.copy(mark)), "$mark: a clip")
             val after = b.rows()
             assertSigned(b, before, after, mark, b.coded, "$mark at one second")
             val line = assertIs<IphoneRow.Line>(after.single { it.id == "$mark$SAID" })
@@ -511,7 +536,7 @@ class IphoneItemCopiedSignTest {
                 screens.actions.openItem(id)
                 for (mark in MARKS) {
                     val rows = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(screens.rows.rows) { out += it } }
-                    (rows.singleOrNull { it.id == "$mark.$id" } as? IphoneRow.Press)?.tap?.clip()
+                    (rows.singleOrNull { it.id == "$mark.$id" } as? IphoneRow.Press)?.let { p -> if (p.givesClip) p.tap.clip() else screens.copyStored(p.tap) }
                     val built = ids()
                     assertTrue(built.none { it.startsWith("drawFailed") }, "$scene, $mark: built")
                     assertEquals(built.toSet().size, built.size, "$scene, $mark: no id twice")

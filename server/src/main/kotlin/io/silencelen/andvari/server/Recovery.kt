@@ -66,7 +66,8 @@ private val DUMMY_RECOVERY: String by lazy { ServerCrypto.DUMMY_RECOVERY_VERIFIE
  * so the old kit stops working at once; every session revoked; **the `deviceSecret` hash of every earlier
  * device of the account cleared**, deliberately: after a recovery no earlier device is a known device
  * (§16.8), so each must sign in as new (and pass `requireLink` if it is turned on again); every pending
- * assisted-recovery request cancelled; `requireLink` and two-step sign-in cleared; the new device
+ * assisted-recovery request cancelled; `requireLink` and two-step sign-in cleared, and the two-step lock lifted (an
+ * unlock event, [TwoStepLock.unlock]; [ip] is the caller's, for its row); the new device
  * (`how = recovered`) and its session. Emails `recovery_applied`, and `two_step_off` /
  * `require_link_cleared` where they apply. Returns the session answer with the new piece id. The new sign-in key and the
  * new kit key are stored in the signing form only ([ResetBody.verifier], [ResetBody.kitVerifier]), never a legacy verifier.
@@ -74,7 +75,7 @@ private val DUMMY_RECOVERY: String by lazy { ServerCrypto.DUMMY_RECOVERY_VERIFIE
 fun commitRecovery(
     s: Services, c: Connection, userId: String, reset: ResetBody, salt: String, params: io.silencelen.andvari.core.crypto.KdfParams,
     wrappedUvk: String, device: NewDevice, clientPlatform: String, clientVersion: String?,
-    how: String,
+    how: String, ip: String?,
 ): SessionResponse {
     val nowMs = s.clock.now()
     // Inside the commit's own transaction: a disable that lands between a route's pre-check and
@@ -88,6 +89,9 @@ fun commitRecovery(
         reset.verifier, salt, encodeParams(params), wrappedUvk, userId,
     )
     s.sessions.revokeAllOf(c, userId)
+    // Both recovery commits are unlock events of the two-step lock (§2.3); the waiting secret was cleared above.
+    TwoStepLock.unlock(s, c, userId, null, ip, "recovery")
+    afterCommit(c) { s.totpPending.clear(userId) }
     // Intended, not an accident: a recovery makes every earlier device unknown (spec 03 §16.8), so a device
     // that was signed in before it must pass "New devices must be linked" and the new_device notice again.
     c.exec("UPDATE devices SET deviceSecretHash=NULL WHERE userId=?", userId)
@@ -144,6 +148,7 @@ fun Route.recoveryRoutes(s: Services) {
      * credential (`401 credential_changed` when it changed in between, decided before the account's status and the
      * session; an account disabled or deleted in between, or this session ended in between, answers
      * `401 invalid_credentials`, spec 03 section 0.1); every other session is revoked;
+     * a waiting two-step secret is cleared; it is an unlock event of the two-step lock ([TwoStepLock]);
      * `password_changed` is sent. The UVK is unchanged, so the escrow and the kit stay valid.
      */
     api(WireRoute.PASSWORD_CHANGE, s, Bucket.devicePerMinute("password_change", 5)) {
@@ -178,6 +183,9 @@ fun Route.recoveryRoutes(s: Services) {
             if (n != 1) return@tx false
             s.sessions.revokeAllOf(c, principal.userId, exceptSessionId = principal.sessionId)
             Assisted.cancelPending(c, principal.userId, now)
+            // A waiting two-step secret is cleared, and the change is an unlock event of the two-step lock (§2.3).
+            c.exec("UPDATE users SET totpPendingSecret=NULL WHERE userId=?", principal.userId)
+            TwoStepLock.unlock(s, c, principal.userId, principal.deviceId, ip, "password_change")
             s.audit.on(c, "password_change", principal.userId, principal.deviceId, ip)
             notify(s, c, principal.userId, "password_changed", MailDevices.of(c, principal.deviceId))
             // The notice follows the revocation, session by session: every other session's sockets, on this device too.
@@ -185,6 +193,7 @@ fun Route.recoveryRoutes(s: Services) {
             true
         }
         if (!r) unauthorized(WireErrors.CREDENTIAL_CHANGED)
+        s.totpPending.clear(principal.userId)
         // Spec 04 §3: the committed UPDATE replaced the password wrap of the account key (and the change dropped the sealed
         // answer of any request it voided), so the write-ahead file is flushed and truncated before the answer. A refusal
         // above wrote nothing, so it needs none.
@@ -360,7 +369,7 @@ fun Route.recoveryRoutes(s: Services) {
             val account = c.queryOne("SELECT verifier FROM users WHERE userId=?", userId) { it.getString(1) }
             if (still != redeemed.recoveryVerifier || account != redeemed.accountVerifier) unauthorized(WireErrors.INVALID_TICKET)
             val r = commitRecovery(s, c, userId, reset, req.newKdfSalt, req.newKdfParams, req.newWrappedUvk, req.device,
-                headerPlatform ?: req.device.platform, clientVersion, "with your recovery kit")
+                headerPlatform ?: req.device.platform, clientVersion, "with your recovery kit", ip)
             s.audit.on(c, "recovery_self_commit", userId, r.deviceId, ip)
             r
         }

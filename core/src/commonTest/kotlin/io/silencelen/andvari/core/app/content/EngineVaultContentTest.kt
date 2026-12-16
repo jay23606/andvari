@@ -22,7 +22,7 @@ import kotlin.test.assertTrue
 class EngineVaultContentTest {
     private fun content(r: ItemRig): EngineVaultContent {
         r.server.echo = true
-        return EngineVaultContent(r.engine, r.crypto, TestHost(r))
+        return EngineVaultContent(r.engine, r.crypto, TestHost(r)).also { it.gate = TestOnlyOpenGate }
     }
 
     private class TestHost(val r: ItemRig) : ContentHost {
@@ -315,7 +315,7 @@ class EngineVaultContentTest {
         val r = ItemRig()
         content(r).saveLogin(null, login("Cached"), null)
         r.server.offline = true
-        val c = EngineVaultContent(r.restarted(), r.crypto, TestHost(r))
+        val c = EngineVaultContent(r.restarted(), r.crypto, TestHost(r)).also { it.gate = TestOnlyOpenGate }
         assertEquals(ContentCopy.SYNC_OFFLINE, c.refresh().message())
         assertEquals(listOf("Cached"), c.state.items.map { it.name })
         assertEquals(VaultSyncState.OFFLINE, c.state.sync)

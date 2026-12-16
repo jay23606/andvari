@@ -76,6 +76,13 @@ export const BAD_NONCE = "bad_nonce";
 export const BAD_ORIGIN = "bad_origin";
 
 /**
+ * The server's one moved answer, `421 origin_moved` (spec 03 sections 0.1 and 2.1): a request on a proof named another
+ * origin than the server's own. It comes before the proof is checked, so it never means a wrong password; it counts
+ * nothing and names no address (core WireErrors.ORIGIN_MOVED).
+ */
+export const ORIGIN_MOVED = "origin_moved";
+
+/**
  * A success answer (2xx) this browser could not take as the route's shape: `ApiError(0, "bad_response")`, as before.
  * [serversJson] says whether it is the server's own answer, as far as the browser can tell: the JSON content type and
  * a body that parses as JSON (no redirect is ever followed: api/client.ts `send`). An empty body, a page from a proxy
@@ -335,7 +342,8 @@ export class WireApi {
     const nonce = nonceB64 === null ? null : fromB64Exact(nonceB64, NONCE_BYTES);
     if (nonce === null) throw new ApiError(0, BAD_NONCE, "the served nonce is not 32 bytes");
     const text = JSON.stringify(body);
-    return { text, proof: signProof(signSecret, purpose, origin, subject, nonce, utf8(text)) };
+    // The request names the very origin signed here (spec 03 section 2.1), whatever base the transport dials.
+    return { text, proof: signProof(signSecret, purpose, origin, subject, nonce, utf8(text)), origin };
   }
 
   /**

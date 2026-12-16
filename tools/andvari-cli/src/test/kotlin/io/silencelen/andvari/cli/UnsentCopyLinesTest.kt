@@ -8,7 +8,7 @@ import kotlin.test.assertTrue
 
 /**
  * The end-of-command lines for conflict copies still unsent, chosen by road (a push answer's copy, a flagged row's):
- * each road for its own, both said when both apply, and nothing for the held-newer road or for no copy. Each expected
+ * each road for its own, the held-newer road too, both said when both apply, and nothing for no copy. Each expected
  * line is written out in full.
  */
 class UnsentCopyLinesTest {
@@ -63,9 +63,9 @@ class UnsentCopyLinesTest {
     }
 
     @Test
-    fun theHeldNewerRoad_andNoCopy_sayNothing() {
+    fun theHeldNewerRoad_saysItsOwnLine_andNoCopy_saysNothing() {
         assertEquals(emptyList(), lines())
-        assertEquals(emptyList(), lines(WaitingCopy(v1, ItemNotice.ROAD_HELD_NEWER, "Router")))
+        assertEquals(listOf("“Router” in “Family” now shows a change made on another device to an older version. andvari-cli couldn't save this device's newer version as a copy before this command ended, so that version was removed from this device. It may still be in “Router”'s history in the web vault and the andvari apps."), lines(WaitingCopy(v1, ItemNotice.ROAD_HELD_NEWER, "Router")))
     }
 
     @Test

@@ -170,9 +170,15 @@ class ConflictCopyRefusalClassesTest {
         assertEquals(CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_FLAGGED_GONE_UNKNOWN.english, ContentCopy.notice(flaggedGone).first)
         val unopened = ItemNotice("n", "", "", ItemNotice.CONFLICT_COPY_GIVEN_UP, reason = ItemNotice.GIVEN_UP_UNREADABLE, copyId = "c")
         assertEquals(CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_UNOPENED.english, ContentCopy.notice(unopened).first)
+        val heldLines = mapOf(
+            ItemNotice.CONFLICT_COPY_GIVEN_UP to CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_HELD_NEWER_UNKNOWN.english,
+            ItemNotice.CONFLICT_COPY_WAITS to CopyKey.NOTICE_CONFLICT_COPY_WAITS_HELD_NEWER_UNNAMED.english.replace("{0}", "Family") + " " + CopyKey.NOTICE_CONFLICT_COPY_WAITS_KEPT_ONE.english,
+            ItemNotice.CONFLICT_COPY_FILES_LEFT_OUT to CopyKey.NOTICE_CONFLICT_COPY_GONE_ONE.english
+                .replace(CopyKey.NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX.english, CopyKey.NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX_HELD_NEWER_UNKNOWN.english).replace("{1}", "lease.pdf"),
+        )
         for (kind in listOf(ItemNotice.CONFLICT_COPY_GIVEN_UP, ItemNotice.CONFLICT_COPY_WAITS, ItemNotice.CONFLICT_COPY_FILES_LEFT_OUT)) {
-            val held = ItemNotice("n", "v", "Family", kind, count = 1, reason = ItemNotice.GIVEN_UP_UNREADABLE, road = ItemNotice.ROAD_HELD_NEWER, copyId = "c")
-            assertEquals("", ContentCopy.notice(held).first, "the held-newer road has no words, the general line neither ($kind)")
+            val held = ItemNotice("n", "v", "Family", kind, count = 1, reason = ItemNotice.GIVEN_UP_UNREADABLE, road = ItemNotice.ROAD_HELD_NEWER, copyId = "c", fileNames = listOf("lease.pdf"))
+            assertEquals(heldLines.getValue(kind), ContentCopy.notice(held).first, "the held-newer road says its own line ($kind)")
         }
     }
 }

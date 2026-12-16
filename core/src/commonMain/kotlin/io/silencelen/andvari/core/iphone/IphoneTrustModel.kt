@@ -44,6 +44,7 @@ import io.silencelen.andvari.core.app.IntentResult
 import io.silencelen.andvari.core.app.InviteResult
 import io.silencelen.andvari.core.app.ItemDetail
 import io.silencelen.andvari.core.app.SecretField
+import io.silencelen.andvari.core.app.SecretUse
 import io.silencelen.andvari.core.app.KeptStops
 import io.silencelen.andvari.core.app.KitConfirmResult
 import io.silencelen.andvari.core.app.KitScreen
@@ -94,6 +95,7 @@ import io.silencelen.andvari.core.app.UncomparedShareWarning
 import io.silencelen.andvari.core.app.content.ContentState
 import io.silencelen.andvari.core.app.content.VaultContent
 import io.silencelen.andvari.core.app.content.VaultSyncState
+import io.silencelen.andvari.core.app.edited
 import io.silencelen.andvari.core.crypto.platformSha256
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -425,15 +427,31 @@ class IphoneTrustModel(
         internal val generateAsk: GenerateAsk? = null,
         /** The password its Generate press made, until the password field's next ask; the same hold through every remake. */
         internal val generated: GeneratedHold = GeneratedHold(),
+        /**
+         * The stored secrets its Show presses brought through the ask ([showInItemEditor]): each held until that field's
+         * next ask, which hands it out once and lets go of it, and the fields shown so far, which this editor no longer
+         * keeps. The same hold through every remake; a new editor starts with none.
+         */
+        internal val revealed: RevealHold = RevealHold(),
     ) {
         /** This editor with its question for leaving as given, its save and its marks carried over. */
-        internal fun asking(asked: Boolean): ItemEditor = ItemEditor(number, asked, saving, said, handedOut, generateAsk, generated)
+        internal fun asking(asked: Boolean): ItemEditor = ItemEditor(number, asked, saving, said, handedOut, generateAsk, generated, revealed)
 
         /** This editor with its save as given, its question and its marks carried over. */
-        internal fun withSave(running: Boolean, message: String?): ItemEditor = ItemEditor(number, leaveAsked, running, message, handedOut, generateAsk, generated)
+        internal fun withSave(running: Boolean, message: String?): ItemEditor = ItemEditor(number, leaveAsked, running, message, handedOut, generateAsk, generated, revealed)
 
         /** This editor with the Generate press's question as given (null for none), everything else carried over. */
-        internal fun withGenerateAsk(ask: GenerateAsk?): ItemEditor = ItemEditor(number, leaveAsked, saving, said, handedOut, ask, generated)
+        internal fun withGenerateAsk(ask: GenerateAsk?): ItemEditor = ItemEditor(number, leaveAsked, saving, said, handedOut, ask, generated, revealed)
+    }
+
+    /**
+     * What an editor's Show presses brought: the [texts] waiting for their field's next ask (each handed out once and let
+     * go of then, and all let go of with the editor), and the fields [shown], which the editor no longer keeps: their
+     * start was the stored secret, so what is typed there is saved as typed, the empty text too (it clears the secret).
+     */
+    internal class RevealHold {
+        internal val texts: MutableMap<EditField, String> = HashMap()
+        internal val shown: MutableSet<EditField> = HashSet()
     }
 
     /**
@@ -647,13 +665,24 @@ class IphoneTrustModel(
 
     /**
      * Show the secret [field] of [itemId] on its page: only while that item is on show in the opening of the content
-     * handed now. The engine is asked once ([VaultContent.revealSecret]); nothing is held where it answers nothing.
+     * handed now. The secret comes through the ask alone ([AskAgainApi.requestSecret] for [SecretUse.SHOW]): at once
+     * inside the grace, otherwise after the yes. It is shown only where it answers a text and that same item's page of
+     * that opening still stands with no editor; a cancel, a lock or any other end answers nothing and nothing is held.
+     * Where the app has no ask, nothing is shown (fail closed).
      */
     internal fun showSecret(itemId: String, field: SecretField) {
-        val (held, shown) = pageIn(itemId) ?: return
-        val text = shown.revealSecret(itemId, field)
-        if (text.isNullOrEmpty() || itemFlow.value !== held) return
-        itemFlow.value = held.remade(held.shown + (field to text), held.copied, held.copiedUntil)
+        val (held, _) = pageIn(itemId) ?: return
+        val gate = askAgain ?: return
+        val opening = held.opening
+        // The engine's own failure is the model's fault, as any call of the content's is: nothing is shown then.
+        contained {
+            gate.requestSecret(itemId, field, SecretUse.SHOW) { text ->
+                if (text.isNullOrEmpty() || closed) return@requestSecret
+                val (now, _) = pageIn(itemId) ?: return@requestSecret
+                if (now.opening !== opening) return@requestSecret
+                itemFlow.value = now.remade(now.shown + (field to text), now.copied, now.copiedUntil)
+            }
+        }
     }
 
     /** Hide the secret [field] of [itemId] again: the item on show is made anew without it. */
@@ -664,15 +693,66 @@ class IphoneTrustModel(
     }
 
     /**
-     * The secret [field] of the item [itemId] for a copy, read now from the engine: only while that item is the one on
-     * show, of the same [opening]. Nothing of it is held, and the press that asks keeps only the id and the opening; where
-     * a text is given, the page holds the sign of the copy at [mark] ([signCopy]).
+     * The secret [field] of the item [itemId] for a copy, handed to [given] as a clip ([IphoneClip]) or as null: only
+     * while that item's page is the one on show with no editor, of the same [opening]. The secret comes through the ask
+     * alone ([AskAgainApi.requestSecret] for [SecretUse.CLIPBOARD_COPY]): at once inside the grace, otherwise after the
+     * yes. A clip is given only where the ask answers a text and that same page (the same opening of it) still stands;
+     * a cancel, a lock, a fault or an app with no ask gives null (fail closed). [given] is called once. Nothing of the
+     * text is held here, and the page shows that it copied ([mark]) only once Swift wrote the clip
+     * ([IphoneClip.written]) while that page still stands.
      */
-    internal fun secretToCopy(itemId: String, opening: Any, field: SecretField, mark: String): String? {
-        val (held, shown) = pageIn(itemId) ?: return null
-        if (held.opening !== opening) return null
-        return signCopy(held, mark, shown.revealSecret(itemId, field))
+    internal fun secretToCopy(itemId: String, opening: Any, field: SecretField, mark: String, given: (IphoneClip?) -> Unit) {
+        val (held, _) = pageIn(itemId) ?: return given(null)
+        if (held.opening !== opening) return given(null)
+        val gate = askAgain ?: return given(null)
+        val page = held.files.opening
+        askClip(gate, itemId, field, { copyPageStands(itemId, opening, page) }, { signWritten(itemId, opening, page, mark) }, given)
     }
+
+    /** The page of [itemId] of [opening], opened as [page] ([PageFiles.opening]), stands with no editor. */
+    private fun copyPageStands(itemId: String, opening: Any, page: Any): Boolean {
+        val (now, _) = pageIn(itemId) ?: return false
+        return now.opening === opening && now.files.opening === page
+    }
+
+    /** The sign of a copy written by Swift, at [mark], for [COPIED_LINE_MS] from now: only while its page still stands. */
+    private fun signWritten(itemId: String, opening: Any, page: Any, mark: String) {
+        if (closed || !copyPageStands(itemId, opening, page)) return
+        val held = itemFlow.value ?: return
+        itemFlow.value = held.remade(held.shown, mark, clockNow() + COPIED_LINE_MS)
+    }
+
+    /**
+     * The secret [field] of [itemId] asked through [gate] for a clipboard copy, handed to [given] once: a clip of the
+     * account's clipboard time ([clipboardClearMs]) where it answers a text while [stands], null otherwise (a null or
+     * empty answer, the model closed, the page gone, or a fault of the ask, said above). The clip carries [stands] and
+     * [wrote], the sign set once Swift wrote it; it carries nothing else.
+     */
+    private fun askClip(gate: AskAgainApi, itemId: String, field: SecretField, stands: () -> Boolean, wrote: () -> Unit, given: (IphoneClip?) -> Unit) {
+        var answered = false
+        val answer = { clip: IphoneClip? ->
+            if (!answered) {
+                answered = true
+                given(clip)
+            }
+        }
+        var asked = false
+        // The engine's own failure is the model's fault, as any call of the content's is: nothing is copied then.
+        contained {
+            gate.requestSecret(itemId, field, SecretUse.CLIPBOARD_COPY) { text ->
+                if (text.isNullOrEmpty() || closed || !stands()) {
+                    answer(null)
+                } else {
+                    answer(IphoneClip(text, IphoneForm.clipTime(clipboardClearMs()), stands, wrote))
+                }
+            }
+            asked = true
+        }
+        if (!asked) answer(null)
+    }
+
+    /** The model's clock now, for the form's wait of a clip ([IphoneForm.CLIP_WAIT_MS]). */
+    internal fun clipNow(): Long = clockNow()
 
     /**
      * A plain field of the item [itemId] for a copy, as [read] gives it from the content this model hands now: only while
@@ -1599,7 +1679,11 @@ class IphoneTrustModel(
 
     /** The password the Generate press of the editor [number] on the page of [itemId] made is let go, at any other press of it. */
     private fun letGoGeneratedOf(itemId: String, number: Long) {
-        editorIn(itemId, number)?.editor?.generated?.text = null
+        val editor = editorIn(itemId, number)?.editor ?: return
+        editor.generated.text = null
+        // A shown secret not yet handed out is let go too, and its field is kept again: never an empty field that clears.
+        editor.revealed.shown -= editor.revealed.texts.keys
+        editor.revealed.texts.clear()
     }
 
     /**
@@ -1672,7 +1756,7 @@ class IphoneTrustModel(
         if (held.opening !== opening || editor.number != number || editor.saving) return null
         if (!editable(shown, itemId)) return null
         val detail = shown.itemDetail(itemId) ?: return null
-        val save = saveOf(shown, detail, name, typed, editor.handedOut)
+        val save = saveOf(shown, detail, name, typed, editor.handedOut, editor.revealed.shown)
         if (itemFlow.value !== held) return null
         if (save == null) {
             containedLine(Contained.FAILED)?.let { say(it) }
@@ -1697,25 +1781,42 @@ class IphoneTrustModel(
     }
 
     /**
-     * The engine's save of the item of [d] with [name], every other value the item's own read from [shown] now, by its
-     * kind as Android builds it; null where a secret the detail says the item has cannot be read (nothing may be saved
-     * then). Each secret is read only where the item has one, and is the empty text otherwise.
+     * The engine's save of the item of [d] with [name], built on the item's KEPT form taken from [shown] now
+     * ([VaultContent.keptLoginForm], [VaultContent.keptCardForm], [VaultContent.keptNoteForm]), by its kind as Android
+     * builds it; null where the content gives no kept form (nothing may be saved then). No secret is read: a secret field
+     * (a login's password, one-time key and notes, a card's number, security code and notes, a note's text) is replaced
+     * by its typed text where that text is not empty, and is otherwise kept, written back by the engine as stored. So an
+     * empty secret field keeps the stored secret. A secret the editor's Show press brought and handed out as the field's
+     * start ([shownSecrets]) is no longer kept: its typed text is saved as typed, the empty text too, which clears it; and
+     * where [typed] has no entry for it, nothing is saved.
      *
-     * For a login, each of its four fields, for a card, each of its six, and for every kind its notes (a note's text), is the text of [typed] where
-     * the editor handed out its start ([handedOut]) or that text is not empty; otherwise the item's present value, as
-     * above. So a field whose start the person never saw is never saved empty over a value. A field handed out with no
+     * For a login its user name and address, and for a card its cardholder, month, year and postal code, are the text of
+     * [typed] where the editor handed out its start ([handedOut]) or that text is not empty; otherwise the item's present
+     * value. So a field whose start the person never saw is never saved empty over a value. A field handed out with no
      * entry in [typed] saves nothing. Where the address counts, it is the first address and the item's other addresses
      * follow, as Android keeps them. A typed text is saved exactly as typed, its line breaks too.
      */
-    private fun saveOf(shown: GuardedContent, d: ItemDetail, name: String, typed: Map<EditField, String>, handedOut: Set<EditField>): (suspend () -> ActionResult)? {
-        var unread = false
-        fun secret(field: SecretField, has: Boolean): String {
-            if (!has) return ""
-            val text = shown.revealSecret(d.itemId, field)
-            if (text == null) unread = true
-            return text ?: ""
-        }
+    private fun saveOf(
+        shown: GuardedContent,
+        d: ItemDetail,
+        name: String,
+        typed: Map<EditField, String>,
+        handedOut: Set<EditField>,
+        shownSecrets: Set<EditField>,
+    ): (suspend () -> ActionResult)? {
         var missing = false
+        /**
+         * The typed text of a secret field where it is not empty; null keeps the stored secret. A shown secret handed out
+         * answers its typed text as it is, the empty text too; with no typed entry the save is refused ([missing]).
+         */
+        fun replaced(field: EditField): String? {
+            val text = typed[field]
+            if (field in shownSecrets && field in handedOut) {
+                if (text == null) missing = true
+                return text
+            }
+            return text?.takeIf { it.isNotEmpty() }
+        }
         fun given(field: EditField): String? {
             val text = typed[field]
             if (field in handedOut) {
@@ -1726,40 +1827,48 @@ class IphoneTrustModel(
         }
         val itemId = d.itemId
         val into = d.vaultId
-        val typedNotes = given(EditField.NOTES)
+        val notes = replaced(EditField.NOTES)
+        val password = replaced(EditField.PASSWORD)
+        val totp = replaced(EditField.TOTP)
+        val number = replaced(EditField.CARD_NUMBER)
+        val code = replaced(EditField.CARD_CODE)
         if (missing) return null
-        fun notes(): String = typedNotes ?: secret(SecretField.NOTES, d.hasNotes)
         val save: suspend () -> ActionResult = when (d.type) {
             "login" -> {
+                val form = shown.keptLoginForm(itemId) ?: return null
                 val username = given(EditField.USERNAME) ?: d.username ?: ""
-                val password = given(EditField.PASSWORD) ?: secret(SecretField.PASSWORD, d.hasPassword)
                 val address = given(EditField.ADDRESS)
                 val uris = if (address != null) listOf(address) + d.uris.drop(1) else d.uris
-                val totp = given(EditField.TOTP) ?: secret(SecretField.TOTP_SECRET, d.hasTotp)
                 if (missing) return null
-                val input = LoginInput(name, username, password, uris, notes(), totp, d.favorite)
+                val input = form.edited(
+                    name = name, username = username, uris = uris, favorite = d.favorite,
+                    password = password, notes = notes, totp = totp,
+                )
                 ({ shown.saveLogin(itemId, input, into) })
             }
             "card" -> {
                 // A card whose detail gives no card fields cannot be read: nothing may be saved.
                 val c = d.card ?: return null
+                val form = shown.keptCardForm(itemId) ?: return null
                 val cardholder = given(EditField.CARDHOLDER) ?: c.cardholder ?: ""
-                val number = given(EditField.CARD_NUMBER) ?: secret(SecretField.CARD_NUMBER, c.hasNumber)
                 val expMonth = given(EditField.EXP_MONTH) ?: c.expMonth ?: ""
                 val expYear = given(EditField.EXP_YEAR) ?: c.expYear ?: ""
-                val code = given(EditField.CARD_CODE) ?: secret(SecretField.CARD_CODE, c.hasCode)
                 val postalCode = given(EditField.POSTAL_CODE) ?: c.postalCode ?: ""
                 if (missing) return null
-                val input = CardInput(name, cardholder, number, expMonth, expYear, code, postalCode, notes(), d.favorite)
+                val input = form.edited(
+                    name = name, cardholder = cardholder, expMonth = expMonth, expYear = expYear, postalCode = postalCode,
+                    favorite = d.favorite, number = number, securityCode = code, notes = notes,
+                )
                 ({ shown.saveCard(itemId, input, into) })
             }
             "note" -> {
-                val input = NoteInput(name, notes(), d.favorite)
+                val form = shown.keptNoteForm(itemId) ?: return null
+                val input = form.edited(name = name, favorite = d.favorite, text = notes)
                 ({ shown.saveNote(itemId, input, into) })
             }
             else -> return null
         }
-        return if (unread) null else save
+        return save
     }
 
     /**
@@ -8557,7 +8666,7 @@ class IphoneTrustModel(
     /** The number of the device link on show now, as last given; null for none. */
     internal val deviceLinkNumberNow: Long? get() = deviceLinkNumberHeld
 
-    /** Whether an approval of the device link on show is awaited, by the master password or by fingerprint or face. */
+    /** Whether an approval of the device link on show is awaited, by the master password. */
     internal val deviceLinkApprovalAwaited: Boolean get() = deviceLinkApproving != null
 
     /** Whether a Verify of the device link's digits is awaited. */
@@ -8712,38 +8821,6 @@ class IphoneTrustModel(
         return job
     }
 
-    /**
-     * Approve with fingerprint or face on the page of the device link of [number]: the system's prompt opens this
-     * device's quick unlock key, never a PIN, for that very state object of the link's standing step of approval, once
-     * ([io.silencelen.andvari.core.app.DevicesApi.approveWithBiometrics]), with the prompt's title built as Android
-     * builds it ([IphoneDeviceLinkRows.approvalReason]), by [runIn] under the link's section, so that an answer is said
-     * where the master password's answers are said, by the same rule; a cancelled prompt says the engine's own sentence
-     * for it and leaves the link as it is. Only while no Verify and no approval of either way is awaited, that link's
-     * page stands on its step of approval with fingerprint or face offered, and the engine is not busy; otherwise
-     * nothing is launched and null is answered. An answer is said only while its approval's mark stands and the same
-     * link is on show: after a lock or on another link's page it says nothing. The mark is the master password
-     * approval's own, so either way refuses the other while it is awaited, and it goes where that one's goes.
-     */
-    internal fun approveDeviceLinkWithBiometricsAnswering(number: Long, after: (ProofResult) -> Unit): Job? {
-        if (deviceLinkVerifying != null || deviceLinkApproving != null) return null
-        val host = deviceLinkOnShow(number) as? DeviceLinkHost.Approvable ?: return null
-        if (!host.biometricsOffered) return null
-        if (appBusy()) return null
-        val reason = IphoneDeviceLinkRows.approvalReason(host)
-        val mark = Any()
-        deviceLinkApproving = mark
-        val job = try {
-            runIn(SaidSection.DEVICE_LINK, { devices.approveWithBiometrics(host, reason) }, { r ->
-                if (deviceLinkApproving === mark && deviceLinkNumberHeld == number) deviceLinkProofWords(r) else null
-            }, after)
-        } catch (t: Throwable) {
-            if (deviceLinkApproving === mark) deviceLinkApproving = null
-            throw t
-        }
-        job.invokeOnCompletion { if (deviceLinkApproving === mark) deviceLinkApproving = null }
-        return job
-    }
-
     /** What an approval of the device link answered, in Android's words: two lines of their own, the result's otherwise. */
     private fun deviceLinkProofWords(r: ProofResult): Words = when (r) {
         ProofResult.WRONG_PASSWORD -> Words.ph(IphonePlaceholder.DEVICE_LINK_WRONG_PASSWORD)
@@ -8821,6 +8898,7 @@ class IphoneTrustModel(
         closeRemoveAskUnderCover()
         letGoHeldAsk()
         healthFor = shown
+        healthOpenings++
         shown.openHealth()
     }
 
@@ -9149,22 +9227,41 @@ class IphoneTrustModel(
     }
 
     /**
-     * The password of the login [itemId] for a copy, read now through the content handed ([VaultContent.revealSecret]),
-     * only while the page stands and the view's run stands on that login at [position] and says it has a password.
-     * Nothing of it is held, and nothing is given where the page went while it was read; where a text is given, the page
-     * holds the sign of the copy at [mark] for [COPIED_LINE_MS], with the model's clipboard time of now
-     * ([clipboardClearMs]).
+     * The password of the login [itemId] for a copy, handed to [given] once as a clip or as null, by the item page's road
+     * ([secretToCopy]): only while the page stands and the view's run stands on that login at [position] and says it has
+     * a password, and only through the ask ([AskAgainApi.requestSecret] for [SecretUse.CLIPBOARD_COPY]); an app with no
+     * ask gives null. A clip is given only where that same opening of the page, its content and its run on that login
+     * at [position] still stand at the answer. Nothing of the text is held; once Swift wrote the clip
+     * ([IphoneClip.written]) while all that still stands, the page holds the sign of the copy at [mark] for
+     * [COPIED_LINE_MS], with the model's clipboard time of then ([clipboardClearMs]).
      */
-    internal fun healthPasswordToCopy(itemId: String, position: Int, mark: String): String? {
-        if (closed || !healthOnShow()) return null
-        val shown = listedContent() ?: return null
-        val run = healthViewOf(shown)?.run ?: return null
-        if (run.itemId != itemId || run.position != position || !run.hasPassword) return null
-        val text = shown.revealSecret(itemId, SecretField.PASSWORD)
-        if (text.isNullOrEmpty() || closed || !healthOnShow()) return null
-        healthCopySignFlow.value = HealthCopySign(mark, clipboardClearMs(), clockNow() + COPIED_LINE_MS)
-        return text
+    internal fun healthPasswordToCopy(itemId: String, position: Int, mark: String, given: (IphoneClip?) -> Unit) {
+        if (closed || !healthOnShow()) return given(null)
+        val shown = listedContent() ?: return given(null)
+        val run = healthViewOf(shown)?.run ?: return given(null)
+        if (run.itemId != itemId || run.position != position || !run.hasPassword) return given(null)
+        val gate = askAgain ?: return given(null)
+        val page = healthOpenings
+        val stands = { healthRunStands(shown, page, itemId, position) }
+        askClip(gate, itemId, SecretField.PASSWORD, stands, { signHealthWritten(stands, mark) }, given)
     }
+
+    /** The sign of the check run's copy written by Swift, at [mark], for [COPIED_LINE_MS] from now: only while it [stands]. */
+    private fun signHealthWritten(stands: () -> Boolean, mark: String) {
+        if (!stands()) return
+        healthCopySignFlow.value = HealthCopySign(mark, clipboardClearMs(), clockNow() + COPIED_LINE_MS)
+    }
+
+    /** The Password health page opened as [page] on [shown] still stands, and its run on [itemId] at [position]. */
+    private fun healthRunStands(shown: GuardedContent, page: Int, itemId: String, position: Int): Boolean {
+        if (closed || !healthOnShow() || healthOpenings != page) return false
+        if (listedContent() !== shown) return false
+        val run = healthViewOf(shown)?.run ?: return false
+        return run.itemId == itemId && run.position == position
+    }
+
+    /** The openings of the Password health page counted, so that a copy of one opening signs nothing in the next. */
+    private var healthOpenings = 0
 
     /**
      * The web address of the check run's login to open, read now: only while the Password health page of the content
@@ -10661,9 +10758,74 @@ class IphoneTrustModel(
                 return made
             }
         }
+        // The stored secret its Show press brought is handed out once, as the field's start, and let go in the same step.
+        val shownText = editor.revealed.texts.remove(field)
+        if (shownText != null) {
+            editor.handedOut += field
+            return shownText
+        }
+        // A field shown earlier whose text was handed out already starts again kept: an empty field never clears.
+        editor.revealed.shown -= field
         val text = startOf(itemId, field)
         if (text == null) editor.handedOut -= field else editor.handedOut += field
         return text
+    }
+
+    /**
+     * The Show press of the kept secret [field] in the editor [number] on the page of [itemId] built in [opening]: only
+     * while that editor stands there, no save of it runs and the field is one the editor keeps. The secret comes through
+     * the ask alone ([AskAgainApi.requestSecret] for [SecretUse.SHOW]); where it answers a text while that same editor
+     * still stands, the text is held for the field's next ask ([editorStart]) and the field is no longer kept, and
+     * [answered] hears true. Every other end (no ask in the app, a cancel, a lock, the editor gone, an empty answer)
+     * holds nothing and [answered] hears false.
+     */
+    internal fun showInItemEditor(itemId: String, opening: Any, number: Long, field: EditField, answered: (Boolean) -> Unit) {
+        letGoGeneratedOf(itemId, number)
+        val secret = secretOf(field)
+        val held = editorIn(itemId, number)
+        val editor = held?.editor
+        val gate = askAgain
+        if (secret == null || editor == null || gate == null || held.opening !== opening || editor.saving ||
+            !editorKeeps(itemId, field) || field in editor.revealed.shown) {
+            answered(false)
+            return
+        }
+        var told = false
+        fun tell(ok: Boolean) {
+            if (told) return
+            told = true
+            answered(ok)
+        }
+        var asked = false
+        try {
+            contained {
+                gate.requestSecret(itemId, secret, SecretUse.SHOW) { text ->
+                    val now = editorIn(itemId, number)?.editor
+                    if (text.isNullOrEmpty() || closed || now !== editor || editorIn(itemId, number)?.opening !== opening || now.saving) {
+                        tell(false)
+                        return@requestSecret
+                    }
+                    now.revealed.texts[field] = text
+                    now.revealed.shown += field
+                    tell(true)
+                }
+                asked = true
+            }
+        } finally {
+            // The ask's own failure (contained, or thrown on) ends the press as a cancel does; [tell] takes one answer
+            // only, so an answer that still comes changes nothing then.
+            if (!asked) tell(false)
+        }
+    }
+
+    /** The stored secret behind an editor's [field]; null for a field that is not a secret. */
+    private fun secretOf(field: EditField): SecretField? = when (field) {
+        EditField.PASSWORD -> SecretField.PASSWORD
+        EditField.TOTP -> SecretField.TOTP_SECRET
+        EditField.CARD_NUMBER -> SecretField.CARD_NUMBER
+        EditField.CARD_CODE -> SecretField.CARD_CODE
+        EditField.NOTES -> SecretField.NOTES
+        else -> null
     }
 
     /** The present value of [field] of the item [itemId] as [editorStart] answers it; null where it cannot be read. */
@@ -10676,16 +10838,36 @@ class IphoneTrustModel(
         return when (field) {
             EditField.USERNAME -> if (login) d.username ?: "" else null
             EditField.ADDRESS -> if (login) d.uris.firstOrNull() ?: "" else null
-            EditField.PASSWORD -> if (!login) null else if (d.hasPassword) shown.revealSecret(itemId, SecretField.PASSWORD) else ""
-            EditField.TOTP -> if (!login) null else if (d.hasTotp) shown.revealSecret(itemId, SecretField.TOTP_SECRET) else ""
+            // A secret starts empty and KEPT: nothing of it is read; the save writes it back as stored ([saveOf]).
+            EditField.PASSWORD -> if (!login) null else ""
+            EditField.TOTP -> if (!login) null else ""
             EditField.CARDHOLDER -> card?.let { it.cardholder ?: "" }
             // The month and the year as stored, never split again from the shown expiry.
             EditField.EXP_MONTH -> card?.let { it.expMonth ?: "" }
             EditField.EXP_YEAR -> card?.let { it.expYear ?: "" }
             EditField.POSTAL_CODE -> card?.let { it.postalCode ?: "" }
-            EditField.CARD_NUMBER -> if (card == null) null else if (card.hasNumber) shown.revealSecret(itemId, SecretField.CARD_NUMBER) else ""
-            EditField.CARD_CODE -> if (card == null) null else if (card.hasCode) shown.revealSecret(itemId, SecretField.CARD_CODE) else ""
-            EditField.NOTES -> if (d.hasNotes) shown.revealSecret(itemId, SecretField.NOTES) else ""
+            EditField.CARD_NUMBER -> if (card == null) null else ""
+            EditField.CARD_CODE -> if (card == null) null else ""
+            EditField.NOTES -> ""
+        }
+    }
+
+    /**
+     * Whether [field] of the item [itemId] is a stored secret the editor keeps: a secret field the detail says the item
+     * holds. Its input is drawn kept (stand-in and hint, [IphoneRow.Input.kept]) and starts empty.
+     */
+    internal fun editorKeeps(itemId: String, field: EditField): Boolean {
+        val shown = contentFlow.value as? GuardedContent ?: return false
+        val d = shown.itemDetail(itemId) ?: return false
+        val login = d.type == "login"
+        val card = d.card?.takeIf { d.type == "card" }
+        return when (field) {
+            EditField.PASSWORD -> login && d.hasPassword
+            EditField.TOTP -> login && d.hasTotp
+            EditField.CARD_NUMBER -> card?.hasNumber == true
+            EditField.CARD_CODE -> card?.hasCode == true
+            EditField.NOTES -> d.hasNotes
+            else -> false
         }
     }
 

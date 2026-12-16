@@ -30,6 +30,21 @@ fun interface CoreLog {
         const val EVENT_VAULT_META_REPLAY = "vault_meta_replay"
 
         /**
+         * Item rows served below this device's per-item mark (spec 02 §3 `itemV`) were kept off: the newer version
+         * held was kept, the row was set aside or the item stayed deleted, or a row with the conflict flag became the item
+         * and the newer version is a copy. Said to the person as well (never only here). [detail] names the vault, how many
+         * and the reason; never an item's name or content.
+         */
+        const val EVENT_ITEM_REPLAY = "item_replay"
+
+        /**
+         * This device's per-item mark for an item (spec 02 section 3 `itemV`) does not read: it is read as the counter of the
+         * version this device holds, and is not written over while it does not read. [detail] says whether a version is
+         * held; never an item's id, name or content.
+         */
+        const val EVENT_ITEM_MARK_UNREADABLE = "item_mark_unreadable"
+
+        /**
          * The sweep of the records kept by the id of accounts the device no longer knows removed nothing this time: the
          * store could not list its keys, or a record it must read to decide could not be read. [detail] names which.
          */

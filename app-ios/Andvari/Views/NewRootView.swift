@@ -28,7 +28,10 @@ enum NewEngineSwitch {
 /// (a UI test pictures an entry that waits so); without `-AndvariDemoVault` that argument does nothing. Started with
 /// `-AndvariDemoSessionEnded` beside `-AndvariDemoVault`, the demo vault's session is ended by its pretend server before
 /// anything is drawn, so the app opens on the lock screen with the line of that end; without `-AndvariDemoVault` that
-/// argument does nothing. Started with `-AndvariDemoFirstRunNotice`, over the made-up first run with one notice on its
+/// argument does nothing. Started with `-AndvariDemoCodeNearZero` beside `-AndvariDemoVault`, the demo vault's own clock,
+/// which stands still on the demo's day, stands 26 s on, so a one-time code of a 30 s period has 4 s left (a UI test
+/// pictures a code near its period's end so); without `-AndvariDemoVault` that argument does nothing. Started with
+/// `-AndvariDemoFirstRunNotice`, over the made-up first run with one notice on its
 /// first screen (a recovery that stopped), signed out. Where
 /// the bridge hands out no interface (the release framework, which every build that leaves the project links), nothing
 /// changes and the app starts as it always does.
@@ -44,6 +47,10 @@ enum DemoSwitch {
     static let offlineArgument = "-AndvariDemoOffline"
     static let sessionEndedArgument = "-AndvariDemoSessionEnded"
     static let firstRunNoticeArgument = "-AndvariDemoFirstRunNotice"
+    static let codeNearZeroArgument = "-AndvariDemoCodeNearZero"
+
+    /// How far the demo vault's clock stands on with `-AndvariDemoCodeNearZero`: 26 s into a 30 s period.
+    static let codeNearZeroMs: Int64 = 26_000
 
     /// Whether the launch asks for any of the demos: the root then leaves out its Debug marks (the engine's phase and the
     /// control that opens the gallery of rows), so the app's pictures show only what a Release build shows.
@@ -83,6 +90,9 @@ enum DemoSwitch {
             if let app = AndvariBridge.shared.demoApp(samShares: true, quickAskInFront: asked) {
                 if arguments.contains(offlineArgument) {
                     app.fakeContent?.setOffline(offline: true)
+                }
+                if arguments.contains(codeNearZeroArgument), let content = app.fakeContent {
+                    content.nowMs += codeNearZeroMs
                 }
                 if arguments.contains(sessionEndedArgument) {
                     app.script.sessionEndedByServer()

@@ -33,6 +33,9 @@ class IphoneItemPressesKeepNoTextTest {
         init {
             val f = assertNotNull(api.fakeContent)
             login = f.seedLogin(FakeVaultContent.PERSONAL_VAULT_ID, "Bank", "rowan-k", word, "https://bank.example")
+            // These cases are of what the presses hold, not of the ask (IphoneOneRoadTest has those): it is off, so a
+            // Show (which comes through the ask) shows at once.
+            api.askOff()
             m.onSnapshot(api.snapshot)
         }
 
@@ -86,6 +89,7 @@ class IphoneItemPressesKeepNoTextTest {
         val copy = b.press("$f.copy.${b.login}", shown).tap
         assertEquals(null, keeps(hide.action, b.word), "the hide press keeps no text")
         assertEquals(null, keeps(copy.makeClip, b.word), "the copy press keeps no text")
+        assertEquals(null, keeps(copy.action, b.word), "the copy press's run keeps no text")
     }
 
     @Test
@@ -97,12 +101,15 @@ class IphoneItemPressesKeepNoTextTest {
         val copy = b.press("$f.copy.${b.login}", hidden).tap
         assertEquals(null, keeps(show.action, b.word), "the show press keeps no text")
         assertEquals(null, keeps(copy.makeClip, b.word), "the copy press keeps no text")
+        assertEquals(null, keeps(copy.action, b.word), "the copy press's run keeps no text")
         // A copy changes nothing but its own sign: the item on show then holds the press's mark and no copied text.
-        assertEquals(b.word, assertNotNull(copy.clip(), "the bed: a clip").text)
+        assertEquals(b.word, assertNotNull(b.screens.copyStored(copy), "the bed: a clip").text)
         val held = assertNotNull(b.m.itemOnShow.value, "the item on show")
         assertEquals("$f.copy", held.copied, "the press's mark")
         assertEquals(null, keeps(held, b.word), "the item on show keeps no copied text")
         assertEquals(null, keeps(copy.makeClip, b.word), "after the copy the press keeps no text")
+        assertEquals(null, keeps(copy.action, b.word), "after the copy the press's run keeps no text")
+        assertEquals(null, keeps(b.screens.rows, b.word), "after the copy the list read keeps no text")
         for ((part, flow) in watchedOf(b.m)) assertFalse(flow.value.toString().contains(b.word), "$part holds no copied text")
     }
 

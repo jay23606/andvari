@@ -37,6 +37,7 @@ class EngineBackupVaultCountsTest {
     private suspend fun Env.shown(kind: ExportKind): Shown {
         val c = assertNotNull(app.content)
         assertEquals(ActionResult.Ok, c.openExport(kind))
+        app.answerTheAskForSetup(RestoredStopRig.STRONG)
         val v = assertNotNull(c.state.exporting)
         return Shown(v.vaults.associate { it.vaultId to it.itemCount }, v.vaults.filter { it.included }.map { it.vaultId }.toSet(), v.count)
     }

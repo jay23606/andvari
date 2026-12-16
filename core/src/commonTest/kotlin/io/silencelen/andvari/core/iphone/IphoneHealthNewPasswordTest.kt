@@ -4,6 +4,7 @@ import io.silencelen.andvari.core.app.ActionResult
 import io.silencelen.andvari.core.app.AppApi
 import io.silencelen.andvari.core.app.AppPhase
 import io.silencelen.andvari.core.app.AppSnapshot
+import io.silencelen.andvari.core.app.AskAgainApi
 import io.silencelen.andvari.core.app.GeneratorSettings
 import io.silencelen.andvari.core.app.HealthOfferView
 import io.silencelen.andvari.core.app.HealthTilesView
@@ -30,8 +31,8 @@ import kotlin.test.assertTrue
 
 /** The third press of the offer for a login that refuses its password: the login's editor with a generated password. */
 class IphoneHealthNewPasswordTest {
-    /** The fake, handing its open content with a health view this bed sets; it notes each call the page and the editor ask. */
-    private class Healthy(val fake: FakeAppApi) : AppApi by fake {
+    /** The fake with its ask, handing its open content with a health view this bed sets; it notes each call the page and the editor ask. */
+    private class Healthy(val fake: FakeAppApi) : AppApi by fake, AskAgainApi by fake {
         var view: HealthView = view()
         var stateBusy = false
         var snapshotBusy = false
@@ -142,6 +143,8 @@ class IphoneHealthNewPasswordTest {
         init {
             val f = assertNotNull(api.fake.fakeContent, "the bed: the vault is open")
             login = f.seedLogin(FakeVaultContent.PERSONAL_VAULT_ID, "h7-bank", "h7-user", STORED, "https://h7.example")
+            // These cases are of the offer's made password, not of the ask (IphoneOneRoadTest has those): it is off.
+            api.fake.askOff()
             seen()
         }
 
@@ -199,6 +202,12 @@ class IphoneHealthNewPasswordTest {
         fun editor(): IphoneTrustModel.ItemEditor = assertNotNull(m.itemOnShow.value?.editor, "an editor stands: ${ids()}")
         fun editRoot(): String = EDIT + editor().number
         fun field(): IphoneRow.Input = assertIs(row(editRoot() + ".password"))
+
+        /** The Show press under the kept password of the editor standing now, tapped: the stored password comes through the ask. */
+        fun showPassword() {
+            assertIs<IphoneRow.Press>(row(editRoot() + ".password.show")).tap.press(emptyMap())
+            seen()
+        }
         fun stored(): String = assertNotNull(api.fake.fakeContent).revealSecret(login, SecretField.PASSWORD).orEmpty()
 
         /** Every row's id and every plain line's text drawn now. */
@@ -308,7 +317,9 @@ class IphoneHealthNewPasswordTest {
         assertTrue(drawn.none { MADE in it }, "the made text drawn: $drawn")
         val start = assertNotNull(b.field().start)
         assertEquals(MADE, start.start(), "the first ask")
-        assertEquals(STORED, assertNotNull(b.field().start).start(), "handed once, then the stored one")
+        // Handed once; then the field starts empty and kept, the stored password never read.
+        assertEquals("", assertNotNull(b.field().start).start(), "handed once, then empty and kept")
+        assertNotNull(b.field().kept, "kept again after the hand-out")
         assertEquals(1, b.api.made.size, "asked once")
 
         val root = b.editRoot()
@@ -456,7 +467,10 @@ class IphoneHealthNewPasswordTest {
         b.crashes.none()
     }
 
-    /** A generator that answers an empty text leaves the login's stored password in the field and saves nothing. */
+    /**
+     * A generator that answers an empty text leaves the login's stored password in the field, kept (an empty start, never
+     * a made empty text), its Show bringing the stored password, and saves nothing.
+     */
     @Test
     fun anEmptyGeneratedTextLeavesTheStoredPasswordInTheField() {
         val b = Bed()
@@ -464,13 +478,19 @@ class IphoneHealthNewPasswordTest {
         b.open()
         b.offers(null, b.login)
         b.tap(NEW)
-        assertEquals(STORED, assertNotNull(b.field().start, "the field has a start").start(), "the stored password stands")
+        assertNull(b.editor().generated.text, "nothing made is held")
+        assertNotNull(b.field().kept, "the stored password stands, kept")
+        b.showPassword()
+        assertEquals(STORED, assertNotNull(b.field().start, "the field has a start").start(), "the stored password stands, through its Show")
         assertFalse("save" in b.api.asked, "no save asked")
         assertEquals(STORED, b.stored(), "nothing saved")
         b.crashes.none()
     }
 
-    /** The made text is let go when the editor closes, and the next editors of another login and of the same login show their stored passwords. */
+    /**
+     * The made text is let go when the editor closes, and the next editors of another login and of the same login start
+     * their passwords kept, never the made text, their Show bringing their stored passwords.
+     */
     @Test
     fun theMadeTextIsGoneForTheNextEditorsOfAnotherLoginAndOfTheSameLogin() {
         val b = Bed()
@@ -488,13 +508,17 @@ class IphoneHealthNewPasswordTest {
         b.m.openItem(other)
         b.m.openItemEditor(other)
         b.seen()
-        assertEquals(otherStored, assertNotNull(b.field().start).start(), "another login's editor")
+        assertEquals("", assertNotNull(b.field().start).start(), "another login's editor: kept, nothing made")
+        b.showPassword()
+        assertEquals(otherStored, assertNotNull(b.field().start).start(), "another login's editor, through its Show")
         b.actions.closeItem()
         b.seen()
         b.m.openItem(b.login)
         b.m.openItemEditor(b.login)
         b.seen()
-        assertEquals(STORED, assertNotNull(b.field().start).start(), "the same login's editor again")
+        assertEquals("", assertNotNull(b.field().start).start(), "the same login's editor again: kept, nothing made")
+        b.showPassword()
+        assertEquals(STORED, assertNotNull(b.field().start).start(), "the same login's editor again, through its Show")
         assertFalse("save" in b.api.asked, "no save asked")
         b.crashes.none()
     }

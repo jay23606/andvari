@@ -90,6 +90,9 @@ internal class KeptSave(
     /** This save, with [seal] (the digest of the item as an earlier kept save of it landed) among [beforeSeals]. */
     fun afterLanding(seal: String) = KeptSave(id, itemId, newItemId, vaultId, baseRev, doc, newFiles, removedFiles, queuedAt, refusal, before, beforeSeals + seal, keptBefore, changeId)
 
+    /** This save, with [seal] (the digest of a row that waited before it, as that row was sealed again) among [beforeSeals]. */
+    fun afterSealedAgain(seal: String) = KeptSave(id, itemId, newItemId, vaultId, baseRev, doc, newFiles, removedFiles, queuedAt, refusal, before, beforeSeals + seal, keptBefore, changeId)
+
     /**
      * This save, with [rows] (the queue rows an earlier kept save of its item made when its change was handed to the
      * durable queue) among [before], and the digests of the envelopes they carry ([seals]) among [beforeSeals].

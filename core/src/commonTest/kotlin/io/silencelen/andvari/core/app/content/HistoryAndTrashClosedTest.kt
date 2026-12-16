@@ -32,7 +32,7 @@ class HistoryAndTrashClosedTest {
 
     private fun content(r: ItemRig): EngineVaultContent = runBlocking {
         r.server.echo = true
-        EngineVaultContent(r.engine, r.crypto, Host(r)).also { it.syncQuietly() }
+        EngineVaultContent(r.engine, r.crypto, Host(r)).also { it.gate = TestOnlyOpenGate }.also { it.syncQuietly() }
     }
 
     private fun assertHeldClosed(c: EngineVaultContent, vararg values: String) {

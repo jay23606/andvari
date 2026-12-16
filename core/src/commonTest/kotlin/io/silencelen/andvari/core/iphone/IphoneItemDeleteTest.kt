@@ -3,6 +3,7 @@ package io.silencelen.andvari.core.iphone
 import io.silencelen.andvari.core.app.ActionResult
 import io.silencelen.andvari.core.app.AppApi
 import io.silencelen.andvari.core.app.AppPhase
+import io.silencelen.andvari.core.app.AskAgainApi
 import io.silencelen.andvari.core.app.ItemDetail
 import io.silencelen.andvari.core.app.SecretField
 import io.silencelen.andvari.core.app.content.FakeVaultContent
@@ -31,8 +32,8 @@ import kotlin.test.assertTrue
  * not done leaves the item where it was with the engine's reason.
  */
 class IphoneItemDeleteTest {
-    /** The fake, counting the deletes asked of its content, holding them unanswered while [holding], or throwing. */
-    private class Holding(val fake: FakeAppApi) : AppApi by fake {
+    /** The fake with its ask, counting the deletes asked of its content, holding them unanswered while [holding], or throwing. */
+    private class Holding(val fake: FakeAppApi) : AppApi by fake, AskAgainApi by fake {
         val deletes = ArrayList<String>()
         var holding = false
         var throwing = false
@@ -84,6 +85,9 @@ class IphoneItemDeleteTest {
             val v = FakeVaultContent.PERSONAL_VAULT_ID
             first = f.seed(v, ItemDoc(type = "login", name = "Bank", login = LoginData("rowan-k", "k7-held-word", listOf("https://bank.example"))))
             second = f.seed(v, ItemDoc(type = "login", name = "Mail", login = LoginData("rowan-m", "k7-other-word", listOf("https://mail.example"))))
+            // These cases are of the delete, not of the ask (IphoneOneRoadTest has those): it is off, so a Show (which
+            // comes through the ask) shows at once.
+            api.fake.askOff()
             seen()
         }
 

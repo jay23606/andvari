@@ -54,7 +54,7 @@ class AskAgainScreensTest {
         assertEquals("Confirm it's you to copy this", assertNotNull(askTitle(SecretUse.CLIPBOARD_COPY)).shown())
         assertNotNull(askTitle(SecretUse.SETTING_OFF), "turning the setting off has its own title")
         assertTrue(askDrawnHere(SecretUse.SETTING_OFF), "and its dialog is drawn")
-        assertNull(askTitle(SecretUse.FILL))
+        assertEquals("Confirm it's you to fill this", assertNotNull(askTitle(SecretUse.FILL)).shown())
         assertFalse(askDrawnHere(SecretUse.FILL), "a fill is asked by the autofill window, not by this dialog")
         assertEquals("You won't be asked again for 30 seconds.", assertNotNull(askLine(SecretUse.SHOW)).shown())
         assertEquals("You won't be asked again for 30 seconds.", assertNotNull(askLine(SecretUse.CLIPBOARD_COPY)).shown())
@@ -118,10 +118,10 @@ class AskAgainScreensTest {
         assertTrue(askAgainRowShown(m))
         assertTrue(api.snapshot.askAgainOn)
         assertEquals(
-            "andvari asks for your master password before it shows or copies a password or other secret. After you enter it, it won't ask again for 30 seconds.",
+            "andvari asks you to confirm it's you before it shows, copies or fills a password or other secret. After you do, it won't ask again for 30 seconds.",
             askSettingExplanation().shown(),
         )
-        assertEquals("Ask before showing or copying", UiText.ph(Placeholder.ASK_SETTING_ROW).shown())
+        assertEquals("Ask before showing, copying or filling", UiText.ph(Placeholder.ASK_SETTING_ROW).shown())
         m.setAskAgain(false)
         assertEquals(SecretUse.SETTING_OFF, api.asking().use, "turning it off is asked")
         assertTrue(api.snapshot.askAgainOn, "still on until the yes")

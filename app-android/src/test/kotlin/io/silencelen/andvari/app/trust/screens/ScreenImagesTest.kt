@@ -34,6 +34,11 @@ import io.silencelen.andvari.app.trust.LocalDrawnAsk
 import io.silencelen.andvari.app.trust.SignOutAsk
 import io.silencelen.andvari.app.trust.comparisonWords
 import io.silencelen.andvari.app.trust.unlockWords
+import io.silencelen.andvari.app.trust.LocalUpdateNotice
+import io.silencelen.andvari.app.trust.UpdateNoticeParts
+import io.silencelen.andvari.app.trust.UpdateSetAside
+import io.silencelen.andvari.app.update.AndroidUpdateState
+import io.silencelen.andvari.app.update.AndroidUpdates
 import io.silencelen.andvari.core.app.ActionResult
 import io.silencelen.andvari.core.app.AppPlatform
 import io.silencelen.andvari.core.app.CardInput
@@ -48,6 +53,7 @@ import io.silencelen.andvari.core.app.fake.FakeScenes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Rule
 import org.junit.Test
 import java.io.File
@@ -211,6 +217,8 @@ abstract class ScreenDrawing(fullResolution: Boolean) {
                         LocalFirstSharingVault provides sharingVault,
                         LocalFirstVaultView provides view,
                         LocalActivityResultRegistryOwner provides NoResults,
+                        // The new-version notice's parts where a shot gives them; null draws no notice and no update line.
+                        LocalUpdateNotice provides drawn.update,
                     ) {
                         AndvariTheme {
                             if (window != null) {
@@ -232,12 +240,14 @@ abstract class ScreenDrawing(fullResolution: Boolean) {
                         var done = false
                         var fault: Throwable? = null
                         var tries = 0
+                        var seen: androidx.compose.ui.semantics.SemanticsOwner? = null
                         val host = androidx.compose.ui.platform.ComposeView(paparazzi.context)
                         host.setContent {
                             val root = androidx.compose.ui.platform.LocalView.current
                             screen()
                             androidx.compose.runtime.LaunchedEffect(Unit) {
                                 val owner = requireNotNull(root as? androidx.compose.ui.node.RootForTest) { "no semantics to act on" }.semanticsOwner
+                                seen = owner
                                 try {
                                     for (frame in 1..ACT_FRAMES) {
                                         androidx.compose.runtime.withFrameNanos {}
@@ -248,7 +258,7 @@ abstract class ScreenDrawing(fullResolution: Boolean) {
                                         }
                                     }
                                 } catch (_: kotlinx.coroutines.CancellationException) {
-                                    // The drawing ended first: said below.
+                                    // The drawing ended first: said below, with what was drawn.
                                 } catch (t: Throwable) {
                                     fault = t
                                 }
@@ -256,11 +266,18 @@ abstract class ScreenDrawing(fullResolution: Boolean) {
                         }
                         // Each such drawing starts where the last one ended: the renderer's clock is set per frame and
                         // its message queue is kept, so a drawing that started back at 0 would leave the messages
-                        // posted at a later time by the drawing before it unrun.
+                        // posted at a later time by the drawing before it (the act's own start among them) unrun.
                         paparazzi.gif(host, shot.name, actClockMs, actClockMs + ACT_DRAWING_MS, 4)
                         actClockMs += ACT_DRAWING_MS
                         fault?.let { throw it }
-                        check(done) { "what the act works on was never drawn at rest ($tries tries)" }
+                        check(done) {
+                            // What was drawn, so a press that found nothing says what it could have found.
+                            val drawnThere = seen?.getAllSemanticsNodes(mergingEnabled = false).orEmpty().flatMap { n ->
+                                n.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text).orEmpty().map { it.text } +
+                                    n.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription).orEmpty().map { "($it)" }
+                            }
+                            "what the act works on was never drawn at rest ($tries tries): $drawnThere"
+                        }
                     }
                 } finally { forced.putBack() }
             } catch (t: Throwable) {
@@ -296,11 +313,13 @@ internal data class Drawn(
     /** Android's version read as this for this drawing only ([Forced]); null keeps the renderer's. */
     val sdk: Int? = null,
     /**
-     * Done at the drawn screen as a person does it there (a scroll), over the screen's semantics, once it is drawn:
-     * false while what it acts on is not drawn yet or not at rest. The picture is then the frame after; null: the first
-     * frame is the picture.
+     * Done at the drawn screen as a person does it there (a press at a control, a scroll), over the screen's semantics,
+     * once it is drawn: false while what it acts on is not drawn yet or not at rest. The picture is then the frame after;
+     * null: the first frame is the picture.
      */
     val act: ((androidx.compose.ui.semantics.SemanticsOwner) -> Boolean)? = null,
+    /** The new-version notice's parts ([LocalUpdateNotice]): its state, the set-aside and the model; null: none drawn. */
+    val update: UpdateNoticeParts? = null,
 )
 
 /**
@@ -598,6 +617,137 @@ internal object Shots {
         Drawn(m, page, view(m))
     }
 
+    /** Presses the nearest node at or above [node] that takes a click, as a tap on it does; false when there is none. */
+    private fun pressAt(node: androidx.compose.ui.semantics.SemanticsNode?): Boolean {
+        var n = node
+        while (n != null) {
+            val click = n.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+            if (click != null) return click.action?.invoke() ?: false
+            n = n.parent
+        }
+        return false
+    }
+
+    /** Presses the control a screen reader names [name], once it is laid out; false while it is not. */
+    private fun pressNamed(owner: androidx.compose.ui.semantics.SemanticsOwner, name: String): Boolean = pressAt(
+        nodesOf(owner).firstOrNull { n ->
+            n.boundsInRoot.width > 0f && name in n.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription).orEmpty()
+        },
+    )
+
+    /**
+     * Scrolls the page that holds the text [text] down to its end, as a finger does, once the page is laid out; false
+     * while it is not.
+     */
+    private fun scrollToEndOf(owner: androidx.compose.ui.semantics.SemanticsOwner, text: String): Boolean {
+        var n = nodesOf(owner).firstOrNull { node ->
+            node.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text).orEmpty().any { it.text == text }
+        }?.parent
+        while (n != null) {
+            val scroll = n.config.getOrNull(androidx.compose.ui.semantics.SemanticsActions.ScrollBy)
+            if (scroll != null) {
+                if (n.boundsInRoot.height <= 0f) return false
+                // A page still being put in place can drop the scroll (its scope left the composition): tried again then.
+                return try { scroll.action?.invoke(0f, 20_000f) ?: false } catch (_: kotlinx.coroutines.CancellationException) { false }
+            }
+            n = n.parent
+        }
+        return false
+    }
+
+    /** The yes to the ask on show, typed as the master password (a phone that asks by fingerprint is turned to it first). */
+    private fun FakeAppApi.yes() {
+        val asking = requireNotNull(snapshot.ask as? io.silencelen.andvari.core.app.AskState.Asking) { "no ask on show" }
+        if (asking.method == io.silencelen.andvari.core.app.AskMethod.BIOMETRIC) useMasterPasswordForAsk()
+        answerAskWithPassword(FakeScenes.PASSWORD.toCharArray())
+    }
+
+    private val passwordShowName = "Show " + io.silencelen.andvari.app.trust.UiText.ph(io.silencelen.andvari.app.trust.Placeholder.ITEM_PASSWORD).shown()
+
+    /** The editor of the filled vault's GitHub login, its kept password's eye pressed: the ask it opens, over the editor. */
+    private fun editorShowAsked(): () -> Drawn = {
+        val api = api(FakeScene.VAULTS)
+        val m = model(api)
+        fill(content(m))
+        val id = itemNamed(m, "GitHub")
+        Drawn(m, SignedInPage.VAULT, FirstVaultView(editKind = "login", editItem = id), act = { owner ->
+            pressNamed(owner, passwordShowName).also { pressed ->
+                if (pressed) {
+                    val asking = requireNotNull(api.snapshot.ask as? io.silencelen.andvari.core.app.AskState.Asking) { "the eye opened no ask" }
+                    check(asking.itemId == id && asking.use == io.silencelen.andvari.core.app.SecretUse.SHOW) { "the ask is not the eye's: $asking" }
+                    m.onSnapshot(api.snapshot)
+                }
+            }
+        })
+    }
+
+    /** A content whose editors' forms cannot be opened, as the engine answers when it cannot hand one out. */
+    private class NoKeptForms(inner: VaultContent) : VaultContent by inner {
+        override fun keptLoginForm(itemId: String): LoginInput? = null
+        override fun keptCardForm(itemId: String): CardInput? = null
+        override fun keptNoteForm(itemId: String): NoteInput? = null
+    }
+
+    /** The fake app interface with [NoKeptForms] for its content, one per content it opens. */
+    private class NoKeptFormsApi(private val inner: FakeAppApi) :
+        io.silencelen.andvari.core.app.AppApi by inner, io.silencelen.andvari.core.app.AskAgainApi by inner {
+        private var from: VaultContent? = null
+        private var made: VaultContent? = null
+        override val content: VaultContent?
+            get() = inner.content?.let { now ->
+                if (now !== from) {
+                    from = now
+                    made = NoKeptForms(now)
+                }
+                made
+            }
+    }
+
+    /** The editor of the filled vault's GitHub login where no form can be opened (the kept form comes back null). */
+    private fun editorWithNoForm(): () -> Drawn = {
+        val api = NoKeptFormsApi(api(FakeScene.VAULTS))
+        val m = TrustModel(api, CoroutineScope(Dispatchers.Unconfined), BuildConstants.JOIN_BASE, { 0L }).also { it.onSnapshot(api.snapshot) }
+        fill(content(m))
+        Drawn(m, SignedInPage.VAULT, FirstVaultView(editKind = "login", editItem = itemNamed(m, "GitHub")))
+    }
+
+    /**
+     * A login with no password whose stored setup key makes no code, opened: its code row hidden; with [yes], after its
+     * Show was pressed and the ask answered yes.
+     */
+    private fun unreadableKey(yes: Boolean): () -> Drawn = {
+        val api = api(FakeScene.VAULTS)
+        val m = model(api)
+        fill(content(m))
+        requireNotNull(api.fakeContent).seed(
+            personal(content(m)),
+            io.silencelen.andvari.core.client.ItemDoc(
+                type = "login", name = "Single sign-on",
+                login = io.silencelen.andvari.core.client.LoginData(username = "ada", uris = listOf("https://sso.example"), totp = "otpauth://totp/x?secret="),
+            ),
+        )
+        val id = itemNamed(m, "Single sign-on")
+        check(content(m).oneTimeCode(id) == null) { "the key makes a code" }
+        val showName = io.silencelen.andvari.app.trust.UiText.ph(io.silencelen.andvari.app.trust.Placeholder.ITEM_REVEAL).shown()
+        Drawn(m, SignedInPage.VAULT, FirstVaultView(open = id), act = if (!yes) null else { owner ->
+            pressNamed(owner, showName).also { pressed ->
+                if (pressed) {
+                    api.yes()
+                    m.onSnapshot(api.snapshot)
+                }
+            }
+        })
+    }
+
+    /** The editor of the filled vault's GitHub login, scrolled down to its end. */
+    private fun editorAtSave(): () -> Drawn = {
+        val api = api(FakeScene.VAULTS)
+        val m = model(api)
+        fill(content(m))
+        val save = io.silencelen.andvari.app.trust.UiText.ph(io.silencelen.andvari.app.trust.Placeholder.ITEM_SAVE).shown()
+        Drawn(m, SignedInPage.VAULT, FirstVaultView(editKind = "login", editItem = itemNamed(m, "GitHub")), act = { owner -> scrollToEndOf(owner, save) })
+    }
+
     private val FAMILY = "00000000-0000-4000-8000-0000000fa111"
 
     /** The filled vault beside a shared vault this account only reads, with two items in it. */
@@ -762,6 +912,49 @@ internal object Shots {
         c.seedLogin(io.silencelen.andvari.core.app.content.FakeVaultContent.PERSONAL_VAULT_ID, "Book club", "ada@example.com", "pw-b1", "https://club.example")
         io.silencelen.andvari.core.app.content.ContentCapture.queue(queue, crypto, "https://club.example", "ada@example.com", "pw-b2", caught)
     }
+
+    /** [make]'s drawing with the new-version notice's parts at [shown]: nothing set aside; no browser opens in a picture. */
+    private fun withNotice(shown: AndroidUpdateState, make: () -> Drawn): () -> Drawn = {
+        val d = make()
+        val updates = object : AndroidUpdates {
+            override val state = MutableStateFlow<AndroidUpdateState>(shown)
+
+            override fun openDownload(): Boolean = false
+        }
+        val noneSetAside = object : UpdateSetAside {
+            override val version: String? = null
+
+            override fun setAside(version: String) {}
+        }
+        d.copy(update = UpdateNoticeParts(updates, noneSetAside, d.model))
+    }
+
+    /** The offer the update pictures show: a version, and the download page the signed list names. */
+    private val OFFER = AndroidUpdateState.Available("1.4.0", "https://andvaripass.com/downloads", "2026-12-01T00:00:00Z")
+
+    /** Scrolls the page to its end, then holds once the line holding [part] stands still: Settings' foot in view. */
+    private fun footInView(part: String): (androidx.compose.ui.semantics.SemanticsOwner) -> Boolean {
+        var scrolled = false
+        var lastTop: Float? = null
+        return act@{ owner ->
+            val list = pageList(owner) ?: return@act false
+            if (!scrolled) {
+                scrolled = scrollList(list, 20_000f)
+                return@act false
+            }
+            val line = nodesOf(owner).firstOrNull { part in textOf(it) } ?: return@act false
+            val top = line.positionInRoot.y
+            if (top != lastTop) {
+                lastTop = top
+                return@act false
+            }
+            true
+        }
+    }
+
+    /** Settings over the open vault with the notice's parts at [shown], scrolled to its foot, where [part] is drawn. */
+    private fun settingsFoot(shown: AndroidUpdateState, part: String): () -> Drawn =
+        withNotice(shown) { at(FakeScene.VAULTS, SignedInPage.SETTINGS)().copy(act = footInView(part)) }
 
     val all: List<Shot> = buildList {
         fun s(group: String, name: String, caption: String, make: () -> Drawn) = add(Shot(group, name, caption, make))
@@ -1197,6 +1390,11 @@ internal object Shots {
         val vault = "6 The vault"
         s(vault, "vault-empty", "The open vault with no items yet.", at(FakeScene.VAULTS, SignedInPage.VAULT))
         s(vault, "vault-list", "The vault with items: a favourite, a long name, a right-to-left name, a card and a note.", at(FakeScene.VAULTS, SignedInPage.VAULT, filled()))
+        s(vault, "vault-list-update-notice", "The same list at rest with a newer version offered: the notice at its top, one sentence with the download page's address, and its two presses.", withNotice(OFFER, at(FakeScene.VAULTS, SignedInPage.VAULT, filled())))
+        s(vault, "vault-list-update-required-notice", "The list while the server needs a newer andvari, with the notice under that line: no set-aside press while the requirement stands.", withNotice(OFFER, at(FakeScene.VAULTS, SignedInPage.VAULT) { api, m ->
+            requireNotNull(api.script.server(requireNotNull(api.snapshot.instance).label.origin)).tooNewForThisBuild = true
+            m.run({ vaults.createVault("Trips") })
+        }))
         s(vault, "vault-search-none", "A search that finds nothing.", at(FakeScene.VAULTS, SignedInPage.VAULT) { _, m -> fill(content(m)); content(m).setQuery("zzz") })
         val bankApp = "com.example.bank"
         val longApp = "com.example.municipal.water.electricity.customerportal.northern"
@@ -1266,6 +1464,12 @@ internal object Shots {
             runBlocking { c.saveCard(null, CardInput("Old card", "Ada Lovelace", "5555555555554444", "03", "21", "", "", "", false), personal(c)) }
         }))
         s(vault, "editor-edit-card", "The editor for an existing card: the number's label names the brand its digits show.", vaultView({ FirstVaultView(editKind = "card", editItem = itemNamed(it, "Everyday card")) }))
+        s(vault, "editor-edit-note", "The editor for an existing note: its body kept (eight dots, eye).", vaultView({ FirstVaultView(editKind = "note", editItem = itemNamed(it, "Wi-Fi at home")) }))
+        s(vault, "editor-edit-login-show-ask", "The editor for an existing login after its kept password's eye was pressed: the ask over the editor.", editorShowAsked())
+        s(vault, "editor-could-not-open", "The editor of a login whose form could not be opened: the line and Close in place of the fields.", editorWithNoForm())
+        s(vault, "item-code-unreadable-hidden", "A login whose stored setup key makes no code: the code row hidden, as for any key.", unreadableKey(yes = false))
+        s(vault, "item-code-unreadable-after-yes", "The same row after Show and a yes: the line that the key makes no code, and no stand-in, Show or Copy.", unreadableKey(yes = true))
+        s(vault, "editor-edit-login-at-save", "The editor for an existing login scrolled to its end: Save.", editorAtSave())
         s(vault, "import", "Import a CSV: the current app's dialog over the vault, with the plan, Import and Cancel.", vaultView({ null }, { c ->
             runBlocking { c.importCsv("name,url,username,password\nShop,https://shop.example,ada,pw1\nMail,https://mail.example,ada,pw2\n".encodeToByteArray()) }
         }))
@@ -1463,6 +1667,8 @@ internal object Shots {
         val settings = "8 Settings"
         fun se(scene: FakeScene, caption: String) = s(settings, scene.name.lowercase().replace('_', '-'), caption, at(scene, SignedInPage.SETTINGS))
         s(settings, "settings", "Settings: the account, quick unlock, two-step, devices, recovery, password, autofill, deletion.", at(FakeScene.VAULTS, SignedInPage.SETTINGS))
+        s(settings, "settings-update-available", "Settings' foot while a newer version is offered: the notice's sentence as one quiet line, with its quiet download press.", settingsFoot(OFFER, OFFER.downloadUrl))
+        s(settings, "settings-update-could-not-check", "Settings' foot when the update check got no answer: one quiet line.", settingsFoot(AndroidUpdateState.Unreachable, io.silencelen.andvari.app.trust.UiText.ph(io.silencelen.andvari.app.trust.Placeholder.UPDATE_COULD_NOT_CHECK).shown()))
         // The ask before a secret is shown or copied: the dialog from the fake's ask, the Settings row on and off, and
         // the lock screen after the fifth wrong answer. The wait is drawn from a hand-made state: the fake never sets one.
         val sec = io.silencelen.andvari.core.app.SecretUse.SHOW
@@ -1559,6 +1765,14 @@ internal object Shots {
         s(autofill, "unlock-card-busy", "The unlock card while the unlock runs: the spinner in the button, Cancel off.", unlockCard(busy = true))
         s(autofill, "unlock-card-notice-signed-out", "The unlock card after the server ended the session: the notice above the field.", unlockCard(notice = signedOut))
         s(autofill, "unlock-card-notice-and-error", "The notice above the field and an error under it, each in its own colour.", unlockCard(error = wrongPassword, notice = signedOut))
+        s(autofill, "autofill-unlock-ask-notice", "The fill's unlock card after the fifth wrong answer to the ask: the notice line above the field.", {
+            val api = api(FakeScene.VAULTS)
+            val m = model(api)
+            api.useSecret("item-1", io.silencelen.andvari.core.app.SecretUse.SHOW) {}
+            repeat(5) { m.answerAsk("pw-bad".toCharArray()) }
+            val locked = requireNotNull(api.snapshot.locked)
+            Drawn(m, window = { io.silencelen.andvari.app.autofill.FillUnlockCard(api, locked, false, null, {}, {}) })
+        })
         val errors = linkedMapOf<String, String>()
         for (r in io.silencelen.andvari.core.app.VaultUnlockResult.entries) {
             if (r == io.silencelen.andvari.core.app.VaultUnlockResult.DONE) continue

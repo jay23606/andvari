@@ -1358,7 +1358,12 @@ extension UITestCase {
         let empty = newVaultEmptyLine
         let came: Bool
         if listed {
-            came = waitUntil(timeout) { entry.exists }
+            // The list builds its entries only near the part that shows: at the largest text the rows over the items can
+            // fill the room above the keyboard, so an entry the search found is reached (down, then up, the keyboard put
+            // away where no drag moves anything) before it is given up. Where the line of no match stands, it is not.
+            came = waitUntil(min(timeout, 5)) { entry.exists }
+                || (!empty.exists && reachNewEntry(entry))
+                || waitUntil(timeout) { entry.exists }
         } else {
             came = waitUntil(timeout) { empty.exists && !entry.exists }
         }

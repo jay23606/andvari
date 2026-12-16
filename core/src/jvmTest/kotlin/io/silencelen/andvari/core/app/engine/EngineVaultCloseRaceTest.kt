@@ -197,6 +197,7 @@ class EngineVaultCloseRaceTest {
         assertTrue(w.keptAtRest, "the opening keeps its copy at rest")
         assertEquals(ActionResult.Ok, w.content.syncQuietly())
         val bank = w.content.state.items.single { it.name == "Bank" }.itemId
+        e.app.pickForAFillForSetup(bank, RestoredStopRig.STRONG)
         assertNotNull(w.content.fillCredential(bank), "a use is recorded")
         val id = keyIn(e, w)
         consentThrows = true
@@ -292,6 +293,7 @@ class EngineVaultCloseRaceTest {
         val w = openBeside(e)
         assertEquals(ActionResult.Ok, w.content.syncQuietly())
         val bank = w.content.state.items.single { it.name == "Bank" }.itemId
+        e.app.pickForAFillForSetup(bank, RestoredStopRig.STRONG)
         assertNotNull(w.content.fillCredential(bank))
         w.close(keepUses = true)
         val kept = assertNotNull(e.state.get(key), "the first close kept the use")
@@ -348,6 +350,7 @@ class EngineVaultCloseRaceTest {
             val w = openBeside(e)
             assertEquals(ActionResult.Ok, w.content.syncQuietly(), "round $round: the sync")
             val bank = w.content.state.items.single { it.name == "Bank" }.itemId
+            e.app.pickForAFillForSetup(bank, RestoredStopRig.STRONG)
             assertNotNull(w.content.fillCredential(bank), "round $round: a use is recorded")
             val letGo = endingWork(w, JOBS)
             val other = CompletableDeferred<Throwable?>()

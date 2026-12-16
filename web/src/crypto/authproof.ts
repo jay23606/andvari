@@ -13,6 +13,12 @@ import { isOrigin } from "./trust/grammar";
  * send those bytes.
  */
 export const PROOF_HEADER = "X-Andvari-Proof";
+/**
+ * The header in which every request on a proof names the origin its proof was signed for, the exact `origin` string of
+ * `M` (spec 03 section 2.1, "The named origin"; core AuthProof's origin header). A server that moved answers a proof naming
+ * another origin than its own with its one moved answer, which counts nothing.
+ */
+export const ORIGIN_HEADER = "X-Andvari-Origin";
 export const PROOF_LABEL = "andvari/v2|auth-proof";
 export const NONCE_BYTES = 32;
 

@@ -74,6 +74,7 @@ class EngineForgetOverAForkOffersBackupTest {
         assertTrue(e.check().backupOffered)
         val c = assertNotNull(e.app.content)
         assertEquals(ActionResult.Ok, c.openExport(ExportKind.BACKUP))
+        e.app.answerTheAskForSetup(RestoredStopRig.STRONG)
         val file = assertNotNull(c.backupFile(passphrase, passphrase), "the backup file is made")
         c.closeExport()
         val names = Backup.open(crypto, passphrase, file.bytes).payload.items.map { it.doc.name }.sorted()

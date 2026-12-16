@@ -1827,6 +1827,20 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
                 SignInAnswer.FAILED
             }
             SignIn.Unreachable -> SignInAnswer.UNREACHABLE
+            is SignIn.ServerMoved -> {
+                // The derived keys are gone with the answer: a code step goes back to the password.
+                if (screen.codeNeeded) swap(EntryScreen.SignIn(flow, screen.prompt, codeNeeded = false))
+                val move = r.move
+                if (move == null) {
+                    SignInAnswer.SERVER_MOVED_UNCONFIRMED
+                } else {
+                    // The verified move the sign-in read: the person is moved to the screen of that server, whose card says
+                    // it and offers its follow (or, for the baked server in a store build, the update), as after any read of
+                    // the chain. Nothing moves before that follow is pressed.
+                    app.cardStatuses[origin] = move
+                    if (showServer(origin)) SignInAnswer.SERVER_MOVED else SignInAnswer.FAILED
+                }
+            }
             else -> SignInAnswer.FAILED
         }
     }

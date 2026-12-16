@@ -2,6 +2,7 @@ package io.silencelen.andvari.core.iphone
 
 import io.silencelen.andvari.core.app.ActionResult
 import io.silencelen.andvari.core.app.AppApi
+import io.silencelen.andvari.core.app.AskAgainApi
 import io.silencelen.andvari.core.app.LoginInput
 import io.silencelen.andvari.core.app.SecretField
 import io.silencelen.andvari.core.app.content.FakeVaultContent
@@ -26,15 +27,21 @@ import kotlin.test.assertTrue
  * over a value.
  */
 class IphoneItemLoginFieldsTest {
-    /** The fake, counting the saves asked of its content and not reading the secret fields of [unread]. */
-    private class Reading(val fake: FakeAppApi) : AppApi by fake {
+    /**
+     * The fake with its ask, counting the saves asked of its content and every direct read of a secret from it ([reads]),
+     * and not reading the secret fields of [unread].
+     */
+    private class Reading(val fake: FakeAppApi) : AppApi by fake, AskAgainApi by fake {
         val saves = ArrayList<String?>()
+        val reads = ArrayList<SecretField>()
         val unread = HashSet<SecretField>()
         private var handed: Content? = null
 
         inner class Content(val inner: VaultContent) : VaultContent by inner {
-            override fun revealSecret(itemId: String, field: SecretField): String? =
-                if (field in unread) null else inner.revealSecret(itemId, field)
+            override fun revealSecret(itemId: String, field: SecretField): String? {
+                reads += field
+                return if (field in unread) null else inner.revealSecret(itemId, field)
+            }
 
             override suspend fun saveLogin(itemId: String?, input: LoginInput, vaultId: String?): ActionResult {
                 saves += itemId
@@ -75,6 +82,8 @@ class IphoneItemLoginFieldsTest {
             bare = f.seed(v, ItemDoc(type = "login", name = "Bare", login = LoginData(null, null, emptyList())))
             card = f.seedCard(v, "Visa", "4111111111111111", "07", "2031")
             note = f.seedNote(v, "Plans", "k8-note-text")
+            // These cases are of the editor's fields, not of the ask (IphoneOneRoadTest has those): it is off.
+            api.fake.askOff()
             seen()
         }
 
@@ -97,6 +106,11 @@ class IphoneItemLoginFieldsTest {
 
         fun input(n: Long, field: String): IphoneRow.Input = assertIs(row("$EDIT$n.$field"))
         fun start(n: Long, field: String): IphoneStartTap = assertNotNull(input(n, field).start, "the bed: $field has a start")
+
+        /** The Show press under the kept [field] of the editor [n], tapped: the stored secret comes through the ask. */
+        fun show(n: Long, field: String) {
+            assertIs<IphoneRow.Press>(row("$EDIT$n.$field.show")).tap.press(emptyMap())
+        }
 
         /** Every start of the editor [n] asked: field to the text answered. */
         fun startsOf(n: Long): Map<String, String?> = FIELDS.associateWith { start(n, it).start() }
@@ -132,6 +146,8 @@ class IphoneItemLoginFieldsTest {
     private companion object {
         const val EDIT = "vault.item.edit."
         val FIELDS = listOf("username", "password", "address", "totp")
+        /** The login's secret fields: started empty and kept, never read. */
+        val SECRETS = setOf("password", "totp")
     }
 
     // ---- 1. drawn ----
@@ -144,11 +160,18 @@ class IphoneItemLoginFieldsTest {
         val n = b.edit(b.login)
         val ids = b.ids()
         val at = ids.indexOf("$EDIT$n.name")
-        // The Generate press stands directly under the password.
-        val drawn = FIELDS.flatMap { if (it == "password") listOf("$EDIT$n.$it", "$EDIT$n.generate") else listOf("$EDIT$n.$it") }
-        assertEquals(drawn, ids.subList(at + 1, at + 6), "the four directly after the name")
-        assertEquals("$EDIT$n.notes", ids[at + 6], "the notes after the four")
-        assertEquals(ids.first { it == "$EDIT$n.save" || it.startsWith("${IphoneItemEditRows.EDITOR}.$n.") }, ids[at + 7], "the files, or else the save, directly after the notes")
+        // A kept secret (this login holds a password, a one-time key and notes) has its Show press directly under it;
+        // the Generate press stands under the password's.
+        val drawn = FIELDS.flatMap {
+            when (it) {
+                "password" -> listOf("$EDIT$n.$it", "$EDIT$n.$it.show", "$EDIT$n.generate")
+                "totp" -> listOf("$EDIT$n.$it", "$EDIT$n.$it.show")
+                else -> listOf("$EDIT$n.$it")
+            }
+        }
+        assertEquals(drawn, ids.subList(at + 1, at + 8), "the four directly after the name")
+        assertEquals(listOf("$EDIT$n.notes", "$EDIT$n.notes.show"), ids.subList(at + 8, at + 10), "the notes and their Show press after the four")
+        assertEquals(ids.first { it == "$EDIT$n.save" || it.startsWith("${IphoneItemEditRows.EDITOR}.$n.") }, ids[at + 10], "the files, or else the save, directly after the notes")
         val kinds = listOf(IphoneInputKind.USERNAME, IphoneInputKind.NO_LEARN, IphoneInputKind.ADDRESS, IphoneInputKind.NO_LEARN)
         val labels = listOf(IphonePlaceholder.ITEM_USERNAME, IphonePlaceholder.ITEM_PASSWORD, IphonePlaceholder.ITEM_ADDRESS, IphonePlaceholder.ITEM_TOTP)
         for ((i, field) in FIELDS.withIndex()) {
@@ -189,7 +212,9 @@ class IphoneItemLoginFieldsTest {
         // Changed after the list was built: the ask reads the new value.
         b.crashes.scope.launch { b.fake().saveLogin(b.login, LoginInput("Bank", "rowan-later", "k8-later-word", listOf("https://later.example"), "k8-login-notes", "", true), b.v) }
         assertEquals("rowan-later", taps.getValue("username").start())
-        assertEquals("k8-later-word", taps.getValue("password").start())
+        // A secret starts empty and kept: nothing of it is read, so the new value is not either.
+        assertEquals("", taps.getValue("password").start(), "the password starts empty, kept")
+        assertNotNull(b.input(n, "password").kept, "and is drawn kept")
         assertEquals("https://later.example", taps.getValue("address").start())
         assertEquals("", taps.getValue("totp").start(), "no key: the empty text")
         val editor = assertNotNull(b.m.itemOnShow.value?.editor)
@@ -252,11 +277,39 @@ class IphoneItemLoginFieldsTest {
             assertEquals(was - moved, now - moved, "$field: the others stand")
             if (field == "address") {
                 assertEquals(listOf("https://login.bank.example"), c.fake().itemDetail(c.login)?.uris?.filter { it.isNotEmpty() }, "the first gone, the second stands")
+            } else if (field in SECRETS) {
+                // Never shown, an empty secret field keeps the stored secret: its start was the empty text, so an empty
+                // text cannot tell a clearing from a field never touched. After a Show the empty text DOES clear
+                // (aShownSecretSentEmptyIsGone).
+                assertEquals(was[field], now[field], "$field: kept")
             } else {
                 assertEquals("", now[field], "$field: gone")
             }
         }
         b.crashes.none()
+    }
+
+    /** Attack: a shown and handed-out password or one-time key sent back empty and kept anyway, or another value moved. */
+    @Test
+    fun aShownSecretSentEmptyIsGone() {
+        for (field in SECRETS) {
+            val c = Bed()
+            val was = c.view(c.login)
+            c.open(c.login)
+            val k = c.edit(c.login)
+            c.show(k, field)
+            assertNull(c.input(k, field).kept, "$field: shown, no longer kept")
+            assertEquals(was[field], c.start(k, field).start(), "$field: the stored secret handed out at the ask after the Show")
+            val edit = if (field == "totp") EditField.TOTP else EditField.PASSWORD
+            assertTrue(edit in assertNotNull(c.m.itemOnShow.value?.editor).handedOut, "$field: marked")
+            val sent = (FIELDS - field).associateWith { assertNotNull(c.start(k, it).start()) } + (field to "")
+            c.save(k, "Bank", sent)
+            assertEquals(listOf<String?>(c.login), c.api.saves, "$field: saved")
+            val now = c.view(c.login)
+            assertEquals("", now[field], "$field: gone")
+            assertEquals(was - listOf(field, "rest"), now - listOf(field, "rest"), "$field: the others stand")
+            c.crashes.none()
+        }
     }
 
     // ---- 4. never saw it, never lost it ----
@@ -286,34 +339,28 @@ class IphoneItemLoginFieldsTest {
         b.crashes.none()
     }
 
-    // ---- 5. a secret that cannot be read at the ask ----
+    // ---- 5. a secret is never read, at the ask or at the save ----
 
-    /** Attack: an unreadable secret answered as empty and marked, so that an empty save blanks it. */
+    /**
+     * Attack: a secret read to start its field or to save it back. With every secret unreadable, the editor still
+     * starts each empty and kept, and an untouched save keeps every stored value: nothing of a secret is ever read.
+     */
     @Test
-    fun aSecretNotReadAtTheAskIsNotMarked() {
-        for (field in listOf(SecretField.PASSWORD to "password", SecretField.TOTP_SECRET to "totp")) {
-            for (readableAtSave in listOf(true, false)) {
-                val b = Bed()
-                val before = b.view(b.login)
-                b.open(b.login)
-                val n = b.edit(b.login)
-                b.api.unread += field.first
-                assertNull(b.start(n, field.second).start(), "${field.second}: null")
-                assertTrue(assertNotNull(b.m.itemOnShow.value?.editor).handedOut.isEmpty(), "${field.second}: not marked")
-                if (readableAtSave) b.api.unread -= field.first
-                b.save(n, "Bank", FIELDS.associateWith { "" })
-                if (readableAtSave) {
-                    assertEquals(listOf<String?>(b.login), b.api.saves)
-                    assertEquals(before, b.view(b.login), "${field.second}: read anew, every value stands")
-                } else {
-                    assertTrue(b.api.saves.isEmpty(), "${field.second}: nothing saved")
-                    assertEquals(ModelLine.VAULT_WENT_WRONG, ownSaid(b.api, b.m), "${field.second}: the model's line")
-                    assertEquals(n, b.m.itemOnShow.value?.editor?.number, "the editor stands")
-                    assertEquals(before, b.view(b.login))
-                }
-                b.crashes.none()
-            }
-        }
+    fun aSecretIsNeverReadAtTheAskNorAtTheSave() {
+        val b = Bed()
+        val before = b.view(b.login)
+        b.open(b.login)
+        val n = b.edit(b.login)
+        b.api.unread += setOf(SecretField.PASSWORD, SecretField.TOTP_SECRET, SecretField.NOTES)
+        b.api.reads.clear()
+        assertEquals("", b.start(n, "password").start(), "the password: empty, never read")
+        assertEquals("", b.start(n, "totp").start(), "the key: empty, never read")
+        assertEquals(emptyList(), b.api.reads, "no secret read from the content at the ask")
+        b.save(n, "Bank", FIELDS.associateWith { "" })
+        assertEquals(listOf<String?>(b.login), b.api.saves, "saved")
+        assertEquals(emptyList(), b.api.reads, "no secret read from the content at the save")
+        assertEquals(before, b.view(b.login), "every value stands, kept by the engine as stored")
+        b.crashes.none()
     }
 
     // ---- 6. the marks of one editor never count in another ----
@@ -357,18 +404,56 @@ class IphoneItemLoginFieldsTest {
         }
         assertEquals(1, faultRows.count { it.name == "actions.saveItem" }, "the save's row stands")
 
-        // A call whose handed-out field has no entry at all: nothing is saved.
+        // A call whose handed-out plain field has no entry at all: nothing is saved.
         val before = b.view(b.login)
         b.open(b.login)
         val n = b.edit(b.login)
         val starts = b.startsOf(n)
         val page = assertNotNull(b.m.itemOnShow.value)
         val answers = ArrayList<ActionResult?>()
-        val sent = mapOf(EditField.USERNAME to assertNotNull(starts["username"]), EditField.ADDRESS to assertNotNull(starts["address"]), EditField.TOTP to assertNotNull(starts["totp"]))
+        val sent = mapOf(EditField.PASSWORD to assertNotNull(starts["password"]), EditField.ADDRESS to assertNotNull(starts["address"]), EditField.TOTP to assertNotNull(starts["totp"]))
         b.actions.saveItem(page.itemId, page.opening, n, "Renamed", sent) { answers += it }
         assertEquals(listOf<ActionResult?>(null), answers, "nothing launched")
         assertTrue(b.api.saves.isEmpty(), "the engine is not asked")
         assertEquals(before, b.view(b.login))
         b.crashes.none()
+
+        // A kept secret (handed out as the empty start, never shown) with no entry is kept: the save runs.
+        val c = Bed()
+        val held = c.view(c.login)
+        c.open(c.login)
+        val k = c.edit(c.login)
+        val keptStarts = c.startsOf(k)
+        val keptPage = assertNotNull(c.m.itemOnShow.value)
+        val keptAnswers = ArrayList<ActionResult?>()
+        val noPassword = mapOf(EditField.USERNAME to assertNotNull(keptStarts["username"]), EditField.ADDRESS to assertNotNull(keptStarts["address"]), EditField.TOTP to assertNotNull(keptStarts["totp"]))
+        c.actions.saveItem(keptPage.itemId, keptPage.opening, k, "Renamed", noPassword) { keptAnswers += it }
+        assertEquals(1, keptAnswers.size, "a kept password with no entry: one answer")
+        assertNotNull(keptAnswers.single(), "a kept password with no entry: the save is launched")
+        assertEquals(listOf<String?>(c.login), c.api.saves, "a kept password with no entry: saved")
+        assertEquals(held, c.view(c.login), "a kept password with no entry: every value stands")
+        c.crashes.none()
+
+        // A shown and handed-out secret with no entry: nothing is saved.
+        for (field in SECRETS) {
+            val g = Bed()
+            val stood = g.view(g.login)
+            g.open(g.login)
+            val h = g.edit(g.login)
+            g.show(h, field)
+            val shownStarts = g.startsOf(h)
+            assertEquals(stood[field], shownStarts[field], "$field: the shown secret handed out")
+            val shownPage = assertNotNull(g.m.itemOnShow.value)
+            val shownAnswers = ArrayList<ActionResult?>()
+            val edit = if (field == "totp") EditField.TOTP else EditField.PASSWORD
+            val all = mapOf(
+                EditField.USERNAME to "username", EditField.PASSWORD to "password", EditField.ADDRESS to "address", EditField.TOTP to "totp",
+            ).mapValues { assertNotNull(shownStarts[it.value]) }
+            g.actions.saveItem(shownPage.itemId, shownPage.opening, h, "Renamed", all - edit) { shownAnswers += it }
+            assertEquals(listOf<ActionResult?>(null), shownAnswers, "$field: shown and missing, nothing launched")
+            assertTrue(g.api.saves.isEmpty(), "$field: shown and missing, the engine is not asked")
+            assertEquals(stood, g.view(g.login), "$field: every value stands")
+            g.crashes.none()
+        }
     }
 }

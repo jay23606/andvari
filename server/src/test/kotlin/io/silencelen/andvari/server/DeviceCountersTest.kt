@@ -181,10 +181,16 @@ class DeviceCountersTest {
         assertEquals(200, rot.status.value, "rotation: ${rot.bodyAsText()}")
         val b = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), rot.bodyAsText()).secretBase32
         clock.advance(30_000); s.limiter.clear()
-        assertEquals(200, c.call(post, CONFIRM, """{"code":"${code(b, clock)}"}""", owner.token).status.value, "confirm")
-        // The thief is still capped (its refresh kept its device), whatever code it sends.
-        clock.advance(30_000); s.limiter.clear()
+        // The thief is still capped (its refresh kept its device), whatever code it sends. Taken before the owner's
+        // confirm, which ends every other session of the account.
         assertEquals(429, c.proved(post, DISABLE, withCode(me.authKey, code(b, clock)), thief.token).status.value)
+        s.limiter.clear()
+        assertEquals(429, c.proved(post, DELETE, delete(me, me.authKey, code(a, clock)), thief.token).status.value)
+        s.limiter.clear()
+        assertEquals(200, c.call(post, CONFIRM, """{"code":"${code(b, clock)}"}""", owner.token).status.value, "confirm")
+        // The owner's confirm ended the thief's session.
+        clock.advance(30_000); s.limiter.clear()
+        assertEquals(401, c.proved(post, DISABLE, withCode(me.authKey, code(b, clock)), thief.token).status.value)
         s.limiter.clear()
         assertEquals(200, c.proved(post, DISABLE, withCode(me.authKey, code(b, clock)), owner.token).status.value, "disable")
         s.limiter.clear()
@@ -194,7 +200,7 @@ class DeviceCountersTest {
         clock.advance(30_000); s.limiter.clear()
         assertEquals(200, c.proved(post, CONFIRM, """{"code":"${code(d, clock)}"}""", owner.token).status.value, "confirm after setup")
         clock.advance(30_000); s.limiter.clear()
-        assertEquals(429, c.proved(post, DELETE, delete(me, me.authKey, code(d, clock)), thief.token).status.value)
+        assertEquals(401, c.proved(post, DELETE, delete(me, me.authKey, code(d, clock)), thief.token).status.value)
         s.limiter.clear()
         val gone = c.proved(post, DELETE, delete(me, me.authKey, code(d, clock)), owner.token)
         assertEquals(200, gone.status.value, "deleting the account: ${gone.bodyAsText()}")

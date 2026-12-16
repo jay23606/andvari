@@ -199,16 +199,18 @@ class StoredAccountState(
         }
     }
 
-    override suspend fun update(change: (AccountDocument) -> AccountDocument): AccountStateWrite = updateVia(change, ::sendPlain)
+    override suspend fun update(change: (AccountDocument) -> AccountDocument): AccountStateWrite = updateVia(change, send = ::sendPlain)
 
     /**
      * [update], with the sealed document handed to [send] instead of `PUT /account/state`: a route that carries
      * `accountState: {sealedState, baseSeq}` beside its own fields (`PUT /account/recovery`, spec 03 §3, FI-R5) and answers
-     * the new compare-and-set token. A `409 stale_state` merges and retries, as on the plain route; any other refusal is
-     * returned as is ([AccountStateWrite.Refused] with its code).
+     * the new compare-and-set token. A `409 stale_state` merges and retries, as on the plain route; with [resend] false it
+     * is sent once only, and a 409 answers [AccountStateWrite.Contended] with nothing sent again (a recovery posture
+     * write: its caller reads again and shows what is in force). Any other refusal is returned as is
+     * ([AccountStateWrite.Refused] with its code).
      */
-    suspend fun updateVia(change: (AccountDocument) -> AccountDocument, send: suspend (AccountStatePut) -> WireResult<AccountStateResponse>): AccountStateWrite {
-        repeat(maxAttempts) {
+    suspend fun updateVia(change: (AccountDocument) -> AccountDocument, resend: Boolean = true, send: suspend (AccountStatePut) -> WireResult<AccountStateResponse>): AccountStateWrite {
+        repeat(if (resend) maxAttempts else 1) {
             // The update's own read writes nothing back: the put below carries the merged document.
             when (val read = readMerged(writeBack = false)) {
                 is AccountStateRead.Ok -> {}

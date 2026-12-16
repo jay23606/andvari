@@ -1051,8 +1051,11 @@ server's log says so. Sign-up in `open` mode and operator recovery need mail.
 - Notices to the person of an account when something happens to it: a new device, a
   device removed, the master password changed, two-step sign-in turned off, the recovery
   setting changed, a recovery applied, the account disabled, enabled or deleted (by its
-  person or by you), and a cleared setting that required a link for new devices; and a
-  notice when someone asks you for help with an account that has no operator recovery.
+  person or by you), and a cleared setting that required a link for new devices; a wrong
+  two-step code entered after the right master password (one notice a day at most),
+  two-step codes blocked after ten wrong ones, and two-step codes working again when you
+  lift that block; and a notice when someone asks you for help with an account that has
+  no operator recovery.
 - With operator recovery: the code of a request for your help and the notices about that
   request, and a notice when you read a member's recovery copy.
 
@@ -1284,6 +1287,13 @@ It writes the public key to `recovery-key.txt` and prints its fingerprint, which
   a password (spec 05 R9), so guessing it is not a rate problem. Note the contrast
   with **login**, which does carry an email-keyed exponential backoff — a master password is
   guessable and a recovery key is not. A considered default, not an oversight.
+- **Two-step codes blocked:** after ten wrong two-step codes within 30 days, each entered after the right
+  master password, the server refuses every two-step code at sign-in for that account, the right one too,
+  and mails the person. The count starts again from zero each time the block is lifted. Codes asked for on
+  a device that's still signed in still work. Time never lifts the block. The person lifts it by changing
+  the master password on a device that's still signed in, or by a recovery, with their kit or with your
+  help. You can lift it with `andvari admin two-step-unlock <email>`: the command prints nothing, always
+  writes an audit row, and mails the person only when it lifted a block.
 - **Moving to another host:** stop the server (`docker compose stop`), copy the whole server
   folder (with `data/`, `andvari.env`, `.env` and the compose files) to the new
   host as root, keeping owners and modes (the host commands read `andvari.env` as uid
@@ -1323,7 +1333,8 @@ It writes the public key to `recovery-key.txt` and prints its fingerprint, which
      link in between: until the setting names the new address, every link the server makes
      names the old one, which a new device refuses once the move is signed.
   4. **Let the devices follow.** A device learns of the move the next time it reaches the
-     server at the old address. The desktop, Android and iPhone apps then say that the
+     server at the old address. Once the setting names the new address, a device that hasn't followed yet and signs in at the old address, from the web app, the browser extension, the desktop, Android or iPhone app, or with the command-line tool, is told that the server has moved, before any password is checked, so the try doesn't count as a wrong password and locks no one out. Once the device has checked the card you signed in step 2, the apps, the extension and the command-line tool offer the move, as below; the web app shows the new address instead, since it can't follow a move. Until then a device only says that the server has moved, and changes nothing. In Safari on iPhone, the extension follows the app: it moves to the new address once the app has followed the move.
+     The desktop, Android and iPhone apps then say that the
      server moved, signed by its operator, and offer **Use the new address**; the browser
      extension offers to move to the new address; the command-line tool follows with `card
      follow --yes`. In the three apps and the tool, following keeps the person signed in.

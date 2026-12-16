@@ -5,7 +5,7 @@
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { signedInWorld } from "./testing/bgharness.ts";
+import { askOff, signedInWorld } from "./testing/bgharness.ts";
 import { isPlainHttp, matchLoginsAt, offeredUris, RESOLVE_UNKNOWN } from "./urimatch.ts";
 import { requestPage, tabPageOf } from "./senderorigin.ts";
 
@@ -57,15 +57,16 @@ test("F4: the page's reveal of the https login is refused over http and allowed 
 });
 
 test("F4: the popup on an http page lists no https login as this site's, and its reveal names no host match", async () => {
-  const { w } = await world();
+  const { w, acct } = await world();
+  await askOff(w, acct.password); // the rig: this test is not about the ask before a show or copy
   // The popup names the active tab's origin (popup.ts activeTabPage), scheme included.
   assert.deepEqual(names(await w.popup({ type: "matches", host: BANK_P })), []);
   assert.deepEqual(names(await w.popup({ type: "matches", host: BANK_S })), ["bank"]);
   assert.deepEqual(names(await w.popup({ type: "matches", host: ROUTER_P })), ["router"]);
   // Without `explicit` the popup's reveal rests on the host match alone: refused over http.
   const bank = (await w.popup({ type: "matches", host: BANK_S })).matches[0];
-  assert.equal((await w.popup({ type: "reveal", itemId: bank.itemId, host: BANK_P })).ok, false);
-  assert.equal((await w.popup({ type: "reveal", itemId: bank.itemId, host: BANK_S })).ok, true);
+  assert.equal((await w.popup({ type: "reveal", itemId: bank.itemId, host: BANK_P, field: "password" })).ok, false);
+  assert.equal((await w.popup({ type: "reveal", itemId: bank.itemId, host: BANK_S, field: "password" })).ok, true);
 });
 
 test("F4: a password typed on the http page is a new login, never an update of the one saved for https", async () => {

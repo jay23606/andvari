@@ -29,9 +29,9 @@ import kotlin.test.fail
 /**
  * The source guards over the app's own files (main, debug and release), read as text.
  *
- * 1. No install from the app: no AndroidManifest.xml of the module, nor the manifest the debug build merges, asks for
- *    REQUEST_INSTALL_PACKAGES or INSTALL_PACKAGES; no code of the app reaches the platform's installer, the install or
- *    unknown-sources intents, the package archive's type or the download manager.
+ * 1. No install from the app: no AndroidManifest.xml of the module, nor the manifest the build under test merges (debug
+ *    or release), asks for REQUEST_INSTALL_PACKAGES or INSTALL_PACKAGES; no code of the app reaches the platform's
+ *    installer, the install or unknown-sources intents, the package archive's type or the download manager.
  * 2. One verifier: the update notice's code reaches core's `UpdateVerify.verify` and `UpdateVerify.updatesEnabled`;
  *    nothing in the app calls a second Ed25519 verify; no file holds a copy of a pinned update key; no call of core's
  *    verifier or of its on/off is handed a key list of the app's own; and the update notice's code holds no string
@@ -51,10 +51,18 @@ class UpdateSourceGuardTest {
             .map { it.path to withoutComments(it.readText()) }.toList()
     }
 
-    /** The manifest the debug build merges (the module's own with every library's), as the test task names it. */
-    private fun mergedDebugManifest(): Pair<String, String> {
-        val path = System.getProperty("andvari.debugManifest") ?: fail("the test task names no built debug manifest")
-        return path to File(path).readText()
+    /**
+     * The manifest the build under test merges (the module's own with every library's), as the test task names it: the
+     * debug build's for the debug tests, the release build's, the one that ships, for the release tests.
+     */
+    private fun mergedManifest(): Pair<String, String> {
+        val path = System.getProperty("andvari.mergedManifest") ?: fail("the test task names no merged manifest")
+        assertTrue("/merged_manifest/" in path.replace('\\', '/'), "the test task names a merged manifest, not a source one: $path")
+        val file = File(path)
+        assertTrue(file.isFile, "the merged manifest the test task names was built: $path")
+        val xml = file.readText()
+        assertTrue("<manifest" in xml, "the merged manifest the test task names is a manifest: $path")
+        return path to xml
     }
 
     @Test
@@ -79,7 +87,7 @@ class UpdateSourceGuardTest {
 
         updateCode()
 
-        val findings = (manifests + mergedDebugManifest()).flatMap { (name, xml) -> installPermissionFindings(name, xml) } +
+        val findings = (manifests + mergedManifest()).flatMap { (name, xml) -> installPermissionFindings(name, xml) } +
             appCode().flatMap { (name, code) -> installPathFindings(name, code) }
         assertEquals(emptyList(), findings, "the app asks for no install permission and holds no way to download or install a package")
     }

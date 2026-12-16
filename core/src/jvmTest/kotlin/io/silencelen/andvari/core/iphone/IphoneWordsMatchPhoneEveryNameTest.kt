@@ -13,10 +13,14 @@ class IphoneWordsMatchPhoneEveryNameTest {
      * ITEM_COPIED_NOTE and its one-second form: the Android app clears the copied text itself while it is open and
      * its system hides the text from other apps; the iPhone lets the copy expire from the clipboard and keeps it
      * out of the clipboard shared with the person's other devices.
+     * ASK_SETTING_ROW and ASK_SETTING_LINE_MASTER: On the iPhone, AutoFill always asks for Face ID in its own
+     * extension, so the iPhone's setting covers only showing and copying.
      */
     private val DIFFER_ON_PURPOSE = setOf(
         "ITEM_COPIED_NOTE",
         "ITEM_COPIED_NOTE_ONE",
+        "ASK_SETTING_ROW",
+        "ASK_SETTING_LINE_MASTER",
     )
 
     private fun fileOfRepository(relative: String): String {

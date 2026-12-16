@@ -62,7 +62,7 @@ class ServerEndedCopyTest {
     private fun content(r: ItemRig, engine: ItemEngine, s: Stores): EngineVaultContent {
         r.server.echo = true
         r.server.journal = true
-        return EngineVaultContent(engine, r.crypto, TestHost(r), ContentKeeping(unlock(r), s.moves, s.keptSaves, s.files, s.applied, s.queue, s.fill))
+        return EngineVaultContent(engine, r.crypto, TestHost(r), ContentKeeping(unlock(r), s.moves, s.keptSaves, s.files, s.applied, s.queue, s.fill)).also { it.gate = TestOnlyOpenGate }
     }
 
     private fun login(name: String) = LoginInput(name, "me", "pw-$name", listOf("https://$name.test".lowercase()), "", "", false)

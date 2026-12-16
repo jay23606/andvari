@@ -81,6 +81,8 @@ sealed class UiText {
             result.sentence?.let { return of(it) }
             // The account asks for its two-step code: the screen asks for it in its own field, and nothing is refused.
             if (result === io.silencelen.andvari.core.app.SignInAnswer.CODE_NEEDED || result === io.silencelen.andvari.core.app.LinkPasswordResult.CODE_NEEDED) return null
+            // The server moved to an address this computer verified: the screen of that server, shown in its place, says it.
+            if (result === io.silencelen.andvari.core.app.SignInAnswer.SERVER_MOVED) return null
             // First line of the approved text: where the change was made.
             if (result === io.silencelen.andvari.core.app.VaultActionResult.SENT_PENDING) return approvedLine("VAULT_CHANGE_WAITING.body", 0)
             // An accept saved whose vault waits for its read: no trouble and nothing to try again.
@@ -299,6 +301,10 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     ITEM_HIDE("hide", words = "Hide"),
     /** A hidden value as a screen reader says it: {0} the field's own name as shown. Never its dots or a count. */
     ITEM_HIDDEN_SPOKEN("a hidden value, read out (the field's name)", words = "{0}, hidden"),
+    /** An editor's secret field held kept (not loaded, drawn as the fixed eight dots), read out: {0} its label as drawn. */
+    EDITOR_SECRET_KEPT_HINT("a kept secret field of the editor, read out (the field's label)", words = "{0}, unchanged. Type a new one to replace it."),
+    /** In place of an editor's fields when its form could not be opened: nothing is shown and nothing is saved. */
+    EDITOR_COULD_NOT_OPEN("the editor could not open the item", words = "andvari couldn't open this item for editing. Nothing was changed. Go back and try again."),
     /** A hidden card number as a screen reader says it: {0} its last four digits. */
     ITEM_CARD_NUMBER_HIDDEN_SPOKEN("a hidden card number, read out (its last four)", words = "Card number ending in {0}"),
     /** A card's identity line as a screen reader says it: {0} its network as shown, {1} its last four. Never the dots. */

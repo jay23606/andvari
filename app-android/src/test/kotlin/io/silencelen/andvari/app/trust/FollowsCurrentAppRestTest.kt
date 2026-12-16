@@ -59,7 +59,7 @@ class FollowsCurrentAppRestTest {
 
     @Test
     fun anEarlierVersionIsRestoredOnlyAfterItsConfirmation() {
-        val history = body(src("VaultItemsScreens.kt"), "private fun HistoryView(")
+        val history = body(src("VaultItemsScreens.kt"), "internal fun HistoryView(")
         assertEquals(1, Regex("c\\.restoreItemVersion\\(").findAll(history).count())
         val dialog = history.substringAfter("restoring?.let { (rev, archivedAt) ->").substringBefore("if (!inline)")
         assertTrue("AlertDialog(" in dialog && "Placeholder.HISTORY_RESTORE_CONFIRM)" in dialog)

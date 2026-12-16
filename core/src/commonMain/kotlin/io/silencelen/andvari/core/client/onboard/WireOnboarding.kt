@@ -5,6 +5,7 @@ import io.silencelen.andvari.core.client.Strength
 import io.silencelen.andvari.core.client.account.Fetched
 import io.silencelen.andvari.core.client.net.WireClient
 import io.silencelen.andvari.core.client.net.WireResult
+import io.silencelen.andvari.core.client.pin.CardStatus
 import io.silencelen.andvari.core.client.pin.GateDecision
 import io.silencelen.andvari.core.client.pin.GateEntry
 import io.silencelen.andvari.core.client.pin.GateInput
@@ -506,8 +507,10 @@ class WireOnboarding(
         val store = StoredAccountState(session.userId, session.account.uvk, client, crypto, state)
         // The one stamping rule (design §5.4): a new account holds no record, so this is the choice's own time; should a
         // record exist already, the choice supersedes it, and the mirror follows the record as written.
+        // A record this build cannot read counts as present: the change leaves it, and nothing is sent.
         var written = record
-        val w = store.update { doc -> written = AccountMerge.supersedingRecovery(record, doc.recovery); doc.copy(recovery = written) }
+        val change = AccountMerge.signUpRecordChange(record)
+        val w = store.update { doc -> change(doc).also { written = it.recovery ?: record } }
         if (w is AccountStateWrite.Written && written != record) mirror.put(session.userId, written)
         return w is AccountStateWrite.Written
     }
@@ -621,6 +624,13 @@ class WireOnboarding(
         return login(PendingLogin(emailNorm, email, keys, pin.instanceId, kept), totp, nonce = ProvedCalls.nonceOf(p.nonce))
     }
 
+    /**
+     * The server said it moved (`origin_moved`): nothing moves on that answer alone, and what it says is not read. The card
+     * chain is read again now and verified from the pin; only a verified card naming another origin is a move the person
+     * may follow. Nothing else is sent.
+     */
+    private suspend fun serverMoved(): SignIn = SignIn.ServerMoved(trust.refreshUnlent(origin) as? CardStatus.Moved)
+
     /** A fresh prelogin's nonce for the `login` purpose (each nonce signs one request), or the answer that stops the step. */
     private suspend fun loginNonce(email: String): Pair<ByteArray?, SignIn?> {
         val pre = client.call(WireRoute.PRELOGIN, bodyJson = WireJson.json.encodeToString(PreloginRequest.serializer(), PreloginRequest(email)),
@@ -680,6 +690,7 @@ class WireOnboarding(
                     // known is that it refused after the code was sent, having taken this password a moment before.
                     r.code == "invalid_credentials" -> if (afterCodeStep) SignIn.Refused(REFUSED_AFTER_CODE) else SignIn.InvalidCredentials
                     r.code == "link_required" -> SignIn.LinkRequired
+                    r.code == WireErrors.ORIGIN_MOVED -> serverMoved()
                     r.status >= 500 -> SignIn.Unreachable
                     else -> SignIn.Refused(r.code, r.retryAfterSeconds)
                 }

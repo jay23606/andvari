@@ -103,6 +103,9 @@ internal class RestoredStopFilesTickTest : RestoreTestKit() {
             assertEquals(ActionResult.Ok, b.c.syncQuietly())
             assertEquals(ActionResult.Ok, b.c.openExport(ExportKind.BACKUP))
         }
+        // The export asks first: the yes typed into the app's ask covers this export's file.
+        m.answerAsk(strong.toCharArray())
+        assertNull(api.snapshot.ask, "the yes took the export's ask away")
         b.c.setExportAttachments(true)
         assertTrue(assertNotNull(b.c.state.exporting).includeAttachments)
         assertTrue(filesTickShown(api.snapshot.account), "the tick is drawn before the stop")

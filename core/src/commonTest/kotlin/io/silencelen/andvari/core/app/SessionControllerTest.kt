@@ -710,6 +710,52 @@ open class SessionControllerTest {
         assertEquals(listOf("Example"), controller.state.items.map { it.name })
     }
 
+    // ---- an input with kept fields: this save cannot write them back, so it fails and writes nothing ----
+
+    @Test
+    fun aLoginInputWithKeptFieldsFailsAndWritesNothing() = test {
+        unlockedWithAPersonalVault()
+        val before = controller.state.items.map { it.name }.toSet()
+        val edit = LoginInput("Renamed", "fam", "", listOf("https://login.example.com/x"), "", "", false)
+            .keptAt(ITEM_ID, 1L, setOf(SecretField.PASSWORD))
+        assertEquals(ActionResult.Failed(io.silencelen.andvari.core.app.content.ContentCopy.SAVE_FAILED), controller.saveLogin(ITEM_ID, edit))
+        assertEquals("hunter2", controller.revealSecret(ITEM_ID, SecretField.PASSWORD), "the stored password stands")
+        val made = LoginInput("New", "me", "", listOf("https://new.example"), "", "", false)
+            .keptAt(ITEM_ID, 1L, setOf(SecretField.PASSWORD, SecretField.NOTES))
+        assertEquals(ActionResult.Failed(io.silencelen.andvari.core.app.content.ContentCopy.SAVE_FAILED), controller.saveLogin(null, made))
+        assertEquals(before, controller.state.items.map { it.name }.toSet(), "nothing renamed, nothing added")
+    }
+
+    @Test
+    fun aCardInputWithKeptFieldsFailsAndWritesNothing() = test {
+        unlockedWithAPersonalVault()
+        assertEquals(ActionResult.Ok, controller.saveCard(null, CardInput("Everyday", "", "4242424242424242", "07", "2031", "123", "", "", false)))
+        val card = controller.state.items.single { it.name == "Everyday" }.itemId
+        val before = controller.state.items.map { it.name }.toSet()
+        val edit = CardInput("Renamed", "", "", "07", "2031", "", "", "", false)
+            .keptAt(card, 1L, setOf(SecretField.CARD_NUMBER, SecretField.CARD_CODE))
+        assertEquals(ActionResult.Failed(io.silencelen.andvari.core.app.content.ContentCopy.SAVE_FAILED), controller.saveCard(card, edit))
+        assertEquals("4242424242424242", controller.revealSecret(card, SecretField.CARD_NUMBER), "the stored number stands")
+        assertEquals("123", controller.revealSecret(card, SecretField.CARD_CODE), "the stored code stands")
+        val made = CardInput("Another", "", "", "", "", "", "", "", false).keptAt(card, 1L, setOf(SecretField.CARD_NUMBER))
+        assertEquals(ActionResult.Failed(io.silencelen.andvari.core.app.content.ContentCopy.SAVE_FAILED), controller.saveCard(null, made))
+        assertEquals(before, controller.state.items.map { it.name }.toSet(), "nothing renamed, nothing added")
+    }
+
+    @Test
+    fun aNoteInputWithAKeptBodyFailsAndWritesNothing() = test {
+        unlockedWithAPersonalVault()
+        assertEquals(ActionResult.Ok, controller.saveNote(null, NoteInput("Diary", "body-a", false)))
+        val note = controller.state.items.single { it.name == "Diary" }.itemId
+        val before = controller.state.items.map { it.name }.toSet()
+        val edit = NoteInput("Renamed", "", false).keptAt(note, 1L, setOf(SecretField.NOTES))
+        assertEquals(ActionResult.Failed(io.silencelen.andvari.core.app.content.ContentCopy.SAVE_FAILED), controller.saveNote(note, edit))
+        assertEquals("body-a", controller.revealSecret(note, SecretField.NOTES), "the stored body stands")
+        val made = NoteInput("Another", "", false).keptAt(note, 1L, setOf(SecretField.NOTES))
+        assertEquals(ActionResult.Failed(io.silencelen.andvari.core.app.content.ContentCopy.SAVE_FAILED), controller.saveNote(null, made))
+        assertEquals(before, controller.state.items.map { it.name }.toSet(), "nothing renamed, nothing added")
+    }
+
     @Test
     fun aNoteEditKeepsWhatThisAppDoesNotShow() = test {
         unlockedWithAPersonalVault()
@@ -2192,7 +2238,7 @@ open class SessionControllerTest {
         // Another device changed the login meanwhile. The unlock's own pull fails; the next one brings that edit.
         val cached = assertNotNull(namespaces.caches.getValue("$homeKey/${reg.userId}").getItem(ITEM_ID))
         val elsewhere = cached.doc.copy(login = cached.doc.login!!.copy(password = "pw-elsewhere"))
-        val sealedElsewhere = enrolled.account.encryptItem(reg.personalVault.vaultId, ITEM_ID, elsewhere)
+        val sealedElsewhere = enrolled.account.sealItem(io.silencelen.andvari.core.client.SealProvenance.Chosen(reg.personalVault.vaultId), ITEM_ID, elsewhere, itemV = io.silencelen.andvari.core.client.items.ItemCounter.markOf(namespaces.caches.getValue("$homeKey/${reg.userId}"), ITEM_ID)!!.v + 1)
         val newer = WireItem(ITEM_ID, reg.personalVault.vaultId, cached.rev + 1, 1_000, 9_000, false, false, sealedElsewhere.formatVersion, listOf(old), sealedElsewhere.blob)
         val sync = routes.getValue("/sync")
         var pulls = 0

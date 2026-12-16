@@ -269,6 +269,17 @@ class SqliteVaultCache(private val db: SqlBox, private val accountUserId: String
         }
     }
 
+    override fun envelope(itemId: String): WireItem? = lock.withLock {
+        db.query("SELECT itemId,vaultId,rev,createdAt,updatedAt,deleted,conflict,formatVersion,attachmentIds,blob FROM items WHERE itemId=?", itemId) { r ->
+            WireItem(
+                itemId = r.string(0)!!, vaultId = r.string(1)!!, rev = r.long(2),
+                createdAt = r.long(3), updatedAt = r.long(4),
+                deleted = r.int(5) != 0, conflict = r.int(6) != 0, formatVersion = r.int(7),
+                attachmentIds = json.decodeFromString(idList, r.string(8)!!), blob = r.string(9),
+            )
+        }.firstOrNull()
+    }
+
     override fun upsertGrant(grant: WireGrant): Unit = lock.withLock {
         db.exec(
             "INSERT OR REPLACE INTO grants(vaultId,userId,role,wrappedVk,rev,sealedVk) VALUES(?,?,?,?,?,?)",

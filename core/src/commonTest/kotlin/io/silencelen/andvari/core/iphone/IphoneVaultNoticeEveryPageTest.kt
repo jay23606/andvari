@@ -455,9 +455,10 @@ class IphoneVaultNoticeEveryPageTest {
             "vault.item.notes.show.$ITEM_ID", "vault.item.notes.copy.$ITEM_ID", "vault.item.history.open.$ITEM_ID",
             "vault.item.edit.$ITEM_ID", "vault.item.delete.$ITEM_ID", "vault.item.move.$ITEM_ID", "vault.lock",
         )
+        // The note's text is a stored secret the editor keeps: its Show press stands directly under it.
         val EDITOR_PAGE_IDS = listOf(
             "vault.item.edit.1.back", "vault.item.edit.1.title", "vault.item.edit.1.name", "vault.item.edit.1.notes",
-            "vault.editor.1.files", "vault.editor.1.files.limits", "vault.editor.1.files.add",
+            "vault.item.edit.1.notes.show", "vault.editor.1.files", "vault.editor.1.files.limits", "vault.editor.1.files.add",
             "vault.item.edit.1.save", "vault.lock",
         )
         val TRASH_PAGE_IDS = listOf("vault.trash.back", "vault.trash.title", "vault.trash.explanation", "vault.trash.empty.mark", "vault.trash.empty", "vault.lock")

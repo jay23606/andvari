@@ -24,6 +24,9 @@ final class DemoPicturesTests: UITestCase {
     private static let demoSessionEndedArgument = "-AndvariDemoSessionEnded"
     /// The launch argument of a Debug build that draws over the made-up first run with one notice on its first screen.
     private static let demoFirstRunNoticeArgument = "-AndvariDemoFirstRunNotice"
+    /// The launch argument that, beside the demo vault's, stands the demo's own clock (still on the demo's day) 26 s on,
+    /// so a one-time code of a 30 s period has 4 s left.
+    private static let demoCodeNearZeroArgument = "-AndvariDemoCodeNearZero"
     /// A card only the demo vault holds: its entry in the list proves the demo is on show.
     private static let demoCard = "Everyday Visa"
     /// The demo's login that carries a one-time code.
@@ -494,6 +497,8 @@ final class DemoPicturesTests: UITestCase {
         }
         pressNew(newFirstRunSignIn, "the first screen's sign-in press")
         pressNew(newSignInChoicePasswordPress, "the choice to sign in with a password")
+        // The choice of a password opens the choice of the server first; the made-up first run offers the public one.
+        pressNew(element("signInServer.public"), "the server choice's public instance")
         let field = newSignInPasswordField
         let shown = waitUntil(30, { field.exists })
         if !shown {
@@ -613,9 +618,10 @@ final class DemoPicturesTests: UITestCase {
     }
 
     /// The page of the login with a one-time code, pictured while its code has two to five seconds left: the ring
-    /// nearly empty.
+    /// nearly empty. The demo's clock stands still on the demo's day, so its code never runs down by itself: the launch
+    /// stands that clock 26 s on, and the code has 4 s left from the first look.
     func test45_LoginOneTimeCodeNearZero() {
-        guard launchOverDemoVault() else { return }
+        guard launchOverDemoVault(adding: [Self.demoCodeNearZeroArgument]) else { return }
         step("45-login-one-time-code-near-zero") {
             guard openNewEntry(named: Self.demoCodeLogin) != nil else {
                 XCTFail("the page of the demo's login with a one-time code did not open; on show: \(newScreenOnShow())")
@@ -1043,6 +1049,15 @@ final class DemoPicturesTests: UITestCase {
         }
         step(asked ? picture : picture + "-not-there") {}
         if !asked { return }
+        // At the largest text sizes the system lets an alert of three actions scroll, and its Cancel stands last, below
+        // the part that shows. The alert is scrolled from its words, never from an action, and the drag ends above the
+        // alert (a slide that ends on an action chooses it, and the yes is never pressed), until its Cancel can be pressed.
+        let cancel = alert.buttons[removeId + ".cancel"]
+        for _ in 0..<4 where !(cancel.exists && cancel.isHittable) {
+            guard let words = alert.staticTexts.allElementsBoundByIndex.first(where: { $0.isHittable }) else { break }
+            words.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+                .press(forDuration: 0.1, thenDragTo: alert.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: -0.1)))
+        }
         pressNewOver(removeId + ".cancel", words: "Cancel", "Cancel of the question before a member's removal")
         if !waitUntil(30, { !alert.exists }) {
             dumpTree(app, as: "demo-member-removal-question-stays")
@@ -1347,6 +1362,8 @@ final class DemoPicturesTests: UITestCase {
             guard self.waitUntil(60, { self.currentNewScreen() == .firstRun }) else { return nil }
             self.pressNew(self.newFirstRunSignIn, "the first screen's sign-in press")
             self.pressNew(self.newSignInChoicePasswordPress, "the choice to sign in with a password")
+            // The choice of a password opens the choice of the server first; the made-up first run offers the public one.
+            self.pressNew(self.element("signInServer.public"), "the server choice's public instance")
             return self.element("signIn.mark")
         } check: { mark, _ in
             self.expectNewBrandMark(mark, full: false)
@@ -1482,7 +1499,11 @@ final class DemoPicturesTests: UITestCase {
         pictureInFourLooks("64-vault-list-waiting") { extra in
             guard self.launchOverDemoVault(adding: [Self.demoOfflineArgument] + extra) else { return nil }
             guard self.addNewLogin(named: Self.demoWaitingLogin, user: Self.demoWaitingUser, password: "Wt7-demo-Kq2m") else { return nil }
-            return self.newVaultEntry(named: Self.demoWaitingLogin)
+            // The list builds its entries only near the part that shows, and the login stands well down the list, under
+            // the lines of a vault that waits to send: it is brought on screen before it is looked for.
+            let entry = self.newVaultEntry(named: Self.demoWaitingLogin)
+            _ = self.reachNewEntry(entry)
+            return entry
         } check: { entry, _ in
             _ = self.reachNewEntry(entry)
             // A login of the personal vault has no mark, so the one part after its username is the waiting symbol's words.

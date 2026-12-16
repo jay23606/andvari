@@ -47,7 +47,7 @@ class WithheldVaultFillTest {
         val r = ItemRig().also { it.openShared() }
         r.server.echo = true
         val host = Host(r)
-        val c = EngineVaultContent(r.engine, r.crypto, host)
+        val c = EngineVaultContent(r.engine, r.crypto, host).also { it.gate = TestOnlyOpenGate }
         c.syncQuietly()
         assertEquals(ActionResult.Ok, c.saveLogin(null, LoginInput("Mine", "me", "pw-Mine", listOf("https://mine.test"), "", "", false), null))
         assertEquals(ActionResult.Ok, c.saveLogin(null, LoginInput("Ours", "me", "pw-Ours", listOf("https://ours.test"), "", "", false), r.shared))

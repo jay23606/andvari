@@ -25,7 +25,7 @@ import { type QuietReKey, quietReKey } from "../vault/rekey";
 import { emailNorm } from "../crypto/trust/grammar";
 import { NONE } from "../crypto/trust/grammar";
 import { net } from "./errors";
-import { cacheCopyKeeper, copyChosenHere, ensureCachePersistenceRequested, finishOwedWipe, keepCopyWithWaitingChanges, loadSession, offlineCopyExists, offlineCopyStopped, orgOfflineCacheDisallowed, saveSession, turnOffWaits, waitingChangeIds, webCacheEnabled, wipeIsOwed } from "./session";
+import { cacheCopyKeeper, copyChosenHere, ensureCachePersistenceRequested, finishOwedWipe, keepCopyWithWaitingChanges, loadSession, offlineCopyExists, offlineCopyStopped, orgOfflineCacheDisallowed, saveSession, type Session, turnOffWaits, waitingChangeIds, webCacheEnabled, wipeIsOwed } from "./session";
 
 /** What every signed-out screen works with: the one transport, its post-cut-over calls, the pins, and the origin that served this page. */
 export interface WebContext {
@@ -630,6 +630,15 @@ export async function writeSignupRecovery(
 }
 
 /**
+ * The session record write of an entry of a session ([enterVault]: a sign-in, a sign-up, a kit recovery, an unlock asked
+ * for online or offline): session.ts saveSession with a new sign-in mark ([Session.signInMark]), made here for this entry
+ * alone. It is the only writer that makes one; a record written by any other path keeps the mark it read, or has none.
+ */
+export function saveSignedInSession(s: Session): void {
+  saveSession({ ...s, signInMark: crypto.randomUUID() });
+}
+
+/**
  * Opens the vault for a session whose unlock checks passed: the session is persisted, the identity key recorded,
  * and the store hydrated and synced. Takes ownership of [opened]'s keys.
  */
@@ -713,10 +722,11 @@ export async function enterVault(
   // The records of a sign-in or an unlock that was asked for (online or offline) are written even when its account is
   // found stopped: the person's sign-out reads the session record to end the stop (the stop
   // ends when its person signs out), and a sign-in from the first screen has no other. The ways into a copy that were
-  // asked read-only keep the held record as it is.
+  // asked read-only keep the held record as it is. The record gets a new sign-in mark: every other tab then reads this
+  // write as an entry of a session, never as a renewal (tabsession.anotherSignedInElsewhere).
   if (asked === "online" || asked === "offline") {
     recordSelfIdentityPub(account.userId, account, email);
-    saveSession({ baseUrl: ctx.client.baseUrl, userId: account.userId, personalVaultId: account.personalVaultId, email, tokens: ctx.client.getTokens() });
+    saveSignedInSession({ baseUrl: ctx.client.baseUrl, userId: account.userId, personalVaultId: account.personalVaultId, email, tokens: ctx.client.getTokens() });
   }
   let cache: VaultCache;
   try {

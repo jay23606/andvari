@@ -465,6 +465,46 @@ describe("VaultStore family sharing (P5)", () => {
     expect(store.openItem(s.itemId)?.doc.login?.password).toBe("old-1");
   });
 
+  it("a version restore leaves a file out only on 403 no_grant; any other 403 stops it and sends nothing", async () => {
+    const s = await scenario("writer");
+    const api = new FakeApi();
+    const store = s.storeFor(api.asClient());
+    api.queue.push({ rev: 5, full: true, vaults: [s.vault], grants: [s.grant], items: [s.item], removedGrants: [] });
+    await store.sync();
+    // An earlier version named a file the live item does not: the restore checks it with the server first.
+    const old: ItemDoc = {
+      type: "login",
+      name: "Netflix",
+      login: { username: "fam", password: "old-1" },
+      attachments: [{ id: "att-old", name: "card.png", size: 10, fileKey: "k" }],
+    };
+    api.itemVersionsById.set(s.itemId, [{ rev: 7, blob: s.owner.encryptItem(s.vaultId, s.itemId, old).blob, formatVersion: 1, archivedAt: 1_690_000_000_000 }]);
+    await store.itemVersions(s.itemId, s.vaultId);
+
+    // A 403 with another code is no "the server no longer holds it": the restore stops before anything is sent.
+    api.downloadAttachment = async () => {
+      throw new ApiError(403, "forbidden", "not allowed");
+    };
+    const pushesBefore = api.pushes.length;
+    const refused = await store.restoreItemVersion(s.itemId, s.vaultId, 7).then(
+      () => null,
+      (e: unknown) => e,
+    );
+    expect(refused, "the restore is refused with the check's own failure").toBeInstanceOf(ApiError);
+    expect((refused as ApiError).code, "only no_grant leaves a file out").toBe("forbidden");
+    expect(api.pushes.length, "nothing was sent").toBe(pushesBefore);
+    expect(store.openItem(s.itemId)?.doc.login?.password, "the live item is as it was").not.toBe("old-1");
+
+    // 403 no_grant: the server no longer holds the file, so it is left out and counted, and the restore goes on.
+    api.downloadAttachment = async () => {
+      throw new ApiError(403, "no_grant", "no grant");
+    };
+    const answer = await store.restoreItemVersion(s.itemId, s.vaultId, 7);
+    expect(answer.filesLeftOut, "the one file was left out").toBe(1);
+    expect(store.openItem(s.itemId)?.doc.login?.password, "the version is restored").toBe("old-1");
+    expect(store.openItem(s.itemId)?.doc.attachments ?? [], "without the file the server no longer holds").toEqual([]);
+  });
+
   it("deletedItems names each tombstone from its last version; restoreDeleted re-encrypts + restores (undelete)", async () => {
     const s = await scenario("writer");
     const api = new FakeApi();

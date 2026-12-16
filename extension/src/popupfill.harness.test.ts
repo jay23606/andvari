@@ -5,7 +5,7 @@
 // worker fills only while the tab is still on that page. The real background.ts, driven through testing/bgharness.ts.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { signedInWorld } from "./testing/bgharness.ts";
+import { askOff, signedInWorld } from "./testing/bgharness.ts";
 import { FILL_PAGE_NOT_SECURE } from "./copy.ts";
 import { fillApproved } from "./errors.ts";
 
@@ -64,6 +64,8 @@ async function worldWithPage() {
       acct.addItem(acct.personalVaultId, { type: "login", name: "forum", login: { username: "al", password: "forum-pw", uris: ["https://forum.example"] } });
     },
   });
+  // The ask before a confirmed fill into another site is not the subject here (othersite-fill-ask.harness.test.ts).
+  await askOff(made.w, made.acct.password);
   const { world: wd, w } = made;
   const redeemed: { origin: string; secret: unknown }[] = [];
   wd.tabAnswer = async (tabId: number, msg: { type: string; itemId: string }) => {
@@ -182,6 +184,8 @@ async function pickOn(saved: string[], url: string) {
       acct.addItem(acct.personalVaultId, { type: "login", name: "other", login: { username: "o", password: "other-pw", uris: ["https://other.example"] } });
     },
   });
+  // The ask before a confirmed fill into another site is not the subject here (othersite-fill-ask.harness.test.ts).
+  await askOff(made.w, made.acct.password);
   const { world: wd, w } = made;
   const redeemed: { origin: string; secret: unknown }[] = [];
   wd.tabAnswer = async (tabId: number, msg: { type: string; itemId: string }) => {

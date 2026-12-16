@@ -113,41 +113,52 @@ class SessionBucketsPerDeviceTest {
         val secret = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), st.bodyAsText()).secretBase32
         val confirm = Bucket.devicePerMinute("totp_confirm", 5)
         spend(c, thief, post, "/api/v1/account/totp/confirm", confirm)
+        // The held session spends each bucket before the owner's confirm, which ends every other session of the account.
         val cf = c.call(post, "/api/v1/account/totp/confirm", """{"code":"${Flow.totp(secret, clock.now())}"}""", owner.token)
         assertEquals(200, cf.status.value, "confirm: ${cf.bodyAsText()}")
         clock.advance(30_000)
-        spend(c, thief, post, "/api/v1/account/totp/disable", SharedBuckets.TOTP_VERIFY)
+        val again = c.signIn(me.loginBody(deviceId = thief.deviceId, totp = Flow.totp(secret, clock.now())))
+        assertEquals(200, again.status.value, again.bodyAsText())
+        val thief2 = Dev(thief.deviceId, WireJson.json.decodeFromString(SessionResponse.serializer(), again.bodyAsText()).accessToken)
+        clock.advance(30_000)
+        spend(c, thief2, post, "/api/v1/account/totp/disable", SharedBuckets.TOTP_VERIFY)
         val off = c.proved(post, "/api/v1/account/totp/disable", """{"code":"${Flow.totp(secret, clock.now())}","currentAuthKey":"${me.authKey}"}""", owner.token)
         assertEquals(200, off.status.value, "turning two-step sign-in off: ${off.bodyAsText()}")
 
         // A † route's default bucket.
         val requireLink = defaultBucket(WireRoute.REQUIRE_LINK)
-        spend(c, thief, put, "/api/v1/account/require-link", requireLink)
+        spend(c, thief2, put, "/api/v1/account/require-link", requireLink)
         val rl = c.proved(put, "/api/v1/account/require-link", """{"enabled":false,"currentAuthKey":"${me.authKey}"}""", owner.token)
         assertEquals(200, rl.status.value, "require-link: ${rl.bodyAsText()}")
 
-        // A read's default bucket, a write's, and a route's own (`ws_ticket`).
         val keys = defaultBucket(WireRoute.ACCOUNT_KEYS)
-        repeat(keys.limit) { assertEquals(200, c.call(get, "/api/v1/account/keys", token = thief.token).status.value) }
-        assertLimited(c.call(get, "/api/v1/account/keys", token = thief.token), 60, "read default")
-        assertEquals(200, c.call(get, "/api/v1/account/keys", token = owner.token).status.value, "the owner's read")
+        repeat(keys.limit) { assertEquals(200, c.call(get, "/api/v1/account/keys", token = thief2.token).status.value) }
+        assertLimited(c.call(get, "/api/v1/account/keys", token = thief2.token), 60, "read default")
         val ack = defaultBucket(WireRoute.LINK_ACK)
-        repeat(ack.limit) { assertEquals(404, c.call(post, "/api/v1/links/${b16()}/ack", token = thief.token).status.value) }
-        assertLimited(c.call(post, "/api/v1/links/${b16()}/ack", token = thief.token), 3600, "write default")
-        assertEquals(404, c.call(post, "/api/v1/links/${b16()}/ack", token = owner.token).status.value, "the owner's write is served")
+        repeat(ack.limit) { assertEquals(404, c.call(post, "/api/v1/links/${b16()}/ack", token = thief2.token).status.value) }
+        assertLimited(c.call(post, "/api/v1/links/${b16()}/ack", token = thief2.token), 3600, "write default")
         val ticket = Bucket.devicePerMinute("ws_ticket", 60)
-        repeat(ticket.limit) { assertEquals(200, c.call(post, "/api/v1/events/ticket", token = thief.token).status.value) }
-        assertLimited(c.call(post, "/api/v1/events/ticket", token = thief.token), 60, "ws_ticket")
+        repeat(ticket.limit) { assertEquals(200, c.call(post, "/api/v1/events/ticket", token = thief2.token).status.value) }
+        assertLimited(c.call(post, "/api/v1/events/ticket", token = thief2.token), 60, "ws_ticket")
+        // A read's default bucket, a write's, and a route's own (`ws_ticket`).
+        assertEquals(200, c.call(get, "/api/v1/account/keys", token = owner.token).status.value, "the owner's read")
+        assertEquals(404, c.call(post, "/api/v1/links/${b16()}/ack", token = owner.token).status.value, "the owner's write is served")
         assertEquals(200, c.call(post, "/api/v1/events/ticket", token = owner.token).status.value, "the owner's ticket")
 
+        // The held session spends them again in this minute, so the removal below takes budgets that stand.
+        spend(c, thief2, post, "/api/v1/account/totp/setup", setup)
+        spend(c, thief2, post, "/api/v1/account/totp/confirm", confirm)
         // The password change, which also signs the other devices out (their rows, and their budgets, stay).
         val password = Bucket.devicePerMinute("password_change", 5)
-        spend(c, thief, put, "/api/v1/account/password", password)
+        spend(c, thief2, put, "/api/v1/account/password", password)
         val newKey = wrongKey()
         val pw = c.proved(put, "/api/v1/account/password", passwordChange(me.authKey, newKey), owner.token)
         assertEquals(200, pw.status.value, "changing the password: ${pw.bodyAsText()}")
         assertEquals(5, deviceCount(s, password, thief))
 
+        for (b in listOf(setup, confirm, SharedBuckets.TOTP_VERIFY, requireLink, keys, ack, ticket, password)) {
+            assertTrue(deviceCount(s, b, thief) > 0, "${b.name}: the held device's budget stands before its removal")
+        }
         // The owner removes the held device (its own `reauth_device_revoke` untouched): the device's budgets all go,
         // and the account's ceilings keep what it spent.
         val revoke = c.proved(post, "/api/v1/account/devices/${thief.deviceId}/revoke", """{"currentAuthKey":"$newKey"}""", owner.token)

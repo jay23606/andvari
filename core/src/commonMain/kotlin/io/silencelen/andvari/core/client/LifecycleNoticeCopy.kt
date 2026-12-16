@@ -53,6 +53,9 @@ object LifecycleNoticeCopy {
             "key-unreadable" -> Pair(HouseholdCopy.KEY_UNREADABLE_NOTICE, true)
             "wrong-vault" -> Pair(HouseholdCopy.WRONG_VAULT_NOTICE, true)
             "bad-id" -> Pair(HouseholdCopy.BAD_ID_NOTICE, true)
+            // Item rows below this device's mark. The vault forms, or those without a vault when its name is blank.
+            io.silencelen.andvari.core.client.items.ItemCounter.NOTICE_KIND ->
+                HouseholdCopy.itemReplayVaultNotice(n.reason, n.setAside, n.parkedCount ?: 1, n.vaultName)
             else -> Pair( // "anomaly"
                 "The server says you lost access to “$name”, but this couldn’t be verified as a real owner action. " +
                     "A sealed copy of its data is kept on this device for 30 days" + (heldAt?.let { " ($it)" } ?: "") + ". " +

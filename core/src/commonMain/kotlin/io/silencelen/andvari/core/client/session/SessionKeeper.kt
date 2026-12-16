@@ -1402,6 +1402,30 @@ class SessionKeeper(
         return KeptUnlock.Unlocked
     }
 
+    /**
+     * Whether [password] is the master password of the account open now, checked on this device only, on chars: derived
+     * at the salt and cost of the wrap held for the open account and that wrap opened, the account key wiped at once
+     * (a change whose answer never came is tried with its new password too, as [unlock] does). Nothing is opened,
+     * stamped or sent. Null when no open account holds a wrap to check against. [password] is wiped.
+     */
+    internal fun passwordOpensHeldWrap(password: CharArray): Boolean? {
+        var spare: CharArray? = null
+        try {
+            val s = stored ?: return null
+            if (synchronized(keysLock) { open == null }) return null
+            if (s.accountKeys.wrappedUvk.isEmpty()) return null
+            val salt = runCatching { Bytes.fromB64(s.accountKeys.kdfSalt) }.getOrNull() ?: return null
+            spare = s.pendingWrap?.let { password.copyOf() }
+            val keys = PasswordKeys.derive(crypto, password, salt, s.accountKeys.kdfParams, served = true) ?: return false
+            val uvk = openUvk(keys, s) ?: spare?.let { openPending(it, s) } ?: return false
+            uvk.fill(0)
+            return true
+        } finally {
+            spare?.fill('\u0000')
+            password.fill('\u0000')
+        }
+    }
+
     private fun openUvk(keys: PasswordKeys, s: Stored): ByteArray? {
         try {
             return Envelope.openB64(crypto, keys.wrapKey, s.accountKeys.wrappedUvk, Ad.uvk(s.userId))

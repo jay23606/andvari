@@ -41,10 +41,19 @@ class AskAgainPicturesTest {
         return api to m
     }
 
-    private fun draw(name: String, content: @Composable () -> Unit) {
+    /** Draws [content] at 1000 x 760. */
+    private fun draw(name: String, content: @Composable () -> Unit) = drawAt(name, 1000, 760, content)
+
+    /** As [draw], and also at the narrow window's 480 x 600 (`<theme>-<name>-480x600.png`). */
+    private fun drawAlsoNarrow(name: String, content: @Composable () -> Unit) {
+        draw(name, content)
+        drawAt("$name-480x600", 480, 600, content)
+    }
+
+    private fun drawAt(name: String, width: Int, height: Int, content: @Composable () -> Unit) {
         outDir.mkdirs()
         for (mode in listOf(ThemeMode.Light, ThemeMode.Dark)) {
-            val scene = ImageComposeScene(1000, 760, Density(1f)) {
+            val scene = ImageComposeScene(width, height, Density(1f)) {
                 AndvariDesktopTheme(mode) { Surface { Column(Modifier.fillMaxSize()) { content() } } }
             }
             try {
@@ -68,7 +77,7 @@ class AskAgainPicturesTest {
         val (show, ms) = at()
         show.useSecret("item-1", SecretUse.SHOW) {}
         ms.onSnapshot(show.snapshot)
-        draw("ask-show", app(ms))
+        drawAlsoNarrow("ask-show", app(ms))
 
         val (copy, mc) = at()
         copy.useSecret("item-1", SecretUse.CLIPBOARD_COPY) {}
@@ -105,6 +114,6 @@ class AskAgainPicturesTest {
         repeat(5) { ml.answerAsk("pw-bad".toCharArray()) }
         ml.onSnapshot(locked.snapshot)
         assertEquals(AppPhase.LOCKED, locked.snapshot.phase)
-        draw("locked-notice", app(ml))
+        drawAlsoNarrow("locked-notice", app(ml))
     }
 }

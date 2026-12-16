@@ -65,6 +65,18 @@ data class HeldVaultRecord(
 )
 
 /**
+ * One landing of a held-newer conflict copy as kept ([VaultCache.heldCopyLanding]): the copy's id, its state, the item it
+ * names, and the held version it is bound to ("" for one kept before landings were bound, which counts for none).
+ */
+data class HeldCopyLanding(val copyId: String, val state: String, val itemId: String, val version: String)
+
+/**
+ * One mark that a held-newer conflict copy was given up, as kept ([VaultCache.heldCopyGivenUp]): the copy's id, the item
+ * it names, and the held version it is bound to.
+ */
+data class HeldCopyGivenUp(val copyId: String, val itemId: String, val version: String)
+
+/**
  * Offline persistence port for the client (spec 02 §8). The durable impl is
  * [SqliteVaultCache] (commonMain, every native client): it stores item envelopes,
  * grant/vault rows, the sync cursor, and the outbound queue — all ciphertext or
@@ -111,6 +123,9 @@ interface VaultCache {
 
     /** All persisted ciphertext envelopes — cold-start rehydration input. */
     fun envelopes(): List<WireItem>
+
+    /** The persisted ciphertext envelope of [itemId], or null when none is kept. */
+    fun envelope(itemId: String): WireItem? = envelopes().firstOrNull { it.itemId == itemId }
 
     fun upsertGrant(grant: WireGrant)
     fun grants(): List<WireGrant>
@@ -248,6 +263,193 @@ interface VaultCache {
     /** Record [itemId]'s home. Callers only ever write a home that is absent ([ItemHome.admit] / [ItemHome.seal]). */
     fun setItemHome(itemId: String, vaultId: String) = setClientState(ITEM_HOME_PREFIX + itemId, vaultId)
 
+    // ---- the per-item counter's marks (spec 02 §3 `itemV`) ----
+    // One entry per item, beside the homes and for the same reasons: they share the pull's transaction ([atomically]),
+    // survive a restart and a resync [clear], and go only with the cache itself. They hold item ids and small whole
+    // numbers, never a secret. Read and written through [io.silencelen.andvari.core.client.items.ItemCounter], the one
+    // helper both item engines use.
+
+    /** This device's high-water mark for [itemId] (`v`, or `v:d` while the item stands deleted); null: none kept. */
+    fun itemMark(itemId: String): String? = clientState(ITEM_V_PREFIX + itemId)
+
+    /** Record [itemId]'s mark ([itemMark]'s form); null forgets it. */
+    fun setItemMark(itemId: String, value: String?) = setClientState(ITEM_V_PREFIX + itemId, value)
+
+    /**
+     * The row of [itemId] set aside: served below the mark while this device held no version of it. Kept as served,
+     * never applied, listed, opened or filled; null when none.
+     */
+    fun itemAside(itemId: String): WireItem? = clientState(ITEM_V_ASIDE_PREFIX + itemId)?.let {
+        runCatching { quarantineJson.decodeFromString(WireItem.serializer(), it) }.getOrNull()
+    }
+
+    /** Keep [wire] as [itemId]'s row set aside, in place of any earlier one; null drops it. */
+    fun setItemAside(itemId: String, wire: WireItem?) =
+        setClientState(ITEM_V_ASIDE_PREFIX + itemId, wire?.let { quarantineJson.encodeToString(WireItem.serializer(), it) })
+
+    /** Every row set aside ([itemAside]), ordered by item id; one that does not read is left out. */
+    fun itemsAside(): List<WireItem> =
+        clientStates(ITEM_V_ASIDE_PREFIX).mapNotNull { runCatching { quarantineJson.decodeFromString(WireItem.serializer(), it.second) }.getOrNull() }
+
+    /**
+     * The live row of [itemId] this device kept deleted: served at or below the mark of an item that stands deleted
+     * here. Kept as served (its rev is the base of a restore made on this device); never applied; null when none.
+     */
+    fun itemKeptDeleted(itemId: String): WireItem? = clientState(ITEM_V_REVIVAL_PREFIX + itemId)?.let {
+        runCatching { quarantineJson.decodeFromString(WireItem.serializer(), it) }.getOrNull()
+    }
+
+    /** Keep [wire] as [itemId]'s live row kept deleted, in place of any earlier one; null drops it. */
+    fun setItemKeptDeleted(itemId: String, wire: WireItem?) =
+        setClientState(ITEM_V_REVIVAL_PREFIX + itemId, wire?.let { quarantineJson.encodeToString(WireItem.serializer(), it) })
+
+    /** Every live row kept deleted ([itemKeptDeleted]), ordered by item id; one that does not read is left out. */
+    fun itemsKeptDeleted(): List<WireItem> =
+        clientStates(ITEM_V_REVIVAL_PREFIX).mapNotNull { runCatching { quarantineJson.decodeFromString(WireItem.serializer(), it.second) }.getOrNull() }
+
+    /**
+     * The version of [itemId] this device held when a row below its mark came with the conflict flag: the source of the
+     * conflict copy this device makes of it, kept until that copy is on the server or given up; null when none. Its blob
+     * and `updatedAt` are the held envelope's (the time dates the copy); its `rev` is the flagged row's, which names the
+     * copy's id.
+     */
+    fun itemCopySource(itemId: String): WireItem? = clientState(ITEM_V_COPY_PREFIX + itemId)?.let {
+        runCatching { quarantineJson.decodeFromString(WireItem.serializer(), it) }.getOrNull()
+    }
+
+    /**
+     * Keep [wire] as the source of [itemId]'s conflict copy; null drops it. The id kept for the copy of an earlier source
+     * ([heldCopyId]) goes with it, in one transaction.
+     */
+    fun setItemCopySource(itemId: String, wire: WireItem?) = atomically {
+        setClientState(ITEM_V_COPY_PREFIX + itemId, wire?.let { quarantineJson.encodeToString(WireItem.serializer(), it) })
+        setClientState(ITEM_V_COPY_ID_PREFIX + itemId, null)
+    }
+
+    /** Every conflict copy source still waiting ([itemCopySource]), ordered by item id; one that does not read is left out. */
+    fun itemCopySources(): List<WireItem> =
+        clientStates(ITEM_V_COPY_PREFIX).mapNotNull { runCatching { quarantineJson.decodeFromString(WireItem.serializer(), it.second) }.getOrNull() }
+
+    /**
+     * The live row of [itemId] served while it could not be judged against this device's mark (its vault's key was not
+     * readable, or the row did not open) when a held envelope of the item or the mark had to be kept: kept as served,
+     * never applied, listed, opened or filled until it is judged once the vault reads again; null when none.
+     */
+    fun itemUnjudged(itemId: String): WireItem? = clientState(ITEM_V_UNJUDGED_PREFIX + itemId)?.let {
+        runCatching { quarantineJson.decodeFromString(WireItem.serializer(), it) }.getOrNull()
+    }
+
+    /** Keep [wire] as [itemId]'s row waiting to be judged, in place of any earlier one; null drops it. */
+    fun setItemUnjudged(itemId: String, wire: WireItem?) =
+        setClientState(ITEM_V_UNJUDGED_PREFIX + itemId, wire?.let { quarantineJson.encodeToString(WireItem.serializer(), it) })
+
+    /** Every row waiting to be judged ([itemUnjudged]), ordered by item id; one that does not read is left out. */
+    fun itemsUnjudged(): List<WireItem> =
+        clientStates(ITEM_V_UNJUDGED_PREFIX).mapNotNull { runCatching { quarantineJson.decodeFromString(WireItem.serializer(), it.second) }.getOrNull() }
+
+    /** Drop the rows waiting to be judged ([itemUnjudged]) of [vaultId]: its rows left this device. */
+    fun dropItemsUnjudgedIn(vaultId: String) {
+        for (u in itemsUnjudged()) if (u.vaultId == vaultId) setItemUnjudged(u.itemId, null)
+    }
+
+    /**
+     * Where the conflict copy [copyId] of the held version bound as [version] ([itemCopySource],
+     * [io.silencelen.andvari.core.client.items.ConflictCopyFiles.heldVersion]) stands once it is on the server:
+     * [COPY_LANDED] (it landed whole; older-won is still to be said), [COPY_LANDED_LEFT_OUT] (it landed without some of
+     * its files: its files-left-out notice tells it, and older-won does not count it) or [COPY_SAID] (nothing more is to
+     * be said); null before it lands, while the copy's job is the record that it waits. Written with the job's end, kept
+     * after the source is dropped so that the item's flag clear knows the copy is on the server, and dropped once the
+     * item no longer carries the flag here, or once the item's source is another version ([dropHeldCopyRecords]). A
+     * landing counts only for the version it is bound to: one bound to another version, or to none (kept before landings
+     * were bound), answers null here.
+     */
+    fun heldCopyLanding(copyId: String, version: String): String? = heldCopyLandingRecord(copyId)?.takeIf { it.version == version }?.state
+
+    /** The landing kept under [copyId] ([heldCopyLanding]), whatever version it is bound to; null when none. */
+    fun heldCopyLandingRecord(copyId: String): HeldCopyLanding? = clientState(ITEM_V_COPY_PUT_PREFIX + copyId)?.let { landingOf(copyId, it) }
+
+    /**
+     * Record [state] ([heldCopyLanding]) for the copy [copyId] of the item [itemId], bound to the held version [version]:
+     * `state|itemId|version`, ids and the binding only.
+     */
+    fun setHeldCopyLanding(copyId: String, itemId: String, version: String, state: String) =
+        setClientState(ITEM_V_COPY_PUT_PREFIX + copyId, state + LANDING_ITEM_MARK + itemId + LANDING_ITEM_MARK + version)
+
+    /** Every landing kept ([heldCopyLanding]), ordered by copy id. */
+    fun heldCopyLandings(): List<HeldCopyLanding> = clientStates(ITEM_V_COPY_PUT_PREFIX).map { (key, value) ->
+        landingOf(key.removePrefix(ITEM_V_COPY_PUT_PREFIX), value)
+    }
+
+    /**
+     * A landing as kept: `state|itemId|version`. One kept before landings were bound (`state|itemId`) reads with the
+     * version "", which no held version is: it counts for none.
+     */
+    private fun landingOf(copyId: String, value: String): HeldCopyLanding {
+        val parts = value.split(LANDING_ITEM_MARK, limit = 3)
+        return HeldCopyLanding(copyId, parts[0], parts.getOrElse(1) { "" }, parts.getOrElse(2) { "" })
+    }
+
+    /**
+     * The mark that the held-newer copy [copyId] was given up, made for the held version it is bound to: kept under the
+     * copy's id, and under the id the item and the flagged rev give, so that it holds across a restart. It counts for a
+     * copy only where it is bound to that copy's own held version ([heldCopyGivenUpFor]); null when none is kept.
+     */
+    fun heldCopyGivenUp(copyId: String): HeldCopyGivenUp? = clientState(ITEM_V_COPY_GIVEN_UP_PREFIX + copyId)?.let { givenUpOf(copyId, it) }
+
+    /** Whether a given-up mark ([heldCopyGivenUp]) bound to the held version [version] is kept under [copyId]. */
+    fun heldCopyGivenUpFor(copyId: String, version: String): Boolean = heldCopyGivenUp(copyId)?.version == version
+
+    /** Keep the given-up mark ([heldCopyGivenUp]) of [copyId] for the item [itemId], bound to [version]: `itemId|version`. */
+    fun setHeldCopyGivenUp(copyId: String, itemId: String, version: String) =
+        setClientState(ITEM_V_COPY_GIVEN_UP_PREFIX + copyId, itemId + LANDING_ITEM_MARK + version)
+
+    /** Every given-up mark kept ([heldCopyGivenUp]), ordered by copy id. */
+    fun heldCopyGivenUps(): List<HeldCopyGivenUp> = clientStates(ITEM_V_COPY_GIVEN_UP_PREFIX).map { (key, value) ->
+        givenUpOf(key.removePrefix(ITEM_V_COPY_GIVEN_UP_PREFIX), value)
+    }
+
+    private fun givenUpOf(copyId: String, value: String): HeldCopyGivenUp =
+        HeldCopyGivenUp(copyId, value.substringBefore(LANDING_ITEM_MARK), value.substringAfter(LANDING_ITEM_MARK, ""))
+
+    /**
+     * The landings ([heldCopyLanding]) and given-up marks ([heldCopyGivenUp]) kept for [itemId]'s held-newer copies
+     * dropped, in one transaction: every one, or where [keep] is given, every one bound to another version than [keep],
+     * or to none.
+     */
+    fun dropHeldCopyRecords(itemId: String, keep: String? = null) = atomically {
+        for (l in heldCopyLandings()) if (l.itemId == itemId && l.version != keep) setClientState(ITEM_V_COPY_PUT_PREFIX + l.copyId, null)
+        for (g in heldCopyGivenUps()) if (g.itemId == itemId && g.version != keep) setClientState(ITEM_V_COPY_GIVEN_UP_PREFIX + g.copyId, null)
+    }
+
+    /**
+     * Keep [wire], the held version bound as [version], as [itemId]'s new conflict copy source ([setItemCopySource]): the
+     * item's source changed to that version, so its earlier landings and given-up marks made for any other version go in
+     * the same transaction ([dropHeldCopyRecords]).
+     */
+    fun setNewItemCopySource(itemId: String, wire: WireItem, version: String) = atomically {
+        setItemCopySource(itemId, wire)
+        dropHeldCopyRecords(itemId, keep = version)
+    }
+
+    /**
+     * The id the conflict copy of [itemId]'s held version ([itemCopySource]) takes, where the source's rev is [rev]: kept
+     * when its job is made, before the copy's put leaves, and read without a key. It is the id the item and that rev give
+     * (`ConflictCopy.id`), or a fresh one where this device held a row under that id that is not the version held. Null
+     * when none is kept for a source of that rev; dropped with the source. It holds ids and a rev only, `rev|copyId`.
+     * Where the key is present the copy's job record is the truth: an engine drops this record where it disagrees with
+     * that job, and it decides nothing the job contradicts.
+     */
+    fun heldCopyId(itemId: String, rev: Long): String? = clientState(ITEM_V_COPY_ID_PREFIX + itemId)?.let { kept ->
+        kept.substringAfter(LANDING_ITEM_MARK, "").takeIf { it.isNotEmpty() && kept.substringBefore(LANDING_ITEM_MARK) == rev.toString() }
+    }
+
+    /** Keep [copyId] as the id of the copy of [itemId]'s held version at [rev] ([heldCopyId]). */
+    fun setHeldCopyId(itemId: String, rev: Long, copyId: String) =
+        setClientState(ITEM_V_COPY_ID_PREFIX + itemId, rev.toString() + LANDING_ITEM_MARK + copyId)
+
+    /** Drop the id kept for the copy of [itemId]'s held version ([heldCopyId]). */
+    fun dropHeldCopyId(itemId: String) = setClientState(ITEM_V_COPY_ID_PREFIX + itemId, null)
+
     /** Served rows refused by INV-HOME (newest last, at most [QUARANTINE_CAP]): ciphertext, never applied, never listed,
      *  searched, exported or filled. Kept for diagnosis only. Each row is an entry of its own ([QUARANTINE_PREFIX]), so
      *  that no stored value grows with the number of rows; rows the older single list ([QUARANTINE_KEY]) still holds
@@ -273,6 +475,45 @@ interface VaultCache {
         const val CONSUMED_NONCES_KEY = "lifecycle.consumed"
         const val LIVE_SINCE_PREFIX = "lifecycle.liveSince."
         const val ITEM_HOME_PREFIX = "item.home."
+
+        /** The per-item counter's marks, one entry per item ([itemMark]). */
+        const val ITEM_V_PREFIX = "item.v."
+
+        /** Rows set aside below the mark with nothing held ([itemAside]). */
+        const val ITEM_V_ASIDE_PREFIX = "item.aside."
+
+        /** Rows served while they could not be judged, waiting for their vault to read again ([itemUnjudged]). */
+        const val ITEM_V_UNJUDGED_PREFIX = "item.unjudged."
+
+        /** Live rows of items kept deleted ([itemKeptDeleted]). */
+        const val ITEM_V_REVIVAL_PREFIX = "item.keptdeleted."
+
+        /** The held versions a conflict copy is made from ([itemCopySource]). */
+        const val ITEM_V_COPY_PREFIX = "item.copysource."
+
+        /** Where each conflict copy of a held version stands once it is on the server, by the copy's id ([heldCopyLanding]). */
+        const val ITEM_V_COPY_PUT_PREFIX = "item.copyput."
+
+        /** The id each conflict copy of a held version takes, by the item ([heldCopyId]). */
+        const val ITEM_V_COPY_ID_PREFIX = "item.copyid."
+
+        /** The marks that a conflict copy of a held version was given up, by the copy's id ([heldCopyGivenUp]). */
+        const val ITEM_V_COPY_GIVEN_UP_PREFIX = "item.copygivenup."
+
+        /** [heldCopyLanding]: the copy landed whole. */
+        const val COPY_LANDED = "landed"
+
+        /** [heldCopyLanding]: the copy landed without some of its files. */
+        const val COPY_LANDED_LEFT_OUT = "landed-left-out"
+
+        /** [heldCopyLanding]: nothing more is to be said of the copy. */
+        const val COPY_SAID = "said"
+
+        /**
+         * Between a landing's state, the item it names and the version it is bound to ([setHeldCopyLanding]), and between
+         * the parts of the other records of a held version's copy; never in a state, an id or a binding.
+         */
+        const val LANDING_ITEM_MARK = "|"
         const val QUARANTINE_KEY = "item.quarantine"
 
         /** The keys of the quarantined rows, one each ([quarantineKey]); no other key starts with it. */
@@ -306,6 +547,7 @@ class InMemoryVaultCache : VaultCache {
     override fun allItems(): List<VaultItem> = items.values.toList()
     override fun getItem(itemId: String): VaultItem? = items[itemId]
     override fun envelopes(): List<WireItem> = wire.values.toList()
+    override fun envelope(itemId: String): WireItem? = wire[itemId]
 
     override fun upsertGrant(grant: WireGrant) { grantRows[grant.vaultId] = grant }
     override fun grants(): List<WireGrant> = grantRows.values.toList()

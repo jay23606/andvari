@@ -202,7 +202,7 @@ class QuotaCheckTest {
 
         val size = r.engine.vaultSize(r.personal)
         val stored = Attachments.wireLength(70_000) - Attachments.HEADER_BYTES
-        assertEquals(rows.sumOf { it.blob!!.length.toLong() } + stored, size.bytes, "each blob as sealed, the shared file once at its stored size")
+        assertEquals(rows.sumOf { r.codec.seal(r.personalKey, r.personal, it.itemId, r.codec.open(r.personalKey, it), itemV = 1).blob.length.toLong() } + stored, size.bytes, "each blob as sealed, the shared file once at its stored size")
         assertEquals(3, size.items)
         assertEquals(CopySize(0, 0).metaBytes, size.metaBytes)
 
@@ -226,7 +226,7 @@ class QuotaCheckTest {
         val rows = listOf(r.itemRow(r.id(), r.personal, r.personalKey), r.itemRow(r.id(), r.personal, r.personalKey, d = huge, rev = 7))
         r.server.queue.add(r.response(9, items = rows))
         r.engine.sync().ok()
-        val docs = rows.sumOf { it.blob!!.length.toLong() }
+        val docs = rows.sumOf { r.codec.seal(r.personalKey, r.personal, it.itemId, r.codec.open(r.personalKey, it), itemV = 1).blob.length.toLong() }
 
         val size = r.engine.vaultSize(r.personal)
         val capped = Attachments.wireLength(ItemEngine.DEFAULT_FILE_MAX_BYTES) - Attachments.HEADER_BYTES

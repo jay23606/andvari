@@ -6,6 +6,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.server.testing.testApplication
 import io.silencelen.andvari.core.model.wire.TokenPair
 import io.silencelen.andvari.core.model.wire.TotpSetupResponse
+import io.silencelen.andvari.core.model.wire.SessionResponse
 import io.silencelen.andvari.core.model.wire.WireJson
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -261,10 +262,12 @@ class TotpCodeBackoffTest {
         // of those back-offs to their caps ...
         val you = Flow.member(c, s, "you@example.com")
         val y = enrol(c, clock, you)
-        // (A rotation first, so that a code can be checked by the confirm route, which needs no proof.)
-        val pending = c.proved(post, SETUP, rotate(you, code(y, clock)), you.token)
-        assertEquals(200, pending.status.value, pending.bodyAsText())
-        val z = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), pending.bodyAsText()).secretBase32
+        // (A second session of you, on its own device, signed in before them: its proofs are its device's own, so it can
+        // start a setup afterwards, and a code can then be checked by the confirm route, which needs no proof.)
+        s.limiter.clear()
+        val other = c.signIn(you.loginBody(secret = b32(), totp = code(y, clock)))
+        assertEquals(200, other.status.value, other.bodyAsText())
+        val second = WireJson.json.decodeFromString(SessionResponse.serializer(), other.bodyAsText())
         clock.advance(30_000)
         for (n in 1..15) {
             s.limiter.clear()
@@ -275,22 +278,35 @@ class TotpCodeBackoffTest {
         assertTrue(s.loginBackoff.lockedUntil(you.email) > clock.now()); assertTrue(s.proofLock(you) > clock.now())
         // ... and never touched the codes' back-off: one slip is a plain slip, and the right code is served.
         assertEquals(0L, s.codeLock(you))
+        assertEquals(0L, s.codeBackoff.lockedUntil(s.deviceCounterKey(second.deviceId)))
         s.limiter.clear()
-        assertEquals("bad_totp_code", c.call(post, CONFIRM, confirm(wrong(z, clock)), you.token).errorCode())
-        assertEquals(200, c.call(post, CONFIRM, confirm(code(z, clock)), you.token).status.value)
-        assertEquals(z, totpRow(s, you.userId).first)
-        // The right code lifted neither of theirs (and the disable and delete routes, which check the proof before the
-        // code, stop at the proof; the delete's code is never looked at, so the codes' back-off is still untouched).
+        val pending = c.proved(post, SETUP, rotate(you, code(y, clock)), second.accessToken)
+        assertEquals(200, pending.status.value, pending.bodyAsText())
+        val z = WireJson.json.decodeFromString(TotpSetupResponse.serializer(), pending.bodyAsText()).secretBase32
+        clock.advance(30_000)
+        // The disable and delete routes, which check the proof before the code, stop at the proof (the delete's code is
+        // never looked at, so the codes' back-off is still untouched). Taken before the confirm below, which ends every
+        // other session of the account.
         s.limiter.clear()
         assertEquals(429, c.proved(post, DISABLE, disable(you, code(z, clock)), you.token).status.value)
         s.limiter.clear()
         assertEquals(429, c.proved(post, DELETE, delete(you, wrong(z, clock)), you.token).status.value)
+        s.limiter.clear()
+        assertEquals(429, c.proved(put, "/api/v1/account/require-link", link(you.authKey), you.token).status.value)
+        s.limiter.clear()
+        assertEquals("bad_totp_code", c.call(post, CONFIRM, confirm(wrong(z, clock)), second.accessToken).errorCode())
+        assertEquals(200, c.call(post, CONFIRM, confirm(code(z, clock)), second.accessToken).status.value)
+        assertEquals(z, totpRow(s, you.userId).first)
+        // The confirm ended the first session; the right code lifted neither of the back-offs it held.
+        s.limiter.clear()
+        assertEquals(401, c.proved(post, DISABLE, disable(you, code(z, clock)), you.token).status.value)
+        assertTrue(s.proofLock(you) > clock.now()); assertTrue(s.loginBackoff.lockedUntil(you.email) > clock.now())
         assertEquals(0L, s.codeLock(you))
         assertEquals(1L, failRows(s, you.userId))
         assertEquals(z, totpRow(s, you.userId).first)
         s.limiter.clear()
-        assertEquals(429, c.proved(put, "/api/v1/account/require-link", link(you.authKey), you.token).status.value)
-        s.limiter.clear()
+        // The loop's fifteen wrong sign-in codes also locked two-step sign-in for the account (spec 03, the two-step
+        // lock); the address back-off answers first.
         assertEquals(429, c.signIn(you.loginBody(totp = code(y, clock))).status.value)
     }
 }

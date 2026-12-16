@@ -30,9 +30,11 @@ import kotlinx.coroutines.withContext
 import io.silencelen.andvari.core.app.LoginInput
 import io.silencelen.andvari.core.app.NoteInput
 import io.silencelen.andvari.core.app.OneTimeCode
+import io.silencelen.andvari.core.app.OneTimeCodeAnswer
 import io.silencelen.andvari.core.app.PasskeyOffer
 import io.silencelen.andvari.core.app.PasskeyView
 import io.silencelen.andvari.core.app.SecretField
+import io.silencelen.andvari.core.app.SecretUse
 import io.silencelen.andvari.core.app.Subscription
 import io.silencelen.andvari.core.app.VaultChoiceView
 import io.silencelen.andvari.core.app.VaultNoticeView
@@ -82,6 +84,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -141,8 +145,12 @@ internal class ContentController(
     /** Asked before every drain of the queue: the files of a kept save whose change waits there go up again first. */
     private val drainHook: io.silencelen.andvari.core.client.items.BeforeDrain = { puts -> filesBeforeDrain(puts) }
 
+    /** Told when a waiting row is sealed again under its own change id ([carrySealedAgain]). */
+    private val sealedAgainHook: (String, String) -> Unit = { from, to -> carrySealedAgain(from, to) }
+
     init {
         source.beforeDrain = drainHook
+        source.sealedAgainWatch = sealedAgainHook
     }
 
     /** The extensions' save queue and the list of automatic saves; null on a host that gave no storage. */
@@ -353,10 +361,16 @@ internal class ContentController(
         // A lock is not a cancel: kept moves and kept saves stay in the host's storage for the next unlock.
         moves.forget()
         if (source.beforeDrain === drainHook) source.beforeDrain = null
+        if (source.sealedAgainWatch === sealedAgainHook) source.sealedAgainWatch = null
         keptFileSentAt.clear()
         ports.close()
         healthPart.close()
         noteWords.close()
+        // The records of the kept forms' opens and the key of their digests end with this opening.
+        keptOpens.values.forEach { it.wipe() }
+        keptOpens.clear()
+        keptKey?.fill(0)
+        keptKey = null
     }
 
     /**
@@ -686,16 +700,202 @@ internal class ContentController(
         )
     }
 
-    override fun revealSecret(itemId: String, field: SecretField): String? {
-        val doc = doc(itemId) ?: return null
-        return when (field) {
-            SecretField.PASSWORD -> doc.login?.password
-            SecretField.NOTES -> doc.notes
-            SecretField.TOTP_SECRET -> doc.login?.totp
-            SecretField.CARD_NUMBER -> doc.card?.number
-            SecretField.CARD_CODE -> doc.card?.securityCode
-        }?.ifEmpty { null }?.also { used(itemId) }
+    // ---- editors that read no secret: kept fields ----
+
+    /**
+     * One open of a kept form, by the form's own random id: the item, its revision then, and a keyed digest of each kept
+     * field's value as stored. Memory only: a save drops its own, [close] wipes every one. No digest leaves this content.
+     */
+    private class KeptOpen(val itemId: String, val rev: Long, val digests: Map<SecretField, ByteArray>) {
+        fun wipe() = digests.values.forEach { it.fill(0) }
     }
+
+    private val keptOpens = HashMap<String, KeptOpen>()
+
+    /**
+     * The key of the kept opens' digests (HMAC-SHA-256): random, made at this unlock's first kept open, never stored or
+     * sent, and wiped by [close] (a lock, a sign-out, a sign-in to another account). Never a plain hash: a card's code is
+     * a few digits.
+     */
+    private var keptKey: ByteArray? = null
+
+    /** How many opens of kept forms this content holds a record of. */
+    internal val keptOpensHeld: Int get() = keptOpens.size
+
+    /** Whether the key of the kept opens' digests is held. */
+    internal val keptKeyHeld: Boolean get() = keptKey != null
+
+    /** The digests the records of the kept opens hold, as copies. */
+    internal val heldKeptDigests: List<ByteArray> get() = keptOpens.values.flatMap { o -> o.digests.values.map { it.copyOf() } }
+
+    private fun keptDigest(value: String): ByteArray {
+        val key = keptKey ?: crypto.randomBytes(32).also { keptKey = it }
+        val bytes = value.encodeToByteArray()
+        try {
+            return crypto.hmacSha256(key, bytes)
+        } finally {
+            bytes.fill(0)
+        }
+    }
+
+    private fun secretOf(doc: ItemDoc, field: SecretField): String? = when (field) {
+        SecretField.PASSWORD -> doc.login?.password
+        SecretField.NOTES -> doc.notes
+        SecretField.TOTP_SECRET -> doc.login?.totp
+        SecretField.CARD_NUMBER -> doc.card?.number
+        SecretField.CARD_CODE -> doc.card?.securityCode
+    }
+
+    /**
+     * The live item [itemId] of [type], opened whole inside the content for a kept form; null when closed, gone, held or
+     * of another kind. Nothing of it is revealed: no use is recorded, no secret goes into the form.
+     */
+    private fun keptItem(itemId: String, type: String): VaultItem? = if (closed) null else source.open(itemId)?.takeIf { it.doc.type == type }
+
+    /** [item]'s fields of [fields] that hold a value, recorded as one open with their digests: the open's id and the fields. */
+    private fun recordOpen(item: VaultItem, fields: List<SecretField>): Pair<String, Set<SecretField>> {
+        val held = fields.filterTo(LinkedHashSet()) { !secretOf(item.doc, it).isNullOrEmpty() }
+        val openId = freshId(crypto)
+        keptOpens[openId] = KeptOpen(item.itemId, item.rev, held.associateWith { keptDigest(secretOf(item.doc, it).orEmpty()) })
+        return openId to held
+    }
+
+    override fun keptLoginForm(itemId: String): LoginInput? {
+        val item = keptItem(itemId, "login") ?: return null
+        val doc = item.doc
+        val (openId, held) = recordOpen(item, listOf(SecretField.PASSWORD, SecretField.NOTES, SecretField.TOTP_SECRET))
+        return LoginInput(doc.name, doc.login?.username.orEmpty(), "", doc.login?.uris.orEmpty(), "", "", doc.favorite).keptAt(itemId, item.rev, held, openId)
+    }
+
+    override fun keptCardForm(itemId: String): CardInput? {
+        val item = keptItem(itemId, "card") ?: return null
+        val c = item.doc.card ?: return null
+        val (openId, held) = recordOpen(item, listOf(SecretField.CARD_NUMBER, SecretField.CARD_CODE, SecretField.NOTES))
+        return CardInput(item.doc.name, c.cardholderName.orEmpty(), "", c.expMonth.orEmpty(), c.expYear.orEmpty(), "", c.postalCode.orEmpty(), "", item.doc.favorite)
+            .keptAt(itemId, item.rev, held, openId)
+    }
+
+    override fun keptNoteForm(itemId: String): NoteInput? {
+        val item = keptItem(itemId, "note") ?: return null
+        val (openId, held) = recordOpen(item, listOf(SecretField.NOTES))
+        return NoteInput(item.doc.name, "", item.doc.favorite).keptAt(itemId, item.rev, held, openId)
+    }
+
+    /**
+     * Before anything is opened, for a save with kept fields [kept]: [ActionResult.Failed] for a new item, for another item
+     * than the form's, for a form no kept-form factory handed out ([openId] null), for a kept field the save fills or that
+     * is not one of the form's kind ([typed]) or not recorded at its open; null when it may go on.
+     */
+    private fun keptBinding(itemId: String?, openedItemId: String?, openedRev: Long?, openId: String?, kept: Set<SecretField>, typed: Map<SecretField, String>): ActionResult? {
+        if (kept.isEmpty()) return null
+        val failed = ActionResult.Failed(ContentCopy.SAVE_FAILED)
+        if (itemId == null || itemId != openedItemId || openedRev == null || openId == null) return failed
+        if (kept.any { typed[it]?.isEmpty() != true }) return failed
+        // No record (a save dropped it, a close wiped it): judged by [keptChanged] as a value not vouched for.
+        val open = keptOpens[openId] ?: return null
+        if (open.itemId != itemId || open.rev != openedRev || kept.any { it !in open.digests }) return failed
+        return null
+    }
+
+    /**
+     * With the item [existing] opened for the save: the existing "changed elsewhere" refusal when a kept field's value is
+     * not the one it held at the open, or no record of the open is held; null when every kept value is as it was. The
+     * values are judged, each in constant time: an edit not yet sent leaves the revision as it was, and a revision that
+     * moved with every kept value as it was is no refusal.
+     */
+    private fun keptChanged(openId: String?, kept: Set<SecretField>, existing: VaultItem?): ActionResult? {
+        if (kept.isEmpty()) return null
+        val open = openId?.let { keptOpens[it] }
+        val doc = existing?.doc
+        val same = open != null && doc != null && !closed && kept.map { f ->
+            val now = secretOf(doc, f)?.takeIf { it.isNotEmpty() }?.let(::keptDigest)
+            val then = open.digests[f]
+            try {
+                now != null && then != null && Bytes.ctEquals(now, then)
+            } finally {
+                now?.fill(0)
+            }
+        }.all { it }
+        return if (same) null else ActionResult.Failed(ContentCopy.forRefusal("item_changed", 409, ContentCopy.During.SAVE))
+    }
+
+    /** A save of the open [openId] went through: its record goes. */
+    private fun dropOpen(openId: String?) {
+        openId?.let { keptOpens.remove(it)?.wipe() }
+    }
+
+    /** The one reader the engine's ask hands values from ([Asked]). */
+    internal val asked = Asked()
+
+    /**
+     * The engine's ask ([ContentGate]): each road of this content that hands out a secret's value answers only while it
+     * passes (an export's files only under that export's own yes) and reads through [asked]. The engine sets its ask on
+     * every content it builds, and [FakeVaultContent] its own open gate. Without a gate the content fails closed: no road
+     * hands out a value (no show, no fill, no file, no export's file).
+     */
+    internal var gate: ContentGate? = null
+
+    private fun passes(use: SecretUse): Boolean = gate?.passes(use) ?: false
+
+    /**
+     * The one reader of a secret's value: the engine's ask hands values from it at its yes or inside its grace, and this
+     * content's roads only while [gate] passes. It reads through the content's opening point, null when the vault is
+     * closed or the item, field, version or save is gone.
+     */
+    internal inner class Asked {
+        fun secret(itemId: String, field: SecretField): String? {
+            val doc = doc(itemId) ?: return null
+            return secretOf(doc, field)?.ifEmpty { null }?.also { used(itemId) }
+        }
+
+        fun previousPassword(itemId: String, index: Int): String? =
+            history(itemId).getOrNull(index)?.password?.ifEmpty { null }?.also { used(itemId) }
+
+        /** The current code of the stored key; null when none is stored or it makes no code. */
+        fun code(itemId: String): OneTimeCode? {
+            val uri = doc(itemId)?.login?.totp?.ifEmpty { null } ?: return null
+            return try {
+                val config = Totp.parseUri(Totp.normalize(uri))
+                val nowSeconds = wallMs() / 1000
+                val period = config.periodSeconds
+                OneTimeCode(Totp.code(crypto, config, nowSeconds), (period - (nowSeconds % period)).toInt(), period)
+            } catch (e: Exception) {
+                null // a stored key this app cannot read shows no code, as before
+            }
+        }
+
+        /** The current code, or [OneTimeCodeAnswer.Unreadable] when the stored key makes none; null when no key is stored. */
+        fun oneTimeCode(itemId: String): OneTimeCodeAnswer? {
+            if (closed || doc(itemId)?.login?.totp.isNullOrEmpty()) return null
+            return code(itemId)?.let { OneTimeCodeAnswer.Code(it) } ?: OneTimeCodeAnswer.Unreadable
+        }
+
+        fun historyPassword(itemId: String, rev: Long): String? = if (closed) null else wholeVersion(itemId, rev)?.login?.password?.ifEmpty { null }
+
+        fun pendingSavePassword(saveId: String): String? = if (closed) null else saves?.password(saveId)
+
+        /** A login's values for a fill; [recorded]: the read is a pick, recorded as a use. */
+        fun fillCredential(itemId: String, recorded: Boolean): FillCredential? =
+            FillRules.credential(fillItem(itemId))?.also { if (recorded) used(itemId) }
+
+        /** One field of a card for a fill; [recorded]: the read is a pick, recorded as a use. */
+        fun cardField(itemId: String, field: String, recorded: Boolean): String? =
+            FillRules.cardField(fillItem(itemId), field)?.also { if (recorded) used(itemId) }
+
+        suspend fun attachment(itemId: String, attachmentId: String): AttachmentContent = openAttachment(itemId, attachmentId)
+
+        fun csv(acknowledged: Boolean, plaintextAcknowledged: Boolean): ExportFile? {
+            if (closed) return null
+            val f = ports.csvFile(acknowledged, plaintextAcknowledged)
+            publish()
+            return f
+        }
+
+        suspend fun backup(passphrase: String, confirm: String): ExportFile? = makeBackup(passphrase, confirm)
+    }
+
+    override fun revealSecret(itemId: String, field: SecretField): String? =
+        if (passes(SecretUse.SHOW)) asked.secret(itemId, field) else null
 
     /**
      * The newest [ContentSaves.HISTORY_MAX] earlier passwords, newest first: what this app ever keeps. A longer history
@@ -706,7 +906,7 @@ internal class ContentController(
     override fun passwordHistory(itemId: String): List<Long> = history(itemId).map { it.retiredAt }
 
     override fun previousPassword(itemId: String, index: Int): String? =
-        history(itemId).getOrNull(index)?.password?.ifEmpty { null }?.also { used(itemId) }
+        if (passes(SecretUse.SHOW)) asked.previousPassword(itemId, index) else null
 
     /** When this unlock last recorded a use of each item ([used]). */
     private val usedAt = HashMap<String, Long>()
@@ -729,17 +929,7 @@ internal class ContentController(
         host.recordUse(itemId, at)
     }
 
-    override fun oneTimeCode(itemId: String): OneTimeCode? {
-        val uri = doc(itemId)?.login?.totp?.ifEmpty { null } ?: return null
-        return try {
-            val config = Totp.parseUri(Totp.normalize(uri))
-            val nowSeconds = wallMs() / 1000
-            val period = config.periodSeconds
-            OneTimeCode(Totp.code(crypto, config, nowSeconds), (period - (nowSeconds % period)).toInt(), period)
-        } catch (e: Exception) {
-            null // a stored key this app cannot read shows no code, as before
-        }
-    }
+    override fun oneTimeCode(itemId: String): OneTimeCode? = if (passes(SecretUse.SHOW)) asked.code(itemId) else null
 
     override fun generatePassword(settings: GeneratorSettings): String {
         val options = GeneratorOptions(settings.length, settings.lower, settings.upper, settings.digits, settings.symbols, settings.avoidAmbiguous)
@@ -764,53 +954,63 @@ internal class ContentController(
 
     override suspend fun saveLogin(itemId: String?, input: LoginInput, vaultId: String?): ActionResult = closedSave(input.name, itemId) ?: action {
         if (input.name.isBlank()) return@action ActionResult.Failed(ContentCopy.NAME_REQUIRED)
+        val kept = input.keptFields
+        val typed = mapOf(SecretField.PASSWORD to input.password, SecretField.NOTES to input.notes, SecretField.TOTP_SECRET to input.totp)
+        keptBinding(itemId, input.openedItemId, input.openedRev, input.openId, kept, typed)?.let { return@action it }
         val totp = if (input.totp.isBlank()) "" else Totp.normalize(input.totp)
         if (totp.isNotEmpty() && runCatching { Totp.parseUri(totp) }.isFailure) return@action ActionResult.Failed(ContentCopy.TOTP_INVALID)
         val existing = itemId?.let { source.open(it) ?: return@action ActionResult.Failed(goneLine(it)) }
+        keptChanged(input.openId, kept, existing)?.let { return@action it }
         // A copy of the existing document, never a rebuild: favorites, the password history, the passkey record (spec 08),
-        // attachments and fields this client does not know survive the edit (spec 02 §3).
+        // attachments and fields this client does not know survive the edit (spec 02 §3). A kept field stays as stored,
+        // byte for byte: never reshaped, never read out.
         val base = existing?.doc ?: ItemDoc(type = "login", name = "")
         val doc = base.copy(
             name = input.name.trim(),
-            notes = input.notes.ifBlank { null },
+            notes = if (SecretField.NOTES in kept) base.notes else input.notes.ifBlank { null },
             favorite = input.favorite,
             login = (base.login ?: LoginData()).copy(
                 username = input.username,
-                password = input.password,
+                password = if (SecretField.PASSWORD in kept) base.login?.password else input.password,
                 uris = input.uris.map { it.trim() }.filter { it.isNotEmpty() },
-                totp = totp.ifEmpty { null },
+                totp = if (SecretField.TOTP_SECRET in kept) base.login?.totp else totp.ifEmpty { null },
             ),
         )
-        write(itemId, existing, doc, vaultId)
+        write(itemId, existing, doc, vaultId).also { if (it == ActionResult.Ok) dropOpen(input.openId) }
     }
 
     override suspend fun saveCard(itemId: String?, input: CardInput, vaultId: String?): ActionResult = closedSave(input.name, itemId) ?: action {
         if (input.name.isBlank()) return@action ActionResult.Failed(ContentCopy.CARD_NAME_REQUIRED)
+        val kept = input.keptFields
+        val typed = mapOf(SecretField.CARD_NUMBER to input.number, SecretField.CARD_CODE to input.securityCode, SecretField.NOTES to input.notes)
+        keptBinding(itemId, input.openedItemId, input.openedRev, input.openId, kept, typed)?.let { return@action it }
         val combined = if (input.expMonth.isNotBlank() && CardNormalize.padMonth(input.expMonth) == null && input.expYear.isBlank()) CardNormalize.parseExpiry(input.expMonth) else null
         val month = combined?.expMonth ?: CardNormalize.padMonth(input.expMonth)
         val year = combined?.expYear ?: CardNormalize.yearTo4(input.expYear)
         if ((input.expMonth.isNotBlank() && month == null) || (input.expYear.isNotBlank() && year == null)) return@action ActionResult.Failed(ContentCopy.CARD_EXPIRY_INVALID)
         val existing = itemId?.let { source.open(it) ?: return@action ActionResult.Failed(goneLine(it)) }
         if (existing != null && existing.doc.type != "card") return@action ActionResult.Failed(ContentCopy.ITEM_GONE)
+        keptChanged(input.openId, kept, existing)?.let { return@action it }
         // No card number is longer than 19 digits (ISO/IEC 7812). A number already stored is kept as it is.
         val digits = CardNormalize.digitsOnly(input.number)
         if (digits.length > CARD_NUMBER_MAX_DIGITS && digits != existing?.doc?.card?.number) return@action ActionResult.Failed(ContentCopy.CARD_NUMBER_TOO_LONG)
         val base = existing?.doc ?: ItemDoc(type = "card", name = "", card = CardData())
+        // A kept field stays as stored, byte for byte (a kept number keeps the brand worked out from it then).
         val doc = base.copy(
             name = input.name.trim(),
-            notes = input.notes.ifBlank { null },
+            notes = if (SecretField.NOTES in kept) base.notes else input.notes.ifBlank { null },
             favorite = input.favorite,
             card = (base.card ?: CardData()).copy(
                 cardholderName = input.cardholder.trim().ifBlank { null },
-                number = digits.ifBlank { null },
+                number = if (SecretField.CARD_NUMBER in kept) base.card?.number else digits.ifBlank { null },
                 expMonth = month,
                 expYear = year,
-                securityCode = CardNormalize.digitsOnly(input.securityCode).ifBlank { null },
+                securityCode = if (SecretField.CARD_CODE in kept) base.card?.securityCode else CardNormalize.digitsOnly(input.securityCode).ifBlank { null },
                 postalCode = input.postalCode.trim().ifBlank { null },
-                brand = CardNormalize.brand(input.number),
+                brand = if (SecretField.CARD_NUMBER in kept) base.card?.brand else CardNormalize.brand(input.number),
             ),
         )
-        write(itemId, existing, doc, vaultId)
+        write(itemId, existing, doc, vaultId).also { if (it == ActionResult.Ok) dropOpen(input.openId) }
     }
 
     override fun cardNumberWarning(number: String): String? {
@@ -824,10 +1024,16 @@ internal class ContentController(
 
     override suspend fun saveNote(itemId: String?, input: NoteInput, vaultId: String?): ActionResult = closedSave(input.name, itemId) ?: action {
         if (input.name.isBlank()) return@action ActionResult.Failed(ContentCopy.NOTE_NAME_REQUIRED)
+        val kept = input.keptFields
+        keptBinding(itemId, input.openedItemId, input.openedRev, input.openId, kept, mapOf(SecretField.NOTES to input.text))?.let { return@action it }
         val existing = itemId?.let { source.open(it) ?: return@action ActionResult.Failed(goneLine(it)) }
         if (existing != null && existing.doc.type != "note") return@action ActionResult.Failed(ContentCopy.ITEM_GONE)
+        keptChanged(input.openId, kept, existing)?.let { return@action it }
         val base = existing?.doc ?: ItemDoc(type = "note", name = "")
-        write(itemId, existing, base.copy(name = input.name.trim(), notes = input.text.ifBlank { null }, favorite = input.favorite), vaultId)
+        // A kept body stays as stored, byte for byte, whitespace and all.
+        val notes = if (SecretField.NOTES in kept) base.notes else input.text.ifBlank { null }
+        write(itemId, existing, base.copy(name = input.name.trim(), notes = notes, favorite = input.favorite), vaultId)
+            .also { if (it == ActionResult.Ok) dropOpen(input.openId) }
     }
 
     /**
@@ -1137,6 +1343,20 @@ internal class ContentController(
         if (p.beforeSeals.isEmpty()) return false
         val sealed = serverRow(p.newItemId)?.blob ?: return false
         return sealDigest(sealed) in p.beforeSeals
+    }
+
+    /**
+     * A row that waited in the queue was sealed again under its own change id, with a new envelope ([from] the one it
+     * carried, [to] the one it carries now): each kept save that holds [from]'s digest among its [KeptSave.beforeSeals]
+     * takes [to]'s too, so that the row, waiting or landed, is still one that waited before it ([movedByBefore]). A
+     * record that cannot be read or written leaves the save as it was.
+     */
+    private fun carrySealedAgain(from: String, to: String) {
+        if (closed) return
+        val all = (kept.load() as? KeptRead.Read)?.value ?: return
+        val old = sealDigest(from)
+        val new = sealDigest(to)
+        for (p in all) if (old in p.beforeSeals && new !in p.beforeSeals) kept.keep(p.afterSealedAgain(new))
     }
 
     /**
@@ -1533,7 +1753,24 @@ internal class ContentController(
         publish()
     }
 
+    /**
+     * Opening or saving a file is a show. Inside the grace (or with the setting off) the file is read at once. Outside it
+     * the read waits on the ask and reads the file only after its yes; a cancel, a lock, the fifth wrong answer or a later
+     * ask in its place ends it with nothing read. A file the item does not list answers as gone at once, with no ask: the
+     * item's files are listed without one.
+     */
     override suspend fun readAttachment(itemId: String, attachmentId: String): AttachmentContent {
+        // With no gate nothing is read: the content fails closed.
+        val g = gate ?: return AttachmentContent("", null, null)
+        if (g.passes(SecretUse.SHOW)) return asked.attachment(itemId, attachmentId)
+        if (!closed && itemDetail(itemId)?.attachments?.none { it.id == attachmentId } != false) {
+            return AttachmentContent("", null, ContentCopy.FILE_GONE)
+        }
+        val yes = suspendCancellableCoroutine<Boolean> { k -> g.askToShow(itemId) { if (k.isActive) k.resume(it) } }
+        return if (yes) asked.attachment(itemId, attachmentId) else AttachmentContent("", null, null)
+    }
+
+    private suspend fun openAttachment(itemId: String, attachmentId: String): AttachmentContent {
         if (closed) return AttachmentContent("", null, null)
         val ref = source.open(itemId)?.doc?.attachments?.firstOrNull { it.id == attachmentId }
             ?: return AttachmentContent("", null, ContentCopy.FILE_GONE)
@@ -1659,7 +1896,11 @@ internal class ContentController(
             is ItemResult.Ok -> {
                 trashRead = trashRead?.minus(itemId)
                 recordTrashDone(itemId, restored = true, deleted, doc.name)
-                say(ContentCopy.TRASH_RESTORED, ContentNoticeKind.DONE)
+                val removed = source.trashFilesLeftOut
+                say(
+                    if (removed > 0) ContentCopy.trashRestoredWithoutFiles(doc.name, removed, source.trashFilesNamed) else ContentCopy.trashRestored(source.keptDeletedFilesLeftOut),
+                    ContentNoticeKind.DONE,
+                )
                 ActionResult.Ok
             }
             is ItemResult.Failed -> writeFailed(r.why, ContentCopy.During.OTHER, deleted.vaultId)
@@ -1746,7 +1987,8 @@ internal class ContentController(
         return source.openItemVersion(itemId, vaultId, rev)
     }
 
-    override fun historyPassword(itemId: String, rev: Long): String? = wholeVersion(itemId, rev)?.login?.password?.ifEmpty { null }
+    override fun historyPassword(itemId: String, rev: Long): String? =
+        if (passes(SecretUse.SHOW)) asked.historyPassword(itemId, rev) else null
 
     override suspend fun restoreItemVersion(itemId: String, rev: Long): ActionResult = action {
         val version = wholeVersion(itemId, rev) ?: return@action ActionResult.Failed(ContentCopy.HISTORY_GONE)
@@ -1827,15 +2069,20 @@ internal class ContentController(
 
     override fun fillMatches(itemId: String, identifiers: List<String>): Boolean = FillRules.matches(fillItem(itemId), identifiers)
 
-    override fun fillCredential(itemId: String): FillCredential? = FillRules.credential(fillItem(itemId))?.also { used(itemId) }
+    /** A fill's values: on a phone only inside the grace (FILL is asked there); elsewhere as the fill asks. */
+    override fun fillCredential(itemId: String): FillCredential? =
+        if (passes(SecretUse.FILL)) asked.fillCredential(itemId, recorded = true) else null
 
     override fun fillCards(): List<FillCard> = FillRules.cards(workingSet())
 
-    override fun fillCardField(itemId: String, field: String): String? = FillRules.cardField(fillItem(itemId), field)?.also { used(itemId) }
+    override fun fillCardField(itemId: String, field: String): String? =
+        if (passes(SecretUse.FILL)) asked.cardField(itemId, field, recorded = true) else null
 
-    override fun fillCredentialUnrecorded(itemId: String): FillCredential? = FillRules.credential(fillItem(itemId))
+    override fun fillCredentialUnrecorded(itemId: String): FillCredential? =
+        if (passes(SecretUse.FILL)) asked.fillCredential(itemId, recorded = false) else null
 
-    override fun fillCardFieldUnrecorded(itemId: String, field: String): String? = FillRules.cardField(fillItem(itemId), field)
+    override fun fillCardFieldUnrecorded(itemId: String, field: String): String? =
+        if (passes(SecretUse.FILL)) asked.cardField(itemId, field, recorded = false) else null
 
     override fun recordFillPicked(itemId: String): Boolean {
         val item = fillItem(itemId) ?: return false
@@ -2078,7 +2325,7 @@ internal class ContentController(
         }
     }
 
-    override fun pendingSavePassword(id: String): String? = if (closed) null else saves?.password(id)
+    override fun pendingSavePassword(id: String): String? = if (passes(SecretUse.SHOW)) asked.pendingSavePassword(id) else null
 
     private fun outcome(r: SaveOutcome): ActionResult = when (r) {
         is SaveOutcome.Done -> {
@@ -2588,7 +2835,36 @@ internal class ContentController(
         publish()
     }
 
-    override suspend fun openExport(kind: ExportKind): ActionResult = action(readOnly = true) {
+    /**
+     * When the open export got the yes its opening asked for, on the engine's monotonic clock; null while no export holds
+     * one. That one yes covers this export's files until [closeExport], the content's close (a lock, a sign-out, a
+     * switch) or [EXPORT_YES_MS]; it opens no grace for anything else. Memory only.
+     */
+    private var exportYesAt: Long? = null
+
+    private fun exportCovered(): Boolean {
+        // With no gate no export's file is handed out: the content fails closed.
+        val g = gate ?: return false
+        val at = exportYesAt ?: return false
+        val now = g.monotonicMs()
+        return !closed && now >= at && now - at < EXPORT_YES_MS
+    }
+
+    /** Each opening of an export: a yes counts only for the export whose opening asked for it. */
+    private var exportOpenings = 0L
+
+    /**
+     * Every export asks when it opens, even inside a grace (it is every item at once), and an earlier export's yes ends
+     * here. The ask goes on show and the export opens meanwhile; its files answer only after that ask's yes.
+     */
+    override suspend fun openExport(kind: ExportKind): ActionResult {
+        exportYesAt = null
+        val opening = ++exportOpenings
+        gate?.askForExport { yes -> if (yes && opening == exportOpenings && !closed) exportYesAt = gate?.monotonicMs() }
+        return openExportAsked(kind)
+    }
+
+    private suspend fun openExportAsked(kind: ExportKind): ActionResult = action(readOnly = true) {
         // An export holds what the server has (spec 07); offline or stopped, the copy as of the last sync, said so.
         val r = runSync()
         val offline = r !is ActionResult.Ok && (sync == VaultSyncState.OFFLINE || source.halted)
@@ -2609,18 +2885,19 @@ internal class ContentController(
     }
 
     override fun closeExport() {
+        exportYesAt = null
+        exportOpenings++
         ports.exporting = null
         publish()
     }
 
-    override fun csvFile(acknowledged: Boolean, plaintextAcknowledged: Boolean): ExportFile? {
-        if (closed) return null
-        val f = ports.csvFile(acknowledged, plaintextAcknowledged)
-        publish()
-        return f
-    }
+    override fun csvFile(acknowledged: Boolean, plaintextAcknowledged: Boolean): ExportFile? =
+        if (exportCovered()) asked.csv(acknowledged, plaintextAcknowledged) else null
 
-    override suspend fun backupFile(passphrase: String, confirm: String): ExportFile? {
+    override suspend fun backupFile(passphrase: String, confirm: String): ExportFile? =
+        if (exportCovered()) asked.backup(passphrase, confirm) else null
+
+    private suspend fun makeBackup(passphrase: String, confirm: String): ExportFile? {
         if (closed) return null
         try {
             return ports.backupFile(passphrase, confirm, ::publish) { !closed }
@@ -2694,8 +2971,16 @@ internal class ContentController(
      * One kept save as one change of a policy's one attempt before the copy is removed: its files, set aside encrypted,
      * which go up first, then its item's put, sealed now. [put] is null when it cannot be sent as it was made (a file of
      * it is not on this device or could not be read, or it could not be sealed: the account locked): counted as not sent.
+     * [sealAbove] seals the same put again, under the same change id, above a top the attempt read (the highest counter
+     * among the item's archived versions, for a put over a row that carries the conflict flag); null where it cannot.
      */
-    internal class KeptChange(val itemId: String, val vaultId: String, val files: List<Pair<String, ByteArray>>, val put: io.silencelen.andvari.core.model.wire.Mutation?)
+    internal class KeptChange(
+        val itemId: String,
+        val vaultId: String,
+        val files: List<Pair<String, ByteArray>>,
+        val put: io.silencelen.andvari.core.model.wire.Mutation?,
+        val sealAbove: (Long) -> io.silencelen.andvari.core.model.wire.Mutation? = { null },
+    )
 
     /**
      * The saves counted by [keptSavesWaiting], each as a [KeptChange], sealed while the account is open: what the attempt
@@ -2724,12 +3009,12 @@ internal class ContentController(
         val doc = finishedDoc(p, current, older, overHeldChange(p, current))
         val base = if (older) current!!.rev else p.baseRev
         val mutationId = Bytes.uuidV4FromBytes(crypto.sha256("kept-save|${p.id}|$base".encodeToByteArray()))
-        val put = try {
-            (source.sealedPut(mutationId, p.newItemId, doc, p.vaultId, base, isNew = p.itemId == null) as? ItemResult.Ok)?.value
+        fun sealed(top: Long?) = try {
+            (source.sealedPut(mutationId, p.newItemId, doc, p.vaultId, base, isNew = p.itemId == null, top = top) as? ItemResult.Ok)?.value
         } catch (e: KeysGoneException) {
             null // locked: nothing is sealed, and the save counts as not sent
         }
-        return KeptChange(p.newItemId, p.vaultId, files, put)
+        return KeptChange(p.newItemId, p.vaultId, files, sealed(null)) { top -> sealed(top) }
     }
 
     /**
@@ -2958,6 +3243,9 @@ internal class ContentController(
 
         /** Releases of one item closer together than this are one use ([used]). */
         const val USE_WINDOW_MS = 60_000L
+
+        /** How long the yes an export's opening asked for covers its files at most, on the monotonic clock. */
+        const val EXPORT_YES_MS = 10 * 60_000L
 
         private val tokens = kotlinx.atomicfu.locks.SynchronizedObject()
         private var lastNoticeToken = 0L

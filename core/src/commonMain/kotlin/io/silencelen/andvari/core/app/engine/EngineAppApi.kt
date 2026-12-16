@@ -213,7 +213,7 @@ fun dialingTransport(dialer: io.silencelen.andvari.core.client.net.Dialer): Wire
  * [EngineFlow], and the instance a snapshot shows is the one of the screen on show; with a session it is the
  * session's. What the last check of a chain found is kept per origin ([cardStatuses]).
  */
-open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.andvari.core.app.FastUnlock, io.silencelen.andvari.core.app.UnlockForFilling {
+open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.andvari.core.app.FastUnlock, io.silencelen.andvari.core.app.UnlockForFilling, io.silencelen.andvari.core.app.AskAgainApi, io.silencelen.andvari.core.app.AskKeyApi {
     internal val crypto: CryptoProvider get() = engine.crypto
     internal val takesSetupLinks: Boolean get() = this is io.silencelen.andvari.core.app.DesktopAppApi
 
@@ -362,10 +362,15 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
     internal var phase: AppPhase = AppPhase.STARTING
         set(value) {
             if (!onMainOrSaid("phase")) return onMainAgain { phase = value }
-            kotlinx.atomicfu.locks.synchronized(stampLock) {
-                if (field == AppPhase.UNLOCKED && value != AppPhase.UNLOCKED) lockGeneration++
+            val leftUnlocked = kotlinx.atomicfu.locks.synchronized(stampLock) {
+                val left = field == AppPhase.UNLOCKED && value != AppPhase.UNLOCKED
+                if (left) lockGeneration++
                 field = value
+                left
             }
+            // Every road out of the open vault ends the ask, as a lock does: the grace and the one-fill yes go, and an
+            // action waiting on its ask is dropped for good, never resumed at the next unlock.
+            if (leftUnlocked) ask.ended()
         }
 
     /** Guards [lockGeneration] and the snapshot set in [publish] against a change of the phase on another thread. */
@@ -450,6 +455,9 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
 
     private val entryPart = EngineEntry(this)
     private val kitPart = EngineKit(this)
+
+    /** The ask before a secret is shown, copied or (on the phones) filled ([EngineAsk]). */
+    internal val ask = EngineAsk(this).also { gate -> kitPart.askBeforeShowingHeldReveal = { resume -> gate.beforeHeldReveal(resume) } }
     private val instanceFlow = EngineInstance(this)
     private val unbound = Unbound(this)
     private val twoStepPart = EngineTwoStep(this)
@@ -617,6 +625,8 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      * threw is added to the close's throw; after a close that threw nothing it is thrown as before.
      */
     internal fun endVaultCaught(deleteFor: io.silencelen.andvari.core.client.session.KeptSession?, road: CopyRoad? = null, keepUses: Boolean = false): Throwable? {
+        // The session ends here: the ask's grace with it, and an action waiting on its ask is dropped for good.
+        ask.ended()
         val closing = vault?.takeIf { !it.closed && it.keptAtRest }?.let { StopKnown(it.origin, it.userId, it.items.stoppedAtJump) }
         val fault = closeCaught(vault, keepUses)
         // Every end of a session closes the vault here: a vault opened for filling without its kit is no longer open.
@@ -880,7 +890,10 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         val gone = all.filter { it.second == userId && heldAtOriginOnly(origin, it.first) }
         // The held list lets go first: a copy whose deletion is refused is held again by the deletion itself.
         setHeld(all - gone.toSet())
-        val each = (gone + (origin to userId)).distinct().map { (o, u) -> dropData(o, u, road).also { if (it == true) engine.state.set(leftKey(o, u), null) } }
+        val accounts = (gone + (origin to userId)).distinct()
+        // The ask key goes with the account, whatever becomes of its copy.
+        for ((o, u) in accounts) ask.keyGoneWith(o, u)
+        val each = accounts.map { (o, u) -> dropData(o, u, road).also { if (it == true) engine.state.set(leftKey(o, u), null) } }
         // False where a copy stayed at rest (refused, or its file could not be deleted); null where one waits behind a run.
         return if (false in each) false else if (null in each) null else true
     }
@@ -900,6 +913,9 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         val there = all.filter { it.first == origin }
         // The held list lets go first: a copy whose deletion is refused is held again by the deletion itself.
         setHeld(all - there.toSet())
+        // The ask key of every account there goes with the server, held or not.
+        for ((o, u) in there) ask.keyGoneWith(o, u)
+        ask.keysGoneAt(origin)
         for ((o, u) in there) if (dropData(o, u, road) == true) engine.state.set(leftKey(o, u), null)
         // What a lock overtook of an account that signed out before (it is no longer held here) goes too.
         for (name in unsavedKept.namesAt(origin)) stores.dropUnsaved(name)
@@ -1705,6 +1721,9 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
             policyWipe = if (this::trust.isInitialized) policyWipe.notice() else null,
             closedForPolicy = if (this::keeper.isInitialized) policyWipe.closedLine() else null,
             policyWipeOwed = this::keeper.isInitialized && keeper.session?.let { policyWipe.marked(it.origin, it.userId) } == true,
+            ask = ask.onShow(),
+            askAgainOn = ask.settingOn(),
+            askNotice = ask.notice(),
         )
         val current = kotlinx.atomicfu.locks.synchronized(stampLock) {
             (generation == lockGeneration).also { if (it) flow.value = s }
@@ -2086,12 +2105,16 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      * ([io.silencelen.andvari.core.app.content.VaultContent.noticeShown]): what the content took
      * to say goes back when it closes, and the app's own next opening says it. What
      * `forFilling` changes in the password unlock (a kit left to the app) has nothing to change here: quick unlock opens
-     * no account whose kit is not confirmed unless its server is stopped, where no kit is made either.
+     * no account whose kit is not confirmed unless its server is stopped, where no kit is made either. As every fill
+     * unlock, it is the yes for the one fill it was started for ([fillOnePick]), and opens no grace.
      */
-    override suspend fun quickUnlockForFilling(screen: LockedScreen): QuickUnlockResult = quickUnlockNow(screen)
+    override suspend fun quickUnlockForFilling(screen: LockedScreen): QuickUnlockResult =
+        quickUnlockNow(screen).also { if (it == QuickUnlockResult.DONE) ask.fillUnlocked() }
 
     private suspend fun quickUnlockNow(screen: LockedScreen): QuickUnlockResult {
         if (phase != AppPhase.LOCKED || snapshot.locked !== screen) return QuickUnlockResult.STALE
+        // After the lock that five wrong answers to the ask made, only the master password opens, over a restart too.
+        if (ask.masterPasswordOnly()) return QuickUnlockResult.USE_PASSWORD
         val q = quick ?: return QuickUnlockResult.USE_PASSWORD
         if (!quickUsableNow()) {
             // A damaged pin is said as such before anything else; otherwise the password is the way in now. A move whose
@@ -2434,10 +2457,10 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
      * The surface that only fills shows none of what the opening says and reports no notice shown
      * ([io.silencelen.andvari.core.app.content.VaultContent.noticeShown]): what the content took to say goes back when it
      * closes, and the app's own next opening
-     * says it.
+     * says it. It is the yes for the one fill it was started for ([fillOnePick]), and opens no grace.
      */
     override suspend fun unlockForFilling(screen: LockedScreen, password: String): VaultUnlockResult =
-        unlockWith(screen, password, putOffReKey = true, forFilling = true)
+        unlockWith(screen, password, putOffReKey = true, forFilling = true).also { if (it == VaultUnlockResult.DONE) ask.fillUnlocked() }
 
     /**
      * The vault was opened by [unlockForFilling] without the kit the account owes ([AccountSnapshot.kitDueAtOpening]);
@@ -2468,6 +2491,8 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         }
         return when (answer) {
             KeptUnlock.Unlocked -> {
+                // The master password was right: the ask's wrong-answer count, its notice and master-password-only go.
+                ask.clearAtPasswordUnlock()
                 // §12.2 rule 7, before the kit step as before the vault: the password was right, and the snapshot is
                 // now the first screen with its notice.
                 if (refuseHeldOperator()) {
@@ -2589,6 +2614,8 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         if (closed) return
         // Off the main thread the whole lock is made again on main, from its start; nothing of it is made here.
         if (!onMainOrSaid("lock")) return onMainAgain { lock() }
+        // A lock ends the ask's grace, and an action waiting on its ask is dropped for good (not resumed at the unlock).
+        ask.ended()
         signInNotice = null
         if (phase == AppPhase.ENTRY) {
             // A kit of a committed change shown with the keeper's refusal is a secret on the screen of a device nobody may be
@@ -2642,6 +2669,52 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
             publish()
         }
     }
+
+    // ---- The ask before a secret is shown, copied or (on the phones) filled: run by [ask] ----
+
+    override fun requestSecret(itemId: String, field: io.silencelen.andvari.core.app.SecretField, use: io.silencelen.andvari.core.app.SecretUse, onResult: (String?) -> Unit) =
+        ask.requestSecret(itemId, field, use, onResult)
+
+    override fun requestOneTimeCode(itemId: String, use: io.silencelen.andvari.core.app.SecretUse, onResult: (io.silencelen.andvari.core.app.OneTimeCodeAnswer?) -> Unit) =
+        ask.requestOneTimeCode(itemId, use, onResult)
+
+    override fun requestHistoryPassword(itemId: String, rev: Long, use: io.silencelen.andvari.core.app.SecretUse, onResult: (String?) -> Unit) =
+        ask.requestHistoryPassword(itemId, rev, use, onResult)
+
+    override fun requestPendingSavePassword(saveId: String, use: io.silencelen.andvari.core.app.SecretUse, onResult: (String?) -> Unit) =
+        ask.requestPendingSavePassword(saveId, use, onResult)
+
+    /**
+     * One pick of the login [itemId] for a fill on a phone, the road the value gate takes for that pick: the FILL ask where
+     * one is due, then the login's values, once ([EngineAsk.fillOnePick]). A fill unlock is the yes for the one fill it
+     * was started for.
+     */
+    internal fun fillOnePick(itemId: String, onResult: (io.silencelen.andvari.core.app.FillCredential?) -> Unit) =
+        ask.fillOnePick(itemId, onResult)
+
+    override fun answerAskWithPassword(password: CharArray) = ask.answerWithPassword(password)
+
+    override fun askChallenge(): io.silencelen.andvari.core.app.AskChallenge? = ask.challenge()
+
+    /** Checked in one place only ([EngineAsk.answerWithBiometric]): a signature by the kept ask key over the challenge. */
+    override fun answerAskWithBiometric(result: io.silencelen.andvari.core.app.BiometricAnswer) = ask.answerWithBiometric(result)
+
+    override fun useMasterPasswordForAsk() = ask.usePassword()
+
+    override fun keepAskPublicKey(spki: ByteArray): Boolean = ask.keepKey(spki)
+
+    override fun askKeyGoneForGood() = ask.keyGoneForGood()
+
+    override fun askToTurnOn(accountId: String, onAnswer: (io.silencelen.andvari.core.app.AskKeyTurnOn?) -> Unit) =
+        ask.askToTurnOn(accountId, onAnswer)
+
+    override fun keepTurnedOnKey(pass: io.silencelen.andvari.core.app.AskKeyTurnOn, spki: ByteArray): Boolean = ask.keepTurnedOnKey(pass, spki)
+
+    override fun askPublicKeyKept(accountId: String): Boolean = ask.publicKeyKept(accountId)
+
+    override fun cancelAsk() = ask.cancel()
+
+    override fun setAskAgain(on: Boolean) = ask.setAskAgain(on)
 
     /**
      * Three wrong entries on the check of a kit shown with the keeper's refusal: no session can make a new kit, so that kit
@@ -4413,6 +4486,7 @@ internal class DelegatingTrust(private val get: () -> io.silencelen.andvari.core
     override suspend fun pinFromOwnCard0(origin: String, card0Frame: String, operatorUserId: String, operatorEmailNorm: String, ownSignPub: ByteArray) =
         get().pinFromOwnCard0(origin, card0Frame, operatorUserId, operatorEmailNorm, ownSignPub)
     override suspend fun refresh(origin: String) = get().refresh(origin)
+    override suspend fun refreshUnlent(origin: String) = get().refreshUnlent(origin)
     override suspend fun followMove(status: CardStatus.Moved) = get().followMove(status)
     override suspend fun acceptKindChange(status: CardStatus.KindChanged) = get().acceptKindChange(status)
     override fun forget(origin: String) = get().forget(origin)

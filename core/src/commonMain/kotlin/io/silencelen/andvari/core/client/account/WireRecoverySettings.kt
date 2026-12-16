@@ -185,9 +185,11 @@ class WireRecoverySettings(
             EscrowUpload(Bytes.toB64(sealed), record.fp)
         }
         // The new choice supersedes the record it replaces (design §5.4): stamped after the held one on every attempt,
-        // so a device whose clock runs behind still turns operator recovery off for good.
+        // so a device whose clock runs behind still turns operator recovery off for good. Sent once: a 409 is never
+        // merged and sent again over a choice another device made meanwhile; the caller reads again instead.
         var written = record
-        val w = store.updateVia({ doc -> written = AccountMerge.supersedingRecovery(record, doc.recovery); doc.copy(recovery = written) }) { put ->
+        val change = AccountMerge.settingsChoiceChange(record)
+        val w = store.updateVia({ doc -> change(doc).also { written = it.recovery ?: record } }, resend = false) { put ->
             // The escrow was sealed before the account-state read's wait: never sent once the keys are wiped.
             account.guard.check()
             key.proved(client, crypto, WireRoute.ACCOUNT_RECOVERY_PUT, WireJson.json.encodeToString(AccountRecoveryPut.serializer(), AccountRecoveryPut(record.posture, escrow, null, put)),

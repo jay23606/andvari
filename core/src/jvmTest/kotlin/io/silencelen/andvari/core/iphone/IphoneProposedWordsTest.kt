@@ -292,34 +292,6 @@ class IphoneProposedWordsTest {
         val platform = ItemText.label(AppPlatform.ANDROID.wireName)
         assertEquals(words2(IphonePlaceholder.DEVICE_LINK_APPROVE.name).replace("{1}", platform).replace("{0}", name), text)
         assertTrue(name in text && platform in text, "the name and the platform: $text")
-        val press = assertNotNull(IphonePlaceholder.DEVICE_LINK_APPROVE_BIOMETRIC.words, "the press's words")
-        assertFalse(press in text, "the press it does not draw is not named: $text")
-        b.crashes.none()
-    }
-
-    /** Attack: the line of the master password only on a page that draws the press of fingerprint or face; a second source of the choice. */
-    @Test
-    fun theApproveLineWithTheFingerprintPressNamesIt() {
-        val b = LinkBed()
-        b.start("Ada's tablet", AppPlatform.IOS, offered = true)
-        assertTrue(b.bioDrawn(), "the bed: the press of fingerprint or face")
-        val name = ItemText.label("Ada's tablet")
-        val platform = ItemText.label(AppPlatform.IOS.wireName)
-        val line = b.approveLine()
-        assertEquals(WITH_BIOMETRIC, line.placeholder.name)
-        assertEquals(listOf(name, platform), line.args)
-        val text = line.shown()
-        assertWhole(text, "the approve line")
-        assertEquals(words2(WITH_BIOMETRIC).replace("{1}", platform).replace("{0}", name), text)
-        val press = assertNotNull(IphonePlaceholder.DEVICE_LINK_APPROVE_BIOMETRIC.words, "the press's words")
-        assertTrue(press in text, "the press it draws is named: $text")
-        // The same standing state turned off and on again: the line follows the press each time.
-        for (round in 0 until 4) {
-            val on = round % 2 == 1
-            b.offer(on)
-            assertEquals(on, b.bioDrawn(), "round $round: the press")
-            assertEquals(if (on) WITH_BIOMETRIC else IphonePlaceholder.DEVICE_LINK_APPROVE.name, b.approveLine().placeholder.name, "round $round: the line")
-        }
         b.crashes.none()
     }
 
@@ -756,7 +728,7 @@ class IphoneProposedWordsTest {
         const val FIXTURE_ROWS = 58
 
         /** The second fixture's rows, header left out. */
-        const val FIXTURE_2_ROWS = 6
+        const val FIXTURE_2_ROWS = 5
 
         /** The start of the names of the check run's four answers. */
         const val VERDICT = "HEALTH_VERDICT_"
@@ -810,9 +782,6 @@ class IphoneProposedWordsTest {
         const val ITEMS = "vault.settings.storage.items"
         const val SHARED = "vault.settings.storage.sharedVaults"
         const val LINKS = "vault.settings.storage.links"
-
-        /** The approve line of a device link on a page that also draws the press of fingerprint or face. */
-        const val WITH_BIOMETRIC = "DEVICE_LINK_APPROVE_WITH_BIOMETRIC"
 
         const val SETTINGS = "vault.settings"
         const val OPEN = "vault.settings.devices.open"

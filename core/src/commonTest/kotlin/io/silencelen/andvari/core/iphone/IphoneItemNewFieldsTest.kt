@@ -157,6 +157,12 @@ class IphoneItemNewFieldsTest {
         /** The fields drawn hidden with the eye. */
         val EYED = setOf("password", "totp", "cardNumber", "cardCode")
 
+        /**
+         * The secrets the existing items these cases seed hold, which their editor keeps (started empty, a Show press
+         * directly under each): the login's password, the card's number and the note's text.
+         */
+        val KEPT = mapOf("login" to setOf("password"), "card" to setOf("cardNumber"), "note" to setOf("notes"))
+
         /** A text for every field, as a person types them. */
         val TYPED = mapOf(
             "username" to "k11-user",
@@ -393,12 +399,18 @@ class IphoneItemNewFieldsTest {
             val id = "${IphoneItemEditRows.ROOT}.$e"
             val fields = fieldsOf(kind)
             val ids = b.ids().filter { it.startsWith("$id.") }
-            // A login's Generate press stands directly under its password.
-            val drawn = fields.flatMap { if (it == "password") listOf("$id.$it", "$id.generate") else listOf("$id.$it") }
+            // A kept secret has its Show press directly under it; a login's Generate press stands under its password's.
+            val kept = KEPT.getValue(kind)
+            val drawn = fields.flatMap {
+                listOf("$id.$it") +
+                    (if (it in kept) listOf("$id.$it.show") else emptyList()) +
+                    (if (it == "password") listOf("$id.generate") else emptyList())
+            }
             assertEquals(listOf("$id.back", "$id.title", "$id.name") + drawn + listOf("$id.save"), ids, "$kind: its rows")
             for (field in fields) {
                 val input = assertIs<IphoneRow.Input>(b.row("$id.$field"))
                 assertNotNull(input.start, "$kind $field: its start")
+                assertEquals(field in kept, input.kept != null, "$kind $field: kept only where a secret is stored")
                 assertEquals(LOOKS.getValue(field).second, input.kind)
                 assertEquals(field in EYED, input.eye)
             }
@@ -435,7 +447,15 @@ class IphoneItemNewFieldsTest {
             val id = "${IphoneItemEditRows.ROOT}.$e"
             val ids = b.ids().filter { it.startsWith("$id.") }
             assertTrue(ids.none { it.endsWith(".notDrawn") }, "$kind edited: $ids")
-            assertEquals("$id.save", ids.getOrNull(ids.indexOf("$id.${IphoneItemEditRows.NOTES}") + 1), "$kind edited: the save after the notes")
+            // Kept notes (the note's text) have their Show press between them and the save.
+            val notes = ids.indexOf("$id.${IphoneItemEditRows.NOTES}")
+            val step = if ("notes" in KEPT.getValue(kind)) {
+                assertEquals("$id.${IphoneItemEditRows.NOTES}.show", ids.getOrNull(notes + 1), "$kind edited: the notes' Show press under them")
+                2
+            } else {
+                1
+            }
+            assertEquals("$id.save", ids.getOrNull(notes + step), "$kind edited: the save after the notes")
             b.actions.askLeaveItemEditor(item, e)
             b.actions.leaveItemEditor(item, e)
             b.actions.closeItem()

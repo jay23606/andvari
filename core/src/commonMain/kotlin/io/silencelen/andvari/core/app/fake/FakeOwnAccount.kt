@@ -483,6 +483,7 @@ internal class FakeOwnAccount(private val app: FakeAppApi) : InstanceApi, Device
     /** The person's own choice, made on this device: the account's record and this device's mirror of it (§4.5). */
     private fun choose(s: FakeSession, who: WhoCanRecover) {
         s.account.whoCanRecover = who
+        s.account.recoveryRecorded = true
         s.account.recoveryKeyChangedUnsigned = false
         app.ownMirrors += s.account.userId
     }

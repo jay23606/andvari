@@ -56,6 +56,8 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import io.silencelen.andvari.app.trust.Placeholder
 import io.silencelen.andvari.app.trust.UiText
+import io.silencelen.andvari.app.trust.KeptMask
+import io.silencelen.andvari.app.trust.keptName
 import io.silencelen.andvari.app.trust.labelRoom
 import io.silencelen.andvari.core.client.ANDVARI_CLIENT_VERSION
 import io.silencelen.andvari.core.client.Strength
@@ -106,6 +108,8 @@ class MainActivity : FragmentActivity() {
         io.silencelen.andvari.app.trust.isDebugBuild = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
         // Quick unlock's prompt is shown over this activity (the engine's PlatformKeyWrap must know it).
         io.silencelen.andvari.app.trust.TrustSeam.keyWrap(applicationContext).attach(this)
+        // The fingerprint ask's prompt is shown over this activity too, while it is here.
+        io.silencelen.andvari.app.trust.attachFingerprintAsk(model, this)
         model.start()
         // Note 11: the launch intent's link is taken once. A task reopened from Recents (or an activity restored after
         // the process died) carries the same old intent, and must not open the old link again.
@@ -133,7 +137,7 @@ class MainActivity : FragmentActivity() {
                 io.silencelen.andvari.app.update.AndroidUpdateNotice.forApp(applicationContext).checkIfDue(origin)
             }
         }
-        setContent { AndvariTheme { io.silencelen.andvari.app.trust.TrustApp(model) } }
+        setContent { AndvariTheme { io.silencelen.andvari.app.trust.WithUpdateNotice(applicationContext, model) { io.silencelen.andvari.app.trust.TrustApp(model) } } }
     }
 
     /**
@@ -173,6 +177,7 @@ class MainActivity : FragmentActivity() {
     override fun onDestroy() {
         if (isFinishing && !crashScreenShown) model.backgrounded().also { io.silencelen.andvari.app.autofill.ContentFillSession.HardLock.arm(applicationContext) }
         if (!crashScreenShown) io.silencelen.andvari.app.trust.TrustSeam.keyWrap(applicationContext).detach(this)
+        if (!crashScreenShown) io.silencelen.andvari.app.trust.detachFingerprintAsk(model, this)
         super.onDestroy()
     }
 
@@ -343,9 +348,11 @@ internal fun SecretField(
     val showState = revealed ?: remember { mutableStateOf(false) }
     val show = showState.value
     val effAction = imeActionFor(singleLine = true, imeAction = imeAction, onDone = onDone)
+    // Held kept in an editor: the fixed stand-in, heard as unchanged; its Show asks and shows what a yes fills in.
+    val kept = io.silencelen.andvari.app.trust.LocalKeptField.current?.takeIf { it.kept }
     // The label, in the field's own label style (small once it stands on the box's edge), gets its room when it wraps.
-    OutlinedTextField(value, onChange, Modifier.fillMaxWidth().padding(vertical = 4.dp).then(labelRoom(label, MaterialTheme.typography.bodySmall)), label = { Text(label) }, singleLine = true,
-        visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
+    OutlinedTextField(value, onChange, Modifier.fillMaxWidth().padding(vertical = 4.dp).then(labelRoom(label, MaterialTheme.typography.bodySmall)).keptName(kept, label), label = { Text(label) }, singleLine = true,
+        visualTransformation = if (kept != null) KeptMask else if (show) VisualTransformation.None else PasswordVisualTransformation(),
         // Cut E (v2 #4): a masking transformation alone does NOT tell the IME the field is a
         // secret — without KeyboardType.Password the keyboard's suggestion strip and personal
         // dictionary learn master passwords, item passwords, and backup passphrases. [digits]
@@ -353,7 +360,7 @@ internal fun SecretField(
         keyboardOptions = KeyboardOptions(keyboardType = if (digits) KeyboardType.NumberPassword else KeyboardType.Password, autoCorrectEnabled = false, imeAction = effAction),
         keyboardActions = KeyboardActions(onDone = if (effAction == ImeAction.Done && onDone != null) ({ onDone() }) else null),
         textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-        trailingIcon = { IconButton(onClick = { showState.value = !show }) { Icon(if (show) Icons.Default.VisibilityOff else Icons.Default.Visibility, if (show) "Hide $label" else "Show $label") } })
+        trailingIcon = { IconButton(onClick = { if (kept != null) kept.show { showState.value = true } else showState.value = !show }) { Icon(if (show) Icons.Default.VisibilityOff else Icons.Default.Visibility, if (show) "Hide $label" else "Show $label") } })
 }
 
 @Composable

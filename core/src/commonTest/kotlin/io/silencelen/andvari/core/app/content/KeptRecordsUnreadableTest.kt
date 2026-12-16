@@ -90,7 +90,7 @@ class KeptRecordsUnreadableTest {
         r.server.echo = true
         r.server.journal = true
         val engine = if (restarted) r.restarted() else r.engine
-        return EngineVaultContent(engine, r.crypto, TestHost(r), ContentKeeping(unlock(r), s.moves, s.keptSaves, s.files, s.applied, s.queue))
+        return EngineVaultContent(engine, r.crypto, TestHost(r), ContentKeeping(unlock(r), s.moves, s.keptSaves, s.files, s.applied, s.queue)).also { it.gate = TestOnlyOpenGate }
     }
 
     private fun login(name: String) = LoginInput(name, "me", "pw", listOf("https://example.com"), "", "", false)

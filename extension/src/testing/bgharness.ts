@@ -836,3 +836,16 @@ export async function signedInWorld({ origin = "https://vault.smith.example", ac
   }
   return { world, chain, server, acct, w };
 }
+
+/**
+ * The ask before the popup shows or copies a secret, turned off for the signed-in account through the worker's own
+ * road: setAskAgain(false) puts the setting's ask on show and the account's password answers it. For a rig whose
+ * subject is not the ask; the setting is kept per account in the world's storage, so later worker lives keep it off.
+ */
+export async function askOff(w, password) {
+  const off = w.popup({ type: "setAskAgain", on: false });
+  for (let i = 0; i < 100 && (await w.popup({ type: "askState" }))?.ask?.use !== "setting-off"; i++) await settle(1);
+  const said = await w.popup({ type: "answerAsk", password });
+  if (said?.answer !== "ok") throw new Error(`askOff: the setting's ask was answered ${JSON.stringify(said)}`);
+  if ((await off)?.ok !== true) throw new Error("askOff: the setting stayed on");
+}

@@ -53,7 +53,7 @@ class OpenedForOneUseTest {
         r.server.queue.add(r.response(50L, items = listOf(row)))
         assertTrue(r.engine.sync() is ItemResult.Ok)
         r.server.echo = true
-        val c = EngineVaultContent(r.engine, r.crypto, Host(r))
+        val c = EngineVaultContent(r.engine, r.crypto, Host(r)).also { it.gate = TestOnlyOpenGate }
         assertEquals(ActionResult.Ok, c.syncQuietly())
 
         assertEquals("", assertNotNull(r.engine.item(id)).doc.login?.passkey?.privateKey, "the working set keeps no private key")
@@ -69,7 +69,7 @@ class OpenedForOneUseTest {
     fun keepingOneDuplicate_writesTheOthersPasswordToHistory_readOnlyWhenAskedFor() = runBlocking<Unit> {
         val r = ItemRig(keepClosed = true)
         r.server.echo = true
-        val c = EngineVaultContent(r.engine, r.crypto, Host(r))
+        val c = EngineVaultContent(r.engine, r.crypto, Host(r)).also { it.gate = TestOnlyOpenGate }
         c.syncQuietly()
         assertEquals(ActionResult.Ok, c.saveLogin(null, LoginInput("Old", "me", "pw-old1", listOf("https://keep.test"), "", "", false), null))
         r.now += 60_000L

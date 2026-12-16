@@ -54,6 +54,13 @@ blobs between items, vaults, or purposes (`|`-joined UTF-8, spec 00 conventions)
 boxes (escrow, shared-vault grants) have no AD; their payloads are self-describing
 and receivers MUST validate the internal ids against the row they arrived on.
 
+Because `rev` is not in the AD, and the server keeps older versions of an item (section 7), the
+server could serve an older version of an item, or a deleted item, again under a new `rev`. So
+`rev` does not order the versions of one item. Their order is the item's counter `itemV`, sealed
+inside the document (section 3): every push seal writes one above the highest counter the writing
+device knows for that item, so a newer version always carries a higher counter than the versions
+it replaced.
+
 ## 3. Item plaintext document (formatVersions 1–2)
 
 JSON (not canonical — round-trips freely), `type` inside the ciphertext:
@@ -83,7 +90,8 @@ JSON (not canonical — round-trips freely), `type` inside the ciphertext:
   "attachments": [                       // mirrors attachmentIds; holds the SECRET half
     { "id": "uuid", "name": "scan.pdf", "size": 12345, "fileKey": "base64url(32B)" }
   ],
-  "logHead": { "seq": 12, "hash": "…64 hex…" }   // optional, items in shared vaults only (§10.5)
+  "logHead": { "seq": 12, "hash": "…64 hex…" },  // optional, items in shared vaults only (§10.5)
+  "itemV": 7                             // the item's counter (1.0.0): written by every push seal, see below
 }
 ```
 
@@ -95,6 +103,106 @@ verified head, or whose hash differs at a position it has verified, fetches the 
 comes, the vault's details note "An item mentions history the server hasn't shown" and, while that
 hint is unresolved, the member list is marked "may be incomplete". The vault's state never changes on
 an item head alone. Clients that do not know the field preserve it as an unknown key.
+
+**`itemV` (the item's counter, 1.0.0).** A top-level key whose value orders the versions of one
+item (section 2). The rules:
+
+- **Reading.** The same rule as a vault's `metaV` (section 4): only a JSON number that is a whole
+  number from 0 to 2^53-1 counts. A string (even of digits), a fraction, a negative number, null,
+  true or false, an object, an array, a number past 2^53-1, a key that is not at the top level,
+  and no key at all, all read as 0. Any value is valid under the shape rule (section 3.2): an item
+  is never refused for its counter.
+- **Writing.** Every push seal writes the counter, in place of any value the document carried: a
+  new item, an edit, a restore from the history or from the trash, a conflict copy, a copy or a
+  move into another vault, an import, and the put that clears a conflict flag. The value is one
+  above the highest of: the device's high-water mark for the item id, the counter of the version
+  of that item id the device holds (its live row, or the envelope its trash kept when the item was
+  deleted), and the highest counter among that item's puts still waiting to be sent. Each one the
+  device does not have counts as 0, so a new id starts at 1. At 2^53-1 a seal writes 2^53-1
+  again.
+- **Never an old value.** The counter of an older version is never written again: a restore, an
+  undo, a copy or a move seals one above, as any edit does. Clients take the counter out of every
+  document they open, so nothing a person sees, exports or edits carries it, and no caller can
+  hand an old counter back to a seal.
+- **Older clients and older items.** The key is additive within fv1-2, with no version bump. A
+  client that does not know it keeps it on a rewrite, unchanged, as any unknown key. An item
+  written before the counter carries none and reads as 0; there is no bulk re-stamp, so an item
+  gets its first counter at its first edit by a client that writes it.
+- **Marks.** Each device keeps a high-water mark for each item id: the highest counter it took for
+  that item, and whether the item stands deleted. The mark rises from a live row the device applied
+  at a pull, from a put of its own that the server took, and from the version a conflict displaced
+  that the device opened to make its copy; at the start of a session it rises from the rows the
+  device's copy holds (so a device that updates seeds its marks there). It never rises from a seal
+  alone (a put the server refuses leaves no mark above what the server holds), never from a version
+  opened from the history, and it is never lowered. A deletion keeps the highest counter and marks
+  the item deleted. Marks are kept beside the item homes (section 7.2), in the device's copy: they
+  survive a restart and a resync, and go only with the copy itself. Where the copy is kept only in
+  memory (the web client and the desktop app until the person keeps one, and the command-line tool,
+  which keeps none between runs), the marks last one run. A device link carries no marks.
+- **The guard.** A live row a device is served (in a delta, or in the whole list after a resync:
+  the rows held are read before the resync replaces them) is judged against the device's mark for
+  its item and the counter of the version the device holds. With no mark the device takes the row
+  (first sight). An item that stands deleted comes back only with a counter strictly above its
+  mark, with the conflict flag or without; a row at or below it is kept off and the item stays
+  deleted. For a live item, a counter at or above the mark is taken (an equal counter is not a step
+  back). A counter below the mark, without the conflict flag, is kept off: the device keeps the
+  version it holds, under the delivered rev and time, so its next edit goes from the rev the server
+  holds and replaces the row there; when it holds no version of the item, the row is set aside as
+  served, never shown, listed or filled. The cursor moves past every row kept off. A row kept off
+  is never sent back on its own: the person's next edit puts the newer version back.
+- **The conflict path.** A counter below the mark that comes with the conflict flag (an offline
+  change pushed late, which the server keeps as the item) is the item: the server's newest-write
+  rule stands. When the device holds a version above that row's counter, it keeps that version as a
+  conflict copy, under the copy id the pushing device's own copy takes
+  (`ConflictCopy.id(itemId, rev)` with the row's rev); where the device holds something else under
+  that id (a row that is not that version, or its own landing or given-up record that is not bound
+  to that version), the copy takes a fresh random id instead, and where it holds that same version
+  there,
+  the copy's put goes over it, so the two stay one. The copy's id and the change id of its put are
+  kept with it before the put leaves, and every try sends the same two. The copy counts as on the
+  server only by the server's answer to this device's own put of it (applied, or a conflict that
+  kept it, a put sent again and answered from the server's journal included), never by a row found
+  under its id, served or held; the device clears the flag with an ordinary seal only after that
+  answer. Until then the copy
+  waits on the device, with its files, and is tried again at a later sync (no sooner than a minute
+  after the last try, and after five tries in a row that did not land, no sooner than five minutes
+  after it, or at the next unlock); it is given up, with a notice, only when the vault turns
+  read-only for the account or goes, the version held does not open, or a server's policy removes
+  the device's copy: the one attempt before that removal tries it once, and one that does not land
+  there is counted as a change not sent, or, where its put got no answer in time or at all, as a
+  change that may or may not have arrived, with no notice of its own (spec 05). The command-line
+  tool keeps nothing between runs, so a command that ends with
+  such a copy unsent, or given up, says so and ends with exit code 9 (spec 01). The pushing device
+  raises its mark from the version the conflict displaced, so its own row, below that mark but
+  flagged and no older than what it holds, raises no notice and no second copy. A server that sets
+  the flag on a replay gets the older version shown as the item and the newer one as a visible copy
+  once it is saved: nothing is lost without a word. A seal made over a row that carries the conflict
+  flag (the flag clear, an edit of the flagged row, the clear after a held copy) and a restore
+  through the server's trash route go one above the highest counter among the item's archived
+  versions that open under the vault key as well as one above what the device knows (that value is
+  for the seal only, never the mark, and an empty list or one with no version that opens adds
+  nothing), and when the versions cannot be read nothing is sent: the change waits on the device,
+  kept and shown as an offline change is, until a later sync reads them, and a restore is not made,
+  so the item stays in the trash as when the restore gets no answer. In the one attempt before a
+  server's policy removes the copy, such a change is not sent and is counted as a change not sent
+  (spec 05).
+- **The notice.** What a device keeps off is said in one notice kind, `item-replay`, with a reason:
+  `older` (a newer version kept, or the row set aside), `deleted` (the item stays deleted) and
+  `older-won` (a flagged row is the item and this device saved the copy of its newer version whole;
+  a copy saved without some of its files is said by the line that names them, never as older-won). One
+  notice per vault and reason at each pull, with how many items; the item's name where the notice
+  counts one and the engine knows it. Each row is said once per item and rev. It is never only a
+  log line.
+- **Restoring an item kept deleted.** While an item stands deleted on a device and a live row of it
+  was kept deleted, the item shows in that device's trash and its kept envelope is not pruned; the
+  server's trash list and restore route leave a live row out, so a restore there is an ordinary edit
+  of that live row, from its rev, sealed one above the mark.
+
+The web client and the browser extension take the counter's rules in their own change; until it
+lands they take every version they are served (spec 05 R51).
+
+`spec/test-vectors/itemcounter.json` grades the reading rule (`parse`), the value a seal writes
+(`next`) and what a device does with a delivered row (`verdict`).
 
 **`login.passwordHistory` — two writers (amendments 2026-08-18, 2026-11-11); otherwise reserved.** The
 shape above is fixed (so the field could be adopted without a formatVersion bump) and every
@@ -166,8 +274,8 @@ ciphertext loss. Readers accept a `card` field at ANY fv they can open (e.g. an 
 doc whose `card` rode the unknown-field overlay through a legacy backup restore): the
 floor binds writers, not readers, and such an item re-floors to ≥ 2 on its next
 0.7.0 edit. The top-level key space doubles as the doc-level extension registry —
-`card` is CLAIMED (fv2), as are `dupeAck` (2026-08-18) and `check` (2026-08-22) — both
-additive within fv1-2 with no version bump; future top-level fields MUST pick unclaimed keys
+`card` is CLAIMED (fv2), as are `dupeAck` (2026-08-18), `check` (2026-08-22) and `itemV` (1.0.0, the
+item's counter, above): all additive within fv1-2 with no version bump; future top-level fields MUST pick unclaimed keys
 and stay additive within fv2 unless they change the meaning of existing fields.
 Under `login`, `passkey` is CLAIMED (§3.3), additive within fv1-2 with no version bump.
 
@@ -524,7 +632,9 @@ has one, the caller's address, meta `addr=` and the first 8 hex characters of th
 device, meta `route=` and the route's row), `totp_verify_wait` (a two-step code on a session refused by its
 device's back-off; meta: where, as `totp_verify_fail`'s); credentials and the second factor: `password_change`,
 `password_change_fail`, `totp_enroll`, `totp_rotate`, `totp_disable`, `totp_verify_fail`,
-`totp_setup_reauth_fail`, `require_link_set`; self-recovery: `recovery_self_verify_fail`,
+`totp_setup_reauth_fail`, `require_link_set`, and the two-step lock's (spec 03 §2.3) `totp_lock` (the account's
+two-step sign-in locked), `totp_unlock` (an unlock event; meta `password_change`, `recovery` or `operator`) and
+`totp_warn_mail` (the wrong-code mail sent); self-recovery: `recovery_self_verify_fail`,
 `recovery_self_commit`, `recovery_self_setup`, `recovery_self_setup_fail`, `recovery_self_confirm`,
 `recovery_self_confirm_stale`, `recovery_self_confirm_unbound`; the account: `account_delete`,
 `account_delete_denied`, `account_delete_reauth_fail`, `account_delete_stale` (a deletion refused
@@ -562,7 +672,8 @@ minutes). Such a row names no account, its address is the caller's /48 or IPv4 a
 and the number of failures it stands for. While it holds 10,000 callers, the failures of any further caller are
 added to one count per kind, written the same way but with no address. The server writes the counts it holds
 when it shuts down; a crash loses them.
-Retention: 365 days, and a deleted account's pseudonymised rows 90 days (spec 03 §13).
+Retention: 365 days, and a deleted account's pseudonymised rows 90 days (spec 03 §13). The 365 days never remove a
+`totp_lock` or `totp_unlock` row: time alone never lifts the two-step lock (spec 03 §2.3).
 
 Traffic analysis (who syncs when, item counts, sizes) is visible to the server by
 nature and accepted (spec 05). This table describes the **fresh baseline schema** of the
@@ -777,7 +888,9 @@ sweep → up-to-date cursor no-ops, stale cursor 410s then converges via `since=
   one, since no client writes it. **Exposed (item history & restore feature):**
   `GET /items/{id}/versions` (spec 03) serves them
   grant-checked; the client decrypts each blob under the VK it holds and can restore one as
-  an ordinary put. Two bounds the UI MUST state honestly: (1) at most the last **10**
+  an ordinary put. A restore, from the history or from the trash, is an ordinary push seal: it
+  writes the counter one above the highest the device knows for the item (section 3, `itemV`),
+  never the counter the old version carried, so the restored version is the newest one. Two bounds the UI MUST state honestly: (1) at most the last **10**
   versions ("up to the last 10", never "nothing is ever lost"); (2) **history resets at VK
   rotation** — the archive is ciphertext under the *current* VK, so the queued lazy VK
   rotation (ROADMAP — "VK lazy rotation on member removal") either prunes
@@ -787,7 +900,8 @@ sweep → up-to-date cursor no-ops, stale cursor 410s then converges via `since=
   never re-encrypts; it applies the newest write, archives the loser, and sets
   `conflict=true`. The next syncing client that can decrypt materializes a visible
   "(conflict copy)" item — new itemId, fresh envelope — then clears the flag with a
-  normal push. Both mutations are built from the flagged envelope's OWN plaintext and sealed
+  normal push. The copy is a new id, so its counter starts at 1 (section 3, `itemV`); the put that
+  clears the flag is a push seal like any other. Both mutations are built from the flagged envelope's OWN plaintext and sealed
   under that envelope's vault (INV-CONFLICT, §7.2); a flagged row whose vault disagrees with the
   item's home or its in-memory twin pushes nothing.
 
@@ -845,9 +959,10 @@ pure functions graded by `spec/test-vectors/itemhome.json` (core `ItemHome`, web
   `putItem`), and a seal of an itemId under any vault other than its home is refused.
 - **INV-CONFLICT.** A conflict copy and the flag-clearing put are both built from `decrypt(flagged)` under
   `flagged.vaultId`. If the in-memory twin or the home names another vault, nothing is pushed and the pull's
-  wrong-vault notice is raised. The push-side copy from a server-returned displaced value requires that value to
-  be under the vault the losing put was pushed to (its AD vault, which is also the copy's seal vault) and the
-  item's home.
+  wrong-vault notice is raised. The copy of a newer version the device held over a flagged row (section 3, the
+  conflict path) is built from that held version, under the vault it was decrypted from, with the same check.
+  The push-side copy from a server-returned displaced value requires that value to be under the vault the
+  losing put was pushed to (its AD vault, which is also the copy's seal vault) and the item's home.
 - **INV-EDIT.** A save of an existing item names the vault its editor was bound to when it opened. If the item's
   home differs at save time, the save is refused ("This item changed vaults; reopen it."), never re-targeted.
 - **INV-WRITE-KEY.** No item is sealed under a key that failed the vault-key commitment (spec 01 §6.2), or under

@@ -58,6 +58,16 @@ export function capturesLostLine(count: number): string | null {
  */
 export const FORGET_SECOND_STEP_AFTER_MS = 1000;
 
+/**
+ * Whether a press that [began] then ("repeat": a held key's repeat) is too soon to answer an ask that stood on the screen
+ * from [stoodAt]: a key repeat always is, and so is any press that began less than [FORGET_SECOND_STEP_AFTER_MS] after
+ * the ask stood, a press begun before it stood included. A click that came with no press is passed as beginning at the
+ * click. The passkey prompt's consent presses take it.
+ */
+export function pressTooSoon(began: number | "repeat", stoodAt: number): boolean {
+  return began === "repeat" || began < stoodAt + FORGET_SECOND_STEP_AFTER_MS;
+}
+
 /** "Cannot tell", for [unsavedArmStep]: the worker did not answer the count. Arms like a count, never like none. */
 export const COUNT_UNKNOWN = -1;
 

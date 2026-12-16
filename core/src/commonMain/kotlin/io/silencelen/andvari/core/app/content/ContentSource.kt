@@ -81,6 +81,14 @@ internal interface ContentSource {
 
     /** Asked before every drain of the queue ([io.silencelen.andvari.core.client.items.BeforeDrain]); null: nothing asked. */
     var beforeDrain: io.silencelen.andvari.core.client.items.BeforeDrain?
+
+    /**
+     * [ItemEngine.sealedAgainWatch]: told when a waiting row is sealed again under its own change id, with the envelope
+     * it carried and the one it carries now. A source that never seals a waiting row again tells nothing.
+     */
+    var sealedAgainWatch: ((from: String, to: String) -> Unit)?
+        get() = null
+        set(value) {}
     fun vaults(): List<VaultView>
     fun notices(): List<ItemNotice>
     fun dismissNotice(id: String)
@@ -103,7 +111,7 @@ internal interface ContentSource {
     suspend fun remove(itemId: String): ItemResult<Written>
 
     /** [ItemEngine.sealedPut]; a source without the engine's seal seals nothing. */
-    fun sealedPut(mutationId: String, itemId: String, doc: ItemDoc, vaultId: String, baseItemRev: Long, isNew: Boolean): ItemResult<io.silencelen.andvari.core.model.wire.Mutation> =
+    fun sealedPut(mutationId: String, itemId: String, doc: ItemDoc, vaultId: String, baseItemRev: Long, isNew: Boolean, top: Long? = null): ItemResult<io.silencelen.andvari.core.model.wire.Mutation> =
         ItemResult.Failed(io.silencelen.andvari.core.client.items.ItemFailure.NotAllowed(io.silencelen.andvari.core.client.items.ItemRefusal.VAULT_NOT_OPEN))
     suspend fun uploadEncryptedAttachment(attachmentId: String, itemId: String, vaultId: String, sealed: ByteArray): ItemResult<Unit>
     suspend fun downloadAttachment(ref: AttachmentRef): ItemResult<ByteArray>
@@ -128,6 +136,13 @@ internal interface ContentSource {
      */
     suspend fun deletedItemDoc(row: DeletedItemView): ItemResult<ItemDoc?>
     suspend fun restoreDeleted(itemId: String, vaultId: String, doc: ItemDoc): ItemResult<Unit>
+
+    /** [ItemEngine.keptDeletedFilesLeftOut]: the files the last [restoreDeleted] left out; a source that leaves none out, 0. */
+    val keptDeletedFilesLeftOut: Int get() = 0
+
+    /** [ItemEngine.trashFilesLeftOut] and [ItemEngine.trashFilesNamed] of the last [restoreDeleted]; a source that leaves none out, 0. */
+    val trashFilesLeftOut: Int get() = 0
+    val trashFilesNamed: Int get() = 0
     suspend fun purgeDeleted(itemId: String, vaultId: String): ItemResult<Unit>
     /** Trash actions answered as done, kept for the next whole read of the trash where the account's data is kept. */
     fun recordTrashAction(done: TrashActionDone)
@@ -207,6 +222,9 @@ internal class EngineContentSource(private val engine: ItemEngine) : ContentSour
     override var beforeDrain: io.silencelen.andvari.core.client.items.BeforeDrain?
         get() = engine.beforeDrain
         set(value) { engine.beforeDrain = value }
+    override var sealedAgainWatch: ((from: String, to: String) -> Unit)?
+        get() = engine.sealedAgainWatch
+        set(value) { engine.sealedAgainWatch = value }
     override fun vaults(): List<VaultView> = engine.vaults()
     override fun notices(): List<ItemNotice> = engine.notices()
     override fun dismissNotice(id: String) = engine.dismissNotice(id)
@@ -224,8 +242,8 @@ internal class EngineContentSource(private val engine: ItemEngine) : ContentSour
         mustReachServer: Boolean,
     ): ItemResult<SavedItem> = engine.save(itemId, doc, vaultId, uploads, onProgress, draftItemId, baseItemRev, onQueued, mutationId, mustReachServer)
     override suspend fun remove(itemId: String): ItemResult<Written> = engine.remove(itemId)
-    override fun sealedPut(mutationId: String, itemId: String, doc: ItemDoc, vaultId: String, baseItemRev: Long, isNew: Boolean) =
-        engine.sealedPut(mutationId, itemId, doc, vaultId, baseItemRev, isNew)
+    override fun sealedPut(mutationId: String, itemId: String, doc: ItemDoc, vaultId: String, baseItemRev: Long, isNew: Boolean, top: Long?) =
+        engine.sealedPut(mutationId, itemId, doc, vaultId, baseItemRev, isNew, top)
     override suspend fun uploadEncryptedAttachment(attachmentId: String, itemId: String, vaultId: String, sealed: ByteArray): ItemResult<Unit> =
         engine.uploadEncryptedAttachment(attachmentId, itemId, vaultId, sealed)
     override suspend fun downloadAttachment(ref: AttachmentRef): ItemResult<ByteArray> = engine.downloadAttachment(ref)
@@ -235,6 +253,9 @@ internal class EngineContentSource(private val engine: ItemEngine) : ContentSour
     override suspend fun deletedItems(): ItemResult<List<DeletedItemView>> = engine.deletedItems()
     override suspend fun deletedItemDoc(row: DeletedItemView): ItemResult<ItemDoc?> = engine.deletedItemDoc(row.itemId, row.vaultId, row.deletedAt)
     override suspend fun restoreDeleted(itemId: String, vaultId: String, doc: ItemDoc): ItemResult<Unit> = engine.restoreDeleted(itemId, vaultId, doc)
+    override val keptDeletedFilesLeftOut: Int get() = engine.keptDeletedFilesLeftOut
+    override val trashFilesLeftOut: Int get() = engine.trashFilesLeftOut
+    override val trashFilesNamed: Int get() = engine.trashFilesNamed
     override suspend fun purgeDeleted(itemId: String, vaultId: String): ItemResult<Unit> = engine.purgeDeleted(itemId, vaultId)
     override fun recordTrashAction(done: TrashActionDone) = engine.recordTrashAction(done)
     override fun trashActionsDone(): List<TrashActionDone> = engine.trashActionsDone()

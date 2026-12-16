@@ -2,6 +2,8 @@ package io.silencelen.andvari.core.iphone
 
 import io.silencelen.andvari.core.app.AppApi
 import io.silencelen.andvari.core.app.AppPhase
+import io.silencelen.andvari.core.app.AskAgainApi
+import io.silencelen.andvari.core.app.SecretUse
 import io.silencelen.andvari.core.app.AppSnapshot
 import io.silencelen.andvari.core.app.SecretField
 import io.silencelen.andvari.core.app.content.FakeVaultContent
@@ -24,12 +26,22 @@ import kotlin.test.assertTrue
 
 /** An item's secrets on its own page on the iPhone: shown, hidden and copied, each read from the engine at a press only. */
 class IphoneItemHiddenFieldsTest {
-    /** The engine's fake, handing a content that counts its reveals, and can answer null or throw instead. */
-    private class Counting(val fake: FakeAppApi) : AppApi by fake {
+    /**
+     * The engine's fake with its ask, counting every read of a secret (through the ask, as the page's Show and Copy read,
+     * and through its content, which no press may read), and able to answer null or throw instead.
+     */
+    private class Counting(val fake: FakeAppApi) : AppApi by fake, AskAgainApi by fake {
         var reveals = 0
         var answersNull = false
         var throws = false
         private var handed: Content? = null
+
+        override fun requestSecret(itemId: String, field: SecretField, use: SecretUse, onResult: (String?) -> Unit) {
+            reveals++
+            if (throws) throw IllegalStateException("the bed: the engine throws")
+            if (answersNull) return onResult(null)
+            fake.requestSecret(itemId, field, use, onResult)
+        }
 
         inner class Content(val inner: VaultContent) : VaultContent by inner {
             override fun revealSecret(itemId: String, field: SecretField): String? {
@@ -75,6 +87,8 @@ class IphoneItemHiddenFieldsTest {
             note = f.seedNote(v, "Plans", body)
             bareLogin = f.seed(v, ItemDoc(type = "login", name = "Bare", login = LoginData("rowan-k", null, listOf("https://bank.example"))))
             bareCard = f.seed(v, ItemDoc(type = "card", name = "Cd2", card = CardData("R K", null, "07", "2031", null, null, "K9")))
+            // These cases are of what the page shows and holds, not of the ask (IphoneOneRoadTest has those): it is off.
+            api.fake.askOff()
             seen()
         }
 
@@ -137,7 +151,7 @@ class IphoneItemHiddenFieldsTest {
         assertTrue(show.enabled)
         val copy = b.press("$f.copy.${b.login}", l)
         assertEquals(words(IphonePlaceholder.ITEM_COPY), copy.label.shown())
-        assertTrue(copy.givesClip && copy.enabled)
+        assertTrue(!copy.givesClip && copy.handsClip && copy.enabled, "a copy that hands its text over through its run")
         assertEquals(0, b.api.reveals, "nothing asked before a press")
         noneHolds(b, b.word, l, "before a press")
 
@@ -299,7 +313,7 @@ class IphoneItemHiddenFieldsTest {
         val l = b.open(b.login)
         val copy = b.press("$f.copy.${b.login}", l)
         assertEquals(0, b.api.reveals)
-        val clip = assertNotNull(copy.tap.clip(), "a clip")
+        val clip = assertNotNull(b.screens.copyStored(copy.tap), "a clip")
         assertEquals(b.word, clip.text)
         assertEquals(b.m.clipboardClearMs().coerceIn(1_000L, ClientPolicyClamps.CLIPBOARD_CLEAR_MAX_SECONDS * 1_000L), clip.goneAfterMs)
         assertEquals(1, b.api.reveals, "asked at the tap")
@@ -317,7 +331,7 @@ class IphoneItemHiddenFieldsTest {
         b.crashes.scope.launch { b.fake().deleteItem(b.login) }
         assertNull(b.fake().itemDetail(b.login), "the bed: deleted")
         val asked = b.api.reveals
-        assertNull(kept.tap.clip(), "an item that has gone gives no clip")
+        assertNull(b.screens.copyStored(kept.tap), "an item that has gone gives no clip")
         assertEquals(asked, b.api.reveals, "and asks nothing")
         b.crashes.none()
     }
@@ -334,7 +348,7 @@ class IphoneItemHiddenFieldsTest {
         b.unlock()
         assertEquals(12_000L, b.m.clipboardClearMs(), "the bed: the policy is read")
         val l = b.open(b.login)
-        val clip = assertNotNull(b.press("$f.copy.${b.login}", l).tap.clip(), "a clip")
+        val clip = assertNotNull(b.screens.copyStored(b.press("$f.copy.${b.login}", l).tap), "a clip")
         assertEquals(12_000L, clip.goneAfterMs)
         b.crashes.none()
     }
@@ -394,7 +408,7 @@ class IphoneItemHiddenFieldsTest {
         assertIs<IphoneRow.Back>(b.row(IphoneItemRows.BACK, a)).tap.press(emptyMap())
         val o = b.open(b.other)
         keptShow.tap.press(emptyMap())
-        assertNull(keptCopy.tap.clip(), "no clip from another page")
+        assertNull(b.screens.copyStored(keptCopy.tap), "no clip from another page")
         val after = b.screens.rows
         assertEquals(IphoneItemRows.MASK, b.value("$f.value", after), "the other item stays hidden")
         assertTrue(shownOf(b).isEmpty())
@@ -409,11 +423,11 @@ class IphoneItemHiddenFieldsTest {
         b.seen()
         b.unlock()
         beforeShow.tap.press(emptyMap())
-        assertNull(beforeCopy.tap.clip(), "the list of the next opening: no clip")
+        assertNull(b.screens.copyStored(beforeCopy.tap), "the list of the next opening: no clip")
         assertEquals(0, b.api.reveals, "the list of the next opening: nothing asked")
         val next = b.open(b.login)
         beforeShow.tap.press(emptyMap())
-        assertNull(beforeCopy.tap.clip(), "the page of the next opening: no clip")
+        assertNull(b.screens.copyStored(beforeCopy.tap), "the page of the next opening: no clip")
         assertEquals(IphoneItemRows.MASK, b.value("$f.value", next))
         assertTrue(shownOf(b).isEmpty())
         assertEquals(0, b.api.reveals, "the page of the next opening: nothing asked")
@@ -440,7 +454,7 @@ class IphoneItemHiddenFieldsTest {
         assertEquals(1, b.api.reveals)
         assertTrue(shownOf(b).isEmpty(), "a null answer holds nothing")
         assertEquals(IphoneItemRows.MASK, b.value("$f.value"))
-        assertNull(b.press("$f.copy.${b.login}").tap.clip(), "a null answer gives no clip")
+        assertNull(b.screens.copyStored(b.press("$f.copy.${b.login}").tap), "a null answer gives no clip")
         b.api.answersNull = false
 
         b.api.throws = true
@@ -448,7 +462,7 @@ class IphoneItemHiddenFieldsTest {
         assertNotNull(b.m.wentWrong.value, "the fault is said")
         assertTrue(shownOf(b).isEmpty(), "a throw holds nothing")
         b.m.dismissWentWrong()
-        assertNull(b.press("$f.copy.${b.login}").tap.clip(), "a throw gives no clip")
+        assertNull(b.screens.copyStored(b.press("$f.copy.${b.login}").tap), "a throw gives no clip")
         assertNotNull(b.m.wentWrong.value, "the fault is said")
         b.api.throws = false
         noneHolds(b, b.word, b.screens.rows, "after the faults")

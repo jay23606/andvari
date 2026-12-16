@@ -13,7 +13,8 @@ import java.time.Instant
  *   (`connections` are never touched);
  * - device links past their state's timeout, sign-up codes and tickets, and dead recovery requests go;
  * - item tombstones past 30 days go and the `changes` fence (`oldestRetainedRev`) advances with them;
- * - dead sessions, the mutation journal (180 days), audit rows (365 days) and a deleted account's
+ * - dead sessions, the mutation journal (180 days), audit rows (365 days; never the two-step lock's `totp_lock` and
+ *   `totp_unlock` rows, [TwoStepLock]) and a deleted account's
  *   pseudonymised rows (90 days after its deletion).
  *
  * Device rows are never pruned (only an account deletion removes them): a device whose secret hash is set
@@ -180,7 +181,9 @@ class Janitor(private val s: Services) {
         // know the table (spec 02 §5 `session_chains`).
         step("session chains") { prune("session_chains", "sessionId NOT IN (SELECT sessionId FROM sessions)") }
         step("mutations") { prune("mutations", "createdAt<?", purgeMs - MUTATION_RETENTION_MS) }
-        step("audit") { prune("audit", "at<?", purgeMs - AUDIT_RETENTION_MS) }
+        // The two-step lock's own rows stay (spec 03 §2.3): time alone never lifts a lock, so its row never ages out, and
+        // neither does the unlock row that lifted it.
+        step("audit") { prune("audit", "at<? AND type NOT IN ('totp_lock','totp_unlock')", purgeMs - AUDIT_RETENTION_MS) }
         step("deleted-account audit") {
             prune("audit", "userId IN (SELECT userId FROM audit WHERE type='account_delete' AND at<?)", purgeMs - AccountDeletion.AUDIT_RETENTION_MS)
         }

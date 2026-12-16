@@ -122,6 +122,7 @@ import {
   SIGN_IN,
   SIGN_IN_FORGOT,
   SIGN_IN_KEYS_NOT_THIS_ACCOUNT,
+  SIGN_IN_SERVER_MOVED_UNCONFIRMED,
   SIGN_IN_WAIT,
   SIGNIN_BACKOFF,
   SIGNUP_FULL,
@@ -1533,6 +1534,11 @@ function SignIn({ ctx, pin, cardNotice, onReady, onForget, lockedEmail, initialE
         case "link_required":
           setErrTitle(LINK_REQUIRED_WEB_TITLE);
           setErr(fill(LINK_REQUIRED_WEB, email.trim() || "This account"));
+          return;
+        case "server_moved":
+          // The server's moved answer: never a wrong password, and no session was issued. Where a verified card names
+          // the new address, the card's moved line says it (the web cannot follow); otherwise the line that names none.
+          setErr(r.to !== null ? fill(CARD_MOVED_WEB, r.to) : SIGN_IN_SERVER_MOVED_UNCONFIRMED);
           return;
         case "operator":
           void abandonSignIn(ctx.client, flow);

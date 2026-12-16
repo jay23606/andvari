@@ -53,6 +53,9 @@ const CONTENT_CARD_MARKERS = ["cardFormInfo", "cardChipOffer", "Fill card with a
 const PASSKEYS_ENABLED = false;
 const passkeys = PASSKEYS_ENABLED && target !== "safari";
 const PASSKEY_FILES = ["passkey-page.js", "passkey-relay.js"];
+// andvari's own passkey prompt: an extension window the worker opens with windows.create, never the page and never
+// popup.html. Built with the switch on only, like the two scripts; a build without passkeys ships neither file.
+const PASSKEY_PROMPT_FILES = ["passkey-prompt.html", "passkey-prompt.js"];
 
 // The pages the Safari build does not ship: the server is chosen in the andvari app (no Options page), quick unlock is
 // the app's Face ID (no WebAuthn connector window), and Chrome's offscreen clipboard document has no use there. The
@@ -112,7 +115,7 @@ await esbuild.build({
           offscreen: "src/offscreen.ts", // Chrome clipboard-clear backstop document (E1-4); inert on Firefox
         }),
     "kdf-worker": "src/kdf-worker.ts",
-    ...(passkeys ? { "passkey-page": "src/passkey-page.ts", "passkey-relay": "src/passkey-relay.ts" } : {}),
+    ...(passkeys ? { "passkey-page": "src/passkey-page.ts", "passkey-relay": "src/passkey-relay.ts", "passkey-prompt": "src/passkeypromptwindow.ts" } : {}),
   },
   bundle: true,
   // Safari on iOS did not load the ES-module background page (2026-11), so that build is classic scripts throughout:
@@ -181,6 +184,7 @@ if (target !== "safari") {
   cpSync("offscreen.html", "dist/offscreen.html"); // Chrome clipboard-clear backstop (E1-4); loads dist/offscreen.js
   cpSync("connector.html", "dist/connector.html"); // 0.17.0 biometric ceremony window; loads dist/connector.js + popup.css
 }
+if (passkeys) cpSync("passkey-prompt.html", "dist/passkey-prompt.html"); // the passkey prompt window; loads dist/passkey-prompt.js + popup.css
 if (target === "safari") {
   cpSync("safari-boot.js", "dist/safari-boot.js"); // the background page's first script: load marker + error capture
   cpSync("safari-diag.js", "dist/safari-diag.js"); // the popup's reader for what it recorded
@@ -231,6 +235,9 @@ if (!debug && !uitest) {
   if (!passkeys && passkeyFiles.length > 0) throw new Error(`a build without passkeys must not ship ${passkeyFiles.join(", ")}`);
   if (!passkeys && PASSKEY_FILES.some((f) => worker.includes(f))) throw new Error("a build without passkeys must not register a passkey script, but dist/background.js names one");
   if (passkeys && (passkeyFiles.length !== PASSKEY_FILES.length || !PASSKEY_FILES.every((f) => worker.includes(f)))) throw new Error("a build with passkeys lost a passkey file or its registration");
+  const promptFiles = PASSKEY_PROMPT_FILES.filter((f) => distFiles().includes(join("dist", f)));
+  if (!passkeys && promptFiles.length > 0) throw new Error(`a build without passkeys must not ship ${promptFiles.join(", ")}`);
+  if (passkeys && promptFiles.length !== PASSKEY_PROMPT_FILES.length) throw new Error("a build with passkeys lost the passkey prompt window");
 }
 {
   // The test build never names the live server; no other build names the test server. A build that does is removed.

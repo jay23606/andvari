@@ -223,8 +223,8 @@ class DemoVaultPicturesTest {
     /**
      * Pictures of hidden values in an opened item, light and dark, under `mask/` beside the demo's: a login with a short
      * password, one with a long password and a card with a security code, each hidden (`<item>-hidden-<theme>.png`) and
-     * after every Show in it was pressed (`<item>-shown-<theme>.png`), with their `.lines.tsv`, and `buttons.tsv` giving
-     * where each Copy press stood before and after Show.
+     * after every Show in it was pressed and its ask answered yes (`<item>-shown-<theme>.png`), with their `.lines.tsv`,
+     * and `buttons.tsv` giving where each Copy press stood before and after Show.
      */
     @OptIn(InternalComposeUiApi::class)
     @Test
@@ -314,6 +314,11 @@ class DemoVaultPicturesTest {
                         val show = reveals.firstNotNullOfOrNull { pressable(it).firstOrNull() } ?: break
                         val showsLeft = reveals.sumOf { pressable(it).size }
                         assertNotNull(show.config[SemanticsActions.OnClick].action).invoke()
+                        // A Show asks first (outside the grace a yes opens): the ask is answered yes, as a person does.
+                        if (api.snapshot.ask is io.silencelen.andvari.core.app.AskState.Asking) {
+                            api.answerAskWithPassword(io.silencelen.andvari.core.app.fake.FakeScenes.PASSWORD.toCharArray())
+                            m.onSnapshot(api.snapshot)
+                        }
                         // The pressed Show turns into its Hide: one Show fewer on the item.
                         settle("$theme: $item with one more value shown") { reveals.sumOf { r -> pressable(r).size } < showsLeft }
                         draw("$file-shown-$theme")

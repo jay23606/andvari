@@ -94,6 +94,9 @@ class Ctx(
     /** Where this run's result goes: every line through [Shown.text]. */
     val term = Term(out)
 
+    /** A newer version this device held was removed during this run, and said ([exitAfterHeldCopies]): the run does not end 0. */
+    @Volatile var versionRemoved: Boolean = false
+
     /** The origin the link of this command names ([originFromLink]); null when the command takes no link. */
     private var linkOrigin: String? = null
 
@@ -206,7 +209,11 @@ internal object KitMark {
     var write: (File, String) -> Unit = { f, text -> OwnerOnlyFile(f).replace(text) }
 }
 
-/** The commands. Exit codes: 0 done, 1 refused (the message says why), 2 usage. */
+/**
+ * The commands. Exit codes: 0 done, 1 refused (the message says why), 2 usage, 9 done but a newer version this device
+ * held could not be saved as a copy, so it was removed from this computer (said at the end; a failed command keeps its
+ * own code).
+ */
 class Commands(private val c: Ctx) {
     private val a get() = c.a
 
@@ -388,8 +395,18 @@ class Commands(private val c: Ctx) {
         } finally {
             // What this device found about a change it held is said once, at the signed-in run that finds it or the next.
             runCatching { showFindings(s) }
+            // A copy of a newer version this device held, given up during the command, removed that version: said once, here.
+            runCatching {
+                val givenUp = givenUpHeldNewerLines(s.items.notices())
+                givenUp.forEach(::note)
+                if (givenUp.isNotEmpty()) c.versionRemoved = true
+            }
             // A conflict copy still unsent when the command ends goes with it (nothing is kept between runs): said once, here.
-            runCatching { unsentCopyLines(s.items.waitingConflictCopyList(), s::vaultName).forEach(::note) }
+            runCatching {
+                val unsent = s.items.waitingConflictCopyList()
+                unsentCopyLines(unsent, s::vaultName).forEach(::note)
+                if (unsent.any { it.road == io.silencelen.andvari.core.client.items.ItemNotice.ROAD_HELD_NEWER }) c.versionRemoved = true
+            }
             // A save of a kept value or a moved copy that went over a change made elsewhere: said once, here, with no exit code.
             runCatching { savedOverLines(s.items.notices(), s::vaultName).forEach(::note) }
             host.session(origin)?.let { c.saved.save(it) }
@@ -542,6 +559,18 @@ class Commands(private val c: Ctx) {
                         fill(SIGN_IN_UNUSABLE, origin) else "the server did not answer",
                 )
                 is SignIn.TotpRequired -> throw CliError("two-step code refused")
+                // The server moved, and checked no password. The shared step then read the card chain itself, never the
+                // card check's lent verdict, so a move named here is one this run verified from the pin.
+                is SignIn.ServerMoved -> {
+                    val move = r.move
+                    throw CliError(
+                        when {
+                            move == null -> SIGN_IN_SERVER_MOVED_UNCONFIRMED
+                            move.storeBuildMustUpdate -> CARD_MOVED_UPDATE_TOOL
+                            else -> fill(SIGN_IN_SERVER_MOVED, move.newest.origin)
+                        },
+                    )
+                }
             }
             c.remember(email)
             host.session(origin)?.let { host.reKeyAfterOpening(it, forReKey) }
@@ -1043,7 +1072,7 @@ class Commands(private val c: Ctx) {
         val st = if (host.access(origin) == OriginAccess.MOVING) host.trust.finishMove(origin) else {
             when (val now = host.trust.refresh(origin)) {
                 is CardStatus.Moved -> {
-                    if (now.storeBuildMustUpdate) throw CliError("this server says it moved. Update andvari-cli")
+                    if (now.storeBuildMustUpdate) throw CliError(CARD_MOVED_UPDATE_TOOL)
                     note("“${now.pinned.name}” (${now.pinned.origin}) moved to ${now.newest.origin}, signed by its operator.")
                     if (!a.has("yes")) throw CliError("pass --yes to follow the move to ${now.newest.origin}", 2)
                     host.trust.followMove(now)
@@ -2003,11 +2032,8 @@ class Commands(private val c: Ctx) {
         when (a.positional.getOrNull(1)) {
             null, "show" -> {
                 val p = fetched(rs.posture())
-                if (asJson) return@signedIn emit(buildJsonObject {
-                    put("posture", JsonPrimitive(p.record?.posture ?: "private")); put("recorded", JsonPrimitive(p.record != null))
-                    put("fp", JsonPrimitive(p.record?.fp)); put("operatorOffered", JsonPrimitive(p.operatorOffered))
-                })
-                say("posture:  ${p.record?.posture ?: "private (none recorded)"}${p.record?.fp?.let { ", key $it" } ?: ""}")
+                if (asJson) return@signedIn emit(RecoveryPostureLines.json(p))
+                say(RecoveryPostureLines.line(p))
                 say("operator recovery offered here: ${if (p.operatorOffered) "yes" else "no"}")
             }
             "operator" -> {

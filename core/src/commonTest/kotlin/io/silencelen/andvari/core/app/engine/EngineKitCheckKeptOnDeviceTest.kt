@@ -251,7 +251,11 @@ class EngineKitCheckKeptOnDeviceTest {
         server.now += limit + 1
         assertEquals(listOf(key(a)), records(device))
         assertTrue(assertNotNull(a.snapshot.account).heldKitWaiting)
-        assertEquals(KitConfirmResult.DONE, a.kit.resumeHeldKit())
+        // Shown again in the same session, a kit held at its reveal passes the ask first and stays held until the yes.
+        assertEquals(KitConfirmResult.STALE, a.kit.resumeHeldKit())
+        assertEquals(io.silencelen.andvari.core.app.SecretUse.SHOW, assertIs<io.silencelen.andvari.core.app.AskState.Asking>(a.snapshot.ask).use)
+        assertNull(a.snapshot.account?.kit, "no kit on show before the yes")
+        a.answerAskWithPassword(strong.toCharArray())
         val back = settingsKit(a)
         assertEquals(KitStep.REVEAL, back.step)
         assertEquals(CopyKey.KIT_REVEAL_RESUMED, back.resumedLine)

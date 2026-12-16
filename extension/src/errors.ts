@@ -34,6 +34,8 @@ type UnlockCode =
   | "card_invalid" // the served card chain does not verify — nothing password-derived was sent
   | "operator_account" // §12.2 rule 7: the session is the operator account's — revoked at once, refused
   | "remade_account" // the address is known here as another account (accountmemory.ts): both possibilities are said
+  | "server_moved" // a verified card names a move waiting for the person: the card notice and its press say it, no other line
+  | "server_moved_unconfirmed" // the login met the server's moved answer and no verified card names a move: never a wrong password
   | "server_error"
   | "network"
   | "unknown";
@@ -146,6 +148,9 @@ export const CARD_OTHER_ADDRESS =
 /** Approved wording (core CARD_MOVED_UPDATE): the baked public instance's chain says it moved; store builds
  *  never follow it (§4.4). */
 export const SERVER_MOVED_UPDATE = "This server says it moved. Update andvari.";
+/** Approved wording (core SIGN_IN_SERVER_MOVED_UNCONFIRMED): the sign-in met the server's moved answer and no card this
+ *  browser verified names where the server went. It names no address and never says the password was wrong. */
+export const SIGN_IN_SERVER_MOVED_UNCONFIRMED = "This server says it has moved to a new address, but andvari can't confirm the move yet, so it hasn't changed anything. Your master password wasn't the problem. Try again later, or ask the person who runs your server.";
 
 /** The `kind` change gate's title. Approved wording; its body is §12.3's sentence, its buttons Continue and
  *  Not now. */
@@ -527,6 +532,9 @@ export function unlockErrorCopy(code: UnlockCode | undefined, email?: string): s
       return OPERATOR_NOT_IN_EXTENSION;
     case "remade_account":
       return fillApproved(REMADE_ACCOUNT, email ?? "");
+    case "server_moved_unconfirmed":
+      // The server's moved answer, and no verified card names where: never a wrong password, no address named.
+      return SIGN_IN_SERVER_MOVED_UNCONFIRMED;
     case "memory_unreadable":
       return MEMORY_UNREADABLE;
     case "server_error":
@@ -534,7 +542,8 @@ export function unlockErrorCopy(code: UnlockCode | undefined, email?: string): s
     case "network":
       return UNREACHABLE;
     default:
-      // "unknown" and an absent code (e.g. SW mid-restart) share web's terminal fallback.
+      // "unknown" and an absent code (e.g. SW mid-restart) share web's terminal fallback. "server_moved" never reaches
+      // this ladder in the popup: the card notice and its press say it.
       return SIGN_IN_FAILED;
   }
 }

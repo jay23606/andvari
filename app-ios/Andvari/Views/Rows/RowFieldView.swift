@@ -77,7 +77,9 @@ struct RowFieldView: View {
     /// copy, which always stands at the far right.
     @ViewBuilder private var presses: some View {
         if row.eyePress != nil || row.openPress != nil || row.clipPress != nil {
-            HStack(spacing: 0) {
+            // Their tops level with the label's at every text size: the copy symbol grows taller than the open symbol
+            // at the largest sizes, and centred presses would leave the shorter one below the label's top.
+            HStack(alignment: .top, spacing: 0) {
                 if let eye = row.eyePress {
                     RowFieldPress(press: eye, symbol: row.masked ? "eye" : "eye.slash", color: Palette.goldText, ctx: ctx, desk: desk)
                 }

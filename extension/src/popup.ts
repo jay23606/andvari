@@ -18,7 +18,7 @@ import { capturesLostLine, COUNT_UNKNOWN, FORGET_SECOND_STEP_AFTER_MS, forgetUns
 import { copyLeftOutLine, copyNoticeLines, copyStorageFullLine, copyWaitsLine } from "./saveoffer";
 import { wrongVaultLine } from "./itemhome";
 import { clearLiveMsg, messageBlocks, renderBlocks, setLiveMsg, setLiveMsgBlocks } from "./livemsg";
-import { send, type CardItem, type MatchItem, type Req, type Res, type ServerBlockWire, type UnlockNotice } from "./messages";
+import { send, type CardItem, type FillFailCode, type MatchItem, type Req, type Res, type ServerBlockWire, type UnlockNotice } from "./messages";
 import type { OtherSiteQuestion } from "./othersite";
 import { middleTruncateOrigin, originMatchPattern } from "./serverurl";
 import { PUBLIC_INSTANCE } from "./publicinstance";
@@ -33,6 +33,7 @@ import { displaySite, safeSiteUrl } from "./siteurl";
 import { tabPageOf } from "./senderorigin";
 import { reuseWarning } from "./reusealert";
 import { tileFace, type TileKind } from "./tilekind";
+import { createAskPanel, safariRefusal, type AskPanel, type SafariAct } from "./askpanel";
 
 const FLASH_MS = 1200;
 const TOTP_PERIOD_S = 30; // ring denominator (web Vault parity)
@@ -178,6 +179,7 @@ function announce(text: string): void {
 }
 
 function showView(unlocked: boolean): void {
+  askDrop(); // an ask drawn in place of the list goes with any change of view; the next read draws it again if it stands
   // The detail view is a transient overlay of the unlocked list — only openDetail() shows it,
   // so any list/lock transition drops it (and any revealed password rendered inside it).
   el("detail").hidden = true;
@@ -245,6 +247,10 @@ async function refresh(): Promise<void> {
     return;
   }
   showView(s.unlocked);
+  // The lock after five wrong master passwords at the ask: the unlock takes the master password only, so no quick
+  // unlock is offered, and the lock screen says why (below).
+  const askLock = s.unlocked ? null : await askLockRead();
+  if (askLock?.masterPasswordOnly === true) s.quickUnlock = { ...s.quickUnlock, armed: false };
   renderQuickUnlock(s.quickUnlock, s.unlocked); // spec 01 §8.4 — PIN entry (locked) / offer+settings (unlocked)
   if (BUILD_TARGET === "safari") renderAppLocked(s.unlocked);
   renderCardNotice(s.cardNotice);
@@ -285,6 +291,8 @@ async function refresh(): Promise<void> {
   }
   if (s.unlocked) {
     await loadUnlocked();
+    // An ask already on show (it outlives a popup that closed while it waited) is drawn in place of the list.
+    await askRead();
     // Security review 2026-10: the signup reuse warning lives here (and on the badge), never in
     // the page — an in-page toast was readable by the page, one membership bit per guess.
     const reuse = await ask({ type: "reuseNotice" });
@@ -299,9 +307,13 @@ async function refresh(): Promise<void> {
     enterTotpChallenge(true);
     return;
   }
+  // The lock after five wrong master passwords at the ask says why, on the calm plate as the idle lock's reason does:
+  // it is the state the popup is in until the unlock, never an error. It is the most specific reason, so it stands in
+  // place of the reason lines below.
+  if (askLock?.notice) showMsg("info", T.ASK_LOCKED_WRONG);
   // F26 (E1-7): say WHY the vault is locked — recorded for idle autolock only (manual lock
   // renders no reason line, web useAutoLock parity); verbatim web copy via lockNoticeCopy.
-  if (s.lockNotice?.kind === "idle") showMsg("info", lockNoticeCopy(s.lockNotice.seconds));
+  else if (s.lockNotice?.kind === "idle") showMsg("info", lockNoticeCopy(s.lockNotice.seconds));
   else if (s.lockNotice?.kind === "operator") showMsg("err", unlockErrorCopy("operator_account")); // §12.2 rule 7, by the card
   // A quick unlock that found this browser's session unconfirmed: said at every locked render until the next unlock.
   else if (s.lockNotice?.kind === "not_confirmed") showMsg("info", QUICK_UNLOCK_NOT_CONFIRMED);
@@ -953,6 +965,26 @@ function maskValue(value: HTMLElement, label: string): void {
   value.replaceChildren(dots, said);
 }
 
+/**
+ * The Safari build: what the andvari app's handler said in refusing [act]. The ask takes the master password only,
+ * which Safari can't ask for: the refused state, with the line for [act]. Face ID was not confirmed (a show or a
+ * copy): nothing, as its own sheet has spoken. True when that is all there is to say; false when the refusal keeps the
+ * popup's own line (every other code, and every refusal in the other builds, which have no such handler).
+ */
+function refusedByApp(act: SafariAct, code: unknown): boolean {
+  if (BUILD_TARGET !== "safari") return false;
+  const said = safariRefusal(act, code);
+  if (said.draw === "today") return false;
+  if (said.draw === "refused") refusedDraw(said.line);
+  return true;
+}
+
+/** A reveal's failure code as the popup's own lines take it: "locked", else a refusal. An absent code stays absent. */
+function revealFailCode(code: string | undefined): "locked" | "not_allowed" | undefined {
+  if (code === undefined) return undefined;
+  return code === "locked" ? "locked" : "not_allowed";
+}
+
 /** Reveal toggles the password INTO the DOM on an explicit click (cleared on Back/lock);
  *  copy keeps sending it straight to the clipboard. Same explicit-reveal path as the list. */
 async function toggleReveal(it: MatchItem, value: HTMLElement, btn: HTMLButtonElement): Promise<void> {
@@ -962,10 +994,13 @@ async function toggleReveal(it: MatchItem, value: HTMLElement, btn: HTMLButtonEl
     btn.textContent = T.BTN_SHOW;
     return;
   }
-  const r = await ask({ type: "reveal", itemId: it.itemId, host: tabPage ?? "", explicit: true });
+  // The one field it shows: the worker hands the popup that field alone.
+  const r = await askedFor(ask({ type: "reveal", itemId: it.itemId, host: tabPage ?? "", explicit: true, field: "password" }));
+  if (r === null) return; // the ask ended without a yes: a Cancel says nothing, and a lock says why on the lock screen
   if (!r?.ok || r.secret?.password == null) {
+    if (!r?.ok && refusedByApp("show", r?.code)) return;
     // #23: canon copy, never the SW's raw `error` debug detail (the messages.ts contract).
-    showMsg("err", r?.ok ? T.NO_PASSWORD_ON_ITEM : revealErrorCopy(r?.code));
+    showMsg("err", r?.ok ? T.NO_PASSWORD_ON_ITEM : revealErrorCopy(revealFailCode(r?.code)));
     return;
   }
   value.replaceChildren(document.createTextNode(r.secret.password));
@@ -1192,7 +1227,13 @@ async function scheduleClipboardClear(): Promise<void> {
 async function fillItem(itemId: string, confirmedOtherSite?: string): Promise<void> {
   // The page this popup showed rides along: the worker fills only while the tab is still on it (the tab may have moved).
   const page = tabPage ?? undefined;
-  const r = await ask(confirmedOtherSite === undefined ? { type: "fillFromPopup", itemId, page } : { type: "fillFromPopup", itemId, confirmedOtherSite, page });
+  // A fill the person confirmed into a site outside the login's own is asked first (the use "fill"), as a show or a
+  // copy is; a fill into one of its own sites is not. A wait or a no fills nothing and says nothing of its own.
+  const r =
+    confirmedOtherSite === undefined
+      ? await ask({ type: "fillFromPopup", itemId, page })
+      : await askedFor(ask({ type: "fillFromPopup", itemId, confirmedOtherSite, page }));
+  if (r === null) return;
   if (r?.needsConfirm) {
     confirmOtherSite(itemId, r.needsConfirm);
     return;
@@ -1202,9 +1243,16 @@ async function fillItem(itemId: string, confirmedOtherSite?: string): Promise<vo
   // render the canon sentence for the seam code (never the SW's raw `error` debug string).
   if (r?.ok) {
     window.close(); // the fill really landed in the page
-  } else {
-    showMsg("err", fillErrorCopy(r?.code));
+  } else if (!refusedByApp(confirmedOtherSite === undefined ? "fill" : "other-site-fill", r?.code)) {
+    showMsg("err", fillErrorCopy(fillFailCode(r?.code)));
   }
+}
+
+/** A fill's failure code as the popup's own lines take it. The app's "master_password_only" has a line of its own
+ *  only for a fill the person confirmed into a site outside the login's own (refusedByApp); anywhere else it reads as
+ *  a refusal. */
+function fillFailCode(code: FillFailCode | "master_password_only" | undefined): FillFailCode | undefined {
+  return code === "master_password_only" ? "not_allowed" : code;
 }
 
 /**
@@ -1277,16 +1325,22 @@ async function copyUsername(it: MatchItem, btn: HTMLElement): Promise<void> {
 }
 
 async function copyPassword(it: MatchItem, btn: HTMLElement): Promise<void> {
-  const r = await ask({ type: "reveal", itemId: it.itemId, host: tabPage ?? "", explicit: true });
+  // A copy, and the one field it copies: the worker asks it as a copy and hands the popup that field alone.
+  const r = await askedFor(ask({ type: "reveal", itemId: it.itemId, host: tabPage ?? "", explicit: true, forCopy: true, field: "password" }));
+  if (r === null) return; // the ask ended without a yes: a Cancel says nothing, and a lock says why on the lock screen
   if (!r?.ok || r.secret?.password == null) {
+    if (!r?.ok && refusedByApp("copy", r?.code)) return;
     // #23: canon copy, never the SW's raw `error` debug detail (the messages.ts contract).
-    showMsg("err", r?.ok ? T.NO_PASSWORD_ON_ITEM : revealErrorCopy(r?.code));
+    showMsg("err", r?.ok ? T.NO_PASSWORD_ON_ITEM : revealErrorCopy(revealFailCode(r?.code)));
     return;
   }
   if (await toClipboard(r.secret.password)) flash(btn); // just the one field, straight to clipboard
 }
 
 /* ---- live TOTP chips: 1 s re-poll while the unlocked view is up; click = copy ---- */
+
+/** What a chip shows in place of a code it does not show: six middle dots. */
+const TOTP_MASK = String.fromCharCode(0x00b7).repeat(6);
 
 function totpChip(itemId: string): HTMLElement {
   const chip = document.createElement("button");
@@ -1302,7 +1356,7 @@ function totpChip(itemId: string): HTMLElement {
   const code = document.createElement("span");
   code.className = "code";
   // Safari: no live code is shown (it is released only on a copy), so the chip says what a tap does.
-  code.textContent = BUILD_TARGET === "safari" ? T.COPY_CODE_CHIP : "······";
+  code.textContent = BUILD_TARGET === "safari" ? T.COPY_CODE_CHIP : TOTP_MASK;
   code.setAttribute("aria-hidden", "true"); // a11y 3b: digits out of the accessible name
   // a11y 5b: seconds-left as a described-by description (read on focus, not per-tick) so the
   // countdown is available to AT without re-announcing and without polluting the button name.
@@ -1322,7 +1376,8 @@ async function copyTotp(itemId: string, codeEl: HTMLElement): Promise<void> {
   // `forCopy` (H69, 2026-09-13 audit): this send is the user's click, not the ticker's render, so
   // the SW counts it as a use of the item — the G37 rule desktop, Android and web already follow.
   // tickTotp's poll deliberately omits the flag; see the messages.ts contract for why.
-  const r = await ask({ type: "totp", itemId, forCopy: true });
+  const r = await askedFor(ask({ type: "totp", itemId, forCopy: true }));
+  if (r !== null && r !== undefined && !r.ok) refusedByApp("copy", r.code);
   if (!r?.ok || !r.code) return;
   if (await toClipboard(r.code)) {
     announce(T.TOTP_COPIED); // a11y 2d (the chip's "copied" text is aria-hidden)
@@ -1358,6 +1413,9 @@ async function tickTotp(): Promise<void> {
   // Safari: a code is released only when the person copies it (appvault.ts), so there is nothing to tick. Asking
   // anyway got "no code" every second and hid each chip a second after it was drawn — the popup's flicker.
   if (BUILD_TARGET === "safari") return;
+  // While an ask is drawn, or a press waits on one, the chips ask for no code: a request of theirs could take the
+  // ask's place, and the list they sit in is not on screen meanwhile.
+  if (askHolding()) return;
   // quality-perf--4: the asks go out CONCURRENTLY. Serially awaiting one message per chip made the
   // codes flip visibly staggered across the second at double-digit chip counts, and stretched the
   // popup⇄SW round-trips over the whole tick. No protocol change — same N messages, in flight at
@@ -1382,9 +1440,19 @@ async function tickTotp(): Promise<void> {
       const secsId = chip.getAttribute("aria-describedby"); // a11y 5b: refresh seconds-left desc
       const secs = secsId ? document.getElementById(secsId) : null;
       if (secs) secs.textContent = fillApproved(T.SECONDS_LEFT, String(r.secondsLeft ?? 0));
-    } else {
-      chip.hidden = true; // locked mid-poll / item no longer carries a code
+      return;
     }
+    // Outside the grace the code waits behind the ask, which only a person's press puts up: the chip stays, and a
+    // press on it asks. Any other answer (locked mid-poll, the item no longer carries a code) hides it.
+    const waits = r?.ok === false && r.code === "ask_needed";
+    // No code drawn: the chip keeps no code it showed before (a "copied" flash may finish on a chip that stays), and
+    // no countdown.
+    if (!waits || Date.now() >= Number(code.dataset["hold"] ?? 0)) code.textContent = TOTP_MASK;
+    ring.style.removeProperty("--p");
+    const secsId = chip.getAttribute("aria-describedby");
+    const secs = secsId ? document.getElementById(secsId) : null;
+    if (secs) secs.textContent = "";
+    if (!waits) chip.hidden = true;
   });
 }
 
@@ -1614,13 +1682,212 @@ async function fillCardRow(itemId: string, btn: HTMLButtonElement): Promise<void
 /** Same secret-clipboard path as copyPassword: the SW answers exactly one field, it goes
  *  straight to the clipboard, the button flashes — the value is never rendered. */
 async function copyCardField(itemId: string, field: "number" | "expiry" | "name" | "cvv", btn: HTMLElement): Promise<void> {
-  const r = await ask({ type: "revealCardField", itemId, field });
+  // Every one of these is a copy: the worker asks the card's secret fields as a copy.
+  const r = await askedFor(ask({ type: "revealCardField", itemId, field, forCopy: true }));
+  if (r === null) return; // the ask ended without a yes: a Cancel says nothing, and a lock says why on the lock screen
   if (!r?.ok || r.value == null) {
+    if (!r?.ok && refusedByApp("copy", r?.code)) return;
     // #23: the card seam carries no code — one canon sentence, never the SW's raw `error`.
     showMsg("err", CARD_COPY_FAILED);
     return;
   }
   if (await toClipboard(r.value)) flash(btn);
+}
+
+/* ---- the ask before a secret is shown, copied or filled into another site: the worker holds it, askpanel.ts draws it
+ * A Show or a Copy outside the 30 seconds after a yes, or a fill the person confirmed into a site outside the login's
+ * own, waits in the worker on the ask. While one waits, or while the ask is drawn, the popup reads the ask's state
+ * every ASK_READ_MS and draws it in place of the list or the login's view, at the top of the scroll region. Confirm
+ * sends the typed password and Cancel turns the ask away; after each the state is read again. A yes lets the waiting
+ * request go on; a Cancel, a later ask or a lock ends it with a no, and the popup says nothing of its own for it, also
+ * when the ask ended before the popup read it. The Safari build has no ask in the worker (its secrets come from the
+ * andvari app, which asks with Face ID), so it reads none; it draws the same panel's refused state when the app's
+ * handler refuses because the ask takes the master password only (refusedByApp). */
+
+/** How often the ask's state is read while a request waits on it or while it is drawn. */
+const ASK_READ_MS = 150;
+/** The panel drawn now, or null. */
+let askPanel: AskPanel | null = null;
+/** The ask the panel draws (its use and item): a different one starts afresh. */
+let askKey: string | null = null;
+/** The wrong answers the worker had counted when this ask was first drawn here: the wrong line stands once the count
+ *  rises above it (the count is kept across asks, so a count above zero alone would say it of a fresh ask). */
+let askTriesAtOpen = 0;
+/** Whether an answer to this ask came back wrong. */
+let askHeardWrong = false;
+/** Whether the panel drawn now is the refused state (Safari), whose one press only goes back. */
+let askRefused = false;
+/** What the panel took the place of, and where the focus was, to give both back when the ask goes. */
+let askHid: { unlocked: boolean; detail: boolean; focus: HTMLElement | null } | null = null;
+/** The secret requests in flight: whether an ask was drawn while each waited, and whether a yes came. */
+const askWaiting = new Set<{ saw: boolean; yes: boolean }>();
+let askReadTimer: number | undefined;
+/** The newest read of the ask's state: an older answer that arrives later is dropped. */
+let askReadSeq = 0;
+
+/** Whether an ask is drawn, or a request waits on one. */
+function askHolding(): boolean {
+  return askPanel !== null || askWaiting.size > 0;
+}
+
+/**
+ * A request the worker may hold behind the ask: while it waits the ask is read and drawn. Answers what the request
+ * answered, or null when its ask ended without a yes (Cancel, a later ask, a lock): the request then has nothing of its
+ * own to say. That holds also for an ask that ended before the popup read it (a second press in its place within
+ * ASK_READ_MS): the worker's refusal for the ask's no is told apart by its debug detail (askRefusal), never drawn.
+ */
+async function askedFor<R>(request: Promise<R>): Promise<R | null> {
+  if (BUILD_TARGET === "safari") return request;
+  const mine = { saw: false, yes: false };
+  askWaiting.add(mine);
+  askReadSoon();
+  try {
+    const r = await request;
+    const done = (r as { ok?: unknown } | undefined)?.ok === true;
+    if (done) return r;
+    return (mine.saw && !mine.yes) || askRefusal(r) ? null : r;
+  } finally {
+    askWaiting.delete(mine);
+  }
+}
+
+/** The worker's refusal when the ask ended without a yes (background.ts: reveal, revealCardField, fillFromPopup). */
+function askRefusal(r: unknown): boolean {
+  const v = r as { ok?: unknown; error?: unknown } | undefined;
+  return v?.ok === false && v.error === "not confirmed";
+}
+
+function askReadSoon(): void {
+  if (askReadTimer !== undefined) return;
+  askReadTimer = window.setTimeout(() => {
+    askReadTimer = undefined;
+    void (async () => {
+      await askRead();
+      if (askHolding()) askReadSoon();
+    })();
+  }, ASK_READ_MS);
+}
+
+/** Reads the ask's state and draws it: the panel when an ask stands, and the view it replaced when none does. */
+async function askRead(): Promise<void> {
+  if (BUILD_TARGET === "safari") return;
+  const seq = ++askReadSeq;
+  const st = await ask({ type: "askState" });
+  if (seq !== askReadSeq || st === undefined) return; // a newer read is under way, or the worker did not answer
+  if (st.ask === null) {
+    if (askPanel === null) return;
+    askClose();
+    // The ask went with a lock (five wrong master passwords): the lock screen says why.
+    if (st.notice) await refresh();
+    return;
+  }
+  for (const w of askWaiting) w.saw = true;
+  askDraw(st.ask);
+}
+
+/** The lock screen's part of the ask: its notice and whether the unlock takes the master password only. */
+async function askLockRead(): Promise<{ notice: boolean; masterPasswordOnly: boolean } | null> {
+  if (BUILD_TARGET === "safari") return null;
+  const st = await ask({ type: "askState" });
+  return st ? { notice: st.notice === "ask-locked-after-wrong-answers", masterPasswordOnly: st.masterPasswordOnly === true } : null;
+}
+
+/**
+ * Puts the panel in place of the list or the login's view, at the top of the scroll region, when none is drawn: what it
+ * hides and where the focus was are kept to give back. Its Cancel turns the ask away; on the refused state the same
+ * press only goes back. True when it was put there now.
+ */
+function askPanelOpen(): boolean {
+  if (askPanel !== null) return false;
+  askHid = { unlocked: !el("unlocked").hidden, detail: !el("detail").hidden, focus: document.activeElement as HTMLElement | null };
+  el("unlocked").hidden = true;
+  el("detail").hidden = true;
+  askPanel = createAskPanel(document, { confirm: (password) => void askAnswer(password), cancel: () => (askRefused ? askClose() : void askCancel()) });
+  el("host-grant-cta").insertAdjacentElement("beforebegin", askPanel.root); // the first block of the scroll region
+  askPanel.root.scrollIntoView({ block: "nearest" }); // the whole panel in view, also when the popup is zoomed or scrolled
+  askKey = null;
+  return true;
+}
+
+function askDraw(a: NonNullable<Res<"askState">["ask"]>): void {
+  let opened = false;
+  if (askRefused) askClose(); // a refusal on screen gives way to the ask that stands now
+  if (askPanelOpen()) {
+    opened = true;
+    // Read again while it is drawn, also when no request of this popup waits on it (an ask that stood at the open):
+    // when the ask ends or changes in the worker, the panel follows.
+    askReadSoon();
+  }
+  if (askPanel === null) return;
+  const key = `${a.use}:${a.itemId ?? ""}`;
+  if (askKey !== key) {
+    askKey = key;
+    askTriesAtOpen = a.wrongTries;
+    askHeardWrong = false;
+    askPanel.clear();
+    opened = true;
+  }
+  askPanel.draw({ kind: "ask", use: a.use, wrong: askHeardWrong || a.wrongTries > askTriesAtOpen, waitUntil: a.waitUntil });
+  if (opened) askPanel.focus();
+}
+
+/**
+ * The Safari build: the andvari app's handler refused, and nothing was released. The panel's refused state, with
+ * [line] and OK, in place of the list or the login's view; OK (or Escape) gives back the view and the focus.
+ */
+function refusedDraw(line: string): void {
+  askClose(); // one panel at a time: any other gives back its view first
+  askRefused = true;
+  askPanelOpen();
+  askPanel?.draw({ kind: "refused", line });
+  askPanel?.focus();
+}
+
+/** Confirm: the typed password goes to the worker (the panel has emptied its field), then the state is read again. */
+async function askAnswer(password: string): Promise<void> {
+  const panel = askPanel;
+  if (panel === null) return;
+  panel.setBusy(true);
+  const r = await ask({ type: "answerAsk", password });
+  panel.setBusy(false);
+  if (r?.answer === "ok") for (const w of askWaiting) w.yes = true;
+  if (r?.answer === "wrong") askHeardWrong = true;
+  await askRead();
+  if (askPanel !== panel) return;
+  // The ask stands: a wrong answer, the wait, or a check that could not be made. The line now under the field can push
+  // the presses past the popup's end at the largest text size, so the panel is brought whole into view again (no
+  // scroll when it already is); the focus goes back to the field, and the line is said once.
+  panel.root.scrollIntoView({ block: "nearest" });
+  panel.answered();
+}
+
+/** Cancel: the ask is turned away, and its waiting Show or Copy hears no and says nothing. */
+async function askCancel(): Promise<void> {
+  const r = await ask({ type: "cancelAsk" });
+  if (r === undefined) askClose(); // the worker did not answer: nothing is left to wait for
+  else await askRead();
+}
+
+/** The ask is gone: the panel goes, and the view it replaced comes back with the focus where it was. */
+function askClose(): void {
+  const hid = askHid;
+  askDrop();
+  if (hid === null) return;
+  el("unlocked").hidden = !hid.unlocked;
+  el("detail").hidden = !hid.detail;
+  if (hid.focus?.isConnected) hid.focus.focus();
+}
+
+/** The panel goes with nothing given back: the view that replaces it owns the screen. */
+function askDrop(): void {
+  const panel = askPanel;
+  askPanel = null;
+  askKey = null;
+  askHid = null;
+  askRefused = false;
+  if (panel === null) return;
+  panel.dispose();
+  panel.root.remove();
 }
 
 /* ---- search-all (debounced; out-of-order responses dropped) ---- */
@@ -1727,6 +1994,10 @@ async function unlock(): Promise<void> {
       enterTotpChallenge(true);
     } else if (r?.code === "aborted") {
       // A server switch / lock landed mid-sign-in — the SW installed nothing; just re-render silently.
+      await refresh();
+    } else if (r?.code === "server_moved") {
+      // A verified card names a move waiting for the person: the card notice and its press say it, and nothing else.
+      pw.value = "";
       await refresh();
     } else if (r?.code === "confirm_server") {
       // A15 review F1: a server is pending — nothing was sent. Clear the password and show the confirm route.
@@ -1887,6 +2158,13 @@ async function verifyTotp(): Promise<void> {
       exitTotpChallenge();
       await refresh();
       if (r?.ok) showSignInNotice(r.notice);
+      return;
+    }
+    if (r?.code === "server_moved") {
+      // The code's login met the server's moved answer and a verified card names the move (the worker dropped the held
+      // keys): back to the full form, where the card notice and its press say it.
+      exitTotpChallenge();
+      await refresh();
       return;
     }
     if (r?.code === "totp_bad_code" && ++totpBadCount < 3) {

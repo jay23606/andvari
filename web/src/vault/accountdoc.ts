@@ -301,6 +301,46 @@ export function holdsRecovery(doc: AccountDocument): boolean {
   return doc.recovery !== null || doc.unknown.has("recovery");
 }
 
+/** The integer `at` of a recovery record this build cannot read, when it is an object holding one; else null. */
+function unreadableRecoveryAt(v: JValue | undefined): number | null {
+  const o = v === undefined ? null : objOf(v);
+  return o ? (intOf(o.get("at")) ?? null) : null;
+}
+
+/** The `at` of the recovery record [doc] holds, readable or not; null when none is held or it has no integer `at`. */
+export function heldRecoveryAt(doc: AccountDocument): number | null {
+  return doc.recovery !== null ? doc.recovery.at : unreadableRecoveryAt(doc.unknown.get("recovery"));
+}
+
+/**
+ * The recovery record a merge keeps of [local] and [served], readable or not; each copy holds one at most, a readable
+ * record first. Two readable records go by pickRecovery, and a record this build cannot read is never dropped for no
+ * record. Against another record, where both hold an integer `at` the newest wins, a tie keeping the unreadable one
+ * (between two unreadable ones, the larger written text). Where either holds none, the record of the larger-seq copy is
+ * kept, the local copy's on a tie, as for unknown keys: a stale record held here never wins over the one served, and a
+ * choice made over it in Settings, written at a larger seq, wins every later merge.
+ */
+function keptRecovery(local: AccountDocument, served: AccountDocument): { recovery: RecoveryRecord | null; unreadable: JValue | undefined } {
+  const l = local.recovery;
+  const s = served.recovery;
+  const ul = l === null ? local.unknown.get("recovery") : undefined;
+  const us = s === null ? served.unknown.get("recovery") : undefined;
+  if (ul === undefined && us === undefined) return { recovery: pickRecovery(l, s), unreadable: undefined };
+  if (l === null && ul === undefined) return { recovery: s, unreadable: us };
+  if (s === null && us === undefined) return { recovery: l, unreadable: ul };
+  const tl = ul === undefined ? null : writeJValue(ul);
+  const ts = us === undefined ? null : writeJValue(us);
+  if (tl !== null && tl === ts) return { recovery: null, unreadable: ul };
+  const atL = l !== null ? l.at : unreadableRecoveryAt(ul);
+  const atS = s !== null ? s.at : unreadableRecoveryAt(us);
+  let keepLocal: boolean;
+  if (atL === null || atS === null) keepLocal = local.seq >= served.seq;
+  else if (atL !== atS) keepLocal = atL > atS;
+  else if (tl !== null && ts !== null) keepLocal = compareBytes(tl, ts) >= 0;
+  else keepLocal = tl !== null;
+  return keepLocal ? { recovery: l, unreadable: ul } : { recovery: s, unreadable: us };
+}
+
 const q = (s: string): string => JSON.stringify(s);
 
 function withExtra(known: string[], extra: Extra, fields: ReadonlySet<string>): string {
@@ -348,6 +388,10 @@ export function encodeDocument(userId: string, doc: AccountDocument): string {
   if (doc.recovery) {
     const r = doc.recovery;
     parts.push(`"recovery":` + withExtra([`"posture":${q(r.posture)}`, `"fp":${q(r.fp)}`, `"at":${r.at}`], r.extra, RECOVERY_FIELDS));
+  } else {
+    // A recovery record this build cannot read goes back as it came, in the one `recovery` key.
+    const held = doc.unknown.get("recovery");
+    if (held !== undefined) parts.push(`"recovery":` + writeJValue(held));
   }
   for (const [k, v] of inByteOrder(doc.unknown)) if (!KNOWN.has(k)) parts.push(`${q(k)}:${writeJValue(v)}`);
   return "{" + parts.join(",") + "}";
@@ -480,11 +524,15 @@ export function mergeDocuments(local: AccountDocument, served: AccountDocument, 
     accepted.set(id, !l ? s! : !s ? l : pickAccepted(l, s));
   }
 
-  const recovery = pickRecovery(local.recovery, served.recovery);
-
   // Unknown keys: the union; a key in both stays as the larger-seq copy has it, the local copy's on a tie.
   const [low, high] = served.seq > local.seq ? [local, served] : [served, local];
   const unknown = new Map<string, JValue>([...low.unknown, ...high.unknown]);
+
+  // The recovery record (keptRecovery): at most one of the readable record and the one this build cannot read is kept.
+  unknown.delete("recovery");
+  const kept = keptRecovery(local, served);
+  const recovery = kept.recovery;
+  if (kept.unreadable !== undefined) unknown.set("recovery", kept.unreadable);
 
   const doc: AccountDocument = { seq: Math.max(local.seq, served.seq), contacts, contactTombstones: tombs, vaults, accepted, recovery, unknown };
   const bounded = boundDocument(doc, limits);
@@ -519,7 +567,8 @@ export function boundDocument(doc: AccountDocument, limits: AccountLimits): { do
 
   const size = (k: string, v: JValue) => utf8(k).length + utf8(writeJValue(v)).length;
   // The largest first; between equal sizes the larger key first, so every device sheds the same one.
-  const unknownOrder = [...d.unknown].sort((a, b) => size(b[0], b[1]) - size(a[0], a[1]) || compareBytes(b[0], a[0])).map(([k]) => k);
+  // A recovery record this build cannot read is held among the unknown keys but is never shed: `recovery` stays.
+  const unknownOrder = [...d.unknown].filter(([k]) => k !== "recovery").sort((a, b) => size(b[0], b[1]) - size(a[0], a[1]) || compareBytes(b[0], a[0])).map(([k]) => k);
   for (const k of unknownOrder) {
     const unknown = new Map(d.unknown);
     unknown.delete(k);
@@ -608,8 +657,11 @@ export function withVaultHead(doc: AccountDocument, vaultId: string, genesisHash
  * past the held record's even when this device's clock is behind (the newest `at` wins, §5.4).
  */
 export function withRecovery(doc: AccountDocument, rec: Omit<RecoveryRecord, "extra">): AccountDocument {
-  const at = supersedingStamp(rec.at, doc.recovery?.at);
-  return { ...doc, recovery: { ...rec, at, extra: new Map() } };
+  // The choice replaces a record this build cannot read too, stamped past its integer `at` when it has one.
+  const at = supersedingStamp(rec.at, heldRecoveryAt(doc));
+  const unknown = new Map(doc.unknown);
+  unknown.delete("recovery");
+  return { ...doc, recovery: { ...rec, at, extra: new Map() }, unknown };
 }
 
 /**

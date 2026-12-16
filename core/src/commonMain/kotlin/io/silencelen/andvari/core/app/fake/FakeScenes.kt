@@ -159,6 +159,9 @@ enum class FakeScene {
     HOST_LINK_CANCELLED,
     RECOVERY,
     RECOVERY_WARNING_IN_SETTINGS,
+
+    /** Settings > Recovery on an account whose state holds no recovery record: not confirmed, with the choice. */
+    RECOVERY_NOT_CONFIRMED,
     KIT_IN_SETTINGS,
     DELETION,
     DELETION_BLOCKED,
@@ -654,6 +657,11 @@ private class Stage(val app: FakeAppApi) {
                 family.unsignedRecoveryKeyChange = true
                 run { app.recovery.openRecovery() }
                 app.recovery.reviewOperatorRecovery(account.recovery!!)
+            }
+            FakeScene.RECOVERY_NOT_CONFIRMED -> {
+                // The account holds no record; the screen reaches the state from that, as the engine does.
+                signedInFamily().recoveryRecorded = false
+                run { app.recovery.openRecovery() }
             }
             FakeScene.KIT_IN_SETTINGS -> {
                 signedIn()

@@ -460,6 +460,12 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     ITEM_HIDE("hide", words = "Hide"),
     /** A hidden value as a screen reader says it: {0} the field's own name as shown. Never its dots or a count. */
     ITEM_HIDDEN_SPOKEN("a hidden value, read out (the field's name)", words = "{0}, hidden"),
+    /** An editor's secret field held kept (not loaded, drawn as the fixed eight dots), read out: {0} its label as drawn. */
+    EDITOR_SECRET_KEPT_HINT("a kept secret field of the editor, read out (the field's label)", words = "{0}, unchanged. Type a new one to replace it."),
+    /** In place of an editor's fields when its form could not be opened: nothing is shown and nothing is saved. */
+    EDITOR_COULD_NOT_OPEN("the editor could not open the item", words = "andvari couldn't open this item for editing. Nothing was changed. Go back and try again."),
+    /** Under the one-time code row's label, after a yes, when the stored key makes no code. */
+    TOTP_KEY_MAKES_NO_CODE("the stored one-time code key makes no code", words = "andvari can't make a code from this item's setup key. Edit the item and enter the key again."),
     /** A hidden card number as a screen reader says it: {0} its last four digits. */
     ITEM_CARD_NUMBER_HIDDEN_SPOKEN("a hidden card number, read out (its last four)", words = "Card number ending in {0}"),
     /** A card's identity line as a screen reader says it: {0} its network as shown, {1} its last four. Never the dots. */
@@ -587,6 +593,15 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     SERVER_SECTION("server", words = "Server"),
     PROMPTS("waiting for your answer", words = "Waiting for your answer"),
     UPDATE_REQUIRED("update required: this build is too old for this server; update andvari. Until then this device's copy is read-only: you can read and fill from it, but not change it", words = "This server needs a newer version of andvari. Update to keep using it. Until then, you can read and fill from what's on this device, but not change it."),
+    // ---- the direct download's new-version notice (the vault's list) and its lines in Settings ----
+    UPDATE_AVAILABLE_FROM("a newer andvari is offered: {0} its version, {1} the address its press opens", words = "andvari {0} is available from {1}."),
+    UPDATE_OPEN_DOWNLOAD_PAGE("open the download page in the browser", words = "Open download page"),
+    UPDATE_SKIP_VERSION("set this one version aside until a newer one comes", words = "Skip this version"),
+    UPDATE_SKIP_VERSION_SPOKEN("the set-aside press, spoken: {0} the version", words = "Skip andvari {0}. You'll see this again when a newer version is out."),
+    UPDATE_NO_BROWSER("no browser took the address: copy it from the sentence above", words = "andvari couldn't open a browser for this. Copy the address above and open it in your browser."),
+    UPDATE_LIST_NOT_VERIFIED("the list of updates did not verify", words = "andvari couldn't verify the list of updates."),
+    UPDATE_COULD_NOT_CHECK("no source of the list of updates answered", words = "andvari couldn't check for updates."),
+    UPDATE_LIST_OLD("the verified list of updates is old", words = "The list of updates is old, so a newer version may be held back."),
     OPEN_SITE_REFUSED("not opened: the address carries a user name or password before the host, which can hide where it really goes", words = "andvari didn't open this address. It has a user name or password in front of the site's name, which can hide where it really goes."),
     TRY_AGAIN("try again", words = "Try again"),
 
@@ -983,14 +998,20 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     // ---- the ask before a secret is shown or copied, and its setting ----
     ASK_TITLE_SHOW("ask again: title, show", words = "Confirm it's you to show this"),
     ASK_TITLE_COPY("ask again: title, copy", words = "Confirm it's you to copy this"),
+    ASK_TITLE_FILL("ask again: title, fill", words = "Confirm it's you to fill this"),
     ASK_TITLE_SETTING_OFF("ask again: title, turning the setting off", words = "Confirm it's you to turn this off"),
     ASK_LINE("ask again: line under the title", words = "You won't be asked again for 30 seconds."),
+    ASK_KEY_GONE("ask again: the fingerprint ask key is gone, said with the master password ask", words = "andvari can't use your fingerprint or face for this anymore, so it asks for your master password."),
     ASK_PASSWORD_FIELD("ask again: password field label", words = "Master password"),
     ASK_CONFIRM("ask again: the password dialog's yes", words = "Confirm"),
     ASK_WRONG_ANSWER("ask again: wrong password", words = "That master password isn't right. Try again."),
     ASK_WAIT("ask again: the wait after wrong answers", words = "Too many wrong tries. Try again in {0} seconds."),
     ASK_WAIT_ONE("ask again: the wait, one second", words = "Too many wrong tries. Try again in 1 second."),
-    ASK_SETTING_ROW("ask again: Settings row", words = "Ask before showing or copying"),
-    ASK_SETTING_LINE_MASTER("ask again: Settings explanation, password apps", words = "andvari asks for your master password before it shows or copies a password or other secret. After you enter it, it won't ask again for 30 seconds."),
+    ASK_SETTING_ROW("ask again: Settings row", words = "Ask before showing, copying or filling"),
+    ASK_SETTING_LINE_MASTER("ask again: Settings explanation, password apps", words = "andvari asks you to confirm it's you before it shows, copies or fills a password or other secret. After you do, it won't ask again for 30 seconds."),
     ASK_LOCKED_WRONG("ask again: the vault locked after 5 wrong master passwords", words = "andvari locked because the master password was wrong 5 times. Unlock with your master password to carry on."),
+    ASK_TITLE_SETTING_ON("ask again: title, turning the fingerprint ask on", words = "Confirm it's you to turn this on"),
+    ASK_FINGERPRINT_ROW("the fingerprint ask: Settings row", words = "Confirm with fingerprint or face"),
+    ASK_FINGERPRINT_LINE("the fingerprint ask: Settings line under the row", words = "When andvari asks you to confirm it's you before it shows, copies or fills something, you can use your fingerprint or face instead of your master password."),
+    ASK_FINGERPRINT_OFFER("the fingerprint ask: the offer to turn it on again, after the master password ask that took its place", words = "Confirm it's you with your fingerprint or face next time?"),
 }

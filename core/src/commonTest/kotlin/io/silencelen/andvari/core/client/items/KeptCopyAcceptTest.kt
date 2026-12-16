@@ -262,7 +262,7 @@ class KeptCopyAcceptTest {
         val r = k.r
         k.addAgain(k.earlier())
         r.server.rev += 1
-        val yBack = k.bed.row(k.s, k.y, "y restored by the owner", r.server.rev)
+        val yBack = ItemCodec(r.crypto).seal(k.s.key, k.s.vaultId, k.y, r.doc.copy(name = "y restored by the owner"), itemV = 1).let { up -> SyncItem(k.y, k.s.vaultId, r.server.rev, 0, r.server.rev, false, false, up.formatVersion, up.attachmentIds, up.blob) }
         r.server.itemRows[k.y] = yBack
         r.server.queue.add(r.response(r.server.rev + 1, items = listOf(yBack)))
         r.engine.sync()

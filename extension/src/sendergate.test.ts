@@ -87,6 +87,11 @@ const EXPECTED_REFUSAL: Record<string, unknown> = {
   serverDiag: null,
   appUnlock: { ok: false, state: "unavailable" },
   dismissCopyNotices: { ok: false },
+  askState: { ask: null, askAgainOn: true },
+  requestSecret: { value: null },
+  answerAsk: { answer: "wrong" },
+  cancelAsk: { ok: false },
+  setAskAgain: { ok: false },
 };
 
 test("every extension-page-only type is refused from a content script, with its own refusal shape", () => {
@@ -236,7 +241,7 @@ test("dispatch runs the sender gate first, against this extension's own base URL
   assert.ok(head.includes("const gate = senderGate(msg.type, sender, EXTENSION_BASE);"), "the gate is the first statement");
   assert.ok(head.includes("if (gate.refused) return gate.answer;"));
   assert.match(bg, /const EXTENSION_BASE = chrome\.runtime\.getURL\(""\);/);
-  assert.match(bg, /import \{ senderGate, senderMaySend \} from "\.\/sendergate";/);
+  assert.match(bg, /import \{ isExtensionPageSender, senderGate, senderMaySend \} from "\.\/sendergate";/);
 });
 
 test("a refused message is not user activity: it never re-arms the idle lock", () => {

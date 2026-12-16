@@ -24,6 +24,7 @@ class AdminCommands(private val s: Services, private val envFile: File, private 
             "reset-instance-identity" -> resetIdentity(a)
             "disable", "enable" -> setStatus(cmd, a)
             "wipe-old-accounts" -> wipeOldAccounts(s, a.positional.drop(1), a.has("yes"), out)
+            "two-step-unlock" -> twoStepUnlock(cmd, a)
             else -> throw HostCli.Usage("unknown admin command '$cmd'")
         }
     }
@@ -155,5 +156,18 @@ class AdminCommands(private val s: Services, private val envFile: File, private 
             }
         }
         out.println("${cmd}d")
+    }
+
+    /**
+     * `two-step-unlock <email>` (spec 03 §2.3): the operator's unlock event of the account's two-step lock
+     * ([TwoStepLock.unlock]), audited `totp_unlock` with meta `operator` whether or not the account was locked; the count
+     * starts again after it. When it lifted a lock, the owner is mailed [TwoStepLock.MAIL_UNLOCKED]. Prints nothing.
+     */
+    private fun twoStepUnlock(cmd: String, a: HostCli.Args) {
+        val email = a.positional.getOrNull(1)?.let { Grammar.emailOrNull(it) } ?: throw HostCli.Usage("andvari admin $cmd <email>")
+        s.db.tx { c ->
+            val userId = c.queryOne("SELECT userId FROM users WHERE email=?", email) { it.getString(1) } ?: throw HostCli.Refused("no account with that address")
+            if (TwoStepLock.unlock(s, c, userId, null, null, "operator", always = true)) notify(s, c, userId, TwoStepLock.MAIL_UNLOCKED)
+        }
     }
 }

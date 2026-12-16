@@ -38,6 +38,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -93,7 +94,7 @@ class EngineStoppedCopyAsksNothingTest {
 
     // ---- the interfaces walked, by reflection ----
 
-    private val handedOutToo = listOf(FastUnlock::class.java, UnlockForFilling::class.java, WaitingChanges::class.java, MoveNotes::class.java)
+    private val handedOutToo = listOf(FastUnlock::class.java, UnlockForFilling::class.java, WaitingChanges::class.java, MoveNotes::class.java, AskAgainApi::class.java)
 
     /** The computer's app interface and every interface of the app package that one of its members hands out. */
     internal fun interfaces(): List<Class<*>> {
@@ -178,6 +179,9 @@ class EngineStoppedCopyAsksNothingTest {
         w("VaultContent.setQuery/1") { c().setQuery("Bank") }
         w("VaultContent.itemDetail/1") { c().itemDetail(bank()) }
         w("VaultContent.revealSecret/2") { c().revealSecret(bank(), SecretField.PASSWORD) }
+        w("VaultContent.keptLoginForm/1") { c().keptLoginForm(bank()) }
+        w("VaultContent.keptCardForm/1") { c().keptCardForm(bank()) }
+        w("VaultContent.keptNoteForm/1") { c().keptNoteForm(bank()) }
         w("VaultContent.passkeyForSigning/2") { c().passkeyForSigning(bank(), "Y3JlZGVudGlhbA") }
         w("VaultContent.passwordHistory/1") { c().passwordHistory(bank()) }
         w("VaultContent.previousPassword/2") { c().previousPassword(bank(), 0) }
@@ -553,6 +557,26 @@ class EngineStoppedCopyAsksNothingTest {
         w("BackupRestoreApi.recordInMemoryOnly/0") { rs.recordInMemoryOnly() }
         w("BackupRestoreApi.unfinishedRestore/0") { rs.unfinishedRestore() }
 
+        // AskAgainApi: each request puts the ask on show and hands nothing without a yes (what it handed by the end of its
+        // step is its answer here); no fingerprint ask is on show for its members; turning the setting off is asked; the
+        // cancel takes that ask away with nothing; an answer with no ask on show does nothing.
+        val ask: AskAgainApi = a as? AskAgainApi ?: any()
+        fun handed(request: ((Any?) -> Unit) -> Unit): List<Any?> {
+            val got = ArrayList<Any?>()
+            request { got += it }
+            return got.toList()
+        }
+        w("AskAgainApi.requestSecret/4") { handed { h -> ask.requestSecret(bank(), SecretField.PASSWORD, SecretUse.SHOW) { h(it) } } }
+        w("AskAgainApi.requestOneTimeCode/3") { handed { h -> ask.requestOneTimeCode(bank(), SecretUse.SHOW) { h(it) } } }
+        w("AskAgainApi.requestHistoryPassword/4") { handed { h -> ask.requestHistoryPassword(bank(), 1L, SecretUse.SHOW) { h(it) } } }
+        w("AskAgainApi.requestPendingSavePassword/3") { handed { h -> ask.requestPendingSavePassword("AAAAAAAAAAAAAAAAAAAAAA", SecretUse.SHOW) { h(it) } } }
+        w("AskAgainApi.askChallenge/0") { ask.askChallenge() }
+        w("AskAgainApi.answerAskWithBiometric/1") { ask.answerAskWithBiometric(any()) }
+        w("AskAgainApi.useMasterPasswordForAsk/0") { ask.useMasterPasswordForAsk() }
+        w("AskAgainApi.setAskAgain/1") { ask.setAskAgain(false) }
+        w("AskAgainApi.cancelAsk/0") { ask.cancelAsk() }
+        w("AskAgainApi.answerAskWithPassword/1") { ask.answerAskWithPassword(strong.toCharArray()) }
+
         // The app interface's own members, then the lock and the unlocks, then what ends.
         w("Subscription.close/0") { a.observe { }.close() }
         w("AppApi.getSnapshot/0") { a.snapshot }
@@ -735,6 +759,30 @@ class EngineStoppedCopyAsksNothingTest {
             WireRoute.CLIENT_POLICY, WireRoute.ACCOUNT_STATE_GET, WireRoute.PASSWORD_CHANGE)) {
             assertTrue(r in reached, "the walk reaches $r over a copy that is not stopped: ${reached.sorted()}")
         }
+    }
+
+    /** The ask's requests over a stopped copy, in the order walked: each puts the ask on show and waits for a yes. */
+    private val askRequests = listOf(
+        "AskAgainApi.requestSecret/4",
+        "AskAgainApi.requestOneTimeCode/3",
+        "AskAgainApi.requestHistoryPassword/4",
+        "AskAgainApi.requestPendingSavePassword/3",
+    )
+
+    /**
+     * The ask over a stopped copy: every member of it is walked, none sends anything or throws, and each request hands
+     * nothing while no yes was given.
+     */
+    @Test fun theAskOverAStoppedCopyHandsNothingAndSendsNothing() = runBlocking<Unit> {
+        val steps = walk(scene(stopped = true), "stopped").filter { it.key.startsWith("AskAgainApi.") }
+        val members = methods().keys.filter { it.startsWith("AskAgainApi.") }
+        assertEquals(10, members.size, "the ask's members, counted by reflection")
+        assertEquals(members.sorted(), steps.map { it.key }.sorted(), "every member of the ask is walked")
+        for (s in steps) {
+            assertNull(s.threw, "${s.key} throws nothing")
+            assertEquals(emptyList(), s.routes, "${s.key} sends nothing")
+        }
+        for (key in askRequests) assertEquals(emptyList<Any?>(), steps.single { it.key == key }.result, "$key hands nothing without a yes")
     }
 
     /** The Cancel over the stopped scene answers as over the scene that is not stopped, and sends the same routes. */

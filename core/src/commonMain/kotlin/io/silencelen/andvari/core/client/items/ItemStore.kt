@@ -35,7 +35,7 @@ class HeldVault(
  * The one thing the old vault row cannot carry is the served log head: it is kept beside the row in the cache's
  * client state (`vault.loghead.<vaultId>`), which shares the pull's transaction.
  */
-internal class ItemStore(private val cache: VaultCache) {
+internal class ItemStore(val cache: VaultCache) {
     val durable: Boolean get() = cache.durable
 
     fun cursor(): Long = cache.cursor()
@@ -53,6 +53,33 @@ internal class ItemStore(private val cache: VaultCache) {
     fun allItems(): List<VaultItem> = cache.allItems()
     fun getItem(itemId: String): VaultItem? = cache.getItem(itemId)
     fun envelopes(): List<SyncItem> = cache.envelopes().map { it.wire() }
+    fun envelope(itemId: String): SyncItem? = cache.envelope(itemId)?.wire()
+
+    // ---- the per-item counter's kept rows ([ItemCounter]; the marks themselves are read through it) ----
+
+    /** The row of [itemId] set aside below its mark with nothing held ([VaultCache.itemAside]). */
+    fun aside(itemId: String): SyncItem? = cache.itemAside(itemId)?.wire()
+    fun setAside(row: SyncItem) = cache.setItemAside(row.itemId, row.cached())
+    fun asideRows(): List<SyncItem> = cache.itemsAside().map { it.wire() }
+
+    /** The live row of [itemId] kept deleted ([VaultCache.itemKeptDeleted]). */
+    fun keptDeleted(itemId: String): SyncItem? = cache.itemKeptDeleted(itemId)?.wire()
+    fun setKeptDeleted(row: SyncItem) = cache.setItemKeptDeleted(row.itemId, row.cached())
+    fun dropKeptDeleted(itemId: String) = cache.setItemKeptDeleted(itemId, null)
+    fun keptDeletedRows(): List<SyncItem> = cache.itemsKeptDeleted().map { it.wire() }
+
+    /** The held version a conflict copy of [itemId] is made from ([VaultCache.itemCopySource]). */
+    fun copySource(itemId: String): SyncItem? = cache.itemCopySource(itemId)?.wire()
+    fun setCopySource(itemId: String, row: SyncItem?) = cache.setItemCopySource(itemId, row?.cached())
+
+    /** [row], bound as [version], kept as [itemId]'s new copy source; the item's records of other versions go with that ([VaultCache.setNewItemCopySource]). */
+    fun setNewCopySource(itemId: String, row: SyncItem, version: String) = cache.setNewItemCopySource(itemId, row.cached(), version)
+    fun copySources(): List<SyncItem> = cache.itemCopySources().map { it.wire() }
+
+    /** The row of [itemId] served while it could not be judged, waiting for its vault to read ([VaultCache.itemUnjudged]). */
+    fun unjudged(itemId: String): SyncItem? = cache.itemUnjudged(itemId)?.wire()
+    fun setUnjudged(itemId: String, row: SyncItem?) = cache.setItemUnjudged(itemId, row?.cached())
+    fun unjudgedRows(): List<SyncItem> = cache.itemsUnjudged().map { it.wire() }
 
     fun upsertGrant(grant: SyncGrant) = cache.upsertGrant(grant.cached())
     fun grants(): List<SyncGrant> = cache.grants().map { it.wire() }
@@ -70,9 +97,10 @@ internal class ItemStore(private val cache: VaultCache) {
         SyncLogHead(seq, text.substringAfter(':'))
     }
 
-    /** Drop a vault's rows from the live view: its grant, its vault row and its items, and the trash's kept envelopes. */
+    /** Drop a vault's rows from the live view: its grant, its vault row, its items, the trash's kept envelopes and its rows waiting to be judged. */
     fun dropVault(vaultId: String) {
         cache.dropVault(vaultId)
+        cache.dropItemsUnjudgedIn(vaultId)
         cache.setClientState(LOG_HEAD_PREFIX + vaultId, null)
         forgetTrashedIn(vaultId)
     }
@@ -83,16 +111,28 @@ internal class ItemStore(private val cache: VaultCache) {
     // a restart and a resync's [clear], and go with the cache when the account leaves the device. At most
     // [TRASH_KEEP_MAX], the oldest kept dropped first; pruned against every whole read of the trash.
 
-    /** Keep [rows] (live envelopes being tombstoned) for the trash; a newer one of the same item replaces the older. */
+    /**
+     * Keep [rows] (live envelopes being tombstoned) for the trash; a newer one of the same item replaces the older. The
+     * envelope of an item this device keeps deleted while the server holds a live row of it ([VaultCache.itemKeptDeleted])
+     * is never pruned by the cap and does not count toward it: its trash row opens from it, and without it that row would
+     * open the older live row instead of the version deleted here.
+     */
     fun keepTrashed(rows: List<SyncItem>) {
         val keep = rows.filter { !it.deleted && it.blob != null }
         if (keep.isEmpty()) return
         val newIds = keep.mapTo(LinkedHashSet()) { it.itemId }
         val ids = trashedIds().filterNot { it in newIds } + newIds
-        val over = ids.size - TRASH_KEEP_MAX
-        if (over > 0) for (id in ids.take(over)) cache.setClientState(TRASH_PREFIX + id, null)
+        val pruned: Set<String> = if (ids.size <= TRASH_KEEP_MAX) {
+            emptySet()
+        } else {
+            val keptDeleted = cache.itemsKeptDeleted().mapTo(HashSet()) { it.itemId }
+            val prunable = ids.filter { it !in keptDeleted }
+            val over = prunable.size - TRASH_KEEP_MAX
+            if (over > 0) prunable.take(over).toHashSet() else emptySet()
+        }
+        for (id in pruned) cache.setClientState(TRASH_PREFIX + id, null)
         for (row in keep) cache.setClientState(TRASH_PREFIX + row.itemId, trashJson.encodeToString(WireItem.serializer(), row.cached()))
-        setTrashedIds(if (over > 0) ids.drop(over) else ids)
+        setTrashedIds(if (pruned.isEmpty()) ids else ids.filterNot { it in pruned })
     }
 
     /** The envelope kept of [itemId] when it was tombstoned here; null when none (never held, dropped, or unreadable). */
@@ -332,16 +372,26 @@ internal class ItemStore(private val cache: VaultCache) {
 
     fun setConflictJobRecord(copyId: String, owner: String, record: String?) = cache.setClientState(jobKey(copyId, owner), record)
 
+    /**
+     * Whether the job record of [copyId] kept for [owner] is a held-newer copy's ([ConflictCopyFiles.Road.HELD_NEWER]),
+     * as kept in the clear beside it: only that, nothing about the item. Read only where the sealed record does not open.
+     */
+    fun conflictJobHeldNewer(copyId: String, owner: String): Boolean = cache.clientState(roadKey(copyId, owner)) == ConflictCopyFiles.Road.HELD_NEWER.wire
+
+    fun setConflictJobHeldNewer(copyId: String, owner: String, heldNewer: Boolean) =
+        cache.setClientState(roadKey(copyId, owner), if (heldNewer) ConflictCopyFiles.Road.HELD_NEWER.wire else null)
+
     /** The kept body of the copy [copyId]'s file [newId] kept for [owner], as stored; null when none is kept. */
     fun conflictBody(copyId: String, newId: String, owner: String): String? = cache.clientState(bodyKey(copyId, newId, owner))
     fun setConflictBody(copyId: String, newId: String, owner: String, record: String?) = cache.setClientState(bodyKey(copyId, newId, owner), record)
 
     /**
-     * The job record of [copyId] kept for [owner] and every body kept for it removed: call inside [atomically] to remove
+     * The job record of [copyId] kept for [owner], what is kept beside it, and every body kept for it removed: call inside [atomically] to remove
      * them together. A record of another owner, or of none, stays.
      */
     fun dropConflictJob(copyId: String, owner: String) {
         cache.setClientState(jobKey(copyId, owner), null)
+        cache.setClientState(roadKey(copyId, owner), null)
         for ((key, _) in cache.clientStates("$CC_BODY_PREFIX$copyId.")) if (ownerOf(key) == owner) cache.setClientState(key, null)
     }
 
@@ -362,10 +412,15 @@ internal class ItemStore(private val cache: VaultCache) {
         /** A kept body of a conflict copy's file: `item.ccbody.<copyId>.<newId>@<owner>` (or with no owner, as a job). */
         const val CC_BODY_PREFIX = "item.ccbody."
 
+        /** Beside a job record, in the clear: whether it is a held-newer copy's, `item.ccroad.<copyId>@<owner>`. */
+        const val CC_ROAD_PREFIX = "item.ccroad."
+
         /** Between a kept record's ids and the owner it names; never in an id. */
         private const val OWNER_MARK = '@'
 
         private fun jobKey(copyId: String, owner: String) = "$CC_JOB_PREFIX$copyId$OWNER_MARK$owner"
+
+        private fun roadKey(copyId: String, owner: String) = "$CC_ROAD_PREFIX$copyId$OWNER_MARK$owner"
 
         private fun bodyKey(copyId: String, newId: String, owner: String) = "$CC_BODY_PREFIX$copyId.$newId$OWNER_MARK$owner"
 

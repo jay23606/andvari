@@ -378,6 +378,26 @@ open class FakeAppApi(
         onResult: (String?) -> Unit,
     ) = askGate.request(itemId, use, { content?.revealSecret(itemId, field) }, onResult)
 
+    override fun requestOneTimeCode(
+        itemId: String,
+        use: io.silencelen.andvari.core.app.SecretUse,
+        onResult: (io.silencelen.andvari.core.app.OneTimeCodeAnswer?) -> Unit,
+    ) = askGate.use(itemId, use, { onResult(fakeContent?.oneTimeCodeAnswer(itemId)) }, { onResult(null) })
+
+    override fun requestHistoryPassword(
+        itemId: String,
+        rev: Long,
+        use: io.silencelen.andvari.core.app.SecretUse,
+        onResult: (String?) -> Unit,
+    ) = askGate.request(itemId, use, { content?.historyPassword(itemId, rev) }, onResult)
+
+    /** The ask names no item: a caught save is not one yet. */
+    override fun requestPendingSavePassword(
+        saveId: String,
+        use: io.silencelen.andvari.core.app.SecretUse,
+        onResult: (String?) -> Unit,
+    ) = askGate.use(null, use, { onResult(content?.pendingSavePassword(saveId)) }, { onResult(null) })
+
     override fun answerAskWithPassword(password: CharArray) = askGate.answerWithPassword(password)
 
     override fun askChallenge(): io.silencelen.andvari.core.app.AskChallenge? = askGate.freshChallenge()
@@ -1753,10 +1773,11 @@ open class FakeAppApi(
             // As the engine: a request the person marked "This was me" leaves the alert, and Settings still lists it.
             val listed = a.helpRequests.filter { it.stage == OperatorHelpStage.HOLDING || it.stage == OperatorHelpStage.AWAITING_OPERATOR }
             val requestRows = if (a.helpListUnread) emptyList() else listed.map(::requestRow)
-            val sig = "${a.whoCanRecover}:$offered:$unsigned:${s.reviewing}:${a.unreadableHelpRows}:${a.helpListUnread}"
+            val sig = "${a.whoCanRecover}:${a.recoveryRecorded}:$offered:$unsigned:${s.reviewing}:${a.unreadableHelpRows}:${a.helpListUnread}"
             keepOf("recovery", listOf<Any?>(l) + requestRows, sig) {
                 RecoveryScreen(
-                    whoCanRecover = a.whoCanRecover,
+                    // As the engine: no record proves the posture, so it is not confirmed, whatever the server holds.
+                    whoCanRecover = if (a.recoveryRecorded) a.whoCanRecover else WhoCanRecover.NOT_CONFIRMED,
                     question = if (offered) RecoveryQuestion(l, unsigned) else null,
                     warning = if (s.reviewing && offered) OperatorRecoveryWarning(l, unsigned) else null,
                     requests = requestRows,

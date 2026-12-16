@@ -230,12 +230,11 @@ class AutofillUnlockActivity : FragmentActivity() {
         androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
         setContent {
             AndvariTheme {
-                UnlockCard(
-                    email = locked.prompt.email.orEmpty(),
+                FillUnlockCard(
+                    api = model.api,
+                    locked = locked,
                     busy = busy,
                     error = errorText,
-                    offerBiometricHint = false,
-                    notice = fillUnlockNoticeText(locked),
                     onUnlock = { pw -> unlockAndFinish(locked, pw, form, inlineRequest) },
                     onCancel = { logExit(FillLog.UnlockResult.CANCELED); finish() },
                 )
@@ -420,6 +419,31 @@ internal fun fillUnlockEndLine(locked: LockedScreen): UiText? =
 internal fun fillUnlockNoticeText(locked: LockedScreen): String? =
     listOfNotNull(fillUnlockEndLine(locked), fillUnlockNotice(locked)).takeIf { it.isNotEmpty() }?.joinToString("\n") { it.shown() }
 
+/**
+ * The fill unlock's card for [locked]: the session's notice above the field ([fillUnlockNoticeText]) and, when the ask
+ * locked the vault after its fifth wrong answer, why, also above the field, read from [api]'s snapshot as the card is drawn.
+ */
+@androidx.compose.runtime.Composable
+internal fun FillUnlockCard(
+    api: io.silencelen.andvari.core.app.AppApi,
+    locked: LockedScreen,
+    busy: Boolean,
+    error: String?,
+    onUnlock: (String) -> Unit,
+    onCancel: () -> Unit,
+) {
+    UnlockCard(
+        email = locked.prompt.email.orEmpty(),
+        busy = busy,
+        error = error,
+        offerBiometricHint = false,
+        notice = fillUnlockNoticeText(locked),
+        onUnlock = onUnlock,
+        onCancel = onCancel,
+        askNotice = io.silencelen.andvari.app.trust.askNoticeLine(api.snapshot.askNotice)?.shown(),
+    )
+}
+
 @androidx.compose.runtime.Composable
 internal fun UnlockCard(
     email: String,
@@ -439,6 +463,8 @@ internal fun UnlockCard(
     notice: String?,
     onUnlock: (String) -> Unit,
     onCancel: () -> Unit,
+    /** Why the vault locked, when the ask locked it after its fifth wrong answer: above the field, as the lock screen does. */
+    askNotice: String? = null,
 ) {
     var password by remember { mutableStateOf("") }
     // Cut F (v2 #5): scrollable — the centered fixed card left Unlock unreachable with the
@@ -460,6 +486,11 @@ internal fun UnlockCard(
                     Spacer(Modifier.height(8.dp))
                     // Information about the session, not a failure: the quiet colour; errors under the field stay red.
                     Text(notice, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                }
+                // Why the vault locked, in the card's plain ink, above the field (under the session's notice when both stand).
+                if (askNotice != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(askNotice, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center)
                 }
                 Spacer(Modifier.height(16.dp))
                 // a11yand-07: this overlay is a ONE-field password form rendered over another

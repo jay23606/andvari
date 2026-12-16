@@ -445,6 +445,16 @@ android {
             it.javaLauncher.set(unitTestLauncher)
             it.dependsOn(hostSodiumForUnitTests)
             it.systemProperty("jna.library.path", hostSodiumDir.get().asFile.absolutePath)
+            // UpdateSourceGuardTest reads the manifest the build under test merges: the debug one for the debug tests,
+            // the release one (the build that ships) for the release tests. Each test task builds its own first.
+            val testedVariant = if (it.name.contains("Release")) "release" else "debug"
+            val testedTitle = testedVariant.replaceFirstChar { c -> c.uppercase() }
+            it.dependsOn("process${testedTitle}MainManifest")
+            it.systemProperty(
+                "andvari.mergedManifest",
+                layout.buildDirectory.file("intermediates/merged_manifest/$testedVariant/process${testedTitle}MainManifest/AndroidManifest.xml")
+                    .get().asFile.absolutePath,
+            )
             // TargetSdkPinTest reads the debug manifest exactly as it is built, so the debug tests build it first.
             if (it.name.contains("Debug")) {
                 it.dependsOn("processDebugMainManifest")

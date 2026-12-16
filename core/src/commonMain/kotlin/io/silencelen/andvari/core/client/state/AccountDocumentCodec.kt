@@ -78,6 +78,8 @@ object AccountDocumentCodec {
             buildJsonObject { put("owner", JsonPrimitive(a.owner)); put("addSeq", JsonPrimitive(a.addSeq)); put("at", JsonPrimitive(a.at)); put("decision", JsonPrimitive(a.decision)); putExtra(a.extra, ACCEPTED_FIELDS) }
         }))
         doc.recovery?.let { r -> put("recovery", buildJsonObject { put("posture", JsonPrimitive(r.posture)); put("fp", JsonPrimitive(r.fp)); put("at", JsonPrimitive(r.at)); putExtra(r.extra, RECOVERY_FIELDS) }) }
+        // A recovery value this build cannot read goes back as it came, in the one `recovery` key.
+        if (doc.recovery == null) doc.unreadableRecovery?.let { raw -> put("recovery", io.silencelen.andvari.core.model.wire.WireJson.json.parseToJsonElement(raw)) }
         putExtra(doc.unknown, KNOWN)
     }.toString()
 
@@ -173,13 +175,20 @@ object AccountDocumentCodec {
             val d = WireGrammar.stringOf(a["decision"])?.takeIf { it == AcceptedRecord.ACCEPT || it == AcceptedRecord.DECLINE } ?: return@records null
             AcceptedRecord(id, owner, addSeq, at, d, extraOf(a, ACCEPTED_FIELDS))
         }
-        val recovery = (o["recovery"] as? JsonObject)?.let { r ->
+        val recoveryValue = o["recovery"]?.takeIf { it != JsonNull }
+        val recovery = (recoveryValue as? JsonObject)?.let { r ->
             val p = WireGrammar.stringOf(r["posture"])?.takeIf { it == "private" || it == "operator" }
             val fp = WireGrammar.stringOf(r["fp"])?.takeIf(WireGrammar::isHex64n)
             val at = WireGrammar.intOf(r["at"])
-            if (p == null || fp == null || at == null) { dropped++; null } else RecoveryRecord(p, fp, at, extraOf(r, RECOVERY_FIELDS))
+            if (p == null || fp == null || at == null) null else RecoveryRecord(p, fp, at, extraOf(r, RECOVERY_FIELDS))
         }
+        // A value this build cannot read is kept as it came, never acted on; an object of that kind still counts in
+        // `dropped` as before (a record this build cannot use).
+        val unreadableRecovery = if (recoveryValue != null && recovery == null) {
+            if (recoveryValue is JsonObject) dropped++
+            recoveryValue.toString()
+        } else null
         val unknown = extraOf(o, KNOWN)
-        return Decoded(AccountDocument(seq, contacts, tombs, vaults, accepted, recovery, unknown), dropped)
+        return Decoded(AccountDocument(seq, contacts, tombs, vaults, accepted, recovery, unknown, unreadableRecovery), dropped)
     }
 }

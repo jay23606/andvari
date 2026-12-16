@@ -69,7 +69,7 @@ class ItemEngineServerAnswersTest {
         r.server.offline = false
         r.server.omitServerItems = true
         r.engine.sync().ok()
-        assertTrue(r.server.itemRows.getValue(id).conflict, "a genuine conflict")
+        kotlin.test.assertFalse(r.server.itemRows.getValue(id).conflict, "a genuine conflict, its flag cleared by this device in the same sync once its copy was put")
         val copy = assertNotNull(r.server.pushes.flatten().find { it.itemId != id && it.op == "put" }, "the displaced edit is kept as a conflict copy")
         assertTrue(r.pushedDoc(copy).name.startsWith("peer edit (conflict "), "built from the displaced value in the history: ${r.pushedDoc(copy).name}")
         assertEquals(listOf(id), r.server.versionsRead.distinct())

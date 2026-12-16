@@ -4,6 +4,8 @@ import { test } from "node:test";
 import { APP_VAULT_LIFETIME_MS, AppVault, describeDiag, parseCardReply, parseOpenReply, parseSecretReply, vaultFromApp } from "./appvault.ts";
 
 const TICKET = "ab".repeat(32);
+/** A fill a tab redeems: the one kind of request that carries the ticket. */
+const FILL = { asker: "tab", op: "fill" } as const;
 const item = { itemId: "i1", name: "Example", username: "fam", uris: ["https://login.example.com/x"], hasTotp: true };
 const opened = { ok: true, type: "vaultOpen", state: "open", ticket: TICKET, email: "u@example.com", items: [item, { ...item, itemId: "i0", name: "alpha" }] };
 
@@ -50,7 +52,7 @@ test("the worker's vault: locked until opened, one secret per ask, gone on close
 
   assert.equal(vault.unlocked, false);
   assert.deepEqual(vault.items(), []);
-  assert.deepEqual(await vault.secret("i1", "login"), { state: "cancelled" }, "nothing is asked of the handler while locked");
+  assert.deepEqual(await vault.secret("i1", "login", FILL), { state: "cancelled" }, "nothing is asked of the handler while locked");
   assert.equal(sent.length, 0);
 
   assert.equal((await vault.open()).state, "open");
@@ -59,9 +61,9 @@ test("the worker's vault: locked until opened, one secret per ask, gone on close
   assert.deepEqual(vault.items().map((i) => i.name), ["alpha", "Example"]);
   assert.ok(!JSON.stringify(vault.items()).includes("hunter2"));
 
-  assert.deepEqual(await vault.secret("not-in-the-list", "login"), { state: "refused" }, "only an item of the open list can be asked for");
-  assert.equal((await vault.secret("i1", "login")).state, "login");
-  assert.deepEqual(sent.at(-1), { type: "vaultSecret", ticket: TICKET, itemId: "i1", want: "login", name: "Example" }, "one thing, and the name a second prompt would show");
+  assert.deepEqual(await vault.secret("not-in-the-list", "login", FILL), { state: "refused" }, "only an item of the open list can be asked for");
+  assert.equal((await vault.secret("i1", "login", FILL)).state, "login");
+  assert.deepEqual(sent.at(-1), { type: "vaultSecret", asker: "tab", op: "fill", ticket: TICKET, itemId: "i1", want: "login", name: "Example" }, "one thing, and the name a second prompt would show");
 
   vault.close();
   assert.equal(vault.unlocked, false);
@@ -83,7 +85,7 @@ test("the handler's account of its process is kept as numbers and booleans only"
     m.type === "vaultOpen" ? { ...opened, diag: { pid: 71, hadVault: false } } : { ok: true, type: "vaultSecret", state: "secret", username: "a", password: "b", diag: { pid: 72, ticketFound: false } },
   );
   await vault.open();
-  await vault.secret("i1", "login");
+  await vault.secret("i1", "login", FILL);
   assert.deepEqual(vault.diag, { open: "pid=71 hadVault=false", secret: "pid=72 ticketFound=false" }, "two pids: the process did not survive between the messages");
 });
 
@@ -103,7 +105,7 @@ test("the Safari worker has no session of its own: its handlers read the app's v
   const bg = readFileSync(new URL("./background.ts", import.meta.url), "utf8");
   // One gate before the dispatch: every message of the own-session lanes is refused in the Safari build.
   assert.match(bg, /if \(APP_VAULT !== null\) \{\s*const viaApp = await appVaultDispatch\(msg, sender\);\s*if \(viaApp !== undefined\) return viaApp;\s*\}/);
-  const fn = bg.slice(bg.indexOf("async function appVaultDispatch("), bg.indexOf("// ---- end of the Safari app-vault lane ----"));
+  const fn = bg.slice(bg.indexOf("async function appVaultDispatch("), bg.indexOf("// ---- end of the Safari app-vault road ----"));
   for (const type of ["unlock", "unlockTotp", "unlockWithPin", "unlockWithBio", "enrollQuickUnlock", "enrollQuickUnlockBio", "setTotp", "linkUri", "signOut"]) {
     assert.ok(fn.includes(`case "${type}":`), `${type} never reaches the own-session code`);
   }
@@ -111,13 +113,13 @@ test("the Safari worker has no session of its own: its handlers read the app's v
   assert.ok(!/chrome\.storage|trusted\.|sessionSeal|plainSession|indexedDB/.test(fn), "nothing of the app's vault is stored");
   // A page frame gets nothing from the list and no secret without the popup's grant.
   assert.match(fn, /case "allItems":\s*if \(sender\.tab !== undefined\) return/);
-  assert.match(fn, /case "totp":\s*if \(sender\.tab !== undefined\) return/);
+  assert.match(fn, /case "totp":\s*if \(!isExtensionPageSender\(sender, EXTENSION_BASE\)\) return/);
 });
 
 test("Safari's Lock clears the login and card grants with the app's vault, as the own-session lock does", () => {
   const bg = readFileSync(new URL("./background.ts", import.meta.url), "utf8");
-  const lane = bg.slice(bg.indexOf("async function appVaultDispatch("), bg.indexOf("// ---- end of the Safari app-vault lane ----"));
-  const lock = lane.slice(lane.indexOf('case "lock":'), lane.indexOf('return { ok: true } satisfies Res<"lock">;', lane.indexOf('case "lock":')));
+  const road = bg.slice(bg.indexOf("async function appVaultDispatch("), bg.indexOf("// ---- end of the Safari app-vault road ----"));
+  const lock = road.slice(road.indexOf('case "lock":'), road.indexOf('return { ok: true } satisfies Res<"lock">;', road.indexOf('case "lock":')));
   for (const step of ["vault.close();", "grants.clear();", "cardGrants.clear();"]) assert.ok(lock.includes(step), step);
   // The own-session lock clears the same two maps (doLock), so neither lane leaves a pick redeemable after Lock.
   const doLock = bg.slice(bg.indexOf("async function doLock("), bg.indexOf("type TokenPair ="));
@@ -129,13 +131,13 @@ test("a page frame gets a secret only through the popup's grant, never a code, a
   const reveal = bg.slice(bg.indexOf("async function appVaultReveal("), bg.indexOf("async function appVaultCode("));
   assert.match(reveal, /allowed = isTopFrame && loginGrantRedeemable\(grants\.get\(tabId\), msg\.itemId, sender\.origin, Date\.now\(\)\);/);
   assert.ok(!/senderHost\(/.test(reveal), "a host match alone releases nothing to a page frame in this build");
-  assert.match(reveal, /vault\.secret\(msg\.itemId, "login"\)/);
+  assert.match(reveal, /vault\.secret\(msg\.itemId, "login", ask\)/);
   assert.match(reveal, /totpCode: null/);
-  assert.match(bg, /APP_VAULT!\.secret\(itemId, "code"\)/);
+  assert.match(bg, /APP_VAULT!\.secret\(itemId, "code", ask\)/);
   // The popup's "This site" list is computed from the active tab's own URL, and a page frame gets none.
-  const lane = bg.slice(bg.indexOf("async function appVaultDispatch("), bg.indexOf("function appVaultList("));
-  assert.match(lane, /if \(sender\.tab !== undefined \|\| !vault\.unlocked\) return \{ locked: !vault\.unlocked, matches: \[\] \}/);
-  assert.match(lane, /const page = await activePageHost\(\);/);
+  const road = bg.slice(bg.indexOf("async function appVaultDispatch("), bg.indexOf("function appVaultList("));
+  assert.match(road, /if \(sender\.tab !== undefined \|\| !vault\.unlocked\) return \{ locked: !vault\.unlocked, matches: \[\] \}/);
+  assert.match(road, /const page = await activePageHost\(\);/);
   // A login saved for another site is not granted to the active page until the person confirmed it.
   const fill = bg.slice(bg.indexOf("async function fillFromPopup("), bg.indexOf("async function topOrigin("));
   const confirm = fill.indexOf("const confirmed = confirmedOtherSite !== null && confirmedOtherSite === otherSiteConfirmation(itemId, top);");
@@ -207,7 +209,7 @@ test("one unlock is one view change: every list agrees with the status on every 
 
   handlerRestarted = true; // iOS ended the handler's process; the worker cannot know and does not need to
   for (let tick = 0; tick < 5; tick++) render();
-  assert.equal((await vault.secret("i1", "login")).state, "login");
+  assert.equal((await vault.secret("i1", "login", FILL)).state, "login");
   for (let tick = 0; tick < 5; tick++) render();
   assert.deepEqual(seen, ["locked", "unlocked"], "a dead handler process does not change the view");
   assert.deepEqual(sent, ["vaultOpen", "vaultSecret"], "one unlock, one secret, nothing closed");
@@ -223,18 +225,18 @@ test("a secret the app's gates refuse ends the vault; a cancelled prompt does no
   let answer: unknown = { ok: true, type: "vaultSecret", state: "cancelled" };
   const vault = new AppVault(async (m) => (m.type === "vaultOpen" ? opened : m.type === "vaultSecret" ? answer : { ok: true, type: "vaultClose" }));
   await vault.open();
-  assert.deepEqual(await vault.secret("i1", "login"), { state: "cancelled" });
+  assert.deepEqual(await vault.secret("i1", "login", FILL), { state: "cancelled" });
   assert.equal(vault.unlocked, true);
   answer = { ok: true, type: "vaultSecret", state: "openApp", message: "Open andvari" };
-  assert.equal((await vault.secret("i1", "login")).state, "openApp");
+  assert.equal((await vault.secret("i1", "login", FILL)).state, "openApp");
   assert.equal(vault.unlocked, false);
 });
 
 test("every list the Safari popup renders from is answered by the app's vault, none by the worker's own session", () => {
   const bg = readFileSync(new URL("./background.ts", import.meta.url), "utf8");
-  const lane = bg.slice(bg.indexOf("async function appVaultDispatch("), bg.indexOf("function appVaultList("));
-  for (const type of ["status", "matches", "allItems", "cardItems"]) assert.ok(lane.includes(`case "${type}":`), `${type} is answered in the lane`);
-  assert.match(lane, /return vault\.listAnswer<CardItem>\(\[\]\)/);
+  const road = bg.slice(bg.indexOf("async function appVaultDispatch("), bg.indexOf("function appVaultList("));
+  for (const type of ["status", "matches", "allItems", "cardItems"]) assert.ok(road.includes(`case "${type}":`), `${type} is answered on this road`);
+  assert.match(road, /return vault\.listAnswer<CardItem>\(\[\]\)/);
   // The popup's lists, as it asks for them once unlocked: each one's "locked" sends it back to the unlock screen.
   const popup = readFileSync(new URL("./popup.ts", import.meta.url), "utf8");
   const asked = [...popup.matchAll(/if \(!(\w+) \|\| \1\.locked\) return relocked\(\);/g)].length;
@@ -270,7 +272,8 @@ test("an unlock survives the popup going away while Face ID is up, and a reopene
 
 test("the Safari worker ties the vault to nothing in the popup's page", () => {
   const bg = readFileSync(new URL("./background.ts", import.meta.url), "utf8");
-  assert.ok(!/onConnect\.addListener/.test(bg), "no port: its disconnect closed the vault during Face ID");
+  const connects = [...bg.matchAll(/onConnect\.addListener/g)].length;
+  assert.ok(connects === 0 || (connects === 1 && /if \(typeof __ANDVARI_PASSKEYS_ENABLED__ === "boolean" && __ANDVARI_PASSKEYS_ENABLED__\) \{\n  atLoad\("runtime\.onConnect", \(\) => chrome\.runtime\.onConnect\.addListener\(\(port\) => passkeyConnected\(port\)\)\);/.test(bg)), "no port in the Safari worker: its disconnect closed the vault during Face ID (the one port listener is the passkey relay's, never built for Safari)");
   const popup = readFileSync(new URL("./popup.ts", import.meta.url), "utf8");
   assert.ok(!/addEventListener\("(pagehide|unload|beforeunload)"/.test(popup), "the popup's unload locks nothing");
   assert.ok(!popup.includes("runtime.connect("));
@@ -301,14 +304,14 @@ test("cards are listed masked, and a card ask keeps only the fields that were as
     if (m.type === "vaultOpen") return { ...opened, cards: [card] };
     return all;
   });
-  assert.deepEqual(await vault.cardFields("c1", ["number"]), { state: "cancelled" }, "locked: nothing is asked");
+  assert.deepEqual(await vault.cardFields("c1", ["number"], FILL), { state: "cancelled" }, "locked: nothing is asked");
   await vault.open();
   assert.deepEqual(vault.cards(), [card]);
   assert.deepEqual(vault.listAnswer(vault.cards()), { locked: false, items: [card] });
-  assert.deepEqual(await vault.cardFields("i1", ["number"]), { state: "refused" }, "a login is not a card");
-  assert.deepEqual(await vault.cardFields("c1", ["cvv"]), { state: "card", fields: { cvv: "123" } });
-  assert.deepEqual(sent.at(-1), { type: "vaultSecret", ticket: TICKET, itemId: "c1", want: "card", name: "Everyday", fields: ["cvv"] }, "one card, the one field");
-  assert.deepEqual(await vault.cardFields("c1", []), { state: "card", fields: {} }, "nothing asked: nothing sent");
+  assert.deepEqual(await vault.cardFields("i1", ["number"], FILL), { state: "refused" }, "a login is not a card");
+  assert.deepEqual(await vault.cardFields("c1", ["cvv"], FILL), { state: "card", fields: { cvv: "123" } });
+  assert.deepEqual(sent.at(-1), { type: "vaultSecret", asker: "tab", op: "fill", ticket: TICKET, itemId: "c1", want: "card", name: "Everyday", fields: ["cvv"] }, "one card, the one field");
+  assert.deepEqual(await vault.cardFields("c1", [], FILL), { state: "card", fields: {} }, "nothing asked: nothing sent");
   assert.equal(sent.filter((m) => m.type === "vaultSecret").length, 1);
 });
 
@@ -322,15 +325,15 @@ test("the Safari worker fills a card only into a payment provider's box, only by
   assert.ok(plan > 0 && plan < fill.indexOf("cardGrants.set(tabId"), "no grant before the plan of chosen frames");
   assert.ok(fill.indexOf("if (!sameFrames(shown, plan.targets))") < fill.indexOf("cardGrants.set(tabId"), "nor for frames the popup did not show");
   const reveal = bg.slice(bg.indexOf("async function revealCardForFill("), bg.indexOf("// ---- capture → pending save → resolve ----"));
-  assert.match(reveal, /await appVaultCard\(msg\.itemId, cardFieldsForKinds\(grant\.kinds\)\)/);
+  assert.match(reveal, /await appVaultCard\(msg\.itemId, cardFieldsForKinds\(grant\.kinds\), appVaultAsk\(sender, "fill"\)\)/);
   assert.ok(reveal.indexOf("if (!mayRedeem(grant, msg.itemId, sender, Date.now()))") > 0 && reveal.indexOf("if (!mayRedeem(grant, msg.itemId, sender, Date.now()))") < reveal.indexOf("await appVaultCard("), "the frame and origin checks come before anything is asked of the app");
   assert.ok(reveal.indexOf("await appVaultCard(") < reveal.indexOf("if (cardGrants.get(tabId)?.get(frameId) !== grant || grant.expiresMs <= Date.now())"), "the grant is checked again after the app answered");
   const kinds = bg.slice(bg.indexOf("function cardFieldsForKinds("), bg.indexOf("function appVaultList("));
   assert.ok(kinds.includes('if (k.has("cardcvv")) out.push("cvv");'), "the CVV is asked for only when the form has a CVV field");
   const chip = bg.slice(bg.indexOf("async function cardChipOffer("), bg.indexOf("async function openPopupForCards("));
   assert.ok(chip.includes("if (!isCardProviderOrigin(origin)) return no;"), "the chip shows only in a provider's box");
-  const lane = bg.slice(bg.indexOf("async function appVaultDispatch("), bg.indexOf("function appVaultCards("));
-  assert.match(lane, /case "revealCardField": \{[\s\S]*?if \(sender\.tab !== undefined\) return \{ ok: false, error: "not allowed from a page" \}/);
+  const road = bg.slice(bg.indexOf("async function appVaultDispatch("), bg.indexOf("function appVaultCards("));
+  assert.match(road, /case "revealCardField": \{[\s\S]*?if \(!isExtensionPageSender\(sender, EXTENSION_BASE\)\) return \{ ok: false, error: "not allowed from a page" \}/);
 });
 
 // ---- Work that outlives a lock ----
@@ -344,7 +347,7 @@ test("a Lock while the handler answers drops its answer: no login or card goes o
     await new Promise<void>((r) => (release = r)); // Face ID is up in the handler
     return all;
   });
-  for (const ask of [() => vault.secret("i1", "login"), () => vault.cardFields("c1", ["number", "cvv"])] as const) {
+  for (const ask of [() => vault.secret("i1", "login", FILL), () => vault.cardFields("c1", ["number", "cvv"], FILL)] as const) {
     await vault.open();
     const pending = ask();
     await new Promise((r) => setTimeout(r, 0));
@@ -354,14 +357,14 @@ test("a Lock while the handler answers drops its answer: no login or card goes o
   }
   // A new open while the first ask waited is another vault too.
   await vault.open();
-  const first = vault.secret("i1", "login");
+  const first = vault.secret("i1", "login", FILL);
   await new Promise((r) => setTimeout(r, 0));
   const r1 = release!;
   await vault.open();
   r1();
   assert.deepEqual(await first, { state: "cancelled" });
   // Unchanged when nothing ended it.
-  const ok = vault.secret("i1", "login");
+  const ok = vault.secret("i1", "login", FILL);
   await new Promise((r) => setTimeout(r, 0));
   release!();
   assert.equal((await ok).state, "login");

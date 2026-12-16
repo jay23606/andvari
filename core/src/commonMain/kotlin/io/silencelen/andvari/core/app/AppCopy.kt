@@ -203,6 +203,12 @@ enum class CopyKey(
     RECOVERY_ONLY_ME("Only me"),
     RECOVERY_ONLY_ME_DETAIL("You'll save a recovery kit now. If you lose both your master password and your recovery kit, nobody can get your vault back, not even the people who run this server."),
 
+    /** Who can recover, while no record this build can read proves it ([WhoCanRecover.NOT_CONFIRMED]): every app. */
+    RECOVERY_NOT_CONFIRMED("andvari can't confirm this yet: the server may still hold a recovery copy of your account, which would let whoever runs it help you get back in."),
+
+    /** [RECOVERY_NOT_CONFIRMED] with the choice that settles it after it, as one line: Android and desktop. */
+    RECOVERY_NOT_CONFIRMED_CHOOSE_ONLY_ME("andvari can't confirm this yet: the server may still hold a recovery copy of your account, which would let whoever runs it help you get back in. To make sure no copy is kept, choose Only me."),
+
     /** §7.7, public wording: {0} the instance name. */
     RECOVERY_OPERATOR("Me, or the operator of {0}"),
     RECOVERY_OPERATOR_DETAIL("The operator keeps a key that can restore your account if you ask."),
@@ -1708,6 +1714,20 @@ enum class CopyKey(
     /** A sign-in refused after the two-step code ([SignInAnswer.REFUSED_AFTER_CODE]). */
     SIGN_IN_REFUSED_AFTER_CODE("That two-step code didn't work. It was probably wrong or already used. Try again with a new code."),
 
+    /**
+     * For a sign-in screen that draws the move in place, in place of the wrong-password line, when the server said it
+     * moved and a card this device verified from its pin names the new address. {0} the server's name, {1} the new
+     * address. Its press would be the existing follow of the move ("Use the new address"). No screen draws it in 1.0:
+     * [SignInAnswer.SERVER_MOVED] moves the person to the screen of that server, whose card says the move.
+     */
+    SIGN_IN_SERVER_MOVED("{0} has moved to {1}, and andvari checked that the move was signed by its operator. Your master password wasn't the problem. Choose Use the new address to sign in there."),
+
+    /**
+     * [SignInAnswer.SERVER_MOVED_UNCONFIRMED]: the server said it moved, and no card this device verified names a new
+     * address. No press: nothing is followed on the server's word alone.
+     */
+    SIGN_IN_SERVER_MOVED_UNCONFIRMED("This server says it has moved to a new address, but andvari can't confirm the move yet, so it hasn't changed anything. Your master password wasn't the problem. Try again later, or ask the person who runs your server."),
+
     /** A device link that stopped after the two-step code ([LinkDeviceEnd.REFUSED_AFTER_CODE]). */
     DEVICE_LINK_REFUSED_AFTER_CODE("That two-step code didn't work, so nothing was linked. Start again with a new link from your other device."),
 
@@ -1827,6 +1847,15 @@ enum class CopyKey(
     /** The waiting notice's opening for a copy of a flagged row,MANY: {0} how many, {1} the vault. */
     NOTICE_CONFLICT_COPY_WAITS_FLAGGED_MANY("{0} items in “{1}” were changed in two places, so andvari is saving copies of them."),
 
+    /** The waiting notice's opening for a copy of the newer version this device held (held-newer road), one copy: {0} the item, {1} the vault. */
+    NOTICE_CONFLICT_COPY_WAITS_HELD_NEWER_ONE("“{0}” in “{1}” now shows a change made on another device to an older version, so andvari is saving this device's newer version as a copy beside it."),
+
+    /** The waiting notice's opening for a copy of the newer version this device held, item name unknown: {0} the vault. */
+    NOTICE_CONFLICT_COPY_WAITS_HELD_NEWER_UNNAMED("An item in “{0}” now shows a change made on another device to an older version, so andvari is saving this device's newer version as a copy beside it."),
+
+    /** The waiting notice's opening for copies of the newer versions this device held, several: {0} how many, {1} the vault. */
+    NOTICE_CONFLICT_COPY_WAITS_HELD_NEWER_MANY("{0} items in “{1}” now show changes made on other devices to older versions, so andvari is saving this device's newer versions as copies beside them."),
+
     /** The waiting notice's closing for copies kept at rest on this device: the tail forone copy (ONE and UNNAMED). */
     NOTICE_CONFLICT_COPY_WAITS_KEPT_ONE("The server hasn't taken the copy yet: it's kept on this device, and andvari keeps trying to send it. Stay signed in on this device until it's sent."),
 
@@ -1885,6 +1914,12 @@ enum class CopyKey(
 
     /** The left-out notice on the flagged road, item name unknown. */
     NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX_FLAGGED_UNKNOWN("A copy andvari made of an item is saved, but"),
+
+    /** The left-out notice on the held-newer road: in place of [NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX]. {0} the item. */
+    NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX_HELD_NEWER("“{0}” now shows a change made on another device to an older version. This device's newer version is saved as a copy beside it, but"),
+
+    /** The left-out notice on the held-newer road, item name unknown. */
+    NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX_HELD_NEWER_UNKNOWN("An item now shows a change made on another device to an older version. This device's newer version is saved as a copy beside it, but"),
 
     // A waiting copy was given up (ItemNotice.CONFLICT_COPY_GIVEN_UP), said once per copy, by road.
 
@@ -1959,6 +1994,18 @@ enum class CopyKey(
 
     /** The saved-over notice, MANY, the vault has no name to show: {0} how many. */
     NOTICE_CONFLICT_COPY_SAVED_OVER_MANY_NO_VAULT("andvari saved {0} items over changes made elsewhere. Those changes are still in the items' history in the web vault and the andvari apps."),
+
+    /** The given-up notice on the held-newer road, one per copy, for every give-up but a vault that is gone: {0} the item. */
+    NOTICE_CONFLICT_COPY_GIVEN_UP_HELD_NEWER("andvari couldn't save this device's newer version of “{0}” as a copy, and that version was removed from this device. It may still be in the item's history in the web vault and the andvari apps."),
+
+    /** As [NOTICE_CONFLICT_COPY_GIVEN_UP_HELD_NEWER], item name unknown (also a record that no longer opens). */
+    NOTICE_CONFLICT_COPY_GIVEN_UP_HELD_NEWER_UNKNOWN("andvari couldn't save this device's newer version of an item as a copy, and that version was removed from this device. It may still be in its item's history in the web vault and the andvari apps."),
+
+    /** The given-up notice on the held-newer road, vault gone: {0} the item. */
+    NOTICE_CONFLICT_COPY_GIVEN_UP_HELD_NEWER_GONE("andvari couldn't save this device's newer version of “{0}” as a copy: you no longer have access to the vault it was in. That version was removed from this device."),
+
+    /** The given-up notice on the held-newer road, vault gone, item name unknown. */
+    NOTICE_CONFLICT_COPY_GIVEN_UP_HELD_NEWER_GONE_UNKNOWN("andvari couldn't save this device's newer version of an item as a copy: you no longer have access to the vault it was in. That version was removed from this device."),
 
     /** {0} the vault. A warning: the server stopped serving it with no verified reason (spec 02 §10.6). */
     NOTICE_WITHHELD("The server stopped showing you “{0}”, and the vault gives no reason, so andvari keeps this device's copy, read-only. If nobody you share it with did this, the server may be misbehaving: ask the server's admin."),
@@ -2114,6 +2161,15 @@ enum class CopyKey(
 
     /** A save (or a deletion) the server refused for now with a fault of its own: kept on this device, sent when it answers again. */
     SAVE_KEPT_SERVER_FAULT("Saved on this device. The server had a problem, so the change is sent when it answers again."),
+
+    /**
+     * A save (or a deletion) over an item changed in two places, kept on this device because the server refused (403) to
+     * let this device read the item's earlier versions it is sealed above: tried again by itself at later syncs.
+     */
+    SAVE_KEPT_VERSIONS_REFUSED("Saved on this device. The change isn't sent yet: the server didn't let andvari read this item's earlier versions first. andvari tries again later by itself."),
+
+    /** A save (or a deletion) kept on this device because the vault refused to seal it again: tried again by itself at later syncs. */
+    SAVE_KEPT_RESEAL_REFUSED("Saved on this device. The change isn't sent yet, and andvari tries again later by itself."),
 
     /** An import cut short on a copy kept only in memory: one item saved, one not, and that one is not sent later. */
     IMPORT_STOPPED_SAVED_ONE_NOT_ONE("The import stopped before it finished: 1 item was saved and 1 wasn't. andvari won't send that one by itself."),

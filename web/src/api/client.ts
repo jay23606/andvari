@@ -39,7 +39,7 @@ import type {
   VaultRestoreRequest,
   WsTicketResponse,
 } from "./types";
-import { PROOF_HEADER } from "../crypto/authproof";
+import { ORIGIN_HEADER, PROOF_HEADER } from "../crypto/authproof";
 import { assertServerKdfParams } from "../crypto/keys";
 import { decodeErrorExtras, type ErrorExtras } from "./wire";
 import { SAFE_ID } from "../vault/itemdoc-shape";
@@ -321,10 +321,15 @@ function refuseOverStoppedCopy(client: ApiClient, sent: SentRoute, wasSent: bool
   if (why !== null) throw new StoppedCopyRefusalError(why, wasSent);
 }
 
-/** A request body serialised once, and the proof header signed over exactly those bytes (crypto/authproof.ts). */
+/**
+ * A request body serialised once, the proof header signed over exactly those bytes (crypto/authproof.ts), and the origin
+ * that proof was signed for, which the request names in {@link ORIGIN_HEADER} (spec 03 section 2.1): never the page's
+ * origin or the transport's base, which may differ from it.
+ */
 export interface ProvedBody {
   readonly text: string;
   readonly proof: string;
+  readonly origin: string;
   /**
    * The account the request speaks as, where only its caller knows it (a kit's commit: the account its check answered
    * for): the transport refuses it unsent where the card this browser stores names that account as the operator.
@@ -1243,7 +1248,10 @@ export class ApiClient {
   private async rawSend(method: string, path: string, body: unknown, auth: boolean, attempt: number, signal: AbortSignal | undefined, proved: ProvedBody | null = null): Promise<Response> {
     const headers: Record<string, string> = { "X-Andvari-Client": CLIENT_HEADER };
     if (body !== undefined || proved !== null) headers["Content-Type"] = "application/json";
-    if (proved !== null) headers[PROOF_HEADER] = proved.proof;
+    if (proved !== null) {
+      headers[PROOF_HEADER] = proved.proof;
+      headers[ORIGIN_HEADER] = proved.origin;
+    }
     const used = auth && this.tokens ? this.tokens.accessToken : null;
     if (used) headers["Authorization"] = `Bearer ${used}`;
     // The account this request was made for. A 401 is retried, or the pair refreshed for it, only while

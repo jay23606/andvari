@@ -89,6 +89,14 @@ object ServerLock {
     @Volatile
     internal var betweenLineAndSecondPart: () -> Unit = {}
 
+    /**
+     * Called once by the server's start after its database is opened and caught up and before [take] opens
+     * `server.lock`. Only the tests set it, to act in that instant; the server's program never does, and no setting,
+     * variable of the environment or option of a command reaches it.
+     */
+    @Volatile
+    internal var betweenOpenAndLock: () -> Unit = {}
+
     /** For the tests that call [take] more than once in one process: closes the kept opening, which lets go of both parts. */
     internal fun letGoForTests() {
         held?.close()

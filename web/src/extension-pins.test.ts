@@ -1413,7 +1413,7 @@ describe("2026-08-13 audit pins (extension lane) — F18 caller binding on the t
     expect(f.indexOf("const confirmed =")).toBeLessThan(f.indexOf("grants.set(tab.id,"));
     // The popup sends it only from the confirmation's own Fill button, with the token the worker handed over.
     const popup = readFileSync(extensionSrc + "popup.ts", "utf-8");
-    expect(popup).toContain('const r = await ask(confirmedOtherSite === undefined ? { type: "fillFromPopup", itemId, page } : { type: "fillFromPopup", itemId, confirmedOtherSite, page });');
+    expect(popup).toContain('const r =\n    confirmedOtherSite === undefined\n      ? await ask({ type: "fillFromPopup", itemId, page })\n      : await askedFor(ask({ type: "fillFromPopup", itemId, confirmedOtherSite, page }));');
     expect(popup).toContain("confirmOtherSite(itemId, r.needsConfirm);");
     expect(popup.match(/void fillItem\(itemId, q\.confirm\);/g), "one caller passes a confirmation").toHaveLength(1);
     expect(spanOf(popup, "function confirmOtherSite(", "/** The list payload already carries the username")).toContain("void fillItem(itemId, q.confirm);");
@@ -1455,10 +1455,13 @@ describe("2026-08-13 audit pins (extension lane) — F18 caller binding on the t
     // The old unconditional read is the defect: a sandboxed frame has an opaque `sender.origin`
     // but a perfectly real `location.hostname`, so the two can disagree.
     expect(own, "msg.host must never be the tab sender's identity").not.toContain("const webHost = normalizeHost(msg.host);");
-    // The app-vault twin: msg.host is read only for the popup (no tab); a tab sender is released
-    // nothing by a host match at all, only by redeeming the popup's one-shot grant at its origin.
+    // The app-vault twin: msg.host is read only for the popup, which is this extension's own page
+    // judged from the browser-set sender (never the mere absence of a tab); a sender with no tab
+    // that is not that page is refused; a tab sender is released nothing by a host match at all,
+    // only by redeeming the popup's one-shot grant at its origin.
     const app = spanOf(bg, "async function appVaultReveal(", "async function appVaultCode(");
-    expect(app).toMatch(/if \(tabId === undefined\) \{[\s\S]{0,200}?const webHost = normalizeHost\(msg\.host\);[\s\S]{0,400}?\} else \{[\s\S]{0,400}?loginGrantRedeemable\(grants\.get\(tabId\), msg\.itemId, sender\.origin, Date\.now\(\)\)/);
+    expect(app).toContain('const ask = appVaultAsk(sender, isExtensionPageSender(sender, EXTENSION_BASE) ? "show" : "fill");');
+    expect(app).toMatch(/if \(ask\.asker === "popup"\) \{[\s\S]{0,200}?const webHost = normalizeHost\(msg\.host\);[\s\S]{0,400}?\} else if \(tabId === undefined\) \{\s*allowed = false;\s*\} else \{[\s\S]{0,400}?loginGrantRedeemable\(grants\.get\(tabId\), msg\.itemId, sender\.origin, Date\.now\(\)\)/);
     expect(app.match(/normalizeHost\(msg\.host\)/g), "the popup branch is the only reader of msg.host").toHaveLength(1);
   });
 

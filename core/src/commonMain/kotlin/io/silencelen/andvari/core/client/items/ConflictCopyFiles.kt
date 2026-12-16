@@ -1,7 +1,10 @@
 package io.silencelen.andvari.core.client.items
 
 import io.silencelen.andvari.core.client.AttachmentRef
+import io.silencelen.andvari.core.client.ConflictCopy
 import io.silencelen.andvari.core.client.ItemDoc
+import io.silencelen.andvari.core.client.PasskeyBlankKey
+import io.silencelen.andvari.core.client.VaultCache
 import io.silencelen.andvari.core.crypto.Attachments
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoProvider
@@ -34,8 +37,9 @@ object ConflictCopyFiles {
     /**
      * Where a conflict copy came from, kept with its job and carried by each of its notices: [PUSH], the version a put of
      * this device displaced (the push answer's served item, or the item's history when the answer left it out); [FLAGGED],
-     * a flagged row this device holds no push answer for (the copy is the row as flagged); [HELD_NEWER], kept for a road
-     * still to come, never made by this build.
+     * a flagged row this device holds no push answer for (the copy is the row as flagged); [HELD_NEWER], the newer version
+     * this device held when an older row with the conflict flag became the item (that copy may be the only one, so it
+     * waits on every refusal and is given up only when nothing can save it).
      */
     @Serializable
     enum class Road(val wire: String) { PUSH("push"), FLAGGED("flagged"), HELD_NEWER("held-newer") }
@@ -58,7 +62,12 @@ object ConflictCopyFiles {
      * copy only, the random id it goes up under where a row held under [copyId] does not open, or opens to another
      * version; kept with the job before any of its files or its put leaves, so every later try sends under it. Its
      * [files] then carry fresh random ids and fresh random keys of their own: the first ones may already be bound to
-     * [copyId] on the server, and are never sent again.
+     * [copyId] on the server, and are never sent again. [changeId]: the job's one change id, the one its put goes under at
+     * every try, on every road: fixed when the job is made ([changeIdFor] the id it goes up under, [putId]) and kept with
+     * it before the put leaves, so every try sends the same put and a put whose answer was lost is answered from the
+     * server's journal. A move to a fresh id ([underFreshId]) takes that id's change id, kept with the move. Null only in
+     * a job recorded before every road kept it, whose put goes under the id [changeIdFor] gives its [putId], the one it
+     * went under then ([putChangeId]).
      */
     @Serializable
     class Job(
@@ -72,15 +81,16 @@ object ConflictCopyFiles {
         val failPass: String? = null,
         val keep: Boolean = false,
         val freshId: String? = null,
+        val changeId: String? = null,
     ) {
         /** The id the copy goes up under: its files are bound to it and its put names it. */
         val putId: String get() = freshId ?: copyId
 
         /** This job with [files] (their counts grown) counted in the sync [pass]. */
-        fun counted(files: List<JobFile>, pass: String): Job = Job(copyId, itemId, vaultId, row, name, files, road, pass, keep, freshId)
+        fun counted(files: List<JobFile>, pass: String): Job = Job(copyId, itemId, vaultId, row, name, files, road, pass, keep, freshId, changeId)
 
-        /** This job sent under [id] from now on, its files as [fresh]. */
-        fun underFreshId(id: String, fresh: List<JobFile>): Job = Job(copyId, itemId, vaultId, row, name, fresh, road, failPass, keep, id)
+        /** This job sent under [id] from now on, its files as [fresh], its put under [idChange], the change id of [id]. */
+        fun underFreshId(id: String, fresh: List<JobFile>, idChange: String): Job = Job(copyId, itemId, vaultId, row, name, fresh, road, failPass, keep, id, idChange)
     }
 
     /** What a flagged row's copy finds held under its copy id before any of it goes up ([Io.rowUnderCopyId]). */
@@ -96,13 +106,89 @@ object ConflictCopyFiles {
     }
 
     /**
-     * The job for a copy of [row] (whose document is [doc]) as [copyId], named [name], come by [road]. Each file gets the
-     * id [newId] makes from the source file's id (derived from the copy and that file, so the same job always uploads
-     * under the same ids) and a key from [freshFileKey]: never the source's.
+     * The job for a copy of [row] (whose document is [doc]) as [copyId], named [name], come by [road], its put to go under
+     * [changeId] where given. Each file gets the id [newId] makes from the source file's id (derived from the copy and that
+     * file, so the same job always uploads under the same ids) and a key from [freshFileKey]: never the source's. [keep]:
+     * the job keeps a value a copy's put went over ([Job.keep]).
      */
-    fun makeJob(copyId: String, row: SyncItem, doc: ItemDoc, name: String, newId: (srcId: String) -> String, freshFileKey: () -> ByteArray, road: Road = Road.PUSH, keep: Boolean = false): Job {
+    fun makeJob(
+        copyId: String,
+        row: SyncItem,
+        doc: ItemDoc,
+        name: String,
+        newId: (srcId: String) -> String,
+        freshFileKey: () -> ByteArray,
+        road: Road = Road.PUSH,
+        keep: Boolean = false,
+        changeId: String? = null,
+    ): Job {
         val files = doc.attachments.map { JobFile(it.id, newId(it.id), Bytes.toB64(freshFileKey())) }
-        return Job(copyId, row.itemId, row.vaultId, row, name, files, road, keep = keep)
+        return Job(copyId, row.itemId, row.vaultId, row, name, files, road, keep = keep, changeId = changeId)
+    }
+
+    /** The change id of the put of the copy [copyId]: derived from that id, the same at every try ([Job.changeId]). */
+    fun changeIdFor(crypto: CryptoProvider, copyId: String): String = Bytes.uuidV4FromBytes(crypto.sha256("conflict|$copyId".encodeToByteArray()))
+
+    /**
+     * The one change id [job]'s put goes under: the one its record keeps ([Job.changeId]), else, for a record kept before
+     * every road kept it, the id [changeIdFor] gives the id the copy goes up under ([Job.putId]), the same one.
+     */
+    fun putChangeId(crypto: CryptoProvider, job: Job): String = job.changeId ?: changeIdFor(crypto, job.putId)
+
+    /**
+     * The id of the copy of the newer version of [itemId] held when the flagged row at [rev] became the item
+     * ([VaultCache.itemCopySource]): the one its job keeps ([VaultCache.heldCopyId]), else the id the item and that rev
+     * give (`ConflictCopy.id`). Read without a key.
+     */
+    fun heldCopyId(cache: VaultCache, crypto: CryptoProvider, itemId: String, rev: Long): String =
+        cache.heldCopyId(itemId, rev) ?: ConflictCopy.id(crypto, itemId, rev)
+
+    /**
+     * The held version a held-newer copy's records are bound to ([VaultCache.heldCopyLanding],
+     * [VaultCache.heldCopyGivenUp]): the SHA-256 of the held version's sealed blob [blob] as kept, in hex. It names those
+     * kept bytes and reveals nothing of what they hold, and it is read without a key.
+     *
+     * A held version is kept only with a blob, so no binding is ever made of an absent one (the empty string a null [blob]
+     * hashes): the only writers of a copy source, the item engine's and the sync engine's pulls (each `applyCounted`),
+     * take the held row only where it is live and carries a blob, and a held-newer copy's job is made from such a source.
+     * The push and flagged roads read a kept mark only for a version that has a blob.
+     */
+    fun heldVersion(crypto: CryptoProvider, blob: String?): String = Bytes.toHexLower(crypto.sha256((blob ?: "").encodeToByteArray()))
+
+    /**
+     * Whether the copy of the held version [itemId] keeps as its source at [rev], sealed as [blob], is settled as [cache]
+     * shows it, read without a key: a landing or a given-up mark kept under the id its copy takes ([heldCopyId]) and bound
+     * to that very version ([heldVersion]). A record bound to another version, or to none, settles nothing.
+     */
+    fun heldSettled(cache: VaultCache, crypto: CryptoProvider, itemId: String, rev: Long, blob: String?): Boolean {
+        val copyId = heldCopyId(cache, crypto, itemId, rev)
+        val version = heldVersion(crypto, blob)
+        return cache.heldCopyLanding(copyId, version) != null || cache.heldCopyGivenUpFor(copyId, version)
+    }
+
+    /**
+     * Whether this device keeps a row under [id] in [cache], or a sign of one: a row held, live or deleted, set aside, kept
+     * deleted or waiting to be judged, or the id's home or mark. A held-newer copy takes the id the item and the flagged
+     * rev give only where none is kept, or where the row held there is the version the copy holds.
+     */
+    fun rowUnder(cache: VaultCache, id: String): Boolean =
+        cache.envelope(id) != null || cache.itemAside(id) != null || cache.itemKeptDeleted(id) != null || cache.itemUnjudged(id) != null ||
+            cache.itemHome(id) != null || cache.itemMark(id) != null
+
+    /**
+     * Whether [a] and [b] are one version of an item: what two copies of one version can differ in aside, their name (a
+     * copy is renamed), what a seal adds or leaves out (the log head it is stamped with, the counter, a passkey record
+     * that cannot sign) and the ids and keys of their files (a copy's files go up under ids and keys of its own).
+     */
+    fun sameVersion(a: ItemDoc, b: ItemDoc): Boolean = versionOf(a) == versionOf(b)
+
+    private fun versionOf(doc: ItemDoc): ItemDoc {
+        val d = PasskeyBlankKey.withoutDead(doc)
+        return d.copy(
+            name = "",
+            attachments = d.attachments.map { AttachmentRef("", it.name, it.size, "") },
+            extras = d.extras - ItemCodec.LOG_HEAD - ItemCounter.KEY,
+        )
     }
 
     /** What opening a job's kept version answered. */
@@ -280,6 +366,55 @@ object ConflictCopyFiles {
     suspend fun startApart(block: suspend () -> Unit): Deferred<Unit> =
         CoroutineScope(currentCoroutineContext().minusKey(kotlinx.coroutines.Job) + SupervisorJob()).async(start = CoroutineStart.UNDISPATCHED) { block() }
 
+    /**
+     * The spacing of the runs of copies on the [Road.HELD_NEWER] road, which waits on every refusal, kept in memory by the
+     * engine that runs them: a run starts no sooner than [SPACING_MS] after the last one started, and after [FAILS] runs in
+     * a row that did not land, no sooner than [RESYNC_MS] after it, the period of the quiet resync. A new engine (an unlock,
+     * a start) holds none, so its first run goes at once. Every run that ends with its copy still waiting counts as failed,
+     * one that made a body again from its source as well, so a copy that cannot land never drives a loop of uploads.
+     */
+    class HeldRuns {
+        private class Ran(val at: Long, val failed: Int)
+
+        private val lock = kotlinx.atomicfu.locks.SynchronizedObject()
+        private val runs = HashMap<String, Ran>()
+
+        /**
+         * Whether a run of [copyId] may start at [now]; one that may is recorded as started then. A clock that went back
+         * since the last start holds nothing back. [force]: the one attempt before a server's policy removes the copy runs
+         * it whatever the spacing says, recorded as any other run.
+         */
+        fun start(copyId: String, now: Long, force: Boolean = false): Boolean = kotlinx.atomicfu.locks.synchronized(lock) {
+            val ran = runs[copyId]
+            val wait = if (ran == null) 0L else if (ran.failed >= FAILS) RESYNC_MS else SPACING_MS
+            if (!force && ran != null && now - ran.at in 0 until wait) {
+                false
+            } else {
+                runs[copyId] = Ran(now, ran?.failed ?: 0)
+                true
+            }
+        }
+
+        /** The run of [copyId] ended: [over] (it landed, or was given up) forgets it; else one more failed run in a row. */
+        fun ended(copyId: String, over: Boolean) {
+            kotlinx.atomicfu.locks.synchronized(lock) {
+                val ran = runs[copyId]
+                if (over) runs.remove(copyId) else if (ran != null) runs[copyId] = Ran(ran.at, ran.failed + 1)
+            }
+        }
+
+        companion object {
+            /** The least time between the starts of two runs of one held-newer copy. */
+            const val SPACING_MS = 60_000L
+
+            /** After this many runs in a row that did not land, a run waits for [RESYNC_MS]. */
+            const val FAILS = 5
+
+            /** The quiet resync's period (spec 03 section 6): after [FAILS] failed runs, the least time between two starts. */
+            const val RESYNC_MS = 5 * 60_000L
+        }
+    }
+
     /** Whether [answer] is the server's word that it does not hold the file for this account: the only one that leaves a file out. */
     fun isGone(answer: Fetch): Boolean = answer is Fetch.Refused && answer.status == 403 && answer.code == WireErrors.NO_GRANT
 
@@ -427,6 +562,7 @@ object ConflictCopyFiles {
             resealed[fresh.newId] = reseal(crypto, plain, fresh.newFileKey)
             files += fresh
         }
-        return job.underFreshId(io.freshId(), files) to resealed
+        val id = io.freshId()
+        return job.underFreshId(id, files, changeIdFor(crypto, id)) to resealed
     }
 }

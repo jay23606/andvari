@@ -355,7 +355,12 @@ internal class EngineRecovery(private val app: EngineAppApi) : RecoveryApi {
         val o = offer
         val rows = requests.map(::rowOf)
         return RecoveryScreen(
-            whoCanRecover = if (v.record?.posture == RecoveryPosture.OPERATOR) WhoCanRecover.ME_OR_OPERATOR else WhoCanRecover.ONLY_ME,
+            // A missing record and one this build cannot read alike: nothing proves the posture, whatever the server holds.
+            whoCanRecover = when (v.record?.posture) {
+                null -> WhoCanRecover.NOT_CONFIRMED
+                RecoveryPosture.OPERATOR -> WhoCanRecover.ME_OR_OPERATOR
+                else -> WhoCanRecover.ONLY_ME
+            },
             question = if (o != null) RecoveryQuestion(label, unsigned) else null,
             warning = if (o != null && reviewing) OperatorRecoveryWarning(label, unsigned) else null,
             requests = rows,
@@ -438,7 +443,12 @@ internal class EngineRecovery(private val app: EngineAppApi) : RecoveryApi {
         return change { it.setPosture(RecoveryChoiceKind.PRIVATE, null, false, password.toCharArray()) }
     }
 
-    /** One `PUT /account/recovery`† through [WireRecoverySettings]; on success the posture is read again. */
+    /**
+     * One `PUT /account/recovery`† through [WireRecoverySettings]; on success the posture is read again. A write that was
+     * refused, went unanswered or met a `409 stale_state` is never sent again by itself: the account state is read
+     * again after the answer and the screen shows what is in force now (still not confirmed, with the choice, where
+     * nothing proves it). A wrong password sent nothing and reads nothing.
+     */
     private suspend fun change(send: suspend (WireRecoverySettings) -> Reauthed<*>): RecoveryChangeResult {
         val s = settings() ?: return RecoveryChangeResult.STALE
         val g = generation
@@ -452,6 +462,10 @@ internal class EngineRecovery(private val app: EngineAppApi) : RecoveryApi {
             keyChanged = null
             keepOperator = null
             // The change was made; a lock while the posture is read again leaves it for the next opening's read.
+            (app.unlessLocked(null) { app.working { s.posture() } } as? Fetched.Ok)?.let { if (g == generation) take(it.value) }
+            shown = null
+            app.publish()
+        } else if (r is Reauthed.Refused || r == Reauthed.Unknown) {
             (app.unlessLocked(null) { app.working { s.posture() } } as? Fetched.Ok)?.let { if (g == generation) take(it.value) }
             shown = null
             app.publish()

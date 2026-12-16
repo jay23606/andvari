@@ -70,7 +70,9 @@ jobs:
     needs: ui-first
     # the builds go on whatever became of the wait (skipped, failed or timed out), unless the run was cancelled
     if: ${{ !cancelled() }}
-    runs-on: macos-26
+    # macos-15, not macos-26: the macos-26 runners are scarce and jobs waited hours for one. macos-15 carries
+    # Xcode 26; the step "Select Xcode 26" picks the newest Xcode_26*.app and refuses anything older.
+    runs-on: macos-15
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -102,6 +104,14 @@ jobs:
           [ -n "$X" ] && sudo xcode-select -s "$X"
           xcodebuild -version
           xcodebuild -version | grep -qE '^Xcode (2[6-9]|[3-9][0-9])' || { echo "need Xcode 26+"; exit 1; }
+
+      # Only prints: which Xcode and which iPhone SDK this runner builds with.
+      - name: Show Xcode and SDK
+        run: |
+          xcode-select -p || true
+          xcodebuild -version || true
+          xcodebuild -showsdks 2>/dev/null | grep -i iphoneos || echo "no iphoneos SDK listed"
+          echo "iphoneos SDK: $(xcrun --sdk iphoneos --show-sdk-version 2>/dev/null || echo unknown)"
 
       # The number only has to be higher than every build already uploaded. Whoever signs can raise it
       # again before signing, so this is a default and not a promise.

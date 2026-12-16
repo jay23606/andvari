@@ -93,6 +93,7 @@ class EngineKeptSaveAfterWaitingEditTest {
         val c = assertNotNull(app.content)
         val kept = assertNotNull(c.keptSavesWaiting())
         assertEquals(ActionResult.Ok, c.openExport(ExportKind.BACKUP))
+        app.answerTheAskForSetup(RestoredStopRig.STRONG)
         c.setExportAttachments(true)
         val shown = assertNotNull(c.state.exporting).count
         val file = assertNotNull(c.backupFile(passphrase, passphrase), "$case: the backup file is made")
@@ -213,6 +214,7 @@ class EngineKeptSaveAfterWaitingEditTest {
         e.stopWith()
         val c = assertNotNull(e.app.content)
         assertEquals(ActionResult.Ok, c.openExport(ExportKind.BACKUP))
+        e.app.answerTheAskForSetup(RestoredStopRig.STRONG)
         c.setExportAttachments(true)
         val file = assertNotNull(c.backupFile(passphrase, passphrase), "the backup file is made")
         c.closeExport()

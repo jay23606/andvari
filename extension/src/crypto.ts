@@ -178,6 +178,12 @@ export function authSignKeypair(seed: Uint8Array): { publicKey: Uint8Array; secr
  * in the {@link PROOF_HEADER} header as `<b64url(nonce), 43>.<b64url(signature), 86>`. The body is the exact bytes sent.
  */
 export const PROOF_HEADER = "X-Andvari-Proof";
+/**
+ * The header in which every request on a proof names the origin its proof was signed for, the exact `origin` string of
+ * `M` (spec 03 section 2.1, "The named origin"; the web's authproof.ts ORIGIN_HEADER). A server that moved answers a
+ * proof naming another origin than its own with its one moved answer, which counts nothing.
+ */
+export const ORIGIN_HEADER = "X-Andvari-Origin";
 export const PROOF_LABEL = "andvari/v2|auth-proof";
 export const PROOF_NONCE_BYTES = 32;
 /** The sign-in's purpose (row 10). */

@@ -106,6 +106,16 @@ internal class IphoneForm(
     private var waitingFile: IphoneFile? = null
     private var fileMark = 0
 
+    /**
+     * The one clip a run ended with that waits for a list to take it ([IphoneRun.doneWithClip]), as the waiting file
+     * waits: a newer clip replaces it, a dropped form lets it go, and so does a second of waiting untaken (from
+     * [clipSince], on the model's clock) or the page or run it was copied on going ([IphoneClip.standing]). [clipMark]
+     * goes up each time a clip begins to wait (0 while none ever did): the only thing of it a list carries.
+     */
+    private var waitingClip: IphoneClip? = null
+    private var clipMark = 0
+    private var clipSince = 0L
+
     /** How deep the taps' own calls are nested now (a press's action, a file's maker, a scan's reader); 0 outside them. */
     private var acting = 0
 
@@ -230,6 +240,7 @@ internal class IphoneForm(
         saidLine = null
         waitingFile?.notSaved()
         waitingFile = null
+        dropClip()
         echoIds = emptySet()
         tickIds = emptySet()
         offers = HashMap()
@@ -274,7 +285,12 @@ internal class IphoneForm(
         echoes.keys.retainAll(walked.echo)
         val of = generation
         val mark = fileMark
-        return IphoneRowList(screenKey, rows, centred, backRefused, keepAwake, mark, page) { takeFile(of, screenKey, mark) }
+        // A clip whose time or page is over is let go at the read too, so that its text never waits for a take.
+        if (waitingClip != null && !clipStands()) dropClip()
+        val clipOf = clipMark
+        return IphoneRowList(screenKey, rows, centred, backRefused, keepAwake, mark, page, { takeFile(of, screenKey, mark) }, clipOf) {
+            takeClip(of, screenKey, clipOf)
+        }
     }
 
     /**
@@ -632,10 +648,33 @@ internal class IphoneForm(
     }
 
     /**
+     * A field's copy whose text comes later, through the ask ([IphoneRow.Press.handsClip]): an ordinary press for Swift
+     * (it gives no clip at the tap), whose [action] starts a run that ends with [IphoneRun.doneWithClip] on a text and
+     * [IphoneRun.done] on nothing. It is drawn busy while its run is in flight, as [press] draws one; it sends no input.
+     */
+    fun clipRunPress(
+        id: String,
+        label: IphoneText,
+        under: IphoneText?,
+        style: IphonePressStyle,
+        enabled: Boolean,
+        action: (Map<String, String>, IphoneRun) -> Unit,
+    ): IphoneRow.Press {
+        val shownBusy = running(id)
+        return IphoneRow.Press(
+            id, label, under, style, enabled, shownBusy, emptyList(), emptyList(),
+            returnsFile = false, givesClip = false, printsPage = false, asksFile = false, opensAddress = false,
+            tap = tapOf(listOf("press", id), id, emptyList(), enabled && !shownBusy, action, null),
+            handsClip = true,
+        )
+    }
+
+    /**
      * A field whose value is never hidden: [label] over [value], with [clipPress] at its right where there is one
      * ([IphoneRow.Field]). [clipDone]: the clip press is drawn as done; refused without a clip press, and a press that
-     * gives no clip is refused as the clip press. [openPress]: the press that opens the address the row shows, to the
-     * clip press's left; a press that opens no address, or that gives a clip, is refused as the open press.
+     * gives no clip at its tap or through its run ([clipRunPress]) is refused as the clip press. [openPress]: the press
+     * that opens the address the row shows, to the clip press's left; a press that opens no address, or that gives or
+     * hands a clip, is refused as the open press.
      */
     fun field(
         id: String,
@@ -697,14 +736,15 @@ internal class IphoneForm(
     }
 
     /**
-     * The presses a field may hold: an eye that gives no clip, a clip press that gives one, done only with one, and an open
-     * press that opens an address and gives no clip, never beside an eye.
+     * The presses a field may hold: an eye that gives or hands no clip, a clip press that gives one at its tap or hands
+     * one through its run, done only with one, and an open press that opens an address and gives or hands no clip, never
+     * beside an eye.
      */
     private fun fieldPresses(eyePress: IphoneRow.Press?, clipPress: IphoneRow.Press?, clipDone: Boolean, openPress: IphoneRow.Press? = null) {
         require(!clipDone || clipPress != null)
-        require(clipPress == null || clipPress.givesClip)
-        require(eyePress == null || !eyePress.givesClip)
-        require(openPress == null || (openPress.opensAddress && !openPress.givesClip && eyePress == null))
+        require(clipPress == null || clipPress.givesClip || clipPress.handsClip)
+        require(eyePress == null || (!eyePress.givesClip && !eyePress.handsClip))
+        require(openPress == null || (openPress.opensAddress && !openPress.givesClip && !openPress.handsClip && eyePress == null))
     }
 
     /**
@@ -885,6 +925,7 @@ internal class IphoneForm(
         returnKey: String?,
         lines: Boolean = false,
         kitText: Boolean = false,
+        kept: IphoneText? = null,
         start: (() -> String?)? = null,
     ): IphoneRow.Input {
         if (start != null) startsMade[id] = start
@@ -904,6 +945,7 @@ internal class IphoneForm(
             startTap,
             many,
             kitText,
+            kept,
         )
     }
 
@@ -1122,14 +1164,25 @@ internal class IphoneForm(
      * spend the inputs [resetIds] names; a run of a dropped form changes nothing else, and calls [changed] only when its
      * key is on show again (its press is drawn free). A [file] the run ended with waits in the form only while the run
      * may still change it ([runHolds]); it replaces a file that waits not taken, and the number of files ([fileMark]) goes
-     * up before the change is told, so that the list read then carries the new number.
+     * up before the change is told, so that the list read then carries the new number. A [clip] waits the same way
+     * ([clipMark]), and only while its page stands; one let go is told nothing and never says copied.
      */
-    fun ended(of: Int, keyOf: String?, id: String, resetIds: List<String>, file: IphoneFile? = null) {
+    fun ended(of: Int, keyOf: String?, id: String, resetIds: List<String>, file: IphoneFile? = null, clip: IphoneClip? = null) {
         inFlight -= (keyOf to id)
         if (of != generation) {
             file?.notSaved()
+            clip?.dropped()
             if (keyOf == key) changed()
             return
+        }
+        // A clip waits only in the form its run began in, while its page stands; it replaces one that waits untaken.
+        if (clip != null && runHolds(of, keyOf) && clip.standing()) {
+            if (waitingClip !== clip) waitingClip?.dropped()
+            waitingClip = clip
+            clipSince = model.clipNow()
+            clipMark++
+        } else {
+            clip?.dropped()
         }
         for (r in resetIds) {
             resets[r] = resetOf(r) + 1
@@ -1164,6 +1217,46 @@ internal class IphoneForm(
         val file = waitingFile
         waitingFile = null
         return file
+    }
+
+    /** The clip that waits is let go, untaken: it says nothing, ever ([IphoneClip.dropped]). */
+    private fun dropClip() {
+        waitingClip?.dropped()
+        waitingClip = null
+    }
+
+    /**
+     * The clip that waits may still be given: less than [CLIP_WAIT_MS] went by on the model's clock since it began to
+     * wait (a clock that went back gives it no more), and the page or run it was copied on stands.
+     */
+    private fun clipStands(): Boolean {
+        val clip = waitingClip ?: return false
+        val waited = model.clipNow() - clipSince
+        return waited in 0 until CLIP_WAIT_MS && clip.standing()
+    }
+
+    /**
+     * The clip that waits, given to a list read at [of] for [keyOf] with the number [markOf] and forgotten in the same
+     * call, as [takeFile] gives the waiting file: only while that list was read after the clip began to wait, the form
+     * was not dropped since, the screen on show is still its key, and the clip may still be given ([clipStands]). A
+     * clip that may not be given, or a screen of another key, lets it go. Once given, its write tells the form's change
+     * ([IphoneClip.written]), so that the sign it sets is drawn. Null otherwise, and while the form builds.
+     */
+    private fun takeClip(of: Int, keyOf: String?, markOf: Int): IphoneClip? {
+        if (building > 0 || of != generation || keyOf != key) return null
+        if (keyNow != null && keyNow.invoke() != keyOf) {
+            dropClip()
+            return null
+        }
+        if (markOf != clipMark || waitingClip == null) return null
+        if (!clipStands()) {
+            dropClip()
+            return null
+        }
+        val clip = waitingClip ?: return null
+        waitingClip = null
+        clip.afterWritten = { changed() }
+        return clip
     }
 
     /**
@@ -1227,6 +1320,9 @@ internal class IphoneForm(
 
         /** The time after which a copy must be gone, clamped into one second to the clipboard's ceiling. */
         internal fun clipTime(ms: Long): Long = ms.coerceIn(1_000L, ClientPolicyClamps.CLIPBOARD_CLEAR_MAX_SECONDS * 1_000L)
+
+        /** How long a clip a run handed over may wait untaken ([IphoneRowList.takeClip]): one second. */
+        internal const val CLIP_WAIT_MS = 1_000L
 
         /**
          * The name under which the run of the entry [id] of row [row] is kept in flight: the row's length first, so that
@@ -1327,6 +1423,13 @@ internal class IphoneRun(private val form: IphoneForm, private val generation: I
      */
     fun doneWithFile(file: IphoneFile) = end(emptyList(), false, file)
 
+    /**
+     * The run ended as [done] does, and hands its form [clip] to wait for the next list ([IphoneRowList.takeClip]), as
+     * [doneWithFile] hands a file: held only where this is the run's first end, its form was not dropped since it began,
+     * the screen on show is still its key and the clip's page stands; otherwise it is let go at once and says nothing.
+     */
+    fun doneWithClip(clip: IphoneClip) = end(emptyList(), false, null, clip)
+
     /*
      * What an awaited action changes of its form, after its wait as well as inside its own call: each acts only while
      * the run has not ended, its form was not dropped since it began and the screen on show is still its key; otherwise
@@ -1353,14 +1456,15 @@ internal class IphoneRun(private val form: IphoneForm, private val generation: I
         if (!over) form.runTick(generation, key, id, on)
     }
 
-    internal fun end(resetIds: List<String>, thrown: Boolean, file: IphoneFile? = null) {
+    internal fun end(resetIds: List<String>, thrown: Boolean, file: IphoneFile? = null, clip: IphoneClip? = null) {
         if (over) {
-            // A file handed after the run's first end is held nowhere: it is let go at once.
+            // A file or a clip handed after the run's first end is held nowhere: it is let go at once.
             file?.notSaved()
+            clip?.dropped()
             return
         }
         over = true
         // A run that threw spends nothing: the typed text stays, as on the phone after a fault that was contained.
-        form.ended(generation, key, id, if (thrown) emptyList() else resetIds, file)
+        form.ended(generation, key, id, if (thrown) emptyList() else resetIds, file, clip)
     }
 }

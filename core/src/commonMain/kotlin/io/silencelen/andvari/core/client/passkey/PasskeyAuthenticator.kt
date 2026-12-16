@@ -5,6 +5,7 @@ import io.silencelen.andvari.core.crypto.CryptoProvider
 import io.silencelen.andvari.core.crypto.P256
 import io.silencelen.andvari.core.crypto.P256PrivateKey
 import io.silencelen.andvari.core.crypto.P256PublicKey
+import io.silencelen.andvari.core.crypto.P256Spki
 import io.silencelen.andvari.core.crypto.passkey.AttestedCredentialData
 import io.silencelen.andvari.core.crypto.passkey.AuthenticatorData
 import io.silencelen.andvari.core.crypto.passkey.Cbor
@@ -303,8 +304,9 @@ object PasskeyAuthenticator {
             record.alg == ALG_ES256 &&
             (request.allowCredentials.isEmpty() || request.allowCredentials.any { record.hasId(it) })
 
-    /** X.509 SubjectPublicKeyInfo DER of a P-256 key: the fixed id-ecPublicKey/prime256v1 header, then 04 ‖ x ‖ y. */
-    internal fun spki(key: P256PublicKey): ByteArray = SPKI_HEADER + byteArrayOf(4) + key.x + key.y
-
-    private val SPKI_HEADER: ByteArray = Bytes.fromHexLower("3059301306072a8648ce3d020106082a8648ce3d030107034200")!!
+    /**
+     * X.509 SubjectPublicKeyInfo DER of a P-256 key: the fixed id-ecPublicKey/prime256v1 header, then 04 || x || y
+     * ([P256Spki], whose reader takes exactly this shape back).
+     */
+    internal fun spki(key: P256PublicKey): ByteArray = P256Spki.write(key)
 }

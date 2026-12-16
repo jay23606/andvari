@@ -36,7 +36,7 @@ class RestoredStopExportFilesTest {
         r.server.echo = true
         val routes = ArrayList<String>()
         r.server.hold = { routes += it }
-        val c = EngineVaultContent(r.engine, r.crypto, TestHost(r))
+        val c = EngineVaultContent(r.engine, r.crypto, TestHost(r)).also { it.gate = TestOnlyOpenGate }
         c.openAttachmentDraft(null)
         assertEquals(ActionResult.Ok, c.addAttachment("a.bin", ByteArray(16) { 7 }))
         assertEquals(ActionResult.Ok, c.saveLogin(null, LoginInput("Doc", "me", "pw", listOf("https://example.com"), "", "", false), null))

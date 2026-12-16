@@ -685,7 +685,7 @@ class IphoneDeviceLinkTest {
             for (id in b.ids()) assertFalse(id.contains("name-") || id.contains("long-") || id.contains("turned"), "$id holds a value")
         }
 
-        // On approval only the master password field, its press, the fingerprint press and Cancel; once approved only Done.
+        // On approval only the master password field, its press and Cancel, with quick unlock on; once approved only Done.
         b.api.fake.script.quickUnlock = true
         b.publish()
         for (step in listOf(FakeHostStep.APPROVABLE, FakeHostStep.APPROVED)) {
@@ -695,26 +695,24 @@ class IphoneDeviceLinkTest {
             val fields = rows.filterIsInstance<IphoneRow.Input>().map { it.id }
             assertEquals(if (step == FakeHostStep.APPROVED) emptyList() else listOf("vault.deviceLink.password"), fields, "$step: fields")
             val presses = rows.filterIsInstance<IphoneRow.Press>().map { it.id }.filter { it.startsWith(PAGE) }
-            val bio = listOfNotNull("vault.deviceLink.approveBiometric.${b.number()}".takeIf { (b.host() as? DeviceLinkHost.Approvable)?.biometricsOffered == true })
-            if (step == FakeHostStep.APPROVABLE) assertEquals(1, bio.size, "the bed: the fingerprint press is offered")
-            assertEquals(if (step == FakeHostStep.APPROVED) listOf(DONE) else listOf(approve) + bio + CANCEL, presses, "$step")
+            if (step == FakeHostStep.APPROVABLE) assertEquals(true, (b.host() as? DeviceLinkHost.Approvable)?.biometricsOffered, "the bed: quick unlock is on")
+            assertEquals(if (step == FakeHostStep.APPROVED) listOf(DONE) else listOf(approve, CANCEL), presses, "$step")
             // The answer said by an earlier step's Cancel may stand; it is no press and no field.
             val page = b.page().filter { it != SAID }
             if (step == FakeHostStep.APPROVED) {
                 assertEquals(listOf(BACK, TITLE, "vault.deviceLink.approved.line", "vault.deviceLink.approved.next", DONE), page)
                 assertEquals(IphonePlaceholder.DONE, assertIs<IphoneText.Ph>(b.press(DONE).label).placeholder)
             } else {
-                assertEquals(listOf(BACK, TITLE, TIME, "vault.deviceLink.approve.line", "vault.deviceLink.password", approve) + bio + CANCEL, page)
+                assertEquals(listOf(BACK, TITLE, TIME, "vault.deviceLink.approve.line", "vault.deviceLink.password", approve, CANCEL), page)
             }
-            // Every road of that page, kept, and every direct road, fresh, once the link is claimed again: each press, the
-            // fingerprint press too, with the master password in the page's own field.
+            // Every road of that page, kept, and every direct road, fresh, once the link is claimed again: each press,
+            // with the master password in the page's own field.
             val number = b.number()
             b.to(FakeHostStep.CLAIMED)
             assertEquals(number, b.number(), "the bed: the same link")
             b.asks.cancelAnswer = PlainResult.UNREACHABLE
             for (p in rows.filterIsInstance<IphoneRow.Press>()) p.tap.press(mapOf("vault.deviceLink.password" to FakeScenes.PASSWORD))
             b.screens.actions.approveDeviceLink(number, FakeScenes.PASSWORD) {}
-            b.screens.actions.approveDeviceLinkWithBiometrics(number) {}
             b.screens.actions.startDeviceLink {}
             b.screens.actions.cancelDeviceLink(number) {}
             b.seen()

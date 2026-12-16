@@ -9,12 +9,13 @@ import io.silencelen.andvari.core.model.wire.WireErrors
  * top-level fields ([WireError]). Thrown anywhere in a handler; StatusPages turns it into the response.
  *
  * [retryAfterSeconds] rides a `429` as `Retry-After` (spec 03 §0.1). [message] is human text and never
- * carries a secret, a code, a token or an address.
+ * carries a secret, a code, a token or an address. [noStore] marks an answer no cache may keep (`Cache-Control: no-store`).
  */
 class ApiException(
     val status: Int,
     val body: WireError,
     val retryAfterSeconds: Long? = null,
+    val noStore: Boolean = false,
 ) : Exception(body.error) {
     constructor(status: Int, code: String, message: String = defaultMessage(status)) : this(status, WireError(code, message))
 
@@ -43,6 +44,14 @@ fun notFound(code: String = WireErrors.NOT_FOUND): Nothing = throw ApiException(
 fun conflict(code: String): Nothing = throw ApiException(409, code)
 fun gone(code: String): Nothing = throw ApiException(410, code)
 fun unavailable(code: String): Nothing = throw ApiException(503, code)
+
+/**
+ * `421 origin_moved` (spec 03 section 2.1): the request names another origin than this server's canonical one for its
+ * proof. The same bytes on every route and for every caller (on a † route, after the session's own token check): no
+ * account data, no `Retry-After`, no `Location`, nothing that names the canonical origin (the signed card says where
+ * the server is), and kept by no cache.
+ */
+fun originMoved(): Nothing = throw ApiException(421, WireError(WireErrors.ORIGIN_MOVED, ApiException.defaultMessage(421)), noStore = true)
 
 fun rateLimited(retryAfterMs: Long): Nothing =
     throw ApiException(429, WireError(WireErrors.RATE_LIMITED, "slow down"), retryAfterSeconds = ((retryAfterMs + 999) / 1000).coerceAtLeast(1))

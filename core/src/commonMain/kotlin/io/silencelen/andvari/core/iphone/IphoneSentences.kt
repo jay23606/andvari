@@ -335,18 +335,6 @@ internal object IphoneApproved {
     const val PEOPLE_REVIEW_THE_LIST = "Review the list"
 }
 
-/**
- * Words the design itself gives where the shared code's copy has no key for them, which an iPhone screen says as the
- * Android app does (a plain constant there too). They are the design's, not words approved beside it.
- */
-internal object IphoneDesignWords {
-    /**
-     * {0} the new device's name, {1} its platform. The title of the system prompt that approves a new device with
-     * fingerprint or face, in design §8.2 step 5's words; a system prompt cannot show the placeholder style.
-     */
-    const val DEVICE_APPROVAL_PROMPT = "Add {0} ({1})?"
-}
-
 /** A line with a count before its noun: [one], whose words carry the 1 and the noun for one, when [n] is 1; otherwise [many] with [slots] and then the count, which is its last value. */
 internal fun counted(n: Long, many: IphonePlaceholder, one: IphonePlaceholder, vararg slots: String): IphoneText =
     if (n == 1L) IphoneText.ph(one, *slots) else IphoneText.ph(many, *slots, n.toString())
@@ -372,6 +360,7 @@ enum class IphonePlaceholder(val gloss: String, val words: String? = null) {
     // ---- the eye beside a hidden field: spoken only, never drawn; {0} the field's own label as drawn ----
     SHOW_FIELD_NAMED("show the hidden value of (field)", words = "Show {0}"),
     HIDE_FIELD_NAMED("hide the shown value of (field)", words = "Hide {0}"),
+    EDITOR_SECRET_KEPT_HINT("a stored secret field the editor keeps as it is (field)", words = "{0}, unchanged. Type a new one to replace it."),
 
     // ---- the model's own lines ----
     RECOVERY_IDLE_DROPPED("the recovery was left unattended and was dropped", words = "This recovery took too long, so it was stopped. Nothing changed. Start again."),
@@ -721,11 +710,7 @@ enum class IphonePlaceholder(val gloss: String, val words: String? = null) {
     DEVICE_LINK_WRONG_PASSWORD("the master password is wrong; nothing was approved", words = "That master password isn't right. The new device is still waiting: try again."),
     DEVICE_LINK_CHANGED_ELSEWHERE("the master password was changed on another device meanwhile; nothing was approved", words = "Your master password was changed on another device meanwhile. Nothing was approved."),
     DEVICE_LINK_APPROVE("approve adding (name, platform)", words = "The digits matched. Add {0} ({1}) to your account? Enter your master password and press Add this device, or press Cancel and it isn't added."),
-
-    /** {0} the new device's name, {1} its platform: [DEVICE_LINK_APPROVE] on a page that also draws [DEVICE_LINK_APPROVE_BIOMETRIC]. */
-    DEVICE_LINK_APPROVE_WITH_BIOMETRIC("approve adding (name, platform), with fingerprint or face offered too", words = "The digits matched. Add {0} ({1}) to your account? Enter your master password and press Add this device, or press Approve with fingerprint or face. Press Cancel and it isn't added."),
     DEVICE_LINK_APPROVE_BUTTON("approve", words = "Add this device"),
-    DEVICE_LINK_APPROVE_BIOMETRIC("approve with fingerprint or face", words = "Approve with fingerprint or face"),
     DEVICE_LINK_APPROVED("approved, waiting for the new device's password", words = "Approved. Now enter your master password on {0}."),
     DEVICE_LINK_APPROVED_NEXT("the new device now asks for your master password; it shows in Your devices once it has signed in", words = "The new device shows in Your devices once it has signed in."),
 
@@ -1119,6 +1104,7 @@ internal object IphoneOutcomeWords {
         QuickEnrolResult.CANCELLED,
         SignInAnswer.LINK_REQUIRED,
         SignInAnswer.TRUST_GATE_FIRST,
+        SignInAnswer.SERVER_MOVED,
         LinkPasswordResult.ENDED,
         ProofResult.PROOF_REFUSED_LINK_ENDED,
         ComparisonResult.LINK_FAILED,
@@ -1421,6 +1407,7 @@ internal object IphoneOutcomeWords {
         SignInAnswer.LINK_REQUIRED to "this account takes new devices only when one of its devices links them",
         SignInAnswer.OPERATOR_NEEDS_COMPUTER to "the operator account signs in only on a computer",
         SignInAnswer.TRUST_GATE_FIRST to "confirm this server first",
+        SignInAnswer.SERVER_MOVED to "the server moved, and this device verified the signed move: the screen of that server names the new address",
         DeviceLinkScanResult.NOT_A_DEVICE_LINK to "this is not a link from your other device",
         DeviceLinkScanResult.IDENTITY_CONFLICT to "the link's server is not the one this device knows at that address",
         DeviceLinkScanResult.SERVER_CHANGED to "the link's server changed since this device last saw it",

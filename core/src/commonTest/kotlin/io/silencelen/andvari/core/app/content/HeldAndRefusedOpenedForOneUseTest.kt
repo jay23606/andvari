@@ -35,7 +35,7 @@ class HeldAndRefusedOpenedForOneUseTest {
 
     private fun content(r: ItemRig): EngineVaultContent {
         r.server.echo = true
-        return EngineVaultContent(r.engine, r.crypto, Host(r))
+        return EngineVaultContent(r.engine, r.crypto, Host(r)).also { it.gate = TestOnlyOpenGate }
     }
 
     @Test

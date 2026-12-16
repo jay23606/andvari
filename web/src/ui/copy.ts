@@ -497,6 +497,11 @@ export function offlineCopyOffAsk(notSent: number | null, unreachable: boolean, 
 export const CARD_WITHHELD = "This server is showing an older version of its identity card";
 /** §13: the web cannot follow a move. {0} the new origin. */
 export const CARD_MOVED_WEB = "This server says it moved to {0}";
+/**
+ * Approved wording (core SIGN_IN_SERVER_MOVED_UNCONFIRMED): the sign-in met the server's moved answer and no card this browser
+ * verified names where the server went. It names no address and never says the password was wrong.
+ */
+export const SIGN_IN_SERVER_MOVED_UNCONFIRMED = "This server says it has moved to a new address, but andvari can't confirm the move yet, so it hasn't changed anything. Your master password wasn't the problem. Try again later, or ask the person who runs your server.";
 export const CARD_CHANGED_UPDATE = "This server says it changed. Update andvari.";
 /**
  * PLACEHOLDER: at the first screen's check, the server's newest identity card verified and says the server changed its

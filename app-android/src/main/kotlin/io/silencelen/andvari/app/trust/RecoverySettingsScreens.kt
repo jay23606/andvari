@@ -36,7 +36,20 @@ internal fun requestListLines(screen: RecoveryScreen): List<UiText> =
 internal fun whoCanRecoverLine(screen: RecoveryScreen): UiText = when (screen.whoCanRecover) {
     WhoCanRecover.ONLY_ME -> UiText.of(CopyKey.RECOVERY_ONLY_ME)
     WhoCanRecover.ME_OR_OPERATOR -> screen.question?.let { UiText.of(it.meOrOperator) } ?: UiText.ph(Placeholder.RECOVERY_ME_OR_OPERATOR)
+    // With the warning open Only me is not drawn ([onlyMeDrawn]), so the line does not ask for it.
+    WhoCanRecover.NOT_CONFIRMED -> UiText.of(if (screen.warning != null) CopyKey.RECOVERY_NOT_CONFIRMED else CopyKey.RECOVERY_NOT_CONFIRMED_CHOOSE_ONLY_ME)
 }
+
+/** Whether Only me is drawn: while not confirmed, and only with the warning closed. */
+internal fun onlyMeDrawn(screen: RecoveryScreen): Boolean =
+    screen.warning == null && screen.whoCanRecover == WhoCanRecover.NOT_CONFIRMED
+
+/**
+ * The label on the warning's way out, which ends the review and writes nothing: "keep it private" where the account
+ * is private, Cancel while not confirmed, since nothing proves the account private then.
+ */
+internal fun warningWayOut(screen: RecoveryScreen, warning: OperatorRecoveryWarning): UiText =
+    UiText.of(if (screen.whoCanRecover == WhoCanRecover.NOT_CONFIRMED) CopyKey.CANCEL else warning.keepPrivate)
 
 /** A live request: its stage, its times, and the platform it reported, marked as reported. */
 internal fun requestLine(r: RecoveryRequestRow): UiText {
@@ -114,14 +127,17 @@ internal fun takeoverLines(title: io.silencelen.andvari.core.app.CopyLine?): Lis
 
 /**
  * What Settings › Recovery shows for a screen the API gave, in order (pure, so every state is walked in a test):
- * the takeover warning, then who can recover, then what is offered.
+ * the takeover warning, then who can recover, then what is offered. Not confirmed offers Only me from the state itself
+ * (beside the operator answer where the card offers one, [RecoveryOffer.CHOICE]; alone where it offers none,
+ * [RecoveryOffer.ONLY_ME]), never from `question`.
  */
-internal enum class RecoveryOffer { WARNING, TURN_OFF, CHOICE, NOTHING }
+internal enum class RecoveryOffer { WARNING, TURN_OFF, CHOICE, ONLY_ME, NOTHING }
 
 internal fun recoveryOffer(screen: RecoveryScreen): RecoveryOffer = when {
     screen.warning != null -> RecoveryOffer.WARNING
     screen.whoCanRecover == WhoCanRecover.ME_OR_OPERATOR -> RecoveryOffer.TURN_OFF
     screen.question != null -> RecoveryOffer.CHOICE
+    screen.whoCanRecover == WhoCanRecover.NOT_CONFIRMED -> RecoveryOffer.ONLY_ME
     else -> RecoveryOffer.NOTHING
 }
 
@@ -159,14 +175,21 @@ internal fun RecoverySection(model: TrustModel, s: AppSnapshot, account: Account
     for (line in requestListLines(screen)) Say(line, color = MaterialTheme.colorScheme.error)
     val warning = screen.warning
     when (recoveryOffer(screen)) {
-        RecoveryOffer.WARNING -> OperatorRecoveryWarningView(model, s, warning!!)
+        RecoveryOffer.WARNING -> OperatorRecoveryWarningView(model, s, warning!!, warningWayOut(screen, warning))
         RecoveryOffer.TURN_OFF -> Quiet(UiText.of(CopyKey.RECOVERY_TURN_OFF_NOTE))
         RecoveryOffer.CHOICE -> Second(UiText.of(screen.question!!.meOrOperator), enabled = !s.busy) { model.act { recovery.reviewOperatorRecovery(screen) } }
-        RecoveryOffer.NOTHING -> Unit
+        RecoveryOffer.ONLY_ME, RecoveryOffer.NOTHING -> Unit
     }
     if (warning == null) {
-        // One password field for the two actions that need it here.
+        // One password field for the actions that need it here.
         MasterPasswordField(s, password) { password = it }
+        if (onlyMeDrawn(screen)) {
+            // Only me: the one private write; the screen says Only me only once it succeeded.
+            Second(UiText.of(CopyKey.RECOVERY_ONLY_ME), enabled = password.isNotEmpty() && !s.busy) {
+                val p = password
+                model.run({ recovery.turnOffOperatorRecovery(screen, p) }) { password = "" }
+            }
+        }
         if (screen.whoCanRecover == WhoCanRecover.ME_OR_OPERATOR) {
             Second(UiText.ph(Placeholder.TURN_OFF), enabled = password.isNotEmpty() && !s.busy) {
                 val p = password
@@ -181,9 +204,9 @@ internal fun RecoverySection(model: TrustModel, s: AppSnapshot, account: Account
     Quieter(UiText.ph(Placeholder.CLOSE), enabled = !s.busy) { model.act { recovery.closeRecovery() } }
 }
 
-/** The warning before operator recovery is turned on: its title and paragraphs, the tick, the password, and "keep it private". */
+/** The warning before operator recovery is turned on: its title and paragraphs, the tick, the password, and the way out ([warningWayOut]). */
 @Composable
-private fun OperatorRecoveryWarningView(model: TrustModel, s: AppSnapshot, warning: OperatorRecoveryWarning) {
+private fun OperatorRecoveryWarningView(model: TrustModel, s: AppSnapshot, warning: OperatorRecoveryWarning, wayOut: UiText) {
     var understood by remember(warning) { mutableStateOf(false) }
     var password by remember(warning) { mutableStateOf("") }
     for (line in takeoverLines(warning.takeoverTitle)) Say(line, color = MaterialTheme.colorScheme.error)
@@ -199,5 +222,5 @@ private fun OperatorRecoveryWarningView(model: TrustModel, s: AppSnapshot, warni
         val p = password
         model.run({ recovery.turnOnOperatorRecovery(warning, understood, p) }) { password = "" }
     }
-    Quieter(UiText.of(warning.keepPrivate), enabled = !s.busy) { model.act { recovery.keepRecoveryPrivate(warning) } }
+    Quieter(wayOut, enabled = !s.busy) { model.act { recovery.keepRecoveryPrivate(warning) } }
 }

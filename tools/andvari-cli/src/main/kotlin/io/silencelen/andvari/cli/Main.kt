@@ -139,7 +139,9 @@ object Cli {
         |  ones this run knows, so no proof of the password was made or sent: run the command again
         |  [server_keys_not_known_here]; 7 the server refused a proof the password made here [proof_refused_by_server];
         |  8 another andvari-cli command was running in this home for the whole wait, 10 seconds unless
-        |  ${'$'}ANDVARI_CLI_LOCK_WAIT_MS names another (at most 60000): nothing was sent or changed, run it again [home_busy]).
+        |  ${'$'}ANDVARI_CLI_LOCK_WAIT_MS names another (at most 60000): nothing was sent or changed, run it again [home_busy];
+        |  9 done, but andvari-cli couldn't save this device's newer version of an item as a copy, so that version was
+        |  removed from this device; a failed command keeps its own code).
         |  One command at a time changes a home: every command holds it while it runs, and a lock left by a process
         |  that died does not block.
         |  On a failure standard output is empty. A list is an array, a state an object; absent values are null:
@@ -205,7 +207,8 @@ object Cli {
                 val wait = HomeLock.waitMs(env)
                 lock = HomeLock.take(home.dir, wait) ?: throw homeBusyError(home.dir, wait)
                 val c = Ctx(a, home, out, env, stdin, clock, http, crypto).also { ctx = it }
-                val code = runBlocking { Commands(c).dispatch() }
+                // A newer version this device held, removed during the command and said, keeps the run from ending 0.
+                val code = exitAfterHeldCopies(runBlocking { Commands(c).dispatch() }, c.versionRemoved)
                 // A proof of the password this run refused because the server's keys are not the ones it knows: the
                 // command did not do what it was asked, whatever it made of that.
                 // A cost outside the fence in this run's answers keeps its own words and code ahead of it.

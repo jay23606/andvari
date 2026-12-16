@@ -1243,6 +1243,11 @@ class CardTrust(
         return lostRaceStatus(origin) ?: CardStatus.Unreachable
     }
 
+    override suspend fun refreshUnlent(origin: String): CardStatus {
+        synchronized(checkedLock) { lent.remove(origin) }
+        return refresh(origin)
+    }
+
     override suspend fun followMove(status: CardStatus.Moved): CardStatus {
         // Re-judge: the prompt's fields are not trusted, only what the served chain says now.
         val now = judgeNow(status.pinned.origin)

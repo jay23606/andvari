@@ -10,6 +10,13 @@ package io.silencelen.andvari.core.crypto
  */
 object AuthProof {
     const val HEADER = "X-Andvari-Proof"
+
+    /**
+     * The header beside [HEADER] that names the origin the proof was signed for, the exact string in M (spec 03 section 2.1). A
+     * server compares it with its canonical origin before anything else (on a † route, after the session's own token
+     * check); it is never authenticated and never builds M.
+     */
+    const val ORIGIN_HEADER = "X-Andvari-Origin"
     const val LABEL = "andvari/v2|auth-proof"
     const val NONCE_BYTES = 32
 

@@ -47,6 +47,9 @@ class MailTemplatesTest {
         "require_link_cleared" to "New-device protection was turned off",
         SIGN_IN_UPGRADED to "Your andvari sign-in was upgraded",
         "operator_handover" to "Your andvari account is now a server's operator account",
+        TwoStepLock.MAIL_WRONG_CODE to "Someone used your master password with a wrong two-step code",
+        TwoStepLock.MAIL_LOCKED to "Two-step codes are blocked for your account",
+        TwoStepLock.MAIL_UNLOCKED to "Two-step codes work again for your account",
     )
 
     /** A mail without its words carries its facts only; none may be sent so to a person. */

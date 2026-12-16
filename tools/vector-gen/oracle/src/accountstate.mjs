@@ -43,7 +43,9 @@ const KNOWN = ['v', 'userId', 'seq', 'contacts', 'contactTombstones', 'vaults', 
  * A document with another `v`, another account's userId, or a seq that is not an int is refused
  * whole. A document that lacks one of the four maps is read as having that map empty. A single
  * record that fails its own shape is dropped and counted, and the rest is used. Unknown top-level
- * keys are kept, and so is a field a record carries that this build does not know.
+ * keys are kept, and so is a field a record carries that this build does not know. A recovery
+ * record that fails its shape is counted the same way but kept as it came, never acted on: the
+ * writer writes it back unchanged ("recovery": null is no record, and is not kept).
  * Returns { refused: true } or { refused: false, dropped, doc }.
  */
 export function decodeAccountState(text, userId) {
@@ -80,7 +82,10 @@ export function decodeAccountState(text, userId) {
   };
   if (Object.hasOwn(obj, 'recovery')) {
     if (recoveryOk(obj.recovery)) doc.recovery = obj.recovery;
-    else dropped++;
+    else {
+      dropped++;
+      if (obj.recovery !== null) doc.recovery = obj.recovery;
+    }
   }
   for (const k of Object.keys(obj)) if (!KNOWN.includes(k)) doc[k] = obj[k];
   return { refused: false, dropped, doc };
@@ -221,10 +226,16 @@ export function mergeAccountState(local, served, highWater, limits = LIMITS) {
     vaults: mergeMap(a.vaults, b.vaults, (k, x, y) => mergeVault(k, x, y, out)),
     accepted: mergeMap(a.accepted, b.accepted, (_k, x, y) => mergeAccepted(x, y)),
   };
+  // A recovery value that fails its shape is kept as it came and never acted on: where one copy alone holds a record,
+  // that record stays, whatever its shape. Two records go by mergeRecovery only when both pass their shape; a value
+  // that fails it is never put to that comparison, so such a merge is refused here and no vector row rests on it.
   const ra = local?.recovery;
   const rb = served?.recovery;
-  if (ra && rb) doc.recovery = mergeRecovery(ra, rb);
-  else if (ra || rb) doc.recovery = ra ?? rb;
+  const held = (r) => r !== undefined && r !== null;
+  if (held(ra) && held(rb)) {
+    if (!recoveryOk(ra) || !recoveryOk(rb)) throw new Undefined('a recovery record that fails its shape, merged with another record');
+    doc.recovery = mergeRecovery(ra, rb);
+  } else if (held(ra) || held(rb)) doc.recovery = held(ra) ? ra : rb;
 
   // Unknown keys: kept; one present in both stays as the copy with the larger seq has it, and as the
   // local copy has it when the two seqs are equal.

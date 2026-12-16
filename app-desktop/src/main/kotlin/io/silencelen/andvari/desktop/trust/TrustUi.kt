@@ -80,6 +80,9 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.key.utf16CodePoint
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -209,11 +212,11 @@ internal val LocalFocusLog = staticCompositionLocalOf<MutableList<String>?> { nu
 
 /**
  * The visible focus mark of every control of the path: a 2 dp outline in the text tone around the control while the
- * keyboard's focus is on it (Material's own focus tint is too faint to follow on a filled or a text button). Returns the
- * source to hand to the control, and the modifier that draws the mark.
+ * keyboard's focus is on it (Material's own focus tint is too faint to follow on a filled or a text button), or in [tone].
+ * Returns the source to hand to the control, and the modifier that draws the mark.
  */
 @Composable
-internal fun focusMark(words: String, shape: Shape = ButtonDefaults.shape): Pair<MutableInteractionSource, Modifier> {
+internal fun focusMark(words: String, shape: Shape = ButtonDefaults.shape, tone: Color = MaterialTheme.colorScheme.onSurface): Pair<MutableInteractionSource, Modifier> {
     val source = remember { MutableInteractionSource() }
     // The focus as the focus system itself reports it, at the moment it moves: not the control's interaction stream,
     // which only a coroutine started after the control was composed listens to, and which drops what came before it
@@ -226,7 +229,7 @@ internal fun focusMark(words: String, shape: Shape = ButtonDefaults.shape): Pair
         if (f.isFocused && !focused) log?.add(words)
         focused = f.isFocused
     }
-    val mark = if (focused) seen.border(FOCUS_MARK_WIDTH, MaterialTheme.colorScheme.onSurface, shape) else seen
+    val mark = if (focused) seen.border(FOCUS_MARK_WIDTH, tone, shape) else seen
     return source to mark
 }
 
@@ -554,6 +557,21 @@ internal fun Modifier.submitOnEnter(submit: (() -> Unit)?): Modifier =
         if (e.type == KeyEventType.KeyDown && (e.key == Key.Enter || e.key == Key.NumPadEnter)) { submit(); true } else false
     }
 
+/**
+ * In a field of more than one line ([many]), Tab and Shift+Tab move the focus on and back as in every other field,
+ * instead of typing a tab: the keyboard walk goes on past the field (and past a kept field's eye) in reading order.
+ */
+@Composable
+internal fun Modifier.tabMovesFocus(many: Boolean): Modifier {
+    if (!many) return this
+    val focus = LocalFocusManager.current
+    return onPreviewKeyEvent { e ->
+        val tab = e.key == Key.Tab || e.utf16CodePoint == '\t'.code
+        if (tab && e.type == KeyEventType.KeyDown) focus.moveFocus(if (e.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
+        tab
+    }
+}
+
 /** The notes editor's height in lines (it grows past it). */
 internal const val NOTES_LINES = 4
 
@@ -568,10 +586,14 @@ internal fun Field(
     onChange: (String) -> Unit,
 ) {
     val enter = onEnter?.let { guarded(onClick = it) }
+    // Held kept in an editor: the fixed stand-in, heard as unchanged, and a Show that asks before it fills.
+    val kept = LocalKeptField.current?.takeIf { it.kept }
     OutlinedTextField(
-        value, guardedChange(onChange = onChange), modifier.fillMaxWidth().padding(vertical = 4.dp).then(labelRoom(label)).submitOnEnter(if (lines > 1) null else enter),
+        value, guardedChange(onChange = onChange), modifier.fillMaxWidth().padding(vertical = 4.dp).then(labelRoom(label)).submitOnEnter(if (lines > 1) null else enter).tabMovesFocus(lines > 1).keptName(kept, label),
         label = { FieldLabel(label) }, singleLine = lines == 1, minLines = lines, maxLines = if (lines == 1) 1 else maxOf(lines, maxLines),
         textStyle = if (mono) MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace) else MaterialTheme.typography.bodyMedium,
+        visualTransformation = if (kept != null) KeptMask else VisualTransformation.None,
+        trailingIcon = if (kept == null) null else { { Eye(eyeButtonName(false, label).shown(), Icons.Default.Visibility) { kept.show {} } } },
     )
 }
 
@@ -649,6 +671,35 @@ private fun FieldLabel(label: UiText) {
             layout(placeable.width, height) { placeable.place(0, (height - placeable.height) / 2) }
         },
     ) { Say(label) }
+}
+
+/**
+ * How an editor's secret field draws while it is held kept: opened from a kept form, its stored value neither read nor
+ * typed over nor shown. The fixed eight dots stand in its place ([KeptMask]), a screen reader hears [keptHeard], and
+ * its Show asks through [show], which calls back once a yes has filled the field. Provided around one field of the
+ * editor only ([LocalKeptField]); every other field draws as before.
+ */
+internal class KeptDraw(val kept: Boolean, private val ask: (filled: () -> Unit) -> Unit) {
+    fun show(filled: () -> Unit) = ask(filled)
+}
+
+/** The kept state of the one editor field drawn inside it; null for every other field. */
+internal val LocalKeptField = androidx.compose.runtime.compositionLocalOf<KeptDraw?> { null }
+
+/** A kept field as a screen reader says it, [label] its name as drawn: that it is unchanged, never its dots. */
+internal fun keptHeard(label: String): String = UiText.ph(Placeholder.EDITOR_SECRET_KEPT_HINT, label).shown()
+
+/** Names a kept field by [keptHeard]; a field that is not kept ([kept] null) as before. */
+internal fun Modifier.keptName(kept: KeptDraw?, label: UiText): Modifier =
+    if (kept == null) this else semantics { contentDescription = keptHeard(label.shown()) }
+
+/** A kept field's stand-in: the fixed eight dots ([MASK]) whatever the field holds, never made from a value. */
+internal object KeptMask : VisualTransformation {
+    override fun filter(text: AnnotatedString): androidx.compose.ui.text.input.TransformedText =
+        androidx.compose.ui.text.input.TransformedText(AnnotatedString(MASK), object : androidx.compose.ui.text.input.OffsetMapping {
+            override fun originalToTransformed(offset: Int): Int = MASK.length
+            override fun transformedToOriginal(offset: Int): Int = 0
+        })
 }
 
 /**
@@ -744,21 +795,26 @@ internal fun SecretField(
     val enter = onEnter?.let { guarded(onClick = it) }
     // [description]: a line drawn elsewhere that a screen reader reads with the field, word for word; nothing is drawn.
     val described = if (description != null) Modifier.semantics { contentDescription = description.shown() } else Modifier
+    // Held kept in an editor: the fixed stand-in, heard as unchanged; its Show asks and shows what a yes fills in.
+    val kept = LocalKeptField.current?.takeIf { it.kept }
     OutlinedTextField(
-        value, onChange, Modifier.fillMaxWidth().padding(vertical = 4.dp).then(labelRoom(label)).submitOnEnter(enter).then(described),
+        value, onChange, Modifier.fillMaxWidth().padding(vertical = 4.dp).then(labelRoom(label)).submitOnEnter(enter).then(described).keptName(kept, label),
         label = { FieldLabel(label) }, singleLine = true,
-        visualTransformation = if (show) VisualTransformation.None else PasswordVisualTransformation(),
+        visualTransformation = if (kept != null) KeptMask else if (show) VisualTransformation.None else PasswordVisualTransformation(),
         textStyle = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
         trailingIcon = {
-            val (source, mark) = focusMark(eyeButtonName(show, label).shown(), CircleShape)
-            IconButton(onClick = { show = !show }, modifier = mark, interactionSource = source) {
-                Icon(
-                    if (show) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                    eyeButtonName(show, label).shown(),
-                )
+            Eye(eyeButtonName(show, label).shown(), if (show) Icons.Default.VisibilityOff else Icons.Default.Visibility) {
+                if (kept != null) kept.show { show = true } else show = !show
             }
         },
     )
+}
+
+/** A field's eye, named [name]: while the keyboard's focus is on it, the ring in the gold, as its field's own. */
+@Composable
+private fun Eye(name: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onClick: () -> Unit) {
+    val (source, mark) = focusMark(name, CircleShape, MaterialTheme.colorScheme.primary)
+    IconButton(onClick = onClick, modifier = mark, interactionSource = source) { Icon(icon, name) }
 }
 
 @Composable

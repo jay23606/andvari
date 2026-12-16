@@ -2,9 +2,11 @@ package io.silencelen.andvari.core.iphone
 
 import io.silencelen.andvari.core.app.ActionResult
 import io.silencelen.andvari.core.app.AppApi
+import io.silencelen.andvari.core.app.AskAgainApi
 import io.silencelen.andvari.core.app.CardInput
 import io.silencelen.andvari.core.app.ItemDetail
 import io.silencelen.andvari.core.app.SecretField
+import io.silencelen.andvari.core.app.SecretUse
 import io.silencelen.andvari.core.app.content.FakeVaultContent
 import io.silencelen.andvari.core.app.content.VaultContent
 import io.silencelen.andvari.core.app.fake.FakeAppApi
@@ -27,11 +29,19 @@ import kotlin.test.assertTrue
  * editor never handed out is never saved empty over a value.
  */
 class IphoneItemCardFieldsTest {
-    /** The fake, counting the card saves asked of its content and not reading the secret fields of [unread]. */
-    private class Reading(val fake: FakeAppApi) : AppApi by fake {
+    /**
+     * The fake with its ask, counting the card saves asked of its content and not reading the secret fields of [unread]:
+     * the ask answers nothing for them, as the content's own read does.
+     */
+    private class Reading(val fake: FakeAppApi) : AppApi by fake, AskAgainApi by fake {
         val saves = ArrayList<String?>()
         val unread = HashSet<SecretField>()
         private var handed: Content? = null
+
+        override fun requestSecret(itemId: String, field: SecretField, use: SecretUse, onResult: (String?) -> Unit) {
+            if (field in unread) return onResult(null)
+            fake.requestSecret(itemId, field, use, onResult)
+        }
 
         inner class Content(val inner: VaultContent) : VaultContent by inner {
             override fun revealSecret(itemId: String, field: SecretField): String? =
@@ -80,6 +90,8 @@ class IphoneItemCardFieldsTest {
             raw = f.seed(v, ItemDoc(type = "card", name = "Raw", card = CardData(number = "4000056655665556", expMonth = "7", expYear = "31")))
             login = f.seedLogin(v, "Bank", "rowan-k", "k10-held-word", "https://bank.example")
             note = f.seedNote(v, "Plans", "k10-note-text")
+            // These cases are of the card's fields, not of the ask (IphoneOneRoadTest has those): it is off.
+            api.fake.askOff()
             seen()
         }
 
@@ -106,6 +118,20 @@ class IphoneItemCardFieldsTest {
 
         /** Every start of the six asked: field to the text answered. */
         fun startsOf(n: Long): Map<String, String?> = FIELDS.associateWith { start(n, it).start() }
+
+        /** The Show press under the kept [field] of the editor [n], tapped: the stored secret comes through the ask. */
+        fun show(n: Long, field: String) {
+            assertIs<IphoneRow.Press>(row("$EDIT$n.$field.show")).tap.press(emptyMap())
+        }
+
+        /**
+         * Every start of the six asked, each kept secret shown first (its Show, then its start, before the next press):
+         * field to the text answered.
+         */
+        fun shownStartsOf(n: Long): Map<String, String?> = FIELDS.associateWith {
+            if (it in SECRETS) show(n, it)
+            start(n, it).start()
+        }
 
         /** The save press of the editor [n] tapped with [typed]; every input it names as one that may be empty gets the empty text unless typed. */
         fun save(n: Long, name: String, typed: Map<String, String>) {
@@ -154,6 +180,9 @@ class IphoneItemCardFieldsTest {
         val FIELDS = listOf("cardholder", "cardNumber", "expMonth", "expYear", "cardCode", "postalCode")
         val MARKS = listOf(EditField.CARDHOLDER, EditField.CARD_NUMBER, EditField.EXP_MONTH, EditField.EXP_YEAR, EditField.CARD_CODE, EditField.POSTAL_CODE)
 
+        /** The card's secret fields: started empty and kept, never read but through their Show press. */
+        val SECRETS = setOf("cardNumber", "cardCode")
+
         /** A new value for each field, in the form the engine stores. */
         val CHANGED = mapOf(
             "cardholder" to "Rowan Quill-k10",
@@ -188,8 +217,13 @@ class IphoneItemCardFieldsTest {
         val ids = b.ids()
         val at = ids.indexOf("$EDIT$n.name")
         assertTrue(at > 0, "the name stands")
-        assertEquals(FIELDS.map { "$EDIT$n.$it" }, ids.subList(at + 1, at + 7), "the six directly after the name")
-        assertEquals("$EDIT$n.notes", ids[at + 7], "the notes after the six")
+        // A kept secret (this card holds a number, a code and notes) has its Show press directly under it.
+        val drawn = FIELDS.flatMap { if (it in SECRETS) listOf("$EDIT$n.$it", "$EDIT$n.$it.show") else listOf("$EDIT$n.$it") }
+        assertEquals(drawn, ids.subList(at + 1, at + 9), "the six directly after the name")
+        assertEquals(listOf("$EDIT$n.notes", "$EDIT$n.notes.show"), ids.subList(at + 9, at + 11), "the notes and their Show press after the six")
+        for (field in FIELDS) {
+            assertEquals(field in SECRETS, b.input(n, field).kept != null, "$field: kept only where a secret is stored")
+        }
         val kinds = listOf(IphoneInputKind.NAME, IphoneInputKind.NO_LEARN, IphoneInputKind.NUMBER, IphoneInputKind.NUMBER, IphoneInputKind.NO_LEARN, IphoneInputKind.PLAIN)
         val labels = listOf(
             IphonePlaceholder.ITEM_CARDHOLDER, IphonePlaceholder.ITEM_CARD_NUMBER, IphonePlaceholder.ITEM_EXP_MONTH,
@@ -222,16 +256,26 @@ class IphoneItemCardFieldsTest {
 
     // ---- 2. the starts ----
 
-    /** Attack: a start read at the build, the month or the year split again from the expiry, a filled value for an empty field, a start answered after leaving or in another editor. */
+    /**
+     * Attack: a start read at the build, a secret read at the editor's opening rather than at its Show, the month or the
+     * year split again from the expiry, a filled value for an empty field, a start answered after leaving or in another
+     * editor.
+     */
     @Test
     fun startsAnswerThePresentValueAtTheAsk() {
         val b = Bed()
         b.open(b.card)
         val n = b.edit(b.card)
         val taps = FIELDS.associateWith { b.start(n, it) }
-        // Changed after the list was built: the ask reads the new value.
+        // Kept: each secret starts as the empty text, nothing of it read.
+        for (field in SECRETS) assertEquals("", taps.getValue(field).start(), "$field: kept, the empty start")
+        // Changed after the list was built: the ask reads the new value; a secret's Show reads the new secret.
         b.crashes.scope.launch { b.fake().saveCard(b.card, cardInput(CHANGED + ("notes" to NOTES)), b.v) }
-        assertEquals(CHANGED, FIELDS.associateWith { taps.getValue(it).start() }, "each the present value")
+        val answered = FIELDS.associateWith {
+            if (it in SECRETS) b.show(n, it)
+            taps.getValue(it).start()
+        }
+        assertEquals(CHANGED, answered, "each the present value")
         assertEquals(MARKS.toSet(), b.marks(), "each marked as handed out")
 
         b.open(b.raw)
@@ -241,6 +285,7 @@ class IphoneItemCardFieldsTest {
 
         b.open(b.bare)
         val k = b.edit(b.bare)
+        assertTrue(b.ids().none { it.startsWith("$EDIT$k.") && it.endsWith(".show") }, "a card with only a name: nothing kept, no Show press")
         assertEquals(FIELDS.associateWith { "" }, b.startsOf(k), "a card with only a name: every start empty")
         assertEquals(MARKS.toSet(), b.marks(), "the empty starts are handed out")
 
@@ -303,7 +348,11 @@ class IphoneItemCardFieldsTest {
 
     // ---- 4. never saw it, never lost it ----
 
-    /** Attack: an empty text saved over a value whose start was never handed out; asked and emptied not saved; typed and never asked dropped. */
+    /**
+     * Attack: an empty text saved over a value whose start was never handed out; a kept secret asked (its empty start
+     * handed out) and saved empty over the secret; asked (each secret shown) and emptied not saved; typed and never
+     * asked dropped.
+     */
     @Test
     fun fieldsNeverStartedAreNeverSavedEmpty() {
         // Never asked, sent empty: every value stands.
@@ -316,12 +365,28 @@ class IphoneItemCardFieldsTest {
         assertEquals(before, b.view(b.card), "every value stands")
         b.crashes.none()
 
-        // Asked, sent back empty: the six are gone, the name and the notes stand.
+        // Asked with the secrets kept (their empty starts handed out), sent back empty: the four plain fields are gone,
+        // the number, the code and the notes stand.
+        val e = Bed()
+        val stood = e.view(e.card)
+        e.open(e.card)
+        val ke = e.edit(e.card)
+        val keptStarts = e.startsOf(ke)
+        assertEquals(SECRETS.associateWith { "" }, keptStarts.filterKeys { it in SECRETS }, "the bed: the secrets start kept")
+        assertEquals(MARKS.toSet(), e.marks(), "the bed: every start handed out")
+        e.save(ke, "Visa", FIELDS.associateWith { "" })
+        assertEquals(listOf<String?>(e.card), e.api.saves, "saved")
+        val after = e.view(e.card)
+        assertEquals(FIELDS.filter { it !in SECRETS }.associateWith { "" }, after.filterKeys { it in FIELDS && it !in SECRETS }, "the four plain fields gone")
+        assertEquals(stood.filterKeys { it in SECRETS || it == "notes" }, after.filterKeys { it in SECRETS || it == "notes" }, "kept secrets stand")
+        e.crashes.none()
+
+        // Asked (each secret shown first), sent back empty: the six are gone, the name and the notes stand.
         val c = Bed()
         val was = c.view(c.card)
         c.open(c.card)
         val k = c.edit(c.card)
-        assertTrue(c.startsOf(k).values.all { !it.isNullOrEmpty() }, "the bed: every start filled")
+        assertTrue(c.shownStartsOf(k).values.all { !it.isNullOrEmpty() }, "the bed: every start filled")
         c.save(k, "Visa", FIELDS.associateWith { "" })
         assertEquals(listOf<String?>(c.card), c.api.saves, "saved")
         val now = c.view(c.card)
@@ -343,9 +408,13 @@ class IphoneItemCardFieldsTest {
         }
     }
 
-    // ---- 5. a number or a code that cannot be read at the ask ----
+    // ---- 5. a number or a code the ask cannot answer ----
 
-    /** Attack: an unreadable secret answered empty and marked; a mark kept after a later ask could not read the value; a save over a value read as empty. */
+    /**
+     * Attack: a Show the ask cannot answer leaving the field unkept or marked, so that an empty save blanks the secret;
+     * the save reading a secret again (it reads none: an unreadable secret is kept as stored); a shown secret handed out,
+     * then asked again, still treated as shown, so that an empty save blanks it.
+     */
     @Test
     fun aSecretNotReadMarksNothingAndIsReadAnewAtTheSave() {
         val secrets = listOf(Triple("cardNumber", SecretField.CARD_NUMBER, EditField.CARD_NUMBER), Triple("cardCode", SecretField.CARD_CODE, EditField.CARD_CODE))
@@ -356,34 +425,32 @@ class IphoneItemCardFieldsTest {
                 b.open(b.card)
                 val n = b.edit(b.card)
                 b.api.unread += secret
-                assertNull(b.start(n, field).start(), "$field: null")
+                b.show(n, field)
+                assertNotNull(b.input(n, field).kept, "$field: a Show not answered: still kept")
+                assertTrue(b.ids().contains("$EDIT$n.$field.show"), "$field: its Show press stands")
                 assertFalse(mark in b.marks(), "$field: not marked")
+                assertEquals("", b.start(n, field).start(), "$field: the empty start, kept")
                 if (readableAtSave) b.api.unread -= secret
+                // The save reads no secret: readable or not, the kept secret is written back as stored.
                 b.save(n, "Visa", emptyMap())
-                if (readableAtSave) {
-                    assertEquals(listOf<String?>(b.card), b.api.saves, "$field: saved")
-                    assertEquals(before, b.view(b.card), "$field: read anew, the value stands")
-                } else {
-                    assertTrue(b.api.saves.isEmpty(), "$field: nothing saved")
-                    assertEquals(ModelLine.VAULT_WENT_WRONG, ownSaid(b.api, b.m), "$field: the model's line")
-                    assertEquals(n, b.m.itemOnShow.value?.editor?.number, "$field: the editor stands")
-                    assertEquals(before, b.view(b.card))
-                }
+                assertEquals(listOf<String?>(b.card), b.api.saves, "$field: saved")
+                assertNull(b.m.itemOnShow.value?.editor, "$field: the editor closed")
+                b.api.unread -= secret
+                assertEquals(before, b.view(b.card), "$field: the value stands")
                 b.crashes.none()
             }
 
-            // Handed out at a first ask, not readable at a second: the mark is gone and an empty save keeps the value.
+            // Shown and handed out at a first ask, asked again: kept again, so an empty save keeps the value.
             val c = Bed()
             val was = c.view(c.card)
             c.open(c.card)
             val k = c.edit(c.card)
+            c.show(k, field)
             val tap = c.start(k, field)
-            assertNotNull(tap.start(), "$field: the first ask")
+            assertEquals(was[field], tap.start(), "$field: the first ask, the shown secret")
             assertTrue(mark in c.marks(), "$field: marked")
-            c.api.unread += secret
-            assertNull(tap.start(), "$field: the second ask")
-            assertFalse(mark in c.marks(), "$field: the mark is gone")
-            c.api.unread -= secret
+            assertEquals("", tap.start(), "$field: the second ask, kept again")
+            assertNotNull(c.input(k, field).kept, "$field: drawn kept again")
             c.save(k, "Visa", emptyMap())
             assertEquals(listOf<String?>(c.card), c.api.saves, "$field: saved")
             assertEquals(was, c.view(c.card), "$field: the value stands")
@@ -415,7 +482,8 @@ class IphoneItemCardFieldsTest {
             }
             val n = b.edit(item)
             if (item == b.card) {
-                assertEquals(listOf(HOLDER, NUMBER, "07", "2031", CODE, POSTAL), FIELDS.map { b.start(n, it).start() }, "the bed: every start")
+                // Each secret through its Show: after its start answered it, no hold keeps it.
+                assertEquals(listOf(HOLDER, NUMBER, "07", "2031", CODE, POSTAL), b.shownStartsOf(n).let { s -> FIELDS.map { s[it] } }, "the bed: every start")
                 val page = assertNotNull(b.m.itemOnShow.value)
                 val editor = assertNotNull(page.editor)
                 val editorHolds = listOfNotNull(editor.said, editor.generated.text)

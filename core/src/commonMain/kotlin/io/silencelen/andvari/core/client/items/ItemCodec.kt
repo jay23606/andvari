@@ -43,7 +43,13 @@ class ItemCodec(private val crypto: CryptoProvider) {
      * preservation is scoped WITHIN a formatVersion, spec 02 §3) and a document that fails the shape rule (spec 02
      * §3.2). A refusal is a [CryptoException] or a [MalformedItemException]; the caller keeps the envelope.
      */
-    fun open(vk: ByteArray, row: SyncItem): ItemDoc {
+    fun open(vk: ByteArray, row: SyncItem): ItemDoc = openCounted(vk, row).doc
+
+    /** An opened document and the counter ([ItemCounter]) its seal carried, which the document no longer holds. */
+    class Counted(val doc: ItemDoc, val itemV: Long)
+
+    /** [open], with the counter the sealed document carried (read by [ItemCounter.of]; 0 when none). */
+    fun openCounted(vk: ByteArray, row: SyncItem): Counted {
         val blob = row.blob ?: throw CryptoException("item has no blob (tombstone?)")
         if (row.formatVersion > ITEM_FORMAT_VERSION) throw CryptoException("item formatVersion ${row.formatVersion} is newer than this client supports")
         val plain = Envelope.openB64(crypto, vk, blob, Ad.item(row.vaultId, row.itemId, row.formatVersion))
@@ -57,15 +63,41 @@ class ItemCodec(private val crypto: CryptoProvider) {
         ItemDocShape.problem(tree)?.let { throw MalformedItemException("item document is malformed: $it") }
         val doc = json.decodeFromJsonElement(ItemDoc.serializer(), tree)
         synchronized(lock) { itemFv[row.itemId] = maxOf(itemFv[row.itemId] ?: 1, row.formatVersion) }
-        return doc
+        // The counter is the seal's alone ([ItemCounter]): no caller holds it, so none can seal an old one again.
+        return Counted(ItemCounter.without(doc), ItemCounter.of(tree))
+    }
+
+    /**
+     * The counter ([ItemCounter]) the envelope [blob] of [itemId] in [vaultId] at [formatVersion] carries, opened under
+     * [vk]; null when it does not open (a tombstone, a newer formatVersion, a blob that is not this item's, no JSON).
+     * It reads only the counter: no shape check, no other key, and the per-item formatVersion memory is left as it is.
+     */
+    fun counterOf(vk: ByteArray, vaultId: String, itemId: String, formatVersion: Int, blob: String?): Long? {
+        if (blob == null || formatVersion > ITEM_FORMAT_VERSION) return null
+        val plain = try {
+            Envelope.openB64(crypto, vk, blob, Ad.item(vaultId, itemId, formatVersion))
+        } catch (e: Exception) {
+            return null
+        }
+        return try {
+            ItemCounter.of(json.parseToJsonElement(plain.decodeToString()))
+        } catch (e: Exception) {
+            null
+        } finally {
+            plain.fill(0)
+        }
     }
 
     /** One archived version (spec 03 §4): the AD binds the item and its formatVersion, not the rev. */
     fun openVersion(vk: ByteArray, vaultId: String, itemId: String, version: ItemVersion): ItemDoc =
         open(vk, SyncItem(itemId, vaultId, version.rev, 0, version.archivedAt, false, false, version.formatVersion, emptyList(), version.blob))
 
-    /** Seal [doc] as [itemId] in [vaultId] under [vk]. The caller has already decided this vault may be written. */
-    fun seal(vk: ByteArray, vaultId: String, itemId: String, doc: ItemDoc): ItemUpload {
+    /**
+     * Seal [doc] as [itemId] in [vaultId] under [vk]. The caller has already decided this vault may be written. [itemV]:
+     * the counter this seal writes ([ItemCounter.next]), in place of any the document carries; null seals the document
+     * as given.
+     */
+    fun seal(vk: ByteArray, vaultId: String, itemId: String, doc: ItemDoc, itemV: Long? = null): ItemUpload {
         // A closed form stands for an item it does not hold: sealing it would write over the item's closed fields.
         require(!io.silencelen.andvari.core.client.ItemClosed.isClosed(doc)) { "a closed item document is never sealed" }
         val fv = synchronized(lock) {
@@ -73,7 +105,7 @@ class ItemCodec(private val crypto: CryptoProvider) {
             itemFv[itemId] = v
             v
         }
-        val plain = json.encodeToString(ItemDoc.serializer(), doc).encodeToByteArray()
+        val plain = plainOf(doc, itemV)
         try {
             return ItemUpload(fv, doc.attachments.map { it.id }, Envelope.sealB64(crypto, vk, plain, Ad.item(vaultId, itemId, fv)))
         } finally {
@@ -98,11 +130,12 @@ class ItemCodec(private val crypto: CryptoProvider) {
     private fun newMetaPlain(name: String): ByteArray = buildJsonObject { put("name", name) }.toString().encodeToByteArray()
 
     /**
-     * The length of the blob [seal] makes of [doc], in characters, with no key: what the server counts for it (spec 03
-     * §14.4). A sealed envelope is its plaintext plus a fixed overhead, sent as unpadded base64url.
+     * The length of the blob [seal] makes of [doc] as a new id (an import, a copy: the counter [ItemCounter.FIRST]), in
+     * characters, with no key: what the server counts for it (spec 03 §14.4). A sealed envelope is its plaintext plus a
+     * fixed overhead, sent as unpadded base64url.
      */
     fun sealedLength(doc: ItemDoc): Long {
-        val plain = json.encodeToString(ItemDoc.serializer(), doc).encodeToByteArray()
+        val plain = plainOf(doc, ItemCounter.FIRST)
         try {
             return b64Length(plain.size.toLong() + Envelope.MIN_BYTES)
         } finally {
@@ -114,6 +147,13 @@ class ItemCodec(private val crypto: CryptoProvider) {
     fun metaLength(name: String): Long = b64Length(newMetaPlain(name).size.toLong() + Envelope.MIN_BYTES)
 
     private fun b64Length(bytes: Long): Long = (bytes * 4 + 2) / 3
+
+    /** [doc]'s plaintext as [seal] writes it: carrying [itemV] under [ItemCounter.KEY] when given, else as encoded. */
+    private fun plainOf(doc: ItemDoc, itemV: Long?): ByteArray {
+        if (itemV == null) return json.encodeToString(ItemDoc.serializer(), doc).encodeToByteArray()
+        val tree = json.encodeToJsonElement(ItemDoc.serializer(), doc) as JsonObject
+        return ItemCounter.stamped(tree, itemV).toString().encodeToByteArray()
+    }
 
     /**
      * A rename (spec 03 §11.3): read-modify-write [metaBlob] under the same key and AD, changing only `name`, keeping
@@ -168,7 +208,7 @@ class ItemCodec(private val crypto: CryptoProvider) {
 
         /**
          * [doc] as a reader finds it after [seal] and [open] (the envelope aside): encoded to UTF-8 bytes as [seal] does,
-         * then decoded, shape-checked and read as [open] does; null where [open] would refuse it. A text UTF-8 cannot
+         * then decoded, shape-checked and read as [open] does (the counter taken out); null where [open] would refuse it. A text UTF-8 cannot
          * carry (a lone surrogate) comes back changed, a number past the integer rule (spec 02 §3) not at all.
          */
         fun readBack(doc: ItemDoc): ItemDoc? {
@@ -179,7 +219,7 @@ class ItemCodec(private val crypto: CryptoProvider) {
             }
             return try {
                 val tree = json.parseToJsonElement(plain.decodeToString())
-                if (ItemDocShape.problem(tree) != null) null else json.decodeFromJsonElement(ItemDoc.serializer(), tree)
+                if (ItemDocShape.problem(tree) != null) null else ItemCounter.without(json.decodeFromJsonElement(ItemDoc.serializer(), tree))
             } catch (e: IllegalArgumentException) {
                 null
             } catch (e: MalformedItemException) {

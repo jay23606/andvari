@@ -967,6 +967,14 @@ enum class WhoCanRecover {
 
     /** `operator`: the kit, and an escrow the instance's recovery key can open. */
     ME_OR_OPERATOR,
+
+    /**
+     * No record this build can read proves the posture (none at all, or one it cannot read), decided from nothing the
+     * server serves: the server may still hold a recovery copy. Never shown as Only me. Only me is offered as an answer
+     * ([RecoveryApi.turnOffOperatorRecovery], the one private write, said only after it succeeded), and the operator
+     * answer where the card offers it ([RecoveryScreen.question]).
+     */
+    NOT_CONFIRMED,
 }
 
 /** What the server choice of a sign-in is for. */
@@ -1986,6 +1994,22 @@ enum class SignInAnswer(override val trouble: Trouble? = null, override val sent
      * The screen is back at the password. Additive.
      */
     REFUSED_AFTER_CODE(sentence = CopyKey.SIGN_IN_REFUSED_AFTER_CODE),
+
+    /**
+     * The server said it moved (spec 03 section 2.1), so no password was checked, and a card this device verified from its
+     * pin names the new address. Nothing was followed or changed: the person is moved to [EntryScreen.ServerChanged] for
+     * that server, whose card says the move ([InstanceCardState.Moved], naming the server and the new address, with its
+     * follow, [InstanceApi.followMove]; for the baked server in a store build [InstanceCardState.UpdateAndvari], with no
+     * follow; for a new address this device already holds, the move's card with the forgetting in place of the follow).
+     * That screen says it, so the result is drawn as nothing in place and has no sentence of its own. Additive.
+     */
+    SERVER_MOVED,
+
+    /**
+     * The server said it moved (spec 03 section 2.1), so no password was checked, and no card this device verified from its
+     * pin names a new address: nothing was followed or changed. Said in place of the wrong-password line. Additive.
+     */
+    SERVER_MOVED_UNCONFIRMED(sentence = CopyKey.SIGN_IN_SERVER_MOVED_UNCONFIRMED),
     STALE(Trouble.STALE),
     UNREACHABLE(Trouble.UNREACHABLE),
     RATE_LIMITED(Trouble.RATE_LIMITED),

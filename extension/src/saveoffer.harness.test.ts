@@ -4,20 +4,22 @@
 // the capturing frame's own origin, a sub-frame from another site included.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { signedInWorld } from "./testing/bgharness.ts";
+import { askOff, signedInWorld } from "./testing/bgharness.ts";
 
 const SHOP = "https://shop.example";
 const WIDGET = "https://widget.example";
 
 async function world() {
-  return signedInWorld({
+  const made = await signedInWorld({
     setup: ({ acct }) => void acct.addItem(acct.personalVaultId, { type: "login", name: "shop", login: { username: "alice", password: "shop-old", uris: [SHOP] } }),
   });
+  await askOff(made.w, made.acct.password); // the rig: these tests are not about the ask before a show or copy
+  return made;
 }
 
 async function shopPassword(w: Awaited<ReturnType<typeof world>>["w"]): Promise<string | undefined> {
   const shop = (await w.popup({ type: "matches", host: SHOP })).matches[0];
-  return (await w.popup({ type: "reveal", itemId: shop.itemId, host: SHOP, explicit: true })).secret?.password;
+  return (await w.popup({ type: "reveal", itemId: shop.itemId, host: SHOP, explicit: true, field: "password" })).secret?.password;
 }
 
 test("a changed password typed on the site's own page is only offered: nothing is written until Save", async () => {

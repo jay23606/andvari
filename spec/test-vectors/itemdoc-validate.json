@@ -63,7 +63,19 @@
         { "name": "attachment-size-fraction", "docJson": "{\"type\":\"note\",\"name\":\"x\",\"attachments\":[{\"id\":\"a\",\"name\":\"e\",\"size\":1.5,\"fileKey\":\"k\"}]}", "valid": false },
         { "name": "attachment-size-string", "docJson": "{\"type\":\"note\",\"name\":\"x\",\"attachments\":[{\"id\":\"a\",\"name\":\"e\",\"size\":\"1\",\"fileKey\":\"k\"}]}", "valid": false },
         { "name": "attachment-size-over-safe-integer", "docJson": "{\"type\":\"note\",\"name\":\"x\",\"attachments\":[{\"id\":\"a\",\"name\":\"e\",\"size\":9223372036854775807,\"fileKey\":\"k\"}]}", "valid": false },
-        { "name": "attachment-size-missing", "docJson": "{\"type\":\"note\",\"name\":\"x\",\"attachments\":[{\"id\":\"a\",\"name\":\"e\",\"fileKey\":\"k\"}]}", "valid": false }
+        { "name": "attachment-size-missing", "docJson": "{\"type\":\"note\",\"name\":\"x\",\"attachments\":[{\"id\":\"a\",\"name\":\"e\",\"fileKey\":\"k\"}]}", "valid": false },
+        { "name": "item-counter-whole-number", "docJson": "{\"type\":\"login\",\"name\":\"x\",\"itemV\":5}", "valid": true },
+        { "name": "item-counter-ceiling", "docJson": "{\"type\":\"login\",\"name\":\"x\",\"itemV\":9007199254740991}", "valid": true },
+        { "name": "item-counter-past-the-ceiling", "docJson": "{\"type\":\"login\",\"name\":\"x\",\"itemV\":99999999999999999999}", "valid": true },
+        { "name": "item-counter-string", "docJson": "{\"type\":\"login\",\"name\":\"x\",\"itemV\":\"9\"}", "valid": true },
+        { "name": "item-counter-negative", "docJson": "{\"type\":\"login\",\"name\":\"x\",\"itemV\":-1}", "valid": true },
+        { "name": "item-counter-fraction", "docJson": "{\"type\":\"login\",\"name\":\"x\",\"itemV\":1.5}", "valid": true },
+        { "name": "item-counter-exponent", "docJson": "{\"type\":\"login\",\"name\":\"x\",\"itemV\":2e3}", "valid": true },
+        { "name": "item-counter-null", "docJson": "{\"type\":\"login\",\"name\":\"x\",\"itemV\":null}", "valid": true },
+        { "name": "item-counter-bool", "docJson": "{\"type\":\"login\",\"name\":\"x\",\"itemV\":true}", "valid": true },
+        { "name": "item-counter-object", "docJson": "{\"type\":\"login\",\"name\":\"x\",\"itemV\":{\"v\":5}}", "valid": true },
+        { "name": "item-counter-array", "docJson": "{\"type\":\"login\",\"name\":\"x\",\"itemV\":[5]}", "valid": true },
+        { "name": "item-counter-inside-the-login", "docJson": "{\"type\":\"login\",\"name\":\"x\",\"login\":{\"username\":\"u\",\"itemV\":\"x\"}}", "valid": true }
     ],
     "vaultNames": [
         { "name": "string", "metaJson": "{\"name\":\"Family\",\"metaV\":3}", "expected": "Family" },

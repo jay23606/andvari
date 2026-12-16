@@ -95,7 +95,7 @@ class BackupDupRefsWriterTest {
         r.openShared(items = listOf(gateRow))
         r.serve(r.itemRow(mine, r.personal, r.personalKey, r.doc.copy(name = "Own", attachments = listOf(own)), rev = 20))
         r.engine.sync().ok()
-        val c = EngineVaultContent(r.engine, r.crypto, Host(r))
+        val c = EngineVaultContent(r.engine, r.crypto, Host(r)).also { it.gate = TestOnlyOpenGate }
 
         val file = backup(c)
         val p = payload(r, file)
@@ -121,7 +121,7 @@ class BackupDupRefsWriterTest {
         r.openShared(items = listOf(r.itemRow(gate, r.shared, r.sharedKey, r.doc.copy(name = "Garden gate", attachments = listOf(plan)))))
         openAlpha(r, listOf(r.itemRow(copy, alpha, alphaKey, r.doc.copy(name = "Alpha copy", attachments = listOf(plan)), rev = 30).copy(attachmentIds = emptyList())))
         val downloads = Downloads(r)
-        return Foreign(r, EngineVaultContent(r.engine, r.crypto, Host(r)), plan, gate, copy, downloads)
+        return Foreign(r, EngineVaultContent(r.engine, r.crypto, Host(r)).also { it.gate = TestOnlyOpenGate }, plan, gate, copy, downloads)
     }
 
     @Test
@@ -170,7 +170,7 @@ class BackupDupRefsWriterTest {
                 r.itemRow(b, r.shared, r.sharedKey, r.doc.copy(name = "Bank (conflict copy)", attachments = listOf(plan)), rev = 7),
             ),
         )
-        val c = EngineVaultContent(r.engine, r.crypto, Host(r))
+        val c = EngineVaultContent(r.engine, r.crypto, Host(r)).also { it.gate = TestOnlyOpenGate }
         val file = backup(c)
         assertEquals(setOf(a, b), entriesOf(payload(r, file), plan.id).toSet(), "one entry per item")
         assertNull(BackupDupRefsTestSeam.restoreRefusal(r.crypto, PHRASE, file.bytes))

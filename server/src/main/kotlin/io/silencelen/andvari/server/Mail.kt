@@ -625,7 +625,7 @@ object MailTemplates {
         "recovery_changed", "device_removed", "operator_escrow_read", "recovery_request_code", "recovery_request_open",
         "recovery_request_cancelled", "recovery_request_private", "recovery_applied", "account_disabled",
         "account_enabled", "account_deleted", "account_deleted_by_operator", "require_link_cleared", SIGN_IN_UPGRADED,
-        "operator_handover",
+        "operator_handover", TwoStepLock.MAIL_WRONG_CODE, TwoStepLock.MAIL_LOCKED, TwoStepLock.MAIL_UNLOCKED,
     )
 
     /**
@@ -641,6 +641,7 @@ object MailTemplates {
         "recovery_changed" to "compromised", "operator_escrow_read" to "compromised",
         "recovery_request_open" to "compromised", "require_link_cleared" to "compromised", SIGN_IN_UPGRADED to "compromised",
         "operator_handover" to "compromised",
+        TwoStepLock.MAIL_WRONG_CODE to "compromised", TwoStepLock.MAIL_LOCKED to "compromised", TwoStepLock.MAIL_UNLOCKED to "compromised",
         "signup_existing" to "lost-password", "recovery_request_private" to "lost-password",
         "recovery_applied" to "recovery-kit",
         "account_deleted" to "delete-account", "account_deleted_by_operator" to "delete-account",
@@ -881,6 +882,19 @@ object MailTemplates {
                 "Two-step sign-in now uses a new authenticator",
                 listOf("The authenticator for two-step sign-in on your account on $inst was replaced. Codes from the old one no longer work."),
                 facts = device + at, todo = listOf(NEXT_STEP),
+            )
+            // The two-step lock's mails (spec 03 §2.3, TwoStepLock): none holds a code.
+            TwoStepLock.MAIL_WRONG_CODE -> Slots(
+                "Someone used your master password with a wrong two-step code", listOf("Someone tried to sign in to your account on $inst with your master password, but entered a wrong two-step code, so they weren't let in. If it wasn't you, someone else knows your master password."),
+                facts = listOf(at), todo = listOf(NEXT_STEP),
+            )
+            TwoStepLock.MAIL_LOCKED -> Slots(
+                "Two-step codes are blocked for your account", listOf("Ten wrong two-step codes were entered for your account on $inst, so the server now refuses every two-step code when anyone signs in to it, even the right one.", "Waiting won't lift this. To lift it, change your master password on a device that's still signed in, or use your recovery kit. The server's admin can also lift it."),
+                facts = listOf(at), todo = listOf(NEXT_STEP),
+            )
+            TwoStepLock.MAIL_UNLOCKED -> Slots(
+                "Two-step codes work again for your account", listOf("The admin of $inst lifted the block on two-step codes for your account, so the right code is accepted again."),
+                facts = listOf(at), todo = listOf(NEXT_STEP),
             )
             "recovery_changed" -> Slots(
                 "Your recovery settings changed",

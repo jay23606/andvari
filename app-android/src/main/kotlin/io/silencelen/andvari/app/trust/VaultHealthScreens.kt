@@ -287,7 +287,7 @@ private fun CheckRunPanel(model: TrustModel, c: VaultContent, state: ContentStat
         }
         if (r.hasPassword) {
             Quieter(UiText.ph(Placeholder.ITEM_COPY)) {
-                c.revealSecret(r.itemId, SecretField.PASSWORD)?.let {
+                copyAsked(model.askAgain, r.itemId, SecretField.PASSWORD) {
                     copyToClipboard(context, "password", it, maxOf(1, (model.clipboardClearMs() / 1000).toInt()))
                 }
             }

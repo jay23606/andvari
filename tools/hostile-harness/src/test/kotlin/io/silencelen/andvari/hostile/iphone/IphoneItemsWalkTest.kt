@@ -1,9 +1,13 @@
 package io.silencelen.andvari.hostile.iphone
 
+import io.silencelen.andvari.cli.e2e.Steps
 import io.silencelen.andvari.core.app.ActionResult
 import io.silencelen.andvari.core.app.SecretField
+import io.silencelen.andvari.core.app.SecretUse
 import io.silencelen.andvari.core.model.wire.WireRoute
 import io.silencelen.andvari.hostile.world
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeout
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -53,6 +57,11 @@ class IphoneItemsWalkTest {
                 onePush("changed", mark)
                 assertEquals(ActionResult.Ok, q.sync())
                 assertEquals(listOf("Bank account"), q.names(), "the second lists the changed one")
+                // A show on the second asks first: the yes typed into its ask opens the grace the read below uses.
+                val shown = CompletableDeferred<String?>()
+                q.onMain { assertNotNull(q.m.askAgain).requestSecret(id, SecretField.PASSWORD, SecretUse.SHOW) { shown.complete(it) } }
+                q.onMain { q.m.answerAsk(Steps.PASSWORD) }
+                assertNotNull(withTimeout(30_000) { shown.await() }, "the yes hands the show")
                 assertEquals("second password 2", assertNotNull(q.onMain { q.content().revealSecret(id, SecretField.PASSWORD) }), "with its new password")
                 quiet("changed")
 

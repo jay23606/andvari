@@ -44,6 +44,8 @@ class IphoneItemSaveTest {
         var throwing = false
         /** The secret fields the content answers nothing for, as a read that fails. */
         val unread = HashSet<SecretField>()
+        /** The kinds ("login", "card", "note") whose kept form the content cannot give: it answers null for them. */
+        val noKeptForm = HashSet<String>()
         private var gate: CompletableDeferred<Unit>? = null
         private var handed: Content? = null
 
@@ -57,6 +59,10 @@ class IphoneItemSaveTest {
         inner class Content(val inner: VaultContent) : VaultContent by inner {
             override fun revealSecret(itemId: String, field: SecretField): String? =
                 if (field in unread) null else inner.revealSecret(itemId, field)
+
+            override fun keptLoginForm(itemId: String): LoginInput? = if ("login" in noKeptForm) null else inner.keptLoginForm(itemId)
+            override fun keptCardForm(itemId: String): CardInput? = if ("card" in noKeptForm) null else inner.keptCardForm(itemId)
+            override fun keptNoteForm(itemId: String): NoteInput? = if ("note" in noKeptForm) null else inner.keptNoteForm(itemId)
 
             private suspend fun asked(itemId: String?, vaultId: String?) {
                 saves += itemId to vaultId
@@ -409,35 +415,59 @@ class IphoneItemSaveTest {
 
     // ---- 5. a value that cannot be read ----
 
-    /** Attack: a secret that cannot be read saved as the empty text, wiping it. */
+    /**
+     * Attack: a secret that cannot be read saved as the empty text, wiping it. The save reads no secret now: with a
+     * secret unreadable, the save still runs and keeps it as stored. Where the content cannot give the item's kept form
+     * (the road a kept secret is written back by), nothing is saved.
+     */
     @Test
     fun aValueThatCannotBeReadSavesNothing() {
-        for (field in listOf(SecretField.PASSWORD, SecretField.NOTES, SecretField.TOTP_SECRET)) {
-            val b = Bed()
-            val before = b.values(b.login)
-            b.open(b.login)
-            val n = b.edit(b.login)
-            b.api.unread += field
+        val secrets = mapOf(
+            "login" to listOf(SecretField.PASSWORD, SecretField.NOTES, SecretField.TOTP_SECRET),
+            "card" to listOf(SecretField.CARD_NUMBER, SecretField.CARD_CODE, SecretField.NOTES),
+            "note" to listOf(SecretField.NOTES),
+        )
+        for ((kind, fields) in secrets) {
+            for (field in fields) {
+                // Unreadable: saved, the secret kept as stored, never wiped.
+                val b = Bed()
+                val item = when (kind) {
+                    "login" -> b.login
+                    "card" -> b.card
+                    else -> b.note
+                }
+                val before = b.values(item)
+                b.open(item)
+                val n = b.edit(item)
+                b.api.unread += field
+                val answers = ArrayList<ActionResult?>()
+                b.saveNow(n, "Unread", answers)
+                b.api.unread -= field
+                assertEquals(listOf<Pair<String?, String?>>(item to b.v), b.api.saves, "$kind $field: the engine asked once")
+                assertEquals("Unread", b.detail(item).name, "$kind $field: the name saved")
+                assertEquals(before, b.values(item), "$kind $field: every secret kept as stored")
+                b.crashes.none()
+            }
+
+            // No kept form: nothing launched, the model's line said, the editor stands, the item unchanged.
+            val c = Bed()
+            val item = when (kind) {
+                "login" -> c.login
+                "card" -> c.card
+                else -> c.note
+            }
+            val before = c.values(item)
+            c.open(item)
+            val n = c.edit(item)
+            c.api.noKeptForm += kind
             val answers = ArrayList<ActionResult?>()
-            b.saveNow(n, "Unread", answers)
-            assertEquals(listOf<ActionResult?>(null), answers, "$field: nothing launched")
-            assertTrue(b.api.saves.isEmpty(), "$field: the engine is not asked")
-            assertEquals(ModelLine.VAULT_WENT_WRONG, ownSaid(b.api, b.m), "$field: the model's line is said")
-            assertEquals(n, b.editor()?.number, "$field: the editor stands")
-            assertEquals("Bank", b.detail(b.login).name)
-            assertEquals(before, b.values(b.login), "$field: the item unchanged")
-            b.crashes.none()
-        }
-        for (field in listOf(SecretField.CARD_NUMBER, SecretField.CARD_CODE)) {
-            val b = Bed()
-            b.open(b.card)
-            val n = b.edit(b.card)
-            b.api.unread += field
-            val answers = ArrayList<ActionResult?>()
-            b.saveNow(n, "Unread", answers)
-            assertEquals(listOf<ActionResult?>(null), answers, "$field: nothing launched")
-            assertTrue(b.api.saves.isEmpty(), "$field: the engine is not asked")
-            assertEquals(n, b.editor()?.number, "$field: the editor stands")
+            c.saveNow(n, "Unread", answers)
+            assertEquals(listOf<ActionResult?>(null), answers, "$kind: nothing launched")
+            assertTrue(c.api.saves.isEmpty(), "$kind: the engine is not asked")
+            assertEquals(ModelLine.VAULT_WENT_WRONG, ownSaid(c.api, c.m), "$kind: the model's line is said")
+            assertEquals(n, c.editor()?.number, "$kind: the editor stands")
+            assertEquals(before, c.values(item), "$kind: the item unchanged")
+            c.crashes.none()
         }
     }
 

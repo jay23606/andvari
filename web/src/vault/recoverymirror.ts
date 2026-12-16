@@ -2,7 +2,7 @@ import type { KeyValue } from "../api/devicesecret";
 import { isHex64n, isMs } from "../crypto/trust/grammar";
 import type { RecoveryRecord } from "./accountdoc";
 import { type AccountStateStore, StateNotKeptError, type StateWrite } from "./accountdocstore";
-import { holdsRecovery, withRecovery } from "./accountdoc";
+import { heldRecoveryAt, holdsRecovery, withRecovery } from "./accountdoc";
 
 /**
  * This browser's own mirror of the account's recovery record (design §4.5, T2-R-e). It is set on this browser
@@ -93,7 +93,7 @@ async function writeChoice(
       written = null;
       return doc;
     }
-    const prior = doc.recovery?.at ?? 0;
+    const prior = heldRecoveryAt(doc) ?? 0;
     const at = Math.max(nowMs, prior + 1);
     written = { posture: choice.posture, fp: choice.fp, at };
     return withRecovery(doc, written);

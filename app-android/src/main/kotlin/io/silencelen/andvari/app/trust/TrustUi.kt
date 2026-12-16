@@ -26,6 +26,14 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.layout.layout
@@ -296,11 +304,16 @@ internal fun LineLabelledField(line: UiText, value: String, keyboard: KeyboardTy
  */
 @Composable
 internal fun LinesField(label: UiText, value: String, onChange: (String) -> Unit) {
+    // Held kept in an editor: the fixed stand-in, heard as unchanged, and a Show that asks before it fills.
+    val kept = LocalKeptField.current?.takeIf { it.kept }
+    val name = label.shown()
     OutlinedTextField(
-        value, onChange, Modifier.fillMaxWidth().padding(vertical = 4.dp).then(labelRoom(label)),
+        value, onChange, Modifier.fillMaxWidth().padding(vertical = 4.dp).then(labelRoom(label)).keptName(kept, name),
         label = { Say(label) }, singleLine = false, minLines = NOTES_MIN_LINES, maxLines = NOTES_MAX_LINES,
         keyboardOptions = notesKeyboard,
         textStyle = MaterialTheme.typography.bodyMedium,
+        visualTransformation = if (kept != null) KeptMask else VisualTransformation.None,
+        trailingIcon = if (kept == null) null else { { IconButton(onClick = { kept.show {} }) { Icon(Icons.Default.Visibility, "Show $name") } } },
     )
 }
 
@@ -335,6 +348,34 @@ internal fun labelRoom(label: UiText): Modifier {
 
 /** An outlined field's room inside its box at each side, where its label starts and ends. */
 private val LABEL_INSIDE = 16.dp
+
+/**
+ * How an editor's secret field draws while it is held kept: opened from a kept form, its stored value neither read nor
+ * typed over nor shown. The fixed eight dots stand in its place ([KeptMask]), a screen reader hears [keptHeard], and
+ * its Show asks through [show], which calls back once a yes has filled the field. Provided around one field of the
+ * editor only ([LocalKeptField]); every other field draws as before.
+ */
+internal class KeptDraw(val kept: Boolean, private val ask: (filled: () -> Unit) -> Unit) {
+    fun show(filled: () -> Unit) = ask(filled)
+}
+
+/** The kept state of the one editor field drawn inside it; null for every other field. */
+internal val LocalKeptField = androidx.compose.runtime.compositionLocalOf<KeptDraw?> { null }
+
+/** A kept field as a screen reader says it, [label] its name as drawn: that it is unchanged, never its dots. */
+internal fun keptHeard(label: String): String = UiText.ph(Placeholder.EDITOR_SECRET_KEPT_HINT, label).shown()
+
+/** Names a kept field by [keptHeard]; a field that is not kept ([kept] null) as before. */
+internal fun Modifier.keptName(kept: KeptDraw?, name: String): Modifier =
+    if (kept == null) this else semantics { contentDescription = keptHeard(name) }
+
+/** A kept field's stand-in: the fixed eight dots ([MASK]) whatever the field holds, never made from a value. */
+internal object KeptMask : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText = TransformedText(AnnotatedString(MASK), object : OffsetMapping {
+        override fun originalToTransformed(offset: Int): Int = MASK.length
+        override fun transformedToOriginal(offset: Int): Int = 0
+    })
+}
 
 /** The notes field's keyboard: not learned (password type, no autocorrect), and Enter left to add a line (ImeAction.Default). */
 internal val notesKeyboard = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false, imeAction = ImeAction.Default)

@@ -1,7 +1,14 @@
 package io.silencelen.andvari.core.app.content
 
+import io.silencelen.andvari.core.app.ActionResult
 import io.silencelen.andvari.core.app.AttachmentLimitsView
 import io.silencelen.andvari.core.app.AttachmentRules
+import io.silencelen.andvari.core.app.CardInput
+import io.silencelen.andvari.core.app.LoginInput
+import io.silencelen.andvari.core.app.NoteInput
+import io.silencelen.andvari.core.app.OneTimeCodeAnswer
+import io.silencelen.andvari.core.app.SecretField
+import io.silencelen.andvari.core.app.SecretUse
 import io.silencelen.andvari.core.client.AttachmentRef
 import io.silencelen.andvari.core.client.CardData
 import io.silencelen.andvari.core.client.CsvImport
@@ -37,6 +44,21 @@ import io.silencelen.andvari.core.crypto.KeysGoneException
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 
 /**
+ * The fake's own gate, and never the engine's: every use passes and every ask is a yes at once. The fake holds only the
+ * pretend data it is seeded with (the demo app's, the app tests'), never a real vault, so it has nothing to guard; the
+ * fake app's own ask stands in front of its screens.
+ */
+private object FakeContentOpenGate : ContentGate {
+    override fun passes(use: SecretUse): Boolean = true
+
+    override fun askForExport(onAnswer: (Boolean) -> Unit) = onAnswer(true)
+
+    override fun askToShow(itemId: String, onAnswer: (Boolean) -> Unit) = onAnswer(true)
+
+    override fun monotonicMs(): Long = 0L
+}
+
+/**
  * [VaultContent] in memory, for previews and UI tests: the same rules as [EngineVaultContent] (one controller decides
  * both), over a pretend server a test can script. It starts with a personal vault ([PERSONAL_VAULT_ID]) and no items.
  *
@@ -50,7 +72,7 @@ class FakeVaultContent private constructor(
     private val keeping: ContentKeeping?,
     /** What a lock cut short, held across this fake's unlocks ([reopened]) as the app's process holds the real one's. */
     private val held: UnsavedAtLock,
-    private val controller: ContentController = ContentController(fake, fake.crypto, fake, keeping, held),
+    private val controller: ContentController = ContentController(fake, fake.crypto, fake, keeping, held).also { it.gate = FakeContentOpenGate },
 ) : VaultContent by controller {
     constructor() : this(FakeContentSource(createCryptoProvider()), null, UnsavedAtLock())
 
@@ -80,6 +102,18 @@ class FakeVaultContent private constructor(
     override fun close() {
         controller.giveBackUnseen()
         controller.close()
+    }
+
+    // Editors that read no secret: the kept forms and their saves are the controller's own, as on the engine.
+
+    /**
+     * The one-time code of [itemId] once its use may go ahead: the code, [OneTimeCodeAnswer.Unreadable] when the item
+     * holds a key that makes no code, or null when the item is gone or holds no key.
+     */
+    internal fun oneTimeCodeAnswer(itemId: String): OneTimeCodeAnswer? {
+        if (controller.itemDetail(itemId) == null) return null
+        if (fake.item(itemId)?.doc?.login?.totp.isNullOrEmpty()) return null
+        return controller.oneTimeCode(itemId)?.let { OneTimeCodeAnswer.Code(it) } ?: OneTimeCodeAnswer.Unreadable
     }
 
     /**

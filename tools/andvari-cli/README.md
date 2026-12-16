@@ -32,6 +32,7 @@ shell word: quoted when it holds anything but plain characters, since an address
 | 3 | the server's answer was larger than this device accepts for it (`[server_answer_too_large]`), or held a row this device will not show (`[server_row_refused]`) |
 | 4 | the account is short of space, so a copy did not start (`[account_short_of_space]`; `restore --json` prints `{error, short: [{quota, used, limit, adds, by}]}` on standard output, after the preview) |
 | 8 | another andvari-cli command was running in this home for the whole wait (`[home_busy]`): nothing was sent or changed; run it again |
+| 9 | done, but andvari-cli couldn't save this device's newer version of an item as a copy, so that version was removed from this device (the end of the output says so). A command that failed ends with its own code |
 
 One command at a time changes a home. Every command holds the home's lock (the file `andvari-cli.lock` in it) from
 before it reads anything there until it ends; a second command waits up to 10 seconds (`ANDVARI_CLI_LOCK_WAIT_MS`

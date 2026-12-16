@@ -30,6 +30,7 @@ import { recoveryKeyMatches, type VerifiedCard, verifyCardChain } from "../crypt
 import { type FpChange, rotationChain, rotationsLink, signVeto, unsignedChanges } from "../crypto/trust/recovery";
 import { logPosition, logPositionAfter, signLogEntry, type VaultState } from "../crypto/trust/vaultlog";
 import type { OpenedAccount } from "./accountopen";
+import { holdsRecovery } from "./accountdoc";
 import type { AccountStateStore } from "./accountdocstore";
 import { type FreshKit, type KitWire, reauthDecision, rotateKit } from "./kitflow";
 import type { GateDecision } from "./passwordgate";
@@ -915,6 +916,7 @@ export async function escrowAtUnlock(s: SettingsSession, state: AccountStateStor
   const read = await state.read();
   if (read.kind !== "ok") return { kind: "unavailable", reason: read.kind };
   let rec = read.document.recovery;
+  let doc = read.document;
   // The sign-up's choice whose write was not seen to land: written again where the account state has no record (the
   // sign-up's own write, with its escrow seen), dropped where a record is there. It never replaces a record: one found
   // at the first read, or at a read again after another browser's write made this one stale, stays as it is, nothing
@@ -927,9 +929,11 @@ export async function escrowAtUnlock(s: SettingsSession, state: AccountStateStor
       writeEscrowSeen(storage, s.opened.userId, owed.posture === "operator" ? owed.fp : null);
       writeOwedRecord(storage, s.opened.userId, null);
       rec = w.document.recovery;
+      doc = w.document;
     } else if (w.kind === "unchanged") {
       writeOwedRecord(storage, s.opened.userId, null);
       rec = w.document.recovery;
+      doc = w.document;
     }
   }
   const record: RecoveryMirror | null = rec ? { posture: rec.posture, fp: rec.fp, at: rec.at } : null;
@@ -940,6 +944,8 @@ export async function escrowAtUnlock(s: SettingsSession, state: AccountStateStor
   // flow, in every browser. A public card is asked too, as Settings asks: a pinned card can change kind, so an operator
   // copy made under an earlier private card may stand. A public card offers no operator choice (variant R): its one
   // answer is Only me, the PUT that removes any escrow and writes the record.
+  // A record this build cannot read is a record present: never acted on, never asked about, nothing sealed or written.
+  if (record === null && holdsRecovery(doc)) return { kind: "settled", resealed: false };
   if (record === null) return { kind: "choose" };
   if (record.posture !== "operator") return { kind: "settled", resealed: false };
   // An operator record on a card that no longer offers operator recovery (pinned public since): an escrow may stand

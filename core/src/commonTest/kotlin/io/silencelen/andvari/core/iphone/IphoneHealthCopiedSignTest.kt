@@ -14,9 +14,10 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
- * The sign of a copy on the Password health page's check run is drawn at the tap, as an item field's is: the phone draws
- * a page again only when the watcher tells it a part changed ([IphoneScreens]), so the copy's sign is a watched part of
- * its own. Its start and its end each tell that part, and every way the page goes tells it as the sign goes.
+ * The sign of a copy on the Password health page's check run is drawn once Swift wrote the clip handed over through the
+ * ask ([IphoneClip.written]), as an item field's stored secret is: the phone draws a page again only when the watcher
+ * tells it a part changed ([IphoneScreens]), so the copy's sign is a watched part of its own. Its start and its end each
+ * tell that part, and every way the page goes tells it as the sign goes.
  */
 class IphoneHealthCopiedSignTest {
     private class Bed {
@@ -31,6 +32,8 @@ class IphoneHealthCopiedSignTest {
         init {
             val f = assertNotNull(api.fakeContent, "the bed: the vault is open")
             coded = f.seed(FakeVaultContent.PERSONAL_VAULT_ID, ItemDoc(type = "login", name = "Forum", login = LoginData("rowan-s", "q9-held-word", listOf("https://forum.example"))))
+            // The copy of a stored secret reads through the ask only; off here, so that it answers at once.
+            api.askOff()
             seen()
         }
 
@@ -53,6 +56,12 @@ class IphoneHealthCopiedSignTest {
         }
 
         fun copy(): IphoneRow.Press = assertIs<IphoneRow.Press>(row(mark))
+
+        /**
+         * A copy of the run's password as Swift makes it: the stored secret is asked through the ask (off in this bed,
+         * answered at once), and its clip taken once from the list and told written ([copyStored]).
+         */
+        fun give(): IphoneClip? = screens.copyStored(copy().tap)
 
         /** Both clocks moved on: the engine's wall clock, while a content is open, and the model's own. */
         fun move(ms: Long) {
@@ -93,7 +102,7 @@ class IphoneHealthCopiedSignTest {
         b.runOnTheLogin()
         assertFalse(b.signed(), "the bed: no sign before the copy")
         b.parts.clear()
-        val clip = assertNotNull(b.copy().tap.clip(), "a clip")
+        val clip = assertNotNull(b.give(), "a clip")
         assertEquals("q9-held-word", clip.text, "the login's password")
         val told = b.parts.filter { b.holdsSign(it) }
         assertEquals(1, told.size, "the copy tells its own watched part once, so the phone draws the sign at the tap: ${b.parts}")
@@ -104,7 +113,7 @@ class IphoneHealthCopiedSignTest {
         // A copy again is a new sign with its own time: the part is told again.
         b.move(1_000L)
         b.parts.clear()
-        assertNotNull(b.copy().tap.clip(), "a clip again")
+        assertNotNull(b.give(), "a clip again")
         assertEquals(listOf(part), b.parts.filter { it == part }, "a copy again tells the part again, once")
         assertTrue(b.signed(), "the sign stands")
         b.stillOpen()
@@ -116,7 +125,7 @@ class IphoneHealthCopiedSignTest {
     fun theSignsEndTellsItsPartAtTheTick() {
         val b = Bed()
         b.runOnTheLogin()
-        assertNotNull(b.copy().tap.clip(), "the bed: a clip")
+        assertNotNull(b.give(), "the bed: a clip")
         val part = assertNotNull(b.signPart(), "the copy's sign is a watched part of its own: ${b.parts}")
         b.move(COPIED_MS - 100L)
         b.parts.clear()
@@ -157,7 +166,7 @@ class IphoneHealthCopiedSignTest {
         for ((name, way) in ways) {
             val x = Bed()
             x.runOnTheLogin()
-            assertNotNull(x.copy().tap.clip(), "$name: the bed: a clip")
+            assertNotNull(x.give(), "$name: the bed: a clip")
             val part = assertNotNull(x.signPart(), "$name: the copy's sign is a watched part of its own: ${x.parts}")
             x.parts.clear()
             way(x)
@@ -174,7 +183,7 @@ class IphoneHealthCopiedSignTest {
 
         val c = Bed()
         c.runOnTheLogin()
-        assertNotNull(c.copy().tap.clip(), "the bed: a clip")
+        assertNotNull(c.give(), "the bed: a clip")
         assertNotNull(c.signPart(), "the copy's sign is a watched part of its own: ${c.parts}")
         c.m.close()
         assertFalse(c.anySignHeld(), "the model's close: no watched flow holds the sign")

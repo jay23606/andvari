@@ -4,4 +4,3 @@ STRENGTH_WEAKER_THAN_IT_LOOKS	strength: {0} — weaker than it looks
 STRENGTH_LABEL	strength: {0}
 STRENGTH_NON_ASCII	This password has characters that can be hard to type on some devices. andvari accepts them, but make sure you can type it everywhere you'll need it.
 DEVICE_LINK_APPROVE	The digits matched. Add {0} ({1}) to your account? Enter your master password and press Add this device, or press Cancel and it isn't added.
-DEVICE_LINK_APPROVE_WITH_BIOMETRIC	The digits matched. Add {0} ({1}) to your account? Enter your master password and press Add this device, or press Approve with fingerprint or face. Press Cancel and it isn't added.

@@ -102,23 +102,57 @@ interface VaultContent {
     // ---- the editors ----
 
     /**
+     * An editor's form for the login [itemId] that reads no secret: the name, the username, the web addresses and the
+     * favorite mark as stored; the password, the notes and the one-time code key empty, each one set in the item held
+     * in [LoginInput.keptFields]. Saved with [saveLogin] for this same item, a kept field keeps the item's own value
+     * (see there). Null when the vault is not open, or the item is gone or not a login. The engine answers null until
+     * it is wired.
+     */
+    fun keptLoginForm(itemId: String): LoginInput?
+
+    /**
+     * An editor's form for the card [itemId] that reads no secret: the name, the cardholder, the month and the year
+     * (the item's own fields, never split from a shown expiry), the postal code and the favorite mark as stored; the
+     * number, the security code and the notes empty, each one set in the item held in [CardInput.keptFields]. Saved with
+     * [saveCard] for this same item, a kept field keeps the item's own value. Null when the vault is not open, or the
+     * item is gone or not a card. The engine answers null until it is wired.
+     */
+    fun keptCardForm(itemId: String): CardInput?
+
+    /**
+     * An editor's form for the secure note [itemId] that reads no secret: the name and the favorite mark as stored; the
+     * body empty, and [SecretField.NOTES] held in [NoteInput.keptFields] when the item's body is set. Saved with
+     * [saveNote] for this same note, a kept body keeps the item's own body, so a change of the title only never reads
+     * it. Null when the vault is not open, or the item is gone or not a note. The engine answers null until it is wired.
+     */
+    fun keptNoteForm(itemId: String): NoteInput?
+
+    /**
      * Add a login ([itemId] null) or save an edit of one. A new login goes to [vaultId] when named (one of
      * [vaultsForNewItems]), else to the personal vault; an edit stays in its vault whatever [vaultId] says.
      * Offline on a durable cache the save is queued: [ActionResult.Ok] with [ContentState.notice] saying so.
+     * A form from [keptLoginForm]: each field in [LoginInput.keptFields] is written with the value sealed in the item at
+     * the open. [ActionResult.Failed] when a kept field is not empty, when [itemId] is not the item the form was opened
+     * from (a new item included), and, with the existing "changed elsewhere" line, when a kept field changed since the
+     * open. Nothing is written then.
      */
     suspend fun saveLogin(itemId: String?, input: LoginInput, vaultId: String?): ActionResult
 
     /**
      * Add a card or save an edit of one. The number and the code keep their digits only, the expiry is read as a
      * month and a four-digit year (a whole "07/31" typed into the month is split), and the brand is worked out from
-     * the number. An expiry that cannot be read is refused, never guessed.
+     * the number. An expiry that cannot be read is refused, never guessed. A form from [keptCardForm] is saved by
+     * [saveLogin]'s rule for kept fields.
      */
     suspend fun saveCard(itemId: String?, input: CardInput, vaultId: String?): ActionResult
 
     /** A line to show under a card number while it is typed, or null. */
     fun cardNumberWarning(number: String): String?
 
-    /** Add a secure note or save an edit of one. Its text is a secret, read through [revealSecret] with [SecretField.NOTES]. */
+    /**
+     * Add a secure note or save an edit of one. Its text is a secret, read through [revealSecret] with [SecretField.NOTES].
+     * A form from [keptNoteForm] is saved by [saveLogin]'s rule for kept fields.
+     */
     suspend fun saveNote(itemId: String?, input: NoteInput, vaultId: String?): ActionResult
 
     /** Delete an item (it goes to the server's trash). Offline on a durable cache the delete is queued. */

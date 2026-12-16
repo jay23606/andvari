@@ -117,6 +117,15 @@ class IphoneRowList internal constructor(
     val fileMark: Int,
     val pageMark: String,
     private val take: () -> IphoneFile?,
+    /**
+     * Goes up each time a copy of a stored secret, answered through the ask, hands its form a clip to put on the
+     * clipboard (0 while none ever did): the marker only, never the text. When it changes, Swift calls [takeClip] once,
+     * writes the text it gets to the pasteboard with the existing copy options (local to this phone only, gone after the
+     * clip's [IphoneClip.goneAfterMs]), and then calls the clip's [IphoneClip.written]; a take that gives nothing writes
+     * nothing and says nothing.
+     */
+    val clipMark: Int,
+    private val clipTake: () -> IphoneClip?,
 ) {
     /**
      * The file a run handed the form, given once in all and forgotten in the same call: any list its form read after the
@@ -124,6 +133,14 @@ class IphoneRowList internal constructor(
      * it already, when this list was read before the file began to wait, or when the form was dropped.
      */
     fun takeFile(): IphoneFile? = take()
+
+    /**
+     * The clip a copy handed the form ([clipMark]), given once in all and forgotten in the same call: the first take of
+     * a list read after it began to wait gets it. Null when none waits, when it was taken already, when this list was
+     * read before it began to wait, when the form was dropped (another screen, a lock, a new opening), when the page or
+     * the check run it was copied on stands no more, or when it waited untaken for a second or more.
+     */
+    fun takeClip(): IphoneClip? = clipTake()
 }
 
 /**
@@ -208,6 +225,11 @@ sealed class IphoneRow(val id: String) {
         val tap: IphoneTap,
         val place: IphonePressPlace = IphonePressPlace.LIST,
         val symbol: String? = null,
+        /**
+         * The press is a field's copy that hands its text over later, through its run ([IphoneForm.clipRunPress]): Swift
+         * presses it as any press, and takes the clip when [IphoneRowList.clipMark] changes. Shared code only.
+         */
+        internal val handsClip: Boolean = false,
     ) : IphoneRow(id)
 
     /** The screen's way back, drawn where the iPhone draws one. */
@@ -249,6 +271,12 @@ sealed class IphoneRow(val id: String) {
         val start: IphoneStartTap? = null,
         val lines: Boolean = false,
         val kitText: Boolean = false,
+        /**
+         * Where set, the field is a stored secret KEPT as it is: the editor read nothing of it and its start is the empty
+         * text. While the field stays empty Swift draws the fixed stand-in (eight dots) and gives this text, the kept
+         * hint, as the field's spoken value; typing replaces the stored secret. Null for every other input.
+         */
+        val kept: IphoneText? = null,
     ) : IphoneRow(id) {
         /** The row itself refuses an echo of a secret kind, whatever it was built with. */
         val echo: Boolean = echo && !kind.secret
@@ -533,10 +561,52 @@ sealed class IphoneFileEnd {
 }
 
 /**
- * A text a press made at its tap for the clipboard, and the milliseconds after which the copy must be gone from it. Made
- * anew at each tap and kept nowhere by the shared code; a plain class, so that its text never shows when it is printed.
+ * A text for the clipboard, and the milliseconds after which the copy must be gone from it: made by a press at its tap
+ * ([IphoneTap.clip]), or handed over once by [IphoneRowList.takeClip] after a copy of a stored secret answered through
+ * the ask. Kept nowhere by the shared code once given; a plain class, so that its text never shows when it is printed.
+ *
+ * [written]: Swift wrote the text to the pasteboard. Only then does the page (or the check run) the copy was made on show
+ * that it copied, and only while that page still stands; a second call, a clip made at a tap and a clip the form let go
+ * say nothing.
  */
-class IphoneClip internal constructor(val text: String, val goneAfterMs: Long)
+class IphoneClip internal constructor(
+    val text: String,
+    val goneAfterMs: Long,
+    /** The page or the run the copy was made on still stands; a clip whose page went is never given. */
+    private val stands: () -> Boolean = { true },
+    /** The sign that it copied, set once Swift wrote the text; null for a clip that signs nothing here. */
+    private var wrote: (() -> Unit)? = null,
+) {
+    /** The form's own telling of the change once the sign is set; set by the form that gives the clip. */
+    internal var afterWritten: (() -> Unit)? = null
+
+    /** The page or the run of the copy stands now; false where the check throws. */
+    internal fun standing(): Boolean = try {
+        stands()
+    } catch (_: Throwable) {
+        false
+    }
+
+    /** The clip was let go without being given: a later [written] says nothing. */
+    internal fun dropped() {
+        wrote = null
+        afterWritten = null
+    }
+
+    /** Swift wrote the text to the pasteboard with the copy options: the sign that it copied, once. */
+    fun written() {
+        val sign = wrote ?: return
+        wrote = null
+        val told = afterWritten
+        afterWritten = null
+        try {
+            sign()
+            told?.invoke()
+        } catch (_: Throwable) {
+            // The call comes from Swift, outside any tap: a fault of the sign has nowhere to go but here.
+        }
+    }
+}
 
 /**
  * A page a press made at its tap for the phone's print panel: [title], the print job's name; [lines], the page's lines

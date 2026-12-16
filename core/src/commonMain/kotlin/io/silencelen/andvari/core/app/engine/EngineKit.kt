@@ -178,11 +178,12 @@ internal class EngineKit(private val app: EngineAppApi) : KitApi {
 
     /**
      * The ask before a kit held at its reveal is shown again inside the same unlocked session ([resumeHeldKit]): that is
-     * a show of a secret, so it is to pass the same ask again as any other secret shown. This is the one place that ask
-     * plugs in. No ask gate is wired into the engine yet, so it answers yes; false keeps the kit held and shows nothing.
-     * The kit that comes back at an unlock does not pass here: the unlock itself is the yes.
+     * a show of a secret, so it passes the same ask as any other secret shown ([EngineAsk.beforeHeldReveal]). This is the
+     * one place that ask plugs in. True: it comes back now. False keeps the kit held and shows nothing; when the ask went
+     * on show, the function it was handed runs after the yes and brings the kit back. The kit that comes back at an
+     * unlock does not pass here: the unlock itself is the yes.
      */
-    internal var askBeforeShowingHeldReveal: () -> Boolean = { true }
+    internal var askBeforeShowingHeldReveal: (afterTheYes: () -> Unit) -> Boolean = { true }
 
     private var expiry: kotlinx.coroutines.Job? = null
 
@@ -367,7 +368,7 @@ internal class EngineKit(private val app: EngineAppApi) : KitApi {
         // A kit held at its reveal shown again inside the session is a show of a secret: it passes the ask first, and a
         // refused ask leaves it held and shows nothing.
         val atReveal = parse(runCatching { state().get(heldKey(est.origin, est.userId)) }.getOrNull())?.atReveal == true
-        if (atReveal && !askBeforeShowingHeldReveal()) return KitConfirmResult.STALE
+        if (atReveal && !askBeforeShowingHeldReveal { resumeHeldKit() }) return KitConfirmResult.STALE
         return if (resume(email, label, inEntry = false) {}) KitConfirmResult.DONE else KitConfirmResult.STALE
     }
 

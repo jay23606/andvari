@@ -245,10 +245,14 @@ class MailValuesTest {
             "require_link_cleared" to (id to emptyMap()),
             SIGN_IN_UPGRADED to (id to mapOf("device" to device("linux", "cli", "2026-11-21", isNew = true))),
             "operator_handover" to (id to emptyMap()),
+            TwoStepLock.MAIL_WRONG_CODE to (id to emptyMap()),
+            TwoStepLock.MAIL_LOCKED to (id to emptyMap()),
+            TwoStepLock.MAIL_UNLOCKED to (id to emptyMap()),
         )
         assertEquals(MailTemplates.ALL, example.keys)
         val out = System.getenv("MAIL_RENDER_DIR")?.let { File(it).apply { mkdirs() } } ?: Files.createTempDirectory("andvari-mails").toFile()
-        val rendered = example.mapValues { (t, e) -> public.queue(t, Mail.Ctx(e.first, at, e.second), to = "jordan@example.com") }
+        val lockMails = setOf(TwoStepLock.MAIL_WRONG_CODE, TwoStepLock.MAIL_LOCKED, TwoStepLock.MAIL_UNLOCKED)
+        val rendered = example.mapValues { (t, e) -> public.queue(t, Mail.Ctx(e.first, at, e.second), to = if (t in lockMails) "jordan2@example.com" else "jordan@example.com") }
         for ((t, m) in rendered) {
             File(out, "$t.txt").writeText(m.text)
             File(out, "$t.html").writeText(m.html)

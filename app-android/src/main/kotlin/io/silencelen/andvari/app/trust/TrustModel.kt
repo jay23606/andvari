@@ -82,6 +82,12 @@ class TrustModel(
     private val autofillRecords: AutofillRecords = AutofillRecords.None,
 ) {
     /**
+     * The fingerprint ask on these screens: its prompt for an ask by fingerprint, the line and the offer when its key is
+     * gone, and the Settings switch. The activity hands it the phone's fingerprint ask while it is on screen.
+     */
+    internal val fingerprint = FingerprintAskRoad(api, scope)
+
+    /**
      * The remembered apps and trusted browsers are this person's judgements on this device,
      * so they end with the new path's own ends: a sign-out, "Forget this server", an account deletion (call
      * [personEnded] with the intent's result), and another account opening here ([onSnapshot]). Not a session the
@@ -1190,6 +1196,7 @@ class TrustModel(
         contained { tryPendingLink(s) }
         // An ask that is gone takes its wrong-password line with it; the next ask starts without one.
         if (s.ask == null) askTriesAtAnswer = null
+        contained { fingerprint.onSnapshot(s) }
     }
 
     // ---- the ask before a secret is shown or copied ----
@@ -1202,14 +1209,15 @@ class TrustModel(
 
     /**
      * The master password typed into the ask, handed on as characters and wiped here after the answer, so no text of it
-     * stays in this model. An ask by fingerprint or face is answered by the master password here: the phone's own key
-     * for that answer is not built yet.
+     * stays in this model. An ask by fingerprint or face that is on show in the password dialog (the prompt sent it
+     * there, or no prompt could be shown) is answered by the master password.
      */
     fun answerAsk(typed: CharArray) {
         try {
             val gate = askAgain ?: return
             val ask = api.snapshot.ask as? io.silencelen.andvari.core.app.AskState.Asking ?: return
             askTriesAtAnswer = ask.wrongTries
+            fingerprint.passwordGiven(api.snapshot)
             if (ask.method == io.silencelen.andvari.core.app.AskMethod.BIOMETRIC) gate.useMasterPasswordForAsk()
             gate.answerAskWithPassword(typed)
         } finally {
@@ -1220,6 +1228,7 @@ class TrustModel(
     /** Cancel on the ask: it goes, nothing is opened, and nothing is said. */
     fun cancelAsk() {
         askTriesAtAnswer = null
+        fingerprint.cancelled()
         askAgain?.cancelAsk()
     }
 

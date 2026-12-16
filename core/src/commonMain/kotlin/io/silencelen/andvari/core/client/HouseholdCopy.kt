@@ -208,6 +208,11 @@ object HouseholdCopy {
      *  "Save failed — nothing was changed." on a NullCache (store.ts mayQueue=false). */
     const val SAVE_FAILED_OFFLINE = "Offline — this couldn't be saved. Try again when you're connected."
 
+    /** The save's answer when a change over an item changed in two places waits because the server refused (`403`) to
+     *  show the item's earlier versions ([SaveOutcome.KEPT_VERSIONS_REFUSED]): kept on this device and sent at a later
+     *  sync, so never the offline line. The item engine's words for the same case, byte for byte. */
+    const val SAVE_KEPT_VERSIONS_REFUSED = "Saved on this device. The change isn't sent yet: the server didn't let andvari read this item's earlier versions first. andvari tries again later by itself."
+
     /** H03: the server's per-row `rejected` verdict for a put whose attachment refs no longer
      *  resolve (`unknown_attachment` / `attachment_mismatch`). A permanent refusal — never
      *  "try again": the same put fails identically forever. The fix is in the user's hands. */
@@ -270,20 +275,14 @@ object HouseholdCopy {
     // ---- vault-lifecycle disclosure (not an error: a limitation the user must hear BEFORE it bites) ----
 
     /**
-     * TWIN of web Vault.tsx's Trash header sentence. Delete is irreversible for ATTACHMENTS
-     * only, and normatively so (spec 02 §7): the server nulls the blob and unlinks the files
-     * at delete time, and both the web store and core [SyncEngine] drop the refs on restore —
-     * so a restored item comes back without its files, forever.
-     * Every client framed the 30-day trash as fully reversible and said nothing about this
-     * (audit F04); the disclosure had existed once, in the 0.6.0 user-test guide, and was lost.
-     * Both moments that matter carry it — the delete confirm, when the item still HAS
-     * attachments, and the Trash header — but only the Trash header is byte-equal on all three
-     * clients. Web's delete confirm renders a COUNT-bearing variant instead ("Its 3 attached
-     * files cannot be restored, even from Deleted items.", Vault.tsx), because there the file
-     * count is already on screen; the natives append this constant verbatim. Pin the header
-     * wording across clients, not the confirm's.
+     * TWIN of web Vault.tsx's Trash header sentence: what a restore brings back. The server keeps a
+     * deleted item's files while it is in the trash (spec 02 §6), and a restore through the item
+     * engine names them and binds them again. A file an older server removed at the delete is left
+     * out of the restore and said then
+     * ([io.silencelen.andvari.core.app.content.ContentCopy.trashRestoredWithoutFiles]).
+     * The Trash header is byte-equal on every client. The constant keeps its earlier name.
      */
-    const val TRASH_RESTORE_NO_ATTACHMENTS = "Restoring brings the item back, but not its attachments — those were permanently removed when the item was deleted."
+    const val TRASH_RESTORE_NO_ATTACHMENTS = "Restoring an item brings its attached files back too."
 
     // ---- lifecycle-notice copy (spec 03 §11) ----
 
@@ -322,6 +321,157 @@ object HouseholdCopy {
      */
     const val WRONG_VAULT_NOTICE: String =
         "The server sent an item under the wrong vault. andvari kept the item where it was and ignored the other copy. Tell your admin — the server may be misbehaving."
+
+    // ---- an item row below this device's mark (notice kind `item-replay`) ----
+    // One constant per form, byte for byte as approved. {0}: the item's name, the
+    // count, or the vault's name; in the vault forms with a count, {0} is the count and {1} the vault's name. The item
+    // engine's notice shows on its vault, so it takes the forms without a vault; the sync engine's (both autofills) may
+    // be listed elsewhere, so it takes the vault forms, and the forms without a vault when the vault's name is blank.
+    // Reasons older and set-aside are warnings; deleted and older-won are plain notices.
+
+    /** older (keep-held), one item, named. */
+    const val ITEM_REPLAY_OLDER_NAMED: String =
+        "The server sent an older version of “{0}” as if it were new. andvari didn't show it and kept the newer version on this device. The server may be misbehaving: if it happens again, ask the server's admin."
+
+    /** older (keep-held), one item, its name not known. */
+    const val ITEM_REPLAY_OLDER_UNNAMED: String =
+        "The server sent an older version of an item as if it were new. andvari didn't show it and kept the newer version on this device. The server may be misbehaving: if it happens again, ask the server's admin."
+
+    /** older (keep-held), {0} items. */
+    const val ITEM_REPLAY_OLDER_MANY: String =
+        "The server sent older versions of {0} items as if they were new. andvari didn't show them and kept the newer versions on this device. The server may be misbehaving: if it happens again, ask the server's admin."
+
+    /** older (keep-held), one item in the vault {0}. */
+    const val ITEM_REPLAY_OLDER_VAULT_ONE: String =
+        "The server sent an older version of an item in “{0}” as if it were new. andvari didn't show it and kept the newer version on this device. The server may be misbehaving: if it happens again, ask the server's admin."
+
+    /** older (keep-held), {0} items in the vault {1}. */
+    const val ITEM_REPLAY_OLDER_VAULT_MANY: String =
+        "The server sent older versions of {0} items in “{1}” as if they were new. andvari didn't show them and kept the newer versions on this device. The server may be misbehaving: if it happens again, ask the server's admin."
+
+    /** deleted (keep-deleted), one item, named. */
+    const val ITEM_REPLAY_DELETED_NAMED: String =
+        "The server sent a change to “{0}” after it was deleted. The change may have been made on another device before the delete, or in an older version of andvari. “{0}” stays deleted on this device. If you need it back, look for it in the trash on this device."
+
+    /** deleted (keep-deleted), one item, its name not known. */
+    const val ITEM_REPLAY_DELETED_UNNAMED: String =
+        "The server sent a change to an item after it was deleted. The change may have been made on another device before the delete, or in an older version of andvari. The item stays deleted on this device. If you need it back, look for it in the trash on this device."
+
+    /** deleted (keep-deleted), {0} items. */
+    const val ITEM_REPLAY_DELETED_MANY: String =
+        "The server sent changes to {0} items after they were deleted. The changes may have been made on another device before the delete, or in an older version of andvari. The items stay deleted on this device. If you need them back, look for them in the trash on this device."
+
+    /** deleted (keep-deleted), one item in the vault {0}. */
+    const val ITEM_REPLAY_DELETED_VAULT_ONE: String =
+        "The server sent a change to an item in “{0}” after it was deleted. The change may have been made on another device before the delete, or in an older version of andvari. The item stays deleted on this device. If you need it back, look for it in the trash on this device."
+
+    /** deleted (keep-deleted), {0} items in the vault {1}. */
+    const val ITEM_REPLAY_DELETED_VAULT_MANY: String =
+        "The server sent changes to {0} items in “{1}” after they were deleted. The changes may have been made on another device before the delete, or in an older version of andvari. The items stay deleted on this device. If you need them back, look for them in the trash on this device."
+
+    /** older-won (conflict-copy-held), one item, named. */
+    const val ITEM_REPLAY_OLDER_WON_NAMED: String =
+        "“{0}” now shows a change made on another device to an older version. Nothing is lost: this device's newer version is saved as a copy beside it."
+
+    /** older-won (conflict-copy-held), one item, its name not known. */
+    const val ITEM_REPLAY_OLDER_WON_UNNAMED: String =
+        "An item now shows a change made on another device to an older version. Nothing is lost: this device's newer version is saved as a copy beside it."
+
+    /** older-won (conflict-copy-held), {0} items. */
+    const val ITEM_REPLAY_OLDER_WON_MANY: String =
+        "{0} items now show changes made on other devices to older versions. Nothing is lost: this device's newer versions are saved as copies beside them."
+
+    /** older-won (conflict-copy-held), one item in the vault {0}. */
+    const val ITEM_REPLAY_OLDER_WON_VAULT_ONE: String =
+        "An item in “{0}” now shows a change made on another device to an older version. Nothing is lost: this device's newer version is saved as a copy beside it."
+
+    /** older-won (conflict-copy-held), {0} items in the vault {1}. */
+    const val ITEM_REPLAY_OLDER_WON_VAULT_MANY: String =
+        "{0} items in “{1}” now show changes made on other devices to older versions. Nothing is lost: this device's newer versions are saved as copies beside them."
+
+    /** older, set aside (nothing held), one item: never named. */
+    const val ITEM_REPLAY_SET_ASIDE_ONE: String =
+        "The server sent an older version of an item as if it were new. andvari didn't show it. The server may be misbehaving: if it happens again, ask the server's admin."
+
+    /** older, set aside (nothing held), {0} items. */
+    const val ITEM_REPLAY_SET_ASIDE_MANY: String =
+        "The server sent older versions of {0} items as if they were new. andvari didn't show them. The server may be misbehaving: if it happens again, ask the server's admin."
+
+    /** older, set aside (nothing held), one item in the vault {0}. */
+    const val ITEM_REPLAY_SET_ASIDE_VAULT_ONE: String =
+        "The server sent an older version of an item in “{0}” as if it were new. andvari didn't show it. The server may be misbehaving: if it happens again, ask the server's admin."
+
+    /** older, set aside (nothing held), {0} items in the vault {1}. */
+    const val ITEM_REPLAY_SET_ASIDE_VAULT_MANY: String =
+        "The server sent older versions of {0} items in “{1}” as if they were new. andvari didn't show them. The server may be misbehaving: if it happens again, ask the server's admin."
+
+    /** The press on a set-aside notice when it offers the item's history. */
+    const val ITEM_REPLAY_SEE_EARLIER_VERSIONS: String = "See earlier versions"
+
+    /**
+     * The item engine's line for an `item-replay` notice (shown on its vault): [reason] `older` ([setAside]: rows set aside
+     * with nothing held), `deleted` or `older-won`; [count] items; [itemName] when it counts one. With whether it is a warning.
+     */
+    fun itemReplayNotice(reason: String?, setAside: Boolean, count: Int, itemName: String?): Pair<String, Boolean> {
+        val name = itemName?.takeIf { it.isNotBlank() && count <= 1 }
+        val many = count > 1
+        val n = count.toString()
+        return when {
+            reason == ItemReplayReasons.DELETED -> Pair(
+                if (many) fillSlots(ITEM_REPLAY_DELETED_MANY, n) else if (name != null) fillSlots(ITEM_REPLAY_DELETED_NAMED, name) else ITEM_REPLAY_DELETED_UNNAMED,
+                false,
+            )
+            reason == ItemReplayReasons.OLDER_WON -> Pair(
+                if (many) fillSlots(ITEM_REPLAY_OLDER_WON_MANY, n) else if (name != null) fillSlots(ITEM_REPLAY_OLDER_WON_NAMED, name) else ITEM_REPLAY_OLDER_WON_UNNAMED,
+                false,
+            )
+            setAside -> Pair(if (many) fillSlots(ITEM_REPLAY_SET_ASIDE_MANY, n) else ITEM_REPLAY_SET_ASIDE_ONE, true)
+            else -> Pair(
+                if (many) fillSlots(ITEM_REPLAY_OLDER_MANY, n) else if (name != null) fillSlots(ITEM_REPLAY_OLDER_NAMED, name) else ITEM_REPLAY_OLDER_UNNAMED,
+                true,
+            )
+        }
+    }
+
+    /**
+     * The sync engine's line for an `item-replay` notice (it may be listed outside the vault, and knows no item's name):
+     * the vault forms naming [vaultName], or the forms without a vault when that name is blank. With whether it is a warning.
+     */
+    fun itemReplayVaultNotice(reason: String?, setAside: Boolean, count: Int, vaultName: String): Pair<String, Boolean> {
+        if (vaultName.isBlank()) return itemReplayNotice(reason, setAside, count, null)
+        val many = count > 1
+        val n = count.toString()
+        val (one, more, warning) = when {
+            reason == ItemReplayReasons.DELETED -> Triple(ITEM_REPLAY_DELETED_VAULT_ONE, ITEM_REPLAY_DELETED_VAULT_MANY, false)
+            reason == ItemReplayReasons.OLDER_WON -> Triple(ITEM_REPLAY_OLDER_WON_VAULT_ONE, ITEM_REPLAY_OLDER_WON_VAULT_MANY, false)
+            setAside -> Triple(ITEM_REPLAY_SET_ASIDE_VAULT_ONE, ITEM_REPLAY_SET_ASIDE_VAULT_MANY, true)
+            else -> Triple(ITEM_REPLAY_OLDER_VAULT_ONE, ITEM_REPLAY_OLDER_VAULT_MANY, true)
+        }
+        return Pair(if (many) fillSlots(more, n, vaultName) else fillSlots(one, vaultName), warning)
+    }
+
+    /** The reasons of an `item-replay` notice ([io.silencelen.andvari.core.client.items.ItemCounter]'s, named here for the copy). */
+    private object ItemReplayReasons {
+        const val DELETED = io.silencelen.andvari.core.client.items.ItemCounter.REASON_DELETED
+        const val OLDER_WON = io.silencelen.andvari.core.client.items.ItemCounter.REASON_OLDER_WON
+    }
+
+    /** [template] with each `{n}` slot replaced by [args]`[n]` in one pass, so a value is never read as a slot itself. */
+    private fun fillSlots(template: String, vararg args: String): String {
+        val out = StringBuilder(template.length + 32)
+        var i = 0
+        while (i < template.length) {
+            val c = template[i]
+            if (c == '{' && i + 2 < template.length && template[i + 2] == '}' && template[i + 1] in '0'..'9') {
+                out.append(args.getOrElse(template[i + 1] - '0') { "" })
+                i += 3
+            } else {
+                out.append(c)
+                i++
+            }
+        }
+        return out.toString()
+    }
 
     /**
      * Root cause A §1.6 (branch A6): a vault grant this client adopted after verifying it against the PINNED

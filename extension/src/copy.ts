@@ -712,3 +712,99 @@ export const REUSED_MANY = "The password you just typed on this page is already 
 export const CARD_FALLBACK_NAME = "Card";
 /** Approved wording (the released extension's own words): a card's line when it holds no number. */
 export const CARD_SUBTITLE_NO_NUMBER = "card";
+
+// ---- the popup: the ask before a secret is shown, copied or filled into another site (askpanel.ts)
+
+/** Approved wording: the ask's title before a secret is shown. */
+export const ASK_TITLE_SHOW = "Confirm it's you to show this";
+/** Approved wording: the ask's title before a secret is copied. */
+export const ASK_TITLE_COPY = "Confirm it's you to copy this";
+/** Approved wording: the ask's title before a login is filled into a site outside its own, which the person confirmed. */
+export const ASK_TITLE_FILL = "Confirm it's you to fill this login here";
+/** Approved wording: the ask's title before the ask is turned off (no 30-second line under it). */
+export const ASK_TITLE_SETTING_OFF = "Confirm it's you to turn this off";
+/** Approved wording: the line under the ask's title, before a show or a copy. */
+export const ASK_LINE = "You won't be asked again for 30 seconds.";
+/** Approved wording: the label of the ask's master-password field. */
+export const ASK_PASSWORD_FIELD = "Master password";
+/** Approved wording: the ask's press that answers with the typed master password. */
+export const ASK_CONFIRM = "Confirm";
+/** Approved wording: the ask's no, and the way back. */
+export const ASK_CANCEL = "Cancel";
+/** Approved wording: under the field, after a wrong master password. */
+export const ASK_WRONG_PASSWORD = "That master password isn't right. Try again.";
+/** Approved wording: under the field while the wait after wrong answers lasts; {0} the seconds left, counting down. */
+export const ASK_WAIT = "Too many wrong tries. Try again in {0} seconds.";
+/** Approved wording: as ASK_WAIT, one second left. */
+export const ASK_WAIT_ONE = "Too many wrong tries. Try again in 1 second.";
+/** Approved wording: on the lock screen after five wrong master passwords at the ask; the unlock takes the master password only. */
+export const ASK_LOCKED_WRONG = "andvari locked because the master password was wrong 5 times. Unlock with your master password to carry on.";
+/**
+ * Approved wording: Safari, a show or a copy that the andvari app's handler refused because the ask takes the master
+ * password only, which Safari can't ask for (nothing is released). Said for that refusal alone: never for a fill, a
+ * failed or cancelled Face ID, an ask turned off, or a vault that can't open.
+ */
+export const ASK_SAFARI_MASTER_PASSWORD_ONLY = "andvari asks for your master password before it shows or copies this, and can't ask for it in Safari. Open the andvari app to show or copy it there.";
+/**
+ * Approved wording: Safari, a fill the person confirmed into a site outside the login's own, which the andvari app's
+ * handler refused because the ask takes the master password only (nothing is filled). Said for that refusal alone:
+ * never for a show or a copy, and never for a fill into one of the login's own sites, which is not asked.
+ */
+export const ASK_SAFARI_FILL_MASTER_PASSWORD_ONLY = "andvari asks for your master password before it fills this login here, and can't ask for it in Safari. Open the andvari app to copy the password there.";
+
+/* ---- The passkey prompt: the extension's own window for one site's passkey request (passkeyprompt.ts) ---- */
+
+/** Approved wording: the question when a site asks to create a passkey; {0} the site. */
+export const PASSKEY_PROMPT_CREATE_TITLE = "Create a passkey for {0}?";
+/** Approved wording: the label before the account name the site gave, at a create and at a sign-in; {1} that name, drawn apart as one safe line. */
+export const PASSKEY_PROMPT_SITE_ACCOUNT = "Account on the site: {1}";
+/** Approved wording: where a new passkey goes; {2} the andvari account, as PASSKEY_PROMPT_ACCOUNT_ON names it. */
+export const PASSKEY_PROMPT_CREATE_VAULT = "Will be saved in your personal vault: {2}";
+/** Approved wording: the consent press of a create. */
+export const PASSKEY_PROMPT_CREATE_PRESS = "Create passkey";
+/** Approved wording: the press beside every question, the locked one included, that hands the request on to the browser's own passkey dialog. */
+export const PASSKEY_PROMPT_OTHER_OPTIONS = "Other options";
+/** Approved wording: the question when a site asks to sign in with a passkey; {0} the site. */
+export const PASSKEY_PROMPT_SIGNIN_TITLE = "Sign in to {0} with a passkey?";
+/** Approved wording: where the passkey of a sign-in comes from; {2} the andvari account, as PASSKEY_PROMPT_ACCOUNT_ON names it. */
+export const PASSKEY_PROMPT_SIGNIN_VAULT = "From your personal vault: {2}";
+/** Approved wording: the andvari account in the prompt's vault lines; {0} the account's email, {1} its server as the master-password label names it. */
+export const PASSKEY_PROMPT_ACCOUNT_ON = "{0} on {1}";
+/** Approved wording: the consent press of a sign-in. */
+export const PASSKEY_PROMPT_SIGNIN_PRESS = "Sign in";
+/** Approved wording: above the rows when several passkeys fit a sign-in. */
+export const PASSKEY_PROMPT_CHOOSE = "Choose an account on the site";
+/** Approved wording: a create while andvari is locked; {0} the site. */
+export const PASSKEY_PROMPT_UNLOCK_CREATE = "Unlock andvari to create a passkey for {0}.";
+/** Approved wording: a sign-in while andvari is locked; {0} the site. */
+export const PASSKEY_PROMPT_UNLOCK_SIGNIN = "Unlock andvari to sign in to {0} with a passkey.";
+/** Approved wording: a create whose exclude list names a passkey andvari already has; {0} the site. */
+export const PASSKEY_PROMPT_ALREADY_HAS = "andvari already has a passkey for your account on {0}, so no new one was created.";
+/** Approved wording: the window's last state once the server holds the new passkey; {0} the site. */
+export const PASSKEY_PROMPT_SAVED = "Passkey for {0} saved in your personal vault.";
+/** Approved wording: as PASSKEY_PROMPT_SAVED, where the new passkey replaced an earlier one; {0} the site. */
+export const PASSKEY_PROMPT_SAVED_REPLACED = "Passkey for {0} saved in your personal vault, replacing the earlier one.";
+/** Approved wording: the window's last state when the site stopped waiting while the window was open; {0} the site. */
+export const PASSKEY_PROMPT_SITE_GONE = "{0} stopped waiting, so andvari didn't answer it. Try again from the page.";
+/** Approved wording: the window's last state when the new passkey was saved in a new login but the site stopped waiting before it got it; {0} the site. */
+export const PASSKEY_PROMPT_SAVED_SITE_GONE = "andvari saved a passkey for {0} in a new login in your personal vault, but the site stopped waiting before it got it. The passkey most likely isn't set up on the site, so you can delete that login.";
+/** Approved wording: the window's last state when the new passkey replaced an earlier one but the site stopped waiting before it got it; {0} the site. */
+export const PASSKEY_PROMPT_REPLACED_SITE_GONE = "andvari replaced your passkey for {0}, but the site stopped waiting before it got the new one, so signing in there with a passkey may not work. The earlier passkey is in the login's history, which keeps its last 10 versions until the vault's key is changed. You can restore it from there.";
+/** Approved wording: the window's last state when the answer to saving the new passkey was lost, so andvari can't tell whether it was saved, and the site was refused; {0} the site. */
+export const PASSKEY_PROMPT_CANNOT_TELL = "andvari couldn't tell whether it saved your passkey for {0}, so the site wasn't given one. Check your personal vault: a new login may hold it, or it may have replaced your earlier passkey. If it did, the earlier one is in the login's history, which keeps its last 10 versions until the vault's key is changed.";
+/** Approved wording: the window's last state when its link to andvari dropped before it gave an answer, or after "Other options"; {0} the site. */
+export const PASSKEY_PROMPT_LINK_LOST = "This window lost its link to andvari, so nothing was saved or used, and {0} got nothing. Try again from the page.";
+/** Approved wording: the window's last state when its link to andvari dropped after "Sign in" was pressed; {0} the site. */
+export const PASSKEY_PROMPT_LINK_LOST_SIGNIN = "This window lost its link to andvari after you chose to sign in, so andvari can't tell whether {0} got your passkey. You may be signed in there: check the page, and if you aren't, try again.";
+/** Approved wording: above the master-password field when the site asks andvari to verify the person at a create; {0} the site. */
+export const PASSKEY_PROMPT_VERIFY_CREATE = "Confirm it's you to create a passkey for {0}";
+/** Approved wording: as PASSKEY_PROMPT_VERIFY_CREATE, at a sign-in; {0} the site. */
+export const PASSKEY_PROMPT_VERIFY_SIGNIN = "Confirm it's you to sign in to {0}";
+/** Approved wording: the window's last state after "Create passkey" when nothing was kept; {0} the site. */
+export const PASSKEY_PROMPT_NOT_SAVED = "andvari couldn't make sure the passkey for {0} was saved, so the site wasn't given one. Try again from the page.";
+/** Approved wording: drawn under the field, in red, when the same request asks again after a wrong master password. */
+export const PASSKEY_PROMPT_WRONG_PASSWORD = "That master password isn't right. Try again.";
+/** Approved wording: the window's last state when andvari locked or was signed out while a question stood, and the site was refused; {0} the site. */
+export const PASSKEY_PROMPT_LOCKED_END = "andvari locked or was signed out, so nothing was saved or used, and {0} got nothing. Unlock or sign in to andvari, then try again from the page.";
+/** Approved wording: the window's last state after the fifth wrong master password locked andvari. */
+export const PASSKEY_PROMPT_LOCKED_WRONG = "andvari locked because the master password was wrong 5 times. Unlock with your master password to carry on.";

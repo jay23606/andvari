@@ -4,12 +4,14 @@ import io.silencelen.andvari.core.app.ActionResult
 import io.silencelen.andvari.core.app.AppApi
 import io.silencelen.andvari.core.app.AppPhase
 import io.silencelen.andvari.core.app.AppSnapshot
+import io.silencelen.andvari.core.app.AskAgainApi
 import io.silencelen.andvari.core.app.CheckRunView
 import io.silencelen.andvari.core.app.HealthOfferView
 import io.silencelen.andvari.core.app.HealthPasswordView
 import io.silencelen.andvari.core.app.HealthTilesView
 import io.silencelen.andvari.core.app.HealthView
 import io.silencelen.andvari.core.app.SecretField
+import io.silencelen.andvari.core.app.SecretUse
 import io.silencelen.andvari.core.app.StalenessView
 import io.silencelen.andvari.core.app.Subscription
 import io.silencelen.andvari.core.app.content.ContentState
@@ -32,13 +34,22 @@ import kotlin.test.assertTrue
 /** The Password health page's check run: the presses that start it, the login it stands on, its copy, the four answers, Skip and Stop. */
 class IphoneHealthRunTest {
     /** The fake, handing its open content with a health view this bed sets; each written answer waits for an answer the bed gives. */
-    private class Healthy(val fake: FakeAppApi) : AppApi by fake {
+    private class Healthy(val fake: FakeAppApi) : AppApi by fake, AskAgainApi by fake {
         var view: HealthView = view(emptyList())
         var stateBusy = false
         var snapshotBusy = false
         var stopped = false
         val asked = ArrayList<String>()
         val reads = ArrayList<String>()
+
+        /** The secrets asked through the ask, with their use. */
+        val asks = ArrayList<SecretUse>()
+
+        /** The ask is answered at once in this bed, with the content's read, as the engine reads at a yes. */
+        override fun requestSecret(itemId: String, field: SecretField, use: SecretUse, onResult: (String?) -> Unit) {
+            asks += use
+            onResult(content?.revealSecret(itemId, field))
+        }
         val waiting = ArrayList<CompletableDeferred<ActionResult>>()
         private var handed: Content? = null
 
@@ -523,19 +534,24 @@ class IphoneHealthRunTest {
         b.crashes.none()
     }
 
-    /** Attack: a copy read twice or of another login, the copied word in a row, a copy press where the login has no password, a kept copy giving a word. */
+    /**
+     * Attack: a copy read twice, past the ask or of another login, the copied word in a row, a copy press where the login
+     * has no password, a kept copy giving a word.
+     */
     @Test
-    fun theCopyReadsOnceThroughTheContentAndTheWordIsNoRow() {
+    fun theCopyReadsOnceThroughTheAskAndTheWordIsNoRow() {
         val b = Bed()
         b.open()
         b.runOn(on("x"))
         val a = at(1, "x")
         val press = b.press("$a.copy")
         assertTrue(press.enabled)
-        val clip = assertNotNull(press.tap.clip(), "a clip")
+        assertFalse(press.givesClip, "the text is handed over through the press's run")
+        val clip = assertNotNull(b.screens.copyStored(press.tap), "a clip")
         assertEquals(word("x"), clip.text)
         assertEquals(IphoneForm.clipTime(b.m.clipboardClearMs()), clip.goneAfterMs, "the model's clipboard time")
-        assertEquals(listOf("x:${SecretField.PASSWORD}"), b.api.reads, "read once through the content")
+        assertEquals(listOf(SecretUse.CLIPBOARD_COPY), b.api.asks, "asked once through the ask, for a copy")
+        assertEquals(listOf("x:${SecretField.PASSWORD}"), b.api.reads, "read once, at the ask's answer")
         b.seen()
         assertEquals(IphonePlaceholder.ITEM_COPIED, ph(b.press("$a.copy").label, "the sign").placeholder)
         assertTrue("$a.copy.said" in b.ids(), "the line of the copy: ${b.ids()}")
@@ -560,7 +576,7 @@ class IphoneHealthRunTest {
         }
 
         b.runOn(on("y", position = 2))
-        assertNull(press.tap.clip(), "kept from the login before: no clip")
+        assertNull(b.screens.copyStored(press.tap), "kept from the login before: no clip")
         assertEquals(1, b.api.reads.size, "kept: nothing read")
 
         b.runOn(on("z", position = 3, has = false))
@@ -607,12 +623,15 @@ class IphoneHealthRunTest {
             assertFalse(x.actions.healthBreachesRuns, "$name: the run of the road ended")
             assertTrue(x.ids().none { it.startsWith(RUN) }, "$name: nothing of a run: ${x.ids()}")
             for (p in kept) {
-                if (p.id.endsWith(".copy")) assertNull(p.tap.clip(), "$name: ${p.id}") else p.tap.press(emptyMap())
+                if (p.id.endsWith(".copy")) assertNull(x.screens.copyStored(p.tap), "$name: ${p.id}") else p.tap.press(emptyMap())
             }
             x.actions.skipCheck()
             x.actions.stopCheckRun()
             x.actions.recordCheck("x", 1, "ok") {}
-            assertNull(x.actions.healthPasswordToCopy("x", 1, "$a.copy"), name)
+            val handed = ArrayList<IphoneClip?>()
+            x.actions.healthPasswordToCopy("x", 1, "$a.copy") { handed += it }
+            assertEquals(listOf<IphoneClip?>(null), handed, "$name: a copy handed directly gives nothing, once")
+            assertTrue(x.api.asks.isEmpty(), "$name: nothing asked through the ask")
             x.seen()
             assertEquals(listOf("record:x:gone"), x.api.asked, "$name: nothing more asked")
             assertTrue(x.api.reads.isEmpty(), "$name: nothing read")

@@ -42,6 +42,7 @@ class EngineKeepOffTakesKeptRecordsTest {
     private suspend fun Env.backupNames(): List<String> {
         val c = assertNotNull(app.content)
         assertEquals(ActionResult.Ok, c.openExport(ExportKind.BACKUP))
+        app.answerTheAskForSetup(RestoredStopRig.STRONG)
         c.setExportAttachments(true)
         val file = assertNotNull(c.backupFile(passphrase, passphrase), "the backup file is made")
         c.closeExport()

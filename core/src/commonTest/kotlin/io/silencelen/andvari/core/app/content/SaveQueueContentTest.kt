@@ -48,7 +48,7 @@ class SaveQueueContentTest {
 
     private fun content(r: ItemRig, account: OpenedAccount = unlock(r), allowed: Boolean = true): EngineVaultContent {
         r.server.echo = true
-        return EngineVaultContent(r.engine, r.crypto, TestHost(r, allowed), ContentKeeping(account, InMemoryFillSnapshots(), InMemoryFillSnapshots(), InMemoryBlobs(), applied, queue))
+        return EngineVaultContent(r.engine, r.crypto, TestHost(r, allowed), ContentKeeping(account, InMemoryFillSnapshots(), InMemoryFillSnapshots(), InMemoryBlobs(), applied, queue)).also { it.gate = TestOnlyOpenGate }
     }
 
     private fun capture(r: ItemRig, site: String, user: String, password: String): SaveQueued =
@@ -133,7 +133,7 @@ class SaveQueueContentTest {
         val c = EngineVaultContent(
             r.engine, r.crypto, TestHost(r, true, moved),
             ContentKeeping(account, InMemoryFillSnapshots(), InMemoryFillSnapshots(), InMemoryBlobs(), applied, queue),
-        )
+        ).also { it.gate = TestOnlyOpenGate }
         assertEquals(ActionResult.Ok, c.readSaveQueue())
         assertEquals("shop.test", c.state.appliedSaves.single().host, "read and saved at the new address")
         assertEquals("s3cret", c.revealSecret(c.state.items.single().itemId, io.silencelen.andvari.core.app.SecretField.PASSWORD))
@@ -273,7 +273,7 @@ class SaveQueueContentTest {
             override fun sealOpen(publicKey: ByteArray, privateKey: ByteArray, sealed: ByteArray): ByteArray = throw IllegalStateException("the provider failed")
         }
         r.server.echo = true
-        val c = EngineVaultContent(r.engine, failing, TestHost(r, true), ContentKeeping(account, InMemoryFillSnapshots(), InMemoryFillSnapshots(), InMemoryBlobs(), applied, queue))
+        val c = EngineVaultContent(r.engine, failing, TestHost(r, true), ContentKeeping(account, InMemoryFillSnapshots(), InMemoryFillSnapshots(), InMemoryBlobs(), applied, queue)).also { it.gate = TestOnlyOpenGate }
         assertEquals(ContentCopy.SAVES_LIST_UNREADABLE, (c.readSaveQueue() as ActionResult.Failed).message)
         assertEquals(held, queue.map.keys.toSet(), "the capture stays")
         assertTrue(c.state.pendingSaves.isEmpty())

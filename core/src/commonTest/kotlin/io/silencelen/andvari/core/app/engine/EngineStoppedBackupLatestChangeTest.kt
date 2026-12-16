@@ -37,6 +37,7 @@ class EngineStoppedBackupLatestChangeTest {
     private suspend fun Env.backup(): Pair<List<String>, Int> {
         val c = assertNotNull(app.content)
         assertEquals(ActionResult.Ok, c.openExport(ExportKind.BACKUP))
+        app.answerTheAskForSetup(RestoredStopRig.STRONG)
         val shown = assertNotNull(c.state.exporting).count
         val file = assertNotNull(c.backupFile(passphrase, passphrase), "the backup file is made")
         c.closeExport()

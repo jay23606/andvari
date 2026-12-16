@@ -117,6 +117,7 @@ class EngineStoppedCopyUnderForbiddingRulesTest {
         assertEquals(PlainResult.UNSENT_NOT_CONFIRMED, e.app.signOut(), "a sign-out not answered ends nothing")
         val c = assertNotNull(e.app.content)
         assertEquals(ActionResult.Ok, c.openExport(ExportKind.BACKUP))
+        e.app.answerTheAskForSetup(RestoredStopRig.STRONG)
         val file = assertNotNull(c.backupFile(passphrase, passphrase), "the backup file is made")
         c.closeExport()
         val opened = Backup.open(crypto, passphrase, file.bytes)

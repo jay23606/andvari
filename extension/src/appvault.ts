@@ -44,13 +44,37 @@ export type AppVaultOpened =
 /** ONE thing of one login per ask: its username and password, or its current one-time code. Never both. */
 export type AppVaultWant = "login" | "code";
 
+/**
+ * Who asked for a secret and for what, as the worker judged it from the browser-set sender and its own road, never from
+ * a message's body. `asker` is "popup" only for this extension's own page, else "tab". `op` is "fill" for a fill a tab
+ * redeems, "show" for a reveal, a copied code or a card field shown or copied in the popup. The app's handler asks
+ * before a show; a fill is not asked. Every request for a secret carries both, and only a fill carries the vault's
+ * ticket: the ticket never answers a show.
+ */
+export type AppVaultAsk = { asker: "popup" | "tab"; op: "fill" | "show" };
+
 export type AppVaultSecret =
   | { state: "login"; username: string; password: string }
   | { state: "code"; code: string }
   | { state: "openApp"; message: string }
   | { state: "cancelled" }
   | { state: "refused" }
+  | AppVaultAskRefusal
   | { state: "unavailable" };
+
+/**
+ * The app's ask refused a popup's show: it takes the master password only (which the app's handler cannot ask for), or
+ * the person did not confirm. Nothing is released.
+ */
+export type AppVaultAskRefusal = { state: "masterPasswordOnly" } | { state: "notConfirmed" };
+
+/** The ask's refusal in a `vaultSecret` reply, or null when the reply is something else. */
+function askRefusal(r: Record<string, unknown>): AppVaultAskRefusal | null {
+  if (r.type !== "vaultSecret") return null;
+  if (r.state === "masterPasswordOnly") return { state: "masterPasswordOnly" };
+  if (r.state === "notConfirmed") return { state: "notConfirmed" };
+  return null;
+}
 
 const OPEN_APP_FALLBACK = OPEN_APP_AND_UNLOCK;
 const TICKET_RE = /^[0-9a-f]{64}$/;
@@ -112,12 +136,15 @@ export type AppVaultCardSecret =
   | { state: "openApp"; message: string }
   | { state: "cancelled" }
   | { state: "refused" }
+  | AppVaultAskRefusal
   | { state: "unavailable" };
 
 /** Read the handler's answer to a card ask: only the fields that were asked for are kept, whatever came back. */
 export function parseCardReply(reply: unknown, asked: readonly CardFieldName[]): AppVaultCardSecret {
   if (typeof reply !== "object" || reply === null) return { state: "unavailable" };
   const r = reply as Record<string, unknown>;
+  const refused = askRefusal(r);
+  if (refused !== null) return refused;
   if (r.ok !== true || r.type !== "vaultSecret") return { state: "unavailable" };
   if (r.state === "cancelled") return { state: "cancelled" };
   if (r.state === "refused") return { state: "refused" };
@@ -139,6 +166,8 @@ export function parseCardReply(reply: unknown, asked: readonly CardFieldName[]):
 export function parseSecretReply(reply: unknown, want: AppVaultWant): AppVaultSecret {
   if (typeof reply !== "object" || reply === null) return { state: "unavailable" };
   const r = reply as Record<string, unknown>;
+  const refused = askRefusal(r);
+  if (refused !== null) return refused;
   if (r.ok !== true || r.type !== "vaultSecret") return { state: "unavailable" };
   if (r.state === "cancelled") return { state: "cancelled" };
   if (r.state === "refused") return { state: "refused" };
@@ -169,7 +198,12 @@ export function describeDiag(reply: unknown): string | null {
   return out.length > 0 ? out.join(" ") : null;
 }
 
-type NativeSend = (msg: { type: string; ticket?: string; itemId?: string; want?: AppVaultWant | "card"; name?: string; fields?: CardFieldName[] }) => Promise<unknown>;
+type NativeSend = (msg: { type: string; ticket?: string; itemId?: string; want?: AppVaultWant | "card"; name?: string; fields?: CardFieldName[]; asker?: AppVaultAsk["asker"]; op?: AppVaultAsk["op"] }) => Promise<unknown>;
+
+/** The asker and the op of a request for a secret, and the ticket only for a fill. */
+function askedBy(ask: AppVaultAsk, ticket: string): { asker: AppVaultAsk["asker"]; op: AppVaultAsk["op"]; ticket?: string } {
+  return ask.op === "fill" ? { asker: ask.asker, op: "fill", ticket } : { asker: ask.asker, op: "show" };
+}
 
 function bounded(p: Promise<unknown>, ms: number): Promise<unknown> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -252,13 +286,13 @@ export class AppVault {
    * end its process between two messages); its prompt then names the login, which is why the name travels with the
    * ask (the handler checks it against the item before it releases anything).
    */
-  async secret(itemId: string, want: AppVaultWant): Promise<AppVaultSecret> {
+  async secret(itemId: string, want: AppVaultWant, ask: AppVaultAsk): Promise<AppVaultSecret> {
     const live = this.live();
     if (live === null) return { state: "cancelled" };
     const item = live.items.find((i) => i.itemId === itemId);
     if (item === undefined) return { state: "refused" };
     try {
-      const reply = await bounded(this.send({ type: "vaultSecret", ticket: live.ticket, itemId, want, name: item.name }), APP_VAULT_PROMPT_TIMEOUT_MS);
+      const reply = await bounded(this.send({ type: "vaultSecret", ...askedBy(ask, live.ticket), itemId, want, name: item.name }), APP_VAULT_PROMPT_TIMEOUT_MS);
       this.diag.secret = describeDiag(reply);
       const result = parseSecretReply(reply, want);
       // Work that outlives a lock goes no further: a Lock (or a new open) while the handler was answering ended the
@@ -286,7 +320,7 @@ export class AppVault {
    * The named stored fields of ONE listed card: what a detected form declared, or the one field being copied. Never
    * the whole card unless every field was asked for.
    */
-  async cardFields(itemId: string, fields: readonly CardFieldName[]): Promise<AppVaultCardSecret> {
+  async cardFields(itemId: string, fields: readonly CardFieldName[], ask: AppVaultAsk): Promise<AppVaultCardSecret> {
     const live = this.live();
     if (live === null) return { state: "cancelled" };
     const card = live.cards.find((c) => c.itemId === itemId);
@@ -294,7 +328,7 @@ export class AppVault {
     const asked = CARD_FIELDS.filter((f) => fields.includes(f));
     if (asked.length === 0) return { state: "card", fields: {} };
     try {
-      const reply = await bounded(this.send({ type: "vaultSecret", ticket: live.ticket, itemId, want: "card", name: card.name, fields: asked }), APP_VAULT_PROMPT_TIMEOUT_MS);
+      const reply = await bounded(this.send({ type: "vaultSecret", ...askedBy(ask, live.ticket), itemId, want: "card", name: card.name, fields: asked }), APP_VAULT_PROMPT_TIMEOUT_MS);
       this.diag.secret = describeDiag(reply);
       const result = parseCardReply(reply, asked);
       if (this.opened !== live) return { state: "cancelled" }; // ended while the handler answered: as [secret]

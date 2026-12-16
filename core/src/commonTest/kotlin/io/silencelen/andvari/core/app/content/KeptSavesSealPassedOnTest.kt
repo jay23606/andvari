@@ -144,7 +144,7 @@ class KeptSavesSealPassedOnTest {
 
     /** Another device's change of [itemId] at the server (a new revision), with no files. */
     private fun Walk.otherDevice(name: String, itemId: String = id) {
-        val up = r.codec.seal(r.personalKey, r.personal, itemId, ItemDoc(type = "login", name = name, login = LoginData(username = "me", password = "pw-$name")))
+        val up = r.codec.seal(r.personalKey, r.personal, itemId, ItemDoc(type = "login", name = name, login = LoginData(username = "me", password = "pw-$name")), itemV = (r.server.itemRows[itemId]?.let { r.codec.openCounted(r.personalKey, it).itemV } ?: 0) + 1)
         val rev = ++r.server.rev
         r.server.itemRows[itemId] = SyncItem(itemId, r.personal, rev, 0, rev, false, false, up.formatVersion, up.attachmentIds, up.blob)
     }

@@ -60,6 +60,22 @@ class EngineVaultContent private constructor(private val controller: ContentCont
 
     /** [ContentController.settled]. */
     internal suspend fun settled() = controller.settled()
+
+    /** How many opens of kept forms this content holds a record of; [close] wipes them. */
+    internal val keptOpensHeld: Int get() = controller.keptOpensHeld
+
+    /** Whether the key of the kept opens' digests is held; [close] wipes it. */
+    internal val keptKeyHeld: Boolean get() = controller.keptKeyHeld
+
+    /** [ContentController.asked]: the one reader the engine's ask hands values from. */
+    internal val asked: ContentController.Asked get() = controller.asked
+
+    /** [ContentController.gate]: the engine's ask, which this content's roads that hand out a secret go through. */
+    internal var gate: ContentGate?
+        get() = controller.gate
+        set(value) {
+            controller.gate = value
+        }
 }
 
 /** Why the removal of this device's copy that the server's rules owe has not happened yet. */

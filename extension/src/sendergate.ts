@@ -12,7 +12,8 @@
  * The rule here: a type in [CONTENT_SENT] passes from any sender (its handler keeps its own
  * checks, e.g. `reveal`'s host gate). Every other type needs an EXTENSION-PAGE sender, judged by
  * `sender.url` starting with `chrome.runtime.getURL("")` — `chrome-extension://<id>/` on Chrome,
- * `moz-extension://<uuid>/` on Firefox. The browser sets `sender.url` from the frame's committed
+ * `moz-extension://<uuid>/` on Firefox - and, where the browser sets `sender.origin`, by that origin
+ * being this extension's own. The browser sets `sender.url` from the frame's committed
  * URL; a content script's is the web page's. NOT `sender.tab === undefined`: the options page
  * (options_ui open_in_tab) and the connector window (windows.create type "popup") both have a tab.
  *
@@ -99,6 +100,13 @@ export const SENDER_CLASS = {
   appServerAnswer: "extension",
   serverDiag: "extension",
   appUnlock: "extension",
+  // The ask before a secret is shown or copied (askagain.ts): only our own pages may read it, answer it, cancel it,
+  // change the setting or ask for a value. A content script carries our own id, so the id never counts.
+  askState: "extension",
+  requestSecret: "extension",
+  answerAsk: "extension",
+  cancelAsk: "extension",
+  setAskAgain: "extension",
 } as const satisfies Record<ReqType, SenderClass>;
 
 type ExtensionOnly = { [K in ReqType]: (typeof SENDER_CLASS)[K] extends "extension" ? K : never }[ReqType];
@@ -166,6 +174,12 @@ const REFUSALS: { [K in ExtensionOnly]: Res<K> } = {
   appServerAnswer: { app: "unavailable" },
   serverDiag: null,
   appUnlock: { ok: false, state: "unavailable" },
+  // A page reads no ask, gets no value, opens nothing and changes nothing.
+  askState: { ask: null, askAgainOn: true },
+  requestSecret: { value: null },
+  answerAsk: { answer: "wrong" },
+  cancelAsk: { ok: false },
+  setAskAgain: { ok: false },
 };
 
 /** The two halves of [SENDER_CLASS], for the tests and for readers. */
@@ -176,14 +190,24 @@ export const EXTENSION_ONLY: readonly ReqType[] = (Object.keys(SENDER_CLASS) as 
  *  string would make every URL "start with" it) fails closed. */
 const EXTENSION_BASE_RE = /^[a-z][a-z0-9+.-]*-extension:\/\/[^/?#]+\/$/;
 
-/** True when [sender] is one of THIS extension's pages (popup, options, connector, offscreen). */
-export function isExtensionPageSender(sender: { url?: string }, extensionBase: string): boolean {
+/** What the gate reads of a sender: the fields the browser sets. */
+export type GateSender = { url?: string; origin?: string };
+
+/**
+ * True when [sender] is one of THIS extension's pages (popup, options, connector, offscreen): `sender.url` is a page
+ * of this extension AND, where the browser sets `sender.origin` (Chrome, Safari), that origin is this extension's own.
+ * Another extension's page, or a frame with a web or opaque origin, can name our page's URL; Firefox sets no origin,
+ * and its URL decides. No sender at all is never ours.
+ */
+export function isExtensionPageSender(sender: GateSender | undefined, extensionBase: string): boolean {
   if (!EXTENSION_BASE_RE.test(extensionBase)) return false;
+  if (sender === undefined || sender === null) return false;
+  if (sender.origin !== undefined && sender.origin !== extensionBase.slice(0, -1)) return false;
   return typeof sender.url === "string" && sender.url.startsWith(extensionBase);
 }
 
 /** Whether [type] may come from [sender] at all (the gate's verdict, without the refusal). */
-export function senderMaySend(type: string, sender: { url?: string }, extensionBase: string): boolean {
+export function senderMaySend(type: string, sender: GateSender | undefined, extensionBase: string): boolean {
   if (isExtensionPageSender(sender, extensionBase)) return true;
   return Object.hasOwn(SENDER_CLASS, type) && SENDER_CLASS[type as ReqType] === "content";
 }
@@ -196,7 +220,7 @@ export type GateVerdict = { refused: false } | { refused: true; answer: unknown 
  * The gate. Refused ⇒ the answer to send instead of running the handler: the type's own refusal
  * shape (a fresh copy), or `{ok:false}` for a type that is not in the protocol at all.
  */
-export function senderGate(type: string, sender: { url?: string }, extensionBase: string): GateVerdict {
+export function senderGate(type: string, sender: GateSender | undefined, extensionBase: string): GateVerdict {
   if (senderMaySend(type, sender, extensionBase)) return { refused: false };
   if (Object.hasOwn(REFUSALS, type)) return { refused: true, answer: structuredClone(REFUSALS[type as ExtensionOnly]) };
   return { refused: true, answer: { ok: false } };

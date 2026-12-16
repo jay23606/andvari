@@ -25,7 +25,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
-import kotlin.test.fail
 
 /**
  * A process that holds exclusive locks on the file named by its first argument, writing nothing into it, until it is
@@ -1111,64 +1110,45 @@ class ServerBackupHolderTest {
 
     /**
      * (f) The real start reads which file is at the database's path before it opens the database. A real server process
-     * is started on the folder of a killed server with a large `-wal`; the test watches `/proc/<pid>/fd` and stops it by
-     * the real SIGSTOP once its database file is open. Stopped, its open files must show the database and not
-     * `server.lock`. Another valid database is then renamed onto the database's path, and the process goes on (SIGCONT):
-     * it prints the warning that the file at the path is not the one that was there before it opened its database, no
-     * part of the lock is held, and the command, a process of its own, stops at its first look with the line that nothing
-     * holds the lock. A try whose stop came once `server.lock` was open, or where the database was no longer open at the
-     * stop, missed that span and is made again in a fresh folder, at most ten times; the test fails if no try caught it.
+     * is started on the folder of a killed server with a large `-wal`, through [StartBetweenOpenAndLock]: the real start,
+     * held by a file latch ([ServerLock.betweenOpenAndLock]) once its database is open and caught up and before it opens
+     * `server.lock`. Once the latch's file `opened` exists, its open files (`/proc/<pid>/fd`) must show the database and
+     * not `server.lock`. Another valid database is then renamed onto the database's path, and the latch's file `go` lets
+     * the start go on: it prints the warning that the file at the path is not the one that was there before it opened its
+     * database, no part of the lock is held, and the command, a process of its own, stops at its first look with the line
+     * that nothing holds the lock.
      */
     @Test
     fun aRealStart_whoseDatabaseFileIsReplacedAfterItsOpenAndBeforeItsLock_warns_holdsNothing_andTheCommandRefuses() {
-        val missed = ArrayList<String>()
-        for (n in 1..10) {
-            val s = killedWithALargeWriteAheadFile(10_000)
-            val another = server()
-            val started = BackupFixture.startServerAtOnce(s)
-            try {
-                val pid = started.process.pid()
-                val end = System.nanoTime() + TimeUnit.MINUTES.toNanos(1)
-                var stopped = false
-                while (System.nanoTime() < end && started.process.isAlive) {
-                    if (fds(pid).any { it == s.db.path }) {
-                        signal("STOP", pid)
-                        stopped = true
-                        break
-                    }
-                }
-                if (!stopped) {
-                    missed += "try $n: the database was never seen open (${started.lines()})"
-                    continue
-                }
-                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
-                while (stateOf(pid) !in setOf("T", "t") && System.nanoTime() < deadline) Thread.sleep(2)
-                assertTrue(stateOf(pid) in setOf("T", "t"), "the server is stopped")
-                val open = fds(pid)
-                if (open.any { it == s.serverLock.path }) {
-                    missed += "try $n: server.lock was already open at the stop"
-                    continue
-                }
-                if (open.none { it == s.db.path }) {
-                    missed += "try $n: the database was not open at the stop"
-                    continue
-                }
-                Files.move(another.db.toPath(), s.db.toPath(), StandardCopyOption.REPLACE_EXISTING)
-                signal("CONT", pid)
-                assertTrue(started.waitFor(BackupFixture.LISTENING) && started.process.isAlive, "the server starts: ${started.lines()}")
-                record("a database file replaced within the start: caught at try $n (missed before: $missed); warnings ${lockWarnings(started)}")
-                assertEquals(
-                    listOf(warning(s, "the file at ${s.db.path} is not the one that was there before the server opened its database")),
-                    lockWarnings(started),
-                    "the server's warning",
-                )
-                assertEquals("first obtained, second obtained", probe(s.serverLock, "exclusive"), "no part of the lock is held")
-                assertRefused(run(s), noHolder(s), "the command then")
-                return
-            } finally {
-                if (started.process.isAlive) started.kill()
-            }
+        val s = killedWithALargeWriteAheadFile(10_000)
+        val another = server()
+        val latch = newFolder("latch")
+        val started = StartBetweenOpenAndLock.start(s, latch)
+        try {
+            val pid = started.process.pid()
+            val opened = File(latch, StartBetweenOpenAndLock.OPENED)
+            val end = System.nanoTime() + TimeUnit.MINUTES.toNanos(1)
+            while (!opened.exists() && started.process.isAlive && System.nanoTime() < end) Thread.sleep(10)
+            assertTrue(
+                opened.exists(),
+                "the start did not reach the latch between the open of its database and its open of server.lock within a minute: ${started.lines()}",
+            )
+            val open = fds(pid)
+            assertTrue(open.any { it == s.db.path }, "the database is open at the latch: $open")
+            assertTrue(open.none { it == s.serverLock.path }, "server.lock is not open at the latch: $open")
+            Files.move(another.db.toPath(), s.db.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            check(File(latch, StartBetweenOpenAndLock.GO).createNewFile()) { "go" }
+            assertTrue(started.waitFor(BackupFixture.LISTENING) && started.process.isAlive, "the server starts: ${started.lines()}")
+            record("a database file replaced within the start, at the latch; warnings ${lockWarnings(started)}")
+            assertEquals(
+                listOf(warning(s, "the file at ${s.db.path} is not the one that was there before the server opened its database")),
+                lockWarnings(started),
+                "the server's warning",
+            )
+            assertEquals("first obtained, second obtained", probe(s.serverLock, "exclusive"), "no part of the lock is held")
+            assertRefused(run(s), noHolder(s), "the command then")
+        } finally {
+            if (started.process.isAlive) started.kill()
         }
-        fail("no try of ten stopped the start between the open of its database and its open of server.lock: $missed")
     }
 }

@@ -132,7 +132,7 @@ class KeptSavesQueuedBeforeTest {
 
     /** Another device's change of [id] at the server (a new revision), with no files. */
     private fun Walk.otherDevice(name: String) {
-        val up = r.codec.seal(r.personalKey, r.personal, id, ItemDoc(type = "login", name = name, login = LoginData(username = "me", password = "pw-$name")))
+        val up = r.codec.seal(r.personalKey, r.personal, id, ItemDoc(type = "login", name = name, login = LoginData(username = "me", password = "pw-$name")), itemV = (r.server.itemRows[id]?.let { r.codec.openCounted(r.personalKey, it).itemV } ?: 0) + 1)
         val rev = ++r.server.rev
         r.server.itemRows[id] = SyncItem(id, r.personal, rev, 0, rev, false, false, up.formatVersion, up.attachmentIds, up.blob)
     }

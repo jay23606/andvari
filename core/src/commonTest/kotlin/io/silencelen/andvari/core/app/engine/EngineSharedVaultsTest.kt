@@ -1874,6 +1874,7 @@ class EngineSharedVaultsTest {
         assertEquals(2, s.server.items.values.count { it.vaultId == s.vaultId && !it.deleted }, "both changes are on the server")
         s.bob.content!!.refresh()
         assertEquals(setOf("Bank", "Mine"), s.bob.content!!.state.items.map { it.name }.toSet(), "and Bob reads Alice's new login")
+        s.bob.showForSetup(bank, io.silencelen.andvari.core.app.SecretField.PASSWORD, strong)
         assertEquals("pw9", s.bob.content!!.revealSecret(bank, io.silencelen.andvari.core.app.SecretField.PASSWORD), "and Alice's edit")
     }
 

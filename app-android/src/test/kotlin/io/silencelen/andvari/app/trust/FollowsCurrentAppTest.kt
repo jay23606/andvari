@@ -88,10 +88,10 @@ class FollowsCurrentAppTest {
         assertTrue("Placeholder.ITEM_POSTAL_CODE" in detail, "the card's postal code is shown")
         assertTrue(detail.indexOf("Placeholder.ITEM_CARD_CODE") < detail.indexOf("Placeholder.ITEM_POSTAL_CODE"), "after the security code")
         assertTrue("Placeholder.ITEM_VIEW_ONLY" in detail && "!d.editable" in detail, "an item this account cannot change says so")
-        for (row in listOf("private fun PlainCopyRow(", "internal fun SecretRow(", "private fun OneTimeCodeRow(")) {
+        for (row in listOf("private fun PlainCopyRow(", "internal fun SecretRow(", "internal fun OneTimeCodeRow(")) {
             assertTrue("CopiedLine(clearSeconds)" in body(text, row), "$row says a copy was made")
         }
-        val code = body(text, "private fun OneTimeCodeRow(")
+        val code = body(text, "internal fun OneTimeCodeRow(")
         assertTrue("groupedCode(otp.code)" in code && "headlineMedium" in code && "clearAndSetSemantics" in code)
         assertEquals("309 848", groupedCode("309848"))
         assertEquals("123 456 78", groupedCode("12345678"))

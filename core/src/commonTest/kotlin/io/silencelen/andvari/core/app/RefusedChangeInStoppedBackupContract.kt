@@ -2,6 +2,7 @@ package io.silencelen.andvari.core.app
 
 import io.silencelen.andvari.core.app.content.FakeVaultContent
 import io.silencelen.andvari.core.app.engine.RestoredStopRig
+import io.silencelen.andvari.core.app.engine.answerTheAskForSetup
 import io.silencelen.andvari.core.app.engine.RestoredStopRig.copyAtRest
 import io.silencelen.andvari.core.app.engine.RestoredStopRig.login
 import io.silencelen.andvari.core.app.engine.RestoredStopRig.unlock
@@ -43,6 +44,9 @@ abstract class RefusedChangeInStoppedBackupContract {
 
         /** The copy stops at a jump of the server's change counter, and is open. */
         abstract suspend fun stop()
+
+        /** The yes that an export's own ask needs on this app, through its real answer path; nothing where exports ask nothing. */
+        open fun answerTheExportsAsk() {}
     }
 
     protected abstract suspend fun openCopy(): Bed
@@ -54,6 +58,7 @@ abstract class RefusedChangeInStoppedBackupContract {
     private suspend fun Bed.backupNames(): List<String> {
         val c = assertNotNull(app.content)
         assertEquals(ActionResult.Ok, c.openExport(ExportKind.BACKUP))
+        answerTheExportsAsk()
         val file = assertNotNull(c.backupFile(passphrase, passphrase), "the backup file is made")
         c.closeExport()
         return Backup.open(crypto, passphrase, file.bytes).payload.items.map { it.doc.name }.sorted()
@@ -105,6 +110,8 @@ class RefusedChangeInStoppedBackupOnEngineTest : RefusedChangeInStoppedBackupCon
         e.copyAtRest()
         return object : Bed() {
             override val app: AppApi get() = e.app
+
+            override fun answerTheExportsAsk() = e.app.answerTheAskForSetup(RestoredStopRig.STRONG)
 
             /**
              * Every push denied, and from then on no answer to a pull (the one that would judge the denial among them, and

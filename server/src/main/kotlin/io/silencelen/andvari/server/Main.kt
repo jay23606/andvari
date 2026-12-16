@@ -89,6 +89,7 @@ private fun serve() {
     // (`andvari admin backup` keeps a snapshot only then). This is the one place in the server's process that opens that
     // file: the lock belongs to the process, and closing another opening of the same file here would let go of it
     // (ServerLock).
+    ServerLock.betweenOpenAndLock()
     ServerLock.take(config.dbPath, before)?.let { System.err.println(it) }
     startupLines(config).forEach { System.err.println(it) }
     embeddedServer(

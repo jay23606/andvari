@@ -178,6 +178,7 @@ class EngineKeptUsesAndTokensTest {
         assertTrue(assertNotNull(e.app.vault).keptAtRest)
         val id = bank(e)
         val c = assertNotNull(e.app.content)
+        e.app.pickForAFillForSetup(id, strong)
         assertNotNull(c.fillCredential(id))
         e.app.vault!!.afterLogAction()
         assertEquals(1L, e.ledger()[id]?.useCount)
@@ -217,6 +218,7 @@ class EngineKeptUsesAndTokensTest {
         state.set(EngineVault.keptUsesKey(other, e.userId), "kept-elsewhere")
         e.app.noteHeld(other, e.userId)
         state.set("ovh.usage.kept|${e.userId}", "kept-before")
+        e.app.pickForAFillForSetup(id, strong)
         assertNotNull(assertNotNull(e.app.content).fillCredential(id))
         e.lockNow()
         assertNotNull(state.get(EngineVault.keptUsesKey(e.origin, e.userId)))
@@ -236,6 +238,7 @@ class EngineKeptUsesAndTokensTest {
         reopen(e)
         val id = bank(e)
         val state = e.app.engine.state
+        e.app.pickForAFillForSetup(id, strong)
         assertNotNull(assertNotNull(e.app.content).fillCredential(id))
         e.lockNow()
         val key = EngineVault.keptUsesKey(e.origin, e.userId)
@@ -247,6 +250,7 @@ class EngineKeptUsesAndTokensTest {
         // Allowed again: a new kept record, and the person's sign-out removes it.
         e.consent = true
         reopen(e)
+        e.app.pickForAFillForSetup(id, strong)
         assertNotNull(assertNotNull(e.app.content).fillCredential(id))
         e.lockNow()
         assertNotNull(state.get(key))

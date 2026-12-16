@@ -7,14 +7,14 @@ import { firstPin, MAX_FIRST_PIN_CARDS, verifyChain, verifyForward, type Card } 
 import { confirmKindChange, confirmMove, decodeStoredPin, newStoredPin, PIN_KEY, refreshPinForward, type StoredPin } from "./pinstore";
 import { bakedRoot, PUBLIC_INSTANCE } from "./publicinstance";
 import { fetchInstanceChain, operatorShortFp } from "./cardfetch";
-import { nameText } from "./statement";
+import { b64Encode, b64Strict, nameText } from "./statement";
 import { ownKeysFromSeed, verifyGenesis } from "./genesis";
 import { addressNorm, addressRecordName, judgeServed, keyRecordName, readRecord, recordsFor } from "./accountmemory";
 import { personalVaultKey, type WrapRecords } from "./wraps";
 import { decodeDeviceRecord, deviceKey, deviceObject, emailNorm, LAST_EMAIL_KEY, newDeviceRecord, rememberableEmail, type DeviceRecord } from "./device";
 import { wipeOldFormatOnce } from "./formatwipe";
 import { admitRows, sealGate, serverItemDecision } from "./itemhome";
-import { AndvariApi, ApiError, clampAutoLockSeconds, clampClipboardClearSeconds, type AccountKeys, type ItemUpload, type ItemVersion, type MutationResult, type SessionResponse, type SyncResponse, type WireItem } from "./api";
+import { AndvariApi, ApiError, clampAutoLockSeconds, ORIGIN_MOVED, clampClipboardClearSeconds, type AccountKeys, type ItemUpload, type ItemVersion, type MutationResult, type SessionResponse, type SyncResponse, type WireItem } from "./api";
 import { isUuid } from "./wireids";
 import { FILE_CHUNK_BYTES, FILE_CHUNK_OVERHEAD, FILE_HEADER_BYTES, openFileBody, sealFileBodyUnder } from "./filestream";
 import type { BioReq, BioResult } from "./bioprotocol";
@@ -82,6 +82,8 @@ import type {
   QuickUnlockNotice,
   Req,
   Res,
+  RevealedSecret,
+  RevealField,
   SaveErrorCode,
   ServerDiag,
   TotpAddCode,
@@ -97,7 +99,11 @@ import { pslResolve } from "./psl"; // A8: the SW is the ONLY bundle that carrie
 import { resolveSaveAction, saveTargetFor, stepUsernameFor, type StepUsername } from "./savetarget";
 import { capturedSiteUri } from "./siteurl";
 import { captureBinding, derivedPageOrigin, requestPage, webOriginOfUrl, type OriginSource } from "./senderorigin";
-import { senderGate, senderMaySend } from "./sendergate";
+import { isExtensionPageSender, senderGate, senderMaySend } from "./sendergate";
+import { ASK_DB_NAME, AskWorker, quickUnlockAllowedAfterAsk, type AskCheck, type AskField, type AskUse, type QuickUnlockKind } from "./askagain";
+import { PasskeyWorker, typedInWindow, UnlockNotes, unlockTypedIn, type HeldPasskey, type PasskeyVault, type PromptAnswer, type PromptCall, type PromptEnd, type PromptWindow, type UnlockTypedIn } from "./passkeyworker";
+import type { SiteRequest } from "./passkeysite";
+import type { PasskeyCreateOutcome, PasskeyKeyRecord } from "./passkey";
 import { buildKnownLoginDigests, knownLoginDigest, LOCKED_PENDING_TTL_MS, reofferDecision, siteKeyOfHost, type KnownLoginsRecord } from "./knownlogins";
 import { QuickUnlock, PIN_KDF_MIN_MEM_BYTES, PIN_KDF_MIN_OPS, type BeginRedeemOk, type QuBiometric, type QuCoKey, type QuDeps, type QuRecord, type QuStore } from "./quickunlock";
 import { canonicalizeServerUrl, NO_SERVER_ORIGIN, nsKey, originKeyFor, originMatchPattern, setServerUrl, SERVER_URL_KEY } from "./serverurl";
@@ -120,7 +126,7 @@ import { applyServerSwitch, isTrustRecord, moveNamespaceRecords, purgeOriginReco
 import { BUILD_TARGET, selfUpdateChannelAllowed } from "./buildtarget";
 import { appServerToAdopt, appServerToForget, askAppServerDetailed, IOS_APP_BUNDLE_ID, nativeSender, parseAppServerReply, type AppServerAnswer } from "./appserver";
 import { queueSaveToApp, savesThroughApp } from "./appsave";
-import { AppVault, vaultFromApp, type AppVaultCardFields, type CardFieldName } from "./appvault";
+import { AppVault, vaultFromApp, type AppVaultAsk, type AppVaultCardFields, type CardFieldName } from "./appvault";
 
 /**
  * MV3 background service worker — sole custodian of unlocked vault material. Chrome kills an idle
@@ -302,6 +308,7 @@ const REUSE_BADGE_TEXT = "!";
 // the belt the SW can enforce by itself, since it cannot see a gesture.
 const PASSIVE_MSGS = new Set<Req["type"]>([
   "pageInfo",
+  "askState", // the popup polls it while open (askagain.ts): not the user
   "totp",
   "ping",
   "status",
@@ -452,6 +459,9 @@ interface Session {
    *  can wrap it; NEVER written to storage.session/local. Absent on a snapshot-restored session (SW was
    *  evicted) → enroll must trigger a fresh full unlock. */
   uvk?: Uint8Array;
+  /** What the ask checks a master password against on this device (askagain.ts): the account keys this session's
+   *  unlock was served and opened, ciphertext and public values only. Kept with the session's snapshot. */
+  askKeys?: AskKeys;
   /** §12.2 rule 1: shared vaults whose key the extension does not open (no UVK wrap yet, or no `accept` decision in
    *  the account state) — waiting for a full client. Shown in the popup; recomputed by resync() without the UVK. */
   waitingGrants?: number;
@@ -534,8 +544,25 @@ interface SessionSnapshot {
   /** Session.lockAt as last written (the write is skipped while the deadline moved less than LOCK_AT_SAVE_SLACK_MS, so
    *  it is at most that much earlier than the live one). Absent (a snapshot no deadline was kept for) = past. */
   lockAt?: number;
+  /** Session.askKeys (no key material); absent in an older snapshot = the ask cannot be answered until the next unlock. */
+  askKeys?: AskKeys;
   /** Each item with the facts of its closed form beside it (itemclosed.ts closedFromCopy). */
   items: (DecryptedItem & { facts?: unknown })[];
+}
+
+/**
+ * The ask's check material (Session.askKeys): the served account keys the unlock opened, the wrapped vault key with
+ * its KDF salt and parameters and the identity seed sealed under that key. A password that opens both is the master
+ * password: a wrapped key served under a password of the server's choosing opens a key the seed does not open under.
+ */
+type AskKeys = Pick<AccountKeys, "kdfSalt" | "kdfParams" | "wrappedUvk" | "encryptedIdentitySeed">;
+
+/** [AskKeys] from served account keys or a snapshot; undefined for anything not of that shape. */
+function askKeysOf(k: unknown): AskKeys | undefined {
+  const r = (typeof k === "object" && k !== null ? k : {}) as Partial<Record<keyof AskKeys, unknown>>;
+  const strings = [r.kdfSalt, r.wrappedUvk, r.encryptedIdentitySeed].every((v) => typeof v === "string" && v !== "");
+  if (!strings || typeof r.kdfParams !== "object" || r.kdfParams === null) return undefined;
+  return { kdfSalt: r.kdfSalt as string, kdfParams: { ...(r.kdfParams as AccountKeys["kdfParams"]) }, wrappedUvk: r.wrappedUvk as string, encryptedIdentitySeed: r.encryptedIdentitySeed as string };
 }
 
 interface TabState {
@@ -601,6 +628,9 @@ let tabs = new Map<number, TabState>();
  *  top-level navigation (status "loading") voids it — so a document that replaced the one the user
  *  picked the login for can never redeem it. */
 const grants = new Map<number, LoginGrant>();
+/** Safari: the app's answer state when it refused a tab's redemption of the popup's fill, by tab id; read and cleared
+ *  by that fill's own answer, so only the popup hears why. Kept in this worker's memory only. */
+const appFillRefusals = new Map<number, string>();
 /** S3 CARD fill grants, by tab then frame — a store SEPARATE from login `grants` ([A5]). One fill mints one grant per
  *  frame it reaches (every provider frame where the person chose a card field: cardrelease.ts cardFillPlan), each
  *  bound to that frame's id and browser-reported provider origin, and redeemable ONLY by that frame through
@@ -1153,7 +1183,8 @@ let bioUnlockInFlight: Promise<Res<"unlockWithBio">> | null = null;
  *  the popup shows the full form → a fresh sign-in. Origin-bound + 5-min fused; every read re-checks, and a timer
  *  clears it at the limit, so the seed and the wrap key are zeros then whether or not anything reads it. */
 const PENDING_TOTP_TTL_MS = 5 * 60 * 1000;
-let pendingTotp: { origin: string; email: string; authSignSeed: Uint8Array; wrapKey: Uint8Array; device: { rec: DeviceRecord; key: string | null }; replaces: string | null; expiresAt: number } | null = null;
+// [attempt]: the number (redeemGen) of the sign-in attempt that sent the master password this challenge follows.
+let pendingTotp: { origin: string; email: string; authSignSeed: Uint8Array; wrapKey: Uint8Array; device: { rec: DeviceRecord; key: string | null }; replaces: string | null; expiresAt: number; attempt: number } | null = null;
 let pendingTotpTimer: ReturnType<typeof setTimeout> | null = null;
 let totpUnlockInFlight: Promise<Res<"unlockTotp">> | null = null;
 /** Read the live challenge, dropping it if it has expired or the server was switched under it (the
@@ -1311,6 +1342,16 @@ atLoad("runtime.onMessage", () => chrome.runtime.onMessage.addListener((msg: Req
   if ((msg as { type?: unknown }).type === "serverDiag") {
     sendResponse(senderMaySend("serverDiag", sender, EXTENSION_BASE) ? serverDiag() : null);
     return false;
+  }
+  // Passkeys for sites (passkeyworker.ts): a page's request gets its first word here once the lock's deadline check
+  // above has run (a session past it is locked first), from the request, the browser-set sender and this worker's
+  // memory alone, before anything that waits on the vault's load, so a locked vault and an open one look the same to
+  // the page up to andvari's prompt. The end comes on the request's own port. With the switch off this is not
+  // bundled, and dispatch answers "not mine".
+  if (typeof __ANDVARI_PASSKEYS_ENABLED__ === "boolean" && __ANDVARI_PASSKEYS_ENABLED__ && (msg as { type?: unknown }).type === "passkeyRequest") {
+    const firstWord = (): void => sendResponse(passkeyRelay?.take(msg as { kind?: unknown; options?: unknown; token?: unknown }, sender) ?? { outcome: "notMine" });
+    due.then(firstWord, firstWord);
+    return true;
   }
   handle(msg, withPageOrigin(sender), due)
     .then(sendResponse)
@@ -1494,6 +1535,9 @@ function sameStringSet(a: string[], b: string[]): boolean {
 // B2-5: every SW start reconciles the registration (module scope runs on install, browser
 // startup, and every wake — including after a serverUrl change landed while this worker was dead).
 void serverReady.then(registerAutofillScripts);
+// With the passkey switch off, every start unregisters the two passkey scripts a switched-on build left
+// registered (they persist across sessions), so a build switched off after one switched on leaves nothing behind.
+if (!(typeof __ANDVARI_PASSKEYS_ENABLED__ === "boolean" && __ANDVARI_PASSKEYS_ENABLED__)) void unregisterPasskeyScripts();
 // A runtime host-permission grant (the wave-3 options flow; Firefox's first-run grant) can land
 // while the SW is alive — reconcile immediately so autofill starts without a browser restart.
 try {
@@ -2022,6 +2066,30 @@ async function refuseHeldOperator(): Promise<boolean> {
   return true;
 }
 
+/**
+ * Whether the newest verified card this browser holds for the current origin names a move waiting for the person's
+ * press (pending), which the card notice says with its press. A forked or blocked origin is not read.
+ */
+function verifiedMoveWaits(): boolean {
+  const p = currentPin;
+  if (BUILD_TARGET === "safari" || p === null || p.fork || dialBlock !== null) return false;
+  return p.pending?.change === "move";
+}
+
+/**
+ * After the server's moved answer to a login (spec 03 section 2.1, spec 01 section 5.2): the card chain is read again and
+ * verified forward from the pin, as before every sign-in. "server_moved" when a verified card now says the server moved:
+ * a move waiting for the press, or on the baked instance a verified change that ships as an update and is never followed
+ * (the card notice says either). "server_moved_unconfirmed" otherwise: the chain unchanged, not verified or not reached.
+ * Nothing is followed, nothing is pinned at another origin, and no proof is sent again.
+ */
+async function afterMovedAnswer(): Promise<"server_moved" | "server_moved_unconfirmed"> {
+  await ensureCardFresh().catch(() => {});
+  const p = currentPin;
+  const changedHere = BUILD_TARGET !== "safari" && p !== null && !p.fork && dialBlock === null && p.changed;
+  return verifiedMoveWaits() || changedHere ? "server_moved" : "server_moved_unconfirmed";
+}
+
 /** The card notice the popup shows beside a working server (status). */
 function cardNotice(): Res<"status">["cardNotice"] {
   const p = currentPin;
@@ -2546,6 +2614,7 @@ function ensureLoaded(): Promise<void> {
         ...(snap.serverEnded === true && snap.endedUnconfirmed === true ? { endedUnconfirmed: true as const } : {}),
         // A snapshot that carries no deadline is past it (fail closed): it is locked at once, below.
         lockAt: typeof snap.lockAt === "number" && Number.isFinite(snap.lockAt) ? snap.lockAt : 0,
+        askKeys: askKeysOf(snap.askKeys),
       };
       noteSessionAccount(session.userId);
       lockAtSaved = session.lockAt;
@@ -2623,6 +2692,7 @@ function persistSession(): Promise<void> {
     ...(session.serverEnded ? { serverEnded: true as const } : {}),
     ...(session.endedUnconfirmed ? { endedUnconfirmed: true as const } : {}),
     lockAt: session.lockAt, // the deadline is kept with the session; a worker that restores it checks it
+    ...(session.askKeys ? { askKeys: session.askKeys } : {}),
     // The closed form's facts are held under a symbol, which the copy cannot carry: each item's facts go beside it.
     items: session.items.map((i) => ({ ...i, facts: closedFacts(i.doc) })),
   };
@@ -2770,8 +2840,11 @@ async function doLock(reason: "idle" | "manual" | "signout" = "manual", seen?: {
   if (unansweredAtLock !== null && session !== null) keptUnconfirmed = { email: session.email, refreshToken: unansweredAtLock };
   // The shared vaults' keys are wiped with the session (they only open items; the personal key may still be sealing).
   if (session !== null) for (const [id, vk] of session.vaultKeys) if (id !== session.personalVaultId) vk.fill(0);
+  ask.endLife(); // the ask's grace ends, and an ask on show is dropped for good (askagain.ts)
   session = null; // in-memory vault material — INCLUDING the memory-only uvk (breaker B1) — is dropped
   forgetHeldMemory(); // held conflict copies stay sealed at rest; a sign-out removes them below
+  // Every site's passkey request waiting on andvari ends, refused, and its prompt closes (passkeyworker.ts).
+  if (typeof __ANDVARI_PASSKEYS_ENABLED__ === "boolean" && __ANDVARI_PASSKEYS_ENABLED__) passkeyRelay?.locked();
   dropSaveSwitch(); // the popup's switch holds until a lock: the next unlock starts at the default
   stashOwed = null; // the arm below rewrites (or the wipe removes) any stash an unlock could not clear
   timerRefused.autolock = timerRefused.resync = false; // the next session's alarms are asked for afresh
@@ -3040,7 +3113,9 @@ function browserSessionReported(): void {
   // step (a usage round derives its own key before its first wait, a save seals before it sends and checks the session
   // after, a pull or a settle that resumes finds the session gone). A load in flight wipes its own (wipeJudged).
   wipeJudged(session);
+  ask.endLife(); // the ask's grace ends, and an ask on show is dropped for good (askagain.ts)
   session = null;
+  if (typeof __ANDVARI_PASSKEYS_ENABLED__ === "boolean" && __ANDVARI_PASSKEYS_ENABLED__) passkeyRelay?.locked();
   api.setTokens(null, null);
   dropEnrollSecretCache();
   clearPendingUsage();
@@ -3785,10 +3860,26 @@ async function dispatch(msg: Req, sender: chrome.runtime.MessageSender): Promise
       await doSignOut(); // explicit full sign-out — wipes the quick-unlock blob + co-key too (breaker A3⊕B2)
       return (notConfirmed ? { ok: true, notice: "session_not_confirmed" } : { ok: true }) satisfies Res<"signOut">;
     }
-    case "unlock":
-      return unlockWithMapping(msg.email, msg.password);
+    case "unlock": {
+      const attempt = unlockWithMapping(msg.email, msg.password);
+      // unlock() took this attempt's number (redeemGen) before its first wait: where its password was typed is noted
+      // under that number, for the session the attempt itself may open (hydrateSession).
+      if (typeof __ANDVARI_PASSKEYS_ENABLED__ === "boolean" && __ANDVARI_PASSKEYS_ENABLED__) passkeyUnlockNotes?.sent(redeemGen, unlockTypedIn(sender, EXTENSION_BASE, chrome.runtime.getURL(PASSKEY_PROMPT_PAGE)));
+      return clearedAfterPasswordUnlock(await attempt);
+    }
     case "unlockTotp":
-      return unlockTotp(msg.code);
+      return clearedAfterPasswordUnlock(await unlockTotp(msg.code));
+    // The ask before the popup shows or copies a secret (askagain.ts); our own pages only (the sender gate above).
+    case "askState":
+      return ask.state(session?.userId ?? null) satisfies Promise<Res<"askState">>;
+    case "requestSecret":
+      return requestSecretAnswer(msg);
+    case "answerAsk":
+      return { answer: await ask.answer(session?.userId ?? null, typeof msg.password === "string" ? msg.password : "") } satisfies Res<"answerAsk">;
+    case "cancelAsk":
+      return { ok: ask.cancel() } satisfies Res<"cancelAsk">;
+    case "setAskAgain":
+      return { ok: await ask.setAskAgain(session?.userId ?? null, msg.on === true) } satisfies Res<"setAskAgain">;
     case "cancelTotp":
       clearPendingTotp(); // popup "start over" / bad-code cap → drop the in-memory challenge
       return { ok: true } satisfies Res<"cancelTotp">;
@@ -3877,8 +3968,14 @@ async function dispatch(msg: Req, sender: chrome.runtime.MessageSender): Promise
       return { locked: false, items } satisfies Res<"cardItems">;
     }
     case "reveal":
+      // The popup's own Show and Copy (no tab) go through the ask; a page's fill (a tab sender) is not asked. In the
+      // Safari build with the andvari app's vault this worker does not ask: the reveal goes to the app instead
+      // (appVaultDispatch, before this switch), naming the popup as asker and show as op, and the app asks.
+      if (sender.tab === undefined && session && !(await askPasses(askUseOf(msg, sender), msg.itemId))) return { ok: false, code: "not_allowed", error: "not confirmed" } satisfies Res<"reveal">;
       return reveal(msg, sender);
     case "revealCardField":
+      // The card's secret fields (its number and code) are asked; its expiry and name are not secrets.
+      if (sender.tab === undefined && session && (msg.field === "number" || msg.field === "cvv") && !(await askPasses(askUseOf(msg, sender), msg.itemId))) return { ok: false, error: "not confirmed" } satisfies Res<"revealCardField">;
       return revealCardField(msg, sender);
     case "fillFromPopup":
       return fillFromPopup(msg.itemId, sender, typeof msg.confirmedOtherSite === "string" ? msg.confirmedOtherSite : null, typeof msg.page === "string" ? msg.page : null);
@@ -3963,6 +4060,15 @@ async function dispatch(msg: Req, sender: chrome.runtime.MessageSender): Promise
       // setTotp). Without this, any page frame could pull the live 2FA code for an arbitrary
       // itemId while unlocked; the popup has no tab, so this is behavior-preserving for it.
       if (sender.tab !== undefined) return { ok: false } satisfies Res<"totp">;
+      // A code copied in the popup is asked like any secret. The chips' ticker (no forCopy) never puts an ask on show:
+      // outside the grace it is told an ask is needed, and only a press asks.
+      if (session) {
+        if (msg.forCopy === true) {
+          if (!(await askPasses("copy", msg.itemId))) return { ok: false } satisfies Res<"totp">;
+        } else if (!(await ask.passesWithoutAsk(session.userId))) {
+          return { ok: false, code: "ask_needed" } satisfies Res<"totp">;
+        }
+      }
       const held = session?.items.find((i) => i.itemId === msg.itemId);
       const uri = held === undefined ? undefined : openItem(held)?.login?.totp;
       if (!uri) return { ok: false } satisfies Res<"totp">;
@@ -4624,6 +4730,9 @@ async function unlock(email: string, password: string): Promise<Res<"unlock">> {
   // password rule holds: prelogin, the sign-in proof and a TOTP code go only to this origin.
   await ensureCardFresh();
   if (gen !== redeemGen || session) return { ok: false, code: "aborted" };
+  // A verified card names a move waiting for the person (spec 01 section 5.2): no proof is signed for the old address,
+  // where the server would answer it as moved. The card notice and its press say it; following is the person's choice.
+  if (verifiedMoveWaits()) return { ok: false, code: "server_moved" };
   // The api of the origin whose card was just checked, held for the whole sign-in. A
   // switch replaces the module's `api` (and bumps redeemGen); the KDF takes seconds, so the generation is checked
   // again after it, before the device record and before anything derived from the password is sent.
@@ -4659,12 +4768,18 @@ async function unlock(email: string, password: string): Promise<Res<"unlock">> {
       // another sign-in) is the attempt's no longer: it says "aborted", so nothing names the account afterwards (the
       // caller remembers the email on a "totp_required"; before, a late one put it back after a forget).
       if (!current()) return { ok: false, code: "aborted" };
+      // The server's moved answer: refused before the password was checked, no session issued, and the proof is not
+      // sent again. The card chain is read again to tell a verified move from one no card confirms.
+      if (e instanceof ApiError && e.code === ORIGIN_MOVED) {
+        const code = await afterMovedAnswer();
+        return current() ? { ok: false, code } : { ok: false, code: "aborted" };
+      }
       // Enrolled second factor: hold the ALREADY-DERIVED {authSignSeed, wrapKey} (no second Argon2id) so
       // the code retry (unlockTotp) can sign a fresh proof; the popup renders a code field. Memory-only: the pendingTotp
       // declaration says why the wrap key never goes to storage. Rethrow, then unlockWithMapping says "totp_required".
       if (e instanceof ApiError && e.status === 401 && e.code === "totp_required") {
         clearPendingTotp();
-        pendingTotp = { origin: serverUrl, email, authSignSeed: seed, wrapKey: wk, device, replaces, expiresAt: Date.now() + PENDING_TOTP_TTL_MS };
+        pendingTotp = { origin: serverUrl, email, authSignSeed: seed, wrapKey: wk, device, replaces, expiresAt: Date.now() + PENDING_TOTP_TTL_MS, attempt: gen };
         armPendingTotpTimer(pendingTotp);
         held = true;
       }
@@ -4674,7 +4789,7 @@ async function unlock(email: string, password: string): Promise<Res<"unlock">> {
     // answered after "Forget this server" wrote it back (the email in its key, the device secret and id in its value).
     // A sign-in left behind is ended by hydrateSession's first check. The record is written there, once the served account
     // passed the checks: before, a refused sign-in had already replaced the row id the record named.
-    return await hydrateSession(email, s, wk, gen, from, { dev: device, current, heldRunByCaller: true });
+    return await hydrateSession(email, s, wk, gen, from, { dev: device, current, heldRunByCaller: true }, gen);
   } finally {
     // Every exit but the two-step wait (which now holds both) fills the seed and the wrap key with zeros: after
     // hydrateSession has opened the vault with wk, at a refusal and at a throw (spec 01 §2 Zeroization). The master
@@ -4703,6 +4818,9 @@ async function hydrateSession(
   // heldRunByCaller: the caller writes to the trusted store after this answers (the password unlock remembers the
   // address), and sends the held conflict copies itself once that write is done (unlockWithMapping).
   device: { dev: { rec: DeviceRecord; key: string | null }; current: () => boolean; heldRunByCaller?: boolean },
+  // The number of the attempt that sent the master password (the TOTP retry's is its challenge's): its note goes with
+  // the session installed here.
+  passwordAttempt: number,
 ): Promise<Res<"unlock">> {
   if (gen !== redeemGen || session) {
     await endAbandonedSignIn(from, { access: s.accessToken, refresh: s.refreshToken }, s.userId, from.owner, false); // superseded before we touched `api`
@@ -4788,6 +4906,7 @@ async function hydrateSession(
         ownerContacts: contacts ?? undefined,
         personalVaultId,
         uvk,
+        askKeys: askKeysOf(s.accountKeys), // opened above with this password: what the ask checks a password against
         waitingGrants: waiting,
         homes: homed.homes,
         homesKnown: homed.known,
@@ -4799,6 +4918,11 @@ async function hydrateSession(
         lockAt: Date.now() + lockWindowMs(), // the deadline starts at the install; armAutoLock below moves it
       };
       noteSessionAccount(s.userId);
+      if (typeof __ANDVARI_PASSKEYS_ENABLED__ === "boolean" && __ANDVARI_PASSKEYS_ENABLED__) {
+        // Where the password of the attempt that opened this very session was typed (the passkey prompt reads it).
+        const typedIn = passkeyUnlockNotes?.opened(passwordAttempt) ?? null;
+        if (typedIn !== null) passkeyUnlockTypedIn.set(session, typedIn);
+      }
       keysInstalled = true;
     } finally {
       if (!keysInstalled) wipeJudged({ vaultKeys });
@@ -4955,6 +5079,13 @@ async function doUnlockTotp(code: string): Promise<Res<"unlockTotp">> {
     s = await api.signedLogin(p.email, pre.nonce, authSignKeypair(p.authSignSeed).secretKey, deviceObject(p.device.rec), code, p.replaces);
   } catch (e) {
     if (session) return { ok: true }; // lost the race but the vault is open — not an error
+    if (e instanceof ApiError && e.code === ORIGIN_MOVED) {
+      // The server's moved answer to the code's login: the held keys sign only for the old address, so they go now and
+      // nothing is sent again; the card chain is read again, as at the password's login.
+      if (livePendingTotp() === p) clearPendingTotp();
+      const moved = await afterMovedAnswer();
+      return gen === redeemGen ? { ok: false, code: moved } : { ok: false, code: "aborted" };
+    }
     if (e instanceof ApiError) {
       // 401 here is NOT the sign-in key (its proof passed at stash time); it is the code (wrong/replayed) or, in a
       // 5-min-window edge, a server-side password change; the popup caps consecutive bad codes and
@@ -4974,7 +5105,7 @@ async function doUnlockTotp(code: string): Promise<Res<"unlockTotp">> {
   }
   try {
     // The device record is written by hydrateSession once the served account passed its checks.
-    return await hydrateSession(p.email, s, p.wrapKey, gen, from, { dev: p.device, current: () => gen === redeemGen && !session }); // clears pendingTotp on success
+    return await hydrateSession(p.email, s, p.wrapKey, gen, from, { dev: p.device, current: () => gen === redeemGen && !session }, p.attempt); // clears pendingTotp on success
   } catch (e) {
     return { ok: false, code: mapUnlockError(e), error: String(e) };
   }
@@ -5132,6 +5263,7 @@ async function doUnlockWithBio(): Promise<Res<"unlockWithBio">> {
   await ensureLoaded();
   earlierOffer = null; // a later attempt clears the offer to forget an earlier account
   if (session) return { ok: true }; // already unlocked (a race)
+  if (!(await quickUnlockAllowedNow("biometric"))) return { ok: false, code: "not_armed" };
   await Promise.race([lockRefreshSettled, delay(REDEEM_FOLLOWS_REFRESH_MS)]); // the record's pair, answered late
   if (session) return { ok: true };
   const gen = redeemGen;
@@ -5157,6 +5289,7 @@ async function doUnlockWithPin(pin: string): Promise<Res<"unlockWithPin">> {
   await ensureLoaded();
   earlierOffer = null; // a later attempt clears the offer to forget an earlier account
   if (session) return { ok: true }; // already unlocked (a race) — nothing to redeem
+  if (!(await quickUnlockAllowedNow("pin"))) return { ok: false, code: "not_armed" };
   // A refresh a lock stopped waiting for brings the record's pair when it answers; the redeem reads after it.
   await Promise.race([lockRefreshSettled, delay(REDEEM_FOLLOWS_REFRESH_MS)]);
   if (session) return { ok: true };
@@ -5284,6 +5417,7 @@ async function finishRedeem(begin: BeginRedeemOk, gen: number): Promise<RedeemDa
               ownerContacts: contacts ?? undefined,
               personalVaultId,
               uvk: begin.uvk, // UVK retained in memory (breaker B1) so a re-enroll from this QUICK session works
+              askKeys: askKeysOf(keys), // the seed opened under begin.uvk above: what the ask checks a password against
               waitingGrants: waiting,
               homes: homed.homes,
               homesKnown: homed.known,
@@ -5950,10 +6084,486 @@ function reveal(msg: Extract<Req, { type: "reveal" }>, sender: chrome.runtime.Me
   // The credential is being handed out for a fill — that is the use (spec 02 §8.2). Recorded at
   // the single success choke point, AFTER every gate, so a refused reveal never counts as one.
   recordUsage(msg.itemId);
+  const secret: RevealedSecret = { username: whole.login?.username ?? null, password: whole.login?.password ?? null, totpCode };
+  // This extension's own page (the popup) gets only the field it names, and the password alone when it names none; the
+  // others stay in the worker. A page's reveal is a fill, which needs the whole login, whatever field its message names.
+  return { ok: true, secret: isExtensionPageSender(sender, EXTENSION_BASE) ? popupField(secret, msg.field) : secret };
+}
+
+function isRevealField(field: unknown): field is RevealField {
+  return field === "username" || field === "password" || field === "code";
+}
+
+/** The one field the popup's reveal may take: the one it names, the password when it names none, null for anything else. */
+function popupRevealField(field: unknown): RevealField | null {
+  if (field === undefined) return "password";
+  return isRevealField(field) ? field : null;
+}
+
+/** [secret] with only [field] kept; the other two are null. An empty value counts as none. */
+function onlyField(secret: RevealedSecret, field: RevealField | null): RevealedSecret {
+  const kept = (v: string | null) => (v === "" ? null : v);
   return {
-    ok: true,
-    secret: { username: whole.login?.username ?? null, password: whole.login?.password ?? null, totpCode },
+    username: field === "username" ? kept(secret.username) : null,
+    password: field === "password" ? kept(secret.password) : null,
+    totpCode: field === "code" ? kept(secret.totpCode) : null,
   };
+}
+
+/** What the popup's reveal hands over: the field it names, or the password alone; nothing for a field it cannot name. */
+function popupField(secret: RevealedSecret, field: unknown): RevealedSecret {
+  return onlyField(secret, popupRevealField(field));
+}
+
+// ---- The ask before the popup shows or copies a secret (askagain.ts) ----
+// The grace lives in this worker's memory only (a new worker life has none); the count, the notice,
+// master-password-only, the setting and the change version are kept per account in a database of their own in the
+// extension origin (askagain.ts ASK_DB_NAME: no page and no content script reaches it, and it shares no transaction
+// with the trusted store), never sent to the server.
+
+const askDb = idbKv(() => (globalThis as { indexedDB?: IDBFactory }).indexedDB, ASK_DB_NAME);
+const ask = new AskWorker({
+  store: {
+    read: async (key) => (await askDb.get(key))[key],
+    write: async (key, value) => {
+      await askDb.set({ [key]: value });
+    },
+  },
+  monoNow: () => performance.now(),
+  check: (password) => checkMasterPasswordForAsk(password),
+  lockVault: () => doLock("manual"),
+});
+
+// ---- Passkeys for sites: the relay's worker side (passkeyworker.ts), with the switch on only ----
+// The page's request reaches andvari's own prompt, a window of this extension (passkey-prompt.html), one request at a
+// time; the site is the browser-set sender origin; a create answers the site only once the server holds the new
+// passkey; the master password asked for verification goes through the ask's counted check (askagain.ts).
+
+/** The port the prompt window opens (passkeypromptwindow.ts PROMPT_PORT) and its page. */
+const PASSKEY_PROMPT_PORT = "andvari-passkey-prompt";
+const PASSKEY_PROMPT_PAGE = "passkey-prompt.html";
+/** How long an opened prompt window may take to connect before the request reads it as closed (timeout). */
+const PASSKEY_PROMPT_CONNECT_MS = 15_000;
+
+/** The tests' stand-in for the prompt window (usePasskeyPrompt), or null: the window. */
+let passkeyPromptStandIn: ((call: PromptCall) => Promise<PromptAnswer>) | null = null;
+/** The last states told to the stand-in's windows (passkeyEndsTold). */
+const passkeyStandInEnds: { end: PromptEnd; site: string }[] = [];
+/** What the prompt window was last told about a passkey made here, by credential id (base64url). Memory only. */
+const passkeyShown = new Map<string, "saved" | "replaced">();
+/** The opened prompt windows waiting for their port, by window id. */
+const passkeyPromptWaiting = new Map<number, (port: chrome.runtime.Port) => void>();
+/** A number per session object, so the relay can tell an unlock happened between two reads. */
+const passkeySessionNumbers = new WeakMap<Session, number>();
+let passkeySessionCount = 0;
+/** Where the master password that opened a session was typed: this extension's passkey prompt page (in the window
+ *  [windowId]), or another page of ours. Memory only, per session. */
+const passkeyUnlockTypedIn = new WeakMap<Session, UnlockTypedIn>();
+/** Where the master password of the latest sign-in attempt was typed (dispatch "unlock"), read by hydrateSession for
+ *  the session that attempt opens. Memory only. */
+const passkeyUnlockNotes: UnlockNotes | null = typeof __ANDVARI_PASSKEYS_ENABLED__ === "boolean" && __ANDVARI_PASSKEYS_ENABLED__ ? new UnlockNotes() : null;
+
+/**
+ * The tests' stand-in for andvari's prompt window (pkxseam.ts usePrompt): from now on, in this worker
+ * life, every prompt call goes to [prompt] in place of the window, and its answer is taken as the window's. The
+ * extension itself never calls it.
+ */
+export function usePasskeyPrompt(prompt: ((call: PromptCall) => Promise<PromptAnswer>) | null): void {
+  passkeyPromptStandIn = prompt;
+}
+
+/** What the prompt window was last told about the passkey [credentialId] (base64url) made here: saved, replaced, or
+ *  null for neither (pkxseam.ts shownFor). */
+export function passkeyShownFor(credentialId: string): "saved" | "replaced" | null {
+  return passkeyShown.get(credentialId) ?? null;
+}
+
+/** The last states the tests' stand-in window was told, in order. Memory only, and only while the stand-in is in place;
+ *  the extension itself never calls it. */
+export function passkeyEndsTold(): { end: PromptEnd; site: string }[] {
+  return passkeyStandInEnds.map((e) => ({ ...e }));
+}
+
+/** A passkey record of a login (the stored form) as the authenticator reads it; the private key only [withKey]. */
+function passkeyRecordOf(p: unknown, withKey: boolean): (PasskeyKeyRecord & { userName: string }) | null {
+  if (p === null || typeof p !== "object" || Array.isArray(p)) return null;
+  const r = p as Record<string, unknown>;
+  if (typeof r.credentialId !== "string" || typeof r.userHandle !== "string" || typeof r.rpId !== "string" || typeof r.alg !== "number" || typeof r.userName !== "string") return null;
+  const credentialId = b64Strict(r.credentialId);
+  const userHandle = b64Strict(r.userHandle);
+  const privateKeyPkcs8 = withKey ? (typeof r.privateKey === "string" ? b64Strict(r.privateKey) : null) : new Uint8Array(0);
+  if (credentialId === null || userHandle === null || privateKeyPkcs8 === null) return null;
+  return { credentialId, rpId: r.rpId, userHandle, privateKeyPkcs8, alg: r.alg, userName: r.userName };
+}
+
+/** The personal vault's passkeys of [s], from the closed forms it holds (no private key). */
+function heldPasskeys(s: Session): HeldPasskey[] {
+  const out: HeldPasskey[] = [];
+  for (const it of s.items) {
+    if (it.vaultId !== s.personalVaultId || it.doc.type !== "login") continue;
+    const rec = passkeyRecordOf((it.doc.login as Record<string, unknown> | undefined)?.passkey, false);
+    if (rec !== null) out.push({ itemId: it.itemId, userName: rec.userName, record: rec });
+  }
+  return out;
+}
+
+/**
+ * The server first (as Android's mustReachServer): the new passkey [made] goes out alone, in the
+ * login of the personal vault that holds this account's passkey at this site (spec 08 section 7: replaced, "replaced")
+ * or in a new login ("saved"), and is said to be either only once the server holds it (applied, or a conflict with a
+ * rev), whatever the steps on this device after that answer do. A lost answer to the replacing put is "cannotTell": the
+ * server may hold the new passkey in place of the old one. A refusal, no answer, the new login's lost answer or a session
+ * ended meanwhile is "notSaved": nothing is kept on this device.
+ */
+async function savePasskey(s: Session, made: Extract<PasskeyCreateOutcome, { kind: "created" }>, req: SiteRequest): Promise<"saved" | "replaced" | "notSaved" | "cannotTell"> {
+  const c = req.create;
+  if (c === null || session !== s || !s.personalVaultId) return "notSaved";
+  const credentialId = b64Encode(made.record.credentialId);
+  const userHandle = b64Encode(made.record.userHandle);
+  const record: Record<string, unknown> = {
+    credentialId,
+    rpId: made.record.rpId,
+    ...(c.rpName !== null ? { rpName: c.rpName } : {}),
+    userHandle,
+    userName: c.userName,
+    ...(c.userDisplayName !== null ? { userDisplayName: c.userDisplayName } : {}),
+    alg: made.record.alg,
+    privateKey: b64Encode(made.record.privateKeyPkcs8),
+    createdAt: Date.now(),
+  };
+  const held = s.items.find((it) => {
+    if (it.vaultId !== s.personalVaultId || it.doc.type !== "login") return false;
+    const p = passkeyRecordOf((it.doc.login as Record<string, unknown> | undefined)?.passkey, false);
+    return p !== null && p.rpId === made.record.rpId && b64Encode(p.userHandle) === userHandle;
+  });
+  try {
+    if (held !== undefined) {
+      const whole = openItem(held);
+      if (whole === null || whole.login === undefined) return "notSaved";
+      const doc = { ...whole, login: { ...whole.login, passkey: record } } as ItemDoc;
+      // putExisting's own steps, with the put's outcomes kept apart: a lost answer cannot be told, and a put that landed
+      // is replaced whatever the steps after it do.
+      const fv = Math.max(LOGIN_FORMAT_VERSION, held.formatVersion);
+      let r: SentPut | undefined;
+      try {
+        r = await putItem(held.itemId, held.vaultId, doc, held.rev, fv);
+      } catch (e) {
+        return e instanceof PutAnswerLostError ? "cannotTell" : "notSaved";
+      }
+      if (!putLanded(r)) return "notSaved";
+      try {
+        holdSent(held, r.sealed);
+        held.rev = r.newItemRev ?? held.rev + 1;
+        held.formatVersion = fv;
+        if (session === s) persistSession();
+        await materializeConflictCopy(r, held.vaultId, s);
+      } catch {
+        /* the put landed: the server holds the new passkey */
+      }
+      return "replaced";
+    }
+    const ids: LostPut = { itemId: crypto.randomUUID(), mutationId: crypto.randomUUID(), vaultId: s.personalVaultId };
+    const doc = { type: "login", name: made.record.rpId, login: { username: c.userName, password: "", uris: [req.origin], passkey: record } } as ItemDoc;
+    const p = await putNewItem(ids, s.personalVaultId, doc, LOGIN_FORMAT_VERSION);
+    if ("lostAnswer" in p) return "notSaved";
+    const r = p.landed;
+    if (!putLanded(r)) return "notSaved";
+    // A lock or a sign-out meanwhile: the write landed under its account (its next unlock pulls it), never added here.
+    // The put landed: saved, whatever the steps after it do.
+    try {
+      if (session === s) {
+        s.items = itemsUnderHeldKeys([...s.items, { itemId: ids.itemId, vaultId: s.personalVaultId, rev: r.newItemRev ?? 1, formatVersion: LOGIN_FORMAT_VERSION, ...r.sealed }], s.vaultKeys);
+        persistSession();
+        await materializeConflictCopy(r, s.personalVaultId, s);
+      }
+    } catch {
+      /* the put landed: the server holds the new passkey */
+    }
+    return "saved";
+  } catch {
+    return "notSaved";
+  }
+}
+
+/** The open vault as the relay uses it, or null while locked. */
+function passkeyVault(): PasskeyVault | null {
+  const s = session;
+  if (s === null || !s.personalVaultId) return null;
+  return {
+    account: s.userId,
+    held: () => (session === s ? heldPasskeys(s) : []),
+    open: (itemId) => {
+      if (session !== s) return null;
+      const it = s.items.find((i) => i.itemId === itemId && i.vaultId === s.personalVaultId);
+      const whole = it === undefined ? null : openItem(it);
+      return passkeyRecordOf((whole?.login as Record<string, unknown> | undefined)?.passkey, true);
+    },
+    save: (made, req) => savePasskey(s, made, req),
+  };
+}
+
+/** The prompt's answer as the window sent it, or timeout when it is not one. */
+function promptAnswerOf(a: unknown): PromptAnswer {
+  if (a === null || typeof a !== "object") return { kind: "timeout" };
+  const r = a as Record<string, unknown>;
+  if (r.kind === "allow") return typeof r.masterPassword === "string" ? { kind: "allow", choice: r.choice ?? null, masterPassword: r.masterPassword } : { kind: "allow", choice: r.choice ?? null };
+  if (r.kind === "unlocked" || r.kind === "deny") return { kind: r.kind };
+  return { kind: "timeout" };
+}
+
+/** The andvari account the window names, and unlocks in place while locked. */
+async function promptAccount(): Promise<{ email: string; serverName: string | null; serverOrigin: string }> {
+  let email = session?.email ?? null;
+  if (email === null) email = await readRememberedEmail().catch(() => null);
+  return { email: email ?? "", serverName: currentPin === null ? null : nameText(currentPin.pin.name), serverOrigin: serverUrl };
+}
+
+/**
+ * The prompt for one request: the tests' stand-in, or andvari's own window (passkey-prompt.html), opened
+ * with windows.create at the first call and reached on the port it opens. A window closed, or one that never
+ * connects, answers timeout. Its last state goes on the same port. After the person's own answer, with no last state
+ * since, the worker removes this window by the id it opened; any other end only closes the port, and the window stays
+ * until the person's press. A hand-on gives the page's window the focus back. An unlock was typed in the window when the
+ * passkey prompt page of this very window sent it; the stand-in has no page of its own (the tests' prompt unlocks
+ * through the popup's own message), so for it an unlock typed in any page of ours counts.
+ */
+function passkeyPromptFor(req: SiteRequest): PromptWindow {
+  const standIn = passkeyPromptStandIn;
+  if (standIn !== null) return { ask: (call) => standIn(call), end: (end, site) => void passkeyStandInEnds.push({ end, site }), close: async () => {}, unlockedHere: (by) => by !== null && typeof by === "object" };
+  let openedWindowId: number | null = null;
+  let opened: Promise<{ windowId: number | null; port: chrome.runtime.Port | null }> | null = null;
+  let closed = false;
+  const answers: ((a: PromptAnswer) => void)[] = [];
+  const open = (): Promise<{ windowId: number | null; port: chrome.runtime.Port | null }> =>
+    (opened ??= (async () => {
+      let windowId: number | null = null;
+      try {
+        const w = await chrome.windows.create({ url: chrome.runtime.getURL(PASSKEY_PROMPT_PAGE), type: "popup", width: 440, height: 620, focused: true });
+        windowId = typeof w?.id === "number" ? w.id : null;
+      } catch {
+        windowId = null;
+      }
+      openedWindowId = windowId;
+      if (windowId === null) return { windowId, port: null };
+      const id = windowId;
+      const port = await new Promise<chrome.runtime.Port | null>((resolve) => {
+        const t = setTimeout(() => {
+          passkeyPromptWaiting.delete(id);
+          resolve(null);
+        }, PASSKEY_PROMPT_CONNECT_MS);
+        passkeyPromptWaiting.set(id, (p) => {
+          clearTimeout(t);
+          passkeyPromptWaiting.delete(id);
+          resolve(p);
+        });
+      });
+      if (port === null) {
+        try {
+          await chrome.windows.remove(id);
+        } catch {
+          /* already closed */
+        }
+        return { windowId, port: null };
+      }
+      port.onMessage.addListener((m: unknown) => {
+        if (m !== null && typeof m === "object" && (m as { type?: unknown }).type === "passkeyPromptAnswer") answers.shift()?.(promptAnswerOf((m as { answer?: unknown }).answer));
+      });
+      port.onDisconnect.addListener(() => {
+        closed = true;
+        for (const f of answers.splice(0)) f({ kind: "timeout" });
+      });
+      return { windowId, port };
+    })());
+  return {
+    ask: async (call) => {
+      const { port } = await open();
+      if (port === null || closed) return { kind: "timeout" };
+      const account = await promptAccount();
+      return new Promise<PromptAnswer>((resolve) => {
+        answers.push(resolve);
+        try {
+          port.postMessage({ type: "passkeyPromptCall", call, account });
+        } catch {
+          answers.splice(answers.indexOf(resolve) >>> 0, 1);
+          resolve({ kind: "timeout" });
+        }
+      });
+    },
+    end: (end, site) => {
+      void opened?.then(({ port }) => {
+        try {
+          port?.postMessage({ type: "passkeyPromptEnd", end, site });
+        } catch {
+          /* the window is gone */
+        }
+      });
+    },
+    close: async (handOn, remove) => {
+      const o = opened === null ? null : await opened;
+      // Only the window this request opened, and only once the person's answer came on its port.
+      if (remove && o !== null && o.port !== null && o.windowId !== null) {
+        try {
+          await chrome.windows.remove(o.windowId);
+        } catch {
+          /* already closed */
+        }
+      }
+      try {
+        o?.port?.disconnect();
+      } catch {
+        /* already closed */
+      }
+      if (handOn && req.place.windowId !== null) {
+        try {
+          await chrome.windows.update(req.place.windowId, { focused: true });
+        } catch {
+          /* the page's window is gone */
+        }
+      }
+    },
+    unlockedHere: (by) => typedInWindow(by, openedWindowId),
+  };
+}
+
+/** A runtime port opened to this worker: the prompt window's (our own page, in a window we opened) or a request's. */
+function passkeyConnected(port: chrome.runtime.Port): void {
+  if (port.name === PASSKEY_PROMPT_PORT) {
+    const s = port.sender;
+    const windowId = s?.tab?.windowId;
+    const waiting = typeof windowId === "number" && isExtensionPageSender(s, EXTENSION_BASE) && (s?.url ?? "").startsWith(chrome.runtime.getURL(PASSKEY_PROMPT_PAGE)) ? passkeyPromptWaiting.get(windowId) : undefined;
+    if (waiting !== undefined) waiting(port);
+    else port.disconnect();
+    return;
+  }
+  passkeyRelay?.connected(port);
+}
+
+/** The relay's worker side: with the switch off, none (and none of this is bundled). */
+const passkeyRelay: PasskeyWorker | null = typeof __ANDVARI_PASSKEYS_ENABLED__ === "boolean" && __ANDVARI_PASSKEYS_ENABLED__ ? new PasskeyWorker({
+  loaded: () => ensureLoaded(),
+  due: () => lockIfDue().then(() => {}),
+  vault: () => passkeyVault(),
+  unlocks: () => {
+    const s = session;
+    if (s === null) return { seq: 0, byPassword: false, by: null };
+    let n = passkeySessionNumbers.get(s);
+    if (n === undefined) passkeySessionNumbers.set(s, (n = ++passkeySessionCount));
+    return { seq: n, byPassword: s.provenance === "PASSWORD", by: passkeyUnlockTypedIn.get(s) ?? null };
+  },
+  canUnlock: async () => (await readRememberedEmail().catch(() => null)) !== null,
+  check: async (password) => {
+    const s = session;
+    return s === null ? "wait" : ask.checkCounted(s.userId, password);
+  },
+  window: (req) => passkeyPromptFor(req),
+  shown: (credentialId, end) => void passkeyShown.set(b64Encode(credentialId), end),
+  timer: (fn, ms) => {
+    const t = setTimeout(fn, ms);
+    (t as unknown as { unref?: () => void }).unref?.();
+    return () => clearTimeout(t);
+  },
+  token: () => crypto.randomUUID(),
+}) : null;
+if (typeof __ANDVARI_PASSKEYS_ENABLED__ === "boolean" && __ANDVARI_PASSKEYS_ENABLED__) {
+  atLoad("runtime.onConnect", () => chrome.runtime.onConnect.addListener((port) => passkeyConnected(port)));
+}
+
+/**
+ * What the ask of a reveal is for: a copy when the request says so and comes from this extension's own page (the
+ * popup), else a show. A page's flag counts for nothing: a page's reveal is a fill, and fills are not asked.
+ */
+function askUseOf(msg: { forCopy?: boolean }, sender: chrome.runtime.MessageSender): AskUse {
+  return msg.forCopy === true && isExtensionPageSender(sender, EXTENSION_BASE) ? "copy" : "show";
+}
+
+/** The ask's gate for the signed-in account: true at once inside the grace or with the setting off, else at the yes. */
+function askPasses(use: AskUse, itemId: string | null): Promise<boolean> {
+  return session ? ask.pass(session.userId, use, itemId) : Promise.resolve(false);
+}
+
+const ASK_FIELDS: readonly AskField[] = ["password", "notes", "totp", "cardNumber", "cardCode"];
+
+/** The one road for a value: asked first (outside the grace), then the field read at the yes; null when it ends otherwise. */
+async function requestSecretAnswer(msg: Extract<Req, { type: "requestSecret" }>): Promise<Res<"requestSecret">> {
+  const s = session;
+  if (!s || typeof msg.itemId !== "string" || !ASK_FIELDS.includes(msg.field)) return { value: null };
+  if (!(await askPasses(msg.use === "copy" ? "copy" : "show", msg.itemId)) || session !== s) return { value: null };
+  const held = s.items.find((i) => i.itemId === msg.itemId);
+  const whole = held === undefined ? null : openItem(held);
+  if (whole === null) return { value: null };
+  const v =
+    msg.field === "password"
+      ? whole.login?.password
+      : msg.field === "totp"
+        ? whole.login?.totp
+        : msg.field === "notes"
+          ? (whole as { notes?: unknown }).notes
+          : msg.field === "cardNumber"
+            ? digitsOnly(whole.card?.number ?? "")
+            : whole.card?.securityCode;
+  return { value: typeof v === "string" && v !== "" ? v : null };
+}
+
+/**
+ * The ask's check of the master password, on this device, as the unlock checks one: the password, through the KDF
+ * with the salt and parameters this session's unlock was given, must open the wrapped vault key that unlock opened
+ * (Session.askKeys), and the identity seed must open under the key it gives, as it did at the unlock (so a wrapped key
+ * served under a password of the server's choosing opens nothing here). No request is sent: offline it answers too.
+ * Every buffer derived from the password is filled with zeros; the password itself is dropped with the message.
+ * "unavailable" (never counted) only when this session keeps nothing to check against (an older snapshot).
+ */
+async function checkMasterPasswordForAsk(password: string): Promise<AskCheck> {
+  const s = session;
+  const kept = s?.askKeys;
+  if (!s || !kept) return "unavailable";
+  let wrapped: Uint8Array;
+  let salt: Uint8Array;
+  let seedEnvelope: Uint8Array;
+  try {
+    assertServerKdfParams(kept.kdfParams);
+    wrapped = fromB64(kept.wrappedUvk);
+    salt = fromB64(kept.kdfSalt);
+    if (envelopeStructuralRefusal(wrapped) !== null) return "unavailable";
+    const seedGate = gateServedEnvelope(kept.encryptedIdentitySeed);
+    if (!seedGate.ok) return "unavailable";
+    seedEnvelope = seedGate.envelope;
+  } catch {
+    return "unavailable";
+  }
+  const mk = await deriveMasterKeyAsync(password, kept.kdfParams, salt);
+  const wk = wrapKey(mk);
+  mk.fill(0);
+  let uvk: Uint8Array | null = null;
+  let seed: Uint8Array | null = null;
+  try {
+    uvk = open(wk, wrapped, adUvk(s.userId));
+    seed = open(uvk, seedEnvelope, adIdkey(s.userId));
+    return session === s ? "ok" : "unavailable";
+  } catch {
+    return session === s ? "wrong" : "unavailable";
+  } finally {
+    wk.fill(0);
+    uvk?.fill(0);
+    seed?.fill(0);
+  }
+}
+
+/** A correct master-password unlock clears the ask's count, notice and master-password-only for its account. */
+async function clearedAfterPasswordUnlock<T extends { ok: boolean }>(res: T): Promise<T> {
+  if (res.ok && session) await ask.clearAfterPasswordUnlock(session.userId);
+  return res;
+}
+
+/** The PIN's and the biometric's rule after the ask's lock: refused while the armed account is master password only. */
+async function quickUnlockAllowedNow(kind: QuickUnlockKind): Promise<boolean> {
+  let userId: string | null = null;
+  try {
+    const rec = await quStore.read();
+    userId = rec !== null && typeof rec.userId === "string" && rec.userId !== "" ? rec.userId : null;
+  } catch {
+    userId = null;
+  }
+  return quickUnlockAllowedAfterAsk(userId === null ? false : await ask.masterPasswordOnly(userId), kind);
 }
 
 // ---- Safari: the andvari app's vault (appvault.ts) ----
@@ -6059,25 +6669,27 @@ async function appVaultDispatch(msg: Req, sender: chrome.runtime.MessageSender):
       if (sender.tab !== undefined) return vault.listAnswer<CardItem>([]) satisfies Res<"cardItems">;
       return vault.listAnswer<CardItem>(appVaultCards(msg.query)) satisfies Res<"cardItems">;
     case "revealCardField": {
-      // The popup's copy of ONE field of one card: only that field is asked of the app.
-      if (sender.tab !== undefined) return { ok: false, error: "not allowed from a page" } satisfies Res<"revealCardField">;
+      // The popup's copy of ONE field of one card: only that field is asked of the app, as a show the app asks for.
+      // The popup is this extension's own page, judged from the browser-set sender, never from a missing tab.
+      if (!isExtensionPageSender(sender, EXTENSION_BASE)) return { ok: false, error: "not allowed from a page" } satisfies Res<"revealCardField">;
       // The card number and the security code are never copied in this build (the popup has no copy
       // button for them), and the worker does not release them to an extension page either: they
       // are filled into a page, or copied in the app.
       if (msg.field === "number" || msg.field === "cvv") return { ok: false, error: "not in this build" } satisfies Res<"revealCardField">;
       if (!vault.unlocked) return { ok: false, error: "locked" } satisfies Res<"revealCardField">;
       const wanted: CardFieldName[] = msg.field === "expiry" ? ["expMonth", "expYear"] : ["name"];
-      const c = await appVaultCard(msg.itemId, wanted);
-      return (c === null ? { ok: false, error: "unknown item" } : cardFieldValue(c, msg.field)) satisfies Res<"revealCardField">;
+      const got = await appVaultCardAnswer(msg.itemId, wanted, appVaultAsk(sender, "show"));
+      if (got.code !== null) return { ok: false, code: got.code, error: "refused" } satisfies Res<"revealCardField">;
+      return (got.card === null ? { ok: false, error: "unknown item" } : cardFieldValue(got.card, msg.field)) satisfies Res<"revealCardField">;
     }
     case "reveal":
       return appVaultReveal(msg, sender);
     case "totp":
-      if (sender.tab !== undefined) return { ok: false } satisfies Res<"totp">;
+      if (!isExtensionPageSender(sender, EXTENSION_BASE)) return { ok: false } satisfies Res<"totp">;
       // One code, when the person copies it. The popup's once-a-second display ticker gets none: a live code for
       // every visible row would be a secret per row per second across the native hop.
       if (msg.forCopy !== true || vault.item(msg.itemId)?.hasTotp !== true) return { ok: false } satisfies Res<"totp">;
-      return appVaultCode(msg.itemId);
+      return appVaultCode(msg.itemId, appVaultAsk(sender, "show"));
     // The lanes of a session this build does not have: sign-in, its quick unlock, and every vault write.
     case "unlock":
     case "unlockTotp":
@@ -6102,12 +6714,34 @@ function appVaultCards(query: string | undefined): CardItem[] {
   return APP_VAULT!.cards().filter((c) => !q || c.name.toLowerCase().includes(q) || c.subtitle.toLowerCase().includes(q));
 }
 
-/** The named fields of one of the app's cards, in the shape of a stored card; null when nothing was released. */
-async function appVaultCard(itemId: string, fields: readonly CardFieldName[]): Promise<StoredCard | null> {
-  const r = await APP_VAULT!.cardFields(itemId, fields);
-  if (r.state !== "card") return null;
+/**
+ * Who asked, for a request to the app: "popup" only for this extension's own page, judged from the browser-set sender
+ * against the extension's base (never from the message body, never from a missing tab); [op] from the worker's road.
+ */
+function appVaultAsk(sender: chrome.runtime.MessageSender, op: AppVaultAsk["op"]): AppVaultAsk {
+  return { asker: isExtensionPageSender(sender, EXTENSION_BASE) ? "popup" : "tab", op };
+}
+
+/**
+ * The popup's code for the app's ask refusing its show: the ask takes the master password only, or the person did not
+ * confirm. Null for anything else, and always for a tab: a fill never gets either.
+ */
+function appVaultAskCode(state: string, ask: AppVaultAsk): "master_password_only" | "not_confirmed" | null {
+  if (ask.asker !== "popup") return null;
+  return state === "masterPasswordOnly" ? "master_password_only" : state === "notConfirmed" ? "not_confirmed" : null;
+}
+
+/** As [appVaultCard], with the popup's code when the app's ask refused the show. */
+async function appVaultCardAnswer(itemId: string, fields: readonly CardFieldName[], ask: AppVaultAsk): Promise<{ card: StoredCard | null; code: "master_password_only" | "not_confirmed" | null }> {
+  const r = await APP_VAULT!.cardFields(itemId, fields, ask);
+  if (r.state !== "card") return { card: null, code: appVaultAskCode(r.state, ask) };
   const f: AppVaultCardFields = r.fields;
-  return { number: f.number, expMonth: f.expMonth, expYear: f.expYear, securityCode: f.cvv, cardholderName: f.name, postalCode: f.postal };
+  return { card: { number: f.number, expMonth: f.expMonth, expYear: f.expYear, securityCode: f.cvv, cardholderName: f.name, postalCode: f.postal }, code: null };
+}
+
+/** The named fields of one of the app's cards, in the shape of a stored card; null when nothing was released. */
+async function appVaultCard(itemId: string, fields: readonly CardFieldName[], ask: AppVaultAsk): Promise<StoredCard | null> {
+  return (await appVaultCardAnswer(itemId, fields, ask)).card;
 }
 
 /** The app's fields a form's declared kinds need: nothing the form did not declare is asked for. */
@@ -6138,10 +6772,15 @@ async function appVaultReveal(msg: Extract<Req, { type: "reveal" }>, sender: chr
   if (!it) return { ok: false, code: "not_allowed", error: "unknown item" };
   let allowed: boolean;
   const tabId = sender.tab?.id;
-  if (tabId === undefined) {
+  // The popup is this extension's own page, judged from the browser-set sender; a sender that names no tab and is not
+  // that page is refused. The app asks before the popup's show; a tab's redemption is a fill.
+  const ask = appVaultAsk(sender, isExtensionPageSender(sender, EXTENSION_BASE) ? "show" : "fill");
+  if (ask.asker === "popup") {
     // The popup: an explicit copy of one login's password ([revealGate], as in every build).
     const webHost = normalizeHost(msg.host);
     allowed = revealGate({ fromTab: false, explicit: msg.explicit === true, hostMatched: webHost !== null && matchLoginsOnPage(it.uris, webHost, isPlainHttp(msg.host), pslResolve) }) === "allow";
+  } else if (tabId === undefined) {
+    allowed = false;
   } else {
     // A page frame: ONLY by redeeming the popup's one-shot grant, in the top frame, at the origin the grant was
     // minted for. This build has no in-page menu, so a frame has no reason of its own to ask; a host match alone
@@ -6151,15 +6790,28 @@ async function appVaultReveal(msg: Extract<Req, { type: "reveal" }>, sender: chr
     if (allowed) grants.delete(tabId); // one-shot
   }
   if (!allowed) return { ok: false, code: "not_allowed", error: "not allowed for this site" };
-  const r = await vault.secret(msg.itemId, "login");
-  if (r.state !== "login") return { ok: false, code: r.state === "refused" ? "not_allowed" : "locked", error: r.state };
+  // The popup takes one field, the password when it names none. The app's narrowest answer holds the username and the
+  // password; a field this road never hands over (the one-time code has its own road) asks the app nothing.
+  const popupWants = ask.asker === "popup" ? popupRevealField(msg.field) : null;
+  if (ask.asker === "popup" && popupWants !== "username" && popupWants !== "password") return { ok: true, secret: { username: null, password: null, totpCode: null } };
+  const r = await vault.secret(msg.itemId, "login", ask);
+  if (r.state !== "login") {
+    // A tab's redemption: why the app refused it is kept for the popup's fill answer only, never told to the tab.
+    if (ask.asker === "tab" && tabId !== undefined) appFillRefusals.set(tabId, r.state);
+    const refused = r.state === "refused" || r.state === "masterPasswordOnly" || r.state === "notConfirmed";
+    return { ok: false, code: appVaultAskCode(r.state, ask) ?? (refused ? "not_allowed" : "locked"), error: r.state };
+  }
   // The one-time code is never part of a fill here: it is released on its own, to the popup, when the person copies it.
-  return { ok: true, secret: { username: r.username === "" ? null : r.username, password: r.password, totpCode: null } };
+  const secret: RevealedSecret = { username: r.username === "" ? null : r.username, password: r.password, totpCode: null };
+  return { ok: true, secret: ask.asker === "popup" ? onlyField(secret, popupWants) : secret };
 }
 
-async function appVaultCode(itemId: string): Promise<Res<"totp">> {
-  const r = await APP_VAULT!.secret(itemId, "code");
-  if (r.state !== "code") return { ok: false };
+async function appVaultCode(itemId: string, ask: AppVaultAsk): Promise<Res<"totp">> {
+  const r = await APP_VAULT!.secret(itemId, "code", ask);
+  if (r.state !== "code") {
+    const code = appVaultAskCode(r.state, ask);
+    return code === null ? { ok: false } : { ok: false, code };
+  }
   return { ok: true, code: r.code, secondsLeft: 30 - (Math.floor(Date.now() / 1000) % 30) };
 }
 
@@ -6178,7 +6830,7 @@ async function activePageHost(): Promise<string | null> {
 // The list lives for the vault's own lifetime (90 s) or until Lock. Nothing ties it to the popup's page: on iOS the
 // system's Face ID sheet dismisses the popup, and a port's disconnect (build 15) then closed the vault that the very
 // same unlock was opening, so every reopening asked for Face ID again and never showed a list.
-// ---- end of the Safari app-vault lane ----
+// ---- end of the Safari app-vault road ----
 
 /**
  * The build that moved to the app's vault retires the session an earlier Safari build signed in with: its tokens,
@@ -6306,6 +6958,7 @@ async function fillFromPopup(itemId: string, sender: chrome.runtime.MessageSende
   // Every build: the popup lists the whole vault, so a login saved for another site is filled here only after the
   // person confirmed it, with both sites named (a look-alike domain is the case). Judged against the tab's top page,
   // where the fill goes, never against a frame inside it.
+  let otherSite = false;
   {
     const page = normalizeHost(top);
     const saved = APP_VAULT !== null ? (APP_VAULT.item(itemId)?.uris ?? []) : (session!.items.find((i) => i.itemId === itemId)?.doc.login?.uris ?? []);
@@ -6316,8 +6969,21 @@ async function fillFromPopup(itemId: string, sender: chrome.runtime.MessageSende
     if (!confirmed && (page === null || !matchLogins(uris, { webHost: page, packageName: "" }, pslResolve))) {
       return { ok: false, code: "not_allowed", error: "confirm other site", needsConfirm: otherSiteQuestion(itemId, saved, top, pslResolve) };
     }
+    // Past the question: a fill into a page outside the login's sites goes on only by the person's confirmation.
+    otherSite = confirmed && (page === null || !matchLogins(uris, { webHost: page, packageName: "" }, pslResolve));
+  }
+  // A confirmed fill into a page outside the login's sites puts any password into a page of anyone's choosing, so it is
+  // asked first with the master password (the use "fill"), as a show or a copy is: it follows the person's ask setting
+  // and its grace. Nothing is granted before the yes. A fill into one of the login's own sites is not asked. Safari:
+  // the andvari app asks it, when the tab redeems the grant.
+  if (otherSite && APP_VAULT === null) {
+    const s = session;
+    if (!(await askPasses("fill", itemId)) || session !== s) return { ok: false, code: "not_allowed", error: "not confirmed" };
+    // The tab may have moved while the ask was on show: the grant is minted only for the page the person confirmed.
+    if ((await topOrigin(tab.id)) !== top) return { ok: false, code: "not_allowed", error: "the page changed since the popup showed it" };
   }
   grants.set(tab.id, { itemId, origin: top, expiresMs: Date.now() + GRANT_TTL_MS });
+  appFillRefusals.delete(tab.id);
   const msg: TabMsg = { type: "fillItem", itemId };
   let raw: unknown;
   try {
@@ -6326,13 +6992,21 @@ async function fillFromPopup(itemId: string, sender: chrome.runtime.MessageSende
     raw = await chrome.tabs.sendMessage(tab.id, msg, { frameId: 0 });
   } catch {
     grants.delete(tab.id);
+    appFillRefusals.delete(tab.id);
     return { ok: false, code: "unreachable", error: "page not reachable — reload the tab and retry" };
   }
   // The fill round-trip is over — void any unconsumed grant (e.g. the content answered no_form
   // before its reveal ran) rather than leaving it armed for the 30 s TTL.
   grants.delete(tab.id);
+  const refusal = appFillRefusals.get(tab.id);
+  appFillRefusals.delete(tab.id);
   const outcome = asFillOutcome(raw);
   if (!outcome) return { ok: false, code: "unreachable", error: "no fill outcome from the page" };
+  // Safari: the app refused the confirmed other-site fill because its ask takes the master password only; the popup
+  // gets that code, as on a show. Never for a fill into one of the login's own sites, and never to the tab.
+  if (outcome.filled === "nothing" && otherSite && refusal === "masterPasswordOnly") {
+    return { ok: false, outcome, code: "master_password_only", error: "masterPasswordOnly" };
+  }
   if (outcome.filled === "nothing") {
     return { ok: false, outcome, code: outcome.code ?? "no_fields", error: `fill wrote nothing (${outcome.code ?? "no_fields"})` };
   }
@@ -6923,7 +7597,7 @@ async function revealCardForFill(
   if (!Array.isArray(grant.kinds) || typeof grant.sig !== "string") return { ok: false, error: "no grant kinds" };
   // Safari: only the fields this frame's form declared are asked of the app.
   const c: StoredCard | null | undefined =
-    APP_VAULT !== null ? await appVaultCard(msg.itemId, cardFieldsForKinds(grant.kinds)) : openedCard(msg.itemId);
+    APP_VAULT !== null ? await appVaultCard(msg.itemId, cardFieldsForKinds(grant.kinds), appVaultAsk(sender, "fill")) : openedCard(msg.itemId);
   if (!c) return { ok: false, error: "unknown item" }; // consumes nothing
   // The grant is looked at again: the app may have taken a moment (a second Face ID), and a navigation or a new
   // fill in between voids this one.

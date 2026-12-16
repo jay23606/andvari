@@ -274,6 +274,9 @@ class RestoredStopUnreadableSettingsSignOutTest {
         val offered = backupOffered(m, ask)
         m.openBackup()
         m.onSnapshot(api.snapshot)
+        // The export asks first: the yes typed into the app's ask covers this export's file.
+        m.answerAsk(strong.toCharArray())
+        assertNull(api.snapshot.ask, "the yes took the export's ask away")
         val open = assertNotNull(m.content.value)
         assertNotNull(open.state.exporting, "the backup's panel is open")
         val file = assertNotNull(open.backupFile(PASSPHRASE, PASSPHRASE), "the backup file is made")

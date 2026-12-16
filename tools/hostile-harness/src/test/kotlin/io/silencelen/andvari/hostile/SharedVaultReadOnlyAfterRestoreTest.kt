@@ -10,10 +10,17 @@ import io.silencelen.andvari.cli.e2e.doc
 import io.silencelen.andvari.cli.e2e.ok
 import io.silencelen.andvari.cli.e2e.synced
 import io.silencelen.andvari.core.app.ActionResult
-import io.silencelen.andvari.core.app.AttachmentRules
+import io.silencelen.andvari.core.app.AppPhase
+import io.silencelen.andvari.core.app.AppPlatform
+import io.silencelen.andvari.core.app.EntryScreen
 import io.silencelen.andvari.core.app.LoginInput
-import io.silencelen.andvari.core.app.content.ContentHost
-import io.silencelen.andvari.core.app.content.EngineVaultContent
+import io.silencelen.andvari.core.app.ServerResult
+import io.silencelen.andvari.core.app.SignInAnswer
+import io.silencelen.andvari.core.app.VaultLogState
+import io.silencelen.andvari.core.app.engine.AppEngine
+import io.silencelen.andvari.core.app.engine.EngineDesktopAppApi
+import io.silencelen.andvari.core.app.engine.dialingTransport
+import io.silencelen.andvari.core.client.MemoryDeviceState
 import io.silencelen.andvari.core.client.items.ItemResult
 import io.silencelen.andvari.core.client.log.Adoption
 import io.silencelen.andvari.core.client.log.AppendOutcome
@@ -24,7 +31,8 @@ import io.silencelen.andvari.core.client.onboard.SignIn
 import io.silencelen.andvari.core.client.pin.FirstPin
 import io.silencelen.andvari.core.client.pin.TrustGateWording
 import io.silencelen.andvari.core.client.state.VaultRecord
-import io.silencelen.andvari.core.crypto.KdfParams
+import io.silencelen.andvari.core.crypto.createCryptoProvider
+import kotlinx.coroutines.Dispatchers
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -49,6 +57,7 @@ import kotlin.test.assertTrue
  * the shared code (the command-line host).
  */
 class SharedVaultReadOnlyAfterRestoreTest {
+    private val crypto = createCryptoProvider()
     private val aliceMail = "alice@example.org"
     private val bobMail = "bob@example.org"
 
@@ -493,19 +502,15 @@ class SharedVaultReadOnlyAfterRestoreTest {
         val a4 = fresh("alice4", aliceMail)
         assertIs<VaultLogStatus.Withheld>(a4.logs.status(sc.v))
         assertNotNull(a4.logs.keyFor(sc.v), "the withheld vault's key is held")
-        val uses = ArrayList<String>()
-        val c = EngineVaultContent(a4.items, a4.host.crypto, object : ContentHost {
-            override fun wallMs(): Long = server.now()
-            override fun attachmentLimits() = AttachmentRules.limits(null, null)
-            override fun origin(): String = a4.origin
-            override fun userId(): String = a4.userId
-            override fun accountId(): String = "0123456789abcdef0123456789abcdef"
-            override fun backupKdfParams(): KdfParams? = null
-            override fun recordUse(itemId: String, atMs: Long) {
-                uses += itemId
-            }
-        })
+        // The fill is checked on the content of a desktop app signed in on this server: a computer's fill is not asked,
+        // and the engine's own ask is the content's gate.
+        val app = signedInDesktop("alice5", aliceMail)
+        val c = assertNotNull(app.content, "the vault is open")
         assertEquals(ActionResult.Ok, c.refresh())
+        // The app's scene is the fresh device's: the vault withheld, its key held, its login listed and opening.
+        val row = assertNotNull(app.snapshot.account?.vaults?.singleOrNull { it.vaultId == sc.v }, "the app lists the shared vault")
+        assertEquals(VaultLogState.WITHHELD, row.log, "the app holds the vault withheld")
+        assertNotNull(row.name, "the app holds the withheld vault's key: its name opens under it")
         assertTrue(c.state.items.any { it.itemId == sc.itemId }, "the withheld vault's login is listed")
         assertNotNull(c.itemDetail(sc.itemId), "and opens")
         assertTrue(c.fillLogins(listOf("shared.example.org")).none { it.itemId == sc.itemId }, "it is not offered for its address")
@@ -513,13 +518,35 @@ class SharedVaultReadOnlyAfterRestoreTest {
         assertNull(c.fillCredential(sc.itemId), "nothing of it is released to a fill")
         assertFalse(c.fillMatches(sc.itemId, listOf("https://shared.example.org/login")), "it matches nothing")
         assertFalse(c.recordFillPicked(sc.itemId), "a pick of it is not recorded")
-        assertTrue(uses.isEmpty(), "no use of it is recorded: $uses")
         val personal = assertNotNull(a4.personalVaultId)
         assertEquals(ActionResult.Ok, c.saveLogin(null, LoginInput("own login", "me", "pw-own", listOf("https://own.example.org"), "", "", false), personal))
         val own = c.state.items.single { it.name == "own login" }.itemId
         assertTrue(c.fillLogins(listOf("own.example.org")).any { it.itemId == own }, "the person's own vault is filled from")
         assertEquals("pw-own", c.fillCredential(own)?.password)
-        c.close()
+    }
+
+    private fun World.desktop(tag: String): EngineDesktopAppApi {
+        val state = MemoryDeviceState()
+        val engine = AppEngine(AppPlatform.LINUX, "Desk $tag", dialingTransport(state, server.httpFor(proxy.dial(tag)), AppPlatform.LINUX), state,
+            MemoryDeviceState(), crypto, server::now, baked = null, storeBuild = false, stores = null, main = Dispatchers.Unconfined, work = Dispatchers.IO)
+        return kept(EngineDesktopAppApi(engine)).also {
+            it.linkPollMs = Long.MAX_VALUE
+            it.start()
+        }
+    }
+
+    private inline fun <reified T : EntryScreen> EngineDesktopAppApi.at(): T = assertIs<T>(snapshot.entry, "on ${snapshot.entry}")
+
+    /** The person types the server's address, confirms its Trust Gate and signs in with the password: the vault opens. */
+    private suspend fun World.signedInDesktop(tag: String, email: String): EngineDesktopAppApi {
+        val app = desktop(tag)
+        app.entry.openOwnServer(app.at())
+        assertEquals(ServerResult.DONE, app.entry.submitServerAddress(app.at(), origin))
+        assertEquals(ServerResult.DONE, app.entry.confirmTrustGate(app.at()))
+        assertEquals(ServerResult.DONE, app.entry.signInHere(app.at()))
+        assertEquals(SignInAnswer.DONE, app.entry.submitSignIn(app.at(), email, Steps.PASSWORD))
+        assertEquals(AppPhase.UNLOCKED, app.snapshot.phase, "the vault opens")
+        return app
     }
 
     /** A restart of the owner's fresh device that took the key read-only: not writable before a sync, and after one it reads the vault, still withheld. */

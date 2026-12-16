@@ -776,8 +776,12 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
     /** Check this login: a run of the one login [itemId] ([IphoneTrustModel.checkLogin]). */
     fun checkLogin(itemId: String) = model.checkLogin(itemId)
 
-    /** The password of the run's login for a copy ([IphoneTrustModel.healthPasswordToCopy]), read at the tap; null where none is given. */
-    fun healthPasswordToCopy(itemId: String, position: Int, mark: String): String? = model.healthPasswordToCopy(itemId, position, mark)
+    /**
+     * The password of the run's login for a copy ([IphoneTrustModel.healthPasswordToCopy]), asked through the ask and
+     * handed to [given] once: a clip where it answers while the run stands, null otherwise.
+     */
+    fun healthPasswordToCopy(itemId: String, position: Int, mark: String, given: (IphoneClip?) -> Unit) =
+        model.healthPasswordToCopy(itemId, position, mark, given)
 
     /**
      * The web address of the run's login to open ([IphoneTrustModel.healthSiteToOpen]), read at the tap; null where
@@ -1888,15 +1892,6 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
         answerOnce(answer) { after -> model.approveDeviceLinkAnswering(number, password, after) }
 
     /**
-     * Approve with fingerprint or face on the page of the device link of [number]
-     * ([IphoneTrustModel.approveDeviceLinkWithBiometricsAnswering]): the system's prompt names the new device, once, only
-     * while that link stands on its step of approval with fingerprint or face offered and no approval is awaited.
-     * [answer] gets the engine's answer, or null where nothing was asked of the engine.
-     */
-    fun approveDeviceLinkWithBiometrics(number: Long, answer: (ProofResult?) -> Unit) =
-        answerOnce(answer) { after -> model.approveDeviceLinkWithBiometricsAnswering(number, after) }
-
-    /**
      * Make the kit again on its step NOT_MADE ([IphoneTrustModel.retryKitAnswering]): the engine takes the master
      * [password] exactly as typed, once, only while [kit] is the kit on show and stands on that step. [answer] gets the
      * engine's answer, or null where nothing was asked of the engine.
@@ -2092,6 +2087,14 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
      */
     fun generateInItemEditor(itemId: String, opening: Any, editor: Long, typed: String): Boolean =
         model.generateInItemEditor(itemId, opening, editor, typed)
+
+    /**
+     * The Show press under a kept secret [field] in the editor of the number [editor] on the page of the item [itemId]
+     * built in [opening] ([IphoneTrustModel.showInItemEditor]): the secret comes through the ask; [answered] hears true
+     * where it was held for the field's next ask.
+     */
+    fun showInItemEditor(itemId: String, opening: Any, editor: Long, field: IphoneTrustModel.EditField, answered: (Boolean) -> Unit) =
+        model.showInItemEditor(itemId, opening, editor, field, answered)
 
     /** Add on the vault's list: the kinds of a new item are asked in its place ([IphoneTrustModel.askAddKinds]). */
     fun askAddKinds() = model.askAddKinds()

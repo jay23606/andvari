@@ -129,6 +129,19 @@ enum class Written {
 
     /** The server had a fault (`5xx`): the write sits in a DURABLE queue, already shown, and goes when the server answers again. */
     KEPT_SERVER_FAULT,
+
+    /**
+     * A put over an item changed in two places waits because the server refused (`403`) to let this device read the
+     * item's earlier versions it goes above: the write sits in a DURABLE queue, already shown, and is tried again at later
+     * syncs by itself.
+     */
+    KEPT_VERSIONS_REFUSED,
+
+    /**
+     * A put over an item changed in two places waits because its vault refused to seal it again above the item's earlier
+     * versions: the write sits in a DURABLE queue, already shown, and is tried again at later syncs by itself.
+     */
+    KEPT_RESEAL_REFUSED,
     ;
 
     /** Not on the server yet: kept on this device to be sent later. */
@@ -298,6 +311,11 @@ data class ItemNotice(
      * so the space that is out is this account's; false where the vault is someone else's.
      */
     val spaceYours: Boolean = false,
+    /**
+     * [ItemCounter.NOTICE_KIND] with the reason [ItemCounter.REASON_OLDER]: the rows were set aside, as nothing newer was
+     * held here to keep, so the item's history is where its newer version is; false for every other notice.
+     */
+    val setAside: Boolean = false,
 ) {
     companion object {
         /**
@@ -349,6 +367,13 @@ data class ItemNotice(
          * [count] of them, [itemName] the name as saved where one item's is known.
          */
         const val CONFLICT_COPY_SAVED_OVER = "conflict-copy-saved-over"
+
+        /**
+         * [CONFLICT_COPY_GIVEN_UP] on the [ROAD_HELD_NEWER] road: the one attempt before a server's policy removed this
+         * device's copy did not land the copy of the newer version this device held, and it went with the copy, counted
+         * as a change not sent. Said in the same words as [GIVEN_UP_READER].
+         */
+        const val GIVEN_UP_POLICY = "policy"
 
         /** A conflict copy's [road] (ConflictCopyFiles.Road). */
         const val ROAD_PUSH = "push"

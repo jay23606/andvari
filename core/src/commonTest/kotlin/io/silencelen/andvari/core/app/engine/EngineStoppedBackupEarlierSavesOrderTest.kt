@@ -124,6 +124,7 @@ class EngineStoppedBackupEarlierSavesOrderTest {
     private suspend fun Env.backup(): Made {
         val c = assertNotNull(app.content)
         assertEquals(ActionResult.Ok, c.openExport(ExportKind.BACKUP))
+        app.answerTheAskForSetup(RestoredStopRig.STRONG)
         c.setExportAttachments(true)
         val shown = assertNotNull(c.state.exporting).count
         val file = assertNotNull(c.backupFile(passphrase, passphrase), "the backup file is made")

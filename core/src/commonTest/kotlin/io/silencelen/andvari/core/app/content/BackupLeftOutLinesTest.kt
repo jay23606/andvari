@@ -30,7 +30,7 @@ class BackupLeftOutLinesTest {
 
     private fun content(r: ItemRig): EngineVaultContent {
         r.server.echo = true
-        return EngineVaultContent(r.engine, r.crypto, TestHost(r))
+        return EngineVaultContent(r.engine, r.crypto, TestHost(r)).also { it.gate = TestOnlyOpenGate }
     }
 
     private fun login(name: String) = LoginInput(name, "me", "pw", listOf("https://example.com"), "", "", false)

@@ -274,12 +274,12 @@ class ItemEngineQueueDrainTest {
         s.server.offline = false
         s.engine.sync().ok()
 
-        assertTrue(s.server.itemRows.getValue(id).conflict, "the server saw a genuine cross-device conflict")
+        assertFalse(s.server.itemRows.getValue(id).conflict, "the server saw a genuine cross-device conflict, and this device cleared the flag in the same sync once its copy was put")
         val copy = assertNotNull(s.server.pushes.flatten().find { it.itemId != id && it.op == "put" }, "the peer's displaced edit is preserved as a conflict copy")
         val copyName = s.pushedDoc(copy).name
         assertTrue(copyName.startsWith("peer edit"), "the copy carries the PEER's value, not our draft: $copyName")
         assertTrue(copyName.contains("(conflict "))
-        assertEquals(io.silencelen.andvari.core.client.ConflictCopy.id(s.crypto, id, s.server.itemRows.getValue(id).rev), copy.itemId, "the copy id is the vector-pinned derivation")
+        assertEquals(io.silencelen.andvari.core.client.ConflictCopy.id(s.crypto, id, s.server.pushes.flatten().last { it.itemId == id && it.op == "put" }.baseItemRev), copy.itemId, "the copy id is the vector-pinned derivation, from the flagged rev the clear was made over")
     }
 
     /** One queued offline edit ("draft 1", base 6) of a server-confirmed item, then a save WITH an upload, back online. */

@@ -55,7 +55,7 @@ class UsageContentTest {
         val r = ItemRig()
         r.server.echo = true
         val ledger = Ledger(null)
-        val c = EngineVaultContent(r.engine, r.crypto, Host(r, ledger))
+        val c = EngineVaultContent(r.engine, r.crypto, Host(r, ledger)).also { it.gate = TestOnlyOpenGate }
         c.syncQuietly()
         c.saveLogin(null, LoginInput("Bank", "me", "pw", listOf("https://bank.test"), "", "", false), null)
         val bank = c.state.items.single().itemId
@@ -87,7 +87,7 @@ class UsageContentTest {
         val r = ItemRig()
         r.server.echo = true
         val host = Host(r, null)
-        val c = EngineVaultContent(r.engine, r.crypto, host)
+        val c = EngineVaultContent(r.engine, r.crypto, host).also { it.gate = TestOnlyOpenGate }
         c.syncQuietly()
         c.saveLogin(null, LoginInput("Bank", "me", "pw", listOf("https://bank.test"), "", "", false), null)
         val bank = c.state.items.single().itemId
@@ -227,7 +227,7 @@ class UsageContentTest {
     fun aSessionWithNoLedger_ranksNothingByUse() = runBlocking<Unit> {
         val r = ItemRig()
         r.server.echo = true
-        val c = EngineVaultContent(r.engine, r.crypto, Host(r, null))
+        val c = EngineVaultContent(r.engine, r.crypto, Host(r, null)).also { it.gate = TestOnlyOpenGate }
         c.syncQuietly()
         c.saveLogin(null, LoginInput("Bank", "me", "pw", listOf("https://bank.test"), "", "", false), null)
         c.openHealth()

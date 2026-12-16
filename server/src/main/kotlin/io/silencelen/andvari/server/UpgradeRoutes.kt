@@ -92,7 +92,8 @@ fun Route.upgradeRoutes(s: Services) {
      * A newAuthPub that fails the shared key check ([StoredKeys]) is `400 bad_auth_pub`, after the device's shape.
      * Before any write: the proof (one verify), the 0x0C statement by the account's STORED identity key, bound to the
      * ticket's account, the server's origin, the body's newAuthPub and the ticket, then two-step sign-in as at any
-     * sign-in (a wrong code stays counted on the address's sign-in back-off, which row 95 reserved). Every failure is
+     * sign-in (a wrong code stays counted on the address's sign-in back-off, which row 95 reserved, and counts on the
+     * account's two-step lock, [TwoStepLock], whose lock refuses every code here as at a sign-in). Every failure is
      * the one `401 invalid_credentials`. Then one transaction: the verifier swaps to the signing form only while it is
      * still the one the ticket passed (`401 invalid_credentials` otherwise, audited `credential_changed`); every other
      * session of the account ends; the account's kit tickets are dropped and an old-form kit row is retired (a value
@@ -155,11 +156,11 @@ fun Route.upgradeRoutes(s: Services) {
         if (a.totpSecret != null) {
             val code = req.totp ?: unauthorized(WireErrors.TOTP_REQUIRED)
             val step = TotpCheck.verify(a.totpSecret, code, a.totpLastStep, now)
-            val consumed = step != null && s.db.tx { c -> TotpCheck.consume(c, userId, step) }
-            if (!consumed) {
-                s.db.tx { c -> s.audit.on(c, "login_fail", userId, null, ip, "totp") }
-                unauthorized()
-            }
+            // The sign-in's own two-step lock (§2.3): counted the same way, and while it holds every code is refused here
+            // too, a right one included, before anything is written. The lock's read and the consume or the counted
+            // refusal are one transaction; the answer comes after it.
+            val consumed = s.db.tx { c -> TwoStepLock.decide(s, c, userId, step, "login_fail", ip) }
+            if (!consumed) unauthorized()
             s.loginBackoff.success(a.email)
         }
         val clientVersion = call.declaredClientVersion()

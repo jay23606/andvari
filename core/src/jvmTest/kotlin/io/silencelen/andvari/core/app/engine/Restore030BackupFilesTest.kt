@@ -124,6 +124,7 @@ class Restore030BackupFilesTest {
         assertEquals(listOf("login", personal.vaultId), listOf(login.type, login.vaultId))
         assertEquals(LOGIN_USER, login.username)
         assertEquals(listOf(LOGIN_SITE), login.uris)
+        e.app.showForSetup(login.itemId, SecretField.PASSWORD, RestoredStopRig.STRONG)
         assertEquals(LOGIN_WORD, c.revealSecret(login.itemId, SecretField.PASSWORD))
         assertEquals(LOGIN_NOTE, c.revealSecret(login.itemId, SecretField.NOTES))
         val att = login.attachments.single()

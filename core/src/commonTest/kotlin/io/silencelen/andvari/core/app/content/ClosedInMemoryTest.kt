@@ -55,7 +55,7 @@ class ClosedInMemoryTest {
     private fun rig(): Rig = runBlocking {
         val r = ItemRig(keepClosed = true).also { it.openShared() }
         r.server.echo = true
-        val c = EngineVaultContent(r.engine, r.crypto, Host(r))
+        val c = EngineVaultContent(r.engine, r.crypto, Host(r)).also { it.gate = TestOnlyOpenGate }
         c.syncQuietly()
         assertEquals(ActionResult.Ok, c.saveLogin(null, LoginInput("Mine", "me", "pw-Mine", listOf("https://mine.test"), "note-body", "JBSWY3DPEHPK3PXP", false), null))
         val s = Rig(r, c)

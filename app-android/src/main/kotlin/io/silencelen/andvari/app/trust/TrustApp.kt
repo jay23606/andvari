@@ -121,6 +121,9 @@ fun TrustApp(model: TrustModel) {
                         LinkNameDialog(model, s)
                         // The ask before a secret is shown or copied, over whatever page asked; a lock takes it away.
                         AskAgainDialog(model, s)
+                        // The offer to turn the fingerprint ask on again, after the master password answered the ask
+                        // whose key was gone.
+                        FingerprintAskOffer(model, s)
                         // The quick unlock question, once, after the vault's first opening here, over nothing else.
                         QuickUnlockOfferInFront(model, s, otherInFront = model.updateNoticeOn(s))
                     }

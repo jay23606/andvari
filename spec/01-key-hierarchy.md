@@ -109,8 +109,9 @@ authSignSeed                    = HKDF-SHA-256(ikm = MK, salt = empty, info = "a
   record step's Try again and the stash at the next unlock each write only where the account state holds no recovery record, at the first
   read and at every read again after a `409 stale_state`: a record found there (another browser's answer given meanwhile, whatever it says)
   is left as it is and nothing is written; a record that says the sign-up's own choice is taken as that choice in force. A recovery record
-  that fails its shape (a posture value of a newer build, say) is never acted on or written back, but it counts as a record for each of
-  these writes. Every write of the account state is sent against the compare-and-set token of the read it was built on, never a token
+  that fails its shape (a posture value of a newer build, say) is never acted on: it is kept and written back as it came, it counts as a
+  record for each of these writes, and only the person's choice in Settings replaces it. Every write of the account state is sent against
+  the compare-and-set token of the read it was built on, never a token
   another tab of the same browser kept since. **The record missing (web).** Wherever the account state holds no recovery record and the
   stash above has not written it (another browser, a sign-up whose record and stash never landed, a stash storage refused), every
   browser's unlock asks the recovery question through the posture flow (Only me, or, on a private card, the person who runs the server),
@@ -597,6 +598,17 @@ it.
     An address the chain has ever named must stay the operator's: the chain is public, so whoever
     later controls an old address can serve the genuine chain cut off before the move, and no client
     check can tell a cut-off chain from a current one (spec 05 R36).
+  - **A moved answer** (`421 origin_moved`, spec 03 §2.1) to the sign-in (its password step or its two-step code step) is one more
+    time the client reads the chain, beside the policy probe and the sync. The sign-in is the only road that reads the chain on that
+    answer: every other request on a proof (the device-link pickup, the kit's verify and commit, the upgrade's commit, two-step
+    sign-in's setup and every † request) takes it as a refusal like any other, with no chain read and no change of origin.
+    The answer itself names no origin and moves nothing: the client does not change origin on it and reads nothing from it. It
+    fetches the chain again at once, never answering from a verdict lent by an earlier read, and verifies it forward from the pinned
+    card as above. A verified card naming another origin is the move above, offered for the person's one tap (store builds: the update
+    line for the baked public instance); any other verdict (the chain still names this origin, a fork, withheld, no chain, a `kind`
+    change, a chain that cannot be fetched) leaves the client where it is, and the sign-in says only that the server says it moved (a
+    fork found by that read is kept as a fork, as above). Either way the
+    sign-in that met the answer opens no session and sends nothing after it but the chain read.
   - **`kind` change.** A verified card that changes `kind` is never followed silently: store builds
     never follow one for the baked public instance ("This server says it changed. Update andvari."),
     and for any other instance the client shows the Trust Gate again naming the change. Until the
@@ -1946,7 +1958,12 @@ database (spec 02 section 5.1):
       system drops the lock when the process that holds it ends in any way, so a lock left by a
       killed process blocks nobody. With it came the tests of the commit of a recovery with the
       operator's help under another key, of one taken while the home began keeping another
-      account, and of a refresh whose answer is lost inside one run.
+      account, and of a refresh whose answer is lost inside one run. **Exit code 9 is kept since
+      2026-12-14:** a command that ends done, but could not save as a copy the newer version of an
+      item this device held over a row the server marked as a conflict (spec 02 section 3, the
+      conflict path), says so at its end and ends with exit code 9, because the tool keeps nothing
+      between runs and that version is gone from the computer; a command that failed ends with its
+      own code.
     - **A recovery, with the kit or with the operator's help, on a device that already keeps the
       account** (rules of 2026-11-17). The person has lost the password, so no kept wrap can be
       opened or compared: here the sign-in's rule gives way, and both the kept wrap and a pending

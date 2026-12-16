@@ -80,6 +80,9 @@ class FakeItemServer : ItemTransport {
     var marksBroughtBack = true
 
     var onUpload: (() -> Unit)? = null
+
+    /** Guards [itemRows] where a push writes it: a copy run left going pushes from another thread while a test reads the rows. */
+    val rowsLock = kotlinx.atomicfu.locks.SynchronizedObject()
     val itemRows = mutableMapOf<String, SyncItem>()
     val versions = mutableMapOf<String, MutableList<ItemVersion>>()
     val attachments = mutableMapOf<String, ByteArray>()
@@ -102,7 +105,7 @@ class FakeItemServer : ItemTransport {
 
     private fun applyMutation(m: Mutation): MutationResult {
         if (journal) answered[m.mutationId]?.let { return it }
-        return applyFresh(m).also { if (journal) answered[m.mutationId] = it }
+        return applyFresh(m).also { if (journal && (it.status == "applied" || it.status == "conflict")) answered[m.mutationId] = it }
     }
 
     private fun applyFresh(m: Mutation): MutationResult {
@@ -188,7 +191,7 @@ class FakeItemServer : ItemTransport {
         if (mutations.any { it.vaultId in emptyResultsVaults }) return WireResult.Ok(PushResponse(rev, emptyList()), 200)
         val results = mutations.map { m ->
             val reason = rejectItems[m.itemId] ?: rejectIf?.invoke(m) ?: m.item?.attachmentIds?.takeIf { checkAttachmentRefs }?.firstOrNull { it !in attachments }?.let { "unknown_attachment" }
-            reason?.let { MutationResult(m.mutationId, "rejected", reason = it) } ?: applyMutation(m)
+            reason?.let { MutationResult(m.mutationId, "rejected", reason = it) } ?: kotlinx.atomicfu.locks.synchronized(rowsLock) { applyMutation(m) }
         }
             .map { if (omitServerItems && it.serverItem != null) it.copy(serverItem = null, serverItemOmitted = true) else it }
         return WireResult.Ok(PushResponse(rev, results), 200)

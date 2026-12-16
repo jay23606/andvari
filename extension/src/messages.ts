@@ -108,6 +108,9 @@ export interface CardItem {
   hasName: boolean;
 }
 
+/** The one field of a login the popup's reveal asks for (the one-time code as "code"). */
+export type RevealField = "username" | "password" | "code";
+
 export interface RevealedSecret {
   username: string | null;
   password: string | null;
@@ -275,6 +278,8 @@ export type UnlockCode =
   | "card_invalid" // the served card chain does not verify — nothing password-derived was sent
   | "operator_account" // §12.2 rule 7: the session is the operator account's — revoked at once, refused
   | "remade_account" // the address is known here as another account (accountmemory.ts): both possibilities are said
+  | "server_moved" // a verified card names a move waiting for the person: the card notice and its press say it, no other line
+  | "server_moved_unconfirmed" // the login met the server's moved answer and no verified card names a move: never a wrong password
   | "server_error"
   | "network"
   | "unknown";
@@ -561,6 +566,13 @@ export type Req =
    *  answers with the logins' names, usernames and addresses (appvault.ts); `message` says what to do in the app when
    *  nothing can be opened here. */
   | { type: "appUnlock" }
+  /** Popup ONLY: the ask before a secret is shown or copied (askagain.ts AskReq has each one's rule). Written out here,
+   *  not imported: the content bundle's closure reaches this file, and askagain.ts holds the popup's own send. */
+  | { type: "askState" }
+  | { type: "requestSecret"; itemId: string; field: "password" | "notes" | "totp" | "cardNumber" | "cardCode"; use: "show" | "copy" }
+  | { type: "answerAsk"; password: string }
+  | { type: "cancelAsk" }
+  | { type: "setAskAgain"; on: boolean }
   | { type: "ping" }
   /** Content: logins whose uris match `host` (state-aware). PASSIVE ([K13]): the dropdown's
    *  open-query rides the same trusted focusin a page can drive with HTMLElement.focus(), so it
@@ -601,7 +613,17 @@ export type Req =
    *  The decision lives in revealgate.ts. Trust model otherwise unchanged: pages cannot send runtime
    *  messages here (no externally_connectable), and the content script requires `isTrusted` events
    *  that pass the in-page visibility guard (visibilityguard.ts) on fill/save clicks. */
-  | { type: "reveal"; itemId: string; host: string; explicit?: boolean }
+  | {
+      type: "reveal";
+      itemId: string;
+      host: string;
+      explicit?: boolean;
+      forCopy?: boolean;
+      /** The popup names the one field it shows or copies; from the popup the answer carries that field alone and
+       *  the other two are null. With no field the popup gets the password alone, and an item with no password gives
+       *  nothing. A page's reveal is a fill and gets the whole login, whatever this says. */
+      field?: RevealField;
+    }
   /** Popup ONLY (the SW refuses senders with a tab, i.e. content scripts — the grant is minted for
    *  whatever tab is ACTIVE, which need not be the sender's): user explicitly picked an item to
    *  fill into the active tab → SW mints a one-shot grant for (tabId,itemId) and forwards
@@ -613,7 +635,7 @@ export type Req =
    *  gate is the explicit click on a copy button in OUR popup plus the unlocked session.
    *  Tier 2 §6: `"name"` joins the union (copy parity — every surface copies number/expiry/
    *  name/CVV); additive, same popup-only guard + doc.type==="card" gate. */
-  | { type: "revealCardField"; itemId: string; field: "number" | "expiry" | "name" | "cvv" }
+  | { type: "revealCardField"; itemId: string; field: "number" | "expiry" | "name" | "cvv"; forCopy?: boolean }
   /** Content: page captured a submitted credential. SW decides save-vs-update and
    *  stores it as the pending save for the tab (survives navigation). PASSIVE (F01): a submit is
    *  page-DRIVEABLE — `form.requestSubmit()` fires one with isTrusted true and no user gesture —
@@ -691,9 +713,12 @@ export type Req =
    *  `fields: CardFieldKind[]` — a design-authorized breach of the additive rule; the SW
    *  discards any persisted pre-update `{fields}` record on read (fail-closed, rescan restores). */
   /** Content (passkey-relay.ts, only in a build with passkeys switched on): a page called navigator.credentials
-   *  create or get with a publicKey request. The site is the browser-set `sender.origin`; the options stay in the page.
-   *  Answered "not mine" in this build, so the page script calls the browser's own function. */
-  | { type: "passkeyRequest"; kind: "create" | "get" }
+   *  create or get with a publicKey request. The site is the browser-set `sender.origin`; `options` are the page's own
+   *  words (passkeywire.ts), checked against that origin; `token` names the runtime port the relay opened for this
+   *  request (passkeywire.ts REQUEST_PORT_PREFIX), on which the end comes. The answer is the worker's first word, from
+   *  its memory alone: "taken" (andvari's prompt has it), a refusal, or "not mine" (the browser's own function). A build
+   *  with the switch off answers "not mine" to every one. */
+  | { type: "passkeyRequest"; kind: "create" | "get"; options?: unknown; token?: string }
   | {
       type: "cardFormInfo";
       forms: CardFieldKind[][];
@@ -764,6 +789,12 @@ export type Req =
    *  card-entry origin (cardrelease.ts mayRedeem). Success consumes the grant and returns the
    *  declared fields ONCE; any failure consumes nothing. */
   | { type: "revealCardForFill"; itemId: string };
+
+/**
+ * Safari: the andvari app's ask refused a popup's show or copy (reveal, totp, revealCardField): it takes the master
+ * password only, or the person did not confirm. Sent only for the popup; a page's fill never gets either.
+ */
+export type AppAskRefusalCode = "master_password_only" | "not_confirmed";
 
 export type Res<T extends Req["type"]> = T extends "status"
   ? {
@@ -892,13 +923,17 @@ export type Res<T extends Req["type"]> = T extends "status"
             ? { locked: boolean; items: MatchItem[] }
             : T extends "reveal"
               ? /** Cut M (v2 #14): failures carry a seam code (additive) so fill surfaces can
-                 *  render canon copy — `error` stays debug-only detail, never rendered. */
-                { ok: boolean; secret?: RevealedSecret; code?: "locked" | "not_allowed"; error?: string }
+                 *  render canon copy — `error` stays debug-only detail, never rendered.
+                 *  Safari: a popup's show the andvari app's ask refused carries "master_password_only" or
+                 *  "not_confirmed"; a page's fill never gets either. */
+                { ok: boolean; secret?: RevealedSecret; code?: "locked" | "not_allowed" | AppAskRefusalCode; error?: string }
               : T extends "fillFromPopup"
                 ? /** Cut M (v2 #14): `ok` is the FILL outcome, not delivery — true only when the
                    *  content script reports it actually wrote into a field. `outcome` is the full
-                   *  verdict; `code` is set on every failure (additive fields, same shape). */
-                  { /** The login is saved for another site than this page's; nothing was filled. Ask, then send its `confirm` as confirmedOtherSite. */ needsConfirm?: OtherSiteQuestion; ok: boolean; outcome?: FillOutcome; code?: FillFailCode; error?: string }
+                   *  verdict; `code` is set on every failure (additive fields, same shape).
+                   *  Safari: a confirmed fill into a page outside the login's sites that the andvari app refused
+                   *  because its ask takes the master password only carries "master_password_only". */
+                  { /** The login is saved for another site than this page's; nothing was filled. Ask, then send its `confirm` as confirmedOtherSite. */ needsConfirm?: OtherSiteQuestion; ok: boolean; outcome?: FillOutcome; code?: FillFailCode | "master_password_only"; error?: string }
                 : T extends "capturedCredential"
                   ? { ok: boolean; pending?: PendingSave }
                   : T extends "captureCard"
@@ -941,7 +976,10 @@ export type Res<T extends Req["type"]> = T extends "status"
                         : T extends "generate"
                           ? { password: string }
                           : T extends "totp"
-                            ? { ok: boolean; code?: string; secondsLeft?: number }
+                            ? /** On success `code` is the one-time code. On a failure it is absent; or "ask_needed"
+                               *  when the chips' ticker (no forCopy) found no grace open, so a press must ask; or, in
+                               *  Safari, why the andvari app's ask refused the popup's copy. */
+                              { ok: true; code: string; secondsLeft: number } | { ok: false; code?: AppAskRefusalCode | "ask_needed" }
                             : T extends "setTotp"
                               ? { ok: boolean; code?: TotpAddCode; error?: string; /** The copy landed without some files, by the copy's id: the popup dismisses its notice once it said this. */ copyLeftOut?: CopyLeftOutNotice; /** The copy waits unsent. */ copyWaits?: CopyWaits }
                             : T extends "pageInfo"
@@ -966,7 +1004,7 @@ export type Res<T extends Req["type"]> = T extends "status"
                                   : T extends "setSaveVault"
                                     ? { ok: boolean }
                                 : T extends "revealCardField"
-                                  ? { ok: boolean; value?: string; error?: string }
+                                  ? { ok: boolean; value?: string; code?: AppAskRefusalCode; error?: string }
                                   : T extends "updateStatus"
                                     ? {
                                         current: string;
@@ -982,7 +1020,7 @@ export type Res<T extends Req["type"]> = T extends "status"
                                     : T extends "scheduleClipboardClear"
                                       ? { ok: boolean; clearSeconds: number }
                                       : T extends "passkeyRequest"
-                                        ? { outcome: "notMine" }
+                                        ? { outcome: "notMine" } | { outcome: "taken" } | { outcome: "refused"; name: "NotAllowedError" }
                                       : T extends "cardFormInfo"
                                         ? { ok: boolean }
                                         : T extends "clearCardChoices"
@@ -1030,6 +1068,20 @@ export type Res<T extends Req["type"]> = T extends "status"
                                                 ? { app: "set" | "none" | "unavailable" }
                                               : T extends "serverDiag"
                                                 ? ServerDiag | null
+                                              : T extends "askState"
+                                                ? {
+                                                    ask: { use: "show" | "copy" | "fill" | "setting-off"; itemId: string | null; wrongTries: number; waitUntil: number | null } | null;
+                                                    askAgainOn: boolean;
+                                                    notice?: "ask-locked-after-wrong-answers" | null;
+                                                    version?: number;
+                                                    masterPasswordOnly?: boolean;
+                                                  }
+                                              : T extends "requestSecret"
+                                                ? { value: string | null }
+                                              : T extends "answerAsk"
+                                                ? { answer: "ok" | "wrong" | "wait" }
+                                              : T extends "cancelAsk" | "setAskAgain"
+                                                ? { ok: boolean }
                                               : T extends "appUnlock"
                                                 ? { ok: boolean; state: "open" | "openApp" | "cancelled" | "unavailable"; message?: string }
                                                 : /** C1 §C2 [S7]: the branch matches ONLY these two booleans — no `string` type is

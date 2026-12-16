@@ -1,0 +1,67 @@
+# The public gate: a pull request's commit messages, title, body, ADDED lines and added or changed files, scanned for
+# generic leak classes (private addresses and host-name suffixes, personal paths, e-mail addresses, secret shapes,
+# invisible and bidirectional characters, a bare @login in a message, binary files of an unknown type, key stores).
+# The rules and their scope are in scripts/ci/public-gate.py.
+#
+# The scanner that runs is the BASE branch's copy, never the pull request's. The base commit is checked out into
+# base/, the pull request's head is fetched into that checkout as git objects only (nothing of it is checked out or
+# run), and the scan reads it as data. A pull request that edits the scanner is still judged by the base branch's
+# scanner, not by its own edit; changing the scanner or this file needs the code owner's review (.github/** and
+# scripts/ci/**).
+#
+# Plain pull_request events only (never pull_request_target): the default token is read-only, no secret is passed to
+# the job, there is no cache, and the job posts nothing but its own check. Text the pull request controls
+# (titles, bodies, branch names, messages) is never interpolated into a shell command line: the two commit ids and
+# the title and body reach the step only through env, and the title and body only as data written to files.
+#
+# Until this file and the scanner are on the base branch, a pull request against it fails here on purpose (there is
+# no base copy to run). Whole-tree content stays the release gate's job (scripts/verify.sh runs
+# scripts/ci/doc-leak-scan.sh).
+name: Public gate
+
+on:
+  pull_request:
+    branches: [main]
+    # edited: a new title or body is scanned again, not only a new push.
+    types: [opened, synchronize, reopened, edited]
+
+# Least privilege: the job reads the tree and reports its check, and asks for nothing more.
+permissions:
+  contents: read
+
+concurrency:
+  group: public-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    name: public-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      # The base commit with its whole history, so the merge base with the head is always there.
+      - name: Checkout the base commit (its scanner is the one that runs)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scanner self-test (the base copy)
+        run: |
+          [ -f base/scripts/ci/public-gate.py ] || { echo "the base branch has no public gate scanner yet" >&2; exit 1; }
+          bash base/scripts/ci/public-gate.test.sh
+
+      # The head is fetched into base/ as objects, then scanned by the base copy. The title and body come from the
+      # event through env and are written to files as data (main's squash commit takes its message from them).
+      - name: Scan the pull request's messages, title, body and added lines
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s' "$PR_TITLE" > "$RUNNER_TEMP/pr-title.txt"
+          printf '%s' "$PR_BODY" > "$RUNNER_TEMP/pr-body.txt"
+          python3 -I base/scripts/ci/public-gate.py --fetch origin --title-file "$RUNNER_TEMP/pr-title.txt" --body-file "$RUNNER_TEMP/pr-body.txt" base "$BASE_SHA" "$HEAD_SHA"

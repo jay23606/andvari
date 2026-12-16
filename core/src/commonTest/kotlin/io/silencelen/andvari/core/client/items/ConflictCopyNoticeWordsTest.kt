@@ -9,8 +9,8 @@ import kotlin.test.assertTrue
 
 /**
  * What a conflict copy's notice says, chosen by the copy's road: a push answer's words only on the push road, a flagged
- * row's only on the flagged road, and none of either for the held-newer road (never made by this build) or a road not
- * known. The waiting line's closing by where the copy waits: kept at rest, or in memory only. Each expected line is
+ * row's only on the flagged road, the held-newer road's own words only on that road, and none of any road's for a road
+ * not known. The waiting line's closing by where the copy waits: kept at rest, or in memory only. Each expected line is
  * written out in full.
  */
 class ConflictCopyNoticeWordsTest {
@@ -111,12 +111,12 @@ class ConflictCopyNoticeWordsTest {
         assertEquals("andvari couldn't save a copy of an item: you no longer have access to the vault it was in.", ContentCopy.conflictCopy(notice(k, flagged, reason = gone)))
     }
 
-    // ---- the held-newer road, and no road ----
+    // ---- no road ----
 
     @Test
-    fun theHeldNewerRoad_andAnUnknownRoad_takeNoneOfTheCopysWords() {
+    fun anUnknownRoad_takesNoneOfTheCopysWords() {
         val kinds = listOf(ItemNotice.CONFLICT_COPY_WAITS, ItemNotice.CONFLICT_COPY_FILES_LEFT_OUT, ItemNotice.CONFLICT_COPY_GIVEN_UP)
-        for (road in listOf(ItemNotice.ROAD_HELD_NEWER, null)) for (kind in kinds) {
+        for (road in listOf<String?>(null)) for (kind in kinds) {
             val n = notice(kind, road, 1, "Router", ItemNotice.GIVEN_UP_READER, listOf("a"), sourceName = "Router")
             assertNull(ContentCopy.conflictCopy(n), "$kind on $road")
             val line = ContentCopy.notice(n).first

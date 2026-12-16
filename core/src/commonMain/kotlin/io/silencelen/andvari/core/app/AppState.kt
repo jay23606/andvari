@@ -728,7 +728,53 @@ class NoteInput(
     /** The note itself. */
     val text: String,
     val favorite: Boolean,
-)
+) {
+    /**
+     * The secret fields held kept: [SecretField.NOTES] when the note's body is set in the item, not loaded and not
+     * shown; [text] comes empty then and the save writes the item's own body back. A screen draws the fixed 8-dot
+     * stand-in for it. Read only: only [io.silencelen.andvari.core.app.content.VaultContent.keptNoteForm] sets it, and
+     * [edited] only narrows it; an input a screen builds holds none. The set handed out is a copy.
+     */
+    val keptFields: Set<SecretField> get() = kept.toSet()
+
+    /** The item's revision when this form was opened kept; null for an input a screen builds. The engine's own. */
+    internal val openedRev: Long? get() = keptRev
+
+    /** The item this form was opened from; null for an input a screen builds. A save honours [keptFields] for it only. */
+    internal val openedItemId: String? get() = keptItemId
+
+    private var kept: Set<SecretField> = emptySet()
+    private var keptRev: Long? = null
+    private var keptItemId: String? = null
+
+    /** The engine's own random id of the open this form came from; null for an input a screen builds. */
+    internal val openId: String? get() = keptOpenId
+
+    private var keptOpenId: String? = null
+
+    /** These fields, with [fields] of the item [itemId] at its revision [rev] held kept, from the open [openId]. */
+    internal fun keptAt(itemId: String, rev: Long, fields: Set<SecretField>, openId: String? = null): NoteInput {
+        val next = NoteInput(name, text, favorite)
+        next.kept = fields.toSet()
+        next.keptRev = rev
+        next.keptItemId = itemId
+        next.keptOpenId = openId
+        return next
+    }
+}
+
+/**
+ * An edit of a note form that keeps what is held kept. A non-null [text] replaces the body (typed, or "" to clear it)
+ * and drops [SecretField.NOTES] from [NoteInput.keptFields]; null leaves it as it is. Where the form was opened from
+ * carries over.
+ */
+fun NoteInput.edited(name: String = this.name, favorite: Boolean = this.favorite, text: String? = null): NoteInput {
+    val next = NoteInput(name, text ?: this.text, favorite)
+    val from = openedItemId ?: return next
+    val rev = openedRev ?: return next
+    val typed = setOfNotNull(SecretField.NOTES.takeIf { text != null })
+    return next.keptAt(from, rev, keptFields - typed, openId)
+}
 
 /** The fields of a card being added or edited, as typed. Not a data class: no toString of the number. */
 class CardInput(
@@ -742,13 +788,79 @@ class CardInput(
     val postalCode: String,
     val notes: String,
     val favorite: Boolean,
-)
+) {
+    /**
+     * The secret fields held kept: set in the item, not loaded and not shown; each comes empty here and the save writes
+     * the item's own value back for it. A screen draws the fixed 8-dot stand-in for each. Read only: only
+     * [io.silencelen.andvari.core.app.content.VaultContent.keptCardForm] sets it, and [edited] only narrows it; an input
+     * a screen builds holds none. The set handed out is a copy.
+     */
+    val keptFields: Set<SecretField> get() = kept.toSet()
+
+    /** The item's revision when this form was opened kept; null for an input a screen builds. The engine's own. */
+    internal val openedRev: Long? get() = keptRev
+
+    /** The item this form was opened from; null for an input a screen builds. A save honours [keptFields] for it only. */
+    internal val openedItemId: String? get() = keptItemId
+
+    private var kept: Set<SecretField> = emptySet()
+    private var keptRev: Long? = null
+    private var keptItemId: String? = null
+
+    /** The engine's own random id of the open this form came from; null for an input a screen builds. */
+    internal val openId: String? get() = keptOpenId
+
+    private var keptOpenId: String? = null
+
+    /** These fields, with [fields] of the item [itemId] at its revision [rev] held kept, from the open [openId]. */
+    internal fun keptAt(itemId: String, rev: Long, fields: Set<SecretField>, openId: String? = null): CardInput {
+        val next = CardInput(name, cardholder, number, expMonth, expYear, securityCode, postalCode, notes, favorite)
+        next.kept = fields.toSet()
+        next.keptRev = rev
+        next.keptItemId = itemId
+        next.keptOpenId = openId
+        return next
+    }
+}
+
+/**
+ * An edit of a card form that keeps what is held kept. A non-null [number], [securityCode] or [notes] replaces that
+ * field (typed, or "" to clear it) and drops it from [CardInput.keptFields]; null leaves it as it is. Where the form
+ * was opened from carries over.
+ */
+fun CardInput.edited(
+    name: String = this.name,
+    cardholder: String = this.cardholder,
+    expMonth: String = this.expMonth,
+    expYear: String = this.expYear,
+    postalCode: String = this.postalCode,
+    favorite: Boolean = this.favorite,
+    number: String? = null,
+    securityCode: String? = null,
+    notes: String? = null,
+): CardInput {
+    val next = CardInput(name, cardholder, number ?: this.number, expMonth, expYear, securityCode ?: this.securityCode, postalCode, notes ?: this.notes, favorite)
+    val from = openedItemId ?: return next
+    val rev = openedRev ?: return next
+    val typed = setOfNotNull(
+        SecretField.CARD_NUMBER.takeIf { number != null },
+        SecretField.CARD_CODE.takeIf { securityCode != null },
+        SecretField.NOTES.takeIf { notes != null },
+    )
+    return next.keptAt(from, rev, keptFields - typed, openId)
+}
 
 /** A secret field of an item, read only on an explicit reveal or copy. */
 enum class SecretField { PASSWORD, NOTES, TOTP_SECRET, CARD_NUMBER, CARD_CODE }
 
 /** A one-time code and how long it stays valid. */
 data class OneTimeCode(val code: String, val secondsRemaining: Int, val periodSeconds: Int)
+
+/**
+ * What [AskAgainApi.requestOneTimeCode] answers once the use may go ahead: the current [Code], or [Unreadable] when
+ * the item holds a key that makes no code. Neither carries the key, nor any reason beyond "unreadable".
+ */
+sealed class OneTimeCodeAnswer { class Code(val code: OneTimeCode) : OneTimeCodeAnswer(); object Unreadable : OneTimeCodeAnswer() }
 
 /** The fields of a login being added or edited. Not a data class: no toString of the password. */
 class LoginInput(
@@ -761,7 +873,58 @@ class LoginInput(
     /** An otpauth:// URI or a base32 secret; blank for none. */
     val totp: String,
     val favorite: Boolean,
-)
+) {
+    /**
+     * The secret fields held kept: set in the item, not loaded and not shown; each comes empty here and the save writes
+     * the item's own value back for it. A screen draws the fixed 8-dot stand-in for each. Read only: only
+     * [io.silencelen.andvari.core.app.content.VaultContent.keptLoginForm] sets it, and [edited] only narrows it; an
+     * input a screen builds holds none. The set handed out is a copy.
+     */
+    val keptFields: Set<SecretField> get() = kept.toSet()
+
+    /** The item's revision when this form was opened kept; null for an input a screen builds. The engine's own. */
+    internal val openedRev: Long? get() = keptRev
+
+    /** The item this form was opened from; null for an input a screen builds. A save honours [keptFields] for it only. */
+    internal val openedItemId: String? get() = keptItemId
+
+    private var kept: Set<SecretField> = emptySet()
+    private var keptRev: Long? = null
+    private var keptItemId: String? = null
+
+    /** The engine's own random id of the open this form came from; null for an input a screen builds. */
+    internal val openId: String? get() = keptOpenId
+
+    private var keptOpenId: String? = null
+
+    /** These fields, with [fields] of the item [itemId] at its revision [rev] held kept, from the open [openId]. */
+    internal fun keptAt(itemId: String, rev: Long, fields: Set<SecretField>, openId: String? = null): LoginInput {
+        val next = LoginInput(name, username, password, uris, notes, totp, favorite)
+        next.kept = fields.toSet()
+        next.keptRev = rev
+        next.keptItemId = itemId
+        next.keptOpenId = openId
+        return next
+    }
+}
+
+/**
+ * An edit of a login form that keeps what is held kept. A non-null [password], [notes] or [totp] replaces that field
+ * (typed, or "" to clear it) and drops it from [LoginInput.keptFields]; null leaves it as it is. Where the form was
+ * opened from carries over.
+ */
+fun LoginInput.edited(name: String = this.name, username: String = this.username, uris: List<String> = this.uris, favorite: Boolean = this.favorite,
+                      password: String? = null, notes: String? = null, totp: String? = null): LoginInput {
+    val next = LoginInput(name, username, password ?: this.password, uris, notes ?: this.notes, totp ?: this.totp, favorite)
+    val from = openedItemId ?: return next
+    val rev = openedRev ?: return next
+    val typed = setOfNotNull(
+        SecretField.PASSWORD.takeIf { password != null },
+        SecretField.NOTES.takeIf { notes != null },
+        SecretField.TOTP_SECRET.takeIf { totp != null },
+    )
+    return next.keptAt(from, rev, keptFields - typed, openId)
+}
 
 /** The enroll form. Not a data class: no toString of the password. */
 class EnrollForm(

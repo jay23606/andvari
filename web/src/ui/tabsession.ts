@@ -278,19 +278,39 @@ function tokensIn(raw: string | null): Tokens | null {
   }
 }
 
+/** The account a session record's text names and the sign-in mark it carries (null: no text, or none this build parses). */
+function signInOf(text: string | null | undefined): { userId: unknown; mark: string | null } | null {
+  if (!text) return null;
+  try {
+    const r = JSON.parse(text) as { userId?: unknown; signInMark?: unknown } | null;
+    if (r === null || typeof r !== "object") return null;
+    return { userId: r.userId, mark: typeof r.signInMark === "string" ? r.signInMark : null };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * True when the record was written again and now names an account that is not the account live in this tab: another
- * account wrote it elsewhere. It counts whatever the record named before, the same account included (that account signed
- * in again in another document, on a new device or with a new pair), and with or without a pair: without the offline copy
- * (the default) the other document keeps its pair in its own sessionStorage and the record it writes carries none. A kit
- * capture's entry here would write its own session record over that one, so App ends the capture first. A record of this
- * tab's own account written again is not counted here. A record written there that this build refuses to read ([after]
- * null while the record is there) names an account this tab cannot tell: it counts as another account.
+ * True when the record was written again by an entry of a session elsewhere (a sign-in, a sign-up, a kit recovery or an
+ * unlock in another document): a kit capture's entry here would write its own session record over that one, so App ends
+ * the capture first. Told apart from a renewal by the record's sign-in mark (opensession.ts saveSignedInSession), which only
+ * an entry makes and every other write carries unchanged: a write that names the account the record named before under
+ * the same mark is a renewal (or the offline copy turned on or off, or the server's end of that session) and is not
+ * counted, with or without a pair (without the offline copy the other document keeps its pair in its own sessionStorage
+ * and the record it writes carries none). Every other write counts: a new mark, the same account included (it signed in
+ * again, on a new device or with the very same answer); a change of account, whatever the record says about itself; a
+ * record with no mark (an older build's), failing toward ending. For this tab's own account only a new mark counts. A
+ * record written there that this build refuses to read ([after] null while the record is there) names an account this
+ * tab cannot tell: it counts. A removal is the sign-out road's ([storageVerdict]), not this decision's.
  */
 export function anotherSignedInElsewhere(e: { key: string | null; oldValue: string | null; newValue?: string | null }, activeUserId: string | null, after: Session | null): boolean {
   if (e.key !== SESSION_STORAGE_KEY) return false;
   if (after === null) return e.newValue != null;
-  return after.userId !== activeUserId;
+  const was = signInOf(e.oldValue);
+  const now = signInOf(e.newValue);
+  if (was !== null && now !== null && now.mark !== null && now.mark === was.mark && now.userId === was.userId) return false;
+  if (after.userId === activeUserId) return now !== null && now.mark !== null && now.mark !== was?.mark;
+  return true;
 }
 
 /**
