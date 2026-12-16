@@ -379,13 +379,20 @@ struct RowGroupGrid: Layout {
     }
 }
 
-/// The app's mark at the top of a first screen.
+/// A mark the row says: the app's mark at the top of a signed-out page or the lock screen, full or compact; or the
+/// empty-hoard diamond, centred, where no line follows it for the page to draw beside it (`RowEmptyMarkView`).
 struct RowMarkView: View {
     let row: IphoneRow.Mark
 
     var body: some View {
-        Brand()
-            .accessibilityIdentifier(RowNames.id(row))
+        if row.variant == IphoneMarkVariant.empty {
+            RowEmptySigil()
+                .frame(maxWidth: .infinity)
+                .padding(.top, RowLook.emptyAbove)
+                .accessibilityIdentifier(RowNames.id(row))
+        } else {
+            RowBrandMark(row: row)
+        }
     }
 }
 

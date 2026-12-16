@@ -73,7 +73,7 @@ test("save banner: every code reads its own line, never SW-internal strings", ()
   for (const [code, line] of Object.entries(want)) assert.equal(saveErrorCopy(code as never), line, code);
   assert.equal(saveErrorCopy(undefined), E.SAVE_FAILED); // SW unreachable
   // H03/R37: `rejected` is the PERMANENT rung, never the retryable default.
-  for (const line of [E.SAVE_REJECTED_ATTACHMENT, E.SAVE_REJECTED_FULL, E.SAVE_REJECTED_TOO_LARGE, E.SAVE_REJECTED_OTHER]) assert.notEqual(line, E.SAVE_FAILED);
+  for (const line of [E.SAVE_REJECTED_ATTACHMENT, E.SAVE_REJECTED_FULL_YOURS, E.SAVE_REJECTED_FULL_THEIRS, E.SAVE_REJECTED_TOO_LARGE, E.SAVE_REJECTED_OTHER]) assert.notEqual(line, E.SAVE_FAILED);
   assert.notEqual(E.SAVE_APP_REFUSED, E.SAVE_REJECTED_OTHER);
 });
 
@@ -92,7 +92,7 @@ test("no line advises an act that destroys what it is about: where a lock would 
 
 test("a refused save is said by the server's own reason, up to the sentence: a full account as a full account", () => {
   const want: Record<string, string> = {
-    quota_exceeded: E.SAVE_REJECTED_FULL,
+    quota_exceeded: E.SAVE_REJECTED_FULL_YOURS,
     unknown_attachment: E.SAVE_REJECTED_ATTACHMENT,
     attachment_mismatch: E.SAVE_REJECTED_ATTACHMENT,
     item_too_large: E.SAVE_REJECTED_TOO_LARGE,
@@ -262,7 +262,7 @@ test("waiting grants: none is empty; one and more read their own lines with the 
   assert.equal(E.waitingGrantsLine(4), fillApproved(E.GRANTS_WAITING, "4"));
 });
 
-test("waiting grants: the line for one vault and for more has the approved words (decided on 2026-11-23)", () => {
+test("waiting grants: the line for one vault and for more has the approved words", () => {
   assert.equal(E.GRANTS_WAITING_ONE, "1 shared vault is not open here. Review it in andvari if it asks you to, then lock and unlock this extension. It may still stay closed here.");
   assert.equal(E.GRANTS_WAITING, "{0} shared vaults are not open here. Review them in andvari if it asks you to, then lock and unlock this extension. Some may still stay closed here.");
   assert.equal(E.waitingGrantsLine(2), "2 shared vaults are not open here. Review them in andvari if it asks you to, then lock and unlock this extension. Some may still stay closed here.");

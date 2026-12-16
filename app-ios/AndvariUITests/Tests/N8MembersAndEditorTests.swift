@@ -34,19 +34,21 @@ final class N8MembersAndEditorTests: UITestCase {
         }
         if vaultRoot.isEmpty { return }
         step("one-member-this-account") {
-            let first = element(newMembersLinePrefix + "0.who")
-            if !expectNewMembersRow(first, "the first member line of the new shared vault") { return }
-            XCTAssertFalse(first.label.isEmpty, "the first member line of the new shared vault is empty; \(newMembersOnShow(first))")
-            let second = element(newMembersLinePrefix + "1.who")
-            XCTAssertFalse(second.exists, "the new shared vault lists a second member; \(newMembersOnShow(second))")
-            // The member line of this account carries no press to change its role, where another member's line does
-            // while the list can be managed; the press that opens the contacts below says that it can.
+            let first = newElement(beginningWith: newMembersLinePrefix)
+            if !expectNewMembersRow(first, "the first member entry of the new shared vault") { return }
+            XCTAssertFalse(first.label.isEmpty, "the first member entry of the new shared vault is empty; \(newMembersOnShow(first))")
+            let entries = idsOnShow(beginningWith: newMembersLinePrefix, endingWith: "")
+            XCTAssertEqual(entries.count, 1, "the new shared vault lists more than one member: \(entries.sorted()); \(newMembersOnShow(first))")
+            // This account's entry has no menu, so it is no button and offers no change of role, where another member's
+            // entry opens its presses while the list can be managed; the press that opens the contacts below says that it
+            // can.
             let add = element(newMembersAddPress)
             if !expectNewMembersRow(add, "the press that opens the contacts to add a member") { return }
+            XCTAssertNotEqual(first.elementType, .button, "the only member of the new shared vault opens a menu of presses, so it is not this account; \(newMembersOnShow(first))")
             let role = newElement(beginningWith: newMembersRolePrefix)
             XCTAssertFalse(role.exists, "the only member of the new shared vault is offered a change of role, so it is not this account; \(newMembersOnShow(role))")
-            let deleted = element(newMembersLinePrefix + "0.deleted")
-            XCTAssertFalse(deleted.exists, "the only member of the new shared vault is marked deleted; \(newMembersOnShow(deleted))")
+            // The entry says the person and their role ("You, owner"); a deleted member's line would stand between them.
+            XCTAssertEqual(first.label.components(separatedBy: ", ").count, 2, "the only member of the new shared vault is marked deleted, or says more than who they are and their role: \(first.label); \(newMembersOnShow(first))")
         }
         step("contacts-offered") {
             if !openNewMembersContacts() { return }
@@ -74,7 +76,7 @@ final class N8MembersAndEditorTests: UITestCase {
             }
             var people = Set<String>()
             let same = waitUntil(15) {
-                people = self.idsOnShow(beginningWith: self.newPeoplePersonPrefix, endingWith: ".line")
+                people = self.idsOnShow(beginningWith: self.newPeoplePersonPrefix, endingWith: "").filter { $0.contains(".line.") }
                 return people.count == offered.count
             }
             XCTAssertTrue(same, "the page of people lists \(people.count) people (\(people.sorted())), and the contacts of a shared vault whose only member is this account offered \(offered.count) (\(offered.sorted())); \(newMembersOnShow(title))")

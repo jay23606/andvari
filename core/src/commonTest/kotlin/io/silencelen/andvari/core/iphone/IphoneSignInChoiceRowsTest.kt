@@ -53,18 +53,19 @@ class IphoneSignInChoiceRowsTest {
         assertFalse(l.backRefused, "the screen can be left")
         assertFalse(l.keepAwake, "the screen keeps nothing awake")
         val rows = l.rows
-        assertEquals(6, rows.size, "title, three presses, gap, back: ${rows.map { it.id }}")
+        assertEquals(7, rows.size, "the Mark, title, three presses, gap, back: ${rows.map { it.id }}")
         val ids = b.all(l).map { it.id }
         assertEquals(ids.size, ids.toSet().size, "no two rows share an id: $ids")
         assertTrue(ids.all { it.startsWith("signInChoice.") }, "every id names the screen: $ids")
 
-        val title = assertIs<IphoneRow.Title>(rows[0], "first: the title")
+        assertEquals("signInChoice.mark", assertIs<IphoneRow.Mark>(rows[0], "first: the Mark").id)
+        val title = assertIs<IphoneRow.Title>(rows[1], "then the title")
         sameWords(IphoneText.of(CopyKey.FIRST_SIGN_IN), title.text, "the title")
         assertFalse(title.small, "the phone's large title")
 
         val keys = listOf(link to CopyKey.SIGN_IN_LINK_DEVICE, signIn to CopyKey.SIGN_IN_PASSWORD, forgot to CopyKey.SIGN_IN_FORGOT)
         keys.forEachIndexed { i, (id, key) ->
-            val p = assertIs<IphoneRow.Press>(rows[1 + i], "press ${i + 1}")
+            val p = assertIs<IphoneRow.Press>(rows[2 + i], "press ${i + 1}")
             assertEquals(id, p.id, "press ${i + 1}")
             sameWords(IphoneText.of(key), p.label, id)
             assertEquals(IphonePressStyle.SECOND, p.style, "$id: the phone's second button")
@@ -74,8 +75,8 @@ class IphoneSignInChoiceRowsTest {
             assertTrue(p.sends.isEmpty(), "$id: sends no typed text")
             assertFalse(p.returnsFile, "$id: makes no file")
         }
-        assertIs<IphoneRow.Gap>(rows[4], "then a gap")
-        val b5 = assertIs<IphoneRow.Back>(rows[5], "last: the back")
+        assertIs<IphoneRow.Gap>(rows[5], "then a gap")
+        val b5 = assertIs<IphoneRow.Back>(rows[6], "last: the back")
         assertEquals(back, b5.id)
         sameWords(IphoneText.ph(IphonePlaceholder.BACK), b5.label, "the back")
         assertTrue(b5.enabled, "the back is enabled while the engine is not busy")

@@ -1,6 +1,11 @@
 import java.security.KeyStore
 import java.security.MessageDigest
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Properties
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 // Release signing: keystore.properties from ~/.andvari,
 // env-overridable; absent → release builds UNSIGNED (CI-safe, and P2 ships debug first).
@@ -380,7 +385,14 @@ android {
             manifestPlaceholders["appLabel"] = "andvari dev"
         }
         release {
-            isMinifyEnabled = false
+            // R8 shrinks, optimizes and renames the code (Google Play limits an app over 10 MB of DEX that is not).
+            // proguard-rules.pro keeps only what is reached by name at run time. The mapping file stays beside the
+            // build (archiveR8Mapping below) and never goes into the APK.
+            isMinifyEnabled = true
+            // Resources stay as they are: the closed-test mark (closed_test_build) is a resource no code reads, and
+            // the release scripts look for it in the built file.
+            isShrinkResources = false
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = if (keystoreProps.isNotEmpty()) signingConfigs.getByName("release") else null
             // The closed-test bundle only (see closedTestPasskeys above): the passkey provider on, and the mark.
             if (closedTestPasskeys.closedTestBundle) {
@@ -388,6 +400,20 @@ android {
                 resValue("bool", "closed_test_build", "true")
             }
         }
+        // The test build for a real phone made the way the store build is: the release build above, the same R8 rules
+        // and the same code, with only the debug build's `.dev` id, its visible name and the test key (the private dev
+        // key when one is configured, else the checked-in one). It has no unit tests of its own (see androidComponents).
+        create("devRelease") {
+            initWith(getByName("release"))
+            applicationIdSuffix = ".dev"
+            manifestPlaceholders["appLabel"] = "andvari dev"
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("release")
+        }
+    }
+    // The dev build compiles the release build's own sources too (src/release: no phone crypto check), never src/debug.
+    sourceSets {
+        getByName("devRelease") { kotlin.srcDir("src/release/kotlin") }
     }
 
     compileOptions {
@@ -479,6 +505,57 @@ androidComponents {
             values.entries.associate { (key, value) -> "${key.type}.${key.name}" to value.value }
         })
     }
+    // The dev build is the release build with another id and key: its unit tests would be the release ones again.
+    beforeVariants(selector().withBuildType("devRelease")) { it.enableUnitTest = false }
+    // archiveR8Mapping<Variant>: every build that R8 renames (release, devRelease) leaves its mapping file, which
+    // turns renamed names in a crash report back into the real ones, under build/outputs/r8-mapping/<variant>/, with
+    // its SHA-256 in mapping.txt.sha256 beside it. The mapping is never packed into the APK.
+    onVariants(selector().withBuildType("release")) { archiveR8Mapping(it) }
+    onVariants(selector().withBuildType("devRelease")) { archiveR8Mapping(it) }
+}
+
+fun archiveR8Mapping(variant: com.android.build.api.variant.ApplicationVariant) {
+    val title = variant.name.replaceFirstChar { it.uppercase() }
+    val mapping = variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.OBFUSCATION_MAPPING_FILE)
+    val out = layout.buildDirectory.dir("outputs/r8-mapping/${variant.name}")
+    val archive = tasks.register("archiveR8Mapping$title") {
+        inputs.file(mapping)
+        outputs.dir(out)
+        doLast {
+            val dir = out.get().asFile
+            dir.mkdirs()
+            val copy = File(dir, "mapping.txt")
+            mapping.get().asFile.copyTo(copy, overwrite = true)
+            val digest = MessageDigest.getInstance("SHA-256").digest(copy.readBytes()).joinToString("") { "%02x".format(it) }
+            File(dir, "mapping.txt.sha256").writeText("$digest  mapping.txt\n")
+        }
+    }
+    tasks.matching { it.name == "assemble$title" || it.name == "bundle$title" }.configureEach { finalizedBy(archive) }
+}
+
+// The Android plugin packs the mapping into the app bundle too, as this entry; it never ships there. Each bundle is
+// written again without it as soon as it is packed (before it is signed), and the archived copy above is the one kept.
+val mappingInBundle = "BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map"
+tasks.withType<com.android.build.gradle.internal.tasks.PackageBundleTask>().configureEach {
+    val bundle = bundleFile
+    doLast {
+        val file = bundle.get().asFile
+        val without = File(file.parentFile, file.name + ".without-mapping")
+        ZipFile(file).use { zin ->
+            ZipOutputStream(without.outputStream()).use { zout ->
+                for (entry in zin.entries().toList()) {
+                    if (entry.name == mappingInBundle) continue
+                    val copy = ZipEntry(entry)
+                    if (copy.method == ZipEntry.DEFLATED) copy.compressedSize = -1
+                    zout.putNextEntry(copy)
+                    zin.getInputStream(entry).use { it.copyTo(zout) }
+                    zout.closeEntry()
+                }
+            }
+        }
+        Files.move(without.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        ZipFile(file).use { check(it.getEntry(mappingInBundle) == null) { "the app bundle still holds $mappingInBundle" } }
+    }
 }
 
 // A class in a package that starts with android. in the ordinary test sources would be on the class path of the screen
@@ -565,4 +642,11 @@ dependencies {
 
 kotlin {
     compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
+}
+
+// The Compose compiler would add its group mapping to R8's mapping file through a tool of its own (compose-group-mapping),
+// which this build does not have among its dependencies. Off: R8's mapping still turns every renamed class and method
+// back into its real name.
+composeCompiler {
+    includeComposeMappingFile.set(false)
 }

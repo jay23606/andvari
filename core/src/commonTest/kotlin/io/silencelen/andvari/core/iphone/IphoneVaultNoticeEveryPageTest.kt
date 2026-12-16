@@ -109,6 +109,13 @@ class IphoneVaultNoticeEveryPageTest {
         fun all(): List<IphoneRow> = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(screens.rows.rows) { out += it } }
         fun ids(): List<String> = all().map { it.id }.filter { !it.startsWith("frame.") }
 
+        /** The page's tab [part] (passwords, duplicates or checked) chosen as a press of its segment chooses it: only that part is drawn. */
+        fun tab(part: String) {
+            assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).tap.press(emptyMap())
+            seen()
+            assertTrue(assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).chosen, "the bed: the $part tab is chosen after its press")
+        }
+
         /** Puts [p] into the content's state and reads the snapshot again. */
         fun put(p: Put) {
             put = p
@@ -193,6 +200,14 @@ class IphoneVaultNoticeEveryPageTest {
             if (page.name == "sharing") assertTrue(ids.none { it.startsWith(READ_ONLY_PREFIX) }, "${page.name}: none above: $ids")
             assertTrue(at(ids, page.mark) > trio.size - 1,"${page.name}: the page's rows after them")
             assertEquals(ids.size, ids.toSet().size, "${page.name}: no id twice: $ids")
+            // Health draws one part at a time under its tabs: the same check runs under each of the three.
+            if (page.name == "health") {
+                for (part in listOf("passwords", "duplicates", "checked")) {
+                    b.tab(part)
+                    val partIds = b.ids()
+                    assertEquals(partIds.size, partIds.toSet().size, "${page.name} $part: no id twice: $partIds")
+                }
+            }
 
             val live = assertIs<IphoneRow.Line>(rows.single { it.id == LIVE }, page.name)
             assertEquals(IphoneLineLook.QUIET, live.look, page.name)
@@ -445,12 +460,11 @@ class IphoneVaultNoticeEveryPageTest {
             "vault.editor.1.files", "vault.editor.1.files.limits", "vault.editor.1.files.add",
             "vault.item.edit.1.save", "vault.lock",
         )
-        val TRASH_PAGE_IDS = listOf("vault.trash.back", "vault.trash.title", "vault.trash.explanation", "vault.trash.empty", "vault.lock")
+        val TRASH_PAGE_IDS = listOf("vault.trash.back", "vault.trash.title", "vault.trash.explanation", "vault.trash.empty.mark", "vault.trash.empty", "vault.lock")
         val HEALTH_PAGE_IDS = listOf(
             "vault.health.back", "vault.health.title", "vault.health.tile.0", "vault.health.tile.1", "vault.health.tile.2",
             "vault.health.tile.3", "vault.health.tile.4", "vault.health.tile.5", "vault.health.tile.6", "vault.health.checkBreaches",
-            "vault.health.refresh", "vault.health.passwords.title", "vault.health.duplicates.title", "vault.health.checked.title",
-            "vault.health.checked.line", "vault.health.checked.showSnoozed",
+            "vault.health.refresh", "vault.health.tabs.passwords", "vault.health.tabs.duplicates", "vault.health.tabs.checked",
         )
         /** The six other pages' rows with nothing to say; `<vault-1>`, `<vault-2>` and `<vault>` stand for the vault ids of the scene. */
         val SIX_PAGE_IDS: Map<String, List<String>> = mapOf(
@@ -478,11 +492,11 @@ class IphoneVaultNoticeEveryPageTest {
             ),
             "sharing" to listOf(
                 "vault.sharing.back", "vault.sharing.title", "vault.sharing.vaults.title",
-                "vault.sharing.vault.<vault-1>.name", "vault.sharing.vault.<vault-1>.role", "vault.sharing.vault.<vault-1>.owner",
+                "vault.sharing.vault.<vault-1>.name", "vault.sharing.vault.<vault-1>.owner",
                 "vault.sharing.vault.<vault-1>.members", "vault.sharing.vault.<vault-1>.rename",
                 "vault.sharing.vault.<vault-1>.moveEverything", "vault.sharing.vault.<vault-1>.copyItems",
                 "vault.sharing.vault.<vault-1>.delete",
-                "vault.sharing.vault.<vault-2>.name", "vault.sharing.vault.<vault-2>.role", "vault.sharing.vault.<vault-2>.owner",
+                "vault.sharing.vault.<vault-2>.name", "vault.sharing.vault.<vault-2>.owner",
                 "vault.sharing.vault.<vault-2>.members", "vault.sharing.vault.<vault-2>.copyItems",
                 "vault.sharing.vault.<vault-2>.leave",
                 "vault.sharing.create.name", "vault.sharing.create", "vault.sharing.deleted.open", "vault.sharing.people",

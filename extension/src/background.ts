@@ -14,12 +14,16 @@ import { personalVaultKey, type WrapRecords } from "./wraps";
 import { decodeDeviceRecord, deviceKey, deviceObject, emailNorm, LAST_EMAIL_KEY, newDeviceRecord, rememberableEmail, type DeviceRecord } from "./device";
 import { wipeOldFormatOnce } from "./formatwipe";
 import { admitRows, sealGate, serverItemDecision } from "./itemhome";
-import { AndvariApi, ApiError, clampAutoLockSeconds, clampClipboardClearSeconds, type AccountKeys, type MutationResult, type SessionResponse, type SyncResponse } from "./api";
+import { AndvariApi, ApiError, clampAutoLockSeconds, clampClipboardClearSeconds, type AccountKeys, type ItemUpload, type ItemVersion, type MutationResult, type SessionResponse, type SyncResponse, type WireItem } from "./api";
+import { isUuid } from "./wireids";
+import { FILE_CHUNK_BYTES, FILE_CHUNK_OVERHEAD, FILE_HEADER_BYTES, openFileBody, sealFileBodyUnder } from "./filestream";
 import type { BioReq, BioResult } from "./bioprotocol";
 import { brand, cardSubtitle, composeShortExpiry, digitsOnly, luhnValid, padMonth, yearTo4 } from "./card";
 import {
   adIdkey,
+  adConflictCopy,
   adItem,
+  conflictCopyKey,
   adUsage,
   adUvk,
   authSignKeypair,
@@ -57,6 +61,9 @@ declare const __ANDVARI_TEST_SERVER__: string | null | undefined;
 /** Passkeys for sites in this build (passkeyflag.ts): false in every build build.mjs makes, undefined unbundled. Read as
  *  the define itself, like the ones above, so that a build without it bundles no passkey registration at all. */
 declare const __ANDVARI_PASSKEYS_ENABLED__: boolean | undefined;
+/** The tests' hooks (the block at the end of the held-copy code): true only where the Node test harness sets it before
+ *  it loads this file; build.mjs defines it false, so a bundle has none of what it guards. */
+declare const __ANDVARI_HARNESS_HOOKS__: boolean | undefined;
 import { passkeyScripts, PASSKEY_PAGE_SCRIPT_ID, PASSKEY_RELAY_SCRIPT_ID } from "./passkeyflag";
 import { cardFillPlan, choicesSpanForms, chosenCardFrames, frameOriginOf, framesWithChoices, kindsOfferedTwice, mayReceiveCard, mayRedeem, pageCardFormsOnly, providerCardFrames, sameFrames, supersededChoices, type CardFrameRecord, type CardGrant } from "./cardrelease";
 import type {
@@ -67,6 +74,11 @@ import type {
   MatchItem,
   PendingCardSave,
   PendingSave,
+  CopyLeftOut,
+  CopyLeftOutNotice,
+  CopySavedOver,
+  CopyToast,
+  CopyWaits,
   QuickUnlockNotice,
   Req,
   Res,
@@ -89,7 +101,7 @@ import { senderGate, senderMaySend } from "./sendergate";
 import { buildKnownLoginDigests, knownLoginDigest, LOCKED_PENDING_TTL_MS, reofferDecision, siteKeyOfHost, type KnownLoginsRecord } from "./knownlogins";
 import { QuickUnlock, PIN_KDF_MIN_MEM_BYTES, PIN_KDF_MIN_OPS, type BeginRedeemOk, type QuBiometric, type QuCoKey, type QuDeps, type QuRecord, type QuStore } from "./quickunlock";
 import { canonicalizeServerUrl, NO_SERVER_ORIGIN, nsKey, originKeyFor, originMatchPattern, setServerUrl, SERVER_URL_KEY } from "./serverurl";
-import { idbKv, openBoundedIdb, trustedStore, type KvArea } from "./trustedkv";
+import { idbKv, openBoundedIdb, removeByPrefix, trustedStore, type KvArea } from "./trustedkv";
 import { type HeldJudgement, heldLogJudgement, type LogStanding, vaultLogRecordsOf } from "./vaultloghold";
 import { sharedWriteHead, stampLogHead, type GateStanding, type ItemLogHead } from "./writegate";
 import { CHECK_SETTLES, choosable, type ListedVault, type RowOwner, rowOwner, type RowReason, type SaveVaultRow, shownVaultName, vaultRowReason } from "./savevault";
@@ -102,7 +114,7 @@ import { autofillExcludeMatches, dialRefusal, loadServerState, type ServerBlock 
 import { offerDownloadUrl, readUpdateOffer } from "./updateoffer";
 import { quickUnlockCompartment, restrictStorageAccess, type StorageAccessAreas, type StorageAccessVerdict } from "./storageaccess";
 import { armGate, withRedeemInFlight } from "./locksequence";
-import { conflictCopyId, conflictCopyName } from "./conflictcopy";
+import { ConflictCopyNamesSourceFile, conflictCopyFileId, conflictCopyId, conflictCopyName, conflictCopyPutId, conflictMoveId, namesSourceFile, putBackId } from "./conflictcopy";
 import { FLUSH_DEBOUNCE_MS, TEARDOWN_FLUSH_TIMEOUT_MS, mergeUsage, parseUsage, planFlush, recordUse, serializeUsage, type ServerLedger, type UsageMap } from "./usage";
 import { applyServerSwitch, isTrustRecord, moveNamespaceRecords, purgeOriginRecords, purgeServerDataFor } from "./serverswitch";
 import { BUILD_TARGET, selfUpdateChannelAllowed } from "./buildtarget";
@@ -2759,6 +2771,7 @@ async function doLock(reason: "idle" | "manual" | "signout" = "manual", seen?: {
   // The shared vaults' keys are wiped with the session (they only open items; the personal key may still be sealing).
   if (session !== null) for (const [id, vk] of session.vaultKeys) if (id !== session.personalVaultId) vk.fill(0);
   session = null; // in-memory vault material — INCLUDING the memory-only uvk (breaker B1) — is dropped
+  forgetHeldMemory(); // held conflict copies stay sealed at rest; a sign-out removes them below
   dropSaveSwitch(); // the popup's switch holds until a lock: the next unlock starts at the default
   stashOwed = null; // the arm below rewrites (or the wipe removes) any stash an unlock could not clear
   timerRefused.autolock = timerRefused.resync = false; // the next session's alarms are asked for afresh
@@ -2863,6 +2876,22 @@ async function doLock(reason: "idle" | "manual" | "signout" = "manual", seen?: {
   if (reason === "signout" || !quCompartmentTrusted) {
     knownLoginsKey = null;
     if (custodyKnown) await sessionSeal.remove("knownLogins", currentOriginKey); // S1: no namespace known → left as it stood
+  }
+  // Conflict copies held unsent: a lock keeps them sealed at rest (their key goes with the session, and the next unlock
+  // of the account sends them again); a sign-out removes the signing-out account's at this server. With no account
+  // known (a locked sign-out), only the account the quick-unlock record names, read before that record is wiped below;
+  // with no name, nothing: another account's records are never touched.
+  if (reason === "signout" && custodyKnown) {
+    let out = userAtLock ?? snapshotUserId(copy.session);
+    if (out === null) {
+      try {
+        const rec = await quStore.read();
+        out = rec !== null && typeof rec.userId === "string" && rec.userId !== "" ? rec.userId : null;
+      } catch {
+        out = null;
+      }
+    }
+    if (out !== null) await removeByPrefix(trusted, nsk(`conflictCopy:${out}:`)).catch(() => 0);
   }
 
   // Arm decision (attemptArm, computed by armGate above). `signout` skips arming and forces a full wipe;
@@ -3169,6 +3198,17 @@ async function ensureResyncAlarm(): Promise<void> {
   await startResyncAlarm();
 }
 
+/** Set by {@link resyncSpaced} for the one resync it starts, read and cleared by that resync before its first await,
+ *  so no other pull can take it. */
+let resyncSpacedNext = false;
+
+/** The resync pull started by the live bell or a grant: the same pull, but the held copies it runs keep their spacing
+ *  (heldRunLog), which the resync alarm and an unlock do not. */
+function resyncSpaced(): Promise<void> {
+  resyncSpacedNext = true;
+  return resync();
+}
+
 /** Periodic refresh while unlocked — new/changed items under keys we already hold. A grant to a
  *  brand-new vault needs uvk/identity (never persisted), so it lands at the next real unlock.
  *  Failures are silent by design: offline now, the next alarm retries.
@@ -3182,6 +3222,9 @@ async function ensureResyncAlarm(): Promise<void> {
  *  no nonce and keeps no liveSince. Attributing a removal, refusing a replayed proof and the 30-day
  *  holding area are the FULL clients' job (core SyncEngine, web store). */
 async function resync(): Promise<void> {
+  // Started by the live bell or a grant (resyncSpaced), not the resync alarm: the held copies keep their spacing.
+  const spaced = resyncSpacedNext;
+  resyncSpacedNext = false;
   await ensureLoaded();
   // A16 review R4: while a server is pending (or unknown) nothing is dialed — a session hydrated meanwhile keeps its
   // items in memory and stays unsynced.
@@ -3254,6 +3297,9 @@ async function resync(): Promise<void> {
     // Built from the RAW sync feed (not session.items), so an item this SW can't decrypt (newer fv,
     // unheld VK) keeps its cross-device usage instead of being pruned away as "gone".
     void flushUsage(new Set(sync.items.filter((it) => !it.deleted).map((it) => it.itemId)));
+    // Every conflict copy this browser holds unsent is tried again, after the pull (one it brought goes unsent).
+    // A copy of a shared vault this answer no longer grants (said whole) is given up there.
+    if (session === asker) await runHeldCopies(asker, stillGranted, spaced);
     // Each shared vault's held log, after the pull, as the web brings each one up at every pull (vaultlogwake.ts), then
     // each key judged again on the standing it left.
     if (session === asker) await settleSharedKeys(asker, sync.grants);
@@ -3377,7 +3423,7 @@ const settleSharedKeys = sharedKeySettler<Session>({
     if (r.dropped) s.items = itemsUnderHeldKeys(s.items, s.vaultKeys);
     s.waitingGrants = waitingGrantCount(grants, new Set(s.vaultKeys.keys()), s.personalVaultId);
     void persistSession();
-    if (r.added) void resync();
+    if (r.added) void resyncSpaced();
   },
 });
 
@@ -3464,7 +3510,7 @@ async function ensureSocket(reset = false): Promise<void> {
       // The DOM WebSocket satisfies WsLike at runtime; TS's strict property variance on the on*
       // slots blocks the structural check — bridge it here, at the one real-socket seam.
       makeSocket: (u) => new WebSocket(u) as WebSocket & WsLike,
-      onBell: () => void resync(), // debounced in events.ts; the EXISTING pull, nothing else
+      onBell: () => void resyncSpaced(), // debounced in events.ts; the EXISTING pull, nothing else
       // Explicit server revocation frame: the server ended this session (§4.4). Its tokens and the quick-unlock record
       // go (never the armed-retaining lock, breaker A3⊕B2); what it holds stays readable (endSessionByServer).
       // A frame is a way in too: past the lock's deadline the session is locked first (a bell's pull checks
@@ -3715,7 +3761,20 @@ async function dispatch(msg: Req, sender: chrome.runtime.MessageSender): Promise
         unsavedCaptures: unsavedCaptures(),
         // Said above the unlock form, once: taken by the popup's render.
         capturesLost: session === null && msg.takeLost === true ? await takeLostCaptures() : 0,
+        ...(await heldStatus()),
       } satisfies Res<"status">;
+    }
+    case "dismissCopyNotices": {
+      if (session === null) return { ok: false } satisfies Res<"dismissCopyNotices">;
+      const s = session;
+      const ids = new Set(Array.isArray(msg.copyIds) ? msg.copyIds.filter((x): x is string => typeof x === "string") : []);
+      await loadHeldCopies(s);
+      const gone = copyNotices.filter((n) => ids.has(n.copyId));
+      copyNotices = copyNotices.filter((n) => !gone.includes(n));
+      // A dismissed line is never written over: no later line of that copy is kept (keptLineStands).
+      if (session === s && heldUser === s.userId) for (const n of gone) heldDismissed.add(n.copyId);
+      for (const n of gone) await dropHeldRecord(s, n.copyId);
+      return { ok: true } satisfies Res<"dismissCopyNotices">;
     }
     case "lock": {
       await doLock("manual");
@@ -4121,14 +4180,18 @@ async function forgetEarlierAccount(email: unknown): Promise<Res<"forgetEarlierA
   let bio: unknown;
   let bound: string | null;
   let heldLogs: string[];
+  let heldCopyRecords: string[];
   let defaults: unknown;
   try {
     const got = await trusted.get([addressName, nsk(BKEY), nsk(SAVE_DEFAULT_KEY)]);
     bound = readRecord(got[addressName]);
     bio = got[nsk(BKEY)];
     defaults = got[nsk(SAVE_DEFAULT_KEY)];
-    // The earlier account's held shared-vault logs at this server, whatever the vault (vaultloghold.ts).
-    heldLogs = vaultLogRecordsOf(Object.keys(await trusted.get(null)), currentOriginKey, u);
+    // The earlier account's held shared-vault logs at this server, whatever the vault (vaultloghold.ts), and its held
+    // conflict copies and copy notices (heldPrefix): they go with the account.
+    const allNames = Object.keys(await trusted.get(null));
+    heldLogs = vaultLogRecordsOf(allNames, currentOriginKey, u);
+    heldCopyRecords = allNames.filter((k) => k.startsWith(heldPrefix(u)));
     qu = await quStore.read();
   } catch {
     return { ok: false, code: "failed" };
@@ -4137,7 +4200,7 @@ async function forgetEarlierAccount(email: unknown): Promise<Res<"forgetEarlierA
   // records changed since the refusal, and nothing is forgotten on what was not offered.
   if (bound !== null && bound !== u) return { ok: false, code: "not_offered" };
   if (session !== null && session.userId === u) return { ok: false, code: "open" }; // opened while the reads were out
-  const names = [addressName, nsk(`itemHomes:${u}`), nsk(`personalWrap:${u}`), nsk(`accountStateMemory:${u}`), ...heldLogs, vaultLogTurnName(currentOriginKey, u), ...(device === null ? [] : [nsk(deviceKey(device))])];
+  const names = [addressName, nsk(`itemHomes:${u}`), nsk(`personalWrap:${u}`), nsk(`accountStateMemory:${u}`), ...heldLogs, ...heldCopyRecords, vaultLogTurnName(currentOriginKey, u), ...(device === null ? [] : [nsk(deviceKey(device))])];
   if ((bio as { userId?: unknown } | undefined)?.userId === u) names.push(nsk(BKEY));
   // The earlier account's default vault for new logins (keyed by its id): the record goes with the removal where it is
   // the only entry; otherwise every other account's entry is written back without it.
@@ -4161,6 +4224,7 @@ async function forgetEarlierAccount(email: unknown): Promise<Res<"forgetEarlierA
   }
   if (keptUnconfirmed !== null && emailNorm(keptUnconfirmed.email) === device) keptUnconfirmed = null;
   if (lastSessionAccount !== null && lastSessionAccount.userId === u) lastSessionAccount = null; // the account removed here
+  if (heldUser === u) forgetHeldMemory(); // its held copies in this worker's memory go too
   earlierOffer = null;
   rememberNotice = { originKey: currentOriginKey, email: n };
   rememberSaid.delete(rememberNoticeName(n)); // a new forgetting is said again
@@ -4343,11 +4407,24 @@ async function fetchPolicyInto(current: () => boolean = () => true): Promise<voi
     if (!current()) return;
     autoLockSeconds = clampAutoLockSeconds(p.autoLockSeconds, DEFAULT_AUTOLOCK_SECONDS);
     clipboardClearSeconds = clampClipboardClearSeconds(p.clipboardClearSeconds, DEFAULT_CLIPBOARD_CLEAR_SECONDS);
+    const max = p.attachmentMaxBytes;
+    fileMaxBytes = typeof max === "number" && Number.isSafeInteger(max) && max > 0 ? max : null;
   } catch {
     if (!current()) return;
     autoLockSeconds = DEFAULT_AUTOLOCK_SECONDS;
     clipboardClearSeconds = DEFAULT_CLIPBOARD_CLEAR_SECONDS;
+    fileMaxBytes = null;
   }
+}
+
+/** The server's per-file limit from the client policy read at unlock (fetchPolicyInto), or null where it gave none. */
+let fileMaxBytes: number | null = null;
+
+/** The most a stored body of a file within the server's per-file limit can hold (its header and each chunk's tag on
+ *  top of the file's own bytes): a held copy's source download is read no further than this. None without a limit. */
+function storedFileCap(): number | undefined {
+  if (fileMaxBytes === null) return undefined;
+  return fileMaxBytes + FILE_HEADER_BYTES + FILE_CHUNK_OVERHEAD * (Math.ceil(fileMaxBytes / FILE_CHUNK_BYTES) + 1);
 }
 
 /** How long a locked Save click stays live as an auto-commit approval. Generous for the real flow
@@ -4521,6 +4598,7 @@ async function commitApprovedSave(
         ...(res.savedIn !== undefined ? { savedIn: res.savedIn } : {}),
         ...(res.savedShared !== undefined ? { savedShared: res.savedShared } : {}),
         ...(res.alsoMaybeIn !== undefined ? { alsoMaybeIn: res.alsoMaybeIn } : {}),
+        ...(res.copyToast !== undefined ? { copyToast: res.copyToast } : {}),
       };
       const m: TabMsg = res.otherAccount === true ? { type: "pendingSaveCommitted", otherAccount: true } : { type: "pendingSaveCommitted", ...where };
       chrome.tabs.sendMessage(tabId, m, { frameId: 0 }).catch(() => {});
@@ -4596,7 +4674,7 @@ async function unlock(email: string, password: string): Promise<Res<"unlock">> {
     // answered after "Forget this server" wrote it back (the email in its key, the device secret and id in its value).
     // A sign-in left behind is ended by hydrateSession's first check. The record is written there, once the served account
     // passed the checks: before, a refused sign-in had already replaced the row id the record named.
-    return await hydrateSession(email, s, wk, gen, from, { dev: device, current });
+    return await hydrateSession(email, s, wk, gen, from, { dev: device, current, heldRunByCaller: true });
   } finally {
     // Every exit but the two-step wait (which now holds both) fills the seed and the wrap key with zeros: after
     // hydrateSession has opened the vault with wk, at a refusal and at a throw (spec 01 §2 Zeroization). The master
@@ -4622,7 +4700,9 @@ async function hydrateSession(
   wk: Uint8Array,
   gen: number,
   from: SignInOrigin,
-  device: { dev: { rec: DeviceRecord; key: string | null }; current: () => boolean },
+  // heldRunByCaller: the caller writes to the trusted store after this answers (the password unlock remembers the
+  // address), and sends the held conflict copies itself once that write is done (unlockWithMapping).
+  device: { dev: { rec: DeviceRecord; key: string | null }; current: () => boolean; heldRunByCaller?: boolean },
 ): Promise<Res<"unlock">> {
   if (gen !== redeemGen || session) {
     await endAbandonedSignIn(from, { access: s.accessToken, refresh: s.refreshToken }, s.userId, from.owner, false); // superseded before we touched `api`
@@ -4762,6 +4842,8 @@ async function hydrateSession(
     void startResyncAlarm();
     void ensureSocket(true); // T2: live bell up within ~1 s of unlock
     void settleSharedKeys(installed, sync.grants); // each shared vault's held log, then its key, at unlock
+    // A conflict copy held unsent in this browser goes again at each unlock: here, or by the caller after its own write.
+    if (device.heldRunByCaller !== true) void runHeldCopies(installed);
     armAutoLock();
     reofferPendingSaves();
     if (!sessionSaved) return { ok: true, notice: "session_not_saved" };
@@ -4917,6 +4999,10 @@ async function unlockWithMapping(email: string, password: string): Promise<Res<"
   // And only while the attempt is still the current one, at the server it started under: a
   // lock, a switch or "Forget this server" since (each bumps the generation) leaves it unwritten.
   if ((r.ok || r.code === "totp_required") && gen === redeemGen && at === api) await rememberEmail(email);
+  // The held conflict copies of the account just opened go again, after the address write above: a held record removed
+  // while that write was still open was put back by it (the record and its copy go in one step once the copy lands).
+  const opened = session;
+  if (r.ok && opened !== null) void runHeldCopies(opened);
   return r;
 }
 
@@ -5246,6 +5332,7 @@ async function finishRedeem(begin: BeginRedeemOk, gen: number): Promise<RedeemDa
           void startResyncAlarm();
           void ensureSocket(true);
           void settleSharedKeys(installed, sync.grants); // each shared vault's held log, then its key, at unlock
+          void runHeldCopies(installed); // a conflict copy held unsent in this browser goes again at each unlock
           armAutoLock();
           reofferPendingSaves();
           return sessionSaved && recordUpdated ? { ok: true } : { ok: true, notice: "quick_unlock_not_updated" };
@@ -7359,7 +7446,10 @@ async function commitPendingSave(
     const whole = openItem(decision.target);
     if (whole === null) return { res: { ok: false, code: "failed", error: "the login could not be opened" }, wrote: false };
     const doc: ItemDoc = { ...whole, login: { ...whole.login, password: pending.password } };
-    result = await putExisting(decision.target, doc);
+    // The answer goes to a page: the copy's outcome without a name (copyToastOf).
+    const { copy, ...put } = await putExisting(decision.target, doc);
+    const copyToast = copyToastOf(copy);
+    result = copyToast === undefined ? put : { ...put, copyToast };
   } else {
     // New login — the frozen/username target vanished, or a locked-2b / 2c ambiguity (recoverable New).
     // H124: a pending persisted by a pre-H124 SW has no `uri` — fall back to the old spelling.
@@ -7427,8 +7517,10 @@ async function commitPendingSave(
       tabs.set(tabId, st);
       persistTabs();
     }
-    const { lost: _ids, ...said } = made;
-    result = said;
+    // The answer goes to a page: the copy's outcome without a name (copyToastOf), as an update's.
+    const { lost: _ids, copy, ...said } = made;
+    const copyToast = copyToastOf(copy);
+    result = copyToast === undefined ? said : { ...said, copyToast };
   }
   // A lock while the write was on the wire already dropped every pending ([S3-lock] allow-list); [st] is
   // the record from before it, so it is not put back (it would bring the dropped fields back with it).
@@ -7533,7 +7625,7 @@ async function resolvePendingCardSave(
     return { ok: false, code: "failed", error: "invalid card number" };
   }
   const target = rec.updatesItemId ? session.items.find((i) => i.itemId === rec.updatesItemId && i.doc.type === "card" && writableItem(i)) : undefined;
-  let result: { ok: boolean; code?: SaveErrorCode; error?: string };
+  let result: { ok: boolean; code?: SaveErrorCode; error?: string; copyToast?: CopyToast };
   // Opened for this comparison and re-seal only; the held card stays closed.
   const whole = target === undefined ? null : openItem(target);
   if (target && whole && digitsOnly(whole.card?.number ?? "") === digitsOnly(rec.number)) {
@@ -7549,13 +7641,17 @@ async function resolvePendingCardSave(
       cardholderName: rec.cardholderName || prevCard.cardholderName,
     };
     if (rec.postalCode) card.postalCode = rec.postalCode;
-    result = await putCard(target, { ...whole, card });
+    // The answer goes to a page: the copy's outcome without a name (copyToastOf), as a login save's.
+    const { copy, ...put } = await putCard(target, { ...whole, card });
+    const copyToast = copyToastOf(copy);
+    result = copyToast === undefined ? put : { ...put, copyToast };
   } else {
     // A NEW card (no match / the matched item vanished); a first try whose answer was lost: the same item, same ids.
     const made = await putNewCard(rec, rec.lost);
     if (made.lost !== undefined) rec.lost = made.lost;
-    const { lost: _ids, ...said } = made;
-    result = said;
+    const { lost: _ids, copy, ...said } = made;
+    const copyToast = copyToastOf(copy);
+    result = copyToast === undefined ? said : { ...said, copyToast };
   }
   if (result.ok) pendingCardSave.delete(tabId);
   return result;
@@ -7826,6 +7922,9 @@ async function putItem(
   // A second try of a put whose answer was lost passes the first one's id: the server answers a replayed mutation id
   // from its journal (spec 03 §5), so the item is taken once.
   mutationId: string = crypto.randomUUID(),
+  // A value put back as the server served it (a newer app's, which this extension cannot open): sent as it is after the
+  // same checks and the same gate, never sealed here, at [formatVersion]; [doc] is then not sent.
+  asServed?: Omit<ItemUpload, "formatVersion">,
 ): Promise<SentPut | undefined> {
   // A closed form stands for an item without its hidden fields: sealing it would overwrite them (as the web refuses).
   if (isClosedDoc(doc)) throw new Error("a closed item form is never sealed");
@@ -7862,7 +7961,7 @@ async function putItem(
   const gate = sealGate(vk !== undefined, session?.homes.get(itemId), vaultId);
   if (!vk || !session || gate === "no_key" || gate === "refuse") return undefined;
   const owner = session;
-  const blob = toB64(seal(vk, new TextEncoder().encode(JSON.stringify(doc)), adItem(vaultId, itemId, formatVersion)));
+  const blob = asServed?.blob ?? toB64(seal(vk, new TextEncoder().encode(JSON.stringify(doc)), adItem(vaultId, itemId, formatVersion)));
   writesInFlight++; // hold off resync's wholesale session.items replace until this rev lands
   try {
     const resp = await api.push([
@@ -7873,7 +7972,7 @@ async function putItem(
         vaultId,
         baseItemRev,
         // attachmentIds mirrors the doc (web putMutation parity) — [] on an update would orphan blobs.
-        item: { formatVersion, attachmentIds: doc.attachments?.map((a) => a.id) ?? [], blob },
+        item: { formatVersion, attachmentIds: asServed?.attachmentIds ?? doc.attachments?.map((a) => a.id) ?? [], blob },
       },
     ])
       .catch((e: unknown) => {
@@ -7937,7 +8036,7 @@ interface LostPut {
 }
 
 /** What a new item's put answers: [lost] is set where its answer was lost (code `cannot_tell`). */
-type NewPutResult = { ok: boolean; code?: SaveErrorCode; error?: string; reason?: string; lost?: LostPut; savedIn?: string; savedShared?: boolean; alsoMaybeIn?: { shared: boolean; name?: string } };
+type NewPutResult = { ok: boolean; code?: SaveErrorCode; error?: string; reason?: string; storageFull?: "yours" | "theirs"; lost?: LostPut; savedIn?: string; savedShared?: boolean; alsoMaybeIn?: { shared: boolean; name?: string }; copy?: CopyOutcome };
 
 /** {@link putItem} of a NEW item under [ids]: its answer, or, where the answer was lost, the `cannot_tell` result. */
 async function putNewItem(ids: LostPut, vaultId: string, doc: ItemDoc, fv: number): Promise<{ readonly landed: SentPut | undefined } | { readonly lostAnswer: NewPutResult }> {
@@ -7957,7 +8056,7 @@ async function putNewItem(ids: LostPut, vaultId: string, doc: ItemDoc, fv: numbe
  *  no longer reaches here from the four put paths (putExisting/putNewLogin/putNewCard/putCard) — since H20 a conflict is a LANDED write
  *  (putLanded), materialized, and answered ok:true. The `error` string is debug-only detail the
  *  surface never renders (it maps the CODE to copy). */
-function saveFailure(status: MutationResult["status"] | undefined, reason?: string, vaultId?: string): { ok: false; code: SaveErrorCode; error: string; reason?: string } {
+function saveFailure(status: MutationResult["status"] | undefined, reason?: string, vaultId?: string): { ok: false; code: SaveErrorCode; error: string; reason?: string; storageFull?: "yours" | "theirs" } {
   if (dialBlock?.kind === "fork") return { ok: false, code: "server_fork", error: "the server is stopped by a fork; nothing is written" };
   if (session?.serverEnded) return { ok: false, code: "server_ended", error: "the server ended this session; nothing is written" };
   // Nothing sent for an item of a shared vault: putItem's write gate refused it (writegate.ts), so it is the shared
@@ -7969,7 +8068,17 @@ function saveFailure(status: MutationResult["status"] | undefined, reason?: stri
   // The server's own reason for a refusal is kept up to the sentence (a full account is said as a full account, not as a
   // missing attachment). Only a wire code's shape is carried; anything else is no reason.
   const why = code === "rejected" && typeof reason === "string" && /^[a-z_]{1,64}$/.test(reason) ? { reason } : {};
-  return { ok: false, code, error: `save failed (${status ?? "no vault key"})`, ...why };
+  // A refusal for space says whose space it is, by the vault the put went to (the limit is the vault owner's); a new
+  // card names no vault, and goes to the personal vault.
+  const full = code === "rejected" && reason === "quota_exceeded" && session !== null ? { storageFull: storageFullOf(session, vaultId ?? session.personalVaultId) } : {};
+  return { ok: false, code, error: `save failed (${status ?? "no vault key"})`, ...why, ...full };
+}
+
+/** Whose space a refusal for space is about, by the vault: "yours" for the personal vault or a vault this account owns
+ *  (the limit is the vault owner's), "theirs" for a vault someone else owns. A save refused for space and the
+ *  storage-full line under a waiting copy pick by it alike. */
+function storageFullOf(s: Session, vaultId: string): "yours" | "theirs" {
+  return vaultId === s.personalVaultId || s.vaultRoles.get(vaultId) === "owner" ? "yours" : "theirs";
 }
 
 /** H20 (2026-09-13 audit): did this put LAND? Spec 03 §5 is explicit that `conflict` is a write
@@ -7993,8 +8102,15 @@ function putLanded(r: MutationResult | undefined): r is MutationResult & { statu
  *  (the pull side's flag-clearing fallback still runs on the next resync). The copy id is
  *  deterministic over (itemId, winner rev) so a peer, our retry and the pull fallback converge on
  *  one item — its own `conflict`/`duplicate` answer is that convergence, not an error. A reader
- *  vault never materializes (its push would be denied — the web twin's first check). */
-async function materializeConflictCopy(r: MutationResult, vaultId: string, owner: Session | null): Promise<void> {
+ *  vault never materializes (its push would be denied — the web twin's first check).
+ *  Every displaced version, with files or without, becomes a held copy (holdConflictCopy): kept sealed in this browser and sent at once,
+ *  and again later until it lands. Answers the left-out files when that copy landed here without some of them. [said]:
+ *  the save this follows and the saved item's name, for that line. */
+async function materializeConflictCopy(r: MutationResult, vaultId: string, owner: Session | null): Promise<CopyOutcome | undefined> {
+  // The save this copy follows (copySaidNext), taken in this first synchronous step, before any wait: set by the caller
+  // in the step that calls here, so it is never another call's.
+  const said = copySaidNext;
+  copySaidNext = undefined;
   // Work that outlives a lock: [owner] is the session the landed write was made under. A lock, a sign-out
   // or another account's sign-in while that write was on the wire ends it, and nothing of it may then be decrypted
   // with, or added to, whatever session holds the worker now; the next unlock of that account pulls the copy instead.
@@ -8009,27 +8125,1113 @@ async function materializeConflictCopy(r: MutationResult, vaultId: string, owner
   const [displaced] = decryptItems({ rev: 0, vaults: [], grants: [], items: [losing] }, owner.vaultKeys);
   if (!displaced) return; // above the read ceiling, no key, or not ours to read — nothing safe to copy
   const copyId = conflictCopyId(losing.itemId, r.newItemRev);
-  if (owner.items.some((i) => i.itemId === copyId)) return; // already materialized (peer / retry / pull fallback)
   // The displaced version is held closed like every item: it is opened whole for the copy's seal only.
   const losingDoc = openItem(displaced, owner.vaultKeys);
   if (losingDoc === null) return;
   // The copy leaves out a passkey record that cannot sign: the displaced version is no record this person adds.
   const copyDoc: ItemDoc = withoutDeadPasskey({ ...losingDoc, name: conflictCopyName(losingDoc.name, losing.updatedAt ?? Date.now()) });
-  // Seal the copy at the fv the displaced version carried (floored by its doc type, the monotonic
-  // rule every re-seal here follows) — the copy IS that version, so that is the fv its semantics are.
-  const fv = Math.max(losingDoc.type === "card" ? CARD_FORMAT_VERSION : LOGIN_FORMAT_VERSION, losing.formatVersion);
+  // Every copy, with files or without, is a held copy, kept until it lands (spec 03 §5, §9): its own put answered
+  // conflict is compared and what it displaced kept where it differs (keepDisplaced), whatever the copy holds. A version
+  // with files: the server binds each file to one item, so the copy's files go up again under ids and keys of its own
+  // before the copy is put.
+  const files = (losingDoc.attachments ?? []).filter((a) => typeof a?.id === "string");
+  // Made even where an item under the copy id is in the store already (another device's copy, pulled before this
+  // answer came, or this device's own earlier put): the copy's own put is then answered conflict, and what it
+  // displaced is compared (keepDisplaced).
+  // The same copy id made again (one conflict answer reaching a save twice) goes on with the job kept for it, in this
+  // worker's memory or at rest: never a new job with fresh file keys and no kept header, so every send of the copy is
+  // the very same bytes. One whose line is kept (it landed without some files, or was given up) is made no more; with
+  // the store unread, nothing is made now (the item's history keeps the other version).
+  await loadHeldCopies(owner);
+  if (session !== owner || heldUser !== owner.userId || heldLoadedFor !== owner || keptLine(copyId) !== null) return undefined;
+  const job: HeldCopy = heldCopies.get(copyId) ?? {
+    copyId,
+    itemId: losing.itemId,
+    vaultId,
+    row: { ...losing },
+    name: copyDoc.name,
+    files: files.map((a) => ({ srcId: a.id, newId: conflictCopyFileId(copyId, a.id), newFileKey: toB64(crypto.getRandomValues(new Uint8Array(32))) })),
+    kind: said?.kind ?? "save",
+    savedName: said?.savedName ?? losingDoc.name,
+    putId: conflictCopyPutId(copyId),
+  };
+  await holdConflictCopy(owner, job);
+  // The save's answer waits on the copy's first run for HELD_FIRST_RUN_BOUND_MS at most: past it, the save is answered
+  // that the copy waits, and the run goes on (the job is held at rest already, so a worker stopped mid-run loses none
+  // of it).
+  const run = runHeldCopy(owner, job);
+  let bound: ReturnType<typeof setTimeout> | undefined;
+  let ran: Awaited<typeof run> | "pastBound";
   try {
-    const cr = await putItem(copyId, vaultId, copyDoc, 0, fv);
-    if (putLanded(cr) && session === owner) {
-      owner.items = itemsUnderHeldKeys([...owner.items, { itemId: copyId, vaultId, rev: cr.newItemRev ?? 1, formatVersion: fv, ...cr.sealed }], owner.vaultKeys);
-      persistSession();
-    }
+    ran = await Promise.race([run, new Promise<"pastBound">((resolve) => (bound = setTimeout(() => resolve("pastBound"), HELD_FIRST_RUN_BOUND_MS)))]);
+  } finally {
+    clearTimeout(bound);
+  }
+  // The left-out line on the save's answer only for files the server no longer holds; one that would not open is said
+  // in the popup only. Else the saved-over line, by its count only: its named forms are the popup's.
+  if (ran !== null && ran !== "pastBound") return ran.gone.length > 0 && ran.unopened.length === 0 ? { leftOut: { copyId, kind: job.kind, itemName: job.savedName, fileNames: ran.gone } } : ran.savedOver > 0 ? { savedOver: ran.savedOver } : undefined;
+  // Still held (this run, still going past the bound or ended unlanded, or one already sending it): said as waiting,
+  // in which keeping.
+  if (heldUser !== owner.userId || !heldCopies.has(copyId)) return undefined;
+  return { waits: { kind: job.kind, itemName: job.savedName, inMemoryOnly: heldInMemoryOnly.has(copyId) } };
+}
+
+// ---- conflict copies (spec 03 §5, §9; the web store's conflict jobs, core ConflictCopyFiles) ----
+
+/** One file of a held copy: the source's id, and the copy's own id and file key for it, fixed when the copy is held.
+ *  [openFails]: on how many separate syncs the source downloaded but would not open, kept in the sealed record; at
+ *  {@link OPEN_FAIL_SYNCS} the copy lands without it, said as a file that did not open. */
+interface HeldCopyFile {
+  srcId: string;
+  newId: string;
+  newFileKey: string;
+  openFails?: number;
+  /** The header the copy's body of this file is sealed behind, kept in the sealed record before its first upload, so
+   *  every later seal gives the very bytes sent before; with the sha256 and length of the opened source it was first
+   *  sealed for. A source that later opens to other bytes is never sealed behind it again: it counts as not opening. */
+  header?: string;
+  plainSha256?: string;
+  plainLength?: number;
+}
+
+/** On this many separate syncs a source file may download and not open before its copy lands without it. */
+const OPEN_FAIL_SYNCS = 3;
+
+/**
+ * A conflict copy (of a version with files or without) that has not reached the server: [row] is the other version as served
+ * (sealed under its vault's key), to become [copyId] in [vaultId] named [name]; [files] gives each of its files an id
+ * and a key of the copy's own, never the source's. [kind] and [savedName]: the save it followed and the saved item's
+ * name, for the line said if it lands without some files. Kept sealed in the trusted store (keepHeldRecord) until the
+ * copy lands; a refusal, a fault or no answer never drops it.
+ */
+interface HeldCopy {
+  copyId: string;
+  itemId: string;
+  vaultId: string;
+  row: WireItem;
+  name: string;
+  files: HeldCopyFile[];
+  kind: CopyLeftOut["kind"];
+  savedName: string;
+  /** The one mutation id every put of the copy goes under (conflictCopyPutId of the copy id), fixed when the copy is
+   *  first held and kept in its sealed record: a put sent again, in this worker life or a later one, is the same
+   *  mutation, so the server answers one it already applied from its journal and applies nothing twice. */
+  putId: string;
+  /** The copy put was answered unknown_attachment once: the next run uploads every file again, and a second such
+   *  answer gives the copy up. */
+  reuploaded?: boolean;
+  /** Refused for good with an answer that can mean this account lost the vault (no_write_grant, or the put denied):
+   *  given up at the next run, in the form the vault takes then. */
+  refusedForGood?: boolean;
+  /** The files the last put of the copy left out, by name (null where a name is unknown; [gone]: the server no longer
+   *  holds them, [unopened]: they did not open), kept before that put is sent: should it land with its answer lost, the
+   *  run that finds the copy landed says them. */
+  sentWithout?: { gone: (string | null)[]; unopened: (string | null)[] };
+  /** The last run of the copy ended on a quota_exceeded refusal (the storage it goes into is full), kept in the sealed
+   *  record: the popup says the storage-full line under the waiting line while it stands. Any other end takes it off. */
+  waitsOn?: "quota_exceeded";
+  /** A value a copy's own put displaced, kept as an item of its own (keepDisplaced; [row] is that value, [itemId] the
+   *  copy's id). It may name no file. Its own put answered conflict has landed as it is, never kept or moved again;
+   *  where what that put displaced differs and opens here, the saved-over line says so (savedOverChange). */
+  keep?: true;
+  /** With [keep]: this is the copy's own value moved aside (moveCopyAside), under an id of its own, never a value the
+   *  copy's put displaced. */
+  moved?: true;
+}
+
+/** A held record at rest: the copy still to send, or the line still to say once it landed without some files. */
+type HeldRecord = { job: HeldCopy } | { notice: CopyLeftOutNotice };
+
+/** The save the next materializeConflictCopy call follows and the saved item's name, for its answer's line: set by
+ *  each put path (putExisting, putNewLogin, putNewCard, putCard) in the step that makes that call, and taken by it
+ *  before its first wait. */
+let copySaidNext: { kind: CopyLeftOut["kind"]; savedName: string } | undefined;
+
+/** What a save's conflict copy came to, for its answer: landed without some files, held unsent, or landed with [savedOver]
+ *  items saved over changes made elsewhere (the saved-over line, said in the popup too). */
+type CopyOutcome = { leftOut: CopyLeftOutNotice } | { waits: CopyWaits } | { savedOver: number };
+
+/** [job], a held copy in this worker's memory only, written to its sealed record again: answers whether it is now at
+ *  rest (and no longer marked memory-only). */
+async function keptAtRestAgain(s: Session, job: HeldCopy): Promise<boolean> {
+  if (!(await keepHeldRecord(s, job.copyId, { job }))) return false;
+  if (session !== s || heldUser !== s.userId || heldCopies.get(job.copyId) !== job) return false;
+  heldInMemoryOnly.delete(job.copyId);
+  return true;
+}
+
+/** The trusted store's names of [userId]'s held records at the current server: one per copy id. */
+const heldPrefix = (userId: string): string => nsk(`conflictCopy:${userId}:`);
+
+/** The held copies and the copy notices of the account [heldUser], in this worker's memory: what the trusted store holds
+ *  for it once read ([heldLoadedFor]: the session it was read for), and what this worker held since. */
+let heldUser: string | null = null;
+let heldLoadedFor: Session | null = null;
+let heldCopies = new Map<string, HeldCopy>();
+let copyNotices: CopyLeftOutNotice[] = [];
+/** The copy ids a run is sending now: a copy runs once at a time. */
+const heldRunning = new Set<string>();
+/** The held copies whose record could not be kept at rest (no personal vault key, or the store write failed): held in
+ *  this worker's memory only, so a lock or a stopped worker loses them (status heldInMemoryOnly; said with the form for a copy held in memory only). */
+let heldInMemoryOnly = new Set<string>();
+/** The held copies with a file header in memory that their sealed record may not hold yet: kept before any upload. */
+let heldHeadersUnkept = new Set<string>();
+/** Each held copy's last run start and its failed runs in a row, in this worker's memory: a run started by a save, the
+ *  live bell or a grant waits {@link HELD_RUN_SPACING_MS} after the last one, and none of those runs it after
+ *  {@link HELD_RUN_FAILS} failures in a row; the resync alarm and an unlock always run it. */
+let heldRunLog = new Map<string, { at: number; failed: number }>();
+const HELD_RUN_SPACING_MS = 60_000;
+const HELD_RUN_FAILS = 5;
+/** How long a save's answer waits on its copy's first run; past it, the save is answered that the copy waits, and the
+ *  run goes on. 5 s: a first run on a working connection (each file downloaded, sealed and sent, then the put) ends well
+ *  inside it, so the save's own answer still says a file it left out; a slow server no longer holds the page's toast;
+ *  and the answer comes long before Chrome may stop a worker that no new event has woken for 30 s, so a save that
+ *  landed is never answered as one that failed. */
+const HELD_FIRST_RUN_BOUND_MS = 5_000;
+/** The pulls this worker made, counted: each runs every held copy once (runHeldCopies). A source's failure to open counts
+ *  once per sync: [heldOpenCounted] gives, by copy id and file, the sync it last counted on, so a run with no pull of its
+ *  own (a save's) adds nothing on a sync that counted already. */
+let heldSyncSeq = 0;
+let heldOpenCounted = new Map<string, number>();
+/** Each held record's last write or removal by this worker, by copy id, on a running count: a load whose read began
+ *  before it leaves that record as the write left it, never as its older read of it. */
+let heldWriteSeq = 0;
+const heldWrittenAt = new Map<string, number>();
+/** The copies whose line the popup has shown and dismissed: no other line is ever kept in its place. */
+let heldDismissed = new Set<string>();
+
+/** How a refusal of a held copy's upload or put settles it: "forGood", given up now; "grant", an answer that can mean
+ *  this account lost the vault, given up at the next run in the form the vault takes then; "unknown"
+ *  (unknown_attachment), every file sent again once, then given up; "waits", sent again later. */
+type HeldRefusal = "forGood" | "grant" | "unknown" | "waits";
+
+/** The settling of a refusal, decided by its error code, not its status: quota_exceeded waits at any status (the
+ *  person can free room); a 413 that names no quota_exceeded is the file's own size, for good; a 400 bad_request is the
+ *  extension's own request, for good; 429, a 5xx, 401 and 403 no_grant wait. */
+function heldRefusal(status: number | undefined, code: string | undefined): HeldRefusal {
+  if (code === "quota_exceeded") return "waits";
+  if (code === "no_write_grant") return "grant";
+  if (code === "unknown_attachment") return "unknown";
+  if (code === "item_too_large" || code === "item_attachment_quota" || code === "too_many_attachments" || code === "attachment_mismatch" || code === "attachment_too_large" || code === "bad_request") return "forGood";
+  return status === 413 ? "forGood" : "waits";
+}
+
+/** The settling of the copy's own put answered `rejected`, by its reason. A rejected put is never applied as sent, and
+ *  the same put is refused again at every later run, so it settles for good: item_purged (the copy's id was deleted
+ *  forever) and any reason this extension does not know included. Only quota_exceeded waits (the person can free
+ *  room); unknown_attachment sends every file again once; no_write_grant can mean this account lost the vault, so it is
+ *  given up at the next run in the form the vault takes then. */
+function heldPutRejected(reason: string | undefined): HeldRefusal {
+  if (reason === "quota_exceeded") return "waits";
+  if (reason === "unknown_attachment") return "unknown";
+  if (reason === "no_write_grant") return "grant";
+  return "forGood";
+}
+
+/** Memory set to [s]'s account: another account's held copies are never kept beside it. */
+function heldFor(s: Session): void {
+  if (heldUser === s.userId) return;
+  heldUser = s.userId;
+  heldLoadedFor = null;
+  heldCopies = new Map();
+  copyNotices = [];
+  heldInMemoryOnly = new Set();
+  heldHeadersUnkept = new Set();
+  heldRunLog = new Map();
+  heldOpenCounted = new Map();
+  heldDismissed = new Set();
+}
+
+/** Memory of every held copy dropped (a lock: the store keeps them, but one held in memory only is lost; a sign-out
+ *  removes them there too). */
+function forgetHeldMemory(): void {
+  heldUser = null;
+  heldLoadedFor = null;
+  heldCopies = new Map();
+  copyNotices = [];
+  heldInMemoryOnly = new Set();
+  heldHeadersUnkept = new Set();
+  heldRunLog = new Map();
+  heldOpenCounted = new Map();
+  heldDismissed = new Set();
+}
+
+/** The key [s]'s held records are sealed under ([conflictCopyKey] of its personal vault key), or null with none. */
+function heldKeyOf(s: Session): Uint8Array | null {
+  const vk = s.personalVaultId === "" ? undefined : s.vaultKeys.get(s.personalVaultId);
+  return vk === undefined ? null : conflictCopyKey(vk);
+}
+
+/** [rec] sealed with [s]'s key, its account and its copy id in the associated data, into the trusted store. Without a
+ *  personal vault key, or where the write fails, it stays in this worker's memory only: answers whether it was kept. */
+async function keepHeldRecord(s: Session, copyId: string, rec: HeldRecord): Promise<boolean> {
+  // Only while [s] is still the session: after a sign-out, Forget this server or a switch, nothing is written back.
+  if (session !== s) return false;
+  heldWrittenAt.set(copyId, ++heldWriteSeq);
+  const key = heldKeyOf(s);
+  if (key === null) return false;
+  try {
+    const sealed = toB64(seal(key, new TextEncoder().encode(JSON.stringify(rec)), adConflictCopy(s.userId, copyId)));
+    await trusted.set({ [heldPrefix(s.userId) + copyId]: sealed });
+    return true;
   } catch {
-    /* the landed write above stands; the pull side's fallback preserves at least the winner */
+    return false; // kept in memory: this worker still sends it
+  } finally {
+    key.fill(0);
   }
 }
 
-async function putExisting(target: DecryptedItem, doc: ItemDoc): Promise<{ ok: boolean; code?: SaveErrorCode; error?: string; reason?: string }> {
+async function dropHeldRecord(s: Session, copyId: string): Promise<void> {
+  if (session !== s) return; // a late answer of an ended session removes nothing, in no server's names
+  heldWrittenAt.set(copyId, ++heldWriteSeq);
+  await trusted.remove(heldPrefix(s.userId) + copyId).catch(() => {});
+}
+
+/** [raw] read as a held record of [copyId], or null where it is not one. */
+function heldRecordOf(raw: unknown, copyId: string): HeldRecord | null {
+  if (raw === null || typeof raw !== "object") return null;
+  const r = raw as { job?: unknown; notice?: unknown };
+  const str = (v: unknown): v is string => typeof v === "string";
+  const kind = (v: unknown): v is CopyLeftOut["kind"] => v === "save" || v === "totp";
+  const names = (v: unknown): v is (string | null)[] => Array.isArray(v) && v.every((f) => f === null || str(f));
+  if (r.notice !== undefined) {
+    const n = r.notice as Partial<CopyLeftOutNotice> | null;
+    if (n === null || typeof n !== "object" || n.copyId !== copyId || !kind(n.kind) || !str(n.itemName) || !names(n.fileNames)) return null;
+    if (n.unopened !== undefined && !names(n.unopened)) return null;
+    if (n.dropped !== undefined && n.dropped !== "reader" && n.dropped !== "gone" && n.dropped !== "unreadable" && n.dropped !== "refused") return null;
+    // The saved-over line: its vault and the items it counts, each an id; a line of no item is not one.
+    const o = n.savedOver as Partial<CopySavedOver> | null | undefined;
+    if (o !== undefined && (o === null || typeof o !== "object" || !isUuid(o.vaultId) || !Array.isArray(o.itemIds) || o.itemIds.length === 0 || !o.itemIds.every((x) => isUuid(x)))) return null;
+    const unopened = n.unopened !== undefined && n.unopened.length > 0 ? { unopened: [...n.unopened] } : {};
+    const dropped = n.dropped !== undefined ? { dropped: n.dropped } : {};
+    const savedOver = o !== undefined ? { savedOver: { vaultId: o.vaultId!, itemIds: [...new Set(o.itemIds!)] } } : {};
+    return { notice: { copyId, kind: n.kind, itemName: n.itemName, fileNames: [...n.fileNames], ...unopened, ...dropped, ...savedOver } };
+  }
+  const j = r.job as Partial<HeldCopy> | null | undefined;
+  if (j === null || typeof j !== "object" || j.copyId !== copyId || !isUuid(j.itemId) || !isUuid(j.vaultId) || !str(j.name) || !kind(j.kind) || !str(j.savedName)) return null;
+  const row = j.row as Partial<WireItem> | undefined;
+  // A row of another vault than its job's is not a record: a copy only ever goes into its row's own vault, never one
+  // vault's item into another, where that vault's members would see it.
+  if (row === undefined || row === null || typeof row !== "object" || row.itemId !== j.itemId || row.vaultId !== j.vaultId || !str(row.blob) || typeof row.formatVersion !== "number") return null;
+  if ((j.reuploaded !== undefined && j.reuploaded !== true) || (j.refusedForGood !== undefined && j.refusedForGood !== true) || (j.waitsOn !== undefined && j.waitsOn !== "quota_exceeded") || (j.keep !== undefined && j.keep !== true) || (j.moved !== undefined && (j.moved !== true || j.keep !== true))) return null;
+  // The put's one mutation id as kept; a record kept without one takes the copy id's own (the same id).
+  if (j.putId !== undefined && !isUuid(j.putId)) return null;
+  const putId = j.putId ?? conflictCopyPutId(copyId);
+  const sw = j.sentWithout as { gone?: unknown; unopened?: unknown } | null | undefined;
+  if (sw !== undefined && (sw === null || typeof sw !== "object" || !names(sw.gone) || !names(sw.unopened))) return null;
+  const fails =(v: unknown): boolean => v === undefined || (typeof v === "number" && Number.isInteger(v) && v >= 0 && v <= OPEN_FAIL_SYNCS);
+  const bytesOf = (v: unknown, n: number): boolean => {
+    try {
+      return str(v) && fromB64(v).length === n;
+    } catch {
+      return false;
+    }
+  };
+  // A kept header comes with the source it was first sealed for, or none of the three is there.
+  const pinned = (f: Partial<HeldCopyFile>): boolean =>
+    (f.header === undefined && f.plainSha256 === undefined && f.plainLength === undefined) ||
+    (bytesOf(f.header, FILE_HEADER_BYTES) && bytesOf(f.plainSha256, 32) && typeof f.plainLength === "number" && Number.isInteger(f.plainLength) && f.plainLength > 0);
+  // A copy, a kept value or a moved copy may name no file: every copy is held, with files or without.
+  if (!Array.isArray(j.files) || !j.files.every((f) => f !== null && typeof f === "object" && isUuid(f.srcId) && isUuid(f.newId) && str(f.newFileKey) && fails(f.openFails) && pinned(f))) return null;
+  const files = j.files.map((f) => ({
+    srcId: f.srcId,
+    newId: f.newId,
+    newFileKey: f.newFileKey,
+    ...(f.openFails !== undefined && f.openFails > 0 ? { openFails: f.openFails } : {}),
+    ...(f.header !== undefined ? { header: f.header, plainSha256: f.plainSha256, plainLength: f.plainLength } : {}),
+  }));
+  const marks = {
+    ...(j.reuploaded === true ? { reuploaded: true } : {}),
+    ...(j.refusedForGood === true ? { refusedForGood: true } : {}),
+    ...(j.waitsOn === "quota_exceeded" ? { waitsOn: "quota_exceeded" as const } : {}),
+    ...(sw !== undefined ? { sentWithout: { gone: [...(sw.gone as (string | null)[])], unopened: [...(sw.unopened as (string | null)[])] } } : {}),
+    ...(j.keep === true ? { keep: true as const } : {}),
+    ...(j.moved === true ? { moved: true as const } : {}),
+  };
+  return { job: { copyId, itemId: j.itemId, vaultId: j.vaultId, row: row as WireItem, name: j.name, files, kind: j.kind, savedName: j.savedName, putId, ...marks } };
+}
+
+/** [s]'s held records read from the trusted store into memory, once per session. A record that no longer opens under
+ *  this account's key as its own, opens but does not read as a record (ids that are not UUIDs), or sits under a name
+ *  whose copy id is not a UUID, holds nothing that can be sent: it is given up as unreadable (the
+ *  form with no item name, since none can be read), its record replaced by the line still to say, never left unseen.
+ *  A read that fails is tried again at the next use. */
+async function loadHeldCopies(s: Session): Promise<void> {
+  heldFor(s);
+  if (heldLoadedFor === s) return;
+  const key = heldKeyOf(s);
+  if (key === null) {
+    heldLoadedFor = s;
+    return;
+  }
+  const unreadable: string[] = [];
+  const misnamed: string[] = [];
+  // A record written or removed while this read was out is left as that write left it: this read of it is older.
+  const readFrom = heldWriteSeq;
+  try {
+    const all = await trusted.get(null);
+    if (session !== s || heldUser !== s.userId) return;
+    const prefix = heldPrefix(s.userId);
+    for (const [name, value] of Object.entries(all)) {
+      if (!name.startsWith(prefix)) continue;
+      const copyId = name.slice(prefix.length);
+      if ((heldWrittenAt.get(copyId) ?? 0) > readFrom) continue;
+      if (!isUuid(copyId) || typeof value !== "string") {
+        misnamed.push(copyId);
+        continue;
+      }
+      if (heldCopies.has(copyId) || copyNotices.some((n) => n.copyId === copyId)) continue;
+      let plain: Uint8Array;
+      try {
+        plain = open(key, fromB64(value), adConflictCopy(s.userId, copyId));
+      } catch {
+        unreadable.push(copyId);
+        continue;
+      }
+      let rec: HeldRecord | null = null;
+      try {
+        rec = heldRecordOf(JSON.parse(new TextDecoder().decode(plain)), copyId);
+      } catch {
+        rec = null;
+      }
+      if (rec === null) {
+        unreadable.push(copyId);
+        continue;
+      }
+      if ("job" in rec) heldCopies.set(copyId, rec.job);
+      else copyNotices.push(rec.notice);
+    }
+    heldLoadedFor = s;
+  } catch {
+    /* read again at the next use */
+  } finally {
+    key.fill(0);
+  }
+  for (const copyId of unreadable) {
+    if (session !== s || heldUser !== s.userId) return;
+    await sayHeldCopyGivenUp(s, { copyId, kind: "save", itemName: "", fileNames: [], dropped: "unreadable" });
+  }
+  // A record under a name that is no copy id: removed, and its line kept under a fresh id of its own.
+  for (const name of misnamed) {
+    if (session !== s || heldUser !== s.userId) return;
+    await dropHeldRecord(s, name);
+    await sayHeldCopyGivenUp(s, { copyId: crypto.randomUUID(), kind: "save", itemName: "", fileNames: [], dropped: "unreadable" });
+  }
+}
+
+/**
+ * A held copy given up ([notice].dropped, said with the no-copy line): its record goes from the trusted store in one write that puts
+ * the line still to say in its place, which the popup says once (dismissCopyNotices removes it). Where that write
+ * fails, the record is removed and the line is kept in memory only.
+ */
+async function sayHeldCopyGivenUp(s: Session, notice: CopyLeftOutNotice): Promise<void> {
+  if (session !== s) return;
+  if (heldUser === s.userId) {
+    heldCopies.delete(notice.copyId);
+    heldInMemoryOnly.delete(notice.copyId);
+    const stands = keptLine(notice.copyId);
+    if (stands === "dismissed") await dropHeldRecord(s, notice.copyId);
+    if (stands !== null) return;
+    copyNotices.push(notice);
+  }
+  if (!(await keepHeldRecord(s, notice.copyId, { notice }))) await dropHeldRecord(s, notice.copyId);
+}
+
+/** A line of the copy [copyId] kept already ("kept"), or shown and dismissed ("dismissed"; its record goes), or none:
+ *  where there is one, no other line is kept in its place, in memory or at rest (the first line stands, so a dismiss
+ *  removes the very line the popup showed). */
+function keptLine(copyId: string): "kept" | "dismissed" | null {
+  if (heldDismissed.has(copyId)) return "dismissed";
+  return copyNotices.some((n) => n.copyId === copyId) ? "kept" : null;
+}
+
+/** [job] held for [s]: in memory and sealed at rest, before anything of it is sent. */
+async function holdConflictCopy(s: Session, job: HeldCopy): Promise<void> {
+  heldFor(s);
+  if (heldCopies.has(job.copyId)) return;
+  heldCopies.set(job.copyId, job);
+  // Not kept at rest (no personal vault key, or the store write failed): held in memory only, and marked so.
+  if (!(await keepHeldRecord(s, job.copyId, { job })) && heldUser === s.userId && heldCopies.has(job.copyId)) heldInMemoryOnly.add(job.copyId);
+}
+
+/**
+ * Every held copy of [s] sent again (runHeldCopy), one at a time: at each resync (the 5-minute alarm, the live bell),
+ * at each unlock, and at each save that makes a copy. [granted]: the vaults a pull's answer still grants this account,
+ * where it said so whole (api.ts grantedVaultIds); a copy of a shared vault not among them is given up. [spaced]: a run
+ * started by the live bell or a grant, which keeps each copy's spacing (heldRunLog). Never throws.
+ */
+async function runHeldCopies(s: Session, granted?: ReadonlySet<string> | null, spaced = false): Promise<void> {
+  heldSyncSeq++; // one more sync: called once after each pull (the resync, the live bell, a grant, an unlock)
+  try {
+    await loadHeldCopies(s);
+    for (const job of [...heldCopies.values()]) {
+      if (session !== s) return;
+      await runHeldCopy(s, job, granted, spaced);
+    }
+  } catch {
+    /* each copy waits for the next run */
+  }
+}
+
+/**
+ * One held copy, in order: each source file downloaded, opened under its own key, sealed again under the copy's own
+ * key and uploaded bound to the copy; then the copy put (sendConflictCopyAs), naming only its own files. A source the
+ * server answers 403 `no_grant` (it does not hold the file for this account) is left out of the copy's document. A
+ * source that downloads but does not open waits, and its count of syncs grows (kept in the sealed record); once it has
+ * not opened on {@link OPEN_FAIL_SYNCS} separate syncs it is left out too, said as a file that did not open. Any other answer, a refusal
+ * of an upload or of the put, or no answer, ends the run with nothing dropped: the copy waits for the next run. A copy
+ * no save can land is given up, said with the no-copy line: the vault is now reader-only for this account, or a shared vault the
+ * pull's answer no longer grants ([granted], said whole), or the held row does not open while the key of its vault is
+ * held (unreadable). A vault whose key is not held now waits, unsaid. Answers the
+ * files left out once the copy landed, by reason (null where a name is unknown), or null while it waits or once it is
+ * given up. Never throws.
+ */
+async function runHeldCopy(s: Session, job: HeldCopy, granted?: ReadonlySet<string> | null, spaced = true): Promise<{ gone: (string | null)[]; unopened: (string | null)[]; savedOver: number } | null> {
+  if (session !== s || heldRunning.has(job.copyId) || !heldCopies.has(job.copyId)) return null;
+  // An item under the copy id (another device's copy, or this copy's own put whose answer was lost) never ends the
+  // copy: it ends only on the answer to its own put, sent or sent again under its one mutation id below.
+  const notice = (dropped: "reader" | "gone" | "refused"): CopyLeftOutNotice => ({ copyId: job.copyId, kind: job.kind, itemName: job.savedName, fileNames: [], dropped });
+  if (granted !== undefined && granted !== null && job.vaultId !== s.personalVaultId && !granted.has(job.vaultId)) {
+    await sayHeldCopyGivenUp(s, notice("gone"));
+    return null;
+  }
+  if (s.vaultRoles.get(job.vaultId) === "reader") {
+    await sayHeldCopyGivenUp(s, notice("reader"));
+    return null;
+  }
+  // Refused for good by an answer that can mean the vault was lost: given up now, in the form the vault takes (a vault
+  // the pull's answer no longer grants was given up above).
+  if (job.refusedForGood === true) {
+    await sayHeldCopyGivenUp(s, notice(job.vaultId === s.personalVaultId || s.vaultKeys.has(job.vaultId) ? "refused" : "gone"));
+    return null;
+  }
+  if (!s.vaultKeys.has(job.vaultId) || s.serverEnded || dialBlock !== null) return null;
+  // A kept value or a moved copy held in memory only while the copy it came from is held at rest sends nothing (no file
+  // sealed under keys only this worker holds) until its own record is written: the copy's record keeps the value.
+  if (job.keep === true && heldInMemoryOnly.has(job.copyId) && heldCopies.has(job.itemId) && !heldInMemoryOnly.has(job.itemId) && !(await keptAtRestAgain(s, job))) return null;
+  const ran = heldRunLog.get(job.copyId);
+  if (spaced && ran !== undefined && (ran.failed >= HELD_RUN_FAILS || Date.now() - ran.at < HELD_RUN_SPACING_MS)) return null;
+  heldRunLog.set(job.copyId, { at: Date.now(), failed: ran?.failed ?? 0 });
+  // A refusal settled by its error code: given up now, given up at the next run (the vault decides the form), or one
+  // more wait (unknown_attachment: once, while every file goes again).
+  // Whether this run ended on a quota_exceeded refusal: the storage-full mark follows it (see the finally below).
+  let quotaFull = false;
+  const refused = async (how: HeldRefusal, code?: string): Promise<null> => {
+    if (how === "waits" && code === "quota_exceeded") quotaFull = true;
+    if (how === "forGood" || (how === "unknown" && job.reuploaded === true)) {
+      await sayHeldCopyGivenUp(s, notice("refused"));
+    } else if (how === "grant" || how === "unknown") {
+      if (how === "grant") job.refusedForGood = true;
+      else job.reuploaded = true;
+      if (session === s && heldCopies.get(job.copyId) === job && !heldInMemoryOnly.has(job.copyId)) await keepHeldRecord(s, job.copyId, { job });
+    }
+    return null;
+  };
+  heldRunning.add(job.copyId);
+  // Each source's count of syncs it did not open on, grown in this run: kept at rest while the copy is still held.
+  let countsGrew = false;
+  try {
+    const [displaced] = decryptItems({ rev: 0, vaults: [], grants: [], items: [job.row] }, s.vaultKeys);
+    const doc = displaced === undefined ? null : openItem(displaced, s.vaultKeys);
+    if (doc === null) {
+      // The held row does not open while this device holds the key of its vault (the extension holds one key per vault):
+      // no later run opens it either, so the copy is given up as unreadable, said once. A key not held, or a row
+      // above the read ceiling, waits.
+      if (job.row.formatVersion <= MAX_ITEM_FORMAT_VERSION && s.vaultKeys.has(job.row.vaultId)) await sayHeldCopyGivenUp(s, { copyId: job.copyId, kind: job.kind, itemName: job.savedName, fileNames: [], dropped: "unreadable" });
+      return null;
+    }
+    type Ref = { id: string; name?: unknown; size?: unknown; fileKey?: unknown };
+    const refs = (doc.attachments ?? []) as Ref[];
+    // Refs not well formed (an id that is not a UUID or named twice, a file key that is no string), or a held file the
+    // version does not name: nothing of it can be sent, so the copy is given up as unreadable, never left waiting.
+    const wellFormed = Array.isArray(refs) && refs.every((a) => a !== null && typeof a === "object" && isUuid(a.id) && typeof a.fileKey === "string") && new Set(refs.map((a) => a.id)).size === refs.length;
+    const sources = wellFormed ? job.files.map((f) => refs.find((a) => a.id === f.srcId)) : [];
+    if (!wellFormed || sources.some((x) => x === undefined)) {
+      await sayHeldCopyGivenUp(s, { copyId: job.copyId, kind: job.kind, itemName: job.savedName, fileNames: [], dropped: "unreadable" });
+      return null;
+    }
+    const bodies = new Map<string, Uint8Array>();
+    const leftOut = new Set<number>();
+    const unopened = new Set<number>();
+    let opensLater = false;
+    for (let i = 0; i < job.files.length; i++) {
+      const f = job.files[i]!;
+      const src = sources[i]!;
+      let plain: Uint8Array | null = null;
+      // Does not open (opens to other bytes than the ones its kept header was first sealed for, or its stored body is over
+      // the server's per-file limit): one more sync it failed on, counted once per sync however many runs it has there.
+      // It waits until it has failed on OPEN_FAIL_SYNCS separate syncs; then the copy goes without it. The other sources
+      // are still read in this run, so each counts.
+      const notOpened = (): void => {
+        plain?.fill(0);
+        const at = `${job.copyId}:${f.newId}`;
+        if (heldOpenCounted.get(at) !== heldSyncSeq) {
+          heldOpenCounted.set(at, heldSyncSeq);
+          f.openFails = Math.min(OPEN_FAIL_SYNCS, (f.openFails ?? 0) + 1);
+          countsGrew = true;
+        }
+        if ((f.openFails ?? 0) >= OPEN_FAIL_SYNCS) unopened.add(i);
+        else opensLater = true;
+      };
+      let stored: Uint8Array;
+      try {
+        // Capped at the server's per-file limit: a larger stored body is read no further and counts as a file that did not
+        // open (no upload of it could pass that same limit); a download with no answer fails, and the copy waits.
+        stored = await api.downloadAttachment(src.id, storedFileCap());
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 403 && e.code === "no_grant") {
+          leftOut.add(i);
+          continue;
+        }
+        if (e instanceof ApiError && e.code === "download_too_large" && session === s) {
+          notOpened();
+          continue;
+        }
+        return null;
+      }
+      if (session !== s) return null;
+      try {
+        plain = typeof src.fileKey === "string" ? openFileBody(stored, fromB64(src.fileKey)) : null;
+      } catch {
+        plain = null;
+      }
+      if (plain === null || (typeof src.size === "number" && plain.length !== src.size)) {
+        notOpened();
+        continue;
+      }
+      const sha = toB64(new Uint8Array(await crypto.subtle.digest("SHA-256", plain as Uint8Array<ArrayBuffer>)));
+      if (session !== s) {
+        plain.fill(0);
+        return null;
+      }
+      if (f.header === undefined) {
+        // The first seal of this file: its header, and the source it seals, fixed for every later seal.
+        f.header = toB64(crypto.getRandomValues(new Uint8Array(FILE_HEADER_BYTES)));
+        f.plainSha256 = sha;
+        f.plainLength = plain.length;
+        heldHeadersUnkept.add(job.copyId);
+      } else if (f.plainSha256 !== sha || f.plainLength !== plain.length) {
+        // Never sealed behind its kept header for other bytes (a stream is never used twice).
+        notOpened();
+        continue;
+      }
+      bodies.set(f.newId, sealFileBodyUnder(plain, fromB64(f.newFileKey), fromB64(f.header)));
+      plain.fill(0);
+    }
+    if (opensLater) return null;
+    // A header first used in this run (or one not yet kept) goes into the sealed record before any upload sealed behind
+    // it, so a later run, in this worker or the next, sends the very same bytes. Where it cannot be kept, nothing is
+    // uploaded: the copy waits.
+    if (heldHeadersUnkept.has(job.copyId) && !heldInMemoryOnly.has(job.copyId)) {
+      if (!(await keepHeldRecord(s, job.copyId, { job }))) return null;
+      heldHeadersUnkept.delete(job.copyId);
+      countsGrew = false;
+      if (session !== s) return null;
+    }
+    const copyRefs: { id: string; name: unknown; size: unknown; fileKey: string }[] = [];
+    for (let i = 0; i < job.files.length; i++) {
+      if (leftOut.has(i) || unopened.has(i)) continue;
+      const f = job.files[i]!;
+      const src = sources[i]!;
+      try {
+        await api.uploadAttachment(f.newId, job.vaultId, job.copyId, bodies.get(f.newId)!);
+      } catch (e) {
+        return await refused(e instanceof ApiError ? heldRefusal(e.status, e.code) : "waits", e instanceof ApiError ? e.code : undefined);
+      }
+      if (session !== s) return null;
+      copyRefs.push({ id: f.newId, name: src.name, size: src.size, fileKey: f.newFileKey });
+    }
+    const copyDoc: ItemDoc = withoutDeadPasskey({ ...doc, name: job.name, attachments: copyRefs });
+    const fv = Math.max(doc.type === "card" ? CARD_FORMAT_VERSION : LOGIN_FORMAT_VERSION, job.row.formatVersion);
+    const nameOf = (i: number): string | null => {
+      const n = sources[i]!.name;
+      return typeof n === "string" && n.trim() !== "" ? n : null;
+    };
+    const names = [...leftOut].map(nameOf);
+    const unopenedNames = [...unopened].map(nameOf);
+    // What this put leaves out, kept in the sealed record before it is sent: should it land with its answer lost, the
+    // next send of the copy is answered from the journal and says them.
+    const without = names.length > 0 || unopenedNames.length > 0 ? { gone: names, unopened: unopenedNames } : undefined;
+    // What an earlier put of the copy left out, kept before it was sent: should the server answer this send from its
+    // journal (that earlier put landed, its answer lost), those are the files the copy goes without.
+    const earlier = job.sentWithout;
+    if (JSON.stringify(without) !== JSON.stringify(job.sentWithout)) {
+      if (without === undefined) delete job.sentWithout;
+      else job.sentWithout = without;
+      if (!heldInMemoryOnly.has(job.copyId)) await keepHeldRecord(s, job.copyId, { job });
+      if (session !== s) return null;
+    }
+    let r: SentPut | undefined;
+    try {
+      r = await sendConflictCopyAs(job.copyId, job.vaultId, copyDoc, job.files.map((f) => f.srcId), fv, job.putId);
+    } catch (e) {
+      return await refused(e instanceof ApiError ? heldRefusal(e.status, e.code) : "waits", e instanceof ApiError ? e.code : undefined);
+    }
+    if (!putLanded(r)) return await refused(r === undefined ? "waits" : r.status === "denied" ? "grant" : r.status === "rejected" ? heldPutRejected(r.reason) : "waits", r?.status === "rejected" ? r.reason : undefined);
+    // Landed: applied now, or answered from the server's journal with the first answer to an earlier put of the copy.
+    // Answered conflict, the put was applied over a value under the copy id: that value is read and compared with the
+    // copy as put, and kept once as an item of its own where it differs, held at rest before this copy's own record
+    // goes (keepDisplaced). A kept value's own conflict (a moved copy's too) has landed as it is, never kept or moved
+    // again: where what it displaced differs from the value as put and opens here, the saved-over line says so, kept
+    // before this record goes (savedOverChange, saySavedOver).
+    let keep: HeldCopy | null = null;
+    // The copy's own value moved to an id of its own (conflictMoveId), a newer app's value put back under the copy id:
+    // the copy id is not listed with the copy's value.
+    let moved = false;
+    // The items this run saved over a change made elsewhere (its kept value's run included), for the save's answer.
+    let savedOver = 0;
+    if (r.status === "conflict") {
+      const putFiles = copyRefs.map((ref) => {
+        const f = job.files.find((x) => x.newId === ref.id);
+        return { id: ref.id, name: ref.name, size: ref.size, sha256: f?.plainSha256, length: f?.plainLength };
+      });
+      if (job.keep !== true) {
+        const kept = await keepDisplaced(s, job, r, copyDoc, putFiles, fv);
+        if (kept === "waits" || session !== s) return null;
+        if (kept !== null && "said" in kept) {
+          keep = kept.moved;
+          moved = true;
+          if (kept.said) savedOver++;
+        } else keep = kept;
+      } else {
+        const over = await savedOverChange(s, job, r, copyDoc, putFiles);
+        if (over === "waits" || session !== s) return null;
+        if (over && (await saySavedOver(s, job.vaultId, job.copyId, copyDoc.name))) savedOver++;
+      }
+    }
+    // A kept value or a moved copy held in this worker's memory only (its record could not be written): its record is
+    // written again; where it still cannot be, the copy's own record stays at rest and the copy waits, so a lock or a
+    // stopped worker never loses both. The copy's next send is answered from the server's journal and finds it again.
+    if (keep !== null && heldInMemoryOnly.has(keep.copyId) && !heldInMemoryOnly.has(job.copyId) && !(await keptAtRestAgain(s, keep))) return null;
+    const entry = { itemId: job.copyId, vaultId: job.vaultId, rev: r.newItemRev ?? 1, formatVersion: fv, ...r.sealed };
+    const answeredBefore = copyListedSince(s.items, entry);
+    if (session === s && !answeredBefore && !moved) {
+      s.items = itemsUnderHeldKeys(listedOnce(s.items, entry), s.vaultKeys);
+      persistSession();
+    }
+    // Answered from the journal: the put the server applied is the earlier one, so its files left out are the ones said,
+    // and the item under the copy id stands as listed (a later write over it, another device's copy or the person's own
+    // edit, stands too).
+    const saidGone = answeredBefore ? (earlier?.gone ?? []) : names;
+    const saidUnopened = answeredBefore ? (earlier?.unopened ?? []) : unopenedNames;
+    await endHeldCopy(s, job.copyId, saidGone, job, saidUnopened);
+    // The kept value goes at once, as any held copy: its own record says whatever it lands without.
+    if (keep !== null) savedOver += (await runHeldCopy(s, keep, granted, false))?.savedOver ?? 0;
+    return { gone: saidGone, unopened: saidUnopened, savedOver };
+  } catch {
+    return null;
+  } finally {
+    heldRunning.delete(job.copyId);
+    // Still held: one more failed run in a row; landed or given up: its spacing goes with it.
+    const log = heldRunLog.get(job.copyId);
+    if (heldCopies.get(job.copyId) !== job) heldRunLog.delete(job.copyId);
+    else if (log !== undefined) log.failed++;
+    // Still held: the storage-full mark follows how this run ended, set by a quota_exceeded refusal, off at any other end.
+    let markMoved = false;
+    if (heldCopies.get(job.copyId) === job && (job.waitsOn === "quota_exceeded") !== quotaFull) {
+      if (quotaFull) job.waitsOn = "quota_exceeded";
+      else delete job.waitsOn;
+      markMoved = true;
+    }
+    // Still held, with a count grown or the mark moved: kept in its sealed record (never for one held in memory only).
+    if ((countsGrew || markMoved || heldHeadersUnkept.has(job.copyId)) && session === s && heldUser === s.userId && heldCopies.get(job.copyId) === job && !heldInMemoryOnly.has(job.copyId)) {
+      if (await keepHeldRecord(s, job.copyId, { job })) heldHeadersUnkept.delete(job.copyId);
+    }
+  }
+}
+
+/** Whether [items] already list the conflict copy that a put answer [entry] names, at that answer's revision or a later
+ *  one: the answer is the server's first answer to an earlier put of the copy, from its journal, and what is listed
+ *  (that put, or a later write over it) stands. */
+function copyListedSince(items: readonly { itemId: string; rev: number }[], entry: { itemId: string; rev: number }): boolean {
+  return items.some((i) => i.itemId === entry.itemId && i.rev >= entry.rev);
+}
+
+/** The mark at the end of a conflict copy's name, as every client writes it: " (conflict <the displaced value's date>)". */
+const COPY_MARK = / \(conflict [+-]?\d{4,6}-\d{2}-\d{2}\)$/;
+
+/** Whether [a] and [b] are the same name: apart from one mark at the end of each only where both end in one, so a name
+ *  the person changed, the mark's removal included, is another name. */
+function sameCopyName(a: unknown, b: unknown): boolean {
+  if (typeof a !== "string" || typeof b !== "string") return a === b;
+  return COPY_MARK.test(a) && COPY_MARK.test(b) ? a.replace(COPY_MARK, "") === b.replace(COPY_MARK, "") : a === b;
+}
+
+/** [v] as JSON with each object's keys in order (a key that holds undefined left out, as JSON leaves it), so two values
+ *  compare by what they hold alone. */
+function orderedJson(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map((x) => (x === undefined ? "null" : orderedJson(x))).join(",")}]`;
+  if (v !== null && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    const keys = Object.keys(o).filter((k) => o[k] !== undefined).sort();
+    return `{${keys.map((k) => `${JSON.stringify(k)}:${orderedJson(o[k])}`).join(",")}}`;
+  }
+  return JSON.stringify(v) ?? "null";
+}
+
+/** What [doc] holds apart from its name and its files, and apart from the shared vault's log head each write carries
+ *  (it says which device wrote when, not what was saved). */
+function textApartFromNameAndFiles(doc: ItemDoc): string {
+  return orderedJson(stampLogHead({ ...doc, name: "", attachments: [] }, null));
+}
+
+/** [doc] with one mark taken off the end of its name, as JSON that compares by what it holds (the log head left out). */
+function valueApartFromMark(doc: ItemDoc): string {
+  return orderedJson(stampLogHead({ ...doc, name: typeof doc.name === "string" ? doc.name.replace(COPY_MARK, "") : doc.name }, null));
+}
+
+/**
+ * Whether [displaced], the value a conflict copy's own put displaced, is the live value of the item the copy was made
+ * from ([job]'s item, in the copy's vault), apart from one mark at the end of each name: whole, its files as they are,
+ * or, where it names no file, its text alone (the copy a device makes of that value's text only).
+ */
+function isLiveValueOfCopiedItem(s: Session, job: HeldCopy, displaced: ItemDoc): boolean {
+  const live = s.items.find((i) => i.itemId === job.itemId && i.vaultId === job.vaultId);
+  const liveDoc = live === undefined || live.itemId === job.copyId ? null : openItem(live, s.vaultKeys);
+  if (liveDoc === null) return false;
+  const shown = withoutDeadPasskey(displaced);
+  const held = withoutDeadPasskey(liveDoc);
+  if (valueApartFromMark(shown) === valueApartFromMark(held)) return true;
+  return (shown.attachments ?? []).length === 0 && valueApartFromMark({ ...shown, attachments: [] }) === valueApartFromMark({ ...held, attachments: [] });
+}
+
+/** A file of a copy as put: its ref, with the sha256 (base64) and length its source opened to when first sealed. */
+type PutFile = { readonly id: string; readonly name: unknown; readonly size: unknown; readonly sha256: string | undefined; readonly length: number | undefined };
+
+/**
+ * Whether the files a displaced value names ([served]) are the copy's files as put ([put]), one for one: by name and
+ * size, then by content. A served file under the id of one of the copy's own is that very file. Any other is read
+ * (capped at the server's per-file limit) and opened under the key it names, and its sha256 and length are compared
+ * with the source the copy's file was sealed from; one that cannot be read or opened is a difference. Null where the
+ * session ended meanwhile.
+ */
+async function sameFilesAsPut(s: Session, served: readonly unknown[], put: readonly PutFile[]): Promise<boolean | null> {
+  if (served.length !== put.length) return false;
+  const left = [...put];
+  for (const raw of served) {
+    const ref = raw as { id?: unknown; name?: unknown; size?: unknown; fileKey?: unknown } | null;
+    if (ref === null || typeof ref !== "object" || !isUuid(ref.id) || typeof ref.fileKey !== "string") return false;
+    const alike = left.filter((f) => f.name === ref.name && f.size === ref.size);
+    let match = alike.find((f) => f.id === ref.id);
+    if (match === undefined && alike.length > 0) {
+      let plain: Uint8Array | null = null;
+      try {
+        const stored = await api.downloadAttachment(ref.id, storedFileCap());
+        if (session !== s) return null;
+        plain = openFileBody(stored, fromB64(ref.fileKey));
+      } catch {
+        plain?.fill(0);
+        if (session !== s) return null;
+        return false;
+      }
+      if (plain === null) return false;
+      const sha256 = toB64(new Uint8Array(await crypto.subtle.digest("SHA-256", plain as Uint8Array<ArrayBuffer>)));
+      const length = plain.length;
+      plain.fill(0);
+      if (session !== s) return null;
+      match = alike.find((f) => f.sha256 === sha256 && f.length === length);
+    }
+    if (match === undefined) return false;
+    left.splice(left.indexOf(match), 1);
+  }
+  return true;
+}
+
+/**
+ * A conflict copy's own put [r] was answered conflict: it was applied over a value under the copy id. That value is the
+ * answer's served item; where the answer leaves it out (an answer from the server's journal may), the copy's history
+ * is read for the newest version below the put's revision. It is compared with the copy as put ([putDoc], its files
+ * [putFiles]): the names apart from the mark only where both end in one, the rest apart from the file ids and keys,
+ * the files by name and content.
+ *  - Equal, a deletion (as any put over one), a value at a format read here that does not open, or none to read (a
+ *    history without such a version): the copy has landed; nothing is kept and nothing is said.
+ *  - Anything else (a person's edit of the copy, a rename that takes the mark off): kept once, as a held copy of its own
+ *    ({@link HeldCopy.keep}) under the id derived from the copy id and the revision the put was stored at, the same at
+ *    every run, its files sent again under ids and keys of its own; held at rest before the copy's own record goes.
+ *  - Above the read ceiling (a newer app's value): put back as it is, the copy's own value moved ({@link moveCopyAside}).
+ * Answers the kept value's job, the moved copy's ({ moved, said }), null where nothing is kept, or "waits" where the history
+ * could not be read, the answer names no stored revision, the put back has no answer, or the session ended: the copy
+ * stays held, its put goes again under its one mutation id, and this runs on that answer.
+ */
+async function keepDisplaced(s: Session, job: HeldCopy, r: SentPut, putDoc: ItemDoc, putFiles: readonly PutFile[], fv: number): Promise<HeldCopy | { moved: HeldCopy | null; said: boolean } | null | "waits"> {
+  // The revision the server stored the put at: the one below which the displaced value is read, and the kept value's
+  // id with the copy id; an answer from the journal gives it again.
+  const putRev = r.newItemRev;
+  if (typeof putRev !== "number") return "waits";
+  const row = await displacedRow(s, job, r, putRev);
+  if (row === null || row === "waits") return row;
+  // A value above the read ceiling (a newer app's) is not read here: it goes back under the copy id as it is. A value
+  // at a format read here that does not open under the held key is junk: nothing is kept, nothing is said.
+  if (row.formatVersion > MAX_ITEM_FORMAT_VERSION) return await moveCopyAside(s, job, r, row, row.blob, putRev, putDoc, putFiles, fv);
+  const doc = openDisplaced(s, row);
+  if (doc === null) return null;
+  const differs = await differsFromPut(s, job, doc, putDoc, putFiles);
+  if (differs !== true) return differs === "waits" ? "waits" : null;
+  const keepId = conflictCopyId(job.copyId, putRev);
+  // Only a keep of this copy is taken as the keep: a moved copy has an id of its own, and any other job under this id
+  // (one not yet landed) is waited on, never taken for the displaced value.
+  const held = heldCopies.get(keepId);
+  if (held !== undefined) return held.keep === true && held.moved !== true && held.itemId === job.copyId ? held : "waits";
+  if (keptLine(keepId) !== null || s.items.some((i) => i.itemId === keepId)) return null;
+  const refs = (doc.attachments ?? []).filter((a) => typeof a?.id === "string");
+  const keep: HeldCopy = {
+    copyId: keepId,
+    itemId: job.copyId,
+    vaultId: job.vaultId,
+    row: { ...row },
+    name: doc.name,
+    files: refs.map((a) => ({ srcId: a.id, newId: conflictCopyFileId(keepId, a.id), newFileKey: toB64(crypto.getRandomValues(new Uint8Array(32))) })),
+    kind: job.kind,
+    savedName: job.savedName,
+    putId: conflictCopyPutId(keepId),
+    keep: true,
+  };
+  await holdConflictCopy(s, keep);
+  return session === s && heldCopies.get(keepId) === keep ? keep : "waits";
+}
+
+/**
+ * [row], the value a copy's own put displaced, is above the read ceiling (a newer app's value): it can be neither
+ * compared nor sealed again here. The copy's own value as put ([putDoc], sealed at [fv]) is held at rest first, to go
+ * under an id of its own (conflictMoveId, never the id a kept value takes), its files sent again under ids and keys of its own; then [row] is put back as it is
+ * ([blob]) under the copy id, over the copy's put, under one mutation id derived from the copy's own, so a put back sent
+ * again is answered from the server's journal. Answers the moved copy's job (null where it was already sent or said)
+ * and whether the put back's own conflict was said ([said]: saySavedOver counted it); "waits" where the put back has no
+ * answer, what it displaced could not be read yet, or the session ended: the copy stays held, and this runs again.
+ */
+async function moveCopyAside(s: Session, job: HeldCopy, r: SentPut, row: WireItem, blob: string, putRev: number, putDoc: ItemDoc, putFiles: readonly PutFile[], fv: number): Promise<{ moved: HeldCopy | null; said: boolean } | "waits"> {
+  // The moved copy's own id and put id, never the ones a kept value of this copy takes.
+  const moveId = conflictMoveId(job.copyId, putRev);
+  let moved = heldCopies.get(moveId) ?? null;
+  if (moved === null && keptLine(moveId) === null && !s.items.some((i) => i.itemId === moveId)) {
+    const refs = (putDoc.attachments ?? []).filter((a) => typeof a?.id === "string");
+    const job2: HeldCopy = {
+      copyId: moveId,
+      itemId: job.copyId,
+      vaultId: job.vaultId,
+      row: { itemId: job.copyId, vaultId: job.vaultId, rev: putRev, deleted: false, formatVersion: fv, blob: r.sealed.blob },
+      name: putDoc.name,
+      files: refs.map((a) => ({ srcId: a.id, newId: conflictCopyFileId(moveId, a.id), newFileKey: toB64(crypto.getRandomValues(new Uint8Array(32))) })),
+      kind: job.kind,
+      savedName: job.savedName,
+      putId: conflictCopyPutId(moveId),
+      keep: true,
+      moved: true,
+    };
+    await holdConflictCopy(s, job2);
+    if (session !== s || heldCopies.get(moveId) !== job2) return "waits";
+    moved = job2;
+  }
+  // The newer value's files as the server named them, where it did (a value read from the history names none).
+  const named = (row as { attachmentIds?: unknown }).attachmentIds;
+  const attachmentIds = Array.isArray(named) && named.every((x) => isUuid(x)) ? [...(named as string[])] : [];
+  let back: MutationResult | undefined;
+  try {
+    back = await putItem(job.copyId, job.vaultId, putDoc, putRev, row.formatVersion, putBackId(job.putId), { attachmentIds, blob });
+  } catch {
+    return "waits";
+  }
+  if (session !== s) return "waits";
+  // Put back (over a later write too: one move per copy) or refused for good: the copy has landed. No answer: it waits.
+  if (back === undefined || back.status === "duplicate") return "waits";
+  // The put back's own conflict has landed as it is, never moved again: where what it displaced differs from the copy
+  // it moved aside and opens here, the saved-over line says so, naming no item (the value put back does not open
+  // here); over this device's own copy, already moved aside, nothing is said.
+  if (back.status !== "conflict") return { moved, said: false };
+  const over = await savedOverChange(s, job, back, putDoc, putFiles);
+  if (over === "waits" || session !== s) return "waits";
+  return { moved, said: over && (await saySavedOver(s, job.vaultId, job.copyId, "")) };
+}
+
+/**
+ * The value [r], the answer to a put under [job]'s copy id, displaced there: the answer's served item; where the answer
+ * leaves it out (an answer from the server's journal may), the newest version of the copy's history below [putRev],
+ * the revision the server stored the put at. null where there is none to read (a history without such a version), it
+ * is a deletion, or it is not under this copy's id in its vault; "waits" where the history could not be read or the
+ * session ended.
+ */
+async function displacedRow(s: Session, job: HeldCopy, r: Pick<MutationResult, "serverItem">, putRev: number): Promise<(WireItem & { blob: string }) | null | "waits"> {
+  let row = r.serverItem;
+  if (!row) {
+    let versions: ItemVersion[];
+    try {
+      versions = await api.itemVersions(job.copyId);
+    } catch {
+      return "waits";
+    }
+    if (session !== s) return "waits";
+    const below = versions.filter((v) => v.rev < putRev).sort((a, b) => b.rev - a.rev)[0];
+    if (below === undefined) return null;
+    row = { itemId: job.copyId, vaultId: job.vaultId, rev: below.rev, deleted: false, formatVersion: below.formatVersion, blob: below.blob, updatedAt: below.archivedAt };
+  }
+  // Only a value under this copy's id, in its vault, is what this put displaced.
+  if (row.itemId !== job.copyId || row.vaultId !== job.vaultId) return null;
+  if (row.deleted || !row.blob) return null;
+  return row as WireItem & { blob: string };
+}
+
+/** [row], a displaced value at a format read here, opened under the held key; null where it does not open. */
+function openDisplaced(s: Session, row: WireItem): ItemDoc | null {
+  const [displaced] = decryptItems({ rev: 0, vaults: [], grants: [], items: [row] }, s.vaultKeys);
+  return displaced === undefined ? null : openItem(displaced, s.vaultKeys);
+}
+
+/**
+ * Whether [doc], a displaced value opened here, differs from the value put ([putDoc], its files [putFiles]): the names
+ * apart from the mark only where both end in one, the rest apart from the file ids and keys, the files by name and
+ * content. The live value of the item [job] was made from, apart from the mark, is no difference either: another
+ * device's copy of the value the person still has is the item itself, in plain view, so nothing is lost. "waits" where
+ * a file could not be read.
+ */
+async function differsFromPut(s: Session, job: HeldCopy, doc: ItemDoc, putDoc: ItemDoc, putFiles: readonly PutFile[]): Promise<boolean | "waits"> {
+  if (sameCopyName(doc.name, putDoc.name) && textApartFromNameAndFiles(withoutDeadPasskey(doc)) === textApartFromNameAndFiles(putDoc)) {
+    const filesSame = await sameFilesAsPut(s, doc.attachments ?? [], putFiles);
+    if (filesSame === null) return "waits";
+    if (filesSame) return false;
+  }
+  return !isLiveValueOfCopiedItem(s, job, doc);
+}
+
+/**
+ * The depth cap. [r], the answer to a put that is never kept or moved again (a kept value's, a moved copy's, a put
+ * back's), was answered conflict: the server applied it over a value under the same id, which stays in the item's
+ * history. true where that value differs from [putDoc] (the value as put; for a put back, the copy it moved aside),
+ * read and compared as keepDisplaced reads and compares, and opens here: the saved-over line says so. None to read, a
+ * deletion, a value above the read ceiling or one that does not open, and an equal value: false, nothing is said.
+ * "waits" where it could not be read yet: the job stays held, and its put goes again under its one mutation id.
+ */
+async function savedOverChange(s: Session, job: HeldCopy, r: Pick<MutationResult, "newItemRev" | "serverItem">, putDoc: ItemDoc, putFiles: readonly PutFile[]): Promise<boolean | "waits"> {
+  const putRev = r.newItemRev;
+  if (typeof putRev !== "number") return "waits";
+  const row = await displacedRow(s, job, r, putRev);
+  if (row === "waits") return "waits";
+  if (row === null || row.formatVersion > MAX_ITEM_FORMAT_VERSION) return false;
+  const doc = openDisplaced(s, row);
+  return doc === null ? false : await differsFromPut(s, job, doc, putDoc, putFiles);
+}
+
+/**
+ * The saved-over line for the item [itemId] of [vaultId], saved as [itemName] ("" where its name does not read here):
+ * one line per vault counting each item once, kept as the copy lines are kept (in memory, and sealed at rest) until the
+ * popup has said it. A count that grows takes a fresh id, so a dismiss of the line the popup showed before it grew
+ * leaves the grown line to say. Answers whether the item was counted now.
+ */
+async function saySavedOver(s: Session, vaultId: string, itemId: string, itemName: string): Promise<boolean> {
+  if (session !== s || heldUser !== s.userId) return false;
+  const prev = copyNotices.find((n) => n.savedOver?.vaultId === vaultId);
+  if (prev?.savedOver?.itemIds.includes(itemId) === true) return false;
+  const itemIds = [...(prev?.savedOver?.itemIds ?? []), itemId];
+  const notice: CopyLeftOutNotice = { copyId: crypto.randomUUID(), kind: "save", itemName: itemIds.length === 1 ? itemName : "", fileNames: [], savedOver: { vaultId, itemIds } };
+  copyNotices = [...copyNotices.filter((n) => n !== prev), notice];
+  await keepHeldRecord(s, notice.copyId, { notice });
+  if (prev !== undefined) await dropHeldRecord(s, prev.copyId);
+  return true;
+}
+
+/** [items] with the conflict copy a put just placed ([entry]) listed once: any entry under its id (another device's
+ *  copy a pull brought) gives way to it. */
+function listedOnce<T extends { itemId: string }, E extends { itemId: string }>(items: readonly T[], entry: E): (T | E)[] {
+  return [...items.filter((i) => i.itemId !== entry.itemId), entry];
+}
+
+/** The copy [copyId] is on the server: its held copy goes, from memory and at rest; with files left out ([names]: the
+ *  server no longer holds them; [unopened]: they would not open) the line to say stays in its place until the popup has
+ *  shown it. */
+async function endHeldCopy(s: Session, copyId: string, names: (string | null)[], job?: HeldCopy, unopened: (string | null)[] = []): Promise<void> {
+  // An answer that lands after a sign-out, Forget this server or a switch writes nothing, in memory or at rest.
+  if (session !== s) return;
+  if (heldUser === s.userId) {
+    heldCopies.delete(copyId);
+    heldInMemoryOnly.delete(copyId);
+    const stands = keptLine(copyId);
+    if (stands === "dismissed") await dropHeldRecord(s, copyId);
+    if (stands !== null) return;
+  }
+  if ((names.length === 0 && unopened.length === 0) || job === undefined) {
+    await dropHeldRecord(s, copyId);
+    return;
+  }
+  const notice: CopyLeftOutNotice = { copyId, kind: job.kind, itemName: job.savedName, fileNames: names, ...(unopened.length > 0 ? { unopened } : {}) };
+  if (heldUser === s.userId) copyNotices.push(notice);
+  await keepHeldRecord(s, copyId, { notice });
+}
+
+/**
+ * The put of a conflict copy: [doc] as the new item [copyId] in [vaultId], a copy of a version that names the files
+ * [copyOf]. Refused here, before anything is sealed or sent, when [doc] names one of them (ConflictCopyNamesSourceFile):
+ * the server binds each file to one item. Sent once, under [mutationId].
+ */
+async function sendConflictCopyAs(copyId: string, vaultId: string, doc: ItemDoc, copyOf: readonly string[], fv: number, mutationId: string): Promise<SentPut | undefined> {
+  if (namesSourceFile(doc.attachments, copyOf)) throw new ConflictCopyNamesSourceFile();
+  return putItem(copyId, vaultId, doc, 0, fv, mutationId);
+}
+
+/** The worker's conflict-copy put as one call: [doc] as a new item of [vaultId] copying a version that names [copyOf]
+ *  (sendConflictCopyAs, under a fresh copy id). For the extension's own tests only, through the harness hooks below. */
+async function sendConflictCopy(vaultId: string, doc: ItemDoc, copyOf: readonly string[]): Promise<SentPut | undefined> {
+  const fv = doc.type === "card" ? CARD_FORMAT_VERSION : LOGIN_FORMAT_VERSION;
+  return sendConflictCopyAs(crypto.randomUUID(), vaultId, doc, copyOf, fv, crypto.randomUUID());
+}
+
+/** The status answer's held-copy fields: how many copies wait in this browser, and the copy notices not shown yet. */
+async function heldStatus(): Promise<{ conflictCopiesWaiting: number; copyNotices: CopyLeftOutNotice[]; copiesWaiting: CopyWaits[]; heldInMemoryOnly: boolean }> {
+  const none = { conflictCopiesWaiting: 0, copyNotices: [], copiesWaiting: [], heldInMemoryOnly: false };
+  const s = session;
+  if (s === null) return none;
+  await loadHeldCopies(s);
+  if (session !== s || heldUser !== s.userId) return none;
+  return {
+    conflictCopiesWaiting: heldCopies.size,
+    // The saved-over line with its vault's shown name beside it, where the vault has one to show.
+    copyNotices: copyNotices.map((n) => ({ ...n, fileNames: [...n.fileNames], ...(n.unopened !== undefined ? { unopened: [...n.unopened] } : {}), ...(n.savedOver !== undefined ? { savedOver: savedOverShown(s, n.savedOver) } : {}) })),
+    // The storage-full form by whose storage is full: the personal vault's or one this account owns, else its owner's.
+    copiesWaiting: [...heldCopies.values()].map((j) => ({
+      kind: j.kind,
+      itemName: j.savedName,
+      inMemoryOnly: heldInMemoryOnly.has(j.copyId),
+      ...(j.waitsOn === "quota_exceeded" ? { storageFull: storageFullOf(s, j.vaultId) } : {}),
+    })),
+    heldInMemoryOnly: [...heldCopies.keys()].some((id) => heldInMemoryOnly.has(id)),
+  };
+}
+
+/** [o], a saved-over line, as the popup is told it: its vault's shown name beside it (the personal vault's as andvari
+ *  writes it, a shared vault's own where it reads), absent where the vault has none to show. */
+function savedOverShown(s: Session, o: CopySavedOver): CopySavedOver {
+  const name = o.vaultId === s.personalVaultId ? shownVaultName(null, true) : sharedVaultName(s, o.vaultId);
+  return { vaultId: o.vaultId, itemIds: [...o.itemIds], ...(name !== null ? { vaultName: name } : {}) };
+}
+
+/** [o] as the in-page toast may be told it: never a name (a page can reach what the extension draws in it). */
+function copyToastOf(o: CopyOutcome | undefined): CopyToast | undefined {
+  if (o === undefined) return undefined;
+  if ("savedOver" in o) return { state: "savedOver", count: o.savedOver };
+  return "leftOut" in o ? { state: "leftOut", count: o.leftOut.fileNames.length } : { state: "waits", inMemoryOnly: o.waits.inMemoryOnly };
+}
+
+/** Every version held to send as a conflict copy, opened whole, for the tests' harness hook below. */
+async function keptCopyDocs(s: Session): Promise<ItemDoc[]> {
+  await loadHeldCopies(s);
+  const out: ItemDoc[] = [];
+  for (const job of heldCopies.values()) {
+    const [d] = decryptItems({ rev: 0, vaults: [], grants: [], items: [job.row] }, s.vaultKeys);
+    const doc = d === undefined ? null : openItem(d, s.vaultKeys);
+    if (doc !== null) out.push(doc);
+  }
+  return out;
+}
+
+// The tests' only way to the versions held to send as conflict copies (opened whole) and to the copy put: no message
+// carries them, and no bundle holds them. build.mjs defines the flag false, so esbuild drops this block and the two
+// functions only it calls; the Node test harness (testing/bgharness.ts) sets it true before it loads this file.
+if (typeof __ANDVARI_HARNESS_HOOKS__ === "boolean" && __ANDVARI_HARNESS_HOOKS__) {
+  (globalThis as { __andvariHarnessHooks?: unknown }).__andvariHarnessHooks = {
+    keptCopyDocs: async (): Promise<ItemDoc[]> => (session === null ? [] : keptCopyDocs(session)),
+    sendConflictCopy,
+  };
+}
+
+async function putExisting(target: DecryptedItem, doc: ItemDoc, kind: CopyLeftOut["kind"] = "save"): Promise<{ ok: boolean; code?: SaveErrorCode; error?: string; reason?: string; storageFull?: "yours" | "theirs"; copy?: CopyOutcome }> {
   // Monotonic re-seal: never below the fv the item arrived at (web Account.itemFv parity — the
   // server refuses fv downgrades). This is the LOGIN re-seal path only: every putExisting caller
   // filters type==="login", so the floor is LOGIN_FORMAT_VERSION. G2 [X2-A6] lifted the older
@@ -8043,8 +9245,9 @@ async function putExisting(target: DecryptedItem, doc: ItemDoc): Promise<{ ok: b
   target.rev = r.newItemRev ?? target.rev + 1;
   target.formatVersion = fv; // what this write actually sealed at (web store.ts parity)
   if (session === owner) persistSession(); // ended meanwhile: its items are gone, nothing of them is written
-  await materializeConflictCopy(r, target.vaultId, owner); // H20: no-op unless status === "conflict"
-  return { ok: true };
+  copySaidNext = { kind, savedName: target.doc.name }; // taken by the call below in its first step
+  const copy = await materializeConflictCopy(r, target.vaultId, owner); // H20: no-op unless status === "conflict"
+  return copy === undefined ? { ok: true } : { ok: true, copy };
 }
 
 /** `uri` is the stored site uri (H124: `capturedSiteUri` — http stays http); `host` names the item. */
@@ -8075,8 +9278,10 @@ async function putNewLogin(host: string, username: string, password: string, uri
   const rev = r.newItemRev ?? 1; // matchable immediately:
   owner.items = itemsUnderHeldKeys([...owner.items, { itemId, vaultId, rev, formatVersion: LOGIN_FORMAT_VERSION, ...r.sealed }], owner.vaultKeys);
   persistSession();
-  await materializeConflictCopy(r, vaultId, owner);
-  return { ok: true };
+  // Its copy's line names this save and the login it made, as an update's does (putExisting).
+  copySaidNext = { kind: "save", savedName: doc.name }; // taken by the call below in its first step
+  const copy = await materializeConflictCopy(r, vaultId, owner);
+  return copy === undefined ? { ok: true } : { ok: true, copy };
 }
 
 /** [X2-A6] NEW card (G2 save-card) — sealed at CARD_FORMAT_VERSION, NOT putNewLogin's login floor.
@@ -8109,8 +9314,10 @@ async function putNewCard(rec: {
   const rev = r.newItemRev ?? 1;
   owner.items = itemsUnderHeldKeys([...owner.items, { itemId, vaultId: owner.personalVaultId, rev, formatVersion: CARD_FORMAT_VERSION, ...r.sealed }], owner.vaultKeys);
   persistSession();
-  await materializeConflictCopy(r, owner.personalVaultId, owner);
-  return { ok: true };
+  // Its copy's line names this save and the card it made, as an update's does (putExisting).
+  copySaidNext = { kind: "save", savedName: doc.name }; // taken by the call below in its first step
+  const copy = await materializeConflictCopy(r, owner.personalVaultId, owner);
+  return copy === undefined ? { ok: true } : { ok: true, copy };
 }
 
 // ---- TOTP add (design 2026-08-12: popup paste-add, ADD-ONLY) ----
@@ -8125,7 +9332,7 @@ async function putNewCard(rec: {
  *  editors' exact save rule (A5 reject-don't-corrupt) — so an unparseable secret is refused,
  *  never stored. Callers guarantee `target` is a LOGIN doc (putExisting is the login re-seal
  *  path; a card doc must never grow a `login` key via this spread). */
-async function writeTotp(target: DecryptedItem, rawTotp: string): Promise<{ ok: boolean; code?: TotpAddCode; error?: string }> {
+async function writeTotp(target: DecryptedItem, rawTotp: string): Promise<{ ok: boolean; code?: TotpAddCode; error?: string; copyLeftOut?: CopyLeftOutNotice; copyWaits?: CopyWaits }> {
   // Opened for this write only: the add-only check reads the saved key itself, and the re-seal keeps every field.
   const whole = openItem(target);
   if (whole === null) return { ok: false, code: "failed", error: "the login could not be opened" };
@@ -8133,8 +9340,10 @@ async function writeTotp(target: DecryptedItem, rawTotp: string): Promise<{ ok: 
   const totp = normalizeTotp(rawTotp);
   if (!isValidTotp(totp)) return { ok: false, code: "invalid", error: "not a parseable otpauth secret" };
   const doc: ItemDoc = { ...whole, login: { ...whole.login, totp } };
-  const r = await putExisting(target, doc);
-  if (r.ok) return { ok: true };
+  const r = await putExisting(target, doc, "totp");
+  // The popup's own answer: the copy's outcome with its names (the popup is ours; a page never gets this).
+  // The saved-over line is the popup's notice, said with the others once this answer is drawn.
+  if (r.ok) return r.copy === undefined || "savedOver" in r.copy ? { ok: true } : "leftOut" in r.copy ? { ok: true, copyLeftOut: r.copy.leftOut } : { ok: true, copyWaits: r.copy.waits };
   // A shared vault the write gate refused at the press: the TOTP add's own word for a vault it may not write.
   return { ok: false, code: r.code === "conflict" ? "conflict" : r.code === "shared_vault" ? "read_only" : "failed", error: r.error };
 }
@@ -8160,7 +9369,7 @@ async function setTotp(
 
 /** [X2-A6] card-aware re-seal — floors at max(CARD_FORMAT_VERSION, target.formatVersion), NOT the
  *  login putExisting (LOGIN_FORMAT_VERSION floor). Monotonic; the server refuses fv downgrades. */
-async function putCard(target: DecryptedItem, doc: ItemDoc): Promise<{ ok: boolean; code?: SaveErrorCode; error?: string; reason?: string }> {
+async function putCard(target: DecryptedItem, doc: ItemDoc): Promise<{ ok: boolean; code?: SaveErrorCode; error?: string; reason?: string; storageFull?: "yours" | "theirs"; copy?: CopyOutcome }> {
   const fv = Math.max(CARD_FORMAT_VERSION, target.formatVersion);
   const owner = session; // the session this write is made under (materializeConflictCopy)
   const r = await putItem(target.itemId, target.vaultId, doc, target.rev, fv);
@@ -8172,8 +9381,10 @@ async function putCard(target: DecryptedItem, doc: ItemDoc): Promise<{ ok: boole
   target.rev = r.newItemRev ?? target.rev + 1;
   target.formatVersion = fv;
   if (session === owner) persistSession(); // ended meanwhile: its items are gone, nothing of them is written
-  await materializeConflictCopy(r, target.vaultId, owner); // H20: no-op unless status === "conflict"
-  return { ok: true };
+  // Its copy's line names this save and the saved card, as a login update's does (putExisting).
+  copySaidNext = { kind: "save", savedName: target.doc.name }; // taken by the call below in its first step
+  const copy = await materializeConflictCopy(r, target.vaultId, owner); // H20: no-op unless status === "conflict"
+  return copy === undefined ? { ok: true } : { ok: true, copy };
 }
 
 /** One-tap URI backfill for legacy items: append https://<host>, keep the real tail, shed the
@@ -8213,7 +9424,10 @@ async function linkUri(msg: Extract<Req, { type: "linkUri" }>, sender: chrome.ru
   const whole = openItem(it);
   if (whole === null) return { ok: false, error: "the login could not be opened" };
   const doc: ItemDoc = { ...whole, login: { ...whole.login, uris: [...kept, uri] } };
-  return putExisting(it, doc);
+  // The answer may go to a page: nothing of a conflict copy (its names) rides it.
+  const { copy: _copy, ...linked } = await putExisting(it, doc);
+  void _copy;
+  return linked;
 }
 
 // Safari Details: this script evaluated to its end (safari-boot.js records when; absent on other builds).

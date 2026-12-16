@@ -109,7 +109,8 @@ class IphoneOpenedLinkTest {
                 is IphoneRow.Input -> listOf(r.label.shown())
                 is IphoneRow.Waiting -> listOf(r.text.shown())
                 is IphoneRow.Ask -> listOf(r.question.shown())
-                is IphoneRow.Many -> r.entries.flatMap { listOfNotNull(it.title.shown(), it.detail?.shown()) }
+                is IphoneRow.Many -> r.entries.flatMap { listOfNotNull(it.title.shown(), it.detail?.shown(), it.mark?.shown()) }
+                is IphoneRow.Header -> listOf(r.line.shown())
                 else -> emptyList()
             }
         }

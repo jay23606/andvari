@@ -132,7 +132,7 @@ class IphoneKitEntryRowsTest {
     private val server = KitEntryBed.SERVER
     private val groups = KitEntryBed.GROUPS
     private val typedCont = KitEntryBed.TYPED_CONTINUE
-    private val rows = listOf(title, scan, field, cont, typedGap, email, server, groups, typedCont, gap, back)
+    private val rows = listOf("kitEntry.mark", title, scan, field, cont, typedGap, email, server, groups, typedCont, gap, back)
 
     private fun placeholderOf(text: IphoneText, label: String): IphonePlaceholder = assertIs<IphoneText.Ph>(text, label).placeholder
 

@@ -176,6 +176,7 @@ class IphoneOnOffPickTest {
         b.actions.openHealth()
         b.seen()
         assertTrue(b.all().any { it.id == HEALTH + ".back" }, "the bed: the health page")
+        b.press(HEALTH + ".tabs.checked")
         assertTrue(b.pick(SHOW).onOff, "an on/off")
         assertFalse(b.pick(SHOW).chosen, "off as the view says")
         b.press(SHOW)

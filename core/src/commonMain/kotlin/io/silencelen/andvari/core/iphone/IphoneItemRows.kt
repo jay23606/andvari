@@ -9,8 +9,8 @@ import io.silencelen.andvari.core.app.content.emptyLine
 
 /**
  * The rows of an item's own page, drawn by the open vault's list in place of its search and its items
- * ([IphoneVaultRows]), in the phone's order: the way back, the name, one quiet line of the kind, the card's summary, the
- * vault and whether the item is view only, a login's health lines ([healthRows]), then the plain fields the engine's detail gives ([ItemDetail]), each as
+ * ([IphoneVaultRows]), in the phone's order: the way back, the name, the page's head ([IphoneRow.Header]: the tile of the
+ * kind and one line of the kind, the card's summary, the vault and whether the item is view only), a login's health lines ([healthRows]), then the plain fields the engine's detail gives ([ItemDetail]), each as
  * one field row of its label over its value with its copy press where it has one ([IphoneRow.Field]), and the item's
  * earlier versions ([historyRows]). The password, the
  * card's number and code and the notes stand at Android's places where the detail says the item has them, masked until
@@ -153,7 +153,7 @@ internal object IphoneItemRows {
         val rows = ArrayList<IphoneRow>()
         rows += form.back(BACK, IphoneSentences.placeholder(IphonePlaceholder.ITEM_BACK), !busy) { actions.closeItem() }
         rows += IphoneRow.Title(NAME, IphoneText.Plain(d.name), false, false)
-        rows += IphoneRow.Line(KIND, IphoneText.Plain(kindLine(content, d)), IphoneLineLook.QUIET)
+        rows += IphoneRow.Header(KIND, IphoneEntryKind.of(d.type), initial(d.name), IphoneText.Plain(kindLine(content, d)))
         if (d.type == "login") rows += healthRows(content, d.itemId)
         // Each field is one field row; a hidden one stands only while the page is the model's.
         fun addSecret(id: String, label: IphonePlaceholder, f: SecretField, mono: Boolean, hiddenValue: IphoneText? = null, hiddenSpoken: IphoneText? = null) {
@@ -659,15 +659,19 @@ internal object IphoneItemRows {
      * The quiet press of a copy under [id], for the time [clearMs] gives, [give] read at the tap only; while [signed] (a
      * copy of this press made, its time not yet over), the press reads that it copied and one quiet line stands under
      * [said] directly after it: what the system does with the copy, counted over the clip's own time in whole seconds
-     * ([IphoneForm.clipTime]). The item's page and the check run of the Password health page copy by this one road.
+     * ([IphoneForm.clipTime]). The item's page and the check run of the Password health page copy by this one road, and so
+     * does Settings' account ID field ([clipParts]).
      */
     internal fun clipRows(form: IphoneForm, id: String, said: String, signed: Boolean, busy: Boolean, clearMs: () -> Long, give: () -> String?): List<IphoneRow> {
         val (press, line) = clipParts(form, id, said, signed, busy, clearMs, give)
         return listOfNotNull(press, line)
     }
 
-    /** The press of [clipRows] and, while [signed], its line; null for no line. */
-    private fun clipParts(form: IphoneForm, id: String, said: String, signed: Boolean, busy: Boolean, clearMs: () -> Long, give: () -> String?): Pair<IphoneRow.Press, IphoneRow.Line?> {
+    /**
+     * The press of [clipRows] and, while [signed], its line; null for no line. A field row holds the press and draws its
+     * check while [signed], and the line stands directly after that row.
+     */
+    internal fun clipParts(form: IphoneForm, id: String, said: String, signed: Boolean, busy: Boolean, clearMs: () -> Long, give: () -> String?): Pair<IphoneRow.Press, IphoneRow.Line?> {
         val label = IphoneSentences.placeholder(if (signed) IphonePlaceholder.ITEM_COPIED else IphonePlaceholder.ITEM_COPY)
         val press = form.clipPress(id, label, null, IphonePressStyle.QUIET, !busy, clearMs, give)
         if (!signed) return press to null
@@ -712,6 +716,17 @@ internal object IphoneItemRows {
     private fun usedRow(lastUsedAt: Long?): IphoneRow =
         if (lastUsedAt != null) IphoneRow.Line(HEALTH_USED, IphoneText.ph(IphonePlaceholder.ITEM_HEALTH_LAST_USED, daySlot(lastUsedAt)), IphoneLineLook.QUIET)
         else IphoneRow.Line(HEALTH_USED, IphoneSentences.placeholder(IphonePlaceholder.ITEM_HEALTH_NO_USE_RECORD), IphoneLineLook.QUIET)
+
+    /**
+     * The initial the page head's tile shows: the first character of the name with the space around it taken off, in
+     * capitals (a character of two UTF-16 units kept whole); a middle dot where the name has none. As the list's tile reads it.
+     */
+    internal fun initial(name: String): String {
+        val t = name.trim()
+        if (t.isEmpty()) return "\u00B7"
+        val end = if (t[0].isHighSurrogate() && t.length > 1 && t[1].isLowSurrogate()) 2 else 1
+        return t.substring(0, end).uppercase()
+    }
 
     /** The kind's words, the card's summary, the vault's name and the view-only mark where the item is not editable. */
     private fun kindLine(content: VaultContent, d: ItemDetail): String =

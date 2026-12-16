@@ -83,7 +83,7 @@ describe("the design's own words", () => {
   });
 
   it("OWNER_OUT_OF_SPACE_YOURS / _THEIRS (entries 27, 28): a save refused for the owner's quota says whose space is full", () => {
-    expect(C.OWNER_OUT_OF_SPACE_YOURS).toBe("This wasn't saved. You own this vault: remove items or attachments you no longer need, or ask the operator for more space.");
+    expect(C.OWNER_OUT_OF_SPACE_YOURS).toBe("This wasn't saved. You own this vault: to make room, delete items you no longer need and then delete them forever from the trash, or ask the operator for more space.");
     expect(C.OWNER_OUT_OF_SPACE_THEIRS).toBe("This wasn't saved. Ask the vault's owner to free up space.");
     // Under the existing OWNER_OUT_OF_SPACE, which is core AppCopy's row byte for byte.
     const core = readFileSync(fileURLToPath(new URL("../../../core/src/commonMain/kotlin/io/silencelen/andvari/core/app/AppCopy.kt", import.meta.url)), "utf8");

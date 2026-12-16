@@ -388,6 +388,10 @@ class Commands(private val c: Ctx) {
         } finally {
             // What this device found about a change it held is said once, at the signed-in run that finds it or the next.
             runCatching { showFindings(s) }
+            // A conflict copy still unsent when the command ends goes with it (nothing is kept between runs): said once, here.
+            runCatching { unsentCopyLines(s.items.waitingConflictCopyList(), s::vaultName).forEach(::note) }
+            // A save of a kept value or a moved copy that went over a change made elsewhere: said once, here, with no exit code.
+            runCatching { savedOverLines(s.items.notices(), s::vaultName).forEach(::note) }
             host.session(origin)?.let { c.saved.save(it) }
             host.dropSession(origin)
         }

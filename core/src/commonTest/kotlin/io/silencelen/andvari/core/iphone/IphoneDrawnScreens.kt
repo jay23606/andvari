@@ -51,11 +51,11 @@ internal fun keyWithVault(form: IphoneForm, place: Place, snapshot: AppSnapshot,
  * screen's rows shows here once. A test that checks its own screen's rows more closely replaces that screen's entry.
  */
 internal val drawnEntryIds: Map<KClass<*>, List<String>> = mapOf(
-    EntryScreen.SignInChoice::class to listOf("signInChoice.title", "signInChoice.link", "signInChoice.password", "signInChoice.forgot", "signInChoice.gap", "signInChoice.back"),
-    EntryScreen.Forgot::class to listOf("forgot.title", "forgot.kit", "forgot.operator", "forgot.gap", "forgot.back"),
-    EntryScreen.LinkRequired::class to listOf("linkRequired.title", "linkRequired.body", "linkRequired.gap", "linkRequired.link", "linkRequired.cancel"),
-    EntryScreen.OwnServer::class to listOf("ownServer.title", "ownServer.address", "ownServer.connect", "ownServer.gap", "ownServer.back"),
-    EntryScreen.LinkDeviceEntry::class to listOf("linkEntry.title", "linkEntry.scan", "linkEntry.field", "linkEntry.continue", "linkEntry.gap", "linkEntry.back"),
+    EntryScreen.SignInChoice::class to listOf("signInChoice.mark", "signInChoice.title", "signInChoice.link", "signInChoice.password", "signInChoice.forgot", "signInChoice.gap", "signInChoice.back"),
+    EntryScreen.Forgot::class to listOf("forgot.mark", "forgot.title", "forgot.kit", "forgot.operator", "forgot.gap", "forgot.back"),
+    EntryScreen.LinkRequired::class to listOf("linkRequired.mark", "linkRequired.title", "linkRequired.body", "linkRequired.gap", "linkRequired.link", "linkRequired.cancel"),
+    EntryScreen.OwnServer::class to listOf("ownServer.mark", "ownServer.title", "ownServer.address", "ownServer.connect", "ownServer.gap", "ownServer.back"),
+    EntryScreen.LinkDeviceEntry::class to listOf("linkEntry.mark", "linkEntry.title", "linkEntry.scan", "linkEntry.field", "linkEntry.continue", "linkEntry.gap", "linkEntry.back"),
 )
 
 /** The prefix every row id of each drawn entry screen starts with, for the screens whose ids are not pinned whole. */

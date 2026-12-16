@@ -5,7 +5,7 @@
 // journal by mutation id.
 import { strict as assert } from "node:assert";
 import { test } from "node:test";
-import { SAVE_CANNOT_TELL, SAVE_FAILED, SAVE_REJECTED_FULL, saveErrorCopy } from "./errors.ts";
+import { SAVE_CANNOT_TELL, SAVE_FAILED, SAVE_REJECTED_FULL_YOURS, saveErrorCopy } from "./errors.ts";
 import { signedInWorld } from "./testing/bgharness.ts";
 
 const SITE = "https://shop.example";
@@ -120,7 +120,7 @@ test("a save the server refuses because the account is full is said as a full ac
   assert.equal(r.code, "rejected");
   // On the code before: no reason, and the line "an attachment it references is no longer there".
   assert.equal(r.reason, "quota_exceeded");
-  assert.equal(saveErrorCopy(r.code, r.reason), SAVE_REJECTED_FULL);
+  assert.equal(saveErrorCopy(r.code, r.reason, r.storageFull), SAVE_REJECTED_FULL_YOURS);
 });
 
 test("a refusal by the server itself (a 4xx) is not 'cannot tell': nothing was stored", async () => {

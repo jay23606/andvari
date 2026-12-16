@@ -366,6 +366,7 @@ class IphoneActionsTest {
         IphoneScreenPart.NAME_ASK to a.nameAsk,
         IphoneScreenPart.FORGET_SERVER_ASK to a.forgetServerAsked,
         IphoneScreenPart.FORGET_OTHER_SERVER_ASK to a.forgetOtherServerAsked,
+        IphoneScreenPart.HEALTH_TAB to a.healthTab,
     )
 
     /** Every getter is its flow's value now: the very object, or the same flag. The values, by part. */
@@ -377,11 +378,13 @@ class IphoneActionsTest {
         // The one-time code's beat, a device link's and the move run's flag are parts only to build the page again; a screen reads no value of them here.
         // So is whether andvari is the phone's AutoFill provider (the rows read it), and the ask of the phone's own
         // AutoFill settings, which Swift takes from the model ([IphoneTrustModel.takeAutofillSettingsAsk]), never reads,
-        // and whether the lock screen's quick unlock is awaited (the lock screen's rows read it).
+        // and whether the lock screen's quick unlock is awaited (the lock screen's rows read it), and the sign of
+        // Settings' last copy (Settings' rows read it), and the sign of the Password health page's last copy (the page's
+        // rows read it, through [IphoneActions.healthCopied], only while the page stands).
         val redrawOnly = setOf(
             IphoneScreenPart.CODE_BEAT, IphoneScreenPart.DEVICE_LINK_BEAT, IphoneScreenPart.MOVE_RUN,
             IphoneScreenPart.AUTOFILL_PROVIDER, IphoneScreenPart.AUTOFILL_SETTINGS_ASK, IphoneScreenPart.LINKS_BEAT,
-            IphoneScreenPart.LOCK_QUICK,
+            IphoneScreenPart.LOCK_QUICK, IphoneScreenPart.SETTINGS_COPIED, IphoneScreenPart.HEALTH_COPIED,
         )
         assertEquals(modelParts - redrawOnly, parts.keys, "every other part of the model's has a getter")
         for ((part, flow) in watched.filter { it.first !in redrawOnly }) {

@@ -664,7 +664,7 @@ class AppApiAccountTest {
         val whose = if (family.role == io.silencelen.andvari.core.app.RoleInVault.OWNER) CopyKey.OWNER_OUT_OF_SPACE_YOURS else CopyKey.OWNER_OUT_OF_SPACE_THEIRS
         assertEquals(whose, family.outOfSpaceLine?.key)
         assertEquals(
-            if (whose == CopyKey.OWNER_OUT_OF_SPACE_YOURS) "This wasn't saved. You own this vault: remove items or attachments you no longer need, or ask the operator for more space."
+            if (whose == CopyKey.OWNER_OUT_OF_SPACE_YOURS) "This wasn't saved. You own this vault: to make room, delete items you no longer need and then delete them forever from the trash, or ask the operator for more space."
             else "This wasn't saved. Ask the vault's owner to free up space.",
             family.outOfSpaceLine?.english,
         )

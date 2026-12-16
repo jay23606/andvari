@@ -52,6 +52,12 @@ class FakeApi {
     this.deletedList = this.deletedList.filter((d) => d.itemId !== itemId); // un-tombstoned
     return { rev: 999 };
   }
+  /** A file's download: this server holds every file the tests name; each id asked is kept. */
+  downloaded: string[] = [];
+  async downloadAttachment(id: string): Promise<Uint8Array> {
+    this.downloaded.push(id);
+    return new Uint8Array(0);
+  }
 
   async sync(since: number): Promise<SyncResponse> {
     this.sinceLog.push(since);
@@ -468,7 +474,7 @@ describe("VaultStore family sharing (P5)", () => {
     await store.sync();
 
     // A tombstone whose last value is in the archive (encrypted by the owner under the shared VK).
-    // It HAD an attachment — whose blob was hard-unlinked at delete — so restore must drop the ref.
+    // It HAD an attachment, which the server keeps while the item is in the trash: the restore names it again.
     const lastDoc: ItemDoc = {
       type: "login",
       name: "Deleted Netflix",
@@ -498,7 +504,7 @@ describe("VaultStore family sharing (P5)", () => {
     await store.restoreDeleted(s.itemId, s.vaultId, store.deletedItemDoc(s.itemId, s.vaultId)!);
     expect(api.restored.map((r) => r.itemId)).toEqual([s.itemId]);
     expect(api.restored[0]!.upload.blob.length).toBeGreaterThan(0); // re-encrypted content POSTed
-    expect(api.restored[0]!.upload.attachmentIds).toEqual([]); // attachment ref dropped — its blob is gone
+    expect(api.restored[0]!.upload.attachmentIds).toEqual(["att-1"]); // the restore names the deleted version's file
     expect(await store.deletedItems()).toHaveLength(0); // restored item leaves the trash
   });
 

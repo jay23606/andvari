@@ -114,7 +114,13 @@ internal interface ContentSource {
      * hand back closed forms; null when it is not held.
      */
     fun openItemVersion(itemId: String, vaultId: String, rev: Long): ItemDoc?
-    fun versionDocForRestore(itemId: String, version: ItemDoc): ItemDoc
+
+    /**
+     * [ItemEngine.versionDocForRestore]: the version with every file ref the server still holds (each other one is
+     * checked before the put); throws [io.silencelen.andvari.core.client.items.VersionRestoreStopped] when that cannot
+     * be told, and nothing is sent.
+     */
+    suspend fun versionDocForRestore(itemId: String, version: ItemDoc): ItemDoc
     suspend fun deletedItems(): ItemResult<List<DeletedItemView>>
     /**
      * A trash row's document whole for a restore: read when the trash's opening did not ([DeletedItemView.notRead]), and
@@ -225,7 +231,7 @@ internal class EngineContentSource(private val engine: ItemEngine) : ContentSour
     override suspend fun downloadAttachment(ref: AttachmentRef): ItemResult<ByteArray> = engine.downloadAttachment(ref)
     override suspend fun itemVersions(itemId: String, vaultId: String): ItemResult<List<DecryptedItemVersion>> = engine.itemVersions(itemId, vaultId)
     override fun openItemVersion(itemId: String, vaultId: String, rev: Long): ItemDoc? = engine.openItemVersion(itemId, vaultId, rev)
-    override fun versionDocForRestore(itemId: String, version: ItemDoc): ItemDoc = engine.versionDocForRestore(itemId, version)
+    override suspend fun versionDocForRestore(itemId: String, version: ItemDoc): ItemDoc = engine.versionDocForRestore(itemId, version)
     override suspend fun deletedItems(): ItemResult<List<DeletedItemView>> = engine.deletedItems()
     override suspend fun deletedItemDoc(row: DeletedItemView): ItemResult<ItemDoc?> = engine.deletedItemDoc(row.itemId, row.vaultId, row.deletedAt)
     override suspend fun restoreDeleted(itemId: String, vaultId: String, doc: ItemDoc): ItemResult<Unit> = engine.restoreDeleted(itemId, vaultId, doc)

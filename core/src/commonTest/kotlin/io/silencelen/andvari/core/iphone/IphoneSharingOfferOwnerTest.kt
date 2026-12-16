@@ -131,7 +131,7 @@ class IphoneSharingOfferOwnerTest {
         }
 
         fun seen() = m.onSnapshot(api.snapshot)
-        fun all(list: IphoneRowList = drawn()): List<IphoneRow> = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(list.rows) { out += it } }
+        fun all(list: IphoneRowList = drawn()): List<IphoneRow> = rowsWithMenus(list)
         fun ids(list: IphoneRowList = drawn()): List<String> = all(list).map { it.id }.filter { !it.startsWith("frame.") }
         fun row(id: String, list: IphoneRowList = drawn()): IphoneRow = all(list).single { it.id == id }
         fun press(id: String, list: IphoneRowList = drawn()): IphoneRow.Press = assertIs<IphoneRow.Press>(row(id, list), id)
@@ -220,8 +220,7 @@ class IphoneSharingOfferOwnerTest {
         const val VAULT_B = "vault-b"
         const val HOLD = IphoneTrustModel.SIGN_OUT_SECOND_YES_HOLD_MS
 
-        fun who(n: Int) = "${M}member.$n.who"
-        fun deleted(n: Int) = "${M}member.$n.deleted"
+        const val LIST = "vault.sharing.members.list"
         fun copy(vaultId: String) = IphoneSharingRows.vaultRowId(vaultId, "copyItems")
         fun remove(vaultId: String) = IphoneSharingRows.vaultRowId(vaultId, "removeFromDevice")
 
@@ -309,12 +308,12 @@ class IphoneSharingOfferOwnerTest {
         val a = b.ready(ann, you(), gone, bo, cy)
         assertEquals(
             listOf(
-                M_TITLE, who(0), b.role(ann), b.rem(ann), b.off(ann), who(1), who(2), deleted(2), b.unlist(gone), who(3), b.role(bo), b.rem(bo), b.off(bo),
-                who(4), b.role(cy), b.rem(cy), b.off(cy), M + "add", M_CLOSE,
+                M_TITLE, LIST, b.role(ann), b.rem(ann), b.off(ann), b.unlist(gone), b.role(bo), b.rem(bo), b.off(bo),
+                b.role(cy), b.rem(cy), b.off(cy), M + "add", M_CLOSE,
             ),
             b.mine(),
         )
-        for (p in listOf(b.off(ann), b.off(bo), b.off(cy))) assertEquals(IphonePressStyle.QUIET, b.press(p).style, p)
+        for (p in listOf(b.off(ann), b.off(bo), b.off(cy))) assertEquals(IphonePressStyle.DANGER, b.press(p).style, p)
         assertTrue(b.press(b.off(ann)).enabled)
         assertTrue(b.press(b.off(bo)).enabled)
         assertFalse(b.press(b.off(cy)).enabled, "an owner")
@@ -327,7 +326,6 @@ class IphoneSharingOfferOwnerTest {
         b.seen()
 
         val gate = b.api.hold()
-        b.now += HOLD
         b.tap(b.unlist(gone))
         assertEquals(1, b.api.removed.size)
         assertFalse(b.press(b.off(ann)).enabled, "an ask awaited")
@@ -352,10 +350,11 @@ class IphoneSharingOfferOwnerTest {
         assertEquals(emptyList(), b.api.offered)
         assertEquals(emptyList(), b.api.asked())
         assertEquals(
-            listOf(M_TITLE, who(0), b.role(ann), b.rem(ann), b.off(ann), b.body(ann), b.yes(ann), b.cancel(ann), who(1), b.role(bo), b.rem(bo), b.off(bo), M + "add", M_CLOSE),
+            listOf(M_TITLE, LIST, b.role(ann), b.rem(ann), b.role(bo), b.rem(bo), b.off(bo), b.off(ann), b.body(ann), b.yes(ann), b.cancel(ann), M + "add", M_CLOSE),
             b.mine(),
         )
         val q = b.ask(b.off(ann))
+        assertTrue(q.over && !q.sheet, "drawn over the page as the system's alert")
         assertEquals(titleWith("Ann", "Team"), q.question.shown())
         val line = assertIs<IphoneRow.Line>(q.body.single())
         assertEquals(b.body(ann), line.id)

@@ -138,8 +138,7 @@ class IphoneDevicesLinkSettingTest {
         }
 
         fun seen() = m.onSnapshot(api.snapshot)
-        fun all(list: IphoneRowList = screens.rows): List<IphoneRow> =
-            ArrayList<IphoneRow>().also { out -> IphoneForm.walk(list.rows) { out += it } }.also { drawings += it }
+        fun all(list: IphoneRowList = screens.rows): List<IphoneRow> = rowsWithMenus(list).also { drawings += it }
         fun ids(list: IphoneRowList = screens.rows): List<String> = all(list).map { it.id }.filter { !it.startsWith("frame.") }
         fun card(): List<String> = ids().filter { it.startsWith(ROOT) }
         fun choices(): List<String> = card().filter { it == LINK_ON || it == LINK_OFF }
@@ -205,6 +204,13 @@ class IphoneDevicesLinkSettingTest {
 
         fun revokeId(): String = card().first { it.startsWith(REVOKE) }
 
+        /** The ids of this device's rows, then the other's: each entry's row, the other's one press, each state line. */
+        fun devices(): List<String> {
+            val here = screens.actions.deviceNumber(assertNotNull(screen()).devices.single { it.current })
+            val ra = revokeId()
+            return listOf("$DEVICE$here", "${DEVICE}0.state", "$DEVICE${ra.removePrefix(REVOKE)}", ra, "${DEVICE}1.state")
+        }
+
         fun pressLink(id: String, word: String = FakeScenes.PASSWORD, list: IphoneRowList = screens.rows) {
             press(id, list).tap.press(mapOf(FIELD to word))
             seen()
@@ -225,10 +231,11 @@ class IphoneDevicesLinkSettingTest {
         fun nothingHolds(vararg typed: String) {
             assertTrue(drawings.size < 100_000, "bounded")
             for (rows in drawings) for (r in rows) {
-                val shown = textOf(r)?.shown()
+                val shown = textsOf(r).map { it.shown() }
+                val ids = listOf(r.id) + if (r is IphoneRow.Many) r.entries.map { it.id } else emptyList()
                 for (t in typed) {
-                    assertFalse(t in r.id, "${r.id} holds a typed text")
-                    if (shown != null) assertFalse(t in shown, "${r.id} draws a typed text")
+                    for (id in ids) assertFalse(t in id, "$id holds a typed text")
+                    for (s in shown) assertFalse(t in s, "${r.id} draws a typed text")
                 }
             }
         }
@@ -253,8 +260,6 @@ class IphoneDevicesLinkSettingTest {
         const val LINK_OFF = "vault.settings.devices.requireLink.off"
         const val WRONG_WORD = "amber-orchard-47"
 
-        fun device(n: Int) = listOf("$DEVICE$n.name", "$DEVICE$n.joined", "$DEVICE$n.state")
-
         fun textOf(r: IphoneRow): IphoneText? = when (r) {
             is IphoneRow.Line -> r.text
             is IphoneRow.Title -> r.text
@@ -262,6 +267,10 @@ class IphoneDevicesLinkSettingTest {
             is IphoneRow.Input -> r.label
             else -> null
         }
+
+        /** Every text [r] draws: its own, or each of its entries' lines. */
+        fun textsOf(r: IphoneRow): List<IphoneText> =
+            if (r is IphoneRow.Many) r.entries.flatMap { listOfNotNull(it.title, it.detail, it.mark) } else listOfNotNull(textOf(r))
     }
 
     /** Attack: a row out of place, a state drawn that is not the screen's, a choice offered twice or not at all, or a press enabled while it must not be. */
@@ -271,7 +280,7 @@ class IphoneDevicesLinkSettingTest {
         b.two()
         val ra = b.revokeId()
         val setting = listOf(LINK_TITLE, LINK_BODY, LINK_STATE)
-        assertEquals(listOf(TITLE, REVOKE_LINE) + device(0) + device(1) + ra + FIELD + setting + listOf(LINK_ON, LINK_OFF, ADD, CLOSE), b.card())
+        assertEquals(listOf(TITLE, REVOKE_LINE) + b.devices() + FIELD + setting + listOf(LINK_ON, LINK_OFF, ADD, CLOSE), b.card())
 
         val title = assertIs<IphoneRow.Title>(b.all().single { it.id == LINK_TITLE })
         assertEquals(IphonePlaceholder.DEVICE_REQUIRE_LINK_TITLE, assertIs<IphoneText.Ph>(title.text).placeholder)
@@ -294,7 +303,7 @@ class IphoneDevicesLinkSettingTest {
         b.pressLink(LINK_ON)
         assertEquals(IphonePlaceholder.DEVICE_REQUIRE_LINK_IS_ON, b.state())
         assertEquals(listOf(LINK_OFF), b.choices())
-        assertEquals(listOf(TITLE, REVOKE_LINE) + device(0) + device(1) + ra + FIELD + setting + listOf(LINK_OFF, ADD, CLOSE), b.card())
+        assertEquals(listOf(TITLE, REVOKE_LINE) + b.devices() + FIELD + setting + listOf(LINK_OFF, ADD, CLOSE), b.card())
 
         // Known off: the off line and only the on press.
         b.pressLink(LINK_OFF)

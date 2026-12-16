@@ -106,7 +106,7 @@ class IphoneReplacePasswordRowsTest {
     private val scenes = listOf(FakeScene.REPLACE_PASSWORD, FakeScene.REPLACE_PASSWORD_AFTER_HELP)
 
     private fun expectedIds(screen: EntryScreen.ReplacePassword): List<String> {
-        val ids = arrayListOf(ReplaceBed.TITLE)
+        val ids = arrayListOf("replacePassword.mark", ReplaceBed.TITLE)
         if (screen.instance.name.isNotEmpty()) ids += ReplaceBed.INSTANCE
         ids += ReplaceBed.ORIGIN
         if (screen.instance.selfNamed) ids += ReplaceBed.SELF_NAMED

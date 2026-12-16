@@ -38,7 +38,7 @@ class IphoneFirstRunNoticesTest {
     private val unknown = "firstRun.deletionUnknown"
     private val saved = "firstRun.savedSignInUnreadable"
     private val invite = "firstRun.invite"
-    private val choices = setOf(invite, "firstRun.createAccount", "firstRun.ownServer", "firstRun.gap", "firstRun.signIn", "firstRun.resumeHelp")
+    private val choices = setOf("firstRun.mark", invite, "firstRun.createAccount", "firstRun.ownServer", "firstRun.gap", "firstRun.signIn", "firstRun.resumeHelp")
 
     private val label = InstanceLabel("Example", "https://example.com", ServerKind.PUBLIC_SERVER, false)
 
@@ -93,7 +93,7 @@ class IphoneFirstRunNoticesTest {
     fun eachNoticeAloneStandsAboveTheChoicesInTheSharedCodesWords() {
         val plain = RowsBed(FakeScene.FIRST_RUN)
         val before = top(plain.screens.rows)
-        assertEquals(listOf(invite, "firstRun.createAccount", "firstRun.ownServer", "firstRun.gap", "firstRun.signIn"), before, "with none, the list of before")
+        assertEquals(listOf("firstRun.mark", invite, "firstRun.createAccount", "firstRun.ownServer", "firstRun.gap", "firstRun.signIn"), before, "with none, the list of before")
         assertTrue(notices(plain.screens.rows).isEmpty(), "with none, no notice")
         plain.crashes.none()
 

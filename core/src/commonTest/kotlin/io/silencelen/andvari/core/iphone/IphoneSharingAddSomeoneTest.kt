@@ -148,7 +148,7 @@ class IphoneSharingAddSomeoneTest {
         }
 
         fun seen() = m.onSnapshot(api.snapshot)
-        fun all(list: IphoneRowList = drawn()): List<IphoneRow> = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(list.rows) { out += it } }
+        fun all(list: IphoneRowList = drawn()): List<IphoneRow> = rowsWithMenus(list)
         fun ids(list: IphoneRowList = drawn()): List<String> = all(list).map { it.id }.filter { !it.startsWith("frame.") }
         fun press(id: String, list: IphoneRowList = drawn()): IphoneRow.Press = assertIs<IphoneRow.Press>(all(list).single { it.id == id }, id)
 

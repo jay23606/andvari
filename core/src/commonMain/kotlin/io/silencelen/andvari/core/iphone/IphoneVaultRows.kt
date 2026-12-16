@@ -32,7 +32,7 @@ import io.silencelen.andvari.core.trust.LinkUrl
  * needs the person wherever they are ([above]), the account's lines above the items ([accountLines]), the content's own
  * notice ([contentNoticeRows]), what the content's state says ([stateLines]), the search, the sort and the filter by kind
  * ([controlRows]), the Add press while something can be saved ([canAdd]), the items as the engine's state gives them, cut
- * and ordered as those hold ([listView]) (or one line where none stands), and the lock. While the model holds an item on show ([IphoneTrustModel.itemOnShow]) and the content still has
+ * and ordered as those hold ([listView]) (or, where none stands, the empty diamond over one line: that the vault holds nothing yet, or that nothing matches the search or the filter), and the lock. While the model holds an item on show ([IphoneTrustModel.itemOnShow]) and the content still has
  * it, that item's own page ([IphoneItemRows]) stands in place of the search and the items, under the same key; while a
  * new item's editor stands ([IphoneTrustModel.addingItem]), that editor ([IphoneItemNewRows]) stands there in the same
  * way; else, while the content holds its Trash open ([ContentState.trash]), the Trash's page ([trashRows]); else, while the
@@ -171,6 +171,9 @@ internal object IphoneVaultRows {
     const val SETTINGS_ACCOUNT_ID_LINE = "vault.settings.accountId.line"
     const val SETTINGS_ACCOUNT_ID_VALUE = "$SETTINGS_ACCOUNT_ID.value"
     const val SETTINGS_ACCOUNT_ID_COPY = "$SETTINGS_ACCOUNT_ID.copy"
+
+    /** The line of a copy of the account ID, directly after its field while the copy's sign stands. */
+    const val SETTINGS_ACCOUNT_ID_SAID = "$SETTINGS_ACCOUNT_ID_COPY.said"
     const val SETTINGS_SERVER = "vault.settings.server"
     const val SETTINGS_SERVER_TITLE = "vault.settings.server.title"
     const val SETTINGS_SERVER_KEY_LABEL = "vault.settings.server.keyLabel"
@@ -179,6 +182,8 @@ internal object IphoneVaultRows {
     const val SETTINGS_SERVER_HASH_LABEL = "vault.settings.server.hashLabel"
     const val SETTINGS_SERVER_HASH = "vault.settings.server.hash"
     const val SETTINGS_SERVER_FORGET = "vault.settings.server.forget"
+    /** Appearance's segmented choice ([IphoneRow.Pick.segments]): Auto, Light and Dark. */
+    const val SETTINGS_APPEARANCE = "vault.settings.appearance"
     const val SETTINGS_APPEARANCE_TITLE = "vault.settings.appearance.title"
     const val SETTINGS_APPEARANCE_LINE = "vault.settings.appearance.line"
     const val SETTINGS_APPEARANCE_AUTO = "vault.settings.appearance.auto"
@@ -439,13 +444,18 @@ internal object IphoneVaultRows {
             // Nothing matches a search or a filter that leaves nothing of the items; else the vault holds nothing yet.
             val filtering = searched.isNotEmpty() && (model.listKind != KIND_ALL || vault != VAULT_ALL)
             val words = if (state?.query.orEmpty().isNotBlank() || filtering) IphonePlaceholder.VAULT_NO_MATCH else IphonePlaceholder.VAULT_EMPTY
+            // The empty diamond over either line, as Android draws its sigil over both.
+            rows += IphoneRow.Mark("$EMPTY.mark", IphoneMarkVariant.EMPTY)
             rows += IphoneRow.Line(EMPTY, IphoneSentences.placeholder(words), IphoneLineLook.QUIET)
         } else {
             // An entry's tap opens its item's page; the field's text is then held by the engine's query.
             rows += form.many(
                 ITEMS,
                 items.map { item ->
-                    form.entry(ITEMS, item.itemId, IphoneText.Plain(item.name), IphoneText.Plain(detail(item)), !s.busy, spoken(item)?.let { IphoneText.Plain(it) }) { run ->
+                    form.entry(
+                        ITEMS, item.itemId, IphoneText.Plain(item.name), detail(item)?.let { IphoneText.Plain(it) }, !s.busy, spoken(item)?.let { IphoneText.Plain(it) },
+                        kind = IphoneEntryKind.of(item.type), mark = sharedVaultMark(item), waiting = item.pendingSync,
+                    ) { run ->
                         model.trashSaidGoes()
                         run.setFlag(SEARCH_HELD, true)
                         actions.openItem(item.itemId)
@@ -755,7 +765,8 @@ internal object IphoneVaultRows {
     /**
      * The Settings page, in Android's order: a way back to the list ([IphoneActions.closeSettings]) and its title; the
      * account's email; the account ID as one field row under its title, in groups of four ([accountIdGroups]), with its
-     * copy press, then its line; while a server is on
+     * copy press, which after a copy draws the check and the line of the copy as an item field's does, then its line;
+     * while a server is on
      * show, its section ([serverRows]); the part Appearance ([appearanceRows]); on a copy stopped at
      * a jump of the server's counter, the note that the settings that ask the server are left out; the server's policy
      * ([policyLines]); the section Vault backup: its title, the answer of its last press [said] where there is one, in the
@@ -777,10 +788,16 @@ internal object IphoneVaultRows {
         rows += IphoneRow.Title(SETTINGS_TITLE, IphoneSentences.placeholder(IphonePlaceholder.SETTINGS), false, false)
         rows += IphoneRow.Line(SETTINGS_EMAIL, IphoneText.Plain(account.email), IphoneLineLook.PLAIN)
         // The account ID as one field row, its title as the label, with its copy press: the copy gives the ID as the
-        // account holds it, with no space or line break, for the model's clipboard time.
+        // account holds it, with no space or line break, for the model's clipboard time. The press and the line of a
+        // copy come by an item field's road ([IphoneItemRows.clipParts]): while the copy's sign stands, the field draws
+        // the check, the press reads the copied word, and the line stands directly after the field.
         val accountId = account.accountId
-        val idCopy = form.clipPress(SETTINGS_ACCOUNT_ID_COPY, IphoneSentences.placeholder(IphonePlaceholder.ITEM_COPY), null, IphonePressStyle.QUIET, true, { model.clipboardClearMs() }) { accountId }
-        rows += form.field(SETTINGS_ACCOUNT_ID, IphoneSentences.placeholder(IphonePlaceholder.ACCOUNT_ID_TITLE), IphoneText.Plain(accountIdGroups(accountId)), true, idCopy)
+        val signed = model.settingsCopiedMark() == SETTINGS_ACCOUNT_ID_COPY
+        val (idCopy, idSaid) = IphoneItemRows.clipParts(form, SETTINGS_ACCOUNT_ID_COPY, SETTINGS_ACCOUNT_ID_SAID, signed, false, { model.clipboardClearMs() }) {
+            model.signSettingsCopy(SETTINGS_ACCOUNT_ID_COPY, accountId)
+        }
+        rows += form.field(SETTINGS_ACCOUNT_ID, IphoneSentences.placeholder(IphonePlaceholder.ACCOUNT_ID_TITLE), IphoneText.Plain(accountIdGroups(accountId)), true, idCopy, signed)
+        idSaid?.let { rows += it }
         rows += IphoneRow.Line(SETTINGS_ACCOUNT_ID_LINE, IphoneSentences.placeholder(IphonePlaceholder.ACCOUNT_ID_LINE), IphoneLineLook.QUIET)
         s.instance?.let { rows += serverRows(form, it, s, state, actions) }
         rows += appearanceRows(form, model, actions)
@@ -858,9 +875,10 @@ internal object IphoneVaultRows {
 
     /**
      * Settings' part Appearance, where Android's Settings draws it, after the server's card: its title; its line, quiet;
-     * then Auto, Light and Dark as choices, the one this device keeps marked ([IphoneTrustModel.appearanceKept], read
-     * once for the part). A press hands its choice to the phone ([IphoneActions.chooseAppearance]); it asks the engine
-     * nothing, so the choices are enabled while the engine or the content is busy too, as Android's.
+     * then Auto, Light and Dark as the three segments of one segmented choice ([SETTINGS_APPEARANCE]), the one this
+     * device keeps marked ([IphoneTrustModel.appearanceKept], read once for the part). A press hands its choice to the
+     * phone ([IphoneActions.chooseAppearance]); it asks the engine nothing, so the choices are enabled while the engine or
+     * the content is busy too, as Android's.
      */
     private fun appearanceRows(form: IphoneForm, model: IphoneTrustModel, actions: IphoneActions): List<IphoneRow> {
         val kept = model.appearanceKept()
@@ -872,7 +890,7 @@ internal object IphoneVaultRows {
             Triple(SETTINGS_APPEARANCE_LIGHT, IphoneAppearance.LIGHT, IphonePlaceholder.APPEARANCE_LIGHT),
             Triple(SETTINGS_APPEARANCE_DARK, IphoneAppearance.DARK, IphonePlaceholder.APPEARANCE_DARK),
         )) {
-            rows += form.choice(id, IphoneSentences.placeholder(words), null, choice == kept, true) { actions.chooseAppearance(choice) }
+            rows += form.choice(id, IphoneSentences.placeholder(words), null, choice == kept, true, segments = SETTINGS_APPEARANCE) { actions.chooseAppearance(choice) }
         }
         return rows
     }
@@ -978,7 +996,7 @@ internal object IphoneVaultRows {
 
     /**
      * The Trash's page, as Android's: a way back that closes it ([IphoneActions.closeTrash]), enabled only while the engine
-     * is not busy; its title; the engine's explanation, quiet; then the entry of an empty vault where nothing is listed,
+     * is not busy; its title; the engine's explanation, quiet; then the empty diamond and the entry of an empty vault where nothing is listed,
      * else each deleted item in the state's order ([trashItemRows]). The engine's message of a restore or a delete forever
      * that was not done stands after the explanation in the error look ([IphoneTrustModel.trashPageSaid]).
      */
@@ -998,6 +1016,7 @@ internal object IphoneVaultRows {
         rows += IphoneRow.Line(TRASH_EXPLANATION_LINE, IphoneText.Plain(TRASH_EXPLANATION), IphoneLineLook.QUIET)
         model.trashPageSaid?.let { rows += IphoneRow.Line(TRASH_SAID, IphoneText.Plain(it), IphoneLineLook.ERROR) }
         if (trash.isEmpty()) {
+            rows += IphoneRow.Mark("$TRASH_EMPTY.mark", IphoneMarkVariant.EMPTY)
             rows += IphoneRow.Line(TRASH_EMPTY, IphoneSentences.placeholder(IphonePlaceholder.VAULT_EMPTY), IphoneLineLook.QUIET)
         } else {
             val opening = model.trashOpeningOnShow()
@@ -1011,12 +1030,15 @@ internal object IphoneVaultRows {
     }
 
     /**
-     * One deleted item, its id in every id: its name (or that it is not read yet, or that no version of it can be read);
-     * its detail and vault, quiet, where either is known; when it was deleted; and, quiet, that it is view only where it
-     * cannot be deleted for good. Then, as Android's: Restore where its view allows it ([IphoneActions.restoreFromTrash]);
-     * Delete forever where its view allows it ([IphoneActions.askPurgeFromTrash]), or, while its second step stands
-     * ([stepping]), a quiet back ([IphoneActions.keepInTrash]) and the quiet press that deletes it forever
-     * ([IphoneActions.purgeFromTrash]). Every press of [opening], enabled only where [enabled].
+     * One deleted item, its id in every id: one entry ([IphoneForm.menuEntry]) of its name (or that it is not read yet,
+     * or that no version of it can be read), its detail and vault as its second line where either is known, its kind as
+     * its tile, and its menu, as Android's: Restore where its view allows it ([IphoneActions.restoreFromTrash]), and
+     * Delete forever, marked destructive, where its view allows it ([IphoneActions.askPurgeFromTrash]); then when it was
+     * deleted; and, quiet, that it is view only where it cannot be deleted for good. While its second step stands
+     * ([stepping]), Delete forever is left out of the menu and the step is drawn over the page as the system's alert,
+     * titled with the item's name as its entry is: its yes, the press that deletes it forever
+     * ([IphoneActions.purgeFromTrash]), and its back ([IphoneActions.keepInTrash]). Every press of [opening], enabled
+     * only where [enabled].
      */
     private fun trashItemRows(form: IphoneForm, t: TrashItemView, opening: Any, stepping: Boolean, enabled: Boolean, actions: IphoneActions): List<IphoneRow> {
         val id = "$TRASH.${t.itemId}"
@@ -1024,31 +1046,34 @@ internal object IphoneVaultRows {
         val name = t.name?.let { IphoneText.Plain(it) } ?: IphoneSentences.placeholder(
             if (t.notReadYet) IphonePlaceholder.TRASH_NOT_READ_YET else IphonePlaceholder.TRASH_UNREADABLE,
         )
-        rows += IphoneRow.Line("$id.name", name, IphoneLineLook.PLAIN)
-        val detail = listOfNotNull(t.detail, t.vault)
-        if (detail.isNotEmpty()) rows += IphoneRow.Line("$id.detail", IphoneText.Plain(detail.joinToString(PARTS)), IphoneLineLook.QUIET)
-        rows += IphoneRow.Moment("$id.deleted", IphoneText.ph(IphonePlaceholder.TRASH_DELETED_ON, ""), t.deletedAtMs)
-        if (!t.canPurge) rows += IphoneRow.Line("$id.viewOnly", IphoneSentences.placeholder(IphonePlaceholder.ITEM_VIEW_ONLY), IphoneLineLook.QUIET)
+        val at = "$id.name"
+        val menu = ArrayList<IphoneRow.Press>()
         if (t.canRestore) {
-            rows += form.press("$id.restore", IphoneSentences.placeholder(IphonePlaceholder.TRASH_RESTORE), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
+            menu += form.menuPress(at, t.itemId, "$id.restore", IphoneSentences.placeholder(IphonePlaceholder.TRASH_RESTORE), false, enabled, emptyList()) { _, run ->
                 actions.restoreFromTrash(t.itemId, opening) { run.done() }
             }
         }
-        if (!t.canPurge) return rows
-        if (!stepping) {
-            rows += form.press("$id.purge", IphoneSentences.placeholder(IphonePlaceholder.TRASH_PURGE), null, IphonePressStyle.DANGER, enabled, false, emptyList()) { _, run ->
+        if (t.canPurge && !stepping) {
+            menu += form.menuPress(at, t.itemId, "$id.purge", IphoneSentences.placeholder(IphonePlaceholder.TRASH_PURGE), true, enabled, emptyList()) { _, run ->
                 actions.askPurgeFromTrash(t.itemId, opening)
                 run.done()
             }
-            return rows
         }
-        rows += form.press("$id.purge.back", IphoneSentences.placeholder(IphonePlaceholder.ITEM_BACK), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
+        // One entry of the item: its name, its detail and vault as its second line, its kind as its tile, its presses as
+        // its menu.
+        val detail = listOfNotNull(t.detail, t.vault).takeIf { it.isNotEmpty() }?.let { IphoneText.Plain(it.joinToString(PARTS)) }
+        rows += form.many(at, listOf(form.menuEntry(at, t.itemId, name, detail, IphoneEntryKind.of(t.type), menu = menu)))
+        rows += IphoneRow.Moment("$id.deleted", IphoneText.ph(IphonePlaceholder.TRASH_DELETED_ON, ""), t.deletedAtMs)
+        if (!t.canPurge) rows += IphoneRow.Line("$id.viewOnly", IphoneSentences.placeholder(IphonePlaceholder.ITEM_VIEW_ONLY), IphoneLineLook.QUIET)
+        if (!t.canPurge || !stepping) return rows
+        val back = form.press("$id.purge.back", IphoneSentences.placeholder(IphonePlaceholder.ITEM_BACK), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
             actions.keepInTrash(t.itemId)
             run.done()
         }
-        rows += form.press("$id.purge.confirm", IphoneSentences.placeholder(IphonePlaceholder.TRASH_PURGE_CONFIRM), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
+        val yes = form.press("$id.purge.confirm", IphoneSentences.placeholder(IphonePlaceholder.TRASH_PURGE_CONFIRM), null, IphonePressStyle.DANGER, enabled, false, emptyList()) { _, run ->
             actions.purgeFromTrash(t.itemId, opening) { run.done() }
         }
+        rows += IphoneRow.Ask("$id.purge.ask", name, emptyList(), yes, back, true)
         return rows
     }
 
@@ -1957,38 +1982,40 @@ internal object IphoneVaultRows {
         else -> true
     }
 
-    /** An entry's second line: the item's own line, then the wait for the server where it waits, then its shared vault. */
-    private fun detail(item: ItemSummary): String =
-        listOfNotNull(secondLine(item), if (item.pendingSync) words(IphonePlaceholder.ITEM_WAITING) else null, sharedVaultMark(item)).joinToString(PARTS)
+    /**
+     * An entry's second line: the item's own line ([secondLine]); none where it has none. The kind is the tile's, the
+     * wait for the server the waiting mark's and the shared vault the entry's mark, never this line's.
+     */
+    private fun detail(item: ItemSummary): String? = secondLine(item)
 
     /**
-     * What a screen reader says in place of [detail]: for a card with its last four, the same parts in the same order,
-     * with the card's own part in words (its network as [secondLine] shows it, or none known, and its last four) in place
-     * of the dots; null for every other item, which is heard as drawn.
+     * What a screen reader says in place of [detail]: for a card with its last four, the card's own part in words (its
+     * network as [secondLine] shows it, or none known, and its last four) in place of the dots; null for every other
+     * item, which is heard as drawn.
      */
     private fun spoken(item: ItemSummary): String? {
         if (item.type != "card") return null
         val last = item.cardLastFour?.takeIf { it.isNotEmpty() } ?: return null
         val brand = item.cardBrand
-        val card = if (brand != null) IphoneText.ph(IphonePlaceholder.ITEM_CARD_IDENTITY_SPOKEN, brand, last).shown()
+        return if (brand != null) IphoneText.ph(IphonePlaceholder.ITEM_CARD_IDENTITY_SPOKEN, brand, last).shown()
         else IphoneText.ph(IphonePlaceholder.ITEM_CARD_IDENTITY_UNKNOWN_SPOKEN, last).shown()
-        return listOfNotNull(card, if (item.pendingSync) words(IphonePlaceholder.ITEM_WAITING) else null, sharedVaultMark(item)).joinToString(PARTS)
     }
 
     /**
-     * A login's username, else its address, else its kind; a card's brand (its kind where none is known) and its last four
-     * digits, else its kind; any other item's kind. No more of a card's number than the last four.
+     * A login's username, else its address; a card's brand (none where none is known) and its last four digits; none for
+     * any other item, or where neither is known. Never the kind's words: the tile shows the kind. No more of a card's
+     * number than the last four.
      */
-    private fun secondLine(item: ItemSummary): String = when (item.type) {
-        "login" -> item.username?.takeIf { it.isNotBlank() } ?: item.host?.takeIf { it.isNotBlank() } ?: kindWords("login")
-        "card" -> item.cardLastFour?.takeIf { it.isNotEmpty() }?.let { last -> (item.cardBrand ?: kindWords("card")) + " ••" + last }
-            ?: kindWords("card")
-        else -> kindWords(item.type)
+    private fun secondLine(item: ItemSummary): String? = when (item.type) {
+        "login" -> item.username?.takeIf { it.isNotBlank() } ?: item.host?.takeIf { it.isNotBlank() }
+        "card" -> item.cardLastFour?.takeIf { it.isNotEmpty() }?.let { last -> item.cardBrand?.let { "$it \u2022\u2022$last" } ?: "\u2022\u2022$last" }
+        else -> null
     }
 
     /** The shared vault's name (its own words where this device holds no name); none for the personal vault. */
-    private fun sharedVaultMark(item: ItemSummary): String? =
-        if (!item.sharedVault) null else item.vaultName?.takeIf { it.isNotBlank() } ?: words(IphonePlaceholder.LIST_SHARED_VAULT)
+    private fun sharedVaultMark(item: ItemSummary): IphoneText? =
+        if (!item.sharedVault) null
+        else item.vaultName?.takeIf { it.isNotBlank() }?.let { IphoneText.Plain(it) } ?: IphoneText.ph(IphonePlaceholder.LIST_SHARED_VAULT)
 
     internal fun kindWords(type: String): String = words(kindPlaceholder(type))
 

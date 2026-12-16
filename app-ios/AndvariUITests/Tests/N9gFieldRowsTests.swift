@@ -61,7 +61,8 @@ final class N9gFieldRowsTests: UITestCase {
         }
     }
 
-    /// Settings shows the account ID as one field row, with its copy press beside it and no title row of its own.
+    /// Settings shows the account ID as one field row, with its copy press beside it and no title row of its own; a copy
+    /// of it is confirmed as an item field's is, with the press's copied word and the line of the copy under the field.
     func test02_SettingsShowsTheAccountIdAsOneFieldWithItsCopy() {
         launchNewScreens()
         step("vault") {
@@ -70,6 +71,9 @@ final class N9gFieldRowsTests: UITestCase {
         step("account-id") {
             openNewSettings()
             expectNewAccountIdField()
+        }
+        step("account-id-copied") {
+            copyNewAccountId()
         }
     }
 }

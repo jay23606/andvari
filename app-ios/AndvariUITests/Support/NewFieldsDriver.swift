@@ -121,4 +121,26 @@ extension UITestCase {
         XCTAssertTrue(window.contains(copy.frame), "the account ID's copy press stands outside the window: \(copy.frame) in \(window)", file: file, line: line)
         XCTAssertFalse(element("vault.settings.accountId.title").exists, "the account ID still has a title row of its own", file: file, line: line)
     }
+
+    /// On Settings: the account ID's copy pressed, and the copy confirmed as an item field's is. The line of the copy
+    /// (the press's id and ".said") stands directly under the field within 3 s, and the press reads other words than
+    /// before (the copied word, with the check). The line stands 3.5 s, so a picture taken as this ends shows it.
+    func copyNewAccountId(file: StaticString = #filePath, line: UInt = #line) {
+        let value = element("vault.settings.accountId.value")
+        let copy = element("vault.settings.accountId.copy")
+        let said = element("vault.settings.accountId.copy.said")
+        _ = reachNewRow(value)
+        require(copy, "Settings' account ID copy press", file: file, line: line)
+        guard copy.exists else { return }
+        XCTAssertFalse(said.exists, "the line of a copy stands before the account ID was copied", file: file, line: line)
+        let before = copy.label
+        pressNew(copy, "the account ID's copy press", file: file, line: line)
+        if !waitUntil(3, { said.exists }) {
+            dumpTree(app, as: "account-id-copy-not-said")
+            XCTFail("no line of the copy stood within 3 s of the account ID's copy press", file: file, line: line)
+            return
+        }
+        XCTAssertGreaterThanOrEqual(said.frame.minY, value.frame.maxY - 0.5, "the line of the copy does not stand under the account ID: line \(said.frame), value \(value.frame)", file: file, line: line)
+        XCTAssertNotEqual(copy.label, before, "the account ID's copy press does not say it was copied: it still reads \(before)", file: file, line: line)
+    }
 }

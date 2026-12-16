@@ -104,19 +104,18 @@ describe("Trash / history dates are local and in the house dialect", () => {
 });
 
 /**
- * Audit F04 — the 30-day restore promise covered the item's FIELDS only. A restore MUST drop the
- * attachment refs (store.ts's own invariant; the blobs are unlinked server-side at delete, and
- * SyncEngine.kt does the same), so a restored item comes back without its files, permanently. No
- * client said so at delete time, at restore time, or after — the disclosure existed once, in
- * docs/user-test-guide-0.6.0.md, and was dropped. Two web surfaces carry it now, and the sentence
- * is the one the Android/desktop Trash headers use verbatim, so all three clients agree.
+ * Audit F04 — what the Trash says about an item's files must be true. The server keeps a trashed
+ * item's files while it is in the trash, and a restore names the files the deleted version named,
+ * each one checked first (store.ts restoreDeleted): the files come back with the item, and a file
+ * the server no longer holds is left out and said (the trash restore's own line). Two web surfaces
+ * say it, and the sentence is the one the Android and desktop Trash headers use, so all three agree.
  */
-describe("F04 — deleting an item with attachments says the files are not coming back", () => {
-  const ATTACHMENTS_NOT_RESTORED =
-    "Restoring brings the item back, but not its attachments — those were permanently removed when the item was deleted.";
+describe("F04 — deleting an item with attachments says the files come back with a restore", () => {
+  const FILES_COME_BACK =
+    "Restoring an item brings its attached files back too.";
 
   it("the Trash header states it, in the cross-client wording", () => {
-    expect(vaultTsx).toContain(ATTACHMENTS_NOT_RESTORED);
+    expect(vaultTsx).toContain(FILES_COME_BACK);
   });
 
   it("it replaced the sentence that framed a restore as complete", () => {
@@ -129,7 +128,8 @@ describe("F04 — deleting an item with attachments says the files are not comin
       vaultTsx.indexOf("Confirm delete"),
     );
     expect(confirm).toContain("(doc.attachments?.length ?? 0) > 0");
-    expect(confirm).toContain("cannot be restored, even from Deleted items.");
+    expect(confirm).toContain("goes to Deleted items with it, and comes back if you restore it.");
+    expect(confirm).toContain("go to Deleted items with it, and come back if you restore it.");
     // Singular/plural, because "Its 1 attached files" is how copy stops being believed.
     expect(confirm).toContain('doc.attachments!.length === 1 ? "attached file"');
   });

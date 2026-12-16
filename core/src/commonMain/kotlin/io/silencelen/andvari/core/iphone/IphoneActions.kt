@@ -726,6 +726,12 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
     /** Whether a check of the page's press waits for its answer. */
     val healthBreachesRuns: Boolean get() = model.healthBreachesRuns
 
+    /** The part of the Password health page on show ([IphoneTrustModel.healthTab]): Passwords until another is chosen. */
+    val healthTab: IphoneHealthTab get() = model.healthTab.value
+
+    /** A tab of the Password health page ([IphoneTrustModel.chooseHealthTab]): only while the page stands. */
+    fun chooseHealthTab(tab: IphoneHealthTab) = model.chooseHealthTab(tab)
+
     /**
      * Keep this one of a group of copies, its first press ([IphoneTrustModel.askKeepDuplicate]): it asks the engine
      * nothing and opens its question in place, the only one of the page.
@@ -1425,19 +1431,13 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
     val memberRemoveAsked: Long? get() = model.memberRemoveAsked()
 
     /**
-     * Remove from the list under a member whose account the operator deleted ([IphoneTrustModel.unlistMemberAnswering]):
+     * Remove from the list for a member whose account the operator deleted ([IphoneTrustModel.unlistMemberAnswering]):
      * the engine removes that member, once, with the member row that stands now, only while it is still so deleted; no
-     * question comes first. [answer] gets the engine's answer while the page still stands as it was asked, or null where
-     * nothing was asked or the answer came late.
+     * question and no hold come first. [answer] gets the engine's answer while the page still stands as it was asked, or
+     * null where nothing was asked or the answer came late.
      */
     fun unlistMember(number: Long, answer: (VaultActionResult?) -> Unit) =
         answerOnce(answer) { after -> model.unlistMemberAnswering(number, after) }
-
-    /**
-     * The presses Remove from the list of one drawing of the members list, by their members' numbers
-     * ([IphoneTrustModel.unlistPressesDrawn]): each asks only once it has stood for its member for the hold.
-     */
-    fun unlistDrawn(numbers: List<Long>) = model.unlistPressesDrawn(numbers)
 
     /**
      * The press Make owner of the member whose number is [number] ([IphoneTrustModel.makeOwnerOnSharing]): the question

@@ -234,8 +234,10 @@ object ContentCopy {
      * text has no quotes in its gloss, and both kinds go in as they are. One pass over the template, as
      * [CopyKey.fill] makes it, so a name that itself reads "{0}" is copied and never filled in again.
      */
-    internal fun fillNames(key: CopyKey, vararg slots: Slot): String {
-        val t = key.english
+    internal fun fillNames(key: CopyKey, vararg slots: Slot): String = fillText(key.english, *slots)
+
+    /** [fillNames] over a template made of a key's words, a part of them swapped for another key's. */
+    internal fun fillText(t: String, vararg slots: Slot): String {
         val out = StringBuilder(t.length + 32)
         var i = 0
         while (i < t.length) {
@@ -652,7 +654,144 @@ object ContentCopy {
             )
             ItemNotice.ROLLBACK -> Pair(ROLLBACK, true)
             ItemNotice.PERSONAL_KEPT -> Pair(PERSONAL_KEPT, true)
+            // The held-newer road has no words yet: nothing speaks for it, the general line neither (an empty line is not shown).
+            ItemNotice.CONFLICT_COPY_WAITS, ItemNotice.CONFLICT_COPY_FILES_LEFT_OUT, ItemNotice.CONFLICT_COPY_GIVEN_UP ->
+                if (n.road == ItemNotice.ROAD_HELD_NEWER) Pair("", false)
+                else conflictCopy(n)?.let { Pair(it, false) } ?: Pair(fillNames(CopyKey.NOTICE_SOMETHING_CHANGED, name), true)
+            ItemNotice.CONFLICT_COPY_SAVED_OVER -> Pair(savedOver(n), false)
             else -> Pair(fillNames(CopyKey.NOTICE_SOMETHING_CHANGED, name), true)
+        }
+    }
+
+    /**
+     * A conflict copy's notice, its words chosen by the copy's road ([ItemNotice.road]): a push answer's or a flagged row's.
+     * Null for any other road (the held-newer road has no words yet, and a copy whose road is not known is said as
+     * neither), and for a copy of a flagged row given up with its vault gone whose item this device cannot name (there
+     * are no words for that case).
+     */
+    internal fun conflictCopy(n: ItemNotice): String? {
+        val flagged = when (n.road) {
+            ItemNotice.ROAD_PUSH -> false
+            ItemNotice.ROAD_FLAGGED -> true
+            // A kept record that no longer opened: no road, vault or item is known.
+            null -> return if (n.kind == ItemNotice.CONFLICT_COPY_GIVEN_UP && n.reason == ItemNotice.GIVEN_UP_UNREADABLE) fillNames(CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_UNOPENED) else null
+            else -> return null
+        }
+        val vault = if (n.vaultName.isBlank()) Slot("a vault", named = false) else Slot(n.vaultName, named = true)
+        return when (n.kind) {
+            ItemNotice.CONFLICT_COPY_WAITS -> copyWaits(n, flagged, vault)
+            ItemNotice.CONFLICT_COPY_FILES_LEFT_OUT -> copyLeftOut(n, flagged)
+            ItemNotice.CONFLICT_COPY_GIVEN_UP -> copyGivenUp(n, flagged)
+            else -> null
+        }
+    }
+
+    /** The waiting notice: the opening by road and count, then the closing by where the copies wait. */
+    private fun copyWaits(n: ItemNotice, flagged: Boolean, vault: Slot): String {
+        val count = n.count ?: 1
+        val item = n.itemName?.takeIf { it.isNotBlank() }
+        val opener = when {
+            count > 1 -> fillNames(if (flagged) CopyKey.NOTICE_CONFLICT_COPY_WAITS_FLAGGED_MANY else CopyKey.NOTICE_CONFLICT_COPY_WAITS_MANY, said(count.toString()), vault)
+            item != null -> fillNames(if (flagged) CopyKey.NOTICE_CONFLICT_COPY_WAITS_FLAGGED_ONE else CopyKey.NOTICE_CONFLICT_COPY_WAITS_ONE, said(item), vault)
+            else -> fillNames(if (flagged) CopyKey.NOTICE_CONFLICT_COPY_WAITS_FLAGGED_UNNAMED else CopyKey.NOTICE_CONFLICT_COPY_WAITS_UNNAMED, vault)
+        }
+        val tail = when {
+            n.memoryOnly -> if (count > 1) CopyKey.NOTICE_CONFLICT_COPY_WAITS_MEMORY_MANY else CopyKey.NOTICE_CONFLICT_COPY_WAITS_MEMORY_ONE
+            else -> if (count > 1) CopyKey.NOTICE_CONFLICT_COPY_WAITS_KEPT_MANY else CopyKey.NOTICE_CONFLICT_COPY_WAITS_KEPT_ONE
+        }
+        // While the copy's last refusal is quota_exceeded, a second line says whose space is out.
+        val full = when {
+            n.reason != "quota_exceeded" -> ""
+            n.spaceYours -> "\n" + fillNames(CopyKey.NOTICE_CONFLICT_COPY_WAITS_FULL_YOURS)
+            else -> "\n" + fillNames(CopyKey.NOTICE_CONFLICT_COPY_WAITS_FULL_THEIRS)
+        }
+        return opener + " " + fillNames(tail) + full
+    }
+
+    /** [names], each in curly quotes, joined as “a”, “b” and “c”. */
+    private fun quotedList(names: List<String>): String =
+        names.mapIndexed { i, s -> (if (i == 0) "" else if (i == names.lastIndex) " and " else ", ") + "“" + s + "”" }.joinToString("")
+
+    /**
+     * The left-out notice, said once per copy: files the server no longer holds, files that would not open, or both; the
+     * part that names the item swapped where its name is not known, and on the flagged road. One file: its name, or the
+     * no-name form; several: every name only when every one is known, else the count-only form.
+     */
+    private fun copyLeftOut(n: ItemNotice, flagged: Boolean): String? {
+        val gone = n.fileNames.orEmpty()
+        val unopened = n.unopenableNames.orEmpty()
+        val total = gone.size + unopened.size
+        if (total == 0) return null
+        val known = (gone + unopened).all { it.isNotBlank() }
+        val key = when {
+            gone.isNotEmpty() && unopened.isNotEmpty() -> if (known) CopyKey.NOTICE_CONFLICT_COPY_JOINED else CopyKey.NOTICE_CONFLICT_COPY_JOINED_UNNAMED
+            gone.isNotEmpty() -> when {
+                total == 1 -> if (known) CopyKey.NOTICE_CONFLICT_COPY_GONE_ONE else CopyKey.NOTICE_CONFLICT_COPY_GONE_ONE_UNNAMED
+                else -> if (known) CopyKey.NOTICE_CONFLICT_COPY_GONE_MANY else CopyKey.NOTICE_CONFLICT_COPY_GONE_MANY_UNNAMED
+            }
+            else -> when {
+                total == 1 -> if (known) CopyKey.NOTICE_CONFLICT_COPY_UNOPENED_ONE else CopyKey.NOTICE_CONFLICT_COPY_UNOPENED_ONE_UNNAMED
+                else -> if (known) CopyKey.NOTICE_CONFLICT_COPY_UNOPENED_MANY else CopyKey.NOTICE_CONFLICT_COPY_UNOPENED_MANY_UNNAMED
+            }
+        }
+        val item = n.sourceName?.takeIf { it.isNotBlank() }
+        val prefix = when {
+            flagged && item != null -> CopyKey.NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX_FLAGGED
+            flagged -> CopyKey.NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX_FLAGGED_UNKNOWN
+            item != null -> CopyKey.NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX
+            else -> CopyKey.NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX_UNKNOWN
+        }
+        val template = key.english.replace(CopyKey.NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX.english, prefix.english)
+        val second = if (total == 1) (gone + unopened).single() else total.toString()
+        return fillText(template, said(item ?: ""), said(second), said(quotedList(gone.ifEmpty { unopened })), said(quotedList(unopened)))
+    }
+
+    /**
+     * The given-up notice, said once per copy: reader-only or unreadable with the pointer to the item's history (push) or
+     * "Nothing is lost" (flagged); gone without either. [ItemNotice.count] above 1 takes the MANY forms.
+     */
+    private fun copyGivenUp(n: ItemNotice, flagged: Boolean): String? {
+        val gone = n.reason == ItemNotice.GIVEN_UP_GONE
+        val count = n.count ?: 1
+        val item = n.itemName?.takeIf { it.isNotBlank() }
+        if (count > 1) {
+            val key = when {
+                flagged -> if (gone) CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_FLAGGED_GONE_MANY else CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_FLAGGED_MANY
+                else -> if (gone) CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_GONE_MANY else CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_MANY
+            }
+            return fillNames(key, said(count.toString()))
+        }
+        if (flagged) {
+            return when {
+                item != null -> fillNames(if (gone) CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_FLAGGED_GONE_ONE else CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_FLAGGED_ONE, said(item))
+                gone -> fillNames(CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_FLAGGED_GONE_UNKNOWN)
+                else -> fillNames(CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_FLAGGED_UNKNOWN)
+            }
+        }
+        var template = (if (gone) CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_GONE_ONE else CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_ONE).english
+        if (item == null) {
+            template = template.replace(CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_NAMED.english, CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_NAMED_UNKNOWN.english)
+                .replace(CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_POINTER.english, CopyKey.NOTICE_CONFLICT_COPY_GIVEN_UP_POINTER_UNKNOWN.english)
+        }
+        return fillText(template, said(item ?: ""))
+    }
+
+    /**
+     * The saved-over notice ([ItemNotice.CONFLICT_COPY_SAVED_OVER]), said once per vault: [ItemNotice.count] above 1 takes
+     * the MANY forms; one names the item as saved where its name is known. A vault with no name to show is left out of
+     * the line, never said as "a vault".
+     */
+    private fun savedOver(n: ItemNotice): String {
+        val count = n.count ?: 1
+        val vault = n.vaultName.takeIf { it.isNotBlank() }?.let { Slot(it, named = true) }
+        val item = n.itemName?.takeIf { it.isNotBlank() }
+        return when {
+            count > 1 && vault != null -> fillNames(CopyKey.NOTICE_CONFLICT_COPY_SAVED_OVER_MANY, said(count.toString()), vault)
+            count > 1 -> fillNames(CopyKey.NOTICE_CONFLICT_COPY_SAVED_OVER_MANY_NO_VAULT, said(count.toString()))
+            item != null && vault != null -> fillNames(CopyKey.NOTICE_CONFLICT_COPY_SAVED_OVER_ONE, said(item), vault)
+            item != null -> fillNames(CopyKey.NOTICE_CONFLICT_COPY_SAVED_OVER_ONE_NO_VAULT, said(item))
+            vault != null -> fillNames(CopyKey.NOTICE_CONFLICT_COPY_SAVED_OVER_UNNAMED, vault)
+            else -> fillNames(CopyKey.NOTICE_CONFLICT_COPY_SAVED_OVER_UNNAMED_NO_VAULT)
         }
     }
 

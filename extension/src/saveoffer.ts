@@ -1,5 +1,5 @@
 import * as T from "./copy.ts";
-import type { PendingSave } from "./messages";
+import type { CopyLeftOut, CopyToast, CopyWaits, PendingSave } from "./messages";
 import { SLOT_MAX, slotText } from "./slottext.ts";
 import { shownVaultName } from "./vaultname.ts";
 
@@ -133,6 +133,185 @@ export function savedToastParts(r: SavedWhere): OfferPart[] {
   if (!also.shared) return [...line, ...plain(` ${T.SAVED_ALSO_MAYBE_IN_PERSONAL}`)];
   const earlier = typeof also.name === "string" ? shownVaultName(also.name, false) : null;
   return [...line, ...plain(" "), ...(earlier !== null ? slotParts(T.SAVED_ALSO_MAYBE_IN_SHARED, earlier) : plain(T.SAVED_ALSO_MAYBE_IN_SHARED_UNNAMED))];
+}
+
+/**
+ * The save's result line, in place of its success words, when the other version's conflict copy landed without files
+ * the server no longer holds for this account ([c], background.ts). The saved item's name and each file's name are
+ * slots, read as the banner reads every name (slotText); an item name with nothing to show takes the form that names no
+ * item (“It also changed elsewhere”). One file: its name, or the count-only form where it has none. Several: every name, in curly quotes, joined as
+ * “a”, “b” and “c”, only when every one is known; otherwise the count-only form, so no list is partial. A one-time code
+ * add says “One-time code added.” in place of “Saved.”.
+ */
+export function copyLeftOutParts(c: CopyLeftOut): OfferPart[] {
+  const names = c.fileNames.map((n) => (typeof n === "string" && slotText(n).trim() !== "" ? n : null));
+  const count = names.length;
+  const known = names.every((n) => n !== null) ? (names as string[]) : null;
+  let template = count === 1 ? (known !== null ? T.COPY_LEFT_OUT_ONE : T.COPY_LEFT_OUT_ONE_UNNAMED) : known !== null ? T.COPY_LEFT_OUT_MANY : T.COPY_LEFT_OUT_MANY_UNNAMED;
+  if (c.kind === "totp") template = T.COPY_LEFT_OUT_CODE_ADDED + template.slice(T.COPY_LEFT_OUT_SAVED.length);
+  const item = c.itemName;
+  if (slotText(item).trim() === "") template = template.replace(T.COPY_LEFT_OUT_NAMED, T.COPY_LEFT_OUT_BLANK);
+  return fileListParts(template, item, count, known);
+}
+
+/** [template] filled: {0} the item, {1} the one file's name or the count, {2} every name ([known]) in curly quotes, joined
+ *  as “a”, “b” and “c”, as the left-out and the not-opened lines both list them. */
+function fileListParts(template: string, item: string, count: number, known: string[] | null): OfferPart[] {
+  const second = count === 1 ? (known !== null ? known[0]! : "") : String(count);
+  const at = template.indexOf("{2}");
+  if (at < 0) return slotParts(template, item, second);
+  return [...slotParts(template.slice(0, at), item, second), ...nameListParts(known!), ...slotParts(template.slice(at + 3))];
+}
+
+/** [names], each a slot in curly quotes, joined as “a”, “b” and “c”. */
+function nameListParts(names: readonly string[]): OfferPart[] {
+  const list: OfferPart[] = [];
+  names.forEach((n, i) => {
+    if (i > 0) list.push({ text: i === names.length - 1 ? T.COPY_LEFT_OUT_LIST_AND : ", ", hl: false });
+    const v = slotText(n);
+    list.push({ text: `“${v}”`, hl: true, slot: { open: "“", value: v, close: "”" } });
+  });
+  return list;
+}
+
+/** {@link copyLeftOutParts} as one line of text, as the popup's result line says it. */
+export function copyLeftOutLine(kind: CopyLeftOut["kind"], itemName: string, fileNames: readonly (string | null)[]): string {
+  return copyLeftOutParts({ kind, itemName, fileNames: [...fileNames] })
+    .map((x) => x.text)
+    .join("");
+}
+
+/**
+ * A popup notice said once: a held conflict copy of [itemName] landed without the files named [fileNames] (null where a
+ * file names none), each of which downloaded but would not open on 3 separate syncs. Names are slots as in the left-out
+ * line; one file: its name, or the no-name form; several: every name only when every one is known; a blank item name
+ * takes the form that names no item. Never on the page's toast.
+ */
+export function copyUnopenedParts(itemName: string, fileNames: readonly (string | null)[]): OfferPart[] {
+  const names = fileNames.map((n) => (typeof n === "string" && slotText(n).trim() !== "" ? n : null));
+  const count = names.length;
+  const known = names.every((n) => n !== null) ? (names as string[]) : null;
+  let template = count === 1 ? (known !== null ? T.COPY_UNOPENED_ONE : T.COPY_UNOPENED_ONE_UNNAMED) : known !== null ? T.COPY_UNOPENED_MANY : T.COPY_UNOPENED_MANY_UNNAMED;
+  if (slotText(itemName).trim() === "") template = template.replace(T.COPY_UNOPENED_NAMED, T.COPY_UNOPENED_BLANK);
+  return fileListParts(template, itemName, count, known);
+}
+
+/**
+ * A popup notice said once: the held conflict copy of [itemName] was given up and its record removed.
+ * [why] "reader" (the vault is now reader-only for this account), "unreadable" (the held record no longer opens) and
+ * "refused" (the server refused the copy for good) take the form with the pointer to the item's history; "gone" (the
+ * vault is no longer open to this account) the form without it. A blank item name takes the forms that name no item.
+ * Never on the page's toast.
+ */
+export function copyDroppedParts(itemName: string, why: "reader" | "gone" | "unreadable" | "refused"): OfferPart[] {
+  let template = why === "gone" ? T.COPY_DROPPED_GONE : T.COPY_DROPPED_READER;
+  if (slotText(itemName).trim() === "") template = template.replace(T.COPY_DROPPED_NAMED, T.COPY_DROPPED_BLANK).replace(T.COPY_DROPPED_POINTER, T.COPY_DROPPED_POINTER_BLANK);
+  return slotParts(template, itemName);
+}
+
+/**
+ * A popup notice said once: one held conflict copy of [itemName] landed without files for both reasons:
+ * [gone] the server no longer holds for this account, [unopened] downloaded but would not open on 3 separate syncs
+ * (null where a file names none). Every name known: each list named; else the form without names; a blank item name is
+ * the blank form, which names no file either. Never on the page's toast.
+ */
+export function copyJoinedParts(itemName: string, gone: readonly (string | null)[], unopened: readonly (string | null)[]): OfferPart[] {
+  const named = (n: string | null): n is string => typeof n === "string" && slotText(n).trim() !== "";
+  const count = String(gone.length + unopened.length);
+  if (slotText(itemName).trim() === "") return slotParts(T.COPY_JOINED_BLANK, itemName, count);
+  if (!gone.every(named) || !unopened.every(named)) return slotParts(T.COPY_JOINED_UNNAMED, itemName, count);
+  const t = T.COPY_JOINED;
+  const at2 = t.indexOf("{2}");
+  const at3 = t.indexOf("{3}");
+  return [...slotParts(t.slice(0, at2), itemName, count), ...nameListParts(gone as string[]), ...slotParts(t.slice(at2 + 3, at3)), ...nameListParts(unopened as string[]), ...slotParts(t.slice(at3 + 3))];
+}
+
+/**
+ * A popup notice said once per vault: andvari saved [count] items over changes made elsewhere, which stay in the items'
+ * history (CopySavedOver). One item: named by [itemName] (as saved, its copy mark included) where that reads, and in
+ * the vault [vaultName] where it has a name to show; several: the count, and the vault where it has a name to show.
+ * Names are slots, read as the banner reads names.
+ */
+export function savedOverParts(itemName: string, count: number, vaultName: string | null | undefined): OfferPart[] {
+  const vault = typeof vaultName === "string" && slotText(vaultName).trim() !== "" ? vaultName : null;
+  if (count > 1) return vault !== null ? slotParts(T.SAVED_OVER_MANY, String(count), vault) : slotParts(T.SAVED_OVER_MANY_NO_VAULT, String(count));
+  if (slotText(itemName).trim() === "") return vault !== null ? slotParts(T.SAVED_OVER_ONE_UNNAMED, vault) : plain(T.SAVED_OVER_ONE_BLANK);
+  return vault !== null ? slotParts(T.SAVED_OVER_ONE, itemName, vault) : slotParts(T.SAVED_OVER_ONE_NO_VAULT, itemName);
+}
+
+/** A copy notice as the worker gives it to the popup (Res<"status">.copyNotices), its words only. */
+type CopyNoticeWords = CopyLeftOut & { unopened?: readonly (string | null)[]; dropped?: "reader" | "gone" | "unreadable" | "refused"; savedOver?: { itemIds: readonly string[]; vaultName?: string } };
+
+/** One copy notice as the popup words it: the saved-over line for its own kind, the given-up line for a copy given up,
+ *  the joined line for one that left out files for both reasons, the not-opened line for one that left out files that
+ *  would not open, the left-out line for one that left out files the server no longer holds. */
+export function copyNoticeLine(n: CopyNoticeWords): string | null {
+  const text = (parts: OfferPart[]) => parts.map((x) => x.text).join("");
+  if (n.savedOver !== undefined) return text(savedOverParts(n.itemName, n.savedOver.itemIds.length, n.savedOver.vaultName));
+  if (n.dropped !== undefined) return text(copyDroppedParts(n.itemName, n.dropped));
+  const unopened = n.unopened ?? [];
+  if (unopened.length > 0 && n.fileNames.length > 0) return text(copyJoinedParts(n.itemName, n.fileNames, unopened));
+  if (unopened.length > 0) return text(copyUnopenedParts(n.itemName, unopened));
+  return copyLeftOutLine(n.kind, n.itemName, n.fileNames);
+}
+
+/** The lines of the copy notices the worker gives the popup (Res<"status">.copyNotices), each as the popup words it. */
+export function copyNoticeLines(notices: readonly CopyNoticeWords[] | undefined): string[] {
+  return (notices ?? []).map(copyNoticeLine).filter((l): l is string => l !== null);
+}
+
+/** [template] with the two swaps: “One-time code added.” in place of “Saved.” for a code add, and the blank-name part
+ *  (“It also changed elsewhere”) where the item has no name to show, or none may be shown. */
+function copyLineTemplate(template: string, kind: CopyLeftOut["kind"], named: boolean): string {
+  let t = kind === "totp" ? T.COPY_LEFT_OUT_CODE_ADDED + template.slice(T.COPY_LEFT_OUT_SAVED.length) : template;
+  if (!named) t = t.replace(T.COPY_LEFT_OUT_NAMED, T.COPY_LEFT_OUT_BLANK);
+  return t;
+}
+
+/**
+ * The popup's result line while the save's conflict copy is held unsent ([c], background.ts): the stored-copy line where
+ * it is held in this browser's store; the memory-only line where it is held in the worker's memory only, then with its
+ * pointer to the item's history (it needs the name, so not for an item with no name to show). The item's name is a
+ * slot, read as the banner reads names.
+ */
+export function copyWaitsParts(c: CopyWaits): OfferPart[] {
+  const named = slotText(c.itemName).trim() !== "";
+  const line = slotParts(copyLineTemplate(c.inMemoryOnly ? T.COPY_WAITS_MEMORY_ONLY : T.COPY_WAITS, c.kind, named), c.itemName);
+  if (!c.inMemoryOnly || !named) return line;
+  return [...line, ...plain(" "), ...slotParts(T.COPY_WAITS_MEMORY_ONLY_POINTER, c.itemName)];
+}
+
+/** {@link copyWaitsParts} as one line of text, as the popup's result line says it. */
+export function copyWaitsLine(c: CopyWaits): string {
+  return copyWaitsParts(c)
+    .map((x) => x.text)
+    .join("");
+}
+
+/** The popup's second line under a waiting copy's line while its last refusal was quota_exceeded ([c].storageFull): the
+ *  form for the personal vault or a vault this account owns, or the form for a vault someone else owns; null otherwise. Never on the page's toast, which is told no reason (CopyToast). */
+export function copyStorageFullLine(c: CopyWaits): string | null {
+  return c.storageFull === "yours" ? T.COPY_WAITS_STORAGE_FULL_YOURS : c.storageFull === "theirs" ? T.COPY_WAITS_STORAGE_FULL_THEIRS : null;
+}
+
+/**
+ * The in-page toast after a save whose conflict copy landed without some files or waits ([t]): the left-out, the
+ * stored-copy or the memory-only line with NO name at all, since a page can reach what the extension draws in it: the
+ * blank-name form (“It also changed elsewhere”), the left-out forms without file names (one file with no name; several,
+ * not every name known), the memory-only line without its pointer, and the saved-over line in its two forms that name
+ * neither an item nor a vault. The named forms are the popup's only.
+ */
+export function copyToastParts(t: CopyToast): OfferPart[] {
+  if (t.state === "leftOut") return slotParts(copyLineTemplate(t.count === 1 ? T.COPY_LEFT_OUT_ONE_UNNAMED : T.COPY_LEFT_OUT_MANY_UNNAMED, "save", false), "", String(t.count));
+  if (t.state === "savedOver") return savedOverParts("", t.count, null);
+  return plain(copyLineTemplate(t.inMemoryOnly ? T.COPY_WAITS_MEMORY_ONLY : T.COPY_WAITS, "save", false));
+}
+
+/** {@link copyToastParts} as one line of text, as the toast shows it. */
+export function copyToastLine(t: CopyToast): string {
+  return copyToastParts(t)
+    .map((x) => x.text)
+    .join("");
 }
 
 /** The toast after a save as one line of text: savedToastParts read in order. */

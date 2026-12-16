@@ -13,7 +13,7 @@ import { initSodium } from "../crypto/sodium";
 import { Account } from "./account";
 import { type ClientStateStore, memoryClientState } from "./accountstatesync";
 import { type FakeRole, FakeSharedLogs } from "./fakesharedlogs.testkit";
-import { heldRowKey, IdbVaultCache, openVaultCache, type VaultCache, vaultDbName } from "./idbcache";
+import { DB_VERSION, heldRowKey, IdbVaultCache, openVaultCache, type VaultCache, vaultDbName } from "./idbcache";
 import { type ItemWire, SyncIntegrityError, VaultStore } from "./store";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -712,7 +712,7 @@ describe("VaultStore durable offline cache (S2, design §D)", () => {
     await first.enqueue({ mutationId: "waiting", op: "delete", itemId: s.itemId, vaultId: s.vaultId, baseItemRev: 1 });
     first.close();
     await new Promise<void>((resolve, reject) => {
-      const r = g.indexedDB!.open(vaultDbName(userId), 2); // a later build's schema
+      const r = g.indexedDB!.open(vaultDbName(userId), DB_VERSION + 1); // a later build's schema
       r.onsuccess = () => {
         r.result.close();
         resolve();

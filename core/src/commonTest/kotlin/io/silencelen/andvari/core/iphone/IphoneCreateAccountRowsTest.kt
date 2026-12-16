@@ -128,7 +128,7 @@ class IphoneCreateAccountRowsTest {
         assertNotNull(CreateBed(FakeScene.CREATE_ACCOUNT_RECOVERY_CHOICE).shown().recovery, "the bed: a scene with the recovery question")
 
     private fun expectedIds(screen: EntryScreen.CreateAccount): List<String> {
-        val ids = ArrayList<String>()
+        val ids = arrayListOf("createAccount.mark")
         if (screen.instance.name.isNotEmpty()) ids += CreateBed.INSTANCE
         ids += CreateBed.ORIGIN
         if (screen.instance.selfNamed) ids += CreateBed.SELF_NAMED

@@ -129,7 +129,7 @@ class IphoneLinkCodeRowsTest {
 
     private fun instanceRows(b: LinkCodeBed): List<String> {
         val label = b.shown().instance
-        val ids = ArrayList<String>()
+        val ids = arrayListOf("linkCode.mark")
         if (label.name.isNotEmpty()) {
             ids += LinkCodeBed.INSTANCE
             val name = b.row<IphoneRow.Line>(LinkCodeBed.INSTANCE)

@@ -107,11 +107,14 @@ class IphonePeopleListTest {
         }
 
         fun seen() = m.onSnapshot(api.snapshot)
-        fun all(): List<IphoneRow> = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(screens.rows.rows) { out += it } }
+        fun all(): List<IphoneRow> = rowsWithMenus(screens.rows)
         fun ids(): List<String> = all().map { it.id }.filter { !it.startsWith("frame.") }
         fun row(id: String): IphoneRow = all().single { it.id == id }
         fun press(id: String): IphoneRow.Press = assertIs<IphoneRow.Press>(row(id), id)
         fun line(id: String): IphoneRow.Line = assertIs<IphoneRow.Line>(row(id), id)
+
+        /** The one entry of the row [id]: a person drawn as one entry. */
+        fun entry(id: String): IphoneEntry = assertIs<IphoneRow.Many>(row(id), id).entries.single()
 
         fun tap(id: String) {
             press(id).tap.press(emptyMap())
@@ -153,12 +156,16 @@ class IphonePeopleListTest {
             val next = ids.getOrNull(start + group.size)
             assertTrue(next in lines || next == IphonePeopleRows.CLOSE, "${c.userId}: nothing more in the group, then $next")
             for (id in group.filter { it != b.compareId(c) }) assertTrue(id.contains(IphoneSharingRows.idPart(c.userId)), id)
-            val shown = assertIs<IphoneText.Ph>(b.line(group.first()).text)
+            val entry = b.entry(group.first())
+            val shown = assertIs<IphoneText.Ph>(entry.title)
+            assertTrue(entry.detail == null && entry.mark == null && entry.acts, "${c.userId}: its line alone, an entry with a menu")
+            assertEquals(group.drop(1), entry.menu.map { it.id }, "${c.userId}: its presses are its menu, in Android's order")
+            assertEquals(entry.title.shown(), entry.menuTitle?.shown(), "${c.userId}: the dialog is titled with the person")
             assertEquals(if (c.compared) IphonePlaceholder.CONTACT_COMPARED else IphonePlaceholder.CONTACT_NOT_COMPARED, shown.placeholder, c.userId)
             assertEquals(listOf(ItemText.label(c.label)), shown.args, c.userId)
             val remove = b.press(group.last())
             assertEquals(IphonePlaceholder.CONTACT_REMOVE, assertIs<IphoneText.Ph>(remove.label).placeholder)
-            assertEquals(IphonePressStyle.QUIET, remove.style)
+            assertEquals(IphonePressStyle.DANGER, remove.style, "a menu's losing press")
             assertTrue(remove.enabled, "${c.userId}: Remove on")
         }
         val confirm = b.press(b.at(b.cy, IphonePeopleRows.CONFIRM))
@@ -293,7 +300,7 @@ class IphonePeopleListTest {
     fun withNobodyTheQuietLineStandsBetweenTheTitleAndClose() {
         val b = Bed()
         b.nobody()
-        assertEquals(listOf(IphonePeopleRows.TITLE, IphonePeopleRows.EMPTY, IphonePeopleRows.CLOSE), b.ids().filter { it.startsWith(IphonePeopleRows.ROOT) })
+        assertEquals(listOf(IphonePeopleRows.TITLE, "${IphonePeopleRows.EMPTY}.mark", IphonePeopleRows.EMPTY, IphonePeopleRows.CLOSE), b.ids().filter { it.startsWith(IphonePeopleRows.ROOT) })
         val line = b.line(IphonePeopleRows.EMPTY)
         assertEquals(IphoneLineLook.QUIET, line.look)
         assertEquals(IphoneSentences.placeholder(IphonePlaceholder.PEOPLE_EMPTY).shown(), line.text.shown())

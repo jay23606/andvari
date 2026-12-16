@@ -429,7 +429,7 @@ enum class CopyKey(
     ),
 
     /** Under [OWNER_OUT_OF_SPACE] when the refused account owns the vault ([SharedVaultRow.outOfSpaceLine]). */
-    OWNER_OUT_OF_SPACE_YOURS("This wasn't saved. You own this vault: remove items or attachments you no longer need, or ask the operator for more space."),
+    OWNER_OUT_OF_SPACE_YOURS("This wasn't saved. You own this vault: to make room, delete items you no longer need and then delete them forever from the trash, or ask the operator for more space."),
 
     /** Under [OWNER_OUT_OF_SPACE] when someone else owns the vault ([SharedVaultRow.outOfSpaceLine]). */
     OWNER_OUT_OF_SPACE_THEIRS("This wasn't saved. Ask the vault's owner to free up space."),
@@ -1064,13 +1064,13 @@ enum class CopyKey(
     // ---- the check before a large copy (spec 03 §14.4; design §3.13 "the app checks first and says so") ----
 
     /** [io.silencelen.andvari.core.app.content.SpaceCheck.line] on storage: {0} the account's storage limit, {1} how much more the copy needs (sizes as "25 MB"). */
-    SPACE_SHORT_BYTES("This didn't start: it needs {1} more space than your account has on this server, whose limit is {0}. Remove what you no longer need, or ask the server's admin to raise the limit."),
+    SPACE_SHORT_BYTES("This didn't start: it needs {1} more space than your account has on this server, whose limit is {0}. To make room, delete items you no longer need and then delete them forever from the trash, or ask the operator to raise the limit."),
 
     /** The same on the item count: {0} the account's item limit, {1} how many items over it the copy would go. */
-    SPACE_SHORT_ITEMS("This didn't start: it would go {1} items over your account's limit of {0} items on this server. Delete items you no longer need, or ask the server's admin to raise the limit."),
+    SPACE_SHORT_ITEMS("This didn't start: it would go {1} items over your account's limit of {0} items on this server. Delete items you no longer need, or ask the operator to raise the limit."),
 
     /** The same on owned shared vaults: {0} the account's limit, which it has reached, so no new vault can be made. */
-    SPACE_SHORT_VAULTS("This didn't start: your account already owns {0} shared vaults, the most this server allows, so a new one can't be made. Delete one you no longer need, or ask the server's admin to raise the limit."),
+    SPACE_SHORT_VAULTS("This didn't start: your account already owns {0} shared vaults, the most this server allows, so a new one can't be made. Delete one you no longer need, or ask the operator to raise the limit. A vault you delete still counts until it can no longer be restored."),
 
     // ---- what a lock cut short, said once at the next unlock ([io.silencelen.andvari.core.app.content.LockCut]) ----
 
@@ -1805,6 +1805,161 @@ enum class CopyKey(
     /** As [NOTICE_ITEM_BROUGHT_BACK_ONE], {0} changes in the vault {1} (or one whose item's name is not known). */
     NOTICE_ITEM_BROUGHT_BACK_MANY("{0} of your changes in “{1}” brought back items that had been deleted elsewhere. They're back with your changes, and no copies were made."),
 
+    // A conflict copy of an item with files waits on this device (ItemNotice.CONFLICT_COPY_WAITS). The line is an opening
+    // chosen by the copy's road (the other change from a push answer, or a flagged row), then a closing chosen by where the
+    // copy waits (kept at rest on this device, or held in memory only), joined by one space.
+
+    /** The waiting notice's opening for a copy of the other change (push road),ONE: {0} the item, {1} the vault. */
+    NOTICE_CONFLICT_COPY_WAITS_ONE("“{0}” in “{1}” was also changed elsewhere. Your change is saved, and andvari is saving the other change as a copy."),
+
+    /** The waiting notice's opening for a copy of the other change (push road),UNNAMED: {0} the vault. */
+    NOTICE_CONFLICT_COPY_WAITS_UNNAMED("An item in “{0}” was also changed elsewhere. Your change is saved, and andvari is saving the other change as a copy."),
+
+    /** The waiting notice's opening for a copy of the other change (push road),MANY: {0} how many, {1} the vault. */
+    NOTICE_CONFLICT_COPY_WAITS_MANY("{0} items in “{1}” were also changed elsewhere. Your changes are saved, and andvari is saving the other changes as copies."),
+
+    /** The waiting notice's opening for a copy of a flagged row,ONE: {0} the item, {1} the vault. */
+    NOTICE_CONFLICT_COPY_WAITS_FLAGGED_ONE("“{0}” in “{1}” was changed in two places, so andvari is saving a copy of it."),
+
+    /** The waiting notice's opening for a copy of a flagged row,UNNAMED: {0} the vault. */
+    NOTICE_CONFLICT_COPY_WAITS_FLAGGED_UNNAMED("An item in “{0}” was changed in two places, so andvari is saving a copy of it."),
+
+    /** The waiting notice's opening for a copy of a flagged row,MANY: {0} how many, {1} the vault. */
+    NOTICE_CONFLICT_COPY_WAITS_FLAGGED_MANY("{0} items in “{1}” were changed in two places, so andvari is saving copies of them."),
+
+    /** The waiting notice's closing for copies kept at rest on this device: the tail forone copy (ONE and UNNAMED). */
+    NOTICE_CONFLICT_COPY_WAITS_KEPT_ONE("The server hasn't taken the copy yet: it's kept on this device, and andvari keeps trying to send it. Stay signed in on this device until it's sent."),
+
+    /** The waiting notice's closing for copies kept at rest on this device: the tail forseveral copies (MANY). */
+    NOTICE_CONFLICT_COPY_WAITS_KEPT_MANY("The server hasn't taken them yet: they're kept on this device, and andvari keeps trying to send them. Stay signed in on this device until they're sent."),
+
+    /** The waiting notice's closing for copies held in memory only: the tail forone copy (ONE and UNNAMED). */
+    NOTICE_CONFLICT_COPY_WAITS_MEMORY_ONE("The server hasn't taken the copy yet: andvari is holding it on this device, and keeps trying to send it. Keep andvari open, unlocked and signed in until it's sent."),
+
+    /** The waiting notice's closing for copies held in memory only: the tail forseveral copies (MANY). */
+    NOTICE_CONFLICT_COPY_WAITS_MEMORY_MANY("The server hasn't taken them yet: andvari is holding them on this device, and keeps trying to send them. Keep andvari open, unlocked and signed in until they're sent."),
+
+    // A conflict copy landed without some of its files (ItemNotice.CONFLICT_COPY_FILES_LEFT_OUT), said once per copy. The
+    // push road's lines as written; an item whose name is not known, and the flagged road, swap the part that names the
+    // item (the _PREFIX keys below). {0} the item, {1} the file's name (ONE) or the count, {2} and {3} names in curly
+    // quotes joined as “a”, “b” and “c”.
+
+    /** Left out because the server no longer holds them,ONE, file name known. */
+    NOTICE_CONFLICT_COPY_GONE_ONE("The copy of the change made elsewhere to “{0}” is saved, but its attached file “{1}” was left out: the server no longer holds it for you."),
+
+    /** Left out because the server no longer holds them,ONE, no file name. */
+    NOTICE_CONFLICT_COPY_GONE_ONE_UNNAMED("The copy of the change made elsewhere to “{0}” is saved, but 1 attached file was left out: the server no longer holds it for you."),
+
+    /** Left out because the server no longer holds them,MANY, every file name known. */
+    NOTICE_CONFLICT_COPY_GONE_MANY("The copy of the change made elsewhere to “{0}” is saved, but {1} attached files were left out because the server no longer holds them for you: {2}."),
+
+    /** Left out because the server no longer holds them,MANY, not every name known. */
+    NOTICE_CONFLICT_COPY_GONE_MANY_UNNAMED("The copy of the change made elsewhere to “{0}” is saved, but {1} attached files were left out: the server no longer holds them for you."),
+
+    /** Left out because they would not open,ONE, file name known. */
+    NOTICE_CONFLICT_COPY_UNOPENED_ONE("The copy of the change made elsewhere to “{0}” is saved, but its attached file “{1}” was left out: andvari couldn't open it."),
+
+    /** Left out because they would not open,ONE, no file name. */
+    NOTICE_CONFLICT_COPY_UNOPENED_ONE_UNNAMED("The copy of the change made elsewhere to “{0}” is saved, but 1 attached file was left out: andvari couldn't open it."),
+
+    /** Left out because they would not open,MANY, every name known. */
+    NOTICE_CONFLICT_COPY_UNOPENED_MANY("The copy of the change made elsewhere to “{0}” is saved, but {1} attached files were left out because andvari couldn't open them: {2}."),
+
+    /** Left out because they would not open,MANY, not every name known. */
+    NOTICE_CONFLICT_COPY_UNOPENED_MANY_UNNAMED("The copy of the change made elsewhere to “{0}” is saved, but {1} attached files were left out: andvari couldn't open them."),
+
+    /** Left out for both reasons,every file name known: {2} the names the server no longer holds, {3} those that would not open. */
+    NOTICE_CONFLICT_COPY_JOINED("The copy of the change made elsewhere to “{0}” is saved, but {1} attached files were left out. The server no longer holds {2} for you, and andvari couldn't open {3}."),
+
+    /** Left out for both reasons,not every name known. */
+    NOTICE_CONFLICT_COPY_JOINED_UNNAMED("The copy of the change made elsewhere to “{0}” is saved, but {1} attached files were left out: the server no longer holds some for you, and andvari couldn't open the rest."),
+
+    /** The left-out notice: the part of each push-road form that names the item. */
+    NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX("The copy of the change made elsewhere to “{0}” is saved, but"),
+
+    /** The left-out notice, item name unknown: in place of [NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX]. */
+    NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX_UNKNOWN("A copy of a change made elsewhere is saved, but"),
+
+    /** The left-out notice on the flagged road: in place of [NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX]. */
+    NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX_FLAGGED("The copy andvari made of “{0}” is saved, but"),
+
+    /** The left-out notice on the flagged road, item name unknown. */
+    NOTICE_CONFLICT_COPY_LEFT_OUT_PREFIX_FLAGGED_UNKNOWN("A copy andvari made of an item is saved, but"),
+
+    // A waiting copy was given up (ItemNotice.CONFLICT_COPY_GIVEN_UP), said once per copy, by road.
+
+    /** The given-up notice on the push road,READER-ONLY, or the held copy can't be read, ONE: {0} the item. */
+    NOTICE_CONFLICT_COPY_GIVEN_UP_ONE("andvari couldn't save the copy of the change made elsewhere to “{0}”. That change is still in the item's history in the web vault and the andvari apps."),
+
+    /** The given-up notice on the push road,READER-ONLY/UNREADABLE, MANY: {0} how many. */
+    NOTICE_CONFLICT_COPY_GIVEN_UP_MANY("andvari couldn't save the copies of {0} changes made elsewhere. Those changes are still in the items' history in the web vault and the andvari apps."),
+
+    /** The given-up notice on the push road,VAULT GONE, ONE: {0} the item. */
+    NOTICE_CONFLICT_COPY_GIVEN_UP_GONE_ONE("andvari couldn't save the copy of the change made elsewhere to “{0}”: you no longer have access to the vault it was in."),
+
+    /** The given-up notice on the push road,VAULT GONE, MANY: {0} how many. */
+    NOTICE_CONFLICT_COPY_GIVEN_UP_GONE_MANY("andvari couldn't save the copies of {0} changes made elsewhere: you no longer have access to the vault they were in."),
+
+    /** The given-up notice on the push road:the part of the ONE forms that names the item. */
+    NOTICE_CONFLICT_COPY_GIVEN_UP_NAMED("the copy of the change made elsewhere to “{0}”"),
+
+    /** The given-up notice on the push road,ITEM NAME UNKNOWN: in place of [NOTICE_CONFLICT_COPY_GIVEN_UP_NAMED]. */
+    NOTICE_CONFLICT_COPY_GIVEN_UP_NAMED_UNKNOWN("a copy of a change made elsewhere"),
+
+    /** The given-up notice on the push road:the reader form's pointer. */
+    NOTICE_CONFLICT_COPY_GIVEN_UP_POINTER("That change is still in the item's history in the web vault and the andvari apps."),
+
+    /** The given-up notice on the push road,ITEM NAME UNKNOWN: in place of [NOTICE_CONFLICT_COPY_GIVEN_UP_POINTER]. */
+    NOTICE_CONFLICT_COPY_GIVEN_UP_POINTER_UNKNOWN("That change is still in its item's history in the web vault and the andvari apps."),
+
+    /** The given-up notice on the flagged road,READER-ONLY or unreadable, ONE: {0} the item. */
+    NOTICE_CONFLICT_COPY_GIVEN_UP_FLAGGED_ONE("andvari couldn't save a copy of “{0}”. Nothing is lost: the copy would only have repeated a version of “{0}” you can still see in the web vault and the andvari apps."),
+
+    /** The given-up notice on the flagged road,READER-ONLY or unreadable, MANY: {0} how many. */
+    NOTICE_CONFLICT_COPY_GIVEN_UP_FLAGGED_MANY("andvari couldn't save copies of {0} items. Nothing is lost: each copy would only have repeated a version of its item you can still see in the web vault and the andvari apps."),
+
+    /** The given-up notice on the flagged road,READER-ONLY or unreadable, ITEM NAME UNKNOWN. */
+    NOTICE_CONFLICT_COPY_GIVEN_UP_FLAGGED_UNKNOWN("andvari couldn't save a copy of an item. Nothing is lost: the copy would only have repeated a version of that item you can still see in the web vault and the andvari apps."),
+
+    /** The given-up notice on the flagged road,VAULT GONE, ONE: {0} the item. */
+    NOTICE_CONFLICT_COPY_GIVEN_UP_FLAGGED_GONE_ONE("andvari couldn't save a copy of “{0}”: you no longer have access to the vault it was in."),
+
+    /** The given-up notice on the flagged road, VAULT GONE, item name unknown. */
+    NOTICE_CONFLICT_COPY_GIVEN_UP_FLAGGED_GONE_UNKNOWN("andvari couldn't save a copy of an item: you no longer have access to the vault it was in."),
+
+    /** The given-up notice for a kept copy whose record no longer opens on this device: no road, vault or item known. */
+    NOTICE_CONFLICT_COPY_GIVEN_UP_UNOPENED("andvari couldn't save a copy of an item: the copy kept on this device could no longer be opened."),
+
+    /** The second line under the waiting notice while the copy's last refusal is quota_exceeded: the personal vault, or one this account owns. */
+    NOTICE_CONFLICT_COPY_WAITS_FULL_YOURS("The copy is waiting because you're out of space on this server. To make room, delete items you no longer need and then delete them forever from the trash, or ask the operator for more space."),
+
+    /** The second line under the waiting notice while the copy's last refusal is quota_exceeded: a vault someone else owns. */
+    NOTICE_CONFLICT_COPY_WAITS_FULL_THEIRS("The copy is waiting because the vault's owner is out of space on this server: ask them to free up space."),
+
+    /** The given-up notice on the flagged road,VAULT GONE, MANY: {0} how many. */
+    NOTICE_CONFLICT_COPY_GIVEN_UP_FLAGGED_GONE_MANY("andvari couldn't save copies of {0} items: you no longer have access to the vault they were in."),
+
+    // A kept value's or a moved copy's own save went over a change made elsewhere (ItemNotice.CONFLICT_COPY_SAVED_OVER),
+    // said once per vault.
+
+    /** The saved-over notice, ONE: {0} the item as saved, its mark included, {1} the vault. */
+    NOTICE_CONFLICT_COPY_SAVED_OVER_ONE("andvari saved “{0}” in “{1}” over a change made elsewhere. That change is still in the item's history in the web vault and the andvari apps."),
+
+    /** The saved-over notice, ONE, the vault has no name to show: {0} the item as saved. */
+    NOTICE_CONFLICT_COPY_SAVED_OVER_ONE_NO_VAULT("andvari saved “{0}” over a change made elsewhere. That change is still in the item's history in the web vault and the andvari apps."),
+
+    /** The saved-over notice, ONE, the item's name not known: {0} the vault. */
+    NOTICE_CONFLICT_COPY_SAVED_OVER_UNNAMED("andvari saved an item in “{0}” over a change made elsewhere. That change is still in the item's history in the web vault and the andvari apps."),
+
+    /** The saved-over notice, ONE, neither name known. */
+    NOTICE_CONFLICT_COPY_SAVED_OVER_UNNAMED_NO_VAULT("andvari saved an item over a change made elsewhere. That change is still in the item's history in the web vault and the andvari apps."),
+
+    /** The saved-over notice, MANY: {0} how many, {1} the vault. */
+    NOTICE_CONFLICT_COPY_SAVED_OVER_MANY("andvari saved {0} items in “{1}” over changes made elsewhere. Those changes are still in the items' history in the web vault and the andvari apps."),
+
+    /** The saved-over notice, MANY, the vault has no name to show: {0} how many. */
+    NOTICE_CONFLICT_COPY_SAVED_OVER_MANY_NO_VAULT("andvari saved {0} items over changes made elsewhere. Those changes are still in the items' history in the web vault and the andvari apps."),
+
     /** {0} the vault. A warning: the server stopped serving it with no verified reason (spec 02 §10.6). */
     NOTICE_WITHHELD("The server stopped showing you “{0}”, and the vault gives no reason, so andvari keeps this device's copy, read-only. If nobody you share it with did this, the server may be misbehaving: ask the server's admin."),
 
@@ -1937,16 +2092,16 @@ enum class CopyKey(
     NOTICE_EDITS_KEPT_ONE("1 edit made on this device hadn't reached the server. andvari keeps it with this device's copy and sends it if the vault is restored while this device still has that copy."),
 
     /** [SPACE_SHORT_ITEMS] when the work would go one item over: {0} the limit of items. */
-    SPACE_SHORT_ITEMS_ONE_OVER("This didn't start: it would go 1 item over your account's limit of {0} items on this server. Delete items you no longer need, or ask the server's admin to raise the limit."),
+    SPACE_SHORT_ITEMS_ONE_OVER("This didn't start: it would go 1 item over your account's limit of {0} items on this server. Delete items you no longer need, or ask the operator to raise the limit."),
 
     /** [SPACE_SHORT_ITEMS_ONE_OVER] where the account's limit of items is 1, so the limit is said in its one-form. */
-    SPACE_SHORT_ITEMS_ONE_OVER_LIMIT_ONE("This didn't start: it would go 1 item over your account's limit of 1 item on this server. Delete items you no longer need, or ask the server's admin to raise the limit."),
+    SPACE_SHORT_ITEMS_ONE_OVER_LIMIT_ONE("This didn't start: it would go 1 item over your account's limit of 1 item on this server. Delete items you no longer need, or ask the operator to raise the limit."),
 
     /** [SPACE_SHORT_ITEMS] where the account's limit of items is 1 and the work would go two or more over: {1} how many over. */
-    SPACE_SHORT_ITEMS_LIMIT_ONE("This didn't start: it would go {1} items over your account's limit of 1 item on this server. Delete items you no longer need, or ask the server's admin to raise the limit."),
+    SPACE_SHORT_ITEMS_LIMIT_ONE("This didn't start: it would go {1} items over your account's limit of 1 item on this server. Delete items you no longer need, or ask the operator to raise the limit."),
 
     /** [SPACE_SHORT_VAULTS] when the server allows one shared vault and the account owns it. */
-    SPACE_SHORT_VAULTS_ONE("This didn't start: your account already owns 1 shared vault, the most this server allows, so a new one can't be made. Delete it if you no longer need it, or ask the server's admin to raise the limit."),
+    SPACE_SHORT_VAULTS_ONE("This didn't start: your account already owns 1 shared vault, the most this server allows, so a new one can't be made. Delete it if you no longer need it, or ask the operator to raise the limit. A vault you delete still counts until it can no longer be restored."),
 
     /** Under an item's history when it has no earlier versions (not the empty vault's line). */
     ITEM_HISTORY_EMPTY("This item has no earlier versions."),

@@ -60,7 +60,7 @@ const DIRECT_READS: Record<string, readonly [number, string]> = {
   revertOptimisticSave: [2, "the queue's own: a save that did not happen is reverted"],
   restoreRemoved: [1, "the queue's own: a delete that did not happen is reverted"],
   markTakenSave: [2, "the queue's own: a save the server took marks its file list served, only where the item still shows that save's own apply"],
-  save: [1, "the item an edit names, refused by mayWrite before anything is queued (its optimistic apply goes through keepItem)"],
+  saveWithinBound: [1, "the item an edit names, refused by mayWrite before anything is queued (its optimistic apply goes through keepItem)"],
   remove: [2, "an item a screen kept is refused (never ignored), and the delete's own optimistic drop"],
   runGesture: [1, "the source's drop, after both legs were sent (the copy's optimistic apply goes through keepItem)"],
   foreignInHalfMade: [1, "counts all a half-made vault holds, so one holding anything else is never deleted; the deletion asks mayWrite at the log"],
@@ -174,6 +174,10 @@ const CHANGES: Record<string, (c: Ctx) => Promise<unknown>> = {
   save: (c) => c.bob.store.save(c.bank.itemId, { ...c.bank.doc, name: "edited" }, [], undefined, c.old),
   remove: (c) => c.bob.store.remove(c.bank.itemId),
   restoreDeleted: (c) => c.bob.store.restoreDeleted(c.bank.itemId, c.old, c.bank.doc),
+  restoreItemVersion: async (c) => {
+    const versions = await c.bob.store.itemVersions(c.bank.itemId, c.old).catch(() => []);
+    return c.bob.store.restoreItemVersion(c.bank.itemId, c.old, versions[0]?.rev ?? c.bank.rev);
+  },
   purgeDeleted: (c) => c.bob.store.purgeDeleted(c.bank.itemId, c.old),
   importDocs: (c) => c.bob.store.importDocs([{ itemId: crypto.randomUUID(), doc: { type: "note", name: "n", notes: "x" } }], undefined, c.old),
   renameVault: (c) => c.bob.store.renameVault(c.old, "Other"),

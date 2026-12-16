@@ -113,6 +113,12 @@ if [ "$CHANGELOG_EXT" != "$EXT_VER" ]; then
 fi
 echo "    extension track at $EXT_VER (CHANGELOG heading agrees; its 3 literals in lockstep per extension/src/version.test.ts; lock root agrees)"
 
+echo "==> .github/CODEOWNERS is made from the security-path list in docs/REVIEWING.md"
+# docs/REVIEWING.md is the one source of the security-path list, and .github/CODEOWNERS is generated from it by
+# scripts/ci/gen-codeowners.sh. This makes it again into a temporary file and fails, with the diff, when the
+# committed file differs: a list changed without the file, a hand edit, or a new file name in a new spelling.
+(cd "$REPO_DIR" && bash scripts/ci/codeowners-match.sh)
+
 echo "==> §5.5 endpoint-agnostic docs (no reference-instance address or private host in current-facing prose)"
 # The rule, its scope, its exemptions and its rationale now live in scripts/ci/doc-leak-scan.sh —
 # moved out of this file (audit H109) so the pattern can have a self-test. It had been three

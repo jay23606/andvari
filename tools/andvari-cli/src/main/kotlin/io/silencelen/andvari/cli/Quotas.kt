@@ -69,7 +69,7 @@ object Quotas {
     fun shortError(limits: List<Shortfall>, what: String): CliError = CliError.lines(
         listOf("the account is short of space, so $what did not start and nothing was written:") +
             limits.map { f -> "  - ${words(f.quota)}: ${amount(f.quota, f.used)} used of ${amount(f.quota, f.limit)}; it would add ${amount(f.quota, f.adds)}, ${amount(f.quota, f.by)} too many" } +
-            "The server's operator can raise the limit (`andvari-cli operator quota`), or make room first",
+            "The server's operator can raise the limit (`andvari-cli operator quota`). Or make room in the web vault or the andvari apps: an item takes storage until it's deleted forever from the trash, and a shared vault you delete counts until it can no longer be restored.",
         EXIT_SHORT_OF_SPACE, KEY_SHORT_OF_SPACE,
     )
 }

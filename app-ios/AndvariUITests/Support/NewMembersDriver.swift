@@ -5,8 +5,10 @@ import XCTest
 /// under "vault.sharing.members.", the people page's under "vault.people.", the editor's under its own number.
 extension UITestCase {
     var newMembersTitleId: String { "vault.sharing.members.title" }
-    /// A member line's id is this, the member's place in the list, then ".who" (".deleted" for its deletion line).
-    var newMembersLinePrefix: String { "vault.sharing.members.member." }
+    /// A member's entry's id is this and the model's number of the member (a later row of the same person adds a full
+    /// stop and its place); its label is the person, then a deleted member's line, then their role. An entry with
+    /// presses of its own (its menu) is a button that opens them; this account's own entry has none.
+    var newMembersLinePrefix: String { "vault.sharing.members.list." }
     /// The press that opens the contacts; each contact offered then is a press of this id, a dot and a number.
     var newMembersAddPress: String { "vault.sharing.members.add" }
     /// A member's press to change their role, followed by the model's number of the member.
@@ -25,9 +27,9 @@ extension UITestCase {
         var parts = [newFeatureOnShow(waited)]
         let title = element(newMembersTitleId)
         if title.exists { parts.append("the members page stands, titled: " + title.label) }
-        for n in 0..<3 {
-            let line = element(newMembersLinePrefix + "\(n).who")
-            if line.exists { parts.append("member line \(n) reads: " + line.label) }
+        let lines = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", newMembersLinePrefix))
+        for (n, line) in lines.allElementsBoundByIndex.prefix(3).enumerated() {
+            parts.append("member entry \(n) (\(line.identifier)) reads: " + line.label)
         }
         let role = newElement(beginningWith: newMembersRolePrefix)
         if role.exists { parts.append("a press to change a member's role stands: " + role.identifier) }
@@ -54,12 +56,13 @@ extension UITestCase {
     /// On the page of shared vaults: the row of the vault named [name], its Members press, and the members page, told by
     /// its title. The root of the vault row's ids comes back, or nil where the test failed.
     func openNewMembersPage(ofVaultNamed name: String, file: StaticString = #filePath, line: UInt = #line) -> String? {
+        // The vault's one entry: its name, then its role line.
         let row = app.descendants(matching: .any).matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@ AND label == %@",
-            "vault.sharing.vault.", ".name", name
+            format: "identifier BEGINSWITH %@ AND identifier CONTAINS %@ AND label BEGINSWITH %@",
+            "vault.sharing.vault.", ".name.", name + ", "
         )).firstMatch
         if !expectNewMembersRow(row, "the row of the shared vault \(name)", file: file, line: line) { return nil }
-        let root = String(row.identifier.dropLast(".name".count))
+        let root = row.identifier.components(separatedBy: ".name.").first ?? ""
         let press = element(root + ".members")
         if !expectNewMembersRow(press, "the Members press of the shared vault \(name)", file: file, line: line) { return nil }
         pressNew(press, "the Members press of the shared vault \(name)", file: file, line: line)

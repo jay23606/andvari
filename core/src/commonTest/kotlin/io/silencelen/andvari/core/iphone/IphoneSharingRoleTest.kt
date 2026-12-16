@@ -102,7 +102,7 @@ class IphoneSharingRoleTest {
         }
 
         fun seen() = m.onSnapshot(api.snapshot)
-        fun all(list: IphoneRowList = drawn()): List<IphoneRow> = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(list.rows) { out += it } }
+        fun all(list: IphoneRowList = drawn()): List<IphoneRow> = rowsWithMenus(list)
         fun ids(list: IphoneRowList = drawn()): List<String> = all(list).map { it.id }.filter { !it.startsWith("frame.") }
         fun row(id: String, list: IphoneRowList = drawn()): IphoneRow = all(list).single { it.id == id }
         fun press(id: String, list: IphoneRowList = drawn()): IphoneRow.Press = assertIs<IphoneRow.Press>(row(id, list), id)
@@ -182,8 +182,7 @@ class IphoneSharingRoleTest {
         const val VAULT_B = "vault-b"
         const val HOLD = IphoneTrustModel.SIGN_OUT_SECOND_YES_HOLD_MS
 
-        fun who(n: Int) = "${M}member.$n.who"
-        fun deleted(n: Int) = "${M}member.$n.deleted"
+        const val LIST = "vault.sharing.members.list"
         fun copy(vaultId: String) = IphoneSharingRows.vaultRowId(vaultId, "copyItems")
         fun remove(vaultId: String) = IphoneSharingRows.vaultRowId(vaultId, "removeFromDevice")
         fun copyAsk(vaultId: String) = IphoneSharingRows.vaultRowId(vaultId, "copyAsk")
@@ -270,13 +269,14 @@ class IphoneSharingRoleTest {
         val twin = person("ann", "Ann again", RoleInVault.WRITER)
         val a = b.ready(ann, you(), gone, bo, cy, twin)
         assertEquals(
-            listOf(M_TITLE, who(0), b.role(ann), b.rem(ann), M + "offer." + b.actions.memberNumber(ann), who(1), who(2), deleted(2), M + "unlist." + b.actions.memberNumber(gone), who(3), b.role(bo), b.rem(bo), M + "offer." + b.actions.memberNumber(bo), who(4), b.role(cy), b.rem(cy), M + "offer." + b.actions.memberNumber(cy), who(5), M + "add", M_CLOSE),
+            listOf(M_TITLE, LIST, b.role(ann), b.rem(ann), M + "offer." + b.actions.memberNumber(ann), M + "unlist." + b.actions.memberNumber(gone), b.role(bo), b.rem(bo), M + "offer." + b.actions.memberNumber(bo), b.role(cy), b.rem(cy), M + "offer." + b.actions.memberNumber(cy), M + "add", M_CLOSE),
             b.mine(),
         )
         assertTrue(b.press(b.role(ann)).enabled)
         assertTrue(b.press(b.role(bo)).enabled)
         assertFalse(b.press(b.role(cy)).enabled, "an owner's press is drawn off")
-        assertEquals(IphonePressStyle.QUIET, b.press(b.role(ann)).style)
+        assertEquals(IphonePressStyle.QUIET, b.press(b.role(ann)).style, "a reader's press raises the role: not destructive")
+        assertEquals(IphonePressStyle.DANGER, b.press(b.role(bo)).style, "a writer's press lowers the role: destructive")
         assertEquals(IphoneSentences.placeholder(IphonePlaceholder.LINK_ROLE_SWITCH).shown(), b.press(b.role(ann)).label.shown())
 
         b.api.busy = true
@@ -310,8 +310,9 @@ class IphoneSharingRoleTest {
         b.tap(b.role(ann))
         assertEquals(emptyList(), b.api.roles)
         assertEquals(emptyList(), b.api.other)
-        assertEquals(listOf(M_TITLE, who(0), b.role(ann), b.role(ann) + ".allows", b.yes(ann), b.cancel(ann), b.rem(ann), M + "offer." + b.actions.memberNumber(ann), who(1), b.role(bo), b.rem(bo), M + "offer." + b.actions.memberNumber(bo), M + "add", M_CLOSE), b.mine())
+        assertEquals(listOf(M_TITLE, LIST, b.rem(ann), M + "offer." + b.actions.memberNumber(ann), b.role(bo), b.rem(bo), M + "offer." + b.actions.memberNumber(bo), b.role(ann), b.role(ann) + ".allows", b.yes(ann), b.cancel(ann), M + "add", M_CLOSE), b.mine())
         val q = b.ask(b.role(ann))
+        assertTrue(q.over && !q.sheet, "drawn over the page as the system's alert")
         assertEquals(askLine("Ann", RoleInVault.WRITER), q.question.shown())
         assertEquals(listOf(IphoneText.ph(IphonePlaceholder.ROLE_WRITER_ALLOWS).shown()), q.body.map { assertIs<IphoneRow.Line>(it).text.shown() })
         assertEquals(IphoneLineLook.QUIET, assertIs<IphoneRow.Line>(q.body.single()).look)

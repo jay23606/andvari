@@ -158,6 +158,48 @@ class EngineVaultContentTest {
         assertTrue(c.state.trash!!.isEmpty())
     }
 
+    /**
+     * A version restore over the engine keeps each file of the version the server still holds, leaves out the one it no
+     * longer holds, and the state says how many it left out; when the check gets no answer, nothing is sent.
+     */
+    @Test
+    fun aVersionRestore_leavesOutOnlyAFileTheServerNoLongerHolds_andTheStateCountsIt() = runBlocking<Unit> {
+        val r = ItemRig()
+        val c = content(r)
+        c.openAttachmentDraft(null)
+        assertEquals(ActionResult.Ok, c.addAttachment("kept.txt", "kept".encodeToByteArray()))
+        assertEquals(ActionResult.Ok, c.addAttachment("gone.txt", "gone".encodeToByteArray()))
+        assertEquals(ActionResult.Ok, c.saveLogin(null, login("Doc"), null))
+        val id = c.state.items.single().itemId
+        val files = c.itemDetail(id)!!.attachments
+        val kept = files.single { it.name == "kept.txt" }.id
+        val gone = files.single { it.name == "gone.txt" }.id
+        c.openAttachmentDraft(id)
+        c.removeAttachment(kept)
+        c.removeAttachment(gone)
+        assertEquals(ActionResult.Ok, c.saveLogin(id, LoginInput("Doc", "me", "pw2", listOf("https://example.com"), "", "", false), null))
+        assertTrue(c.itemDetail(id)!!.attachments.isEmpty(), "the live item names no file")
+        r.server.attachments.remove(gone)
+        assertEquals(ActionResult.Ok, c.openItemHistory(id))
+        val v = c.state.history!!.versions.single()
+
+        // No answer to the check: nothing is sent, and the item is as it was.
+        val pushed = r.server.pushes.size
+        r.server.offline = true
+        assertTrue(c.restoreItemVersion(id, v.rev) is ActionResult.Failed, "a restore whose check got no answer says so")
+        r.server.offline = false
+        assertEquals(pushed, r.server.pushes.size, "nothing was sent")
+        assertEquals(0, c.state.versionFilesLeftOut)
+        assertEquals("pw2", c.revealSecret(id, SecretField.PASSWORD))
+
+        assertEquals(ActionResult.Ok, c.restoreItemVersion(id, v.rev))
+        assertEquals(ContentCopy.VERSION_RESTORED, c.state.notice)
+        assertEquals(1, c.state.versionFilesLeftOut, "the state says how many files were left out")
+        assertEquals(listOf(kept), r.server.pushes.last().single().item!!.attachmentIds, "the put names the file the server holds")
+        assertEquals(listOf("kept.txt"), c.itemDetail(id)!!.attachments.map { it.name })
+        assertEquals("pw", c.revealSecret(id, SecretField.PASSWORD))
+    }
+
     private fun login(name: String) = LoginInput(name, "me", "pw", listOf("https://example.com"), "", "", false)
 
     private fun ActionResult.message(): String = (this as? ActionResult.Failed)?.message ?: error("expected Failed, got $this")

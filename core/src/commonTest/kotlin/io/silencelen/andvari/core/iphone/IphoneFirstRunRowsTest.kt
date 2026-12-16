@@ -23,6 +23,7 @@ import kotlin.test.assertTrue
  * instance says, nothing pressable while the engine is busy, and each press acting on the screen as it stands at the tap.
  */
 class IphoneFirstRunRowsTest {
+    private val mark = "firstRun.mark"
     private val invite = "firstRun.invite"
     private val create = "firstRun.createAccount"
     private val ownServer = "firstRun.ownServer"
@@ -62,7 +63,7 @@ class IphoneFirstRunRowsTest {
         val b = RowsBed(FakeScene.FIRST_RUN_NO_PUBLIC_INSTANCE)
         assertFalse(firstRun(b).offersPublicInstance, "the bed: no public instance")
         val l = b.screens.rows
-        assertEquals(listOf(invite, ownServer, gap, signIn), ids(b, l), "the invite, the own server, a gap, the sign-in")
+        assertEquals(listOf(mark, invite, ownServer, gap, signIn), ids(b, l), "the Mark, the invite, the own server, a gap, the sign-in")
         val keys = b.all(l).filterIsInstance<IphoneRow.Press>().map { it.label.shown() }
         assertTrue(IphoneText.of(CopyKey.FIRST_CREATE_ACCOUNT).shown() !in keys, "no create-account words: $keys")
         b.crashes.none()
@@ -177,12 +178,12 @@ class IphoneFirstRunRowsTest {
         assertFalse(b.api.snapshot.busy, "the bed: the engine is not busy")
         val l = b.screens.rows
         assertEquals(IphoneScreenRows.keyOf(b.m.placeOf(b.api.snapshot)), l.screenKey, "the screen's key")
-        assertEquals(listOf(invite, create, ownServer, gap, signIn), ids(b, l), "the three choices, a gap, the sign-in")
+        assertEquals(listOf(mark, invite, create, ownServer, gap, signIn), ids(b, l), "the Mark, the three choices, a gap, the sign-in")
         assertTrue(b.all(l).none { it is IphoneRow.Pick || it is IphoneRow.Tick }, "nothing is chosen in advance")
         val keys = listOf(invite to CopyKey.FIRST_SCAN_INVITE, create to CopyKey.FIRST_CREATE_ACCOUNT, ownServer to CopyKey.FIRST_OWN_SERVER)
         for ((i, pair) in keys.withIndex()) {
             val (id, key) = pair
-            val p = assertIs<IphoneRow.Press>(l.rows[i], id)
+            val p = assertIs<IphoneRow.Press>(l.rows[i + 1], id)
             assertEquals(id, p.id)
             sameWords(IphoneText.of(key), p.label, id)
             assertEquals(IphonePressStyle.CHOICE, p.style, "$id: one of the equal choices")
@@ -194,8 +195,8 @@ class IphoneFirstRunRowsTest {
         assertNull(b.row<IphoneRow.Press>(l, invite).under, "the invite: no line under it")
         assertNull(b.row<IphoneRow.Press>(l, ownServer).under, "the own server: no line under it")
         sameWords(IphoneText.of(CopyKey.FIRST_CREATE_ACCOUNT_LINE), b.row<IphoneRow.Press>(l, create).under, "the line under create-account")
-        assertIs<IphoneRow.Gap>(l.rows[3], "then a gap")
-        val s = assertIs<IphoneRow.Press>(l.rows[4], "then the sign-in")
+        assertIs<IphoneRow.Gap>(l.rows[4], "then a gap")
+        val s = assertIs<IphoneRow.Press>(l.rows[5], "then the sign-in")
         sameWords(IphoneText.of(CopyKey.FIRST_SIGN_IN), s.label, "the sign-in")
         assertEquals(IphonePressStyle.QUIET, s.style, "the sign-in: as text, below the choices")
         assertTrue(s.enabled, "the sign-in: enabled")
@@ -215,7 +216,7 @@ class IphoneFirstRunRowsTest {
         val screens = IphoneScreens(m, crashes.scope, {})
         assertTrue(assertIs<EntryScreen.FirstRun>(api.snapshot.entry).takesSetupLinks, "the bed: this build takes setup links")
         val desk = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(screens.rows.rows) { out += it } }
-        assertEquals(listOf(invite, create, ownServer, gap, signIn), desk.map { it.id }, "the same choices, none for a setup link")
+        assertEquals(listOf(mark, invite, create, ownServer, gap, signIn), desk.map { it.id }, "the same choices, none for a setup link")
         crashes.none()
         b.crashes.none()
     }
@@ -230,7 +231,7 @@ class IphoneFirstRunRowsTest {
         val b = RowsBed(FakeScene.FIRST_RUN_HELP_WAITING)
         assertTrue(firstRun(b).operatorHelpWaiting, "the bed: a request waits")
         val l = b.screens.rows
-        assertEquals(listOf(invite, create, ownServer, gap, signIn, resume), ids(b, l), "the resume last, after the sign-in")
+        assertEquals(listOf(mark, invite, create, ownServer, gap, signIn, resume), ids(b, l), "the resume last, after the sign-in")
         val r = b.row<IphoneRow.Press>(l, resume)
         assertEquals(IphonePlaceholder.RESUME_OPERATOR_HELP, placeholderOf(r.label, "the resume"), "the resume's line")
         assertEquals(IphonePressStyle.QUIET, r.style, "the resume: as text")
@@ -258,9 +259,9 @@ class IphoneFirstRunRowsTest {
         b.crashes.none()
 
         val built = mapOf<KClass<*>, List<String>>(
-            EntryScreen.SignInChoice::class to listOf("signInChoice.title", "signInChoice.link", "signInChoice.password", "signInChoice.forgot", "signInChoice.gap", "signInChoice.back"),
-            EntryScreen.Forgot::class to listOf("forgot.title", "forgot.kit", "forgot.operator", "forgot.gap", "forgot.back"),
-            EntryScreen.LinkRequired::class to listOf("linkRequired.title", "linkRequired.body", "linkRequired.gap", "linkRequired.link", "linkRequired.cancel"),
+            EntryScreen.SignInChoice::class to listOf("signInChoice.mark", "signInChoice.title", "signInChoice.link", "signInChoice.password", "signInChoice.forgot", "signInChoice.gap", "signInChoice.back"),
+            EntryScreen.Forgot::class to listOf("forgot.mark", "forgot.title", "forgot.kit", "forgot.operator", "forgot.gap", "forgot.back"),
+            EntryScreen.LinkRequired::class to listOf("linkRequired.mark", "linkRequired.title", "linkRequired.body", "linkRequired.gap", "linkRequired.link", "linkRequired.cancel"),
         )
         var firstRuns = 0
         for (scene in FakeScene.entries) {

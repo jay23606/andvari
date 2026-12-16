@@ -305,10 +305,22 @@ export const SIGN_OUT_EXPLAINED = "Signing out removes this browser's quick unlo
 export const SIGN_OUT_UNSAVED_ONE = "1 login or card this browser captured on a page hasn't been saved to your vault yet. Signing out deletes it.";
 /** Approved wording: as above, more than one. {0} the count. */
 export const SIGN_OUT_UNSAVED_MANY = "{0} logins or cards this browser captured on pages haven't been saved to your vault yet. Signing out deletes them.";
+// Beside SIGN_OUT_UNSAVED_ONE/MANY at the sign-out's first click, for the conflict copies held unsent in this browser
+// (sealed or in memory only): a sign-out deletes them.
+/** Approved wording: at the sign-out's first click, when one conflict copy is still held unsent. */
+export const SIGN_OUT_COPIES_ONE = "andvari is still sending 1 copy of a change made elsewhere. Signing out deletes the copy; that change is still in the item's history in the web vault and the andvari apps.";
+/** Approved wording: as above, more than one. {0} the count. */
+export const SIGN_OUT_COPIES_MANY = "andvari is still sending {0} copies of changes made elsewhere. Signing out deletes the copies; those changes are still in the items' history in the web vault and the andvari apps.";
 /** Approved wording: at the lock's first click, when one capture was not saved (a page's password is not kept past a lock). */
 export const LOCK_UNSAVED_ONE = "1 login or card this browser captured on a page hasn't been saved to your vault yet. Locking deletes it.";
 /** Approved wording: as above, more than one. {0} the count. */
 export const LOCK_UNSAVED_MANY = "{0} logins or cards this browser captured on pages haven't been saved to your vault yet. Locking deletes them.";
+// Beside LOCK_UNSAVED_ONE/MANY at the lock's first click, for the conflict copies held unsent in this worker's memory
+// only (a sealed copy outlives a lock and is never counted here).
+/** Approved wording: at the lock's first click, when one conflict copy is held unsent in memory only. */
+export const LOCK_COPIES_ONE = "andvari is still sending 1 copy of a change made elsewhere, and can't store it in this browser. Locking deletes the copy; that change is still in the item's history in the web vault and the andvari apps.";
+/** Approved wording: as above, more than one. {0} the count. */
+export const LOCK_COPIES_MANY = "andvari is still sending {0} copies of changes made elsewhere, and can't store them in this browser. Locking deletes the copies; those changes are still in the items' history in the web vault and the andvari apps.";
 /**
  * Approved wording: above the unlock form, the next time the popup opens (once), when a lock or sign-out nobody was asked
  * about (the idle lock; the full sign-out after the server ended the session for good) deleted one capture unsaved.
@@ -433,6 +445,104 @@ export const TOTP_COPIED_TOAST = "One-time code copied. Paste it when the site a
 export const TOTP_SHOWN_TOAST = "One-time code:";
 /** Approved wording (the released extension's own words): a card saved from the page. */
 export const CARD_SAVED = "Card saved to your vault.";
+
+// The save's result line, in place of the plain success words, when the other version's conflict copy landed with
+// attached files left out because the server no longer holds them. {0} the saved item's name, {1} the file's name (one
+// file) or the count (several), {2} the names, each in curly quotes, joined as “a”, “b” and “c”. saveoffer.ts
+// copyLeftOutParts picks the form; the forms for an item with no name to show and for a one-time code add are these with
+// the two swaps below.
+/** Approved wording: one file left out, its name known. */
+export const COPY_LEFT_OUT_ONE = "Saved. “{0}” also changed elsewhere, so andvari kept the other version as a copy, but left out its attached file “{1}”: the server no longer holds it for you.";
+/** Approved wording: one file left out, its name not known. */
+export const COPY_LEFT_OUT_ONE_UNNAMED = "Saved. “{0}” also changed elsewhere, so andvari kept the other version as a copy, but left out 1 attached file: the server no longer holds it for you.";
+/** Approved wording: several files left out, every name known. */
+export const COPY_LEFT_OUT_MANY = "Saved. “{0}” also changed elsewhere, so andvari kept the other version as a copy, but left out {1} attached files because the server no longer holds them for you: {2}.";
+/** Approved wording: several files left out, not every name known. */
+export const COPY_LEFT_OUT_MANY_UNNAMED = "Saved. “{0}” also changed elsewhere, so andvari kept the other version as a copy, but left out {1} attached files: the server no longer holds them for you.";
+/** Approved wording: the plain success words each form starts with. */
+export const COPY_LEFT_OUT_SAVED = "Saved.";
+/** Approved wording: in place of COPY_LEFT_OUT_SAVED after a one-time code add. */
+export const COPY_LEFT_OUT_CODE_ADDED = "One-time code added.";
+/** Approved wording: the part of each left-out form that names the item. */
+export const COPY_LEFT_OUT_NAMED = " “{0}” also changed elsewhere";
+/** Approved wording: in place of COPY_LEFT_OUT_NAMED when the item has no name to show. */
+export const COPY_LEFT_OUT_BLANK = " It also changed elsewhere";
+/** Approved wording: the word before the last name of a list of file names. */
+export const COPY_LEFT_OUT_LIST_AND = " and ";
+// The save's result line while the other version's copy is held unsent in this browser's store: andvari keeps trying
+// to send it, and the line asks the person to stay signed in until it is sent (the facts of the built code). The forms
+// for an item with no name to show and for a one-time code add come by the two swaps above.
+/** Approved wording: the line while the copy is held in this browser's store. */
+export const COPY_WAITS = "Saved. “{0}” also changed elsewhere, so andvari is saving the other version as a copy. The server hasn't taken the copy yet: andvari is holding it in this browser and keeps trying to send it. Stay signed in to andvari in this browser until it's sent.";
+// In place of COPY_WAITS, exactly when the held copy is in memory only.
+/** Approved wording: the memory-only line, before its pointer. */
+export const COPY_WAITS_MEMORY_ONLY = "Saved. “{0}” also changed elsewhere, so andvari is trying to save the other version as a copy. The server hasn't taken it yet, and andvari can't store it in this browser, so it may be lost before it's sent.";
+/** Approved wording: the memory-only line's pointer, popup only: it needs the name, so never for an item with no name to show. */
+export const COPY_WAITS_MEMORY_ONLY_POINTER = "The other version is still in “{0}”'s history in the web vault and the andvari apps.";
+// The second line under a waiting copy's line, in the popup only (never the page's toast), while the copy's last refusal
+// was quota_exceeded: YOURS for the personal vault or a vault this account owns (the extension has no trash, so it says
+// where the trash is), THEIRS for a vault someone else owns.
+/** Approved wording: the storage-full line under a waiting copy, in the popup, for the personal vault or a vault this account owns. */
+export const COPY_WAITS_STORAGE_FULL_YOURS = "The copy is waiting because you're out of space on this server. To make room, delete items you no longer need and then delete them forever from the trash in the web vault or the andvari apps, or ask the operator for more space.";
+/** Approved wording: the storage-full line under a waiting copy, in the popup, for a vault someone else owns. */
+export const COPY_WAITS_STORAGE_FULL_THEIRS = "The copy is waiting because the vault's owner is out of space on this server: ask them to free up space.";
+// A popup notice, said once, when a held copy landed without source files that downloaded but would not open on 3
+// separate syncs. {0} the saved item's name, {1} the file's name (one file) or the count (several), {2} the names, each
+// in curly quotes, joined as the left-out line joins them. The form for an item with no name to show by the swap below.
+/** Approved wording: one file would not open, its name known. */
+export const COPY_UNOPENED_ONE = "The copy of the change made elsewhere to “{0}” is saved, but its attached file “{1}” was left out: andvari couldn't open it.";
+/** Approved wording: one file would not open, its name not known. */
+export const COPY_UNOPENED_ONE_UNNAMED = "The copy of the change made elsewhere to “{0}” is saved, but 1 attached file was left out: andvari couldn't open it.";
+/** Approved wording: several files would not open, every name known. */
+export const COPY_UNOPENED_MANY = "The copy of the change made elsewhere to “{0}” is saved, but {1} attached files were left out because andvari couldn't open them: {2}.";
+/** Approved wording: several files would not open, not every name known. */
+export const COPY_UNOPENED_MANY_UNNAMED = "The copy of the change made elsewhere to “{0}” is saved, but {1} attached files were left out: andvari couldn't open them.";
+/** Approved wording: the part of each not-opened form that names the item. */
+export const COPY_UNOPENED_NAMED = "The copy of the change made elsewhere to “{0}” is saved, but";
+/** Approved wording: in place of COPY_UNOPENED_NAMED when the item has no name to show. */
+export const COPY_UNOPENED_BLANK = "A copy of a change made elsewhere is saved, but";
+// A popup notice, said once, when a held copy is given up: the vault is now reader-only for this account or the held
+// copy can't be read (with the pointer to the item's history), or the vault is no longer open to this account (no
+// pointer). The forms for an item with no name to show by the swaps below.
+/** Approved wording: the vault turned reader-only for this account, or the held copy can't be read. */
+export const COPY_DROPPED_READER = "andvari couldn't save the copy of the change made elsewhere to “{0}”. That change is still in the item's history in the web vault and the andvari apps.";
+/** Approved wording: the vault is no longer open to this account. */
+export const COPY_DROPPED_GONE = "andvari couldn't save the copy of the change made elsewhere to “{0}”: you no longer have access to the vault it was in.";
+/** Approved wording: the part of each given-up form that names the item. */
+export const COPY_DROPPED_NAMED = "the copy of the change made elsewhere to “{0}”";
+/** Approved wording: in place of COPY_DROPPED_NAMED when the item has no name to show. */
+export const COPY_DROPPED_BLANK = "a copy of a change made elsewhere";
+/** Approved wording: the reader form's pointer to the item's history. */
+export const COPY_DROPPED_POINTER = "That change is still in the item's history in the web vault and the andvari apps.";
+/** Approved wording: in place of COPY_DROPPED_POINTER when the item has no name to show. */
+export const COPY_DROPPED_POINTER_BLANK = "That change is still in its item's history in the web vault and the andvari apps.";
+// In place of the left-out and the not-opened lines, a popup notice said once, when one copy landed without files for
+// both reasons (the server no longer holds some; others would not open). {0} the saved item's name, {1} the total left
+// out (2 or more), {2} the names the server no longer holds, {3} the names that would not open, each list in curly
+// quotes joined as the left-out line joins them. Never on the page's toast.
+/** Approved wording: in the popup, every file name known. */
+export const COPY_JOINED = "The copy of the change made elsewhere to “{0}” is saved, but {1} attached files were left out. The server no longer holds {2} for you, and andvari couldn't open {3}.";
+/** Approved wording: in the popup, not every name known. */
+export const COPY_JOINED_UNNAMED = "The copy of the change made elsewhere to “{0}” is saved, but {1} attached files were left out: the server no longer holds some for you, and andvari couldn't open the rest.";
+/** Approved wording: for an item with no name to show: no item name and no file names. */
+export const COPY_JOINED_BLANK = "A copy of a change made elsewhere is saved, but {1} attached files were left out: the server no longer holds some for you, and andvari couldn't open the rest.";
+// A popup notice, said once per vault, when a kept value's, a moved copy's or a put back's own save met a change made
+// elsewhere under the same item, and that change differs from what andvari saved and opens here: andvari's save stands
+// and the change stays in the item's history. {0} the item's name as saved, its copy mark included, {1} the vault's
+// shown name (the personal vault's is VAULT_ROW_PERSONAL); a vault with no name to show takes the forms without it.
+// The page's toast takes only the two forms that name nothing.
+/** Approved wording: one item, the item and the vault named. */
+export const SAVED_OVER_ONE = "andvari saved “{0}” in “{1}” over a change made elsewhere. That change is still in the item's history in the web vault and the andvari apps.";
+/** Approved wording: one item named, in a vault with no name to show. */
+export const SAVED_OVER_ONE_NO_VAULT = "andvari saved “{0}” over a change made elsewhere. That change is still in the item's history in the web vault and the andvari apps.";
+/** Approved wording: one item with no name to show; {0} the vault's shown name. */
+export const SAVED_OVER_ONE_UNNAMED = "andvari saved an item in “{0}” over a change made elsewhere. That change is still in the item's history in the web vault and the andvari apps.";
+/** Approved wording: one item, nothing named: the popup's and the page's toast form. */
+export const SAVED_OVER_ONE_BLANK = "andvari saved an item over a change made elsewhere. That change is still in the item's history in the web vault and the andvari apps.";
+/** Approved wording: several items; {0} the count, {1} the vault's shown name. */
+export const SAVED_OVER_MANY = "andvari saved {0} items in “{1}” over changes made elsewhere. Those changes are still in the items' history in the web vault and the andvari apps.";
+/** Approved wording: several items in a vault with no name to show: the popup's and the page's toast form; {0} the count. */
+export const SAVED_OVER_MANY_NO_VAULT = "andvari saved {0} items over changes made elsewhere. Those changes are still in the items' history in the web vault and the andvari apps.";
 /** Approved wording (the released extension's own words): a card fill from the page needs the toolbar. */
 export const OPEN_FROM_TOOLBAR_TO_FILL_CARD = "Open andvari from the toolbar to fill this card";
 /** Approved wording (the released extension's own words): a fill wrote both the username and the password. */

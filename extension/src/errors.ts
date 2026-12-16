@@ -574,11 +574,13 @@ export const SAVE_REJECTED_ATTACHMENT = "The server refused this save — an att
  */
 export const SAVE_CANNOT_TELL = "andvari can't tell whether this was saved. Save again: it won't be saved twice in the same vault.";
 /**
- * PLACEHOLDER: a save the server refused as `rejected` because the account is full (`quota_exceeded`). Must say: the
- * server refused it because the account has no room left; saving again won't help until space is freed (or the
- * server's operator gives more). Never "try again", never an attachment.
+ * Approved wording: a save the server refused as `rejected` for space (`quota_exceeded`) in the personal vault or a
+ * shared vault this account owns (the limit is the vault owner's). The extension has no trash, so the line says where
+ * the trash is.
  */
-export const SAVE_REJECTED_FULL = "The server refused this save: your andvari account is full. Free some space, or ask your server's operator for more, then save again.";
+export const SAVE_REJECTED_FULL_YOURS = "The server refused this save: you're out of space on this server. To make room, delete items you no longer need and then delete them forever from the trash in the web vault or the andvari apps, or ask the operator for more space. Then save again.";
+/** Approved wording: a save the server refused for space (`quota_exceeded`) in a vault someone else owns. */
+export const SAVE_REJECTED_FULL_THEIRS = "The server refused this save: the vault's owner is out of space on this server. Ask them to free up space, then save again.";
 /**
  * PLACEHOLDER: a save the server refused as `rejected` because the item, or its attachments, is too large or has too
  * many attachments (`item_too_large`, `item_attachment_quota`, `too_many_attachments`). Must say: it is too large for
@@ -601,9 +603,11 @@ export const SAVE_FAILED = "Could not save — try again.";
 
 /**
  * The line for a refused save. [reason]: for `rejected`, the server's own reason for it (its wire code), so that a full
- * account is said as a full account and a missing attachment as a missing attachment.
+ * account is said as a full account and a missing attachment as a missing attachment. [storageFull]: for a refusal for
+ * space, whose space it is, picked by the vault as the worker picks the storage-full line under a waiting copy ("yours"
+ * for the personal vault or a vault this account owns, "theirs" for a vault someone else owns); none said is "yours".
  */
-export function saveErrorCopy(code: SaveErrorCode | undefined, reason?: string): string {
+export function saveErrorCopy(code: SaveErrorCode | undefined, reason?: string, storageFull?: "yours" | "theirs"): string {
   switch (code) {
     case "shared_vault":
       // A shared vault the write gate refuses now: nothing was written there.
@@ -634,7 +638,7 @@ export function saveErrorCopy(code: SaveErrorCode | undefined, reason?: string):
       // H03 (recheck R37): the server's per-row `rejected` verdict. PERMANENT: the same put fails identically forever,
       // so the retryable default below would be a lie. Said by the server's own reason (BZ): only a missing or
       // mismatched attachment is said as one.
-      if (reason === "quota_exceeded") return SAVE_REJECTED_FULL;
+      if (reason === "quota_exceeded") return storageFull === "theirs" ? SAVE_REJECTED_FULL_THEIRS : SAVE_REJECTED_FULL_YOURS;
       if (reason === "unknown_attachment" || reason === "attachment_mismatch") return SAVE_REJECTED_ATTACHMENT;
       if (reason === "item_too_large" || reason === "item_attachment_quota" || reason === "too_many_attachments") return SAVE_REJECTED_TOO_LARGE;
       return SAVE_REJECTED_OTHER;

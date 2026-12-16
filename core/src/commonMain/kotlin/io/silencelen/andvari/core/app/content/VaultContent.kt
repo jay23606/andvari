@@ -775,6 +775,12 @@ class ContentState internal constructor(
      * wasn't made", [ContentCopy.COPY_BEING_REMOVED]). Null otherwise.
      */
     val removingLine: String? = null,
+    /**
+     * With the notice of a version restore that landed or waits ([VaultContent.restoreItemVersion]): how many of the
+     * version's files it left out because the server no longer holds them (the rest came back with it). 0 otherwise,
+     * and whenever [notice] is null. Additive.
+     */
+    val versionFilesLeftOut: Int = 0,
 )
 
 /** One vault in the holding area ("Recently removed"). */

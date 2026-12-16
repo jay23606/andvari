@@ -1,9 +1,13 @@
 package io.silencelen.andvari.core.client
 
+import io.silencelen.andvari.core.client.items.ConflictCopyFiles
+import io.silencelen.andvari.core.client.items.ItemNotice
 import io.silencelen.andvari.core.crypto.Attachments
 import io.silencelen.andvari.core.crypto.Bytes
 import io.silencelen.andvari.core.crypto.CryptoException
+import io.silencelen.andvari.core.crypto.KeysGoneException
 import io.silencelen.andvari.core.crypto.LifecycleProof
+import io.silencelen.andvari.core.model.wire.SyncItem
 import io.silencelen.andvari.core.model.Mutation
 import io.silencelen.andvari.core.model.PushRequest
 import io.silencelen.andvari.core.model.PendingTransfer
@@ -26,6 +30,35 @@ import kotlinx.io.IOException
 
 /** A newly attached file awaiting upload: the doc's AttachmentRef + plaintext bytes. */
 class PendingUpload(val ref: AttachmentRef, val data: ByteArray)
+
+/**
+ * The put path's refusal of a conflict copy [copyId] that names a file of the version it copies: raised before anything
+ * is sealed, queued or sent (the server binds each file to one item).
+ */
+class ConflictCopyGuardException(val copyId: String) : IllegalArgumentException("a conflict copy never names a file of the version it copies")
+
+/** The server's answer to a conflict copy's put: its row [status] and, for a refusal, its [reason]. */
+class ConflictCopyPutAnswer(val status: String, val reason: String?, val newItemRev: Long?, val serverItem: WireItem?, val sent: Mutation)
+
+// A conflict copy's job and bodies kept at rest by SyncEngine: `sync.ccjob.<copyId>@<owner>` and
+// `sync.ccbody.<copyId>.<newId>@<owner>`, each sealed with the account's local seal for its own purpose.
+private const val COPY_JOB_PREFIX = "sync.ccjob."
+private const val COPY_BODY_PREFIX = "sync.ccbody."
+private const val COPY_JOB_KIND = "conflict-copy-job"
+private const val COPY_BODY_KIND = "conflict-copy-body"
+private const val LOCAL_SYNC_CONFLICT_COPY = "sync-conflict-copy"
+
+/**
+ * Whether [e], a refusal of a conflict copy's upload or put, can never pass, by the one rule every engine keeps
+ * ([ConflictCopyFiles.refusal]): for good, given up at that answer.
+ */
+private fun refusedForGood(e: ApiException): Boolean = ConflictCopyFiles.refusal(e.status, e.code) == ConflictCopyFiles.Refusal.FOR_GOOD
+
+/**
+ * Whether [e], by the same rule, is an answer that can mean the vault was lost: the copy is given up in a run after a
+ * pull that started after it, in the form the vault takes as that pull showed it.
+ */
+private fun refusedForGrant(e: ApiException): Boolean = ConflictCopyFiles.refusal(e.status, e.code) == ConflictCopyFiles.Refusal.GRANT
 
 /**
  * How a save/remove ended (audit 2026-09-13 H18 — the web store's success-as-QUEUED twin).
@@ -301,6 +334,11 @@ class SyncEngine(
      * is only as durable as the cache.
      */
     private val deviceState: DeviceState? = null,
+    /**
+     * This engine's clock, in milliseconds since the epoch: every time the engine stamps, and the bound a save waits for
+     * its conflict copies ([runCopyJobsForSave]), read it. The system clock unless the caller passes its own.
+     */
+    private val clock: () -> Long = { kotlinx.datetime.Clock.System.now().toEpochMilliseconds() },
 ) {
     companion object {
         const val SERVER_BATCH_MAX = 200 // server rejects a push batch larger than this (Service.push)
@@ -408,6 +446,12 @@ class SyncEngine(
     private var pullStartCounter = 0L
     /** The largest start-id among COMPLETED pulls — "a pull started at X has finished". */
     private var freshestCompletedPullStart = 0L
+    /**
+     * The largest start-id among pulls that have ENDED: their own steps run (the conflict copies they found among them).
+     * A conflict copy refused for its grant is given up only by a run after such a pull ([runCopyJob]), never by the
+     * pull's own run, so the person is told it waits first.
+     */
+    private var freshestEndedPullStart = 0L
 
     /** mutationIds re-enqueued by a reinstate replay: a denial of one of these on a LIVE
      *  vault is a calm one-time notice ("recovered edits couldn't be applied"), never a
@@ -1519,6 +1563,8 @@ class SyncEngine(
      * could classify another cycle's staged denial (see [surfaceStagedDenials]).
      */
     suspend fun sync() = syncMutex.withLock {
+        // A new sync: a conflict copy's file that does not open counts once in it (ConflictCopyFiles.run).
+        copyPass = account.newItemId()
         pruneHolding()
         rejectedMutationIds.clear() // H03: per-row verdicts are consumed by the save that sent them; a background cycle starts clean
         flushQueue()
@@ -1606,6 +1652,8 @@ class SyncEngine(
         persistHeldKeys()
         markLiveVaults()
         surfaceKeyAnomalies()
+        // The conflict copies that waited when the last session ended, resumed from where they stopped.
+        runCatching { loadCopyJobs() }
     }
 
     /** Close the underlying cache (must precede deleting its DB file — Windows file locks). */
@@ -1692,6 +1740,7 @@ class SyncEngine(
         materializeOutstandingConflicts()
         surfaceKeyAnomalies()
         surfaceWrongVault()
+        if (myStart > freshestEndedPullStart) freshestEndedPullStart = myStart
     }
 
     /**
@@ -2677,6 +2726,8 @@ class SyncEngine(
     private suspend fun materializeOutstandingConflicts() {
         val envelopes = cache.envelopes()
         val known = envelopes.mapTo(HashSet()) { it.itemId }
+        // The copy ids whose flagged job this pass reached for a marked row.
+        val reached = HashSet<String>()
         for (item in envelopes) {
             if (!item.conflict || item.deleted) continue
             // A reader must not materialize (its push would be denied, spec 03 §5) — the
@@ -2706,18 +2757,65 @@ class SyncEngine(
             // carry on, never let it escape and fail this sync and every later one while the flag stands.
             try {
                 val mutations = mutableListOf<Mutation>()
-                if (copyId !in known && cache.getItem(copyId) == null) {
-                    val copyDoc = doc.copy(name = "${doc.name} (conflict ${isoDate(item.updatedAt)})")
-                    mutations += putMutation(provenance, copyId, copyDoc, 0)
+                // A copy given up ([giveUpCopyJob]) is not made again: the mark is only cleared. Nor is a marked conflict
+                // copy ever copied (a copy put applied over another device's copy): its mark is only cleared.
+                // A row already under the copy id (opening here or not) does not end the copy: the copy's run compares it
+                // with the version it would copy ([ConflictCopyFiles.run]).
+                val rowUnder = copyId in known || cache.getItem(copyId) != null
+                val landed = copyLocked { copyId in landedCopies }
+                val copyNeeded = !landed && !copyGivenUp(copyId) && !ConflictCopyFiles.isCopyName(doc.name) && !keptCopyValue(item.itemId)
+                // A copy of a document with files goes by its job ([runCopyJob]): one made from the displaced value, or one
+                // made here (the flagged road). The mark stays until that copy has landed.
+                var job = copyJob(copyId)
+                if (job == null && copyNeeded) {
+                    // Every marked row, with files or none, is copied from the DISPLACED version, read from the item's
+                    // history (the newest version kept below the mark): one with files as a job whose files go up under
+                    // fresh ids of its own, one without as it is. The marked value, text only, only when the history
+                    // answered and keeps no such version. No answer, a fault, a 404 or a 403: no copy now, and the mark
+                    // stays for a later pull.
+                    val versions = try {
+                        api.itemVersions(item.itemId)
+                    } catch (e: Exception) {
+                        if (e is KeysGoneException || e is kotlin.coroutines.cancellation.CancellationException) throw e
+                        null
+                    } ?: continue
+                    val v = versions.filter { it.rev < item.rev && it.blob.isNotEmpty() }.maxByOrNull { it.rev }
+                    val row = v?.let { WireItem(item.itemId, item.vaultId, it.rev, 0, it.archivedAt, false, false, it.formatVersion, emptyList(), it.blob) }
+                    val shown = row?.let { r -> runCatching { account.decryptItem(r) }.getOrNull() }
+                    when {
+                        // The marked value, text only, only under a copy id that holds no row.
+                        row == null -> if (!rowUnder) mutations += queuedCopyPut(provenance, copyId, item.itemId, doc.copy(name = "${doc.name} (conflict ${isoDate(item.updatedAt)})", attachments = emptyList()), idsOf(doc))
+                        // A kept version that does not open here makes nothing, says nothing and records nothing: the mark
+                        // stays for a later pull, as when the history read gets no answer. That version stays on the server
+                        // for every device of the vault, and another device may open it.
+                        shown == null -> continue
+                        shown.attachments.isEmpty() && !rowUnder -> mutations += queuedCopyPut(provenance, copyId, item.itemId, shown.copy(name = "${shown.name} (conflict ${isoDate(row.updatedAt)})"), emptySet())
+                        // With files, or over a row already under the copy id: a job, whose run settles that row.
+                        else -> job = makeCopyJob(copyId, row, shown, ConflictCopyFiles.Road.FLAGGED)
+                    }
                 }
+                if (job != null) reached += copyId
+                // A save's run still going holds the copies: the row keeps its mark until a later pull finds that run ended.
+                if (job != null && copyRunning) continue
+                if (job != null && !runFlaggedCopyJob(job) && !copyGivenUp(copyId)) continue
                 mutations += putMutation(provenance, item.itemId, doc, item.rev) // clears the flag
                 push(mutations)
+                copyLocked { landedCopies.remove(copyId) }
             } catch (e: ItemChangedVaultsException) {
                 wrongVault.note(item.vaultId)
             } catch (e: VaultKeyNotVerifiedException) {
                 wrongVault.note(item.vaultId)
             }
         }
+        // Every other flagged job still waiting runs in this pass too, whether or not its row came back marked (another
+        // device may have cleared the mark): no flagged job waits from one pull to the next without being run.
+        if (!copyRunning) {
+            if (!copyJobsLoaded) loadCopyJobs()
+            val rest = copyLocked { copyJobs.values.filter { it.road == ConflictCopyFiles.Road.FLAGGED && it.copyId !in reached } }
+            if (saveReconciling) runInSaveBound { holdingCopyRun { for (job in rest) runCopyJob(job) } } else for (job in rest) runCopyJob(job)
+        }
+        // A job made or run here for a flagged row is said as every waiting copy is.
+        noteCopiesWaiting()
     }
 
     /**
@@ -2739,9 +2837,54 @@ class SyncEngine(
         }
         val losingDoc = runCatching { account.decryptItem(losing) }.getOrNull() ?: return // held key → skip
         val copyId = deterministicCopyId(losing.itemId, d.winnerRev)
-        if (cache.getItem(copyId) != null) return // already materialized
+        // A row already held under the copy id is no reason to stop: the copy's put goes over it, and that put's conflict
+        // answer compares what stood there with the copy ([settleCopyConflict]), keeping a value that differs.
+        // A losing version with files is copied by a job, run after the drain ([runCopyJobs]): its files go up under ids
+        // and keys of the copy's own before the copy is put. One without files is put as it always was.
+        if (losingDoc.attachments.isNotEmpty()) {
+            if (copyJob(copyId) == null && !copyGivenUp(copyId)) makeCopyJob(copyId, losing, losingDoc, ConflictCopyFiles.Road.PUSH)
+            return
+        }
         val copyDoc = losingDoc.copy(name = "${losingDoc.name} (conflict ${isoDate(losing.updatedAt)})")
-        push(listOf(putMutation(SealProvenance.Envelope(losing.vaultId), copyId, copyDoc, 0)))
+        push(listOf(queuedCopyPut(SealProvenance.Envelope(losing.vaultId), copyId, losing.itemId, copyDoc, idsOf(losingDoc))))
+    }
+
+    /** The item each queued copy put of this session was made from, by copy id ([queuedCopyPut]), in memory. */
+    private val queuedCopySources = HashMap<String, String>()
+
+    /** The id derived from [text] as the copy's other ids are: the UUID-shaped sha256 of it. */
+    private fun copyDerivedId(text: String): String = Bytes.uuidV4FromBytes(account.cryptoProvider().sha256(text.encodeToByteArray()))
+
+    /**
+     * The queued put of a conflict copy without files: [doc] as the new item [copyId], copied from [sourceId]. Its mutation
+     * id is derived from the copy id, which marks it as a copy's own put ([isCopyPut]) after a restart too; its conflict
+     * answer is settled as a copy job's put is, never copied again ([settleQueuedCopyPut]).
+     */
+    private fun queuedCopyPut(provenance: SealProvenance, copyId: String, sourceId: String, doc: ItemDoc, copyOf: Set<String>): Mutation {
+        val m = putMutation(provenance, copyId, doc, 0, copyOf, copyDerivedId("conflict copy|$copyId"))
+        copyLocked { queuedCopySources[copyId] = sourceId }
+        return m
+    }
+
+    /** Whether [m] is a conflict copy's own put, queued ([queuedCopyPut]) or a job's: its mutation id is derived from its item id. */
+    private fun isCopyPut(m: Mutation): Boolean =
+        m.op == "put" && (m.mutationId == copyDerivedId("conflict copy|${m.itemId}") || m.mutationId == copyDerivedId("conflict|${m.itemId}"))
+
+    /**
+     * The queued put [m] of a copy without files answered conflict ([r]): what it went over is compared with the copy as
+     * put, as for a copy job's put ([settleCopyConflict]), and nothing is copied from it. The item it was copied from is
+     * known in the session that made it; after a restart the live-value check finds no item, and a differing value is kept.
+     * False where a read gets a fault or no answer: the row stays queued, and its put sent again is answered again.
+     */
+    private suspend fun settleQueuedCopyPut(m: Mutation, r: io.silencelen.andvari.core.model.MutationResult): Boolean {
+        val up = m.item ?: return true
+        val row = WireItem(m.itemId, m.vaultId, 0, 0, 0, false, false, up.formatVersion, up.attachmentIds, up.blob)
+        val asPut = copyOpenedOrNull(row) ?: return true
+        val source = copyLocked { queuedCopySources[m.itemId] } ?: ""
+        val job = ConflictCopyFiles.Job(m.itemId, source, m.vaultId, row.toSync(), asPut.name, emptyList())
+        if (!settleCopyConflict(job, asPut, ConflictCopyPutAnswer(r.status, r.reason, r.newItemRev, r.serverItem, m))) return false
+        copyLocked { queuedCopySources.remove(m.itemId) }
+        return true
     }
 
     /** PDD-1: a server-returned displaced value, the winner's rev, and the vault the losing put was pushed to. */
@@ -2752,16 +2895,781 @@ class SyncEngine(
     private fun deterministicCopyId(itemId: String, rev: Long): String =
         ConflictCopy.id(account.cryptoProvider(), itemId, rev)
 
-    /** A put sealed through [sealFor] (INV-SEAL / INV-HOME / INV-WRITE-KEY): the vault IS the provenance's. */
-    private fun putMutation(provenance: SealProvenance, itemId: String, doc: ItemDoc, baseItemRev: Long): Mutation =
-        Mutation(
-            mutationId = account.newItemId(),
+    /**
+     * A put sealed through [sealFor] (INV-SEAL / INV-HOME / INV-WRITE-KEY): the vault IS the provenance's. A conflict copy
+     * passes the files of the version it copies as [copyOf]: one that names any of them is refused
+     * ([ConflictCopyGuardException]) before it is sealed.
+     */
+    private fun putMutation(
+        provenance: SealProvenance, itemId: String, doc: ItemDoc, baseItemRev: Long, copyOf: Set<String> = emptySet(),
+        mutationId: String = account.newItemId(),
+    ): Mutation {
+        if (doc.attachments.any { it.id in copyOf }) throw ConflictCopyGuardException(itemId)
+        return Mutation(
+            mutationId = mutationId,
             op = "put",
             itemId = itemId,
             vaultId = provenance.vaultId,
             baseItemRev = baseItemRev,
             item = sealFor(provenance, itemId, doc),
         )
+    }
+
+    // ---- conflict copies of documents with files (spec 03 §5, §9) ----
+
+    /*
+     * A conflict copy of a version with files goes by a job ([ConflictCopyFiles.Job]) run by the one shared helper
+     * ([ConflictCopyFiles.run]) through this engine's io ([copyIo]): each file goes up again under an id and a key of the
+     * copy's own before the copy is put, and the copy never names a file of its source. The job is kept at rest from the
+     * moment it is made, sealed whole with the account's local seal ([Account.sealLocalRecord]) with its owner named beside
+     * the seal and in its header; so are the copy's upload-ready bodies, before anything goes up, so every retry sends the
+     * same bytes under the same ids. Until the copy is on the server the job waits and the conflict mark stays.
+     */
+    private val copyLock = kotlinx.atomicfu.locks.SynchronizedObject()
+    private val copyJobs = LinkedHashMap<String, ConflictCopyFiles.Job>()
+    private val copyJobsAtRest = HashSet<String>()
+    private val copiesGivenUp = HashSet<String>()
+    private val copyNoticeList = ArrayList<ItemNotice>()
+    private val copyWaitReasons = HashMap<String, String>()
+
+    /**
+     * Copy ids whose copy landed in this session (a flagged row's possibly under a fresh id) while the row may still be
+     * marked: the pull's pass clears that mark and copies nothing again.
+     */
+    private val landedCopies = HashSet<String>()
+
+    /** [job]'s copy landed: its row's mark is cleared by the pull's pass, and nothing is copied again. */
+    private fun noteCopyLanded(job: ConflictCopyFiles.Job) {
+        copyLocked { landedCopies.add(job.copyId) }
+    }
+    private val copyUnknownAnswers = HashMap<String, Int>()
+
+    /** Copies refused by an answer that can mean the vault was lost, each with the pull count at the refusal ([runCopyJob]). */
+    private val copyGrantRefusals = HashMap<String, Long>()
+    private var copyJobsLoaded = false
+    private var copyRunning = false
+
+    /**
+     * A put the server took in a drain ([flushQueue]): the revision it stored the put at, and the put as sent. Core applies
+     * nothing at once, so until the pull after that drain the cache still holds the value from before the put.
+     */
+    private class TakenPut(val rev: Long, val sent: Mutation)
+
+    /** The puts the server took in the drain going now, by item id; null between drains. A drain run inside it adds to it. */
+    private var drainTaken: MutableMap<String, TakenPut>? = null
+
+    /** The puts the server took in the drain whose copy run is going ([runCopyJobs]), by item id; empty outside such a run. */
+    private var copyRunTaken: Map<String, TakenPut> = emptyMap()
+    private var copyPass: String = ""
+    private val copyJson = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+
+    private fun <T> copyLocked(block: () -> T): T = kotlinx.atomicfu.locks.synchronized(copyLock, block)
+
+    private fun copyJob(copyId: String): ConflictCopyFiles.Job? = copyLocked { copyJobs[copyId] }
+
+    private fun copyGivenUp(copyId: String): Boolean = copyLocked { copyId in copiesGivenUp }
+
+    private fun idsOf(doc: ItemDoc): Set<String> = doc.attachments.mapTo(HashSet()) { it.id }
+
+    private fun WireItem.toSync() = SyncItem(itemId, vaultId, rev, createdAt, updatedAt, deleted, conflict, formatVersion, attachmentIds, blob)
+
+    private fun SyncItem.toWire() = WireItem(itemId, vaultId, rev, createdAt, updatedAt, deleted, conflict, formatVersion, attachmentIds, blob)
+
+    /** The notices about conflict copies of documents with files: the kinds and fields ItemEngine raises, worded alike. */
+    fun conflictCopyNotices(): List<ItemNotice> = copyLocked { copyNoticeList.toList() }
+
+    fun dismissConflictCopyNotice(id: String) {
+        copyLocked { copyNoticeList.removeAll { it.id == id } }
+    }
+
+    /** How many conflict copies of documents with files wait on this device for the server, each one change not sent. */
+    fun conflictCopiesWaiting(): Int = copyLocked { copyJobs.size }
+
+    /** Each waiting conflict copy's kept version, opened whole (the files it names are the source's until it is sent). */
+    fun waitingConflictCopyDocs(): List<ItemDoc> =
+        copyLocked { copyJobs.values.toList() }.mapNotNull { job -> runCatching { account.decryptItem(job.row.toWire()) }.getOrNull() }
+
+    /**
+     * The conflict copy [doc] put as the new item [copyId] in [vaultId], directly and never queued, sent once: a copy of a
+     * version that names the files [copyOf], refused ([ConflictCopyGuardException]) before anything is sealed or sent when
+     * it names one of them. Answers the server's word on the put; throws what the push throws.
+     */
+    suspend fun putConflictCopy(copyId: String, vaultId: String, doc: ItemDoc, copyOf: Set<String>): ConflictCopyPutAnswer? {
+        // The copy's one mutation id, derived from the copy id as the item engine derives it: a run after a lost answer or a
+        // restart sends the same id, and the server answers a repeat from its journal, so nothing is applied twice.
+        val putId = Bytes.uuidV4FromBytes(account.cryptoProvider().sha256("conflict|$copyId".encodeToByteArray()))
+        val m = putMutation(SealProvenance.Envelope(vaultId), copyId, doc, 0, copyOf, putId)
+        val r = api.push(PushRequest(listOf(m))).results.firstOrNull { it.mutationId == m.mutationId } ?: return null
+        return ConflictCopyPutAnswer(r.status, r.reason, r.newItemRev, r.serverItem, m)
+    }
+
+    /** The job for a copy of [row] (whose document is [doc]) as [copyId], come by [road]; kept at rest at once. */
+    private fun makeCopyJob(copyId: String, row: WireItem, doc: ItemDoc, road: ConflictCopyFiles.Road): ConflictCopyFiles.Job {
+        val crypto = account.cryptoProvider()
+        // The flagged road's files take fresh ids: the derived ones are the pushing device's, whose copy may be on its way.
+        val newId: (String) -> String =
+            if (road == ConflictCopyFiles.Road.FLAGGED) { _ -> account.newItemId() } else { srcId -> Bytes.uuidV4FromBytes(crypto.sha256("conflict-file|$copyId|$srcId".encodeToByteArray())) }
+        val made = ConflictCopyFiles.makeJob(
+            copyId, row.toSync(), doc, "${doc.name} (conflict ${isoDate(row.updatedAt)})",
+            newId,
+            { crypto.randomBytes(32) },
+            road,
+        )
+        var added = false
+        val job = copyLocked { copyJobs.getOrPut(copyId) { added = true; made } }
+        if (added) keepCopyJob(job)
+        return job
+    }
+
+    private fun copyOwner(): String? = account.userId.takeIf { it.isNotEmpty() }
+
+    /** [job] sealed whole for this account, its header naming the whole record key (kind, owner, copy), kept at rest. */
+    private fun keepCopyJob(job: ConflictCopyFiles.Job) {
+        val owner = copyOwner() ?: return
+        cache.setClientState("$COPY_JOB_PREFIX${job.copyId}@$owner", sealedCopyJob(owner, job))
+        if (cache.durable) copyLocked { copyJobsAtRest.add(job.copyId) }
+    }
+
+    /** [job]'s record for [owner], sealed whole as [keepCopyJob] keeps it. */
+    private fun sealedCopyJob(owner: String, job: ConflictCopyFiles.Job): String {
+        val plain = "$COPY_JOB_KIND|$owner|${job.copyId}|".encodeToByteArray() +
+            copyJson.encodeToString(ConflictCopyFiles.Job.serializer(), job).encodeToByteArray()
+        val sealed = try {
+            account.sealLocalRecord(LOCAL_SYNC_CONFLICT_COPY, plain)
+        } finally {
+            plain.fill(0)
+        }
+        return Bytes.toB64(sealed)
+    }
+
+    /**
+     * [job], moved to its fresh ids, kept at rest in one transaction with [bodies] (sealed as [keepCopyBodies] seals them)
+     * and with the kept bodies of the [dropped] file ids removed: the job record and its bodies never name two sets of
+     * file ids at once.
+     */
+    private fun keepFreshCopyJob(job: ConflictCopyFiles.Job, bodies: Map<String, ByteArray>, dropped: List<String>) {
+        val owner = copyOwner() ?: return
+        val record = sealedCopyJob(owner, job)
+        val records = bodies.map { (newId, body) ->
+            newId to Bytes.toB64(account.sealLocalRecord(LOCAL_SYNC_CONFLICT_COPY, "$COPY_BODY_KIND|$owner|${job.copyId}|$newId|".encodeToByteArray() + body))
+        }
+        cache.atomically {
+            cache.setClientState("$COPY_JOB_PREFIX${job.copyId}@$owner", record)
+            for ((newId, sealed) in records) cache.setClientState("$COPY_BODY_PREFIX${job.copyId}.$newId@$owner", sealed)
+            for (old in dropped) cache.setClientState("$COPY_BODY_PREFIX${job.copyId}.$old@$owner", null)
+        }
+        if (cache.durable) copyLocked { copyJobsAtRest.add(job.copyId) }
+    }
+
+    /** The first [n] `|`-ended fields of a kept record's header, and where the rest begins; null where it holds fewer. */
+    private fun copyHeader(plain: ByteArray, n: Int): Pair<List<String>, Int>? {
+        val fields = ArrayList<String>(n)
+        var start = 0
+        while (fields.size < n) {
+            var end = start
+            while (end < plain.size && plain[end] != '|'.code.toByte()) end++
+            if (end >= plain.size) return null
+            fields += plain.decodeToString(start, end)
+            start = end + 1
+        }
+        return fields to start
+    }
+
+    /**
+     * Every job kept at rest for this account taken into memory. A record of another account, or one that names no owner,
+     * is left as it is. One of this account that does not open, or whose header names this owner with another kind or
+     * copy, is given up as unreadable; one whose header names another owner is left as it is.
+     */
+    private fun loadCopyJobs() {
+        val owner = copyOwner() ?: return
+        for ((key, text) in cache.clientStates(COPY_JOB_PREFIX)) {
+            val rest = key.removePrefix(COPY_JOB_PREFIX)
+            if (rest.substringAfter('@', "") != owner) continue
+            val copyId = rest.substringBefore('@')
+            if (copyJob(copyId) != null) continue
+            val plain = runCatching { Bytes.fromB64(text) }.getOrNull()?.let { account.openLocalRecord(LOCAL_SYNC_CONFLICT_COPY, it) }
+            if (plain == null) {
+                giveUpCopyJob(copyId, null, ItemNotice.GIVEN_UP_UNREADABLE)
+                continue
+            }
+            val header = copyHeader(plain, 3)
+            if (header != null && header.first[1] != owner) {
+                plain.fill(0)
+                continue
+            }
+            if (header == null || header.first != listOf(COPY_JOB_KIND, owner, copyId)) {
+                plain.fill(0)
+                giveUpCopyJob(copyId, null, ItemNotice.GIVEN_UP_UNREADABLE)
+                continue
+            }
+            val job = try {
+                runCatching { copyJson.decodeFromString(ConflictCopyFiles.Job.serializer(), plain.decodeToString(header.second, plain.size)) }.getOrNull()
+            } finally {
+                plain.fill(0)
+            } ?: continue
+            if (job.copyId != copyId) {
+                giveUpCopyJob(copyId, job, ItemNotice.GIVEN_UP_UNREADABLE)
+                continue
+            }
+            if (job.row.itemId != job.itemId || job.row.vaultId != job.vaultId) continue
+            copyLocked {
+                copyJobs.getOrPut(copyId) { job }
+                if (cache.durable) copyJobsAtRest.add(copyId)
+            }
+        }
+        copyJobsLoaded = true
+    }
+
+    /** A kept body whose header names this account and another kind, copy or file: its copy is given up as unreadable. */
+    private class MisfiledCopyBody : Exception()
+
+    /** A refusal of the copy's put or uploads that can never pass: the copy is given up. */
+    private class CopyRefusedForGood : Exception()
+
+    /** A refusal of the copy's put or uploads that can mean the vault was lost: given up in a run after a later pull. */
+    private class CopyRefusedGrant : Exception()
+
+    /** The upload-ready bodies of [job]'s files kept for this account, by the copy's file id; another owner's are never read. */
+    private fun keptCopyBodies(job: ConflictCopyFiles.Job): Map<String, ByteArray> {
+        val owner = copyOwner() ?: return emptyMap()
+        val out = LinkedHashMap<String, ByteArray>()
+        for (f in job.files) {
+            val record = cache.clientState("$COPY_BODY_PREFIX${job.copyId}.${f.newId}@$owner")?.let { runCatching { Bytes.fromB64(it) }.getOrNull() } ?: continue
+            val plain = account.openLocalRecord(LOCAL_SYNC_CONFLICT_COPY, record) ?: continue
+            val header = copyHeader(plain, 4)
+            when {
+                header != null && header.first[1] != owner -> {}
+                header != null && header.first == listOf(COPY_BODY_KIND, owner, job.copyId, f.newId) -> out[f.newId] = plain.copyOfRange(header.second, plain.size)
+                else -> {
+                    plain.fill(0)
+                    for (b in out.values) b.fill(0)
+                    throw MisfiledCopyBody()
+                }
+            }
+            plain.fill(0)
+        }
+        return out
+    }
+
+    /** [bodies] (upload-ready, by the copy's file id) sealed for this account and kept beside any kept, in one transaction. */
+    private fun keepCopyBodies(job: ConflictCopyFiles.Job, bodies: Map<String, ByteArray>) {
+        val owner = copyOwner() ?: return
+        val records = bodies.map { (newId, body) ->
+            newId to Bytes.toB64(account.sealLocalRecord(LOCAL_SYNC_CONFLICT_COPY, "$COPY_BODY_KIND|$owner|${job.copyId}|$newId|".encodeToByteArray() + body))
+        }
+        cache.atomically { for ((newId, record) in records) cache.setClientState("$COPY_BODY_PREFIX${job.copyId}.$newId@$owner", record) }
+    }
+
+    /** This account's record of [copyId] and its kept bodies out of the cache, in one transaction; another account's stay. */
+    private fun dropCopyRecords(copyId: String) {
+        val owner = copyOwner() ?: return
+        cache.atomically {
+            cache.setClientState("$COPY_JOB_PREFIX$copyId@$owner", null)
+            for ((key, _) in cache.clientStates("$COPY_BODY_PREFIX$copyId.")) if (key.substringAfter('@', "") == owner) cache.setClientState(key, null)
+        }
+    }
+
+    /** The copy [copyId] is on the server: its job, record and bodies end together. */
+    private fun endCopyJob(copyId: String) {
+        dropCopyRecords(copyId)
+        copyLocked {
+            copyJobs.remove(copyId)
+            copyJobsAtRest.remove(copyId)
+            copyWaitReasons.remove(copyId)
+            copyUnknownAnswers.remove(copyId)
+            copyGrantRefusals.remove(copyId)
+        }
+    }
+
+    /** The copy [copyId] given up for [reason]: retrying stops, its job and records go, and the notice is raised once per copy. */
+    private fun giveUpCopyJob(copyId: String, job: ConflictCopyFiles.Job?, reason: String) {
+        endCopyJob(copyId)
+        // The flagged road's copy says nothing in any state: every line belongs to the pushing device's copy.
+        if (!copyLocked { copiesGivenUp.add(copyId) } || job?.road == ConflictCopyFiles.Road.FLAGGED) return
+        val itemName = job?.let { j -> runCatching { cache.getItem(j.itemId)?.doc?.name }.getOrNull() }
+        val notice = ItemNotice(
+            account.newItemId(), job?.vaultId ?: "", job?.let { copyVaultName(it.vaultId) } ?: "", ItemNotice.CONFLICT_COPY_GIVEN_UP,
+            reason = reason, itemName = itemName, road = job?.road?.wire, copyId = copyId,
+        )
+        copyLocked { if (copyNoticeList.none { it.kind == ItemNotice.CONFLICT_COPY_GIVEN_UP && it.copyId == copyId }) copyNoticeList.add(notice) }
+    }
+
+    private fun copyVaultName(vaultId: String): String =
+        runCatching { cache.vaults().find { it.vaultId == vaultId }?.let { account.decryptVaultName(vaultId, it.metaBlob) } }.getOrNull() ?: VAULT_NAME_FALLBACK
+
+    /**
+     * Runs every waiting job of the push and held-newer roads ([runCopyJob]) once; one that does not land waits for the
+     * next drain. A flagged row's job never runs here: only the pull's own pass runs it, once the store holds the server's
+     * rows ([materializeOutstandingConflicts]). [taken] holds the puts the server took in the drain that started this run,
+     * for the live-value check of its copies ([liveValueOf]).
+     */
+    private suspend fun runCopyJobs(taken: Map<String, TakenPut>) {
+        if (copyRunning) return
+        copyRunning = true
+        copyRunTaken = taken
+        try {
+            if (!copyJobsLoaded) loadCopyJobs()
+            for (job in copyLocked { copyJobs.values.filter { it.road != ConflictCopyFiles.Road.FLAGGED } }) runCopyJob(job)
+        } finally {
+            copyRunTaken = emptyMap()
+            copyRunning = false
+            noteCopiesWaiting()
+        }
+    }
+
+    /**
+     * One conflict copy of a document with files, run by [ConflictCopyFiles.run] through [copyIo]. Answers whether the copy
+     * is on the server. A vault now reader-only, or no longer held, gives the copy up; one whose key cannot seal now waits.
+     * A version that does not open under the key held gives it up as unreadable; a refusal that can never pass gives it
+     * up (the gone form where the vault is no longer held). A refusal that can mean the vault was lost leaves it waiting,
+     * not sent again, until a pull that started after that refusal has shown the vault; the first run after that gives it
+     * up in the form the vault then takes. Anything else waits, the job and its bodies kept.
+     */
+    private suspend fun runCopyJob(job: ConflictCopyFiles.Job): Boolean {
+        if (copyJob(job.copyId) == null) return !copyGivenUp(job.copyId)
+        // A job ends on the answer to its own put, sent again under the job's one mutation id ([putConflictCopy]); the
+        // pushing device's put that never landed is applied over another device's copy. A flagged row's copy ends on a row
+        // under its copy id only where that row opens to the version it would copy ([ConflictCopyFiles.run]).
+        if (account.roleFor(job.vaultId) == "reader") {
+            giveUpCopyJob(job.copyId, job, ItemNotice.GIVEN_UP_READER)
+            return false
+        }
+        if (!account.hasVault(job.vaultId) && cache.vaults().none { it.vaultId == job.vaultId }) {
+            giveUpCopyJob(job.copyId, job, ItemNotice.GIVEN_UP_GONE)
+            return false
+        }
+        // Said to wait meanwhile; the pull's own run of a flagged row never gives it up (the save that met the refusal
+        // pulls at once, and would give it up unsaid).
+        val refusedBefore = copyLocked { copyGrantRefusals[job.copyId] }
+        if (refusedBefore != null) {
+            if (freshestEndedPullStart > refusedBefore) {
+                giveUpCopyJob(job.copyId, job, if (account.hasVault(job.vaultId)) ItemNotice.GIVEN_UP_REFUSED else ItemNotice.GIVEN_UP_GONE)
+            }
+            return false
+        }
+        if (!account.canSealUnder(job.vaultId)) return false
+        return try {
+            when (val result = ConflictCopyFiles.run(account.cryptoProvider(), job, copyIo, copyPass)) {
+                ConflictCopyFiles.Result.Waits -> false
+                ConflictCopyFiles.Result.Landed -> true
+                // Another device's copy of the same version stands under the copy id: nothing sent, nothing said.
+                ConflictCopyFiles.Result.Stands -> {
+                    endCopyJob(job.copyId)
+                    true
+                }
+                ConflictCopyFiles.Result.Unreadable -> {
+                    giveUpCopyJob(job.copyId, job, ItemNotice.GIVEN_UP_UNREADABLE)
+                    false
+                }
+                is ConflictCopyFiles.Result.LandedWithLeftOut -> {
+                    val notice = ItemNotice(
+                        account.newItemId(), job.vaultId, copyVaultName(job.vaultId), ItemNotice.CONFLICT_COPY_FILES_LEFT_OUT, result.count,
+                        itemName = job.name, fileNames = result.names, unopenableNames = result.unopenable, road = job.road.wire,
+                        copyId = job.copyId, sourceName = runCatching { cache.getItem(job.itemId)?.doc?.name }.getOrNull(),
+                    )
+                    copyLocked { copyNoticeList.add(notice) }
+                    true
+                }
+            }
+        } catch (e: MisfiledCopyBody) {
+            giveUpCopyJob(job.copyId, job, ItemNotice.GIVEN_UP_UNREADABLE)
+            false
+        } catch (e: CopyRefusedForGood) {
+            giveUpCopyJob(job.copyId, job, if (account.hasVault(job.vaultId)) ItemNotice.GIVEN_UP_REFUSED else ItemNotice.GIVEN_UP_GONE)
+            false
+        } catch (e: CopyRefusedGrant) {
+            copyLocked {
+                copyGrantRefusals.getOrPut(job.copyId) { pullStartCounter }
+                copyWaitReasons.remove(job.copyId)
+            }
+            false
+        } catch (e: ItemChangedVaultsException) {
+            wrongVault.note(job.vaultId)
+            false
+        } catch (e: VaultKeyNotVerifiedException) {
+            wrongVault.note(job.vaultId)
+            false
+        } catch (e: Exception) {
+            if (e is KeysGoneException || e is kotlin.coroutines.cancellation.CancellationException) throw e
+            if (e is ApiException) copyLocked { copyWaitReasons[job.copyId] = e.code }
+            false
+        }
+    }
+
+    /** This engine's io for a conflict copy's run ([ConflictCopyFiles.run]). */
+    private val copyIo = object : ConflictCopyFiles.Io {
+        override suspend fun open(job: ConflictCopyFiles.Job): ConflictCopyFiles.Opened = try {
+            ConflictCopyFiles.Opened.Doc(account.decryptItem(job.row.toWire()))
+        } catch (e: KeysGoneException) {
+            throw e
+        } catch (e: Exception) {
+            // The key for its vault is held and the version does not open under it: nothing can be sent. No key held, or a
+            // format newer than this build: it waits.
+            if (!account.hasVault(job.vaultId) || job.row.formatVersion > io.silencelen.andvari.core.client.items.ItemCodec.ITEM_FORMAT_VERSION) ConflictCopyFiles.Opened.Waits else ConflictCopyFiles.Opened.Unreadable
+        }
+
+        override suspend fun keepJob(job: ConflictCopyFiles.Job) {
+            val still = copyLocked {
+                if (copyJobs.containsKey(job.copyId)) {
+                    copyJobs[job.copyId] = job
+                    true
+                } else {
+                    false
+                }
+            }
+            if (still) keepCopyJob(job)
+        }
+
+        override suspend fun keptBodies(job: ConflictCopyFiles.Job): Map<String, ByteArray> = keptCopyBodies(job)
+
+        override suspend fun rowUnderCopyId(job: ConflictCopyFiles.Job, asPut: ItemDoc): ConflictCopyFiles.RowUnder {
+            // Every row held, whether or not it opens here.
+            if (cache.envelopes().none { it.itemId == job.copyId }) return ConflictCopyFiles.RowUnder.NONE
+            val theirs = cache.getItem(job.copyId)?.doc ?: return ConflictCopyFiles.RowUnder.OTHER
+            return if (sameAsCopy(job, theirs, asPut)) ConflictCopyFiles.RowUnder.SAME else ConflictCopyFiles.RowUnder.OTHER
+        }
+
+        override fun freshId(): String = account.newItemId()
+
+        override fun freshFileKey(): ByteArray = account.cryptoProvider().randomBytes(32)
+
+        override suspend fun keepFreshId(job: ConflictCopyFiles.Job, bodies: Map<String, ByteArray>, dropped: List<String>): Boolean {
+            if (!copyLocked { copyJobs.containsKey(job.copyId) }) return false
+            // At rest first, in one write: a write that throws leaves the job and its bodies as they were, and nothing is sent.
+            keepFreshCopyJob(job, bodies, dropped)
+            return copyLocked {
+                if (copyJobs.containsKey(job.copyId)) {
+                    copyJobs[job.copyId] = job
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+
+        override suspend fun keepBodies(job: ConflictCopyFiles.Job, bodies: Map<String, ByteArray>) = keepCopyBodies(job, bodies)
+
+        override suspend fun fetch(ref: AttachmentRef): ConflictCopyFiles.Fetch = try {
+            ConflictCopyFiles.Fetch.Plain(downloadAttachment(ref))
+        } catch (e: KeysGoneException) {
+            throw e
+        } catch (e: ApiException) {
+            ConflictCopyFiles.Fetch.Refused(e.status, e.code)
+        } catch (e: CryptoException) {
+            // Downloaded and does not open: counted per sync, then left out (ConflictCopyFiles.run).
+            ConflictCopyFiles.Fetch.Unopenable
+        } catch (e: Exception) {
+            if (e is kotlin.coroutines.cancellation.CancellationException) throw e
+            ConflictCopyFiles.Fetch.Failed
+        }
+
+        override suspend fun upload(job: ConflictCopyFiles.Job, newId: String, body: ByteArray) {
+            try {
+                api.uploadAttachment(newId, job.putId, job.vaultId, body)
+            } catch (e: ApiException) {
+                if (refusedForGood(e)) throw CopyRefusedForGood()
+                if (refusedForGrant(e)) throw CopyRefusedGrant()
+                throw e
+            }
+        }
+
+        override suspend fun put(job: ConflictCopyFiles.Job, doc: ItemDoc, sourceIds: Set<String>): Boolean {
+            val answer = try {
+                putConflictCopy(job.putId, job.vaultId, doc, sourceIds)
+            } catch (e: ApiException) {
+                if (refusedForGood(e)) throw CopyRefusedForGood()
+                if (refusedForGrant(e)) throw CopyRefusedGrant()
+                throw e
+            } ?: return false
+            return when (answer.status) {
+                "applied" -> {
+                    endCopyJob(job.copyId)
+                    noteCopyLanded(job)
+                    true
+                }
+                // The put went over a value already under the copy's id: settled by what that value is, before this job
+                // ends ([settleCopyConflict]). A fault reading it waits.
+                "conflict" -> {
+                    if (!settleCopyConflict(job, doc, answer)) return false
+                    endCopyJob(job.copyId)
+                    noteCopyLanded(job)
+                    true
+                }
+                "denied" -> throw CopyRefusedGrant()
+                "rejected" -> {
+                    val reason = answer.reason ?: "rejected"
+                    val how = ConflictCopyFiles.rowRefusal(reason)
+                    if (how == ConflictCopyFiles.Refusal.FOR_GOOD) throw CopyRefusedForGood()
+                    if (how == ConflictCopyFiles.Refusal.GRANT) throw CopyRefusedGrant()
+                    // An unknown file is uploaded once more by the next run; a second such answer can never pass.
+                    if (reason == "unknown_attachment" && copyLocked { (copyUnknownAnswers[job.copyId] ?: 0).also { copyUnknownAnswers[job.copyId] = it + 1 } } >= 1) throw CopyRefusedForGood()
+                    copyLocked { copyWaitReasons[job.copyId] = reason }
+                    false
+                }
+                else -> false
+            }
+        }
+    }
+
+    /** What a copy put's conflict answer says the put went over: [row], or null where neither the answer nor the history holds it. */
+    private class CopyWentOver(val row: WireItem?)
+
+    /**
+     * The value a put under [itemId] in [vaultId] went over: the answer's [served] item or, where the answer leaves it out
+     * (a put sent again and answered from the server's journal included), the newest version below [putRev], the revision
+     * the server stored the put at, in the item's history. Null where that read gets a fault or no answer.
+     */
+    private suspend fun copyWentOver(itemId: String, vaultId: String, served: WireItem?, putRev: Long): CopyWentOver? {
+        if (served != null) return CopyWentOver(served)
+        val versions = try {
+            api.itemVersions(itemId)
+        } catch (e: Exception) {
+            if (e is KeysGoneException || e is kotlin.coroutines.cancellation.CancellationException) throw e
+            return null
+        }
+        val v = versions.filter { it.rev < putRev && it.blob.isNotEmpty() }.maxByOrNull { it.rev } ?: return CopyWentOver(null)
+        return CopyWentOver(WireItem(itemId, vaultId, v.rev, 0, v.archivedAt, false, false, v.formatVersion, emptyList(), v.blob))
+    }
+
+    /** [row] opened under the key held for its vault; null where no key is held or it does not open under it. */
+    private fun copyOpenedOrNull(row: WireItem): ItemDoc? = try {
+        account.decryptItem(row)
+    } catch (e: KeysGoneException) {
+        throw e
+    } catch (e: Exception) {
+        null
+    }
+
+    /**
+     * The put of [job]'s copy (as put: [asPut]) answered conflict ([answer]): it went over a value already under the copy's
+     * id ([copyWentOver]), which may be a person's edit of a copy. An answer and a history that hold neither end the copy as
+     * landed, with nothing kept or said; so does a deletion, as any put over one. A kept value's or a moved copy's own put
+     * ends as landed, and nothing is kept or moved from it again ([settleOwnCopyPut]). A newer app's value (a format above
+     * what this build reads) is put back as it is, and the copy's own value kept ([moveCopyOff]). A value that does not open
+     * under the key held, that equals the copy as put ([sameAsCopy]), or that is the live value of the item the copy was
+     * made from ([isLiveValueOfCopiedItem]) keeps nothing and says nothing. Any other value is kept once
+     * ([keepCopyValue]), its record at rest before the copy's job ends. False when a read gets a fault or no answer: the
+     * job waits, and its put sent again is answered again.
+     */
+    private suspend fun settleCopyConflict(job: ConflictCopyFiles.Job, asPut: ItemDoc, answer: ConflictCopyPutAnswer): Boolean {
+        val putRev = answer.newItemRev ?: return true
+        val displaced = (copyWentOver(job.putId, job.vaultId, answer.serverItem, putRev) ?: return false).row ?: return true
+        if (displaced.itemId != job.putId || displaced.vaultId != job.vaultId || displaced.deleted) return true
+        if (job.keep) {
+            settleOwnCopyPut(job, displaced, asPut, putRev, asPut.name)
+            return true
+        }
+        // The keep's id follows the copy-id rule: the id the copy was put under, and the revision of the put that went over
+        // its value.
+        val keepId = deterministicCopyId(job.putId, putRev)
+        if (displaced.formatVersion > io.silencelen.andvari.core.client.items.ItemCodec.ITEM_FORMAT_VERSION) {
+            return moveCopyOff(job, asPut, answer.sent, displaced, keepId, putRev)
+        }
+        val shown = copyOpenedOrNull(displaced) ?: return true
+        if (sameAsCopy(job, shown, asPut) || isLiveValueOfCopiedItem(job, shown)) return true
+        keepCopyValue(displaced, shown, keepId)
+        return true
+    }
+
+    /**
+     * A put that ends as landed whatever its conflict answer says it went over ([displaced]): a kept value's or a moved
+     * copy's own put ([asPut] as put), or a newer app's value put back (null: it does not open here). Where [displaced]
+     * opens here and differs from what was put, one notice says so ([noteCopySavedOver]) naming [name]; otherwise nothing
+     * is said.
+     */
+    private suspend fun settleOwnCopyPut(job: ConflictCopyFiles.Job, displaced: WireItem, asPut: ItemDoc?, putRev: Long, name: String?) {
+        if (displaced.deleted || displaced.formatVersion > io.silencelen.andvari.core.client.items.ItemCodec.ITEM_FORMAT_VERSION) return
+        val shown = copyOpenedOrNull(displaced) ?: return
+        if (asPut != null && sameAsCopy(job, shown, asPut)) return
+        noteCopySavedOver(job.vaultId, displaced.itemId, putRev, name)
+    }
+
+    /**
+     * [displaced], a newer app's value under the copy's id (it can be neither compared nor sealed again here), put back as
+     * it is over the copy's put at [putRev], after the copy's own value (as [sent] put it: [asPut]) is kept under [keepId]
+     * by a job of its own, at rest first. True once the put back is answered: it landed, went over yet another change (said
+     * as [settleOwnCopyPut] says it, nothing more moved), or was refused (the newer value stays in the copy's history).
+     * False where it gets no answer: the copy's job waits.
+     */
+    private suspend fun moveCopyOff(job: ConflictCopyFiles.Job, asPut: ItemDoc, sent: Mutation, displaced: WireItem, keepId: String, putRev: Long): Boolean {
+        val blob = displaced.blob ?: return true
+        val up = sent.item ?: return true
+        keepCopyValue(WireItem(job.putId, job.vaultId, putRev, 0, 0, false, false, up.formatVersion, up.attachmentIds, up.blob), asPut, keepId)
+        val back = Mutation(
+            Bytes.uuidV4FromBytes(account.cryptoProvider().sha256("put back|${sent.mutationId}".encodeToByteArray())),
+            "put", job.putId, job.vaultId, putRev,
+            up.copy(formatVersion = displaced.formatVersion, attachmentIds = displaced.attachmentIds, blob = blob),
+        )
+        val pushed = try {
+            api.push(PushRequest(listOf(back)))
+        } catch (e: ApiException) {
+            if (e.status in 400..499) return true
+            throw e
+        }
+        val a = pushed.results.firstOrNull { it.mutationId == back.mutationId } ?: return false
+        if (a.status != "conflict") return true
+        val backRev = a.newItemRev ?: return true
+        val over = (copyWentOver(job.putId, job.vaultId, a.serverItem, backRev) ?: return false).row ?: return true
+        settleOwnCopyPut(job, over, null, backRev, null)
+        return true
+    }
+
+    /** [doc] as two values are compared: its name apart from a conflict mark at its end, and no log head. */
+    private fun copyComparable(doc: ItemDoc): ItemDoc =
+        io.silencelen.andvari.core.client.items.ItemCodec.stamped(doc, null).let { it.copy(name = ConflictCopyFiles.nameApartFromMark(it.name)) }
+
+    /**
+     * Whether [theirs], a value a copy's put went over, is the live value of the item the copy was made from ([liveValueOf]),
+     * apart from the conflict mark at the end of either name and the vault's log head: another device's copy of the value
+     * the person still has. Where [theirs] has no file, its text alone is compared: such a copy may have left its files out.
+     */
+    private fun isLiveValueOfCopiedItem(job: ConflictCopyFiles.Job, theirs: ItemDoc): Boolean {
+        val live = liveValueOf(job.itemId, job.vaultId) ?: return false
+        val a = copyComparable(theirs)
+        val b = copyComparable(live)
+        return a == b || (theirs.attachments.isEmpty() && a == b.copy(attachments = emptyList()))
+    }
+
+    /**
+     * The value of [itemId] in [vaultId] as this device holds it: the newer, by revision, of the cached row and the put of
+     * that item the server took in the drain whose copy run is going ([copyRunTaken]). A copy run in the drain that sent the
+     * item's own put would otherwise find the value from before that put, as the cache holds it until the pull. Null where
+     * neither is held; the cached row where the taken put does not open here.
+     */
+    private fun liveValueOf(itemId: String, vaultId: String): ItemDoc? {
+        val cached = cache.getItem(itemId)?.takeIf { it.vaultId == vaultId }
+        val taken = copyRunTaken[itemId]?.takeIf { it.sent.vaultId == vaultId && (cached == null || it.rev > cached.rev) } ?: return cached?.doc
+        val up = taken.sent.item ?: return cached?.doc
+        return copyOpenedOrNull(WireItem(itemId, vaultId, taken.rev, 0, 0, false, false, up.formatVersion, up.attachmentIds, up.blob)) ?: cached?.doc
+    }
+
+    /**
+     * Whether [theirs], a value a copy's put went over, equals the copy as put ([ours]): the names apart from the conflict
+     * mark only where both end in one, every other field alike but the vault's log head, and the files alike by name and
+     * size and, where their ids differ, by content (the displaced file read and opened, against the copy's body kept for
+     * that file). The ids and keys of the files are left out. A file that cannot be read or opened, or whose body is not
+     * kept, is a difference.
+     */
+    private suspend fun sameAsCopy(job: ConflictCopyFiles.Job, theirs: ItemDoc, ours: ItemDoc): Boolean {
+        val names = if (ConflictCopyFiles.isCopyName(theirs.name) && ConflictCopyFiles.isCopyName(ours.name)) {
+            ConflictCopyFiles.nameApartFromMark(theirs.name) == ConflictCopyFiles.nameApartFromMark(ours.name)
+        } else {
+            theirs.name == ours.name
+        }
+        val codec = io.silencelen.andvari.core.client.items.ItemCodec
+        if (!names || codec.stamped(theirs, null).copy(name = "", attachments = emptyList()) != codec.stamped(ours, null).copy(name = "", attachments = emptyList())) return false
+        if (theirs.attachments.size != ours.attachments.size) return false
+        val order = compareBy<AttachmentRef>({ it.name }, { it.size })
+        val a = theirs.attachments.sortedWith(order)
+        val b = ours.attachments.sortedWith(order)
+        if (a.indices.any { a[it].name != b[it].name || a[it].size != b[it].size }) return false
+        if (a.indices.all { a[it].id == b[it].id }) return true
+        val kept = try {
+            keptCopyBodies(job)
+        } catch (e: MisfiledCopyBody) {
+            return false
+        }
+        try {
+            for (i in a.indices) {
+                if (a[i].id == b[i].id) continue
+                val body = kept[b[i].id] ?: return false
+                if (!sameCopyFileContent(a[i], b[i], body)) return false
+            }
+            return true
+        } finally {
+            for (body in kept.values) body.fill(0)
+        }
+    }
+
+    /** Whether the file [theirs], read and opened, holds what the copy's kept upload-ready [body] of [ours] opens to. */
+    private suspend fun sameCopyFileContent(theirs: AttachmentRef, ours: AttachmentRef, body: ByteArray): Boolean {
+        val key = io.silencelen.andvari.core.client.items.ItemCodec.fileKeyOf(ours) ?: return false
+        if (body.size < Attachments.HEADER_BYTES) return false
+        val mine = try {
+            Attachments.decrypt(account.cryptoProvider(), key, body.copyOfRange(0, Attachments.HEADER_BYTES), body.copyOfRange(Attachments.HEADER_BYTES, body.size))
+        } catch (e: KeysGoneException) {
+            throw e
+        } catch (e: Exception) {
+            return false
+        }
+        val other = try {
+            downloadAttachment(theirs)
+        } catch (e: Exception) {
+            mine.fill(0)
+            if (e is KeysGoneException || e is kotlin.coroutines.cancellation.CancellationException) throw e
+            return false
+        }
+        return try {
+            mine.contentEquals(other)
+        } finally {
+            mine.fill(0)
+            other.fill(0)
+        }
+    }
+
+    /** Ids of the values kept from a copy's conflict answer in this session ([keepCopyValue]): never copied again. */
+    private val keptCopyIds = HashSet<String>()
+
+    private fun keptCopyValue(itemId: String): Boolean = copyLocked { itemId in keptCopyIds }
+
+    /**
+     * [doc] ([row] opened, under the copy's id) kept once as an item of its own under [keepId], its name as it is, and its
+     * files sealed again under ids and keys of its own by a job of its own, kept at rest at once and run as every copy's job
+     * is ([runCopyJob]). The keep id is derived from the copy and the revision the server stored the copy's put at, so an
+     * answer from the server's journal (a run after a restart) makes the same item. The job is a keep
+     * ([ConflictCopyFiles.Job.keep]): its own put answered conflict ends as landed.
+     */
+    private fun keepCopyValue(row: WireItem, doc: ItemDoc, keepId: String) {
+        copyLocked { keptCopyIds.add(keepId) }
+        if (cache.getItem(keepId) != null || copyJob(keepId) != null || copyGivenUp(keepId)) return
+        val crypto = account.cryptoProvider()
+        val made = ConflictCopyFiles.makeJob(keepId, row.toSync(), doc, doc.name, { _ -> account.newItemId() }, { crypto.randomBytes(32) }, ConflictCopyFiles.Road.PUSH, keep = true)
+        var added = false
+        val keep = copyLocked { copyJobs.getOrPut(keepId) { added = true; made } }
+        if (added) keepCopyJob(keep)
+    }
+
+    /** The puts already said to have gone over a change made elsewhere ([noteCopySavedOver]), by item and revision. */
+    private val copySavedOverSaid = HashSet<String>()
+
+    /**
+     * A put under [itemId] stored at [putRev] went over a change made elsewhere that differs from it: said once per put,
+     * in one notice per vault that counts them ([ItemNotice.CONFLICT_COPY_SAVED_OVER]), naming the item as saved ([name])
+     * where it is the vault's only one. A vault whose name cannot be read is left out of the line.
+     */
+    private fun noteCopySavedOver(vaultId: String, itemId: String, putRev: Long, name: String?) {
+        if (!copyLocked { copySavedOverSaid.add("$itemId|$putRev") }) return
+        val vaultName = runCatching { cache.vaults().find { it.vaultId == vaultId }?.let { account.decryptVaultName(vaultId, it.metaBlob) } }.getOrNull() ?: ""
+        copyLocked {
+            val prior = copyNoticeList.firstOrNull { it.vaultId == vaultId && it.kind == ItemNotice.CONFLICT_COPY_SAVED_OVER }
+            if (prior != null) copyNoticeList.remove(prior)
+            val count = (prior?.count ?: 0) + 1
+            copyNoticeList.add(ItemNotice(account.newItemId(), vaultId, vaultName, ItemNotice.CONFLICT_COPY_SAVED_OVER, count, itemName = if (count == 1) name else null))
+        }
+    }
+
+    /**
+     * The notice that conflict copies wait on this device ([ItemNotice.CONFLICT_COPY_WAITS]) made true again: one per vault,
+     * road and where the copies wait (kept at rest, or in memory only), counting them, naming the item where one waits; its
+     * [ItemNotice.reason] is `quota_exceeded` while that was the last refusal of one of them.
+     */
+    private fun noteCopiesWaiting() {
+        val groups = copyLocked { copyJobs.values.filter { it.road != ConflictCopyFiles.Road.FLAGGED }.groupBy { Triple(it.vaultId, it.road.wire, it.copyId !in copyJobsAtRest) } }
+        val wanted = groups.map { (at, jobs) ->
+            val name = if (jobs.size == 1) runCatching { cache.getItem(jobs.single().itemId)?.doc?.name }.getOrNull() else null
+            val full = copyLocked { jobs.any { copyWaitReasons[it.copyId] == "quota_exceeded" } }
+            ItemNotice(
+                account.newItemId(), at.first, copyVaultName(at.first), ItemNotice.CONFLICT_COPY_WAITS, count = jobs.size,
+                reason = if (full) "quota_exceeded" else null, itemName = name, road = at.second, memoryOnly = at.third,
+                spaceYours = full && (at.first == account.personalVaultId || account.roleFor(at.first) == "owner"),
+            )
+        }
+        copyLocked {
+            val kept = copyNoticeList.filter { p -> p.kind == ItemNotice.CONFLICT_COPY_WAITS && wanted.any { it.copy(id = p.id, vaultName = p.vaultName) == p } }
+            copyNoticeList.removeAll { it.kind == ItemNotice.CONFLICT_COPY_WAITS && it !in kept }
+            for (w in wanted) if (kept.none { it.vaultId == w.vaultId && it.road == w.road && it.memoryOnly == w.memoryOnly }) copyNoticeList.add(w)
+        }
+    }
 
     fun deleteMutation(itemId: String, vaultId: String, baseItemRev: Long): Mutation =
         Mutation(account.newItemId(), "delete", itemId, vaultId, baseItemRev, null)
@@ -2966,7 +3874,7 @@ class SyncEngine(
      */
     private suspend fun sendOrQueue(m: Mutation): SaveOutcome? {
         try {
-            push(listOf(m))
+            push(listOf(m), forSave = true)
         } catch (e: IOException) {
             if (cache.durable && cache.pending().any { it.mutationId == m.mutationId }) return SaveOutcome.QUEUED
             cache.dequeue(m.mutationId)
@@ -2987,11 +3895,15 @@ class SyncEngine(
      * server's reason code, AFTER the pull so the list already shows the server's truth.
      */
     private suspend fun reconcileAfterWrite(m: Mutation): SaveOutcome {
+        // The save's one bound covers the copy runs of its reconcile pull too ([runInSaveBound]).
+        saveReconciling = true
         try {
             pull()
             surfaceStagedDenials()
         } catch (e: IOException) {
             // The write itself is settled; only the reconcile is missing. Never fail the save.
+        } finally {
+            saveReconciling = false
         }
         rejectedMutationIds.remove(m.mutationId)?.let { reason ->
             val status = if (reason == "item_attachment_quota" || reason == "body_too_large") 413 else 400
@@ -3070,10 +3982,12 @@ class SyncEngine(
         }
     }
 
-    /** Enqueue durably, attempt to send; a failure leaves it queued for flushQueue(). */
-    private suspend fun push(mutations: List<Mutation>) {
+    /** Enqueue durably, attempt to send; a failure leaves it queued for flushQueue(). A save's push waits for its copies only so long. */
+    private suspend fun push(mutations: List<Mutation>, forSave: Boolean = false) {
+        // The save's one bound starts at its copy run ([runCopyJobsForSave]); here where its drain ends before one.
+        if (forSave) saveBoundStart = nowMs()
         mutations.forEach { cache.enqueue(it) }
-        flushQueue()
+        flushQueue(forSave)
     }
 
     /**
@@ -3121,13 +4035,26 @@ class SyncEngine(
      * vault is a calm notice instead (#6). NEVER throws for denied — a denied flush must
      * not abort the pull that delivers removedGrants.
      */
-    private suspend fun flushQueue(): Int {
+    private suspend fun flushQueue(forSave: Boolean = false): Int {
+        // The puts the server takes in this drain, held in memory for the copies run at its end ([TakenPut]); a drain run
+        // inside it (a copy's own push while it materializes) adds to it.
+        val outer = drainTaken == null
+        val taken = drainTaken ?: mutableMapOf<String, TakenPut>().also { drainTaken = it }
+        return try {
+            drain(forSave, taken)
+        } finally {
+            if (outer) drainTaken = null
+        }
+    }
+
+    /** One drain of [flushQueue]: the puts the server takes in it go into [taken]. */
+    private suspend fun drain(forSave: Boolean, taken: MutableMap<String, TakenPut>): Int {
         var deniedCount = 0
         val displaced = mutableListOf<Displaced>() // PDD-1: (losing serverItem, winner newRev, pushed vault)
         while (true) {
             val chunk = nextBatch(cache.pending()) // H19: count- AND byte-bounded
             if (chunk.isEmpty()) break
-            val outcome = pushBatch(chunk, displaced)
+            val outcome = pushBatch(chunk, displaced, taken)
             deniedCount += outcome.denied
             if (!outcome.progressed) break // defensive: no results matched (server returns one per mutation)
         }
@@ -3135,7 +4062,77 @@ class SyncEngine(
         // Materialize AFTER draining — a re-entrant push here recurses into flushQueue; each
         // copy is a fresh item (baseRev 0) that applies cleanly, so the recursion is bounded.
         for (d in displaced) materializeConflictFromServerItem(d)
+        // Conflict copies of documents with files: made above or waiting from before, each run once per drain, a flagged
+        // row's copy left to the pull's pass ([runCopyJobs]). A save waits for that run only so long ([runCopyJobsForSave]).
+        when {
+            forSave -> runCopyJobsForSave(taken)
+            saveReconciling -> runInSaveBound { runCopyJobs(taken) }
+            else -> runCopyJobs(taken)
+        }
         return deniedCount
+    }
+
+    /** True while a save's reconcile pull runs ([reconcileAfterWrite]): every copy run inside it goes by the save's one bound. */
+    private var saveReconciling = false
+
+    /** When the save going now began to wait for its copies, on this engine's clock: the start of its one bound. */
+    private var saveBoundStart = 0L
+
+    /**
+     * [block], a copy run inside a save's reconcile pull, waited for only until the save's one bound has passed since
+     * [saveBoundStart]. Answers whether it ended within it. A run still going then goes on by itself where the save ran,
+     * as a save's own run past the bound does, with each copy said to wait; while one goes ([copyRunning]), nothing more
+     * runs here. A fault of a run that ended within the bound is thrown here.
+     */
+    private suspend fun runInSaveBound(block: suspend () -> Unit): Boolean {
+        if (copyRunning) return false
+        val run = ConflictCopyFiles.startApart(block)
+        if (!ConflictCopyFiles.waitBounded(run, ::nowMs, saveBoundStart)) {
+            noteCopiesWaiting()
+            return false
+        }
+        run.await()
+        return true
+    }
+
+    /** [block] run as the one copy run going ([copyRunning]): a drain meanwhile does not run the copies beside it. */
+    private suspend fun holdingCopyRun(block: suspend () -> Unit) {
+        if (copyRunning) return
+        copyRunning = true
+        try {
+            block()
+        } finally {
+            copyRunning = false
+            noteCopiesWaiting()
+        }
+    }
+
+    /** A flagged row's [job], run in the pull's pass: inside a save's reconcile pull, within the save's one bound. Whether it landed. */
+    private suspend fun runFlaggedCopyJob(job: ConflictCopyFiles.Job): Boolean {
+        if (!saveReconciling) return runCopyJob(job)
+        var landed = false
+        return runInSaveBound { holdingCopyRun { landed = runCopyJob(job) } } && landed
+    }
+
+    /**
+     * A save's run of the conflict copies ([runCopyJobs]), waited for at most [ConflictCopyFiles.SAVE_WAIT_BOUND_MS] on
+     * this engine's clock. A run still going past the bound leaves the save as its own put's answer made it, with each
+     * copy said to wait ([noteCopiesWaiting]), and goes on by itself where the save ran; a drain meanwhile does not run the
+     * copies beside it ([copyRunning]). A run that ended within the bound answers as it did before.
+     */
+    private suspend fun runCopyJobsForSave(taken: Map<String, TakenPut>) {
+        saveBoundStart = nowMs()
+        // A run still going holds the copies: this save's copy waits for a later run, and is said to wait at once.
+        if (copyRunning) {
+            noteCopiesWaiting()
+            return
+        }
+        val run = ConflictCopyFiles.startApart { runCopyJobs(taken) }
+        if (!ConflictCopyFiles.waitBounded(run, ::nowMs, saveBoundStart)) {
+            noteCopiesWaiting()
+            return
+        }
+        run.await()
     }
 
     private class BatchOutcome(var denied: Int = 0, var progressed: Boolean = false)
@@ -3153,7 +4150,7 @@ class SyncEngine(
      * each of which is dropped durably via [rejectRow]. A per-row `rejected` status (the
      * H03 server amendment, spec 03 §5) takes the same drop path with no bisection at all.
      */
-    private suspend fun pushBatch(chunk: List<Mutation>, displaced: MutableList<Displaced>): BatchOutcome {
+    private suspend fun pushBatch(chunk: List<Mutation>, displaced: MutableList<Displaced>, taken: MutableMap<String, TakenPut>): BatchOutcome {
         val out = BatchOutcome()
         val resp = try {
             api.push(PushRequest(chunk))
@@ -3165,8 +4162,8 @@ class SyncEngine(
                 return out
             }
             val mid = chunk.size / 2
-            val a = pushBatch(chunk.subList(0, mid), displaced)
-            val b = pushBatch(chunk.subList(mid, chunk.size), displaced)
+            val a = pushBatch(chunk.subList(0, mid), displaced, taken)
+            val b = pushBatch(chunk.subList(mid, chunk.size), displaced, taken)
             out.denied = a.denied + b.denied
             out.progressed = a.progressed || b.progressed
             return out
@@ -3206,7 +4203,19 @@ class SyncEngine(
                 // winner, not a losing value — materializing it would spawn a spurious copy.
                 val si = r.serverItem
                 val nr = r.newItemRev
-                if (r.status == "conflict" && m.op == "put" && si != null && nr != null) displaced += Displaced(si, nr, m.vaultId)
+                // A copy's own put answered conflict is settled by what it went over, before its row leaves the queue,
+                // and never copied ([settleQueuedCopyPut]). A fault reading that keeps the row queued.
+                val ownCopy = r.status == "conflict" && m.op == "put" && si?.deleted != true && isCopyPut(m)
+                if (ownCopy && !settleQueuedCopyPut(m, r)) {
+                    if (wasReplay) replayedMutationIds.add(m.mutationId)
+                    continue
+                }
+                if (!ownCopy && r.status == "conflict" && m.op == "put" && si != null && nr != null) displaced += Displaced(si, nr, m.vaultId)
+                // A put the server took, applied or over another value, is the item's live value from here on: held for the
+                // copies run at the end of this drain, the newest put of the item kept.
+                if ((r.status == "applied" || r.status == "conflict") && m.op == "put" && m.item != null && nr != null && nr > 0) {
+                    if ((taken[m.itemId]?.rev ?: 0L) < nr) taken[m.itemId] = TakenPut(nr, m)
+                }
                 // Any other definitive outcome removes it (idempotent replay returns
                 // the original result).
                 cache.dequeue(m.mutationId)
@@ -3295,7 +4304,7 @@ class SyncEngine(
         if (genuine > 0) throw ApiException(403, "denied", "write denied for $genuine mutation(s)")
     }
 
-    private fun nowMs(): Long = kotlinx.datetime.Clock.System.now().toEpochMilliseconds()
+    private fun nowMs(): Long = clock()
 
     private fun isoDate(epochMillis: Long): String {
         val instant = kotlinx.datetime.Instant.fromEpochMilliseconds(epochMillis)

@@ -29,6 +29,15 @@ enum RowSections {
         RowNames.id(row) == itemList
     }
 
+    /// The start of the ids of the Trash's rows: each item there is a list of its one entry.
+    static let trashRows = "vault.trash."
+
+    /// Whether a list's entries lead with a tile: the vault's item list, the Trash's items, and any list with an entry
+    /// of a kind (a list of items). Within such a list an entry of no kind shows its initial.
+    static func isTiled(_ row: IphoneRow.Many) -> Bool {
+        isItemList(row) || RowNames.id(row).hasPrefix(trashRows) || row.entries.contains { $0.kindSaid != nil }
+    }
+
     /// Where a row stands on its page.
     enum Place {
         /// One row of the section that is open.
@@ -43,6 +52,8 @@ enum RowSections {
         case gap
         /// A tile of the grid that is open: a line that carries one.
         case tile
+        /// A segment of the segmented choice that is open: a choice that is one (`IphoneRow.Pick.segments`).
+        case segment
         /// Drawn elsewhere, in the bar or over the screen: not in the page.
         case elsewhere
     }
@@ -55,6 +66,8 @@ enum RowSections {
             return .gap
         case let r as IphoneRow.Line:
             return r.tile != nil ? .tile : .inSection
+        case let r as IphoneRow.Pick where r.segments != nil:
+            return .segment
         case is IphoneRow.Moment, is IphoneRow.Pick, is IphoneRow.Tick, is IphoneRow.Input,
              is IphoneRow.Code, is IphoneRow.Many, is IphoneRow.Field:
             return .inSection
@@ -96,19 +109,30 @@ enum RowSections {
     /// section before it, so the rows after it start another. A danger press is a section of its own, under the header
     /// that opened it where no row came between. A question drawn in place is a section of its own too, so the rows after it start another. Lines that carry a tile and stand one after another are one grid of
     /// their tiles: the first ends the section before it, as a row that stands alone does, and the grid ends at the first
-    /// row that is not one. The title the bar shows is left out of the page, but the section or the grid before it still
-    /// ends where it stood. Each block knows the space above it.
+    /// row that is not one. The choices of one segmented choice, standing together, are one block in the same way: the
+    /// first ends the section before it, and the block ends at the first row that is not a segment of the same choice.
+    /// The title the bar shows is left out of the page, but the section or the grid before it still ends where it stood.
+    /// Each block knows the space above it.
     static func blocks(_ rows: [IphoneRow], shape: RowShape) -> [RowBlock] {
         let inBar = RowBar.title(rows, shape: shape)
         var made: [RowBlock] = []
         var header: RowItem?
         var open: [RowItem] = []
         var grid: [RowItem] = []
+        var segments: [RowItem] = []
+        var segmentsOf: String?
         func closeGrid() {
             if !grid.isEmpty {
                 made.append(RowBlock(id: "tiles." + grid[0].id, kind: .tiles(grid)))
             }
             grid = []
+        }
+        func closeSegments() {
+            if let segmentsOf, !segments.isEmpty {
+                made.append(RowBlock(id: "segments." + segmentsOf, kind: .segments(segmentsOf, segments)))
+            }
+            segments = []
+            segmentsOf = nil
         }
         func close() {
             if header != nil || !open.isEmpty {
@@ -121,15 +145,38 @@ enum RowSections {
             header = nil
             open = []
         }
+        // An empty list's diamond waits for the row after it: a quiet line there with no tile is its line, and the two
+        // are one block.
+        var emptyMark: RowItem?
         for item in RowItem.of(rows) {
+            if let mark = emptyMark {
+                emptyMark = nil
+                if let line = item.row as? IphoneRow.Line, line.tile == nil, line.look == RowNames.lookQuiet {
+                    made.append(RowBlock(id: "empty." + mark.id, kind: .empty(mark: mark, line: item)))
+                    continue
+                }
+                made.append(RowBlock(id: "alone." + mark.id, kind: .alone(mark)))
+            }
+            if let mark = item.row as? IphoneRow.Mark, mark.variant == IphoneMarkVariant.empty {
+                closeGrid()
+                closeSegments()
+                close()
+                emptyMark = item
+                continue
+            }
             if let inBar, item.row === inBar {
                 closeGrid()
+                closeSegments()
                 close()
                 continue
             }
             let placed = place(item.row, shape: shape)
             if placed != .tile {
                 closeGrid()
+            }
+            let group = (item.row as? IphoneRow.Pick)?.segments
+            if placed != .segment || group != segmentsOf {
+                closeSegments()
             }
             switch placed {
             case .elsewhere:
@@ -154,9 +201,17 @@ enum RowSections {
             case .tile:
                 close()
                 grid.append(item)
+            case .segment:
+                close()
+                segmentsOf = group
+                segments.append(item)
             }
         }
+        if let mark = emptyMark {
+            made.append(RowBlock(id: "alone." + mark.id, kind: .alone(mark)))
+        }
         closeGrid()
+        closeSegments()
         close()
         var index = 1
         while index < made.count {
@@ -173,6 +228,22 @@ enum RowSections {
         if previous.isGap || next.isGap {
             return 0
         }
+        // An item page's head stands as far under the row before it as the page's top stands under the bar, and has the
+        // head's space under it.
+        if next.isPageHead {
+            return RowLook.headerAbove
+        }
+        if previous.isPageHead {
+            return RowLook.headerBelow
+        }
+        // The app's mark draws its own space above it but the page's top, which the page gives here as it does over a
+        // first row; and it has the mark's space under it.
+        if next.isBrandMark {
+            return RowLook.pageTop
+        }
+        if previous.isBrandMark {
+            return RowLook.markBelow
+        }
         if previous.isSection && next.isSection {
             return RowLook.sectionGap
         }
@@ -184,7 +255,7 @@ enum RowSections {
 
     /// Where the hairline above a row starts: after the tile where the row's first entry has one.
     static func inset(before row: IphoneRow) -> CGFloat {
-        if let many = row as? IphoneRow.Many, isItemList(many) {
+        if let many = row as? IphoneRow.Many, isTiled(many) {
             return RowLook.hairlineInsetAfterTile
         }
         return RowLook.hairlineInset
@@ -202,6 +273,10 @@ struct RowBlock: Identifiable {
         case gap(RowItem)
         /// Lines that carry a tile, drawn as one grid of their tiles with only the page's side margin.
         case tiles([RowItem])
+        /// An empty list's diamond and the line after it, drawn as one centred block on no background.
+        case empty(mark: RowItem, line: RowItem)
+        /// The choices of one segmented choice (its id, then its choices), drawn as one segmented control on a clear row.
+        case segments(String, [RowItem])
     }
 
     let id: String
@@ -215,12 +290,15 @@ struct RowBlock: Identifiable {
         return false
     }
 
-    /// A section, or a grid of tiles, which has the space of a section above and under it.
+    /// A section, a grid of tiles or a segmented choice, which has the space of a section above and under it.
     var isSection: Bool {
         if case .section = kind {
             return true
         }
         if case .tiles = kind {
+            return true
+        }
+        if case .segments = kind {
             return true
         }
         return false
@@ -229,6 +307,22 @@ struct RowBlock: Identifiable {
     var isHeaderOnly: Bool {
         if case .section(let header, let rows) = kind {
             return header != nil && rows.isEmpty
+        }
+        return false
+    }
+
+    /// An item page's head standing alone (`IphoneRow.Header`; not a section's header).
+    var isPageHead: Bool {
+        if case .alone(let item) = kind {
+            return item.row is IphoneRow.Header
+        }
+        return false
+    }
+
+    /// The app's mark standing alone (not an empty list's diamond).
+    var isBrandMark: Bool {
+        if case .alone(let item) = kind, let mark = item.row as? IphoneRow.Mark {
+            return mark.variant != IphoneMarkVariant.empty
         }
         return false
     }
@@ -273,6 +367,13 @@ struct RowBlockView: View {
                 .id(item.id)
         case .tiles(let items):
             RowTileGrid(items: items)
+        case .empty(let mark, let line):
+            if let m = mark.row as? IphoneRow.Mark, let l = line.row as? IphoneRow.Line {
+                RowEmptyMarkView(mark: m, line: l)
+                    .id(block.id)
+            }
+        case .segments(let id, let items):
+            RowSegmentsView(id: id, items: items, ctx: ctx, desk: desk)
         }
     }
 }

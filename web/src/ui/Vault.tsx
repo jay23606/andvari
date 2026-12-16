@@ -70,9 +70,20 @@ import { EscrowPrompt } from "./EscrowPrompt";
 import { QuotaShortError } from "../vault/quota";
 import { quotaShortText } from "./quotatext";
 import { heldNoticeText } from "./heldtext";
-import { fill, RESEND_DELETE_ASK, RESEND_DELETE_ASK_KEEP, RESEND_DELETE_ASK_NOW, RESEND_DELETE_ASK_UNNAMED, RESEND_DELETE_MADE, RESEND_DELETE_MADE_UNNAMED, MOVE_STORED_COPIED, MOVE_STORED_COPY,MOVE_STORED_LATE, MOVE_STORED_NOTHING_LATE, MOVE_DELETED_OUTSIDE, MOVE_STORED_UNSEEN, MOVE_UNNAMED_OLD, MOVE_UNNAMED_VAULT, MOVE_WAITING_READ_ONLY, MOVE_WAITING_REFUSED, IMPORT_TOTP_DIFFERS, IMPORT_TOTP_DIFFERS_PREVIEW, IMPORT_DONE_SOME_REFUSED, IMPORT_DONE_SOME_REFUSED_ONE, IMPORT_DONE_NONE_ADDED, IMPORT_REFUSED_ROWS, IMPORT_REFUSED_ROWS_ONE, IMPORT_REFUSED_BUCKET, MOVE_DISCARD_KEPT, ITEM_BROUGHT_BACK, ITEM_BROUGHT_BACK_MANY, ITEM_BROUGHT_BACK_UNNAMED, RESEND_DELETE_MADE_NO_DAY, RESEND_DELETE_MADE_UNNAMED_NO_DAY, ITEM_CLOSED, ITEM_CLOSED_EDITING, ITEM_CLOSED_EDITING_NOT_KEPT, ITEM_CLOSED_EDITING_SENT, EDITOR_VAULT_GONE } from "./copy";
+import {
+  COPY_WAITS_ONE, COPY_WAITS_UNNAMED, COPY_WAITS_MANY, COPY_WAITS_FLAGGED_ONE, COPY_WAITS_FLAGGED_UNNAMED, COPY_WAITS_FLAGGED_MANY,
+  COPY_WAITS_DEVICE_ONE, COPY_WAITS_DEVICE_MANY, COPY_WAITS_TAB_ONE, COPY_WAITS_TAB_MANY,
+  COPY_GONE_ONE, COPY_GONE_ONE_UNNAMED, COPY_GONE_MANY, COPY_GONE_MANY_UNNAMED, COPY_UNOPENED_ONE, COPY_UNOPENED_ONE_UNNAMED, COPY_UNOPENED_MANY, COPY_UNOPENED_MANY_UNNAMED,
+  COPY_JOINED, COPY_JOINED_UNNAMED, COPY_LEFT_OUT_PREFIX, COPY_LEFT_OUT_PREFIX_UNKNOWN, COPY_LEFT_OUT_PREFIX_FLAGGED, COPY_LEFT_OUT_PREFIX_FLAGGED_UNKNOWN,
+  COPY_GIVEN_UP_ONE, COPY_GIVEN_UP_MANY, COPY_GIVEN_UP_GONE_ONE, COPY_GIVEN_UP_GONE_MANY, COPY_GIVEN_UP_NAMED, COPY_GIVEN_UP_NAMED_UNKNOWN, COPY_GIVEN_UP_POINTER, COPY_GIVEN_UP_POINTER_UNKNOWN,
+  SAVED_OVER_CHANGE_ONE, SAVED_OVER_CHANGE_ONE_NO_VAULT, SAVED_OVER_CHANGE_ONE_UNNAMED, SAVED_OVER_CHANGE_ONE_NOTHING_NAMED, SAVED_OVER_CHANGE_MANY, SAVED_OVER_CHANGE_MANY_NO_VAULT,
+  COPY_GIVEN_UP_FLAGGED_ONE, COPY_GIVEN_UP_FLAGGED_MANY, COPY_GIVEN_UP_FLAGGED_UNKNOWN, COPY_GIVEN_UP_FLAGGED_GONE_ONE, COPY_GIVEN_UP_FLAGGED_GONE_MANY,
+  COPY_GIVEN_UP_FLAGGED_GONE_UNKNOWN, COPY_GIVEN_UP_UNOPENED, COPY_WAITS_FULL_YOURS, COPY_WAITS_FULL_THEIRS,
+} from "./copy";
+import { fill, RESEND_DELETE_ASK,RESEND_DELETE_ASK_KEEP, RESEND_DELETE_ASK_NOW, RESEND_DELETE_ASK_UNNAMED, RESEND_DELETE_MADE, RESEND_DELETE_MADE_UNNAMED, MOVE_STORED_COPIED, MOVE_STORED_COPY,MOVE_STORED_LATE, MOVE_STORED_NOTHING_LATE, MOVE_DELETED_OUTSIDE, MOVE_STORED_UNSEEN, MOVE_UNNAMED_OLD, MOVE_UNNAMED_VAULT, MOVE_WAITING_READ_ONLY, MOVE_WAITING_REFUSED, IMPORT_TOTP_DIFFERS, IMPORT_TOTP_DIFFERS_PREVIEW, IMPORT_DONE_SOME_REFUSED, IMPORT_DONE_SOME_REFUSED_ONE, IMPORT_DONE_NONE_ADDED, IMPORT_REFUSED_ROWS, IMPORT_REFUSED_ROWS_ONE, IMPORT_REFUSED_BUCKET, MOVE_DISCARD_KEPT, ITEM_BROUGHT_BACK, ITEM_BROUGHT_BACK_MANY, ITEM_BROUGHT_BACK_UNNAMED, RESEND_DELETE_MADE_NO_DAY, RESEND_DELETE_MADE_UNNAMED_NO_DAY, ITEM_CLOSED, ITEM_CLOSED_EDITING, ITEM_CLOSED_EDITING_NOT_KEPT, ITEM_CLOSED_EDITING_SENT, EDITOR_VAULT_GONE } from "./copy";
 import { DELETED_PARKED_ONE, VAULT_OPTION_SHARED } from "./copy";
 import { PASSKEY_STAYS_COPY, PASSKEY_STAYS_MOVE } from "./copy";
+import { trashRestoreLeftOutText, versionRestoreLeftOutText } from "./copy";
 import { CARD_NUMBER_HIDDEN_SPOKEN, HIDDEN_SPOKEN, HIDE_FIELD_NAMED, SHOW_FIELD_NAMED } from "./copy";
 import { PasskeyStaysPersonalError } from "../vault/passkey-boundary";
 import {
@@ -284,6 +295,8 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
   const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
   const [vaultFilter, setVaultFilter] = useState<string>("all");
   const [selected, setSelected] = useState<string | null>(null);
+  // The line after the last version restore that left files out because the server no longer holds them (null: none).
+  const [versionLeftOutLine, setVersionLeftOutLine] = useState<string | null>(null);
   // H117: the next Editor mount should open with a freshly generated password (the verification
   // run's post-"Wrong password" offer). Consumed by the Editor at mount and cleared with it.
   const [editorGenerate, setEditorGenerate] = useState(false);
@@ -663,6 +676,7 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
     setSelected(null);
     setSharingSettingsVaultId(null);
     setClosedLine(null);
+    setVersionLeftOutLine(null);
   }, []);
 
   const startNew = (type: "login" | "note" | "card") => {
@@ -1053,11 +1067,13 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
             onDelete={() => remove(current.itemId)}
             onMoved={() => { leaveItem(); refresh(); }}
             onBack={() => setSelected(null)}
+            onVersionRestored={(leftOutLine) => { setVersionLeftOutLine(leftOutLine); setSelected(null); }}
           />
           </>
         ) : (
           <>
             {closedLine !== null && <div className="msg info" style={{ display: "block", marginTop: 12 }} role="status" data-testid="item-closed">{closedLine}</div>}
+            {versionLeftOutLine !== null && <div className="msg info" style={{ display: "block", marginTop: 12 }} role="status">{versionLeftOutLine}</div>}
             {effVaultFilter !== "all" && moveWaitingLine(effVaultFilter)}
             <div className="toolbar">
               <input aria-label="Search vault" placeholder="Search vault…" value={query} onChange={(e) => setQuery(e.target.value)} autoFocus={finePointer} />
@@ -1252,6 +1268,68 @@ function VirtualList({ items: given, renderRow, store }: { items: VaultItem[]; r
   );
 }
 
+/** [names], each in curly quotes, joined as “a”, “b” and “c”. */
+function quotedList(names: readonly string[]): string {
+  return names.map((s, i) => (i === 0 ? "" : i === names.length - 1 ? " and " : ", ") + `“${s}”`).join("");
+}
+
+/**
+ * A conflict copy's notice, its words chosen by the copy's road: a push answer's or a flagged row's. The waiting line's
+ * closing by where the copy waits: the device forms with the offline copy, the tab forms in memory only, and while the
+ * copy's last refusal is quota_exceeded a second line saying whose space is out. A kept copy whose record no longer
+ * opened (no road, vault or item known) has a line of its own. "" for any other road: the held-newer road has no words
+ * yet, and nothing speaks for it.
+ */
+export function conflictCopyBody(n: LifecycleNotice): string {
+  if (n.road === undefined && n.kind === "conflict-copy-given-up" && n.reason === "unreadable") return COPY_GIVEN_UP_UNOPENED;
+  if (n.road !== "push" && n.road !== "flagged") return "";
+  const flagged = n.road === "flagged";
+  const vault = n.vaultName || "a vault";
+  if (n.kind === "conflict-copy-waits") {
+    const count = n.parkedCount ?? 1;
+    const opener =
+      count > 1
+        ? fill(flagged ? COPY_WAITS_FLAGGED_MANY : COPY_WAITS_MANY, String(count), vault)
+        : n.itemName !== undefined && n.itemName.trim() !== ""
+          ? fill(flagged ? COPY_WAITS_FLAGGED_ONE : COPY_WAITS_ONE, n.itemName, vault)
+          : fill(flagged ? COPY_WAITS_FLAGGED_UNNAMED : COPY_WAITS_UNNAMED, vault);
+    const tail = n.memoryOnly === true ? (count > 1 ? COPY_WAITS_TAB_MANY : COPY_WAITS_TAB_ONE) : count > 1 ? COPY_WAITS_DEVICE_MANY : COPY_WAITS_DEVICE_ONE;
+    const full = n.reason !== "quota_exceeded" ? "" : `\n${n.spaceYours === true ? COPY_WAITS_FULL_YOURS : COPY_WAITS_FULL_THEIRS}`;
+    return `${opener} ${tail}${full}`;
+  }
+  if (n.kind === "conflict-copy-files-left-out") {
+    const gone = n.fileNames ?? [];
+    const unopened = n.unopenableNames ?? [];
+    const total = gone.length + unopened.length;
+    if (total === 0) return "";
+    const known = [...gone, ...unopened].every((s) => s.trim() !== "");
+    const template =
+      gone.length > 0 && unopened.length > 0
+        ? known ? COPY_JOINED : COPY_JOINED_UNNAMED
+        : gone.length > 0
+          ? total === 1 ? (known ? COPY_GONE_ONE : COPY_GONE_ONE_UNNAMED) : known ? COPY_GONE_MANY : COPY_GONE_MANY_UNNAMED
+          : total === 1 ? (known ? COPY_UNOPENED_ONE : COPY_UNOPENED_ONE_UNNAMED) : known ? COPY_UNOPENED_MANY : COPY_UNOPENED_MANY_UNNAMED;
+    const item = n.sourceName !== undefined && n.sourceName.trim() !== "" ? n.sourceName : undefined;
+    const prefix = flagged ? (item !== undefined ? COPY_LEFT_OUT_PREFIX_FLAGGED : COPY_LEFT_OUT_PREFIX_FLAGGED_UNKNOWN) : item !== undefined ? COPY_LEFT_OUT_PREFIX : COPY_LEFT_OUT_PREFIX_UNKNOWN;
+    const second = total === 1 ? [...gone, ...unopened][0]! : String(total);
+    return fill(template.replace(COPY_LEFT_OUT_PREFIX, prefix), item ?? "", second, quotedList(gone.length > 0 ? gone : unopened), quotedList(unopened));
+  }
+  if (n.kind === "conflict-copy-given-up") {
+    const gone = n.reason === "gone";
+    const count = n.parkedCount ?? 1;
+    const item = n.itemName !== undefined && n.itemName.trim() !== "" ? n.itemName : undefined;
+    if (count > 1) return fill(flagged ? (gone ? COPY_GIVEN_UP_FLAGGED_GONE_MANY : COPY_GIVEN_UP_FLAGGED_MANY) : gone ? COPY_GIVEN_UP_GONE_MANY : COPY_GIVEN_UP_MANY, String(count));
+    if (flagged) {
+      if (item !== undefined) return fill(gone ? COPY_GIVEN_UP_FLAGGED_GONE_ONE : COPY_GIVEN_UP_FLAGGED_ONE, item);
+      return gone ? COPY_GIVEN_UP_FLAGGED_GONE_UNKNOWN : COPY_GIVEN_UP_FLAGGED_UNKNOWN;
+    }
+    const template = gone ? COPY_GIVEN_UP_GONE_ONE : COPY_GIVEN_UP_ONE;
+    if (item !== undefined) return fill(template, item);
+    return template.replace(COPY_GIVEN_UP_NAMED, COPY_GIVEN_UP_NAMED_UNKNOWN).replace(COPY_GIVEN_UP_POINTER, COPY_GIVEN_UP_POINTER_UNKNOWN);
+  }
+  return "";
+}
+
 export function noticeBody(n: LifecycleNotice): { body: string; warn: boolean } {
   const name = n.vaultName || "a vault";
   switch (n.kind) {
@@ -1278,6 +1356,21 @@ export function noticeBody(n: LifecycleNotice): { body: string; warn: boolean } 
       if (count === 1) return { warn: false, body: n.itemName !== undefined ? fill(ITEM_BROUGHT_BACK, n.itemName, name) : fill(ITEM_BROUGHT_BACK_UNNAMED, name) };
       return { warn: false, body: fill(ITEM_BROUGHT_BACK_MANY, String(count), name) };
     }
+    case "saved-over-change": {
+      // A vault with no name to show drops its part; two or more items are counted and none is named.
+      const count = n.parkedCount ?? 1;
+      const vault = n.vaultName.trim() !== "" ? n.vaultName : undefined;
+      const item = n.itemName !== undefined && n.itemName.trim() !== "" ? n.itemName : undefined;
+      if (count > 1) return { warn: false, body: vault !== undefined ? fill(SAVED_OVER_CHANGE_MANY, String(count), vault) : fill(SAVED_OVER_CHANGE_MANY_NO_VAULT, String(count)) };
+      if (item !== undefined) return { warn: false, body: vault !== undefined ? fill(SAVED_OVER_CHANGE_ONE, item, vault) : fill(SAVED_OVER_CHANGE_ONE_NO_VAULT, item) };
+      return { warn: false, body: vault !== undefined ? fill(SAVED_OVER_CHANGE_ONE_UNNAMED, vault) : SAVED_OVER_CHANGE_ONE_NOTHING_NAMED };
+    }
+    case "conflict-copy-waits":
+    case "conflict-copy-files-left-out":
+    case "conflict-copy-given-up":
+      // Chosen by the copy's road (conflictCopyBody); a road with no words of its own says nothing, and the banner leaves
+      // such a notice out (NoticesBanner), while the store keeps it.
+      return { warn: false, body: conflictCopyBody(n) };
     case "move-stored": {
       // Design §3.13: never a quiet departure. What is late, and what this browser cannot save.
       const newName = n.newVaultName || MOVE_UNNAMED_VAULT;
@@ -1473,7 +1566,9 @@ export function noticeBody(n: LifecycleNotice): { body: string; warn: boolean } 
 
 /** The lifecycle notices banner (spec 03 §11): attributed only when the proof verified; the
  *  anomaly warning renders in the danger tone. Each notice is individually dismissable. */
-function NoticesBanner({ notices, onDismiss, store, onCopied }: { notices: LifecycleNotice[]; onDismiss: (id: string) => void; store?: VaultStore; onCopied?: () => void }) {
+function NoticesBanner({ notices: all, onDismiss, store, onCopied }: { notices: LifecycleNotice[]; onDismiss: (id: string) => void; store?: VaultStore; onCopied?: () => void }) {
+  // A conflict copy's notice on a road with no words of its own says nothing (noticeBody): it is not drawn as an empty box.
+  const notices = all.filter((n) => (n.kind !== "conflict-copy-waits" && n.kind !== "conflict-copy-files-left-out" && n.kind !== "conflict-copy-given-up") || noticeBody(n).body !== "");
   if (notices.length === 0) return null;
   return (
     <div className="wrap" style={{ paddingBottom: 0 }}>
@@ -1481,7 +1576,8 @@ function NoticesBanner({ notices, onDismiss, store, onCopied }: { notices: Lifec
         const { body, warn } = noticeBody(n);
         return (
           <div key={n.id} className={`msg ${warn ? "err" : "info"}`} role={warn ? "alert" : undefined} style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
-            <span style={{ flex: 1 }}>
+            {/* A waiting copy's storage-full line follows its notice on a line of its own (conflictCopyBody joins it with a line break). */}
+            <span style={n.kind === "conflict-copy-waits" ? { flex: 1, whiteSpace: "pre-line" } : { flex: 1 }}>
               {body}
               {n.kind === "move-stored" && store !== undefined && <MoveLateCopy notice={n} store={store} onCopied={onCopied} />}
               {n.kind === "held-delete-ask" && store !== undefined && <HeldDeleteAsk notice={n} store={store} onDone={() => { onDismiss(n.id); onCopied?.(); }} />}
@@ -1714,7 +1810,7 @@ export function detailUris(uris: string[] | undefined): string[] {
  * item out though [readOnly] holds, which is so where only its vault's log keeps the vault from being written (frozen or
  * withheld here: such a vault is read, written by no device, and its items are copied out).
  */
-export function Detail({ item, client, store, policy, readOnly, copyOut, vaultName, moveTargets, onUsed, onEdit, onDelete, onMoved, onBack }: { item: VaultItem; client: ApiClient; store: VaultStore; policy: ClientPolicy | null; readOnly: boolean; copyOut: boolean; vaultName?: string; moveTargets: VaultInfo[]; onUsed: () => void; onEdit: () => void; onDelete: () => Promise<void>; onMoved: () => void; onBack: () => void }) {
+export function Detail({ item, client, store, policy, readOnly, copyOut, vaultName, moveTargets, onUsed, onEdit, onDelete, onMoved, onBack, onVersionRestored }: { item: VaultItem; client: ApiClient; store: VaultStore; policy: ClientPolicy | null; readOnly: boolean; copyOut: boolean; vaultName?: string; moveTargets: VaultInfo[]; onUsed: () => void; onEdit: () => void; onDelete: () => Promise<void>; onMoved: () => void; onBack: () => void; onVersionRestored?: (leftOutLine: string | null) => void }) {
   const shownNow = useStillShown();
   // §2.3 clamp (B1-1): a server-declared clipboard window is honored only inside [1, 300 s].
   const clearSecs = clampClipboardClearSeconds(policy?.clipboardClearSeconds ?? 30);
@@ -1913,7 +2009,7 @@ export function Detail({ item, client, store, policy, readOnly, copyOut, vaultNa
 
       {(doc.attachments?.length ?? 0) > 0 && <AttachmentList item={item} store={store} />}
 
-      <ItemHistory key={item.itemId} item={item} store={store} readOnly={readOnly} onRestored={onBack} />
+      <ItemHistory key={item.itemId} item={item} store={store} readOnly={readOnly} onRestored={(leftOutLine) => { if (onVersionRestored) onVersionRestored(leftOutLine); else onBack(); }} />
 
       {/* A reader-role member cannot edit/delete/attach — the push would be denied. */}
       {!readOnly && (
@@ -1922,14 +2018,14 @@ export function Detail({ item, client, store, policy, readOnly, copyOut, vaultNa
           <div className="actions">
             {deleting ? (
               <>
-                {/* Audit F04: a restore drops the attachment refs (store.restoreDeleted's own
-                    invariant — the blobs are unlinked server-side at delete), so "kept for 30
-                    days" is only true of the FIELDS. The one moment that matters is here, before
-                    the delete. Twin sentence on the Trash header below and on both natives. */}
+                {/* The server keeps a deleted item's files while it is in Deleted items, and a
+                    restore (store.restoreDeleted) names the deleted version's files and binds
+                    them again, so the confirm says the files go and come back with the item. It
+                    shows only when the item has files. */}
                 <span className="muted">
                   Delete “{shownName(doc.name)}” from every device?
                   {(doc.attachments?.length ?? 0) > 0 && (
-                    <> Its {doc.attachments!.length === 1 ? "attached file" : `${doc.attachments!.length} attached files`} cannot be restored, even from Deleted items.</>
+                    <> Its {doc.attachments!.length === 1 ? "attached file" : `${doc.attachments!.length} attached files`} {doc.attachments!.length === 1 ? "goes to Deleted items with it, and comes back if you restore it." : "go to Deleted items with it, and come back if you restore it."}</>
                   )}
                 </span>
                 <div className="spacer" />
@@ -1971,6 +2067,8 @@ function TrashView({ store, roleFor, onRestored }: { store: VaultStore; roleFor:
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [purgingId, setPurgingId] = useState<string | null>(null);
   const [confirmPurgeId, setConfirmPurgeId] = useState<string | null>(null);
+  // The line after the last restore that left files out (the server no longer held them); empty when there is none.
+  const [leftOutLine, setLeftOutLine] = useState("");
 
   // parity--4: `keepErr` — the purge/restore handlers re-list to reconcile a lost-response
   // success, and that reconcile must not WIPE the failure message they just set (a failed
@@ -2017,11 +2115,13 @@ function TrashView({ store, roleFor, onRestored }: { store: VaultStore; roleFor:
     if (!d.doc) return; // nothing readable to restore
     setRestoringId(d.itemId);
     setErr("");
+    setLeftOutLine("");
     try {
       // The row holds the item closed; it is opened whole for this one restore.
       const whole = store.deletedItemDoc(d.itemId, d.vaultId);
       if (whole === null) throw new Error("the deleted item no longer opens");
-      await store.restoreDeleted(d.itemId, d.vaultId, whole);
+      const { filesLeftOut } = await store.restoreDeleted(d.itemId, d.vaultId, whole);
+      setLeftOutLine(trashRestoreLeftOutText(whole.name, whole.attachments?.length ?? 0, filesLeftOut) ?? "");
       onRestored(); // re-sync so the item reappears in the vault
     } catch (e) {
       // G22: same 403 mapping as the purge arm — the honest permission sentence, never a retry.
@@ -2051,14 +2151,14 @@ function TrashView({ store, roleFor, onRestored }: { store: VaultStore; roleFor:
     <div className="sheet">
       <h2>Trash</h2>
       <div className="muted" style={{ marginBottom: 18 }}>
-        {/* Audit F04: the 30-day promise covered the item's FIELDS only — restoreDeleted drops the
-            attachment refs because the blobs are unlinked server-side at delete time. Say it here
-            (and at the delete confirm above); byte-twin of the Android/desktop Trash sentence. */}
+        {/* The server keeps a deleted item's files while it is in the trash, and a restore binds them to the item again
+            (VaultStore.restoreDeleted). The same sentence as the other apps' Trash header. */}
         Deleted items you can still restore — kept for 30 days, then removed automatically.{" "}
-        Restoring brings the item back, but not its attachments — those were permanently removed when the item was deleted.{" "}
+        Restoring an item brings its attached files back too.{" "}
         “Delete forever” removes it now.
       </div>
       {err && <Msg kind="err">{err}</Msg>}
+      {leftOutLine && <div className="msg info" style={{ display: "block", marginTop: 12 }} role="status">{leftOutLine}</div>}
       {[...new Set((items ?? []).map((d) => d.vaultId))].filter((v) => store.moveDeleteWaiting(v)).map((v) => (
         <div key={v} className="msg info" style={{ display: "block", marginTop: 12 }} role="status">{fill(MOVE_WAITING_READ_ONLY, store.vaults().find((x) => x.vaultId === v)?.name ?? MOVE_UNNAMED_OLD)}</div>
       ))}
@@ -2119,7 +2219,7 @@ function TrashView({ store, roleFor, onRestored }: { store: VaultStore; roleFor:
  * password reveal + "Restore" (a plain put over the live item). Readers can view but not restore.
  * Honest bound: "up to the last 10 saves" — never "nothing is ever lost" (spec 02 §7).
  */
-function ItemHistory({ item, store, readOnly, onRestored }: { item: VaultItem; store: VaultStore; readOnly: boolean; onRestored: () => void }) {
+function ItemHistory({ item, store, readOnly, onRestored }: { item: VaultItem; store: VaultStore; readOnly: boolean; onRestored: (leftOutLine: string | null) => void }) {
   const shownNow = useStillShown();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -2149,16 +2249,12 @@ function ItemHistory({ item, store, readOnly, onRestored }: { item: VaultItem; s
     setRestoringRev(v.rev);
     setErr("");
     try {
-      // H03: strip every attachment ref the LIVE item no longer carries — a version is verbatim
-      // ciphertext from its day, and a ref to a since-removed (server-swept) attachment would make
-      // this put a `rejected` row (core SyncEngine.versionDocForRestore twin).
-      const liveIds = new Set((item.doc.attachments ?? []).map((a) => a.id));
-      // The listed version is closed; it is opened whole for this one restore.
-      const whole = store.openItemVersion(item.itemId, item.vaultId, v.rev);
-      if (whole === undefined) throw new Error("the version no longer opens");
-      const doc: ItemDoc = { ...whole, attachments: whole.attachments?.filter((a) => liveIds.has(a.id)) };
-      await store.save(item.itemId, doc, [], undefined, item.vaultId); // an ordinary put over the live item, bound to its vault
-      onRestored(); // back to the vault; the live item now holds the restored version
+      // The store opens the listed (closed) version whole, checks each of its files with the server before the put (a
+      // file the server no longer holds is left out, never sent for the server to refuse), and saves it over the live
+      // item in its vault. How many files were left out comes back with it, and the vault says so.
+      const named = store.openItemVersion(item.itemId, item.vaultId, v.rev)?.attachments?.length ?? 0;
+      const { filesLeftOut } = await store.restoreItemVersion(item.itemId, item.vaultId, v.rev);
+      onRestored(versionRestoreLeftOutText(v.doc.name, named, filesLeftOut)); // back to the vault; the live item now holds the restored version
     } catch {
       setErr("Restore failed — nothing changed. Try again.");
       setRestoringRev(null);

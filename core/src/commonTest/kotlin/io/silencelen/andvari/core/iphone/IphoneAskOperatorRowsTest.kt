@@ -128,7 +128,7 @@ class IphoneAskOperatorRowsTest {
     private val address = "  ada@example.com "
 
     private fun expectedIds(screen: EntryScreen.AskOperator): List<String> {
-        val ids = arrayListOf(HelpBed.TITLE)
+        val ids = arrayListOf("askOperator.mark", HelpBed.TITLE)
         if (screen.instance.name.isNotEmpty()) ids += HelpBed.INSTANCE
         ids += HelpBed.ORIGIN
         if (screen.instance.selfNamed) ids += HelpBed.SELF_NAMED

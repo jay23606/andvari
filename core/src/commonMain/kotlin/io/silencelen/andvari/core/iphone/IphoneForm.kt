@@ -13,8 +13,8 @@ import kotlinx.coroutines.CancellationException
  * A tap acts only while the form it was built for has not been dropped since, where [keyNow] gives the key of the screen
  * on show now, while that key is still the tap's, and while exactly one row of the newest list of this form still draws
  * the same tap (same kind, same id, a pick's same group) enabled at the same place (at the top of the list, or inside the
- * body, the yes or the no of the question of one id, as the dismiss or the action of the notice of one id, or as the eye
- * or the clip press of the field of one id). The list
+ * body, the yes or the no of the question of one id, as the dismiss or the action of the notice of one id, as the eye
+ * or the clip press of the field of one id, or in the menu of the entry of one id of the row of one id). The list
  * is then built again by the build of that newest list, as the state stands at the moment of the tap: only when exactly
  * one row of that fresh list draws the same tap enabled at the same place does it act, and it acts as the fresh row does
  * (its action, its sends). A tap the fresh list no longer offers does nothing and tells the change once, so that the view
@@ -347,7 +347,14 @@ internal class IphoneForm(
                 // Every entry of the row stands at one place, the row's own, so that its position among the entries
                 // never decides which entry a tap acts on; two entries of one id in one row claim one offer at it.
                 val at = listOf("many", r.id)
-                for (e in r.entries) claim(e.tap, at, e.row == r.id)
+                for (e in r.entries) {
+                    claim(e.tap, at, e.row == r.id)
+                    // Each press of an entry's menu stands at that entry's own place in the row, so that a press is told
+                    // apart by the row, the entry and its own id together; one made for another row or entry, or drawn in
+                    // a row the entry was not made for, is never offered, and two entries of one id claim one offer.
+                    val menuAt = listOf(MENU, r.id, e.id)
+                    for (p in e.menu) claim(p.tap, menuAt, e.row == r.id && p.tap.offer.size == 4 && p.tap.offer.subList(0, 3) == menuAt)
+                }
             }
             if (r is IphoneRow.Scan) {
                 val scan = r.read
@@ -740,10 +747,11 @@ internal class IphoneForm(
 
     /**
      * One choice of several whose mark is [chosen] as the caller hands it in, for a choice whose state lives outside the
-     * form; its tap runs [action] and writes nothing into the form.
+     * form; its tap runs [action] and writes nothing into the form. Where [segments] is given, it is one segment of that
+     * segmented choice ([IphoneRow.Pick.segments]), and [detail] must be none.
      */
-    fun choice(id: String, label: IphoneText, detail: IphoneText?, chosen: Boolean, enabled: Boolean, action: () -> Unit): IphoneRow.Pick =
-        IphoneRow.Pick(id, label, detail, chosen, enabled, choiceTap(id, enabled, action), false)
+    fun choice(id: String, label: IphoneText, detail: IphoneText?, chosen: Boolean, enabled: Boolean, segments: String? = null, action: () -> Unit): IphoneRow.Pick =
+        IphoneRow.Pick(id, label, detail, chosen, enabled, choiceTap(id, enabled, action), false, segments)
 
     /**
      * A lone choice that is an on/off by itself ([IphoneRow.Pick.onOff]), on where [on] as the caller hands it in, with no
@@ -763,12 +771,89 @@ internal class IphoneForm(
      * acts as the entry of that id in that row of the list built at the tap, while exactly one entry of that id stands
      * enabled in that row both of the newest list read and of the list built at the tap. One run in flight for each
      * entry of each key: a second tap before [action]'s run ended does nothing. [spoken] is what a screen reader says in
-     * place of [detail] where that line holds marks that are not words.
+     * place of [detail] where that line holds marks that are not words. [kind], [mark] and [waiting]: what its tile
+     * shows, its words at the right, and whether a save of it waits to be sent ([IphoneEntry]).
      */
-    fun entry(row: String, id: String, title: IphoneText, detail: IphoneText?, enabled: Boolean, spoken: IphoneText? = null, action: (IphoneRun) -> Unit): IphoneEntry {
+    fun entry(
+        row: String,
+        id: String,
+        title: IphoneText,
+        detail: IphoneText?,
+        enabled: Boolean,
+        spoken: IphoneText? = null,
+        kind: IphoneEntryKind = IphoneEntryKind.NONE,
+        mark: IphoneText? = null,
+        waiting: Boolean = false,
+        action: (IphoneRun) -> Unit,
+    ): IphoneEntry {
         val runId = entryRun(row, id)
         val tap = tapOf(listOf("entry", row, id), runId, emptyList(), enabled && !running(runId), { _, run -> action(run) }, null)
-        return IphoneEntry(id, title, detail, enabled, row, tap, spoken)
+        return IphoneEntry(id, title, detail, enabled, row, tap, spoken, kind, mark, waiting)
+    }
+
+    /**
+     * An entry of the [IphoneRow.Many] of id [row] that only says what it says ([IphoneEntry.acts] false): drawn as
+     * enabled, its tap is never offered and does nothing. For a list whose presses still stand as rows of their own
+     * after each entry.
+     */
+    fun shownEntry(
+        row: String,
+        id: String,
+        title: IphoneText,
+        detail: IphoneText?,
+        kind: IphoneEntryKind = IphoneEntryKind.NONE,
+        mark: IphoneText? = null,
+    ): IphoneEntry {
+        val tap = tapOf(listOf("entry", row, id), entryRun(row, id), emptyList(), false, null, null)
+        return IphoneEntry(id, title, detail, true, row, tap, null, kind, mark, false, acts = false)
+    }
+
+    /**
+     * An entry of the [IphoneRow.Many] of id [row] whose presses are its [menu] ([IphoneEntry.menu]), each made by
+     * [menuPress] for this row and this entry's [id]. Its own tap is never offered and does nothing: a tap of the entry
+     * opens its menu in Swift. With no press at all it only says what it says ([IphoneEntry.acts] false).
+     */
+    fun menuEntry(
+        row: String,
+        id: String,
+        title: IphoneText,
+        detail: IphoneText?,
+        kind: IphoneEntryKind = IphoneEntryKind.NONE,
+        mark: IphoneText? = null,
+        menu: List<IphoneRow.Press>,
+    ): IphoneEntry {
+        val tap = tapOf(listOf("entry", row, id), entryRun(row, id), emptyList(), false, null, null)
+        return IphoneEntry(id, title, detail, true, row, tap, null, kind, mark, false, acts = menu.isNotEmpty(), menu = menu)
+    }
+
+    /**
+     * A press of the menu of the entry [entry] of the [IphoneRow.Many] of id [row], of id [id] among that entry's
+     * presses, drawn with the destructive role where [danger] ([IphonePressStyle.DANGER]). Its tap is told apart by
+     * [row], [entry] and [id], never by where the entry stands: it acts as the press of that id of the menu of the entry
+     * of that id in that row of the list built at the tap, while exactly one entry of that id stands in that row, made for
+     * it, offering that press enabled, both in the newest list read and in the list built at the tap; drawn in the menu
+     * of another entry or another row, it never acts. It sends [sends] and [mayBeEmpty] as a press of the rows does
+     * ([press]), and it is drawn busy while its run is in flight.
+     */
+    fun menuPress(
+        row: String,
+        entry: String,
+        id: String,
+        label: IphoneText,
+        danger: Boolean,
+        enabled: Boolean,
+        sends: List<String>,
+        mayBeEmpty: List<String> = emptyList(),
+        action: (Map<String, String>, IphoneRun) -> Unit,
+    ): IphoneRow.Press {
+        val runId = menuRun(row, entry, id)
+        val shownBusy = running(runId)
+        val style = if (danger) IphonePressStyle.DANGER else IphonePressStyle.QUIET
+        return IphoneRow.Press(
+            id, label, null, style, enabled, shownBusy, sends, mayBeEmpty,
+            returnsFile = false, givesClip = false, printsPage = false, asksFile = false, opensAddress = false,
+            tap = tapOf(listOf(MENU, row, entry, id), runId, sends, enabled && !shownBusy, action, null, mayBeEmpty = mayBeEmpty),
+        )
     }
 
     fun tickRow(id: String, label: IphoneText, enabled: Boolean): IphoneRow.Tick = IphoneRow.Tick(id, label, ticked(id), enabled, IphoneTickTap(this, key, generation, id))
@@ -1149,6 +1234,15 @@ internal class IphoneForm(
          */
         private fun entryRun(row: String, id: String): String = "entry:${row.length}:$row:$id"
 
+        /** What the offer of a press of an entry's menu starts with, and the first part of its place ([menuPress]). */
+        private const val MENU = "menu"
+
+        /**
+         * The name under which the run of the press [id] of the menu of the entry [entry] of row [row] is kept in flight:
+         * the lengths of the row and of the entry first, so that no two of them share one.
+         */
+        private fun menuRun(row: String, entry: String, id: String): String = "menu:${row.length}:${entry.length}:$row:$entry:$id"
+
         /**
          * Every row of [rows] with its place: [place] for the rows of [rows] themselves; inside a question of id q, its
          * body at ("body", q) and its answers at ("yes", q) and ("no", q); inside a notice of id n, its controls at
@@ -1180,11 +1274,16 @@ internal class IphoneForm(
             }
         }
 
-        /** Every row of [rows], the rows inside an ask and the presses inside a notice, a field and a code too. */
+        /**
+         * Every row of [rows], the rows inside an ask, the presses inside a notice, a field and a code, and the presses of
+         * each entry's menu too (right after its row of entries, entry by entry in the order drawn), so that a sweep of
+         * ids, texts or presses sees every press Swift can draw.
+         */
         fun walk(rows: List<IphoneRow>, each: (IphoneRow) -> Unit) {
             for (r in rows) {
                 each(r)
                 when (r) {
+                    is IphoneRow.Many -> for (e in r.entries) for (p in e.menu) each(p)
                     is IphoneRow.Ask -> {
                         walk(r.body, each)
                         each(r.yes)

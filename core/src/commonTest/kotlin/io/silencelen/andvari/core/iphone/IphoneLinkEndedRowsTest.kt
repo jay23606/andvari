@@ -106,7 +106,7 @@ private class LinkEndedBed(scene: FakeScene = FakeScene.LINK_DEVICE_CANCELLED) {
 class IphoneLinkEndedRowsTest {
     /** The ids in the journey with no account kept: the held operator account's way out is the only one drawn there. */
     private fun idsFor(end: LinkDeviceEnd): List<String> =
-        listOf(LinkEndedBed.LINE) +
+        listOf("linkEnded.mark", LinkEndedBed.LINE) +
             (if (end == LinkDeviceEnd.OPERATOR_ACCOUNT_HELD) listOf(LinkEndedBed.REMOVE_HELD) else emptyList()) +
             listOf(LinkEndedBed.GAP, LinkEndedBed.LINK_AGAIN) +
             (if (end == LinkDeviceEnd.IDENTITY_FAULT_CANNOT_TELL) listOf(LinkEndedBed.PASSWORD_SIGN_IN) else emptyList()) +

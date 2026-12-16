@@ -276,6 +276,12 @@ sealed class IphoneRow(val id: String) {
      * A choice, with a second line of words where [detail] is set: one of several, of which one is [chosen], or, where
      * [onOff], a lone choice that is an on/off by itself, on while [chosen]. Swift draws the system's switch for [chosen]
      * at the right of an on/off, and a check mark at the right of a chosen one of several; the row is one press either way.
+     *
+     * [segments]: the id of the segmented choice this choice is one segment of, or none. The choices of one segmented
+     * choice stand together, two to four of them, each one of several (never an on/off) with short words and no second
+     * line, at most one chosen. Swift draws them as one segmented control on a clear row, whose id is [segments]: each
+     * segment says its choice's words, the chosen one is selected, and choosing a segment calls that choice's own [tap].
+     * The id is no row's own.
      */
     class Pick internal constructor(
         id: String,
@@ -285,6 +291,7 @@ sealed class IphoneRow(val id: String) {
         val enabled: Boolean,
         val tap: IphoneTap,
         val onOff: Boolean,
+        val segments: String? = null,
     ) : IphoneRow(id)
 
     /** Something is going on: a spinner, or a bar at [percent] where [hasPercent], or only the line. */
@@ -383,8 +390,24 @@ sealed class IphoneRow(val id: String) {
      */
     class Many internal constructor(id: String, val entries: List<IphoneEntry>) : IphoneRow(id)
 
-    /** The app's mark at the top of a first screen. */
-    class Mark internal constructor(id: String) : IphoneRow(id)
+    /**
+     * The head of an item's page, its first row: the tile of the item's [kind] (for a login or an item of no kind, the
+     * [initial] of its name, a middle dot where the name has none), then one [line] (the kind and vault line). The item's name is
+     * the page's title, so the head does not say it again. The tile says nothing a screen reader hears: [line] is read.
+     */
+    class Header internal constructor(id: String, val kind: IphoneEntryKind, val initial: String, val line: IphoneText) : IphoneRow(id)
+
+    /**
+     * The app's mark at the top of a first screen, under any notice that stands there ([IphoneMarkVariant.BRAND]), or the
+     * empty-hoard diamond directly over the line that says a list holds nothing, or that nothing in it matches a search
+     * or a filter ([IphoneMarkVariant.EMPTY]); a screen reader passes the diamond by. [size]:
+     * how large the brand's mark is drawn ([IphoneMarkSize]); the diamond keeps its own one size.
+     */
+    class Mark internal constructor(
+        id: String,
+        val variant: IphoneMarkVariant = IphoneMarkVariant.BRAND,
+        val size: IphoneMarkSize = IphoneMarkSize.FULL,
+    ) : IphoneRow(id)
 
     /** Space between two groups of rows. */
     class Gap internal constructor(id: String) : IphoneRow(id)
@@ -396,6 +419,19 @@ sealed class IphoneRow(val id: String) {
  * calls [IphoneTap.press] of [tap] with no texts when the entry is tapped. [row] is the id of the row it was made for:
  * drawn in a row of another id, it never acts. [spoken] is what a screen reader says in place of [detail] where that
  * line holds marks that are not words; none where it hears the second line as drawn.
+ *
+ * [kind] is what its tile shows (a login's initial, a card, a note; none: no tile of a kind), heard as [kindSaid].
+ * [mark] is short words at its right (a shared vault's name, a member's role), never part of [detail]. [waiting] holds
+ * while a save of it waits to be sent, heard as [waitingSaid]. [acts] false: the entry only says what it says; its tap
+ * never acts, whatever [enabled] says, and its presses stand as rows of their own after it, where it has any.
+ *
+ * [menu]: the entry's own presses, in the order Swift draws them; empty for an entry with none. An entry with a menu
+ * ([acts] true) is tapped to open a dialog of its presses, and a long press opens the same presses as a context menu;
+ * both are titled [menuTitle], always shown, and draw a press of the [IphonePressStyle.DANGER] look with the
+ * destructive role. Swift calls a press's [IphoneRow.Press.tap] from either with the texts of its sends, as it calls a
+ * row's, and never calls the entry's own [tap], which is never offered. A press acts only as the press of the same id
+ * of the menu of the entry of the same id in the same row of the newest list ([IphoneForm.menuPress]), never by where
+ * the entry stands; a press whose entry went, or that the newest list no longer offers for that entry, does nothing.
  */
 class IphoneEntry internal constructor(
     val id: String,
@@ -405,7 +441,52 @@ class IphoneEntry internal constructor(
     internal val row: String,
     val tap: IphoneTap,
     val spoken: IphoneText?,
-)
+    val kind: IphoneEntryKind = IphoneEntryKind.NONE,
+    val mark: IphoneText? = null,
+    val waiting: Boolean = false,
+    val acts: Boolean = true,
+    val menu: List<IphoneRow.Press> = emptyList(),
+) {
+    /** The words of the tile's kind, for a screen reader: the tile itself is hidden from it. None for no kind. */
+    val kindSaid: IphoneText? get() = kind.said
+
+    /** The words of the waiting mark while [waiting]: the existing "Not on the server yet". None otherwise. */
+    val waitingSaid: IphoneText? get() = if (waiting) IphoneText.ph(IphonePlaceholder.ITEM_WAITING) else null
+
+    /**
+     * The title of the dialog and of the context menu of [menu], always shown: the entry's own [title], which names the
+     * entry; none for an entry with no menu.
+     */
+    val menuTitle: IphoneText? get() = if (menu.isEmpty()) null else title
+}
+
+/** What an entry's or a page head's tile shows: a login, a card, a note, or no kind (a file, a person, a vault). */
+enum class IphoneEntryKind {
+    LOGIN,
+    CARD,
+    NOTE,
+    NONE,
+    ;
+
+    /** The kind's existing words (Login, Card, Secure note); none for [NONE]. */
+    val said: IphoneText?
+        get() = when (this) {
+            LOGIN -> IphoneText.ph(IphonePlaceholder.KIND_LOGIN)
+            CARD -> IphoneText.ph(IphonePlaceholder.KIND_CARD)
+            NOTE -> IphoneText.ph(IphonePlaceholder.KIND_NOTE)
+            NONE -> null
+        }
+
+    internal companion object {
+        /** The kind of an item's type as the engine names it; [NONE] for any other type, or none known. */
+        fun of(type: String?): IphoneEntryKind = when (type) {
+            "login" -> LOGIN
+            "card" -> CARD
+            "note" -> NOTE
+            else -> NONE
+        }
+    }
+}
 
 /**
  * A file a press made, to be offered to the phone's own way of saving a file. Swift calls [copied] once it holds its own
@@ -484,7 +565,8 @@ internal sealed class IphoneAsked {
  * while exactly one row of the newest list of its screen draws the same tap enabled at the same place, and exactly one
  * row of that list built again at the tap does too, and then as the tap of that fresh list does. A tap whose screen has
  * moved on, or was left and read again since, does nothing; so does a tap that was never read in a list. The place of
- * an [IphoneEntry] is its row's id, whatever its position among the row's entries.
+ * an [IphoneEntry] is its row's id, whatever its position among the row's entries; the place of a press of an entry's
+ * [IphoneEntry.menu] is its row's id and its entry's id together.
  */
 class IphoneTap internal constructor(
     private val form: IphoneForm,
@@ -591,4 +673,28 @@ class IphoneTextTap internal constructor(private val form: IphoneForm, internal 
  */
 class IphoneStartTap internal constructor(private val form: IphoneForm, internal val key: String?, internal val generation: Int, internal val id: String) {
     fun start(): String? = form.start(this)
+}
+
+/** What an [IphoneRow.Mark] draws. */
+enum class IphoneMarkVariant {
+    /** The app's sigil over its wordmark, read once as the wordmark's word. */
+    BRAND,
+
+    /**
+     * The empty-hoard diamond over a list's empty line, or over its line that nothing matches a search or a filter, in
+     * gold and centred; hidden from a screen reader.
+     */
+    EMPTY,
+}
+
+/**
+ * How large the app's [IphoneRow.Mark] is drawn, centred. It is a picture, so it does not grow with the text size; at
+ * the accessibility text sizes Swift draws a FULL mark as COMPACT.
+ */
+enum class IphoneMarkSize {
+    /** The 52 pt sigil over the serif wordmark: the first screen and the lock screen. */
+    FULL,
+
+    /** A 36 pt sigil over the wordmark at the same ratio: every other signed-out screen that carries the mark. */
+    COMPACT,
 }

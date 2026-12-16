@@ -230,7 +230,7 @@ class IphoneAboveKitAndMoveTest {
 
         /** The ids of the vault's list and of Settings with nothing due, as drawn before the card and the offers were. */
         val LIST_BEFORE = listOf(
-            "vault.sync", "vault.search", "vault.sort", "vault.kind", "vault.add", "vault.empty", "vault.import", "vault.health",
+            "vault.sync", "vault.search", "vault.sort", "vault.kind", "vault.add", "vault.empty.mark", "vault.empty", "vault.import", "vault.health",
             "vault.syncNow", "vault.trash", "vault.sharing", "vault.settings", "vault.lock",
         )
         val SETTINGS_BEFORE = listOf(

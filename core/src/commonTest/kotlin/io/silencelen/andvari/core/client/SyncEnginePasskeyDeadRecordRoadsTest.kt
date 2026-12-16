@@ -17,6 +17,7 @@ import io.silencelen.andvari.core.client.items.PasskeyKeptRig.str
 import io.silencelen.andvari.core.crypto.KdfParams
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.ItemUpload
+import io.silencelen.andvari.core.model.ItemVersionsResponse
 import io.silencelen.andvari.core.model.Mutation
 import io.silencelen.andvari.core.model.MutationResult
 import io.silencelen.andvari.core.model.PushRequest
@@ -97,6 +98,8 @@ class SyncEnginePasskeyDeadRecordRoadsTest {
                         restored.add(json.decodeFromString(ItemUpload.serializer(), req.body.toByteArray().decodeToString()))
                         ok("""{"rev":${++rev}}""")
                     }
+                    path.startsWith("/api/v1/items/") && path.endsWith("/versions") ->
+                        ok(json.encodeToString(ItemVersionsResponse.serializer(), ItemVersionsResponse(path.removePrefix("/api/v1/items/").removeSuffix("/versions"), emptyList())))
                     else -> respond("""{"error":"not_found","message":"not_found"}""", HttpStatusCode.NotFound, headers)
                 }
             }

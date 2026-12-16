@@ -1577,7 +1577,7 @@ export const GENERATE_REPLACE_ASK = "This replaces the current password. To go a
 /** A save refused for the vault owner's quota (`quota_exceeded`): core AppCopy's OWNER_OUT_OF_SPACE, byte for byte. */
 export const OWNER_OUT_OF_SPACE = "This vault's owner is out of space on this server.";
 /** Under OWNER_OUT_OF_SPACE when this account owns the vault (the personal vault included). */
-export const OWNER_OUT_OF_SPACE_YOURS = "This wasn't saved. You own this vault: remove items or attachments you no longer need, or ask the operator for more space.";
+export const OWNER_OUT_OF_SPACE_YOURS = "This wasn't saved. You own this vault: to make room, delete items you no longer need and then delete them forever from the trash, or ask the operator for more space.";
 /** Under OWNER_OUT_OF_SPACE when someone else owns the vault. */
 export const OWNER_OUT_OF_SPACE_THEIRS = "This wasn't saved. Ask the vault's owner to free up space.";
 /**
@@ -1733,7 +1733,7 @@ export const HELD_KEPT_UNSAVED = "This copy stays in this browser while it holds
  * PLACEHOLDER: copying a held vault's items into the personal vault refused because the
  * person's account is out of space. Never OWNER_OUT_OF_SPACE's "this vault's owner": the held vault may be someone else's.
  */
-export const HELD_COPY_OUT_OF_SPACE = "Not copied: your account is out of space on this server. Remove items or attachments you no longer need, or ask the operator for more space.";
+export const HELD_COPY_OUT_OF_SPACE = "Not copied: your account is out of space on this server. To make room, delete items you no longer need and then delete them forever from the trash, or ask the operator for more space.";
 /** The design's own words (§3.8, spec 02 §10.6; core AppCopy.REMOVE_FROM_THIS_DEVICE): the person drops a held copy. */
 export const REMOVE_FROM_THIS_DEVICE = "Remove from this device";
 /** The confirmation before REMOVE_FROM_THIS_DEVICE on a vault in "Recently removed". {0} the vault's name. */
@@ -1870,6 +1870,150 @@ export const ITEM_BROUGHT_BACK = "Your change to “{0}” in “{1}” brought 
 export const ITEM_BROUGHT_BACK_UNNAMED = "One of your changes in “{0}” brought back an item that had been deleted elsewhere. It's back with your change, and no copy was made.";
 /** PLACEHOLDER: the same for several items of one vault. {0} how many, {1} the vault's name. */
 export const ITEM_BROUGHT_BACK_MANY = "{0} of your changes in “{1}” brought back items that had been deleted elsewhere. They're back with your changes, and no copies were made.";
+/**
+ * Approved wording: after a restore from the trash that left out the one file the item named (the server no longer held
+ * it: an item deleted on an older server lost its files at the delete). {0} the item's name.
+ */
+export const TRASH_RESTORE_FILE_LEFT_OUT = "Restored “{0}” without its attached file: it was removed when the item was deleted.";
+/**
+ * Approved wording: the same after every other restore from the trash that left one or more files out. {0} the item's
+ * name, {1} how many files were left out.
+ */
+export const TRASH_RESTORE_FILES_LEFT_OUT = "Restored “{0}” without {1} of its attached files: they were removed when the item was deleted.";
+/**
+ * The line after a restore from the trash of the item named [name], which named [filesNamed] files, of which
+ * [filesLeftOut] were left out; null when none was left out. The one-file form only where the item named one file and
+ * it was left out.
+ */
+export function trashRestoreLeftOutText(name: string, filesNamed: number, filesLeftOut: number): string | null {
+  if (filesLeftOut < 1) return null;
+  if (filesNamed === 1 && filesLeftOut === 1) return fill(TRASH_RESTORE_FILE_LEFT_OUT, name);
+  return fill(TRASH_RESTORE_FILES_LEFT_OUT, name, String(filesLeftOut));
+}
+/**
+ * Approved wording: after a restore of an earlier version that left out the one file the version named (the server no
+ * longer held it). {0} the item's name.
+ */
+export const VERSION_RESTORE_FILE_LEFT_OUT = "Restored that version of “{0}” without its attached file: the server no longer has it.";
+/**
+ * Approved wording: the same after every other restore of an earlier version that left one or more files out. {0} the
+ * item's name, {1} how many files were left out.
+ */
+export const VERSION_RESTORE_FILES_LEFT_OUT = "Restored that version of “{0}” without {1} of its attached files: the server no longer has them.";
+/**
+ * The line after a restore of an earlier version of the item named [name], which named [filesNamed] files, of which
+ * [filesLeftOut] were left out; null when none was left out. The one-file form only where the version named one file
+ * and it was left out.
+ */
+export function versionRestoreLeftOutText(name: string, filesNamed: number, filesLeftOut: number): string | null {
+  if (filesLeftOut < 1) return null;
+  if (filesNamed === 1 && filesLeftOut === 1) return fill(VERSION_RESTORE_FILE_LEFT_OUT, name);
+  return fill(VERSION_RESTORE_FILES_LEFT_OUT, name, String(filesLeftOut));
+}
+// A conflict copy of an item with files waits in this browser ("conflict-copy-waits"). An opening chosen by the copy's
+// road (the other change from a push answer, or a flagged row), then a closing chosen by where it waits (with the
+// offline copy: the device forms; memory only: the tab forms), joined by one space.
+/** The waiting notice's opening for a copy of the other change (push road,ONE): {0} the item, {1} the vault. */
+export const COPY_WAITS_ONE = "“{0}” in “{1}” was also changed elsewhere. Your change is saved, and andvari is saving the other change as a copy.";
+/** The waiting notice's opening for a copy of the other change (push road,UNNAMED): {0} the vault. */
+export const COPY_WAITS_UNNAMED = "An item in “{0}” was also changed elsewhere. Your change is saved, and andvari is saving the other change as a copy.";
+/** The waiting notice's opening for a copy of the other change (push road,MANY): {0} how many, {1} the vault. */
+export const COPY_WAITS_MANY = "{0} items in “{1}” were also changed elsewhere. Your changes are saved, and andvari is saving the other changes as copies.";
+/** The waiting notice's opening for a copy of a flagged row (ONE): {0} the item, {1} the vault. */
+export const COPY_WAITS_FLAGGED_ONE = "“{0}” in “{1}” was changed in two places, so andvari is saving a copy of it.";
+/** The waiting notice's opening for a copy of a flagged row (UNNAMED): {0} the vault. */
+export const COPY_WAITS_FLAGGED_UNNAMED = "An item in “{0}” was changed in two places, so andvari is saving a copy of it.";
+/** The waiting notice's opening for a copy of a flagged row (MANY): {0} how many, {1} the vault. */
+export const COPY_WAITS_FLAGGED_MANY = "{0} items in “{1}” were changed in two places, so andvari is saving copies of them.";
+/** The waiting notice's closing with the offline copy: the tail for one copy. */
+export const COPY_WAITS_DEVICE_ONE = "The server hasn't taken the copy yet: it's kept on this device, and andvari keeps trying to send it. Stay signed in on this device until it's sent.";
+/** The waiting notice's closing with the offline copy: the tail for several copies. */
+export const COPY_WAITS_DEVICE_MANY = "The server hasn't taken them yet: they're kept on this device, and andvari keeps trying to send them. Stay signed in on this device until they're sent.";
+/** The waiting notice's closing in this tab's memory only: the tail for one copy. */
+export const COPY_WAITS_TAB_ONE = "The server hasn't taken the copy yet: it's kept in this tab, and andvari keeps trying to send it. Keep this tab open, and keep andvari unlocked and signed in, until it's sent.";
+/** The waiting notice's closing in this tab's memory only: the tail for several copies. */
+export const COPY_WAITS_TAB_MANY = "The server hasn't taken them yet: they're kept in this tab, and andvari keeps trying to send them. Keep this tab open, and keep andvari unlocked and signed in, until they're sent.";
+// A conflict copy landed without some of its files ("conflict-copy-files-left-out"), said once per copy. The push road's
+// lines as written; an item whose name is not known, and the flagged road, swap the part that names the item. {0} the
+// item, {1} the file's name (ONE) or the count, {2} and {3} names in curly quotes joined as “a”, “b” and “c”.
+/** Left out because the server no longer holds them (ONE, file name known). */
+export const COPY_GONE_ONE = "The copy of the change made elsewhere to “{0}” is saved, but its attached file “{1}” was left out: the server no longer holds it for you.";
+/** Left out because the server no longer holds them (ONE, no file name). */
+export const COPY_GONE_ONE_UNNAMED = "The copy of the change made elsewhere to “{0}” is saved, but 1 attached file was left out: the server no longer holds it for you.";
+/** Left out because the server no longer holds them (MANY, every file name known). */
+export const COPY_GONE_MANY = "The copy of the change made elsewhere to “{0}” is saved, but {1} attached files were left out because the server no longer holds them for you: {2}.";
+/** Left out because the server no longer holds them (MANY, not every name known). */
+export const COPY_GONE_MANY_UNNAMED = "The copy of the change made elsewhere to “{0}” is saved, but {1} attached files were left out: the server no longer holds them for you.";
+/** Left out because they would not open (ONE, file name known). */
+export const COPY_UNOPENED_ONE = "The copy of the change made elsewhere to “{0}” is saved, but its attached file “{1}” was left out: andvari couldn't open it.";
+/** Left out because they would not open (ONE, no file name). */
+export const COPY_UNOPENED_ONE_UNNAMED = "The copy of the change made elsewhere to “{0}” is saved, but 1 attached file was left out: andvari couldn't open it.";
+/** Left out because they would not open (MANY, every name known). */
+export const COPY_UNOPENED_MANY = "The copy of the change made elsewhere to “{0}” is saved, but {1} attached files were left out because andvari couldn't open them: {2}.";
+/** Left out because they would not open (MANY, not every name known). */
+export const COPY_UNOPENED_MANY_UNNAMED = "The copy of the change made elsewhere to “{0}” is saved, but {1} attached files were left out: andvari couldn't open them.";
+/** Left out for both reasons (every file name known): {2} the names the server no longer holds, {3} those that would not open. */
+export const COPY_JOINED = "The copy of the change made elsewhere to “{0}” is saved, but {1} attached files were left out. The server no longer holds {2} for you, and andvari couldn't open {3}.";
+/** Left out for both reasons (not every name known). */
+export const COPY_JOINED_UNNAMED = "The copy of the change made elsewhere to “{0}” is saved, but {1} attached files were left out: the server no longer holds some for you, and andvari couldn't open the rest.";
+/** The left-out notice:the part of each push-road form that names the item. */
+export const COPY_LEFT_OUT_PREFIX = "The copy of the change made elsewhere to “{0}” is saved, but";
+/** The left-out notice, item name unknown: in place of COPY_LEFT_OUT_PREFIX. */
+export const COPY_LEFT_OUT_PREFIX_UNKNOWN = "A copy of a change made elsewhere is saved, but";
+/** The left-out notice (the flagged road): in place of COPY_LEFT_OUT_PREFIX. */
+export const COPY_LEFT_OUT_PREFIX_FLAGGED = "The copy andvari made of “{0}” is saved, but";
+/** The left-out notice (the flagged road, item name unknown). */
+export const COPY_LEFT_OUT_PREFIX_FLAGGED_UNKNOWN = "A copy andvari made of an item is saved, but";
+// A waiting copy was given up ("conflict-copy-given-up"), said once per copy, by road.
+/** The given-up notice on the push road (READER-ONLY, or the held copy can't be read, ONE): {0} the item. */
+export const COPY_GIVEN_UP_ONE = "andvari couldn't save the copy of the change made elsewhere to “{0}”. That change is still in the item's history in the web vault and the andvari apps.";
+/** The given-up notice on the push road (READER-ONLY/UNREADABLE, MANY): {0} how many. */
+export const COPY_GIVEN_UP_MANY = "andvari couldn't save the copies of {0} changes made elsewhere. Those changes are still in the items' history in the web vault and the andvari apps.";
+/** The given-up notice on the push road (VAULT GONE, ONE): {0} the item. */
+export const COPY_GIVEN_UP_GONE_ONE = "andvari couldn't save the copy of the change made elsewhere to “{0}”: you no longer have access to the vault it was in.";
+/** The given-up notice on the push road (VAULT GONE, MANY): {0} how many. */
+export const COPY_GIVEN_UP_GONE_MANY = "andvari couldn't save the copies of {0} changes made elsewhere: you no longer have access to the vault they were in.";
+/** The given-up notice on the push road:the part of the ONE forms that names the item. */
+export const COPY_GIVEN_UP_NAMED = "the copy of the change made elsewhere to “{0}”";
+/** The given-up notice on the push road (ITEM NAME UNKNOWN): in place of COPY_GIVEN_UP_NAMED. */
+export const COPY_GIVEN_UP_NAMED_UNKNOWN = "a copy of a change made elsewhere";
+/** The given-up notice on the push road:the reader form's pointer. */
+export const COPY_GIVEN_UP_POINTER = "That change is still in the item's history in the web vault and the andvari apps.";
+/** The given-up notice on the push road (ITEM NAME UNKNOWN): in place of COPY_GIVEN_UP_POINTER. */
+export const COPY_GIVEN_UP_POINTER_UNKNOWN = "That change is still in its item's history in the web vault and the andvari apps.";
+// A value andvari kept or moved from a conflict copy was saved over a change made elsewhere ("saved-over-change"): that
+// save stands, the other value stays in the item's history, and it is never kept again. Said once per vault, by count;
+// {0} the item's name as saved (its copy mark included), {1} the vault's shown name; a vault with no name to show drops it.
+/** ONE, the item and the vault named. */
+export const SAVED_OVER_CHANGE_ONE = "andvari saved “{0}” in “{1}” over a change made elsewhere. That change is still in the item's history in the web vault and the andvari apps.";
+/** ONE, the vault not named. */
+export const SAVED_OVER_CHANGE_ONE_NO_VAULT = "andvari saved “{0}” over a change made elsewhere. That change is still in the item's history in the web vault and the andvari apps.";
+/** ONE, the item not named: {0} the vault. */
+export const SAVED_OVER_CHANGE_ONE_UNNAMED = "andvari saved an item in “{0}” over a change made elsewhere. That change is still in the item's history in the web vault and the andvari apps.";
+/** ONE, neither named. */
+export const SAVED_OVER_CHANGE_ONE_NOTHING_NAMED = "andvari saved an item over a change made elsewhere. That change is still in the item's history in the web vault and the andvari apps.";
+/** MANY, the vault named: {0} how many. */
+export const SAVED_OVER_CHANGE_MANY = "andvari saved {0} items in “{1}” over changes made elsewhere. Those changes are still in the items' history in the web vault and the andvari apps.";
+/** MANY, the vault not named: {0} how many. */
+export const SAVED_OVER_CHANGE_MANY_NO_VAULT = "andvari saved {0} items over changes made elsewhere. Those changes are still in the items' history in the web vault and the andvari apps.";
+/** The given-up notice on the flagged road (READER-ONLY or unreadable, ONE): {0} the item. */
+export const COPY_GIVEN_UP_FLAGGED_ONE = "andvari couldn't save a copy of “{0}”. Nothing is lost: the copy would only have repeated a version of “{0}” you can still see in the web vault and the andvari apps.";
+/** The given-up notice on the flagged road (READER-ONLY or unreadable, MANY): {0} how many. */
+export const COPY_GIVEN_UP_FLAGGED_MANY = "andvari couldn't save copies of {0} items. Nothing is lost: each copy would only have repeated a version of its item you can still see in the web vault and the andvari apps.";
+/** The given-up notice on the flagged road (READER-ONLY or unreadable, ITEM NAME UNKNOWN). */
+export const COPY_GIVEN_UP_FLAGGED_UNKNOWN = "andvari couldn't save a copy of an item. Nothing is lost: the copy would only have repeated a version of that item you can still see in the web vault and the andvari apps.";
+/** The given-up notice on the flagged road (VAULT GONE, ONE): {0} the item. */
+export const COPY_GIVEN_UP_FLAGGED_GONE_ONE = "andvari couldn't save a copy of “{0}”: you no longer have access to the vault it was in.";
+/** The given-up notice on the flagged road (VAULT GONE, MANY): {0} how many. */
+export const COPY_GIVEN_UP_FLAGGED_GONE_MANY = "andvari couldn't save copies of {0} items: you no longer have access to the vault they were in.";
+/** The given-up notice on the flagged road (VAULT GONE), item name unknown. */
+export const COPY_GIVEN_UP_FLAGGED_GONE_UNKNOWN = "andvari couldn't save a copy of an item: you no longer have access to the vault it was in.";
+/** The given-up notice for a kept copy whose record no longer opens in this browser: no road, vault or item known. */
+export const COPY_GIVEN_UP_UNOPENED = "andvari couldn't save a copy of an item: the copy kept on this device could no longer be opened.";
+/** The second line under the waiting notice while the copy's last refusal is quota_exceeded: the personal vault, or one this account owns. */
+export const COPY_WAITS_FULL_YOURS = "The copy is waiting because you're out of space on this server. To make room, delete items you no longer need and then delete them forever from the trash, or ask the operator for more space.";
+/** The second line under the waiting notice while the copy's last refusal is quota_exceeded: a vault someone else owns. */
+export const COPY_WAITS_FULL_THEIRS = "The copy is waiting because the vault's owner is out of space on this server: ask them to free up space.";
 /**
  * PLACEHOLDER: not everyone can be added from this browser while the old vault's deletion is already signed and waiting
  * (it cannot be taken back, and nothing else can be changed on that vault until the move is finished). {0} the old
@@ -2102,7 +2246,7 @@ export const MOVE_UNNAMED_VAULT = "the new vault";
 /** An old vault's name this browser can't read (a move's banner). */
 export const MOVE_UNNAMED_OLD = "a shared vault";
 /** Under OWNER_OUT_OF_SPACE when the move ran out of space (§3.13: it needs room for a second copy). */
-export const MOVE_NEEDS_SPACE = "While both vaults exist, the move needs space for a second copy of this vault. Remove items you no longer need, or ask the operator for more space.";
+export const MOVE_NEEDS_SPACE = "While both vaults exist, the move needs space for a second copy of this vault. To make room, delete items you no longer need and then delete them forever from the trash, or ask the operator for more space.";
 /**
  * Under OWNER_OUT_OF_SPACE when the check before a move or an import found the account short (spec 03 §14.4):
  * nothing started. {0} each limit passed and by how much, joined with "and" (QUOTA_OVER_*).

@@ -112,7 +112,7 @@ private class LinkWaitingBed(scene: FakeScene = FakeScene.LINK_DEVICE_WAITING) {
 class IphoneLinkWaitingRowsTest {
     private fun instanceRows(b: LinkWaitingBed, what: String): List<String> {
         val label = b.waiting().instance
-        val ids = ArrayList<String>()
+        val ids = arrayListOf("linkWaiting.mark")
         if (label.name.isNotEmpty()) {
             ids += LinkWaitingBed.INSTANCE
             val name = b.row<IphoneRow.Line>(LinkWaitingBed.INSTANCE)

@@ -86,6 +86,7 @@ class IphoneSignInRowsTest {
     private fun expectedIds(screen: EntryScreen.SignIn): List<String> {
         val label = screen.prompt.instance
         return listOfNotNull(
+            "signIn.mark",
             title,
             instance.takeIf { label.name.isNotEmpty() },
             origin,
@@ -290,11 +291,11 @@ class IphoneSignInRowsTest {
     @Test
     fun theOtherScreensKeepTheirs() {
         val before = mapOf(
-            FakeScene.FIRST_RUN to listOf("firstRun.invite", "firstRun.createAccount", "firstRun.ownServer", "firstRun.gap", "firstRun.signIn"),
-            FakeScene.SIGN_IN_CHOICE to listOf("signInChoice.title", "signInChoice.link", "signInChoice.password", "signInChoice.forgot", "signInChoice.gap", "signInChoice.back"),
-            FakeScene.FORGOT to listOf("forgot.title", "forgot.kit", "forgot.operator", "forgot.gap", "forgot.back"),
+            FakeScene.FIRST_RUN to listOf("firstRun.mark", "firstRun.invite", "firstRun.createAccount", "firstRun.ownServer", "firstRun.gap", "firstRun.signIn"),
+            FakeScene.SIGN_IN_CHOICE to listOf("signInChoice.mark", "signInChoice.title", "signInChoice.link", "signInChoice.password", "signInChoice.forgot", "signInChoice.gap", "signInChoice.back"),
+            FakeScene.FORGOT to listOf("forgot.mark", "forgot.title", "forgot.kit", "forgot.operator", "forgot.gap", "forgot.back"),
             FakeScene.SIGN_IN_SERVER to listOf(
-                "signInServer.title", "signInServer.public", "signInServer.publicGap", "signInServer.own", "signInServer.address",
+                "signInServer.mark", "signInServer.title", "signInServer.public", "signInServer.publicGap", "signInServer.own", "signInServer.address",
                 "signInServer.connect", "signInServer.gap", "signInServer.back",
             ),
         )

@@ -130,6 +130,7 @@ class IphoneSignInCodeRowsTest {
     private fun head(screen: EntryScreen.SignIn): List<String> {
         val label = screen.prompt.instance
         return listOfNotNull(
+            "signIn.mark",
             CodeBed.TITLE,
             CodeBed.INSTANCE.takeIf { label.name.isNotEmpty() },
             CodeBed.ORIGIN,

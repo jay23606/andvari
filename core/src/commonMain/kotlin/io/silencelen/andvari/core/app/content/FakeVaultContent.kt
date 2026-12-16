@@ -729,9 +729,10 @@ internal class FakeContentSource(val crypto: CryptoProvider) : ContentSource, Co
 
     override fun openItemVersion(itemId: String, vaultId: String, rev: Long): ItemDoc? = versions[itemId]?.firstOrNull { it.rev == rev }?.doc
 
-    override fun versionDocForRestore(itemId: String, version: ItemDoc): ItemDoc {
+    /** As the engine: every ref of the version the pretend server still holds (the live item's, or a file it stores). */
+    override suspend fun versionDocForRestore(itemId: String, version: ItemDoc): ItemDoc {
         val liveIds = item(itemId)?.doc?.attachments?.mapTo(HashSet()) { it.id } ?: return version
-        return version.copy(attachments = version.attachments.filter { it.id in liveIds })
+        return version.copy(attachments = version.attachments.filter { it.id in liveIds || it.id in blobs })
     }
 
     /** The pretend server answers a restore and a delete for good as done and stores nothing. */

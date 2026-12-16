@@ -23,7 +23,13 @@ enum NewEngineSwitch {
 /// show before the vault opens. Started with
 /// `-AndvariDemoQuickQuestion` beside `-AndvariDemoVault`, the demo vault is built with quick unlock off and the
 /// quick-unlock question asked in front of its list, as after the vault's first opening on a phone; without
-/// `-AndvariDemoVault` that argument does nothing. Where
+/// `-AndvariDemoVault` that argument does nothing. Started with `-AndvariDemoOffline` beside `-AndvariDemoVault`, the
+/// demo vault is the same, but its pretend server answers nothing from the start, so a save made in it waits to be sent
+/// (a UI test pictures an entry that waits so); without `-AndvariDemoVault` that argument does nothing. Started with
+/// `-AndvariDemoSessionEnded` beside `-AndvariDemoVault`, the demo vault's session is ended by its pretend server before
+/// anything is drawn, so the app opens on the lock screen with the line of that end; without `-AndvariDemoVault` that
+/// argument does nothing. Started with `-AndvariDemoFirstRunNotice`, over the made-up first run with one notice on its
+/// first screen (a recovery that stopped), signed out. Where
 /// the bridge hands out no interface (the release framework, which every build that leaves the project links), nothing
 /// changes and the app starts as it always does.
 /// The choice is made once, before the screen model is built, and holds for the whole process. A Release build compiles
@@ -35,6 +41,9 @@ enum DemoSwitch {
     static let kitAfterSignUpArgument = "-AndvariDemoKitAfterSignUp"
     static let kitAfterRecoveryArgument = "-AndvariDemoKitAfterRecovery"
     static let quickQuestionArgument = "-AndvariDemoQuickQuestion"
+    static let offlineArgument = "-AndvariDemoOffline"
+    static let sessionEndedArgument = "-AndvariDemoSessionEnded"
+    static let firstRunNoticeArgument = "-AndvariDemoFirstRunNotice"
 
     /// Whether the launch asks for any of the demos: the root then leaves out its Debug marks (the engine's phase and the
     /// control that opens the gallery of rows), so the app's pictures show only what a Release build shows.
@@ -42,6 +51,7 @@ enum DemoSwitch {
         let arguments = ProcessInfo.processInfo.arguments
         return arguments.contains(vaultArgument) || arguments.contains(firstRunArgument) || arguments.contains(kitInSettingsArgument)
             || arguments.contains(kitAfterSignUpArgument) || arguments.contains(kitAfterRecoveryArgument)
+            || arguments.contains(firstRunNoticeArgument)
     }
 
     /// Tell the shared code to build the screen model over the interface the launch asks for, where the bridge hands one.
@@ -50,6 +60,10 @@ enum DemoSwitch {
         let arguments = ProcessInfo.processInfo.arguments
         if arguments.contains(firstRunArgument) {
             if let app = AndvariBridge.shared.fakeApp(scene: FakeScene.firstRun) {
+                _ = IphoneApp.shared.drawOver(app: app)
+            }
+        } else if arguments.contains(firstRunNoticeArgument) {
+            if let app = AndvariBridge.shared.fakeApp(scene: FakeScene.firstRunRecoveryStopped) {
                 _ = IphoneApp.shared.drawOver(app: app)
             }
         } else if arguments.contains(kitInSettingsArgument) {
@@ -67,6 +81,12 @@ enum DemoSwitch {
         } else if arguments.contains(vaultArgument) {
             let asked = arguments.contains(quickQuestionArgument)
             if let app = AndvariBridge.shared.demoApp(samShares: true, quickAskInFront: asked) {
+                if arguments.contains(offlineArgument) {
+                    app.fakeContent?.setOffline(offline: true)
+                }
+                if arguments.contains(sessionEndedArgument) {
+                    app.script.sessionEndedByServer()
+                }
                 _ = IphoneApp.shared.drawOver(app: app)
             }
         }

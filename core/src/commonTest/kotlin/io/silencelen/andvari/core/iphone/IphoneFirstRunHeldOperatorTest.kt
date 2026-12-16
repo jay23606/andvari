@@ -35,6 +35,7 @@ class IphoneFirstRunHeldOperatorTest {
     private val late = "firstRun.lateRecovery"
     private val deleted = "firstRun.accountDeleted"
     private val unknown = "firstRun.deletionUnknown"
+    private val mark = "firstRun.mark"
     private val choices = listOf("firstRun.invite", "firstRun.createAccount", "firstRun.ownServer", "firstRun.gap", "firstRun.signIn")
     private val removal = "removeHeldOperatorAccount"
 
@@ -208,14 +209,14 @@ class IphoneFirstRunHeldOperatorTest {
     @Test
     fun theRowsOfBeforeKeepTheirIdsAndOrder() {
         val none = bed(holds = false)
-        assertEquals(choices, top(none.screens.rows), "without a held account, the list of before")
+        assertEquals(listOf(mark) + choices, top(none.screens.rows), "without a held account, the list of before")
         none.crashes.none()
 
         val b = bed()
-        assertEquals(listOf(held) + choices, top(b.screens.rows), "the held account above the choices of before")
+        assertEquals(listOf(held, mark) + choices, top(b.screens.rows), "the held account above the Mark and the choices of before")
         opened(b)
         val l = b.screens.rows
-        assertEquals(listOf(held) + choices + ask, top(l), "the question after every row of before")
+        assertEquals(listOf(held, mark) + choices + ask, top(l), "the question after every row of before")
         val all = b.all(l).map { it.id }
         assertEquals(all.size, all.toSet().size, "every id its own: $all")
         b.crashes.none()

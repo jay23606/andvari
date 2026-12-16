@@ -10,9 +10,9 @@ import io.silencelen.andvari.core.app.content.ItemText
 /**
  * Settings' card Your devices, in Android's order. Closed, it is one quiet press that asks the engine to open the devices
  * screen ([IphoneActions.openDevices]); its answer is said where the model says an answer. Open, it is the title; the
- * engine's line on what signing a device out does; per device, this device first and the rest in the engine's order, its
- * name, how it joined and whether it is signed in, and for every device but this one the press that signs it out
- * ([IphoneActions.revokeDevice]); the one hidden password field those presses send; the setting that new devices must
+ * engine's line on what signing a device out does; per device, this device first and the rest in the engine's order, one
+ * entry of its name and how it joined, with, for every device but this one, the press of its menu that signs it out
+ * ([IphoneActions.revokeDevice]), then whether it is signed in; the one hidden password field those presses send; the setting that new devices must
  * be linked, its name, what it does, how it stands as this device knows it, and a press per choice that sends the same
  * field ([IphoneActions.setRequireLink]); while no device link stands, Add a device, which starts one
  * ([IphoneActions.startDeviceLink]) and sends no field; and Close last ([IphoneActions.closeDevices]). The link's own
@@ -56,14 +56,24 @@ internal object IphoneDevicesRows {
         }
         rows += IphoneRow.Title(TITLE, IphoneSentences.placeholder(IphonePlaceholder.DEVICES), true, false)
         rows += IphoneRow.Line(REVOKE_LINE, IphoneSentences.line(screen.revokeLine), IphoneLineLook.QUIET)
-        // A line's id holds its place in the drawn order, never the device's id, name or version. A second row with a
-        // device id already drawn gets no press of its own, so that no press id stands twice.
-        val pressed = HashSet<String>()
+        // Each device is one entry of a row of its own, both of the model's number for the device, never its id, name or
+        // version: its name line, how it joined as its second line, and its menu; its state line stands after it, its id
+        // holding its place in the drawn order. A second row with a device id already drawn only says, under an id of its
+        // own, so that no entry or press stands twice.
+        val drawn = HashSet<String>()
         inOrder(screen).forEachIndexed { n, row ->
-            rows += IphoneRow.Line("$ROOT.device.$n.name", IphoneText.Plain(nameLine(row)), IphoneLineLook.PLAIN)
-            rows += IphoneRow.Line("$ROOT.device.$n.joined", joinedLine(row), IphoneLineLook.QUIET)
+            val number = actions.deviceNumber(row)
+            val title = IphoneText.Plain(nameLine(row))
+            if (drawn.add(row.deviceId)) {
+                val at = "$ROOT.device.$number"
+                val entry = number.toString()
+                val menu = if (row.current) emptyList() else listOf(revokePress(form, at, entry, number, appBusy, awaited, actions))
+                rows += form.many(at, listOf(form.menuEntry(at, entry, title, joinedLine(row), menu = menu)))
+            } else {
+                val at = "$ROOT.device.$number.$n"
+                rows += form.many(at, listOf(form.shownEntry(at, "$number.$n", title, joinedLine(row))))
+            }
             rows += IphoneRow.Line("$ROOT.device.$n.state", stateLine(row), IphoneLineLook.QUIET)
-            if (!row.current && pressed.add(row.deviceId)) rows += revokePress(form, row, appBusy, awaited, actions)
         }
         rows += form.input(PASSWORD_FIELD, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.PASSWORD, false, true, false, false, null)
         // The setting's name, what it does, then how it stands as this device knows it, then a press per choice.
@@ -80,15 +90,16 @@ internal object IphoneDevicesRows {
     }
 
     /**
-     * Sign this device out for [row], Android's quieter press: its id carries the model's number for the device
-     * ([IphoneActions.deviceNumber]), so that a press drawn before the list changed still means that device. It sends
-     * the card's password field, is drawn off by the form while the field is empty, and is enabled while the engine is
-     * not busy and no ask of the card is awaited. The field forgets its text when the work ends, whatever its end.
+     * Sign this device out for the device of number [number] ([IphoneActions.deviceNumber]), the one press of the menu of
+     * its entry [entry] in the row [at], marked destructive: its id carries the number, so that a press drawn before the
+     * list changed still means that device. It asks no question first, as on Android: the dialog of the device's menu,
+     * titled with the device, is its step. It sends the card's password field, so that it signs out nothing while the
+     * field is empty, and is enabled while the engine is not busy and no ask of the card is awaited. The field forgets its
+     * text when the work ends, whatever its end.
      */
-    private fun revokePress(form: IphoneForm, row: DeviceRow, appBusy: Boolean, awaited: Boolean, actions: IphoneActions): IphoneRow {
-        val number = actions.deviceNumber(row)
+    private fun revokePress(form: IphoneForm, at: String, entry: String, number: Long, appBusy: Boolean, awaited: Boolean, actions: IphoneActions): IphoneRow.Press {
         val sent = listOf(PASSWORD_FIELD)
-        return form.press("$REVOKE.$number", IphoneSentences.placeholder(IphonePlaceholder.DEVICE_REVOKE), null, IphonePressStyle.QUIET, !appBusy && !awaited, false, sent) { texts, run ->
+        return form.menuPress(at, entry, "$REVOKE.$number", IphoneSentences.placeholder(IphonePlaceholder.DEVICE_REVOKE), true, !appBusy && !awaited, sent) { texts, run ->
             actions.revokeDevice(number, texts[PASSWORD_FIELD].orEmpty()) { run.answered(sent) }
         }
     }

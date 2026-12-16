@@ -110,7 +110,7 @@ class IphoneSharingHiddenPageTest {
         }
 
         fun seen() = m.onSnapshot(api.snapshot)
-        fun all(): List<IphoneRow> = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(drawn().rows) { out += it } }
+        fun all(): List<IphoneRow> = rowsWithMenus(drawn())
         fun ids(): List<String> = all().map { it.id }
         fun pressIds(): List<String> = all().filterIsInstance<IphoneRow.Press>().map { it.id }
         fun press(id: String): IphoneRow.Press = assertIs<IphoneRow.Press>(all().single { it.id == id }, id)

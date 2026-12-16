@@ -41,6 +41,12 @@ sealed class ItemFailure {
     data class Corrupt(val what: String) : ItemFailure()
 }
 
+/**
+ * [ItemEngine.versionDocForRestore] could not tell which files of the version the server still holds (no answer, or a
+ * refusal other than `403 no_grant`): the restore stops and nothing is sent. [why] is the check's failure.
+ */
+class VersionRestoreStopped(val why: ItemFailure) : Exception("the version restore stopped before anything was sent")
+
 enum class ItemRefusal {
     /** No personal vault is in force (design §5.3) and no destination was named: "Choose a vault for this item." */
     NO_PERSONAL_VAULT,
@@ -269,6 +275,29 @@ data class ItemNotice(
     val reason: String? = null,
     /** [ITEM_BROUGHT_BACK] or [WRITE_DENIED] about one item: its name; null for several, or where it is not known. */
     val itemName: String? = null,
+    /**
+     * [CONFLICT_COPY_FILES_LEFT_OUT]: the names of the files left out because the server no longer holds them (`403
+     * no_grant`), as the version kept on this device names them.
+     */
+    val fileNames: List<String>? = null,
+    /** [CONFLICT_COPY_FILES_LEFT_OUT]: the names of the files left out because they did not open on 3 separate syncs. */
+    val unopenableNames: List<String>? = null,
+    /** A conflict copy's notice: where the copy came from, [ROAD_PUSH], [ROAD_FLAGGED] or [ROAD_HELD_NEWER]; null where unknown. */
+    val road: String? = null,
+    /** [CONFLICT_COPY_FILES_LEFT_OUT] and [CONFLICT_COPY_GIVEN_UP]: the copy's id (one notice per copy). */
+    val copyId: String? = null,
+    /**
+     * [CONFLICT_COPY_WAITS]: the copies wait in this engine's memory only (no durable cache, or nothing could be kept at
+     * rest), so a lock or a restart ends them; false where each is kept at rest.
+     */
+    val memoryOnly: Boolean = false,
+    /** [CONFLICT_COPY_FILES_LEFT_OUT]: the name of the item the copy was made of, as this device holds it; null where it holds none. */
+    val sourceName: String? = null,
+    /**
+     * [CONFLICT_COPY_WAITS] whose [reason] is `quota_exceeded`: the vault is this account's personal vault or one it owns,
+     * so the space that is out is this account's; false where the vault is someone else's.
+     */
+    val spaceYours: Boolean = false,
 ) {
     companion object {
         /**
@@ -279,6 +308,52 @@ data class ItemNotice(
 
         /** Queue rows the server could never apply were dropped (spec 03 §5 `rejected`, and a refused batch bisected to a row). */
         const val WRITE_REJECTED = "write-rejected"
+
+        /**
+         * Conflict copies of items with files have not reached the server yet and are kept on this device, to be sent again:
+         * one notice per vault while any waits, [count] of them. Nothing was dropped (it is not [WRITE_REJECTED]); the
+         * conflict mark stays on each item until its copy lands, and the notice goes once none waits.
+         */
+        const val CONFLICT_COPY_WAITS = "conflict-copy-waits"
+
+        /**
+         * A conflict copy of an item with files landed without some of them: the server no longer holds those files for
+         * this account (`403 no_grant`) and this device kept no bytes of them. One notice per copy, raised once, after the
+         * copy is on the server: [count] files left out, [fileNames] their names, [itemName] the copy's name.
+         */
+        const val CONFLICT_COPY_FILES_LEFT_OUT = "conflict-copy-files-left-out"
+
+        /**
+         * A conflict copy of an item with files that waited on this device was given up: nothing can send it. [reason]
+         * [GIVEN_UP_READER] (its vault is now reader-only for this account), [GIVEN_UP_GONE] (the vault is no longer this
+         * account's, for a verified reason) or [GIVEN_UP_UNREADABLE] (its record, or the version it keeps, no longer opens
+         * under the key this device holds); [road] where known; [itemName] the item's name where this device holds it;
+         * [copyId]. Its job and kept bodies were removed together; raised once per copy.
+         */
+        const val CONFLICT_COPY_GIVEN_UP = "conflict-copy-given-up"
+        const val GIVEN_UP_READER = "reader"
+        const val GIVEN_UP_GONE = "gone"
+        const val GIVEN_UP_UNREADABLE = "unreadable"
+
+        /**
+         * [CONFLICT_COPY_GIVEN_UP]: the server refused the copy's put or one of its uploads in a way that can never pass
+         * (too large, too many files, no write grant, a bad request), while the vault is still this account's. Said in the
+         * same words as [GIVEN_UP_READER].
+         */
+        const val GIVEN_UP_REFUSED = "refused"
+
+        /**
+         * A value kept from a conflict copy's put, or a copy's own value moved off its id, was put and went over a change
+         * made elsewhere under its id: this save stands, the other change stays in the item's history, and nothing more is
+         * kept from it. Said only where that change opens here and differs from what was put: one notice per vault,
+         * [count] of them, [itemName] the name as saved where one item's is known.
+         */
+        const val CONFLICT_COPY_SAVED_OVER = "conflict-copy-saved-over"
+
+        /** A conflict copy's [road] (ConflictCopyFiles.Road). */
+        const val ROAD_PUSH = "push"
+        const val ROAD_FLAGGED = "flagged"
+        const val ROAD_HELD_NEWER = "held-newer"
 
         /**
          * Changes of this device the server denied for good (the account may no longer write to the vault) were undone

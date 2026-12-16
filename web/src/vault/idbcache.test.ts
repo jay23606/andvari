@@ -3,6 +3,7 @@ import { IDBFactory as FakeIDBFactory } from "fake-indexeddb";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { AccountKeys, KdfParams, Mutation, WireGrant, WireItem, WireVault } from "../api/types";
 import {
+  DB_VERSION,
   type HeldVaultRecord,
   IdbVaultCache,
   NullCache,
@@ -454,7 +455,7 @@ describe("idbcache: open-time coherence (§B.4) — cold start, never partial tr
     const c = await open("u");
     await c.enqueue(mut("q"));
     c.close();
-    const newer = await rawOpen(vaultDbName("u"), 2); // a later build's schema
+    const newer = await rawOpen(vaultDbName("u"), DB_VERSION + 1); // a later build's schema
     newer.close();
     const real = g.indexedDB!;
     const spy = flakyFactory(real, 0);
@@ -523,7 +524,7 @@ describe("idbcache: open-time coherence (§B.4) — cold start, never partial tr
     const c = await open("u");
     await c.enqueue(mut("q"));
     c.close();
-    const newer = await rawOpen(vaultDbName("u"), 2);
+    const newer = await rawOpen(vaultDbName("u"), DB_VERSION + 1);
     newer.close();
     const real = g.indexedDB!;
     const spy = flakyFactory(real, 0);

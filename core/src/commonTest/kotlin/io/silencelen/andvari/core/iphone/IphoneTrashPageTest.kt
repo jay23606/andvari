@@ -79,10 +79,13 @@ class IphoneTrashPageTest {
 
         fun seen() = m.onSnapshot(api.snapshot)
         fun snapshot(): AppSnapshot = api.snapshot
-        fun all(list: IphoneRowList = screens.rows): List<IphoneRow> = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(list.rows) { out += it } }
+        fun all(list: IphoneRowList = screens.rows): List<IphoneRow> = rowsWithMenus(list)
         fun ids(list: IphoneRowList = screens.rows): List<String> = all(list).map { it.id }.filter { !it.startsWith("frame.") }
         fun press(id: String, list: IphoneRowList = screens.rows): IphoneRow.Press = assertIs<IphoneRow.Press>(all(list).single { it.id == id }, id)
         fun line(id: String): IphoneRow.Line = assertIs<IphoneRow.Line>(all().single { it.id == id }, id)
+
+        /** The one entry of the row [id]: a deleted item's name, its detail and vault, and its kind. */
+        fun entry(id: String): IphoneEntry = assertIs<IphoneRow.Many>(all().single { it.id == id }, id).entries.single()
         fun tap(id: String) {
             press(id).tap.press(emptyMap())
             seen()
@@ -153,9 +156,10 @@ class IphoneTrashPageTest {
             gone("x2", "k9-name-two", 2_000L, detail = "k9-detail-two", canPurge = false),
         )
 
+        /** An item's ids as drawn: its entry's row, the presses of its menu, when it was deleted, its view-only line. */
         fun rowsOf(id: String, viewOnly: Boolean): List<String> =
-            listOf("$TRASH.$id.name", "$TRASH.$id.detail", "$TRASH.$id.deleted") +
-                if (viewOnly) listOf("$TRASH.$id.viewOnly") else listOf("$TRASH.$id.restore", "$TRASH.$id.purge")
+            listOf("$TRASH.$id.name") +
+                (if (viewOnly) listOf("$TRASH.$id.deleted", "$TRASH.$id.viewOnly") else listOf("$TRASH.$id.restore", "$TRASH.$id.purge", "$TRASH.$id.deleted"))
     }
 
     private fun ph(text: IphoneText, what: String): IphoneText.Ph = assertIs<IphoneText.Ph>(text, what)
@@ -223,12 +227,17 @@ class IphoneTrashPageTest {
         )
         for (id in LIST_ONLY) assertFalse(id in ids, "not on the page: $id")
         assertTrue(ids.none { it.contains(itemId) }, "no item of the vault: $ids")
-        assertTrue(b.all().none { it is IphoneRow.Many }, "no entries")
+        assertEquals(listOf("$TRASH.x1.name", "$TRASH.x2.name"), b.all().filterIsInstance<IphoneRow.Many>().map { it.id }, "no entries but the deleted items' own")
         assertEquals(
             listOf("$TRASH.x1.restore", "$TRASH.x1.purge", LOCK),
             b.all().filterIsInstance<IphoneRow.Press>().map { it.id },
             "the presses: the actions of the entry its view allows, and the lock",
         )
+        val walkedHere = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(b.screens.rows.rows) { out += it } }
+        val inMenus = walkedHere.filterIsInstance<IphoneRow.Many>().flatMap { m -> m.entries.flatMap { it.menu } }
+        assertEquals(listOf(LOCK), walkedHere.filterIsInstance<IphoneRow.Press>().filter { p -> inMenus.none { it === p } }.map { it.id }, "no press of an item stands as a row of its own")
+        assertEquals(listOf("$TRASH.x1.restore", "$TRASH.x1.purge"), b.entry("$TRASH.x1.name").menu.map { it.id }, "the item's presses are its menu")
+        assertEquals(emptyList(), b.entry("$TRASH.x2.name").menu, "a view-only item: no menu")
 
         val back = assertIs<IphoneRow.Back>(b.all().single { it.id == BACK })
         assertEquals(IphonePlaceholder.ITEM_BACK, ph(back.label, "back").placeholder)
@@ -243,7 +252,7 @@ class IphoneTrashPageTest {
         val s = b.snapshot()
         val busy = AppSnapshot(s.phase, s.entry, s.locked, s.account, s.instance, s.oldData, true)
         val l = IphoneVaultRows.open(IphoneForm(b.m, null, {}, {}), b.m, "case", { busy }, b.screens.actions) { it }
-        val walked = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(l.rows) { out += it } }
+        val walked = rowsWithMenus(l)
         assertFalse(assertIs<IphoneRow.Back>(walked.single { it.id == BACK }).enabled, "busy")
         for (id in listOf("$TRASH.x1.restore", "$TRASH.x1.purge")) {
             assertFalse(assertIs<IphoneRow.Press>(walked.single { it.id == id }).enabled, "busy: $id")
@@ -263,16 +272,20 @@ class IphoneTrashPageTest {
                 gone("n4", "k9-detail-only", 44L, detail = "k9-detail-four"),
             ),
         )
-        assertEquals("k9-named", assertIs<IphoneText.Plain>(b.line("$TRASH.n1.name").text).text)
-        assertEquals(IphonePlaceholder.TRASH_NOT_READ_YET, ph(b.line("$TRASH.n2.name").text, "n2").placeholder)
-        assertEquals(IphonePlaceholder.TRASH_UNREADABLE, ph(b.line("$TRASH.n3.name").text, "n3").placeholder)
+        assertEquals("k9-named", assertIs<IphoneText.Plain>(b.entry("$TRASH.n1.name").title).text)
+        assertEquals(IphonePlaceholder.TRASH_NOT_READ_YET, ph(b.entry("$TRASH.n2.name").title, "n2").placeholder)
+        assertEquals(IphonePlaceholder.TRASH_UNREADABLE, ph(b.entry("$TRASH.n3.name").title, "n3").placeholder)
 
-        val d1 = b.line("$TRASH.n1.detail")
-        assertEquals("k9-detail · k9-vault", assertIs<IphoneText.Plain>(d1.text).text)
-        assertEquals(IphoneLineLook.QUIET, d1.look)
-        assertFalse("$TRASH.n2.detail" in b.ids(), "no detail, no vault")
-        assertEquals("k9-vault-only", assertIs<IphoneText.Plain>(b.line("$TRASH.n3.detail").text).text)
-        assertEquals("k9-detail-four", assertIs<IphoneText.Plain>(b.line("$TRASH.n4.detail").text).text)
+        val d1 = b.entry("$TRASH.n1.name")
+        assertEquals("k9-detail \u00B7 k9-vault", assertIs<IphoneText.Plain>(assertNotNull(d1.detail)).text)
+        assertTrue(d1.acts, "its presses are its menu")
+        assertEquals(d1.title.shown(), d1.menuTitle?.shown(), "the dialog is titled with the item")
+        assertNull(b.entry("$TRASH.n2.name").detail, "no detail, no vault")
+        assertEquals("k9-vault-only", assertIs<IphoneText.Plain>(assertNotNull(b.entry("$TRASH.n3.name").detail)).text)
+        assertEquals("k9-detail-four", assertIs<IphoneText.Plain>(assertNotNull(b.entry("$TRASH.n4.name").detail)).text)
+        assertTrue(b.ids().none { it.endsWith(".detail") }, "no second line as a row of its own")
+        assertEquals(IphoneEntryKind.LOGIN, d1.kind, "a read item's tile says its kind")
+        assertEquals(IphoneEntryKind.NONE, b.entry("$TRASH.n2.name").kind, "none read: no kind")
 
         for ((id, at) in listOf("n1" to 11L, "n2" to 22L, "n3" to 33L, "n4" to 44L)) {
             val moment = assertIs<IphoneRow.Moment>(b.all().single { it.id == "$TRASH.$id.deleted" }, id)
@@ -295,7 +308,7 @@ class IphoneTrashPageTest {
         b.openWith(emptyList())
         val ids = b.ids()
         val at = ids.indexOf(BACK)
-        assertEquals(listOf(BACK, TITLE, EXPLANATION, EMPTY, LOCK), ids.subList(at, ids.size), "$ids")
+        assertEquals(listOf(BACK, TITLE, EXPLANATION, "$EMPTY.mark", EMPTY, LOCK), ids.subList(at, ids.size), "$ids")
         assertEquals(IphonePlaceholder.VAULT_EMPTY, ph(b.line(EMPTY).text, "empty").placeholder)
         b.crashes.none()
     }

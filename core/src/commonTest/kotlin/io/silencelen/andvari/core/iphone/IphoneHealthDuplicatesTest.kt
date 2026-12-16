@@ -158,6 +158,13 @@ class IphoneHealthDuplicatesTest {
             assertTrue(BACK in ids(), "the bed: the page: ${ids()}")
         }
 
+        /** The page's tab [part] (passwords, duplicates or checked) chosen as a press of its segment chooses it: only that part is drawn. */
+        fun tab(part: String) {
+            assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).tap.press(emptyMap())
+            seen()
+            assertTrue(assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).chosen, "the bed: the $part tab is chosen after its press")
+        }
+
         fun answer(r: ActionResult) {
             val d = api.waiting.last()
             assertFalse(d.isCompleted, "the bed: an action waits")
@@ -182,15 +189,16 @@ class IphoneHealthDuplicatesTest {
         const val REFRESH = "vault.health.refresh"
         const val SAID = "vault.health.said"
         const val CHECK = "vault.health.checkBreaches"
-        const val PASSWORDS = "vault.health.passwords.title"
-        const val DUPLICATES = "vault.health.duplicates.title"
         const val GROUP = "vault.health.duplicate."
         const val MARKED_TITLE = "vault.health.marked.title"
         const val MARKED = "vault.health.marked."
         const val SEP = "  ·  "
 
         val TILES = (0 until 7).map { "$TILE$it" }
-        val CHECKED = listOf("vault.health.checked.title", "vault.health.checked.line", "vault.health.checked.showSnoozed")
+        val TABS = listOf("vault.health.tabs.passwords", "vault.health.tabs.duplicates", "vault.health.tabs.checked")
+
+        /** The three part titles that once stood under the tabs: none is drawn, as the chosen tab names its part. */
+        val GONE_TITLES = listOf("vault.health.passwords.title", "vault.health.duplicates.title", "vault.health.checked.title")
 
         fun tiles() = HealthTilesView(2, 0, 0, null, null, 0, 0, 0)
 
@@ -239,13 +247,14 @@ class IphoneHealthDuplicatesTest {
     fun theRowsStandInAndroidsOrder() {
         val b = Bed()
         b.open()
+        b.tab("duplicates")
         val groups = listOf(
             "${GROUP}s1", m("s1", "a"), m("s1", "a") + ".keep", m("s1", "b"), m("s1", "b") + ".refusal", "${GROUP}s1.merge", "${GROUP}s1.notDuplicates",
             "${GROUP}s2", m("s2", "c"), m("s2", "c") + ".keep", m("s2", "d"), m("s2", "d") + ".keep", "${GROUP}s2.mergeRefusal", "${GROUP}s2.notDuplicates",
             MARKED_TITLE, "${MARKED}s3", "${MARKED}s3.putBack",
         )
-        assertEquals(listOf(BACK, TITLE) + TILES + listOf(CHECK, REFRESH, PASSWORDS, DUPLICATES) + groups + CHECKED, page(b))
-        assertEquals(IphonePlaceholder.HEALTH_TAB_DUPLICATES, ph(assertIs<IphoneRow.Title>(b.all().single { it.id == DUPLICATES }).text, "title").placeholder)
+        assertEquals(listOf(BACK, TITLE) + TILES + listOf(CHECK, REFRESH) + TABS + groups, page(b))
+        assertTrue(GONE_TITLES.none { it in b.ids() }, "no part title stands under the tabs: ${b.ids()}")
         val head = ph(b.line("${GROUP}s1").text, "group")
         assertEquals(IphonePlaceholder.HEALTH_DUPLICATES, head.placeholder)
         assertEquals(listOf("k9-sites-s1"), head.args)
@@ -263,7 +272,8 @@ class IphoneHealthDuplicatesTest {
         val none = Bed()
         none.api.view = view(emptyList(), emptyList())
         none.open()
-        assertEquals(listOf(BACK, TITLE) + TILES + listOf(CHECK, REFRESH, PASSWORDS, DUPLICATES) + CHECKED, page(none))
+        none.tab("duplicates")
+        assertEquals(listOf(BACK, TITLE) + TILES + listOf(CHECK, REFRESH) + TABS, page(none))
         none.crashes.none()
     }
 
@@ -272,6 +282,7 @@ class IphoneHealthDuplicatesTest {
     fun keepAndMergeAskAgainInPlaceAndOnlyTheSecondPressActs() {
         val b = Bed()
         b.open()
+        b.tab("duplicates")
         val a = m("s1", "a")
         b.tap("$a.keep")
         assertEquals(emptyList(), b.api.asked, "the first press asks nothing")
@@ -315,6 +326,7 @@ class IphoneHealthDuplicatesTest {
     fun oneQuestionAtATimeAndAClosedQuestionCannotAct() {
         val b = Bed()
         b.open()
+        b.tab("duplicates")
         val a = m("s1", "a")
         val c = m("s2", "c")
         b.tap("$a.keep")
@@ -388,11 +400,15 @@ class IphoneHealthDuplicatesTest {
         for ((name, road) in roads) {
             val b = Bed()
             b.open()
+            b.tab("duplicates")
             b.tap("$a.keep")
             assertTrue("$a.confirm" in b.ids(), name)
             val kept = b.yes("$a.keep")
             road(b)
-            if (BACK !in b.ids()) b.open()
+            if (BACK !in b.ids()) {
+                b.open()
+                b.tab("duplicates")
+            }
             assertNull(b.actions.healthDuplicateAsked, "$name: no question")
             assertTrue("$a.confirm" !in b.ids() && "$a.keep" in b.ids(), "$name: ${b.ids()}")
             kept.tap.press(emptyMap())
@@ -402,11 +418,49 @@ class IphoneHealthDuplicatesTest {
         }
     }
 
+    /**
+     * Attack: a Keep or Merge question staying open, unseen, while another tab is on show, and standing again on the way
+     * back to Duplicates, where its yes can lose logins; a yes kept from it acting after. Android drops the question with
+     * its tab (the cluster's `remember` in VaultHealthScreens.kt is composed only under the Duplicates tab). The tab on
+     * show chosen again is no change, and its question stays.
+     */
+    @Test
+    fun aChangeOfTabClosesAnOpenQuestion() {
+        val a = m("s1", "a")
+        val g = "${GROUP}s1"
+        for ((press, other) in listOf("$a.keep" to "passwords", "$a.keep" to "checked", "$g.merge" to "passwords", "$g.merge" to "checked")) {
+            val name = "$press, then $other"
+            val b = Bed()
+            b.open()
+            b.tab("duplicates")
+            b.tap(press)
+            assertNotNull(b.actions.healthDuplicateAsked, "$name: the bed: a question open")
+            val kept = b.yes(press)
+            b.tab(other)
+            assertNull(b.actions.healthDuplicateAsked, "$name: the change of tab closes the question")
+            b.tab("duplicates")
+            assertNull(b.actions.healthDuplicateAsked, "$name: no question on the way back")
+            assertTrue(press in b.ids(), "$name: the first press stands again: ${b.ids()}")
+            kept.tap.press(emptyMap())
+            b.seen()
+            assertEquals(emptyList(), b.api.asked, "$name: nothing asked")
+            b.crashes.none()
+        }
+        val b = Bed()
+        b.open()
+        b.tab("duplicates")
+        b.tap("$a.keep")
+        b.tab("duplicates")
+        assertNotNull(b.actions.healthDuplicateAsked, "the tab on show chosen again keeps its question")
+        b.crashes.none()
+    }
+
     /** Attack: Not duplicates or Put back asking later or twice, a press enabled when nothing can be saved or while busy or running. */
     @Test
     fun notDuplicatesAndPutBackActAtOnceAndEveryPressWaitsForAFreeVault() {
         val b = Bed()
         b.open()
+        b.tab("duplicates")
         b.tap("${GROUP}s1.notDuplicates")
         assertEquals(listOf("mark:s1"), b.api.asked)
         val presses = listOf(m("s1", "a") + ".keep", "${GROUP}s1.merge", "${GROUP}s1.notDuplicates", "${MARKED}s3.putBack")
@@ -454,6 +508,7 @@ class IphoneHealthDuplicatesTest {
     fun theAnswerIsThePagesOneLine() {
         val b = Bed()
         b.open()
+        b.tab("duplicates")
         b.tap("${GROUP}s1.notDuplicates")
         b.answer(ActionResult.Failed("k9-failed"))
         assertEquals("k9-failed", b.said())
@@ -499,11 +554,15 @@ class IphoneHealthDuplicatesTest {
         for ((name, road) in roads) {
             val x = Bed()
             x.open()
+            x.tab("duplicates")
             x.tap("${GROUP}s1.notDuplicates")
             road(x)
             assertFalse(x.actions.healthBreachesRuns, "$name: the run ended")
             if (name == "a lock") x.unlock()
-            if (name != "the model's close") x.open()
+            if (name != "the model's close") {
+                x.open()
+                x.tab("duplicates")
+            }
             x.api.waiting.single().complete(ActionResult.Failed("k9-late"))
             x.seen()
             assertNull(x.actions.healthBreachesSaid, "$name: nothing said")
@@ -533,6 +592,7 @@ class IphoneHealthDuplicatesTest {
         val b = Bed()
         b.api.view = view(listOf(shown), listOf(marked))
         b.open()
+        b.tab("duplicates")
         assertTrue(mbr.name != ItemText.label(mbr.name), "the bed: the name is changed by the label")
         assertTrue(markedSites != ItemText.label(markedSites), "the bed: the sites are changed by the label")
         assertEquals(
@@ -556,6 +616,7 @@ class IphoneHealthDuplicatesTest {
             b.api.view = standard().copy(message = "k9-message")
             b.seen()
             b.open()
+            b.tab("duplicates")
             b.tap(m("s1", "a") + ".keep")
             assertNotNull(b.actions.healthDuplicateAsked, p)
             b.tap(p)
@@ -588,27 +649,34 @@ class IphoneHealthDuplicatesTest {
             listOf(group("s3", listOf(member("e", name = "k9-same")))),
         )
         b.open()
+        b.tab("duplicates")
         b.tap(m("s1", "a") + ".keep")
         b.tap("${GROUP}s1.notDuplicates")
         b.answer(ActionResult.Failed("k9-said"))
         b.tap(m("s1", "b") + ".keep")
-        val ids = b.ids()
-        assertEquals(ids.distinct(), ids, "$ids")
-        for (id in ids) assertTrue(id.startsWith("vault."), id)
         val own = setOf("k9-said", "k9-refused", "k9-mr", "k9-keep-b", "k9-sites-s3" + SEP + "k9-same")
         val memberLines = listOf("a", "b", "c", "d").map { "k9-same" + SEP + "k9-user-$it" + SEP + "k9-vault-$it" }.toSet()
-        val pageIds = page(b)
-        for (row in b.all().filter { it.id in pageIds && it.id.startsWith(HEALTH + ".d") || it.id.startsWith(HEALTH + ".m") || it.id == SAID }) {
-            val text = when (row) {
-                is IphoneRow.Line -> row.text
-                is IphoneRow.Title -> row.text
-                is IphoneRow.Press -> row.label
-                else -> null
-            }
-            when (text) {
-                is IphoneText.Ph -> {}
-                is IphoneText.Plain -> assertTrue(text.text in own || text.text in memberLines, "${row.id}: ${text.text}")
-                null -> error("a row of another kind: ${row.id}")
+        // The page draws one part at a time under its tabs: every sweep of the page runs under each of the three.
+        // Duplicates first, the tab on show chosen again: a change of tab closes the open question, so only this pass meets it.
+        for (part in listOf("duplicates", "passwords", "checked")) {
+            b.tab(part)
+            val ids = b.ids()
+            if (part == "duplicates") assertTrue(m("s1", "b") + ".confirm" in ids, "the bed: the question stands under Duplicates: $ids")
+            assertEquals(ids.distinct(), ids, "$part: $ids")
+            for (id in ids) assertTrue(id.startsWith("vault."), "$part: $id")
+            val pageIds = page(b)
+            for (row in b.all().filter { it.id in pageIds && it.id.startsWith(HEALTH + ".d") || it.id.startsWith(HEALTH + ".m") || it.id == SAID }) {
+                val text = when (row) {
+                    is IphoneRow.Line -> row.text
+                    is IphoneRow.Title -> row.text
+                    is IphoneRow.Press -> row.label
+                    else -> null
+                }
+                when (text) {
+                    is IphoneText.Ph -> {}
+                    is IphoneText.Plain -> assertTrue(text.text in own || text.text in memberLines, "$part: ${row.id}: ${text.text}")
+                    null -> error("$part: a row of another kind: ${row.id}")
+                }
             }
         }
         b.crashes.none()

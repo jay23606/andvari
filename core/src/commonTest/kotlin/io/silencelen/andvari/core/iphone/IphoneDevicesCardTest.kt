@@ -216,10 +216,17 @@ class IphoneDevicesCardTest {
         const val DAY_A = 1_700_000_000_000L
         const val DAY_B = 1_760_000_000_000L
 
-        fun name(n: Int) = "vault.settings.devices.device.$n.name"
-        fun joined(n: Int) = "vault.settings.devices.device.$n.joined"
+        const val DEVICE = "vault.settings.devices.device."
         fun state(n: Int) = "vault.settings.devices.device.$n.state"
-        fun device(n: Int) = listOf(name(n), joined(n), state(n))
+
+        /** The rows of the devices' entries in [rows], in their order: one row per device, of the model's number for it. */
+        fun devices(rows: List<IphoneRow>): List<IphoneRow.Many> = rows.filterIsInstance<IphoneRow.Many>().filter { it.id.startsWith(DEVICE) }
+
+        /** The one entry of the device at place [n]: its name line as its title, how it joined as its second line. */
+        fun device(rows: List<IphoneRow>, n: Int): IphoneEntry = devices(rows)[n].entries.single()
+
+        /** [ids] with each device entry's row id, which holds the model's number for it, said as "device". */
+        fun numberless(ids: List<String>): List<String> = ids.map { if (Regex("vault\\.settings\\.devices\\.device\\.[0-9]+").matches(it)) "device" else it }
 
         fun turned(): String = "left" + Char(0x202E) + "right"
         fun broken(): String = "first" + Char(0x0A) + "second"
@@ -242,6 +249,12 @@ class IphoneDevicesCardTest {
 
     private fun entry(rows: List<IphoneRow>, id: String): Pair<IphonePlaceholder, List<String>> {
         val p = ph(textOf(rows, id), id)
+        return p.placeholder to p.args
+    }
+
+    /** The placeholder and values of a device entry's second line, how it joined. */
+    private fun joined(e: IphoneEntry): Pair<IphonePlaceholder, List<String>> {
+        val p = ph(assertNotNull(e.detail, "how it joined"), "joined")
         return p.placeholder to p.args
     }
 
@@ -351,7 +364,11 @@ class IphoneDevicesCardTest {
         val here = row("id-b", "name-b", HowDeviceJoined.PASSWORD, live = true, current = true, version = "ver-b")
         val c = row("id-c", "name-c", HowDeviceJoined.LINKED, live = false, current = false, linkedFrom = "name-a")
         val rows = b.built(screen(listOf(a, here, c)))
-        assertEquals(listOf(TITLE, REVOKE_LINE) + device(0) + device(1) + device(2) + listOf(PASSWORD_FIELD) + SETTING + listOf(ADD, CLOSE), rows.map { it.id }.filter { !it.startsWith(REVOKE) })
+        assertEquals(
+            listOf(TITLE, REVOKE_LINE, "device", state(0), "device", state(1), "device", state(2), PASSWORD_FIELD) + SETTING + listOf(ADD, CLOSE),
+            numberless(rows.map { it.id }),
+        )
+        assertEquals(3, devices(rows).size, "one row of one entry per device")
 
         assertIs<IphoneRow.Title>(rows.single { it.id == TITLE })
         assertEquals(IphonePlaceholder.DEVICES, entry(rows, TITLE).first)
@@ -359,28 +376,26 @@ class IphoneDevicesCardTest {
         assertEquals(IphoneLineLook.QUIET, look(rows, REVOKE_LINE))
 
         val mark = IphoneText.ph(IphonePlaceholder.DEVICE_THIS_ONE).shown()
-        assertEquals("name-b" + SEP + "ios" + SEP + mark, textOf(rows, name(0)).shown())
-        assertEquals("name-a" + SEP + "ios", textOf(rows, name(1)).shown())
-        assertEquals("name-c" + SEP + "ios", textOf(rows, name(2)).shown())
-        assertEquals(IphonePlaceholder.DEVICE_JOINED_PASSWORD, entry(rows, joined(0)).first)
-        assertEquals(IphonePlaceholder.DEVICE_JOINED_REGISTERED, entry(rows, joined(1)).first)
-        assertEquals(IphonePlaceholder.DEVICE_JOINED_LINKED to listOf("name-a"), entry(rows, joined(2)))
+        assertEquals("name-b" + SEP + "ios" + SEP + mark, device(rows, 0).title.shown())
+        assertEquals("name-a" + SEP + "ios", device(rows, 1).title.shown())
+        assertEquals("name-c" + SEP + "ios", device(rows, 2).title.shown())
+        assertEquals(IphonePlaceholder.DEVICE_JOINED_PASSWORD, joined(device(rows, 0)).first)
+        assertEquals(IphonePlaceholder.DEVICE_JOINED_REGISTERED, joined(device(rows, 1)).first)
+        assertEquals(IphonePlaceholder.DEVICE_JOINED_LINKED to listOf("name-a"), joined(device(rows, 2)))
         val days = listOf(daySlot(DAY_A), daySlot(DAY_B))
         assertEquals(IphonePlaceholder.DEVICE_LIVE to days + "ver-b", entry(rows, state(0)))
         assertEquals(IphonePlaceholder.DEVICE_LIVE to days + "ver-a", entry(rows, state(1)))
         assertEquals(IphonePlaceholder.DEVICE_NOT_LIVE to days + "ver-a", entry(rows, state(2)))
-        for (n in 0 until 3) {
-            assertEquals(IphoneLineLook.PLAIN, look(rows, name(n)))
-            assertEquals(IphoneLineLook.QUIET, look(rows, joined(n)))
-            assertEquals(IphoneLineLook.QUIET, look(rows, state(n)))
-        }
+        for (n in 0 until 3) assertEquals(IphoneLineLook.QUIET, look(rows, state(n)))
+        assertEquals(emptyList(), device(rows, 0).menu, "this device: no menu")
+        for (n in 1 until 3) assertEquals(listOf(IphonePlaceholder.DEVICE_REVOKE), device(rows, n).menu.map { ph(it.label, "press").placeholder }, "device $n: its one press")
         assertEquals(IphonePlaceholder.DEVICE_ADD, entry(rows, ADD).first)
         assertEquals(IphonePressStyle.SECOND, assertIs<IphoneRow.Press>(rows.single { it.id == ADD }).style)
 
         // A second row with the same device id gets no sign-out press of its own.
         val twice = b.built(screen(listOf(a, here, row("id-a", "name-a2", HowDeviceJoined.PASSWORD, live = true, current = false))))
-        assertEquals(1, twice.count { it.id.startsWith(REVOKE) }, "one press for one id")
-        val ids = twice.map { it.id }
+        assertEquals(1, devices(twice).flatMap { it.entries }.flatMap { it.menu }.count { it.id.startsWith(REVOKE) }, "one press for one id")
+        val ids = twice.map { it.id } + devices(twice).flatMap { it.entries }.flatMap { it.menu }.map { it.id }
         assertEquals(ids.size, ids.toSet().size, "no id twice: $ids")
         val close = assertIs<IphoneRow.Press>(rows.single { it.id == CLOSE })
         assertEquals(IphonePlaceholder.CLOSE, ph(close.label, "close").placeholder)
@@ -388,8 +403,8 @@ class IphoneDevicesCardTest {
 
         // The other ways of joining take their own entries.
         val more = b.built(screen(listOf(row("id-d", "name-d", HowDeviceJoined.RECOVERED, true, false), row("id-e", "name-e", HowDeviceJoined.NOT_KNOWN, true, false))))
-        assertEquals(IphonePlaceholder.DEVICE_JOINED_RECOVERED, entry(more, joined(0)).first)
-        assertEquals(IphonePlaceholder.DEVICE_JOINED_NOT_KNOWN, entry(more, joined(1)).first)
+        assertEquals(IphonePlaceholder.DEVICE_JOINED_RECOVERED, joined(device(more, 0)).first)
+        assertEquals(IphonePlaceholder.DEVICE_JOINED_NOT_KNOWN, joined(device(more, 1)).first)
         b.noOtherAsked()
         b.crashes.none()
     }
@@ -411,18 +426,18 @@ class IphoneDevicesCardTest {
         )
         val calm = b.built(screen(plain))
         val rows = b.built(screen(hostile))
-        assertEquals(calm.map { it.id }.filter { !it.startsWith(REVOKE) }, rows.map { it.id }.filter { !it.startsWith(REVOKE) }, "the ids do not move")
+        assertEquals(numberless(calm.map { it.id }), numberless(rows.map { it.id }), "the ids do not move")
         for (n in hostile.indices) {
-            val shown = textOf(rows, name(n)).shown()
+            val shown = device(rows, n).title.shown()
             assertTrue(shown.startsWith(ItemText.label(hostileNames[n])), "name $n")
             assertFalse(Char(0x0A) in shown || Char(0x202E) in shown, "name $n is one plain line")
             assertTrue(shown.length < 300, "name $n is cut")
         }
-        assertEquals(listOf(ItemText.label(broken())), entry(rows, joined(0)).second)
-        assertEquals(listOf(ItemText.label(long())), entry(rows, joined(2)).second)
+        assertEquals(listOf(ItemText.label(broken())), joined(device(rows, 0)).second)
+        assertEquals(listOf(ItemText.label(long())), joined(device(rows, 2)).second)
         for (id in listOf(TITLE, REVOKE_LINE, ADD, CLOSE)) assertEquals(textOf(calm, id).shown(), textOf(rows, id).shown(), id)
-        assertEquals(entry(calm, joined(1)), entry(rows, joined(1)))
-        val ids = rows.map { it.id }
+        assertEquals(joined(device(calm, 1)), joined(device(rows, 1)))
+        val ids = rows.map { it.id } + devices(rows).flatMap { it.entries }.flatMap { e -> listOf(e.id) + e.menu.map { it.id } }
         assertEquals(ids.size, ids.toSet().size, "distinct: $ids")
         val held = listOf("id-a", "id-b", "id-c", "name-", "ver-") + hostileNames
         for (id in ids) for (h in held) assertFalse(h in id, "$id holds a device's value")

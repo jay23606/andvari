@@ -106,7 +106,7 @@ class IphoneLinkRequiredRowsTest {
         assertFalse(l.keepAwake, "the screen keeps nothing awake")
         val ids = b.all(l).map { it.id }
         assertEquals(ids.size, ids.toSet().size, "no two rows share an id: $ids")
-        assertEquals(listOf(LinkBed.TITLE, LinkBed.BODY, LinkBed.GAP, LinkBed.LINK, LinkBed.CANCEL), l.rows.map { it.id }, "the phone's order")
+        assertEquals(listOf("linkRequired.mark", LinkBed.TITLE, LinkBed.BODY, LinkBed.GAP, LinkBed.LINK, LinkBed.CANCEL), l.rows.map { it.id }, "the phone's order")
 
         val title = b.row<IphoneRow.Title>(LinkBed.TITLE)
         assertEquals(IphoneText.of(screen.title).shown(), title.text.shown(), "the title: the screen's own key")

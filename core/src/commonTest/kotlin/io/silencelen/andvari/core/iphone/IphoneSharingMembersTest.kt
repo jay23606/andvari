@@ -139,11 +139,14 @@ class IphoneSharingMembersTest {
         }
 
         fun seen() = m.onSnapshot(api.snapshot)
-        fun all(list: IphoneRowList = drawn()): List<IphoneRow> = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(list.rows) { out += it } }
+        fun all(list: IphoneRowList = drawn()): List<IphoneRow> = rowsWithMenus(list)
         fun ids(list: IphoneRowList = drawn()): List<String> = all(list).map { it.id }.filter { !it.startsWith("frame.") }
         fun row(id: String, list: IphoneRowList = drawn()): IphoneRow = all(list).single { it.id == id }
         fun press(id: String, list: IphoneRowList = drawn()): IphoneRow.Press = assertIs<IphoneRow.Press>(row(id, list), id)
         fun line(id: String, list: IphoneRowList = drawn()): IphoneRow.Line = assertIs<IphoneRow.Line>(row(id, list), id)
+
+        /** The entry of the member at place [n] of the members' row: the person, their role as its mark, a deleted member's line under it. */
+        fun memberEntry(n: Int, list: IphoneRowList = drawn()): IphoneEntry = assertIs<IphoneRow.Many>(row(LIST, list), LIST).entries[n]
 
         /** The ids of the members list, in their order. */
         fun mine(list: IphoneRowList = drawn()): List<String> = ids(list).filter { it.startsWith(M) }
@@ -225,8 +228,7 @@ class IphoneSharingMembersTest {
         const val SEP = "  ·  "
 
         fun members(vaultId: String) = IphoneSharingRows.vaultRowId(vaultId, "members")
-        fun who(n: Int) = "${M}member.$n.who"
-        fun deleted(n: Int) = "${M}member.$n.deleted"
+        const val LIST = "vault.sharing.members.list"
         fun copy(vaultId: String) = IphoneSharingRows.vaultRowId(vaultId, SAVE)
         fun remove(vaultId: String) = IphoneSharingRows.vaultRowId(vaultId, REMOVE)
         fun copyAsk(vaultId: String) = IphoneSharingRows.vaultRowId(vaultId, "copyAsk")
@@ -266,8 +268,8 @@ class IphoneSharingMembersTest {
         /** A vault whose copy Android asks about first: its history frozen. */
         fun warned(vaultId: String) = vault(vaultId, log = VaultLogState.FROZEN)
 
-        /** What the page draws for a person's line: one safe line, then the role. */
-        fun whoLine(text: String, role: RoleInVault) = text + SEP + IphoneSharingRows.roleWord(role)
+        /** What a member's entry says: the person as one safe line, and the role as its mark. */
+        fun whoLine(text: String, role: RoleInVault) = text to IphoneSharingRows.roleWord(role)
 
         fun withAccount(a: AccountSnapshot, v: List<SharedVaultRow>, p: List<AccountPrompt>, m: MembersScreen?) = AccountSnapshot(
             email = a.email,
@@ -385,7 +387,8 @@ class IphoneSharingMembersTest {
         val drawn = b.drawn()
         val ids = b.ids(drawn)
         val mine = b.mine(drawn)
-        assertEquals(listOf(M_TITLE, who(0), who(1), who(2), who(3), M_CLOSE), mine)
+        assertEquals(listOf(M_TITLE, LIST, M_CLOSE), mine)
+        assertEquals(4, assertIs<IphoneRow.Many>(b.row(LIST, drawn)).entries.size, "one entry per member")
         val first = ids.indexOf(M_TITLE)
         assertEquals(mine, ids.subList(first, first + mine.size), "one block")
         assertTrue(ids.indexOf(INCOMING_TITLE) in 0 until first && first < ids.indexOf(VAULTS_TITLE), "under the offers drawn above the page, above the vaults: $ids")
@@ -401,9 +404,11 @@ class IphoneSharingMembersTest {
             whoLine(IphoneText.ph(IphonePlaceholder.VAULT_YOU).shown(), RoleInVault.OWNER),
         )
         for (n in 0 until 4) {
-            val l = b.line(who(n), drawn)
-            assertEquals(expected[n], l.text.shown(), "member $n")
-            assertEquals(IphoneLineLook.PLAIN, l.look)
+            val e = b.memberEntry(n, drawn)
+            assertEquals(expected[n], e.title.shown() to e.mark?.shown(), "member $n")
+            assertNull(e.detail, "member $n: no second line")
+            assertFalse(e.acts, "member $n: a list not managed here: it only says, with no menu")
+            assertEquals(emptyList(), e.menu, "member $n: no menu")
         }
         assertTrue(M_MORE !in ids, "the quiet line stands nowhere under the members: $ids")
         val close = b.press(M_CLOSE, drawn)
@@ -425,9 +430,12 @@ class IphoneSharingMembersTest {
         val gone = member(1, PersonName.Contact("Cy"), gone = true)
         b.put(a, member(0, PersonName.Contact("Ann")), gone, member(2, PersonName.Unverified("srv-k9")), incomplete = true)
         val drawn = b.drawn()
-        assertEquals(listOf(M_TITLE, who(0), who(1), deleted(1), M + "unlist." + b.screens.actions.memberNumber(gone), who(2), M_INCOMPLETE, M_CLOSE), b.mine(drawn))
+        assertEquals(listOf(M_TITLE, LIST, M + "unlist." + b.screens.actions.memberNumber(gone), M_INCOMPLETE, M_CLOSE), b.mine(drawn))
+        assertEquals(listOf(M + "unlist." + b.screens.actions.memberNumber(gone)), b.memberEntry(1, drawn).menu.map { it.id }, "in the deleted member's menu")
         val l = assertNotNull(gone.deletedLine)
-        assertEquals(IphoneText.of(CopyLine(l.key, l.values.map { ItemText.label(it) })).shown(), b.line(deleted(1), drawn).text.shown())
+        assertEquals(IphoneText.of(CopyLine(l.key, l.values.map { ItemText.label(it) })).shown(), b.memberEntry(1, drawn).detail?.shown())
+        assertNull(b.memberEntry(0, drawn).detail, "a member not deleted: no second line")
+        assertNull(b.memberEntry(2, drawn).detail, "a member not deleted: no second line")
         assertEquals(IphoneApproved.MEMBERS_MAY_BE_INCOMPLETE_WHY, b.line(M_INCOMPLETE, drawn).text.shown())
         val mark = " (" + IphoneText.of(CopyKey.MEMBERS_MAY_BE_INCOMPLETE).shown() + ")"
         val plain = IphoneText.phNamed(IphonePlaceholder.VAULT_MEMBERS_OF, NameSlot.said(ItemText.label("Team"))).shown()
@@ -435,7 +443,8 @@ class IphoneSharingMembersTest {
 
         b.put(a, member(0, PersonName.Contact("Ann")), member(1, PersonName.Contact("Cy")), member(2, PersonName.Unverified("srv-k9")))
         val whole = b.drawn()
-        assertEquals(listOf(M_TITLE, who(0), who(1), who(2), M_CLOSE), b.mine(whole))
+        assertEquals(listOf(M_TITLE, LIST, M_CLOSE), b.mine(whole))
+        assertEquals(3, assertIs<IphoneRow.Many>(b.row(LIST, whole)).entries.size)
         assertEquals(plain, assertIs<IphoneRow.Title>(b.row(M_TITLE, whole)).text.shown())
         assertEquals(emptyList(), b.api.asked)
         b.crashes.none()
@@ -458,17 +467,21 @@ class IphoneSharingMembersTest {
         val drawn = b.drawn()
         val ids = b.ids(drawn)
         assertEquals(before, ids.filter { !it.startsWith(M) }, "no other row changed")
-        assertEquals(listOf(M_TITLE) + (0 until who.size).map { who(it) } + listOf(M_CLOSE), b.mine(drawn))
-        for (id in ids) {
+        assertEquals(listOf(M_TITLE, LIST, M_CLOSE), b.mine(drawn))
+        val entryIds = assertIs<IphoneRow.Many>(b.row(LIST, drawn)).entries.map { it.id }
+        assertEquals(who.size, entryIds.size, "one entry per member")
+        for (id in ids + entryIds) {
             for (s in nasty) assertFalse(id.contains(s), "a name in an id: $id")
             assertFalse(id.contains("uid-k9"), "a user's id in an id: $id")
         }
         for (n in 0 until who.size) {
-            val shown = b.line(who(n), drawn).text.shown()
+            val e = b.memberEntry(n, drawn)
             val s = nasty[n % nasty.size]
             val named = if (n < nasty.size) ItemText.label(s) else CopyKey.MEMBER_UNVERIFIED.english + ": " + ItemText.label(s)
-            assertEquals(whoLine(named, RoleInVault.READER), shown, "member $n")
-            assertFalse('\n' in shown || '\r' in shown || rtl in shown, "one safe line: $n")
+            assertEquals(whoLine(named, RoleInVault.READER), e.title.shown() to e.mark?.shown(), "member $n")
+            for (shown in listOfNotNull(e.title.shown(), e.mark?.shown())) {
+                assertFalse('\n' in shown || '\r' in shown || rtl in shown, "one safe line: $n")
+            }
         }
         val heading = assertIs<IphoneRow.Title>(b.row(M_TITLE, drawn)).text.shown()
         assertFalse('\n' in heading || rtl in heading, "the vault's name as one safe line")
@@ -480,7 +493,9 @@ class IphoneSharingMembersTest {
         b.put(a, *(0 until 50).map { member(it, PersonName.Contact("Same")) }.toTypedArray())
         val fifty = b.ids()
         assertEquals(fifty.size, fifty.toSet().size, "none twice")
-        assertEquals(50, fifty.count { it.endsWith(".who") && it.startsWith(M) })
+        val entries = assertIs<IphoneRow.Many>(b.row(LIST)).entries.map { it.id }
+        assertEquals(50, entries.size)
+        assertEquals(entries.size, entries.toSet().size, "no entry id twice")
         b.crashes.none()
     }
 
@@ -595,7 +610,7 @@ class IphoneSharingMembersTest {
             assertEquals(ids.size, ids.toSet().size, "none twice: $ids")
             assertTrue(ids.all { it.startsWith("vault.") }, "$ids")
             assertTrue(open in ids, "$open: $ids")
-            assertEquals(listOf(M_TITLE, who(0), who(1), deleted(1), M + "unlist." + b.screens.actions.memberNumber(me), M_INCOMPLETE, M_CLOSE), b.mine(), "the list: $ids")
+            assertEquals(listOf(M_TITLE, LIST, M + "unlist." + b.screens.actions.memberNumber(me), M_INCOMPLETE, M_CLOSE), b.mine(), "the list: $ids")
             assertTrue(ids.filter { it.contains(".members.") || it.startsWith(M) }.all { it.startsWith(M) || it.endsWith(".members") }, "$ids")
         }
         assertEquals(listOf(OPEN), b.api.kinds())

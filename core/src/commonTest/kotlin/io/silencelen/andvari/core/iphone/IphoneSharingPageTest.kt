@@ -29,6 +29,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class IphoneSharingPageTest {
@@ -93,6 +94,9 @@ class IphoneSharingPageTest {
         fun ids(list: IphoneRowList = screens.rows): List<String> = all(list).map { it.id }.filter { !it.startsWith("frame.") }
         fun press(id: String, list: IphoneRowList = screens.rows): IphoneRow.Press = assertIs<IphoneRow.Press>(all(list).single { it.id == id }, id)
         fun line(id: String): IphoneRow.Line = assertIs<IphoneRow.Line>(all(drawn()).single { it.id == id }, id)
+
+        /** The one entry of the row [id]: a vault's name and role line, drawn as one entry. */
+        fun vaultEntry(id: String): IphoneEntry = assertIs<IphoneRow.Many>(all(drawn()).single { it.id == id }, id).entries.single()
 
         /** The list drawn from this bed's own snapshot, which lists the shared vaults a case sets and says busy as set. */
         fun drawn(): IphoneRowList {
@@ -246,15 +250,16 @@ class IphoneSharingPageTest {
         val zeta = page.indexOf(IphoneSharingRows.vaultRowId("v-2", IphoneSharingRows.NAME))
         val alpha = page.indexOf(IphoneSharingRows.vaultRowId("v-1", IphoneSharingRows.NAME))
         assertTrue(zeta in 0 until alpha, "the snapshot's order: $page")
-        assertEquals(listOf(IphoneSharingRows.NAME, IphoneSharingRows.ROLE), b.vaultParts("v-2"), "nothing special")
-        assertEquals(listOf(IphoneSharingRows.NAME, IphoneSharingRows.ROLE), b.vaultParts("v-1"), "nothing special")
-        val nameLine = b.line(IphoneSharingRows.vaultRowId("v-2", IphoneSharingRows.NAME))
-        assertEquals("Zeta", nameLine.text.shown())
-        val role = b.line(IphoneSharingRows.vaultRowId("v-2", IphoneSharingRows.ROLE))
-        assertEquals(IphoneLineLook.QUIET, role.look)
+        assertEquals(listOf(IphoneSharingRows.NAME), b.vaultParts("v-2"), "nothing special")
+        assertEquals(listOf(IphoneSharingRows.NAME), b.vaultParts("v-1"), "nothing special")
+        val zetaEntry = b.vaultEntry(IphoneSharingRows.vaultRowId("v-2", IphoneSharingRows.NAME))
+        assertEquals("Zeta", zetaEntry.title.shown())
         val sharedVault = IphoneText.ph(IphonePlaceholder.LIST_SHARED_VAULT).shown()
-        assertEquals("$sharedVault · reader", role.text.shown())
-        assertEquals(sharedVault, b.line(IphoneSharingRows.vaultRowId("v-1", IphoneSharingRows.ROLE)).text.shown(), "no role")
+        assertEquals("$sharedVault \u00B7 reader", zetaEntry.detail?.shown(), "the role line is the entry's second line")
+        assertEquals(sharedVault, b.vaultEntry(IphoneSharingRows.vaultRowId("v-1", IphoneSharingRows.NAME)).detail?.shown(), "no role")
+        assertNull(zetaEntry.mark, "no mark")
+        assertEquals(IphoneEntryKind.NONE, zetaEntry.kind, "no kind")
+        assertFalse(zetaEntry.acts, "it only says: its presses stand after it")
         assertEquals(listOf(IphoneSharingRows.PEOPLE_OPEN, IphoneSharingRows.LINKS, IphoneVaultRows.LOCK), page.takeLast(3), "the people's press, the links' press, then the list's Lock: $page")
         assertTrue(page.none { it.startsWith("vault.sharing.") && it.endsWith(".notDrawn") }, "no quiet line of the page: $page")
         b.crashes.none()
@@ -300,7 +305,7 @@ class IphoneSharingPageTest {
         b.open()
         val p = IphoneSharingRows
         assertEquals(
-            listOf(p.NAME, p.ROLE, p.OWNER, p.LOG, p.HISTORY_HINT, p.OUT_OF_SPACE, p.OUT_OF_SPACE_WHOSE, p.DELETED, p.HELD_UNTIL, p.CHANGE_WAITING, p.READ_ONLY, p.OFFER, p.UNFINISHED_MOVE),
+            listOf(p.NAME, p.OWNER, p.LOG, p.HISTORY_HINT, p.OUT_OF_SPACE, p.OUT_OF_SPACE_WHOSE, p.DELETED, p.HELD_UNTIL, p.CHANGE_WAITING, p.READ_ONLY, p.OFFER, p.UNFINISHED_MOVE),
             b.vaultParts("all"),
         )
         fun line(v: String, part: String) = b.line(p.vaultRowId(v, part))
@@ -325,28 +330,28 @@ class IphoneSharingPageTest {
         assertEquals(IphoneText.of(move).shown(), line("all", p.UNFINISHED_MOVE).text.shown())
         assertEquals(IphoneLineLook.ERROR, line("all", p.UNFINISHED_MOVE).look)
 
-        assertEquals(listOf(p.NAME, p.ROLE, p.WAITING_LINE), b.vaultParts("waits"), "a change it draws by its own lines: no mark")
-        assertEquals(listOf(p.NAME, p.ROLE, p.DELETED), b.vaultParts("nodayDeleted"))
+        assertEquals(listOf(p.NAME, p.WAITING_LINE), b.vaultParts("waits"), "a change it draws by its own lines: no mark")
+        assertEquals(listOf(p.NAME, p.DELETED), b.vaultParts("nodayDeleted"))
         assertEquals(IphoneText.of(CopyKey.VAULT_DELETED_NO_DAY).shown(), line("nodayDeleted", p.DELETED).text.shown())
 
-        assertEquals(listOf(p.NAME, p.ROLE, p.NAME_ONCE_ACCEPTED, p.LOG), b.vaultParts("connect"))
-        assertEquals(IphonePlaceholder.VAULT_NAME_NOT_KNOWN_TITLE, ph(line("connect", p.NAME).text, "name").placeholder)
+        assertEquals(listOf(p.NAME, p.NAME_ONCE_ACCEPTED, p.LOG), b.vaultParts("connect"))
+        assertEquals(IphonePlaceholder.VAULT_NAME_NOT_KNOWN_TITLE, ph(b.vaultEntry(p.vaultRowId("connect", p.NAME)).title, "name").placeholder)
         assertEquals(IphonePlaceholder.VAULT_NAME_NOT_KNOWN, ph(line("connect", p.NAME_ONCE_ACCEPTED).text, "once").placeholder)
         assertEquals(IphoneText.of(CopyKey.INCOMING_CONNECT_FIRST, "Sam").shown(), line("connect", p.LOG).text.shown())
         assertEquals(IphoneLineLook.PLAIN, line("connect", p.LOG).look)
-        assertEquals(listOf(p.NAME, p.ROLE, p.NAME_ONCE_ACCEPTED, p.LOG), b.vaultParts("confirm"))
+        assertEquals(listOf(p.NAME, p.NAME_ONCE_ACCEPTED, p.LOG), b.vaultParts("confirm"))
         assertEquals(IphoneText.approved(IphoneApproved.INCOMING_CONFIRM_FIRST, "Sam").shown(), line("confirm", p.LOG).text.shown())
 
-        assertEquals(listOf(p.NAME, p.ROLE, p.OWNER, p.LOG), b.vaultParts("missing"))
-        assertEquals(IphoneApproved.VAULT_KEY_MISSING_TITLE, line("missing", p.NAME).text.shown())
+        assertEquals(listOf(p.NAME, p.OWNER, p.LOG), b.vaultParts("missing"))
+        assertEquals(IphoneApproved.VAULT_KEY_MISSING_TITLE, b.vaultEntry(p.vaultRowId("missing", p.NAME)).title.shown())
         assertEquals(listOf(IphoneText.ph(IphonePlaceholder.VAULT_YOU).shown()), ph(line("missing", p.OWNER).text, "you").args)
         assertEquals(IphoneApproved.VAULT_KEY_MISSING, line("missing", p.LOG).text.shown())
         assertEquals(IphoneLineLook.PLAIN, line("missing", p.LOG).look)
-        assertEquals(listOf(p.NAME, p.ROLE, p.LOG), b.vaultParts("refused"), "no line of a name once accepted")
-        assertEquals(IphonePlaceholder.VAULT_NAME_NOT_KNOWN_TITLE, ph(line("refused", p.NAME).text, "name").placeholder)
+        assertEquals(listOf(p.NAME, p.LOG), b.vaultParts("refused"), "no line of a name once accepted")
+        assertEquals(IphonePlaceholder.VAULT_NAME_NOT_KNOWN_TITLE, ph(b.vaultEntry(p.vaultRowId("refused", p.NAME)).title, "name").placeholder)
         assertEquals(IphoneLineLook.ERROR, line("refused", p.LOG).look)
         assertEquals(IphoneApproved.VAULT_HISTORY_FORKED, line("frozen", p.LOG).text.shown())
-        assertEquals(listOf(p.NAME, p.ROLE, p.LOG, p.HELD_UNTIL), b.vaultParts("byOwner"))
+        assertEquals(listOf(p.NAME, p.LOG, p.HELD_UNTIL), b.vaultParts("byOwner"))
         assertEquals(IphonePlaceholder.VAULT_REMOVED_BY_OWNER, ph(line("byOwner", p.LOG).text, "by owner").placeholder)
         assertEquals(IphonePlaceholder.VAULT_REMOVED_UNVERIFIED, ph(line("unverified", p.LOG).text, "unverified").placeholder)
         assertEquals(IphonePlaceholder.VAULT_OFFER_TO_YOU, ph(line("offeredMe", p.OFFER).text, "to me").placeholder)
@@ -378,14 +383,14 @@ class IphoneSharingPageTest {
         b.seen()
         b.open()
         val p = IphoneSharingRows
-        assertEquals(listOf(p.NAME, p.ROLE, p.LOG), b.vaultParts("keeps"), "no day")
-        assertEquals(listOf(p.NAME, p.ROLE, p.LOG, p.HELD_UNTIL), b.vaultParts("dated"), "the day")
+        assertEquals(listOf(p.NAME, p.LOG), b.vaultParts("keeps"), "no day")
+        assertEquals(listOf(p.NAME, p.LOG, p.HELD_UNTIL), b.vaultParts("dated"), "the day")
         val dated = ph(b.line(p.vaultRowId("dated", p.HELD_UNTIL)).text, "held")
         assertEquals(IphonePlaceholder.VAULT_HELD_UNTIL, dated.placeholder)
         assertEquals(listOf(daySlot(DAY_MS)), dated.args)
         val all = b.vaultParts("allDated")
         assertEquals(
-            listOf(p.NAME, p.ROLE, p.OWNER, p.LOG, p.HISTORY_HINT, p.OUT_OF_SPACE, p.OUT_OF_SPACE_WHOSE, p.DELETED, p.HELD_UNTIL, p.CHANGE_WAITING, p.OFFER, p.UNFINISHED_MOVE),
+            listOf(p.NAME, p.OWNER, p.LOG, p.HISTORY_HINT, p.OUT_OF_SPACE, p.OUT_OF_SPACE_WHOSE, p.DELETED, p.HELD_UNTIL, p.CHANGE_WAITING, p.OFFER, p.UNFINISHED_MOVE),
             all,
         )
         assertEquals(all.filter { it != p.HELD_UNTIL }, b.vaultParts("allKeeps"), "only the day goes")
@@ -409,7 +414,15 @@ class IphoneSharingPageTest {
         b.api.vaultsReached = 0
         b.api.contactsReached = 0
         b.open()
-        val pressable = b.page().filter { it !is IphoneRow.Title && it !is IphoneRow.Line }
+        // A vault's name row is one entry that only says; its presses stand as rows of their own after it.
+        val page = b.page()
+        val saying = page.filter { it is IphoneRow.Many && it.entries.none { e -> e.acts } }
+        assertEquals(listOf("a", "c", "o").map { IphoneSharingRows.vaultRowId(it, IphoneSharingRows.NAME) }, saying.map { it.id }, "the rows that only say")
+        for (r in saying) {
+            val e = assertIs<IphoneRow.Many>(r).entries.single()
+            assertFalse(e.tap.live, "${r.id}: never offered")
+        }
+        val pressable = page.filter { it !is IphoneRow.Title && it !is IphoneRow.Line && it !in saying }
         val ends = listOf(
             IphoneSharingRows.vaultRowId("a", IphoneSharingRows.MEMBERS),
             IphoneSharingRows.vaultRowId("a", IphoneSharingRows.BECOME_OWNER) + "." + DAY_MS,
@@ -458,7 +471,7 @@ class IphoneSharingPageTest {
         b.open()
         val p = IphoneSharingRows
         fun line(v: String, part: String) = b.line(p.vaultRowId(v, part))
-        assertEquals(ItemText.label(vault), line("n", p.NAME).text.shown())
+        assertEquals(ItemText.label(vault), b.vaultEntry(p.vaultRowId("n", p.NAME)).title.shown())
         assertEquals(listOf(ItemText.label(person)), ph(line("n", p.OWNER).text, "owner").args)
         assertEquals(
             IphoneText.approvedNamed(IphoneApproved.OWNERSHIP_OFFER_NOTE, NameSlot.said(ItemText.label(person)), NameSlot.said(ItemText.label(vault)), NameSlot.said(daySlot(DAY_MS))).shown(),

@@ -119,7 +119,7 @@ private class WarningBed {
 
 class IphoneRecoveryWarningRowsTest {
     private fun expectedIds(paragraphs: Int, takeover: Boolean): List<String> =
-        listOf(WarningBed.TITLE) +
+        listOf("recoveryWarning.mark", WarningBed.TITLE) +
             (if (takeover) listOf(WarningBed.TAKEOVER, WarningBed.TAKEOVER_BODY) else emptyList()) +
             (0 until paragraphs).map { "recoveryWarning.p.$it" } +
             listOf(WarningBed.UNDERSTAND, WarningBed.GAP, WarningBed.KEEP, WarningBed.TURN_ON)

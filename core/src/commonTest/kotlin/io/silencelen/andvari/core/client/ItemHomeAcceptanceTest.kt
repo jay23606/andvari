@@ -17,6 +17,7 @@ import io.silencelen.andvari.core.crypto.SharedGrant
 import io.silencelen.andvari.core.crypto.createCryptoProvider
 import io.silencelen.andvari.core.model.AccountKeys
 import io.silencelen.andvari.core.model.AccountStateResponse
+import io.silencelen.andvari.core.model.ItemVersionsResponse
 import io.silencelen.andvari.core.model.Mutation
 import io.silencelen.andvari.core.model.MutationResult
 import io.silencelen.andvari.core.model.PushRequest
@@ -105,6 +106,8 @@ class ItemHomeAcceptanceTest {
                     }
                     path == "/api/v1/account/state" && req.method == HttpMethod.Get ->
                         ok(json.encodeToString(AccountStateResponse.serializer(), AccountStateResponse(null, 0)))
+                    path.startsWith("/api/v1/items/") && path.endsWith("/versions") ->
+                        ok(json.encodeToString(ItemVersionsResponse.serializer(), ItemVersionsResponse(path.removePrefix("/api/v1/items/").removeSuffix("/versions"), emptyList())))
                     else -> respond("""{"error":"not_found","message":"unexpected $path"}""", HttpStatusCode.NotFound, ct)
                 }
             }

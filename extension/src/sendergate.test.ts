@@ -86,6 +86,7 @@ const EXPECTED_REFUSAL: Record<string, unknown> = {
   appServerAnswer: { app: "unavailable" },
   serverDiag: null,
   appUnlock: { ok: false, state: "unavailable" },
+  dismissCopyNotices: { ok: false },
 };
 
 test("every extension-page-only type is refused from a content script, with its own refusal shape", () => {

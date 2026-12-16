@@ -94,6 +94,8 @@ export class FakeSyncServer {
   denyRow: ((m: Mutation) => boolean) | null = null;
   /** Awaited as a push arrives, before it is taken (a test looks at a browser while its push is on its way). */
   beforePush: (() => Promise<void>) | null = null;
+  /** A download of a file this answers an error for is refused with it (null: served as held). */
+  refuseDownload: ((id: string) => ApiError | null) | null = null;
   /**
    * Whether the server keeps a trash, as an honest server does: then it serves the deleted items of the vaults a person
    * may read, and each item's earlier versions, newest first. Off by default (it serves an empty trash and no versions).
@@ -277,6 +279,8 @@ export class FakeSyncServer {
         return { rev: ++s.rev };
       },
       async downloadAttachment(id: string): Promise<Uint8Array> {
+        const refused = s.refuseDownload?.(id) ?? null;
+        if (refused !== null) throw refused;
         const a = s.attachments.get(id);
         if (!a || (s.personals.get(a.vaultId) !== userId && s.grants.get(a.vaultId)?.get(userId)?.revoked !== false)) throw new ApiError(404, "not_found", "no attachment");
         return a.body.slice();

@@ -130,6 +130,13 @@ class IphoneHealthOpenSiteTest {
             assertTrue(BACK in ids(), "the bed: the page: ${ids()}")
         }
 
+        /** The page's tab [part] (passwords, duplicates or checked) chosen as a press of its segment chooses it: only that part is drawn. */
+        fun tab(part: String) {
+            assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).tap.press(emptyMap())
+            seen()
+            assertTrue(assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).chosen, "the bed: the $part tab is chosen after its press")
+        }
+
         fun runOn(r: CheckRunView?) {
             api.view = api.view.copy(run = r)
             seen()
@@ -266,11 +273,17 @@ class IphoneHealthOpenSiteTest {
                     val said = ph(b.line("$a.site.refused").text, site)
                     assertEquals(IphonePlaceholder.OPEN_SITE_REFUSED, said.placeholder)
                     assertTrue(said.args.isEmpty(), "[$site]: the refusal holds nothing of the site")
-                    assertTrue(b.opening().isEmpty(), "[$site]: no press")
+                    for (part in listOf("passwords", "duplicates", "checked")) {
+                        b.tab(part)
+                        assertTrue(b.opening().isEmpty(), "[$site] $part: no press")
+                    }
                 }
                 IphoneSiteOpen.None -> {
                     assertFalse("$a.site.refused" in ids || "$a.site.open" in ids, "[$site]: neither: $ids")
-                    assertTrue(b.opening().isEmpty(), "[$site]: no press")
+                    for (part in listOf("passwords", "duplicates", "checked")) {
+                        b.tab(part)
+                        assertTrue(b.opening().isEmpty(), "[$site] $part: no press")
+                    }
                 }
             }
         }
@@ -393,7 +406,10 @@ class IphoneHealthOpenSiteTest {
         val run = b.ids().filter { it.startsWith(RUN) }
         val expected = listOf("$a.position", "$a.name", "$a.copy") + listOf("ok", "bad", "gone", "blocked").map { "$a.answer.$it" } + listOf("$a.skip", "$a.stop")
         assertEquals(expected, run)
-        assertTrue(b.opening().isEmpty(), "no press opens an address")
+        for (part in listOf("passwords", "duplicates", "checked")) {
+            b.tab(part)
+            assertTrue(b.opening().isEmpty(), "$part: no press opens an address")
+        }
         b.crashes.none()
     }
 
@@ -409,9 +425,16 @@ class IphoneHealthOpenSiteTest {
 
         val b = Bed()
         b.open()
-        assertTrue(b.opening().isEmpty(), "the page with no run: ${b.ids()}")
+        // The page draws one part at a time under its tabs: each sweep of its presses runs under each of the three.
+        for (part in listOf("passwords", "duplicates", "checked")) {
+            b.tab(part)
+            assertTrue(b.opening().isEmpty(), "$part: the page with no run: ${b.ids()}")
+        }
         b.runOn(on("x", position = 2, site = PLAIN_SITE))
-        assertEquals(listOf("${at(2, "x")}.site.open"), b.opening().map { it.id })
+        for (part in listOf("passwords", "duplicates", "checked")) {
+            b.tab(part)
+            assertEquals(listOf("${at(2, "x")}.site.open"), b.opening().map { it.id }, part)
+        }
         b.crashes.none()
     }
 
@@ -429,24 +452,28 @@ class IphoneHealthOpenSiteTest {
             b.opening().forEach { it.tap.address() }
             b.seen()
             assertEquals(ItemText.label(site), assertIs<IphoneText.Plain>(b.line("$a.site").text).text, "[$site]: the safe line, as before")
-            val rows = b.all()
-            assertTrue(rows.size < 500, "the bed: a bounded walk")
-            for (row in rows) {
-                for (part in parts) assertFalse(row.id.contains(part), "[$site]: the id ${row.id}")
-                if (row.id == "$a.site") continue
-                val text = when (row) {
-                    is IphoneRow.Line -> row.text
-                    is IphoneRow.Press -> row.label
-                    is IphoneRow.Title -> row.text
-                    else -> null
+            // The page draws one part at a time under its tabs: the sweep runs under each of the three.
+            for (onShow in listOf("passwords", "duplicates", "checked")) {
+                b.tab(onShow)
+                val rows = b.all()
+                assertTrue(rows.size < 500, "[$site] $onShow: the bed: a bounded walk")
+                for (row in rows) {
+                    for (part in parts) assertFalse(row.id.contains(part), "[$site] $onShow: the id ${row.id}")
+                    if (row.id == "$a.site") continue
+                    val text = when (row) {
+                        is IphoneRow.Line -> row.text
+                        is IphoneRow.Press -> row.label
+                        is IphoneRow.Title -> row.text
+                        else -> null
+                    }
+                    val words = when (text) {
+                        is IphoneText.Plain -> listOf(text.text)
+                        is IphoneText.Ph -> text.args
+                        else -> emptyList()
+                    }
+                    for (part in parts) assertFalse(words.any { it.contains(part) }, "[$site] $onShow: the words of ${row.id}")
+                    if (row is IphoneRow.Press) for (part in parts) assertFalse(row.toString().contains(part), "[$site] $onShow: printed ${row.id}")
                 }
-                val words = when (text) {
-                    is IphoneText.Plain -> listOf(text.text)
-                    is IphoneText.Ph -> text.args
-                    else -> emptyList()
-                }
-                for (part in parts) assertFalse(words.any { it.contains(part) }, "[$site]: the words of ${row.id}")
-                if (row is IphoneRow.Press) for (part in parts) assertFalse(row.toString().contains(part), "[$site]: printed ${row.id}")
             }
             assertNull(b.actions.healthBreachesSaid, "[$site]: nothing said")
             assertNull(b.m.wentWrong.value, "[$site]: no fault said")

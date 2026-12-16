@@ -92,10 +92,17 @@ class IphoneRowsUnheldCasesTest {
             return page().map { it.id }.filter { it.startsWith(start) }.map { it.removePrefix(start) }
         }
 
-        /** The ids of [vaultId]'s lines, in their order, the vault's presses left out. */
+        /** The ids of [vaultId]'s lines and its entry, in their order, the vault's presses left out. */
         fun lineParts(vaultId: String): List<String> {
             val start = IphoneSharingRows.vaultRowId(vaultId, "")
-            return page().filter { it is IphoneRow.Line && it.id.startsWith(start) }.map { it.id.removePrefix(start) }
+            return page().filter { (it is IphoneRow.Line || it is IphoneRow.Many) && it.id.startsWith(start) }.map { it.id.removePrefix(start) }
+        }
+
+        /** What the row [id] says: a line's words and look; an entry's title and second line. */
+        fun said(id: String): List<Any?> = when (val r = page().single { it.id == id }) {
+            is IphoneRow.Line -> listOf(r.text.shown(), r.look)
+            is IphoneRow.Many -> r.entries.flatMap { listOf(it.title.shown(), it.detail?.shown()) }
+            else -> error("$id: neither a line nor an entry")
         }
     }
 
@@ -203,6 +210,13 @@ class IphoneRowsUnheldCasesTest {
             press(UNHELD_HEALTH).tap.press(emptyMap())
             seen()
             assertTrue(UNHELD_HEALTH_BACK in ids(), "the bed: the page: ${ids()}")
+        }
+
+        /** The page's tab [part] (passwords, duplicates or checked) chosen as a press of its segment chooses it: only that part is drawn. */
+        fun tab(part: String) {
+            assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).tap.press(emptyMap())
+            seen()
+            assertTrue(assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).chosen, "the bed: the $part tab is chosen after its press")
         }
     }
 
@@ -370,22 +384,19 @@ class IphoneRowsUnheldCasesTest {
         b.open()
         val p = IphoneSharingRows
         val plainParts = b.lineParts("plain")
-        assertEquals(listOf(p.NAME, p.ROLE, p.OWNER, p.HISTORY_HINT), plainParts, "a plain state draws no log line")
+        assertEquals(listOf(p.NAME, p.OWNER, p.HISTORY_HINT), plainParts, "a plain state draws no log line")
         val plainPresses = b.allParts("plain").filter { it !in plainParts }
         assertTrue(plainPresses.isNotEmpty(), "the bed: the plain vault draws presses: ${b.allParts("plain")}")
         for (s in states) {
             val id = "s-${s.name}"
             val parts = b.lineParts(id)
-            assertEquals(listOf(p.NAME, p.ROLE, p.OWNER, p.LOG, p.HISTORY_HINT), parts, "$s: the log line stands between the owner and the hint")
+            assertEquals(listOf(p.NAME, p.OWNER, p.LOG, p.HISTORY_HINT), parts, "$s: the log line stands between the owner and the hint")
             assertEquals(plainParts, parts.filter { it != p.LOG }, "$s: no other line of the vault changes")
             val seenPresses = b.allParts(id).filter { it !in parts }
             val wantPresses = if (s == VaultLogState.PURGED) plainPresses.filter { it != p.MEMBERS && it != p.LEAVE } else plainPresses
             assertEquals(wantPresses, seenPresses, "$s: the presses that stand")
             for (part in plainParts) {
-                val same = b.line(p.vaultRowId("plain", part))
-                val mine = b.line(p.vaultRowId(id, part))
-                assertEquals(same.text.shown(), mine.text.shown(), "$s: $part says the same")
-                assertEquals(same.look, mine.look, "$s: $part looks the same")
+                assertEquals(b.said(p.vaultRowId("plain", part)), b.said(p.vaultRowId(id, part)), "$s: $part says the same, in the same look")
             }
             val log = b.line(p.vaultRowId(id, p.LOG))
             val want = assertNotNull(IphoneSentences.vaultLogState(s), "$s: the state has a sentence")
@@ -405,6 +416,7 @@ class IphoneRowsUnheldCasesTest {
     fun aVaultThatCannotBeWrittenDrawsTheCheckPressesDisabledAndAsksNothing() {
         val b = UnheldHealthBed()
         b.open()
+        b.tab("checked")
         val run = listOf(IphoneHealthRows.RUN_ALL, IphoneHealthRows.RUN_NEVER)
         val logins = listOf("n", "f", "s", "w")
         val presses = run + logins.map { "${UNHELD_CHECKED}$it.check" } + listOf("${UNHELD_CHECKED}s.unsnooze", "${UNHELD_CHECKED}w.unsnooze")
@@ -536,11 +548,11 @@ class IphoneRowsUnheldCasesTest {
         b.open()
         val p = IphoneSharingRows
         for (id in listOf("noDay", "noDayUnverified")) {
-            assertEquals(listOf(p.NAME, p.ROLE, p.LOG), b.lineParts(id), "$id: the lines that stand")
+            assertEquals(listOf(p.NAME, p.LOG), b.lineParts(id), "$id: the lines that stand")
             assertFalse(p.HELD_UNTIL in b.allParts(id), "$id: no id of the hold: ${b.allParts(id)}")
             assertFalse(b.page().any { it.id.startsWith(p.vaultRowId(id, "")) && it.id.endsWith(p.HELD_UNTIL) }, "$id: none ends in the hold")
         }
-        assertEquals(listOf(p.NAME, p.ROLE, p.LOG, p.HELD_UNTIL), b.lineParts("dated"), "a known day draws its line")
+        assertEquals(listOf(p.NAME, p.LOG, p.HELD_UNTIL), b.lineParts("dated"), "a known day draws its line")
         assertEquals(
             b.allParts("dated").filter { it != p.HELD_UNTIL },
             b.allParts("noDay"),

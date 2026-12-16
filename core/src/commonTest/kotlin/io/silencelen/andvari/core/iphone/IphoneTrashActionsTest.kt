@@ -94,7 +94,7 @@ class IphoneTrashActionsTest {
         }
 
         fun seen() = m.onSnapshot(api.snapshot)
-        fun all(): List<IphoneRow> = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(screens.rows.rows) { out += it } }
+        fun all(): List<IphoneRow> = rowsWithMenus(screens.rows)
         fun ids(): List<String> = all().map { it.id }.filter { !it.startsWith("frame.") }
         fun press(id: String): IphoneRow.Press = assertIs<IphoneRow.Press>(all().single { it.id == id }, id)
         fun tap(id: String) {
@@ -185,7 +185,11 @@ class IphoneTrashActionsTest {
         assertTrue(purgeBack("x1") in ids && purgeNow("x1") in ids && purge("x1") !in ids, "x1 in the second step: $ids")
         assertTrue(purge("x3") in ids && purgeNow("x3") !in ids && purge("x4") in ids, "the others: $ids")
         assertEquals(IphonePressStyle.QUIET, b.press(purgeBack("x1")).style, "a quiet back")
-        assertEquals(IphonePressStyle.QUIET, b.press(purgeNow("x1")).style, "a quiet second press")
+        assertEquals(IphonePressStyle.DANGER, b.press(purgeNow("x1")).style, "the second press, the alert's destructive yes")
+        val step = b.all().filterIsInstance<IphoneRow.Ask>().single { it.id == "$TRASH.x1.purge.ask" }
+        assertTrue(step.over && !step.sheet, "the second step is drawn over the page as the system's alert")
+        assertEquals("k9-one", step.question.shown(), "titled with the item, as its entry is")
+        assertEquals(listOf(purgeNow("x1"), purgeBack("x1")), listOf(step.yes.id, step.no.id))
 
         b.tap(purge("x3"))
         ids = b.ids()

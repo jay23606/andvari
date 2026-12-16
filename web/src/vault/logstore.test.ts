@@ -630,7 +630,10 @@ describe("the web's vault log store", () => {
     // B's row carries text that is not a sealed grant for this account and vault.
     const mine = storeFor(b, server, new Account(), { [A]: toB64(a.box.publicKey) });
     await mine.refresh(vaultId);
-    server.grants.get(vaultId)!.get(B)!.signedGrant = toB64(randomBytes(120));
+    // Its first byte is never 0x01, the old form's id, which is refused as old_seal before anything else is read.
+    const notAGrant = randomBytes(120);
+    notAGrant[0] = 0x00;
+    server.grants.get(vaultId)!.get(B)!.signedGrant = toB64(notAGrant);
     expect(await mine.adoption(vaultId)).toEqual({ kind: "refused", vaultId, reason: "grant_refused" });
     server.grants.get(vaultId)!.get(B)!.signedGrant = "not base64url!";
     expect(await mine.adoption(vaultId)).toEqual({ kind: "refused", vaultId, reason: "grant_refused" });

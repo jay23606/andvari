@@ -142,9 +142,9 @@ class IphoneLinkPasswordRowsTest {
     private fun headIds(screen: EntryScreen.LinkDevicePassword): List<String> {
         val label = screen.prompt.instance
         return if (screen.prompt.title != null) {
-            listOfNotNull(LinkPasswordBed.TITLE, LinkPasswordBed.ORIGIN, LinkPasswordBed.SELF_NAMED.takeIf { label.selfNamed })
+            listOfNotNull("linkPassword.mark", LinkPasswordBed.TITLE, LinkPasswordBed.ORIGIN, LinkPasswordBed.SELF_NAMED.takeIf { label.selfNamed })
         } else {
-            listOfNotNull(LinkPasswordBed.INSTANCE.takeIf { label.name.isNotEmpty() }, LinkPasswordBed.ORIGIN, LinkPasswordBed.SELF_NAMED.takeIf { label.selfNamed })
+            listOfNotNull("linkPassword.mark", LinkPasswordBed.INSTANCE.takeIf { label.name.isNotEmpty() }, LinkPasswordBed.ORIGIN, LinkPasswordBed.SELF_NAMED.takeIf { label.selfNamed })
         }
     }
 
@@ -375,8 +375,8 @@ class IphoneLinkPasswordRowsTest {
             val l = listWith(b, made)
             val ids = b.all(l).map { it.id }.filter { it.startsWith(LinkPasswordBed.PREFIX) }
             assertEquals(stepIds(made), ids, "$selfNamed: the phone's order")
-            assertEquals(LinkPasswordBed.TITLE, ids.first(), "$selfNamed: the title first")
-            assertEquals(LinkPasswordBed.ORIGIN, ids[1], "$selfNamed: the address right after the title")
+            assertEquals(listOf("linkPassword.mark", LinkPasswordBed.TITLE), ids.take(2), "$selfNamed: the Mark, then the title")
+            assertEquals(LinkPasswordBed.ORIGIN, ids[2], "$selfNamed: the address right after the title")
             val origin = b.row<IphoneRow.Line>(LinkPasswordBed.ORIGIN, l)
             assertEquals(real, origin.text.shown().filter { it != Char(0x200B) }, "$selfNamed: the address and nothing else")
             assertEquals(IphoneLineLook.MONO, origin.look, "$selfNamed: monospaced")

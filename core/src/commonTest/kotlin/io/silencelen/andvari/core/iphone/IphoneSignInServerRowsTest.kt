@@ -72,8 +72,8 @@ class IphoneSignInServerRowsTest {
     private val gap = "signInServer.gap"
     private val back = "signInServer.back"
 
-    private val withPublic = listOf(title, public, publicGap, own, address, connect, gap, back)
-    private val withoutPublic = listOf(title, own, address, connect, gap, back)
+    private val withPublic = listOf("signInServer.mark", title, public, publicGap, own, address, connect, gap, back)
+    private val withoutPublic = listOf("signInServer.mark", title, own, address, connect, gap, back)
 
     /** From the first screen through the sign-in choice to the server choice of a sign-in. */
     private fun toSignIn(b: ServerBed) {
@@ -267,9 +267,9 @@ class IphoneSignInServerRowsTest {
         b.crashes.none()
 
         val before = mapOf(
-            FakeScene.FIRST_RUN to listOf("firstRun.invite", "firstRun.createAccount", "firstRun.ownServer", "firstRun.gap", "firstRun.signIn"),
-            FakeScene.SIGN_IN_CHOICE to listOf("signInChoice.title", "signInChoice.link", "signInChoice.password", "signInChoice.forgot", "signInChoice.gap", "signInChoice.back"),
-            FakeScene.FORGOT to listOf("forgot.title", "forgot.kit", "forgot.operator", "forgot.gap", "forgot.back"),
+            FakeScene.FIRST_RUN to listOf("firstRun.mark", "firstRun.invite", "firstRun.createAccount", "firstRun.ownServer", "firstRun.gap", "firstRun.signIn"),
+            FakeScene.SIGN_IN_CHOICE to listOf("signInChoice.mark", "signInChoice.title", "signInChoice.link", "signInChoice.password", "signInChoice.forgot", "signInChoice.gap", "signInChoice.back"),
+            FakeScene.FORGOT to listOf("forgot.mark", "forgot.title", "forgot.kit", "forgot.operator", "forgot.gap", "forgot.back"),
         )
         for ((scene, ids) in before) {
             val each = ServerBed(scene)

@@ -104,6 +104,15 @@ class SessionVaultKeys(
         return if (vaultId == genesisVault) account.personalVk?.use(block) else logs.withKey(vaultId, block)
     }
 
+    /** The account's own local seal ([OpenedAccount.sealLocalRecord]): UVK-keyed, per purpose, this account's alone. */
+    override fun sealLocal(crypto: CryptoProvider, purpose: String, plain: ByteArray): ByteArray? =
+        account.sealLocalRecord(crypto, purpose, plain)
+
+    override fun openLocal(crypto: CryptoProvider, purpose: String, record: ByteArray): ByteArray? =
+        account.openLocalRecord(crypto, purpose, record)
+
+    override val localUserId: String get() = account.userId
+
     override fun departure(vaultId: String): VaultDeparture? {
         account.guard.check()
         if (vaultId == genesisVault) return null

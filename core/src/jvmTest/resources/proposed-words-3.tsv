@@ -23,8 +23,8 @@ MOVE_STORED_DELETIONS_KEPT	{0} items you had deleted in the old vault are still 
 MOVE_STORED_DELETIONS_KEPT_ONE	1 item you had deleted in the old vault is still in “{1}”: andvari deletes a copy there only when it can be sure nobody changed it after the move, and it couldn't be sure of this one. Delete it in “{1}” yourself if you still want it gone.
 KIT_IDLE_WARNING_SHORT	If nobody touches this screen for {0} seconds, andvari locks and hides this kit to keep it safe. Tap, click or press a key to keep it on screen.
 KIT_IDLE_WARNING_SHORT_ONE	If nobody touches this screen for 1 second, andvari locks and takes this kit off the screen. Tap, click or press a key to keep it here.
-SPACE_SHORT_ITEMS_ONE_OVER_LIMIT_ONE	This didn't start: it would go 1 item over your account's limit of 1 item on this server. Delete items you no longer need, or ask the server's admin to raise the limit.
-SPACE_SHORT_ITEMS_LIMIT_ONE	This didn't start: it would go {1} items over your account's limit of 1 item on this server. Delete items you no longer need, or ask the server's admin to raise the limit.
+SPACE_SHORT_ITEMS_ONE_OVER_LIMIT_ONE	This didn't start: it would go 1 item over your account's limit of 1 item on this server. Delete items you no longer need, or ask the operator to raise the limit.
+SPACE_SHORT_ITEMS_LIMIT_ONE	This didn't start: it would go {1} items over your account's limit of 1 item on this server. Delete items you no longer need, or ask the operator to raise the limit.
 CARD_NOT_SERVED_ENTRY	This server isn't showing any identity card, so andvari sends it nothing that signs you in: only its card is read. You can't go on with this server until its card checks out.
 SAVE_NOT_KEPT_NO_ACCOUNT	This login wasn't saved. Open andvari, sign in or unlock if it asks, and add the login there.
 SAVE_NOT_KEPT_NOT_TAKEN	This login wasn't saved: it's missing a password or a site, or it's too long. You can try adding it in andvari.

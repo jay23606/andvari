@@ -8,19 +8,30 @@ import io.silencelen.andvari.core.app.HealthView
 import io.silencelen.andvari.core.app.content.ContentState
 import io.silencelen.andvari.core.app.content.ItemText
 
+/** The parts of the Password health page, one on show at a time under its tabs: Passwords, Duplicates and Last checked. */
+enum class IphoneHealthTab {
+    PASSWORDS,
+    DUPLICATES,
+    CHECKED,
+}
+
 /**
  * The Password health page of the open vault, in Android's order: a way back that lets the content's view go
  * ([IphoneActions.closeHealth]) and its title; the view's message, where it has one, with a quiet Close
  * ([IphoneActions.dismissHealthMessage]); the engine's message of the page's last breach check that was not done, in the
- * error look ([IphoneActions.healthBreachesSaid]); the engine's offers after an answer of the run ([offerRows]); while a check run is on, the login it stands on ([runRows]); the seven counts, one line each ([tiles], [tileText], [tileLook]); the
- * breach scan's progress while one runs; Check for breaches ([IphoneActions.checkBreaches]), enabled only while nothing
- * is busy, no scan runs and no check of the press waits for its answer; Check again ([IphoneActions.refreshHealth]),
- * enabled only while nothing is busy; the logins with a password under their title, in the view's order, each its name
- * as the vault's list shows it and its line ([passwordLine]), none a press; the copies ([duplicateRows]); the logins by
- * when they were last checked ([checkedRows]).
+ * error look ([IphoneActions.healthBreachesSaid]); the engine's offers after an answer of the run ([offerRows]); while a
+ * check run is on, the login it stands on ([runRows]); the seven counts, one line each ([tiles], [tileText], [tileLook]);
+ * the breach scan's progress while one runs; Check for breaches ([IphoneActions.checkBreaches]), enabled only while
+ * nothing is busy, no scan runs and no check of the press waits for its answer; Check again
+ * ([IphoneActions.refreshHealth]), enabled only while nothing is busy; the page's three tabs ([tabRows]); and under them
+ * only the chosen part, with no title of its own, as Android draws its tabs: the logins with a password, in the view's
+ * order, each its name as the vault's list shows it and its line ([passwordLine]), none a press; or the copies
+ * ([duplicateRows]); or the logins by when they were last checked ([checkedRows]).
  */
 internal object IphoneHealthRows {
     const val BACK = "vault.health.back"
+    /** The page's tabs, a segmented choice ([IphoneRow.Pick.segments]); each tab is this, a full stop and its part. */
+    const val TABS = "vault.health.tabs"
     const val TITLE = "vault.health.title"
     const val MESSAGE = "vault.health.message"
     const val MESSAGE_CLOSE = "vault.health.message.close"
@@ -29,14 +40,11 @@ internal object IphoneHealthRows {
     const val SAID = "vault.health.said"
     const val SCAN = "vault.health.scan"
     const val CHECK_BREACHES = "vault.health.checkBreaches"
-    const val PASSWORDS_TITLE = "vault.health.passwords.title"
     const val LOGIN = "vault.health.password"
-    const val DUPLICATES_TITLE = "vault.health.duplicates.title"
     const val DUPLICATE = "vault.health.duplicate"
     const val MARKED_TITLE = "vault.health.marked.title"
     const val MARKED = "vault.health.marked"
     const val CHECKED = "vault.health.checked"
-    const val CHECKED_TITLE = "vault.health.checked.title"
     const val CHECKED_LINE = "vault.health.checked.line"
     const val SHOW_SNOOZED = "vault.health.checked.showSnoozed"
     const val ALL_SNOOZED = "vault.health.checked.allSnoozed"
@@ -110,18 +118,38 @@ internal object IphoneHealthRows {
             actions.refreshHealth()
             run.done()
         }
-        rows += IphoneRow.Title(PASSWORDS_TITLE, IphoneSentences.placeholder(IphonePlaceholder.HEALTH_TAB_PASSWORDS), true, false)
-        for (p in h.passwords) {
-            rows += IphoneRow.Line("$LOGIN.${p.itemId}", IphoneText.Plain(ItemText.label(p.name)), IphoneLineLook.PLAIN)
-            rows += IphoneRow.Line("$LOGIN.${p.itemId}.line", IphoneText.Plain(passwordLine(p)), IphoneLineLook.QUIET)
+        val tab = actions.healthTab
+        rows += tabRows(form, tab, actions)
+        when (tab) {
+            IphoneHealthTab.PASSWORDS -> {
+                for (p in h.passwords) {
+                    rows += IphoneRow.Line("$LOGIN.${p.itemId}", IphoneText.Plain(ItemText.label(p.name)), IphoneLineLook.PLAIN)
+                    rows += IphoneRow.Line("$LOGIN.${p.itemId}.line", IphoneText.Plain(passwordLine(p)), IphoneLineLook.QUIET)
+                }
+            }
+            IphoneHealthTab.DUPLICATES -> rows += duplicateRows(form, h, writable, actions)
+            IphoneHealthTab.CHECKED -> rows += checkedRows(form, h, writable, actions)
         }
-        rows += duplicateRows(form, h, writable, actions)
-        rows += checkedRows(form, h, writable, actions)
         return rows
     }
 
     /**
-     * The copies, as Android's Duplicates tab draws them: their title; each group in the view's order, with its sites,
+     * The page's tabs, as Android's Password health has them: Passwords, Duplicates and Last checked, in that order, the
+     * three segments of one segmented choice ([TABS]), the part on show ([IphoneActions.healthTab]) chosen. A tab shows
+     * its part ([IphoneActions.chooseHealthTab]) and asks the engine nothing, so the tabs are enabled while something is
+     * busy too. Only the chosen part is drawn under them.
+     */
+    private fun tabRows(form: IphoneForm, tab: IphoneHealthTab, actions: IphoneActions): List<IphoneRow> =
+        listOf(
+            Triple(IphoneHealthTab.PASSWORDS, "passwords", IphonePlaceholder.HEALTH_TAB_PASSWORDS),
+            Triple(IphoneHealthTab.DUPLICATES, "duplicates", IphonePlaceholder.HEALTH_TAB_DUPLICATES),
+            Triple(IphoneHealthTab.CHECKED, "checked", IphonePlaceholder.HEALTH_TAB_STALENESS),
+        ).map { (each, part, words) ->
+            form.choice("$TABS.$part", IphoneSentences.placeholder(words), null, each == tab, true, segments = TABS) { actions.chooseHealthTab(each) }
+        }
+
+    /**
+     * The copies, as Android's Duplicates tab draws them: each group in the view's order, with its sites,
      * each member's line with the engine's refusal or Keep this one, the group's merge refusal, then Merge (where the
      * engine does not refuse it) and Not duplicates; then the groups marked as not duplicates, each with Put back. Keep
      * this one and Merge open their question in place ([IphoneActions.askKeepDuplicate], [IphoneActions.askMergeDuplicates]):
@@ -130,7 +158,6 @@ internal object IphoneHealthRows {
      */
     private fun duplicateRows(form: IphoneForm, h: HealthView, writable: Boolean, actions: IphoneActions): List<IphoneRow> {
         val rows = ArrayList<IphoneRow>()
-        rows += IphoneRow.Title(DUPLICATES_TITLE, IphoneSentences.placeholder(IphonePlaceholder.HEALTH_TAB_DUPLICATES), true, false)
         val asked = actions.healthDuplicateAsked as? IphoneTrustModel.DuplicateQuestion
         for (d in h.duplicates) {
             val group = "$DUPLICATE.${d.signature}"
@@ -175,7 +202,7 @@ internal object IphoneHealthRows {
     }
 
     /**
-     * The logins by when they were last checked, as Android's Last checked tab draws them: their title and line; the
+     * The logins by when they were last checked, as Android's Last checked tab draws them: their line; the
      * choice to list the snoozed logins too, whose mark is the view's and whose press asks the opposite of it
      * ([IphoneActions.setHealthShowSnoozed]); the line that every login is snoozed, where the view says so; while no run is
      * on and a login is listed, Check every login and, where one was never checked, Check only those never checked
@@ -186,7 +213,6 @@ internal object IphoneHealthRows {
      */
     private fun checkedRows(form: IphoneForm, h: HealthView, writable: Boolean, actions: IphoneActions): List<IphoneRow> {
         val rows = ArrayList<IphoneRow>()
-        rows += IphoneRow.Title(CHECKED_TITLE, IphoneSentences.placeholder(IphonePlaceholder.HEALTH_TAB_STALENESS), true, false)
         rows += IphoneRow.Line(CHECKED_LINE, IphoneSentences.placeholder(IphonePlaceholder.HEALTH_STALENESS), IphoneLineLook.PLAIN)
         val show = h.showSnoozed
         rows += form.onOff(SHOW_SNOOZED, IphoneSentences.placeholder(IphonePlaceholder.HEALTH_SHOW_SNOOZED), show, true) { actions.setHealthShowSnoozed(!show) }

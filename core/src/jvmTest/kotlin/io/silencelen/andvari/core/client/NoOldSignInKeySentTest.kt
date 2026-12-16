@@ -33,12 +33,22 @@ class NoOldSignInKeySentTest {
     @Test fun theGuardReadsEveryPlatformSourceSetAndEveryBuildOfTheApps() {
         val coreMains = File(repo, "core/src").listFiles().orEmpty()
             .filter { it.isDirectory && (it.name.endsWith("Main") || it.name == "jvmShared") }.map { "core/src/${it.name}" }
-        val testSets = setOf("test", "androidTest", "testStandIns")
-        val androidBuilds = File(repo, "app-android/src").listFiles().orEmpty()
-            .filter { it.isDirectory && it.name !in testSets }.map { "app-android/src/${it.name}" }
+        val androidFolders = File(repo, "app-android/src").listFiles().orEmpty().filter { it.isDirectory }.map { it.name }
+        val androidBuilds = androidFolders.filterNot(::isTestSourceSet).map { "app-android/src/$it" }
         assertTrue(coreMains.size >= 6 && "app-android/src/debug" in androidBuilds, "the folders are there ($coreMains, $androidBuilds)")
-        val missing = (coreMains + androidBuilds).filter { it !in roots }
+        val missing = coreMains.filter { it !in roots } + unguardedAndroidBuilds(androidFolders, roots)
         assertEquals(emptyList(), missing, "every client source folder is guarded")
+    }
+
+    @Test fun theFolderRuleLeavesOutTestSetsByKindAndCatchesEveryUnguardedBuild() {
+        val folders = listOf("main", "debug", "release", "test", "testDebug", "testRelease", "testStandIns", "androidTest", "androidTestDebug")
+        assertEquals(emptyList(), unguardedAndroidBuilds(folders, roots), "every test set left out by its kind; every build guarded")
+        assertEquals(listOf("app-android/src/debug"), unguardedAndroidBuilds(folders, roots - "app-android/src/debug"),
+            "a real build folder left out of the guard")
+        assertEquals(listOf("app-android/src/staging"), unguardedAndroidBuilds(folders + "staging", roots),
+            "a new build folder that the guard does not read")
+        assertEquals(listOf("app-android/src/testnet"), unguardedAndroidBuilds(folders + "testnet", roots),
+            "a build folder whose name begins with test but is no test folder (no capital letter after it)")
     }
 
     @Test fun noClientSenderNamesAFieldOfTheOldSignInKeyFamily() {
@@ -246,6 +256,21 @@ class NoOldSignInKeySentTest {
             "tools/andvari-cli/src/main",
             "tools/recovery-cli/src/main",
         )
+
+        /**
+         * A source folder of the Android app that holds tests, by its kind: "test" or "androidTest" alone, or either
+         * followed by a capital letter, as Android names a build's test folders (testDebug, testRelease,
+         * androidTestDebug, ...) and as testStandIns is named. No test folder sends a request; every other folder is a
+         * build of the app and must be guarded, a build named like "testnet" or "testing" among them.
+         */
+        fun isTestSourceSet(name: String): Boolean =
+            name == "test" || name == "androidTest" ||
+                (name.length > 4 && name.startsWith("test") && name[4].isUpperCase()) ||
+                (name.length > 11 && name.startsWith("androidTest") && name[11].isUpperCase())
+
+        /** The Android app's build folders among [folderNames] that [guarded] does not list. */
+        fun unguardedAndroidBuilds(folderNames: List<String>, guarded: List<String>): List<String> =
+            folderNames.filterNot(::isTestSourceSet).map { "app-android/src/$it" }.filter { it !in guarded }
 
         /** The wire fields of the old family: each carried a password-derived or kit-derived key that proved by itself. */
         private val fields = listOf("authKey", "currentAuthKey", "newAuthKey", "recoveryAuthKey")

@@ -134,6 +134,17 @@ struct RowListView: View {
                 Text(verbatim: RowNames.words(ask.yes.label))
             }
             .accessibilityIdentifier(RowNames.id(ask.yes))
+            // A press in the question's body (moving everything out before a member is removed) is one more answer of
+            // the alert, as the question drawn in place offered it: its own words, its own tap, never a default action.
+            ForEach(RowListView.bodyPresses(of: ask), id: \.id) { press in
+                Button(role: RowListView.role(of: press, otherwise: nil)) {
+                    desk.press(press, shape: shape)
+                } label: {
+                    Text(verbatim: RowNames.words(press.label))
+                }
+                .disabled(!desk.canPress(press, shape: shape))
+                .accessibilityIdentifier(RowNames.id(press))
+            }
         } message: { ask in
             Text(verbatim: RowListView.message(of: ask))
         }
@@ -270,8 +281,13 @@ struct RowListView: View {
         press.style == RowNames.styleDanger ? ButtonRole.destructive : otherwise
     }
 
-    /// The words of a question over the screen's body: the iPhone's own question carries words only, so the lines and
-    /// notices of the body are its message, one to a line.
+    /// The presses of a question's body, in its order: each is one more answer of the alert over the screen.
+    static func bodyPresses(of ask: IphoneRow.Ask) -> [IphoneRow.Press] {
+        ask.body.compactMap { $0 as? IphoneRow.Press }
+    }
+
+    /// The words of a question over the screen's body: the alert's message holds words only, so the lines and notices of
+    /// the body are its message, one to a line; a press of the body is an answer of its own (`bodyPresses`).
     static func message(of ask: IphoneRow.Ask) -> String {
         var lines: [String] = []
         for row in ask.body {
@@ -382,10 +398,12 @@ struct RowView: View {
             }
         case let r as IphoneRow.Mark:
             RowMarkView(row: r)
+        case let r as IphoneRow.Header:
+            RowHeaderView(row: r)
         case let r as IphoneRow.Gap:
             RowGapView(row: r)
         case let r as IphoneRow.Many:
-            RowManyView(row: r)
+            RowManyView(row: r, ctx: ctx, desk: desk)
         default:
             RowUnknownView(row: row)
         }

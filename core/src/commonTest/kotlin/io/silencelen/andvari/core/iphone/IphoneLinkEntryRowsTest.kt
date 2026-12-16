@@ -85,7 +85,7 @@ class IphoneLinkEntryRowsTest {
     private val cont = "linkEntry.continue"
     private val gap = "linkEntry.gap"
     private val back = "linkEntry.back"
-    private val rows = listOf(title, scan, field, cont, gap, back)
+    private val rows = listOf("linkEntry.mark", title, scan, field, cont, gap, back)
 
     private fun placeholderOf(text: IphoneText, label: String): IphonePlaceholder = assertIs<IphoneText.Ph>(text, label).placeholder
 

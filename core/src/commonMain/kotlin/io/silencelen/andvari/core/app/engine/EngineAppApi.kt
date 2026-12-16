@@ -740,7 +740,9 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
                 val queued = runCatching {
                     unsentOf(joined(v.queued(), beside)!!, if (heldStoreGoes) v.parkedOutOfSight() else emptyList())
                 }.getOrNull() ?: return null
-                queued + (v.content.keptSavesWaiting() ?: return null) + (v.content.movesWaiting() ?: return null)
+                // A conflict copy of an item with files that waits (kept with its files in the copy) is one change more.
+                val copies = runCatching { v.items.conflictCopiesWaiting() }.getOrNull() ?: return null
+                queued + (v.content.keptSavesWaiting() ?: return null) + (v.content.movesWaiting() ?: return null) + copies
             }
             // No copy and no kept records: only the held copies a rule's removal kept apart ([EngineHeldStore]) may hold
             // changes, each parked one counted as the holding area's are (read without the keys).

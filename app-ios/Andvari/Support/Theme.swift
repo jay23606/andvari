@@ -96,16 +96,27 @@ struct Sigil: View {
     }
 }
 
+/// The wordmark in the serif face: at the size of `.title`, growing with the text size; or, given a size, at that size
+/// alone, as a picture that does not grow (the app's mark in a page of rows).
 struct Wordmark: View {
+    var size: CGFloat? = nil
+
     var body: some View {
         HStack(spacing: 0) {
             Text("and").foregroundStyle(Palette.gold)
             Text("vari").foregroundStyle(Palette.ink)
         }
-        .font(.system(.title, design: .serif).weight(.semibold))
+        .font(font)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("andvari")
         .accessibilityAddTraits(.isHeader)
+    }
+
+    private var font: Font {
+        if let size {
+            return .system(size: size, weight: .semibold, design: .serif)
+        }
+        return .system(.title, design: .serif).weight(.semibold)
     }
 }
 
@@ -126,11 +137,32 @@ struct Brand: View {
 struct ItemGlyph: View {
     let name: String
     let type: String
-    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 34
+    @ScaledMetric(relativeTo: .body) private var scaled: CGFloat = 34
+    /// The most the tile grows to with the text size; none: it grows with it.
+    private let cap: CGFloat?
+    /// A card's or a note's symbol as a share of the tile's size; none: a note's 0.42 and a card's 0.4.
+    private let symbol: CGFloat?
 
+    /// The tile at 34 points, growing with the body's text size.
     init(name: String, type: String) {
         self.name = name
         self.type = type
+        self.cap = nil
+        self.symbol = nil
+    }
+
+    /// The tile at [base] points, growing with the body's text size up to [cap] points, a card's or a note's symbol at
+    /// [symbol] of its size (an item page's head).
+    init(name: String, type: String, base: CGFloat, cap: CGFloat, symbol: CGFloat) {
+        self.name = name
+        self.type = type
+        self.cap = cap
+        self.symbol = symbol
+        _scaled = ScaledMetric(wrappedValue: base, relativeTo: .body)
+    }
+
+    private var size: CGFloat {
+        cap.map { min(scaled, $0) } ?? scaled
     }
 
     var body: some View {
@@ -154,9 +186,9 @@ struct ItemGlyph: View {
     @ViewBuilder private var mark: some View {
         switch type {
         case "note":
-            Image(systemName: "note.text").font(.system(size: size * 0.42, weight: .semibold))
+            Image(systemName: "note.text").font(.system(size: size * (symbol ?? 0.42), weight: .semibold))
         case "card":
-            Image(systemName: "creditcard").font(.system(size: size * 0.4, weight: .semibold))
+            Image(systemName: "creditcard").font(.system(size: size * (symbol ?? 0.4), weight: .semibold))
         default:
             Text(initial).font(.system(size: size * 0.46, weight: .semibold, design: .serif))
         }

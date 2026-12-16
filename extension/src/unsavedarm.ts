@@ -21,6 +21,26 @@ export function unsavedCapturesLine(act: UnsavedAct, count: number, canSave: boo
 }
 
 /**
+ * The line beside the captures line at the sign-out's first click for [count] conflict copies held unsent
+ * in this browser (Res<"status">.conflictCopiesWaiting: sealed or in memory only), which a sign-out deletes; null for
+ * none.
+ */
+export function signOutCopiesLine(count: number): string | null {
+  if (!(count > 0)) return null;
+  return count === 1 ? T.SIGN_OUT_COPIES_ONE : fillApproved(T.SIGN_OUT_COPIES_MANY, String(count));
+}
+
+/**
+ * The line beside the captures line at the lock's first click for [count] conflict copies held unsent in
+ * this worker's memory only (Res<"status">.copiesWaiting with inMemoryOnly), which a lock deletes; a sealed copy
+ * outlives a lock and is never counted here. Null for none.
+ */
+export function lockCopiesLine(count: number): string | null {
+  if (!(count > 0)) return null;
+  return count === 1 ? T.LOCK_COPIES_ONE : fillApproved(T.LOCK_COPIES_MANY, String(count));
+}
+
+/**
  * The line the popup says once, above the unlock form, for [count] captures that a lock or sign-out nobody was asked
  * about deleted unsaved (Res<"status">.capturesLost); null when there were none. It claims no way to bring them back:
  * a page's password is not kept past a lock, only this number is.

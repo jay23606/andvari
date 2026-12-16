@@ -148,8 +148,8 @@ LOCK_CUT_COPY_ONE	The vault locked while andvari was copying the items of “{0}
 LOCK_CUT_COPY_TO_PERSONAL	andvari locked while copying the items of “{0}” into “{1}”. At least {2} of {3} were copied, and maybe a few more. Check “{1}” before you copy again: copying again copies every item, the ones already copied too.
 LOCK_CUT_COPY_TO_PERSONAL_ONE	andvari locked while copying the items of “{0}” into “{1}”. At least 1 of {2} was copied, and maybe a few more. Check “{1}” before you copy again: copying again copies every item, the ones already copied too.
 NOTICE_EDITS_KEPT_ONE	1 edit made on this device hadn't reached the server. andvari keeps it with this device's copy and sends it if the vault is restored while this device still has that copy.
-SPACE_SHORT_ITEMS_ONE_OVER	This didn't start: it would go 1 item over your account's limit of {0} items on this server. Delete items you no longer need, or ask the server's admin to raise the limit.
-SPACE_SHORT_VAULTS_ONE	This didn't start: your account already owns 1 shared vault, the most this server allows, so a new one can't be made. Delete it if you no longer need it, or ask the server's admin to raise the limit.
+SPACE_SHORT_ITEMS_ONE_OVER	This didn't start: it would go 1 item over your account's limit of {0} items on this server. Delete items you no longer need, or ask the operator to raise the limit.
+SPACE_SHORT_VAULTS_ONE	This didn't start: your account already owns 1 shared vault, the most this server allows, so a new one can't be made. Delete it if you no longer need it, or ask the operator to raise the limit. A vault you delete still counts until it can no longer be restored.
 ITEM_HISTORY_EMPTY	This item has no earlier versions.
 SAVE_KEPT_SESSION_ENDED	Saved on this device. The server ended this session, so the change is sent when you sign in again.
 SAVE_KEPT_TOO_MANY	Saved on this device. The server asked andvari to wait, so the change is sent later by itself.

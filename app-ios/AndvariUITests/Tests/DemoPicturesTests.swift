@@ -19,6 +19,11 @@ final class DemoPicturesTests: UITestCase {
     private static let demoFirstRunArgument = "-AndvariDemoFirstRun"
     /// The launch argument that, beside the demo vault's, builds it with quick unlock off and its question asked in front.
     private static let demoQuickQuestionArgument = "-AndvariDemoQuickQuestion"
+    /// The launch argument that, beside the demo vault's, has its pretend server end the session before anything is
+    /// drawn: the app opens on the lock screen with the line of that end.
+    private static let demoSessionEndedArgument = "-AndvariDemoSessionEnded"
+    /// The launch argument of a Debug build that draws over the made-up first run with one notice on its first screen.
+    private static let demoFirstRunNoticeArgument = "-AndvariDemoFirstRunNotice"
     /// A card only the demo vault holds: its entry in the list proves the demo is on show.
     private static let demoCard = "Everyday Visa"
     /// The demo's login that carries a one-time code.
@@ -45,9 +50,13 @@ final class DemoPicturesTests: UITestCase {
     private static let firstAccessibilityTextArguments = ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"]
     /// The app's own choice of look, set to light for this process whatever the system's look is.
     private static let lightArguments = ["-appearance", "light"]
-    /// A member's Remove press on the members page, followed by the model's number of the member; once pressed, its
-    /// question stands under the same id, with its yes and its cancel at that id and ".yes" or ".cancel".
+    /// A member's Remove press in the menu of the member's entry, followed by the model's number of the member; once
+    /// pressed, its question stands over the page as an alert, with its yes, its cancel and its move of everything at
+    /// that id and ".yes", ".cancel" or ".moveEverything".
     private static let memberRemovePrefix = "vault.sharing.members.remove."
+    /// A member's entry on the members page, followed by the model's number of the member. An entry with a menu of the
+    /// member's presses is a button; this account's own is not.
+    private static let memberEntryPrefix = "vault.sharing.members.list."
     /// The launch argument of a Debug build that draws over a recovery kit just made in Settings, signed in, its page on
     /// show over the open vault.
     private static let demoKitArgument = "-AndvariDemoKitInSettings"
@@ -703,13 +712,206 @@ final class DemoPicturesTests: UITestCase {
         }
     }
 
+    /// The account ID just copied: the press's check and the line of the copy, at the default text size.
+    func test65_AccountIdCopied() {
+        pictureDemoAccountId(adding: [], as: "65-account-id-copied", copied: true)
+    }
+
+    /// The account ID just copied, at the largest text size.
+    func test66_AccountIdCopiedLargestText() {
+        pictureDemoAccountId(adding: Self.largestTextArguments, as: "66-account-id-copied-largest-text", copied: true)
+    }
+
+    /// The menu of a member of the shared vault, opened by the entry's own activation (a tap), in the four looks: the
+    /// system's dialog titled with the person, the member's presses in the list's order (Remove marked destructive) and
+    /// the system's Cancel. Something stands over the page after the tap, the member's Remove (a losing press, which a
+    /// screen reader reaches only through this dialog) stands in it, and a text of the person's own words that the page
+    /// did not hold before the tap titles it.
+    func test67_MemberMenu() {
+        pictureInFourLooks("67-member-menu") { extra in
+            guard let member = self.openDemoMemberWithAMenu(adding: extra, for: "67-member-menu") else { return nil }
+            let removeId = Self.memberRemovePrefix + String(member.identifier.dropFirst(Self.memberEntryPrefix.count))
+            let title = member.label.components(separatedBy: ", ").first ?? ""
+            let titled = self.app.staticTexts.matching(NSPredicate(format: "label == %@", title))
+            let titledBefore = titled.count
+            let onPage = self.newHittableButtons(words: "Remove").count
+            XCTAssertEqual(onPage, 0, "the members page holds a Remove of its own before the menu opens")
+            self.pressNew(member, "the first member's entry with a menu on the shared vault's members page")
+            guard let remove = self.newOverButton(removeId, words: "Remove", "the Remove press in the member's menu", anywhere: onPage == 0) else { return nil }
+            XCTAssertTrue(self.newSomethingOver, "no dialog stands over the page after the entry's activation; on show: \(self.newScreenOnShow())")
+            XCTAssertFalse(title.isEmpty, "the member's entry has no words to title its menu: \(member.label)")
+            XCTAssertGreaterThan(titled.count, titledBefore, "the member's menu is not titled with the person (\(title)): no new text of those words came with it; on show: \(self.newScreenOnShow())")
+            return remove
+        } check: { _, _ in }
+    }
+
+    /// Password health's check run with its login's password just copied, default text, dark: the copy press's check and
+    /// the line of the copy stand at the tap, drawn by the copy's own sign, not at the next change elsewhere. The line of
+    /// the copy must stand within 3 s of the tap, under the copy press, and the press's words must change.
+    func test75_HealthRunCopied() {
+        guard launchOverDemoVault() else { return }
+        var root: String?
+        XCTContext.runActivity(named: "75-open-health-run") { _ in
+            openNewHealth()
+            root = startNewHealthCheckOfNeverChecked()
+        }
+        guard let root else {
+            step("75-health-run-copied-not-there") {}
+            return
+        }
+        let copy = element(root + ".copy")
+        let said = element(root + ".copy.said")
+        if !waitUntil(10, { copy.exists }) {
+            _ = reachNewRow(copy)
+        }
+        guard copy.exists else {
+            dumpTree(app, as: "demo-no-health-run-copy")
+            XCTFail("the check run's login offers no copy of its password; \(newHealthOnShow())")
+            step("75-health-run-copied-not-there") {}
+            return
+        }
+        let before = copy.label
+        pressNew(copy, "the check run's copy of the login's password")
+        let shown = waitUntil(3) { said.exists }
+        XCTAssertTrue(shown, "the line of the copy did not stand within 3 s of the tap; \(newHealthOnShow())")
+        if shown {
+            XCTAssertGreaterThanOrEqual(said.frame.minY, copy.frame.maxY - 0.5, "the line of the copy does not stand under the copy press: \(said.frame) under \(copy.frame)")
+            XCTAssertNotEqual(copy.label, before, "the copy press's words did not change at the copy: \(copy.label)")
+        }
+        step(shown ? "75-health-run-copied" : "75-health-run-copied-not-there") {}
+    }
+
+    /// The same member's presses opened by a long press on the entry, as the system's context menu, default text, dark.
+    /// No dialog may stand after the long press: the picture is of the context menu, never of the tap's dialog.
+    func test68_MemberContextMenu() {
+        guard let member = openDemoMemberWithAMenu(adding: [], for: "68-member-context-menu") else {
+            step("68-member-context-menu-not-there") {}
+            return
+        }
+        let removeId = Self.memberRemovePrefix + String(member.identifier.dropFirst(Self.memberEntryPrefix.count))
+        let onPage = newHittableButtons(words: "Remove").count
+        member.press(forDuration: 1.2)
+        let remove = newOverButton(removeId, words: "Remove", "the Remove press in the member's context menu", anywhere: onPage == 0)
+        XCTAssertFalse(app.sheets.firstMatch.exists || app.alerts.firstMatch.exists, "a dialog stands after the long press, where the context menu should; on show: \(newScreenOnShow())")
+        step(remove != nil ? "68-member-context-menu" : "68-member-context-menu-not-there") {}
+    }
+
+    /// Settings' Appearance in the four looks: Auto, Light and Dark as one segmented control, the kept choice selected;
+    /// at the largest text size, where the words do not fit a segment, the three choice rows with the kept one checked.
+    func test69_AppearanceSegmented() {
+        pictureInFourLooks("69-appearance") { extra in
+            guard self.launchOverDemoVault(adding: extra) else { return nil }
+            self.openNewSettings()
+            return self.demoSegmentsOrRows(Self.appearanceId, rows: Self.appearanceRows, what: "Settings' Appearance")
+        } check: { proof, _ in
+            // The light looks keep Light as the app's own choice, the others Auto: one of them is chosen, never two.
+            self.expectDemoSegmentsChosen(proof, rows: Self.appearanceRows, chosen: nil, what: "Settings' Appearance")
+        }
+    }
+
+    /// Password health with each of its tabs chosen, in the four looks: the tabs as one segmented control (or, where the
+    /// words do not fit, as rows) under the checks, and only the chosen tab's part under them.
+    func test70_HealthTabs() {
+        for (n, (part, words)) in Self.healthTabs.enumerated() {
+            pictureInFourLooks("\(70 + n)-health-tab-\(part)") { extra in
+                guard self.launchOverDemoVault(adding: extra) else { return nil }
+                self.openNewHealth()
+                if n > 0 {
+                    self.chooseNewHealthTab(part, words: words)
+                }
+                return self.demoSegmentsOrRows(self.newHealthTabsId, rows: Self.healthTabs.map { self.newHealthTabsId + "." + $0.0 }, what: "the health page's tabs")
+            } check: { proof, _ in
+                self.expectDemoSegmentsChosen(proof, rows: Self.healthTabs.map { self.newHealthTabsId + "." + $0.0 }, chosen: n, what: "the health page's tabs")
+                // No part draws a title of its own under the tabs: the chosen segment names it.
+                let titles = ["vault.health.passwords.title", "vault.health.duplicates.title", "vault.health.checked.title"]
+                XCTAssertEqual(titles.filter { self.element($0).exists }, [], "a part draws a title under the tabs")
+                // No other tab's part stands: none of the rows only that part draws is there. (The chosen part's own rows
+                // may lie below the screen, where the list does not build them, so they are not looked for: the page is
+                // not scrolled before its picture.)
+                let partRows = ["vault.health.password.", "vault.health.duplicate.", "vault.health.checked.line"]
+                let others = partRows.indices.filter { at in
+                    at != n && self.app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", partRows[at])).firstMatch.exists
+                }
+                XCTAssertEqual(others, [], "the health page shows another tab's part beside its chosen one")
+            }
+        }
+    }
+
+    /// The new login's vault choice, with the demo's two vaults and then with a third made first on the page of shared
+    /// vaults, in the four looks: never segmented, each vault a choice row with its owner line.
+    func test73_NewLoginVaultChoiceAsRows() {
+        for (count, made) in [(2, false), (3, true)] {
+            pictureInFourLooks("\(count == 2 ? 73 : 74)-new-login-vault-choice-\(count)-vaults") { extra in
+                guard self.launchOverDemoVault(adding: extra) else { return nil }
+                if made {
+                    self.openNewSharing()
+                    self.createNewSharedVault(named: Self.demoThirdVault)
+                    self.leaveNewSharing()
+                }
+                guard let root = self.openNewLoginForm() else { return nil }
+                let label = self.element(root + ".into.label")
+                _ = self.reachNewRow(label)
+                return label
+            } check: { label, _ in
+                let root = String(label.identifier.dropLast(".into.label".count))
+                let choices = self.app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", root + ".into.")).allElementsBoundByIndex.filter { $0.identifier != root + ".into.label" && $0.identifier != root + ".into.sees" }
+                XCTAssertEqual(choices.count, count, "the new login offers \(count) vaults as rows: \(choices.map(\.identifier))")
+                XCTAssertFalse(self.app.segmentedControls.firstMatch.exists, "a segmented control stands on the new login's page")
+            }
+        }
+    }
+
+    /// Settings' Appearance: its segmented choice's id, and its three choices' own rows (Auto, Light, Dark).
+    private static let appearanceId = "vault.settings.appearance"
+    private static let appearanceRows = ["vault.settings.appearance.auto", "vault.settings.appearance.light", "vault.settings.appearance.dark"]
+    /// The health page's tabs: each one's part, as its row's id ends, and its words.
+    private static let healthTabs = [("passwords", "Passwords"), ("duplicates", "Duplicates"), ("checked", "Last checked")]
+    /// The shared vault test 74 makes in the demo, so the new login offers three vaults.
+    private static let demoThirdVault = "Travel"
+
+    /// A segmented choice of id [id], or, where its words did not fit a segment, its choices' own [rows]: whichever
+    /// stands, brought where it shows. Nil where neither stands within 30 s.
+    private func demoSegmentsOrRows(_ id: String, rows: [String], what: String) -> XCUIElement? {
+        let control = app.segmentedControls[id]
+        let first = element(rows[0])
+        if !waitUntil(30, { control.exists || first.exists }) {
+            XCTFail("\(what) stood neither as a segmented control nor as rows within 30 s; on show: \(newScreenOnShow())")
+            return nil
+        }
+        let proof = control.exists ? control : first
+        _ = reachNewRow(proof)
+        return proof
+    }
+
+    /// One choice of a segmented choice (or of its [rows]) is selected, and no other: the one at [chosen] where it is
+    /// given. Where the rows stand, a print says the words did not fit, so the round tells which look fell back.
+    private func expectDemoSegmentsChosen(_ proof: XCUIElement, rows: [String], chosen: Int?, what: String) {
+        let selected: [Int]
+        if proof.elementType == .segmentedControl {
+            let segments = proof.buttons.allElementsBoundByIndex
+            XCTAssertEqual(segments.count, rows.count, "\(what): \(rows.count) segments: \(segments.map(\.label))")
+            selected = segments.indices.filter { segments[$0].isSelected }
+        } else {
+            print("expectDemoSegmentsChosen: \(what) drawn as rows: the words did not fit a segment")
+            selected = rows.indices.filter { element(rows[$0]).isSelected }
+        }
+        XCTAssertEqual(selected.count, 1, "\(what): one choice alone selected: \(selected)")
+        if let chosen {
+            XCTAssertEqual(selected, [chosen], "\(what): the choice at \(chosen) selected")
+        }
+    }
+
     /// Over the demo vault with the arguments [extra] added: Settings, its account ID brought to where it shows and
-    /// checked (one field row with its copy press), and pictured as [picture].
-    private func pictureDemoAccountId(adding extra: [String], as picture: String) {
+    /// checked (one field row with its copy press), where [copied] its copy pressed and confirmed, and pictured as
+    /// [picture] (within the copy's 3.5 s where [copied]).
+    private func pictureDemoAccountId(adding extra: [String], as picture: String, copied: Bool = false) {
         guard launchOverDemoVault(adding: extra) else { return }
         step(picture) {
             openNewSettingsPage()
             expectNewAccountIdField()
+            if copied {
+                copyNewAccountId()
+            }
         }
     }
 
@@ -815,11 +1017,44 @@ final class DemoPicturesTests: UITestCase {
     }
 
     /// Over the demo vault with the arguments [extra] added: the members page of the shared vault, as the fifth picture
-    /// opens it, then its first Remove press pressed and the question that stands in its place, pictured as [picture];
-    /// then the question's cancel. Where the press or the question does not come, the picture is taken of what stands
-    /// under [picture] with "-not-there" at its end, and the case goes on green. The yes is never pressed.
+    /// opens it; the first member's entry with a menu, a tap on it, and its menu's Remove pressed; and the question that
+    /// stands over the page as an alert (the person, the warning, Remove, Move everything and Cancel), pictured as
+    /// [picture]; then the alert's Cancel. Where the entry, the press or the alert does not come, the picture is taken of
+    /// what stands under [picture] with "-not-there" at its end, and the case goes on green. The yes is never pressed.
     private func pictureMemberRemovalQuestion(adding extra: [String], as picture: String) {
-        guard launchOverDemoVault(adding: extra) else { return }
+        guard let member = openDemoMemberWithAMenu(adding: extra, for: picture) else {
+            step(picture + "-not-there") {}
+            return
+        }
+        // The entry's id ends with the member's number, as the ids of its presses and of the question its Remove asks do.
+        let removeId = Self.memberRemovePrefix + String(member.identifier.dropFirst(Self.memberEntryPrefix.count))
+        let onPage = newHittableButtons(words: "Remove").count
+        pressNew(member, "the first member's entry with a menu on the shared vault's members page")
+        guard let remove = newOverButton(removeId, words: "Remove", "the Remove press in the member's menu", anywhere: onPage == 0, required: false) else {
+            dumpTree(app, as: "demo-no-member-remove")
+            step(picture + "-not-there") {}
+            return
+        }
+        remove.tap()
+        let alert = app.alerts.firstMatch
+        let asked = waitUntil(30, { alert.exists })
+        if !asked {
+            dumpTree(app, as: "demo-no-member-removal-question")
+        }
+        step(asked ? picture : picture + "-not-there") {}
+        if !asked { return }
+        pressNewOver(removeId + ".cancel", words: "Cancel", "Cancel of the question before a member's removal")
+        if !waitUntil(30, { !alert.exists }) {
+            dumpTree(app, as: "demo-member-removal-question-stays")
+            XCTFail("the question before a member's removal still stood 30 s after its Cancel; on show: \(newScreenOnShow())")
+        }
+    }
+
+    /// Over the demo vault with the arguments [extra] added: the members page of the shared vault, as the fifth picture
+    /// opens it, and its first member's entry that has a menu (a button), brought where it can be tapped. Nil where the
+    /// page or such an entry does not come within 10 s, the tree saved under [picture]'s name.
+    private func openDemoMemberWithAMenu(adding extra: [String], for picture: String) -> XCUIElement? {
+        guard launchOverDemoVault(adding: extra) else { return nil }
         var root: String?
         XCTContext.runActivity(named: picture + "-open-home-members") { _ in
             openNewSharing()
@@ -828,31 +1063,17 @@ final class DemoPicturesTests: UITestCase {
                 XCTFail("the members page of the demo's shared vault did not open; on show: \(newScreenOnShow())")
             }
         }
-        guard root != nil else { return }
-        let remove = newElement(beginningWith: Self.memberRemovePrefix)
-        if !waitUntil(10, { remove.exists }) {
-            reachNewRow(remove)
+        guard root != nil else { return nil }
+        let member = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", Self.memberEntryPrefix)).firstMatch
+        if !waitUntil(10, { member.exists }) {
+            reachNewRow(member)
         }
-        if !remove.exists {
-            dumpTree(app, as: "demo-no-member-remove")
-            step(picture + "-not-there") {}
-            return
+        if !member.exists {
+            dumpTree(app, as: "demo-no-member-menu-" + picture)
+            return nil
         }
-        // The question's parts begin with the same words as the press, so the press's own id is kept before it is pressed.
-        let removeId = remove.identifier
-        let yes = element(removeId + ".yes")
-        let cancel = element(removeId + ".cancel")
-        pressNew(element(removeId), "the first member's Remove press of the shared vault")
-        let asked = waitUntil(30, { yes.exists })
-        if !asked {
-            dumpTree(app, as: "demo-no-member-removal-question")
-        }
-        step(asked ? picture : picture + "-not-there") {}
-        if !asked || !cancel.exists { return }
-        pressNew(cancel, "Cancel of the question before a member's removal")
-        if !waitUntil(30, { !yes.exists }) {
-            dumpTree(app, as: "demo-member-removal-question-stays")
-        }
+        _ = reachNewEntry(member)
+        return member
     }
 
     /// A new process over the made-up kit just made in Settings, with the arguments [extra] added, and the proof that its
@@ -1072,5 +1293,231 @@ final class DemoPicturesTests: UITestCase {
         if shut {
             afterLock?()
         }
+    }
+
+    // MARK: - The four looks
+
+    /// The four looks a picture of a new row is taken in, each with the end of its picture's name: dark at the default
+    /// text size, then at the largest, then light at the default, then light at the largest.
+    private static let fourLooks: [(String, [String], Bool)] = [
+        ("", [], false),
+        ("-largest-text", DemoPicturesTests.largestTextArguments, true),
+        ("-light", DemoPicturesTests.lightArguments, false),
+        ("-largest-text-light", DemoPicturesTests.largestTextArguments + DemoPicturesTests.lightArguments, true),
+    ]
+
+    /// For each of the four looks: [reach] the screen in a new process over the demo with the look's arguments, giving
+    /// the element that proves the screen is on show (nil where it was not reached); then that element waited for,
+    /// [check] run on it with whether the look is at the largest text size, and the screen pictured as [picture] with the
+    /// look's end. Where the element does not come within 30 s, the test fails and the picture's name ends with
+    /// "-not-there".
+    private func pictureInFourLooks(_ picture: String, reach: ([String]) -> XCUIElement?, check: (XCUIElement, Bool) -> Void) {
+        for (suffix, extra, largest) in Self.fourLooks {
+            let name = picture + suffix
+            let proof = reach(extra)
+            let there = proof.map { element in waitUntil(30) { element.exists } } ?? false
+            if !there {
+                dumpTree(app, as: "demo-" + name + "-missing")
+                XCTFail("\(name): the screen was not reached, or what proves it did not come within 30 s; on show: \(newScreenOnShow())")
+            }
+            step(there ? name : name + "-not-there") {
+                if there, let proof {
+                    check(proof, largest)
+                }
+            }
+        }
+    }
+
+    // MARK: - The app's mark and the empty diamond
+
+    /// The first screen with the full mark over its choices (compact at the largest text size), in the four looks.
+    func test55_FirstScreenMark() {
+        pictureInFourLooks("55-first-screen-mark") { extra in
+            self.launchDemo(Self.demoFirstRunArgument, adding: extra)
+            return self.element("firstRun.mark")
+        } check: { mark, largest in
+            self.expectNewBrandMark(mark, full: !largest)
+        }
+    }
+
+    /// The sign-in page with the compact mark at its top, in the four looks.
+    func test56_SignInMark() {
+        pictureInFourLooks("56-sign-in-mark") { extra in
+            self.launchDemo(Self.demoFirstRunArgument, adding: extra)
+            guard self.waitUntil(60, { self.currentNewScreen() == .firstRun }) else { return nil }
+            self.pressNew(self.newFirstRunSignIn, "the first screen's sign-in press")
+            self.pressNew(self.newSignInChoicePasswordPress, "the choice to sign in with a password")
+            return self.element("signIn.mark")
+        } check: { mark, _ in
+            self.expectNewBrandMark(mark, full: false)
+        }
+    }
+
+    /// The lock screen with the full mark over the account's line (compact at the largest text size), in the four looks.
+    func test57_LockScreenMark() {
+        pictureInFourLooks("57-lock-screen-mark") { extra in
+            guard self.launchOverDemoVault(adding: extra) else { return nil }
+            self.pressNew(self.newVaultLock, "the vault list's Lock press")
+            return self.element("lock.mark")
+        } check: { mark, largest in
+            self.expectNewBrandMark(mark, full: !largest)
+        }
+    }
+
+    /// The vault list searched for a name no item has: the diamond over the line that nothing matches, centred, in the
+    /// four looks.
+    func test58_EmptySearchDiamond() {
+        pictureInFourLooks("58-empty-search-diamond") { extra in
+            guard self.launchOverDemoVault(adding: extra) else { return nil }
+            self.searchNewVault(for: "Zz no such item")
+            return self.element("vault.empty")
+        } check: { line, _ in
+            self.expectNewEmptyLine(line)
+        }
+    }
+
+    /// The demo's Trash, which holds nothing: the diamond over its line, centred, in the four looks.
+    func test59_EmptyTrashDiamond() {
+        pictureInFourLooks("59-empty-trash-diamond") { extra in
+            guard self.launchOverDemoVault(adding: extra) else { return nil }
+            self.openNewTrash()
+            return self.element("vault.trash.empty")
+        } check: { line, _ in
+            self.expectNewEmptyLine(line)
+        }
+    }
+
+    /// The first screen with one notice showing (a recovery that stopped): the notice above the full mark (compact at
+    /// the largest text size), in the four looks.
+    func test76_FirstScreenNoticeAboveMark() {
+        pictureInFourLooks("76-first-screen-notice-above-mark") { extra in
+            self.launchDemo(Self.demoFirstRunNoticeArgument, adding: extra)
+            return self.element("firstRun.notice")
+        } check: { notice, largest in
+            let mark = self.element("firstRun.mark")
+            self.expectNewOrder([notice, mark], ["the first screen's notice", "the app's mark"])
+            if mark.exists {
+                self.expectNewBrandMark(mark, full: !largest)
+            }
+        }
+    }
+
+    /// The lock screen after the server ended the session: the line of that end above the mark, and the mark directly
+    /// over the title, in the four looks.
+    func test77_LockScreenEndLineAboveMark() {
+        pictureInFourLooks("77-lock-screen-end-line-above-mark") { extra in
+            self.launchDemo(Self.demoVaultArgument, adding: [Self.demoSessionEndedArgument] + extra)
+            return self.element("lock.end")
+        } check: { end, largest in
+            let mark = self.element("lock.mark")
+            let title = self.element(Self.lockTitleId)
+            self.expectNewOrder([end, mark, title], ["the line of the session's end", "the app's mark", "the lock screen's title"])
+            if mark.exists {
+                self.expectNewBrandMark(mark, full: !largest)
+            }
+        }
+    }
+
+    // MARK: - Entries that say more, and the item page's head
+
+    /// The vault list of every vault: a login, a card, a note and a shared vault's items, each tile by its kind, the
+    /// kind heard as the entry's value, and a shared vault's name at the right of its items, in the four looks.
+    func test60_VaultListKinds() {
+        pictureInFourLooks("60-vault-list-kinds") { extra in
+            guard self.launchOverDemoVault(adding: extra) else { return nil }
+            return self.newVaultEntry(named: Self.demoCard)
+        } check: { _, _ in
+            // Each entry is brought to where it shows first: the list builds only the entries near the screen.
+            for (name, kind) in [(Self.demoCodeLogin, "Login"), (Self.demoCard, "Card"), (Self.demoNote, "Secure note")] {
+                let entry = self.newVaultEntry(named: name)
+                _ = self.reachNewEntry(entry)
+                self.expectNewEntryKind(entry, kind)
+            }
+            // The shared vault's name stands at the right as the entry's own mark, heard last, not in its second line.
+            let shared = self.newVaultEntry(named: Self.demoSharedLogin)
+            _ = self.reachNewEntry(shared)
+            self.require(shared, "the shared vault's item \(Self.demoSharedLogin)")
+            XCTAssertTrue(shared.label.hasSuffix(", " + Self.demoSharedVault), "the shared vault's item does not carry the vault's name as its mark: \(shared.label)")
+        }
+    }
+
+    /// A login's page with its head: the login's tile and its kind and vault line, in the four looks.
+    func test61_ItemHeadLogin() {
+        pictureInFourLooks("61-item-head-login") { extra in
+            guard self.launchOverDemoVault(adding: extra) else { return nil }
+            guard self.openNewEntry(named: Self.demoCodeLogin) != nil else { return nil }
+            return self.element(Self.itemHeadId)
+        } check: { head, largest in
+            self.expectNewItemHead(head, largest: largest)
+        }
+    }
+
+    /// The card's page with its head, in the four looks.
+    func test62_ItemHeadCard() {
+        pictureInFourLooks("62-item-head-card") { extra in
+            guard self.launchOverDemoVault(adding: extra) else { return nil }
+            guard self.openDemoItemFromTheList(named: Self.demoCard) else { return nil }
+            return self.element(Self.itemHeadId)
+        } check: { head, largest in
+            self.expectNewItemHead(head, largest: largest)
+        }
+    }
+
+    /// A note's page with its head, in the four looks.
+    func test63_ItemHeadNote() {
+        pictureInFourLooks("63-item-head-note") { extra in
+            guard self.launchOverDemoVault(adding: extra) else { return nil }
+            guard self.openDemoItemFromTheList(named: Self.demoNote) else { return nil }
+            return self.element(Self.itemHeadId)
+        } check: { head, largest in
+            self.expectNewItemHead(head, largest: largest)
+        }
+    }
+
+    /// The vault list with a login whose save waits to be sent, in the four looks. The demo starts with its pretend
+    /// server answering nothing (`-AndvariDemoOffline`, which only this test passes: the demo vault and every other
+    /// picture stay as they are), a login is added to the personal vault, and back on the list its entry shows the
+    /// waiting symbol, heard after the login's username.
+    func test64_VaultListWaitingItem() {
+        pictureInFourLooks("64-vault-list-waiting") { extra in
+            guard self.launchOverDemoVault(adding: [Self.demoOfflineArgument] + extra) else { return nil }
+            guard self.addNewLogin(named: Self.demoWaitingLogin, user: Self.demoWaitingUser, password: "Wt7-demo-Kq2m") else { return nil }
+            return self.newVaultEntry(named: Self.demoWaitingLogin)
+        } check: { entry, _ in
+            _ = self.reachNewEntry(entry)
+            // A login of the personal vault has no mark, so the one part after its username is the waiting symbol's words.
+            let parts = entry.label.components(separatedBy: ", ")
+            XCTAssertEqual(parts.count, 3, "the added login's entry is not heard as its name, its username and the words that it waits to be sent: \(entry.label)")
+            XCTAssertEqual(parts.first, Self.demoWaitingLogin, "the added login's entry does not begin with its name: \(entry.label)")
+            XCTAssertEqual(parts.dropFirst().first, Self.demoWaitingUser, "the added login's second line is not its username: \(entry.label)")
+            XCTAssertFalse((parts.last ?? "").isEmpty, "the added login's waiting symbol has no words: \(entry.label)")
+        }
+    }
+
+    /// The Debug launch argument that starts the demo with its pretend server answering nothing, and the login that
+    /// test 64 adds while it does.
+    private static let demoOfflineArgument = "-AndvariDemoOffline"
+    private static let demoWaitingLogin = "Library"
+    private static let demoWaitingUser = "alex.reader"
+
+    /// A note of the demo's personal vault, and a login of its shared vault.
+    private static let demoNote = "Home Wi-Fi"
+    private static let demoSharedLogin = "Netflix"
+    /// The line of an item page's head (it keeps the id of the kind line it replaced).
+    private static let itemHeadId = "vault.item.kind"
+
+    /// From the demo's vault list: the item named [name] found by the list's search, its entry pressed, and its page
+    /// waited for. `openNewEntry(named:)` is not used: it reads the item's id off a password's press, which a card's or a
+    /// note's page does not draw.
+    private func openDemoItemFromTheList(named name: String) -> Bool {
+        if !newVaultListShows(name, listed: true) {
+            XCTFail("the vault list, searched for \(name), did not list it within 30 s; on show: \(newScreenOnShow())")
+            return false
+        }
+        let entry = newVaultEntry(named: name)
+        _ = reachNewEntry(entry)
+        pressNew(entry, "the vault list's entry of \(name)")
+        expectNewScreen(.itemPage, timeout: 30)
+        return true
     }
 }

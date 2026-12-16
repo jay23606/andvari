@@ -125,7 +125,7 @@ class IphoneRemoveMemberMoveTest {
             return IphoneVaultRows.open(form, m, "case", { s }, actions) { it }
         }
 
-        fun all(s: AppSnapshot = api.snapshot): List<IphoneRow> = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(drawn(s).rows) { out += it } }
+        fun all(s: AppSnapshot = api.snapshot): List<IphoneRow> = rowsWithMenus(drawn(s))
         fun ids(): List<String> = all().map { it.id }.filter { !it.startsWith("frame.") }
         fun row(id: String): IphoneRow = all().single { it.id == id }
         fun press(id: String): IphoneRow.Press = assertIs<IphoneRow.Press>(row(id), id)

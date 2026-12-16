@@ -138,7 +138,7 @@ class IphoneRowsUnseenCasesTest {
         val ids = b.ids()
         for (id in listOf("lock.end", "lock.keysAtServer", "lock.previous", "lock.gap")) assertEquals(1, ids.count { it == id }, "$id once")
         val order = ids.filter { it in setOf("lock.title", "lock.end", "lock.keysAtServer", "lock.previous", "lock.gap", "lock.password") }
-        assertEquals(listOf("lock.title", "lock.end", "lock.keysAtServer", "lock.previous", "lock.gap", "lock.password"), order, "the order: $ids")
+        assertEquals(listOf("lock.end", "lock.title", "lock.keysAtServer", "lock.previous", "lock.gap", "lock.password"), order, "the order, the end line a notice above the title: $ids")
         b.crashes.none()
     }
 

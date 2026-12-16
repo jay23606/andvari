@@ -313,7 +313,68 @@ internal class ItemStore(private val cache: VaultCache) {
     fun restoredStop(): String? = cache.clientState(RESTORED_STOP)
     fun setRestoredStop(cursor: Long, served: Long) = cache.setClientState(RESTORED_STOP, "$cursor $served")
 
+    // ---- conflict copies of items with files, and the bodies of a save's own uploads, kept at rest ----
+    // Each a record the engine sealed with the account's local seal (VaultKeySource.sealLocal), base64, one entry per
+    // thing so that no one value holds more than one file. Client state: they share the cache's transaction, survive a
+    // restart and a resync's [clear], and go with the cache when the account leaves this device.
+
+    /**
+     * One kept conflict-copy job as stored: its copy id, the [owner] account named in the clear beside its seal (null on a
+     * record that names none, kept before owners were named), and the sealed record.
+     */
+    class ConflictJobRecord(val copyId: String, val owner: String?, val text: String)
+
+    /** Every kept conflict-copy job, of every owner, as stored. */
+    fun conflictJobRecords(): List<ConflictJobRecord> = cache.clientStates(CC_JOB_PREFIX).map { (key, text) ->
+        val rest = key.removePrefix(CC_JOB_PREFIX)
+        ConflictJobRecord(rest.substringBefore(OWNER_MARK), ownerOf(rest), text)
+    }
+
+    fun setConflictJobRecord(copyId: String, owner: String, record: String?) = cache.setClientState(jobKey(copyId, owner), record)
+
+    /** The kept body of the copy [copyId]'s file [newId] kept for [owner], as stored; null when none is kept. */
+    fun conflictBody(copyId: String, newId: String, owner: String): String? = cache.clientState(bodyKey(copyId, newId, owner))
+    fun setConflictBody(copyId: String, newId: String, owner: String, record: String?) = cache.setClientState(bodyKey(copyId, newId, owner), record)
+
+    /**
+     * The job record of [copyId] kept for [owner] and every body kept for it removed: call inside [atomically] to remove
+     * them together. A record of another owner, or of none, stays.
+     */
+    fun dropConflictJob(copyId: String, owner: String) {
+        cache.setClientState(jobKey(copyId, owner), null)
+        for ((key, _) in cache.clientStates("$CC_BODY_PREFIX$copyId.")) if (ownerOf(key) == owner) cache.setClientState(key, null)
+    }
+
+    /** The kept body of a save's own upload [attachmentId], as stored; null when none is kept. */
+    fun uploadBody(attachmentId: String): String? = cache.clientState(UPLOAD_BODY_PREFIX + attachmentId)
+    fun setUploadBody(attachmentId: String, record: String?) = cache.setClientState(UPLOAD_BODY_PREFIX + attachmentId, record)
+
+    /** The ids of every save's upload whose body is kept. */
+    fun uploadBodyIds(): List<String> = cache.clientStates(UPLOAD_BODY_PREFIX).map { it.first.removePrefix(UPLOAD_BODY_PREFIX) }
+
     internal companion object {
+        /**
+         * A conflict-copy job: `item.ccjob.<copyId>@<owner>`, the owner account in the clear beside the seal (a record
+         * kept before owners were named is `item.ccjob.<copyId>`: it names none).
+         */
+        const val CC_JOB_PREFIX = "item.ccjob."
+
+        /** A kept body of a conflict copy's file: `item.ccbody.<copyId>.<newId>@<owner>` (or with no owner, as a job). */
+        const val CC_BODY_PREFIX = "item.ccbody."
+
+        /** Between a kept record's ids and the owner it names; never in an id. */
+        private const val OWNER_MARK = '@'
+
+        private fun jobKey(copyId: String, owner: String) = "$CC_JOB_PREFIX$copyId$OWNER_MARK$owner"
+
+        private fun bodyKey(copyId: String, newId: String, owner: String) = "$CC_BODY_PREFIX$copyId.$newId$OWNER_MARK$owner"
+
+        /** The owner a kept record's name carries; null where it names none. */
+        private fun ownerOf(name: String): String? = name.substringAfter(OWNER_MARK, "").ifEmpty { null }
+
+        /** A kept body of a save's own upload, until the put naming it is answered: `item.upbody.<attachmentId>`. */
+        const val UPLOAD_BODY_PREFIX = "item.upbody."
+
         const val RESTORED_STOP = "restore.stopped"
         const val KEPT_REFUSED = "queue.kept-refused"
         const val LOG_HEAD_PREFIX = "vault.loghead."

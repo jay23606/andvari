@@ -9,14 +9,17 @@ import io.silencelen.andvari.core.app.content.ItemText
 /**
  * The page of the account's people: the engine's contacts ([io.silencelen.andvari.core.app.AccountSnapshot.contacts])
  * while no vault's members stand, opened from the Sharing page ([IphoneSharingRows.PEOPLE_OPEN]) and drawn in its place,
- * as Android draws its section of people. The title; then per person, in the screen's order and once per person, their
- * line (codes compared or not, their label as one safe line), Confirm on this device where they are not used here,
- * Compare codes where the comparison can be opened and the codes were not compared, and Remove this person, which asks
- * no question first, as on Android; under them, where the screen says the people were not reviewed, the approved notice
+ * as Android draws its section of people. The title; then per person, in the screen's order and once per person, one
+ * entry ([IphoneForm.menuEntry]) of their line (codes compared or not, their label as one safe line), with the approved
+ * chip as its mark and the approved detail as its second line where they stand, and its menu: Confirm on this device
+ * where they are not used here, Compare codes where the comparison can be opened and the codes were not compared, and
+ * Remove this person, marked destructive, which asks no question first, as on Android: the dialog of the person's menu,
+ * titled with the person, is its step; then, where the screen says the people were not reviewed, the approved notice
  * and its press; last, Close, which brings the Sharing page back. A person's rows carry the person's own id made safe for
- * a row id ([IphoneSharingRows.idPart]), never a place; with nobody to draw, one quiet line right under the title says so
- * and how someone gets there, and a press acts only for that person as the screen lists them at
- * the tap; Compare codes carries the number the Sharing page gives it ([IphoneSharingRows.comparePress]). Every press is
+ * a row id ([IphoneSharingRows.idPart]), never a place; with nobody to draw, the empty diamond ([IphoneMarkVariant.EMPTY])
+ * and under it one quiet line right under the title say so and how someone gets there, and a press acts only for that person as the screen lists them at
+ * the tap; Compare codes carries the number the Sharing page gives it ([IphoneSharingRows.compareRowId]) and opens that
+ * comparison as the Sharing page's press does ([IphoneSharingRows.comparePress]). Every press is
  * enabled while nothing is busy and no ask of the page runs ([IphoneActions.peopleFree]); Compare codes also only while no
  * warning before a share stands.
  */
@@ -64,24 +67,31 @@ internal object IphonePeopleRows {
         for (c in screen.contacts) {
             if (!seen.add(c.userId)) continue
             val userId = c.userId
-            rows += IphoneRow.Line(personRowId(userId, LINE), contactLine(c), IphoneLineLook.PLAIN)
-            chip(c)?.let { rows += IphoneRow.Line(personRowId(userId, "chip"), it, IphoneLineLook.QUIET) }
-            detail(c)?.let { rows += IphoneRow.Line(personRowId(userId, "detail"), it, IphoneLineLook.QUIET) }
+            // One entry of the person: their line, the chip beside it as its mark, what it means under it as its second
+            // line, and their presses as its menu.
+            val at = personRowId(userId, LINE)
+            val entry = IphoneSharingRows.idPart(userId)
+            val menu = ArrayList<IphoneRow.Press>()
             if (offersConfirm(c)) {
-                rows += form.press(personRowId(userId, CONFIRM), IphoneText.of(CopyKey.CONFIRM_ON_THIS_DEVICE), null, IphonePressStyle.SECOND, free, false, emptyList()) { _, run ->
+                menu += form.menuPress(at, entry, personRowId(userId, CONFIRM), IphoneText.of(CopyKey.CONFIRM_ON_THIS_DEVICE), false, free, emptyList()) { _, run ->
                     actions.confirmOnThisDevice(userId) { run.done() }
                 }
             }
             if (c.canCompare && !c.compared) {
-                rows += IphoneSharingRows.comparePress(form, actions.compareNumber(c), free && account.shareWarning == null, actions)
+                val number = actions.compareNumber(c)
+                menu += form.menuPress(at, entry, IphoneSharingRows.compareRowId(number), IphoneText.of(CopyKey.COMPARE_CODES), false, free && account.shareWarning == null, emptyList()) { _, run ->
+                    actions.openCompare(number) { run.done() }
+                }
             }
-            rows += form.press(personRowId(userId, REMOVE), IphoneSentences.placeholder(IphonePlaceholder.CONTACT_REMOVE), null, IphonePressStyle.QUIET, free, false, emptyList()) { _, run ->
+            menu += form.menuPress(at, entry, personRowId(userId, REMOVE), IphoneSentences.placeholder(IphonePlaceholder.CONTACT_REMOVE), true, free, emptyList()) { _, run ->
                 actions.removeContact(userId) { run.done() }
             }
+            rows += form.many(at, listOf(form.menuEntry(at, entry, contactLine(c), detail(c), mark = chip(c), menu = menu)))
         }
-        // Nobody drew: the one quiet line stands right under the title, before the notice and Close.
+        // Nobody drew: the empty diamond and the one quiet line stand right under the title, before the notice and Close.
         if (seen.isEmpty()) {
-            rows.add(1, IphoneRow.Line(EMPTY, IphoneSentences.placeholder(IphonePlaceholder.PEOPLE_EMPTY), IphoneLineLook.QUIET))
+            rows.add(1, IphoneRow.Mark("$EMPTY.mark", IphoneMarkVariant.EMPTY))
+            rows.add(2, IphoneRow.Line(EMPTY, IphoneSentences.placeholder(IphonePlaceholder.PEOPLE_EMPTY), IphoneLineLook.QUIET))
         }
         if (screen.peopleNotReviewed) {
             rows += IphoneRow.Line(NOT_REVIEWED, IphoneText.Plain(IphoneApproved.PEOPLE_NOT_REVIEWED), IphoneLineLook.PLAIN)

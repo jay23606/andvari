@@ -103,6 +103,31 @@ export async function reached(done, what) {
   }
 }
 
+/** The next read of every record in [world]'s trusted store (the read a load of the held copies makes) held until
+ *  [release]: it then answers what the store held when it began, however the store changed meanwhile. [reached] once
+ *  that read has begun; every other request goes on as before. */
+export function holdNextTrustedRead(world) {
+  let hit;
+  let free;
+  const reachedRead = new Promise((r) => (hit = r));
+  const freed = new Promise((r) => (free = r));
+  const before = world.idbHold;
+  let taken = false;
+  world.idbHold = (db, op, key, value) => {
+    if (taken || db !== "andvari-trusted" || op !== "getAll") return before?.(db, op, key, value) ?? null;
+    taken = true;
+    hit();
+    return freed;
+  };
+  return {
+    reached: reachedRead,
+    release: () => {
+      world.idbHold = before;
+      free();
+    },
+  };
+}
+
 // ---- the clock: a test moves the worker's wall clock forward (Date.now), never back; every test starts at real time ----
 const realNow = Date.now.bind(Date);
 let skewMs = 0;
@@ -180,11 +205,16 @@ function fakeIdb(world) {
         const work = new Map(data);
         let finished = false;
         let pending = 0;
+        // A transaction that only read leaves the store as it found it: a read held past another transaction's write
+        // (a slow read, held by a test) answers what it read and never puts the older records back.
+        let wrote = false;
         const complete = () => {
           if (finished) return;
           finished = true;
-          data.clear();
-          for (const [k, v] of work) data.set(k, v);
+          if (wrote) {
+            data.clear();
+            for (const [k, v] of work) data.set(k, v);
+          }
           tx.oncomplete?.();
         };
         const fail = (why) => {
@@ -225,9 +255,9 @@ function fakeIdb(world) {
               get: (k) => req("get", k, () => (work.has(k) ? structuredClone(work.get(k)) : undefined)),
               put: (v, k) => {
                 const c = structuredClone(v);
-                return req("put", k, () => void work.set(k, c), c);
+                return req("put", k, () => void ((wrote = true), work.set(k, c)), c);
               },
-              delete: (k) => req("delete", k, () => void work.delete(k)),
+              delete: (k) => req("delete", k, () => void ((wrote = true), work.delete(k))),
               getAllKeys: () => req("getAllKeys", null, () => [...work.keys()].sort()),
               getAll: () => req("getAll", null, () => [...work.keys()].sort().map((k) => structuredClone(work.get(k)))),
             };
@@ -502,6 +532,25 @@ export class Account {
     this.state = s;
     return vaultId;
   }
+  /**
+   * A shared vault this account OWNS: its log is one genesis signed by this account, its own identity key as the
+   * owner's; its grant is the owner's. No `add` and no acceptance: an owner is added by nobody.
+   */
+  addOwnedSharedVault() {
+    const vaultId = uuid();
+    const vk = rand(32);
+    const ownerKey = b64Encode(boxKeypairFromSeed(this.seed).publicKey);
+    const st = `{"v":2,"purpose":"vault-log","vaultId":"${vaultId}","seq":0,"prev":"${ZERO_HASH}","kind":"genesis","actor":"${this.userId}","at":1763164800000,"ownerKey":"${ownerKey}","vkCommit":"${vkCommit(vk, vaultId)}"}`;
+    const genesis = signedFrame(PURPOSE_CODES["vault-log"], nacl.sign.keyPair.fromSeed(this.seed), utf8(st));
+    const genesisHash = frameHash(genesis);
+    this.logs.set(vaultId, [genesis]);
+    this.vaultKeys.set(vaultId, vk);
+    this.grants.push({ vaultId, userId: this.userId, role: "owner", wrappedVk: toB64(seal(this.uvk, vk, adVkShared(vaultId, this.userId, genesisHash))) });
+    const s = this.state ?? { v: 2, userId: this.userId, seq: 0, vaults: {}, accepted: {} };
+    s.vaults[vaultId] = { genesisHash, seq: 0, hash: genesisHash };
+    this.state = s;
+    return vaultId;
+  }
   /** A further entry of [vaultId]'s log, signed by its owner: `role` of this account, its `remove`, or the vault's `delete`. */
   addLogEntry(vaultId, kind, role = "reader") {
     const frames = this.logs.get(vaultId);
@@ -726,7 +775,10 @@ export class World {
     hookOnce();
     const life = { onMessage: slot(), onAlarm: slot() };
     this.install(life);
+    // The worker's test hooks (background.ts, never in a bundle): this life's own, taken right after it loads.
+    globalThis.__ANDVARI_HARNESS_HOOKS__ = true;
     await import(`../background.ts?life=${++lifeCounter}`);
+    const hooks = globalThis.__andvariHarnessHooks;
     const send = (msg, sender) =>
       new Promise((resolve) => {
         let answered = false;
@@ -748,6 +800,10 @@ export class World {
         for (const l of life.onAlarm.listeners) await l({ name });
         await settle();
       },
+      /** The versions this life holds to send as conflict copies, opened whole (no message carries them). */
+      keptCopyDocs: () => hooks.keptCopyDocs(),
+      /** This life's conflict-copy put, sent once. */
+      sendConflictCopy: (vaultId, doc, copyOf) => hooks.sendConflictCopy(vaultId, doc, copyOf),
     };
     await w.popup({ type: "serverInfo" });
     return w;

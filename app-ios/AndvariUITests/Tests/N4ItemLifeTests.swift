@@ -55,7 +55,7 @@ final class N4ItemLifeTests: UITestCase {
             openNewTrash()
             // The page is read anew at its open and comes with the rows it was read with, so the row is looked for once
             // the page stands.
-            let row = newTrashRow(of: itemId, ".name")
+            let row = newTrashEntry(of: itemId)
             XCTAssertFalse(row.exists, "the login deleted for good stands in the Trash again; \(newItemLifeOnShow(row))")
             leaveNewTrash()
         }

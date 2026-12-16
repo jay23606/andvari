@@ -501,7 +501,7 @@ class ItemEngineLifecycleTest {
         r.engine.restoreDeleted(id, r.personal, trashed.doc!!.copy(attachments = listOf(ref))).ok()
         val (restoredId, upload) = r.server.restored.single()
         assertEquals(id, restoredId)
-        assertTrue(upload.attachmentIds.isEmpty(), "a deleted item's files went with its tombstone")
+        assertTrue(upload.attachmentIds.isEmpty(), "a ref the deleted version did not name is not sent (its kept envelope names none)")
         r.engine.purgeDeleted(id, r.personal).ok()
         assertEquals(listOf(id), r.server.purged)
     }

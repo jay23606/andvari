@@ -92,6 +92,11 @@ class Server {
       : { mutationId: m.mutationId, status: "applied" as const, newItemRev: newRev };
   }
   async uploadAttachment(): Promise<void> {}
+  /** The item's history, answered as a server that keeps no version of it: a marked row's copy is then its text. */
+  async itemVersions(itemId: string): Promise<{ itemId: string; versions: [] }> {
+    if (this.offline) throw new TypeError("offline");
+    return { itemId, versions: [] };
+  }
   asClient(): ApiClient {
     return this as unknown as ApiClient;
   }
@@ -852,15 +857,18 @@ describe("a conflict copy whose own put is answered with a conflict", () => {
     expect(copySendCount(h)).toBeLessThanOrEqual(3);
     expect(Math.max(...h.copySends.values())).toBe(1);
     expect(h.sends).toBeLessThanOrEqual(5);
-    expect((await waitingCopies(c)) + h.displacedMade.size).toBe(h.conflicts);
+    expect((await waitingCopies(c)) + h.displacedMade.size).toBe(h.conflicts - 1);
+    expect(c.store.notices().filter((x) => (x.kind as string) === "saved-over-change").map((x) => [x.vaultId, x.parkedCount])).toEqual([[c.s.vaultId, 1]]);
     h.hostile = false;
     await quiet(() => c.store.sync());
     await quiet(() => c.store.sync());
-    // Each value the server said a copy displaced is made once, beside the vault's own "alpha" and "beta".
-    expect(names(c.s, c.api).filter(ofDisplaced)).toHaveLength(2 + h.conflicts);
+    // Each value the server said a copy displaced is kept once, beside the vault's own "alpha" and "beta", or is in
+    // history and said once.
+    expect(names(c.s, c.api).filter(ofDisplaced)).toHaveLength(2 + h.conflicts - 1);
     expect(names(c.s, c.api).filter((n) => !ofDisplaced(n))).toEqual(["mine", "new item", PEER_COPY]);
-    expect(names(c.s, c.api)).toContain(BETA_COPY);
+    expect(names(c.s, c.api)).not.toContain(BETA_COPY);
     expect(await waitingCopies(c)).toBe(0);
+    expect(c.store.notices().filter((x) => (x.kind as string) === "saved-over-change").map((x) => [x.vaultId, x.parkedCount])).toEqual([[c.s.vaultId, 1]]);
   });
 
   it("a restore stop marked while a copy waits: nothing more is sent, and the copy stays in the queue", async () => {

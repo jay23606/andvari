@@ -17,9 +17,12 @@ import { type RestoreStopMark, restoreStopped } from "./restorestop";
  * Promise-returning twin of the sync Kotlin one, not a 1:1 copy.
  *
  * Contract anchors (MUST points from the design, tested in idbcache.test.ts):
- *  - §B.1/§B.2 — one DB per account (`andvari-vault-<userId>`), DB_VERSION=1,
- *    ALL stores created in version 1 (queue/held/etc. included even though S4
- *    lands later — no onupgradeneeded dance mid-rollout).
+ *  - §B.1/§B.2 — one DB per account (`andvari-vault-<userId>`), the §B.2
+ *    stores created in version 1 (queue/held/etc. included even though S4
+ *    landed later). Version 2 adds the two stores of the conflict copies that
+ *    wait with their files (conflictCopies, conflictCopyBodies), made by the
+ *    upgrade of a version 1 copy in place; the reads of a copy as it is take
+ *    either version, and read those two stores only where they are.
  *  - §B.4 open-time coherence — (i) kv.userId exists and equals the session
  *    userId, else wipe EVERYTHING including the queue (`SqliteVaultCache.init`
  *    parity); (ii) every expected store exists, else wipe + recreate fresh,
@@ -70,7 +73,12 @@ import { type RestoreStopMark, restoreStopped } from "./restorestop";
  *    grant on rehydrate, as core `peekVaultName` does).
  */
 
-export const DB_VERSION = 1;
+export const DB_VERSION = 2;
+
+/** Whether [db] is of a version this build reads: its own, or the version 1 the next open upgrades in place. */
+function knownVersion(db: IDBDatabase): boolean {
+  return db.version >= 1 && db.version <= DB_VERSION;
+}
 
 /** §B.1: one DB per account — `vault-<userId>.db` native parity. */
 export const vaultDbName = (userId: string): string => `andvari-vault-${userId}`;
@@ -91,6 +99,44 @@ const KV_SERVED_LIST = "servedList:";
 /** The queue rows whose change a kept item row holds, written with that row (see VaultCache.upsertItem). */
 const KV_CARRIED = "carried:";
 const KV_LOG_RECORD = "logRecord:";
+
+/**
+ * Version 2: a conflict copy of an item with files that has not reached the server, one row per copy
+ * (`{ copyId, sealed, owner }`): the job sealed whole under the account's own key (Account.sealLocalRecord, whose
+ * associated data names the account). The copy's id and its owner, the account it was kept for, are all that is in
+ * the clear, so the copy is counted as a change not sent while locked too, and only as its owner's. A row kept before
+ * owners were named has no owner: it is nobody's here, never opened, removed or counted.
+ */
+const STORE_CONFLICT_COPIES = "conflictCopies";
+/**
+ * Version 2: the file bodies of those copies, upload-ready and sealed again under the account's own key, one row per
+ * file (`{ key: "<copyId>:<newId>", copyId, newId, sealed, owner }`). They go with their copy's row, in one transaction.
+ */
+const STORE_CONFLICT_BODIES = "conflictCopyBodies";
+const CONFLICT_STORES = [STORE_CONFLICT_COPIES, STORE_CONFLICT_BODIES] as const;
+
+/**
+ * A conflict copy kept at rest ({@link VaultCache.conflictCopyJobs}): its id, its job as sealed, and the account it was
+ * kept for ([owner], in the clear; absent on a row kept before owners were named).
+ */
+export interface KeptConflictCopy {
+  readonly copyId: string;
+  readonly sealed: Uint8Array;
+  readonly owner?: string;
+}
+
+/**
+ * One kept file body of a conflict copy ({@link VaultCache.conflictCopyBodies}): the copy's file id, its body as sealed,
+ * and the account it was kept for ([owner], as {@link KeptConflictCopy.owner}).
+ */
+export interface KeptConflictBody {
+  readonly newId: string;
+  readonly sealed: Uint8Array;
+  readonly owner?: string;
+}
+
+/** [owner] as a row's field: a row of no owner keeps none. */
+const ownerField = (owner: string | undefined): { owner?: string } => (owner === undefined ? {} : { owner });
 
 /** Every §B.2 store — all created in version 1, all spanned by the pull tx. */
 const ALL_STORES = [
@@ -401,6 +447,35 @@ export interface VaultCache {
   /** Writes that mark. Resolves true iff it was written. */
   setRestoreStop(mark: RestoreStopMark): Promise<boolean>;
 
+  /**
+   * The conflict copies of items with files that wait for the server, each as its job was sealed (the store opens them).
+   * Kept like the queue: the full list's clear keeps them, and only {@link wipe} (or {@link dropConflictCopy}) removes
+   * them. On a cache with no copy at rest, the ones this session keeps in memory.
+   */
+  conflictCopyJobs(): Promise<KeptConflictCopy[]>;
+  /**
+   * Keeps (or replaces) the sealed job of [copyId], naming [owner] beside it. Resolves true iff it was kept. A record
+   * already kept under [copyId] for which [stands] answers true is not replaced (resolves false): it is looked at and
+   * written in one transaction, so another tab's record cannot come between the two.
+   */
+  putConflictCopyJob(copyId: string, sealed: Uint8Array, owner?: string, stands?: (kept: KeptConflictCopy) => boolean): Promise<boolean>;
+  /** The kept file bodies of [copyId], each as sealed, never opened, with the owner each names. */
+  conflictCopyBodies(copyId: string): Promise<KeptConflictBody[]>;
+  /** Keeps every body of [copyId] in one transaction (each replacing one kept before), each naming [owner]. Resolves true iff all were kept. */
+  putConflictCopyBodies(copyId: string, bodies: readonly KeptConflictBody[], owner?: string): Promise<boolean>;
+  /**
+   * Keeps (or replaces) the sealed job of [copyId] with [bodies] as its only kept bodies, in one transaction: every body
+   * kept before for [copyId] that names [owner] goes in that same transaction. Where [stands] answers true for a record
+   * already kept under [copyId], nothing is written (resolves false), as {@link putConflictCopyJob}. Resolves true iff all
+   * was written.
+   */
+  putConflictCopyFresh(copyId: string, sealed: Uint8Array, bodies: readonly KeptConflictBody[], owner?: string, stands?: (kept: KeptConflictCopy) => boolean): Promise<boolean>;
+  /**
+   * The job of [copyId] and every body kept for it, gone in one transaction (the copy is on the server, or given up).
+   * With [owner], only the rows that name that owner go: a row of another account, or of no owner, stays.
+   */
+  dropConflictCopy(copyId: string, owner?: string): Promise<void>;
+
   /** §E.4: deleteDatabase — envelopes, queue, holding AND accountKeys. Never
    *  rejects (demotion "attempts" it); the instance is closed afterwards. */
   wipe(): Promise<void>;
@@ -525,8 +600,9 @@ export type WaitingRead =
   /** The queue's rows not yet refused ([pending], in order), the rows the server refused for their vault ([staged]),
    *  the number of changes parked with vaults held back, and whether the copy carries its own stop after a jump of the
    *  server's counter ([stopped], vault/restorestop.ts), and its cursor ([cursor]: 0 where none is kept, null where the
-   *  row holds something that is not a whole number of at least 0). */
-  | { readonly kind: "read"; readonly pending: Mutation[]; readonly staged: Mutation[]; readonly parked: number; readonly stopped: boolean; readonly cursor: number | null };
+   *  row holds something that is not a whole number of at least 0). [conflictCopies]: how many conflict copies of items
+   *  with files wait in it for the server (each one change not sent; counted by their rows, without any key). */
+  | { readonly kind: "read"; readonly pending: Mutation[]; readonly staged: Mutation[]; readonly parked: number; readonly stopped: boolean; readonly cursor: number | null; readonly conflictCopies: number };
 
 /**
  * The changes that wait in [userId]'s copy, and whether it carries its own stop, read in one read-only transaction over
@@ -544,16 +620,21 @@ export async function readWaiting(userId: string): Promise<WaitingRead> {
   }
   if (db === null) return { kind: "none" };
   try {
-    if (db.version !== DB_VERSION || !hasAllStores(db)) return { kind: "unreadable" };
-    const tx = db.transaction([STORE_KV, STORE_QUEUE, STORE_HELD], "readonly");
-    const [owner, rows, held, stopRow, cursorRow] = await Promise.all([
+    if (!knownVersion(db) || !hasAllStores(db)) return { kind: "unreadable" };
+    // A version 1 copy (not opened by this build yet) holds no conflict copy.
+    const withCopies = db.objectStoreNames.contains(STORE_CONFLICT_COPIES);
+    const tx = db.transaction(withCopies ? [STORE_KV, STORE_QUEUE, STORE_HELD, STORE_CONFLICT_COPIES] : [STORE_KV, STORE_QUEUE, STORE_HELD], "readonly");
+    const [owner, rows, held, stopRow, cursorRow, copyRows] = await Promise.all([
       req(tx.objectStore(STORE_KV).get("userId")),
       req(tx.objectStore(STORE_QUEUE).getAll()) as Promise<unknown[]>,
       req(tx.objectStore(STORE_HELD).getAll()) as Promise<unknown[]>,
       req(tx.objectStore(STORE_KV).get(KV_RESTORE_STOP)),
       req(tx.objectStore(STORE_KV).get("cursor")),
+      withCopies ? (req(tx.objectStore(STORE_CONFLICT_COPIES).getAll()) as Promise<unknown[]>) : Promise.resolve([] as unknown[]),
     ]);
     if (kvValue(owner) !== userId) return { kind: "unreadable" };
+    // Only the copies kept for this account count as its changes (a row of another account, or of no owner, is nobody's here).
+    const conflictCopies = copyRows.filter((r) => (r as { owner?: unknown } | null)?.owner === userId).length;
     const pending: Mutation[] = [];
     const staged: Mutation[] = [];
     for (const row of rows) {
@@ -572,7 +653,7 @@ export async function readWaiting(userId: string): Promise<WaitingRead> {
     }
     const c = cursorRow === undefined ? 0 : kvValue(cursorRow);
     const cursor = typeof c === "number" && Number.isSafeInteger(c) && c >= 0 ? c : null;
-    return { kind: "read", pending, staged, parked, stopped: readRestoreStop(kvValue(stopRow)) !== null, cursor };
+    return { kind: "read", pending, staged, parked, stopped: readRestoreStop(kvValue(stopRow)) !== null, cursor, conflictCopies };
   } catch {
     return { kind: "unreadable" };
   } finally {
@@ -601,7 +682,7 @@ export async function markCopyStopped(userId: string, mark: RestoreStopMark): Pr
   }
   if (db === null) return false;
   try {
-    if (db.version !== DB_VERSION || !hasAllStores(db)) return false;
+    if (!knownVersion(db) || !hasAllStores(db)) return false;
     const tx = db.transaction([STORE_KV], "readwrite");
     const kv = tx.objectStore(STORE_KV);
     if (kvValue(await req(kv.get("userId"))) !== userId) {
@@ -652,7 +733,7 @@ export async function readCopyAsItIs(userId: string): Promise<CopyAsItIs> {
   }
   if (db === null) return { kind: "none" };
   try {
-    if (db.version !== DB_VERSION || !hasAllStores(db)) return { kind: "unreadable" };
+    if (!knownVersion(db) || !hasAllStores(db)) return { kind: "unreadable" };
     const kv = db.transaction([STORE_KV], "readonly").objectStore(STORE_KV);
     const [owner, keysRow, pendingRow, stopRow] = await Promise.all([req(kv.get("userId")), req(kv.get(KV_ACCOUNT_KEYS_V2)), req(kv.get(KV_PENDING_WRAPS)), req(kv.get(KV_RESTORE_STOP))]);
     if (kvValue(owner) !== userId) return { kind: "unreadable" };
@@ -837,7 +918,7 @@ export async function heldCopiesAtRest(userId: string): Promise<HeldVaultRecord[
   let db: IDBDatabase | null = null;
   try {
     db = await openExisting(f, vaultDbName(userId));
-    if (db !== null && db.version === DB_VERSION && hasAllStores(db)) {
+    if (db !== null && knownVersion(db) && hasAllStores(db)) {
       const tx = db.transaction([STORE_KV, STORE_HELD], "readonly");
       const [owner, rows] = await Promise.all([req(tx.objectStore(STORE_KV).get("userId")), req(tx.objectStore(STORE_HELD).getAll()) as Promise<HeldRow[]>]);
       if (kvValue(owner) === userId) out.push(...rows.map(fromHeldRow));
@@ -862,7 +943,7 @@ export async function sharedVaultAtRest(userId: string): Promise<boolean> {
   let db: IDBDatabase | null = null;
   try {
     db = await openExisting(f, vaultDbName(userId));
-    if (db === null || db.version !== DB_VERSION || !hasAllStores(db)) return false;
+    if (db === null || !knownVersion(db) || !hasAllStores(db)) return false;
     const tx = db.transaction([STORE_KV, STORE_VAULTS], "readonly");
     const [owner, vaults] = await Promise.all([req(tx.objectStore(STORE_KV).get("userId")), req(tx.objectStore(STORE_VAULTS).getAll()) as Promise<WireVault[]>]);
     return kvValue(owner) === userId && vaults.some((v) => v.type !== "personal");
@@ -910,7 +991,7 @@ export async function carryHeld(userId: string, hold: HoldAtWipe | null): Promis
   const records: HeldVaultRecord[] = [];
   const moved = new Set<string>();
   try {
-    if (db.version !== DB_VERSION || !hasAllStores(db)) return none;
+    if (!knownVersion(db) || !hasAllStores(db)) return none;
     const tx = db.transaction([STORE_KV, STORE_HELD, STORE_VAULTS, STORE_GRANTS, STORE_ITEMS, STORE_QUEUE], "readonly");
     if (kvValue(await req(tx.objectStore(STORE_KV).get("userId"))) !== userId) return none;
     const rows = ((await req(tx.objectStore(STORE_HELD).getAll())) as HeldRow[]).map(fromHeldRow);
@@ -1032,7 +1113,7 @@ async function copyChangeIds(userId: string): Promise<Set<string>> {
   let db: IDBDatabase | null = null;
   try {
     db = await openExisting(f, vaultDbName(userId));
-    if (db === null || db.version !== DB_VERSION || !hasAllStores(db)) return out;
+    if (db === null || !knownVersion(db) || !hasAllStores(db)) return out;
     const tx = db.transaction([STORE_KV, STORE_HELD, STORE_QUEUE], "readonly");
     const [owner, rows, queued] = await Promise.all([
       req(tx.objectStore(STORE_KV).get("userId")),
@@ -1131,25 +1212,18 @@ function openDb(f: IDBFactory, name: string, userId: string): Promise<IDBDatabas
       reject(e instanceof Error ? e : new Error("IndexedDB open failed"));
       return;
     }
-    r.onupgradeneeded = () => {
+    r.onupgradeneeded = (ev: IDBVersionChangeEvent) => {
       const db = r.result;
-      if (!db.objectStoreNames.contains(STORE_KV)) db.createObjectStore(STORE_KV, { keyPath: "key" });
-      if (!db.objectStoreNames.contains(STORE_ITEMS)) {
-        db.createObjectStore(STORE_ITEMS, { keyPath: "itemId" }).createIndex("vaultId", "vaultId", { unique: false });
-      }
-      if (!db.objectStoreNames.contains(STORE_GRANTS)) db.createObjectStore(STORE_GRANTS, { keyPath: "vaultId" });
-      if (!db.objectStoreNames.contains(STORE_VAULTS)) db.createObjectStore(STORE_VAULTS, { keyPath: "vaultId" });
-      if (!db.objectStoreNames.contains(STORE_QUEUE)) {
-        const q = db.createObjectStore(STORE_QUEUE, { keyPath: "seq", autoIncrement: true });
-        q.createIndex("mutationId", "mutationId", { unique: true });
-        q.createIndex("vaultId", "vaultId", { unique: false });
-      }
-      if (!db.objectStoreNames.contains(STORE_HELD)) db.createObjectStore(STORE_HELD, { keyPath: "vaultId" });
-      if (!db.objectStoreNames.contains(STORE_CONSUMED)) db.createObjectStore(STORE_CONSUMED, { keyPath: "deleteId" });
-      if (!db.objectStoreNames.contains(STORE_TRANSFER)) db.createObjectStore(STORE_TRANSFER, { keyPath: "vaultId" });
-      // Fresh create (0→1): stamp the owner inside the version-change tx (§B.4 i).
+      // The §B.2 stores of version 1 are made only on a fresh create: an upgrade of a version 1 copy that lacks one of
+      // them does not mend it, so the open-time coherence below still judges that copy as it judged it before (§B.4 ii).
+      if (ev.oldVersion === 0) makeVersionOneStores(db);
+      // Version 2 (also the upgrade of a version 1 copy in place, which keeps every row it holds).
+      if (!db.objectStoreNames.contains(STORE_CONFLICT_COPIES)) db.createObjectStore(STORE_CONFLICT_COPIES, { keyPath: "copyId" });
+      if (!db.objectStoreNames.contains(STORE_CONFLICT_BODIES)) db.createObjectStore(STORE_CONFLICT_BODIES, { keyPath: "key" });
+      // Fresh create only (0→2): stamp the owner inside the version-change tx (§B.4 i). An upgrade keeps the owner it
+      // has, so that the owner check after the open still judges it.
       const tx = r.transaction;
-      if (tx) {
+      if (tx && ev.oldVersion === 0) {
         const kv = tx.objectStore(STORE_KV);
         kv.put({ key: "userId", value: userId } satisfies KvRow);
         kv.put({ key: "createdAt", value: Date.now() } satisfies KvRow);
@@ -1170,13 +1244,44 @@ function openDb(f: IDBFactory, name: string, userId: string): Promise<IDBDatabas
   });
 }
 
+/** The §B.2 stores of version 1, made in a fresh copy's version-change transaction. */
+function makeVersionOneStores(db: IDBDatabase): void {
+  if (!db.objectStoreNames.contains(STORE_KV)) db.createObjectStore(STORE_KV, { keyPath: "key" });
+  if (!db.objectStoreNames.contains(STORE_ITEMS)) {
+    db.createObjectStore(STORE_ITEMS, { keyPath: "itemId" }).createIndex("vaultId", "vaultId", { unique: false });
+  }
+  if (!db.objectStoreNames.contains(STORE_GRANTS)) db.createObjectStore(STORE_GRANTS, { keyPath: "vaultId" });
+  if (!db.objectStoreNames.contains(STORE_VAULTS)) db.createObjectStore(STORE_VAULTS, { keyPath: "vaultId" });
+  if (!db.objectStoreNames.contains(STORE_QUEUE)) {
+    const q = db.createObjectStore(STORE_QUEUE, { keyPath: "seq", autoIncrement: true });
+    q.createIndex("mutationId", "mutationId", { unique: true });
+    q.createIndex("vaultId", "vaultId", { unique: false });
+  }
+  if (!db.objectStoreNames.contains(STORE_HELD)) db.createObjectStore(STORE_HELD, { keyPath: "vaultId" });
+  if (!db.objectStoreNames.contains(STORE_CONSUMED)) db.createObjectStore(STORE_CONSUMED, { keyPath: "deleteId" });
+  if (!db.objectStoreNames.contains(STORE_TRANSFER)) db.createObjectStore(STORE_TRANSFER, { keyPath: "vaultId" });
+}
+
 function hasAllStores(db: IDBDatabase): boolean {
   return ALL_STORES.every((name) => db.objectStoreNames.contains(name));
 }
 
-/** Whether [db] may hold changes not yet sent: a row in its queue or its holding area, or a count that failed. */
+/** Whether [db] has the stores version 2 added (a copy opened as it is may be a version 1 one, which has none). */
+function hasConflictStores(db: IDBDatabase): boolean {
+  return CONFLICT_STORES.every((name) => db.objectStoreNames.contains(name));
+}
+
+/** The keys of every kept body of [copyId]: `<copyId>:` and anything after it (";" is the character after ":"). */
+function conflictBodyRange(copyId: string): IDBKeyRange {
+  return IDBKeyRange.bound(`${copyId}:`, `${copyId};`, false, true);
+}
+
+/**
+ * Whether [db] may hold changes not yet sent: a row in its queue, its holding area or its waiting conflict copies, or a
+ * count that failed.
+ */
 async function holdsWaiting(db: IDBDatabase): Promise<boolean> {
-  const stores = [STORE_QUEUE, STORE_HELD].filter((s) => db.objectStoreNames.contains(s));
+  const stores = [STORE_QUEUE, STORE_HELD, STORE_CONFLICT_COPIES].filter((s) => db.objectStoreNames.contains(s));
   if (stores.length === 0) return false;
   try {
     const tx = db.transaction(stores, "readonly");
@@ -1386,7 +1491,7 @@ export class IdbVaultCache implements VaultCache {
   static async open(f: IDBFactory, userId: string): Promise<IdbVaultCache> {
     const name = vaultDbName(userId);
     let db = await openDb(f, name, userId);
-    if (!hasAllStores(db)) {
+    if (!hasAllStores(db) || !hasConflictStores(db)) {
       // A copy that may hold changes not yet sent (rows in its queue or its holding area, or rows that cannot be
       // counted) is never deleted for its shape: the open fails and the copy stays as it is.
       const waiting = await holdsWaiting(db);
@@ -1397,7 +1502,7 @@ export class IdbVaultCache implements VaultCache {
       if (restoreStopped(userId)) throw new Error("andvari cache: stores missing in a stopped copy");
       await deleteDb(f, name);
       db = await openDb(f, name, userId);
-      if (!hasAllStores(db)) {
+      if (!hasAllStores(db) || !hasConflictStores(db)) {
         db.close();
         throw new Error("andvari cache: schema incoherent after recreate");
       }
@@ -1421,7 +1526,7 @@ export class IdbVaultCache implements VaultCache {
     const db = await openExisting(f, name);
     if (db === null) return null;
     try {
-      if (db.version !== DB_VERSION || !hasAllStores(db)) throw new Error("andvari cache: not this schema");
+      if (!knownVersion(db) || !hasAllStores(db)) throw new Error("andvari cache: not this schema");
       const owner = kvValue(await req(db.transaction([STORE_KV], "readonly").objectStore(STORE_KV).get("userId")));
       if (owner !== userId) throw new Error("andvari cache: another owner");
     } catch (e) {
@@ -1434,12 +1539,13 @@ export class IdbVaultCache implements VaultCache {
   /** §B.4 (i) in ONE readwrite tx over every store: read kv:userId; a missing
    *  or foreign owner clears ALL stores (queue included) and re-stamps. */
   private static async verifyOwner(db: IDBDatabase, userId: string): Promise<void> {
-    const tx = db.transaction([...ALL_STORES], "readwrite");
+    const stores = [...ALL_STORES, ...CONFLICT_STORES.filter((s) => db.objectStoreNames.contains(s))];
+    const tx = db.transaction(stores, "readwrite");
     const kv = tx.objectStore(STORE_KV);
     const row = await req(kv.get("userId"));
     const owner = kvValue(row);
     if (owner !== userId) {
-      for (const store of ALL_STORES) tx.objectStore(store).clear();
+      for (const store of stores) tx.objectStore(store).clear();
       kv.put({ key: "userId", value: userId } satisfies KvRow);
       kv.put({ key: "createdAt", value: Date.now() } satisfies KvRow);
     }
@@ -1972,6 +2078,105 @@ export class IdbVaultCache implements VaultCache {
     return written && !this.closed;
   }
 
+  // -- conflict copies of items with files that wait for the server (version 2) --
+
+  async conflictCopyJobs(): Promise<KeptConflictCopy[]> {
+    if (!hasConflictStores(this.db)) return [];
+    return this.read([STORE_CONFLICT_COPIES], [], async (tx) => {
+      const rows = (await req(tx.objectStore(STORE_CONFLICT_COPIES).getAll())) as unknown[];
+      const out: KeptConflictCopy[] = [];
+      for (const row of rows) {
+        const r = row as { copyId?: unknown; sealed?: unknown; owner?: unknown } | null;
+        if (r && typeof r.copyId === "string" && r.sealed instanceof Uint8Array) out.push({ copyId: r.copyId, sealed: r.sealed, ...ownerField(typeof r.owner === "string" ? r.owner : undefined) });
+      }
+      return out;
+    });
+  }
+
+  async putConflictCopyJob(copyId: string, sealed: Uint8Array, owner?: string, stands?: (kept: KeptConflictCopy) => boolean): Promise<boolean> {
+    if (this.closed || !hasConflictStores(this.db)) return false;
+    let written = false;
+    await this.write([STORE_CONFLICT_COPIES], async (tx) => {
+      const jobs = tx.objectStore(STORE_CONFLICT_COPIES);
+      if (stands !== undefined) {
+        const had = (await req(jobs.get(copyId))) as { copyId?: unknown; sealed?: unknown; owner?: unknown } | undefined;
+        if (had && typeof had.copyId === "string" && had.sealed instanceof Uint8Array && stands({ copyId: had.copyId, sealed: had.sealed, ...ownerField(typeof had.owner === "string" ? had.owner : undefined) })) return;
+      }
+      jobs.put({ copyId, sealed, ...ownerField(owner) });
+      written = true;
+    });
+    return written && !this.closed;
+  }
+
+  async conflictCopyBodies(copyId: string): Promise<KeptConflictBody[]> {
+    if (!hasConflictStores(this.db)) return [];
+    return this.read([STORE_CONFLICT_BODIES], [], async (tx) => {
+      const rows = (await req(tx.objectStore(STORE_CONFLICT_BODIES).getAll(conflictBodyRange(copyId)))) as unknown[];
+      const out: KeptConflictBody[] = [];
+      for (const row of rows) {
+        const r = row as { copyId?: unknown; newId?: unknown; sealed?: unknown; owner?: unknown } | null;
+        if (r && r.copyId === copyId && typeof r.newId === "string" && r.sealed instanceof Uint8Array) {
+          out.push({ newId: r.newId, sealed: r.sealed, ...ownerField(typeof r.owner === "string" ? r.owner : undefined) });
+        }
+      }
+      return out;
+    });
+  }
+
+  async putConflictCopyBodies(copyId: string, bodies: readonly KeptConflictBody[], owner?: string): Promise<boolean> {
+    if (this.closed || !hasConflictStores(this.db)) return false;
+    let written = false;
+    await this.write([STORE_CONFLICT_BODIES], (tx) => {
+      const s = tx.objectStore(STORE_CONFLICT_BODIES);
+      for (const b of bodies) s.put({ key: `${copyId}:${b.newId}`, copyId, newId: b.newId, sealed: b.sealed, ...ownerField(owner) });
+      written = true;
+    });
+    return written && !this.closed;
+  }
+
+  async putConflictCopyFresh(copyId: string, sealed: Uint8Array, bodies: readonly KeptConflictBody[], owner?: string, stands?: (kept: KeptConflictCopy) => boolean): Promise<boolean> {
+    if (this.closed || !hasConflictStores(this.db)) return false;
+    let written = false;
+    await this.write([...CONFLICT_STORES], async (tx) => {
+      const jobs = tx.objectStore(STORE_CONFLICT_COPIES);
+      const kept = tx.objectStore(STORE_CONFLICT_BODIES);
+      if (stands !== undefined) {
+        const had = (await req(jobs.get(copyId))) as { copyId?: unknown; sealed?: unknown; owner?: unknown } | undefined;
+        if (had && typeof had.copyId === "string" && had.sealed instanceof Uint8Array && stands({ copyId: had.copyId, sealed: had.sealed, ...ownerField(typeof had.owner === "string" ? had.owner : undefined) })) return;
+      }
+      // The bodies kept before for this owner go; a body of another account, or of no owner where one is named, stays.
+      const before = (await req(kept.getAll(conflictBodyRange(copyId)))) as unknown[];
+      for (const row of before) {
+        const r = row as { key?: unknown; owner?: unknown } | null;
+        if (r && typeof r.key === "string" && r.owner === owner) kept.delete(r.key);
+      }
+      jobs.put({ copyId, sealed, ...ownerField(owner) });
+      for (const b of bodies) kept.put({ key: `${copyId}:${b.newId}`, copyId, newId: b.newId, sealed: b.sealed, ...ownerField(owner) });
+      written = true;
+    });
+    return written && !this.closed;
+  }
+
+  async dropConflictCopy(copyId: string, owner?: string): Promise<void> {
+    if (!hasConflictStores(this.db)) return;
+    await this.write([...CONFLICT_STORES], async (tx) => {
+      const jobs = tx.objectStore(STORE_CONFLICT_COPIES);
+      const bodies = tx.objectStore(STORE_CONFLICT_BODIES);
+      if (owner === undefined) {
+        jobs.delete(copyId);
+        bodies.delete(conflictBodyRange(copyId));
+        return;
+      }
+      // Only this owner's rows: a row of another account, or of no owner, is never removed here.
+      const [job, kept] = await Promise.all([req(jobs.get(copyId)), req(bodies.getAll(conflictBodyRange(copyId))) as Promise<unknown[]>]);
+      if ((job as { owner?: unknown } | undefined)?.owner === owner) jobs.delete(copyId);
+      for (const row of kept) {
+        const r = row as { key?: unknown; owner?: unknown } | null;
+        if (r && typeof r.key === "string" && r.owner === owner) bodies.delete(r.key);
+      }
+    });
+  }
+
   // -- lifecycle --
 
   async wipe(): Promise<void> {
@@ -2154,7 +2359,52 @@ export class NullCache implements VaultCache {
     return false;
   }
 
-  async wipe(): Promise<void> {}
+  // A conflict copy of an item with files that waits, and its file bodies, sealed as at rest: kept in this session's
+  // memory only, so the copy can still be sent from them after the server swept the originals while the page stays open.
+  // They go with the session (a lock, a sign-out, a reload, a closed tab).
+  private readonly jobs = new Map<string, KeptConflictCopy>();
+  private readonly bodies = new Map<string, Map<string, KeptConflictBody>>();
+
+  async conflictCopyJobs(): Promise<KeptConflictCopy[]> {
+    return [...this.jobs.values()];
+  }
+  async putConflictCopyJob(copyId: string, sealed: Uint8Array, owner?: string, stands?: (kept: KeptConflictCopy) => boolean): Promise<boolean> {
+    const had = this.jobs.get(copyId);
+    if (had !== undefined && stands !== undefined && stands(had)) return false;
+    this.jobs.set(copyId, { copyId, sealed, ...ownerField(owner) });
+    return true;
+  }
+  async conflictCopyBodies(copyId: string): Promise<KeptConflictBody[]> {
+    return [...(this.bodies.get(copyId)?.values() ?? [])];
+  }
+  async putConflictCopyBodies(copyId: string, bodies: readonly KeptConflictBody[], owner?: string): Promise<boolean> {
+    const kept = this.bodies.get(copyId) ?? new Map<string, KeptConflictBody>();
+    for (const b of bodies) kept.set(b.newId, { newId: b.newId, sealed: b.sealed, ...ownerField(owner) });
+    this.bodies.set(copyId, kept);
+    return true;
+  }
+  async putConflictCopyFresh(copyId: string, sealed: Uint8Array, bodies: readonly KeptConflictBody[], owner?: string, stands?: (kept: KeptConflictCopy) => boolean): Promise<boolean> {
+    const had = this.jobs.get(copyId);
+    if (had !== undefined && stands !== undefined && stands(had)) return false;
+    this.jobs.set(copyId, { copyId, sealed, ...ownerField(owner) });
+    const kept = new Map<string, KeptConflictBody>();
+    for (const [newId, b] of this.bodies.get(copyId) ?? []) if (b.owner !== owner) kept.set(newId, b);
+    for (const b of bodies) kept.set(b.newId, { newId: b.newId, sealed: b.sealed, ...ownerField(owner) });
+    this.bodies.set(copyId, kept);
+    return true;
+  }
+  async dropConflictCopy(copyId: string, owner?: string): Promise<void> {
+    if (owner === undefined || this.jobs.get(copyId)?.owner === owner) this.jobs.delete(copyId);
+    const kept = this.bodies.get(copyId);
+    if (kept === undefined) return;
+    for (const [newId, b] of kept) if (owner === undefined || b.owner === owner) kept.delete(newId);
+    if (kept.size === 0) this.bodies.delete(copyId);
+  }
+
+  async wipe(): Promise<void> {
+    this.jobs.clear();
+    this.bodies.clear();
+  }
   close(): void {}
 }
 

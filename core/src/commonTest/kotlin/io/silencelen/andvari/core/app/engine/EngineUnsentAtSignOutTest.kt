@@ -59,8 +59,11 @@ class EngineUnsentAtSignOutTest {
         val opened = ArrayList<String>()
         val deleted = ArrayList<String>()
         val caches = HashMap<String, VaultCache>()
+        /** The account of each cache opened, in order. */
+        val owners = ArrayList<String>()
         override fun open(fileName: String, userId: String): VaultCache {
             opened += fileName
+            owners += userId
             return caches.getOrPut(fileName) { object : VaultCache by InMemoryVaultCache() { override val durable: Boolean get() = true } }
         }
         override fun delete(fileName: String): Boolean {
@@ -324,5 +327,63 @@ class EngineUnsentAtSignOutTest {
         assertTrue(check.needsConfirmation)
         assertEquals(PlainResult.UNSENT_NOT_CONFIRMED, e.app.signOut())
         assertNotNull(e.app.keeper.session, "nothing was signed out")
+    }
+
+    /**
+     * A conflict copy of an item with files that waits, kept in the copy: a record of it in the account's cache, as the
+     * item engine keeps one, naming the account it was kept for beside it.
+     */
+    private fun Env.copyWaits() {
+        val cache = assertNotNull(files.caches[cacheName()])
+        cache.setClientState(io.silencelen.andvari.core.client.items.ItemStore.CC_JOB_PREFIX + "dddddddd-dddd-4ddd-8ddd-dddddddddddd@" + files.owners.last(), "AAAA")
+    }
+
+    /**
+     * A conflict copy that waits on this device goes with the copy at a sign-out: it counts as one change not sent, beside
+     * the others, and the sign-out asks and offers to send first. Before, it was not counted and went unsaid.
+     */
+    @Test fun aWaitingConflictCopyCountsAsOneChangeNotSent() = runBlocking<Unit> {
+        val e = env()
+        e.offlineChanges()
+        e.copyWaits()
+        val check = assertNotNull(e.app.signOutCheck())
+        assertEquals(3, check.unsentChanges)
+        assertEquals(CopyKey.SIGN_OUT_UNSENT_LOST, check.line?.key)
+        assertEquals(listOf("3"), check.line?.values)
+        assertTrue(check.canSendFirst)
+        assertEquals(PlainResult.UNSENT_NOT_CONFIRMED, e.app.signOut())
+        assertEquals(emptyList(), e.files.deleted)
+    }
+
+    /** The copy alone: one change, said as one, and "send first" is offered; one that cannot be sent is still counted after it. */
+    @Test fun aWaitingConflictCopyAloneIsSaidAsOne_andSendingFirstThatCannotLandItKeepsTheCount() = runBlocking<Unit> {
+        val e = env()
+        open(e.app)
+        e.app.lock()
+        assertEquals(VaultUnlockResult.DONE, e.app.unlock(e.app.snapshot.locked!!, strong))
+        assertEquals(ActionResult.Ok, assertNotNull(e.app.content).syncQuietly())
+        e.copyWaits()
+        val check = assertNotNull(e.app.signOutCheck())
+        assertEquals(1, check.unsentChanges)
+        assertEquals(CopyKey.SIGN_OUT_UNSENT_LOST_ONE, check.line?.key)
+        assertTrue(check.canSendFirst)
+        assertEquals(SendFirstResult.NOT_ALL_SENT, e.app.sendBeforeSignOut(check), "a copy that cannot land is not sent")
+        assertEquals(1, assertNotNull(e.app.signOutCheck()).unsentChanges, "and still counted")
+    }
+
+    /** Locked, a waiting copy cannot be counted: the line says this device cannot tell, never none. */
+    @Test fun lockedAWaitingConflictCopyLeavesTheCountUnknown() = runBlocking<Unit> {
+        val e = env()
+        open(e.app)
+        e.app.lock()
+        assertEquals(VaultUnlockResult.DONE, e.app.unlock(e.app.snapshot.locked!!, strong))
+        assertEquals(ActionResult.Ok, assertNotNull(e.app.content).syncQuietly())
+        e.copyWaits()
+        assertEquals(1, assertNotNull(e.app.signOutCheck()).unsentChanges, "bed: counted while open")
+        e.app.lock()
+        val check = assertNotNull(e.app.signOutCheck())
+        assertNull(check.unsentChanges)
+        assertEquals(CopyKey.SIGN_OUT_UNSENT_UNKNOWN, check.line?.key)
+        assertTrue(check.needsConfirmation)
     }
 }

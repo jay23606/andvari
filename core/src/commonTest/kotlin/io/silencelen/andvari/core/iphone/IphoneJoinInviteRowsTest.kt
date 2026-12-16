@@ -154,7 +154,7 @@ class IphoneJoinInviteRowsTest {
         assertFalse(l.keepAwake, "the screen keeps nothing awake")
         val all = b.all(l).map { it.id }
         assertEquals(all.size, all.toSet().size, "no two rows share an id: $all")
-        val expected = listOf(JoinBed.TITLE) + serverIds(screen.instance) + listOf(JoinBed.INSTANCE_GAP, JoinBed.CREATE, JoinBed.SIGN_IN, JoinBed.GAP, JoinBed.BACK)
+        val expected = listOf("joinInvite.mark", JoinBed.TITLE) + serverIds(screen.instance) + listOf(JoinBed.INSTANCE_GAP, JoinBed.CREATE, JoinBed.SIGN_IN, JoinBed.GAP, JoinBed.BACK)
         assertEquals(expected, b.ids(l), "the phone's order")
         val title = b.row<IphoneRow.Title>(JoinBed.TITLE, l)
         assertEquals(IphoneText.of(screen.headline).shown(), title.text.shown(), "the title is the screen's own line")

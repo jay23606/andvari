@@ -125,6 +125,28 @@ interface VaultKeySource {
      */
     val keysLive: Boolean get() = true
 
+    /**
+     * [plain] sealed for this device's own storage, for [purpose], under a key only this account holds (the account's
+     * local seal: authenticated, naming the account and [purpose], so a record kept for another purpose or another account
+     * never opens here). Null where this source offers no such seal: the caller then keeps nothing at rest. Throws
+     * [io.silencelen.andvari.core.crypto.KeysGoneException] once the account's keys are wiped.
+     */
+    fun sealLocal(crypto: io.silencelen.andvari.core.crypto.CryptoProvider, purpose: String, plain: ByteArray): ByteArray? = null
+
+    /**
+     * What [sealLocal] sealed for [purpose] under this account; null for anything else (another purpose, another account,
+     * a record changed at rest, or no seal offered). Throws [io.silencelen.andvari.core.crypto.KeysGoneException] once the
+     * account's keys are wiped, so a lock is never read as a record that does not open.
+     */
+    fun openLocal(crypto: io.silencelen.andvari.core.crypto.CryptoProvider, purpose: String, record: ByteArray): ByteArray? = null
+
+    /**
+     * The account [sealLocal] seals for: the owner a record kept at rest for it names in the clear beside its seal (a
+     * conflict copy's job and bodies), so that a record of another account, or of no owner, is told apart without being
+     * opened. Null where this source offers no seal: nothing is kept at rest then.
+     */
+    val localUserId: String? get() = null
+
     /** Why [vaultId] is no longer this account's, when that is verified; null otherwise. */
     fun departure(vaultId: String): VaultDeparture?
 

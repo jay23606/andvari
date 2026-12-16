@@ -176,6 +176,13 @@ class IphoneHealthRunTest {
             assertTrue(BACK in ids(), "the bed: the page: ${ids()}")
         }
 
+        /** The page's tab [part] (passwords, duplicates or checked) chosen as a press of its segment chooses it: only that part is drawn. */
+        fun tab(part: String) {
+            assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).tap.press(emptyMap())
+            seen()
+            assertTrue(assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).chosen, "the bed: the $part tab is chosen after its press")
+        }
+
         fun runOn(r: CheckRunView?) {
             api.view = api.view.copy(run = r)
             seen()
@@ -205,10 +212,7 @@ class IphoneHealthRunTest {
         const val REFRESH = "vault.health.refresh"
         const val SAID = "vault.health.said"
         const val CHECK = "vault.health.checkBreaches"
-        const val PASSWORDS = "vault.health.passwords.title"
-        const val DUPLICATES = "vault.health.duplicates.title"
         const val CHECKED = "vault.health.checked."
-        const val CHECKED_TITLE = "vault.health.checked.title"
         const val CHECKED_LINE = "vault.health.checked.line"
         const val SHOW = "vault.health.checked.showSnoozed"
         const val RUN_ALL = "vault.health.checked.runAll"
@@ -218,7 +222,8 @@ class IphoneHealthRunTest {
 
         val WORDS = listOf("ok", "bad", "gone", "blocked")
         val TILES = (0 until 7).map { "$TILE$it" }
-        val TAIL = TILES + listOf(CHECK, REFRESH, PASSWORDS, DUPLICATES, CHECKED_TITLE, CHECKED_LINE, SHOW)
+        val TABS = listOf("vault.health.tabs.passwords", "vault.health.tabs.duplicates", "vault.health.tabs.checked")
+        val TAIL = TILES + listOf(CHECK, REFRESH) + TABS + listOf(CHECKED_LINE, SHOW)
 
         fun word(itemId: String) = "k9-word-$itemId"
 
@@ -290,6 +295,7 @@ class IphoneHealthRunTest {
     fun theStartPressesStandAsAndroidsAndAskOnce() {
         val b = Bed()
         b.open()
+        b.tab("checked")
         val logins = listOf(
             "${CHECKED}x", "${CHECKED}x.state", "${CHECKED}x.check",
             "${CHECKED}y", "${CHECKED}y.state", "${CHECKED}y.check", "${CHECKED}y.unsnooze",
@@ -361,6 +367,7 @@ class IphoneHealthRunTest {
     fun theRunsRowsStandInAndroidsOrder() {
         val b = Bed()
         b.open()
+        b.tab("checked")
         b.tap("${CHECKED}y.unsnooze")
         b.answer(ActionResult.Failed("k9-failed"))
         b.runOn(on("x", position = 2, total = 5))
@@ -532,19 +539,23 @@ class IphoneHealthRunTest {
         b.seen()
         assertEquals(IphonePlaceholder.ITEM_COPIED, ph(b.press("$a.copy").label, "the sign").placeholder)
         assertTrue("$a.copy.said" in b.ids(), "the line of the copy: ${b.ids()}")
-        val rows = b.all()
-        assertTrue(rows.size < 500, "the bed: a bounded walk")
-        for (row in rows) {
-            val text = when (row) {
-                is IphoneRow.Line -> row.text
-                is IphoneRow.Press -> row.label
-                is IphoneRow.Title -> row.text
-                else -> null
-            }
-            when (text) {
-                is IphoneText.Plain -> assertFalse(text.text.contains(word("x")), row.id)
-                is IphoneText.Ph -> assertFalse(text.args.any { it.contains(word("x")) }, row.id)
-                else -> {}
+        // The page draws one part at a time under its tabs: the sweep runs under each of the three.
+        for (part in listOf("passwords", "duplicates", "checked")) {
+            b.tab(part)
+            val rows = b.all()
+            assertTrue(rows.size < 500, "$part: the bed: a bounded walk")
+            for (row in rows) {
+                val text = when (row) {
+                    is IphoneRow.Line -> row.text
+                    is IphoneRow.Press -> row.label
+                    is IphoneRow.Title -> row.text
+                    else -> null
+                }
+                when (text) {
+                    is IphoneText.Plain -> assertFalse(text.text.contains(word("x")), "$part: ${row.id}")
+                    is IphoneText.Ph -> assertFalse(text.args.any { it.contains(word("x")) }, "$part: ${row.id}")
+                    else -> {}
+                }
             }
         }
 
@@ -635,27 +646,36 @@ class IphoneHealthRunTest {
         )
         b.seen()
         b.open()
+        // The page draws one part at a time under its tabs: every sweep of the page runs under each of the three.
+        val drawn = HashMap<String, List<String>>()
+        for (part in listOf("passwords", "duplicates", "checked")) {
+            b.tab(part)
+            val ids = b.ids()
+            assertEquals(ids.distinct(), ids, "$part: $ids")
+            for (id in ids) assertTrue(id.startsWith("vault."), "$part: $id")
+            drawn[part] = ids
+            val rows = b.all()
+            assertTrue(rows.size < 500, "$part: the bed: a bounded walk")
+            for (row in rows) {
+                if (row.id.startsWith("vault.health.offer.")) continue
+                val text = when (row) {
+                    is IphoneRow.Line -> row.text
+                    is IphoneRow.Press -> row.label
+                    is IphoneRow.Title -> row.text
+                    else -> null
+                }
+                if (text is IphoneText.Plain) assertFalse(text.text.contains("k9-offer"), "$part: ${row.id}: no offer")
+                if (text is IphoneText.Ph) assertFalse(text.args.any { it.contains("k9-offer") }, "$part: ${row.id}: no offer")
+            }
+        }
+        // Last checked is on show again (the loop's last tab).
+        val passwordIds = drawn.getValue("passwords")
         val ids = b.ids()
-        assertEquals(ids.distinct(), ids, "$ids")
-        for (id in ids) assertTrue(id.startsWith("vault."), id)
-        assertTrue("vault.health.password.x" in ids && "${CHECKED}x" in ids && "${at(1, "x")}.name" in ids, "the run's login in both lists: $ids")
+        assertTrue("vault.health.password.x" in passwordIds && "${CHECKED}x" in ids && "${at(1, "x")}.name" in ids, "the run's login in both lists: $passwordIds $ids")
         val a = at(1, "x")
         assertTrue(hostile("name") != ItemText.label(hostile("name")), "the bed: the label changes the name")
         assertEquals(ItemText.label(hostile("name")) + SEP + ItemText.label(hostile("user")), plain(b.line("$a.name").text, "name"))
         assertEquals(ItemText.label(hostile("site")), plain(b.line("$a.site").text, "site"))
-        val rows = b.all()
-        assertTrue(rows.size < 500, "the bed: a bounded walk")
-        for (row in rows) {
-            if (row.id.startsWith("vault.health.offer.")) continue
-            val text = when (row) {
-                is IphoneRow.Line -> row.text
-                is IphoneRow.Press -> row.label
-                is IphoneRow.Title -> row.text
-                else -> null
-            }
-            if (text is IphoneText.Plain) assertFalse(text.text.contains("k9-offer"), "${row.id}: no offer")
-            if (text is IphoneText.Ph) assertFalse(text.args.any { it.contains("k9-offer") }, "${row.id}: no offer")
-        }
         for (w in WORDS) b.tap("$a.answer.$w").also { if (b.api.waiting.isNotEmpty() && !b.api.waiting.last().isCompleted) b.answer(ActionResult.Ok) }
         b.tap("$a.skip")
         b.tap("$a.stop")

@@ -808,7 +808,8 @@ export async function wipeLocalAccountState(userId: string, email?: string, dele
 export async function pendingSyncCount(userId: string): Promise<number> {
   // Read as the copy is: counting never creates a copy, nor deletes one that cannot be opened.
   const w = await readWaiting(userId);
-  return w.kind === "read" ? w.pending.length + w.staged.length : 0;
+  // A conflict copy of an item with files that waits in the copy is one change not sent, as a queued change is.
+  return w.kind === "read" ? w.pending.length + w.staged.length + w.conflictCopies : 0;
 }
 
 /**
@@ -824,7 +825,7 @@ export async function lostKeepingHeld(userId: string): Promise<{ readonly unsent
   if (owedWipeTakesHeld(userId)) return { unsent: await unsentChangeCount(userId), held: false };
   const [w, held] = await Promise.all([readWaiting(userId), heldCopiesAtRest(userId)]);
   const kept = new Set(held.flatMap((h) => h.parked.map((m) => m.mutationId)));
-  const unsent = w.kind === "unreadable" ? null : w.kind === "none" ? 0 : [...w.pending, ...w.staged].filter((m) => !kept.has(m.mutationId)).length;
+  const unsent = w.kind === "unreadable" ? null : w.kind === "none" ? 0 : [...w.pending, ...w.staged].filter((m) => !kept.has(m.mutationId)).length + w.conflictCopies;
   return { unsent, held: held.length > 0 };
 }
 
@@ -852,7 +853,7 @@ export async function unsentChangeCount(userId: string): Promise<number | null> 
   const [w, held] = await Promise.all([readWaiting(userId), heldKeptApart(userId)]);
   if (w.kind === "unreadable") return null;
   if (held === "unreadable") return null;
-  const inCopy = w.kind === "none" ? 0 : w.pending.length + w.staged.length + w.parked;
+  const inCopy = w.kind === "none" ? 0 : w.pending.length + w.staged.length + w.parked + w.conflictCopies;
   return inCopy + (held?.parked ?? 0);
 }
 
@@ -966,7 +967,7 @@ export async function earlierCopyOf(userId: string): Promise<EarlierCopy> {
   const keptApart = apart === "unreadable" || (apart !== null && apart.held > 0);
   if (w.kind === "none" && !keptApart) return { kept: false, unsent: 0, held };
   if (w.kind === "unreadable" || apart === "unreadable") return { kept: true, unsent: null, held };
-  const inCopy = w.kind === "none" ? 0 : w.pending.length + w.staged.length + w.parked;
+  const inCopy = w.kind === "none" ? 0 : w.pending.length + w.staged.length + w.parked + w.conflictCopies;
   return { kept: true, unsent: inCopy + (apart?.parked ?? 0), held };
 }
 
@@ -1461,7 +1462,7 @@ function notSentIn(w: WaitingRead, sent: SentOnce | null, kept: ReadonlySet<stri
   if (w.kind === "none") return 0;
   if (w.kind === "unreadable") return null;
   const pending = w.pending.filter((m) => !(sent?.taken.has(m.mutationId) ?? false));
-  return [...pending, ...w.staged].filter((m) => !kept.has(m.mutationId)).length;
+  return [...pending, ...w.staged].filter((m) => !kept.has(m.mutationId)).length + w.conflictCopies;
 }
 
 /**
@@ -1474,7 +1475,7 @@ async function notSentTakingHeld(w: WaitingRead, sent: SentOnce | null, userId: 
   if (w.kind === "unreadable") return null;
   const held = await heldKeptApart(userId);
   if (held === "unreadable") return null;
-  const inCopy = w.kind === "none" ? 0 : w.pending.filter((m) => !(sent?.taken.has(m.mutationId) ?? false)).length + w.staged.length + w.parked;
+  const inCopy = w.kind === "none" ? 0 : w.pending.filter((m) => !(sent?.taken.has(m.mutationId) ?? false)).length + w.staged.length + w.parked + w.conflictCopies;
   return inCopy + (held?.parked ?? 0);
 }
 

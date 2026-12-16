@@ -93,6 +93,10 @@ export const adQuickUnlock = (userId: string): Uint8Array => ad("ext-quick-unloc
 export const adQuickUnlockBio = (userId: string): Uint8Array => ad("ext-quick-unlock-bio", userId);
 export const adItem = (vaultId: string, itemId: string, formatVersion: number): Uint8Array =>
   ad("item", vaultId, itemId, String(formatVersion));
+/** A conflict copy waiting in this browser (background.ts), kept at rest: "andvari/v1|ext-conflict-copy|<userId>|<copyId>"
+ *  binds the record to its account, its purpose and its own name, so it opens for no other account, as no other record
+ *  and in no other record's place. */
+export const adConflictCopy = (userId: string, copyId: string): Uint8Array => ad("ext-conflict-copy", userId, copyId);
 
 /**
  * X25519 identity keypair from a 32-byte seed — == libsodium crypto_box_seed_keypair
@@ -238,6 +242,14 @@ export function signProof(signSecret: Uint8Array, purpose: string, origin: strin
  * `vaultKeys` but no UVK, so a UVK-bound ledger would have been unwritable here for most fills.
  */
 export const usageKey = (vk: Uint8Array): Uint8Array => hkdfSha256(vk, EMPTY, utf8("andvari/v1|usage"), KEY_BYTES);
+
+/**
+ * The key a waiting conflict copy is sealed under at rest in this browser: HKDF-SHA-256(ikm = VK(personal vault), salt =
+ * "", info = "andvari/v1|ext-conflict-copy", 32). The account's own key, from the personal VK and not the UVK for the
+ * reason [usageKey] gives: a worker the browser stopped restores a session with its vault keys but no UVK, and the copy
+ * must still be sent from there. A purpose of its own, so it is no key any other record opens under.
+ */
+export const conflictCopyKey = (vk: Uint8Array): Uint8Array => hkdfSha256(vk, EMPTY, utf8("andvari/v1|ext-conflict-copy"), KEY_BYTES);
 
 /** Seal: version‖alg‖nonce(24)‖ct+tag (mirrors core Envelope / web envelope.ts). */
 export function seal(key: Uint8Array, plaintext: Uint8Array, ad: Uint8Array): Uint8Array {

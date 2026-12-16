@@ -65,7 +65,7 @@ class SharedCodeLinesTest {
         val words = assertNotNull(outOfSpaceLine(full))
         assertFalse(words.isPlaceholder)
         assertEquals(
-            if (full.role == RoleInVault.OWNER) "This wasn't saved. You own this vault: remove items or attachments you no longer need, or ask the operator for more space."
+            if (full.role == RoleInVault.OWNER) "This wasn't saved. You own this vault: to make room, delete items you no longer need and then delete them forever from the trash, or ask the operator for more space."
             else "This wasn't saved. Ask the vault's owner to free up space.",
             words.shown(),
         )

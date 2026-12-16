@@ -170,6 +170,7 @@ class IphoneSignUpEmailRowsTest {
 
     private fun expectedIds(label: InstanceLabel, age: Boolean, connectWith: Boolean, proving: Boolean): List<String> {
         val ids = ArrayList<String>()
+        ids += "signUpEmail.mark"
         ids += SignUpBed.TITLE
         ids += serverIds(label)
         if (connectWith) ids += SignUpBed.CONNECT_WITH

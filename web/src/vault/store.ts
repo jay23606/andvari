@@ -13,6 +13,7 @@ import type {
   ItemVersion,
   ItemVersionsResponse,
   Mutation,
+  MutationResult,
   PendingTransfer,
   PushResponse,
   RemovedGrantInfo,
@@ -23,9 +24,10 @@ import type {
   WireVault,
 } from "../api/types";
 import { HEADER_BYTES, decryptAttachment, encryptAttachment, fileKeyOf, wireLength } from "../crypto/attachments";
-import { concat, fromB64, toB64, toHexLower, utf8 } from "../crypto/bytes";
+import { concat, fromB64, fromUtf8, toB64, toHexLower, utf8 } from "../crypto/bytes";
 import { randomBytes, sha256, sha256Sync } from "../crypto/provider";
 import type { ImportProjections } from "../import/csv";
+import { CryptoError } from "../crypto/sodium";
 import { ITEM_FORMAT_VERSION, type Account, type ItemUpload, ReauthFailedError, ReauthStaleSessionError, VaultKeyNotVerifiedError } from "./account";
 import {
   admitRow,
@@ -49,7 +51,7 @@ import { type ItemMarks, closeItemDoc, editFormOf, markOf, newMarkKey, noteWords
 import type { AppendOpts, AppendOutcome, HeldChange, HeldKnown, LogAction, LogStatus, MoveRecord, ResendOutcome, WatchFinding } from "./logstore";
 import { VAULT_META_MOVE_OF } from "./logstore";
 import type { VaultState } from "../crypto/trust/vaultlog";
-import { heldCopiesAtRest, heldStoreCount, type HeldVaultRecord, heldRowKey, NullCache, type PullBatch, type QueuedPreEdit, readWaiting, type VaultCache } from "./idbcache";
+import { heldCopiesAtRest, heldStoreCount, type HeldVaultRecord, heldRowKey, type KeptConflictCopy, NullCache, type PullBatch, type QueuedPreEdit, readWaiting, type VaultCache } from "./idbcache";
 import { SessionClosedError, type SessionFence } from "./sessionfence";
 import { copySealed } from "./copyseal";
 import { afterOwnTurnOff, type CopyBeingRemovedError, copyIsBeingRemoved, copyRemovalRefusal, CopySealedError, owedWipeTakesHeld, ownTurnOffRuns, tookChange } from "./policywipe";
@@ -203,6 +205,14 @@ export function conflictCopyId(itemId: string, rev: number): Promise<string> {
   return uuidFromLabel(`conflict|${itemId}|${rev}`);
 }
 
+/**
+ * The mutation id of the put of a value that a conflict copy kept or moved, derived from that put's item id: a conflict
+ * answer to it is known as such after a reload too, and a put sealed again for a re-send carries the same id.
+ */
+function keptPutId(itemId: string): Promise<string> {
+  return uuidFromLabel(`conflict-kept-put|${itemId}`);
+}
+
 /** PDD-1: a server-returned displaced value, the winner's rev, and the vault the losing put was pushed to (A1b). */
 interface Displaced {
   item: WireItem;
@@ -210,6 +220,8 @@ interface Displaced {
   pushedVaultId: string;
   /** This browser's put that the server answered `conflict` and that displaced [item]. */
   put?: Mutation;
+  /** Where [put] is a conflict copy with files: the upload-ready body of each of its files, by the copy's file id. */
+  ownBodies?: ReadonlyMap<string, Uint8Array>;
 }
 
 /** The mark at the end of a conflict copy's name: " (conflict <the displaced value's date>)". */
@@ -221,6 +233,31 @@ const CONFLICT_MARK = / \(conflict [+-]?\d{4,6}-\d{2}-\d{2}\)$/;
  */
 function contentApartFromMark(doc: ItemDoc): string {
   return canonicalJson(stampLogHead({ ...doc, name: doc.name.replace(CONFLICT_MARK, "") }, null));
+}
+
+/** [doc] as JSON that compares by content alone, its name as it is; the log head is left out as in {@link contentApartFromMark}. */
+function contentAsIs(doc: ItemDoc): string {
+  return canonicalJson(stampLogHead(doc, null));
+}
+
+/**
+ * [doc] with each file told by its name and size alone: another browser's copy of the same version seals each file again
+ * under an id and a key of its own, so whether the bytes are the same is asked of the files themselves.
+ */
+function withoutFileKeys(doc: ItemDoc): ItemDoc {
+  return doc.attachments === undefined ? doc : { ...doc, attachments: doc.attachments.map((a) => ({ ...a, id: "", fileKey: "" })) };
+}
+
+/** Whether [a] and [b] hold the same bytes. */
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+/** [doc] as {@link contentApartFromMark} gives it, with no file: its text only. */
+function textApartFromMark(doc: ItemDoc): string {
+  return contentApartFromMark({ ...doc, attachments: [] });
 }
 
 /**
@@ -247,6 +284,164 @@ const COPY_ID_SEARCH = 4096;
 interface HeldCopy {
   displaced: Displaced;
   mutationId: string;
+  /** A copy of an item with files goes by its job ({@link ConflictJob}); [displaced.item] is then the job's row. */
+  job?: ConflictJob;
+}
+
+/** One file of a conflict copy: the source's id, and the copy's own id and file key for it, fixed when the job is made. */
+interface ConflictJobFile {
+  srcId: string;
+  newId: string;
+  newFileKey: string;
+  /** On how many separate syncs the source downloaded and did not open; at {@link OPEN_FAIL_SYNCS} the copy lands without it. */
+  openFails?: number;
+}
+
+/** On this many separate syncs a source file may download and not open before its copy lands without it. */
+const OPEN_FAIL_SYNCS = 3;
+
+/** The refusal a conflict copy waits on while there is no room for it: its waiting notice then says whose space is out. */
+const QUOTA_EXCEEDED = "quota_exceeded";
+
+/**
+ * How the server's refusal of a conflict copy's upload or put settles the copy, decided by its code, not its status (core
+ * ConflictCopyFiles.refusal, the one rule every engine keeps): "for-good", it can never pass and the copy is given up now;
+ * "grant", an answer that can mean this account lost the vault, given up at the next run, after a pull, in the form the
+ * vault takes then; "unknown" (unknown_attachment), every file sent once more, then given up; "waits", sent again later.
+ * quota_exceeded waits at any status (room can be freed); a 413 that names no quota_exceeded is the request's own size.
+ */
+type CopyRefusal = "for-good" | "grant" | "unknown" | "waits";
+const COPY_REFUSED_FOR_GOOD = new Set(["item_too_large", "item_attachment_quota", "too_many_attachments", "attachment_mismatch", "attachment_too_large", "bad_request"]);
+function copyRefusal(status: number, code: string | undefined): CopyRefusal {
+  if (code === QUOTA_EXCEEDED) return "waits";
+  if (code === "no_write_grant") return "grant";
+  if (code === "unknown_attachment") return "unknown";
+  if (code !== undefined && COPY_REFUSED_FOR_GOOD.has(code)) return "for-good";
+  return status === 413 ? "for-good" : "waits";
+}
+
+/**
+ * How a "rejected" answer to a conflict copy's own put row settles the copy (core ConflictCopyFiles.rowRefusal, the one
+ * rule every engine keeps): quota_exceeded waits (room can be freed); unknown_attachment, every file sent once more, then
+ * given up; no_write_grant or denied, an answer that can mean this account lost the vault, given up after a pull; every
+ * other reason, one this build knows or not, can never pass while the copy is sent as it is: given up now.
+ */
+function copyRowRefusal(reason: string): CopyRefusal {
+  if (reason === QUOTA_EXCEEDED) return "waits";
+  if (reason === "unknown_attachment") return "unknown";
+  if (reason === "no_write_grant" || reason === "denied") return "grant";
+  return "for-good";
+}
+
+/** Thrown inside a conflict copy's run for a refusal of its upload or put that does not wait ({@link copyRefusal}). */
+class CopyRefusedError extends Error {
+  constructor(readonly how: Exclude<CopyRefusal, "waits">) {
+    super(`a conflict copy refused: ${how}`);
+  }
+}
+
+/** [e], a refusal of a conflict copy's upload or put, as {@link CopyRefusedError} unless it waits (then [e] itself). */
+function copyRefusalOf(e: unknown): unknown {
+  if (!(e instanceof ApiError)) return e;
+  const how = copyRefusal(e.status, e.code);
+  // unknown_attachment is counted only as a put row's answer (one re-upload, then given up); as a whole answer it waits.
+  return how === "waits" || how === "unknown" ? e : new CopyRefusedError(how);
+}
+
+/**
+ * Where a conflict copy came from, kept with its job and carried by each of its notices: "push", the version a put of this
+ * browser displaced (the push answer's served item, or the item's history); "flagged", a flagged row this browser holds no
+ * push answer for (the copy is the row as flagged); "held-newer", kept for a road still to come, never made by this build.
+ */
+export type ConflictCopyRoad = "push" | "flagged" | "held-newer";
+
+/**
+ * A conflict copy of an item with files that has not landed (spec 03 §5, §9): [row] is the version it keeps, as served
+ * (sealed), to become the new item [copyId] in [vaultId] under [name]; [files] gives each of its files an id of the copy's
+ * own (derived from the copy and the source file, so every try uploads under the same ids) and a fresh file key, never
+ * the source's. The server binds a file to one item, so the copy's files go up bound to the copy before its put, and the
+ * put names only them. Until the copy is applied the job waits and the conflict mark stays; a refusal, a fault or no
+ * answer never drops it.
+ *
+ * Kept at rest from the moment it is made: the whole job sealed with the account's own key (Account.sealLocalRecord,
+ * purpose "conflict-copy") in the cache's conflict copies; and before any upload, the copy's file bodies (upload-ready,
+ * under the copy's own keys, sealed again the same way), so every upload is byte for byte the same and the copy still
+ * lands after the server swept the originals, in this session or after a reload. Job and bodies go together, in one
+ * transaction, once the copy is on the server. A browser without its copy keeps them in the session's memory only.
+ */
+interface ConflictJob {
+  copyId: string;
+  itemId: string;
+  vaultId: string;
+  winnerRev: number;
+  row: WireItem;
+  name: string;
+  files: ConflictJobFile[];
+  /** Where it came from (a record kept before roads were kept reads as "push"). */
+  road: ConflictCopyRoad;
+  /** The sync whose run last counted a file that did not open, so that one sync counts each file once. */
+  failPass?: string;
+  /** The copy is a value a conflict copy kept or moved: a conflict answer to its own put ends it as landed. */
+  kept?: true;
+  /**
+   * A flagged row's copy only: the id it goes up under where a row under [copyId] does not open, or opens to another
+   * version. Chosen at random and kept here before any of its files or its put leaves, so every try sends under it. Its
+   * [files] then hold fresh random ids and keys of their own, chosen with it.
+   */
+  freshId?: string;
+  /**
+   * A flagged row's copy only, sent under the copy id: its put has left at least once. Kept here before that put first
+   * leaves, so a later run never takes the row the server holds under the copy id (which may be that very put) for
+   * another browser's copy; it sends the put again under its one mutation id, and the answer settles what it displaced.
+   */
+  sent?: true;
+}
+
+/** What a conflict copy's job and its kept file bodies are sealed for (Account.sealLocalRecord). */
+const LOCAL_CONFLICT_COPY = "conflict-copy";
+
+/** What a kept body opens to begins with this, naming the copy and the file it was kept for. */
+const conflictBodyTag = (copyId: string, newId: string): Uint8Array => utf8(`conflict-copy-body|${copyId}|${newId}|`);
+
+/**
+ * [body], a conflict copy's upload-ready file under [fromKey], opened and sealed again under [toKey]; null where it does
+ * not open under [fromKey]. The plaintext and both keys are wiped once used.
+ */
+function resealedBody(body: Uint8Array, fromKey: string, toKey: string): Uint8Array | null {
+  const from = fileKeyOf(fromKey);
+  if (from === null) return null;
+  let plain: Uint8Array;
+  try {
+    plain = decryptAttachment(from, body.subarray(0, HEADER_BYTES), body.subarray(HEADER_BYTES));
+  } catch {
+    return null;
+  } finally {
+    from.fill(0);
+  }
+  const to = fromB64(toKey);
+  const enc = encryptAttachment(to, plain);
+  plain.fill(0);
+  to.fill(0);
+  return concat(enc.header, enc.ciphertext);
+}
+
+/** [v] read back as a job kept for [copyId], or null where it is not one. */
+function conflictJobOf(v: unknown, copyId: string): ConflictJob | null {
+  const j = v as Partial<ConflictJob> | null;
+  if (!j || typeof j !== "object" || j.copyId !== copyId || typeof j.itemId !== "string" || typeof j.vaultId !== "string" || typeof j.name !== "string") return null;
+  if (typeof j.winnerRev !== "number" || !Array.isArray(j.files) || !j.row || typeof j.row !== "object") return null;
+  if (j.row.itemId !== j.itemId || j.row.vaultId !== j.vaultId || typeof j.row.blob !== "string" || !Array.isArray(j.row.attachmentIds)) return null;
+  for (const f of j.files as unknown[]) {
+    const x = f as Partial<ConflictJobFile> | null;
+    if (!x || typeof x.srcId !== "string" || typeof x.newId !== "string" || typeof x.newFileKey !== "string") return null;
+    if (x.openFails !== undefined && !(Number.isInteger(x.openFails) && x.openFails >= 0 && x.openFails <= OPEN_FAIL_SYNCS)) return null;
+  }
+  if (j.road !== undefined && j.road !== "push" && j.road !== "flagged" && j.road !== "held-newer") return null;
+  if (j.failPass !== undefined && typeof j.failPass !== "string") return null;
+  if (j.kept !== undefined && j.kept !== true) return null;
+  if (j.freshId !== undefined && (typeof j.freshId !== "string" || j.road !== "flagged")) return null;
+  if (j.sent !== undefined && (j.sent !== true || j.road !== "flagged")) return null;
+  return { ...(j as ConflictJob), road: j.road ?? "push" };
 }
 
 /** The reason a grant went away (spec 03 §11), as delivered in removedGrantsInfo. */
@@ -325,6 +520,28 @@ export interface LifecycleNotice {
     // answered `conflict` with the deletion's mark). parkedCount: how many such changes in this vault; itemName: the
     // item's name where it is one.
     | "item-brought-back"
+    // Spec 03 §5: conflict copies of items with files in this vault have not reached the server yet and are kept in this
+    // browser (parkedCount: how many); the conflict mark stays on each item until its copy lands. Nothing was dropped (it
+    // is not "write-rejected"). Made again from the waiting copies themselves after a reload: no item's name, a count only.
+    | "conflict-copy-waits"
+    // Spec 03 §5, §9: a conflict copy of an item with files landed without some of them: the server no longer holds those
+    // files for this account (403 no_grant) and this browser kept no bytes of them. One notice per copy (copyId), raised
+    // once, after the copy is on the server: parkedCount files left out, fileNames their names, itemName the copy's name.
+    | "conflict-copy-files-left-out"
+    // A conflict copy of an item with files that waited in this browser was given up: nothing can send it. reason
+    // "reader" (its vault is now reader-only for this account), "gone" (the vault is held apart after it left this
+    // account, or no longer granted when a refusal of the copy is settled), "refused" (the server refused the copy in a
+    // way it repeats for as long as the copy is sent as it is) or "unreadable" (its record, or the version it keeps, no
+    // longer opens under the key this browser holds);
+    // road where known; itemName the item's name where this browser holds it; copyId. Its job and kept bodies were removed
+    // together; raised once per copy.
+    | "conflict-copy-given-up"
+    // A value andvari kept or moved from a conflict copy (spec 03 §5) was saved over a change made elsewhere: the server
+    // answered its own put `conflict`. That save stands and is never kept or moved again; the displaced value stays in the
+    // item's history. Said once per such put, and only where the displaced value opens here and differs from what was
+    // saved. parkedCount: how many in this vault; itemName: the name as saved, where the notice is about one item; vaultName
+    // is "" where the vault has no name to show.
+    | "saved-over-change"
     // A full list (a 410 resync) neither carried nor marked as deleted items this browser held of the personal vault, or
     // of a shared vault it still lists: they were set aside, sealed, for 30 days (keptUntil), and leave the vault's list.
     // parkedCount: how many in this answer; frozen: the vault is frozen here, so this browser cannot check its history.
@@ -337,8 +554,31 @@ export interface LifecycleNotice {
   frozen?: true;
   /** items-set-aside: the items are the personal vault's. */
   personal?: true;
-  /** item-brought-back: the item's name, where the notice is about one item. */
+  /** item-brought-back: the item's name, where the notice is about one item. conflict-copy-files-left-out: the copy's name. */
   itemName?: string;
+  /**
+   * conflict-copy-files-left-out: the names of the files left out because the server no longer holds them (403
+   * no_grant), as the version kept in this browser names them.
+   */
+  fileNames?: string[];
+  /** conflict-copy-files-left-out: the names of the files left out because they did not open on 3 separate syncs. */
+  unopenableNames?: string[];
+  /** conflict-copy-waits, conflict-copy-files-left-out, conflict-copy-given-up: where the copy came from, where known. */
+  road?: ConflictCopyRoad;
+  /** conflict-copy-files-left-out, conflict-copy-given-up: the copy's id (one notice per copy). */
+  copyId?: string;
+  /**
+   * conflict-copy-waits: the copies wait in this tab's memory only (this browser keeps no offline copy, or nothing could
+   * be kept at rest), so closing the tab, a reload, a lock or a sign-out ends them. Absent where each is kept at rest.
+   */
+  memoryOnly?: true;
+  /**
+   * conflict-copy-waits whose reason is quota_exceeded (the last refusal one of its copies met): the vault is this
+   * account's personal vault or one it owns, so the space that is out is this account's. Absent where it is someone else's.
+   */
+  spaceYours?: true;
+  /** conflict-copy-files-left-out: the name of the item the copy was made of, as this browser holds it; absent where it holds none. */
+  sourceName?: string;
   /** held-not-made / held-given-up: the log entry's kind of the change (`add`, `remove`, `role`, `offer`, `delete`...). */
   heldKind?: string;
   /**
@@ -993,6 +1233,18 @@ export class DamagedAttachmentError extends Error {
   }
 }
 
+/** The size check of a downloaded file ({@link VaultStore} resealedFile): the body is not as long as its ref says. */
+const FILE_SIZE_MISMATCH = "attachment does not match its declared size";
+
+/**
+ * Whether [e], thrown while a conflict copy's source file was read and opened, says the file will not open as it is (its
+ * ref holds no key, the body downloaded is not its size, or it does not decrypt under its key), never a fault, no
+ * answer, a refusal or a lock (core `ItemFailure.Corrupt`).
+ */
+function unopenable(e: unknown): boolean {
+  return e instanceof DamagedAttachmentError || e instanceof CryptoError || (e instanceof Error && e.message === FILE_SIZE_MISMATCH);
+}
+
 export class SyncIntegrityError extends Error {
   readonly code = "rev_regression";
   constructor(message: string) {
@@ -1008,6 +1260,23 @@ const CACHE_LOCK_WAIT_MS = 10_000;
 
 /** How long a sync waits for the pin refresh beside it before it sends its queue (design §4.4; see pinChecked). */
 const PIN_CHECK_WAIT_MS = 3_000;
+
+/**
+ * How long a save waits, in all, for the conflict-copy runs it starts: its drain's, its own and its reconcile pull's
+ * (VaultStore.copyRunsInSave). Past it the save is answered as saved with the copy said to wait ("conflict-copy-waits",
+ * as for any copy that waits), and the run goes on by itself and ends on its own: the job is kept at rest before any file
+ * goes up, so a tab closed meanwhile loses none of it. 5 s, the same as the shared engine and the browser extension, so
+ * every app answers a save the same way: a first run on a working connection (each file fetched, sealed and sent, then
+ * the put) ends well inside it, so the save's answer can still say a file the copy left out; and a slow or stalled server
+ * no longer holds the person's save for as long as that run takes.
+ */
+export const SAVE_WAIT_BOUND_MS = 5_000;
+
+/** A save under way: when its wait for copy runs ends, armed at its first such wait (VaultStore.copyRunsInSave). */
+interface SaveCopyWait {
+  ends: Promise<void> | null;
+  timer?: ReturnType<typeof setTimeout>;
+}
 
 /** AbortSignal.timeout where available (twin of client.ts's module-local helper). */
 function timeoutSignal(ms: number): AbortSignal | undefined {
@@ -1597,10 +1866,12 @@ export class VaultStore {
    *  destroy. Post-H135 the ASKING and the wiping are two seams: SignOutLink arms the inline
    *  confirm carrying this count before a USER sign-out, and App.signOut is the unconditional
    *  wipe choke point that surfaces the count on a definitive-401 it cannot block. (Corrected
-   *  by R07: this comment still described App.signOut raising a confirm it no longer raises.) */
+   *  by R07: this comment still described App.signOut raising a confirm it no longer raises.)
+   *  A conflict copy of an item with files that waits counts as one such change too (session.ts pendingSyncCount
+   *  counts the same from IndexedDB): it goes with the copy, and with the session where no copy is kept. */
   async queuedMutationCount(): Promise<number> {
-    const [pending, staged] = await Promise.all([this.cache.pending(), this.cache.stagedDenied()]);
-    return pending.length + staged.length;
+    const [pending, staged, copies] = await Promise.all([this.cache.pending(), this.cache.stagedDenied(), this.conflictCopiesWaiting()]);
+    return pending.length + staged.length + copies;
   }
 
   /** Design §4.4: the changes made here that were not sent, as the shared code counts them
@@ -1620,7 +1891,7 @@ export class VaultStore {
       const userId = this.account.userId;
       const [w, held] = await Promise.all([readWaiting(userId), heldStoreCount(userId)]);
       if (w.kind === "unreadable") throw new Error("this browser's copy can't be read to count its unsent changes");
-      if (w.kind === "read") return w.pending.length + w.staged.length + w.parked + (held?.parked ?? 0);
+      if (w.kind === "read") return w.pending.length + w.staged.length + w.parked + w.conflictCopies + (held?.parked ?? 0);
       return (await this.unsentChangeCount()) + (held?.parked ?? 0);
     }
     if (opts.leavingHeld === true) {
@@ -1629,7 +1900,7 @@ export class VaultStore {
       if (w.kind === "unreadable") throw new Error("this browser's copy can't be read to count its unsent changes");
       if (w.kind === "read") {
         const kept = new Set(held.flatMap((h) => h.parked.map((m) => m.mutationId)));
-        return [...w.pending, ...w.staged].filter((m) => !kept.has(m.mutationId)).length;
+        return [...w.pending, ...w.staged].filter((m) => !kept.has(m.mutationId)).length + w.conflictCopies;
       }
     }
     // After the database closed under this store (demoted by its onClosed, nothing deleted by that), the copy may still
@@ -1639,10 +1910,11 @@ export class VaultStore {
     if (this.closedUnderStore) {
       const w = await readWaiting(this.account.userId);
       if (w.kind === "unreadable") throw new Error("this browser's copy can't be read to count its unsent changes");
-      if (w.kind === "read") return w.pending.length + w.staged.length + w.parked;
+      if (w.kind === "read") return w.pending.length + w.staged.length + w.parked + w.conflictCopies;
     }
     let parked = 0;
     for (const h of this.holding.values()) parked += Array.isArray(h.parked) ? h.parked.length : 0;
+    // The queue's count holds each waiting conflict copy of an item with files; "send first" (a sync) runs them.
     return (await this.queuedMutationCount()) + parked;
   }
 
@@ -2835,6 +3107,16 @@ export class VaultStore {
    * surfaceStagedDenials so the Editor's failure UX is unchanged.
    */
   async sync(): Promise<void> {
+    try {
+      await this.syncCycle();
+    } finally {
+      // The sync is over: a conflict copy's source file that does not open counts once more in the next one. A save's
+      // own send runs before its sync, in the same one.
+      this.conflictPass = crypto.randomUUID();
+    }
+  }
+
+  private async syncCycle(): Promise<void> {
     if (this.closed) return; // A locked or signed-out session syncs nothing
     if (this.followRestoreStop()) return; // stopped after a jump of the server's counter, here or in another tab
     if (this.readOnlyCopy) return; // §4.4: nothing is sent to a forked origin, and nothing from it is accepted
@@ -3376,6 +3658,7 @@ export class VaultStore {
     // after the in-memory cursor advanced — would orphan the whole cache commit below.
     // Copy semantics on a failed push are unchanged from when this loop threw: the flag
     // stays set server-side and the copy waits for a later edit/device.
+    this.flaggedJobsRunInPull.clear();
     for (const item of conflictsToMaterialize) {
       // A reader must not materialize — its push would be denied (spec 03 §5); the
       // flag waits for a writer/owner on some device.
@@ -3386,6 +3669,10 @@ export class VaultStore {
         console.warn(`conflict materialization failed for ${item.itemId} (non-fatal; pull continues)`, e);
       }
     }
+    // Every other copy made from a marked row that still waits runs, or ends on finding another device's copy, in this
+    // pull's own pass, whether or not its row came marked again: none waits for a mark that may never come back. Inside a
+    // save (its reconcile pull) the save waits for them only within its bound, and they go on past it.
+    await this.copyRunsInSave(this.runConflictJobs("flagged", this.flaggedJobsRunInPull));
 
     // A1b: this pull's INV-HOME / INV-CONFLICT refusals, as ONE "the server sent an item under the wrong vault" notice.
     this.surfaceWrongVault();
@@ -3542,7 +3829,9 @@ export class VaultStore {
    * Puts the conflict copy of each of [ds] into the kept queue as a change of its own: sealed now, under the displaced
    * row's vault, with its own mutation id, so that a send whose answer was lost is answered by the server's dedup and a
    * reload sends it like any other waiting change. One the queue cannot take (its storage refuses the row, the seal
-   * refuses, or this browser keeps no queue) is held in memory with its mutation id for the next send. Never throws.
+   * refuses, or this browser keeps no queue) is held in memory with its mutation id for the next send. A copy of an item
+   * with files is no put of the queue: {@link conflictCopyMutation} makes its job (kept at rest, and held), which the
+   * end of the send runs ({@link makeHeldConflictCopies}). Never throws.
    */
   private async keepConflictCopies(ds: Displaced[], copies: Mutation[]): Promise<void> {
     for (const d of ds) {
@@ -3598,11 +3887,17 @@ export class VaultStore {
   /**
    * Sends each conflict copy held in memory on its own, under its own mutation id; one whose send fails, or is denied, is
    * held again. What a copy's own put displaced is settled by {@link conflictCopyMutation} and kept (queued, or held),
-   * and it is sent at the next send, not in this one: so the sending ends. Never throws.
+   * and it is sent at the next send, not in this one: so the sending ends. Then every conflict copy of an item with
+   * files that this browser's own put displaced runs its job ({@link runConflictJobs}); a job stays held until its copy
+   * landed. A copy made from a marked row runs only in a pull's own pass, once the store holds the server's rows: run
+   * before a pull, it would not see another device's copy that landed meanwhile, and would put over it. Never throws.
    */
   private async makeHeldConflictCopies(): Promise<void> {
     if (this.unmadeConflictCopies.length === 0 || (await this.restoreStopMarked())) return;
-    for (const held of this.unmadeConflictCopies.splice(0)) {
+    // A job stays in the list while it runs, so that a pull meanwhile finds it and leaves the conflict mark on.
+    const plain = this.unmadeConflictCopies.filter((h) => h.job === undefined);
+    this.unmadeConflictCopies = this.unmadeConflictCopies.filter((h) => h.job !== undefined);
+    for (const held of plain) {
       try {
         const ms = await this.conflictCopyMutation(held.displaced, held.mutationId);
         if (ms.length === 0) continue;
@@ -3614,12 +3909,702 @@ export class VaultStore {
         this.unmadeConflictCopies.push(held);
       }
     }
+    await this.copyRunsInSave(this.runConflictJobs("push"));
   }
 
-  /** Whether the conflict copy [copyId] waits to be sent: in the kept queue, or held in memory. */
+  /**
+   * Whether the conflict copy [copyId] waits to be sent: in the kept queue, held in memory (a job included), or as a job
+   * of this account kept at rest, which another tab of this browser may hold (a reload resumes it).
+   */
   private async conflictCopyWaits(copyId: string): Promise<boolean> {
-    for (const h of this.unmadeConflictCopies) if ((await conflictCopyId(h.displaced.item.itemId, h.displaced.winnerRev)) === copyId) return true;
-    return (await this.cache.pending()).some((m) => m.itemId === copyId);
+    for (const h of this.unmadeConflictCopies) {
+      if (h.job !== undefined) {
+        if (h.job.copyId === copyId) return true;
+        continue;
+      }
+      if ((await conflictCopyId(h.displaced.item.itemId, h.displaced.winnerRev)) === copyId) return true;
+    }
+    if ((await this.cache.pending()).some((m) => m.itemId === copyId)) return true;
+    return (await this.cache.conflictCopyJobs()).some((kept) => kept.copyId === copyId && this.keptJobOf(kept) !== null);
+  }
+
+  /** The job [kept] holds, where it is this account's record and opens as one; else null. */
+  private keptJobOf(kept: KeptConflictCopy): ConflictJob | null {
+    if (kept.owner !== this.account.userId) return null;
+    const plain = this.account.openLocalRecord(LOCAL_CONFLICT_COPY, kept.sealed);
+    if (plain === null) return null;
+    try {
+      return conflictJobOf(JSON.parse(fromUtf8(plain)), kept.copyId);
+    } catch {
+      return null;
+    } finally {
+      plain.fill(0);
+    }
+  }
+
+  // ---- conflict copies of items with files (spec 03 §5, §9) ----
+
+  /** The copy ids of the jobs that landed in this session: the copy is on the server, whether or not a pull brought it yet. */
+  private readonly landedConflictCopies = new Set<string>();
+  /** The copy ids of the jobs running now: a job runs once at a time. */
+  private readonly conflictJobsRunning = new Set<string>();
+  /** The copy ids of the jobs made from a marked row that the current pull's pass already ran, each once per pass. */
+  private readonly flaggedJobsRunInPull = new Set<string>();
+  /** The saves under way, each with its wait for copy runs ({@link copyRunsInSave}). */
+  private readonly saveCopyWaits = new Set<SaveCopyWait>();
+
+  /**
+   * Waits for [runs], copy runs that never throw. While a save is under way they are waited for only until its bound,
+   * {@link SAVE_WAIT_BOUND_MS} from its first wait for a copy run and shared by every copy run inside it (its drain's, its
+   * own and its reconcile pull's); with two saves under way, the earlier end holds. Past it the runs go on by themselves,
+   * each ending on its own and saying then what still waits.
+   */
+  private async copyRunsInSave(runs: Promise<void>): Promise<void> {
+    if (this.saveCopyWaits.size === 0) return runs;
+    const ends: Promise<void>[] = [];
+    for (const w of this.saveCopyWaits) {
+      if (w.ends === null) w.ends = new Promise<void>((r) => (w.timer = setTimeout(r, SAVE_WAIT_BOUND_MS)));
+      ends.push(w.ends);
+    }
+    await Promise.race([runs, ...ends]);
+  }
+
+  /** The held copy that runs the job of [copyId], if one waits. */
+  private heldConflictJob(copyId: string): HeldCopy | undefined {
+    return this.unmadeConflictCopies.find((h) => h.job?.copyId === copyId);
+  }
+
+  /**
+   * The job that copies [row] (whose document is [doc]) as the new item [copyId] named [name], made where none waits yet
+   * and kept at rest at once ({@link keepConflictJob}). [winnerRev]: the revision of the value that displaced [row].
+   * [kept]: the copy is a value a conflict copy kept or moved, never kept or moved again. A flagged row's job (the
+   * fallback) is not made where a push answer's job of the same copy is kept at rest, another tab's: that job makes the
+   * copy, and undefined is answered.
+   */
+  private async makeConflictJob(copyId: string, row: WireItem, doc: ItemDoc, name: string, winnerRev: number, road: ConflictCopyRoad, kept = false): Promise<HeldCopy | undefined> {
+    const had = this.heldConflictJob(copyId);
+    if (had !== undefined) return had;
+    const files: ConflictJobFile[] = [];
+    // A flagged row's copy (the fallback) uploads under fresh ids, never the ids the browser that displaced the version
+    // derives, so the two never take each other's files; the job keeps them at rest, so each retry uses the same ids.
+    for (const ref of doc.attachments ?? []) {
+      const newId = road === "flagged" ? crypto.randomUUID() : await uuidFromLabel(`conflict-file|${copyId}|${ref.id}`);
+      files.push({ srcId: ref.id, newId, newFileKey: toB64(randomBytes(32)) });
+    }
+    const keptRow: WireItem = { ...row, attachmentIds: [...row.attachmentIds] };
+    const job: ConflictJob = { copyId, itemId: row.itemId, vaultId: row.vaultId, winnerRev, row: keptRow, name, files, road, ...(kept ? { kept: true as const } : {}) };
+    const mutationId = await uuidFromLabel(`conflict-copy-put|${copyId}`);
+    const again = this.heldConflictJob(copyId);
+    if (again !== undefined) return again;
+    const held: HeldCopy = { displaced: { item: keptRow, winnerRev, pushedVaultId: row.vaultId }, mutationId, job };
+    this.unmadeConflictCopies.push(held);
+    if ((await this.keepConflictJob(job)) === "push-stands") {
+      this.unmadeConflictCopies = this.unmadeConflictCopies.filter((h) => h !== held);
+      return undefined;
+    }
+    this.noteConflictCopiesWaiting();
+    return held;
+  }
+
+  /**
+   * [job] sealed whole with the account's own key into the cache (in memory where this browser keeps no copy), its owner,
+   * this account, named beside it in the clear and in the seal's associated data (Account.sealLocalRecord names the
+   * account): a swapped owner does not open. A flagged row's job (the fallback) is never written over this account's
+   * push answer's job of the same copy, which another tab keeps at rest: then nothing is written and "push-stands" is
+   * answered. "memory": the job was not kept at rest and waits in memory.
+   */
+  private async keepConflictJob(job: ConflictJob): Promise<"kept" | "memory" | "push-stands"> {
+    let pushStands = false;
+    try {
+      const plain = utf8(JSON.stringify(job));
+      const sealed = this.account.sealLocalRecord(LOCAL_CONFLICT_COPY, plain);
+      plain.fill(0);
+      const stands = job.road === "flagged" ? (kept: KeptConflictCopy) => (pushStands = this.keptJobOf(kept)?.road === "push") : undefined;
+      if (await this.cache.putConflictCopyJob(job.copyId, sealed, this.account.userId, stands)) {
+        if (this.cache.durable) this.conflictJobsAtRest.add(job.copyId);
+        return "kept";
+      }
+      if (pushStands) return "push-stands";
+      console.warn("a waiting conflict copy was not kept at rest; it waits in memory");
+    } catch (e) {
+      console.warn("a waiting conflict copy was not kept at rest; it waits in memory", e);
+    }
+    return "memory";
+  }
+
+  /**
+   * [job], moved to fresh file ids, kept as {@link keepConflictJob} keeps a flagged row's job, with [bodies] (upload-ready,
+   * by the fresh file id) as its only kept bodies, in one write that removes the bodies kept before. Answers as
+   * keepConflictJob does: only "kept" lets anything be sent.
+   */
+  private async keepFreshConflictJob(job: ConflictJob, bodies: ReadonlyMap<string, Uint8Array>): Promise<"kept" | "memory" | "push-stands"> {
+    let pushStands = false;
+    try {
+      const plain = utf8(JSON.stringify(job));
+      const sealed = this.account.sealLocalRecord(LOCAL_CONFLICT_COPY, plain);
+      plain.fill(0);
+      const records = [...bodies].map(([newId, body]) => ({ newId, sealed: this.account.sealLocalRecord(LOCAL_CONFLICT_COPY, concat(conflictBodyTag(job.copyId, newId), body)) }));
+      const stands = (kept: KeptConflictCopy): boolean => (pushStands = this.keptJobOf(kept)?.road === "push");
+      if (await this.cache.putConflictCopyFresh(job.copyId, sealed, records, this.account.userId, stands)) {
+        if (this.cache.durable) this.conflictJobsAtRest.add(job.copyId);
+        return "kept";
+      }
+      if (pushStands) return "push-stands";
+      console.warn("a waiting conflict copy was not kept at rest under its fresh ids; it waits and sends nothing");
+    } catch (e) {
+      console.warn("a waiting conflict copy was not kept at rest under its fresh ids; it waits and sends nothing", e);
+    }
+    return "memory";
+  }
+
+  /**
+   * Every job kept at rest that this store does not hold yet, taken into memory, and said: a reload resumes the copies
+   * that waited, from where they stopped. Only a record whose owner is this account is opened: one of another account,
+   * or one that names no owner (kept before owners were named), is left as it is, never given up, removed or counted. A
+   * record of this account that does not open under its key for this purpose holds nothing that can be sent: it is
+   * given up ({@link giveUpConflictJob}, unreadable, with no vault, road or name). One that opens but no longer reads as
+   * a job is left as it is, unused.
+   */
+  private async loadConflictJobs(): Promise<void> {
+    for (const kept of await this.cache.conflictCopyJobs()) {
+      if (kept.owner !== this.account.userId) continue;
+      if (this.heldConflictJob(kept.copyId) !== undefined) continue;
+      const plain = this.account.openLocalRecord(LOCAL_CONFLICT_COPY, kept.sealed);
+      if (plain === null) {
+        await this.giveUpConflictJob(kept.copyId, undefined, "unreadable");
+        continue;
+      }
+      let job: ConflictJob | null;
+      try {
+        job = conflictJobOf(JSON.parse(fromUtf8(plain)), kept.copyId);
+      } catch {
+        job = null;
+      } finally {
+        plain.fill(0);
+      }
+      if (job === null) continue;
+      if (this.cache.durable) this.conflictJobsAtRest.add(job.copyId);
+      this.unmadeConflictCopies.push({ displaced: { item: job.row, winnerRev: job.winnerRev, pushedVaultId: job.vaultId }, mutationId: await uuidFromLabel(`conflict-copy-put|${job.freshId ?? job.copyId}`), job });
+    }
+    this.noteConflictCopiesWaiting();
+  }
+
+  /**
+   * The notice that conflict copies wait in this browser ("conflict-copy-waits") made true again: one per vault with a
+   * waiting job, counting them, and none for a vault where none waits.
+   */
+  private noteConflictCopiesWaiting(): void {
+    // One per vault, road and where the copies wait (at rest, or in this tab's memory only): each has words of its own. A
+    // notice about one copy names its item, where this browser holds it.
+    const byVault = new Map<string, { vaultId: string; road: ConflictCopyRoad; memoryOnly: boolean; n: number; itemId: string }>();
+    const keyOf = (vaultId: string, road: ConflictCopyRoad | undefined, memoryOnly: boolean): string => `${vaultId}|${road}|${memoryOnly ? "m" : "k"}`;
+    for (const h of this.unmadeConflictCopies) {
+      // A flagged row's copy (the fallback) is never said to wait.
+      if (h.job === undefined || h.job.road === "flagged") continue;
+      const memoryOnly = !this.conflictJobsAtRest.has(h.job.copyId);
+      const at = keyOf(h.job.vaultId, h.job.road, memoryOnly);
+      const had = byVault.get(at);
+      byVault.set(at, { vaultId: h.job.vaultId, road: h.job.road, memoryOnly, n: (had?.n ?? 0) + 1, itemId: h.job.itemId });
+    }
+    const nameOf = (w: { n: number; itemId: string }): string | undefined => (w.n === 1 ? this.openedItem(w.itemId)?.doc.name : undefined);
+    // Its reason is quota_exceeded while that was the last refusal one of its copies met, naming then whose space is out.
+    const full = (w: { vaultId: string; road: ConflictCopyRoad; memoryOnly: boolean }): boolean =>
+      this.unmadeConflictCopies.some((h) => h.job !== undefined && keyOf(h.job.vaultId, h.job.road, !this.conflictJobsAtRest.has(h.job.copyId)) === keyOf(w.vaultId, w.road, w.memoryOnly) && this.conflictCopyWaitReasons.get(h.job.copyId) === QUOTA_EXCEEDED);
+    const yours = (vaultId: string): boolean => vaultId === this.account.personalVaultId || this.account.roleFor(vaultId) === "owner";
+    this.noticeList = this.noticeList.filter((n) => {
+      if (n.kind !== "conflict-copy-waits") return true;
+      const w = byVault.get(keyOf(n.vaultId, n.road, n.memoryOnly === true));
+      if (w === undefined || w.n !== n.parkedCount || nameOf(w) !== n.itemName) return false;
+      const f = full(w);
+      return (n.reason === QUOTA_EXCEEDED) === f && (n.spaceYours === true) === (f && yours(w.vaultId));
+    });
+    for (const w of byVault.values()) {
+      if (this.noticeList.some((x) => x.kind === "conflict-copy-waits" && x.vaultId === w.vaultId && x.road === w.road && (x.memoryOnly === true) === w.memoryOnly)) continue;
+      // Two roads of one vault are two notices (pushNotice would fold them into one).
+      const itemName = nameOf(w);
+      const f = full(w);
+      this.noticeList.push({
+        id: crypto.randomUUID(),
+        vaultId: w.vaultId,
+        vaultName: this.liveVaultName(w.vaultId),
+        kind: "conflict-copy-waits",
+        parkedCount: w.n,
+        road: w.road,
+        ...(w.memoryOnly ? { memoryOnly: true as const } : {}),
+        ...(itemName !== undefined ? { itemName } : {}),
+        ...(f ? { reason: QUOTA_EXCEEDED } : {}),
+        ...(f && yours(w.vaultId) ? { spaceYours: true as const } : {}),
+      });
+    }
+  }
+
+  /** The copy ids whose job this store kept at rest in its offline copy (or took from it): the others wait in memory only. */
+  private readonly conflictJobsAtRest = new Set<string>();
+
+  /** How many conflict copies of items with files wait in this browser: held in memory, or kept at rest for this account, each once. */
+  private async conflictCopiesWaiting(): Promise<number> {
+    const ids = new Set<string>();
+    for (const h of this.unmadeConflictCopies) if (h.job !== undefined) ids.add(h.job.copyId);
+    try {
+      for (const kept of await this.cache.conflictCopyJobs()) if (kept.owner === this.account.userId) ids.add(kept.copyId);
+    } catch {
+      /* the ones in memory are counted */
+    }
+    return ids.size;
+  }
+
+  /**
+   * The upload-ready bodies of [job]'s files kept at rest, by the copy's file id: a file whose body is missing or does not
+   * open as its own is absent (its body is made again from its source).
+   */
+  private async keptConflictBodies(job: ConflictJob): Promise<Map<string, Uint8Array>> {
+    // Only the bodies kept for this account: another account's, or one of no owner, is never opened.
+    const mine = (await this.cache.conflictCopyBodies(job.copyId)).filter((b) => b.owner === this.account.userId);
+    const records = new Map(mine.map((b) => [b.newId, b.sealed]));
+    const out = new Map<string, Uint8Array>();
+    for (const f of job.files) {
+      const sealed = records.get(f.newId);
+      if (sealed === undefined) continue;
+      const plain = this.account.openLocalRecord(LOCAL_CONFLICT_COPY, sealed);
+      const tag = conflictBodyTag(job.copyId, f.newId);
+      if (plain === null || plain.length < tag.length || !tag.every((x, i) => plain[i] === x)) continue;
+      out.set(f.newId, plain.slice(tag.length));
+    }
+    return out;
+  }
+
+  /** [bodies] (upload-ready, by the copy's file id) sealed again with the account's own key and kept beside any kept already, in one transaction. */
+  private async keepConflictBodies(job: ConflictJob, bodies: ReadonlyMap<string, Uint8Array>): Promise<void> {
+    try {
+      const records = [...bodies].map(([newId, body]) => ({ newId, sealed: this.account.sealLocalRecord(LOCAL_CONFLICT_COPY, concat(conflictBodyTag(job.copyId, newId), body)) }));
+      if (!(await this.cache.putConflictCopyBodies(job.copyId, records, this.account.userId))) console.warn("the files of a waiting conflict copy were not kept at rest");
+    } catch (e) {
+      console.warn("the files of a waiting conflict copy were not kept at rest", e);
+    }
+  }
+
+  /**
+   * Runs the job of every conflict copy of an item with files that waits on [road] ({@link runConflictJob}), but those in
+   * [skip], then says what waits.
+   */
+  private async runConflictJobs(road: ConflictCopyRoad, skip: ReadonlySet<string> = new Set()): Promise<void> {
+    for (const held of this.unmadeConflictCopies.filter((h) => h.job?.road === road && !skip.has(h.job.copyId))) await this.runConflictJob(held);
+    this.noteConflictCopiesWaiting();
+  }
+
+  /**
+   * One conflict copy of an item with files, in order: the copy's file bodies (each source file read and opened, then
+   * sealed under the copy's own key, {@link resealedFile}), kept at rest before anything goes up, or the ones kept
+   * already; each uploaded bound to the copy; then the copy is put, directly and never queued, under the job's own
+   * mutation id, naming only its own files. A source the server answers 403 no_grant, with no body kept, is left out of
+   * the copy's document, and once the copy landed a "conflict-copy-files-left-out" notice counts and names those files.
+   * Answers whether the copy is on the server (applied, or a conflict on a
+   * re-send of the same put): then the job and its bodies go, in one transaction. A refusal, a fault or no answer leaves
+   * the job waiting, fails nothing and drops nothing (never "write-rejected"); its bodies stay for the next try. Never
+   * throws.
+   */
+  private async runConflictJob(held: HeldCopy): Promise<boolean> {
+    let job = held.job!;
+    if (this.closed || this.conflictJobsRunning.has(job.copyId)) return false;
+    // A job ends only on its own put's answer, sent or sent again under its one mutation id (the server's journal answers a
+    // repeat with the first answer): a copy found under its id that this browser did not put is put over. Only a flagged
+    // row's copy (the fallback) ends on finding one, putting nothing, and only where that row opens to the version it
+    // would copy (decided below, once its files are at hand).
+    if (this.landedConflictCopies.has(job.copyId)) {
+      await this.endConflictJob(job.copyId);
+      return true;
+    }
+    // A copy no save can land is given up: the vault is held apart after it left this account, or is now reader-only for
+    // it. A vault whose key is not held or does not work now, or that may not be written for another cause, waits.
+    if (this.holding.has(job.vaultId)) {
+      await this.giveUpConflictJob(job.copyId, job, "gone");
+      return false;
+    }
+    if (this.account.roleFor(job.vaultId) === "reader") {
+      await this.giveUpConflictJob(job.copyId, job, "reader");
+      return false;
+    }
+    // Refused by an answer that can mean the vault was lost: it waits, not sent again, until a pull that started after the
+    // refusal has shown the vault; then it is given up in the form the vault takes as that pull showed it (still granted:
+    // refused; no longer granted: gone).
+    const refusedBefore = this.grantRefusedConflictCopies.get(job.copyId);
+    if (refusedBefore !== undefined) {
+      if (this.freshestCompletedPullStart > refusedBefore) {
+        await this.giveUpConflictJob(job.copyId, job, this.account.roleFor(job.vaultId) !== null ? "refused" : "gone");
+      }
+      return false;
+    }
+    if (!this.mayWrite(job.vaultId) || !this.account.canSealUnder(job.vaultId)) return false;
+    this.conflictJobsRunning.add(job.copyId);
+    // The last refusal this run met, where the copy waits after it (its waiting notice says whose space is out only while
+    // it is quota_exceeded).
+    let waitReason: string | undefined;
+    try {
+      let doc: ItemDoc;
+      try {
+        doc = this.account.decryptItem(job.row);
+      } catch {
+        // The key for its vault is held and works (mayWrite, just asked): a version that does not open under it holds
+        // nothing that can be sent. A format newer than this build waits for an update.
+        if (job.row.formatVersion > ITEM_FORMAT_VERSION || !this.account.mayWrite(job.vaultId)) return false;
+        this.conflictJobsRunning.delete(job.copyId);
+        await this.giveUpConflictJob(job.copyId, job, "unreadable");
+        return false;
+      }
+      let sources: AttachmentRef[] = [];
+      for (const f of job.files) {
+        const src = (doc.attachments ?? []).find((a) => a.id === f.srcId);
+        if (src === undefined) return false;
+        sources.push(src);
+      }
+      // A file whose body this browser kept is used, whatever the server answers for its source. Of the others, only a
+      // source the server answers 403 no_grant (it does not hold the file for this account) is left out; any other
+      // answer waits, before anything is sent, keeping the bodies already made.
+      let kept = await this.keptConflictBodies(job);
+      let made = new Map<string, Uint8Array>();
+      const leftOut = new Set<number>();
+      // A source that downloads and does not open counts one more failed sync, once per sync (kept with the job); the
+      // copy waits until that file has failed on OPEN_FAIL_SYNCS separate syncs, and then lands without it.
+      const unopened = new Set<number>();
+      const fails = job.files.map((f) => f.openFails ?? 0);
+      const counts = job.failPass !== this.conflictPass;
+      let grew = false;
+      let opensLater = false;
+      const keepCounts = async (): Promise<void> => {
+        if (!grew || this.closed) return;
+        const counted: ConflictJob = { ...job, files: job.files.map((f, i) => ({ ...f, openFails: fails[i]! })), failPass: this.conflictPass };
+        held.job = counted;
+        await this.keepConflictJob(counted);
+      };
+      for (let i = 0; i < job.files.length; i++) {
+        const f = job.files[i]!;
+        if (kept.has(f.newId)) continue;
+        try {
+          made.set(f.newId, await this.resealedFile(sources[i]!, f.newFileKey));
+        } catch (e) {
+          if (e instanceof ApiError && e.status === 403 && e.code === "no_grant") {
+            leftOut.add(i);
+            continue;
+          }
+          if (unopenable(e) && !this.closed) {
+            if (counts && fails[i]! < OPEN_FAIL_SYNCS) {
+              fails[i] = fails[i]! + 1;
+              grew = true;
+            }
+            if (fails[i]! >= OPEN_FAIL_SYNCS) unopened.add(i);
+            else opensLater = true;
+            continue;
+          }
+          if (made.size > 0 && !this.closed) await this.keepConflictBodies(job, made);
+          await keepCounts();
+          throw e;
+        }
+      }
+      if (made.size > 0) await this.keepConflictBodies(job, made);
+      await keepCounts();
+      if (opensLater) return false;
+      // A flagged row's copy (the fallback) never lands without a file: one left out gives it up, leaving nothing under
+      // the copy id, and the copy of the browser that displaced the version still lands with every file.
+      if (job.road === "flagged" && (leftOut.size > 0 || unopened.size > 0)) {
+        await this.giveUpConflictJob(job.copyId, job, "unreadable");
+        return false;
+      }
+      // A flagged row's copy and a row under its id: that row ends the job only where it opens to the version the copy
+      // would be ({@link sameValue}: apart from the mark where both names end in one, its files by name and content):
+      // another browser's copy of that version stands, nothing is said and no second copy is made. A row there that does
+      // not open, or opens to another version (revisions repeat after a restore from a backup, so the id can name an older
+      // copy of another version), sends the copy under a fresh random id instead, kept in its job before any of its files
+      // or its put leaves; a job whose record cannot be written with it waits and sends nothing. A job whose put already
+      // left under the copy id ({@link ConflictJob.sent}) never ends on a row there that opens to the copy: that row may
+      // be its own put, so the put goes again under its one mutation id, and the answer settles what it displaced.
+      let moveToFresh = false;
+      if (job.road === "flagged" && job.freshId === undefined && this.holdsRowUnder(job.copyId)) {
+        const all = job.files.map((f, i): AttachmentRef => ({ id: f.newId, name: sources[i]!.name, size: sources[i]!.size, fileKey: f.newFileKey }));
+        const bodies = new Map(job.files.map((f) => [f.newId, kept.get(f.newId) ?? made.get(f.newId)!] as const));
+        if (!(await this.rowUnderOpensTo(job.copyId, { ...doc, name: job.name, attachments: all }, bodies))) moveToFresh = true;
+        else if (job.sent !== true) {
+          await this.endConflictJob(job.copyId);
+          return true;
+        }
+      }
+      if (moveToFresh) {
+        // The server binds a file to one item, and an earlier try may have bound the copy's files to the copy id: under
+        // the fresh id every file takes a fresh random id and a fresh random key too, its body opened under its first key
+        // and sealed again under the new one. A body that does not open under its first key (damaged here) is left out,
+        // and the copy lands with the rest. The job, with the new ids and keys, and the new bodies are kept at rest in one
+        // write that also removes the first bodies, before anything is sent; the first ids and keys are never used again.
+        const files: ConflictJobFile[] = [];
+        const freshSources: AttachmentRef[] = [];
+        const freshBodies = new Map<string, Uint8Array>();
+        for (let i = 0; i < job.files.length; i++) {
+          const f = job.files[i]!;
+          const newFileKey = toB64(randomBytes(32));
+          const body = resealedBody(kept.get(f.newId) ?? made.get(f.newId)!, f.newFileKey, newFileKey);
+          if (body === null) continue;
+          const newId = crypto.randomUUID();
+          files.push({ srcId: f.srcId, newId, newFileKey });
+          freshSources.push(sources[i]!);
+          freshBodies.set(newId, body);
+        }
+        const moved: ConflictJob = { ...job, files, freshId: crypto.randomUUID() };
+        const keptAs = await this.keepFreshConflictJob(moved, freshBodies);
+        if (keptAs === "push-stands") this.unmadeConflictCopies = this.unmadeConflictCopies.filter((h) => h !== held);
+        if (keptAs !== "kept") return false;
+        held.mutationId = await uuidFromLabel(`conflict-copy-put|${moved.freshId}`);
+        held.job = moved;
+        job = moved;
+        sources = freshSources;
+        kept = freshBodies;
+        made = new Map();
+      }
+      const putId = job.freshId ?? job.copyId;
+      const refs: AttachmentRef[] = [];
+      for (let i = 0; i < job.files.length; i++) {
+        if (leftOut.has(i) || unopened.has(i)) continue;
+        const f = job.files[i]!;
+        try {
+          await this.uploadInto(job.vaultId, f.newId, putId, kept.get(f.newId) ?? made.get(f.newId)!);
+        } catch (e) {
+          throw copyRefusalOf(e);
+        }
+        if (this.closed) return false;
+        refs.push({ id: f.newId, name: sources[i]!.name, size: sources[i]!.size, fileKey: f.newFileKey });
+      }
+      // A conflict copy never names a file of its source: the server binds each file to one item.
+      if (refs.some((r) => job.files.some((f) => f.srcId === r.id))) return false;
+      // A flagged row's copy sent under the copy id says so in its job at rest before its put first leaves; a job whose
+      // record cannot be written with it waits and sends nothing.
+      if (job.road === "flagged" && job.freshId === undefined && job.sent !== true) {
+        const sent: ConflictJob = { ...job, sent: true };
+        const keptAs = await this.keepConflictJob(sent);
+        if (keptAs === "push-stands") this.unmadeConflictCopies = this.unmadeConflictCopies.filter((h) => h !== held);
+        if (keptAs !== "kept") return false;
+        held.job = sent;
+        job = sent;
+      }
+      const m: Mutation = { ...this.putMutation(envelopeProvenance(job.vaultId), putId, { ...doc, name: job.name, attachments: refs }, 0), mutationId: held.mutationId };
+      let resp: PushResponse;
+      try {
+        resp = await this.sendItemChanges([m]);
+      } catch (e) {
+        throw copyRefusalOf(e);
+      }
+      const r = resp.results.find((x) => x.mutationId === m.mutationId);
+      if (r === undefined) return false;
+      // Refused for this account's grant: the vault, as a later pull shows it, decides the words.
+      if (r.status === "denied") throw new CopyRefusedError("grant");
+      if (r.status === "rejected") {
+        const reason = r.reason ?? "rejected";
+        const how = copyRowRefusal(reason);
+        if (how !== "waits") throw new CopyRefusedError(how);
+        waitReason = reason;
+        return false;
+      }
+      if (r.status !== "applied" && r.status !== "conflict") return false;
+      // What the copy's own put displaced is settled before the job ends, so that what it keeps is at rest first. A fault
+      // reading it leaves the job waiting: the next run's put is answered by the server's journal.
+      if (r.status === "conflict") {
+        const bodies = new Map(refs.map((ref) => [ref.id, kept.get(ref.id) ?? made.get(ref.id)!] as const));
+        if (!(await this.settleCopyPutConflict(job, m, r, bodies))) return false;
+      }
+      await this.endConflictJob(job.copyId);
+      // Once the copy is on the server, and once per copy (its job is gone): how many files were left out, and their names.
+      if ((leftOut.size > 0 || unopened.size > 0) && job.road !== "flagged") {
+        const fileNames = [...leftOut].map((i) => sources[i]!.name);
+        const unopenableNames = [...unopened].map((i) => sources[i]!.name);
+        // Two copies of one vault are two notices (pushNotice would fold them into one); one copy with both reasons is one.
+        this.noticeList = this.noticeList.filter((x) => !(x.kind === "conflict-copy-files-left-out" && x.copyId === job.copyId));
+        const sourceName = this.openedItem(job.itemId)?.doc.name;
+        this.noticeList.push({
+          ...(sourceName !== undefined ? { sourceName } : {}),
+          id: crypto.randomUUID(),
+          vaultId: job.vaultId,
+          vaultName: this.liveVaultName(job.vaultId),
+          kind: "conflict-copy-files-left-out",
+          parkedCount: fileNames.length + unopenableNames.length,
+          itemName: job.name,
+          fileNames,
+          ...(unopenableNames.length > 0 ? { unopenableNames } : {}),
+          road: job.road,
+          copyId: job.copyId,
+        });
+      }
+      return true;
+    } catch (e) {
+      if (e instanceof CopyRefusedError && !this.closed) {
+        this.conflictJobsRunning.delete(job.copyId);
+        await this.settleRefusedCopy(job, e.how);
+        return false;
+      }
+      if (e instanceof ApiError) waitReason = e.code;
+      if (!(e instanceof SessionClosedError)) console.warn("a conflict copy with files was not sent; it waits for the next send", e);
+      return false;
+    } finally {
+      this.conflictJobsRunning.delete(job.copyId);
+      if (waitReason !== undefined && this.unmadeConflictCopies.some((h) => h.job?.copyId === job.copyId)) this.conflictCopyWaitReasons.set(job.copyId, waitReason);
+      else this.conflictCopyWaitReasons.delete(job.copyId);
+    }
+  }
+
+  /**
+   * The value that [m], the put of [job]'s copy, displaced where the server answered it `conflict` ([r]), settled. A
+   * deletion goes the road of any put over one ({@link noteBroughtBack}). A value is kept where it differs from the copy
+   * as put ({@link keepFromConflictCopy}, given [bodies], the copy's upload-ready file bodies by its file id); another
+   * browser's copy of the same version stays in the copy's history and is never kept as a second item. Where the answer
+   * carries no displaced value, the newest version the copy's history keeps below the put's revision is read in its
+   * place; where the history answers and keeps none, the copy has landed and nothing is kept or said. False where that
+   * read failed: the job then waits. The mark the server set on the copy is cleared by the road that never copies a
+   * marked conflict copy.
+   */
+  private async settleCopyPutConflict(job: ConflictJob, m: Mutation, r: MutationResult, bodies: ReadonlyMap<string, Uint8Array>): Promise<boolean> {
+    if (r.newItemRev == null) return true;
+    let item = r.serverItem;
+    if (item === undefined) {
+      const read = await this.versionBelow(m.itemId, job.vaultId, r.newItemRev);
+      if (read === "failed") return false;
+      if (read === "not-kept") return true;
+      item = read;
+    }
+    if (item.deleted) {
+      this.noteBroughtBack(m, r.newItemRev);
+      return true;
+    }
+    // A value a conflict copy kept or moved is kept or moved at most once: its own conflict ends it as landed.
+    if (job.kept === true) {
+      await this.noteSavedOver(m, item, r.newItemRev, bodies);
+      return true;
+    }
+    await this.keepConflictCopies([{ item, winnerRev: r.newItemRev, pushedVaultId: job.vaultId, put: m, ownBodies: bodies }], []);
+    return true;
+  }
+
+  /**
+   * The newest version of [itemId] (in [vaultId]) that its history keeps below [rev], as a row: one whose sealed value is
+   * empty is a deletion. "not-kept" only where the server answered and its list has none; "failed" for every other answer.
+   */
+  private async versionBelow(itemId: string, vaultId: string, rev: number): Promise<WireItem | "not-kept" | "failed"> {
+    let versions: ItemVersion[];
+    try {
+      versions = (await this.wire.itemVersions(itemId)).versions;
+    } catch {
+      return "failed";
+    }
+    let best: ItemVersion | null = null;
+    for (const v of versions) if (v.rev < rev && (best === null || v.rev > best.rev)) best = v;
+    if (best === null) return "not-kept";
+    const deleted = best.blob === "";
+    return { itemId, vaultId, rev: best.rev, createdAt: best.archivedAt, updatedAt: best.archivedAt, deleted, conflict: false, formatVersion: best.formatVersion, attachmentIds: [], blob: deleted ? null : best.blob };
+  }
+
+  /**
+   * A refusal of [job]'s upload or put that is not a wait, settled: for good, given up now (the vault was writable for
+   * this run, so in its still-granted form); one that can mean the vault was lost, given up in a run after a pull that
+   * started after the refusal ({@link runConflictJob}); unknown_attachment, every file sent once more by the next run, then given up. A copy of the
+   * held-newer road is never given up for a refusal: it waits.
+   */
+  private async settleRefusedCopy(job: ConflictJob, how: Exclude<CopyRefusal, "waits">): Promise<void> {
+    if (job.road === "held-newer") return;
+    if (how === "grant") {
+      if (!this.grantRefusedConflictCopies.has(job.copyId)) this.grantRefusedConflictCopies.set(job.copyId, this.pullStartCounter);
+      return;
+    }
+    if (how === "unknown" && !this.unknownAnsweredConflictCopies.has(job.copyId)) {
+      this.unknownAnsweredConflictCopies.add(job.copyId);
+      return;
+    }
+    await this.giveUpConflictJob(job.copyId, job, "refused");
+  }
+
+  /**
+   * Copies refused by an answer that can mean the vault was lost, by copy id, each with the pull count at the refusal:
+   * given up in a run after a pull that started later ({@link runConflictJob}).
+   */
+  private readonly grantRefusedConflictCopies = new Map<string, number>();
+  /** Copies whose put was answered unknown_attachment once: a second such answer gives the copy up. */
+  private readonly unknownAnsweredConflictCopies = new Set<string>();
+  /** The last refusal code each waiting copy met, by copy id ({@link runConflictJob}). */
+  private readonly conflictCopyWaitReasons = new Map<string, string>();
+
+  /** What the runs of [copyId] noted of its refusals, forgotten. */
+  private forgetCopyRefusals(copyId: string): void {
+    this.grantRefusedConflictCopies.delete(copyId);
+    this.unknownAnsweredConflictCopies.delete(copyId);
+    this.conflictCopyWaitReasons.delete(copyId);
+  }
+
+  /** The copy ids given up in this session ({@link giveUpConflictJob}): such a copy is not made again. */
+  private readonly givenUpConflictCopies = new Set<string>();
+  /**
+   * The sync a run of a conflict copy's job counts a file that did not open in: a new one after each {@link sync} ends, so
+   * a save's own send and its sync are one. One sync counts each file once.
+   */
+  private conflictPass: string = crypto.randomUUID();
+
+  /**
+   * The copy [copyId] given up ("conflict-copy-given-up", [reason]): retrying stops, its job leaves memory and its record
+   * and kept bodies leave the cache together, and the notice is raised once per copy. [job] is undefined where its record
+   * did not open (no vault, road or name is known then).
+   */
+  private async giveUpConflictJob(copyId: string, job: ConflictJob | undefined, reason: "reader" | "gone" | "refused" | "unreadable"): Promise<void> {
+    const first = !this.givenUpConflictCopies.has(copyId);
+    this.givenUpConflictCopies.add(copyId);
+    this.forgetCopyRefusals(copyId);
+    this.unmadeConflictCopies = this.unmadeConflictCopies.filter((h) => h.job?.copyId !== copyId);
+    try {
+      await this.cache.dropConflictCopy(copyId, this.account.userId);
+    } catch (e) {
+      console.warn("a given-up conflict copy's record was not removed (removed at the next reload)", e);
+    }
+    // A flagged row's copy (the fallback) says nothing in any state: every line belongs to the copy of the browser that
+    // displaced the version, which still holds it.
+    if (first && job?.road !== "flagged" && !this.noticeList.some((n) => n.kind === "conflict-copy-given-up" && n.copyId === copyId)) {
+      const itemName = job === undefined ? undefined : this.openedItem(job.itemId)?.doc.name;
+      this.noticeList.push({
+        id: crypto.randomUUID(),
+        vaultId: job?.vaultId ?? "",
+        vaultName: job === undefined ? "" : this.liveVaultName(job.vaultId),
+        kind: "conflict-copy-given-up",
+        reason,
+        ...(job !== undefined ? { road: job.road } : {}),
+        ...(itemName !== undefined ? { itemName } : {}),
+        copyId,
+      });
+    }
+    this.noteConflictCopiesWaiting();
+  }
+
+  /** The copy [copyId] is on the server: its job out of memory, and its record and kept bodies out of the cache together. */
+  private async endConflictJob(copyId: string): Promise<void> {
+    this.landedConflictCopies.add(copyId);
+    this.forgetCopyRefusals(copyId);
+    this.unmadeConflictCopies = this.unmadeConflictCopies.filter((h) => h.job?.copyId !== copyId);
+    try {
+      await this.cache.dropConflictCopy(copyId, this.account.userId);
+    } catch (e) {
+      console.warn("a landed conflict copy's record was not removed (a later reload finds the copy there and removes it)", e);
+    }
+    this.noteConflictCopiesWaiting();
+  }
+
+  /**
+   * [src]'s file read from the server and opened under its own key, then sealed under [newFileKey], a key minted for a
+   * copy and never the source's: the upload-ready body. A file key that is no key throws DamagedAttachmentError, a size
+   * that does not match throws, a lock meanwhile throws SessionClosedError. Shared by a held copy's items
+   * ({@link putHeldCopy}) and a conflict copy ({@link runConflictJob}).
+   */
+  private async resealedFile(src: AttachmentRef, newFileKey: string): Promise<Uint8Array> {
+    const expected = wireLength(src.size);
+    // A file key that is no key is a file that cannot be copied: nothing is downloaded.
+    const heldKey = fileKeyOf(src.fileKey);
+    if (heldKey === null) throw new DamagedAttachmentError();
+    const bytes = await this.wire.downloadAttachment(src.id);
+    if (this.closed) throw new SessionClosedError();
+    if (expected === null || bytes.length !== expected) throw new Error(FILE_SIZE_MISMATCH);
+    const plain = decryptAttachment(heldKey, bytes.subarray(0, HEADER_BYTES), bytes.subarray(HEADER_BYTES));
+    heldKey.fill(0);
+    const enc = encryptAttachment(fromB64(newFileKey), plain);
+    plain.fill(0);
+    return concat(enc.header, enc.ciphertext);
   }
 
   /**
@@ -4211,6 +5196,9 @@ export class VaultStore {
     this.cursor = await this.cache.cursor();
     this._lastSyncAt = await this.cache.lastSyncAt();
     this.surfaceKeyAnomalies();
+    // The conflict copies with files that waited when this browser's last session ended: held again (the next send runs
+    // them) and said.
+    await this.loadConflictJobs().catch((e: unknown) => console.warn("the waiting conflict copies were not read back (read at the next unlock)", e));
   }
 
   /** §D.1: buffer one cache op into the current pull's one-tx commit — records nothing
@@ -4438,24 +5426,49 @@ export class VaultStore {
     // pull we hold only the flagged value, so this path is a FALLBACK plus the flag-clearer: if
     // the push side already materialized the copy (deterministic id over (itemId, rev), spec 03
     // §5), skip re-creating it and just clear the flag; otherwise (the conflict was caused by a
-    // client that didn't materialize) preserve at least this value so clearing the flag doesn't
-    // erase the only trace.
+    // client that didn't materialize) make the copy below, so clearing the flag doesn't erase the
+    // only trace.
     const copyId = await conflictCopyId(item.itemId, item.rev);
     const mutations: Mutation[] = [];
     // A row this browser's own put brought back from a deletion (noteBroughtBack) displaced no version: its mark (an
     // older server's, or a replay journaled before the server stopped storing it) is only cleared, and nothing copied.
-    // A copy made from the displaced value that still waits to be sent (in the kept queue, or held in memory) is that
-    // copy: the flagged value, which is this browser's own, is not copied in its place. A flagged conflict copy (its name
+    // A copy made from the displaced value that still waits to be sent (in the kept queue, held in memory, or kept at rest
+    // as a job, perhaps another tab's) is that copy: the flagged value, which is this browser's own, is not copied in its
+    // place. A flagged conflict copy (its name
     // ends with the mark) is not copied either: the put that displaced a value from it settled that value
     // (conflictCopyMutation), and a copy of the copy would only repeat the live value under a second mark.
-    if (
-      !this.itemsById.has(copyId) &&
-      !this.broughtBack.has(`${item.itemId}|${item.rev}`) &&
-      !CONFLICT_MARK.test(doc.name) &&
-      !(await this.conflictCopyWaits(copyId))
-    ) {
-      const copyDoc: ItemDoc = { ...doc, name: conflictCopyName(doc.name, item.updatedAt) };
-      mutations.push(this.putMutation(provenance, copyId, copyDoc, 0));
+    // A copy that goes by a job (one made from the displaced value a push answer handed back, or the fallback below) is
+    // waited for: the flag is cleared only once that copy has landed; while its job waits, the mark stays.
+    // A copy given up (giveUpConflictJob) is not made again: the mark is only cleared.
+    const copyNeeded = !this.landedConflictCopies.has(copyId) && !this.broughtBack.has(`${item.itemId}|${item.rev}`) && !CONFLICT_MARK.test(doc.name) && !this.givenUpConflictCopies.has(copyId);
+    // The fallback copies the version the mark displaced, read from the item's history, as a full job (its files read,
+    // sealed again and uploaded under ids of its own); a row already under the copy id ends that job only where it opens
+    // to that version (runConflictJob). The flagged value, text only, only where the server answered and keeps no such
+    // version, and no row is under the copy id; any other answer makes no copy now and leaves the mark for a later pull.
+    let job = this.heldConflictJob(copyId);
+    if (job === undefined && copyNeeded && !(await this.conflictCopyWaits(copyId))) {
+      const displaced = await this.displacedForFallback(item);
+      if (displaced === "failed") return;
+      if (displaced === "not-kept") {
+        if (!this.itemsById.has(copyId)) mutations.push(this.putMutation(provenance, copyId, { ...doc, name: conflictCopyName(doc.name, item.updatedAt), attachments: [] }, 0));
+      } else {
+        let was: ItemDoc;
+        try {
+          was = this.account.decryptItem(displaced);
+        } catch {
+          return; // the displaced version does not open here: the mark waits
+        }
+        job = await this.makeConflictJob(copyId, displaced, was, conflictCopyName(was.name, displaced.updatedAt), item.rev, "flagged");
+      }
+    }
+    if (job !== undefined) {
+      this.flaggedJobsRunInPull.add(copyId);
+      // Inside a save (its reconcile pull) the run is waited for only within the save's bound: past it the run goes on by
+      // itself, the mark stays, and a later pull clears it once the copy has landed.
+      let landed = false;
+      await this.copyRunsInSave(this.runConflictJob(job).then((done) => void (landed = done)));
+      this.noteConflictCopiesWaiting();
+      if (!landed && !this.givenUpConflictCopies.has(copyId)) return;
     }
     mutations.push(this.putMutation(provenance, item.itemId, doc, item.rev)); // clears conflict flag
     await this.push(mutations);
@@ -4492,6 +5505,35 @@ export class VaultStore {
       blob: best.blob,
     };
     return { item, winnerRev, pushedVaultId };
+  }
+
+  /**
+   * The version a flagged row's mark displaced, for its fallback copy: the newest the item's history keeps below the
+   * marked revision. "not-kept" only where the server answered and its list lacks one; "failed" for every other answer
+   * (none, a 5xx, a 404, a 403), which makes no copy now and leaves the mark for a later pull.
+   */
+  private async displacedForFallback(item: WireItem): Promise<WireItem | "not-kept" | "failed"> {
+    let versions: ItemVersion[];
+    try {
+      versions = (await this.wire.itemVersions(item.itemId)).versions;
+    } catch {
+      return "failed";
+    }
+    let best: ItemVersion | null = null;
+    for (const v of versions) if (v.rev < item.rev && v.blob !== "" && (best === null || v.rev > best.rev)) best = v;
+    if (best === null) return "not-kept";
+    return {
+      itemId: item.itemId,
+      vaultId: item.vaultId,
+      rev: best.rev,
+      createdAt: best.archivedAt,
+      updatedAt: best.archivedAt,
+      deleted: false,
+      conflict: false,
+      formatVersion: best.formatVersion,
+      attachmentIds: [],
+      blob: best.blob,
+    };
   }
 
   /** `itemId|rev` of each item this browser's own put brought back from a deletion ({@link noteBroughtBack}). */
@@ -4535,6 +5577,11 @@ export class VaultStore {
       this.wrongVault.note(losing.vaultId);
       return [];
     }
+    // At most one keep or move per copy: the conflict of a put that kept or moved a value ends it as landed.
+    if (d.put !== undefined && (await this.isKeptOrMovedPut(d.put))) {
+      await this.noteSavedOver(d.put, losing, d.winnerRev, d.ownBodies);
+      return [];
+    }
     const ownCopy = d.put === undefined ? null : this.openedConflictCopy(d.put);
     if (ownCopy !== null) return this.keepFromConflictCopy(d, ownCopy, mutationId);
     let losingDoc: ItemDoc;
@@ -4544,21 +5591,109 @@ export class VaultStore {
       return []; // losing version under a held key (formatVersion too new) — nothing safe to copy
     }
     const copyId = await conflictCopyId(losing.itemId, d.winnerRev);
-    if (this.itemsById.has(copyId)) return []; // already materialized
+    if (this.itemsById.has(copyId) || this.landedConflictCopies.has(copyId)) return []; // already materialized
     // A displaced value whose name already ends with the mark (a copy whose mark was cleared here) gets no second one.
     const copyDoc: ItemDoc = { ...losingDoc, name: conflictCopyName(losingDoc.name, losing.updatedAt) };
-    return [{ ...this.putMutation(envelopeProvenance(losing.vaultId), copyId, copyDoc, 0), mutationId }];
+    return this.copyPuts(envelopeProvenance(losing.vaultId), copyId, copyDoc, losing, losingDoc, d.winnerRev, mutationId);
   }
 
   /**
-   * [put]'s own value where [put] is a conflict copy: a put whose value opens here and whose name ends with the conflict
-   * mark. Null for any other put, and where its value does not open (it is then settled like any other put's conflict).
+   * The put that keeps [doc] as the new item [copyId], under [mutationId]; or, where [doc] names files, none: the copy
+   * then goes by a job ({@link makeConflictJob}) that copies [row] (opened as [opened]) with files of its own under
+   * [doc]'s name, since the server binds a file to one item and would refuse a copy naming the original's. [kept]: [doc]
+   * is a value a conflict copy kept or moved; its put goes under {@link keptPutId}, and its job is marked so.
    */
-  private openedConflictCopy(put: Mutation): ItemDoc | null {
-    if (put.op !== "put" || put.item === undefined) return null;
-    let doc: ItemDoc;
+  private async copyPuts(provenance: SealProvenance, copyId: string, doc: ItemDoc, row: WireItem, opened: ItemDoc, winnerRev: number, mutationId: string, kept = false): Promise<Mutation[]> {
+    if ((doc.attachments ?? []).length > 0) {
+      // Every caller holds a push answer's displaced value: the push road. A copy given up is not made again.
+      if (!this.givenUpConflictCopies.has(copyId)) await this.makeConflictJob(copyId, row, opened, doc.name, winnerRev, "push", kept);
+      return [];
+    }
+    return [{ ...this.putMutation(provenance, copyId, doc, 0), mutationId: kept ? await keptPutId(copyId) : mutationId }];
+  }
+
+  /**
+   * Whether [put] kept or moved a value of a conflict copy: the put of a kept or moved value (under {@link keptPutId}), or
+   * the put back of a value that does not open here (no other put of this browser holds a value it cannot open).
+   */
+  private async isKeptOrMovedPut(put: Mutation): Promise<boolean> {
+    if (put.op !== "put" || put.item === undefined) return false;
+    if (put.mutationId === (await keptPutId(put.itemId))) return true;
+    return put.baseItemRev > 0 && this.ownValueOf(put) === null;
+  }
+
+  /** The puts kept or moved that were said to be saved over a change, by item and revision: each is said once. */
+  private readonly savedOver = new Set<string>();
+
+  /**
+   * [put], which kept or moved a value of a conflict copy, was answered `conflict` at [newItemRev] over [displaced]: it
+   * has landed as it is. Where [displaced] opens here and differs from what [put] saved (compared as a keep compares,
+   * with [bodies], the put's upload-ready file bodies), one "saved-over-change" notice of its vault counts it; otherwise
+   * nothing is said.
+   */
+  private async noteSavedOver(put: Mutation, displaced: WireItem, newItemRev: number, bodies?: ReadonlyMap<string, Uint8Array>): Promise<void> {
+    if (displaced.deleted || displaced.blob === null) return;
+    let theirs: ItemDoc;
     try {
-      doc = this.account.decryptItem({
+      theirs = this.account.decryptItem(displaced);
+    } catch {
+      return;
+    }
+    const own = this.ownValueOf(put);
+    if (own !== null && (await this.sameValue(theirs, own, bodies))) return;
+    const key = `${put.itemId}|${newItemRev}`;
+    if (this.savedOver.has(key)) return;
+    this.savedOver.add(key);
+    const prior = this.noticeList.find((x) => x.vaultId === put.vaultId && x.kind === "saved-over-change");
+    const count = (prior?.parkedCount ?? 0) + 1;
+    const itemName = count === 1 && own !== null ? own.name : undefined;
+    this.pushNotice({
+      id: crypto.randomUUID(),
+      vaultId: put.vaultId,
+      vaultName: this.liveVaultName(put.vaultId, ""),
+      kind: "saved-over-change",
+      parkedCount: count,
+      ...(itemName !== undefined ? { itemName } : {}),
+    });
+  }
+
+  /** Whether this browser holds a row under [itemId], whether or not it opens here. */
+  private holdsRowUnder(itemId: string): boolean {
+    return this.openedItem(itemId) !== undefined || this.undecryptableById.has(itemId) || this.missingVkById.has(itemId);
+  }
+
+  /**
+   * Whether the row under [copyId] opens here to [own], a copy as it would be put, whose upload-ready file bodies are
+   * [bodies] (compared as a keep compares, {@link sameValue}). False where it does not open.
+   */
+  private async rowUnderOpensTo(copyId: string, own: ItemDoc, bodies: ReadonlyMap<string, Uint8Array>): Promise<boolean> {
+    const it = this.openedItem(copyId);
+    if (it === undefined) return false;
+    let theirs: ItemDoc;
+    try {
+      theirs = this.openKept(it);
+    } catch {
+      return false;
+    }
+    return this.sameValue(theirs, own, bodies);
+  }
+
+  /**
+   * Whether [theirs] is [own], a conflict copy's value as put: apart from the mark only where both names end in one, and
+   * apart from the ids and keys of its files where each file opens to the bytes of [own]'s file at its place ([bodies],
+   * {@link sameFileBytes}).
+   */
+  private async sameValue(theirs: ItemDoc, own: ItemDoc, bodies: ReadonlyMap<string, Uint8Array> | undefined): Promise<boolean> {
+    const view = CONFLICT_MARK.test(theirs.name) && CONFLICT_MARK.test(own.name) ? contentApartFromMark : contentAsIs;
+    if (view(theirs) === view(own)) return true;
+    return view(withoutFileKeys(theirs)) === view(withoutFileKeys(own)) && (await this.sameFileBytes(theirs, own, bodies));
+  }
+
+  /** [put]'s own value where it opens here, or null. */
+  private ownValueOf(put: Mutation): ItemDoc | null {
+    if (put.op !== "put" || put.item === undefined) return null;
+    try {
+      return this.account.decryptItem({
         itemId: put.itemId,
         vaultId: put.vaultId,
         rev: put.baseItemRev,
@@ -4573,15 +5708,28 @@ export class VaultStore {
     } catch {
       return null;
     }
-    return CONFLICT_MARK.test(doc.name) ? doc : null;
+  }
+
+  /**
+   * [put]'s own value where [put] is a conflict copy: a put whose value opens here and whose name ends with the conflict
+   * mark. Null for any other put, and where its value does not open (it is then settled like any other put's conflict).
+   */
+  private openedConflictCopy(put: Mutation): ItemDoc | null {
+    const doc = this.ownValueOf(put);
+    return doc !== null && CONFLICT_MARK.test(doc.name) ? doc : null;
   }
 
   /**
    * [d.put], a conflict copy whose value is [ownCopy], displaced [d.item]: its derived id was already taken, or the copy
    * was changed elsewhere. What was displaced is kept unless it is known to be somewhere else:
-   *  - it is the copy's own value apart from the mark (the same copy, sent from another tab or device): nothing is made;
+   *  - it is the copy's own value, apart from the mark where both names end in one (the same copy, sent from another tab
+   *    or device), or apart from the ids and keys of its files where each file opens to the bytes of the copy's own file
+   *    at its place (another browser's copy of the same version, each file sealed again under an id and a key of its
+   *    own): nothing is made. A name the person changed, the mark taken off included, is a change, and so is a file
+   *    replaced by one of the same name and size, or one that cannot be read or opened;
    *  - it is the live value of the item the copy was made from, apart from the mark (another device's copy of the value
-   *    the person still has, made by its pull while this copy waited): nothing is made;
+   *    the person still has, made by its pull while this copy waited), or that value's text only with no file (the copy
+   *    another browser makes of a marked row whose version the item's history no longer keeps): nothing is made;
    *  - otherwise it may be a value a person saved (an edit of a copy, or an older value that is nowhere else): it is
    *    kept as an item of its own under an id derived from the copy and the winning revision. Where [d.put] edited an
    *    item that was already there (base revision above 0), a conflict happened now: the kept value is named as any
@@ -4590,13 +5738,16 @@ export class VaultStore {
    *    keeps its name as it is: it was not displaced by an edit, and it never gets a second mark;
    *  - it cannot be opened here: it cannot be compared nor sealed again, so it is put back as it is under the copy's id,
    *    and the copy's own value is kept as an item of its own under the derived id.
-   * A comparison that cannot be made keeps the value: the live item is gone, or its revisions are too many to check.
+   * A comparison that cannot be made keeps the value: the live item is gone, or its revisions are too many to check. The
+   * kept item's id is derived from the copy's id and the revision the server stored the copy's put at, so a run again
+   * after a reload keeps the same item; a kept or moved value is never kept, moved or copied again: its own put's
+   * conflict ends it as landed ({@link isKeptOrMovedPut}).
    */
   private async keepFromConflictCopy(d: Displaced, ownCopy: ItemDoc, mutationId: string): Promise<Mutation[]> {
     const put = d.put!;
     const losing = d.item;
     const keptId = await conflictCopyId(put.itemId, d.winnerRev);
-    if (this.openedItem(keptId) !== undefined) return []; // already kept
+    if (this.openedItem(keptId) !== undefined || this.landedConflictCopies.has(keptId)) return []; // already kept
     let losingDoc: ItemDoc | null;
     try {
       losingDoc = this.account.decryptItem(losing);
@@ -4614,23 +5765,76 @@ export class VaultStore {
         baseItemRev: d.winnerRev,
         item: { formatVersion: losing.formatVersion, attachmentIds: losing.attachmentIds, blob: losing.blob },
       };
-      return [{ ...this.putMutation(provenance, keptId, ownCopy, 0), mutationId }, putBack];
+      // The copy's own value, as it was put (its files are bound to the copy's id, so a job copies them, where it has any).
+      const ownRow: WireItem = { itemId: put.itemId, vaultId: put.vaultId, rev: d.winnerRev, createdAt: 0, updatedAt: 0, deleted: false, conflict: false, formatVersion: put.item!.formatVersion, attachmentIds: [...put.item!.attachmentIds], blob: put.item!.blob };
+      return [...(await this.copyPuts(provenance, keptId, ownCopy, ownRow, ownCopy, d.winnerRev, mutationId, true)), putBack];
     }
+    if (await this.sameValue(losingDoc, ownCopy, d.ownBodies)) return [];
     const displacedContent = contentApartFromMark(losingDoc);
-    if (displacedContent === contentApartFromMark(ownCopy)) return [];
     if (await this.isLiveValueOfCopiedItem(put.itemId, losing, displacedContent)) return [];
+    if ((losingDoc.attachments ?? []).length === 0 && (await this.isLiveValueOfCopiedItem(put.itemId, losing, textApartFromMark(losingDoc), textApartFromMark))) return [];
     const keptDoc: ItemDoc = put.baseItemRev > 0 ? { ...losingDoc, name: conflictCopyName(losingDoc.name, losing.updatedAt) } : losingDoc;
-    return [{ ...this.putMutation(provenance, keptId, keptDoc, 0), mutationId }];
+    return this.copyPuts(provenance, keptId, keptDoc, losing, losingDoc, d.winnerRev, mutationId, true);
   }
 
   /**
-   * Whether [content] (an opened value apart from the mark) is the live value, apart from the mark, of the item that the
-   * conflict copy [copyItemId] was made from: an item of [displaced]'s vault whose derived copy id, at one of its
-   * revisions up to the newest this browser knows of it or of [displaced], is [copyItemId].
+   * Whether each file of [displaced] holds the bytes of the file at its place in [own], a conflict copy as it was put,
+   * whose upload-ready bodies are [bodies] (by the copy's file id). A file under the same id and key is the same file;
+   * any other is read from the server and opened, and compared with the copy's own body opened under its key. A file
+   * that cannot be read or opened, or a body this browser does not hold, is a difference.
    */
-  private async isLiveValueOfCopiedItem(copyItemId: string, displaced: WireItem, content: string): Promise<boolean> {
+  private async sameFileBytes(displaced: ItemDoc, own: ItemDoc, bodies: ReadonlyMap<string, Uint8Array> | undefined): Promise<boolean> {
+    const theirs = displaced.attachments ?? [];
+    const mine = own.attachments ?? [];
+    if (theirs.length !== mine.length) return false;
+    for (let i = 0; i < theirs.length; i++) {
+      const a = theirs[i]!;
+      const b = mine[i]!;
+      if (a.id === b.id && a.fileKey === b.fileKey) continue;
+      const body = bodies?.get(b.id);
+      const ownKey = fileKeyOf(b.fileKey);
+      if (body === undefined || ownKey === null) return false;
+      let ownPlain: Uint8Array | null = null;
+      let theirPlain: Uint8Array | null = null;
+      try {
+        ownPlain = decryptAttachment(ownKey, body.subarray(0, HEADER_BYTES), body.subarray(HEADER_BYTES));
+        theirPlain = await this.openedFile(a);
+        if (!sameBytes(ownPlain, theirPlain)) return false;
+      } catch (e) {
+        if (e instanceof SessionClosedError) throw e;
+        return false;
+      } finally {
+        ownKey.fill(0);
+        ownPlain?.fill(0);
+        theirPlain?.fill(0);
+      }
+    }
+    return true;
+  }
+
+  /** [ref]'s file read from the server and opened under its own key. Throws where it cannot be read or opened. */
+  private async openedFile(ref: AttachmentRef): Promise<Uint8Array> {
+    const expected = wireLength(ref.size);
+    const key = fileKeyOf(ref.fileKey);
+    if (key === null) throw new DamagedAttachmentError();
+    try {
+      const bytes = await this.wire.downloadAttachment(ref.id);
+      if (this.closed) throw new SessionClosedError();
+      if (expected === null || bytes.length !== expected) throw new Error(FILE_SIZE_MISMATCH);
+      return decryptAttachment(key, bytes.subarray(0, HEADER_BYTES), bytes.subarray(HEADER_BYTES));
+    } finally {
+      key.fill(0);
+    }
+  }
+
+  /**
+   * Whether [content] (an opened value as [view] gives it, apart from the mark by default) is the live value, seen the
+   * same way, of the item that the conflict copy [copyItemId] was made from: an item of [displaced]'s vault whose derived
+   * copy id, at one of its revisions up to the newest this browser knows of it or of [displaced], is [copyItemId].
+   */
+  private async isLiveValueOfCopiedItem(copyItemId: string, displaced: WireItem, content: string, view: (doc: ItemDoc) => string = contentApartFromMark): Promise<boolean> {
     for (const live of this.openedItems()) {
-      if (live.vaultId !== displaced.vaultId || live.itemId === copyItemId || contentApartFromMark(this.openKept(live)) !== content) continue;
+      if (live.vaultId !== displaced.vaultId || live.itemId === copyItemId || view(this.openKept(live)) !== content) continue;
       const newest = Math.max(live.rev, displaced.rev);
       for (let rev = newest; rev >= 1 && newest - rev < COPY_ID_SEARCH; rev--) {
         if ((await conflictCopyId(live.itemId, rev)) === copyItemId) return true;
@@ -5227,13 +6431,13 @@ export class VaultStore {
 
   /** A live vault's display name for notice copy (best-effort — "(vault)" when the row or
    *  key is missing or the blob won't open). */
-  private liveVaultName(vaultId: string): string {
+  private liveVaultName(vaultId: string, unknown = "(vault)"): string {
     const v = this.vaultsById.get(vaultId);
-    if (!v || !this.account.hasVault(vaultId)) return "(vault)";
+    if (!v || !this.account.hasVault(vaultId)) return unknown;
     try {
-      return this.account.decryptVaultName(vaultId, v.metaBlob) || "(vault)";
+      return this.account.decryptVaultName(vaultId, v.metaBlob) || unknown;
     } catch {
-      return "(vault)";
+      return unknown;
     }
   }
 
@@ -5356,6 +6560,9 @@ export class VaultStore {
    * An EXISTING item always stays in its own vault (the server enforces `vault_mismatch`): an edit passes the vault
    * its editor opened on as `vaultId` (INV-EDIT, required), and a home that differs now refuses the save with
    * {@link ItemChangedVaultsError}; a new item goes to `vaultId` when given, else the personal vault.
+   *
+   * The conflict-copy runs the save starts are waited for at most {@link SAVE_WAIT_BOUND_MS} in all
+   * ({@link copyRunsInSave}); past it the save is answered with the copy said to wait, and the runs go on by themselves.
    */
   async save(
     itemId: string | null,
@@ -5363,6 +6570,24 @@ export class VaultStore {
     newFiles: PendingUpload[] = [],
     onUploadProgress?: (done: number, total: number) => void,
     vaultId?: string,
+  ): Promise<void> {
+    const wait: SaveCopyWait = { ends: null };
+    this.saveCopyWaits.add(wait);
+    try {
+      await this.saveWithinBound(itemId, doc, newFiles, onUploadProgress, vaultId);
+    } finally {
+      this.saveCopyWaits.delete(wait);
+      clearTimeout(wait.timer);
+    }
+  }
+
+  /** The save ({@link save}), while its wait for copy runs is held. */
+  private async saveWithinBound(
+    itemId: string | null,
+    doc: ItemDoc,
+    newFiles: PendingUpload[],
+    onUploadProgress: ((done: number, total: number) => void) | undefined,
+    vaultId: string | undefined,
   ): Promise<void> {
     this.assertWritable();
     // The copy's own mark too, before anything is uploaded or queued: a stop another tab made whose localStorage mark
@@ -5642,6 +6867,42 @@ export class VaultStore {
     }
   }
 
+  /**
+   * The restore of the archived version [rev] of [itemId] over the live item, in [vaultId] (core versionDocForRestore
+   * twin): the version is opened whole from the last {@link itemVersions} read and saved as an ordinary put. Each file it
+   * names is checked before the put: a file the live item names is kept as it is; each other file is downloaded and its
+   * bytes are dropped unread, and the server's 403 (it no longer holds the file for this vault) leaves that file out.
+   * Any other failure of a check stops the restore and sends nothing. Answers how many files were left out.
+   */
+  async restoreItemVersion(itemId: string, vaultId: string, rev: number): Promise<{ filesLeftOut: number }> {
+    this.assertWritable();
+    // Nothing is checked or sent for a vault whose key does not work here, nor one this account may not write to now.
+    this.refuseUnlessKeyWorks(vaultId);
+    this.refuseUnlessMayWrite(vaultId);
+    const whole = this.openItemVersion(itemId, vaultId, rev);
+    if (whole === undefined) throw new Error("the version no longer opens");
+    const live = new Set((this.get(itemId)?.doc.attachments ?? []).map((a) => a.id));
+    const kept: AttachmentRef[] = [];
+    let filesLeftOut = 0;
+    for (const ref of whole.attachments ?? []) {
+      if (live.has(ref.id)) {
+        kept.push(ref);
+        continue;
+      }
+      try {
+        await this.wire.downloadAttachment(ref.id); // the answer is the check; its bytes are dropped unread
+        kept.push(ref);
+      } catch (e) {
+        if (!(e instanceof ApiError) || e.status !== 403) throw e;
+        filesLeftOut += 1;
+      }
+    }
+    if (this.closed) throw new SessionClosedError();
+    const doc: ItemDoc = { ...whole, attachments: whole.attachments === undefined ? undefined : kept };
+    await this.save(itemId, doc, [], undefined, vaultId); // an ordinary put over the live item, bound to its vault
+    return { filesLeftOut };
+  }
+
   /** The newest archived version (sealed) of each deleted item the last {@link deletedItems} read; dropped by {@link close}. */
   private trashRead = new Map<string, { vaultId: string; version: ItemVersion }>();
 
@@ -5693,26 +6954,55 @@ export class VaultStore {
   /**
    * Item undelete (feature): restore a tombstoned item by re-encrypting the chosen doc under the
    * current VK and POSTing to the dedicated restore route (the server un-tombstones cleanly — no
-   * conflict, no spurious copy). Then sync so the item reappears live.
+   * conflict, no spurious copy). Then sync so the item reappears live. Answers how many files were left out.
    */
-  async restoreDeleted(itemId: string, vaultId: string, doc: ItemDoc): Promise<void> {
+  async restoreDeleted(itemId: string, vaultId: string, doc: ItemDoc): Promise<{ filesLeftOut: number }> {
     this.assertWritable();
     if (await this.restoreStopMarked()) this.assertWritable(); // another tab's stop, where only the copy keeps its mark
     this.refuseIfMoveWaiting(vaultId);
-    // A deleted item's attachment BLOBS were hard-unlinked at tombstone (applyDelete) — only the
-    // item ciphertext is archived, never attachment blobs. So a restore MUST drop the old
-    // attachment refs; carrying them back would leave dangling/broken download links. The passwords,
-    // notes, and other fields come back; attachments do not (design doc: undelete limitation).
-    const restored: ItemDoc = { ...doc, attachments: undefined };
+    // The server keeps a deleted item's files while it is in the trash (the deleted version names them), and the restore
+    // route binds them to the item again. So the restore names the files of the deleted version as the trash read served
+    // it, and only those: a ref of [doc] that version does not name is never sent (core ItemEngine.restoreDeleted twin).
+    const trashIds = new Set((this.deletedItemDoc(itemId, vaultId)?.attachments ?? []).map((a) => a.id));
+    const named = (doc.attachments ?? []).filter((a) => trashIds.has(a.id));
+    // An item deleted on an older server lost its files at the delete, and the route refuses a restore that names a file
+    // it no longer holds. So each file is checked first, as restoreItemVersion checks it: a file the live state names is
+    // kept; each other file is downloaded and its bytes are dropped unread, and the server's 403 no_grant (it no longer
+    // holds the file for this vault) leaves that file out. Any other failure of a check, another 403 too, stops the
+    // restore and sends nothing.
+    if (named.length > 0) this.refuseUnlessMayWrite(vaultId);
+    const live = new Set((this.get(itemId)?.doc.attachments ?? []).map((a) => a.id));
+    const files: AttachmentRef[] = [];
+    let filesLeftOut = 0;
+    for (const ref of named) {
+      if (live.has(ref.id)) {
+        files.push(ref);
+        continue;
+      }
+      try {
+        await this.wire.downloadAttachment(ref.id); // the answer is the check; its bytes are dropped unread
+        files.push(ref);
+      } catch (e) {
+        if (!(e instanceof ApiError) || e.status !== 403 || e.code !== "no_grant") throw e;
+        filesLeftOut += 1;
+      }
+    }
+    if (this.closed) throw new SessionClosedError();
+    if (named.length > 0) {
+      this.assertWritable();
+      this.refuseIfMoveWaiting(vaultId);
+    }
+    const restored: ItemDoc = { ...doc, attachments: files.length > 0 ? files : undefined };
     // INV-SEAL (a): the doc was decrypted from this item's archived envelope under `vaultId`; INV-HOME: only at home.
     const upload = this.sealFor(envelopeProvenance(vaultId), itemId, restored);
     this.refuseUnlessMayWrite(vaultId);
     await this.wire.restoreItem(itemId, {
       formatVersion: upload.formatVersion,
-      attachmentIds: [],
+      attachmentIds: files.map((a) => a.id),
       blob: upload.blob,
     });
     await this.sync();
+    return { filesLeftOut };
   }
 
   /** Item undelete (F49): "Delete forever" — hard-delete a tombstoned item (+ its versions). */
@@ -6287,19 +7577,12 @@ export class VaultStore {
     const refs: AttachmentRef[] = [];
     for (const ref of doc.attachments ?? []) {
       try {
-        const expected = wireLength(ref.size);
-        // A file key that is no key is a file that cannot be copied: left out and counted, with nothing downloaded.
-        const heldKey = fileKeyOf(ref.fileKey);
-        if (heldKey === null) throw new DamagedAttachmentError();
-        const bytes = await this.wire.downloadAttachment(ref.id);
-        if (this.closed) throw new SessionClosedError();
-        if (expected === null || bytes.length !== expected) throw new Error("attachment does not match its declared size");
-        const plain = decryptAttachment(heldKey, bytes.subarray(0, HEADER_BYTES), bytes.subarray(HEADER_BYTES));
-        heldKey.fill(0);
+        // A fresh key for each copied file (never the source's), and the file read, opened and sealed under it; a file
+        // key that is no key is a file that cannot be copied: left out and counted, with nothing downloaded.
         const fileKey = toB64(randomBytes(32));
-        const enc = encryptAttachment(fromB64(fileKey), plain);
+        const body = await this.resealedFile(ref, fileKey);
         const newId = await uuidFromLabel(`held|${g.gestureId}|${ref.id}`);
-        await this.uploadInto(target, newId, g.newItemId, concat(enc.header, enc.ciphertext));
+        await this.uploadInto(target, newId, g.newItemId, body);
         refs.push({ id: newId, name: ref.name, size: ref.size, fileKey });
       } catch (e) {
         if (e instanceof ApiError && (e.status === 0 || e.code === "quota_exceeded")) throw e; // a stop, not a missing file

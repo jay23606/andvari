@@ -14,7 +14,8 @@ import * as T from "./copy";
 import { fillApproved } from "./errors";
 import { renderVaultRows } from "./vaultrows";
 import { ACCOUNT_REMEMBERED, FORGET_EARLIER_CONFIRM, FORGET_EARLIER_CONFIRM_BUTTON, FORGET_EARLIER_DONE, FORGET_EARLIER_FAILED, FORGET_EARLIER_NOT_OFFERED, FORGET_EARLIER_OFFER, FORGET_EARLIER_OPEN, FORGET_EARLIER_READ_FIRST } from "./errors";
-import { capturesLostLine, COUNT_UNKNOWN, FORGET_SECOND_STEP_AFTER_MS, forgetUnsavedLine, unsavedArmStep, unsavedCapturesLine } from "./unsavedarm";
+import { capturesLostLine, COUNT_UNKNOWN, FORGET_SECOND_STEP_AFTER_MS, forgetUnsavedLine, lockCopiesLine, signOutCopiesLine, unsavedArmStep, unsavedCapturesLine } from "./unsavedarm";
+import { copyLeftOutLine, copyNoticeLines, copyStorageFullLine, copyWaitsLine } from "./saveoffer";
 import { wrongVaultLine } from "./itemhome";
 import { clearLiveMsg, messageBlocks, renderBlocks, setLiveMsg, setLiveMsgBlocks } from "./livemsg";
 import { send, type CardItem, type MatchItem, type Req, type Res, type ServerBlockWire, type UnlockNotice } from "./messages";
@@ -271,6 +272,17 @@ async function refresh(): Promise<void> {
   const timerLine = s.unlocked ? timerNoticeLine(s.timerNotice) : "";
   el("timer-notice").hidden = timerLine === "";
   el("timer-notice").textContent = timerLine;
+  // A conflict copy that landed without files the server no longer holds, said once on the result line.
+  // A conflict copy held unsent (in its own form for one held in memory only), said on the result line while it is
+  // held, with its item's name (the named forms are the popup's only; the page's toast carries none).
+  const notices = s.unlocked ? s.copyNotices ?? [] : [];
+  const copiesHeld = s.unlocked ? s.copiesWaiting ?? [] : [];
+  if (notices.length > 0 || copiesHeld.length > 0) {
+    // Under a waiting copy's line, the storage-full line while its last refusal was quota_exceeded.
+    const heldLines = copiesHeld.flatMap((c) => [copyWaitsLine(c), copyStorageFullLine(c)].filter((l): l is string => l !== null));
+    showMsg("info", [...copyNoticeLines(notices), ...heldLines].join("\n"));
+    if (notices.length > 0) void ask({ type: "dismissCopyNotices", copyIds: notices.map((n) => n.copyId) });
+  }
   if (s.unlocked) {
     await loadUnlocked();
     // Security review 2026-10: the signup reuse warning lives here (and on the badge), never in
@@ -1091,7 +1103,12 @@ function totpAddField(it: MatchItem): HTMLElement {
         input.value = ""; // never leave the secret sitting in the DOM
         it.hasTotp = true; // the SW's session copy already carries it (putExisting mutates in place)
         renderDetail(it); // the row becomes the live code chip
-        showMsg("info", TOTP_ADDED); // polite, not alert — the chip appearing is the real confirmation
+        // The other version's copy landed without files the server no longer holds, or it waits
+        // unsent. Said in place of the success words, in the named forms.
+        const c = r.copyLeftOut;
+        const waits = r.copyWaits;
+        showMsg("info", c !== undefined ? copyLeftOutLine(c.kind, c.itemName, c.fileNames) : waits !== undefined ? copyWaitsLine(waits) : TOTP_ADDED); // polite, not alert — the chip appearing is the real confirmation
+        if (c !== undefined) void ask({ type: "dismissCopyNotices", copyIds: [c.copyId] });
         return;
       }
       save.disabled = false;
@@ -2126,9 +2143,15 @@ function disarmSignOut(): void {
   el("sign-out").textContent = signOutLabel;
 }
 /** What is at stake now: the captures not saved, and whether they can still be saved (an open vault, its session live). */
-async function unsavedNow(): Promise<{ count: number; canSave: boolean }> {
+// A conflict copy held unsent counts as one unsent change at a sign-out, which removes it (the captures line below counts
+// only captures; the sign-out's own line for the copies, sealed or in memory only, is beside it). A lock
+// keeps a sealed copy and loses one held in memory only: [lockCount] counts only those (their line is the lock's own).
+async function unsavedNow(): Promise<{ count: number; lockCount: number; captures: number; copies: number; memoryOnlyCopies: number; canSave: boolean }> {
   const st = await ask({ type: "status" });
-  return { count: st?.unsavedCaptures ?? 0, canSave: st?.unlocked === true && st.serverEnded !== true };
+  const captures = st?.unsavedCaptures ?? 0;
+  const copies = st?.unlocked === true ? (st.conflictCopiesWaiting ?? 0) : 0;
+  const memoryOnlyCopies = st?.unlocked === true ? (st.copiesWaiting ?? []).filter((c) => c.inMemoryOnly === true).length : 0;
+  return { count: captures + copies, lockCount: captures + memoryOnlyCopies, captures, copies, memoryOnlyCopies, canSave: st?.unlocked === true && st.serverEnded !== true };
 }
 el("sign-out").addEventListener("click", async () => {
   const now = await unsavedNow();
@@ -2136,8 +2159,8 @@ el("sign-out").addEventListener("click", async () => {
   if (!step.act) {
     signOutArmed = step.armed;
     el("sign-out").textContent = T.SIGN_OUT_CONFIRM;
-    const line = unsavedCapturesLine("signout", now.count, now.canSave);
-    showMsg("info", line === null ? T.SIGN_OUT_EXPLAINED : `${T.SIGN_OUT_EXPLAINED} ${line}`);
+    const lines = [T.SIGN_OUT_EXPLAINED, unsavedCapturesLine("signout", now.captures, now.canSave), signOutCopiesLine(now.copies)];
+    showMsg("info", lines.filter((l): l is string => l !== null).join(" "));
     return;
   }
   disarmSignOut();
@@ -2162,11 +2185,12 @@ function disarmLock(): void {
 el("lock").textContent = T.LOCK;
 el("lock").addEventListener("click", async () => {
   const now = await unsavedNow();
-  const step = unsavedArmStep(lockArmed, now.count, false);
+  const step = unsavedArmStep(lockArmed, now.lockCount, false);
   if (!step.act) {
     lockArmed = step.armed;
     el("lock").textContent = T.LOCK_CONFIRM;
-    showMsg("info", unsavedCapturesLine("lock", now.count, now.canSave) ?? "");
+    const lines = [unsavedCapturesLine("lock", now.captures, now.canSave), lockCopiesLine(now.memoryOnlyCopies)];
+    showMsg("info", lines.filter((l): l is string => l !== null).join(" "));
     return;
   }
   disarmLock();

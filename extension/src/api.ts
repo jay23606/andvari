@@ -1,4 +1,4 @@
-import { grantedVaultIdsOf, refusedSession, sanitizeAccountKeys, sanitizeSync, type Refusal, type Sanitized } from "./wireids.ts";
+import { grantedVaultIdsOf, isUuid, refusedSession, sanitizeAccountKeys, sanitizeSync, type Refusal, type Sanitized } from "./wireids.ts";
 import { LOGIN_PURPOSE, PROOF_HEADER, PROOF_NONCE_BYTES, signProof, type KdfParams } from "./crypto.ts";
 import { emailNorm, type DeviceObject } from "./device.ts";
 import { b64Strict, isOrigin } from "./statement.ts";
@@ -141,6 +141,8 @@ export interface ClientPolicyResponse {
    *  (totp_required / public_login_requires_totp) stay authoritative. Never gates a client-side
    *  protection (§2.3 trust table). Absent ⇒ false. */
   totpRequired?: boolean;
+  /** The server's per-file limit in bytes; a download of a stored file body is capped by it. Optional: older servers omit it. */
+  attachmentMaxBytes?: number;
   /** Decorative label — NEVER rendered as a verified identity, never in the trust gate (§2.3). */
   instanceName?: string | null;
   /** Server-claimed own origin — proxy-misconfig diagnostic only; never a trust anchor (§2.3). */
@@ -181,6 +183,46 @@ export function clampClipboardClearSeconds(v: unknown, fallback: number): number
 export interface WsTicketResponse {
   ticket: string;
   expiresInSeconds: number;
+}
+
+/** One archived version of an item as the server keeps it (spec 03 §4): its revision, its blob sealed under the item's
+ *  vault key, the format version it was sealed at, and when the server archived it. */
+export interface ItemVersion {
+  rev: number;
+  blob: string;
+  formatVersion: number;
+  archivedAt: number;
+}
+
+/** The most versions one answer of an item's history may hold: the server keeps the last ten of an item. */
+export const ITEM_VERSIONS_MAX = 10;
+/** The longest blob one archived version may hold, in base64 characters: 12 MiB of sealed bytes, as the web reads it. */
+export const ITEM_VERSION_BLOB_MAX_CHARS = 16_777_216;
+
+/** Base64 as the server and the clients write it, URL-safe or not, padded or not. */
+const BASE64_TEXT = /^[A-Za-z0-9+/_-]*={0,2}$/;
+
+/**
+ * [body] read strictly as the archived versions of [itemId]. An answer that names another item, holds no list or more
+ * than {@link ITEM_VERSIONS_MAX} versions, or a version without a whole revision and format version, a numeric archive
+ * time and a base64 blob of at most {@link ITEM_VERSION_BLOB_MAX_CHARS} characters, is refused whole (ApiError
+ * `bad_response`): nothing of it is used.
+ */
+function readItemVersions(body: unknown, itemId: string): ItemVersion[] {
+  const refused = (what: string): ApiError => new ApiError(0, "bad_response", `the item's versions do not read: ${what}`);
+  if (body === null || typeof body !== "object" || Array.isArray(body)) throw refused("not an object");
+  const o = body as { itemId?: unknown; versions?: unknown };
+  if (o.itemId !== itemId) throw refused("another item");
+  if (!Array.isArray(o.versions)) throw refused("no list");
+  if (o.versions.length > ITEM_VERSIONS_MAX) throw refused("more versions than the server keeps");
+  return o.versions.map((raw: unknown) => {
+    if (raw === null || typeof raw !== "object") throw refused("a version that is not an object");
+    const { rev, blob, formatVersion, archivedAt } = raw as Record<string, unknown>;
+    if (typeof rev !== "number" || !Number.isSafeInteger(rev) || typeof formatVersion !== "number" || !Number.isSafeInteger(formatVersion)) throw refused("a version's revision or format version");
+    if (typeof archivedAt !== "number" || !Number.isFinite(archivedAt)) throw refused("a version's archive time");
+    if (typeof blob !== "string" || blob.length > ITEM_VERSION_BLOB_MAX_CHARS || !BASE64_TEXT.test(blob) || blob.replace(/=+$/, "").length % 4 === 1) throw refused("a version's blob");
+    return { rev, blob, formatVersion, archivedAt };
+  });
 }
 
 export class AndvariApi {
@@ -265,7 +307,7 @@ export class AndvariApi {
    * [cardFirst] and goes only on its true; the bearer is attached after that wait ([bearer]), from the pair held then.
    * Throws `confirm_server` (nothing left the browser) under a block or a card that did not verify.
    */
-  private async send(method: string, path: string, headers: Record<string, string>, body: string | undefined, bearer: boolean, signal?: AbortSignal): Promise<Response> {
+  private async send(method: string, path: string, headers: Record<string, string>, body: string | Uint8Array<ArrayBuffer> | undefined, bearer: boolean, signal?: AbortSignal): Promise<Response> {
     if (!this.dialAllowed()) throw this.refuseDial();
     const credentialed = (bearer && this.accessToken !== null) || path !== "/api/v1/client-policy";
     if (credentialed && !(await this.cardVerified())) throw this.refuseDial();
@@ -332,6 +374,65 @@ export class AndvariApi {
     }
     if (!resp.ok) await this.throwApiError(resp);
     return (await resp.json()) as T;
+  }
+
+  /** A file route (spec 03 §9): raw bytes each way, sent like every credentialed call, with the same one rotation on an
+   *  expired access token. Answers the response once it is the server's own and ok; anything else throws as [json]. */
+  private async fileRoute(method: "GET" | "POST", path: string, body: Uint8Array<ArrayBuffer> | undefined, retrying = false): Promise<Response> {
+    const resp = await this.send(method, path, body === undefined ? {} : { "content-type": "application/octet-stream" }, body, true);
+    if (isRedirect(resp)) throw new ApiError(0, "redirect_refused", `the answer was a redirect (HTTP ${resp.status}), not the server's own`);
+    if (resp.status === 401 && !retrying) {
+      const outcome = await this.tryRefresh();
+      if (outcome === "renewed") return this.fileRoute(method, path, body, true);
+      if (outcome === "unanswered" || outcome === "unavailable") throw new RefreshUnansweredError(outcome);
+      if (outcome === "not_confirmed") throw new SessionNotConfirmedError();
+    }
+    if (!resp.ok) await this.throwApiError(resp);
+    return resp;
+  }
+
+  /** A stored file body (spec 02 §6), as the server holds it. A file it does not hold for this account is its 403
+   *  `no_grant` (never 404): thrown as that ApiError, as every refusal is. [maxBytes]: the most a stored body may hold;
+   *  an answer that says or turns out larger is read no further and fails (ApiError `download_too_large`). */
+  async downloadAttachment(attachmentId: string, maxBytes?: number): Promise<Uint8Array> {
+    if (!isUuid(attachmentId)) throw new ApiError(0, "bad_request", "a file id is a UUID");
+    const resp = await this.fileRoute("GET", `/api/v1/attachments/${attachmentId}`, undefined);
+    if (maxBytes === undefined) return new Uint8Array(await resp.arrayBuffer());
+    const tooLarge = (): ApiError => new ApiError(0, "download_too_large", "a stored file body larger than the server's per-file limit");
+    const declared = Number(resp.headers.get("content-length") ?? Number.NaN);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await resp.body?.cancel().catch(() => {});
+      throw tooLarge();
+    }
+    const reader = resp.body?.getReader();
+    if (reader === undefined) return new Uint8Array(0);
+    const parts: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.length;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw tooLarge();
+      }
+      parts.push(value);
+    }
+    const out = new Uint8Array(total);
+    let at = 0;
+    for (const p of parts) {
+      out.set(p, at);
+      at += p.length;
+    }
+    return out;
+  }
+
+  /** [body] (a stored file body) uploaded as [attachmentId], bound to the item [itemId] of [vaultId]. */
+  async uploadAttachment(attachmentId: string, vaultId: string, itemId: string, body: Uint8Array): Promise<void> {
+    if (!isUuid(attachmentId) || !isUuid(vaultId) || !isUuid(itemId)) throw new ApiError(0, "bad_request", "file, vault and item ids are UUIDs");
+    const q = new URLSearchParams({ vaultId, itemId });
+    const resp = await this.fileRoute("POST", `/api/v1/attachments/${attachmentId}?${q.toString()}`, new Uint8Array(body));
+    await resp.body?.cancel().catch(() => {});
   }
 
   /** Parse the server's `{error, message}` body into a typed ApiError (web throwApiError parity):
@@ -694,6 +795,18 @@ export class AndvariApi {
   async fullLog(vaultId: string, after: number | null): Promise<ServedLog> {
     logPagePath(vaultId, after);
     return readServedLog(vaultId, after, (cursor) => this.json<unknown>("GET", logPagePath(vaultId, cursor)));
+  }
+
+  /**
+   * The archived versions of the item [itemId] (spec 03 §4), as the server serves them. Sent like every credentialed
+   * call (json): to the server's own origin, nothing while no server may be dialed or before its card verified, with
+   * the session's bearer and its one renewal on an expired token, no redirect followed, a refusal thrown as its own
+   * ApiError. An item id that is not a UUID is refused before anything is sent; the answer is read strictly
+   * (readItemVersions).
+   */
+  async itemVersions(itemId: string): Promise<ItemVersion[]> {
+    if (!isUuid(itemId)) throw new ApiError(0, "bad_request", "an item id is a UUID");
+    return readItemVersions(await this.json<unknown>("GET", `/api/v1/items/${itemId}/versions`), itemId);
   }
 
   /** Save/update flow: push put/delete mutations (the client-encrypted item rides in item.blob).

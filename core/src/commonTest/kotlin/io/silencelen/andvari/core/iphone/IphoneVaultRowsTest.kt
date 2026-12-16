@@ -57,26 +57,29 @@ class IphoneVaultRowsTest {
             is IphoneRow.Press -> listOfNotNull(r.label.shown(), r.under?.shown())
             is IphoneRow.Input -> listOf(r.label.shown())
             is IphoneRow.Waiting -> listOf(r.text.shown())
-            is IphoneRow.Many -> r.entries.flatMap { listOfNotNull(it.title.shown(), it.detail?.shown()) }
+            is IphoneRow.Many -> r.entries.flatMap { e ->
+                listOfNotNull(e.title.shown(), e.detail?.shown(), e.mark?.shown(), e.kindSaid?.shown(), e.waitingSaid?.shown())
+            }
             else -> emptyList()
         }
     }
 
-    /** The second line as the Android list composes it, with the wait and the shared vault after it. */
-    private fun expectedDetail(item: ItemSummary): String {
-        val kind = when (item.type) {
-            "login" -> words(IphonePlaceholder.KIND_LOGIN)
-            "card" -> words(IphonePlaceholder.KIND_CARD)
-            "note" -> words(IphonePlaceholder.KIND_NOTE)
-            else -> words(IphonePlaceholder.KIND_OTHER)
-        }
-        val second = when (item.type) {
-            "login" -> item.username?.takeIf { it.isNotBlank() } ?: item.host?.takeIf { it.isNotBlank() } ?: kind
-            "card" -> item.cardLastFour?.takeIf { it.isNotEmpty() }?.let { (item.cardBrand ?: kind) + " ••" + it } ?: kind
-            else -> kind
-        }
-        val shared = if (!item.sharedVault) null else item.vaultName?.takeIf { it.isNotBlank() } ?: words(IphonePlaceholder.LIST_SHARED_VAULT)
-        return listOfNotNull(second, if (item.pendingSync) words(IphonePlaceholder.ITEM_WAITING) else null, shared).joinToString(" · ")
+    /** The second line: the item's own line alone; the kind is the tile's, the wait and the shared vault their own marks. */
+    private fun expectedDetail(item: ItemSummary): String? = when (item.type) {
+        "login" -> item.username?.takeIf { it.isNotBlank() } ?: item.host?.takeIf { it.isNotBlank() }
+        "card" -> item.cardLastFour?.takeIf { it.isNotEmpty() }?.let { (item.cardBrand?.let { b -> "$b " } ?: "") + "\u2022\u2022" + it }
+        else -> null
+    }
+
+    /** The mark at the entry's right: the shared vault's name, or its words where no name is held; none for the personal vault. */
+    private fun expectedMark(item: ItemSummary): String? =
+        if (!item.sharedVault) null else item.vaultName?.takeIf { it.isNotBlank() } ?: words(IphonePlaceholder.LIST_SHARED_VAULT)
+
+    private fun expectedKind(item: ItemSummary): IphoneEntryKind = when (item.type) {
+        "login" -> IphoneEntryKind.LOGIN
+        "card" -> IphoneEntryKind.CARD
+        "note" -> IphoneEntryKind.NOTE
+        else -> IphoneEntryKind.NONE
     }
 
     private val seeded = listOf("Bank", "rowan-k", "bank.example", "Travel", "4242", "Plans")
@@ -103,7 +106,10 @@ class IphoneVaultRowsTest {
         for ((e, item) in many.entries.zip(items)) {
             assertEquals(item.name, e.title.shown())
             assertEquals(expectedDetail(item), e.detail?.shown(), item.type)
-            assertTrue(e.enabled, "enabled")
+            assertEquals(expectedMark(item), e.mark?.shown(), item.type)
+            assertEquals(expectedKind(item), e.kind, item.type)
+            assertEquals(item.pendingSync, e.waiting, item.type)
+            assertTrue(e.enabled && e.acts, "enabled, and its tap acts")
         }
         assertEquals(setOf("login", "card", "note"), items.map { it.type }.toSet())
         val lock = b.row<IphoneRow.Press>(IphoneVaultRows.LOCK, l)

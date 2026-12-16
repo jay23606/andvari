@@ -118,7 +118,7 @@ class IphoneSharingRemoveMemberTest {
         }
 
         fun seen() = m.onSnapshot(api.snapshot)
-        fun all(list: IphoneRowList = drawn()): List<IphoneRow> = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(list.rows) { out += it } }
+        fun all(list: IphoneRowList = drawn()): List<IphoneRow> = rowsWithMenus(list)
         fun ids(list: IphoneRowList = drawn()): List<String> = all(list).map { it.id }.filter { !it.startsWith("frame.") }
         fun row(id: String, list: IphoneRowList = drawn()): IphoneRow = all(list).single { it.id == id }
         fun press(id: String, list: IphoneRowList = drawn()): IphoneRow.Press = assertIs<IphoneRow.Press>(row(id, list), id)
@@ -206,8 +206,15 @@ class IphoneSharingRemoveMemberTest {
         const val VAULT_B = "vault-b"
         const val HOLD = IphoneTrustModel.SIGN_OUT_SECOND_YES_HOLD_MS
 
-        fun who(n: Int) = "${M}member.$n.who"
-        fun deleted(n: Int) = "${M}member.$n.deleted"
+        const val LIST = "vault.sharing.members.list"
+
+        /** The entry of [who] in the members' row of entries of [list]. */
+        fun entryOf(list: IphoneRowList, who: MemberRow, actions: IphoneActions): IphoneEntry =
+            rowsWithMenus(list).filterIsInstance<IphoneRow.Many>().single { it.id == LIST }.entries.single { it.id == actions.memberNumber(who).toString() }
+
+        /** The ids of the entries of the members' row of entries of [list] that are a member's number. */
+        fun numbers(list: IphoneRowList): List<String> =
+            rowsWithMenus(list).filterIsInstance<IphoneRow.Many>().filter { it.id == LIST }.flatMap { m -> m.entries.map { it.id } }.filter { id -> id.isNotEmpty() && id.all { it.isDigit() } }
         fun copy(vaultId: String) = IphoneSharingRows.vaultRowId(vaultId, "copyItems")
         fun remove(vaultId: String) = IphoneSharingRows.vaultRowId(vaultId, "removeFromDevice")
 
@@ -290,14 +297,18 @@ class IphoneSharingRemoveMemberTest {
         val a = b.ready(ann, you(), gone, bo, cy, twin)
         assertEquals(
             listOf(
-                M_TITLE, who(0), b.role(ann), b.rem(ann), M + "offer." + b.actions.memberNumber(ann), who(1), who(2), deleted(2), b.unlist(gone), who(3), b.role(bo), b.rem(bo), M + "offer." + b.actions.memberNumber(bo),
-                who(4), b.role(cy), b.rem(cy), M + "offer." + b.actions.memberNumber(cy), who(5), M + "add", M_CLOSE,
+                M_TITLE, LIST, b.role(ann), b.rem(ann), M + "offer." + b.actions.memberNumber(ann), b.unlist(gone), b.role(bo), b.rem(bo), M + "offer." + b.actions.memberNumber(bo),
+                b.role(cy), b.rem(cy), M + "offer." + b.actions.memberNumber(cy), M + "add", M_CLOSE,
             ),
             b.mine(),
         )
+        val drawn = b.drawn()
+        assertEquals(6, assertIs<IphoneRow.Many>(b.row(LIST, drawn)).entries.size, "one entry per member row, this account's and the twin's too")
+        assertEquals(listOf(b.unlist(gone)), entryOf(drawn, gone, b.actions).menu.map { it.id }, "a deleted member's menu")
+        assertEquals(emptyList(), entryOf(drawn, you(), b.actions).menu, "this account's entry has no menu")
         for (p in listOf(b.rem(ann), b.rem(bo), b.rem(cy), b.unlist(gone))) {
             assertTrue(b.press(p).enabled, p)
-            assertEquals(IphonePressStyle.QUIET, b.press(p).style, p)
+            assertEquals(IphonePressStyle.DANGER, b.press(p).style, p)
         }
         assertEquals(IphoneSentences.placeholder(IphonePlaceholder.VAULT_REMOVE_MEMBER).shown(), b.press(b.rem(ann)).label.shown())
         assertEquals(IphoneText.of(CopyKey.REMOVE_FROM_THE_LIST).shown(), b.press(b.unlist(gone)).label.shown())
@@ -310,7 +321,6 @@ class IphoneSharingRemoveMemberTest {
         b.seen()
 
         val gate = b.api.hold()
-        b.now += HOLD
         b.tap(b.unlist(gone))
         assertEquals(1, b.api.removed.size)
         assertFalse(b.press(b.rem(ann)).enabled, "an ask awaited")
@@ -320,7 +330,7 @@ class IphoneSharingRemoveMemberTest {
         assertTrue(b.press(b.rem(ann)).enabled)
 
         b.put(a, ann, gone, bo, manage = false)
-        assertEquals(listOf(M_TITLE, who(0), who(1), deleted(1), b.unlist(gone), who(2), M_CLOSE), b.mine(), "not manageable")
+        assertEquals(listOf(M_TITLE, LIST, b.unlist(gone), M_CLOSE), b.mine(), "not manageable")
         b.crashes.none()
     }
 
@@ -335,10 +345,11 @@ class IphoneSharingRemoveMemberTest {
         assertEquals(emptyList(), b.api.removed)
         assertEquals(emptyList(), b.api.asked())
         assertEquals(
-            listOf(M_TITLE, who(0), b.role(ann), b.rem(ann), b.rem(ann) + ".warning", b.moveAll(ann), b.yes(ann), b.cancel(ann), M + "offer." + b.actions.memberNumber(ann), who(1), b.role(bo), b.rem(bo), M + "offer." + b.actions.memberNumber(bo), M + "add", M_CLOSE),
+            listOf(M_TITLE, LIST, b.role(ann), M + "offer." + b.actions.memberNumber(ann), b.role(bo), b.rem(bo), M + "offer." + b.actions.memberNumber(bo), b.rem(ann), b.rem(ann) + ".warning", b.moveAll(ann), b.yes(ann), b.cancel(ann), M + "add", M_CLOSE),
             b.mine(),
         )
         val q = b.ask(b.rem(ann))
+        assertTrue(q.over && !q.sheet, "drawn over the page as the system's alert")
         assertEquals(IphoneText.ph(IphonePlaceholder.VAULT_REMOVE_MEMBER_ASK, IphoneSharingRows.personLine(ann.who)).shown(), q.question.shown())
         assertEquals(IphoneText.of(CopyKey.REMOVE_MEMBER_WARNING).shown(), assertIs<IphoneRow.Line>(q.body.first()).text.shown())
         assertEquals(2, q.body.size)
@@ -394,8 +405,8 @@ class IphoneSharingRemoveMemberTest {
         b.ready(ann, brace, checked, unknown)
         for ((place, m) in listOf(ann, brace, checked, unknown).withIndex()) {
             val line = IphoneSharingRows.personLine(m.who)
-            val own = assertIs<IphoneRow.Line>(b.row(who(place)), "its member line").text.shown()
-            assertTrue(own.startsWith(line), "the member line names them: $own")
+            val own = assertIs<IphoneRow.Many>(b.row(LIST), "the members' entries").entries[place].title.shown()
+            assertEquals(line, own, "the member entry names them: $own")
             b.tap(b.rem(m))
             val q = b.ask(b.rem(m)).question
             assertEquals(IphoneText.ph(IphonePlaceholder.VAULT_REMOVE_MEMBER_ASK, line).shown(), q.shown(), "the question for $line")
@@ -815,140 +826,143 @@ class IphoneSharingRemoveMemberTest {
         b.crashes.none()
     }
 
-    /** Attack: Remove from the list tapped before it has stood for its member for the hold, and a tap that would restart it. */
+    /**
+     * Attack: Remove from the list made to ask a question or to wait, or acting on another member: the dialog of the
+     * member's menu, titled with the member, is its step, so one tap acts at once on the member as the list stands now.
+     */
     @Test
-    fun theUnlistPressAsksOnlyAfterTheHold() {
+    fun theUnlistPressActsAtOnceFromItsMembersMenu() {
         val b = Bed()
         val ann = person("ann", "Ann")
         val gone = person("gone", "Gone", gone = true)
         val a = b.ready(ann, gone)
         val id = b.unlist(gone)
-        b.tap(id)
-        assertEquals(emptyList(), b.api.removed, "inside the hold")
-        assertNull(b.actions.memberRemoveAsked, "no question")
-        assertTrue(b.press(id).enabled, "the press stays")
-        assertEquals(IphonePressStyle.QUIET, b.press(id).style)
-        b.now += HOLD - 1
-        b.tap(id)
-        assertEquals(emptyList(), b.api.removed, "one short of the hold")
+        val entry = entryOf(b.drawn(), gone, b.actions)
+        assertEquals(IphoneSharingRows.personLine(gone.who), entry.menuTitle?.shown(), "the dialog is titled with the member")
+        assertEquals(IphonePressStyle.DANGER, b.press(id).style)
         val standing = person("gone", "Gone", gone = true)
         b.put(a, ann, standing)
-        b.now += 1
         b.tap(id)
-        assertEquals(1, b.api.removed.size, "after the hold, the tap inside it restarted nothing")
-        assertSame(standing, b.api.removed[0])
-        assertNull(b.actions.memberRemoveAsked)
+        assertEquals(1, b.api.removed.size, "one tap, at once, with the clock never moved")
+        assertSame(standing, b.api.removed[0], "the member as the list stands now")
+        assertNull(b.actions.memberRemoveAsked, "no question")
         assertEquals(emptyList(), b.api.asked())
         b.crashes.none()
     }
 
-    /** Attack: a member deleted under a tap aimed at its Remove, the press now in that place tapped at once. */
+    /** Attack: a member deleted under a kept Remove, the kept press then acting, or the member's new press asking a question. */
     @Test
-    fun aPressTakingRemovesPlaceAsksNothingAtOnce() {
+    fun aMemberDeletedUnderAKeptRemoveTakesOnlyRemoveFromTheList() {
         val b = Bed()
         val ann = person("ann", "Ann")
         val bo = person("bo", "Bo")
         val a = b.ready(ann, bo)
-        val place = b.mine().indexOf(b.rem(ann))
-        assertTrue(place > 0, "the bed: Remove drawn")
+        val keptRemove = b.press(b.rem(ann))
+        val keptRole = b.press(b.role(ann))
         val annGone = person("ann", "Ann", gone = true)
         b.put(a, annGone, bo)
-        val there = b.mine()[place]
-        assertEquals(b.unlist(annGone), there, "the bed: the place taken")
-        b.tap(there)
-        assertEquals(emptyList(), b.api.removed, "at once")
-        assertNull(b.actions.memberRemoveAsked, "no question")
-        assertTrue(b.press(there).enabled, "the press stays")
-        b.now += HOLD
-        b.tap(there)
-        assertEquals(1, b.api.removed.size, "after the hold")
+        // The deleted member's menu holds Remove from the list only: the kept presses of the menu before act on nothing.
+        assertEquals(listOf(b.unlist(annGone)), entryOf(b.drawn(), annGone, b.actions).menu.map { it.id }, "the menu now")
+        b.tap(keptRemove)
+        b.tap(keptRole)
+        b.now += HOLD * 2
+        assertEquals(emptyList(), b.api.removed, "a kept press of the menu before")
+        assertNull(b.actions.memberRemoveAsked, "no question from a kept press")
+        assertNull(b.actions.roleChangeAsked, "no question from a kept press")
+        // Remove from the list acts at once, on that member only.
+        b.tap(b.unlist(annGone))
+        assertEquals(1, b.api.removed.size, "at once")
         assertSame(annGone, b.api.removed[0])
+        assertNull(b.actions.memberRemoveAsked, "no question")
         assertEquals(emptyList(), b.api.asked())
         b.crashes.none()
     }
 
-    /** Attack: a hold restarted by a redraw, a snapshot or a tap; one hold shared by two members; a hold that outlives the row, the list or a lock. */
+    /** Attack: a kept Remove from the list acting for another member, for a member gone and back, or after a lock. */
     @Test
-    fun theUnlistHoldIsTheMembersOwnFromItsFirstDrawing() {
+    fun theUnlistPressIsTheMembersOwnWhereverItStands() {
         val b = Bed()
         val gone = person("gone", "Gone", gone = true)
         val a = b.ready(person("ann", "Ann"), gone)
+        // Every member number drawn in this model's life so far.
+        val had = HashSet<String>(numbers(b.drawn()))
         val id = b.unlist(gone)
-        b.ids()
-        b.now += HOLD / 2
-        b.ids()
-        b.put(a, person("ann", "Ann"), person("gone", "Gone", gone = true))
-        b.tap(id)
-        assertEquals(emptyList(), b.api.removed, "inside the hold")
         val annGone = person("ann", "Ann", gone = true)
-        b.put(a, annGone, person("gone", "Gone", gone = true))
-        b.now += HOLD - HOLD / 2
+        val gone2 = person("gone", "Gone", gone = true)
+        b.put(a, annGone, gone2)
+        had += numbers(b.drawn())
         val annId = b.unlist(annGone)
-        b.tap(annId)
-        assertEquals(emptyList(), b.api.removed, "the later member's own hold")
         b.tap(id)
-        assertEquals(1, b.api.removed.size, "the first member's hold is over")
-        b.now += HOLD
+        assertEquals(1, b.api.removed.size, "the first member's own")
+        assertSame(gone2, b.api.removed[0])
         b.tap(annId)
-        assertEquals(2, b.api.removed.size, "the later member's hold is over")
+        assertEquals(2, b.api.removed.size, "the later member's own")
+        assertSame(annGone, b.api.removed[1])
 
-        fun anew(why: String) {
-            val before = b.api.removed.size
-            b.tap(b.unlist(gone))
-            assertEquals(before, b.api.removed.size, why)
-            b.now += HOLD
-            b.tap(b.unlist(gone))
-            assertEquals(before + 1, b.api.removed.size, "$why: after the hold")
+        // A number given once is never given to another member: no number drawn, no id of the members, holds it.
+        fun unused(number: String, why: String) {
+            val list = b.drawn()
+            assertFalse(number in numbers(list), "$why: the number $number is given to nobody")
+            assertTrue(b.mine(list).none { it.split('.').contains(number) }, "$why: no id carries the number $number")
         }
 
-        // Gone from the list and back, under the same number.
+        // Gone from the list and back: the member who stays keeps its number; the member gone and back has a number no
+        // member has had, and its old number is given to nobody; the newest press acts again, for that member.
         b.put(a, you(), gone, manage = false)
-        b.ids()
-        b.now += HOLD * 2
-        val number = b.unlist(gone)
+        had += numbers(b.drawn())
+        val stays = b.actions.memberNumber(you())
+        val old = b.actions.memberNumber(gone).toString()
         b.put(a, you(), manage = false)
-        b.ids()
+        had += numbers(b.drawn())
         b.put(a, you(), gone, manage = false)
-        assertEquals(number, b.unlist(gone), "the bed: the same number")
-        anew("gone and back")
+        assertEquals(stays, b.actions.memberNumber(you()), "the member who stays keeps its number")
+        val returned = b.actions.memberNumber(gone).toString()
+        assertFalse(returned in had, "gone and back: $returned is a number no member has had: $had")
+        unused(old, "gone and back")
+        b.tap(b.unlist(gone))
+        assertEquals(3, b.api.removed.size, "gone and back")
 
-        b.now += HOLD * 2
         b.tap(M_CLOSE)
         b.put(a, you(), gone, manage = false)
-        anew("the list closed and opened again")
+        unused(old, "the list closed and opened again")
+        b.tap(b.unlist(gone))
+        assertEquals(4, b.api.removed.size, "the list closed and opened again")
 
-        b.now += HOLD * 2
+        // A press kept from before a lock asks nothing; the page's own press after it acts.
+        val kept = b.press(b.unlist(gone))
         b.lock()
         b.unlock()
         b.ready(you(), gone, manage = false)
-        anew("a lock and a new content")
+        unused(old, "a lock and a new content")
+        b.tap(kept)
+        assertEquals(4, b.api.removed.size, "a press kept from before the lock")
+        b.tap(b.unlist(gone))
+        assertEquals(5, b.api.removed.size, "a lock and a new content")
         assertEquals(emptyList(), b.api.asked())
         b.crashes.none()
     }
 
-    /** Attack: a direct call for a number whose press was never drawn, or inside the hold. */
+    /** Attack: a direct call that acts for a member not deleted, or not standing, or that asks a question first. */
     @Test
-    fun aDirectUnlistAsksNothingUndrawnOrInsideTheHold() {
+    fun aDirectUnlistActsAtOnceOnlyForADeletedMemberStanding() {
         val b = Bed()
+        val ann = person("ann", "Ann")
         val gone = person("gone", "Gone", gone = true)
-        b.ready(person("ann", "Ann"), gone)
+        val a = b.ready(ann, gone)
         val n = b.actions.memberNumber(gone)
-        b.now += HOLD * 2
+        b.actions.unlistMember(b.actions.memberNumber(ann)) {}
+        b.seen()
+        assertEquals(emptyList(), b.api.removed, "not deleted")
+        b.put(a, ann)
         b.actions.unlistMember(n) {}
         b.seen()
-        assertEquals(emptyList(), b.api.removed, "never drawn")
-        b.ids()
-        b.actions.unlistMember(n) {}
+        assertEquals(emptyList(), b.api.removed, "not standing")
+        b.put(a, ann, gone)
+        b.actions.unlistMember(b.actions.memberNumber(gone)) {}
         b.seen()
-        b.now += HOLD - 1
-        b.actions.unlistMember(n) {}
-        b.seen()
-        assertEquals(emptyList(), b.api.removed, "inside the hold")
-        b.now += 1
-        b.actions.unlistMember(n) {}
-        b.seen()
-        assertEquals(1, b.api.removed.size, "after the hold")
+        assertEquals(1, b.api.removed.size, "at once, with the clock never moved")
         assertSame(gone, b.api.removed[0])
+        assertNull(b.actions.memberRemoveAsked, "no question")
         b.crashes.none()
     }
 }

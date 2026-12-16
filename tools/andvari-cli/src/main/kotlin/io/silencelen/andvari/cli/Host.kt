@@ -1897,6 +1897,94 @@ const val FOUND_OLD_FORM_NOT_MADE = "Your addition to {0} wasn't sent: you made 
 /** As [FOUND_OLD_FORM_NOT_MADE], where an earlier send of it may have reached the server. {0} the vault. */
 const val FOUND_OLD_FORM = "Your addition to {0} wasn't sent: you made it in an early test version of andvari, in a form this version no longer sends. An earlier try may have reached the server, so the person may already be added, but in that older form, which they can't open. If they were added, they'll show in {0}'s members: remove them, then add them again. Its items haven't changed."
 
+// The end-of-command lines for conflict copies still unsent then: one for a copy of the other change (a push answer),
+// one for a copy of a flagged row, each road for its own, said once at the end of a command.
+
+/** A copy of the other change still unsent at the end of a command,ONE: {0} the item, {1} the vault. */
+const val COPY_UNSENT_ONE = "“{0}” in “{1}” was also changed elsewhere. Your change is saved, but andvari-cli couldn't save the other change as a copy before this command ended. The other change is still in “{0}”'s history in the web vault and the andvari apps."
+
+/** A copy of the other change still unsent at the end of a command,UNNAMED: {0} the vault. */
+const val COPY_UNSENT_UNNAMED = "An item in “{0}” was also changed elsewhere. Your change is saved, but andvari-cli couldn't save the other change as a copy before this command ended. The other change is still in the item's history in the web vault and the andvari apps."
+
+/** A copy of the other change still unsent at the end of a command,MANY: {0} how many, {1} the vault. */
+const val COPY_UNSENT_MANY = "{0} items in “{1}” were also changed elsewhere. Your changes are saved, but andvari-cli couldn't save the other changes as copies before this command ended. The other changes are still in the items' history in the web vault and the andvari apps."
+
+/** A copy of a flagged row still unsent at the end of a command,ONE: {0} the item, {1} the vault. */
+const val COPY_UNSENT_FLAGGED_ONE = "“{0}” in “{1}” was changed in two places, but andvari-cli couldn't save a copy of it before this command ended. Nothing is lost: the copy would only have repeated a version of “{0}” you can still see in the web vault and the andvari apps."
+
+/** A copy of a flagged row still unsent at the end of a command,UNNAMED: {0} the vault. */
+const val COPY_UNSENT_FLAGGED_UNNAMED = "An item in “{0}” was changed in two places, but andvari-cli couldn't save a copy of it before this command ended. Nothing is lost: the copy would only have repeated a version of that item you can still see in the web vault and the andvari apps."
+
+/** A copy of a flagged row still unsent at the end of a command,MANY: {0} how many, {1} the vault. */
+const val COPY_UNSENT_FLAGGED_MANY = "{0} items in “{1}” were changed in two places, but andvari-cli couldn't save copies of them before this command ended. Nothing is lost: each copy would only have repeated a version of its item you can still see in the web vault and the andvari apps."
+
+/**
+ * The end-of-command lines for the conflict copies still unsent ([copies]): one per vault and road, the push road's
+ * words for a copy from a push answer and the flagged road's for one from a flagged row, each by its count (one named,
+ * one unnamed, several). A copy of any other road is not said. A vault whose name this device cannot read ([vaultName] null) is "a vault", unquoted.
+ */
+internal fun unsentCopyLines(copies: List<io.silencelen.andvari.core.client.items.ItemEngine.WaitingCopy>, vaultName: (String) -> String?): List<String> {
+    val out = ArrayList<String>()
+    for ((at, group) in copies.groupBy { it.vaultId to it.road }) {
+        val (vaultId, road) = at
+        val forms = when (road) {
+            io.silencelen.andvari.core.client.items.ItemNotice.ROAD_PUSH -> Triple(COPY_UNSENT_ONE, COPY_UNSENT_UNNAMED, COPY_UNSENT_MANY)
+            io.silencelen.andvari.core.client.items.ItemNotice.ROAD_FLAGGED -> Triple(COPY_UNSENT_FLAGGED_ONE, COPY_UNSENT_FLAGGED_UNNAMED, COPY_UNSENT_FLAGGED_MANY)
+            else -> continue
+        }
+        val vault = vaultName(vaultId)?.takeIf { it.isNotBlank() }
+        val item = group.singleOrNull()?.itemName?.takeIf { it.isNotBlank() }
+        val (template, args) = when {
+            group.size > 1 -> forms.third to listOf(group.size.toString(), vault)
+            item != null -> forms.first to listOf(item, vault)
+            else -> forms.second to listOf(vault)
+        }
+        // The vault's slot, where no name is known: the plain words, without the sentence's quotes.
+        val at1 = args.indexOf(null)
+        val shaped = if (at1 < 0) template else template.replace("“{$at1}”", "a vault")
+        out += fill(shaped, *args.map { it ?: "a vault" }.toTypedArray())
+    }
+    return out
+}
+
+// The end-of-command line for a save of a kept value or a moved copy that went over a change made elsewhere, said once
+// at the end of a command with the lines above. That save landed, so the line gives the command no exit code of its own.
+
+/** A save of a kept value or a moved copy that went over a change made elsewhere, one: {0} the item as saved, {1} the vault. */
+const val COPY_SAVED_OVER_ONE = "andvari-cli saved “{0}” in “{1}” over a change made elsewhere. That change is still in the item's history in the web vault and the andvari apps."
+
+/** A save of a kept value or a moved copy that went over a change made elsewhere, one unnamed: {0} the vault. */
+const val COPY_SAVED_OVER_UNNAMED = "andvari-cli saved an item in “{0}” over a change made elsewhere. That change is still in the item's history in the web vault and the andvari apps."
+
+/** Saves of kept values or moved copies that went over changes made elsewhere, several: {0} how many, {1} the vault. */
+const val COPY_SAVED_OVER_MANY = "andvari-cli saved {0} items in “{1}” over changes made elsewhere. Those changes are still in the items' history in the web vault and the andvari apps."
+
+/**
+ * The end-of-command lines for the saves of kept values or moved copies that went over a change made elsewhere which
+ * differs from them ([notices] of the kind [io.silencelen.andvari.core.client.items.ItemNotice.CONFLICT_COPY_SAVED_OVER]):
+ * one per vault, by its count (one named, one unnamed, several), as [unsentCopyLines] builds its lines. Any other notice
+ * is not said here. A vault whose name this device cannot read ([vaultName] null) is "a vault", unquoted.
+ */
+internal fun savedOverLines(notices: List<io.silencelen.andvari.core.client.items.ItemNotice>, vaultName: (String) -> String?): List<String> {
+    val out = ArrayList<String>()
+    val savedOver = notices.filter { it.kind == io.silencelen.andvari.core.client.items.ItemNotice.CONFLICT_COPY_SAVED_OVER }
+    for ((vaultId, group) in savedOver.groupBy { it.vaultId }) {
+        val count = group.sumOf { it.count ?: 1 }
+        val vault = vaultName(vaultId)?.takeIf { it.isNotBlank() }
+        val item = group.singleOrNull()?.itemName?.takeIf { it.isNotBlank() }
+        val (template, args) = when {
+            count > 1 -> COPY_SAVED_OVER_MANY to listOf(count.toString(), vault)
+            item != null -> COPY_SAVED_OVER_ONE to listOf(item, vault)
+            else -> COPY_SAVED_OVER_UNNAMED to listOf(vault)
+        }
+        // The vault's slot, where no name is known: the plain words, without the sentence's quotes.
+        val at1 = args.indexOf(null)
+        val shaped = if (at1 < 0) template else template.replace("“{$at1}”", "a vault")
+        out += fill(shaped, *args.map { it ?: "a vault" }.toTypedArray())
+    }
+    return out
+}
+
 /**
  * `vault keep` that could not withdraw it because its first request is still out, which ends (the tool's own sentence).
  * `{0}` the vault, `{1}` the engine's reason.

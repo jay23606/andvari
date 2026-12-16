@@ -27,7 +27,7 @@ class IphoneGalleryListsPageTest {
     fun theSixthPageHoldsTheLongList() {
         val b = RowsBed()
         assertEquals(6, IphoneGallery.PAGES)
-        assertEquals(listOf("lists.title", "lists.many", "lists.field.plain", "lists.field.plain.clip", "lists.field.masked", "lists.field.masked.eye", "lists.field.masked.clip", "lists.field.shown", "lists.field.shown.eye", "lists.field.shown.clip"), ids(b, 5))
+        assertEquals(listOf("lists.title", "lists.many", "lists.field.plain", "lists.field.plain.clip", "lists.field.masked", "lists.field.masked.eye", "lists.field.masked.clip", "lists.field.shown", "lists.field.shown.eye", "lists.field.shown.clip", "lists.header.login", "lists.header.card", "lists.header.note", "lists.header.none"), ids(b, 5))
         assertNull(said(b))
         val entries = many(b).entries
         assertEquals(entryIds, entries.map { it.id })
@@ -72,7 +72,7 @@ class IphoneGalleryListsPageTest {
         assertEquals(ids(b, 5), ids(b, 6))
         assertEquals(ids(b, 5), ids(b, 99))
         val before = listOf(
-            listOf("words.mark", "words.title", "words.title.small", "words.title.shrink", "words.line.plain", "words.line.quiet", "words.line.mono", "words.line.error", "words.line.caution", "words.moment", "words.gap", "words.code.numbered", "words.code.large", "words.back"),
+            listOf("words.mark", "words.mark.compact", "words.empty.mark", "words.empty", "words.title", "words.title.small", "words.title.shrink", "words.line.plain", "words.line.quiet", "words.line.mono", "words.line.error", "words.line.caution", "words.moment", "words.gap", "words.code.numbered", "words.code.large", "words.back"),
             listOf("notices.title", "notices.plain", "notices.plain.dismiss", "notices.plain.action", "notices.caution", "notices.caution.dismiss", "notices.caution.action", "notices.error", "notices.error.dismiss", "notices.error.action", "notices.bare", "notices.again", "notices.gap", "notices.waiting.spinner", "notices.waiting.percent", "notices.waiting.line"),
             listOf("presses.title", "presses.main", "presses.second", "presses.quiet", "presses.danger", "presses.choice", "presses.under", "presses.disabled", "presses.busy", "presses.bar.leading", "presses.bar.trailing", "presses.bar.disabled", "presses.slow", "presses.slow.answer", "presses.file", "presses.clip", "presses.gap", "presses.pick.one", "presses.pick.two", "presses.pick.three", "presses.pick.disabled", "presses.pick.line", "presses.fileAfterRun", "presses.fileAsked", "presses.fileEnd"),
             listOf("inputs.echo.title", "inputs.echo", "inputs.kind.plain", "inputs.kind.name", "inputs.kind.email", "inputs.kind.username", "inputs.kind.address", "inputs.kind.number", "inputs.kind.one_time_code", "inputs.kind.password", "inputs.kind.new_password", "inputs.kind.no_learn", "inputs.kind.search", "inputs.gap.three", "inputs.three.a", "inputs.three.b", "inputs.three.c", "inputs.three.send", "inputs.gap.reset", "inputs.reset", "inputs.reset.answer", "inputs.reset.fault", "inputs.gap.chain", "inputs.chain.first", "inputs.chain.second", "inputs.chain.go", "inputs.gap.start", "inputs.start", "inputs.gap.empty", "inputs.empty.a", "inputs.empty.send", "inputs.gap.lines", "inputs.lines", "inputs.gap.tick", "inputs.tick", "inputs.tick.line", "inputs.tick.disabled", "inputs.scan", "inputs.scan.disabled", "inputs.picture", "inputs.picture.none"),

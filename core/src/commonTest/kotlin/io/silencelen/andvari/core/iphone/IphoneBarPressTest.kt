@@ -70,6 +70,13 @@ class IphoneBarPressTest {
             seen()
         }
 
+        /** The page's tab [part] (passwords, duplicates or checked) chosen as a press of its segment chooses it: only that part is drawn. */
+        fun tab(part: String) {
+            assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).tap.press(emptyMap())
+            seen()
+            assertTrue(assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).chosen, "the bed: the $part tab is chosen after its press")
+        }
+
         fun fakeContent(): FakeVaultContent = assertNotNull(api.fake.fakeContent, "the bed: the vault is open")
 
         /** The list built over this snapshot said busy by the engine. */
@@ -260,7 +267,11 @@ class IphoneBarPressTest {
         d.seen()
         assertTrue(d.m.healthOnShow(), "the bed: Password health")
         assertFalse(SEARCH in d.ids(), "the bed: the page, not the list: ${d.ids()}")
-        allInRows(d.presses(), "Password health")
+        // The page draws one part at a time under its tabs: the sweep of its presses runs under each of the three.
+        for (part in listOf("passwords", "duplicates", "checked")) {
+            d.tab(part)
+            allInRows(d.presses(), "Password health $part")
+        }
 
         val e = Bed()
         e.screens.actions.openSharing()

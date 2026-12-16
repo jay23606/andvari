@@ -164,7 +164,7 @@ class IphoneKitRecoverRowsTest {
         assertFalse(l.keepAwake, "the screen keeps nothing awake")
         val all = b.all(l).map { it.id }
         assertEquals(all.size, all.toSet().size, "no two rows share an id: $all")
-        val expected = listOf(KitRecoverBed.TITLE, KitRecoverBed.SETS_LINE) + serverIds(screen.instance) +
+        val expected = listOf("kitRecover.mark", KitRecoverBed.TITLE, KitRecoverBed.SETS_LINE) + serverIds(screen.instance) +
             listOf(KitRecoverBed.INSTANCE_GAP, KitRecoverBed.CONTINUE, KitRecoverBed.GAP, KitRecoverBed.BACK)
         assertEquals(expected, b.ids(l), "the phone's order")
         val title = b.row<IphoneRow.Title>(KitRecoverBed.TITLE, l)
@@ -202,7 +202,7 @@ class IphoneKitRecoverRowsTest {
             assertSame(label, screen.instance, "$what: the bed: the label")
             val own = b.all(l).map { it.id }
             assertEquals(own.size, own.toSet().size, "$what: no two rows share an id: $own")
-            assertEquals(listOf(KitRecoverBed.TITLE, KitRecoverBed.SETS_LINE) + serverIds(label) +
+            assertEquals(listOf("kitRecover.mark", KitRecoverBed.TITLE, KitRecoverBed.SETS_LINE) + serverIds(label) +
                 listOf(KitRecoverBed.INSTANCE_GAP, KitRecoverBed.CONTINUE, KitRecoverBed.GAP, KitRecoverBed.BACK), own, "$what: the phone's order")
             checkServer(b, l, label, what)
             b.crashes.none()

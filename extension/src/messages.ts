@@ -418,6 +418,67 @@ export type BioUnlockCode =
  *  `bio_cancelled` = the enroll ceremony threw (nothing written — amendment 3). */
 export type EnrollBioCode = "locked" | "must_change_password" | "need_full_unlock" | "bio_unsupported" | "bio_cancelled" | "unavailable" | "switched_off";
 
+/**
+ * A conflict copy that landed without some of its files (spec 03 §5, §9): the server no longer holds them for this
+ * account (403 no_grant), so the copy was saved with its text and every other file. [kind]: the save it followed (a
+ * save, or a one-time code add). [itemName]: the saved item's name as the worker holds it; [fileNames]: each left-out
+ * file's name as the kept version names it, null where it names none.
+ */
+export interface CopyLeftOut {
+  kind: "save" | "totp";
+  itemName: string;
+  fileNames: (string | null)[];
+}
+/**
+ * A {@link CopyLeftOut} still to be shown on the popup's result line, by the copy's id. With [unopened]: the copy landed
+ * without those files too, each of which downloaded but would not open on 3 separate syncs, named as
+ * [fileNames] are. With [dropped]: no copy was made after all, and its held record is removed: the
+ * vault is now reader-only for this account, it is no longer open to this account (gone), or the held record no longer
+ * opens under the account's key (unreadable; then [itemName] is blank), or the held row does not open while the key of
+ * its vault is held (unreadable, named); [fileNames] is then empty. With both [fileNames] and [unopened]: the joined
+ * form. The lines for files that did not open, for no copy and the joined form are the popup's only, never the page's toast.
+ */
+export interface CopyLeftOutNotice extends CopyLeftOut {
+  copyId: string;
+  unopened?: (string | null)[];
+  dropped?: "reader" | "gone" | "unreadable" | "refused";
+  /** A line of its own kind (then [fileNames] is empty): see {@link CopySavedOver}. [itemName] is the item's name as
+   *  saved, its copy mark included, for one item whose name reads here; blank otherwise. */
+  savedOver?: CopySavedOver;
+}
+/**
+ * The saved-over line, one per vault with a count, said once: a kept value's, a moved copy's or a put back's own put was
+ * answered conflict (spec 03 §5: the server applied it over a value under the same id, which stays in the item's
+ * history), and what it displaced differs from what was saved and opens here. Such a put is never kept or moved again.
+ * [itemIds]: the items saved so in [vaultId], each counted once, until the popup has said the line. [vaultName]: in the
+ * status answer only, the vault's shown name (shownVaultName), absent where it has none to show.
+ */
+export interface CopySavedOver {
+  vaultId: string;
+  itemIds: string[];
+  vaultName?: string;
+}
+/**
+ * A conflict copy held unsent (spec 03 §5): the save it followed ([kind]), the saved item's name ([itemName]), and
+ * whether it is held in the worker's memory only ([inMemoryOnly]: no personal vault key to seal it under, or the store
+ * write failed), so that a lock or a stopped worker loses it. Popup only: it carries the item's name.
+ */
+export interface CopyWaits {
+  kind: "save" | "totp";
+  itemName: string;
+  inMemoryOnly: boolean;
+  /** The copy's last refusal was quota_exceeded: the storage it goes into is full. "yours": the personal vault or a vault
+   *  this account owns; "theirs": a vault someone else owns. In the status answer only, for the popup's second line. */
+  storageFull?: "yours" | "theirs";
+}
+/**
+ * What the in-page toast is told of the save's conflict copy (landed without some files, or waiting). Never a name: a page can reach
+ * what the extension draws in it. leftOut: the copy landed without [count] files the server no longer holds for this
+ * account; waits: the copy is held unsent, in this browser's store, or ([inMemoryOnly]) in the worker's memory only;
+ * savedOver: the save's copy run saved [count] items over changes made elsewhere ({@link CopySavedOver}).
+ */
+export type CopyToast = { state: "leftOut"; count: number } | { state: "waits"; inMemoryOnly: boolean } | { state: "savedOver"; count: number };
+
 export type Req =
   /** [takeLost]: the popup's own render, which says the captures a lock deleted unsaved (Res<"status">.capturesLost);
    *  that read takes them, so they are said once. Every other status read leaves them. */
@@ -473,6 +534,8 @@ export type Req =
   | { type: "disableQuickUnlock" }
   /** Popup: the one-time post-unlock offer card was dismissed (durable, the worker's trusted store — breaker B7). */
   | { type: "dismissQuickUnlockOffer" }
+  /** Popup: the copy notices (Res<"status">.copyNotices) it has shown on its result line, by copy id: each is said once. */
+  | { type: "dismissCopyNotices"; copyIds: string[] }
   /** Options page ONLY: the explicit "Remove data for this server" action (design §4.2/B2-7 — the
    *  ONLY destructive per-origin path; a server switch PRESERVES the old origin's namespace). Purges
    *  exactly `origin`'s namespaced keys (quick-unlock/PIN co-key + cached channel state) everywhere,
@@ -752,6 +815,21 @@ export type Res<T extends Req["type"]> = T extends "status"
        *  as the operator) deleted unsaved, since the popup last said so. Taken by a `takeLost` read while locked; 0
        *  otherwise. Only the number is kept: never a page's password. */
       capturesLost: number;
+      /** Conflict copies this browser holds unsent (spec 03 §5): a save here clashed with a change made elsewhere over
+       *  an item with files, and the other version's copy has not reached the server yet. Kept sealed in this browser
+       *  and sent again on its own; never a save failure, and nothing was dropped. 0 or absent while locked. */
+      conflictCopiesWaiting?: number;
+      /** Conflict copies that landed without files the server no longer holds for this account, or
+       *  without files that would not open, and held copies given up, not yet shown on the popup's result
+       *  line. Shown once, then dismissed (dismissCopyNotices). A copy that left out files for both reasons is said with
+       *  the joined form. */
+      copyNotices?: CopyLeftOutNotice[];
+      /** The conflict copies held unsent now, for the popup's result line (the waiting line, or its form for one held in memory
+       *  only). Absent or empty while locked. */
+      copiesWaiting?: CopyWaits[];
+      /** A conflict copy is held in this worker's memory only (no personal vault key to seal it under, or the store
+       *  write failed): a lock or a stopped worker loses it. */
+      heldInMemoryOnly?: boolean;
     }
   : T extends "chooseServer"
     ? {
@@ -800,6 +878,8 @@ export type Res<T extends Req["type"]> = T extends "status"
               ? { ok: boolean }
               : T extends "dismissQuickUnlockOffer"
                 ? { ok: boolean }
+              : T extends "dismissCopyNotices"
+                ? { ok: boolean }
                 : T extends "ping"
         ? { ok: boolean; serverTime?: number; error?: string; code?: "confirm_server" }
         : T extends "matches"
@@ -826,7 +906,7 @@ export type Res<T extends Req["type"]> = T extends "status"
                        *  discarded (cross-origin frame, non-Luhn, dedupe, locked). */
                       { ok: boolean; pending?: PendingCardSave }
                   : T extends "resolvePendingCardSave"
-                    ? { ok: boolean; code?: SaveErrorCode; error?: string; /** `rejected`: the server's own reason for the refusal (its wire code), carried to the sentence. */ reason?: string }
+                    ? { ok: boolean; code?: SaveErrorCode; error?: string; /** `rejected`: the server's own reason for the refusal (its wire code), carried to the sentence. */ reason?: string; /** A refusal for space: whose space it is, by the vault ("yours": the personal vault or one this account owns). */ storageFull?: "yours" | "theirs"; /** Saved, and the other version's conflict copy landed without some files or waits unsent: the toast says so in place of its success words, with no name. */ copyToast?: CopyToast }
                   : T extends "pendingSave"
                     ? { pending: PendingSave | null }
                     : T extends "resolvePendingSave"
@@ -836,6 +916,8 @@ export type Res<T extends Req["type"]> = T extends "status"
                           error?: string;
                           /** `rejected`: the server's own reason for the refusal (its wire code), carried to the sentence. */
                           reason?: string;
+                          /** A refusal for space: whose space it is, by the vault ("yours": the personal vault or one this account owns). */
+                          storageFull?: "yours" | "theirs";
                           /** Safari: handed to the andvari app, which saves it at its next unlock. */
                           viaApp?: boolean;
                           /** Saved, in the account open when Save was chosen; another account is open now. */
@@ -849,6 +931,10 @@ export type Res<T extends Req["type"]> = T extends "status"
                           alsoMaybeIn?: { shared: boolean; name?: string };
                           /** Not saved: the login's vault is refused by the write gate now; the banner it becomes. */
                           pending?: PendingSave;
+                          /** Saved, and the other version's conflict copy landed without files the server no longer holds
+                           *  for this account, or waits unsent: the toast says so in place of its success words,
+                           *  with no name. */
+                          copyToast?: CopyToast;
                         }
                       : T extends "linkUri"
                         ? { ok: boolean; error?: string }
@@ -857,7 +943,7 @@ export type Res<T extends Req["type"]> = T extends "status"
                           : T extends "totp"
                             ? { ok: boolean; code?: string; secondsLeft?: number }
                             : T extends "setTotp"
-                              ? { ok: boolean; code?: TotpAddCode; error?: string }
+                              ? { ok: boolean; code?: TotpAddCode; error?: string; /** The copy landed without some files, by the copy's id: the popup dismisses its notice once it said this. */ copyLeftOut?: CopyLeftOutNotice; /** The copy waits unsent. */ copyWaits?: CopyWaits }
                             : T extends "pageInfo"
                               ? { matchCount: number; locked: boolean }
                               : T extends "cardItems"
@@ -975,7 +1061,7 @@ export type TabMsg =
    *  ONLY when a write actually happened (a 2a-suppress commits silently: toasting "saved"
    *  over nothing-written would be a lie). Carries where it landed, as the banner's answer does (saveoffer.ts
    *  SavedWhere): the sentence lives content-side (errors-canon rule: the SW never ships user-facing text). */
-  | { type: "pendingSaveCommitted"; /** It landed in the account open at the unlock; another is open now. */ otherAccount?: true; savedIn?: string; savedShared?: boolean; alsoMaybeIn?: { shared: boolean; name?: string } }
+  | { type: "pendingSaveCommitted"; /** It landed in the account open at the unlock; another is open now. */ otherAccount?: true; savedIn?: string; savedShared?: boolean; alsoMaybeIn?: { shared: boolean; name?: string }; copyToast?: CopyToast }
   /** SW → content (S3): fill this card into the granted frame's card form. Sent to ONE frameId
    *  only; the frame redeems via `revealCardForFill` (the value round-trip), never receiving the
    *  card values on this message. Tier 2 [U12]: `sig` is the grant's kind-signature

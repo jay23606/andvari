@@ -41,7 +41,7 @@ class IphoneFrameRowsTest {
         assertEquals("frame.said", first.id)
         assertEquals(IphonePlaceholder.LOCK_OVERTOOK, assertIs<IphoneText.Ph>(first.text).placeholder, "the line that was said")
         assertEquals(1, linesOf(b, here, IphonePlaceholder.LOCK_OVERTOOK), "said once")
-        assertEquals("signInChoice.title", here.rows[1].id, "then the screen's own rows")
+        assertEquals("signInChoice.mark", here.rows[1].id, "then the screen's own rows")
 
         // The engine moves on with the model's line still held: it was said on the screen before.
         b.api.entry.openForgot(choice)
@@ -50,7 +50,7 @@ class IphoneFrameRowsTest {
         val next = b.screens.rows
         assertEquals(0, linesOf(b, next, IphonePlaceholder.LOCK_OVERTOOK), "not in front of the next screen: ${ids(b, next)}")
         assertTrue(frameIds(b, next).isEmpty(), "nothing above the next screen: ${ids(b, next)}")
-        assertEquals("forgot.title", next.rows.first().id)
+        assertEquals("forgot.mark", next.rows.first().id)
         b.crashes.none()
     }
 

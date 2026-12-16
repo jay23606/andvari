@@ -26,7 +26,7 @@ import { bumpLabelGeneration, chooseEnteredCapture, fieldWrapperOf, findCardForm
 import { isCardEntryDocument, isCardProviderOrigin, providerAccountOf } from "./cardproviders";
 import { frameCounts } from "./cardrelease";
 import { ChoiceReport, choiceTaken, fieldHolds, fieldViewOf, noteTake, noteTakeWith, type FieldView } from "./choicereport";
-import { savedToast, savedToastParts, saveOfferCopy, sharedLoginNotice } from "./saveoffer";
+import { copyToastParts, savedToast, savedToastParts, saveOfferCopy, sharedLoginNotice } from "./saveoffer";
 import * as T from "./copy";
 /**
  * In-page card fill is in this build (cardfillflag.ts), read straight from build.mjs's define as the worker reads it: every
@@ -1084,8 +1084,14 @@ function offerCardBanner(pending: PendingCardSave): void {
     pending,
     async () => {
       const r = await safeSend({ type: "resolvePendingCardSave", action: "save" });
+      // The other version's copy landed without some files, or waits unsent: said in place of the success words, with no
+      // name, as a login save says it.
+      if (r?.ok && r.copyToast !== undefined) {
+        const parts = copyToastParts(r.copyToast);
+        return { ok: true, text: parts.map((p) => p.text).join(""), parts };
+      }
       if (r?.ok) return { ok: true, text: T.CARD_SAVED };
-      return { ok: false, text: saveErrorCopy(r?.code, r?.reason) };
+      return { ok: false, text: saveErrorCopy(r?.code, r?.reason, r?.storageFull) };
     },
     () => void safeSend({ type: "resolvePendingCardSave", action: "dismiss" }),
   );
@@ -1501,6 +1507,12 @@ function offerBanner(pending: PendingSave): void {
       if (r?.ok) {
         if (r.viaApp === true) return { ok: true, text: SAVE_SENT_TO_APP };
         if (r.otherAccount === true) return { ok: true, text: SAVED_IN_OTHER_ACCOUNT };
+        // The other version's copy landed without files the server no longer holds, or waits
+        // unsent; said in place of the success words, with no name (a page can reach what is drawn in it).
+        if (r.copyToast !== undefined) {
+          const parts = copyToastParts(r.copyToast);
+          return { ok: true, text: parts.map((p) => p.text).join(""), parts };
+        }
         return { ok: true, text: savedToast(r), parts: savedToastParts(r) };
       }
       // The vault turned refused while the banner was open, or the press was not on the banner that named the shared
@@ -1524,7 +1536,7 @@ function offerBanner(pending: PendingSave): void {
       // fired on undefined, so the SW's internal "locked"/"save failed (conflict)" strings leaked
       // straight into the red result line). saveErrorCopy: conflict → open-in-web-vault,
       // failed/undefined → generic retry.
-      return { ok: false, text: saveErrorCopy(r?.code, r?.reason) };
+      return { ok: false, text: saveErrorCopy(r?.code, r?.reason, r?.storageFull) };
     },
     () => void safeSend({ type: "resolvePendingSave", action: "dismiss" }),
   );
@@ -1910,7 +1922,7 @@ function init(): void {
       // Unlock-prompt (2026-08-12): the approved save the user clicked while locked just landed
       // on unlock — confirm it. Sent to frame 0 only, and ONLY on a real write (a 2a suppress
       // stays silent SW-side). Same sentence as the banner's own success line.
-      if (msg.type === "pendingSaveCommitted" && isTop) showToast(msg.otherAccount === true ? SAVED_IN_OTHER_ACCOUNT : savedToastParts(msg));
+      if (msg.type === "pendingSaveCommitted" && isTop) showToast(msg.otherAccount === true ? SAVED_IN_OTHER_ACCOUNT : msg.copyToast !== undefined ? copyToastParts(msg.copyToast) : savedToastParts(msg));
       return undefined;
     },
   );

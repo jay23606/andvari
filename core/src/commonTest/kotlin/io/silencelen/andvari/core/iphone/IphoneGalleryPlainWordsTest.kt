@@ -33,7 +33,8 @@ class IphoneGalleryPlainWordsTest {
         is IphoneRow.Scan -> listOf(r.label)
         is IphoneRow.Picture -> listOfNotNull(r.label)
         is IphoneRow.Ask -> listOf(r.question)
-        is IphoneRow.Many -> r.entries.flatMap { listOfNotNull(it.title, it.detail) }
+        is IphoneRow.Many -> r.entries.flatMap { listOfNotNull(it.title, it.detail, it.mark) }
+        is IphoneRow.Header -> listOf(r.line)
         is IphoneRow.Mark, is IphoneRow.Gap -> emptyList()
     }
 
@@ -86,7 +87,7 @@ class IphoneGalleryPlainWordsTest {
         /** The ids every page had while its texts were still parts of one placeholder. */
         val EXPECTED: Map<String, List<String>> = linkedMapOf(
             "0" to listOf(
-                "words.mark", "words.title", "words.title.small", "words.title.shrink", "words.line.plain", "words.line.quiet",
+                "words.mark", "words.mark.compact", "words.empty.mark", "words.empty", "words.title", "words.title.small", "words.title.shrink", "words.line.plain", "words.line.quiet",
                 "words.line.mono", "words.line.error", "words.line.caution", "words.moment", "words.gap", "words.code.numbered", "words.code.large", "words.back",
             ),
             "1" to listOf(
@@ -114,6 +115,7 @@ class IphoneGalleryPlainWordsTest {
                 "lists.field.plain", "lists.field.plain.clip",
                 "lists.field.masked", "lists.field.masked.eye", "lists.field.masked.clip",
                 "lists.field.shown", "lists.field.shown.eye", "lists.field.shown.clip",
+                "lists.header.login", "lists.header.card", "lists.header.note", "lists.header.none",
             ),
             "4 over" to ASKS + listOf("asks.over", "asks.over.line", "asks.over.yes", "asks.over.no"),
         )

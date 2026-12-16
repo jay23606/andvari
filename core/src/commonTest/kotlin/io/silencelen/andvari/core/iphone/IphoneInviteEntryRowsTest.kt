@@ -103,7 +103,7 @@ class IphoneInviteEntryRowsTest {
     private val paste = "inviteEntry.paste"
     private val gap = "inviteEntry.gap"
     private val back = "inviteEntry.back"
-    private val rows = listOf(title, scan, scanGap, field, paste, gap, back)
+    private val rows = listOf("inviteEntry.mark", title, scan, scanGap, field, paste, gap, back)
 
     private fun placeholderOf(text: IphoneText, label: String): IphonePlaceholder = assertIs<IphoneText.Ph>(text, label).placeholder
 

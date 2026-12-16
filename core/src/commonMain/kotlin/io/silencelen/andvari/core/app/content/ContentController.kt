@@ -70,6 +70,7 @@ import io.silencelen.andvari.core.client.items.MovePlan
 import io.silencelen.andvari.core.client.items.VaultAccess
 import io.silencelen.andvari.core.client.items.VaultStanding
 import io.silencelen.andvari.core.client.items.VaultView
+import io.silencelen.andvari.core.client.items.VersionRestoreStopped
 import io.silencelen.andvari.core.client.items.Written
 import io.silencelen.andvari.core.model.wire.SyncItem
 import io.silencelen.andvari.core.crypto.CryptoProvider
@@ -242,6 +243,9 @@ internal class ContentController(
     private var lockCut: List<LockCut> = emptyList()
     private var noticeToken = 0L
 
+    /** With the notice of a version restore: how many of the version's files it left out ([ContentState.versionFilesLeftOut]). */
+    private var versionFilesLeftOut = 0
+
     /**
      * [text] becomes the notice, of [kind] ([ContentState.noticeKind]); [cuts] only with [ContentNoticeKind.LOCK]. Each
      * notice gets a token of its own ([ContentState.noticeToken]), never given before in this process.
@@ -251,6 +255,7 @@ internal class ContentController(
         noticeKind = kind
         lockCut = cuts
         noticeToken = nextNoticeToken()
+        versionFilesLeftOut = 0
     }
 
     /** The editors whose save runs now, by item id ([NEW_ITEM] for a new one): a second tap is not a second save. */
@@ -399,7 +404,7 @@ internal class ContentController(
             items = all.filter { matches(it, q) || it.itemId in inNotes }.map { summaryOf(it, it.itemId in pending, byVault[it.vaultId], stopped) },
             query = query,
             vaults = held.map { contentVault(it, stopped) },
-            vaultNotices = source.notices().map { n -> ContentCopy.notice(n).let { (text, warning) -> VaultNoticeView(n.id, text, warning) } },
+            vaultNotices = source.notices().mapNotNull { n -> ContentCopy.notice(n).let { (text, warning) -> if (text.isEmpty()) null else VaultNoticeView(n.id, text, warning) } },
             sync = if (stopped) VaultSyncState.STOPPED else sync,
             queued = pending.size,
             serverStopped = stopped,
@@ -432,6 +437,7 @@ internal class ContentController(
             space = space,
             storage = AccountStorage.of(source.quota()),
             removingLine = if (removing) ContentCopy.removingLine(host.policyRemovalWait()) else null,
+            versionFilesLeftOut = if (notice == null) 0 else versionFilesLeftOut,
         )
     }
 
@@ -1749,11 +1755,20 @@ internal class ContentController(
         if (!writable(item.vaultId)) return@action ActionResult.Failed(readOnlyLine(item.vaultId))
         // An item's kind never changes: a version of another kind is not this item's.
         if (version.type != item.doc.type) return@action ActionResult.Failed(ContentCopy.HISTORY_GONE)
-        val doc = source.versionDocForRestore(itemId, version)
+        // The version's files the server no longer holds are left out (each other one is checked first); when that
+        // cannot be told, nothing is sent.
+        val doc = try {
+            source.versionDocForRestore(itemId, version)
+        } catch (e: VersionRestoreStopped) {
+            return@action writeFailed(e.why, ContentCopy.During.SAVE, item.vaultId)
+        }
+        val leftOut = (version.attachments.size - doc.attachments.size).coerceAtLeast(0)
         val token = historyToken
         when (val r = notingUnkept(item.doc.name, itemId, kind = LockCutKind.VERSION) { source.save(itemId, doc, item.vaultId, emptyList(), null, null, null) }) {
-            is ItemResult.Ok ->
+            is ItemResult.Ok -> {
                 say(ContentCopy.kept(r.value.outcome) ?: ContentCopy.VERSION_RESTORED, if (r.value.outcome.waits) ContentNoticeKind.QUEUED else ContentNoticeKind.DONE)
+                versionFilesLeftOut = leftOut
+            }
             is ItemResult.Failed -> return@action writeFailed(r.why, ContentCopy.During.SAVE, item.vaultId)
         }
         // The history again, best effort: the version just replaced is in it once the server has the restore.

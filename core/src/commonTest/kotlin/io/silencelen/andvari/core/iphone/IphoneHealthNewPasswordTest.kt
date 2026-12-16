@@ -166,6 +166,13 @@ class IphoneHealthNewPasswordTest {
             assertTrue(BACK in ids(), "the bed: the page: ${ids()}")
         }
 
+        /** The page's tab [part] (passwords, duplicates or checked) chosen as a press of its segment chooses it: only that part is drawn. */
+        fun tab(part: String) {
+            assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).tap.press(emptyMap())
+            seen()
+            assertTrue(assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).chosen, "the bed: the $part tab is chosen after its press")
+        }
+
         /** The offer for the login [bad] refusing its password, and where [gone] is given the one for [gone] marked as gone. */
         fun offers(gone: String?, bad: String?) {
             api.view = api.view.copy(
@@ -395,9 +402,13 @@ class IphoneHealthNewPasswordTest {
         val b = Bed()
         b.open()
         b.offers(b.login, b.login)
-        val ids = b.ids()
-        assertEquals(ids.distinct(), ids, "$ids")
-        for (id in ids) assertTrue(id.startsWith("vault."), id)
+        // The page draws one part at a time under its tabs: the sweep of the page runs under each of the three.
+        for (part in listOf("passwords", "duplicates", "checked")) {
+            b.tab(part)
+            val ids = b.ids()
+            assertEquals(ids.distinct(), ids, "$part: $ids")
+            for (id in ids) assertTrue(id.startsWith("vault."), "$part: $id")
+        }
         b.tap(NEW)
         val edit = b.ids()
         assertEquals(edit.distinct(), edit, "$edit")

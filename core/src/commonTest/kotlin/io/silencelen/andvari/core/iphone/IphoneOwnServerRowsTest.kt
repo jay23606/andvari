@@ -66,7 +66,7 @@ class IphoneOwnServerRowsTest {
     private val connect = "ownServer.connect"
     private val gap = "ownServer.gap"
     private val back = "ownServer.back"
-    private val rows = listOf(title, address, connect, gap, back)
+    private val rows = listOf("ownServer.mark", title, address, connect, gap, back)
 
     private val otherAddress = "signInServer.address"
     private val otherConnect = "signInServer.connect"

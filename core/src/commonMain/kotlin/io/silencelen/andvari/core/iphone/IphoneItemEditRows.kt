@@ -158,9 +158,11 @@ internal object IphoneItemEditRows {
     /**
      * The files of the editor [number], as Android's editor lists them, only while [state] holds the engine's draft
      * ([ContentState.attachmentDraft]); every id holds the editor's number, so that a press kept from one editor never
-     * acts in the next. A quiet label; the line [said] about the files, in the error look, where one is held; then each
-     * file the draft keeps and then each it adds, its name and size on one plain line and a quiet Remove press, enabled
-     * only while [enabled] and the engine is not busy ([IphoneActions.removeEditorFile]); the line of the limits (what the
+     * acts in the next. A quiet label; the line [said] about the files, in the error look, where one is held; then, where a
+     * file stands, one row of entries ([IphoneForm.menuEntry]), each file the draft keeps and then each it adds, by its own id: its name and
+     * size on one line, and its menu of one press, Remove, marked destructive, which asks no question first, as on
+     * Android (the dialog of the file's menu, titled with the file, is its step), enabled only while [enabled] and the
+     * engine is not busy ([IphoneActions.removeEditorFile]); the menu offers no Open; the line of the limits (what the
      * files come to, the most one file and the most one item may be); while files go up ([ContentState.upload]), the line
      * of how many went up of how many; and Add a file, which asks the phone for one file within [fileRoom], enabled as
      * Remove is and only where the content can save. A file read goes to the engine ([IphoneActions.addEditorFile]); a
@@ -174,14 +176,18 @@ internal object IphoneItemEditRows {
         val rows = ArrayList<IphoneRow>()
         rows += IphoneRow.Line(files, IphoneSentences.placeholder(IphonePlaceholder.ATTACHMENTS), IphoneLineLook.QUIET)
         said?.let { rows += IphoneRow.Line("$files.said", IphoneText.Plain(it), IphoneLineLook.ERROR) }
+        // One row of the files' entries, each told apart by the file's own id: its name and size on one line, and its menu.
+        val entries = ArrayList<IphoneEntry>()
         for (a in draft.kept + draft.added) {
             val attachmentId = a.id
-            rows += IphoneRow.Line("$file.$attachmentId.name", IphoneText.Plain(a.name + FILE_PARTS + IphoneItemRows.sizeText(a.size)), IphoneLineLook.PLAIN)
-            rows += form.press("$file.$attachmentId.remove", IphoneSentences.placeholder(IphonePlaceholder.ATTACHMENT_REMOVE), null, IphonePressStyle.QUIET, free, false, emptyList()) { _, run ->
+            val remove = form.menuPress(file, attachmentId, "$file.$attachmentId.remove", IphoneSentences.placeholder(IphonePlaceholder.ATTACHMENT_REMOVE), true, free, emptyList()) { _, run ->
                 actions.removeEditorFile(number, attachmentId)
                 run.done()
             }
+            entries += form.menuEntry(file, attachmentId, IphoneText.Plain(a.name + FILE_PARTS + IphoneItemRows.sizeText(a.size)), null, menu = listOf(remove))
         }
+        // No file, no row: as before the entries, nothing stands between the label and the limits.
+        if (entries.isNotEmpty()) rows += form.many(file, entries)
         val limits = IphoneText.ph(
             IphonePlaceholder.ATTACHMENT_LIMITS,
             IphoneItemRows.sizeText(draft.totalBytes),

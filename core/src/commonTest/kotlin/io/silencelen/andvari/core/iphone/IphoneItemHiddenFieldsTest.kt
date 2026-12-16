@@ -591,7 +591,8 @@ private fun textsOf(rows: List<IphoneRow>): List<String> = rows.flatMap { r ->
         is IphoneRow.Back -> listOf(r.label.shown())
         is IphoneRow.Input -> listOf(r.label.shown())
         is IphoneRow.Waiting -> listOf(r.text.shown())
-        is IphoneRow.Many -> r.entries.flatMap { listOfNotNull(it.title.shown(), it.detail?.shown()) }
+        is IphoneRow.Many -> r.entries.flatMap { listOfNotNull(it.title.shown(), it.detail?.shown(), it.mark?.shown()) }
+        is IphoneRow.Header -> listOf(r.line.shown())
         is IphoneRow.Field -> listOf(r.label.shown(), r.value.shown())
         else -> emptyList()
     }

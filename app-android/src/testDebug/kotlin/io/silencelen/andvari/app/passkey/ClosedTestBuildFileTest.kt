@@ -232,7 +232,8 @@ class ClosedTestBuildFileTest {
      */
     @Test
     fun noFileOfTheAppNamesTheModeOrTheMark() {
-        val sets = File("src").listFiles().orEmpty().filter { it.isDirectory && it.name != "test" && !it.name.startsWith("testStandIns") }
+        // The unit tests' source sets: test, the variant ones (testDebug) and testStandIns.
+        val sets = File("src").listFiles().orEmpty().filter { it.isDirectory && !it.name.startsWith("test") }
         assertTrue(sets.any { it.name == "main" }, "the main source set is read")
         val naming = sets.flatMap { set -> walk(set).toList() }
             .filter { file -> file.readText(Charsets.ISO_8859_1).let { ClosedTestSeam.MARK in it || ClosedTestSeam.PROPERTY in it } }

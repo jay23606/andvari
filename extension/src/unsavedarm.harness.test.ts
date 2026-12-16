@@ -64,7 +64,7 @@ test("the popup's Sign out and Lock read the count at each click and go through 
   assert.match(signOut, /const now = await unsavedNow\(\);\s*const step = unsavedArmStep\(signOutArmed, now\.count, true\);\s*if \(!step\.act\) \{/);
   assert.ok(signOut.indexOf("return;") < signOut.indexOf('ask({ type: "signOut" })'), "nothing is signed out on an arming click");
   const lock = popup.slice(popup.indexOf('el("lock").addEventListener("click"'), popup.indexOf('el("lock").addEventListener("blur"'));
-  assert.match(lock, /const now = await unsavedNow\(\);\s*const step = unsavedArmStep\(lockArmed, now\.count, false\);\s*if \(!step\.act\) \{/);
+  assert.match(lock, /const now = await unsavedNow\(\);\s*const step = unsavedArmStep\(lockArmed, now\.lockCount, false\);\s*if \(!step\.act\) \{/);
   assert.ok(lock.indexOf("return;") < lock.indexOf('ask({ type: "lock" })'), "nothing is locked on an arming click");
 });
 

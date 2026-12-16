@@ -159,7 +159,8 @@ class IphoneItemPlainCopyTest {
             is IphoneRow.Press -> r.label.shown() + "|" + r.enabled + "|" + r.style
             is IphoneRow.Back -> r.label.shown() + "|" + r.enabled
             is IphoneRow.Field -> r.label.shown() + "|" + r.value.shown() + "|" + r.valueId + "|" + r.mono + "|" + r.masked
-            is IphoneRow.Many -> r.entries.joinToString { it.id + ":" + it.title.shown() + ":" + it.detail?.shown() }
+            is IphoneRow.Many -> r.entries.joinToString { it.id + ":" + it.title.shown() + ":" + it.detail?.shown() + ":" + it.mark?.shown() }
+            is IphoneRow.Header -> r.line.shown() + "|" + r.kind
             else -> ""
         }
         r.id + "|" + shown

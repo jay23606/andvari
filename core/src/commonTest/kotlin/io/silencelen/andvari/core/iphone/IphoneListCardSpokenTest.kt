@@ -109,7 +109,8 @@ class IphoneListCardSpokenTest {
         val summary = b.summaries().single { it.itemId == id }
         assertNull(summary.cardBrand, "the bed: no network is known")
         val e = b.entry(id)
-        assertEquals(words(IphonePlaceholder.KIND_CARD) + " ••7777", e.detail?.shown(), "the drawn line is unchanged")
+        assertEquals("\u2022\u2022" + "7777", e.detail?.shown(), "the drawn line is two dots and the last four: the tile says the kind")
+        assertEquals(IphoneEntryKind.CARD, e.kind, "the kind is the tile's")
         assertEquals(unknownSaid("7777"), e.spoken?.shown())
         b.crashes.none()
     }
@@ -125,7 +126,8 @@ class IphoneListCardSpokenTest {
         c.api.summaries = listOf(card("empty", "Visa", ""), card("absent", "Visa", null))
         assertNull(c.entry("empty").spoken, "an empty last four: no spoken line")
         assertNull(c.entry("absent").spoken, "no last four at all: no spoken line")
-        assertEquals(words(IphonePlaceholder.KIND_CARD), c.entry("empty").detail?.shown(), "the drawn line is the card's kind")
+        assertNull(c.entry("empty").detail, "no second line: the card's kind is the tile's, never its words")
+        assertEquals(IphoneEntryKind.CARD, c.entry("empty").kind, "the tile says the card")
         b.crashes.none()
         c.crashes.none()
     }
@@ -142,14 +144,18 @@ class IphoneListCardSpokenTest {
     }
 
     @Test
-    fun aWaitingCardOfASharedVaultIsSaidWithTheWaitAndTheVaultAfterItsWords() {
+    fun aWaitingCardOfASharedVaultIsSaidInWordsWithTheWaitAndTheVaultInTheirOwnFields() {
         val b = Bed()
         b.api.summaries = listOf(card("waits", "Mastercard", "5100", pending = true, shared = true, vaultName = "Family"))
         val e = b.entry("waits")
-        val drawn = listOf("Mastercard ••5100", words(IphonePlaceholder.ITEM_WAITING), "Family").joinToString(" · ")
-        assertEquals(drawn, e.detail?.shown(), "the bed: the drawn line holds the wait and the vault")
-        val said = listOf(knownSaid("Mastercard", "5100"), words(IphonePlaceholder.ITEM_WAITING), "Family").joinToString(" · ")
-        assertEquals(said, e.spoken?.shown(), "the same parts in the same order, only the card's own part in words")
+        assertEquals("Mastercard \u2022\u2022" + "5100", e.detail?.shown(), "the drawn line is the card's own part alone")
+        assertEquals(knownSaid("Mastercard", "5100"), e.spoken?.shown(), "only the card's own part, in words")
+        assertTrue(e.waiting, "the wait is the entry's own mark")
+        assertEquals(words(IphonePlaceholder.ITEM_WAITING), e.waitingSaid?.shown(), "and is heard in its existing words")
+        assertEquals("Family", e.mark?.shown(), "the vault stands at the right")
+        for (line in listOfNotNull(e.detail?.shown(), e.spoken?.shown())) {
+            assertTrue(!line.contains(words(IphonePlaceholder.ITEM_WAITING)) && !line.contains("Family"), "said once, never also in the line: $line")
+        }
         b.crashes.none()
     }
 

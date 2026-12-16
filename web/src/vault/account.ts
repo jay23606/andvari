@@ -177,6 +177,15 @@ function uuidv4(): string {
 }
 
 /**
+ * The associated data of a record this browser keeps at rest for itself ({@link Account.sealLocalRecord}): the web's own
+ * local form, never on the wire, naming the account and what the record is for.
+ */
+function adLocalRecord(userId: string, purpose: string): Uint8Array {
+  if (!/^[a-z][a-z-]*$/.test(purpose)) throw new Error("a local record's purpose is lower-case letters and dashes");
+  return utf8(`andvari-web/local-record/v1|${userId}|${purpose}`);
+}
+
+/**
  * An unlocked account: holds the in-memory UVK, identity key, and the personal
  * vault key, and encrypts/decrypts items. All AEAD is AD-bound to (userId, vaultId,
  * itemId) per spec 02 §2. Nothing here is persisted in the clear.
@@ -520,6 +529,26 @@ export class Account {
    *  wrong key or a substituted blob, which callers treat as "no ledger", never as an empty one. */
   async openUsage(sealedUsage: string): Promise<Uint8Array> {
     return open(await usageKey(this.vk(this.personalVaultId)), fromB64(sealedUsage), adUsage(this.userId));
+  }
+
+  /**
+   * Seal [plaintext], a record this browser keeps at rest for itself (never sent), for [purpose]: under this account's
+   * UVK, with the account and the purpose in the associated data, so a record sealed for one purpose or one account never
+   * opens as another's (a conflict copy that waits with its files, "conflict-copy"). [purpose] is lower-case letters and
+   * dashes. Like {@link sealUsage}, but under the UVK: a record kept by this browser alone.
+   */
+  sealLocalRecord(purpose: string, plaintext: Uint8Array): Uint8Array {
+    return seal(this.uvk, plaintext, adLocalRecord(this.userId, purpose));
+  }
+
+  /** What {@link sealLocalRecord} sealed for [purpose] under this account; null for anything else (another purpose,
+   *  another account, a record changed or cut). */
+  openLocalRecord(purpose: string, sealed: Uint8Array): Uint8Array | null {
+    try {
+      return open(this.uvk, sealed, adLocalRecord(this.userId, purpose));
+    } catch {
+      return null;
+    }
   }
 
   /** The EFFECTIVE role (core `roleFor` twin): the verified log's for a log-governed vault, else the served row's. */

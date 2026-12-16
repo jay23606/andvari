@@ -84,7 +84,8 @@ class IphoneItemRowsTest {
             is IphoneRow.Back -> listOf(r.label.shown())
             is IphoneRow.Input -> listOf(r.label.shown())
             is IphoneRow.Waiting -> listOf(r.text.shown())
-            is IphoneRow.Many -> r.entries.flatMap { listOfNotNull(it.title.shown(), it.detail?.shown()) }
+            is IphoneRow.Many -> r.entries.flatMap { listOfNotNull(it.title.shown(), it.detail?.shown(), it.mark?.shown()) }
+            is IphoneRow.Header -> listOf(r.line.shown())
             is IphoneRow.Field -> listOf(r.label.shown(), r.value.shown())
             else -> emptyList()
         }
@@ -139,8 +140,10 @@ class IphoneItemRowsTest {
         assertEquals(words(IphonePlaceholder.ITEM_BACK), back.label.shown())
         assertTrue(back.enabled)
         assertEquals("Bank", b.row<IphoneRow.Title>(IphoneItemRows.NAME, l).text.shown())
-        assertEquals(kindLine(b, b.login), b.row<IphoneRow.Line>(IphoneItemRows.KIND, l).text.shown())
-        assertEquals(words(IphonePlaceholder.KIND_LOGIN) + " · " + vault, b.row<IphoneRow.Line>(IphoneItemRows.KIND, l).text.shown())
+        assertEquals(kindLine(b, b.login), b.row<IphoneRow.Header>(IphoneItemRows.KIND, l).line.shown())
+        assertEquals(words(IphonePlaceholder.KIND_LOGIN) + " \u00B7 " + vault, b.row<IphoneRow.Header>(IphoneItemRows.KIND, l).line.shown())
+        assertEquals(IphoneEntryKind.LOGIN, b.row<IphoneRow.Header>(IphoneItemRows.KIND, l).kind)
+        assertEquals("B", b.row<IphoneRow.Header>(IphoneItemRows.KIND, l).initial)
         assertEquals(words(IphonePlaceholder.ITEM_USERNAME), b.field(IphoneItemRows.USERNAME, l).label.shown())
         assertEquals("rowan-k", fieldValue(b.all(l), IphoneItemRows.USERNAME + ".value"))
         assertEquals(words(IphonePlaceholder.ITEM_ADDRESS), b.field(IphoneItemRows.ADDRESS + ".0", l).label.shown())
@@ -159,8 +162,10 @@ class IphoneItemRowsTest {
             ),
             pageIds(b, c),
         )
-        val kind = b.row<IphoneRow.Line>(IphoneItemRows.KIND, c).text.shown()
+        val kind = b.row<IphoneRow.Header>(IphoneItemRows.KIND, c).line.shown()
         assertEquals(kindLine(b, b.card), kind)
+        assertEquals(IphoneEntryKind.CARD, b.row<IphoneRow.Header>(IphoneItemRows.KIND, c).kind)
+        assertEquals("T", b.row<IphoneRow.Header>(IphoneItemRows.KIND, c).initial)
         assertTrue(kind.contains("4242") && kind.startsWith(words(IphonePlaceholder.KIND_CARD) + " · ") && kind.endsWith(" · $vault"), kind)
         val expiry = assertNotNull(b.m.content.value?.cardExpiry(b.card))
         assertFalse(expiry.expired, "the bed: not expired")
@@ -172,7 +177,9 @@ class IphoneItemRowsTest {
         val n = b.open(b.note)
         assertEquals(listOf(IphoneItemRows.BACK, IphoneItemRows.NAME, IphoneItemRows.KIND, IphoneItemRows.HISTORY_OPEN + "." + b.note, IphoneItemEditRows.ROOT + "." + b.note, IphoneItemRows.DELETE + "." + b.note, IphoneItemRows.MOVE + "." + b.note, IphoneVaultRows.LOCK), pageIds(b, n))
         assertEquals("Plans", b.row<IphoneRow.Title>(IphoneItemRows.NAME, n).text.shown())
-        assertEquals(words(IphonePlaceholder.KIND_NOTE) + " · " + vault, b.row<IphoneRow.Line>(IphoneItemRows.KIND, n).text.shown())
+        assertEquals(words(IphonePlaceholder.KIND_NOTE) + " \u00B7 " + vault, b.row<IphoneRow.Header>(IphoneItemRows.KIND, n).line.shown())
+        assertEquals(IphoneEntryKind.NOTE, b.row<IphoneRow.Header>(IphoneItemRows.KIND, n).kind)
+        assertEquals("P", b.row<IphoneRow.Header>(IphoneItemRows.KIND, n).initial)
         b.k.crashes.none()
     }
 
@@ -490,8 +497,9 @@ class IphoneItemRowsTest {
         val shared = f.seedNote("shared-1", "Roster", "x")
         assertFalse(assertNotNull(f.itemDetail(shared)).editable, "the bed: view only")
         val l = b.open(shared)
-        val line = b.row<IphoneRow.Line>(IphoneItemRows.KIND, l).text.shown()
+        val line = b.row<IphoneRow.Header>(IphoneItemRows.KIND, l).line.shown()
         assertEquals(kindLine(b, shared), line)
+        assertEquals("R", b.row<IphoneRow.Header>(IphoneItemRows.KIND, l).initial)
         assertEquals(words(IphonePlaceholder.KIND_NOTE) + " · Team · " + words(IphonePlaceholder.ITEM_VIEW_ONLY), line)
         b.back(l)
 

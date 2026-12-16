@@ -166,6 +166,13 @@ class IphoneHealthOffersTest {
             assertTrue(BACK in ids(), "the bed: the page: ${ids()}")
         }
 
+        /** The page's tab [part] (passwords, duplicates or checked) chosen as a press of its segment chooses it: only that part is drawn. */
+        fun tab(part: String) {
+            assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).tap.press(emptyMap())
+            seen()
+            assertTrue(assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).chosen, "the bed: the $part tab is chosen after its press")
+        }
+
         /** Both offers: the login [gone] marked as gone, the login [bad] marked as refusing its password. */
         fun offers(gone: String?, bad: String?) {
             api.view = api.view.copy(
@@ -321,6 +328,7 @@ class IphoneHealthOffersTest {
     fun keepTrashAndLaterAskOnceByThePagesOneRoad() {
         val b = Bed()
         b.open()
+        b.tab("checked")
         b.offers("x", "y")
         b.tap(KEEP)
         assertEquals(listOf("offer:keep"), b.api.asked)
@@ -350,6 +358,7 @@ class IphoneHealthOffersTest {
 
         val c = Bed()
         c.open()
+        c.tab("checked")
         c.tap("${CHECKED}y.unsnooze")
         c.answer(ActionResult.NotDone("k9-not"))
         assertEquals(c.said(), trashSaid, "said as Stop snoozing's answer is")
@@ -535,9 +544,14 @@ class IphoneHealthOffersTest {
             offerBad = HealthOfferView("x", hostile),
         )
         b.seen()
+        // The page draws one part at a time under its tabs: the sweep runs under each of the three.
+        for (part in listOf("passwords", "duplicates", "checked")) {
+            b.tab(part)
+            val drawn = b.ids()
+            assertEquals(drawn.distinct(), drawn, "$part: $drawn")
+            for (id in drawn) assertTrue(id.startsWith("vault."), "$part: $id")
+        }
         val ids = b.ids()
-        assertEquals(ids.distinct(), ids, "$ids")
-        for (id in ids) assertTrue(id.startsWith("vault."), id)
         assertEquals(offerIds("x", "x"), offerRows(ids))
         assertTrue(ids.any { it.startsWith(RUN) }, "$ids")
         assertTrue(hostile != ItemText.label(hostile), "the bed: the label changes the name")

@@ -186,6 +186,7 @@ class IphoneTrustModel(
         // The editor's draft of files is closed in the content it was opened in, before that content is retired.
         letGoEditorDraft()
         itemFlow.value = null
+        letGoSettingsCopySign()
         addKinds = false
         listRecent = false
         listKindHeld = IphoneVaultRows.KIND_ALL
@@ -728,6 +729,46 @@ class IphoneTrustModel(
         if (held.copied == null) return
         if (now < held.copiedUntil && held.copiedUntil - now <= COPIED_LINE_MS) return
         itemFlow.value = held.remade(held.shown, null, 0L)
+    }
+
+    /** The mark of the press of Settings' last copy, while its sign stands; null otherwise. Never the copied text. */
+    private val settingsCopiedFlow = MutableStateFlow<String?>(null)
+
+    /** The model's clock time until which [settingsCopiedFlow] stands, as the item page's [ItemOnShow.copiedUntil]. */
+    private var settingsCopiedUntil = 0L
+
+    /**
+     * The sign of Settings' last copy, as a flow: its mark, never the copied text. Each change asks the page to be built
+     * again, so the field's check and the line of the copy are drawn at the copy and go at the tick, as on an item's page.
+     */
+    internal val settingsCopied: StateFlow<String?> get() = settingsCopiedFlow
+
+    /** The mark of Settings' last copy while Settings stands and its sign stands; null otherwise. */
+    internal fun settingsCopiedMark(): String? = settingsCopiedFlow.value?.takeIf { settingsOnShow() }
+
+    /**
+     * [text], as Settings' copy at [mark] is about to give it, after Settings holds the sign of that copy, standing for
+     * [COPIED_LINE_MS] from the clock's now, as an item's page holds it ([signCopy]). Only where [text] is a text to give
+     * and Settings stands; otherwise nothing is set. The text itself is never held.
+     */
+    internal fun signSettingsCopy(mark: String, text: String?): String? {
+        if (text.isNullOrEmpty() || closed || !settingsOnShow()) return text
+        settingsCopiedUntil = clockNow() + COPIED_LINE_MS
+        settingsCopiedFlow.value = mark
+        return text
+    }
+
+    /** The sign of Settings' copy taken off at the first tick at or after its time, by the item page's rule ([endCopySign]). */
+    private fun endSettingsCopySign(now: Long) {
+        if (settingsCopiedFlow.value == null) return
+        if (now < settingsCopiedUntil && settingsCopiedUntil - now <= COPIED_LINE_MS) return
+        letGoSettingsCopySign()
+    }
+
+    /** The sign of Settings' copy goes: with the page, with the content, and with the model. */
+    private fun letGoSettingsCopySign() {
+        settingsCopiedFlow.value = null
+        settingsCopiedUntil = 0L
     }
 
     /**
@@ -2812,6 +2853,7 @@ class IphoneTrustModel(
         addKinds = false
         closeRemoveAskUnderCover()
         letGoHeldAsk()
+        letGoSettingsCopySign()
         settingsFor = shown
         autofillSettingsOpening = false
         letGoRecoveryWarning()
@@ -2831,6 +2873,7 @@ class IphoneTrustModel(
         if (settingsFor == null || deletionAsking != null || passwordChangeUnderWay) return
         letGoPasswordChange()
         settingsFor = null
+        letGoSettingsCopySign()
         backupPageGoes()
         shutSettingsAsks()
     }
@@ -6043,82 +6086,36 @@ class IphoneTrustModel(
 
     /**
      * The question before a member's removal closes, whichever member it stood for, and its hold with it; so does the
-     * question before an offer of the ownership ([letGoOwnershipOfferAsk]), as only one question stands on the page,
-     * and every hold of Remove from the list starts anew ([letGoUnlistDrawn]), as does the hold of Share now under the
-     * engine's warning before a share ([letGoWarningHold]); the warning itself stays. Where the question merely closes
-     * as it is [read], a comparison of codes keeps its number and its awaited Verify.
+     * question before an offer of the ownership ([letGoOwnershipOfferAsk]), as only one question stands on the page, and
+     * so do the notes of the presses that add a contact ([letGoAddDrawn]), so that each of their holds starts anew, the
+     * number of an opened link ([letGoOpened]) and, unless the question merely closed as it was [read], that of a
+     * comparison of codes with the mark of its Verify ([letGoCompare]); the hold of Share now under the engine's warning
+     * before a share starts anew too ([letGoWarningHold]), the warning itself stays.
      */
     private fun letGoMemberRemoveAsk(read: Boolean = false) {
         memberRemoveAskFor = null
         memberRemoveAskShownAtMs = null
-        letGoUnlistDrawn(read)
+        letGoAddDrawn()
+        letGoOpened()
+        if (!read) letGoCompare()
         letGoOwnershipOfferAsk()
         letGoWarningHold()
     }
 
     /**
-     * Remove from the list under a member whose account the operator deleted, at one tap as on Android once the press
-     * has stood for that member for the hold since its first drawing ([unlistHoldOver]); inside the hold nothing is
-     * asked and the hold is not restarted. Then the engine is asked to remove the member of number [number] ([SharedVaultsApi.removeMember]) with the member row that stands in
-     * the snapshot now, that very object, once, by the road of every account's action ([sharingRun]), only while the page
+     * Remove from the list for a member whose account the operator deleted, at one tap as on Android: no question and no
+     * hold come first, for the dialog of the member's menu, titled with the member, is its step. The engine is asked to
+     * remove the member of number [number] ([SharedVaultsApi.removeMember]) with the member row that stands in the
+     * snapshot now, that very object, once, by the road of every account's action ([sharingRun]), only while the page
      * stands alone and nothing is busy ([sharingAlone]), no ask of the page runs, and that member still stands in the
      * list of its vault deleted by the operator. Null is answered wherever nothing is launched.
      */
     internal fun unlistMemberAnswering(number: Long, after: (VaultActionResult) -> Unit): Job? {
-        if (!unlistHoldOver(number)) return null
         if (sharingAsking()) return null
         val shown = sharingAlone() ?: return null
         val m = memberRowNow(number) ?: return null
         if (!m.deletedByOperator) return null
         return sharingRun(shown, false, { vaults.removeMember(m) }, after)
-    }
-
-    /** The model's clock as it read when Remove from the list was first drawn for each member's number (lowered where the clock went back since). */
-    private val unlistDrawnAtMs = HashMap<Long, Long>()
-
-    /**
-     * The presses Remove from the list of one drawing of the members list, by their members' numbers: a number drawn
-     * for the first time is noted with the clock now, a number noted before keeps its first reading, and the note of
-     * every number not drawn this time goes, so that its hold starts anew at its next drawing. Drawn while the Sharing
-     * page does not stand alone in view, every note goes.
-     */
-    internal fun unlistPressesDrawn(numbers: List<Long>) {
-        if (sharingCovered() || !sharingOnShow()) {
-            unlistDrawnAtMs.clear()
-            return
-        }
-        val t = signOutHoldNow()
-        unlistDrawnAtMs.keys.retainAll(numbers.toSet())
-        for (n in numbers) {
-            if (!unlistDrawnAtMs.containsKey(n)) unlistDrawnAtMs[n] = t
-        }
-    }
-
-    /**
-     * Remove from the list was drawn for the member of number [number] and has stood for at least
-     * [SIGN_OUT_SECOND_YES_HOLD_MS] since its first drawing, as [memberRemoveAskHoldOver] counts it; false where it was not drawn.
-     */
-    private fun unlistHoldOver(number: Long): Boolean {
-        val since = unlistDrawnAtMs[number] ?: return false
-        val t = signOutHoldNow()
-        if (t < since) {
-            unlistDrawnAtMs[number] = t
-            return false
-        }
-        return t - since >= SIGN_OUT_SECOND_YES_HOLD_MS
-    }
-
-    /**
-     * Every note of a drawn Remove from the list goes, so that each hold starts anew at the press's next drawing; so do
-     * the notes of the presses that add a contact ([letGoAddDrawn]), the number of an opened link ([letGoOpened]) and,
-     * unless a question merely closed as it was [read], that of a comparison of codes with the mark of its Verify
-     * ([letGoCompare]).
-     */
-    private fun letGoUnlistDrawn(read: Boolean = false) {
-        unlistDrawnAtMs.clear()
-        letGoAddDrawn()
-        letGoOpened()
-        if (!read) letGoCompare()
     }
 
     /** The number of the member whose question before an offer of the ownership stands on the Sharing page, one at a time; null while none stands. */
@@ -7082,7 +7079,8 @@ class IphoneTrustModel(
 
     /**
      * The press that adds the contact of number [number] was drawn and has stood for at least
-     * [SIGN_OUT_SECOND_YES_HOLD_MS] since its first drawing, as [unlistHoldOver] counts it; false where it was not drawn.
+     * [SIGN_OUT_SECOND_YES_HOLD_MS] since its first drawing (lowered where the clock went back since); false where it was
+     * not drawn.
      */
     private fun addHoldOver(number: Long): Boolean {
         val since = addDrawnAtMs[number] ?: return false
@@ -8831,17 +8829,39 @@ class IphoneTrustModel(
         letGoHealth()
     }
 
+    /** The part of Password health on show, one at a time; Passwords until another is chosen. */
+    private val healthTabFlow = MutableStateFlow(IphoneHealthTab.PASSWORDS)
+
+    /**
+     * The part of Password health on show, as a flow: each change asks the page to be built again. It stays while the
+     * page stands, across every drawing, question and check, and goes back to Passwords wherever the page goes
+     * ([letGoHealth]): its way back, a lock or another content, an item opened from it, and a new opening.
+     */
+    internal val healthTab: StateFlow<IphoneHealthTab> get() = healthTabFlow
+
+    /**
+     * Password health shows [tab]: only while its page stands for the content it was opened for; otherwise nothing
+     * changes. Another tab than the one on show closes an open question of the copies (Keep this one or Merge), as
+     * Android's question goes with its tab, so no question stays open unseen; the tab on show chosen again keeps it.
+     */
+    internal fun chooseHealthTab(tab: IphoneHealthTab) {
+        if (closed || healthFor == null || healthFor !== listedContent()) return
+        if (healthTabFlow.value != tab) healthAsking = null
+        healthTabFlow.value = tab
+    }
+
     /**
      * The opening of Password health goes: the content it was opened for is asked to close its view
      * ([VaultContent.closeHealth]) once, where that content is not retired; nothing is asked where none is held. What its
      * breach check said goes, and a check it still waits for is no longer its: that answer says nothing. The sign of
-     * its last copy goes too.
+     * its last copy goes too, and its tab is Passwords again.
      */
     private fun letGoHealth() {
         healthAsking = null
         healthBreachesRunning = null
         healthBreachesSaidHeld = null
-        healthCopySign = null
+        healthCopySignFlow.value = null
+        healthTabFlow.value = IphoneHealthTab.PASSWORDS
         val held = healthFor ?: return
         healthFor = null
         if (!held.retired) held.closeHealth()
@@ -9142,7 +9162,7 @@ class IphoneTrustModel(
         if (run.itemId != itemId || run.position != position || !run.hasPassword) return null
         val text = shown.revealSecret(itemId, SecretField.PASSWORD)
         if (text.isNullOrEmpty() || closed || !healthOnShow()) return null
-        healthCopySign = HealthCopySign(mark, clipboardClearMs(), clockNow() + COPIED_LINE_MS)
+        healthCopySignFlow.value = HealthCopySign(mark, clipboardClearMs(), clockNow() + COPIED_LINE_MS)
         return text
     }
 
@@ -9164,16 +9184,22 @@ class IphoneTrustModel(
     internal class HealthCopySign internal constructor(val mark: String, val clearMs: Long, val until: Long)
 
     /** The sign of the page's last copy, while its time is not over; null otherwise. */
-    private var healthCopySign: HealthCopySign? = null
+    private val healthCopySignFlow = MutableStateFlow<HealthCopySign?>(null)
+
+    /**
+     * The sign of the page's last copy, as a flow. Each change asks the page to be built again, so the press's copied word
+     * and the line of the copy are drawn at the copy and go at the tick, as on an item's page.
+     */
+    internal val healthCopiedSign: StateFlow<HealthCopySign?> get() = healthCopySignFlow
 
     /** The sign of the check run's copy that the page shows, while the page stands; null otherwise. */
-    internal val healthCopied: HealthCopySign? get() = healthCopySign?.takeIf { healthOnShow() }
+    internal val healthCopied: HealthCopySign? get() = healthCopySignFlow.value?.takeIf { healthOnShow() }
 
     /** The sign of the page's copy taken off at the first tick at or after its time, as the item page's ([endCopySign]). */
     private fun endHealthCopySign(now: Long) {
-        val sign = healthCopySign ?: return
+        val sign = healthCopySignFlow.value ?: return
         if (now < sign.until && sign.until - now <= COPIED_LINE_MS) return
-        healthCopySign = null
+        healthCopySignFlow.value = null
     }
 
     /**
@@ -11682,6 +11708,7 @@ class IphoneTrustModel(
         beatCode(s, now)
         endCopySign(now)
         endHealthCopySign(now)
+        endSettingsCopySign(now)
     }
 
     /** A lock that is due is made now, before anything else is done or handed; true when it was. */
@@ -12208,6 +12235,7 @@ class IphoneTrustModel(
         contained { letGoHistory() }
         letGoEditorDraft()
         itemFlow.value = null
+        letGoSettingsCopySign()
         addKinds = false
         listRecent = false
         listKindHeld = IphoneVaultRows.KIND_ALL

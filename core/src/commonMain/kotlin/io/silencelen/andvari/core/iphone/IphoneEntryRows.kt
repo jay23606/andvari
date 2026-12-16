@@ -30,7 +30,7 @@ import io.silencelen.andvari.core.client.pin.TrustGateWording
  */
 internal object IphoneEntryRows {
     /**
-     * The first screen: its notices above all else ([firstRunNotices]), then the three ways in as equal choices, none chosen in advance (the invite; an account on the public
+     * The first screen: its notices first, where any stands ([firstRunNotices]), then the app's mark at its full size, then the three ways in as equal choices, none chosen in advance (the invite; an account on the public
      * instance, only in a build that has one; the person's own server), a gap, the sign-in as text below them, and the
      * resume of a request for the operator's help where one waits; last, while it is open, the confirmation to remove the
      * operator's account held on this phone, over the screen. Each is enabled only while the engine is not [busy].
@@ -45,7 +45,9 @@ internal object IphoneEntryRows {
         val screen = s.entry as? EntryScreen.FirstRun ?: return emptyList()
         val enabled = !s.busy
         val rows = ArrayList<IphoneRow>()
+        // Any notice is read first, so all of them stand above the mark; with none, the mark stands at the top.
         rows += firstRunNotices(form, s, screen, enabled, actions)
+        rows += mark("firstRun", IphoneMarkSize.FULL)
         rows += choice(form, "firstRun.invite", IphoneText.of(CopyKey.FIRST_SCAN_INVITE), null, enabled) { actions.openInviteEntry(screen) }
         if (screen.offersPublicInstance) rows += createAccount(form, screen, enabled, actions)
         rows += choice(form, "firstRun.ownServer", IphoneText.of(CopyKey.FIRST_OWN_SERVER), null, enabled) { actions.openOwnServer(screen) }
@@ -89,7 +91,7 @@ internal object IphoneEntryRows {
     }
 
     /**
-     * The first screen's notices, above its choices and in the phone's order, each announced and with its close: what the
+     * The first screen's notices, above its mark and its choices and in the phone's order, each announced and with its close: what the
      * screen says once after a journey that ended by itself; the session this device could not confirm, in the words that
      * do not say "sign in again" while a way out that signs the kept account out stands; what a recovery the person left
      * came to (an error unless the reset went through); the account deleted here; and a deletion whose outcome nobody can
@@ -261,6 +263,7 @@ internal object IphoneEntryRows {
         val screen = s.entry as? EntryScreen.SignInChoice ?: return emptyList()
         val enabled = !s.busy
         return listOf(
+            mark("signInChoice"),
             IphoneRow.Title("signInChoice.title", IphoneText.of(CopyKey.FIRST_SIGN_IN), false, false),
             move(form, "signInChoice.link", CopyKey.SIGN_IN_LINK_DEVICE, enabled) { actions.openLinkDevice(screen) },
             move(form, "signInChoice.password", CopyKey.SIGN_IN_PASSWORD, enabled) { actions.openPasswordSignIn(screen) },
@@ -280,6 +283,7 @@ internal object IphoneEntryRows {
         val screen = s.entry as? EntryScreen.Forgot ?: return emptyList()
         val enabled = !s.busy
         return listOf(
+            mark("forgot"),
             IphoneRow.Title("forgot.title", IphoneText.of(CopyKey.SIGN_IN_FORGOT), false, false),
             move(form, "forgot.kit", CopyKey.SIGN_IN_SCAN_KIT, enabled) { actions.openKitEntry(screen) },
             move(form, "forgot.operator", CopyKey.LOST_PASSWORD_AND_KIT, enabled) { actions.openAskOperator(screen) },
@@ -302,6 +306,7 @@ internal object IphoneEntryRows {
         val enabled = !s.busy
         val address = "signInServer.address"
         val rows = ArrayList<IphoneRow>()
+        rows += mark("signInServer")
         rows += IphoneRow.Title("signInServer.title", IphoneText.of(CopyKey.SIGN_IN_SERVER_TITLE), false, false)
         if (screen.offersPublicInstance) {
             rows += form.press("signInServer.public", IphoneSentences.placeholder(IphonePlaceholder.PUBLIC_INSTANCE_CHOICE), null, IphonePressStyle.SECOND, enabled, false, emptyList()) { _, run ->
@@ -334,6 +339,7 @@ internal object IphoneEntryRows {
         val enabled = !s.busy
         val address = "ownServer.address"
         return listOf(
+            mark("ownServer"),
             IphoneRow.Title("ownServer.title", IphoneText.of(CopyKey.FIRST_OWN_SERVER), false, false),
             form.input(address, IphoneSentences.placeholder(IphonePlaceholder.SERVER_ADDRESS_FIELD), IphoneInputKind.ADDRESS, true, false, false, false, null),
             form.press("ownServer.connect", IphoneSentences.placeholder(IphonePlaceholder.SUBMIT_ADDRESS), null, IphonePressStyle.MAIN, enabled, s.busy, listOf(address)) { typed, run ->
@@ -375,6 +381,7 @@ internal object IphoneEntryRows {
         val typed = form.echoed(email)
         val label = screen.prompt.instance
         val rows = ArrayList<IphoneRow>()
+        rows += mark("signIn")
         val title = if (typed.isBlank()) IphoneText.of(CopyKey.SIGN_IN_PASSWORD) else IphoneText.of(screen.prompt.titleFor(typed.trim()))
         rows += IphoneRow.Title("signIn.title", title, false, false)
         if (label.name.isNotEmpty()) rows += IphoneRow.Line("signIn.instance", IphoneText.Plain(label.name), IphoneLineLook.PLAIN)
@@ -425,6 +432,7 @@ internal object IphoneEntryRows {
         val screen = s.entry as? EntryScreen.LinkRequired ?: return emptyList()
         val enabled = !s.busy
         return listOf(
+            mark("linkRequired"),
             IphoneRow.Title("linkRequired.title", IphoneText.of(screen.title), false, false),
             IphoneRow.Line("linkRequired.body", IphoneSentences.line(screen.body), IphoneLineLook.PLAIN),
             IphoneRow.Gap("linkRequired.gap"),
@@ -498,6 +506,7 @@ internal object IphoneEntryRows {
         val enabled = !s.busy
         val field = "inviteEntry.field"
         return listOf(
+            mark("inviteEntry"),
             IphoneRow.Title("inviteEntry.title", IphoneText.of(CopyKey.FIRST_SCAN_INVITE), false, false),
             form.scan("inviteEntry.scan", IphoneText.ph(IphonePlaceholder.SCAN_OPEN), enabled) { text ->
                 actions.submitInvite(screen, text, PayloadSource.SCANNED) {}
@@ -527,6 +536,7 @@ internal object IphoneEntryRows {
         val enabled = !s.busy
         val field = "linkEntry.field"
         return listOf(
+            mark("linkEntry"),
             IphoneRow.Title("linkEntry.title", IphoneText.of(CopyKey.SIGN_IN_LINK_DEVICE), false, false),
             form.scan("linkEntry.scan", IphoneText.ph(IphonePlaceholder.SCAN_OPEN), enabled) { code ->
                 actions.submitDeviceLink(screen, code, PayloadSource.SCANNED) {}
@@ -565,6 +575,7 @@ internal object IphoneEntryRows {
         val groups = "kitEntry.groups"
         val typedReady = enabled && form.echoed(email).isNotBlank() && form.echoed(server).isNotBlank()
         return listOf(
+            mark("kitEntry"),
             IphoneRow.Title("kitEntry.title", IphoneText.of(CopyKey.SIGN_IN_SCAN_KIT), false, false),
             form.scan("kitEntry.scan", IphoneText.ph(IphonePlaceholder.SCAN_OPEN), enabled, kitCode = true) { code ->
                 actions.submitKit(screen, code, PayloadSource.SCANNED) {}
@@ -604,6 +615,7 @@ internal object IphoneEntryRows {
         val screen = s.entry as? EntryScreen.LinkDeviceWaiting ?: return emptyList()
         val enabled = !s.busy
         val rows = ArrayList<IphoneRow>()
+        rows += mark("linkWaiting")
         rows += instanceRows("linkWaiting", screen.instance)
         rows += IphoneRow.Line("linkWaiting.line", IphoneSentences.placeholder(IphonePlaceholder.LINK_DEVICE_WAITING), IphoneLineLook.PLAIN)
         rows += form.press("linkWaiting.startOver", IphoneSentences.placeholder(IphonePlaceholder.START_OVER), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
@@ -632,6 +644,7 @@ internal object IphoneEntryRows {
         val screen = s.entry as? EntryScreen.LinkDeviceEnded ?: return emptyList()
         val enabled = !s.busy
         val rows = ArrayList<IphoneRow>()
+        rows += mark("linkEnded")
         rows += IphoneRow.Line("linkEnded.line", linkEndedLine(screen), IphoneLineLook.PLAIN)
         rows += IphoneAskRows.wayOut(KeptStops.linkWayOut(screen.outcome), s, "linkEnded.wayOut", form, actions)
         rows += IphoneAskRows.earlierAccount(s.earlierAccount, s, "linkEnded.earlier", form, actions)
@@ -681,6 +694,7 @@ internal object IphoneEntryRows {
         val screen = s.entry as? EntryScreen.LinkDeviceCode ?: return emptyList()
         val enabled = !s.busy
         val rows = ArrayList<IphoneRow>()
+        rows += mark("linkCode")
         rows += instanceRows("linkCode", screen.instance)
         rows += IphoneRow.Gap("linkCode.gap")
         rows += IphoneRow.Code("linkCode.code", IphoneSentences.placeholder(IphonePlaceholder.LINK_CODE_TYPE_THERE), screen.code.chunked(3), false, true)
@@ -719,6 +733,7 @@ internal object IphoneEntryRows {
         val label = screen.prompt.instance
         val title = screen.prompt.title
         val rows = ArrayList<IphoneRow>()
+        rows += mark("linkPassword")
         if (title != null) {
             rows += IphoneRow.Title("linkPassword.title", IphoneText.of(title), false, false)
             rows += IphoneRow.Line("linkPassword.origin", IphoneText.Plain(originBreaks(label.origin)), IphoneLineLook.MONO)
@@ -762,6 +777,7 @@ internal object IphoneEntryRows {
         val screen = s.entry as? EntryScreen.JoinInvite ?: return emptyList()
         val enabled = !s.busy
         val rows = ArrayList<IphoneRow>()
+        rows += mark("joinInvite")
         rows += IphoneRow.Title("joinInvite.title", IphoneSentences.line(screen.headline), false, false)
         rows += instanceRows("joinInvite", screen.instance)
         rows += IphoneRow.Gap("joinInvite.instanceGap")
@@ -790,6 +806,7 @@ internal object IphoneEntryRows {
         val screen = s.entry as? EntryScreen.KitRecover ?: return emptyList()
         val enabled = !s.busy
         val rows = ArrayList<IphoneRow>()
+        rows += mark("kitRecover")
         rows += IphoneRow.Title("kitRecover.title", IphoneSentences.line(screen.title), false, false)
         rows += IphoneRow.Line("kitRecover.setsPassword", IphoneSentences.line(screen.setsPasswordLine), IphoneLineLook.QUIET)
         rows += instanceRows("kitRecover", screen.instance)
@@ -825,6 +842,7 @@ internal object IphoneEntryRows {
         val againField = "replacePassword.again"
         val go = "replacePassword.continue"
         val rows = ArrayList<IphoneRow>()
+        rows += mark("replacePassword")
         rows += IphoneRow.Title("replacePassword.title", IphoneText.Plain(screen.email), false, false)
         rows += instanceRows("replacePassword", screen.instance)
         rows += form.input(newPasswordField, IphoneSentences.placeholder(IphonePlaceholder.NEW_PASSWORD_FIELD), IphoneInputKind.NEW_PASSWORD, false, true, true, false, againField)
@@ -869,6 +887,7 @@ internal object IphoneEntryRows {
         val send = "signUpEmail.send"
         val ageAsked = screen.ageConfirmRequired
         val rows = ArrayList<IphoneRow>()
+        rows += mark("signUpEmail")
         rows += IphoneRow.Title("signUpEmail.title", IphoneText.of(CopyKey.SERVER_CREATE_ACCOUNT), false, false)
         rows += instanceRows("signUpEmail", screen.instance)
         screen.connectWith?.let { rows += IphoneRow.Line("signUpEmail.connectWith", IphoneText.Plain(it), IphoneLineLook.QUIET) }
@@ -903,6 +922,7 @@ internal object IphoneEntryRows {
         val email = "askOperator.email"
         val ask = "askOperator.ask"
         val rows = ArrayList<IphoneRow>()
+        rows += mark("askOperator")
         rows += IphoneRow.Title("askOperator.title", IphoneText.of(CopyKey.ASK_THE_OPERATOR), false, false)
         rows += instanceRows("askOperator", screen.instance)
         rows += IphoneRow.Line("askOperator.whoCan", IphoneText.of(CopyKey.ASK_OPERATOR_WHO_CAN), IphoneLineLook.QUIET)
@@ -934,6 +954,7 @@ internal object IphoneEntryRows {
         val code = "signUpCode.code"
         val verify = "signUpCode.verify"
         val rows = ArrayList<IphoneRow>()
+        rows += mark("signUpCode")
         rows += instanceRows("signUpCode", screen.instance)
         rows += IphoneRow.Line("signUpCode.email", IphoneText.Plain(screen.email), IphoneLineLook.QUIET)
         rows += IphoneRow.Line("signUpCode.spam", IphoneSentences.key(CopyKey.EMAIL_CHECK_SPAM), IphoneLineLook.QUIET)
@@ -989,6 +1010,7 @@ internal object IphoneEntryRows {
             else -> plainRows(form, s, screen, actions)
         }
         val rows = ArrayList<IphoneRow>()
+        rows += mark("operatorHelp")
         rows += instanceRows("operatorHelp", screen.instance)
         rows += IphoneRow.Line("operatorHelp.email", IphoneText.Plain(screen.email), IphoneLineLook.QUIET)
         rows += IphoneRow.Code("operatorHelp.requestCode", IphoneText.Plain(""), screen.requestCode, false, false)
@@ -1187,6 +1209,7 @@ internal object IphoneEntryRows {
         val ageAsked = screen.ageConfirmRequired
         val question = screen.recovery
         val rows = ArrayList<IphoneRow>()
+        rows += mark("createAccount")
         rows += instanceRows("createAccount", screen.instance)
         screen.invitedBy?.let { rows += IphoneRow.Line("createAccount.invitedBy", IphoneText.ph(IphonePlaceholder.INVITED_BY, it), IphoneLineLook.PLAIN) }
         if (fixed != null) {
@@ -1270,6 +1293,7 @@ internal object IphoneEntryRows {
         val screen = s.entry as? EntryScreen.NotTakingAccounts ?: return emptyList()
         val enabled = !s.busy
         val rows = ArrayList<IphoneRow>()
+        rows += mark("notTaking")
         rows += IphoneRow.Title("notTaking.title", IphoneSentences.line(screen.headline), false, false)
         screen.whyNot?.let { rows += IphoneRow.Line("notTaking.why", IphoneSentences.line(it), IphoneLineLook.PLAIN) }
         rows += instanceRows("notTaking", screen.instance)
@@ -1303,6 +1327,7 @@ internal object IphoneEntryRows {
         val warning = screen.warning
         val understand = "recoveryWarning.understand"
         val rows = ArrayList<IphoneRow>()
+        rows += mark("recoveryWarning")
         rows += IphoneRow.Title("recoveryWarning.title", IphoneSentences.line(warning.title), false, false)
         warning.takeoverTitle?.let {
             rows += IphoneRow.Line("recoveryWarning.takeover", IphoneSentences.line(it), IphoneLineLook.ERROR)
@@ -1517,6 +1542,12 @@ internal object IphoneEntryRows {
         }
         return out.toString()
     }
+
+    /**
+     * The app's mark, first of a signed-out screen's own rows, under the screen's own name: COMPACT on every screen that
+     * carries it but the first screen, which takes FULL and draws its notices above it where any stands.
+     */
+    private fun mark(screen: String, size: IphoneMarkSize = IphoneMarkSize.COMPACT): IphoneRow.Mark = IphoneRow.Mark("$screen.mark", size = size)
 
     /** The phone's way out of a signed-out screen that can be left: a gap, then the quiet back. */
     private fun leave(form: IphoneForm, screen: String, enabled: Boolean, actions: IphoneActions): List<IphoneRow> = listOf(

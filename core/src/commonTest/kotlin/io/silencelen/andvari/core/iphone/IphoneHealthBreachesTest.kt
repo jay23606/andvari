@@ -139,6 +139,13 @@ class IphoneHealthBreachesTest {
             assertTrue(BACK in ids(), "the bed: the page: ${ids()}")
         }
 
+        /** The page's tab [part] (passwords, duplicates or checked) chosen as a press of its segment chooses it: only that part is drawn. */
+        fun tab(part: String) {
+            assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).tap.press(emptyMap())
+            seen()
+            assertTrue(assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).chosen, "the bed: the $part tab is chosen after its press")
+        }
+
         fun answer(r: ActionResult) {
             val d = api.waiting.last()
             assertFalse(d.isCompleted, "the bed: a check waits")
@@ -164,13 +171,14 @@ class IphoneHealthBreachesTest {
         const val SAID = "vault.health.said"
         const val SCAN = "vault.health.scan"
         const val CHECK = "vault.health.checkBreaches"
-        const val PASSWORDS = "vault.health.passwords.title"
-        const val DUPLICATES = "vault.health.duplicates.title"
         const val LOGIN_ROW = "vault.health.password."
         const val SEP = "  ·  "
 
         val TILES = (0 until 7).map { "$TILE$it" }
-        val CHECKED = listOf("vault.health.checked.title", "vault.health.checked.line", "vault.health.checked.showSnoozed")
+        val TABS = listOf("vault.health.tabs.passwords", "vault.health.tabs.duplicates", "vault.health.tabs.checked")
+
+        /** The three part titles that once stood under the tabs: none is drawn, as the chosen tab names its part. */
+        val GONE_TITLES = listOf("vault.health.passwords.title", "vault.health.duplicates.title", "vault.health.checked.title")
 
         fun tiles() = HealthTilesView(2, 0, 0, null, null, 0, 0, 0)
 
@@ -202,13 +210,13 @@ class IphoneHealthBreachesTest {
         return ids.subList(at, ids.size)
     }
 
-    /** Attack: a row out of Android's order, the scan line or the answer line standing without their cause, the title missing with no login. */
+    /** Attack: a row out of Android's order, the scan line or the answer line standing without their cause, a part title under the tabs with no login. */
     @Test
     fun thePageDrawsItsRowsInAndroidsOrder() {
         val plain = Bed()
         plain.open()
-        assertEquals(listOf(BACK, TITLE) + TILES + listOf(CHECK, REFRESH, PASSWORDS, DUPLICATES) + CHECKED, page(plain))
-        assertEquals(IphonePlaceholder.HEALTH_TAB_PASSWORDS, ph(assertIs<IphoneRow.Title>(plain.all().single { it.id == PASSWORDS }).text, "title").placeholder)
+        assertEquals(listOf(BACK, TITLE) + TILES + listOf(CHECK, REFRESH) + TABS, page(plain))
+        assertTrue(GONE_TITLES.none { it in plain.ids() }, "no part title stands under the tabs: ${plain.ids()}")
         assertEquals(IphonePlaceholder.HEALTH_CHECK_BREACHES, ph(plain.press(CHECK).label, "press").placeholder)
         plain.crashes.none()
 
@@ -220,7 +228,7 @@ class IphoneHealthBreachesTest {
         b.api.view = view(listOf(login("a", "k9-one"), login("b", "k9-two")), ScanProgressView(2, 5))
         b.seen()
         val logins = listOf("${LOGIN_ROW}a", "${LOGIN_ROW}a.line", "${LOGIN_ROW}b", "${LOGIN_ROW}b.line")
-        assertEquals(listOf(BACK, TITLE, SAID) + TILES + listOf(SCAN, CHECK, REFRESH, PASSWORDS) + logins + listOf(DUPLICATES) + CHECKED, page(b))
+        assertEquals(listOf(BACK, TITLE, SAID) + TILES + listOf(SCAN, CHECK, REFRESH) + TABS + logins, page(b))
         val scan = ph(b.line(SCAN).text, "scan")
         assertEquals(IphonePlaceholder.HEALTH_CHECKING, scan.placeholder)
         assertEquals(listOf("2", "5"), scan.args)
@@ -462,9 +470,6 @@ class IphoneHealthBreachesTest {
         b.answer(ActionResult.Failed("k9-said"))
         b.api.view = view(logins, ScanProgressView(1, 2))
         b.seen()
-        val ids = b.ids()
-        assertEquals(ids.distinct(), ids, "$ids")
-        for (id in ids) assertTrue(id.startsWith("vault."), id)
         val tileLabels = listOf(
             IphonePlaceholder.HEALTH_TILE_LOGINS, IphonePlaceholder.HEALTH_TILE_WEAK, IphonePlaceholder.HEALTH_TILE_REUSED,
             IphonePlaceholder.HEALTH_TILE_BREACHED, IphonePlaceholder.HEALTH_TILE_DUPLICATES, IphonePlaceholder.HEALTH_TILE_UNCHECKED,
@@ -478,23 +483,30 @@ class IphoneHealthBreachesTest {
             counted(5, IphonePlaceholder.HEALTH_BREACHED, IphonePlaceholder.HEALTH_BREACHED_ONE),
             counted(1, IphonePlaceholder.HEALTH_BREACHED, IphonePlaceholder.HEALTH_BREACHED_ONE),
         )
-        val pageIds = page(b)
-        for (row in b.all().filter { it.id in pageIds }) {
-            val text = when (row) {
-                is IphoneRow.Line -> row.text
-                is IphoneRow.Title -> row.text
-                is IphoneRow.Press -> row.label
-                is IphoneRow.Back -> row.label
-                is IphoneRow.Pick -> row.label
-                else -> null
-            }
-            when (text) {
-                is IphoneText.Ph -> {}
-                is IphoneText.Plain -> assertTrue(
-                    text.text in own || tileLabels.any { text.text.startsWith(it) } || text.text.split(SEP).all { it in lineParts },
-                    "${row.id}: ${text.text}",
-                )
-                null -> error("a row of another kind: ${row.id}")
+        // The page draws one part at a time under its tabs: every sweep of the page runs under each of the three.
+        for (part in listOf("passwords", "duplicates", "checked")) {
+            b.tab(part)
+            val ids = b.ids()
+            assertEquals(ids.distinct(), ids, "$part: $ids")
+            for (id in ids) assertTrue(id.startsWith("vault."), "$part: $id")
+            val pageIds = page(b)
+            for (row in b.all().filter { it.id in pageIds }) {
+                val text = when (row) {
+                    is IphoneRow.Line -> row.text
+                    is IphoneRow.Title -> row.text
+                    is IphoneRow.Press -> row.label
+                    is IphoneRow.Back -> row.label
+                    is IphoneRow.Pick -> row.label
+                    else -> null
+                }
+                when (text) {
+                    is IphoneText.Ph -> {}
+                    is IphoneText.Plain -> assertTrue(
+                        text.text in own || tileLabels.any { text.text.startsWith(it) } || text.text.split(SEP).all { it in lineParts },
+                        "$part: ${row.id}: ${text.text}",
+                    )
+                    null -> error("$part: a row of another kind: ${row.id}")
+                }
             }
         }
         b.crashes.none()

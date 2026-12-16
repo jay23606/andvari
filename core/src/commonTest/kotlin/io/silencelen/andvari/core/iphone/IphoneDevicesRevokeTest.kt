@@ -148,8 +148,7 @@ class IphoneDevicesRevokeTest {
         }
 
         fun seen() = m.onSnapshot(api.snapshot)
-        fun all(list: IphoneRowList = screens.rows): List<IphoneRow> =
-            ArrayList<IphoneRow>().also { out -> IphoneForm.walk(list.rows) { out += it } }.also { drawings += it }
+        fun all(list: IphoneRowList = screens.rows): List<IphoneRow> = rowsWithMenus(list).also { drawings += it }
         fun ids(list: IphoneRowList = screens.rows): List<String> = all(list).map { it.id }.filter { !it.startsWith("frame.") }
         fun card(): List<String> = ids().filter { it.startsWith(ROOT) }
         fun press(id: String, list: IphoneRowList = screens.rows): IphoneRow.Press = assertIs<IphoneRow.Press>(all(list).single { it.id == id }, id)
@@ -229,13 +228,17 @@ class IphoneDevicesRevokeTest {
             publish()
         }
 
-        /** The id of the press drawn directly after the three lines of the device named [deviceName]; null where none is. */
+        /** The id of the one press of the menu of the entry of the device named [deviceName]; null where it has none. */
         fun revokeOf(deviceName: String, rows: List<IphoneRow> = all()): String? {
-            val at = rows.indexOfFirst { it is IphoneRow.Line && it.id.startsWith(DEVICE) && it.id.endsWith(".name") && it.text.shown().startsWith(deviceName + SEP) }
-            assertTrue(at >= 0, "the bed: $deviceName is drawn")
-            val next = rows.getOrNull(at + 3)?.id ?: return null
-            return if (next.startsWith(REVOKE)) next else null
+            val found = rows.filterIsInstance<IphoneRow.Many>().filter { it.id.startsWith(DEVICE) }.flatMap { it.entries }.filter { it.title.shown().startsWith(deviceName + SEP) }
+            assertTrue(found.isNotEmpty(), "the bed: $deviceName is drawn")
+            val menu = found.first().menu
+            assertTrue(menu.size <= 1, "at most one press: ${menu.map { it.id }}")
+            return menu.singleOrNull()?.id?.takeIf { it.startsWith(REVOKE) }
         }
+
+        /** The ids a device's rows have on the card: its entry's row, its menu's press where one is given, its state line at [n]. */
+        fun device(n: Int, number: Long, revoke: String? = null): List<String> = listOfNotNull("$DEVICE$number", revoke, "$DEVICE$n.state")
 
         fun pressRevoke(id: String, word: String = FakeScenes.PASSWORD, list: IphoneRowList = screens.rows) {
             press(id, list).tap.press(mapOf(FIELD to word))
@@ -256,10 +259,11 @@ class IphoneDevicesRevokeTest {
         fun nothingHolds(vararg typed: String) {
             assertTrue(drawings.size < 100_000, "bounded")
             for (rows in drawings) for (r in rows) {
-                val shown = textOf(r)?.shown()
+                val shown = textsOf(r).map { it.shown() }
+                val ids = listOf(r.id) + if (r is IphoneRow.Many) r.entries.map { it.id } else emptyList()
                 for (t in typed) {
-                    assertFalse(t in r.id, "${r.id} holds a typed text")
-                    if (shown != null) assertFalse(t in shown, "${r.id} draws a typed text")
+                    for (id in ids) assertFalse(t in id, "$id holds a typed text")
+                    for (s in shown) assertFalse(t in s, "${r.id} draws a typed text")
                 }
             }
         }
@@ -283,8 +287,6 @@ class IphoneDevicesRevokeTest {
         /** The setting's rows while its state is not known: its name, what it does, its state, and both presses. */
         val SETTING = listOf("title", "body", "state", "on", "off").map { "vault.settings.devices.requireLink.$it" }
 
-        fun device(n: Int) = listOf("$DEVICE$n.name", "$DEVICE$n.joined", "$DEVICE$n.state")
-
         fun textOf(r: IphoneRow): IphoneText? = when (r) {
             is IphoneRow.Line -> r.text
             is IphoneRow.Title -> r.text
@@ -292,6 +294,10 @@ class IphoneDevicesRevokeTest {
             is IphoneRow.Input -> r.label
             else -> null
         }
+
+        /** Every text [r] draws: its own, or each of its entries' lines. */
+        fun textsOf(r: IphoneRow): List<IphoneText> =
+            if (r is IphoneRow.Many) r.entries.flatMap { listOfNotNull(it.title, it.detail, it.mark) } else listOfNotNull(textOf(r))
     }
 
     private fun numberOf(id: String): Long = assertNotNull(id.removePrefix(REVOKE).toLongOrNull(), id)
@@ -305,13 +311,14 @@ class IphoneDevicesRevokeTest {
         assertNull(b.revokeOf(b.here().name), "no press for this device: $card")
         val ra = assertNotNull(b.revokeOf("name-a"), "$card")
         val rc = assertNotNull(b.revokeOf("name-c"), "$card")
-        assertEquals(listOf(TITLE, REVOKE_LINE) + device(0) + device(1) + ra + device(2) + rc + listOf(FIELD) + SETTING + listOf(ADD, CLOSE), card)
+        val here = b.screens.actions.deviceNumber(b.here())
+        assertEquals(listOf(TITLE, REVOKE_LINE) + b.device(0, here) + b.device(1, numberOf(ra), ra) + b.device(2, numberOf(rc), rc) + listOf(FIELD) + SETTING + listOf(ADD, CLOSE), card)
         assertNotEquals(ra, rc)
 
         for (id in listOf(ra, rc)) {
             val p = b.press(id)
             assertEquals(IphonePlaceholder.DEVICE_REVOKE, assertIs<IphoneText.Ph>(p.label, id).placeholder)
-            assertEquals(IphonePressStyle.QUIET, p.style)
+            assertEquals(IphonePressStyle.DANGER, p.style, "a menu's losing press")
             assertEquals(listOf(FIELD), p.sends, "it sends the field and is drawn off while it is empty")
             assertTrue(p.enabled, "free: enabled")
             assertFalse(b.press(id, b.busyList()).enabled, "busy: not enabled")
@@ -629,8 +636,9 @@ class IphoneDevicesRevokeTest {
         b.pressRevoke(assertNotNull(b.revokeOf("name-a")))
         assertFalse(b.standing(b.a).live, "the engine signed it out")
         val rows = b.all()
-        val at = rows.indexOfFirst { it is IphoneRow.Line && it.text.shown().startsWith("name-a$SEP") }
-        val state = assertIs<IphoneRow.Line>(rows[at + 2])
+        val at = rows.indexOfFirst { it is IphoneRow.Many && it.entries.any { e -> e.title.shown().startsWith("name-a$SEP") } }
+        assertTrue(at >= 0, "the bed: name-a is drawn")
+        val state = assertIs<IphoneRow.Line>(rows.drop(at + 1).first { it is IphoneRow.Line }, "the device's state line, after its entry")
         assertEquals(IphonePlaceholder.DEVICE_NOT_LIVE, assertIs<IphoneText.Ph>(state.text).placeholder)
 
         // A fault is contained and the page still draws.

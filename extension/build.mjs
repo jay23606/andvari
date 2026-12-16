@@ -145,6 +145,8 @@ await esbuild.build({
     __ANDVARI_TEST_SERVER__: testBuild ? JSON.stringify(TEST_SERVER_ORIGIN) : "null",
     __ANDVARI_CHROME_STORE__: JSON.stringify(chromeStore),
     __ANDVARI_PASSKEYS_ENABLED__: JSON.stringify(passkeys),
+    // The tests' hooks into the worker (background.ts): false in every build, so esbuild drops them from every bundle.
+    __ANDVARI_HARNESS_HOOKS__: "false",
   },
 });
 

@@ -883,9 +883,40 @@ extension UITestCase {
         }
     }
 
-    /// On the health page with no run on: start the check run of the logins never checked by its press, and wait for the
-    /// run to stand on its first login. Its root (every id of that login's rows begins with it), or nil after a failure.
+    /// The health page's tabs: one segmented choice of this id, each tab's own row (where the words do not fit a
+    /// segment) this, a full stop and its part.
+    var newHealthTabsId: String { "vault.health.tabs" }
+
+    /// On the health page: the tab of [part] ("passwords", "duplicates" or "checked"), whose words are [words], chosen,
+    /// and its segment (or its row) then marked chosen. The tab is the segment of those words in the page's segmented
+    /// control, or, where the words did not fit a segment, the tab's own row.
+    func chooseNewHealthTab(_ part: String, words: String, file: StaticString = #filePath, line: UInt = #line) {
+        let row = element(newHealthTabsId + "." + part)
+        let segment = app.segmentedControls[newHealthTabsId].buttons[words]
+        if !waitUntil(30, { row.exists || segment.exists }) {
+            dumpTree(app, as: "no-health-tab-" + part)
+            XCTFail("the health page's tab \(words) did not stand within 30 s; \(newHealthOnShow())", file: file, line: line)
+            return
+        }
+        if row.exists {
+            pressNew(row, "the health page's tab \(words), drawn as a row", file: file, line: line)
+            if !waitUntil(10, { row.isSelected }) {
+                XCTFail("the health page's tab \(words) is not marked chosen 10 s after it was pressed; \(newHealthOnShow())", file: file, line: line)
+            }
+            return
+        }
+        segment.tap()
+        if !waitUntil(10, { segment.isSelected }) {
+            dumpTree(app, as: "health-tab-not-chosen-" + part)
+            XCTFail("the health page's tab \(words) is not selected 10 s after it was tapped; \(newHealthOnShow())", file: file, line: line)
+        }
+    }
+
+    /// On the health page with no run on: the Last checked tab, then the check run of the logins never checked started
+    /// by its press, and the run waited for until it stands on its first login. Its root (every id of that login's rows
+    /// begins with it), or nil after a failure.
     func startNewHealthCheckOfNeverChecked(file: StaticString = #filePath, line: UInt = #line) -> String? {
+        chooseNewHealthTab("checked", words: "Last checked", file: file, line: line)
         let press = newHealthRunNever
         if !waitUntil(30, { press.exists }) {
             dumpTree(app, as: "no-health-run-never")
@@ -1142,21 +1173,18 @@ extension UITestCase {
         )).firstMatch
     }
 
-    /// The Trash's row of the item [itemId] whose id ends with [mark].
-    func newTrashRow(of itemId: String, _ mark: String) -> XCUIElement {
-        element("vault.trash." + itemId + mark)
-    }
-
     /// On the Trash's page: the row of the item [itemId] stands, and it names [name].
     func expectNewTrashRow(of itemId: String, named name: String, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
-        let row = newTrashRow(of: itemId, ".name")
+        // The item's one entry, whose label is its name, then its second line where it has one.
+        let row = newTrashEntry(of: itemId)
+        let named = { row.label == name || row.label.hasPrefix(name + ",") }
         // A row whose item is not read yet stands before its name does; the name is waited for with the row.
-        if !waitUntil(30, { row.exists && row.label == name }) && !row.exists {
+        if !waitUntil(30, { row.exists && named() }) && !row.exists {
             dumpTree(app, as: "not-in-trash")
             XCTFail("\(what) does not stand in the Trash within 30 s; \(newItemLifeOnShow(row))", file: file, line: line)
             return
         }
-        XCTAssertEqual(row.label, name, "the Trash's row of \(what) names another item; \(newItemLifeOnShow(row))", file: file, line: line)
+        XCTAssertTrue(named(), "the Trash's row of \(what) names another item: \(row.label); \(newItemLifeOnShow(row))", file: file, line: line)
     }
 
     /// What is on show, for the failure of a step of an item's life: the screen, whether the Trash's page stands, the
@@ -1441,22 +1469,22 @@ extension UITestCase {
         }
     }
 
-    /// On the Trash's page: the Restore press of the item [itemId], and its row gone from the page.
+    /// On the Trash's page: the Restore press in the menu of the item [itemId]'s entry, and its row gone from the page.
     func restoreNewFromTrash(itemId: String, file: StaticString = #filePath, line: UInt = #line) {
-        let row = newTrashRow(of: itemId, ".name")
-        pressNew(newTrashRow(of: itemId, ".restore"), "the Trash's Restore press of the item", file: file, line: line)
+        let row = newTrashEntry(of: itemId)
+        pressNewInMenu(of: row, "vault.trash." + itemId + ".restore", words: "Restore", "the Trash's Restore press of the item", file: file, line: line)
         if !waitUntil(30, { !row.exists || self.newTrashSaid.exists }) || row.exists {
             dumpTree(app, as: "trash-not-restored")
             XCTFail("the restored item still stands in the Trash 30 s after its Restore press; \(newItemLifeOnShow(row))", file: file, line: line)
         }
     }
 
-    /// On the Trash's page: the delete for good of the item [itemId], by its press and the press of the step that asks
-    /// before it, and its row gone from the page.
+    /// On the Trash's page: the delete for good of the item [itemId], by its press in the menu of the item's entry and
+    /// the yes of the alert that asks before it, and its row gone from the page.
     func purgeNewFromTrash(itemId: String, file: StaticString = #filePath, line: UInt = #line) {
-        let row = newTrashRow(of: itemId, ".name")
-        pressNew(newTrashRow(of: itemId, ".purge"), "the Trash's press that deletes the item for good", file: file, line: line)
-        pressNew(newTrashRow(of: itemId, ".purge.confirm"), "the press that confirms the delete for good", file: file, line: line)
+        let row = newTrashEntry(of: itemId)
+        pressNewInMenu(of: row, "vault.trash." + itemId + ".purge", words: "Delete forever", "the Trash's press that deletes the item for good", file: file, line: line)
+        pressNewOver("vault.trash." + itemId + ".purge.confirm", words: "Delete it forever now", "the yes of the alert that confirms the delete for good", file: file, line: line)
         if !waitUntil(30, { !row.exists || self.newTrashSaid.exists }) || row.exists {
             dumpTree(app, as: "trash-not-purged")
             XCTFail("the item deleted for good still stands in the Trash 30 s after the confirming press; \(newItemLifeOnShow(row))", file: file, line: line)
@@ -1705,9 +1733,10 @@ extension UITestCase {
         clearField(field)
         enter(name, into: field, what: "the name field of a new shared vault", file: file, line: line)
         pressNew(press, "the press that creates a shared vault", file: file, line: line)
+        // The vault's one entry: its name, then its role line.
         let row = app.descendants(matching: .any).matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@ AND label == %@",
-            "vault.sharing.vault.", ".name", name
+            format: "identifier BEGINSWITH %@ AND identifier CONTAINS %@ AND label BEGINSWITH %@",
+            "vault.sharing.vault.", ".name.", name + ", "
         )).firstMatch
         if !waitUntil(60, { row.exists }) {
             dumpTree(app, as: "shared-vault-not-created")
@@ -2228,12 +2257,13 @@ extension UITestCase {
         for round in 1...max(1, syncs) {
             syncNewVaultNow(file: file, line: line)
             openNewSharing(file: file, line: line)
+            // The vault's one entry: its name, then its role line.
             let row = app.descendants(matching: .any).matching(NSPredicate(
-                format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@ AND label == %@",
-                "vault.sharing.vault.", ".name", name
+                format: "identifier BEGINSWITH %@ AND identifier CONTAINS %@ AND label BEGINSWITH %@",
+                "vault.sharing.vault.", ".name.", name + ", "
             )).firstMatch
             if waitUntil(20, { row.exists }) {
-                let root = String(row.identifier.dropLast(".name".count))
+                let root = row.identifier.components(separatedBy: ".name.").first ?? ""
                 let deleted = element(root + ".deleted")
                 if !deleted.exists {
                     leaveNewSharing(file: file, line: line)

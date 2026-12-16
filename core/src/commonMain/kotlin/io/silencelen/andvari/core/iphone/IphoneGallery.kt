@@ -45,6 +45,9 @@ internal class IphoneGallery(private val form: IphoneForm) {
 
     private fun words(): List<IphoneRow> = buildList {
         add(IphoneRow.Mark("words.mark"))
+        add(IphoneRow.Mark("words.mark.compact", size = IphoneMarkSize.COMPACT))
+        add(IphoneRow.Mark("words.empty.mark", IphoneMarkVariant.EMPTY))
+        add(IphoneRow.Line("words.empty", g("an empty list's line", "under its diamond"), IphoneLineLook.QUIET))
         add(IphoneRow.Title("words.title", g("a title"), false, false))
         add(IphoneRow.Title("words.title.small", g("a small title"), true, false))
         add(IphoneRow.Title("words.title.shrink", g("a title that shrinks at large type"), false, true))
@@ -232,7 +235,12 @@ internal class IphoneGallery(private val form: IphoneForm) {
         addAll(said("lists"))
         val entries = (1..ENTRIES).map { n ->
             val id = "e" + n.toString().padStart(2, '0')
-            form.entry("lists.many", id, g("entry", n.toString()), if (n % 2 == 1) g("its second line", n.toString()) else null, n != 2) { run ->
+            // Every kind of tile in turn; a mark on every fifth entry; a save waiting on every third.
+            form.entry(
+                "lists.many", id, g("entry", n.toString()), if (n % 2 == 1) g("its second line", n.toString()) else null, n != 2,
+                kind = IphoneEntryKind.entries[n % IphoneEntryKind.entries.size], mark = if (n % 5 == 0) g("a mark", n.toString()) else null,
+                waiting = n % 3 == 0,
+            ) { run ->
                 form.say(g("tapped", id))
                 run.done()
             }
@@ -243,6 +251,8 @@ internal class IphoneGallery(private val form: IphoneForm) {
         add(form.field("lists.field.plain", g("a field"), g("its value"), false, fieldClip("lists.field.plain.clip")))
         add(hiddenField("lists.field.masked", g("a field that hides its value"), false, startsShown = false, done = false))
         add(hiddenField("lists.field.shown", g("a field that hides its value", "mono", "copied"), true, startsShown = true, done = true))
+        // Below the fields: a page's head of each kind, its tile and its one line.
+        for (k in IphoneEntryKind.entries) add(IphoneRow.Header("lists.header." + k.name.lowercase(), k, "G", g("a page's head", k.name.lowercase())))
     }
 
     /** A clip press of a field: it gives the gallery's clip and says it on the page's line, as the clip press does. */

@@ -155,7 +155,8 @@ class IphoneItemPasskeyTest {
             is IphoneRow.Press -> listOfNotNull(r.label.shown(), r.under?.shown())
             is IphoneRow.Back -> listOf(r.label.shown())
             is IphoneRow.Field -> listOf(r.label.shown(), r.value.shown(), r.valueId)
-            is IphoneRow.Many -> r.entries.flatMap { listOfNotNull(it.id, it.title.shown(), it.detail?.shown()) }
+            is IphoneRow.Many -> r.entries.flatMap { listOfNotNull(it.id, it.title.shown(), it.detail?.shown(), it.mark?.shown()) }
+            is IphoneRow.Header -> listOf(r.line.shown())
             is IphoneRow.Ask -> listOf(r.question.shown(), r.yes.id, r.yes.label.shown(), r.no.id, r.no.label.shown()) + r.body.flatMap { textsOf(it) + it.id }
             else -> emptyList()
         }

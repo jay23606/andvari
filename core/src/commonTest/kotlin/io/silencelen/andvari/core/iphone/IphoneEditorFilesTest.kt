@@ -119,7 +119,22 @@ class IphoneEditorFilesTest {
 
         fun fake(): FakeVaultContent = assertNotNull(api.fake.fakeContent, "the bed: the vault is open")
         fun seen() = m.onSnapshot(api.snapshot)
-        fun rows(): List<IphoneRow> = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(screens.rows.rows) { out += it } }
+        fun rows(): List<IphoneRow> = rowsWithMenus(screens.rows)
+
+        /**
+         * The rows as drawn, the files' row of entries said file by file: the file's [name] id, then its menu's presses. The
+         * menu presses the walk gives after the row of entries are said here with their entry, not again.
+         */
+        private fun said(): List<String> {
+            val walked = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(screens.rows.rows) { out += it } }
+            val inMenus = walked.filterIsInstance<IphoneRow.Many>().flatMap { m -> m.entries.flatMap { it.menu } }
+            return walked.filter { r -> inMenus.none { it === r } }.flatMap { r ->
+                if (r is IphoneRow.Many && plain(r.id) == FILE_LIST) r.entries.flatMap { e -> listOf(name(e.id)) + e.menu.map { plain(it.id) } } else listOf(plain(r.id))
+            }
+        }
+
+        /** The entry of the file [id] in the files' row of entries. */
+        fun entry(id: String): IphoneEntry = assertIs<IphoneRow.Many>(row(FILE_LIST), FILE_LIST).entries.single { it.id == id }
         /** [id] with the number of the editor that stands taken out, so that the cases name a part of the editor. */
         fun plain(id: String): String {
             val n = m.itemOnShow.value?.editor?.number ?: m.addingItem?.number ?: return id
@@ -127,7 +142,7 @@ class IphoneEditorFilesTest {
             return if (id.startsWith(root)) "vault.editor." + id.removePrefix(root) else id
         }
 
-        fun ids(): List<String> = rows().map { plain(it.id) }.filter { !it.startsWith("frame.") }
+        fun ids(): List<String> = said().filter { !it.startsWith("frame.") }
         fun fileIds(): List<String> = ids().filter { it.startsWith("vault.editor.") }
         fun row(id: String): IphoneRow = rows().single { plain(it.id) == id }
         fun press(id: String): IphoneRow.Press = assertIs(row(id), id)
@@ -165,6 +180,7 @@ class IphoneEditorFilesTest {
         const val B_NAME = "e7-second.pdf"
         val A_BYTES = "e7 first file".encodeToByteArray()
         val B_BYTES = "e7 the second file, longer".encodeToByteArray()
+        const val FILE_LIST = "vault.editor.file"
         fun name(id: String) = "vault.editor.file.$id.name"
         fun remove(id: String) = "vault.editor.file.$id.remove"
     }
@@ -192,12 +208,15 @@ class IphoneEditorFilesTest {
         assertEquals("$EDIT$n.save", ids[at + files.size], "directly before the Save")
         assertEquals(IphonePlaceholder.ATTACHMENTS, ph(x.row(FILES)).placeholder)
         assertEquals(IphoneLineLook.QUIET, assertIs<IphoneRow.Line>(x.row(FILES)).look)
-        assertEquals(line(A_NAME, A_BYTES.size), plainText(x.row(name(x.a))))
-        assertEquals(line(B_NAME, B_BYTES.size), plainText(x.row(name(x.b))))
-        assertEquals(IphoneLineLook.PLAIN, assertIs<IphoneRow.Line>(x.row(name(x.a))).look)
+        assertEquals(listOf(x.a, x.b), assertIs<IphoneRow.Many>(x.row(FILE_LIST)).entries.map { it.id }, "one row of entries, by the files' own ids")
+        assertEquals(line(A_NAME, A_BYTES.size), assertIs<IphoneText.Plain>(x.entry(x.a).title).text)
+        assertEquals(line(B_NAME, B_BYTES.size), assertIs<IphoneText.Plain>(x.entry(x.b).title).text)
+        assertEquals(x.entry(x.a).title.shown(), x.entry(x.a).menuTitle?.shown(), "the dialog is titled with the file")
+        assertNull(x.entry(x.a).detail, "the file's one line")
         val press = x.press(remove(x.a))
+        assertEquals(listOf(remove(x.a)), x.entry(x.a).menu.map { x.plain(it.id) }, "Remove alone in the file's menu")
         assertEquals(IphonePlaceholder.ATTACHMENT_REMOVE, ph(press).placeholder)
-        assertEquals(IphonePressStyle.QUIET, press.style)
+        assertEquals(IphonePressStyle.DANGER, press.style, "a menu's losing press")
         assertTrue(press.enabled)
         assertEquals(IphonePlaceholder.ATTACHMENT_LIMITS, ph(x.row(LIMITS)).placeholder)
         assertTrue(SAID !in ids && SENDING !in ids, "nothing said, nothing sent")
@@ -399,23 +418,26 @@ class IphoneEditorFilesTest {
         assertEquals(ids.size, ids.toSet().size, "no id stands twice")
         assertTrue(ids.all { it.startsWith("vault.") })
         val sizes = setOf(A_BYTES.size, B_BYTES.size, A_BYTES.size + B_BYTES.size).map { IphoneItemRows.sizeText(it.toLong()) }.toSet()
-        val mine = x.rows().filter { it.id.startsWith("vault.editor.") }
-        assertEquals(8, mine.size, "the bed: the rows")
-        for (r in mine.take(8)) {
-            val text = when (r) {
-                is IphoneRow.Line -> r.text
-                is IphoneRow.Press -> r.label
+        // Each file's entry says its title; the menu's presses stand among the rows.
+        val mine = x.rows().filter { it.id.startsWith("vault.editor.") }.flatMap { r ->
+            when (r) {
+                is IphoneRow.Many -> r.entries.map { e -> assertNull(e.detail, r.id); r.id to e.title }
+                is IphoneRow.Line -> listOf(r.id to r.text)
+                is IphoneRow.Press -> listOf(r.id to r.label)
                 else -> error("an unknown row: ${r.id}")
             }
+        }
+        assertEquals(8, mine.size, "the bed: the rows")
+        for ((id, text) in mine.take(8)) {
             when (text) {
-                is IphoneText.Plain -> assertTrue(text.text in setOf(line(A_NAME, A_BYTES.size), line(B_NAME, B_BYTES.size)), r.id)
+                is IphoneText.Plain -> assertTrue(text.text in setOf(line(A_NAME, A_BYTES.size), line(B_NAME, B_BYTES.size)), id)
                 is IphoneText.Ph -> {
                     val limits = assertNotNull(x.m.content.value?.state?.attachmentDraft).limits
                     val allowed = sizes + setOf("2", "5", IphoneItemRows.sizeText(limits.perFileBytes), IphoneItemRows.sizeText(limits.perItemBytes))
-                    assertTrue(text.args.all { it in allowed }, r.id)
-                    assertNull(text.ownGloss, r.id)
+                    assertTrue(text.args.all { it in allowed }, id)
+                    assertNull(text.ownGloss, id)
                 }
-                else -> error("an unknown text: ${r.id}")
+                else -> error("an unknown text: $id")
             }
         }
         x.crashes.none()

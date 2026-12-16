@@ -92,7 +92,7 @@ class ApprovedCopyTest {
             CopyKey.LINK_REQUIRED_TITLE to "This device needs to be linked",
             CopyKey.LINK_REQUIRED_BODY to
                 "{0} on {1} ({2}) has “New devices must be linked” turned on, and this device is new to it. Your master password was right. Link this device from one you already use. If you have none, recover the account with your recovery kit, which sets a new master password and turns this setting off.",
-            CopyKey.OWNER_OUT_OF_SPACE_YOURS to "This wasn't saved. You own this vault: remove items or attachments you no longer need, or ask the operator for more space.",
+            CopyKey.OWNER_OUT_OF_SPACE_YOURS to "This wasn't saved. You own this vault: to make room, delete items you no longer need and then delete them forever from the trash, or ask the operator for more space.",
             CopyKey.OWNER_OUT_OF_SPACE_THEIRS to "This wasn't saved. Ask the vault's owner to free up space.",
         )
         for ((key, words) in before) {

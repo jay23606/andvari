@@ -140,7 +140,7 @@ class IphoneNotTakingAccountsRowsTest {
             assertFalse(l.keepAwake, "$what: the screen keeps nothing awake")
             val all = b.all(l).map { it.id }
             assertEquals(all.size, all.toSet().size, "$what: no two rows share an id: $all")
-            val head = if (why == null) listOf(NotTakingBed.TITLE) else listOf(NotTakingBed.TITLE, NotTakingBed.WHY)
+            val head = if (why == null) listOf("notTaking.mark", NotTakingBed.TITLE) else listOf("notTaking.mark", NotTakingBed.TITLE, NotTakingBed.WHY)
             val tail = listOf(NotTakingBed.INSTANCE_GAP, NotTakingBed.SIGN_IN, NotTakingBed.GAP, NotTakingBed.BACK)
             assertEquals(head + serverIds(screen.instance) + tail, b.ids(l), "$what: the phone's order")
             val title = b.row<IphoneRow.Title>(NotTakingBed.TITLE, l)

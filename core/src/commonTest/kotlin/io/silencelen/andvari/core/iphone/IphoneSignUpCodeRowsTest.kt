@@ -140,7 +140,7 @@ class IphoneSignUpCodeRowsTest {
     }
 
     private fun expectedIds(label: InstanceLabel): List<String> =
-        serverIds(label) + listOf(
+        listOf("signUpCode.mark") + serverIds(label) + listOf(
             CodeStepBed.EMAIL, CodeStepBed.SPAM, CodeStepBed.CODE_LINE, CodeStepBed.CODE,
             CodeStepBed.VERIFY, CodeStepBed.RESEND, CodeStepBed.GAP, CodeStepBed.BACK,
         )

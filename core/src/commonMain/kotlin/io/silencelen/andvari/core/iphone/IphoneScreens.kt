@@ -76,6 +76,21 @@ enum class IphoneScreenPart {
     LOCK_QUICK,
 
     /**
+     * The sign of Settings' last copy ([IphoneTrustModel.settingsCopied]): its start and its end draw Settings again, so
+     * that the account ID's check and the line of its copy stand and go as an item field's do.
+     */
+    SETTINGS_COPIED,
+
+    /**
+     * The sign of the Password health page's last copy ([IphoneTrustModel.healthCopiedSign]): its start and its end draw
+     * the page again, so that the check run's copied word and the line of its copy stand and go as an item field's do.
+     */
+    HEALTH_COPIED,
+
+    /** The part of the Password health page on show ([IphoneTrustModel.healthTab]): a tab chosen, or Passwords again. */
+    HEALTH_TAB,
+
+    /**
      * The form of the list on show changed (a tick, a pick, an echoed text, a reset number, a press that became busy or
      * free, a line the form says): the list is read again, and the model's snapshot is as it was. It names no flow of
      * the model's.
@@ -111,6 +126,9 @@ internal fun watchedOf(model: IphoneTrustModel): List<Pair<IphoneScreenPart, Sta
     IphoneScreenPart.FORGET_OTHER_SERVER_ASK to model.forgetOtherServerAsked,
     IphoneScreenPart.LINKS_BEAT to model.linksBeat,
     IphoneScreenPart.LOCK_QUICK to model.lockQuickRunning,
+    IphoneScreenPart.SETTINGS_COPIED to model.settingsCopied,
+    IphoneScreenPart.HEALTH_COPIED to model.healthCopiedSign,
+    IphoneScreenPart.HEALTH_TAB to model.healthTab,
 )
 
 /**

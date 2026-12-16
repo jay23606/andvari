@@ -191,7 +191,7 @@ private class OperatorHelpBed(scene: FakeScene = FakeScene.OPERATOR_HELP_CODE_NE
 
     /** The rows above every road of [screen]: the server, the address, the request's code, its read-out line, a gap. */
     fun headIds(screen: EntryScreen.OperatorHelp): List<String> {
-        val ids = ArrayList<String>()
+        val ids = arrayListOf("operatorHelp.mark")
         if (screen.instance.name.isNotEmpty()) ids += INSTANCE
         ids += ORIGIN
         if (screen.instance.selfNamed) ids += SELF_NAMED
@@ -296,7 +296,7 @@ private class OperatorHelpBed(scene: FakeScene = FakeScene.OPERATOR_HELP_CODE_NE
  */
 class IphoneOperatorHelpRowsTest {
     private fun expectedIds(screen: EntryScreen.OperatorHelp): List<String> {
-        val ids = ArrayList<String>()
+        val ids = arrayListOf("operatorHelp.mark")
         if (screen.instance.name.isNotEmpty()) ids += OperatorHelpBed.INSTANCE
         ids += OperatorHelpBed.ORIGIN
         if (screen.instance.selfNamed) ids += OperatorHelpBed.SELF_NAMED

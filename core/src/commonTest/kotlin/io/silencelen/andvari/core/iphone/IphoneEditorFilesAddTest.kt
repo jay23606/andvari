@@ -116,7 +116,19 @@ class IphoneEditorFilesAddTest {
 
         fun fake(): FakeVaultContent = assertNotNull(api.fake.fakeContent, "the bed: the vault is open")
         fun seen() = m.onSnapshot(api.snapshot)
-        fun rows(): List<IphoneRow> = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(screens.rows.rows) { out += it } }
+        fun rows(): List<IphoneRow> = rowsWithMenus(screens.rows)
+
+        /**
+         * The rows as drawn, the files' row of entries said file by file: the file's [name] id, then its menu's presses. The
+         * menu presses the walk gives after the row of entries are said here with their entry, not again.
+         */
+        private fun drawn(): List<String> {
+            val walked = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(screens.rows.rows) { out += it } }
+            val inMenus = walked.filterIsInstance<IphoneRow.Many>().flatMap { m -> m.entries.flatMap { it.menu } }
+            return walked.filter { r -> inMenus.none { it === r } }.flatMap { r ->
+                if (r is IphoneRow.Many && plain(r.id) == FILE_LIST) r.entries.flatMap { e -> listOf(name(e.id)) + e.menu.map { plain(it.id) } } else listOf(plain(r.id))
+            }
+        }
         /** The editor that stands: its number; null where none does. */
         fun current(): Long? = m.itemOnShow.value?.editor?.number ?: m.addingItem?.number
 
@@ -130,7 +142,7 @@ class IphoneEditorFilesAddTest {
         /** The Add press of the editor [n] has its run in flight. */
         fun running(n: Long): Boolean = screens.form.running("vault.editor.$n.files.add")
 
-        fun ids(): List<String> = rows().map { plain(it.id) }.filter { !it.startsWith("frame.") }
+        fun ids(): List<String> = drawn().filter { !it.startsWith("frame.") }
         fun fileIds(): List<String> = ids().filter { it.startsWith("vault.editor.") }
         fun row(id: String): IphoneRow = rows().single { plain(it.id) == id }
         fun press(id: String): IphoneRow.Press = assertIs(row(id), id)
@@ -174,6 +186,7 @@ class IphoneEditorFilesAddTest {
         const val ADDED = "e7-added.txt"
         val A_BYTES = "e7 first file".encodeToByteArray()
         val B_BYTES = "e7 the second file, longer".encodeToByteArray()
+        const val FILE_LIST = "vault.editor.file"
         fun name(id: String) = "vault.editor.file.$id.name"
         fun remove(id: String) = "vault.editor.file.$id.remove"
         fun fresh() = byteArrayOf(7, 8, 9, 10)
@@ -442,21 +455,24 @@ class IphoneEditorFilesAddTest {
         val sizes = setOf(A_BYTES.size, B_BYTES.size, A_BYTES.size + B_BYTES.size).map { IphoneItemRows.sizeText(it.toLong()) }.toSet() +
             setOf(IphoneItemRows.sizeText(limits.perFileBytes), IphoneItemRows.sizeText(limits.perItemBytes))
         val names = setOf("$A_NAME  ·  ${IphoneItemRows.sizeText(A_BYTES.size.toLong())}", "$B_NAME  ·  ${IphoneItemRows.sizeText(B_BYTES.size.toLong())}")
-        val mine = x.rows().filter { it.id.startsWith("vault.editor.") }
-        assertEquals(9, mine.size, "the bed: the rows")
-        for (r in mine.take(9)) {
-            val text = when (r) {
-                is IphoneRow.Line -> r.text
-                is IphoneRow.Press -> r.label
+        // Each file's entry says its title; the menu's presses stand among the rows.
+        val mine = x.rows().filter { it.id.startsWith("vault.editor.") }.flatMap { r ->
+            when (r) {
+                is IphoneRow.Many -> r.entries.map { e -> assertNull(e.detail, r.id); r.id to e.title }
+                is IphoneRow.Line -> listOf(r.id to r.text)
+                is IphoneRow.Press -> listOf(r.id to r.label)
                 else -> error("an unknown row: ${r.id}")
             }
+        }
+        assertEquals(9, mine.size, "the bed: the rows")
+        for ((id, text) in mine.take(9)) {
             when (text) {
-                is IphoneText.Plain -> assertTrue(text.text in names + "e7-refused", r.id)
+                is IphoneText.Plain -> assertTrue(text.text in names + "e7-refused", id)
                 is IphoneText.Ph -> {
-                    assertTrue(text.args.all { it in sizes + setOf("2", "5") }, r.id)
-                    assertNull(text.ownGloss, r.id)
+                    assertTrue(text.args.all { it in sizes + setOf("2", "5") }, id)
+                    assertNull(text.ownGloss, id)
                 }
-                else -> error("an unknown text: ${r.id}")
+                else -> error("an unknown text: $id")
             }
         }
         x.crashes.none()

@@ -140,7 +140,7 @@ private const val HOLD_MS = IphoneTrustModel.SIGN_OUT_SECOND_YES_HOLD_MS
 class IphoneWayOutRowsTest {
     /** The ended link's ids without any way out. */
     private fun withoutWayOut(end: LinkDeviceEnd): List<String> =
-        listOf(LINE, GAP, LINK_AGAIN) + (if (end == LinkDeviceEnd.IDENTITY_FAULT_CANNOT_TELL) listOf(PASSWORD_SIGN_IN) else emptyList()) + START_OVER
+        listOf("linkEnded.mark", LINE, GAP, LINK_AGAIN) + (if (end == LinkDeviceEnd.IDENTITY_FAULT_CANNOT_TELL) listOf(PASSWORD_SIGN_IN) else emptyList()) + START_OVER
 
     /** The ended link's ids over [s]: the way out the end names, where its condition holds, under the line. */
     private fun expectedIds(end: LinkDeviceEnd, s: AppSnapshot): List<String> {
@@ -150,7 +150,7 @@ class IphoneWayOutRowsTest {
             KeptWayOut.REMOVE_HELD_OPERATOR_ACCOUNT -> if (s.phase == AppPhase.ENTRY) listOf(REMOVE_HELD) else emptyList()
             null -> emptyList()
         }
-        return listOf(LINE) + way + withoutWayOut(end).drop(1)
+        return listOf("linkEnded.mark", LINE) + way + withoutWayOut(end).drop(2)
     }
 
     /** [base] with [entry] on show, the kept account [kept], in [phase]. */

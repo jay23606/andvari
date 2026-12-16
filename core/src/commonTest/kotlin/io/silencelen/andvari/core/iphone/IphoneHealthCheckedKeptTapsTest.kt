@@ -99,6 +99,12 @@ class IphoneHealthCheckedKeptTapsTest {
             seen()
             assertTrue(all().any { it.id == "vault.health.back" }, "the bed: the page")
         }
+        /** The page's tab [part] (passwords, duplicates or checked) chosen as a press of its segment chooses it: only that part is drawn. */
+        fun tab(part: String) {
+            assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).tap.press(emptyMap())
+            seen()
+            assertTrue(assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).chosen, "the bed: the $part tab is chosen after its press")
+        }
         fun back() {
             assertIs<IphoneRow.Back>(all().single { it.id == "vault.health.back" }).tap.press(emptyMap())
             seen()
@@ -134,6 +140,7 @@ class IphoneHealthCheckedKeptTapsTest {
         b.api.view = two()
         b.seen()
         b.open()
+        b.tab("checked")
         b.press("${CHECKED}w.unsnooze").tap.press(emptyMap())
         b.seen()
         assertEquals(listOf("unsnooze:w"), b.api.asked)
@@ -146,6 +153,7 @@ class IphoneHealthCheckedKeptTapsTest {
         b.api.view = two()
         b.seen()
         b.open()
+        b.tab("checked")
         val kept = b.press("${CHECKED}y.unsnooze")
         b.api.view = v(listOf(st("y", false), st("w", true)))
         b.seen()
@@ -165,6 +173,7 @@ class IphoneHealthCheckedKeptTapsTest {
         b.api.view = two()
         b.seen()
         b.open()
+        b.tab("checked")
         val kept = b.press("${CHECKED}y.unsnooze")
         kept.tap.press(emptyMap())
         kept.tap.press(emptyMap())
@@ -180,6 +189,7 @@ class IphoneHealthCheckedKeptTapsTest {
     fun keptTapsAfterThePageWentAskNothing() {
         val b = Bed()
         b.open()
+        b.tab("checked")
         val kept = b.choice()
         val keptUn = run {
             b.api.view = two()
@@ -193,6 +203,7 @@ class IphoneHealthCheckedKeptTapsTest {
         assertEquals(emptyList(), b.api.shows, "after the way back: choice")
         assertEquals(emptyList(), b.api.asked, "after the way back: unsnooze")
         b.open()
+        b.tab("checked")
         val again = b.choice()
         val againUn = b.press("${CHECKED}y.unsnooze")
         b.lockAndUnlock()
@@ -202,6 +213,7 @@ class IphoneHealthCheckedKeptTapsTest {
         assertEquals(emptyList(), b.api.shows, "across a lock, page gone: choice")
         assertEquals(emptyList(), b.api.asked, "across a lock, page gone: unsnooze")
         b.open()
+        b.tab("checked")
         again.tap.press(emptyMap())
         again.tap.press(emptyMap())
         againUn.tap.press(emptyMap())

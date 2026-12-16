@@ -139,6 +139,13 @@ class IphoneHealthPageTest {
             assertTrue(BACK in ids(), "the bed: the page: ${ids()}")
         }
 
+        /** The page's tab [part] (passwords, duplicates or checked) chosen as a press of its segment chooses it: only that part is drawn. */
+        fun tab(part: String) {
+            assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).tap.press(emptyMap())
+            seen()
+            assertTrue(assertIs<IphoneRow.Pick>(all().single { it.id == "vault.health.tabs.$part" }, part).chosen, "the bed: the $part tab is chosen after its press")
+        }
+
         fun fakeContent(): FakeVaultContent = assertNotNull(api.fake.fakeContent, "the bed: the vault is open")
 
         fun seedItem(): String {
@@ -177,12 +184,11 @@ class IphoneHealthPageTest {
         const val REFRESH = "vault.health.refresh"
         const val MORE = "vault.health.more.notDrawn"
         const val CHECK = "vault.health.checkBreaches"
-        const val PASSWORDS = "vault.health.passwords.title"
-        const val DUPLICATES = "vault.health.duplicates.title"
         const val HINT = "k9-hint"
 
         val TILES = (0 until 7).map { "$TILE$it" }
-        val CHECKED = listOf("vault.health.checked.title", "vault.health.checked.line", "vault.health.checked.showSnoozed")
+        val TABS = listOf("vault.health.tabs.passwords", "vault.health.tabs.duplicates", "vault.health.tabs.checked")
+        val CHECKED = listOf("vault.health.checked.line", "vault.health.checked.showSnoozed")
 
         /** The rows of the list that never stand on the page. */
         val LIST_ONLY = listOf(
@@ -241,7 +247,12 @@ class IphoneHealthPageTest {
 
         b.open()
         assertEquals(1, b.api.opens, "asked once")
-        assertEquals(listOf(BACK, TITLE) + TILES + listOf(CHECK, REFRESH, PASSWORDS, DUPLICATES) + CHECKED, page(b))
+        val head = listOf(BACK, TITLE) + TILES + listOf(CHECK, REFRESH) + TABS
+        assertEquals(head, page(b))
+        b.tab("duplicates")
+        assertEquals(head, page(b))
+        b.tab("checked")
+        assertEquals(head + CHECKED, page(b))
         for (id in LIST_ONLY) assertFalse(id in b.ids(), "not on the page: $id")
         val back = assertIs<IphoneRow.Back>(b.all().single { it.id == BACK })
         assertEquals(IphonePlaceholder.ITEM_BACK, ph(back.label, "back").placeholder)
@@ -444,9 +455,13 @@ class IphoneHealthPageTest {
         val b = Bed()
         b.api.view = view(tiles(1, 2, 3, null, 5, 6, 7, HINT), "k9-message")
         b.open()
-        val carrying = b.all().filter { it is IphoneRow.Line && it.tile != null }.map { it.id }
-        assertEquals(TILES, carrying)
-        for (row in b.all()) if (row is IphoneRow.Line && row.id !in TILES) assertNull(row.tile, row.id)
+        // The page draws one part at a time under its tabs: the sweep runs under each of the three.
+        for (part in listOf("passwords", "duplicates", "checked")) {
+            b.tab(part)
+            val carrying = b.all().filter { it is IphoneRow.Line && it.tile != null }.map { it.id }
+            assertEquals(TILES, carrying, part)
+            for (row in b.all()) if (row is IphoneRow.Line && row.id !in TILES) assertNull(row.tile, "$part: ${row.id}")
+        }
         b.crashes.none()
     }
 
@@ -459,7 +474,7 @@ class IphoneHealthPageTest {
 
         b.api.view = view(tiles(1, 2, 3, 4, 5, 6, 7), "k9-message")
         b.seen()
-        assertEquals(listOf(BACK, TITLE, MESSAGE, MESSAGE_CLOSE) + TILES + listOf(CHECK, REFRESH, PASSWORDS, DUPLICATES) + CHECKED, page(b))
+        assertEquals(listOf(BACK, TITLE, MESSAGE, MESSAGE_CLOSE) + TILES + listOf(CHECK, REFRESH) + TABS, page(b))
         assertEquals("k9-message", assertIs<IphoneText.Plain>(b.line(MESSAGE).text).text)
         assertEquals(IphoneLineLook.PLAIN, b.line(MESSAGE).look)
         val close = b.press(MESSAGE_CLOSE)
@@ -665,23 +680,27 @@ class IphoneHealthPageTest {
         val b = Bed()
         b.api.view = view(tiles(1, 2, 3, null, 5, 6, 7, HINT), "k9-message")
         b.open()
-        val ids = b.ids()
-        assertEquals(ids.distinct(), ids, "$ids")
-        for (id in ids) assertTrue(id.startsWith("vault."), id)
         val labels = LABELS.map { shown(it) + ": " }
-        for (row in b.all().filter { it.id in page(b) }) {
-            val text = when (row) {
-                is IphoneRow.Line -> row.text
-                is IphoneRow.Title -> row.text
-                is IphoneRow.Press -> row.label
-                is IphoneRow.Back -> row.label
-                is IphoneRow.Pick -> row.label
-                else -> null
-            }
-            when (text) {
-                is IphoneText.Ph -> {}
-                is IphoneText.Plain -> assertTrue(text.text == "k9-message" || labels.any { text.text.startsWith(it) }, "${row.id}: ${text.text}")
-                null -> error("a row of another kind: ${row.id}")
+        // The page draws one part at a time under its tabs: every sweep of the page runs under each of the three.
+        for (part in listOf("passwords", "duplicates", "checked")) {
+            b.tab(part)
+            val ids = b.ids()
+            assertEquals(ids.distinct(), ids, "$part: $ids")
+            for (id in ids) assertTrue(id.startsWith("vault."), "$part: $id")
+            for (row in b.all().filter { it.id in page(b) }) {
+                val text = when (row) {
+                    is IphoneRow.Line -> row.text
+                    is IphoneRow.Title -> row.text
+                    is IphoneRow.Press -> row.label
+                    is IphoneRow.Back -> row.label
+                    is IphoneRow.Pick -> row.label
+                    else -> null
+                }
+                when (text) {
+                    is IphoneText.Ph -> {}
+                    is IphoneText.Plain -> assertTrue(text.text == "k9-message" || labels.any { text.text.startsWith(it) }, "$part: ${row.id}: ${text.text}")
+                    null -> error("$part: a row of another kind: ${row.id}")
+                }
             }
         }
         b.crashes.none()

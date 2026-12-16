@@ -289,6 +289,9 @@ class FakeItemServer : ItemTransport {
     /** Answer every upload with this status and code (a `401`: the server ended the session; a `403`: a refusal for good). */
     var uploadRefuseWith: Pair<Int, String>? = null
 
+    /** A download of this file refused with this status and code (null: served as held). */
+    var refuseDownload: ((attachmentId: String) -> Pair<Int, String>?)? = null
+
     override suspend fun uploadAttachment(attachmentId: String, itemId: String, vaultId: String, body: ByteArray): WireResult<AttachmentMeta> {
         called("upload")
         if (offline) return down()
@@ -305,6 +308,7 @@ class FakeItemServer : ItemTransport {
     override suspend fun downloadAttachment(attachmentId: String, expectedBytes: Long): WireResult<ByteArray> {
         called("download")
         if (offline) return down()
+        refuseDownload?.invoke(attachmentId)?.let { return refused(it.first, it.second) }
         val body = attachments[attachmentId] ?: return refused(403, "no_grant")
         return if (body.size.toLong() != expectedBytes) refused(0, ItemTransport.ATTACHMENT_SIZE_MISMATCH) else WireResult.Ok(body, 200)
     }
@@ -350,6 +354,28 @@ class FakeKeys(override var personalVaultId: String?) : VaultKeySource {
     /** False once the account locked: the guard's keys are erased (spec 01 §8 rule 2). */
     var locked = false
     override val keysLive: Boolean get() = !locked
+
+    /**
+     * The account the local seal is for, and its test key: [sealLocal] is a real authenticated seal (XChaCha20-Poly1305
+     * under [localKey], a fresh nonce each time) whose associated data names this account and the purpose, so a record
+     * opens only for the same account and purpose. Never an identity function: nothing kept reads as what was sealed.
+     */
+    override var localUserId: String = "fake-local-account"
+    val localKey: ByteArray = ByteArray(32) { (it * 29 + 11).toByte() }
+
+    private fun localAd(purpose: String): ByteArray = "andvari test local record|$localUserId|$purpose".encodeToByteArray()
+
+    override fun sealLocal(crypto: io.silencelen.andvari.core.crypto.CryptoProvider, purpose: String, plain: ByteArray): ByteArray {
+        if (locked) throw io.silencelen.andvari.core.crypto.KeysGoneException()
+        val nonce = crypto.randomBytes(24)
+        return nonce + crypto.aeadEncrypt(localKey, nonce, plain, localAd(purpose))
+    }
+
+    override fun openLocal(crypto: io.silencelen.andvari.core.crypto.CryptoProvider, purpose: String, record: ByteArray): ByteArray? {
+        if (locked) throw io.silencelen.andvari.core.crypto.KeysGoneException()
+        if (record.size <= 24) return null
+        return runCatching { crypto.aeadDecrypt(localKey, record.copyOfRange(0, 24), record.copyOfRange(24, record.size), localAd(purpose)) }.getOrNull()
+    }
 
     fun put(vaultId: String, key: ByteArray, role: String = VaultAccess.ROLE_OWNER, standing: VaultStanding = VaultStanding.VERIFIED, head: LogHeadStamp? = null) {
         open[vaultId] = Entry(key, role, standing, head)

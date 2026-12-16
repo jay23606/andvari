@@ -98,6 +98,11 @@ class Server {
       : { mutationId: m.mutationId, status: "applied" as const, newItemRev: newRev };
   }
   async uploadAttachment(): Promise<void> {}
+  /** The item's history, answered as a server that keeps no version of it: a marked row's copy is then its text. */
+  async itemVersions(itemId: string): Promise<{ itemId: string; versions: [] }> {
+    if (this.offline) throw new TypeError("offline");
+    return { itemId, versions: [] };
+  }
   asClient(): ApiClient {
     return this as unknown as ApiClient;
   }
@@ -832,7 +837,10 @@ describe("conflict copies against hostile and racing servers", () => {
     return { r: r === "ok" ? "ok" : String(r), calls: h.calls - before.calls, mutations: h.mutations - before.mutations, copyPuts: h.copyPuts - before.copyPuts, start: startIds.size, madeFromStart, maxPerId };
   }
 
-  /** Each displaced value h1..hN stands in exactly one place: a row on the server, a row of the queue, or held in memory. */
+  /**
+   * The displaced values h1..hN found in a place (a row on the server, a row of the queue, or held in memory), each as
+   * often as it is found: a value is kept in one place, or is in history only and said once.
+   */
   async function placesOfDisplaced(c: Setup, st: VaultStore): Promise<number[]> {
     const found: number[] = [];
     for (const d of rowsOpened(c.s, c.api)) {
@@ -866,21 +874,25 @@ describe("conflict copies against hostile and racing servers", () => {
       expect(o.maxPerId).toBeLessThanOrEqual(1);
       expect(o.mutations).toBeLessThanOrEqual(o.start + o.madeFromStart + 1); // +1: the pull's put that clears the mark
       expect(o.copyPuts).toBeLessThanOrEqual(o.start + o.madeFromStart);
-      // No value lost: every value the server said was displaced stands once (server, queue or memory).
-      expect(await placesOfDisplaced(c, c.store)).toEqual(oneToN(h.n));
+      // No value lost: each value the server said was displaced is kept (server, queue or memory), or is in history and
+      // said once.
+      expect(await placesOfDisplaced(c, c.store)).toEqual([1]);
     }
-    expect(h.n).toBeGreaterThanOrEqual(5);
+    expect(h.n).toBe(2);
+    expect(c.store.notices().filter((x) => (x.kind as string) === "saved-over-change").map((x) => [x.vaultId, x.parkedCount])).toEqual([[c.s.vaultId, 1]]);
     const waitingBefore = (await c.cache.pending()).filter(c.isCopy).map((m) => m.mutationId);
-    expect(waitingBefore).toHaveLength(1);
+    expect(waitingBefore).toHaveLength(0);
     h.hostile = false;
+    const copyPutsBefore = h.copyPuts;
     const st = await reopen(c);
     await countedSync(c, h, st);
     await countedSync(c, h, st);
-    expect(h.sentById.get(waitingBefore[0]!)).toBe(1); // the waiting copy is sent once across the reload
-    expect(await placesOfDisplaced(c, st)).toEqual(oneToN(h.n));
+    expect(h.copyPuts - copyPutsBefore).toBe(0); // no copy put after the reload
+    expect(await placesOfDisplaced(c, st)).toEqual([1]);
     expect(await c.cache.pending()).toEqual([]);
     expect(Math.max(...h.sentById.values())).toBe(1);
     expect(doubles(c.s, c.api)).toEqual([]);
+    expect(c.store.notices().filter((x) => (x.kind as string) === "saved-over-change").map((x) => [x.vaultId, x.parkedCount])).toEqual([[c.s.vaultId, 1]]);
   });
 
   it("a new displaced value at every copy's put with a denial between conflicts, over five syncs: no value lost, every sync bounded", async () => {
@@ -895,6 +907,81 @@ describe("conflict copies against hostile and racing servers", () => {
     }
   });
 
+  // ---- what a copy kept, or a copy moved under another id, is never kept or moved again ----
+  /**
+   * Every put of a copy, and of what a copy kept or moved, is applied and answered "conflict" with a new displaced value:
+   * [doc](n) for the n-th such answer, or a value of a newer format that does not open here where it gives null.
+   */
+  function conflictAtEveryCopyPut(c: Setup, doc: (n: number) => ItemDoc | null) {
+    const push = c.api.pushMutations.bind(c.api);
+    const st = { n: 0, calls: 0, putsByItem: new Map<string, number>() };
+    vi.spyOn(c.api, "pushMutations").mockImplementation(async (ms) => {
+      if (++st.calls > 100) throw new Error("sent without end");
+      const answer = await push(ms);
+      const results = answer.results.map((r, i) => {
+        const m = ms[i]!;
+        if (!c.isCopy(m) || m.op !== "put") return r;
+        st.putsByItem.set(m.itemId, (st.putsByItem.get(m.itemId) ?? 0) + 1);
+        const d = doc(++st.n);
+        const blob = c.s.owner.account.encryptItem(c.s.vaultId, m.itemId, d ?? { ...DOC, name: "newer device's value" }).blob;
+        const newItemRev = r.newItemRev ?? ++c.api.rev;
+        const shown: WireItem = { itemId: m.itemId, vaultId: m.vaultId, rev: newItemRev - 1, createdAt: 0, updatedAt: 0, deleted: false, conflict: false, formatVersion: d === null ? 99 : 1, attachmentIds: [], blob };
+        return { mutationId: r.mutationId, status: "conflict" as const, newItemRev, serverItem: shown };
+      });
+      return { rev: answer.rev, results };
+    });
+    return st;
+  }
+  const valueN = (name: string, n: number): ItemDoc => ({ ...DOC, name, login: { username: "x", password: `pw-${n}` } });
+  /** Five syncs, then two more that send nothing and leave nothing waiting; the notices of a value saved over a change. */
+  async function untilTheSendsEnd(c: Setup, st: ReturnType<typeof conflictAtEveryCopyPut>) {
+    for (let i = 0; i < 5; i++) await quiet(() => result(c.store.sync()));
+    const answered = st.n;
+    await quiet(() => result(c.store.sync()));
+    await quiet(() => result(c.store.sync()));
+    expect(st.n).toBe(answered);
+    expect(await c.cache.pending()).toEqual([]);
+    return c.store.notices().filter((x) => (x.kind as string) === "saved-over-change");
+  }
+
+  it("a server that answers every copy's put with a conflict: one keep per copy, the sends end, one line names the kept item", async () => {
+    const c = await setup();
+    const st = conflictAtEveryCopyPut(c, (n) => valueN(`v${n}`, n));
+    const said = await untilTheSendsEnd(c, st);
+    expect(st.n).toBe(2); // the copy's own put, then the put of the value it kept, which is never kept again
+    expect([...st.putsByItem.values()]).toEqual([1, 1]);
+    expect(said.map((x) => [x.parkedCount, x.itemName, x.vaultName])).toEqual([[1, "v1", "Family"]]);
+  });
+
+  it("the same, and the kept value has no name: the one line names no item", async () => {
+    const c = await setup();
+    const st = conflictAtEveryCopyPut(c, (n) => valueN(n === 1 ? "" : `v${n}`, n));
+    const said = await untilTheSendsEnd(c, st);
+    expect(st.n).toBe(2);
+    expect(said.map((x) => [x.parkedCount, x.itemName ?? "", x.vaultName])).toEqual([[1, "", "Family"]]);
+  });
+
+  for (const [what, second] of [
+    ["the value it put", (): ItemDoc | null => valueN("v1", 1)],
+    ["a value that does not open", (): ItemDoc | null => null],
+  ] as const) {
+    it(`a kept value's own put displaced ${what}: it ends as landed, and nothing is said`, async () => {
+      const c = await setup();
+      const st = conflictAtEveryCopyPut(c, (n) => (n === 1 ? valueN("v1", 1) : second()));
+      const said = await untilTheSendsEnd(c, st);
+      expect(st.n).toBe(2);
+      expect(said).toEqual([]);
+    });
+  }
+
+  it("a copy moved under another id (its id held a value that does not open): neither the moved copy nor the put back moves again", async () => {
+    const c = await setup();
+    const st = conflictAtEveryCopyPut(c, (n) => (n === 1 ? null : valueN(`v${n}`, n)));
+    const said = await untilTheSendsEnd(c, st);
+    expect(st.n).toBe(3); // the copy's put; then the moved copy's put and the put back, each answered once
+    expect(said.map((x) => [x.parkedCount, x.vaultName])).toEqual([[2, "Family"]]);
+  });
+
   it("the queue refuses every copy (held in memory): each sync ends, no value lost, then an honest server", async () => {
     const c = await setup();
     const enqueue = c.cache.enqueue.bind(c.cache);
@@ -904,14 +991,16 @@ describe("conflict copies against hostile and racing servers", () => {
       const o = await countedSync(c, h, c.store);
       expect(o.r).toBe("ok");
       expect(o.calls).toBeLessThanOrEqual(12);
-      expect(await placesOfDisplaced(c, c.store)).toEqual(oneToN(h.n));
+      expect(await placesOfDisplaced(c, c.store)).toEqual([1]);
     }
+    expect(c.store.notices().filter((x) => (x.kind as string) === "saved-over-change").map((x) => [x.vaultId, x.parkedCount])).toEqual([[c.s.vaultId, 1]]);
     h.hostile = false;
     await countedSync(c, h, c.store);
     await countedSync(c, h, c.store);
     expect(heldOf(c.store)).toHaveLength(0);
-    expect(await placesOfDisplaced(c, c.store)).toEqual(oneToN(h.n));
+    expect(await placesOfDisplaced(c, c.store)).toEqual([1]);
     expect(doubles(c.s, c.api)).toEqual([]);
+    expect(c.store.notices().filter((x) => (x.kind as string) === "saved-over-change").map((x) => [x.vaultId, x.parkedCount])).toEqual([[c.s.vaultId, 1]]);
   });
 
   it("another device's edited copy takes the derived id between the part and the copy's send: both kept, nothing waits", async () => {

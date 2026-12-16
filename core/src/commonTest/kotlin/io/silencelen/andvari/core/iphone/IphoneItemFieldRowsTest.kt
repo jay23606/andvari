@@ -45,7 +45,8 @@ internal fun rowTexts(r: IphoneRow): List<String> = when (r) {
     is IphoneRow.Scan -> listOf(r.label.shown())
     is IphoneRow.Picture -> listOfNotNull(r.label?.shown())
     is IphoneRow.Ask -> listOf(r.question.shown())
-    is IphoneRow.Many -> r.entries.flatMap { listOfNotNull(it.title.shown(), it.detail?.shown()) }
+    is IphoneRow.Many -> r.entries.flatMap { listOfNotNull(it.title.shown(), it.detail?.shown(), it.mark?.shown()) }
+    is IphoneRow.Header -> listOf(r.line.shown())
     else -> emptyList()
 }
 
