@@ -138,13 +138,12 @@ extension UITestCase {
         return true
     }
 
-    /// From the open vault list: the Add press, its choice of a login, and the new login's form with its name field,
+    /// From the open vault list: the bar's New press, its menu's New login, and the new login's form with its name field,
     /// its password field and that field's show press. The root of the form's ids comes back, or nil where the test
     /// failed. Nothing is typed.
     func openNewLoginForm(file: StaticString = #filePath, line: UInt = #line) -> String? {
-        if !expectNewVaultListFor("the Add press", file: file, line: line) { return nil }
-        pressNew(element("vault.add"), "the vault list's Add press", file: file, line: line)
-        pressNew(element("vault.add.login"), "the Add's choice of a login", file: file, line: line)
+        if !expectNewVaultListFor("the New press", file: file, line: line) { return nil }
+        pressNewInMenu(of: element("vault.new"), "vault.new.login", words: "New login", "the New menu's New login", file: file, line: line)
         expectNewScreen(.itemEditor, file: file, line: line)
         let nameField = app.textFields.matching(NSPredicate(
             format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "vault.item.new.", ".name"

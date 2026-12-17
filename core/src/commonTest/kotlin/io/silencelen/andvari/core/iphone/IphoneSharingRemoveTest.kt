@@ -425,7 +425,6 @@ class IphoneSharingRemoveTest {
         Cover(
             "a new item's editor",
             { b ->
-                b.screens.actions.askAddKinds()
                 b.screens.actions.openAddingItem(IphoneItemNewRows.KINDS.first())
             },
             { it.m.addingItem != null },

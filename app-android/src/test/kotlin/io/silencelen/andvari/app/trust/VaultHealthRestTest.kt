@@ -71,10 +71,12 @@ class VaultHealthRestTest {
         assertNull(c.state.health?.offerBad)
         assertNull(c.state.health?.run, "taking the offer ends the run")
         assertTrue(c.state.health!!.staleness.first { it.itemId == first.itemId }.failing)
-        // The panel opens the item through the vault page, which closes health first.
-        assertTrue(panel.contains("c.answerBadOffer(true)\n                onOpenItem(o.itemId, true)"))
+        // The panel opens the item through the vault page; its offer of a new password answers the offer and closes
+        // health first, then saves.
+        assertTrue(panel.contains("enabled = canWrite) { onOpenItem(o.itemId, true) }"))
+        assertTrue(panel.contains("show: (NewPasswordShown) -> Unit) {\n    c.answerBadOffer(true)\n    c.closeHealth()"))
         assertTrue(File("src/main/kotlin/io/silencelen/andvari/app/trust/VaultItemsScreens.kt").readText()
-            .contains("if (generate) editing = Editing(\"login\", itemId, generate = true) else open = itemId"))
+            .contains("takeNewPasswordOffer(c, itemId) { s ->"))
         assertTrue(bank.isNotEmpty())
     }
 

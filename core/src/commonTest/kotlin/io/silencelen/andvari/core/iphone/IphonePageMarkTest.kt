@@ -66,6 +66,11 @@ class IphonePageMarkTest {
             seen()
         }
 
+        fun choose(id: String) {
+            assertIs<IphoneRow.Pick>(all().single { it.id == id }, id).tap.press(emptyMap())
+            seen()
+        }
+
         fun back(id: String) {
             assertIs<IphoneRow.Back>(all().single { it.id == id }, id).tap.press(emptyMap())
             seen()
@@ -94,8 +99,8 @@ class IphonePageMarkTest {
     private companion object {
         const val SETTINGS = "vault.settings"
         const val SETTINGS_BACK = "vault.settings.back"
-        const val KIND = "vault.kind"
-        const val SORT = "vault.sort"
+        const val KIND = "vault.sortFilter.kind"
+        const val SORT = "vault.sortFilter.sort"
         const val TWO_STEP_OPEN = "vault.settings.twoStep.open"
         const val TWO_STEP_CLOSE = "vault.settings.twoStep.close"
         const val TURN_ON_FIELD = "vault.settings.twoStep.turnOnPassword"
@@ -152,22 +157,12 @@ class IphonePageMarkTest {
             b.seen()
             b.mark()
         }
-        // A kind filter, chosen and changed, and the sort turned.
-        b.tap(KIND)
+        // A kind filter, chosen and changed, and the sort turned, from the bar's Sort and filter menu.
+        b.choose("$KIND.login")
         b.mark()
-        b.tap("$KIND.login")
+        b.choose("$SORT.recent")
         b.mark()
-        b.tap(KIND)
-        b.tap("$KIND.cancel")
-        b.mark()
-        b.tap(SORT)
-        b.mark()
-        b.tap(KIND)
-        b.tap("$KIND.all")
-        b.mark()
-        // Add's kinds asked and let go on the list.
-        b.screens.actions.askAddKinds()
-        b.seen()
+        b.choose("$KIND.all")
         b.mark()
         // The clock.
         repeat(5) {
@@ -264,7 +259,6 @@ class IphonePageMarkTest {
         assertNull(b.m.itemOnShow.value, "the bed: closed")
         assertEquals(list, b.mark(), "the list again")
 
-        b.screens.actions.askAddKinds()
         b.screens.actions.openAddingItem(IphoneItemNewRows.KINDS.first())
         b.seen()
         val editorNumber = assertNotNull(b.m.addingOnShow(), "the bed: a new item's editor").number

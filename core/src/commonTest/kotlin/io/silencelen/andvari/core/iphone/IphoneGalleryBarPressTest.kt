@@ -20,6 +20,13 @@ class IphoneGalleryBarPressTest {
         const val LEADING = "presses.bar.leading"
         const val TRAILING = "presses.bar.trailing"
         const val DISABLED = "presses.bar.disabled"
+
+        /** The bar's presses drawn as their words: id to its page, edge, role and what its tap says. */
+        val BAR_WORDS = mapOf(
+            "barItem.bar.edit" to listOf(6, IphonePressPlace.BAR_TRAILING, IphoneBarRole.PRIMARY, "bar edit"),
+            "barEditor.bar.cancel" to listOf(7, IphonePressPlace.BAR_LEADING, IphoneBarRole.CANCEL, "bar cancel"),
+            "barEditor.bar.save" to listOf(7, IphonePressPlace.BAR_TRAILING, IphoneBarRole.CONFIRM, "bar save"),
+        )
     }
 
     private fun page(b: RowsBed): IphoneRowList = b.screens.gallery(pressesPage)
@@ -95,14 +102,49 @@ class IphoneGalleryBarPressTest {
         val over = b.all(b.screens.gallery(asksPage))
         assertTrue(over.any { it is IphoneRow.Ask && it.over }, "the bed: the question over the screen is open")
         val rows = over + b.pages().flatMap { b.all(it) }
-        val others = rows.filterIsInstance<IphoneRow.Press>().filter { it.id !in bar }
+        // The bar's presses drawn as their words stand in the bar too, on pages of their own after the long list, so that
+        // the gallery holds every role of the bar (IphoneRowsEveryKindTest); they are held by the test below.
+        val others = rows.filterIsInstance<IphoneRow.Press>().filter { it.id !in bar && it.id !in BAR_WORDS.keys }
         assertTrue(others.size > 20, "the bed: the gallery's other presses: ${others.size}")
         assertTrue(others.any { p -> rows.any { it is IphoneRow.Notice && (it.dismiss === p || it.action === p) } }, "the bed: a notice's press is checked")
         assertTrue(others.any { p -> rows.any { it is IphoneRow.Ask && (it.yes === p || it.no === p) } }, "the bed: a question's press is checked")
         for (p in others) {
             assertEquals(IphonePressPlace.LIST, p.place, "${p.id} stands in the rows")
             assertNull(p.symbol, "${p.id} has no symbol")
+            assertNull(p.barRole, "${p.id} is not drawn as the bar's words")
         }
+        b.crashes.none()
+    }
+
+    /**
+     * Attack: a bar press drawn as its words missing, on another page or edge, with another role, a symbol or the app's own
+     * word, or a tap that says nothing.
+     */
+    @Test
+    fun theLastTwoPagesHoldTheBarsPressesDrawnAsTheirWordsOneOfEachRole() {
+        val b = RowsBed()
+        assertEquals(8, IphoneGallery.PAGES)
+        val roles = HashSet<IphoneBarRole>()
+        for ((id, want) in BAR_WORDS) {
+            val pageAt = want[0] as Int
+            val place = want[1] as IphonePressPlace
+            val role = want[2] as IphoneBarRole
+            val says = want[3] as String
+            val l = b.screens.gallery(pageAt)
+            assertTrue(l.rows.any { it.id == id }, "$id at the top level of page $pageAt")
+            val p = b.row<IphoneRow.Press>(l, id)
+            assertEquals(place, p.place, id)
+            assertEquals<IphoneBarRole?>(role, p.barRole, id)
+            assertNull(p.symbol, id)
+            assertNull(p.under, id)
+            assertTrue(p.enabled, id)
+            assertTrue(p.label is IphoneText.Plain, "$id: the gallery's plain words")
+            roles += role
+            p.tap.press(emptyMap())
+            val said = b.all(b.screens.gallery(pageAt)).filterIsInstance<IphoneRow.Line>().single { it.id.endsWith(".said") }
+            assertEquals(listOf("pressed", says), (said.text as IphoneText.Plain).text.split(IphoneGallery.PARTS), id)
+        }
+        assertEquals(IphoneBarRole.entries.toSet(), roles, "every role of the bar")
         b.crashes.none()
     }
 }

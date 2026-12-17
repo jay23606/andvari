@@ -222,7 +222,12 @@ interface VaultContent {
     /** The trash screen closed: what was read goes. */
     fun closeTrash()
 
-    /** Bring a deleted item back to its vault, on every device. Its attachments do not come back. */
+    /**
+     * Bring a deleted item back to its vault, on every device, with the files its kept version names. Only a file the
+     * server no longer holds for this account (`403 no_grant`) is left out; then the notice says so and the state counts
+     * it ([ContentState.restoreFilesLeftOut], [RestoreKind.TRASH]). Any other answer to a file's check stops the restore
+     * and nothing is sent.
+     */
     suspend fun restoreFromTrash(itemId: String): ActionResult
 
     /** "Delete forever": the item and its history are removed from every device now. */
@@ -810,12 +815,26 @@ class ContentState internal constructor(
      */
     val removingLine: String? = null,
     /**
-     * With the notice of a version restore that landed or waits ([VaultContent.restoreItemVersion]): how many of the
-     * version's files it left out because the server no longer holds them (the rest came back with it). 0 otherwise,
-     * and whenever [notice] is null. Additive.
+     * With the notice of a restore that left files out: how many of the files it named the server no longer holds for
+     * this account (`403 no_grant`; the rest came back with it), the same number the notice names. Which restore it was
+     * is [restoreFilesLeftOutKind]. 0 otherwise, and whenever [notice] is null. Additive.
      */
-    val versionFilesLeftOut: Int = 0,
-)
+    val restoreFilesLeftOut: Int = 0,
+    /** The restore [restoreFilesLeftOut] counts for; null exactly when it is 0. Additive. */
+    val restoreFilesLeftOutKind: RestoreKind? = null,
+) {
+    /** [restoreFilesLeftOut] of a version restore ([RestoreKind.VERSION]); 0 for any other. */
+    val versionFilesLeftOut: Int get() = if (restoreFilesLeftOutKind == RestoreKind.VERSION) restoreFilesLeftOut else 0
+}
+
+/** Which restore left files out ([ContentState.restoreFilesLeftOutKind]). */
+enum class RestoreKind {
+    /** A restore from the trash ([VaultContent.restoreFromTrash]). */
+    TRASH,
+
+    /** A restore of an earlier version ([VaultContent.restoreItemVersion]). */
+    VERSION,
+}
 
 /** One vault in the holding area ("Recently removed"). */
 class HeldVaultRow internal constructor(

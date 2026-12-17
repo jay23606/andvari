@@ -10,7 +10,9 @@ import kotlinx.coroutines.CancellationException
  * list of another key drops all of it but the runs in flight, and an answer of a run started before that changes nothing
  * of the new form.
  *
- * A tap acts only while the form it was built for has not been dropped since, where [keyNow] gives the key of the screen
+ * A tap acts only while the form it was built for has not been dropped since, nor an item's page or an editor of the
+ * open vault opened or closed since ([turned]), nor a list of another page of its key read since ([page]), where
+ * [keyNow] gives the key of the screen
  * on show now, while that key is still the tap's, and while exactly one row of the newest list of this form still draws
  * the same tap (same kind, same id, a pick's same group) enabled at the same place (at the top of the list, or inside the
  * body, the yes or the no of the question of one id, as the dismiss or the action of the notice of one id, as the eye
@@ -43,10 +45,40 @@ internal class IphoneForm(
         private set
 
     /**
-     * Bumped when the form is dropped: a run of an older form answers into nothing but the end of its busy press, and a
-     * tap of an older form does nothing.
+     * Moves when the form is dropped ([follow] of another key), when an item's page or an editor opened or closed
+     * ([turned]), and when a list read draws another page of the same key ([page]). A tap of an older generation does
+     * nothing. A run of an older generation changes nothing of the form but the end of its busy press and, where the key
+     * did not change since the run began ([keyChanges]), the inputs its answer empties ([ended]).
      */
     private var generation = 0
+
+    /**
+     * How many times the form followed another key ([follow]); nothing else moves it. A run holds it from its start:
+     * while it has not moved, Swift still holds the typed text of the run's inputs, so the run's end still empties them
+     * whatever moved the [generation] ([ended]).
+     */
+    private var keyChanges = 0
+
+    /** What [IphoneTrustModel.pageTurn] told when the form last looked ([turned]). */
+    private var turnSeen: Any? = null
+
+    /**
+     * Moves the [generation] where [IphoneTrustModel.pageTurn] changed since the form last looked: an item's page, its
+     * editor or the new item's editor opened or closed since, so that no tap of a list read before that acts, whether
+     * the list was read again or not. What the form keeps (ticks, picks, flags, texts) stays: these pages share the
+     * list's key.
+     */
+    private fun turned() {
+        val now = model.pageTurn()
+        if (now == turnSeen) return
+        turnSeen = now
+        generation++
+    }
+
+    /** What [IphoneTrustModel.pageTurn] tells after a build: a build that lets go of an item that is gone moves nothing. */
+    private fun lookedAfterBuild() {
+        turnSeen = model.pageTurn()
+    }
 
     /**
      * The taps and scans the newest list draws enabled, each under its [IphoneTap.offer] followed by its place, where
@@ -79,13 +111,59 @@ internal class IphoneForm(
     /** The name the running build gave its page ([page]); null while it gave none. */
     private var pageNamed: String? = null
 
+    /** The page the newest list read drew ([page]); null where its build named none. */
+    private var pageRead: String? = null
+
+    /** A build of a list read runs now ([list]), not a build at a tap ([fresh]) nor a sheet's base ([sheet]). */
+    private var reading = false
+
     /**
      * Names the page the running build draws, for [IphoneRowList.pageMark]: a fixed word for a page that shares its screen
      * key with another page, never a person's data. Only a build of a list read ([list]) counts, and the last name given
-     * in it wins; outside a build it does nothing.
+     * in it wins; outside a build it does nothing. A list read that names another page than the newest list read drew
+     * moves the [generation] here, so that no tap of a list drawn on another page acts: a build names its page before it
+     * builds any tap.
      */
     fun page(name: String) {
-        if (building > 0) pageNamed = name
+        if (building == 0) return
+        pageNamed = name
+        if (reading && name != pageRead) {
+            pageRead = name
+            generation++
+        }
+    }
+
+    /** The key of the sheet the running build of a list read named ([sheet]); null while it named none. */
+    private var sheetNamed: String? = null
+
+    /** The rows of the base that build made ([sheet]), with the name the base's own build gave its page. */
+    private var baseMade: Pair<List<IphoneRow>, String?>? = null
+
+    /**
+     * Says that the running build of a list read draws its page in the sheet [key] ([IphoneRowList.sheet] holds its
+     * [IphoneSheet.key]), over the page
+     * [base] builds, which the list carries as its [IphoneRowList.sheetBase]. [base] runs here, at once, inside the same
+     * build: what it names its page names the base's page and leaves the sheet's own name as it was ([page]), and is no
+     * page read, so it moves no [generation] and the sheet's own taps of the same read act; the start
+     * readers of its inputs are not kept, and its rows are never walked, so that none of its taps, inputs, ticks or scans is
+     * ever offered and each does nothing. The last call of a build wins. A build at a tap and a call outside a build do
+     * nothing, and [base] is not run then.
+     */
+    fun sheet(key: IphoneSheet, base: () -> List<IphoneRow>) {
+        if (building == 0 || !reading) return
+        val named = pageNamed
+        val made = startsMade
+        pageNamed = null
+        startsMade = HashMap()
+        reading = false
+        try {
+            baseMade = base() to pageNamed
+            sheetNamed = key.key
+        } finally {
+            pageNamed = named
+            startsMade = made
+            reading = true
+        }
     }
 
     private val ticks = HashMap<String, Boolean>()
@@ -231,6 +309,7 @@ internal class IphoneForm(
     fun follow(screenKey: String) {
         if (screenKey == key) return
         key = screenKey
+        keyChanges++
         generation++
         ticks.clear()
         picks.clear()
@@ -260,18 +339,36 @@ internal class IphoneForm(
     fun list(screenKey: String, centred: Boolean, backRefused: Boolean, keepAwake: Boolean, build: () -> List<IphoneRow>): IphoneRowList {
         check(building == 0) { "a build cannot read the list of its own form" }
         follow(screenKey)
+        turned()
         listed(this)
         this.build = build
         startsMade = HashMap()
         pageNamed = null
+        sheetNamed = null
+        baseMade = null
+        var sheet: String? = null
+        var baseOf: Pair<List<IphoneRow>, String?>? = null
         building++
+        reading = true
         val rows = try {
             build()
         } finally {
             building--
+            reading = false
+            sheet = sheetNamed
+            baseOf = baseMade
+            sheetNamed = null
+            baseMade = null
         }
+        lookedAfterBuild()
+        pageRead = pageNamed
+        barEdges(rows)
         val page = pageNamed?.let { screenKey + PAGE_MARK + it } ?: screenKey
         pageNamed = null
+        // The base the build made for its sheet is never walked: it offers no tap and hands out no file and no clip.
+        val base = baseOf?.takeIf { sheet != null }?.let { (baseRows, baseName) ->
+            IphoneRowList(screenKey, baseRows, centred, backRefused, keepAwake, 0, baseName?.let { screenKey + PAGE_MARK + it } ?: screenKey, null, null, { null }, 0) { null }
+        }
         val made = startsMade
         startsMade = HashMap()
         val walked = walked(rows)
@@ -288,10 +385,28 @@ internal class IphoneForm(
         // A clip whose time or page is over is let go at the read too, so that its text never waits for a take.
         if (waitingClip != null && !clipStands()) dropClip()
         val clipOf = clipMark
-        return IphoneRowList(screenKey, rows, centred, backRefused, keepAwake, mark, page, { takeFile(of, screenKey, mark) }, clipOf) {
+        return IphoneRowList(screenKey, rows, centred, backRefused, keepAwake, mark, page, sheet, base, { takeFile(of, screenKey, mark) }, clipOf) {
             takeClip(of, screenKey, clipOf)
         }
     }
+
+    /**
+     * The bar's edges of [rows], the list's own presses and its way out: on each edge at most one press or way out drawn
+     * as its words ([IphoneRow.Press.barRole], [IphoneRow.Back.barRole]), and none beside a press drawn as a symbol on that
+     * edge. A list that breaks it is a fault of its build and is refused.
+     */
+    private fun barEdges(rows: List<IphoneRow>) {
+        for (edge in listOf(IphonePressPlace.BAR_LEADING, IphonePressPlace.BAR_TRAILING)) {
+            val on = rows.filter { it is IphoneRow.Press && it.place == edge }.map { it as IphoneRow.Press }
+            val ways = rows.count { it is IphoneRow.Back && it.barRole != null && edgeOf(it.barRole) == edge }
+            val words = on.count { it.barRole != null } + ways
+            check(words <= 1) { "one press drawn as words on each edge of the bar" }
+            check(words == 0 || on.size + ways == 1) { "a press drawn as words stands alone on its edge of the bar" }
+        }
+    }
+
+    /** The edge of the bar a way out drawn as its words with [role] stands at. */
+    private fun edgeOf(role: IphoneBarRole): IphonePressPlace = IphoneBarWord.entries.first { it.role == role }.place
 
     /**
      * What one built list offers: its enabled taps and scans by offer and place, its echoed inputs and enabled ticks, and
@@ -409,6 +524,7 @@ internal class IphoneForm(
             building--
             startsMade = HashMap()
         }
+        lookedAfterBuild()
         return walked(rows)
     }
 
@@ -521,8 +637,9 @@ internal class IphoneForm(
     }
 
     /**
-     * A run of form [of] started on [keyOf] may change the form: the form was not dropped since the run began, and the
-     * screen on show now (where [keyNow] can tell it) is still the run's key.
+     * A run of form [of] started on [keyOf] may change the form: the [generation] has not moved since the run began (no
+     * drop, no item's page or editor opened or closed, no other page of the key read), and the screen on show now (where
+     * [keyNow] can tell it) is still the run's key.
      */
     private fun runHolds(of: Int, keyOf: String?): Boolean =
         of == generation && keyOf == key && (keyNow == null || keyNow.invoke() == keyOf)
@@ -567,7 +684,7 @@ internal class IphoneForm(
      * A press that stands in the page's top bar at the edge [place] says, drawn there as the system symbol [symbol]
      * ([IphoneRow.Press.place], [IphoneRow.Press.symbol]); its [label] stays what a screen reader reads. It has no line
      * under it and sends no input; it is drawn busy while its run is in flight, as [press] draws one. A place in the rows
-     * ([IphonePressPlace.LIST]) or an empty symbol is refused.
+     * ([IphonePressPlace.LIST]), an empty symbol or the danger style is refused.
      */
     fun barPress(
         id: String,
@@ -580,6 +697,7 @@ internal class IphoneForm(
     ): IphoneRow.Press {
         require(place != IphonePressPlace.LIST) { "a press for the bar stands in the bar" }
         require(symbol.isNotEmpty()) { "a press in the bar has a symbol" }
+        require(style != IphonePressStyle.DANGER) { "no danger press in the bar" }
         val shownBusy = running(id)
         return IphoneRow.Press(
             id, label, null, style, enabled, shownBusy, emptyList(), emptyList(),
@@ -587,6 +705,96 @@ internal class IphoneForm(
             tap = tapOf(listOf("press", id), id, emptyList(), enabled && !shownBusy, action, null, mayBeEmpty = emptyList()),
             place = place,
             symbol = symbol,
+        )
+    }
+
+    /**
+     * A press in the page's top bar that opens a menu of [menu] ([IphoneRow.Press.menu]), drawn as the system symbol
+     * [symbol] at the edge [place] says, its [label] what a screen reader reads. Its own tap does nothing: each item acts
+     * by its own. Refused: a place in the rows, an empty symbol, the danger style, an empty menu, and an item that is not
+     * one of a plain press with a symbol, a choice of several, or a gap between two items (see [IphoneRow.Press.menu]).
+     */
+    fun barMenu(
+        id: String,
+        label: IphoneText,
+        style: IphonePressStyle,
+        enabled: Boolean,
+        place: IphonePressPlace,
+        symbol: String,
+        menu: List<IphoneRow>,
+    ): IphoneRow.Press {
+        require(place != IphonePressPlace.LIST) { "a press for the bar stands in the bar" }
+        require(symbol.isNotEmpty()) { "a press in the bar has a symbol" }
+        require(style != IphonePressStyle.DANGER) { "no danger press in the bar" }
+        menuItems(menu)
+        return IphoneRow.Press(
+            id, label, null, style, enabled, false, emptyList(), emptyList(),
+            returnsFile = false, givesClip = false, printsPage = false, asksFile = false, opensAddress = false,
+            tap = tapOf(listOf("menu", id), id, emptyList(), false, null, null),
+            place = place,
+            symbol = symbol,
+            menu = menu,
+        )
+    }
+
+    /**
+     * A press for a bar press's menu ([barMenu]): its [label] and the system symbol [symbol], in the rows' place, with no
+     * line under it, sending no input; drawn busy while its run is in flight, as [press] draws one. An empty symbol is
+     * refused.
+     */
+    fun menuPress(id: String, label: IphoneText, enabled: Boolean, symbol: String, action: (Map<String, String>, IphoneRun) -> Unit): IphoneRow.Press {
+        require(symbol.isNotEmpty()) { "a menu's press has a symbol" }
+        val shownBusy = running(id)
+        return IphoneRow.Press(
+            id, label, null, IphonePressStyle.QUIET, enabled, shownBusy, emptyList(), emptyList(),
+            returnsFile = false, givesClip = false, printsPage = false, asksFile = false, opensAddress = false,
+            tap = tapOf(listOf("press", id), id, emptyList(), enabled && !shownBusy, action, null, mayBeEmpty = emptyList()),
+            symbol = symbol,
+        )
+    }
+
+    /** The items a bar press's menu may hold ([IphoneRow.Press.menu]); anything else is refused. */
+    private fun menuItems(menu: List<IphoneRow>) {
+        require(menu.isNotEmpty()) { "a menu has items" }
+        menu.forEachIndexed { i, item ->
+            when (item) {
+                is IphoneRow.Press -> {
+                    require(item.place == IphonePressPlace.LIST && item.barRole == null && item.menu.isEmpty()) { "a menu's press stands in its menu" }
+                    require(!item.symbol.isNullOrEmpty()) { "a menu's press has a symbol" }
+                    require(item.style != IphonePressStyle.DANGER) { "no danger press in the bar" }
+                    require(item.under == null && item.sends.isEmpty() && item.mayBeEmpty.isEmpty()) { "a menu's press has its words alone" }
+                    require(!item.returnsFile && !item.givesClip && !item.printsPage && !item.asksFile && !item.opensAddress) { "a menu's press is a plain press" }
+                }
+                is IphoneRow.Pick -> require(!item.onOff) { "a menu's choice is one of several" }
+                is IphoneRow.Gap -> require(i > 0 && i < menu.size - 1 && menu[i - 1] !is IphoneRow.Gap) { "a menu's gap stands between two items" }
+                else -> throw IllegalArgumentException("a menu holds presses, choices and gaps")
+            }
+        }
+    }
+
+    /**
+     * One of the four presses the top bar draws as their words ([IphoneRow.Press.barRole]): [word] gives its words, its
+     * edge, its role and its style; there is no symbol. It is enabled as [press] makes one (only while each of [sends]
+     * holds text, and never while busy), drawn busy where [busy] says so or while its run is in flight, and hands its
+     * action the texts of [sends] and [mayBeEmpty] as [press] does.
+     */
+    fun barWords(
+        id: String,
+        word: IphoneBarWord,
+        enabled: Boolean,
+        busy: Boolean,
+        sends: List<String>,
+        mayBeEmpty: List<String>,
+        action: (Map<String, String>, IphoneRun) -> Unit,
+    ): IphoneRow.Press {
+        val shownBusy = busy || running(id)
+        return IphoneRow.Press(
+            id, IphoneSentences.placeholder(word.words), null, word.style, enabled, shownBusy, sends, mayBeEmpty,
+            returnsFile = false, givesClip = false, printsPage = false, asksFile = false, opensAddress = false,
+            tap = tapOf(listOf("press", id), id, sends, enabled && !shownBusy, action, null, mayBeEmpty = mayBeEmpty),
+            place = word.place,
+            symbol = null,
+            barRole = word.role,
         )
     }
 
@@ -718,9 +926,11 @@ internal class IphoneForm(
      * An item's one-time code as one row ([IphoneRow.Code.oneTime]): [groups] large and not numbered under [label], the
      * ring's [secondsLeft] of [periodSeconds], the seconds left in words as the page has always written them ("28s") and
      * as a screen reader says them ("28 seconds left", the words of the time left), and [clipPress], drawn as done while
-     * [clipDone]. The press must give a clip, as a field's clip press must.
+     * [clipDone]. The press must give a clip, as a field's clip press must. [eyePress], where given, is the press that
+     * hides the code again ([IphoneRow.Code.eyePress]) and must give no clip, as a field's eye must. The row reads nothing
+     * itself: the code comes from the caller.
      */
-    fun oneTimeCode(
+    fun timedCode(
         id: String,
         label: IphoneText,
         groups: List<String>,
@@ -728,11 +938,12 @@ internal class IphoneForm(
         periodSeconds: Int,
         clipPress: IphoneRow.Press,
         clipDone: Boolean,
+        eyePress: IphoneRow.Press? = null,
     ): IphoneRow.Code {
-        fieldPresses(null, clipPress, clipDone)
+        fieldPresses(eyePress, clipPress, clipDone)
         val seconds = IphoneText.Plain("${secondsLeft}s")
         val spoken = counted(secondsLeft.toLong(), IphonePlaceholder.DEVICE_LINK_TIME_LEFT, IphonePlaceholder.DEVICE_LINK_TIME_LEFT_ONE)
-        return IphoneRow.Code(id, label, groups, false, true, true, secondsLeft, periodSeconds, seconds, spoken, clipPress, clipDone)
+        return IphoneRow.Code(id, label, groups, false, true, true, secondsLeft, periodSeconds, seconds, spoken, clipPress, clipDone, eyePress)
     }
 
     /**
@@ -780,6 +991,16 @@ internal class IphoneForm(
 
     fun back(id: String, label: IphoneText, enabled: Boolean, action: () -> Unit): IphoneRow.Back =
         IphoneRow.Back(id, label, enabled, tapOf(listOf("back", id), id, emptyList(), enabled && !running(id), { _, run -> action(); run.done() }, null))
+
+    /**
+     * A sheet's way out, as [back] makes a way back, drawn as its [word] in the top bar ([IphoneRow.Back.barRole]): Cancel at
+     * the leading edge or Done at the trailing edge, nothing else.
+     */
+    fun backWords(id: String, word: IphoneBarWord, enabled: Boolean, action: () -> Unit): IphoneRow.Back {
+        require(word == IphoneBarWord.CANCEL || word == IphoneBarWord.DONE) { "a way out is Cancel or Done" }
+        val way = back(id, IphoneSentences.placeholder(word.words), enabled, action)
+        return IphoneRow.Back(way.id, way.label, way.enabled, way.tap, word.role)
+    }
 
     /** One choice of [group]; its tap chooses it. */
     fun pick(id: String, group: String, label: IphoneText, detail: IphoneText?, enabled: Boolean): IphoneRow.Pick =
@@ -978,11 +1199,14 @@ internal class IphoneForm(
     // ---- the taps ----
 
     /**
-     * A tap built at [of] for [keyOf] may act: the form has not been dropped since, and the screen on show now (where
-     * [keyNow] can tell it) is still of that key.
+     * A tap built at [of] for [keyOf] may act: since it was built the form has not been dropped ([follow]), no item's page
+     * or editor opened or closed ([turned]) and no list read drew another page of the key ([page]); and the screen on
+     * show now (where [keyNow] can tell it) is still of that key.
      */
-    private fun holds(keyOf: String?, of: Int): Boolean =
-        of == generation && keyOf == key && (keyNow == null || keyNow.invoke() == keyOf)
+    private fun holds(keyOf: String?, of: Int): Boolean {
+        turned()
+        return of == generation && keyOf == key && (keyNow == null || keyNow.invoke() == keyOf)
+    }
 
     /**
      * The tap of the list built now that [tap] stands for: the form still holds [tap], exactly one row of the newest list
@@ -1021,7 +1245,7 @@ internal class IphoneForm(
         val running = now.key to now.id
         if (running in inFlight) return
         inFlight += running
-        val run = IphoneRun(this, generation, now.key, now.id)
+        val run = IphoneRun(this, generation, keyChanges, now.key, now.id)
         changed()
         contained({ run.end(emptyList(), true) }) { action(given, run) }
     }
@@ -1121,7 +1345,7 @@ internal class IphoneForm(
             if (running in inFlight) return
             if (bytes != null && (asked as? IphoneAsked.Read)?.bytes !== bytes) bytes.fill(0)
             inFlight += running
-            val run = IphoneRun(this, generation, now.key, now.id)
+            val run = IphoneRun(this, generation, keyChanges, now.key, now.id)
             changed()
             handed = true
             contained({ run.end(emptyList(), true) }) { action(asked, run) }
@@ -1160,15 +1384,21 @@ internal class IphoneForm(
     }
 
     /**
-     * The run of [id] on [keyOf], of form [of], ended: its press is free. Only in the form it started in does the answer
-     * spend the inputs [resetIds] names; a run of a dropped form changes nothing else, and calls [changed] only when its
-     * key is on show again (its press is drawn free). A [file] the run ended with waits in the form only while the run
-     * may still change it ([runHolds]); it replaces a file that waits not taken, and the number of files ([fileMark]) goes
-     * up before the change is told, so that the list read then carries the new number. A [clip] waits the same way
-     * ([clipMark]), and only while its page stands; one let go is told nothing and never says copied.
+     * The run of [id] on [keyOf], of generation [of], begun when the form had followed [keyChangesOf] keys, ended: its
+     * press is free. The answer empties the inputs [resetIds] names (their reset number goes up) wherever the key did not
+     * change since the run began ([keyChanges]): Swift still holds their text then, also where the [generation] moved
+     * for another page of the same key, as an input drawn above every page keeps its id. Where the key changed, Swift
+     * forgot that text already and nothing is emptied, even when the key on show is the run's again. A run whose
+     * generation moved changes nothing else: a [file] it ended with is told at once that it was not saved, a [clip] is
+     * let go, nothing is said, and [changed] is called only when its key is on show (its press is drawn free). Otherwise
+     * a [file] waits in the form only while the run may still change it ([runHolds]); it replaces a file that waits not
+     * taken, and the number of files ([fileMark]) goes up before the change is told, so that the list read then carries
+     * the new number. A [clip] waits the same way ([clipMark]), and only while its page stands; one let go is told nothing
+     * and never says copied.
      */
-    fun ended(of: Int, keyOf: String?, id: String, resetIds: List<String>, file: IphoneFile? = null, clip: IphoneClip? = null) {
+    fun ended(of: Int, keyChangesOf: Int, keyOf: String?, id: String, resetIds: List<String>, file: IphoneFile? = null, clip: IphoneClip? = null) {
         inFlight -= (keyOf to id)
+        if (keyChangesOf == keyChanges) spend(resetIds)
         if (of != generation) {
             file?.notSaved()
             clip?.dropped()
@@ -1184,10 +1414,6 @@ internal class IphoneForm(
         } else {
             clip?.dropped()
         }
-        for (r in resetIds) {
-            resets[r] = resetOf(r) + 1
-            echoes -= r
-        }
         if (file != null && runHolds(of, keyOf)) {
             if (waitingFile !== file) waitingFile?.notSaved()
             waitingFile = file
@@ -1198,10 +1424,19 @@ internal class IphoneForm(
         changed()
     }
 
+    /** The inputs [ids] forget their text: their reset number goes up and no echoed text of theirs is kept. */
+    private fun spend(ids: List<String>) {
+        for (r in ids) {
+            resets[r] = resetOf(r) + 1
+            echoes -= r
+        }
+    }
+
     /**
      * The file that waits, given to a list read at [of] for [keyOf] with the number [markOf] and forgotten in the same
      * call, so that of all the lists read after it began to wait only the first to take it gets it: only while that list
-     * was built after the file began to wait, the form was not dropped since and the screen on show is still its key. A
+     * was built after the file began to wait, the [generation] of that list still stands (no drop, no item's page or
+     * editor opened or closed, no other page of the key read since) and the screen on show is still its key. A
      * second read before the take therefore never leaves the file waiting: the list read first takes it as well as the
      * newer one. A screen on show of another key lets the file go without giving it. Null otherwise, and while the form
      * builds.
@@ -1343,7 +1578,7 @@ internal class IphoneForm(
          * Every row of [rows] with its place: [place] for the rows of [rows] themselves; inside a question of id q, its
          * body at ("body", q) and its answers at ("yes", q) and ("no", q); inside a notice of id n, its controls at
          * ("dismiss", n) and ("action", n); inside a field of id f, its presses at ("eye", f) and ("clip", f); inside a
-         * code of id c, its press at ("clip", c).
+         * code of id c, its presses at ("eye", c) and ("clip", c); in the menu of a press of id p, its items at ("menu", p).
          * A field's open press stands at ("open", f).
          */
         private fun placed(rows: List<IphoneRow>, place: List<String>, each: (IphoneRow, List<String>) -> Unit) {
@@ -1364,16 +1599,20 @@ internal class IphoneForm(
                         r.openPress?.let { each(it, listOf("open", r.id)) }
                         r.clipPress?.let { each(it, listOf("clip", r.id)) }
                     }
-                    is IphoneRow.Code -> r.clipPress?.let { each(it, listOf("clip", r.id)) }
+                    is IphoneRow.Code -> {
+                        r.eyePress?.let { each(it, listOf("eye", r.id)) }
+                        r.clipPress?.let { each(it, listOf("clip", r.id)) }
+                    }
+                    is IphoneRow.Press -> for (item in r.menu) each(item, listOf("menu", r.id))
                     else -> Unit
                 }
             }
         }
 
         /**
-         * Every row of [rows], the rows inside an ask, the presses inside a notice, a field and a code, and the presses of
-         * each entry's menu too (right after its row of entries, entry by entry in the order drawn), so that a sweep of
-         * ids, texts or presses sees every press Swift can draw.
+         * Every row of [rows], the rows inside an ask, the presses inside a notice, a field and a code, the presses of
+         * each entry's menu (right after its row of entries, entry by entry in the order drawn), and a press's menu too,
+         * so that a sweep of ids, texts or presses sees every press Swift can draw.
          */
         fun walk(rows: List<IphoneRow>, each: (IphoneRow) -> Unit) {
             for (r in rows) {
@@ -1394,7 +1633,11 @@ internal class IphoneForm(
                         r.openPress?.let(each)
                         r.clipPress?.let(each)
                     }
-                    is IphoneRow.Code -> r.clipPress?.let(each)
+                    is IphoneRow.Code -> {
+                        r.eyePress?.let(each)
+                        r.clipPress?.let(each)
+                    }
+                    is IphoneRow.Press -> r.menu.forEach(each)
                     else -> Unit
                 }
             }
@@ -1404,12 +1647,22 @@ internal class IphoneForm(
 
 /**
  * One run of a press: it is in flight until [answered] or [done] is called, or until its action throws. Only the first
- * of these counts. An action that waits changes its form only through its run ([say], [setFlag], [choose]).
+ * of these counts. An action that waits changes its form only through its run ([say], [setFlag], [choose]). It holds the
+ * form's generation and the number of keys the form had followed ([keyChanges]) at its start.
  */
-internal class IphoneRun(private val form: IphoneForm, private val generation: Int, private val key: String?, private val id: String) {
+internal class IphoneRun(
+    private val form: IphoneForm,
+    private val generation: Int,
+    private val keyChanges: Int,
+    private val key: String?,
+    private val id: String,
+) {
     private var over = false
 
-    /** The answer came: the inputs [resetIds] names forget their text (their reset number goes up). */
+    /**
+     * The answer came: the inputs [resetIds] names forget their text (their reset number goes up), unless the form
+     * followed another key since the run began ([IphoneForm.ended]).
+     */
     fun answered(resetIds: List<String>) = end(resetIds, false)
 
     /** The run ended with nothing to forget. */
@@ -1417,8 +1670,8 @@ internal class IphoneRun(private val form: IphoneForm, private val generation: I
 
     /**
      * The run ended as [done] does, and hands its form [file] to wait for the next list ([IphoneRowList.takeFile]). The
-     * file is held only where this is the run's first end, its form was not dropped since it began and the screen on
-     * show is still its key; otherwise it is held nowhere and is told at once that it was not saved
+     * file is held only where this is the run's first end, its form's generation has not moved since it began and the
+     * screen on show is still its key; otherwise it is held nowhere and is told at once that it was not saved
      * ([IphoneFile.notSaved]), as is a waiting file the form lets go before a list took it.
      */
     fun doneWithFile(file: IphoneFile) = end(emptyList(), false, file)
@@ -1432,7 +1685,7 @@ internal class IphoneRun(private val form: IphoneForm, private val generation: I
 
     /*
      * What an awaited action changes of its form, after its wait as well as inside its own call: each acts only while
-     * the run has not ended, its form was not dropped since it began and the screen on show is still its key; otherwise
+     * the run has not ended, its form's generation has not moved since it began and the screen on show is still its key; otherwise
      * it does nothing and tells nothing. A change made is told once as a change of the form, like a tap's.
      */
 
@@ -1465,6 +1718,29 @@ internal class IphoneRun(private val form: IphoneForm, private val generation: I
         }
         over = true
         // A run that threw spends nothing: the typed text stays, as on the phone after a fault that was contained.
-        form.ended(generation, key, id, if (thrown) emptyList() else resetIds, file, clip)
+        form.ended(generation, keyChanges, key, id, if (thrown) emptyList() else resetIds, file, clip)
     }
+}
+
+/**
+ * The four presses the top bar may draw as their words ([IphoneForm.barWords]), each with its existing [words], its
+ * [place], its [role] and its [style]: Cancel at the leading edge; Save and Done at the trailing edge, confirming; Edit at
+ * the trailing edge, in the regular weight. No other press is drawn in the bar without a symbol.
+ */
+internal enum class IphoneBarWord(val words: IphonePlaceholder, val place: IphonePressPlace, val role: IphoneBarRole, val style: IphonePressStyle) {
+    CANCEL(IphonePlaceholder.ITEM_CANCEL, IphonePressPlace.BAR_LEADING, IphoneBarRole.CANCEL, IphonePressStyle.QUIET),
+    SAVE(IphonePlaceholder.ITEM_SAVE, IphonePressPlace.BAR_TRAILING, IphoneBarRole.CONFIRM, IphonePressStyle.MAIN),
+    DONE(IphonePlaceholder.DONE, IphonePressPlace.BAR_TRAILING, IphoneBarRole.CONFIRM, IphonePressStyle.MAIN),
+    EDIT(IphonePlaceholder.ITEM_EDIT_BUTTON, IphonePressPlace.BAR_TRAILING, IphoneBarRole.PRIMARY, IphonePressStyle.SECOND),
+}
+
+/**
+ * The sheets a page is drawn in, each with the [key] its list carries ([IphoneForm.sheet], [IphoneRowList.sheet]):
+ * Settings, with every page opened inside it; an item's editor; a new item's editor. A build names its sheet only as one
+ * of these, so the tests that walk every sheet's base walk each of them.
+ */
+internal enum class IphoneSheet(val key: String) {
+    SETTINGS("settings"),
+    EDIT("item.edit"),
+    NEW("item.new"),
 }

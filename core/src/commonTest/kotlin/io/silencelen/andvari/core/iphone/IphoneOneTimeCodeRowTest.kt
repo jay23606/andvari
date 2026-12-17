@@ -37,7 +37,7 @@ class IphoneOneTimeCodeRowTest {
         val b = RowsBed()
         val c = Counts()
         val press = clip(b.form, c)
-        val r = b.form.oneTimeCode("c", t("label"), listOf("733", "587"), 28, 30, press, false)
+        val r = b.form.timedCode("c",t("label"), listOf("733", "587"), 28, 30, press, false)
         assertTrue(r.oneTime, "a one-time code")
         assertEquals(listOf("733", "587"), r.groups)
         assertEquals("label", r.label.shown())
@@ -51,7 +51,7 @@ class IphoneOneTimeCodeRowTest {
         assertEquals("28 seconds left", spoken.shown())
         assertSame(press, r.clipPress, "the row holds its press")
         assertFalse(r.clipDone)
-        val last = b.form.oneTimeCode("c", t("label"), listOf("733"), 1, 30, press, true)
+        val last = b.form.timedCode("c",t("label"), listOf("733"), 1, 30, press, true)
         assertTrue(last.clipDone, "done where the copy was made")
         assertEquals(IphonePlaceholder.DEVICE_LINK_TIME_LEFT_ONE, assertIs<IphoneText.Ph>(last.secondsSpoken).placeholder, "one second, said as one")
         assertEquals("1 second left", assertNotNull(last.secondsSpoken).shown())
@@ -64,8 +64,8 @@ class IphoneOneTimeCodeRowTest {
     @Test
     fun theMakerRefusesAPlainPressAsTheCopyPress() {
         val b = RowsBed()
-        assertFailsWith<IllegalArgumentException>("a plain press") { b.form.oneTimeCode("c", t("label"), listOf("733"), 5, 30, plain(b.form), false) }
-        assertFailsWith<IllegalArgumentException>("a plain press, done") { b.form.oneTimeCode("c", t("label"), listOf("733"), 5, 30, plain(b.form), true) }
+        assertFailsWith<IllegalArgumentException>("a plain press") { b.form.timedCode("c",t("label"), listOf("733"), 5, 30, plain(b.form), false) }
+        assertFailsWith<IllegalArgumentException>("a plain press, done") { b.form.timedCode("c",t("label"), listOf("733"), 5, 30, plain(b.form), true) }
     }
 
     /** Attack: a code row of another kind (a kit, a link code, an account ID) gains seconds, a press or the one-time flag. */
@@ -96,7 +96,7 @@ class IphoneOneTimeCodeRowTest {
         val b = RowsBed()
         val f = b.form
         val c = Counts()
-        val l = f.list("code:taps", false, false, false) { listOf(f.oneTimeCode("c", t("label"), listOf("733"), 9, 30, clip(f, c), false)) }
+        val l = f.list("code:taps", false, false, false) { listOf(f.timedCode("c",t("label"), listOf("733"), 9, 30, clip(f, c), false)) }
         assertEquals(listOf("c", "c.clip"), b.all(l).map { it.id }, "the row, then its press")
         val made = assertNotNull(b.row<IphoneRow.Press>(l, "c.clip").tap.clip(), "the press gives its text at the tap")
         assertEquals(HELD, made.text)
@@ -112,7 +112,7 @@ class IphoneOneTimeCodeRowTest {
         val b = RowsBed()
         val f = b.form
         val c = Counts()
-        val l = f.list("code:off", false, false, false) { listOf(f.oneTimeCode("c", t("label"), listOf("733"), 9, 30, clip(f, c, enabled = false), false)) }
+        val l = f.list("code:off", false, false, false) { listOf(f.timedCode("c",t("label"), listOf("733"), 9, 30, clip(f, c, enabled = false), false)) }
         assertNull(b.row<IphoneRow.Press>(l, "c.clip").tap.clip())
         assertEquals(0, c.clips, "no clip text made")
         b.crashes.none()
@@ -126,8 +126,8 @@ class IphoneOneTimeCodeRowTest {
         val c = Counts()
         val twice = f.list("code:twice", false, false, false) {
             listOf(
-                f.oneTimeCode("c", t("label"), listOf("733"), 9, 30, clip(f, c), false),
-                f.oneTimeCode("c", t("label"), listOf("733"), 9, 30, clip(f, c), false),
+                f.timedCode("c",t("label"), listOf("733"), 9, 30, clip(f, c), false),
+                f.timedCode("c",t("label"), listOf("733"), 9, 30, clip(f, c), false),
             )
         }
         val inside = b.all(twice).filter { it.id == "c.clip" }

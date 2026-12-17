@@ -261,6 +261,7 @@ jobs:
           # tests that each pass alone). A test that fails three times is a real failure.
           # TEST_RUNNER_X reaches the test runner as X. The runner is a simulator process and writes its
           # screenshots and summary straight into out/.
+          # A test that runs past its time cap fails instead of holding the Mac (a hung test once held one for 2 hours).
           env TEST_RUNNER_UITEST_OUT_DIR="$PWD/out" \
               TEST_RUNNER_UITEST_SERVER_ORIGIN="$UITEST_SERVER_ORIGIN" \
               TEST_RUNNER_UITEST_EMAIL="$UITEST_EMAIL" \
@@ -278,6 +279,7 @@ jobs:
               -destination "id=$UITEST_UDID" -derivedDataPath "$RUNNER_TEMP/dd" \
               -parallel-testing-enabled NO -resultBundlePath out/AndvariUITests.xcresult \
               -retry-tests-on-failure -test-iterations 3 \
+              -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 900 \
               ${only[@]+"${only[@]}"} \
               > out/xcodebuild-test.log 2>&1
           status=$?
@@ -410,10 +412,12 @@ jobs:
         run: |
           set +e
           # TEST_RUNNER_X reaches the test runner as X: the pictures are written straight into out/screenshots.
+          # A test that runs past its time cap fails instead of holding the Mac (a hung test once held one for 2 hours).
           env TEST_RUNNER_UITEST_OUT_DIR="$PWD/out" \
             xcodebuild test-without-building -project app-ios/Andvari.xcodeproj -scheme AndvariUITests \
               -destination "id=$UITEST_UDID" -derivedDataPath "$RUNNER_TEMP/dd" \
               -parallel-testing-enabled NO \
+              -test-timeouts-enabled YES -default-test-execution-time-allowance 1200 -maximum-test-execution-time-allowance 1800 \
               -only-testing:AndvariUITests/DemoPicturesTests \
               > out/xcodebuild-test.log 2>&1
           status=$?
@@ -511,10 +515,12 @@ jobs:
         run: |
           set +e
           # TEST_RUNNER_X reaches the test runner as X: its screenshots and summary are written straight into out/.
+          # A test that runs past its time cap fails instead of holding the Mac (a hung test once held one for 2 hours).
           env TEST_RUNNER_UITEST_OUT_DIR="$PWD/out" \
             xcodebuild test-without-building -project app-ios/Andvari.xcodeproj -scheme AndvariUITests \
               -destination "id=$UITEST_UDID" -derivedDataPath "$RUNNER_TEMP/dd" \
               -parallel-testing-enabled NO -resultBundlePath out/KitCaptureTests.xcresult \
+              -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 600 \
               -only-testing:AndvariUITests/KitCaptureTests \
               -only-testing:AndvariUITests/KitScanCaptureTests \
               > out/xcodebuild-test.log 2>&1

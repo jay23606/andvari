@@ -1,7 +1,7 @@
 import AndvariCore
 import SwiftUI
 
-// The view of an item's one-time code: the code on one line with the ring of the time it has left, and its copy.
+// The view of an item's one-time code: the code on one line with the ring of the time it has left, its eye and its copy.
 
 /// The measures of the one-time code's ring at the default text size: its size across, outside edge to outside edge,
 /// and the width of its stroke, which grows with the ring.
@@ -44,17 +44,19 @@ enum RowOneTimeCode {
 
 /// An item's one-time code as one row of its section: the row's label in small dim words over the code, drawn large in
 /// gold with digits of one width, its groups on one line one space apart, and after the code a ring in gold that counts
-/// down the time the code has left, with the seconds left in small dim words beside it. At the right stands the row's
-/// copy press, which turns to a check while the code is on the clipboard, with one light success haptic.
+/// down the time the code has left, with the seconds left in small dim words beside it. At the right stand the row's
+/// presses, as a field's stand: where the row has one, the eye that hides the code again, drawn struck through as a
+/// shown field's eye is; then the copy press, which turns to a check while the code is on the clipboard, with one light
+/// success haptic.
 ///
 /// Where the code and its time left do not fit on one line, the time goes under the code; where the code alone does
 /// not fit, it wraps between two groups, never inside one (the shared code cuts it in groups of three, which always fit
-/// a line). The seconds keep the room of their widest count, so the row keeps its shape as they count down. The copy
-/// press keeps its place at the right, centred on the row, and the ring grows with the seconds' words.
+/// a line). The seconds keep the room of their widest count, so the row keeps its shape as they count down. The
+/// presses keep their place at the right, centred on the row, and the ring grows with the seconds' words.
 ///
 /// A screen reader hears the label, then the code's characters one by one, then the seconds left in the row's spoken
-/// words (never the drawn "28s"), then the copy press's own words. The ring is not heard. Only the copy press takes a
-/// tap. The section draws the row's background and padding.
+/// words (never the drawn "28s"), then each press's own words, the eye's before the copy's. The ring is not heard. Only
+/// the presses take a tap. The section draws the row's background and padding.
 struct RowOneTimeCodeView: View {
     let row: IphoneRow.Code
     let ctx: RowContext
@@ -83,8 +85,15 @@ struct RowOneTimeCodeView: View {
             }
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let clip = row.clipPress {
-                RowFieldPress.copy(clip, done: row.clipDone, ctx: ctx, desk: desk)
+            if row.eyePress != nil || row.clipPress != nil {
+                HStack(spacing: 0) {
+                    if let eye = row.eyePress {
+                        RowFieldPress(press: eye, symbol: "eye.slash", color: Palette.goldText, ctx: ctx, desk: desk)
+                    }
+                    if let clip = row.clipPress {
+                        RowFieldPress.copy(clip, done: row.clipDone, ctx: ctx, desk: desk)
+                    }
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

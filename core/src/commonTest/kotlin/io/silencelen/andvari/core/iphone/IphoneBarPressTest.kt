@@ -110,6 +110,9 @@ class IphoneBarPressTest {
         const val SETTINGS_LOCK = "vault.settings.lock"
         const val SIGN_OUT = "vault.settings.signOut"
         const val SEARCH = "vault.search"
+        const val NEW = "vault.new"
+        const val SORT_FILTER = "vault.sortFilter"
+        val NEW_ITEMS = listOf("login", "card", "note").map { "$NEW.$it" }
     }
 
     private fun ph(text: IphoneText, what: String): IphoneText.Ph = assertIs<IphoneText.Ph>(text, what)
@@ -206,24 +209,19 @@ class IphoneBarPressTest {
         b.crashes.none()
     }
 
-    /** Attack: another press of the list moved into the bar or given a symbol, also while choices or a question stand. */
+    /** Attack: another press of the list moved into the bar or given a symbol, also while a filter or a question stands. */
     @Test
     fun everyOtherPressOfTheListStandsInTheRows() {
-        val bar = setOf(SETTINGS, LOCK)
+        val bar = setOf(SETTINGS, LOCK, NEW, SORT_FILTER) + NEW_ITEMS
         val b = Bed()
         b.seedItem()
-        assertTrue(b.presses().size > 2, "the bed: more presses than the bar's")
+        assertTrue(b.presses().size > bar.size, "the bed: more presses than the bar's")
         allInRows(b.presses(), "the list", bar)
 
-        b.screens.actions.askListKinds()
-        assertTrue(b.m.listKindsAsked, "the bed: the filter's choices")
-        allInRows(b.presses(), "the filter's choices", bar)
         b.screens.actions.chooseListKind("note")
         b.seen()
-
-        b.screens.actions.askAddKinds()
-        assertTrue(b.m.addKindsAsked, "the bed: the kinds of Add")
-        allInRows(b.presses(), "the kinds of Add", bar)
+        assertEquals("note", b.m.listKind, "the bed: a filter")
+        allInRows(b.presses(), "a filter", bar)
 
         val c = Bed()
         c.asking()

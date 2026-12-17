@@ -51,7 +51,8 @@ class IphoneGalleryPlainWordsTest {
     /** Attack: a row of the gallery gone, added or given another id. */
     @Test
     fun everyPageOfTheGalleryKeepsItsRowsAndTheirIds() {
-        assertEquals(6, IphoneGallery.PAGES)
+        // Eight since the two pages of the bar's presses drawn as their words came after the long list; the six before keep theirs.
+        assertEquals(8, IphoneGallery.PAGES)
         assertEquals(EXPECTED, pageIds())
     }
 
@@ -117,6 +118,8 @@ class IphoneGalleryPlainWordsTest {
                 "lists.field.shown", "lists.field.shown.eye", "lists.field.shown.clip",
                 "lists.header.login", "lists.header.card", "lists.header.note", "lists.header.none",
             ),
+            "6" to listOf("barItem.title", "barItem.bar.edit"),
+            "7" to listOf("barEditor.title", "barEditor.bar.cancel", "barEditor.bar.save"),
             "4 over" to ASKS + listOf("asks.over", "asks.over.line", "asks.over.yes", "asks.over.no"),
         )
     }

@@ -166,11 +166,14 @@ extension UITestCase {
     ///
     /// With a keyboard up, the middle of the window lies on the keys, where a drag moves nothing. Then each drag starts
     /// and ends inside the part of the element's scroll view that shows (below a bar drawn over its top, above the
-    /// keyboard), half of that part at a time, and the drags stop once two in a row have left the element where it was.
-    /// Those drags run in the strip of padding at the list's leading edge: a drag that starts on a text field stays with
-    /// the field and moves no list. Where two such drags in a row leave the element where it was, the keyboard is put
-    /// away once, by a drag from that strip down into the keys, and the drags go on at the heights used with no keyboard,
-    /// still in that strip. Each drag in the strip prints a line that starts with reachNewRow: to the test log.
+    /// keyboard), and moves the element toward the middle of that part by as far as its middle lies from there: half of
+    /// that part at most, twenty points at least. Those drags run in the strip of padding at the list's leading edge: a
+    /// drag that starts on a text field stays with the field and moves no list. Where two such drags in a row leave the
+    /// element where it was, or one brings it back to where an earlier drag of the call left it, the keyboard is put away
+    /// once, by a drag from that strip down into the keys, and the drags go on at the heights used with no keyboard,
+    /// still in that strip. With no keyboard up, a drag that brings the element back to where an earlier drag of the call
+    /// left it ends the drags: more of them would swing it there and back. Each drag in the strip prints a line that
+    /// starts with reachNewRow: to the test log.
     ///
     /// The element is reached only where a finger can tap it: hittable, and with its frame inside the part of its scroll
     /// view that shows. A press under a bar drawn over the list's top reads as hittable, yet a tap there goes to the bar.
@@ -210,6 +213,17 @@ extension UITestCase {
         var still = 0
         var stillWithoutKeys = 0
         var keysPutAway = false
+        // Where the drags of this call left the element's middle, since the keyboard was last put away.
+        var placesLeft: [CGFloat] = []
+        // Whether a drag that moved the element left it back where an earlier drag of this call left it: the drags swing
+        // it there and back, and more of them land it nowhere. Each drag's place is kept for the next ones.
+        let swungBack = { (before: CGRect?, after: CGRect?) -> Bool in
+            guard let after else { return false }
+            let back = placesLeft.contains { abs($0 - after.midY) < 1 }
+            placesLeft.append(after.midY)
+            guard let before else { return back }
+            return back && abs(after.midY - before.midY) >= 1
+        }
         for index in 0..<limit {
             let keys = keyboardTop()
             let shown = shownPartOfScrollView(holding: element, above: keys ?? height)
@@ -220,7 +234,11 @@ extension UITestCase {
             if keys != nil {
                 stillWithoutKeys = 0
                 guard let part = shown else { break }
-                let above = frame.map { $0.midY < part.minY + part.height * 0.25 } ?? unbuiltAbove
+                // Toward the middle of the part that shows, by as far as the element's middle lies from it: half of that
+                // part at most, twenty points at least. A drag of a fixed half carries an element nearly as tall as the
+                // part over the room where it fits, there and back. One not built is looked for by drags of a half.
+                let above = frame.map { $0.midY < part.midY } ?? unbuiltAbove
+                let move = frame.map { min(part.height * 0.5, max(20, abs(part.midY - $0.midY))) } ?? part.height * 0.5
                 // The app's frame is what its normalized offsets measure; the part's points are turned into them.
                 guard let whole = (try? app.snapshot())?.frame, whole.width >= 1, whole.height >= 1 else { break }
                 // Inside the list's 20 points of padding at its leading edge, where no control lies.
@@ -231,7 +249,7 @@ extension UITestCase {
                 let near = part.minY + part.height * 0.3
                 let far = part.minY + part.height * 0.8
                 let from = above ? near : far
-                let to = above ? far : near
+                let to = above ? near + move : far - move
                 let before = frame.map { "\($0.midY)" } ?? "not built"
                 print("reachNewRow: drag from (\(strip), \(from)) to (\(strip), \(to)); midY before: \(before)")
                 point(from).press(forDuration: 0.1, thenDragTo: point(to), withVelocity: .slow, thenHoldForDuration: 0.2)
@@ -241,28 +259,33 @@ extension UITestCase {
                 print("reachNewRow: midY after: \(moved)")
                 if reached { return true }
                 broughtNearer = nearer(frame, after, part)
+                let swung = swungBack(frame, after)
                 if let frame, let after, abs(after.midY - frame.midY) < 1 {
                     still += 1
-                    if still >= 2 {
-                        // No drag moves it: one that can be tapped at all is as near as it can be brought.
-                        if safelyHittable(element) { return true }
-                        if keysPutAway { break }
-                        keysPutAway = true
-                        still = 0
-                        // As a person would: the list closes the keyboard when a drag on it reaches down into the keys.
-                        // The return key is not sent, as on some fields it moves the focus on or presses a press.
-                        let keyboard = app.keyboards.firstMatch
-                        guard keyboard.exists, let board = (try? keyboard.snapshot())?.frame, board.height >= 1 else { break }
-                        let down = board.minY + board.height * 0.9
-                        point(near).press(forDuration: 0.1, thenDragTo: point(down), withVelocity: .slow, thenHoldForDuration: 0)
-                        let gone = waitUntil(5) { !self.app.keyboards.firstMatch.exists }
-                        print("reachNewRow: keyboard put away by a drag from (\(strip), \(near)) down to (\(strip), \(down)) in the keys; gone: \(gone)")
-                        if !gone { break }
-                        // With the keys away the drags start anew, so the next one is given its chance.
-                        broughtNearer = true
-                    }
                 } else {
                     still = 0
+                }
+                if still >= 2 || swung {
+                    if swung {
+                        print("reachNewRow: a drag brought it back to where an earlier drag left it")
+                    }
+                    // No drag moves it: one that can be tapped at all is as near as it can be brought.
+                    if still >= 2 && safelyHittable(element) { return true }
+                    if keysPutAway { break }
+                    keysPutAway = true
+                    still = 0
+                    placesLeft = []
+                    // As a person would: the list closes the keyboard when a drag on it reaches down into the keys.
+                    // The return key is not sent, as on some fields it moves the focus on or presses a press.
+                    let keyboard = app.keyboards.firstMatch
+                    guard keyboard.exists, let board = (try? keyboard.snapshot())?.frame, board.height >= 1 else { break }
+                    let down = board.minY + board.height * 0.9
+                    point(near).press(forDuration: 0.1, thenDragTo: point(down), withVelocity: .slow, thenHoldForDuration: 0)
+                    let gone = waitUntil(5) { !self.app.keyboards.firstMatch.exists }
+                    print("reachNewRow: keyboard put away by a drag from (\(strip), \(near)) down to (\(strip), \(down)) in the keys; gone: \(gone)")
+                    if !gone { break }
+                    // With the keys away the drags start anew, so the next one is given its chance.
+                    broughtNearer = true
                 }
                 continue
             }
@@ -306,6 +329,10 @@ extension UITestCase {
                 if stillWithoutKeys >= 2 && safelyHittable(element) { return true }
             } else {
                 stillWithoutKeys = 0
+            }
+            if swungBack(frame, after) {
+                print("reachNewRow: a drag brought it back to where an earlier drag left it; the drags end")
+                break
             }
         }
         return tapReaches(shownPartOfScrollView(holding: element, above: keyboardTop() ?? height))
@@ -361,15 +388,7 @@ extension UITestCase {
     func pressNew(_ press: XCUIElement, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
         require(press, what, file: file, line: line)
         if !reachNewRow(press) {
-            dumpTree(app, as: "unreachable-" + String(what.map { $0.isLetter || $0.isNumber ? $0 : "-" }))
-            // Where it stood against where a tap can reach, as (x, y, width, height) in the window's points.
-            let frame = press.exists ? (try? press.snapshot())?.frame : nil
-            let window = (try? app.windows.firstMatch.snapshot())?.frame
-            let part = shownPartOfScrollView(holding: press, above: keyboardTop() ?? window?.height ?? 0)
-            let framed = frame.map { String(describing: $0) } ?? "none read"
-            let parted = part.map { String(describing: $0) } ?? "none measured"
-            let windowed = window.map { String(describing: $0) } ?? "none read"
-            XCTFail("\(what) could not be brought where it can be tapped; its frame: \(framed); the part of its list that shows: \(parted); the window: \(windowed); on show: \(newScreenOnShow())", file: file, line: line)
+            failNewUnreachable(press, what, file: file, line: line)
             return
         }
         if !waitUntil(20, { press.exists && press.isEnabled }) {
@@ -396,6 +415,19 @@ extension UITestCase {
             print("pressNew: \(what) became hittable after \(looks) looks, \(took) s")
         }
         press.tap()
+    }
+
+    /// The failure of a press [what] that could not be brought where it can be tapped: the tree, and where the press stood
+    /// against where a tap can reach, as (x, y, width, height) in the window's points.
+    func failNewUnreachable(_ press: XCUIElement, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
+        dumpTree(app, as: "unreachable-" + String(what.map { $0.isLetter || $0.isNumber ? $0 : "-" }))
+        let frame = press.exists ? (try? press.snapshot())?.frame : nil
+        let window = (try? app.windows.firstMatch.snapshot())?.frame
+        let part = shownPartOfScrollView(holding: press, above: keyboardTop() ?? window?.height ?? 0)
+        let framed = frame.map { String(describing: $0) } ?? "none read"
+        let parted = part.map { String(describing: $0) } ?? "none measured"
+        let windowed = window.map { String(describing: $0) } ?? "none read"
+        XCTFail("\(what) could not be brought where it can be tapped; its frame: \(framed); the part of its list that shows: \(parted); the window: \(windowed); on show: \(newScreenOnShow())", file: file, line: line)
     }
 
     /// Whether iOS's own offer to keep the password just typed is up, in the places answerSystemAlerts looks for it:
@@ -1250,11 +1282,16 @@ extension UITestCase {
         } else {
             parts.append("no keyboard is up")
         }
+        // The bar's Sort and filter press reads the same words whatever it holds: the vault listed is told by the check
+        // mark in its menu, which is not opened for a look here.
         let press = newListVaultPress
-        if waitUntil(moment, { press.exists }), let vault = try? press.snapshot() {
-            parts.append("the vault list's press of the vault it lists reads: " + vault.label)
+        if waitUntil(moment, { press.exists }) {
+            parts.append("the vault list's Sort and filter press stands")
         } else {
-            parts.append("the vault list draws no press of the vault it lists")
+            parts.append("the vault list draws no Sort and filter press")
+        }
+        if newListAllVaults.exists {
+            parts.append("the Sort and filter menu stands open with its choices of a vault")
         }
         return parts
     }
@@ -1264,8 +1301,7 @@ extension UITestCase {
     /// anything is typed; the save press is pressed only after the typing, as it is drawn off while the name is empty.
     @discardableResult
     func addNewLogin(named name: String, user: String, password: String, file: StaticString = #filePath, line: UInt = #line) -> Bool {
-        pressNew(element("vault.add"), "the vault list's Add press", file: file, line: line)
-        pressNew(element("vault.add.login"), "the Add's choice of a login", file: file, line: line)
+        pressNewInMenu(of: element("vault.new"), "vault.new.login", words: "New login", "the New menu's New login", file: file, line: line)
         expectNewScreen(.itemEditor, file: file, line: line)
         let nameField = app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "vault.item.new.", ".name")).firstMatch
         require(nameField, "the new login's name field", file: file, line: line)
@@ -1398,8 +1434,10 @@ extension UITestCase {
             return nil
         }
         let entry = newVaultEntry(named: name)
+        // An entry the drags gave up on fails here: the press would only drag for it as long once more.
         if !reachNewEntry(entry) {
-            print("itemLife: the vault list's entry of \(name) could not be brought where it can be tapped; the press is tried as it stands")
+            failNewUnreachable(entry, "the vault list's entry of \(name)", file: file, line: line)
+            return nil
         }
         pressNew(entry, "the vault list's entry of \(name)", file: file, line: line)
         expectNewScreen(.itemPage, timeout: 30, file: file, line: line)
@@ -1407,8 +1445,9 @@ extension UITestCase {
     }
 
     /// On the page of the item [itemId]: its password shown by its press, read anew from the engine (a password shown
-    /// already is hidden first), and what the page shows then; nil after a failure.
-    func revealNewItemPassword(itemId: String, file: StaticString = #filePath, line: UInt = #line) -> String? {
+    /// already is hidden first), the ask answered with [password] where it asks, and what the page shows then; nil after
+    /// a failure.
+    func revealNewItemPassword(itemId: String, answering password: String = Fixture.password, file: StaticString = #filePath, line: UInt = #line) -> String? {
         let show = element("vault.item.password.show." + itemId)
         let hide = element("vault.item.password.hide." + itemId)
         let value = newItemPasswordValue
@@ -1426,6 +1465,10 @@ extension UITestCase {
             }
         }
         pressNew(show, "the press that shows the item's password", file: file, line: line)
+        // The press asks unless a yes of the last 30 s still stands, so the ask is answered only where it comes.
+        guard answerNewAsk(with: password, at: "the press that shows the item's password", required: false, until: { hide.exists }, file: file, line: line) else {
+            return nil
+        }
         if !waitUntil(15, { hide.exists }) {
             dumpTree(app, as: "password-not-shown")
             XCTFail("the item's password was not shown within 15 s of its show press; \(newItemLifeOnShow())", file: file, line: line)
@@ -1565,10 +1608,10 @@ extension UITestCase {
     }
 
     /// On the page of the item [itemId] with its earlier versions open: each version's password shown by its press, in
-    /// turn, until one reads [text]; that version restored by its Restore press and the yes of the question it opens.
-    /// False after a failure: no version holds a password, none holds [text], it offers no restore, or the restore was
-    /// not done.
-    func restoreNewVersion(holding text: String, itemId: String, file: StaticString = #filePath, line: UInt = #line) -> Bool {
+    /// turn, the ask answered with [password] where it asks, until one reads [text]; that version restored by its Restore
+    /// press and the yes of the question it opens. False after a failure: no version holds a password, none holds [text],
+    /// it offers no restore, or the restore was not done.
+    func restoreNewVersion(holding text: String, itemId: String, answering password: String = Fixture.password, file: StaticString = #filePath, line: UInt = #line) -> Bool {
         let prefix = "vault.item.history."
         let marker = ".password.show."
         let shows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier CONTAINS %@", prefix, marker))
@@ -1590,6 +1633,10 @@ extension UITestCase {
             guard !rev.isEmpty, rev.allSatisfy(\.isNumber) else { continue }
             let hide = element(root + ".password.hide." + itemId)
             pressNew(element(id), "the press that shows the password of the earlier version \(rev)", file: file, line: line)
+            // The press asks unless a yes of the last 30 s still stands, so the ask is answered only where it comes.
+            guard answerNewAsk(with: password, at: "the press that shows the password of the earlier version \(rev)", required: false, until: { hide.exists }, file: file, line: line) else {
+                return false
+            }
             if !waitUntil(15, { hide.exists }) {
                 dumpTree(app, as: "version-password-not-shown")
                 XCTFail("the password of the earlier version \(rev) was not shown within 15 s of its press; \(newItemLifeOnShow())", file: file, line: line)
@@ -1642,10 +1689,12 @@ extension UITestCase {
     var newSharingBack: XCUIElement { element("vault.sharing.back") }
     var newSharingCreateField: XCUIElement { element("vault.sharing.create.name") }
     var newSharingCreatePress: XCUIElement { element("vault.sharing.create") }
-    /// The vault list's press of the vault it lists: it stands only where the account holds more than one vault.
-    var newListVaultPress: XCUIElement { element("vault.in") }
-    var newListVaultCancel: XCUIElement { element("vault.in.cancel") }
-    var newListAllVaults: XCUIElement { element("vault.in.all") }
+    /// The vault list's Sort and filter press in the bar: its menu holds the choices of the vault it lists, each id this
+    /// prefix and the vault's id ("all" for every vault), only where the account holds more than one vault.
+    var newListVaultPress: XCUIElement { element("vault.sortFilter") }
+    var newListVaultChoicePrefix: String { "vault.sortFilter.vault." }
+    /// The menu's choice of every vault: it stands while the menu is open on an account of more than one vault.
+    var newListAllVaults: XCUIElement { element(newListVaultChoicePrefix + "all") }
     /// The way back of an item's choices of another vault: it stands while those choices are open.
     var newItemMoveBack: XCUIElement { element("vault.item.move.back") }
     var newItemMoveSaid: XCUIElement { element("vault.item.move.said") }
@@ -1684,7 +1733,7 @@ extension UITestCase {
         if newSharingTitle.exists { parts.append("the page of shared vaults stands") }
         if newSettingsTitle.exists { parts.append("Settings stands") }
         if newItemMoveBack.exists { parts.append("an item's choices of another vault stand") }
-        if newListVaultCancel.exists { parts.append("the vault list's choices of a vault stand") }
+        if newListAllVaults.exists { parts.append("the vault list's choices of a vault stand in the Sort and filter menu") }
         let lines: [(String, XCUIElement)] = [
             ("the answer said at the move or copy", newItemMoveSaid),
             ("the answer said at the two-step card", newTwoStepSaid),
@@ -1759,31 +1808,48 @@ extension UITestCase {
         }
     }
 
-    /// On the vault list: the vault of the id [vaultId] ([what]) chosen by the list's press of the vault it lists and the
-    /// choice that carries that id; then that press reads what the choice read, and the choices are closed.
+    /// On the vault list: the vault of the id [vaultId] ([what]) chosen by the bar's Sort and filter press and the choice
+    /// of its menu that carries that id; the menu closes with the choice. The press's words stay the same whatever is
+    /// chosen, so what the list then lists is for the caller to look at.
     func chooseNewListVault(id vaultId: String, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
         if !expectNewVaultListFor("the choice of \(what)", file: file, line: line) { return }
-        let choice = element("vault.in." + vaultId)
+        let choice = element(newListVaultChoicePrefix + vaultId)
         if !choice.exists {
-            if !expectNewFeatureRow(newListVaultPress, "the vault list's press of the vault it lists", file: file, line: line) { return }
-            pressNew(newListVaultPress, "the vault list's press of the vault it lists", file: file, line: line)
+            if !expectNewFeatureRow(newListVaultPress, "the vault list's Sort and filter press", file: file, line: line) { return }
+            pressNew(newListVaultPress, "the vault list's Sort and filter press", file: file, line: line)
         }
-        if !expectNewFeatureRow(choice, "the vault list's choice of \(what)", file: file, line: line) { return }
-        let shown = choice.label
-        pressNew(choice, "the vault list's choice of \(what)", file: file, line: line)
-        let press = newListVaultPress
-        if !waitUntil(30, { !choice.exists && press.exists && press.label == shown }) {
+        if !expectNewFeatureRow(choice, "the Sort and filter menu's choice of \(what)", file: file, line: line) { return }
+        pressNew(choice, "the Sort and filter menu's choice of \(what)", file: file, line: line)
+        if !waitUntil(30, { !choice.exists && self.newListVaultPress.exists }) {
             dumpTree(app, as: "list-vault-not-chosen")
-            XCTFail("the vault list did not come to list \(what) within 30 s of its choice, which read \(shown); \(newFeatureOnShow(press))", file: file, line: line)
+            XCTFail("the Sort and filter menu still stood 30 s after its choice of \(what); \(newFeatureOnShow(choice))", file: file, line: line)
         }
     }
 
-    /// On the vault list: every vault listed. Where the account holds one vault, the list offers no choice of a vault
-    /// and lists every item already.
+    /// On the vault list: every vault listed. Where the account holds one vault, the Sort and filter menu offers no
+    /// choice of a vault and the list lists every item already: the menu is opened for the look and closed again.
     func chooseNewListAllVaults(file: StaticString = #filePath, line: UInt = #line) {
         if !expectNewVaultListFor("the choice of every vault", file: file, line: line) { return }
-        if !newListVaultPress.exists && !newListAllVaults.exists { return }
+        if !newListAllVaults.exists {
+            if !expectNewFeatureRow(newListVaultPress, "the vault list's Sort and filter press", file: file, line: line) { return }
+            pressNew(newListVaultPress, "the vault list's Sort and filter press", file: file, line: line)
+            if !waitUntil(5, { self.newListAllVaults.exists }) {
+                closeNewBarMenu(file: file, line: line)
+                return
+            }
+        }
         chooseNewListVault(id: "all", "every vault", file: file, line: line)
+    }
+
+    /// An open menu of a bar press closed, as a person closes it: a tap at the top of the window, outside the menu, which
+    /// the system takes as the menu's dismissal. With no menu open, that tap lands on the status bar and changes nothing
+    /// of the page. The vault list must stand afterwards with no choice of a vault on show.
+    func closeNewBarMenu(file: StaticString = #filePath, line: UInt = #line) {
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.02)).tap()
+        if !waitUntil(10, { !self.newListAllVaults.exists && self.newListVaultPress.exists }) {
+            dumpTree(app, as: "bar-menu-not-closed")
+            XCTFail("the Sort and filter menu still stood 10 s after a tap outside it; \(newFeatureOnShow())", file: file, line: line)
+        }
     }
 
     /// On the page of the item [itemId]: its press of a move or copy, and the choices of another vault it opens.
@@ -2286,29 +2352,27 @@ extension UITestCase {
         return nil
     }
 
-    /// On the vault list: the id of the vault named [name] among the list's choices of a vault, which are opened for the
-    /// look and closed again by their Cancel; nil where no choice shows that name, or where the list offers no choice
-    /// (the account holds one vault).
+    /// On the vault list: the id of the vault named [name] among the Sort and filter menu's choices of a vault, the menu
+    /// opened for the look and closed again by a tap outside it; nil where no choice shows that name, or where the menu
+    /// offers no choice of a vault (the account holds one vault). A closed vault's choice carries its closed line as a
+    /// second line, which its label may hold after the name.
     func newListVaultChoiceId(named name: String, file: StaticString = #filePath, line: UInt = #line) -> String? {
         if !expectNewVaultListFor("the vault list's choices of a vault", file: file, line: line) { return nil }
-        let cancel = newListVaultCancel
-        if !cancel.exists {
+        if !newListAllVaults.exists {
             if !newListVaultPress.exists { return nil }
-            pressNew(newListVaultPress, "the vault list's press of the vault it lists", file: file, line: line)
-            if !expectNewFeatureRow(cancel, "the Cancel of the vault list's choices of a vault", file: file, line: line) { return nil }
+            pressNew(newListVaultPress, "the vault list's Sort and filter press", file: file, line: line)
+            if !waitUntil(5, { self.newListAllVaults.exists }) {
+                closeNewBarMenu(file: file, line: line)
+                return nil
+            }
         }
-        let prefix = "vault.in."
+        let prefix = newListVaultChoicePrefix
         let choice = app.descendants(matching: .any).matching(NSPredicate(
-            format: "identifier BEGINSWITH %@ AND NOT (identifier ENDSWITH %@) AND label == %@",
-            prefix, ".closed", name
+            format: "identifier BEGINSWITH %@ AND (label == %@ OR label BEGINSWITH %@)",
+            prefix, name, name + ", "
         )).firstMatch
         let id = choice.exists ? String(choice.identifier.dropFirst(prefix.count)) : ""
-        pressNew(cancel, "the Cancel of the vault list's choices of a vault", file: file, line: line)
-        if !waitUntil(30, { !cancel.exists }) {
-            dumpTree(app, as: "list-vault-choices-not-closed")
-            XCTFail("the vault list's choices of a vault still stood 30 s after their Cancel; \(newOtherSideOnShow(cancel))", file: file, line: line)
-            return nil
-        }
+        closeNewBarMenu(file: file, line: line)
         return id.isEmpty ? nil : id
     }
 

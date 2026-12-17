@@ -193,7 +193,7 @@ class EngineVaultContentTest {
         assertEquals("pw2", c.revealSecret(id, SecretField.PASSWORD))
 
         assertEquals(ActionResult.Ok, c.restoreItemVersion(id, v.rev))
-        assertEquals(ContentCopy.VERSION_RESTORED, c.state.notice)
+        assertEquals(ContentCopy.restoreLeftOut(RestoreKind.VERSION, "Doc", 2, 1), c.state.notice, "the notice says a file was left out")
         assertEquals(1, c.state.versionFilesLeftOut, "the state says how many files were left out")
         assertEquals(listOf(kept), r.server.pushes.last().single().item!!.attachmentIds, "the put names the file the server holds")
         assertEquals(listOf("kept.txt"), c.itemDetail(id)!!.attachments.map { it.name })

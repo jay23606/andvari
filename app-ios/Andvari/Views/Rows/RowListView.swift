@@ -7,13 +7,20 @@ import UniformTypeIdentifiers
 /// tells. The list decides everything: which
 /// row shows, its words, whether a press is enabled. This view keeps only what a person types, the focus, and a file
 /// waiting to be saved, and obeys the list's own properties: centred rows on a first screen, a refused way back, and a
-/// screen that does not dim. A new screen key forgets every typed text and tells a screen reader that the screen
+/// screen that does not dim. A copy that the list hands over after its ask is written to the pasteboard when the list's
+/// clip mark changes, and kept nowhere. A new screen key forgets every typed text and tells a screen reader that the screen
 /// changed. A new page mark shows the new page from its top and takes the focus away. A search field that takes the
 /// focus is brought to the top of the shown part; a focused field that the list empties gives the focus up. A status
-/// line of the list (one with an announce key) is said by a screen reader once per appearance, politely.
+/// line of the list (one with an announce key) is said by a screen reader once per appearance, politely. A list drawn in
+/// a sheet (`RowSheetHost`) cannot be swiped away: a swipe down runs the sheet's own way out instead.
+///
+/// Where `frozen` is set, the list is a sheet's base, drawn under the sheet as it is and inert to every input
+/// (`RowInert`): its rows and its bar take no touch, pointer or keyboard focus and are hidden from a screen reader, it
+/// asks nothing, takes no file, says no status line and leaves the screen's dimming to the sheet's list.
 struct RowListView: View {
     let list: IphoneRowList
     let screens: IphoneScreens
+    var frozen = false
     @StateObject private var desk = RowDesk()
     @FocusState private var focused: String?
     @Environment(\.openURL) private var openURL
@@ -89,37 +96,70 @@ struct RowListView: View {
                 // The way back where the page has one, then each press that stands at the bar's leading edge.
                 // On a page with neither, the item holds nothing.
                 ToolbarItem(placement: .topBarLeading) {
-                    if shape.back != nil || !shape.barLeading.isEmpty {
+                    if shape.systemBack != nil || !shape.barLeading.isEmpty {
                         HStack {
-                            if let back = shape.back {
+                            if let back = shape.systemBack {
                                 RowBackView(row: back)
                             }
                             ForEach(shape.barLeading, id: \.id) { press in
                                 RowBarPressView(row: press, shape: shape, desk: desk)
                             }
                         }
+                        .modifier(RowInert(on: frozen))
                     }
                 }
                 // Each press that stands at the bar's trailing edge, in the list's order.
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     ForEach(shape.barTrailing, id: \.id) { press in
                         RowBarPressView(row: press, shape: shape, desk: desk)
+                            .modifier(RowInert(on: frozen))
+                    }
+                }
+                // The presses drawn as their words, each where the system puts its role: Cancel as the cancellation
+                // action, Save and Done as the confirmation action, Edit as the primary action. A sheet's way out stands
+                // the same way, Cancel as the cancellation action and Done as the confirmation action, alone on its
+                // edge. On a page without one, its item holds nothing.
+                ToolbarItem(placement: .cancellationAction) {
+                    if let press = shape.barCancel {
+                        RowBarPressView(row: press, shape: shape, desk: desk)
+                            .modifier(RowInert(on: frozen))
+                    } else if let back = shape.backCancel {
+                        RowBackView(row: back)
+                            .modifier(RowInert(on: frozen))
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if let press = shape.barConfirm {
+                        RowBarPressView(row: press, shape: shape, desk: desk)
+                            .modifier(RowInert(on: frozen))
+                    } else if let back = shape.backConfirm {
+                        RowBackView(row: back)
+                            .modifier(RowInert(on: frozen))
+                    }
+                }
+                ToolbarItem(placement: .primaryAction) {
+                    if let press = shape.barPrimary {
+                        RowBarPressView(row: press, shape: shape, desk: desk)
+                            .modifier(RowInert(on: frozen))
                     }
                 }
                 // A page reached by Back shows its title here, in the bar's middle, and not in the page.
                 ToolbarItem(placement: .principal) {
                     if let barTitle {
                         RowBarTitleView(row: barTitle)
+                            .modifier(RowInert(on: frozen))
                     }
                 }
             }
             .toolbarBackground(Palette.background, for: .navigationBar)
         }
+        .modifier(RowInert(on: frozen))
         .tint(Palette.goldText)
-        .interactiveDismissDisabled(list.backRefused)
+        // A list drawn in a sheet is never swiped away by the swipe alone: the sheet's swipe runs its way out.
+        .interactiveDismissDisabled(list.backRefused || RowNames.sheet(list) != nil)
         .alert(
             Text(verbatim: shape.over.map { RowNames.words($0.question) } ?? ""),
-            isPresented: Binding(get: { shape.over != nil }, set: { _ in }),
+            isPresented: Binding(get: { !frozen && shape.over != nil }, set: { _ in }),
             presenting: shape.over
         ) { ask in
             Button(role: RowListView.role(of: ask.no, otherwise: .cancel)) {
@@ -150,7 +190,7 @@ struct RowListView: View {
         }
         // A question over the screen that asks for a sheet: up while its row stands in the newest list, and closed by
         // that alone (a yes, a cancel, a lock, a sign-out). The person cannot swipe it away.
-        .sheet(isPresented: Binding(get: { shape.sheet != nil }, set: { _ in })) {
+        .sheet(isPresented: Binding(get: { !frozen && shape.sheet != nil }, set: { _ in })) {
             if let ask = shape.sheet {
                 RowAskSheet(row: ask, ctx: ctx, desk: desk)
             }
@@ -179,28 +219,37 @@ struct RowListView: View {
                 desk.takeSaving()?.made.notSaved()
             }
         )
+        // A frozen base runs none of these: it asks for no start text and takes no file, it leaves the screen's dimming
+        // to the sheet's list, and it says nothing to a screen reader.
         .onAppear {
+            if frozen { return }
             UIApplication.shared.isIdleTimerDisabled = list.keepAwake
             desk.opener = openURL
             desk.keep(shape)
             desk.takeFile(list)
+            desk.takeClip(list)
         }
         .onDisappear {
+            if frozen { return }
             UIApplication.shared.isIdleTimerDisabled = false
         }
         .onChange(of: list.keepAwake) { _, awake in
+            if frozen { return }
             UIApplication.shared.isIdleTimerDisabled = awake
         }
         .onChange(of: list.screenKey) { _, _ in
+            if frozen { return }
             focused = nil
             UIAccessibility.post(notification: .screenChanged, argument: nil)
         }
         .onChange(of: shape.signature) { _, _ in
+            if frozen { return }
             desk.keep(shape)
         }
         // A status line is said once per appearance, at its first drawing and when its key changes; a drawing that
         // keeps its key says nothing, and the desk forgets a line the list no longer has.
         .onChange(of: shape.statuses, initial: true) { _, now in
+            if frozen { return }
             desk.speak(now)
         }
         // The list emptied the focused field (its reset number went up under the same key): the focus is given up, so
@@ -211,7 +260,14 @@ struct RowListView: View {
             }
         }
         .onChange(of: RowNames.fileMark(list)) { _, _ in
+            if frozen { return }
             desk.takeFile(list)
+        }
+        // A copy of a stored secret answered through the ask: its clip is taken once and written to the pasteboard. A
+        // frozen base takes none: only the live list on show writes a copy.
+        .onChange(of: RowNames.clipMark(list)) { _, _ in
+            if frozen { return }
+            desk.takeClip(list)
         }
     }
 

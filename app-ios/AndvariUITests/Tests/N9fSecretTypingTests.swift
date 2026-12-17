@@ -70,7 +70,7 @@ final class N9fSecretTypingTests: XCTestCase {
         let id = "inputs.kind.plain"
         let plain = scrollTo(id, "the plain input")
         plain.tap()
-        typeOnKeys("it's")
+        typeOnKeys("it's", into: plain)
         let curly = "it\u{2019}s"
         let capital = "I" + curly.dropFirst()
         let live = holds(NSPredicate(format: "value == %@ OR value == %@", curly, capital), scrollTo(id, "the plain input"), within: 10)
@@ -88,7 +88,7 @@ final class N9fSecretTypingTests: XCTestCase {
         }
         let target = scrollTo(id, what)
         target.tap()
-        typeOnKeys(typed)
+        typeOnKeys(typed, into: target)
         dismissKeyboard()
         if reveal == .afterTyping {
             pressEye(of: id, what)
@@ -108,25 +108,69 @@ final class N9fSecretTypingTests: XCTestCase {
     /// field as key events of a hardware keyboard, which that handling never sees. A letter is tapped in whichever case
     /// the keyboard shows it, so a keyboard that capitalises shows up in the value; a character not on the shown keys
     /// is reached with the keyboard's "more" key.
-    private func typeOnKeys(_ text: String) {
+    ///
+    /// Every key is proven typed before the field's value is judged: after each character's key, [field] must hold one
+    /// character more than before (a hidden field reads as one mark per character). A tap that left the field exactly
+    /// as it read before reached no field at all, since the field takes every key the keyboard sends; that key is tapped
+    /// again, twice at most, each time with a line that starts with N9fSecretTypingTests: in the test log. Any other
+    /// change of the field (a character taken away or turned into another, or more than one come) fails the test at
+    /// once, as does a key that three taps did not bring into the field.
+    private func typeOnKeys(_ text: String, into field: XCUIElement) {
         let keyboard = app.keyboards.firstMatch
         XCTAssertTrue(keyboard.waitForExistence(timeout: 10), "no on-screen keyboard; \(describeScreen())")
+        var held = reading(of: field)
         for ch in text {
             let name = ch == " " ? "space" : String(ch)
-            var key = keyOf(name, in: keyboard)
-            var turns = 0
-            while key == nil && turns < 3 {
-                guard let more = keyOf("more", in: keyboard) else { break }
-                more.tap()
-                turns += 1
-                key = keyOf(name, in: keyboard)
+            var landed = false
+            for tap in 1...3 {
+                var key = keyOf(name, in: keyboard)
+                var turns = 0
+                while key == nil && turns < 3 {
+                    guard let more = keyOf("more", in: keyboard) else { break }
+                    more.tap()
+                    turns += 1
+                    key = keyOf(name, in: keyboard)
+                }
+                guard let found = key else {
+                    XCTFail("no key for [\(hex(String(ch)))] on the on-screen keyboard; \(describeScreen())")
+                    return
+                }
+                found.tap()
+                let now = readingAfterKey(of: field, from: held)
+                if now == held {
+                    print("N9fSecretTypingTests: tap \(tap) of the key for [\(hex(String(ch)))] left the field at \(held.count) characters")
+                    continue
+                }
+                guard now.count == held.count + 1 else {
+                    XCTFail("the key for [\(hex(String(ch)))] took the field from \(held.count) to \(now.count) characters, not to one more; \(describeScreen())")
+                    return
+                }
+                landed = true
+                held = now
+                break
             }
-            guard let found = key else {
-                XCTFail("no key for [\(hex(String(ch)))] on the on-screen keyboard; \(describeScreen())")
+            if !landed {
+                XCTFail("three taps of the key for [\(hex(String(ch)))] left the field at \(held.count) characters; \(describeScreen())")
                 return
             }
-            found.tap()
         }
+    }
+
+    /// What [field] reads: a hidden field one mark per character, an empty field nothing (not its placeholder).
+    private func reading(of field: XCUIElement) -> String {
+        guard field.exists, let value = field.value as? String, value != field.placeholderValue else { return "" }
+        return value
+    }
+
+    /// What [field] reads once that differs from [before], or after three seconds as it stands.
+    private func readingAfterKey(of field: XCUIElement, from before: String) -> String {
+        let deadline = Date().addingTimeInterval(3)
+        var now = reading(of: field)
+        while now == before && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.2)
+            now = reading(of: field)
+        }
+        return now
     }
 
     /// Puts the on-screen keyboard away, so it covers no input or eye: its return or done key, else a tap on the page's

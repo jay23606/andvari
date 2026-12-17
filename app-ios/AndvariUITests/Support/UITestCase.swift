@@ -62,6 +62,16 @@ class UITestCase: XCTestCase {
     /// first try, `__try2`, `__try3` and on for a case run again, so a later try never writes over an earlier one's
     /// pictures and dumps.
     private var tryMark: String?
+    /// The watch for an ask nobody answers ([askLeftStandingLimit]): how many asks stand on purpose now
+    /// ([holdAskWatch]), since when its looks have found the ask standing (nil while one did not), and its last look.
+    private var askWatchHolds = 0
+    private var askStandingSince: Date?
+    private var askLastLook = Date.distantPast
+
+    /// How long the ask for the master password may stand over the app, unanswered, while a wait looks for something
+    /// else, before the test fails and stops; nil, the default, for no watch. A class whose waits should never sit
+    /// under an ask nobody answers sets it; an ask that stands on purpose holds the watch ([holdAskWatch]).
+    var askLeftStandingLimit: TimeInterval? { nil }
 
     override class func setUp() {
         super.setUp()
@@ -216,9 +226,43 @@ class UITestCase: XCTestCase {
         while true {
             if condition() { return true }
             answerSystemAlerts()
+            watchForAskLeftStanding()
             if Date() >= deadline { return false }
             Thread.sleep(forTimeInterval: 0.3)
         }
+    }
+
+    /// From every wait that has not yet found what it waits for, at most once every 5 s: where [askLeftStandingLimit] is
+    /// set and nothing holds the watch, whether the ask's password field stands over the app. Once the looks have found
+    /// it standing for the limit, the test fails, naming itself and the screen, and stops there (continueAfterFailure is
+    /// off), so it never waits on under an ask nobody will answer.
+    private func watchForAskLeftStanding() {
+        guard let limit = askLeftStandingLimit, askWatchHolds == 0 else { return }
+        let now = Date()
+        guard now.timeIntervalSince(askLastLook) >= 5 else { return }
+        askLastLook = now
+        guard newAskField.exists else {
+            askStandingSince = nil
+            return
+        }
+        let since = askStandingSince ?? now
+        askStandingSince = since
+        let stood = now.timeIntervalSince(since)
+        guard stood >= limit else { return }
+        askStandingSince = nil
+        dumpTree(app, as: "ask-left-standing")
+        XCTFail("\(name): the ask for the master password has stood unanswered for \(Int(stood)) s while the test waited for something else; on show: \(newScreenOnShow())")
+    }
+
+    /// The watch for an ask nobody answers is held while an ask stands on purpose (one being answered, or one pictured
+    /// and answered wrong); each hold ends with [releaseAskWatch], after which the watch counts anew.
+    func holdAskWatch() {
+        askWatchHolds += 1
+    }
+
+    func releaseAskWatch() {
+        askWatchHolds = max(0, askWatchHolds - 1)
+        askStandingSince = nil
     }
 
     func require(_ element: XCUIElement, _ what: String, timeout: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line) {

@@ -680,7 +680,7 @@ data class VaultChoiceOwner(val text: String, val yours: Boolean, val contact: B
 
 /** What the trash screen says above the list. */
 const val TRASH_EXPLANATION: String =
-    "Deleted items are kept for 30 days, then removed automatically. " + HouseholdCopy.TRASH_RESTORE_NO_ATTACHMENTS + " \"Delete forever\" removes one now."
+    "Deleted items are kept for 30 days, then removed automatically. " + HouseholdCopy.TRASH_RESTORE_BRINGS_FILES + " \"Delete forever\" removes one now."
 
 /** One deleted item in the server's trash. Nothing secret: its name and kind, a username or a card's last four. */
 data class TrashItemView(

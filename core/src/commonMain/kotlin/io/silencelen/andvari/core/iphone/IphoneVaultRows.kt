@@ -28,11 +28,13 @@ import io.silencelen.andvari.core.app.content.VaultSyncState
 import io.silencelen.andvari.core.trust.LinkUrl
 
 /**
- * The rows of the open vault ([AppPhase.UNLOCKED], none of the account's own screens open), in the phone's order: what
- * needs the person wherever they are ([above]), the account's lines above the items ([accountLines]), the content's own
- * notice ([contentNoticeRows]), what the content's state says ([stateLines]), the search, the sort and the filter by kind
- * ([controlRows]), the Add press while something can be saved ([canAdd]), the items as the engine's state gives them, cut
- * and ordered as those hold ([listView]) (or, where none stands, the empty diamond over one line: that the vault holds nothing yet, or that nothing matches the search or the filter), and the lock. While the model holds an item on show ([IphoneTrustModel.itemOnShow]) and the content still has
+ * The rows of the open vault ([AppPhase.UNLOCKED], none of the account's own screens open), in the phone's order: the
+ * large title ([TITLE]), what needs the person wherever they are ([above]), the account's lines above the items
+ * ([accountLines]), the content's own notice ([contentNoticeRows]), what the content's state says ([stateLines]), the
+ * search, the items as the engine's state gives them, cut and ordered as the sort and the filters hold ([listView]) (or,
+ * where none stands, the empty diamond over one line: that the vault holds nothing yet, or that nothing matches the
+ * search or the filter), and the bar: Sort and filter ([sortFilterMenu]), Settings, the lock, and New while something
+ * can be saved ([canAdd], [newMenu]). While the model holds an item on show ([IphoneTrustModel.itemOnShow]) and the content still has
  * it, that item's own page ([IphoneItemRows]) stands in place of the search and the items, under the same key; while a
  * new item's editor stands ([IphoneTrustModel.addingItem]), that editor ([IphoneItemNewRows]) stands there in the same
  * way; else, while the content holds its Trash open ([ContentState.trash]), the Trash's page ([trashRows]); else, while the
@@ -57,7 +59,7 @@ internal object IphoneVaultRows {
     /** The system symbol that stands for the list's Lock in its top bar ([IphoneRow.Press.symbol]). */
     const val SYMBOL_LOCK = "lock"
 
-    /** The quick-unlock question in front of the list ([quickFrontRows]), its first row, and the ids of its parts. */
+    /** The quick-unlock question in front of the list ([quickFrontRows]), next after the list's title, and the ids of its parts. */
     const val QUICK_FRONT = "vault.quickFront"
     const val QUICK_FRONT_LATER = "$QUICK_FRONT.later"
     const val QUICK_FRONT_YES = "$QUICK_FRONT.yes"
@@ -128,16 +130,50 @@ internal object IphoneVaultRows {
     const val PEOPLE_PROMPT = "vault.above.prompts.people"
     const val PERSON_PROMPT = "vault.above.prompts.newPerson"
     const val CONNECTION_PROMPT = "vault.above.prompts.connection"
+    /**
+     * The ids the list's Add, its kinds' cancel, its sort, its kind, its kinds' cancel and its vault presses had, before the
+     * bar's menus ([NEW], [SORT_FILTER]) took their place. No row takes them; they stay named so that the cases hold that
+     * none does.
+     */
     const val ADD = "vault.add"
     const val ADD_CANCEL = "vault.add.cancel"
+    const val SORT = "vault.sort"
+    const val KIND = "vault.kind"
+    const val KIND_CANCEL = "vault.kind.cancel"
+    const val VAULT_IN = "vault.in"
+
     const val SYNC = "vault.sync"
     const val ERROR = "vault.error"
     const val ERROR_CLOSE = "vault.error.close"
     const val SPACE = "vault.space"
     const val NOTICE = "vault.notice"
-    const val SORT = "vault.sort"
-    const val KIND = "vault.kind"
-    const val KIND_CANCEL = "vault.kind.cancel"
+
+    /** The list's large title, its first row ([IphonePlaceholder.VAULT_TITLE]). */
+    const val TITLE = "vault.title"
+
+    /** The bar's New press and its menu ([newMenu]): its items are this id, a dot and a kind of [IphoneItemNewRows.KINDS]. */
+    const val NEW = "vault.new"
+
+    /** The system symbols of the bar's New press and of its three items, by kind. */
+    const val SYMBOL_NEW = "plus"
+    val SYMBOL_NEW_KIND = mapOf("login" to "key", "card" to "creditcard", "note" to "note.text")
+
+    /**
+     * The bar's Sort and filter press and its menu ([sortFilterMenu]): its items are this id, a dot, the group
+     * ([SORT_FILTER_SORT], [SORT_FILTER_KIND], [SORT_FILTER_VAULT]), a dot and the choice; its gaps this id, ".gap.", the
+     * group they lead.
+     */
+    const val SORT_FILTER = "vault.sortFilter"
+    const val SORT_FILTER_SORT = "sort"
+    const val SORT_FILTER_KIND = "kind"
+    const val SORT_FILTER_VAULT = "vault"
+
+    /** The sort's two choices, by name and by the last change. */
+    const val SORT_NAME = "name"
+    const val SORT_RECENT = "recent"
+
+    /** The system symbol of the bar's Sort and filter press. */
+    const val SYMBOL_SORT_FILTER = "line.3.horizontal.decrease.circle"
 
     /** Every kind, for the filter by kind. */
     const val KIND_ALL = "all"
@@ -145,7 +181,6 @@ internal object IphoneVaultRows {
     /** The filter's choices, in Android's order: every kind, then one of the three. */
     val KIND_CHOICES = listOf(KIND_ALL, "login", "note", "card")
 
-    const val VAULT_IN = "vault.in"
     const val VAULT_IN_CLOSED_LINE = "vault.in.closedLine"
     const val TRASH = "vault.trash"
     const val TRASH_SAID = "vault.trash.said"
@@ -297,9 +332,50 @@ internal object IphoneVaultRows {
      */
     fun open(form: IphoneForm, model: IphoneTrustModel, key: String, now: () -> AppSnapshot, actions: IphoneActions, frame: (List<IphoneRow>) -> List<IphoneRow>): IphoneRowList {
         val read = now().instance?.card
-        val list = form.list(key, false, false, false) { frame(rows(form, model, now, actions, read)) }
+        val list = form.list(key, false, false, false) {
+            val own = frame(rows(form, model, now, actions, read))
+            // A page drawn in a sheet carries the page under it, built with every shown value hidden and no frame.
+            sheetOf(model, actions)?.let { sheet -> form.sheet(sheet) { rows(form, model, now, actions, read, base = sheet) } }
+            own
+        }
         searchBack(form, model)
         return list
+    }
+
+    /**
+     * The sheet the page on show is drawn in, as the model holds the pages after the page's build: Settings, with every
+     * page opened inside it; else an item's editor; else a new item's editor; null for none.
+     */
+    private fun sheetOf(model: IphoneTrustModel, actions: IphoneActions): IphoneSheet? = when {
+        model.content.value == null -> null
+        model.settingsOnShow() -> IphoneSheet.SETTINGS
+        actions.itemOnShow?.editor != null -> IphoneSheet.EDIT
+        model.addingOnShow() != null -> IphoneSheet.NEW
+        else -> null
+    }
+
+    /**
+     * The frame of a page another row builder draws at [place] over the open vault, [framed] putting the rows above every
+     * screen in front of the page's own. While Settings stands under that page, the page is drawn inside Settings' sheet
+     * ([IphoneSheet.SETTINGS], the page keeping its own mark) over the vault's list with every shown value hidden, as [open] draws
+     * the pages it builds itself ([IphoneForm.sheet]). The vault's own pages ([shows]) and a place where no vault is open
+     * keep [framed] as it is, and so does every page while Settings does not stand.
+     */
+    fun inSettings(
+        form: IphoneForm,
+        model: IphoneTrustModel,
+        place: Place,
+        snapshot: AppSnapshot,
+        now: () -> AppSnapshot,
+        actions: IphoneActions,
+        framed: (List<IphoneRow>) -> List<IphoneRow>,
+    ): (List<IphoneRow>) -> List<IphoneRow> {
+        if (!vaultOpen(place, snapshot) || shows(place, snapshot)) return framed
+        return { own ->
+            val drawn = framed(own)
+            if (model.settingsOnShow()) form.sheet(IphoneSheet.SETTINGS) { rows(form, model, now, actions, now().instance?.card, base = IphoneSheet.SETTINGS) }
+            drawn
+        }
     }
 
     /**
@@ -322,7 +398,13 @@ internal object IphoneVaultRows {
      */
     private enum class CardPresses { ON, OFF, SETTINGS }
 
-    private fun rows(form: IphoneForm, model: IphoneTrustModel, now: () -> AppSnapshot, actions: IphoneActions, read: InstanceCardState?): List<IphoneRow> {
+    /**
+     * The rows of the page on show; with [base], the sheet that page is drawn in, the rows of the page under
+     * that sheet instead ([IphoneRowList.sheetBase]): an item's page with its editor closed under an item's editor, else the
+     * vault's list, each with every shown value hidden. A base asks the engine nothing of its own (the search's text is
+     * not handed to the query), shows no captured login's password and no one-time code.
+     */
+    private fun rows(form: IphoneForm, model: IphoneTrustModel, now: () -> AppSnapshot, actions: IphoneActions, read: InstanceCardState?, base: IphoneSheet? = null): List<IphoneRow> {
         val s = now()
         val content = model.content.value
         // Every page draws the server's card over the content's state read here, for the card read at the list read.
@@ -331,11 +413,11 @@ internal object IphoneVaultRows {
         // The item's page, read from the content at every build: an item that is gone draws the list again.
         val onShow = model.itemOnShowDetail()
         // The list's opening while the list is the page on show; on any other page what its captured logins showed goes.
-        val pendingOpening = model.pendingSavesOpening()
+        val pendingOpening = if (base != null) null else model.pendingSavesOpening()
         val rows = ArrayList<IphoneRow>()
         // The import the content holds open stands first, in place of every other page of the open vault.
         val csvImport = content?.state?.csvImport
-        if (content != null && csvImport != null) {
+        if (base == null && content != null && csvImport != null) {
             form.page("import")
             rows += top()
             rows += openVaultLines(form, model, s, content.state, actions)
@@ -345,7 +427,7 @@ internal object IphoneVaultRows {
         }
         // The export the content holds open stands next, in place of every other page of the open vault.
         val exporting = content?.state?.exporting
-        if (content != null && exporting != null) {
+        if (base == null && content != null && exporting != null) {
             form.page("export")
             rows += top()
             rows += openVaultLines(form, model, s, content.state, actions)
@@ -353,20 +435,21 @@ internal object IphoneVaultRows {
             rows += lockPress(form, s, actions)
             return rows
         }
-        if (content != null && onShow != null) {
-            // An item's page with its editor open: the person types the item's fields there.
-            val editing = actions.itemOnShow?.takeIf { it.itemId == onShow.itemId }?.editor != null
+        if (content != null && onShow != null && (base == null || base == IphoneSheet.EDIT)) {
+            // An item's page with its editor open: the person types the item's fields there. Under the editor's sheet, the
+            // page with its editor closed.
+            val editing = base == null && actions.itemOnShow?.takeIf { it.itemId == onShow.itemId }?.editor != null
             // One mark for the page of every item, and one for every item's editor: no item's id is in a mark.
             form.page(if (editing) "item.editor" else "item")
             rows += top(if (editing) CardPresses.OFF else CardPresses.ON)
             rows += openVaultLines(form, model, s, content.state, actions)
-            rows += IphoneItemRows.rows(form, content, onShow, s.busy, actions)
+            rows += IphoneItemRows.rows(form, content, onShow, s.busy, actions, hidden = base != null)
             rows += lockPress(form, s, actions)
             return rows
         }
-        // A new item's editor of this opening stands in place of the search, the items and the Add.
+        // A new item's editor of this opening stands in place of the search, the items and the list's bar presses.
         val adding = model.addingOnShow()
-        if (content != null && adding != null) {
+        if (base == null && content != null && adding != null) {
             form.page("item.new")
             rows += top(CardPresses.OFF)
             rows += openVaultLines(form, model, s, content.state, actions)
@@ -374,9 +457,9 @@ internal object IphoneVaultRows {
             rows += lockPress(form, s, actions)
             return rows
         }
-        // The Trash the content holds open stands in place of the search, the items and the Add.
+        // The Trash the content holds open stands in place of the search, the items and the list's bar presses.
         val trash = content?.state?.trash
-        if (content != null && trash != null) {
+        if (base == null && content != null && trash != null) {
             form.page("trash")
             rows += top()
             rows += openVaultLines(form, model, s, content.state, actions)
@@ -384,27 +467,27 @@ internal object IphoneVaultRows {
             rows += lockPress(form, s, actions)
             return rows
         }
-        // The Password health page of this content stands in place of the search, the items and the Add, while the
+        // The Password health page of this content stands in place of the search, the items and the list's bar presses, while the
         // content holds its health view.
         val health = content?.state?.health
-        if (content != null && health != null && model.healthOnShow()) {
+        if (base == null && content != null && health != null && model.healthOnShow()) {
             form.page("health")
             rows += top()
             rows += openVaultLines(form, model, s, content.state, actions)
             rows += IphoneHealthRows.rows(form, content.state, health, s, actions)
             return rows
         }
-        // The Settings page of this content stands in place of the search, the items and the Add.
+        // The Settings page of this content stands in place of the search, the items and the list's bar presses.
         val account = s.account
-        if (content != null && account != null && model.settingsOnShow()) {
+        if (base == null && content != null && account != null && model.settingsOnShow()) {
             form.page("settings")
             rows += top(CardPresses.SETTINGS)
             rows += openVaultLines(form, model, s, content.state, actions)
             rows += settingsRows(form, model, account, s, content.state, model.backupSaid, actions)
             return rows
         }
-        // The import's first page of this content stands in place of the search, the items and the Add.
-        if (content != null && model.importSourceOnShow()) {
+        // The import's first page of this content stands in place of the search, the items and the list's bar presses.
+        if (base == null && content != null && model.importSourceOnShow()) {
             form.page("import.source")
             rows += top()
             rows += openVaultLines(form, model, s, content.state, actions)
@@ -412,8 +495,8 @@ internal object IphoneVaultRows {
             rows += lockPress(form, s, actions)
             return rows
         }
-        // The Sharing page of this content stands in place of the search, the items and the Add, drawn from this snapshot.
-        if (content != null && account != null && model.sharingOnShow()) {
+        // The Sharing page of this content stands in place of the search, the items and the list's bar presses, drawn from this snapshot.
+        if (base == null && content != null && account != null && model.sharingOnShow()) {
             form.page("sharing")
             rows += top()
             // As Android's Sharing screen: a read-only vault is said in its own block on this page, not above it.
@@ -424,22 +507,25 @@ internal object IphoneVaultRows {
         }
         form.page("list")
         // The field is what the query is: a list built after the form was dropped (an account's screen came and went)
-        // shows an empty field, and the engine's query follows it.
-        search(form, model)
+        // shows an empty field, and the engine's query follows it. A base hands the engine nothing.
+        if (base == null) search(form, model)
         val state = model.content.value?.state
         val searched = state?.items.orEmpty()
         val vault = effectiveVault(model.listVault, state?.vaults.orEmpty())
         val items = listView(searched, model.listByRecent, model.listKind, vault)
         val aboveRows = above(form, model, s, actions, CardPresses.ON, state, read)
-        // The quick-unlock question stands first, and comes only while nothing else stands above the list.
+        // The list's large title is its first row; the bar draws it.
+        rows += IphoneRow.Title(TITLE, IphoneSentences.placeholder(IphonePlaceholder.VAULT_TITLE), false, false)
+        // The quick-unlock question stands next, and comes only while nothing else stands above the list.
         rows += quickFrontRows(form, model, s, aboveRows.isEmpty(), actions)
         rows += aboveRows
         rows += openVaultLines(form, model, s, state, actions)
         if (state != null) rows += stateLines(form, model, state, rows.any { it.id == STOPPED }, s, actions)
         rows += form.input(SEARCH, IphoneSentences.placeholder(IphonePlaceholder.VAULT_SEARCH), IphoneInputKind.SEARCH, false, false, false, true, null)
-        if (state != null) rows += controlRows(form, model, s, actions)
-        if (state != null) rows += vaultRows(form, model, state, vault, s, actions)
-        if (state != null && canAdd(state)) rows += addRows(form, model, s, actions)
+        // The closed line of the vault in force stays where the vault's press stood, above the items.
+        if (state != null) state.vaults.firstOrNull { it.vaultId == vault }?.closedLine?.let {
+            rows += IphoneRow.Line(VAULT_IN_CLOSED_LINE, IphoneText.Plain(it), IphoneLineLook.QUIET)
+        }
         if (items.isEmpty()) {
             // Nothing matches a search or a filter that leaves nothing of the items; else the vault holds nothing yet.
             val filtering = searched.isNotEmpty() && (model.listKind != KIND_ALL || vault != VAULT_ALL)
@@ -473,9 +559,12 @@ internal object IphoneVaultRows {
         if (state != null) rows += syncNowPress(form, model, state, s, actions)
         if (state != null) rows += trashPress(form, model, s, actions)
         if (state != null) rows += sharingPress(form, model, state, s, actions)
-        // The plain list's Settings and Lock stand in its top bar, Settings at the leading edge and Lock at the trailing one.
+        // The plain list's bar: Settings at the leading edge; at the trailing edge, in this order, Sort and filter, Lock and
+        // New, each a symbol, the two menus with their items.
+        if (state != null) rows += sortFilterMenu(form, model, state, vault, s, actions)
         if (state != null) rows += settingsPress(form, model, state, s, actions, IphonePressPlace.BAR_LEADING)
         rows += lockPress(form, s, actions, place = IphonePressPlace.BAR_TRAILING)
+        if (state != null && canAdd(state)) rows += newMenu(form, model, s, actions)
         return rows
     }
 
@@ -483,8 +572,9 @@ internal object IphoneVaultRows {
      * What Android draws above every screen of the open vault, after the lines of [above]: the account's lines
      * ([accountLines]), then the content's own notice with its Close ([contentNoticeRows]) where a content's [state]
      * stands. The list and every other page of the open vault draw these same rows under the same ids: a notice that
-     * arrives while any page stands is drawn on that page, and as the pages share the list's key, a Close drawn on one
-     * page and pressed on another acts only as that page's Close of the same notice. The Sharing page alone leaves out
+     * arrives while any page stands is drawn on that page. The pages share the list's key, yet a Close drawn on one page
+     * does nothing once another page of the open vault was read, or an item's page or an editor opened or closed, since
+     * it was drawn ([IphoneForm]); Swift draws the Close again from the fresh rows. The Sharing page alone leaves out
      * the read-only vaults' lines ([readOnlyAbove] false): it says each in that vault's own block.
      */
     private fun openVaultLines(
@@ -577,90 +667,49 @@ internal object IphoneVaultRows {
         if (held != VAULT_ALL && vaults.none { it.vaultId == held }) VAULT_ALL else held
 
     /**
-     * The vault's press, only where the content lists more than one vault, with the words of the vault in force ([vault]):
-     * every vault, or that vault's name as the content gives it. While the model holds that the vault's choices are asked
-     * ([IphoneTrustModel.listVaultsAsked]), in its place a quiet press for every vault, one per listed vault in the
-     * content's order (a vault closed for writing followed by its closed line, as Android's menu entry carries it) and a
-     * quiet cancel. Under them, the closed line of the vault in force where it is closed, as Android says it above its
-     * items. Where the content lists one vault or none there is no press and no choices, and the closed line of the vault
-     * in force still stands. Enabled only while the engine is not busy.
+     * The bar's Sort and filter press ([SORT_FILTER]), drawn as [SYMBOL_SORT_FILTER] at the trailing edge, and its menu in
+     * groups parted by gaps: the sort's two choices (by name, by the last change); the four choices of the filter by kind;
+     * and, only where the content lists more than one vault, every vault and then each listed vault by its name in the
+     * content's order, a vault closed for writing with its closed line as its second line, as Android's menu entry carries
+     * it. In each group the choice in force is the chosen one: the sort and the kind the model holds, and the vault in
+     * force ([vault]). A choice's tap holds what it names, as the model checks it at the tap. Enabled only while the engine
+     * is not busy.
      */
-    private fun vaultRows(form: IphoneForm, model: IphoneTrustModel, state: ContentState, vault: String, s: AppSnapshot, actions: IphoneActions): List<IphoneRow> {
-        val vaults = state.vaults
-        val asked = model.listVaultsAsked
-        val inForce = vaults.firstOrNull { it.vaultId == vault }
-        if (vaults.size < 2) {
-            return inForce?.closedLine?.let { listOf(IphoneRow.Line(VAULT_IN_CLOSED_LINE, IphoneText.Plain(it), IphoneLineLook.QUIET)) }.orEmpty()
-        }
+    private fun sortFilterMenu(form: IphoneForm, model: IphoneTrustModel, state: ContentState, vault: String, s: AppSnapshot, actions: IphoneActions): IphoneRow {
         val enabled = !s.busy
-        val rows = ArrayList<IphoneRow>()
-        if (!asked) {
-            val label = inForce?.let { IphoneText.Plain(it.name) } ?: IphoneSentences.placeholder(IphonePlaceholder.LIST_ALL_VAULTS)
-            rows += form.press(VAULT_IN, label, null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
+        val items = ArrayList<IphoneRow>()
+        fun at(group: String, choice: String) = "$SORT_FILTER.$group.$choice"
+        for ((choice, recent) in listOf(SORT_NAME to false, SORT_RECENT to true)) {
+            val words = if (recent) IphonePlaceholder.LIST_SORT_RECENT else IphonePlaceholder.LIST_SORT_NAME
+            items += form.choice(at(SORT_FILTER_SORT, choice), IphoneSentences.placeholder(words), null, model.listByRecent == recent, enabled) {
                 model.trashSaidGoes()
-                actions.askListVaults()
-                run.done()
-            }
-        } else {
-            rows += form.press("$VAULT_IN.$VAULT_ALL", IphoneSentences.placeholder(IphonePlaceholder.LIST_ALL_VAULTS), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
-                model.trashSaidGoes()
-                actions.chooseListVault(VAULT_ALL)
-                run.done()
-            }
-            for (v in vaults) {
-                val id = "$VAULT_IN.${v.vaultId}"
-                rows += form.press(id, IphoneText.Plain(v.name), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
-                    model.trashSaidGoes()
-                    actions.chooseListVault(v.vaultId)
-                    run.done()
-                }
-                v.closedLine?.let { rows += IphoneRow.Line("$id.closed", IphoneText.Plain(it), IphoneLineLook.QUIET) }
-            }
-            rows += form.press("$VAULT_IN.cancel", IphoneSentences.placeholder(IphonePlaceholder.ITEM_CANCEL), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
-                model.trashSaidGoes()
-                actions.cancelListVaults()
-                run.done()
+                if (model.listByRecent != recent) actions.toggleListSort()
             }
         }
-        inForce?.closedLine?.let { rows += IphoneRow.Line(VAULT_IN_CLOSED_LINE, IphoneText.Plain(it), IphoneLineLook.QUIET) }
-        return rows
-    }
-
-    /**
-     * The sort's press, with the words of the sort in force, and the kind's press, with the words of the kind in force;
-     * while the model holds that the kind's choices are asked ([IphoneTrustModel.listKindsAsked]), in the kind press's
-     * place one quiet press per choice and a quiet cancel. Enabled only while the engine is not busy.
-     */
-    private fun controlRows(form: IphoneForm, model: IphoneTrustModel, s: AppSnapshot, actions: IphoneActions): List<IphoneRow> {
-        val enabled = !s.busy
-        val rows = ArrayList<IphoneRow>()
-        val sortWords = if (model.listByRecent) IphonePlaceholder.LIST_SORT_RECENT else IphonePlaceholder.LIST_SORT_NAME
-        rows += form.press(SORT, IphoneSentences.placeholder(sortWords), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
-            model.trashSaidGoes()
-            actions.toggleListSort()
-            run.done()
-        }
-        if (!model.listKindsAsked) {
-            rows += form.press(KIND, IphoneSentences.placeholder(kindFilterWords(model.listKind)), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
-                model.trashSaidGoes()
-                actions.askListKinds()
-                run.done()
-            }
-            return rows
-        }
+        items += IphoneRow.Gap("$SORT_FILTER.gap.$SORT_FILTER_KIND")
         for (kind in KIND_CHOICES) {
-            rows += form.press("$KIND.$kind", IphoneSentences.placeholder(kindFilterWords(kind)), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
+            items += form.choice(at(SORT_FILTER_KIND, kind), IphoneSentences.placeholder(kindFilterWords(kind)), null, model.listKind == kind, enabled) {
                 model.trashSaidGoes()
                 actions.chooseListKind(kind)
-                run.done()
             }
         }
-        rows += form.press(KIND_CANCEL, IphoneSentences.placeholder(IphonePlaceholder.ITEM_CANCEL), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
-            model.trashSaidGoes()
-            actions.cancelListKinds()
-            run.done()
+        if (state.vaults.size >= 2) {
+            items += IphoneRow.Gap("$SORT_FILTER.gap.$SORT_FILTER_VAULT")
+            items += form.choice(at(SORT_FILTER_VAULT, VAULT_ALL), IphoneSentences.placeholder(IphonePlaceholder.LIST_ALL_VAULTS), null, vault == VAULT_ALL, enabled) {
+                model.trashSaidGoes()
+                actions.chooseListVault(VAULT_ALL)
+            }
+            for (v in state.vaults) {
+                val vaultId = v.vaultId
+                val closed = v.closedLine?.let { IphoneText.Plain(it) }
+                items += form.choice(at(SORT_FILTER_VAULT, vaultId), IphoneText.Plain(v.name), closed, vault == vaultId, enabled) {
+                    model.trashSaidGoes()
+                    actions.chooseListVault(vaultId)
+                }
+            }
         }
-        return rows
+        val label = IphoneSentences.placeholder(IphonePlaceholder.VAULT_SORT_FILTER)
+        return form.barMenu(SORT_FILTER, label, IphonePressStyle.QUIET, enabled, IphonePressPlace.BAR_TRAILING, SYMBOL_SORT_FILTER, items)
     }
 
     /** The words of the filter by kind: one of the three kinds, else every kind. */
@@ -675,37 +724,35 @@ internal object IphoneVaultRows {
     fun canAdd(state: ContentState): Boolean = !state.serverStopped && state.sync != VaultSyncState.STOPPED
 
     /**
-     * The Add press, as Android offers it on the plain list; while the model holds that the kinds are asked
-     * ([IphoneTrustModel.addKindsAsked]), in its place one press per kind with the kind's words and a quiet cancel that
-     * puts the Add press back. A kind's press opens the new item's editor ([IphoneActions.openAddingItem]); the search
-     * field's text is then held by the engine's query, as at an entry's tap.
+     * The bar's New press ([NEW]), drawn as [SYMBOL_NEW] at the trailing edge where Android offers its Add on the plain
+     * list, and its menu: one press per kind of a new item, in the order of [IphoneItemNewRows.KINDS], each with its words
+     * ([newWords]) and its symbol ([SYMBOL_NEW_KIND]). A kind's press opens the new item's editor
+     * ([IphoneActions.openAddingItem]); the search field's text is then held by the engine's query, as at an entry's tap.
+     * Enabled only while the engine is not busy.
      */
-    private fun addRows(form: IphoneForm, model: IphoneTrustModel, s: AppSnapshot, actions: IphoneActions): List<IphoneRow> {
+    private fun newMenu(form: IphoneForm, model: IphoneTrustModel, s: AppSnapshot, actions: IphoneActions): IphoneRow {
         val enabled = !s.busy
-        if (!model.addKindsAsked) {
-            return listOf(
-                form.press(ADD, IphoneSentences.placeholder(IphonePlaceholder.ITEM_ADD), null, IphonePressStyle.SECOND, enabled, false, emptyList()) { _, run ->
-                    model.trashSaidGoes()
-                    actions.askAddKinds()
-                    run.done()
-                },
-            )
-        }
-        val rows = ArrayList<IphoneRow>()
-        for (kind in IphoneItemNewRows.KINDS) {
-            rows += form.press("$ADD.$kind", IphoneSentences.placeholder(kindPlaceholder(kind)), null, IphonePressStyle.SECOND, enabled, false, emptyList()) { _, run ->
+        val items = IphoneItemNewRows.KINDS.map { kind ->
+            form.menuPress("$NEW.$kind", IphoneSentences.placeholder(newWords(kind)), enabled, SYMBOL_NEW_KIND.getValue(kind)) { _, run ->
                 model.trashSaidGoes()
                 run.setFlag(SEARCH_HELD, true)
                 actions.openAddingItem(kind)
                 run.done()
             }
         }
-        rows += form.press(ADD_CANCEL, IphoneSentences.placeholder(IphonePlaceholder.ITEM_CANCEL), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
-            model.trashSaidGoes()
-            actions.cancelAddKinds()
-            run.done()
-        }
-        return rows
+        val label = IphoneSentences.placeholder(IphonePlaceholder.NEW_ITEM)
+        return form.barMenu(NEW, label, IphonePressStyle.QUIET, enabled, IphonePressPlace.BAR_TRAILING, SYMBOL_NEW, items)
+    }
+
+    /**
+     * The words of a new item of [kind], the same in the New menu and as the title of its editor: New login, New card,
+     * New note; any other kind is a new item.
+     */
+    internal fun newWords(kind: String): IphonePlaceholder = when (kind) {
+        "login" -> IphonePlaceholder.NEW_LOGIN
+        "card" -> IphonePlaceholder.NEW_CARD
+        "note" -> IphonePlaceholder.NEW_NOTE
+        else -> IphonePlaceholder.NEW_ITEM
     }
 
     /**
@@ -763,7 +810,8 @@ internal object IphoneVaultRows {
     }
 
     /**
-     * The Settings page, in Android's order: a way back to the list ([IphoneActions.closeSettings]) and its title; the
+     * The Settings page, in Android's order: its way out to the list, Done in the bar as Settings' sheet has it
+     * ([IphoneForm.backWords], [IphoneActions.closeSettings]), and its title; the
      * account's email; the account ID as one field row under its title, in groups of four ([accountIdGroups]), with its
      * copy press, which after a copy draws the check and the line of the copy as an item field's does, then its line;
      * while a server is on
@@ -784,7 +832,7 @@ internal object IphoneVaultRows {
         // ([IphoneTrustModel.deletionUnderWay]) or a change of the master password is awaited
         // ([IphoneTrustModel.passwordChangeUnderWay]), so that neither runs out of sight.
         val held = model.deletionUnderWay || model.passwordChangeUnderWay
-        rows += form.back(SETTINGS_BACK, IphoneSentences.placeholder(IphonePlaceholder.ITEM_BACK), !held) { actions.closeSettings() }
+        rows += form.backWords(SETTINGS_BACK, IphoneBarWord.DONE, !held) { actions.closeSettings() }
         rows += IphoneRow.Title(SETTINGS_TITLE, IphoneSentences.placeholder(IphonePlaceholder.SETTINGS), false, false)
         rows += IphoneRow.Line(SETTINGS_EMAIL, IphoneText.Plain(account.email), IphoneLineLook.PLAIN)
         // The account ID as one field row, its title as the label, with its copy press: the copy gives the ID as the
@@ -1021,7 +1069,7 @@ internal object IphoneVaultRows {
         } else {
             val opening = model.trashOpeningOnShow()
             val step = model.trashPurgeAsked
-            // As the list's Add: only where something can be saved, and while nothing is busy.
+            // As the list's New menu: only where something can be saved, and while nothing is busy.
             val enabled = opening != null && canAdd(state) && !state.busy && !s.busy && !acting
             val asked = opening ?: Any()
             for (t in trash) rows += trashItemRows(form, t, asked, step == t.itemId, enabled, actions)
@@ -1256,7 +1304,7 @@ internal object IphoneVaultRows {
         ItemText.label(host) + (if (username.isEmpty()) "" else "  ·  " + ItemText.label(username))
 
     /**
-     * The quick-unlock question in front of the list, as its first row, while the model holds it there
+     * The quick-unlock question in front of the list, next after the list's title, while the model holds it there
      * ([IphoneTrustModel.quickFrontOnList], with [aboveFree] saying that nothing else stands above the list): one question
      * drawn in place, naming the biometric the phone said ([quickFrontQuestion]), the quiet line that Settings changes it
      * any time, Turn on ([IphoneActions.turnOnQuickUnlockInFront]) and Not now ([IphoneActions.quickUnlockNotNowInFront]),

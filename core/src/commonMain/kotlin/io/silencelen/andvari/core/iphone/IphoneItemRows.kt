@@ -18,7 +18,7 @@ import io.silencelen.andvari.core.app.content.emptyLine
  * stands after the password where the detail says the item has one: the engine's code of the moment of each build, with
  * its seconds and its copy press, or its label alone where the engine gives none. Where Android offers Delete
  * ([canDelete]), its press is the page's last row, asking first in place, and where Android offers Edit ([canEdit]), its
- * press stands directly before Delete's. While an editor stands on the page, its rows stand in place of all the page's own
+ * press stands in the top bar as its words. While an editor stands on the page, its rows stand in place of all the page's own
  * ([IphoneItemEditRows]).
  */
 internal object IphoneItemRows {
@@ -144,9 +144,15 @@ internal object IphoneItemRows {
     /** What stands between the parts of the kind line. */
     private const val PARTS = " · "
 
-    fun rows(form: IphoneForm, content: VaultContent, d: ItemDetail, busy: Boolean, actions: IphoneActions): List<IphoneRow> {
+    /**
+     * The page of [d]; [hidden]: as the base under its editor's sheet draws it ([IphoneRowList.sheetBase]), with its
+     * editor closed and every shown value hidden (no secret shown, no earlier version's password, no one-time code), and
+     * without a login's health lines, which are read from its password: nothing of them is read for it.
+     */
+    fun rows(form: IphoneForm, content: VaultContent, d: ItemDetail, busy: Boolean, actions: IphoneActions, hidden: Boolean = false): List<IphoneRow> {
         // The page of this item as the model holds it: its secrets shown at the person's press, and its model.
-        val page = actions.itemOnShow?.takeIf { it.itemId == d.itemId }
+        val held = actions.itemOnShow?.takeIf { it.itemId == d.itemId }
+        val page = if (!hidden) held else held?.let { it.withEditor(null).remade(emptyMap(), it.copied, it.copiedUntil).withVersionShown(emptyMap()) }
         // An editor standing on the page stands in place of all its rows.
         val editor = page?.editor
         if (page != null && editor != null) return IphoneItemEditRows.rows(form, page, editor, d, content.state, canDelete(d, content.state), busy, actions)
@@ -154,7 +160,7 @@ internal object IphoneItemRows {
         rows += form.back(BACK, IphoneSentences.placeholder(IphonePlaceholder.ITEM_BACK), !busy) { actions.closeItem() }
         rows += IphoneRow.Title(NAME, IphoneText.Plain(d.name), false, false)
         rows += IphoneRow.Header(KIND, IphoneEntryKind.of(d.type), initial(d.name), IphoneText.Plain(kindLine(content, d)))
-        if (d.type == "login") rows += healthRows(content, d.itemId)
+        if (d.type == "login" && !hidden) rows += healthRows(content, d.itemId)
         // Each field is one field row; a hidden one stands only while the page is the model's.
         fun addSecret(id: String, label: IphonePlaceholder, f: SecretField, mono: Boolean, hiddenValue: IphoneText? = null, hiddenSpoken: IphoneText? = null) {
             if (page != null) rows += secretRows(form, page, id, label, f, mono, busy, actions, hiddenValue, hiddenSpoken)
@@ -167,7 +173,7 @@ internal object IphoneItemRows {
         }
         d.username?.let { addField(USERNAME, IphonePlaceholder.ITEM_USERNAME, it, true) { c -> c.itemDetail(itemId)?.username } }
         if (d.hasPassword) addSecret(PASSWORD_ROW, IphonePlaceholder.ITEM_PASSWORD, SecretField.PASSWORD, true)
-        if (d.hasTotp && page != null) rows += codeRows(form, page, content, busy)
+        if (d.hasTotp && page != null) rows += codeRows(form, page, busy, actions, hidden)
         d.uris.forEachIndexed { i, uri -> rows += websiteRows(form, page, "$ADDRESS.$i", i, uri, busy) }
         d.card?.let { card ->
             card.cardholder?.let { addField(CARDHOLDER, IphonePlaceholder.ITEM_CARDHOLDER, it, false) { c -> c.itemDetail(itemId)?.card?.cardholder } }
@@ -372,8 +378,9 @@ internal object IphoneItemRows {
      * The password an earlier version held, as Android's page offers it: one field row of id [id], under the password's
      * label, in the fixed-width face; its value the mask, or the text [page] holds for the version [rev] while it is
      * shown ([IphoneTrustModel.showVersionPassword]); its eye the press that shows it, or hides it again
-     * ([IphoneTrustModel.hideVersionPassword]); and its copy press, read from the engine at the tap while [page]'s item is
-     * still on show ([IphoneTrustModel.versionPasswordToCopy]), with the line of a copy made after the row. The presses
+     * ([IphoneTrustModel.hideVersionPassword]); and its copy press, read through the ask while [page]'s item is still on
+     * show ([IphoneTrustModel.versionPasswordToCopy]) and handed over as a clip ([askedClipRows]), with the line of a copy
+     * Swift wrote after the row. The presses
      * carry the item's id, so a press kept from one item's page is never offered on another's.
      */
     private fun versionPasswordRows(
@@ -400,7 +407,9 @@ internal object IphoneItemRows {
                 run.done()
             }
         }
-        val (clip, said) = fieldCopy(form, page, mark, busy) { owner.versionPasswordToCopy(itemId, opening, rev, mark) }
+        val (clip, said) = askedClipParts(form, "$mark.$itemId", mark + SAID, page.copied == mark, busy, { owner.clipboardClearMs() }) { given ->
+            owner.versionPasswordToCopy(itemId, opening, rev, mark, given)
+        }
         val label = IphoneSentences.placeholder(IphonePlaceholder.ITEM_PASSWORD)
         return listOfNotNull(form.secretField(id, label, value?.let { IphoneText.Plain(it) }, true, eye, clip, page.copied == mark), said)
     }
@@ -437,14 +446,13 @@ internal object IphoneItemRows {
     fun canEdit(d: ItemDetail, state: ContentState): Boolean = canDelete(d, state) && d.type in EDIT_KINDS
 
     /**
-     * The Edit press, as Android's page offers it directly before Delete: its tap opens the editor on [page]
-     * ([IphoneActions.openItemEditor]) and changes nothing in the item. It carries the item's id, so a press kept from one
-     * item's page is never offered on another's.
+     * The page's one Edit press, drawn as its words at the trailing edge of the top bar ([IphoneBarWord.EDIT]), offered
+     * where Android's page offers Edit: its tap opens the editor on [page] ([IphoneActions.openItemEditor]) and changes
+     * nothing in the item. It carries the item's id, so a press kept from one item's page is never offered on another's.
      */
     private fun editPress(form: IphoneForm, page: IphoneTrustModel.ItemOnShow, busy: Boolean, actions: IphoneActions): IphoneRow.Press {
         val itemId = page.itemId
-        val label = IphoneSentences.placeholder(IphonePlaceholder.ITEM_EDIT_BUTTON)
-        return form.press("${IphoneItemEditRows.ROOT}.$itemId", label, null, IphonePressStyle.MAIN,!busy && !page.deleting, false, emptyList()) { _, run ->
+        return form.barWords("${IphoneItemEditRows.ROOT}.$itemId", IphoneBarWord.EDIT, !busy && !page.deleting, false, emptyList(), emptyList()) { _, run ->
             actions.openItemEditor(itemId)
             run.done()
         }
@@ -624,34 +632,54 @@ internal object IphoneItemRows {
     }
 
     /**
-     * The one-time code as a section of its own, between two gaps, read from [content] at this build and held nowhere:
-     * one code row ([IphoneForm.oneTimeCode]) with the engine's code of now in groups of three, large, under its label,
-     * the seconds it has left of its period, and the copy press it holds, read from the engine at the tap while [page]'s
-     * item is still on show in the same opening ([IphoneTrustModel.codeToCopy]), for the model's time
-     * ([IphoneTrustModel.clipboardClearMs]), with the line of a copy made after the row. Where the content gives no code,
-     * the label stands alone as one quiet line. The model's tick builds the page again each second while the code is on
-     * show ([IphoneTrustModel.codeBeat]).
+     * The one-time code as a section of its own, between two gaps. Nothing is read from the content at the build: the
+     * code stands only once the ask answered it at the person's press ([IphoneTrustModel.showCode]) and while [page] holds
+     * it ([IphoneTrustModel.ItemOnShow.code]). Then: one code row ([IphoneForm.timedCode]) with the code in groups of
+     * three, large, under its label, the seconds it has left of its period, its eye that hides it again
+     * ([IphoneActions.hideCode]) and its copy press. Before that, after Hide, or once its period is over: one field row as
+     * a password's ([IphoneForm.secretField]), its label over the password's hidden face ([MASK]), its eye that shows it
+     * ([IphoneActions.showCode]) and its copy press. The copy is read through the ask while [page]'s item is still on show
+     * in the same opening ([IphoneTrustModel.codeToCopy]) and handed over as a clip ([askedClipParts]), for the model's
+     * time ([IphoneTrustModel.clipboardClearMs]), with the line of a copy Swift wrote after the row. The model's tick
+     * builds the page again each second while the code is shown ([IphoneTrustModel.codeBeat]). The presses carry the
+     * item's id. [hidden]: as a sheet's base draws it ([IphoneRowList.sheetBase]), the code is never shown, whatever
+     * [page] holds: the field row with the hidden face stands.
      */
-    private fun codeRows(form: IphoneForm, page: IphoneTrustModel.ItemOnShow, content: VaultContent, busy: Boolean): List<IphoneRow> {
+    private fun codeRows(form: IphoneForm, page: IphoneTrustModel.ItemOnShow, busy: Boolean, actions: IphoneActions, hidden: Boolean = false): List<IphoneRow> {
         val itemId = page.itemId
         val opening = page.opening
         val owner = page.owner
         val label = IphoneSentences.placeholder(IphonePlaceholder.ITEM_CODE)
         val gap = IphoneRow.Gap(CODE + CODE_GAP)
         val end = IphoneRow.Gap(CODE + CODE_END)
-        val now = content.oneTimeCode(itemId) ?: return listOf(gap, IphoneRow.Line(CODE, label, IphoneLineLook.QUIET), end)
+        val at = owner.clipNow()
+        val shown = if (hidden) null else page.code?.takeIf { !it.over(at) }
         val mark = CODE + COPY
-        val (clip, said) = fieldCopy(form, page, mark, busy) { owner.codeToCopy(itemId, opening, mark) }
-        val code = form.oneTimeCode(CODE + VALUE, label, now.code.chunked(CODE_GROUP), now.secondsRemaining, now.periodSeconds, clip, page.copied == mark)
+        val (clip, said) = askedClipParts(form, "$mark.$itemId", mark + SAID, page.copied == mark, busy, { owner.clipboardClearMs() }) { given ->
+            owner.codeToCopy(itemId, opening, mark, given)
+        }
+        if (shown == null) {
+            val show = form.press("$CODE$SHOW$itemId", IphoneSentences.placeholder(IphonePlaceholder.ITEM_REVEAL), null, IphonePressStyle.QUIET, !busy, false, emptyList()) { _, run ->
+                actions.showCode(itemId)
+                run.done()
+            }
+            val field = form.secretField(CODE, label, null, true, show, clip, page.copied == mark)
+            return listOfNotNull(gap, field, said, end)
+        }
+        val hide = form.press("$CODE$HIDE$itemId", IphoneSentences.placeholder(IphonePlaceholder.ITEM_HIDE), null, IphonePressStyle.QUIET, !busy, false, emptyList()) { _, run ->
+            actions.hideCode(itemId)
+            run.done()
+        }
+        val periodSeconds = (shown.periodMs / 1_000L).toInt()
+        val code = form.timedCode(CODE + VALUE, label, shown.text.chunked(CODE_GROUP), shown.secondsLeft(at).toInt(), periodSeconds, clip, page.copied == mark, hide)
         return listOfNotNull(gap, code, said, end)
     }
 
     /**
-     * The quiet press of the copy whose mark is [mark] on [page], for a field or code row to hold, for the model's time
-     * ([IphoneTrustModel.clipboardClearMs]), [give] read at the tap only; and, while the page holds that mark (a copy made
-     * there, its time not yet over), the line to stand directly after that row: what the system does with the copy,
-     * counted over the clip's own time in whole seconds ([IphoneForm.clipTime]), while the press reads that it copied.
-     * The press's id is the mark and the item's id, with or without the sign.
+     * A plain field's copy press of mark [mark] on [page], for the model's time ([IphoneTrustModel.clipboardClearMs]),
+     * [give] read at the tap only, and, while the page holds that mark (a copy made there, its time not yet over), the
+     * line that follows the field ([clipParts]): the press for the field row to hold, the line to stand after it. The
+     * press's id is the mark and the item's id.
      */
     private fun fieldCopy(form: IphoneForm, page: IphoneTrustModel.ItemOnShow, mark: String, busy: Boolean, give: () -> String?): Pair<IphoneRow.Press, IphoneRow.Line?> {
         val owner = page.owner
@@ -659,12 +687,12 @@ internal object IphoneItemRows {
     }
 
     /**
-     * The quiet press of a copy under [id] that gives its text at the tap (a plain field, the one-time code, an earlier
-     * version's password, Settings' account ID field), for the time [clearMs] gives, [give] read at the tap only; and,
-     * while [signed] (a copy of this press made, its time not yet over), the press reads that it copied and one quiet line
-     * stands under [said]: what the system does with the copy, counted over the clip's own time in whole seconds
-     * ([IphoneForm.clipTime]). Null for no line. A field row holds the press and draws its check while [signed], and the
-     * line stands directly after that row.
+     * The quiet press of a copy under [id] that gives its text at the tap (a plain field or Settings' account ID field,
+     * never a stored secret), for the time [clearMs] gives, [give] read at the tap only; and, while [signed] (a copy of
+     * this press made, its time not yet over), the press reads that it copied and one quiet line stands under [said]: what
+     * the system does with the copy, counted over the clip's own time in whole seconds ([IphoneForm.clipTime]). Null for
+     * no line. A field row holds the press and draws its check while [signed], and the line stands directly after that
+     * row.
      */
     internal fun clipParts(form: IphoneForm, id: String, said: String, signed: Boolean, busy: Boolean, clearMs: () -> Long, give: () -> String?): Pair<IphoneRow.Press, IphoneRow.Line?> {
         val label = IphoneSentences.placeholder(if (signed) IphonePlaceholder.ITEM_COPIED else IphonePlaceholder.ITEM_COPY)

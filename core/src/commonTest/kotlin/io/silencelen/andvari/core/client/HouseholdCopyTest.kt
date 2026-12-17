@@ -95,7 +95,7 @@ class HouseholdCopyTest {
         assertEquals("Android blocks unencrypted http:// connections to other devices — put your server behind https (a reverse proxy, or Tailscale Serve), then try again.", HouseholdCopy.CLEARTEXT_BLOCKED)
         // TWIN (F04): web Vault.tsx Trash header + delete confirm, android TrashScreen, desktop
         // TrashScreen. One sentence on all three; a client that reworded it drifts loudly here.
-        assertEquals("Restoring an item brings its attached files back too.", HouseholdCopy.TRASH_RESTORE_NO_ATTACHMENTS)
+        assertEquals("Restoring an item brings its attached files back too.", HouseholdCopy.TRASH_RESTORE_BRINGS_FILES)
     }
 
     // ---- enrollment / invite refusals (audit F26) ----

@@ -525,9 +525,13 @@ class NoticeCountsOnlyAtTheListsTopTest {
         val src = File("src/main/kotlin/io/silencelen/andvari/desktop/trust/VaultItemsScreens.kt").readText()
         val calls = Regex("""ContentSaid\(model, c, state[^)]*\)""").findAll(src).map { it.value }.toList()
         assertEquals(
-            listOf("ContentSaid(model, c, state, told = !listState.canScrollBackward)", "ContentSaid(model, c, state, told = false)"),
+            listOf(
+                "ContentSaid(model, c, state, told = false)",
+                "ContentSaid(model, c, state, told = !listState.canScrollBackward)",
+                "ContentSaid(model, c, state, told = false)",
+            ),
             calls,
-            "the list tells only at its top; the trash never",
+            "the list tells only at its top; the new password's waiting save and the trash never",
         )
     }
 }

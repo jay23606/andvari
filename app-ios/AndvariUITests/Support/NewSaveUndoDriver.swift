@@ -62,10 +62,10 @@ extension UITestCase {
     }
 
     /// On the page of the item [itemId] with its earlier versions open: each version's password shown by its press, in
-    /// turn, until one reads [word]. Nothing is restored. False after a failure: no version holds a password, a password
-    /// was not shown, or none holds [word].
+    /// turn, the ask answered with [password] where it asks, until one reads [word]. Nothing is restored. False after a
+    /// failure: no version holds a password, a password was not shown, or none holds [word].
     @discardableResult
-    func newSaveUndoVersionHolds(_ word: String, itemId: String, file: StaticString = #filePath, line: UInt = #line) -> Bool {
+    func newSaveUndoVersionHolds(_ word: String, itemId: String, answering password: String = Fixture.password, file: StaticString = #filePath, line: UInt = #line) -> Bool {
         let prefix = "vault.item.history."
         let marker = ".password.show."
         let shows = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier CONTAINS %@", prefix, marker))
@@ -86,6 +86,10 @@ extension UITestCase {
             guard !rev.isEmpty, rev.allSatisfy(\.isNumber) else { continue }
             let hide = element(root + ".password.hide." + itemId)
             pressNew(element(id), "the press that shows the password of the earlier version \(rev)", file: file, line: line)
+            // The press asks unless a yes of the last 30 s still stands, so the ask is answered only where it comes.
+            guard answerNewAsk(with: password, at: "the press that shows the password of the earlier version \(rev)", required: false, until: { hide.exists }, file: file, line: line) else {
+                return false
+            }
             if !waitUntil(15, { hide.exists }) {
                 dumpTree(app, as: "save-undo-version-password-not-shown")
                 XCTFail("the password of the earlier version \(rev) was not shown within 15 s of its press; \(newItemLifeOnShow())", file: file, line: line)

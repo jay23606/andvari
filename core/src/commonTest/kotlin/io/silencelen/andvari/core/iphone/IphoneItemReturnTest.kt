@@ -3,8 +3,11 @@ package io.silencelen.andvari.core.iphone
 import io.silencelen.andvari.core.app.AppApi
 import io.silencelen.andvari.core.app.AppPhase
 import io.silencelen.andvari.core.app.ItemDetail
+import io.silencelen.andvari.core.app.AskAgainApi
 import io.silencelen.andvari.core.app.OneTimeCode
+import io.silencelen.andvari.core.app.OneTimeCodeAnswer
 import io.silencelen.andvari.core.app.SecretField
+import io.silencelen.andvari.core.app.SecretUse
 import io.silencelen.andvari.core.app.content.FakeVaultContent
 import io.silencelen.andvari.core.app.content.VaultContent
 import io.silencelen.andvari.core.app.fake.FakeAppApi
@@ -25,12 +28,22 @@ import kotlin.test.assertTrue
  */
 class IphoneItemReturnTest {
     /** The engine's fake, handing a content that counts its reads of an item; its code read can throw instead. */
-    private class Watching(val fake: FakeAppApi) : AppApi by fake {
+    private class Watching(val fake: FakeAppApi) : AppApi by fake, AskAgainApi by fake {
         var reads = 0
         var codes = 0
         var returns = 0
         var codeThrows = false
         private var handed: Content? = null
+
+        /** The ask inside its grace: it answers at once with the counted content's code, a failing read answering nothing. */
+        override fun requestOneTimeCode(itemId: String, use: SecretUse, onResult: (OneTimeCodeAnswer?) -> Unit) {
+            val code = try {
+                content?.oneTimeCode(itemId)
+            } catch (e: IllegalStateException) {
+                null
+            }
+            onResult(code?.let { OneTimeCodeAnswer.Code(it) })
+        }
 
         inner class Content(val inner: VaultContent) : VaultContent by inner {
             override fun itemDetail(itemId: String): ItemDetail? {
@@ -105,10 +118,17 @@ class IphoneItemReturnTest {
             clock.now += ms
         }
 
+        /** The page of [id] opened and, where it has a code, the code shown by its Show press. */
         fun open(id: String) {
             val many = assertIs<IphoneRow.Many>(row(IphoneVaultRows.ITEMS))
             many.entries.single { it.id == id }.tap.press(emptyMap())
             assertEquals(id, m.itemOnShow.value?.itemId, "the bed: the page of $id")
+            showCode(id)
+        }
+
+        /** The code of [id] shown by its Show press, where the page offers one. */
+        fun showCode(id: String) {
+            (rows().singleOrNull { it.id == "vault.item.code.show.$id" } as? IphoneRow.Press)?.tap?.press(emptyMap())
         }
 
         /** The app leaves the front without locking; what that tells is let go. */
@@ -131,7 +151,7 @@ class IphoneItemReturnTest {
     private fun digits(s: String): String = s.filter { it.isDigit() }
 
     @Test
-    fun aReturnPastThePeriodsTurnTellsTheBeatOnceAndABuildShowsTheNewCode() {
+    fun aReturnPastThePeriodsTurnTellsTheBeatOnceAndHidesTheCodeUntilAPress() {
         val b = Bed()
         b.open(b.coded)
         b.m.tick()
@@ -140,11 +160,15 @@ class IphoneItemReturnTest {
         b.move(PERIOD_MS)
         val after = b.engine(b.coded)
         assertNotEquals(before, after, "the bed: the period turned")
+        val codes = b.api.codes
         b.m.returnedToForeground()
         assertEquals(1, b.told(IphoneScreenPart.CODE_BEAT), "the beat is told once at the return: ${b.parts}")
         b.stillOpen()
         assertEquals(b.coded, b.m.itemOnShow.value?.itemId, "the page stays on show")
-        assertEquals(digits(after), digits(b.code().groups.joinToString("")), "a build shows the new code")
+        assertEquals(codes, b.api.codes, "nothing asked at the return")
+        assertTrue(b.rows().none { it.id == VALUE }, "the code is hidden")
+        b.showCode(b.coded)
+        assertEquals(digits(after), digits(b.code().groups.joinToString("")), "the press shows the new code")
         b.crashes.none()
     }
 
@@ -224,12 +248,17 @@ class IphoneItemReturnTest {
         b.api.codeThrows = true
         try {
             b.m.returnedToForeground()
+            assertEquals(codes, b.api.codes, "nothing asked at the return")
+            b.showCode(b.coded)
+            assertTrue(b.api.codes > codes, "the bed: the press asked for the code")
         } finally {
             b.api.codeThrows = false
         }
-        assertTrue(b.api.codes > codes, "the bed: the code was read at the return")
         assertEquals(returns + 1, b.api.returns, "the engine is told of the return")
         b.stillOpen()
+        assertTrue(b.rows().none { it.id == VALUE }, "a throw at the ask: no code on the page")
+        b.showCode(b.coded)
+        assertTrue(b.rows().any { it.id == VALUE }, "a press after it shows the code")
         b.move(1_000L)
         b.parts.clear()
         b.m.tick()

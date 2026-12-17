@@ -633,10 +633,7 @@ private fun trashEntryOf(b: FaultBed): Pair<String, Any> =
 /** The second step of delete forever asked for the first entry, where the Trash lists one. */
 private val purgeAsked: (FaultBed) -> Unit = { b -> val (id, o) = trashEntryOf(b); b.actions.askPurgeFromTrash(id, o) }
 
-/** The kinds of a new item asked on the open vault's list. */
-private val addKindsAsked: (FaultBed) -> Unit = { b -> b.actions.askAddKinds() }
-
-/** A new item's editor open, where the kinds are asked and none stands. */
+/** A new item's editor open, where none stands. */
 private val addingOpen: (FaultBed) -> Unit = { b -> if (b.m.addingItem == null) b.actions.openAddingItem("note") }
 
 /** A new item's editor open, with its question for leaving. */
@@ -692,12 +689,8 @@ internal val faultRows: List<FaultRow> = listOf(
         { b.actions.dismissContentNotice(mark) }
     },
     move("actions.toggleListSort", FakeScene.VAULTS) { b -> { b.actions.toggleListSort() } },
-    move("actions.askListKinds", FakeScene.VAULTS) { b -> { b.actions.askListKinds() } },
-    move("actions.chooseListKind", FakeScene.VAULTS, { b -> b.actions.askListKinds() }) { b -> { b.actions.chooseListKind("login") } },
-    move("actions.cancelListKinds", FakeScene.VAULTS, { b -> b.actions.askListKinds() }) { b -> { b.actions.cancelListKinds() } },
-    move("actions.askListVaults", FakeScene.VAULTS) { b -> { b.actions.askListVaults() } },
-    move("actions.chooseListVault", FakeScene.VAULTS, { b -> b.actions.askListVaults() }) { b -> { b.actions.chooseListVault("all") } },
-    move("actions.cancelListVaults", FakeScene.VAULTS, { b -> b.actions.askListVaults() }) { b -> { b.actions.cancelListVaults() } },
+    move("actions.chooseListKind", FakeScene.VAULTS) { b -> { b.actions.chooseListKind("login") } },
+    move("actions.chooseListVault", FakeScene.VAULTS) { b -> { b.actions.chooseListVault("all") } },
     // A call of the content, as a delete is: its answer is the content's.
     FaultRow("actions.openTrash", FakeScene.VAULTS) { b -> { _ -> b.actions.openTrash {} } },
     move("actions.closeTrash", FakeScene.VAULTS, { b -> b.actions.openTrash {} }) { b -> { b.actions.closeTrash() } },
@@ -992,6 +985,8 @@ internal val faultRows: List<FaultRow> = listOf(
     move("actions.closeItem", FakeScene.VAULTS, itemOpen) { b -> { b.actions.closeItem() } },
     move("actions.showSecret", FakeScene.VAULTS, itemOpen) { b -> val id = assertNotNull(b.m.itemOnShow.value).itemId; { b.actions.showSecret(id, SecretField.NOTES) } },
     move("actions.hideSecret", FakeScene.VAULTS, itemOpen) { b -> val id = assertNotNull(b.m.itemOnShow.value).itemId; { b.actions.hideSecret(id, SecretField.NOTES) } },
+    move("actions.showCode", FakeScene.VAULTS, itemOpen) { b -> val id = assertNotNull(b.m.itemOnShow.value).itemId; { b.actions.showCode(id) } },
+    move("actions.hideCode", FakeScene.VAULTS, itemOpen) { b -> val id = assertNotNull(b.m.itemOnShow.value).itemId; { b.actions.hideCode(id) } },
     move("actions.askDeleteItem", FakeScene.VAULTS, itemOpen) { b -> val id = assertNotNull(b.m.itemOnShow.value).itemId; { b.actions.askDeleteItem(id) } },
     FaultRow("actions.keepItem", FakeScene.VAULTS, setUp = itemOpen, arm = deleteAsked) { b -> val id = assertNotNull(b.m.itemOnShow.value).itemId; { _ -> b.actions.keepItem(id) } },
     // A call of the content, as a show is: its answer is the content's, which no fault of the engine's members reaches.
@@ -1047,7 +1042,7 @@ internal val faultRows: List<FaultRow> = listOf(
         val (_, n) = editorOf(b)
         ({ _ -> b.actions.removeEditorFile(n, file) })
     },
-    FaultRow("actions.editorFilesSaid", FakeScene.VAULTS, setUp = addKindsAsked, arm = addingOpen) { b ->
+    FaultRow("actions.editorFilesSaid", FakeScene.VAULTS, arm = addingOpen) { b ->
         val n = addingOf(b)
         ({ _ -> b.actions.editorFilesSaid(n) })
     },
@@ -1087,28 +1082,26 @@ internal val faultRows: List<FaultRow> = listOf(
         val opening: Any = b.m.itemOnShow.value?.opening ?: Any()
         ({ _ -> b.actions.showInItemEditor(id, opening, n, IphoneTrustModel.EditField.NOTES) {} })
     },
-    move("actions.askAddKinds", FakeScene.VAULTS) { b -> { b.actions.askAddKinds() } },
-    move("actions.cancelAddKinds", FakeScene.VAULTS, addKindsAsked) { b -> { b.actions.cancelAddKinds() } },
-    move("actions.openAddingItem", FakeScene.VAULTS, addKindsAsked) { b -> { b.actions.openAddingItem("note") } },
-    FaultRow("actions.chooseAddingVault", FakeScene.VAULTS, setUp = addKindsAsked, arm = addingOpen) { b ->
+    move("actions.openAddingItem", FakeScene.VAULTS) { b -> { b.actions.openAddingItem("note") } },
+    FaultRow("actions.chooseAddingVault", FakeScene.VAULTS, arm = addingOpen) { b ->
         val n = addingOf(b)
         ({ _ -> b.actions.chooseAddingVault(n, FakeVaultContent.PERSONAL_VAULT_ID) })
     },
-    FaultRow("actions.askLeaveAddingItem", FakeScene.VAULTS, setUp = addKindsAsked, arm = addingOpen) { b -> val n = addingOf(b); { _ -> b.actions.askLeaveAddingItem(n) } },
-    FaultRow("actions.keepAddingItem", FakeScene.VAULTS, setUp = addKindsAsked, arm = addingLeaveAsked) { b -> val n = addingOf(b); { _ -> b.actions.keepAddingItem(n) } },
-    FaultRow("actions.leaveAddingItem", FakeScene.VAULTS, setUp = addKindsAsked, arm = addingLeaveAsked) { b -> val n = addingOf(b); { _ -> b.actions.leaveAddingItem(n) } },
+    FaultRow("actions.askLeaveAddingItem", FakeScene.VAULTS, arm = addingOpen) { b -> val n = addingOf(b); { _ -> b.actions.askLeaveAddingItem(n) } },
+    FaultRow("actions.keepAddingItem", FakeScene.VAULTS, arm = addingLeaveAsked) { b -> val n = addingOf(b); { _ -> b.actions.keepAddingItem(n) } },
+    FaultRow("actions.leaveAddingItem", FakeScene.VAULTS, arm = addingLeaveAsked) { b -> val n = addingOf(b); { _ -> b.actions.leaveAddingItem(n) } },
     // A call of the content, as the editor's save is: made all the same where the editor went.
-    FaultRow("actions.saveAddingItem", FakeScene.VAULTS, setUp = addKindsAsked, arm = addingOpen) { b ->
+    FaultRow("actions.saveAddingItem", FakeScene.VAULTS, arm = addingOpen) { b ->
         val n = addingOf(b)
         val opening: Any = b.m.addingItem?.opening ?: Any()
         ({ _ -> b.actions.saveAddingItem(opening, n, "Added", emptyMap()) {} })
     },
-    FaultRow("actions.generateInAddingItem", FakeScene.VAULTS, setUp = addKindsAsked, arm = addingOpen) { b ->
+    FaultRow("actions.generateInAddingItem", FakeScene.VAULTS, arm = addingOpen) { b ->
         val n = addingOf(b)
         val opening: Any = b.m.addingItem?.opening ?: Any()
         ({ _ -> b.actions.generateInAddingItem(opening, n, "") })
     },
-    FaultRow("actions.addingPasswordStart", FakeScene.VAULTS, setUp = addKindsAsked, arm = addingOpen) { b ->
+    FaultRow("actions.addingPasswordStart", FakeScene.VAULTS, arm = addingOpen) { b ->
         val n = addingOf(b)
         val opening: Any = b.m.addingItem?.opening ?: Any()
         ({ _ -> b.actions.addingPasswordStart(opening, n) })

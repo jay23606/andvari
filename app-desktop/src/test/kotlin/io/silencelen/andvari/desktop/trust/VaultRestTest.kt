@@ -278,6 +278,6 @@ class VaultRestTest {
         assertEquals(listOf("ok", "bad", "gone", "blocked"), CHECK_VERDICTS)
         assertEquals("https://bank.example", webAddress("bank.example"))
         for (bad in listOf("javascript:alert(1)", "file:///etc/passwd", "", "bank example.com", "smb://host/share")) assertNull(webAddress(bad), bad)
-        assertTrue(src("VaultItemsScreens.kt").contains("if (generate) editing = Editing(\"login\", itemId, generate = true) else open = itemId"))
+        assertTrue(src("VaultItemsScreens.kt").contains("takeNewPasswordOffer(c, itemId) { s ->"))
     }
 }

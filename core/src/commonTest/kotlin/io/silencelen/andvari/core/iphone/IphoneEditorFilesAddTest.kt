@@ -157,7 +157,6 @@ class IphoneEditorFilesAddTest {
 
         /** A new note's editor: its number. */
         fun add(): Long {
-            actions.askAddKinds()
             actions.openAddingItem("note")
             return assertNotNull(m.addingItem, "the bed: a new item's editor stands").number
         }

@@ -194,6 +194,32 @@ const EXTENSION_BASE_RE = /^[a-z][a-z0-9+.-]*-extension:\/\/[^/?#]+\/$/;
 export type GateSender = { url?: string; origin?: string };
 
 /**
+ * Maps the letters A-Z to a-z and leaves every other character as it is. An engine may serialize the
+ * host of `sender.origin` in another letter case than the extension base (an upper-case UUID in one,
+ * lower case in the other), so the origin check compares both through this fold. Only A-Z: a full
+ * Unicode lower-casing also maps characters outside ASCII onto ASCII letters (the KELVIN SIGN becomes
+ * "k"), which would let a different origin string compare equal to ours.
+ */
+function foldAsciiCase(s: string): string {
+  let out = "";
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    out += c >= 65 && c <= 90 ? String.fromCharCode(c + 32) : s.charAt(i);
+  }
+  return out;
+}
+
+/**
+ * True when [origin] is this extension's own: a string equal to the base without its trailing slash, or to the
+ * base with it, ignoring only the case of A-Z. Anything else, a non-string included, is not ours.
+ */
+function isOwnOrigin(origin: unknown, extensionBase: string): boolean {
+  if (typeof origin !== "string") return false;
+  const folded = foldAsciiCase(origin);
+  return folded === foldAsciiCase(extensionBase.slice(0, -1)) || folded === foldAsciiCase(extensionBase);
+}
+
+/**
  * True when [sender] is one of THIS extension's pages (popup, options, connector, offscreen): `sender.url` is a page
  * of this extension AND, where the browser sets `sender.origin` (Chrome, Safari), that origin is this extension's own.
  * Another extension's page, or a frame with a web or opaque origin, can name our page's URL; Firefox sets no origin,
@@ -202,7 +228,7 @@ export type GateSender = { url?: string; origin?: string };
 export function isExtensionPageSender(sender: GateSender | undefined, extensionBase: string): boolean {
   if (!EXTENSION_BASE_RE.test(extensionBase)) return false;
   if (sender === undefined || sender === null) return false;
-  if (sender.origin !== undefined && sender.origin !== extensionBase.slice(0, -1)) return false;
+  if (sender.origin !== undefined && !isOwnOrigin(sender.origin, extensionBase)) return false;
   return typeof sender.url === "string" && sender.url.startsWith(extensionBase);
 }
 

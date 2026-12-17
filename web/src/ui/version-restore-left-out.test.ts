@@ -25,6 +25,11 @@ describe("the line after a version restore that left files out", () => {
     expect(versionRestoreLeftOutText("Locker", 3, 3)).toBe(fill(VERSION_RESTORE_FILES_LEFT_OUT, "Locker", "3"));
   });
 
+  it("the words say the server no longer holds the file for you, in both forms", () => {
+    expect(versionRestoreLeftOutText("Locker", 1, 1)).toBe("Restored that version of “Locker” without its attached file: the server no longer holds it for you.");
+    expect(versionRestoreLeftOutText("Locker", 3, 2)).toBe("Restored that version of “Locker” without 2 of its attached files: the server no longer holds them for you.");
+  });
+
   it("no file left out: nothing is said", () => {
     expect(versionRestoreLeftOutText("Locker", 2, 0)).toBeNull();
     expect(versionRestoreLeftOutText("Locker", 1, 0)).toBeNull();

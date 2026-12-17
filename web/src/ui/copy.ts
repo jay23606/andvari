@@ -1579,6 +1579,27 @@ export const OFFER_SIGNED = "The offer is signed by {0} in this vault's history.
 /** The generator over an existing password asks first ("tap" said nothing to a mouse or a keyboard). */
 export const GENERATE_REPLACE_ASK = "This replaces the current password. To go ahead, choose Replace. To keep it, change the field instead.";
 
+/** The generate offer: said once the offer's save of the new password reached the server. */
+export const GENERATE_SAVED_SITE_STEP = "The new password is saved. Now change it on the site. If the site doesn't take it, the old one is in this item's earlier versions.";
+/** The generate offer: after the save's own waiting line, where the waiting save is kept in this browser's offline copy. */
+export const GENERATE_WAITING_SITE_STEP = "Now change it on the site.";
+/** The save's own waiting line: a change saved in this browser's offline copy, not sent yet (the list's "pending sync" tag says it too). */
+export const SAVED_HERE_WAITING = "Saved on this device \u{2014} waiting to sync when you reconnect";
+/** The generate offer, as a vault notice: its save was applied after the person left the login. {0} the login's stored name. */
+export const GENERATE_SAVED_ELSEWHERE = "The new password for \u{201c}{0}\u{201d} is saved. Now change it on the site. If the site doesn't take it, the old one is in that item's earlier versions.";
+/** The same, for a login whose stored name is blank. */
+export const GENERATE_SAVED_ELSEWHERE_UNNAMED = "The new password for a login with no name is saved. Now change it on the site. If the site doesn't take it, the old one is in that item's earlier versions.";
+/** At the next unlock, once: a lock closed the editor of an existing item that held unsaved work. {0} the item's name. */
+export const LOCK_CLOSED_EDIT = "andvari locked while you were editing \u{201c}{0}\u{201d}, so the changes you hadn't saved weren't kept.";
+/** One edit: the same, told from the record at rest (after a reload), which never keeps the item's name. */
+export const LOCK_CLOSED_EDIT_AT_REST_ONE = "Before andvari was last closed, it locked while you were editing an item, so the changes you hadn't saved weren't kept. This device no longer knows which item it was.";
+/** More than one edit, told from the record at rest: {0} the count. */
+export const LOCK_CLOSED_EDIT_AT_REST = "Before andvari was last closed, it locked while you were editing {0} items, so the changes you hadn't saved weren't kept. This device no longer knows which items they were.";
+/** A lock closed the editor of a new item that held something; a new item is never named. */
+export const LOCK_CLOSED_NEW_ITEM = "andvari locked while you were adding an item, so it wasn't saved.";
+/** More than one new item: {0} the count. */
+export const LOCK_CLOSED_NEW_ITEMS = "andvari locked while you were adding {0} items, so they weren't saved.";
+
 /** A save refused for the vault owner's quota (`quota_exceeded`): core AppCopy's OWNER_OUT_OF_SPACE, byte for byte. */
 export const OWNER_OUT_OF_SPACE = "This vault's owner is out of space on this server.";
 /** Under OWNER_OUT_OF_SPACE when this account owns the vault (the personal vault included). */
@@ -1899,12 +1920,12 @@ export function trashRestoreLeftOutText(name: string, filesNamed: number, filesL
  * Approved wording: after a restore of an earlier version that left out the one file the version named (the server no
  * longer held it). {0} the item's name.
  */
-export const VERSION_RESTORE_FILE_LEFT_OUT = "Restored that version of “{0}” without its attached file: the server no longer has it.";
+export const VERSION_RESTORE_FILE_LEFT_OUT = "Restored that version of “{0}” without its attached file: the server no longer holds it for you.";
 /**
  * Approved wording: the same after every other restore of an earlier version that left one or more files out. {0} the
  * item's name, {1} how many files were left out.
  */
-export const VERSION_RESTORE_FILES_LEFT_OUT = "Restored that version of “{0}” without {1} of its attached files: the server no longer has them.";
+export const VERSION_RESTORE_FILES_LEFT_OUT = "Restored that version of “{0}” without {1} of its attached files: the server no longer holds them for you.";
 /**
  * The line after a restore of an earlier version of the item named [name], which named [filesNamed] files, of which
  * [filesLeftOut] were left out; null when none was left out. The one-file form only where the version named one file

@@ -264,4 +264,75 @@ class IphoneOneRoadTest {
         assertFalse(SecretField.PASSWORD in b.shownNow(), "no ask: fail closed")
         b.crashes.none()
     }
+
+    // ---- the source rule: no direct read of a secret in the iPhone's shared screens ----
+
+    /** Attack: each direct read slips past the rule, a pass-through is let through outside its one file, or a comment counts. */
+    @Test
+    fun theSourceRuleCatchesEveryDirectReadOnPlantedText() {
+        val elsewhere = "core/src/commonMain/kotlin/io/silencelen/andvari/core/iphone/IphoneItemRows.kt"
+        val contained = "core/src/commonMain/kotlin/io/silencelen/andvari/core/iphone/IphoneContained.kt"
+        val caught = listOf(
+            "        val now = content.oneTimeCode(itemId) ?: return",
+            "        val text = shown.historyPassword(itemId, rev)",
+            "        val text = shown.pendingSavePassword(id)",
+            "        c.revealSecret(it.itemId, f)",
+            "        if (shown.oneTimeCode(itemId) == null) return // a trailing note",
+            "    override fun oneTimeCode(itemId: String): OneTimeCode? = quiet(null, null) { inner.oneTimeCode(itemId) }",
+        )
+        for (line in caught) assertEquals(1, IphoneOneRoadRule.breaks(elsewhere, listOf(line)).size, "caught: $line")
+        val passed = listOf(
+            "    override fun revealSecret(itemId: String, field: SecretField): String? = quiet(null, null) { inner.revealSecret(itemId, field) }",
+            "    override fun oneTimeCode(itemId: String): OneTimeCode? = quiet(null, null) { inner.oneTimeCode(itemId) }",
+            "    override fun historyPassword(itemId: String, rev: Long): String? = quiet(null, null) { inner.historyPassword(itemId, rev) }",
+            "    override fun pendingSavePassword(id: String): String? = quiet(null, null) { inner.pendingSavePassword(id) }",
+        )
+        for (line in passed) assertEquals(emptyList(), IphoneOneRoadRule.breaks(contained, listOf(line)), "a pass-through: $line")
+        assertEquals(1, IphoneOneRoadRule.breaks(contained, listOf("        val t = inner.historyPassword(a, b)")).size, "a plain call in the pass-through file")
+        val quiet = listOf(
+            "        // shown.oneTimeCode(itemId) is never read here",
+            "     * ([VaultContent.historyPassword]) and x.pendingSavePassword(id) in a comment",
+            "        gate.requestOneTimeCode(itemId, SecretUse.SHOW) { answer ->",
+            "        gate.requestHistoryPassword(itemId, rev, SecretUse.SHOW) { text ->",
+            "        gate.requestPendingSavePassword(id, SecretUse.SHOW) { text ->",
+            "        onResult(fakeContent?.oneTimeCodeAnswer(itemId))",
+        )
+        for (line in quiet) assertEquals(emptyList(), IphoneOneRoadRule.breaks(elsewhere, listOf(line)), "not a read: $line")
+        val two = IphoneOneRoadRule.breaks(elsewhere, listOf("a", "x.oneTimeCode(i)", "b", "y.historyPassword(i, 1)"))
+        assertEquals(listOf("$elsewhere:2", "$elsewhere:4"), two.map { it.substringBefore(": ") }, "each break named by its file and line")
+    }
+}
+
+/**
+ * The one road as a rule over source text: no file of the iPhone's shared screens calls `revealSecret(`, `oneTimeCode(`,
+ * `historyPassword(` or `pendingSavePassword(`, so each of those secrets is read through the ask alone. The only calls let
+ * through are the pass-throughs of `IphoneContained.kt`, one line each, that hand the call to the wrapped content. Comments
+ * do not count. The JVM test reads the real files and applies it ([breaks]).
+ */
+internal object IphoneOneRoadRule {
+    private val call = Regex("""\b(revealSecret|oneTimeCode|historyPassword|pendingSavePassword)\(""")
+    private val passOn = Regex("""^\s*override\s+fun\s+(revealSecret|oneTimeCode|historyPassword|pendingSavePassword)\(.*\)\s*:\s*[A-Za-z]+\?\s*=\s*quiet\(null,\s*null\)\s*\{\s*inner\.(\w+)\([^()]*\)\s*\}\s*$""")
+    private const val CONTAINED = "IphoneContained.kt"
+
+    /** The code of a line: a line comment cut off, and nothing for a line that is only a comment. */
+    private fun code(line: String): String {
+        val t = line.trimStart()
+        if (t.startsWith("//") || t.startsWith("*") || t.startsWith("/*")) return ""
+        val at = line.indexOf("//").takeIf { it >= 0 && !line.substring(0, it).endsWith(":") } ?: return line
+        return line.substring(0, at)
+    }
+
+    /** The lines of the file [path] (its text as [lines]) that break the rule, each as `path:line: text`. */
+    fun breaks(path: String, lines: List<String>): List<String> {
+        val inContained = path.substringAfterLast('/') == CONTAINED
+        val out = ArrayList<String>()
+        lines.forEachIndexed { i, line ->
+            val c = code(line)
+            if (!call.containsMatchIn(c)) return@forEachIndexed
+            val m = passOn.find(c)
+            val passes = inContained && m != null && m.groupValues[1] == m.groupValues[2] && call.findAll(c).count() == 2
+            if (!passes) out += "$path:${i + 1}: ${line.trim()}"
+        }
+        return out
+    }
 }

@@ -28,7 +28,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * Adding an item on the iPhone: the Add press on the vault's plain list, the choice of the kind in its place, and the
+ * Adding an item on the iPhone: the bar's New menu on the vault's plain list, with one press per kind, and the
  * new item's editor in place of the list, with its title, the choice of the vault, the name and the Save. A shared vault
  * is handed to the engine only where the person chose it, and a new item is saved once.
  */
@@ -116,10 +116,9 @@ class IphoneItemNewTest {
         fun press(id: String): IphoneRow.Press = assertIs(row(id), id)
         fun tap(id: String) = press(id).tap.press(emptyMap())
 
-        /** The Add press, then the kind's press: the number of the editor it opened. */
+        /** The kind's press of the bar's New menu: the number of the editor it opened. */
         fun add(kind: String): Long {
-            tap(ADD)
-            tap("$ADD.$kind")
+            tap("$NEW_MENU.$kind")
             return assertNotNull(m.addingItem, "the bed: a new item's editor stands").number
         }
 
@@ -153,11 +152,12 @@ class IphoneItemNewTest {
 
     private companion object {
         const val ADD = "vault.add"
+        const val NEW_MENU = "vault.new"
+        val NEW_WORDS = mapOf("login" to IphonePlaceholder.NEW_LOGIN, "card" to IphonePlaceholder.NEW_CARD, "note" to IphonePlaceholder.NEW_NOTE)
         const val NEW = "vault.item.new."
         const val S1 = "shared-k9-1"
         const val S2 = "shared-k9-2"
         val KINDS = listOf("login", "card", "note")
-        val KIND_WORDS = mapOf("login" to IphonePlaceholder.KIND_LOGIN, "card" to IphonePlaceholder.KIND_CARD, "note" to IphonePlaceholder.KIND_NOTE)
 
         fun message(r: ActionResult?): String? = when (r) {
             is ActionResult.Failed -> r.message
@@ -168,68 +168,46 @@ class IphoneItemNewTest {
 
     // ---- 1. the list ----
 
-    /** Attack: the press out of place, drawn on a page or under a stopped server or sync, the kinds not in its place, the ask kept. */
+    /** Attack: the New menu out of the bar, drawn on a page or under a stopped server or sync, its kinds out of order or worded otherwise. */
     @Test
-    fun theAddPressAndTheKinds() {
+    fun theNewMenuAndItsKinds() {
         val b = Bed()
         val ids = b.ids()
-        assertEquals(ADD, ids[ids.indexOf(IphoneVaultRows.SEARCH) + 3], "directly after the search, its sort and its kind")
-        assertEquals(IphonePlaceholder.ITEM_ADD, assertIs<IphoneText.Ph>(b.press(ADD).label).placeholder)
-        assertFalse(b.m.addKindsAsked)
-        b.tap(ADD)
-        assertTrue(b.m.addKindsAsked, "the model holds the ask")
-        val asked = b.ids()
-        val at = asked.indexOf(IphoneVaultRows.SEARCH)
-        assertEquals(KINDS.map { "$ADD.$it" } + "$ADD.cancel", asked.subList(at + 3, at + 7), "the kinds in its place")
-        assertFalse(ADD in asked, "the press is gone")
-        for (kind in KINDS) assertEquals(KIND_WORDS.getValue(kind), assertIs<IphoneText.Ph>(b.press("$ADD.$kind").label).placeholder, kind)
-        val cancel = b.press("$ADD.cancel")
-        assertEquals(IphonePlaceholder.ITEM_CANCEL, assertIs<IphoneText.Ph>(cancel.label).placeholder)
-        assertEquals(IphonePressStyle.QUIET, cancel.style)
-        b.tap("$ADD.cancel")
-        assertFalse(b.m.addKindsAsked)
-        assertEquals(ADD, b.ids()[b.ids().indexOf(IphoneVaultRows.SEARCH) + 3], "cancel puts it back")
+        assertTrue(ids.none { it == ADD || it.startsWith("$ADD.") }, "no Add in the rows: $ids")
+        val menu = b.press(NEW_MENU)
+        assertEquals(IphonePressPlace.BAR_TRAILING, menu.place)
+        assertEquals(KINDS.map { "$NEW_MENU.$it" }, menu.menu.map { it.id }, "the kinds in its menu")
+        for (kind in KINDS) assertEquals(NEW_WORDS.getValue(kind), assertIs<IphoneText.Ph>(b.press("$NEW_MENU.$kind").label).placeholder, kind)
 
-        // An item's page: no Add; the ask goes when it opens.
-        b.tap(ADD)
+        // An item's page: no New, and no editor opens over it.
         assertIs<IphoneRow.Many>(b.row(IphoneVaultRows.ITEMS)).entries.single { it.id == b.item }.tap.press(emptyMap())
         assertEquals(b.item, b.m.itemOnShow.value?.itemId)
-        assertTrue(b.ids().none { it == ADD || it.startsWith("$ADD.") }, "not on an item's page")
-        b.actions.askAddKinds()
-        assertFalse(b.m.addKindsAsked, "no ask on an item's page")
+        assertTrue(b.ids().none { it == NEW_MENU || it.startsWith("$NEW_MENU.") }, "not on an item's page")
+        b.actions.openAddingItem("login")
+        assertNull(b.m.addingItem, "no editor over an item's page")
         b.actions.closeItem()
-        assertFalse(b.m.addKindsAsked, "gone after the page")
-        assertTrue(ADD in b.ids())
+        assertTrue(NEW_MENU in b.ids())
 
-        // A lock takes the ask away.
-        b.tap(ADD)
-        b.lock()
-        b.unlock()
-        assertFalse(b.m.addKindsAsked, "gone after a lock")
-        assertTrue(ADD in b.ids())
-
-        // A stopped server, a stopped sync: not drawn, and the model asks nothing.
+        // A stopped server, a stopped sync: not drawn, and no editor opens.
         val s = Bed()
         s.fake().stopServer()
         s.seen()
         assertTrue(assertNotNull(s.m.content.value).state.serverStopped, "the bed: the server stopped")
-        assertTrue(s.ids().none { it == ADD || it.startsWith("$ADD.") }, "stopped server: no Add")
-        s.actions.askAddKinds()
-        assertFalse(s.m.addKindsAsked)
+        assertTrue(s.ids().none { it == NEW_MENU || it.startsWith("$NEW_MENU.") }, "stopped server: no New")
+        s.actions.openAddingItem("login")
+        assertNull(s.m.addingItem, "stopped server: no editor")
         val h = Bed()
         h.fake().failNextWith(ItemFailure.Halted)
         h.crashes.scope.launch { h.fake().refresh() }
         h.seen()
         assertEquals(VaultSyncState.STOPPED, assertNotNull(h.m.content.value).state.sync, "the bed: sync stopped")
-        assertTrue(h.ids().none { it == ADD || it.startsWith("$ADD.") }, "stopped sync: no Add")
-        h.actions.askAddKinds()
+        assertTrue(h.ids().none { it == NEW_MENU || it.startsWith("$NEW_MENU.") }, "stopped sync: no New")
         h.actions.openAddingItem("login")
         assertNull(h.m.addingItem, "stopped sync: no editor")
         b.crashes.none()
         s.crashes.none()
         h.crashes.none()
     }
-
     // ---- 2. the editor ----
 
     /** Attack: the list drawn under the editor, a wrong title, a start on the name, a number reused, a kept press acting in a later editor. */
@@ -245,7 +223,7 @@ class IphoneItemNewTest {
         b.actions.closeItem()
         val numbers = ArrayList<Long>()
         numbers += e
-        val above = b.ids().takeWhile { it != IphoneVaultRows.SEARCH }.filter { it != IphoneVaultRows.SYNC }
+        val above = b.ids().takeWhile { it != IphoneVaultRows.SEARCH }.filter { it != IphoneVaultRows.SYNC && it != IphoneVaultRows.TITLE }
         for (kind in KINDS) {
             val n = b.add(kind)
             assertTrue(numbers.none { it >= n }, "$kind: a new number")
@@ -264,8 +242,8 @@ class IphoneItemNewTest {
             for (gone in listOf(IphoneVaultRows.SEARCH, IphoneVaultRows.ITEMS, IphoneVaultRows.EMPTY, ADD, IphoneVaultRows.MORE)) assertFalse(gone in ids, "$kind: no $gone")
             assertTrue(ids.none { it.startsWith("$ADD.") }, "$kind: no kinds")
             val title = assertIs<IphoneText.Ph>(assertIs<IphoneRow.Title>(b.row("$id.title")).text)
-            assertEquals(IphonePlaceholder.ITEM_NEW, title.placeholder)
-            assertEquals(listOf(IphoneSentences.placeholder(KIND_WORDS.getValue(kind)).shown()), title.args, "$kind: the kind's words")
+            assertEquals(NEW_WORDS.getValue(kind), title.placeholder, "$kind: the New menu's words")
+            assertEquals(emptyList(), title.args, "$kind: the words alone")
             val name = assertIs<IphoneRow.Input>(b.row("$id.name"))
             assertEquals(IphoneInputKind.NAME, name.kind)
             assertNull(name.start, "$kind: no start")
@@ -542,7 +520,6 @@ class IphoneItemNewTest {
         b.m.run({ signOut() })
         b.seen()
         assertNull(b.m.addingItem, "gone at a sign-out")
-        assertFalse(b.m.addKindsAsked)
         b.crashes.none()
     }
 
@@ -604,10 +581,8 @@ class IphoneItemNewTest {
     fun idsScenesTheFaultTableAndNoTextHeld() {
         val b = Bed()
         b.shared()
-        assertEquals(b.ids().toSet().size, b.ids().size, "the list: no id twice")
-        b.tap(ADD)
-        assertEquals(b.ids().toSet().size, b.ids().size, "the kinds: no id twice")
-        b.tap("$ADD.login")
+        assertEquals(b.ids().toSet().size, b.ids().size, "the list and its menus: no id twice")
+        b.tap("$NEW_MENU.login")
         val n = assertNotNull(b.m.addingItem).number
         assertIs<IphoneRow.Pick>(b.row("$NEW$n.into.$S1")).tap.press(emptyMap())
         b.fake().failNextWith(ItemFailure.Refused("forbidden", 403))
@@ -625,7 +600,7 @@ class IphoneItemNewTest {
             c.none()
         }
         val names = listOf(
-            "actions.askAddKinds", "actions.cancelAddKinds", "actions.openAddingItem", "actions.chooseAddingVault",
+            "actions.openAddingItem", "actions.chooseAddingVault",
             "actions.askLeaveAddingItem", "actions.keepAddingItem", "actions.leaveAddingItem", "actions.saveAddingItem",
         )
         for (name in names) assertEquals(1, faultRows.count { it.name == name }, "$name: its row stands")

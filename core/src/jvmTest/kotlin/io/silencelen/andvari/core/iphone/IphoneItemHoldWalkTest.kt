@@ -137,8 +137,7 @@ class IphoneItemHoldWalkTest {
             "vault.item.edit." + assertNotNull(m.itemOnShow.value?.editor).number
         } else {
             if (m.itemOnShow.value != null) m.closeItem()
-            tap("vault.add")
-            tap("vault.add.login")
+            tap("vault.new.login")
             "vault.item.new." + assertNotNull(m.addingItem).number
         }
 

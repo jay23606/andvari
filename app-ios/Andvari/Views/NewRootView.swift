@@ -105,7 +105,8 @@ enum DemoSwitch {
 #endif
 
 /// The new engine's root: what the iPhone's screen model in the shared code hands, drawn as it is. On every screen it
-/// shows the rows of the screen on show, drawn by `RowListView`. The rows are read from the shared code again on every
+/// shows the rows of the screen on show, drawn by `RowListView`; a list drawn in a sheet stands in a sheet over its
+/// frozen base, and the sheet carries the privacy cover of its own (`RowSheetHost`). The rows are read from the shared code again on every
 /// pass of this view, so every change the model reports (its `revision` grows) draws them anew; no list is kept here.
 /// Where the model could not be built, the shared code's one line for that is shown. The app's events (its scene's
 /// phases, every touch in the window, a link it is opened with, its protected data becoming readable, its end) go to
@@ -191,7 +192,14 @@ struct NewRootView: View {
     }
 
     private var root: some View {
-        VStack(spacing: 0) {
+        // The rows are read once on this pass, never kept: the list's own view forgets typed texts under a new screen
+        // key, and a list drawn in a sheet stands over its frozen base (`RowSheetHost`).
+        let shown = model.rowScreens.map { (screens: $0, list: RowNames.rows($0)) }
+        #if DEBUG
+        // While a sheet stands, nothing live is left in the root under it: the Debug marks go with the base's inputs.
+        let sheetStands = shown.map { RowNames.sheet($0.list) != nil } ?? false
+        #endif
+        return VStack(spacing: 0) {
             if let line = model.notBuilt {
                 VStack(spacing: 8) {
                     Text(verbatim: line)
@@ -207,7 +215,7 @@ struct NewRootView: View {
                 .padding()
             } else {
                 #if DEBUG
-                if !DemoSwitch.isOn {
+                if !DemoSwitch.isOn && !sheetStands {
                     if let phase = model.phaseName {
                         Text(verbatim: phase)
                             .font(.footnote.monospaced())
@@ -216,14 +224,13 @@ struct NewRootView: View {
                     }
                 }
                 #endif
-                if let screens = model.rowScreens {
-                    // Read on this pass, never kept: the list's own view forgets typed texts under a new screen key.
-                    RowListView(list: RowNames.rows(screens), screens: screens)
+                if let shown {
+                    RowSheetHost(list: shown.list, screens: shown.screens, kitCovered: model.kitCovered)
                 } else {
                     Spacer()
                 }
                 #if DEBUG
-                if !DemoSwitch.isOn {
+                if !DemoSwitch.isOn && !sheetStands {
                     Button {
                         showingRows = true
                     } label: {

@@ -49,6 +49,7 @@ import java.lang.reflect.Proxy
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.MessageDigest
+import java.security.Provider
 import java.security.spec.ECGenParameterSpec
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
@@ -127,7 +128,12 @@ class PasskeySignInTest {
     private val credB = ByteArray(16) { 2 }
     private val handle = byteArrayOf(9, 8, 7)
 
-    private fun keyPair(): KeyPair = KeyPairGenerator.getInstance("EC").apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
+    // The key is made as Android makes it: by Conscrypt, Android's own provider, whose PKCS#8 form is the one the vault
+    // keeps and reads. Conscrypt is named for this one call and never installed, so the JVM's own providers stay first
+    // for every other test (app-android/build.gradle.kts, robolectric.conscryptMode).
+    private val conscrypt = Class.forName("org.conscrypt.OpenSSLProvider").getDeclaredConstructor().newInstance() as Provider
+
+    private fun keyPair(): KeyPair = KeyPairGenerator.getInstance("EC", conscrypt).apply { initialize(ECGenParameterSpec("secp256r1")) }.generateKeyPair()
 
     private fun record(cred: ByteArray, kp: KeyPair, rpId: String = "example.com") = PasskeyRecord(
         credentialId = b64.encodeToString(cred), rpId = rpId, userHandle = b64.encodeToString(handle),

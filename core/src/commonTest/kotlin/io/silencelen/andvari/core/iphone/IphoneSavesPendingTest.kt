@@ -3,6 +3,8 @@ package io.silencelen.andvari.core.iphone
 import io.silencelen.andvari.core.app.ActionResult
 import io.silencelen.andvari.core.app.AppApi
 import io.silencelen.andvari.core.app.AppPhase
+import io.silencelen.andvari.core.app.AskAgainApi
+import io.silencelen.andvari.core.app.SecretUse
 import io.silencelen.andvari.core.app.KitReason
 import io.silencelen.andvari.core.app.KitStep
 import io.silencelen.andvari.core.app.PendingSaveView
@@ -28,7 +30,11 @@ import kotlin.test.assertTrue
 
 class IphoneSavesPendingTest {
     /** The fake, handing its open content with the captured logins this bed chooses, and recording every call on them. */
-    private class Saving(val fake: FakeAppApi) : AppApi by fake {
+    private class Saving(val fake: FakeAppApi) : AppApi by fake, AskAgainApi by fake {
+        /** The ask inside its grace: it answers at once with what the content gives. */
+        override fun requestPendingSavePassword(saveId: String, use: SecretUse, onResult: (String?) -> Unit) =
+            onResult(content?.pendingSavePassword(saveId))
+
         var pending: List<PendingSaveView> = emptyList()
         var trash: List<TrashItemView>? = null
         var stopped = false

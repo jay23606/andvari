@@ -20,7 +20,7 @@ const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
 
 /** `andvari.<kind>.<userId>[.<sub>]`: removed by the forgetting's walk (and by an account's deletion here). */
-const BY_ACCOUNT_ID = ["cs", "as2", "log2", "recmirror", "recowed", "escrowfp", "current", "onetap", "how", "cacheOptIn", "cacheChoice", "cacheOffWaits", "autoLockSeconds", "lastExportAt", "wipeOwed", "copyBeingRemoved", "copyTurningOff", "restoreStop", "recoveryWasMe"];
+const BY_ACCOUNT_ID = ["cs", "as2", "log2", "recmirror", "recowed", "escrowfp", "current", "onetap", "how", "cacheOptIn", "cacheChoice", "cacheOffWaits", "autoLockSeconds", "lastExportAt", "wipeOwed", "copyBeingRemoved", "copyTurningOff", "restoreStop", "recoveryWasMe", "editorcut"];
 /** `andvari.selfIdentityPub.<userId>`: keyed by the id, and KEPT by the forgetting (the record of the account's key). */
 const KEPT_BY_ACCOUNT_ID = ["selfIdentityPub"];
 /** Keyed by the address: the forgetting removes the one that names the earlier account (selfidentity.ts). */

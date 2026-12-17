@@ -51,7 +51,14 @@ interface Props {
   lastUsedAt?: (itemId: string) => number | undefined;
   /** Report that the user actually used a login (a copied password, a site opened to sign in). */
   onUsed?: (itemId: string) => void;
+  /** The login whose writes are held now (the generate offer saves its new password), for the greyed buttons; null: none. */
+  writesWaitOn?: string | null;
+  /** Whether the writes of [itemId] are held now, read at the press: its Merge, Keep and Move to Deleted items do nothing. */
+  writesHeld?: (itemId: string) => boolean;
 }
+
+/** No writes held: the default where the page gives none. */
+const NONE_HELD = (): boolean => false;
 
 interface Row {
   itemId: string;
@@ -128,7 +135,7 @@ export function healthRows(items: VaultItem[], marks?: ReadonlyMap<string, ItemM
 type HealthTab = "passwords" | "duplicates" | "staleness";
 
 /** Vault-wide password health: strength, reuse, duplicates, and (on demand) HIBP breach exposure. */
-export function Health({ items: given, client, userId, onOpenItem, store, onChanged, clipboardClearSeconds, lastUsedAt, onUsed }: Props) {
+export function Health({ items: given, client, userId, onOpenItem, store, onChanged, clipboardClearSeconds, lastUsedAt, onUsed, writesWaitOn = null, writesHeld = NONE_HELD }: Props) {
   // Read through the store's guarded reader at each render (useListedNow), whatever re-renders this view.
   const items = useListedNow(store, given);
   const [tab, setTab] = useState<HealthTab>("passwords");
@@ -325,10 +332,12 @@ export function Health({ items: given, client, userId, onOpenItem, store, onChan
           clearSeconds={clampClipboardClearSeconds(clipboardClearSeconds ?? 30)}
           lastUsedAt={lastUsedAt}
           onUsed={onUsed}
+          writesWaitOn={writesWaitOn}
+          writesHeld={writesHeld}
         />
       ) : tab === "duplicates" ? (
         dupes.length > 0 ? (
-          <Duplicates clusters={dupes} items={items} roleFor={roleFor} store={store} vaultNameById={vaultNameById} onOpenItem={onOpenItem} onChanged={onChanged} />
+          <Duplicates clusters={dupes} items={items} roleFor={roleFor} store={store} vaultNameById={vaultNameById} onOpenItem={onOpenItem} onChanged={onChanged} writesWaitOn={writesWaitOn} writesHeld={writesHeld} />
         ) : (
           <Empty>
             <p>No duplicate entries — every account is saved exactly once.</p>
@@ -448,7 +457,7 @@ export function clearBreachCache(): void {
  *  the confirm names both the vault kept and the vault emptied — a merge moves real items out of
  *  a real place, and this screen used to name neither. Cross-vault and view-only clusters carry
  *  a refusal from planMerge instead of a Merge button. */
-function Duplicates({ clusters: givenClusters, items: given, roleFor, store, vaultNameById, onOpenItem, onChanged }: { clusters: DuplicateCluster[]; items: VaultItem[]; roleFor: RoleFor; store: VaultStore; vaultNameById: Map<string, string>; onOpenItem: (itemId: string, opts?: { generate?: boolean }) => void; onChanged: () => void }) {
+function Duplicates({ clusters: givenClusters, items: given, roleFor, store, vaultNameById, onOpenItem, onChanged, writesWaitOn, writesHeld }: { clusters: DuplicateCluster[]; items: VaultItem[]; roleFor: RoleFor; store: VaultStore; vaultNameById: Map<string, string>; onOpenItem: (itemId: string, opts?: { generate?: boolean }) => void; onChanged: () => void; writesWaitOn: string | null; writesHeld: (itemId: string) => boolean }) {
   // Read through the store's guarded reader at each render, whatever re-renders this view: a cluster with a member of a
   // vault no longer listed is not drawn (Health derives the clusters again from the list it reads).
   const items = useListedNow(store, given);
@@ -472,7 +481,13 @@ function Duplicates({ clusters: givenClusters, items: given, roleFor, store, vau
   // The store keeps items closed: a clean-up plans and writes from the members opened through its opening point.
   const openedMembers = (c: DuplicateCluster): VaultItem[] => c.members.flatMap((m) => store.openItem(m.itemId) ?? []);
 
+  // A merge or a keep writes every copy of the cluster: while the writes of any copy are held (the generate offer saves
+  // its new password), the action does nothing, and its buttons are greyed.
+  const held = (c: DuplicateCluster): boolean => c.members.some((m) => writesHeld(m.itemId));
+  const waits = (c: DuplicateCluster): boolean => writesWaitOn !== null && c.members.some((m) => m.itemId === writesWaitOn);
+
   const startKeep = (c: DuplicateCluster, keepId: string) => {
+    if (held(c)) return;
     const probe = planKeep(openedMembers(c), c.members.map((m) => m.itemId), keepId, roleFor, 0);
     if (!probe.keep) {
       setMsg({ kind: "err", text: probe.keepRefusal ?? "This cluster can't be cleaned up automatically." });
@@ -483,7 +498,7 @@ function Duplicates({ clusters: givenClusters, items: given, roleFor, store, vau
   };
 
   const runKeep = async (c: DuplicateCluster, keepId: string) => {
-    if (mergingId !== null) return;
+    if (mergingId !== null || held(c)) return;
     const { keep, keepRefusal } = planKeep(openedMembers(c), c.members.map((m) => m.itemId), keepId, roleFor, Date.now());
     if (!keep) {
       setMsg({ kind: "err", text: keepRefusal ?? "This cluster can't be cleaned up automatically." });
@@ -537,7 +552,7 @@ function Duplicates({ clusters: givenClusters, items: given, roleFor, store, vau
   };
 
   const runMerge = async (c: DuplicateCluster) => {
-    if (!c.merge || mergingId !== null) return;
+    if (!c.merge || mergingId !== null || held(c)) return;
     // The shown plan was made from keyed marks; the written one is made again from the opened members.
     const plan = duplicateClusters(openedMembers(c), roleFor).find((o) => o.merge?.survivorId === c.merge!.survivorId)?.merge;
     if (!plan) return;
@@ -627,7 +642,7 @@ function Duplicates({ clusters: givenClusters, items: given, roleFor, store, vau
                     ) : null;
                   })()}
                 {c.kind === "differs" && (
-                  <button type="button" className="ghost" onClick={() => startKeep(c, m.itemId)} disabled={mergingId !== null}>
+                  <button type="button" className="ghost" onClick={() => startKeep(c, m.itemId)} disabled={mergingId !== null || waits(c)}>
                     Keep this one…
                   </button>
                 )}
@@ -640,7 +655,7 @@ function Duplicates({ clusters: givenClusters, items: given, roleFor, store, vau
                   {c.members.length === 2 ? "the other copy" : `the ${c.members.length - 1} other copies`} to Deleted items (kept 30 days)?
                   The passwords they carry stay in the kept item's password history.
                 </span>
-                <button type="button" className="ghost" onClick={() => void runKeep(c, keepConfirm.keepId)} disabled={mergingId !== null}>
+                <button type="button" className="ghost" onClick={() => void runKeep(c, keepConfirm.keepId)} disabled={mergingId !== null || waits(c)}>
                   {mergingId === keepConfirm.keepId ? "Keeping…" : "Keep"}
                 </button>
                 <button type="button" className="ghost" onClick={() => setKeepConfirm(null)} disabled={mergingId !== null}>
@@ -655,7 +670,7 @@ function Duplicates({ clusters: givenClusters, items: given, roleFor, store, vau
                     <span className="muted">
                       Keep “{survivorName}” in “{survivorVault}” and move {c.merge.loserIds.length === 1 ? "the other copy" : `the ${c.merge.loserIds.length} other copies`} in “{loserVaults}” to Deleted items (kept 30 days)?
                     </span>
-                    <button type="button" className="ghost" onClick={() => void runMerge(c)} disabled={mergingId !== null}>
+                    <button type="button" className="ghost" onClick={() => void runMerge(c)} disabled={mergingId !== null || waits(c)}>
                       {mergingId === c.merge.survivorId ? "Merging…" : "Merge"}
                     </button>
                     <button type="button" className="ghost" onClick={() => setConfirmId(null)} disabled={mergingId !== null}>
@@ -664,7 +679,7 @@ function Duplicates({ clusters: givenClusters, items: given, roleFor, store, vau
                   </div>
                 ) : (
                   <div className="dupe-actions">
-                    <button type="button" className="ghost" onClick={() => setConfirmId(c.merge!.survivorId)}>
+                    <button type="button" className="ghost" onClick={() => { if (!held(c)) setConfirmId(c.merge!.survivorId); }} disabled={waits(c)}>
                       Merge…
                     </button>
                   </div>

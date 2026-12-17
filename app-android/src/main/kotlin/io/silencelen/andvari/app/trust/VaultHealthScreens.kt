@@ -39,6 +39,7 @@ import io.silencelen.andvari.core.app.CheckRunView
 import io.silencelen.andvari.core.app.DuplicateClusterView
 import io.silencelen.andvari.core.app.HealthView
 import io.silencelen.andvari.core.app.SecretField
+import io.silencelen.andvari.core.app.edited
 import io.silencelen.andvari.core.app.content.ContentState
 import io.silencelen.andvari.core.app.content.ItemText
 import io.silencelen.andvari.core.app.content.VaultContent
@@ -50,7 +51,8 @@ import io.silencelen.andvari.app.launchOvertakable
  * and the groups marked "not duplicates" with Put back; staleness with the check run, its four verdicts, skip and stop,
  * snoozing shown on request and Unsnooze; and the two offers a verdict raises (a gone login to the trash, a refused
  * password to open or to give a new one). Every verdict is the person's: nothing here signs in or changes a password.
- * [onOpenItem] opens an item from the bad-password offer: its detail, or its editor with a new password unsaved.
+ * [onOpenItem] opens an item from the bad-password offer: its detail, or (generate true) the offer of a new password,
+ * which saves it first ([takeNewPasswordOffer]).
  */
 @Composable
 internal fun HealthPanel(model: TrustModel, c: VaultContent, state: ContentState, h: HealthView, onOpenItem: (itemId: String, generate: Boolean) -> Unit) {
@@ -64,6 +66,8 @@ internal fun HealthPanel(model: TrustModel, c: VaultContent, state: ContentState
         }
     }
     val canWrite = canSave(state) && !state.busy
+    // While vault health's offer saves a login's new password, its writes of that login are held ([LocalWritesHeld]).
+    val held = LocalWritesHeld.current
     // The title and the way back are in the page's top bar, as the current app's "Vault health".
     h.message?.let {
         Say(UiText.Plain(it))
@@ -74,7 +78,10 @@ internal fun HealthPanel(model: TrustModel, c: VaultContent, state: ContentState
         Say(Placeholder.HEALTH_OFFER_GONE, o.name)
         ButtonRow {
             Quieter(UiText.ph(Placeholder.HEALTH_KEEP_IT)) { c.keepGoneLogin() }
-            Quieter(UiText.ph(Placeholder.HEALTH_TO_TRASH), enabled = canWrite) { scope.launchOvertakable { said(c.trashGoneLogin()) } }
+            Quieter(UiText.ph(Placeholder.HEALTH_TO_TRASH), enabled = canWrite && !held(o.itemId)) {
+                // The login the offer stands for now, read at the press.
+                if (!held(c.state.health?.offerDelete?.itemId ?: o.itemId)) scope.launchOvertakable { said(c.trashGoneLogin()) }
+            }
         }
     }
     h.offerBad?.let { o ->
@@ -85,10 +92,8 @@ internal fun HealthPanel(model: TrustModel, c: VaultContent, state: ContentState
                 c.answerBadOffer(true)
                 onOpenItem(o.itemId, false)
             }
-            Quieter(UiText.ph(Placeholder.HEALTH_NEW_PASSWORD), enabled = canWrite) {
-                c.answerBadOffer(true)
-                onOpenItem(o.itemId, true)
-            }
+            // The offer saves the new password first ([takeNewPasswordOffer], which answers the offer itself).
+            Quieter(UiText.ph(Placeholder.HEALTH_NEW_PASSWORD), enabled = canWrite) { onOpenItem(o.itemId, true) }
         }
     }
     h.run?.let { CheckRunPanel(model, c, state, it, canWrite) { r -> said(r) } }
@@ -113,9 +118,69 @@ internal fun HealthPanel(model: TrustModel, c: VaultContent, state: ContentState
     else TabRow(selectedTabIndex = tab.ordinal) { tabs() }
     when (tab) {
         HealthTab.PASSWORDS -> PasswordsTab(h)
-        HealthTab.DUPLICATES -> DuplicatesTab(c, h, canWrite) { r -> said(r) }
+        HealthTab.DUPLICATES -> DuplicatesTab(c, h, canWrite, held) { r -> said(r) }
         HealthTab.STALENESS -> StalenessList(c, state, h, canWrite) { r -> said(r) }
     }
+}
+
+/** What the screen shows once vault health's offer of a new password has saved it, by the save's outcome. */
+internal enum class NewPasswordStep {
+    /** The save reached the server: the saved-first line, which then asks the person to change it on the site. */
+    SAVED_THEN_SITE,
+
+    /** The save waits on this device: the content's own waiting notice, then the step to change it on the site. */
+    WAITING_THEN_SITE,
+
+    /** The save failed: its own failure, said in the login's editor, which keeps the new password, unsaved. */
+    FAILED,
+}
+
+/**
+ * The step [step] the offer shows for the login [itemId]. For a failed save, [password] is the new password the login's
+ * editor keeps, unsaved, for another try, and [failure] the save's own words.
+ */
+internal class NewPasswordShown(val itemId: String, val step: NewPasswordStep, val password: String? = null, val failure: String? = null)
+
+/**
+ * Vault health's offer of a new password for the login [itemId], taken: the offer is answered and
+ * vault health closed, a new password is generated and SAVED at once, as the editor's own Save of an edit (every other
+ * field as the login has it, in the vault it is in), and only then is the step from the save's outcome passed to
+ * [show]. A save that reached the server says it is saved, then the site step; one that waits on this device (the
+ * content says it waits) is followed by the site step alone; a failed save says its own failure and never the site
+ * step, and the login's editor keeps the new password, unsaved. The save is made through the login's kept form, so its
+ * notes and two-step secret are written back as stored and never read here: the save needs no yes, and records no use.
+ * A kept form that cannot be opened, or a password it cannot make, fails it with nothing saved. It makes no report of
+ * unsaved work: an editor open meanwhile keeps its own.
+ * The press of the offer and nothing else runs this.
+ */
+internal suspend fun takeNewPasswordOffer(c: VaultContent, itemId: String, show: (NewPasswordShown) -> Unit) {
+    c.answerBadOffer(true)
+    c.closeHealth()
+    val d = c.itemDetail(itemId) ?: return
+    val made = c.generatePassword(io.silencelen.andvari.core.app.GeneratorSettings.standard)
+    // Every field but the password is the login's own, kept as stored; a form that could not be opened, or a password that
+    // could not be made, stops the offer with nothing saved: an empty value is never saved over the login's own.
+    val form = c.keptLoginForm(itemId)
+    if (form == null || made.isBlank()) {
+        show(NewPasswordShown(itemId, NewPasswordStep.FAILED, failure = Contained.wentWrongText))
+        return
+    }
+    val before = c.state.noticeToken
+    val input = form.edited(password = made)
+    val r = c.saveLogin(itemId, input, d.vaultId)
+    if (r !is ActionResult.Ok) {
+        val failure = when (r) {
+            is ActionResult.Failed -> r.message
+            is ActionResult.NotDone -> r.message
+            else -> null
+        }
+        show(NewPasswordShown(itemId, NewPasswordStep.FAILED, made, failure))
+        return
+    }
+    // No report of unsaved work here: it would be taken as the report of whatever editor is open, not this login's.
+    val after = c.state
+    val waits = after.noticeKind == io.silencelen.andvari.core.app.content.ContentNoticeKind.QUEUED && after.noticeToken != before
+    show(NewPasswordShown(itemId, if (waits) NewPasswordStep.WAITING_THEN_SITE else NewPasswordStep.SAVED_THEN_SITE))
 }
 
 /** Vault health's tabs, in the current app's order (HealthScreen's TABS). */
@@ -127,9 +192,9 @@ internal enum class HealthTab(val label: Placeholder) {
 
 /** The Duplicates tab: each cluster with merge, keep one and "not duplicates", then the groups marked "not duplicates". */
 @Composable
-private fun DuplicatesTab(c: VaultContent, h: HealthView, canWrite: Boolean, said: (ActionResult) -> Unit) {
+private fun DuplicatesTab(c: VaultContent, h: HealthView, canWrite: Boolean, held: (String) -> Boolean, said: (ActionResult) -> Unit) {
     val scope = rememberCoroutineScope()
-    h.duplicates.forEach { DuplicateCluster(c, it, canWrite) { r -> said(r) } }
+    h.duplicates.forEach { DuplicateCluster(c, it, canWrite, held) { r -> said(r) } }
     if (h.notDuplicates.isNotEmpty()) {
         Say(Placeholder.HEALTH_MARKED_NOT_DUPLICATES, style = MaterialTheme.typography.labelMedium)
         h.notDuplicates.forEach { d ->
@@ -352,10 +417,13 @@ private fun openInCustomTab(context: Context, url: String) {
 }
 
 @Composable
-private fun DuplicateCluster(c: VaultContent, d: DuplicateClusterView, canWrite: Boolean, said: (ActionResult) -> Unit) {
+private fun DuplicateCluster(c: VaultContent, d: DuplicateClusterView, canWrite: Boolean, held: (String) -> Boolean, said: (ActionResult) -> Unit) {
     val scope = rememberCoroutineScope()
     // The confirmation on show: null, "merge", or the id of the item to keep.
     var asking by remember(c, d.signature) { mutableStateOf<String?>(null) }
+    // Merge and Keep this write every copy: held while any of them is held ([LocalWritesHeld]), read again at the press.
+    val anyHeld = { d.members.any { held(it.itemId) } }
+    val mayWrite = canWrite && !anyHeld()
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         Say(Placeholder.HEALTH_DUPLICATES, d.sites, style = MaterialTheme.typography.labelMedium)
         d.members.forEach { mbr ->
@@ -366,10 +434,13 @@ private fun DuplicateCluster(c: VaultContent, d: DuplicateClusterView, canWrite:
                     mbr.keepConfirm?.let { Say(UiText.Plain(it)) }
                     ButtonRow {
                         Quieter(UiText.ph(Placeholder.ITEM_BACK)) { asking = null }
-                        Quieter(UiText.ph(Placeholder.HEALTH_KEEP_THIS), enabled = canWrite) { asking = null; scope.launchOvertakable { said(c.keepDuplicate(d.signature, mbr.itemId)) } }
+                        Quieter(UiText.ph(Placeholder.HEALTH_KEEP_THIS), enabled = mayWrite) {
+                            asking = null
+                            if (!anyHeld()) scope.launchOvertakable { said(c.keepDuplicate(d.signature, mbr.itemId)) }
+                        }
                     }
                 } else {
-                    Quieter(UiText.ph(Placeholder.HEALTH_KEEP_THIS), enabled = canWrite) { asking = mbr.itemId }
+                    Quieter(UiText.ph(Placeholder.HEALTH_KEEP_THIS), enabled = mayWrite) { if (!anyHeld()) asking = mbr.itemId }
                 }
             }
         }
@@ -378,11 +449,14 @@ private fun DuplicateCluster(c: VaultContent, d: DuplicateClusterView, canWrite:
             d.mergeConfirm?.let { Say(UiText.Plain(it)) }
             ButtonRow {
                 Quieter(UiText.ph(Placeholder.ITEM_BACK)) { asking = null }
-                Quieter(UiText.ph(Placeholder.HEALTH_MERGE), enabled = canWrite) { asking = null; scope.launchOvertakable { said(c.mergeDuplicates(d.signature)) } }
+                Quieter(UiText.ph(Placeholder.HEALTH_MERGE), enabled = mayWrite) {
+                    asking = null
+                    if (!anyHeld()) scope.launchOvertakable { said(c.mergeDuplicates(d.signature)) }
+                }
             }
         } else {
             ButtonRow {
-                if (d.mergeRefusal == null) Quieter(UiText.ph(Placeholder.HEALTH_MERGE), enabled = canWrite) { asking = MERGE }
+                if (d.mergeRefusal == null) Quieter(UiText.ph(Placeholder.HEALTH_MERGE), enabled = mayWrite) { if (!anyHeld()) asking = MERGE }
                 Quieter(UiText.ph(Placeholder.HEALTH_NOT_DUPLICATES), enabled = canWrite) { scope.launchOvertakable { said(c.markNotDuplicates(d.signature)) } }
             }
         }

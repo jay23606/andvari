@@ -97,8 +97,7 @@ class IphoneItemNewFieldsTest {
         fun tap(id: String) = press(id).tap.press(emptyMap())
 
         fun add(kind: String): Long {
-            tap(ADD)
-            tap("$ADD.$kind")
+            tap("$NEW_MENU.$kind")
             return assertNotNull(m.addingItem, "the bed: a new item's editor stands").number
         }
 
@@ -125,7 +124,7 @@ class IphoneItemNewFieldsTest {
     }
 
     private companion object {
-        const val ADD = "vault.add"
+        const val NEW_MENU = "vault.new"
         const val NEW = "vault.item.new."
         const val S1 = "shared-k11-1"
         val KINDS = listOf("login", "card", "note")

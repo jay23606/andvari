@@ -3,7 +3,10 @@ package io.silencelen.andvari.core.iphone
 import io.silencelen.andvari.core.app.AppApi
 import io.silencelen.andvari.core.app.AppPhase
 import io.silencelen.andvari.core.app.AppSnapshot
+import io.silencelen.andvari.core.app.AskAgainApi
 import io.silencelen.andvari.core.app.OneTimeCode
+import io.silencelen.andvari.core.app.OneTimeCodeAnswer
+import io.silencelen.andvari.core.app.SecretUse
 import io.silencelen.andvari.core.app.content.FakeVaultContent
 import io.silencelen.andvari.core.app.content.VaultContent
 import io.silencelen.andvari.core.app.fake.FakeAppApi
@@ -22,14 +25,29 @@ import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
-/** An item's one-time code on its own page on the iPhone: read from the engine at each build and at a copy's tap only. */
+/**
+ * An item's one-time code on its own page on the iPhone: asked through the ask at its Show press and at a copy's tap
+ * only, shown while its period lasts and hidden at the tick after it, with nothing asked until the next press.
+ */
 class IphoneItemCodeTest {
-    /** The engine's fake, handing a content that counts its code reads, and can answer null or throw instead. */
-    private class Counting(val fake: FakeAppApi) : AppApi by fake {
+    /**
+     * The engine's fake, handing a content that counts its code reads, and can answer null or throw instead; its ask
+     * stands inside the grace, so each request answers at once with the counted content's code.
+     */
+    private class Counting(val fake: FakeAppApi) : AppApi by fake, AskAgainApi by fake {
         var codes = 0
         var answersNull = false
         var throws = false
         private var handed: Content? = null
+
+        override fun requestOneTimeCode(itemId: String, use: SecretUse, onResult: (OneTimeCodeAnswer?) -> Unit) {
+            val code = try {
+                content?.oneTimeCode(itemId)
+            } catch (e: IllegalStateException) {
+                null
+            }
+            onResult(code?.let { OneTimeCodeAnswer.Code(it) })
+        }
 
         inner class Content(val inner: VaultContent) : VaultContent by inner {
             override fun oneTimeCode(itemId: String): OneTimeCode? {
@@ -92,6 +110,13 @@ class IphoneItemCodeTest {
             return screens.rows
         }
 
+        /** The page of [id] opened and its code shown by its Show press. */
+        fun shown(id: String): IphoneRowList {
+            open(id)
+            press("$LABEL.show.$id").tap.press(emptyMap())
+            return screens.rows
+        }
+
         fun back() {
             assertIs<IphoneRow.Back>(row(IphoneItemRows.BACK)).tap.press(emptyMap())
             assertNull(m.itemOnShow.value, "the bed: back on the list")
@@ -132,25 +157,31 @@ class IphoneItemCodeTest {
     private fun codeIds(ids: List<String>): List<String> = ids.filter { it == LABEL || it.startsWith("$LABEL.") }
 
     /**
-     * Attack: the code stands elsewhere, not in threes, without its seconds, its period or its press, shares a section
-     * with the rows around it, or stands on a page that has no code.
+     * Attack: the code drawn before its press, elsewhere, not in threes, without its seconds, its period or its presses,
+     * shares a section with the rows around it, or stands on a page that has no code.
      */
     @Test
     fun theCodeStandsAfterThePasswordOnlyWhereTheEngineGivesOne() {
         val b = Bed()
-        val l = b.open(b.coded)
+        val first = b.open(b.coded)
+        val show = "$LABEL.show.${b.coded}"
+        val copy = "$COPY${b.coded}"
+        assertEquals(listOf(GAP, LABEL, show, copy, END), codeIds(b.ids(first)), "before its press: the label, its Show and its copy, in its section")
+        assertEquals(0, b.api.codes, "nothing asked before a press")
+        b.press(show, first).tap.press(emptyMap())
+        val l = b.screens.rows
         val now = b.engine(b.coded)
         val ids = b.ids(l)
-        val copy = "$COPY${b.coded}"
+        val hide = "$LABEL.hide.${b.coded}"
         val after = ids.indexOf("${IphoneItemRows.PASSWORD_ROW}.copy.${b.coded}")
         assertTrue(after >= 0, "the bed: the password's copy press")
-        assertEquals(listOf(GAP, VALUE, copy, END), ids.subList(after + 1, after + 5), "after the password's rows: a gap, the code and the press it holds, a gap")
-        assertEquals("${IphoneItemRows.ADDRESS}.0", ids[after + 5], "then the addresses")
-        assertEquals(listOf(GAP, VALUE, copy, END), codeIds(ids), "no other row of the code: no line of seconds, no press of its own")
+        assertEquals(listOf(GAP, VALUE, hide, copy, END), ids.subList(after + 1, after + 6), "after the password's rows: a gap, the code and the presses it holds, a gap")
+        assertEquals("${IphoneItemRows.ADDRESS}.0", ids[after + 6], "then the addresses")
+        assertEquals(listOf(GAP, VALUE, hide, copy, END), codeIds(ids), "no other row of the code: no line of seconds")
         assertIs<IphoneRow.Gap>(b.row(GAP, l), "a section of its own: opened by a gap")
         assertIs<IphoneRow.Gap>(b.row(END, l), "and closed by one")
         val top = l.rows.map { it.id }
-        assertTrue(VALUE in top && copy !in top, "the press stands inside the code's row, not as a row of the page")
+        assertTrue(VALUE in top && copy !in top && hide !in top, "the presses stand inside the code's row, not as rows of the page")
         val c = b.code(l)
         assertEquals(now.code.chunked(3), c.groups, "the engine's code of now, in threes")
         assertFalse(c.numbered, "not numbered")
@@ -169,7 +200,7 @@ class IphoneItemCodeTest {
         assertFalse(c.clipDone, "not done before a copy")
         assertEquals(IphonePlaceholder.ITEM_COPY, assertIs<IphoneText.Ph>(p.label).placeholder, "the press's label")
         assertEquals(IphonePressStyle.QUIET, p.style)
-        assertTrue(p.enabled && p.givesClip, "a clip press, enabled")
+        assertTrue(p.enabled && !p.givesClip, "a press that hands its clip over later, enabled")
         b.holdsNot(now.code, l, "a page with a code")
         b.back()
         b.holdsNot(now.code, b.screens.rows, "back on the list")
@@ -179,68 +210,75 @@ class IphoneItemCodeTest {
         b.back()
 
         b.api.answersNull = true
-        val none = b.open(b.coded)
-        assertEquals(listOf(GAP, LABEL, END), codeIds(b.ids(none)), "a code the engine cannot give: the label alone, in its section")
-        val label = b.line(LABEL, none)
-        assertEquals(IphonePlaceholder.ITEM_CODE, assertIs<IphoneText.Ph>(label.text).placeholder)
-        assertEquals(IphoneLineLook.QUIET, label.look)
+        val none = b.shown(b.coded)
+        assertEquals(listOf(GAP, LABEL, show, copy, END), codeIds(b.ids(none)), "a code the engine cannot give: the label with its presses, no code")
+        val label = assertIs<IphoneRow.Field>(b.row(LABEL, none), "the hidden code: one field row")
+        assertEquals(IphonePlaceholder.ITEM_CODE, assertIs<IphoneText.Ph>(label.label).placeholder)
+        assertTrue(label.masked, "masked")
         assertTrue(b.ids(none).indexOf(LABEL) > b.ids(none).indexOf("${IphoneItemRows.PASSWORD_ROW}.copy.${b.coded}"), "at the code's place")
         assertEquals(b.ids(none).toSet().size, b.ids(none).size, "no id twice")
         b.crashes.none()
     }
 
-    /** Attack: the page keeps the code of its first build, or the model's tick tells no part when the period turns. */
+    /** Attack: a tick changes the code within its period, tells no part, or once the period is over asks for a new code by itself. */
     @Test
-    fun aTickInTheNextPeriodDrawsTheNewCodeAndASecondLaterOnlyTheSecondsMove() {
+    fun aTickMovesOnlyTheSecondsAndOnceThePeriodIsOverHidesTheCode() {
         val b = Bed()
-        val l = b.open(b.coded)
+        val l = b.shown(b.coded)
         val first = b.engine(b.coded)
         assertEquals(first.code.chunked(3), b.code(l).groups, "the bed: the code of the build")
+        assertTrue(first.secondsRemaining > 1, "the bed: more than a second left")
         b.holdsNot(first.code, l, "built")
-        b.move(first.secondsRemaining * 1_000L)
-        val next = b.engine(b.coded)
-        assertNotEquals(first.code, next.code, "the bed: the next period's code differs")
+        val asked = b.api.codes
+
+        b.move(1_000L)
         val beat = b.m.codeBeat.value
         b.parts.clear()
         b.m.tick()
         b.stillOpen()
-        assertTrue(IphoneScreenPart.CODE_BEAT in b.parts, "the tick tells the beat: ${b.parts}")
+        assertTrue(IphoneScreenPart.CODE_BEAT in b.parts, "a second later the beat is told: ${b.parts}")
         assertNotEquals(beat, b.m.codeBeat.value, "the beat moved")
-        val turned = b.screens.rows
-        assertEquals(next.code.chunked(3), b.code(turned).groups, "the next build: the new code")
-        assertEquals("${next.secondsRemaining}s", b.code(turned).seconds?.shown(), "and its seconds")
-        assertEquals(next.secondsRemaining, b.code(turned).secondsLeft, "and the ring's seconds")
-        b.holdsNot(first.code, turned, "turned, the old code")
-        b.holdsNot(next.code, turned, "turned, the new code")
+        val later = b.screens.rows
+        assertNotEquals(b.code(l).seconds?.shown(), b.code(later).seconds?.shown(), "the seconds differ")
+        assertEquals(b.code(l).secondsLeft - 1, b.code(later).secondsLeft, "one second fewer on the ring")
+        assertEquals(b.code(l).periodSeconds, b.code(later).periodSeconds, "the period stays")
+        assertEquals(b.code(l).groups, b.code(later).groups, "the code does not")
+        b.holdsNot(first.code, later, "a second later")
 
-        b.move(1_000L)
+        b.move((first.secondsRemaining - 1) * 1_000L)
+        val next = b.engine(b.coded)
+        assertNotEquals(first.code, next.code, "the bed: the next period's code differs")
         b.parts.clear()
         b.m.tick()
         b.stillOpen()
-        assertTrue(IphoneScreenPart.CODE_BEAT in b.parts, "a second later the beat is told again")
-        val later = b.screens.rows
-        assertNotEquals(b.code(turned).seconds?.shown(), b.code(later).seconds?.shown(), "the seconds differ")
-        assertEquals(b.code(turned).secondsLeft - 1, b.code(later).secondsLeft, "one second fewer on the ring")
-        assertEquals(b.code(turned).periodSeconds, b.code(later).periodSeconds, "the period stays")
-        assertEquals(b.code(turned).groups, b.code(later).groups, "the code does not")
-        b.holdsNot(next.code, later, "a second later")
+        assertTrue(IphoneScreenPart.CODE_BEAT in b.parts, "the tick tells the beat: ${b.parts}")
+        val turned = b.screens.rows
+        assertEquals(listOf(GAP, LABEL, "$LABEL.show.${b.coded}", "$COPY${b.coded}", END), codeIds(b.ids(turned)), "the period over: no code, its Show again")
+        assertEquals(asked, b.api.codes, "nothing asked by itself")
+        b.holdsNot(first.code, turned, "turned, the old code")
+        b.holdsNot(next.code, turned, "turned, the new code")
         b.crashes.none()
     }
 
-    /** Attack: the page draws a code that was kept at the tick or at the opening, so a build with no tick between shows the old one. */
+    /** Attack: a build after the period turned, with no tick between, draws the old code, or the tick then asks by itself. */
     @Test
-    fun aBuildAfterThePeriodTurnedDrawsTheNewCodeWithNoTickBetween() {
+    fun aBuildAfterThePeriodTurnedDrawsNoOldCodeAndTheTickAsksNothing() {
         val b = Bed()
-        val l = b.open(b.coded)
+        val l = b.shown(b.coded)
         val first = b.engine(b.coded)
-        assertEquals(first.code.chunked(3), b.code(l).groups, "the bed: the code of the build")
+        assertEquals(first.code.chunked(3), b.code(l).groups, "the bed: the code of the answer")
+        val asked = b.api.codes
         b.move(first.secondsRemaining * 1_000L)
         val next = b.engine(b.coded)
         assertNotEquals(first.code, next.code, "the bed: the next period's code differs")
         val built = b.screens.rows
-        assertEquals(next.code.chunked(3), b.code(built).groups, "a build with no tick between: the new code")
-        assertEquals("${next.secondsRemaining}s", b.code(built).seconds?.shown(), "and its seconds")
+        assertEquals(listOf(GAP, LABEL, "$LABEL.show.${b.coded}", "$COPY${b.coded}", END), codeIds(b.ids(built)), "a build with no tick between: no code, its Show again")
         b.holdsNot(first.code, built, "built anew, the old code")
+        b.m.tick()
+        val ticked = b.screens.rows
+        assertEquals(listOf(GAP, LABEL, "$LABEL.show.${b.coded}", "$COPY${b.coded}", END), codeIds(b.ids(ticked)), "after the tick: still no code, its Show")
+        assertEquals(asked, b.api.codes, "nothing asked by itself")
+        assertNull(b.m.itemOnShow.value?.code, "no code held")
         b.crashes.none()
     }
 
@@ -263,6 +301,8 @@ class IphoneItemCodeTest {
         still("a login without a code")
         b.back()
         b.open(b.coded)
+        still("a code not shown")
+        b.press("$LABEL.show.${b.coded}").tap.press(emptyMap())
         val beat = b.m.codeBeat.value
         b.move(1_000L)
         b.m.tick()
@@ -291,7 +331,7 @@ class IphoneItemCodeTest {
         b.move(built.secondsRemaining * 1_000L)
         val now = b.engine(b.coded)
         assertNotEquals(built.code, now.code, "the bed: the period turned since the build")
-        val clip = assertNotNull(copy.tap.clip(), "a clip")
+        val clip = assertNotNull(b.screens.copyStored(copy.tap), "a clip")
         assertEquals(now.code, clip.text, "the code of the tap")
         assertEquals(b.m.clipboardClearMs().coerceIn(1_000L, ClientPolicyClamps.CLIPBOARD_CLEAR_MAX_SECONDS * 1_000L), clip.goneAfterMs, "the model's time")
         b.stillOpen()
@@ -300,26 +340,27 @@ class IphoneItemCodeTest {
         assertEquals(IphonePlaceholder.ITEM_COPIED, assertIs<IphoneText.Ph>(b.press("$COPY${b.coded}").label).placeholder, "the press's sign")
         // The row is drawn done, and the line of the copy stands after the row, inside the code's own section.
         val signedList = b.screens.rows
-        assertTrue(b.code(signedList).clipDone, "the row drawn done")
-        assertSame(b.press("$COPY${b.coded}", signedList), b.code(signedList).clipPress, "the row holds the signed press")
+        val field = assertIs<IphoneRow.Field>(b.row(LABEL, signedList), "the hidden code's field")
+        assertTrue(field.clipDone, "the row drawn done")
+        assertSame(b.press("$COPY${b.coded}", signedList), field.clipPress, "the row holds the signed press")
         val signed = b.ids(signedList)
-        assertEquals(listOf(GAP, VALUE, "$COPY${b.coded}", "$LABEL.copy.said", END), codeIds(signed), "the line of the copy after the row, before the gap")
+        assertEquals(listOf(GAP, LABEL, "$LABEL.show.${b.coded}", "$COPY${b.coded}", "$LABEL.copy.said", END), codeIds(signed), "the line of the copy after the press, before the gap")
         b.holdsNot(now.code, b.screens.rows, "after the copy")
 
         b.back()
         b.open(b.other)
-        assertNull(copy.tap.clip(), "kept from another item's page: no clip")
+        assertNull(b.screens.copyStored(copy.tap), "kept from another item's page: no clip")
         b.back()
-        assertNull(copy.tap.clip(), "after back: no clip")
+        assertNull(b.screens.copyStored(copy.tap), "after back: no clip")
 
         val again = b.open(b.coded)
         val kept = b.press("$COPY${b.coded}", again)
         b.lock()
         b.unlock()
-        assertNull(kept.tap.clip(), "the list of the next opening: no clip")
+        assertNull(b.screens.copyStored(kept.tap), "the list of the next opening: no clip")
         b.open(b.coded)
-        assertNull(kept.tap.clip(), "the page of the next opening: no clip")
-        assertNotNull(b.press("$COPY${b.coded}").tap.clip(), "the bed: the page's own press gives one")
+        assertNull(b.screens.copyStored(kept.tap), "the page of the next opening: no clip")
+        assertNotNull(b.screens.copyStored(b.press("$COPY${b.coded}").tap), "the bed: the page's own press gives one")
         b.crashes.none()
     }
 
@@ -345,9 +386,11 @@ class IphoneItemCodeTest {
         assertEquals(beat, b.m.codeBeat.value, "a throw at a tick moves no beat")
         b.crashes.none()
         val l = b.screens.rows
-        assertEquals(listOf(GAP, LABEL, END), codeIds(b.ids(l)), "a throw at a build: the page as for no code")
+        assertEquals(listOf(GAP, LABEL, "$LABEL.show.${b.coded}", "$COPY${b.coded}", END), codeIds(b.ids(l)), "a throw at a build: the page as for no code")
+        b.press("$LABEL.show.${b.coded}", l).tap.press(emptyMap())
+        assertEquals(listOf(GAP, LABEL, "$LABEL.show.${b.coded}", "$COPY${b.coded}", END), codeIds(b.ids()), "a throw at a Show: no code")
         b.crashes.none()
-        assertNull(copy.tap.clip(), "a throw at a tap: no clip")
+        assertNull(b.screens.copyStored(copy.tap), "a throw at a tap: no clip")
         b.crashes.none()
         assertEquals(uses, b.fake().recordedUses, "no use recorded")
         b.api.throws = false
@@ -374,14 +417,14 @@ class IphoneItemCodeTest {
         }
         val b = Bed()
         val uses = b.fake().recordedUses
-        val l = b.open(b.coded)
+        val l = b.shown(b.coded)
         assertEquals(b.ids(l).toSet().size, b.ids(l).size, "no id twice on the page")
         for (i in 0 until 3) {
             b.move(1_000L)
             b.m.tick()
             assertEquals(1, codeIds(b.ids()).count { it == VALUE }, "a build with the code")
         }
-        assertNotNull(b.press("$COPY${b.coded}").tap.clip(), "the bed: a copy")
+        assertNotNull(b.screens.copyStored(b.press("$COPY${b.coded}").tap), "the bed: a copy")
         assertEquals(uses, b.fake().recordedUses, "the uses are as they were")
         b.crashes.none()
     }

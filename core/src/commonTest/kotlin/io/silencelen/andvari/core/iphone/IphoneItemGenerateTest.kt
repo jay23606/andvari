@@ -104,8 +104,7 @@ class IphoneItemGenerateTest {
 
         fun add(kind: String): Long {
             if (m.itemOnShow.value != null) actions.closeItem()
-            tap(ADD)
-            tap("$ADD.$kind")
+            tap("$NEW_MENU.$kind")
             return assertNotNull(m.addingItem, "the bed: a new item's editor stands").number
         }
 
@@ -175,7 +174,7 @@ class IphoneItemGenerateTest {
     private companion object {
         const val EDIT = "vault.item.edit."
         const val NEW = "vault.item.new."
-        const val ADD = "vault.add"
+        const val NEW_MENU = "vault.new"
         const val STORED = "g7-stored-Word"
         const val MADE = "g7-Made-1-x"
         const val TYPED = "g7-typed-text"

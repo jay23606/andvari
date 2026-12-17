@@ -2614,6 +2614,9 @@ async function fillServerDetails(body: HTMLElement, serverInfoSilent: boolean): 
       `Page origin: ${d.pageOrigin ?? "no page has asked yet"}`,
       `Payment frame origin: ${d.providerFrame ?? "no payment frame has reported yet"}`,
     );
+    // A run where the worker answers shows the recorded senders too, and nothing else of the background record.
+    show();
+    lines.push(...(await backgroundBootLines()).filter((line) => line.startsWith("Sender (")));
   }
   show();
   const own = await askAppServerDetailed(nativeSender(globalThis as Parameters<typeof nativeSender>[0], IOS_APP_BUNDLE_ID));
@@ -2627,7 +2630,7 @@ async function fillServerDetails(body: HTMLElement, serverInfoSilent: boolean): 
  * loaded on demand, because this page itself never touches storage. Display only.
  */
 async function backgroundBootLines(): Promise<string[]> {
-  type Boot = { readError?: string; "diag.backgroundLoadedAt"?: unknown; "diag.backgroundReadyAt"?: unknown; "diag.backgroundErrors"?: unknown };
+  type Boot = { readError?: string; "diag.backgroundLoadedAt"?: unknown; "diag.backgroundReadyAt"?: unknown; "diag.backgroundErrors"?: unknown } & Record<string, unknown>;
   try {
     await new Promise<void>((resolve, reject) => {
       const tag = document.createElement("script");
@@ -2644,6 +2647,11 @@ async function backgroundBootLines(): Promise<string[]> {
       `Background loaded at: ${String(got["diag.backgroundLoadedAt"] ?? "never")}`,
       `Background finished loading at: ${String(got["diag.backgroundReadyAt"] ?? "never")}`,
     ];
+    // What the UI-test build recorded of the senders (safari-boot.js), only where a line was recorded.
+    for (const kind of ["extension", "web", "other"]) {
+      const seen = got[`diag.sender.${kind}`];
+      if (typeof seen === "string") out.push(`Sender (${kind}): ${seen}`);
+    }
     const errors = Array.isArray(got["diag.backgroundErrors"]) ? (got["diag.backgroundErrors"] as Record<string, unknown>[]) : [];
     if (errors.length === 0) out.push("Background errors: none recorded");
     for (const e of errors.slice(0, 5)) {

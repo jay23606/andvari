@@ -52,9 +52,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.silencelen.andvari.app.EmptySigil
@@ -140,11 +143,14 @@ internal fun VaultTopBar(a: VaultBarActions, working: Boolean) {
 
 /** The floating Add button with its choices (a login, a card, a note), as the current app's. */
 @Composable
-internal fun AddButton(kinds: List<String>, onNew: (String) -> Unit) {
+internal fun AddButton(kinds: List<String>, offered: Boolean = true, onNew: (String) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     Box {
+        // [offered] false (vault health's offer is saving a new password): drawn, faded and disabled, so no editor opens
+        // over the login while its save runs.
         ExtendedFloatingActionButton(
-            onClick = { menu = true },
+            onClick = { if (offered) menu = true },
+            modifier = if (offered) Modifier else Modifier.alpha(0.38f).semantics { disabled() },
             text = { Say(UiText.ph(Placeholder.ITEM_ADD)) },
             icon = { Icon(Icons.Default.Add, null) },
         )

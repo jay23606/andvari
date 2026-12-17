@@ -2,8 +2,10 @@ package io.silencelen.andvari.core.iphone
 
 import io.silencelen.andvari.core.app.ActionResult
 import io.silencelen.andvari.core.app.AppApi
+import io.silencelen.andvari.core.app.AskAgainApi
 import io.silencelen.andvari.core.app.ItemHistoryView
 import io.silencelen.andvari.core.app.ItemVersionView
+import io.silencelen.andvari.core.app.SecretUse
 import io.silencelen.andvari.core.app.content.ContentState
 import io.silencelen.andvari.core.app.content.FakeVaultContent
 import io.silencelen.andvari.core.app.content.VaultContent
@@ -126,7 +128,8 @@ class IphoneItemPressesKeepNoTextTest {
         assertEquals(coded, b.m.itemOnShow.value?.itemId, "the bed: the page with a code")
         val copied = ArrayList<String>()
         for (mark in listOf("vault.item.username.copy", "vault.item.code.copy")) {
-            val clip = assertNotNull(b.press("$mark.$coded").tap.clip(), "$mark: the bed: a clip")
+            val press = b.press("$mark.$coded")
+            val clip = assertNotNull(if (press.givesClip) press.tap.clip() else b.screens.copyStored(press.tap), "$mark: the bed: a clip")
             assertTrue(clip.text.isNotEmpty(), "$mark: the bed: a copied text")
             copied += clip.text
             val held = assertNotNull(b.m.itemOnShow.value, "$mark: the item on show")
@@ -137,9 +140,13 @@ class IphoneItemPressesKeepNoTextTest {
     }
 
     /** The fake with the history of the item asked open on one earlier version that held a password, giving [word] for it. */
-    private class History(val fake: FakeAppApi, val word: String) : AppApi by fake {
+    private class History(val fake: FakeAppApi, val word: String) : AppApi by fake, AskAgainApi by fake {
         var history: ItemHistoryView? = null
         private var handed: Content? = null
+
+        /** The ask inside its grace: it answers at once with what the content gives. */
+        override fun requestHistoryPassword(itemId: String, rev: Long, use: SecretUse, onResult: (String?) -> Unit) =
+            onResult(content?.historyPassword(itemId, rev))
 
         inner class Content(val inner: VaultContent) : VaultContent by inner {
             override val state: ContentState
@@ -199,7 +206,7 @@ class IphoneItemPressesKeepNoTextTest {
         assertEquals(null, keeps(hide.action, api.word), "the hide press keeps no text")
         assertEquals(null, keeps(shownCopy.makeClip, api.word), "the copy press keeps no text while shown")
         hide.press(emptyMap())
-        assertEquals(api.word, assertNotNull(shownCopy.clip(), "the bed: a clip").text)
+        assertEquals(api.word, assertNotNull(screens.copyStored(shownCopy), "the bed: a clip").text)
         val held = assertNotNull(m.itemOnShow.value, "the item on show")
         assertEquals("$root.copy", held.copied, "the press's mark")
         assertEquals(null, keeps(held, api.word), "the item on show keeps no copied text")

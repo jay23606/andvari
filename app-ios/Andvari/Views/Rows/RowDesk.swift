@@ -42,15 +42,28 @@ struct RowShape {
     let presses: [String: IphoneRow.Press]
     /// The inputs that start with a text, by id.
     let starts: [String: IphoneRow.Input]
+    /// The list's way back, whatever its role: the page's title stands in the bar where it has one.
     let back: IphoneRow.Back?
+    /// The way back drawn as the system's own, at the bar's leading edge: the list's way back where it has no role in the
+    /// bar. A sheet's way out, a way back with a role, is drawn where the system puts its role instead.
+    let systemBack: IphoneRow.Back?
+    /// A sheet's way out, drawn as its words where the system puts its role: Cancel as the cancellation action, Done as
+    /// the confirmation action. The shared code gives one way back at most, alone on its edge of the bar.
+    let backCancel: IphoneRow.Back?
+    let backConfirm: IphoneRow.Back?
     /// The question over the screen that the system's own question draws: never one that asks for a sheet.
     let over: IphoneRow.Ask?
     /// The question over the screen that asks for a sheet: drawn as a sheet over the page, never by the system's question.
     let sheet: IphoneRow.Ask?
     /// The presses of the list's own rows (not one inside a question or a notice) that say they stand in the top bar,
-    /// at its leading and at its trailing edge, in the list's order.
+    /// at its leading and at its trailing edge, in the list's order; a press drawn as its words is not among them.
     let barLeading: [IphoneRow.Press]
     let barTrailing: [IphoneRow.Press]
+    /// The presses of the list's own rows drawn in the bar as their words, by their role: where the system puts its
+    /// cancellation, its confirmation and its primary action. The shared code gives at most one on each edge.
+    let barCancel: IphoneRow.Press?
+    let barConfirm: IphoneRow.Press?
+    let barPrimary: IphoneRow.Press?
     /// The key and every input with its reset number: it changes exactly when a typed text may have to be forgotten.
     let signature: String
     /// The status lines of the list (those inside a question too), by id: each line that carries an announce key.
@@ -97,6 +110,9 @@ struct RowShape {
         var sheet: IphoneRow.Ask?
         var barLeading: [IphoneRow.Press] = []
         var barTrailing: [IphoneRow.Press] = []
+        var barCancel: IphoneRow.Press?
+        var barConfirm: IphoneRow.Press?
+        var barPrimary: IphoneRow.Press?
         for row in list.rows {
             if back == nil, let found = row as? IphoneRow.Back {
                 back = found
@@ -107,7 +123,15 @@ struct RowShape {
             if sheet == nil, let found = row as? IphoneRow.Ask, found.over, found.sheet {
                 sheet = found
             }
-            if let press = row as? IphoneRow.Press {
+            if let press = row as? IphoneRow.Press, let role = press.barRole {
+                if role == RowNames.barRoleCancel {
+                    barCancel = barCancel ?? press
+                } else if role == RowNames.barRoleConfirm {
+                    barConfirm = barConfirm ?? press
+                } else if role == RowNames.barRolePrimary {
+                    barPrimary = barPrimary ?? press
+                }
+            } else if let press = row as? IphoneRow.Press {
                 if press.place == RowNames.placeBarLeading {
                     barLeading.append(press)
                 } else if press.place == RowNames.placeBarTrailing {
@@ -115,15 +139,35 @@ struct RowShape {
                 }
             }
         }
+        // A way back with a role stands where its role puts it; one with another role than Cancel's or Done's, which the
+        // shared code never gives, stays the system's way back, so it is never left undrawn.
+        var systemBack: IphoneRow.Back?
+        var backCancel: IphoneRow.Back?
+        var backConfirm: IphoneRow.Back?
+        if let found = back {
+            if let role = found.barRole, role == RowNames.barRoleCancel {
+                backCancel = found
+            } else if let role = found.barRole, role == RowNames.barRoleConfirm {
+                backConfirm = found
+            } else {
+                systemBack = found
+            }
+        }
         key = list.screenKey
         self.resets = resets
         self.presses = presses
         self.starts = starts
         self.back = back
+        self.systemBack = systemBack
+        self.backCancel = backCancel
+        self.backConfirm = backConfirm
         self.over = over
         self.sheet = sheet
         self.barLeading = barLeading
         self.barTrailing = barTrailing
+        self.barCancel = barCancel
+        self.barConfirm = barConfirm
+        self.barPrimary = barPrimary
         self.statuses = statuses
         signature = list.screenKey + "|" + resets.keys.sorted().map { "\($0)=\(resets[$0] ?? 0)" }.joined(separator: "|")
     }
@@ -131,6 +175,7 @@ struct RowShape {
     /// Whether this very press is one the bar draws: compared by identity, as the way back is.
     func inBar(_ press: IphoneRow.Press) -> Bool {
         barLeading.contains { $0 === press } || barTrailing.contains { $0 === press }
+            || barCancel === press || barConfirm === press || barPrimary === press
     }
 }
 
@@ -273,7 +318,9 @@ final class RowDesk: ObservableObject {
     /// keeps it for the system's sheet for saving a file. A press that gives a clip asks the shared code for it and
     /// copies it with its own time; it keeps nothing. A press that prints asks the shared code for its page and hands it
     /// to the phone's print panel (`printPage`). A press that asks a file opens the chooser for its tap. A press that
-    /// opens an address asks the shared code for it at this tap and opens it; it keeps nothing.
+    /// opens an address asks the shared code for it at this tap and opens it; it keeps nothing. The copy of a stored
+    /// secret is pressed as any other press: its text comes later, through the ask, and the list's view takes it when
+    /// the list's clip mark changes (`takeClip`).
     func press(_ row: IphoneRow.Press, shape: RowShape) {
         guard canPress(row, shape: shape) else { return }
         var given: [String: String] = [:]
@@ -441,6 +488,20 @@ final class RowDesk: ObservableObject {
         if let file = RowNames.takeFile(list) {
             takeSaving()?.made.notSaved()
             fileToSave = file
+        }
+    }
+
+    /// The clip a copy of a stored secret handed the list's form once its ask was answered, taken once: its text is
+    /// written to the pasteboard by the one write every copy makes (this device only, gone after the clip's own time),
+    /// and the clip is told it was written only when the pasteboard took the write, so the page says it copied only
+    /// then. Nothing where none waits for this list. The clip and its text are locals of this call: nothing keeps,
+    /// prints or logs them.
+    func takeClip(_ list: IphoneRowList) {
+        guard let taken = RowNames.takeClip(list) else { return }
+        let before = UIPasteboard.general.changeCount
+        Clipboard.copy(taken.text, goneAfter: taken.goneAfter)
+        if UIPasteboard.general.changeCount != before {
+            RowNames.written(taken.clip)
         }
     }
 

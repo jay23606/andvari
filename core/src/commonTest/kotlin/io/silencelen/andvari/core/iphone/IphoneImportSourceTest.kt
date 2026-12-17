@@ -461,7 +461,6 @@ class IphoneImportSourceTest {
                 b.actions.openItem(assertNotNull(b.m.contentState.value).items.single().itemId)
             },
             "vault.item.new" to { b ->
-                b.actions.askAddKinds()
                 b.actions.openAddingItem("login")
             },
             "vault.trash.title" to { b -> b.actions.openTrash {} },

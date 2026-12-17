@@ -170,7 +170,8 @@ class IphoneTrashPageTest {
     @Test
     fun thePressStandsQuietDirectlyBeforeTheLockAndOpensOnce() {
         val b = Bed()
-        val ids = b.ids()
+        // The bar's two menus and their items left out: they stand in the bar, not in the rows.
+        val ids = b.ids().filter { id -> listOf(IphoneVaultRows.SORT_FILTER, IphoneVaultRows.NEW).none { id.startsWith(it) } }
         val at = ids.indexOf(LOCK)
         assertEquals(listOf(TRASH, IphoneVaultRows.SHARING, IphoneVaultRows.SETTINGS), ids.subList(at - 3, at), "$ids")
         val p = b.press(TRASH)
@@ -190,7 +191,6 @@ class IphoneTrashPageTest {
         assertNotNull(c.m.itemOnShow.value, "the bed: the page")
         assertFalse(TRASH in c.ids(), "the item's page: ${c.ids()}")
         c.screens.actions.closeItem()
-        c.screens.actions.askAddKinds()
         c.screens.actions.openAddingItem(IphoneItemNewRows.KINDS.first())
         assertNotNull(c.m.addingOnShow(), "the bed: the editor")
         assertFalse(TRASH in c.ids(), "the editor: ${c.ids()}")
@@ -333,7 +333,6 @@ class IphoneTrashPageTest {
         assertNotNull(c.m.itemOnShow.value, "the bed: the page")
         assertTrue(c.ids().none { it.startsWith("$TRASH.") }, "the item's page: ${c.ids()}")
         c.screens.actions.closeItem()
-        c.screens.actions.askAddKinds()
         c.screens.actions.openAddingItem(IphoneItemNewRows.KINDS.first())
         assertNotNull(c.m.addingOnShow(), "the bed: the editor")
         assertTrue(c.ids().none { it.startsWith("$TRASH.") }, "the editor: ${c.ids()}")
@@ -376,8 +375,9 @@ class IphoneTrashPageTest {
         assertEquals(IphoneLineLook.ERROR, said.look)
         assertTrue(IphoneVaultRows.SEARCH in ids, "the list stands")
 
-        // Another press of the list takes it away.
-        b.tap(IphoneVaultRows.SORT)
+        // Another press of the list takes it away: a choice of the bar's Sort and filter menu.
+        assertIs<IphoneRow.Pick>(b.all().single { it.id == "${IphoneVaultRows.SORT_FILTER}.sort.recent" }).tap.press(emptyMap())
+        b.seen()
         assertFalse(SAID in b.ids(), "after another press: ${b.ids()}")
 
         // Not done with a message: said; a good open then takes it away.
@@ -483,7 +483,6 @@ class IphoneTrashPageTest {
     @Test
     fun anOpenIsRefusedWhileAnEditorStands() {
         val b = Bed()
-        b.screens.actions.askAddKinds()
         b.screens.actions.openAddingItem(IphoneItemNewRows.KINDS.first())
         assertNotNull(b.m.addingOnShow(), "the bed: the editor")
         assertNull(b.m.openTrashAnswering {}, "refused")
@@ -557,7 +556,6 @@ class IphoneTrashPageTest {
         val g = CompletableDeferred<ActionResult>()
         b.api.gate = g
         b.tap(TRASH)
-        b.screens.actions.askAddKinds()
         b.screens.actions.openAddingItem(IphoneItemNewRows.KINDS.first())
         val adding = assertNotNull(b.m.addingOnShow(), "the bed: the editor")
         b.api.gate = null

@@ -249,6 +249,20 @@ object ContentCopy {
     /** Items restored or deleted for good here that a later deletion put in the trash again, by name where known. */
     fun trashInAgain(names: List<String?>): String = names.joinToString(" ") { fillNames(CopyKey.TRASH_IN_AGAIN, trashItem(it)) }
 
+    /**
+     * The notice after a restore of [kind] of the item named [name] that named [filesNamed] files, of which [filesLeftOut]
+     * were left out; null when none was. The one-file form only where the restore named one file and it was left out. A
+     * restore from the trash has one line only, the trash's own ([trashRestoredWithoutFiles]).
+     */
+    fun restoreLeftOut(kind: RestoreKind, name: String?, filesNamed: Int, filesLeftOut: Int): String? {
+        if (filesLeftOut < 1) return null
+        val one = filesNamed == 1 && filesLeftOut == 1
+        return when (kind) {
+            RestoreKind.TRASH -> trashRestoredWithoutFiles(name, filesLeftOut, filesNamed)
+            RestoreKind.VERSION -> fillNames(if (one) CopyKey.VERSION_RESTORE_FILE_LEFT_OUT else CopyKey.VERSION_RESTORE_FILES_LEFT_OUT, trashItem(name), number(filesLeftOut))
+        }
+    }
+
     private fun trashItem(name: String?): Slot = when {
         name == null -> Slot("an item", named = false)
         name.isBlank() -> Slot("an item with no name", named = false)

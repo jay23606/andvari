@@ -69,8 +69,7 @@ extension UITestCase {
     /// as `addNewLogin(named:user:password:)` does, and types the website into the editor's address field as well.
     @discardableResult
     func addNewLogin(named name: String, user: String, password: String, site: String, file: StaticString = #filePath, line: UInt = #line) -> Bool {
-        pressNew(element("vault.add"), "the vault list's Add press", file: file, line: line)
-        pressNew(element("vault.add.login"), "the Add's choice of a login", file: file, line: line)
+        pressNewInMenu(of: element("vault.new"), "vault.new.login", words: "New login", "the New menu's New login", file: file, line: line)
         expectNewScreen(.itemEditor, file: file, line: line)
         let nameField = app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "vault.item.new.", ".name")).firstMatch
         require(nameField, "the new login's name field", file: file, line: line)

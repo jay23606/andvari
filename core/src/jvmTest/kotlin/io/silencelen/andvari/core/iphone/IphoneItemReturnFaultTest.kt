@@ -15,7 +15,7 @@ import kotlin.test.assertTrue
 
 /** Attack: a fault that does reach the item step at the return (the snapshot read after the engine is told). */
 class IphoneItemReturnFaultTest {
-    private class Throwing(val fake: FakeAppApi) : AppApi by fake {
+    private class Throwing(val fake: FakeAppApi) : AppApi by fake, io.silencelen.andvari.core.app.AskAgainApi by fake {
         var armed = false
         var returns = 0
         var thrown = 0
@@ -44,9 +44,13 @@ class IphoneItemReturnFaultTest {
         val m = model(api, crashes, clock.read)
         val f = assertNotNull(api.fake.fakeContent)
         val id = f.seed(FakeVaultContent.PERSONAL_VAULT_ID, ItemDoc(type = "login", name = "Bank", login = LoginData("rowan-k", "a-word-of-the-bed", listOf("https://bank.example"), "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP")))
+        // The ask is off, so the code's Show answers at once; these cases are of the return, not of the ask.
+        api.fake.askOff()
         m.onSnapshot(api.fake.snapshot)
         m.openItem(id)
         assertEquals(id, m.itemOnShow.value?.itemId, "the bed: the page is on show")
+        m.showCode(id)
+        assertNotNull(m.itemOnShow.value?.code, "the bed: the code is shown")
         m.tick()
         val keepBefore = m.keepScreenOn.value
         m.wentAway()

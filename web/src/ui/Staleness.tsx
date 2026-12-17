@@ -48,6 +48,13 @@ interface Props {
   /** Report a real use. Copying the password and opening the site to sign in are both genuine
    *  uses; merely LOOKING at the staleness row is not, so the table itself records nothing. */
   onUsed?: (itemId: string) => void;
+  /**
+   * The login whose writes are held now (the generate offer saves its new password), for the greyed buttons; null: none.
+   * While any is held, the offer to generate a new password is greyed too: one offer runs at a time.
+   */
+  writesWaitOn?: string | null;
+  /** Whether the writes of [itemId] are held now, read at the press: moving it to the trash then does nothing. */
+  writesHeld?: (itemId: string) => boolean;
 }
 
 /** The four verdicts, with the sentence each one is really making. Order = the order a user
@@ -95,7 +102,7 @@ export function useListedNow<T extends { readonly vaultId: string }>(store: Pick
   }, [items, key]);
 }
 
-export function Staleness({ items: given, roleFor, store, onOpenItem, onChanged, clearSeconds, lastUsedAt, onUsed }: Props) {
+export function Staleness({ items: given, roleFor, store, onOpenItem, onChanged, clearSeconds, lastUsedAt, onUsed, writesWaitOn = null, writesHeld = () => false }: Props) {
   const items = useListedNow(store, given);
   const { flash, copyErr, wipeStuck, copy } = useCopy(clearSeconds);
   const [showSnoozed, setShowSnoozed] = useState(false);
@@ -207,6 +214,8 @@ export function Staleness({ items: given, roleFor, store, onOpenItem, onChanged,
   };
 
   const removeGone = async (itemId: string) => {
+    // While the generate offer saves this login's new password, nothing else writes it.
+    if (writesHeld(itemId)) return;
     setBusy(true);
     try {
       await store.remove(itemId);
@@ -295,7 +304,7 @@ export function Staleness({ items: given, roleFor, store, onOpenItem, onChanged,
               Delete vault) — a ghost in the danger ink. This carried a bare `danger` class name, a class
               defined nowhere, so the one destructive control in the row fell through to the UA's
               grey system button with no red tone, no theme, and no focus-ring parity. */}
-          <button type="button" className="ghost" style={{ color: "var(--danger)" }} disabled={busy} onClick={() => void removeGone(offerDelete)}>
+          <button type="button" className="ghost" style={{ color: "var(--danger)" }} disabled={busy || offerDelete === writesWaitOn} onClick={() => void removeGone(offerDelete)}>
             Move to Deleted items
           </button>
           <button type="button" className="ghost" onClick={() => setOfferDelete(null)}>Keep it</button>
@@ -315,7 +324,7 @@ export function Staleness({ items: given, roleFor, store, onOpenItem, onChanged,
           <button type="button" className="ghost" disabled={busy} onClick={() => onOpenItem(offerBad)}>
             Open the item
           </button>
-          <button type="button" className="ghost" disabled={busy} onClick={() => onOpenItem(offerBad, { generate: true })}>
+          <button type="button" className="ghost" disabled={busy || writesWaitOn !== null} onClick={() => onOpenItem(offerBad, { generate: true })}>
             Generate a new password
           </button>
           <button type="button" className="ghost" onClick={() => setOfferBad(null)}>Not now</button>

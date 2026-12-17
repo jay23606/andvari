@@ -94,7 +94,14 @@ class IphoneVaultRowsTest {
         val b = Bed()
         b.seedThree()
         val l = b.screens.rows
-        assertEquals(listOf(IphoneVaultRows.SEARCH, IphoneVaultRows.SORT, IphoneVaultRows.KIND, IphoneVaultRows.ADD, IphoneVaultRows.ITEMS, IphoneImportRows.ROOT, IphoneVaultRows.HEALTH, IphoneVaultRows.SYNC_NOW, IphoneVaultRows.TRASH, IphoneVaultRows.SHARING, IphoneVaultRows.SETTINGS, IphoneVaultRows.LOCK), b.ids(l).filter { it.startsWith("vault.") && it != IphoneVaultRows.SYNC })
+        val menus = listOf(IphoneVaultRows.SORT_FILTER + ".", IphoneVaultRows.NEW + ".")
+        assertEquals(
+            listOf(
+                IphoneVaultRows.TITLE, IphoneVaultRows.SEARCH, IphoneVaultRows.ITEMS, IphoneImportRows.ROOT, IphoneVaultRows.HEALTH, IphoneVaultRows.SYNC_NOW,
+                IphoneVaultRows.TRASH, IphoneVaultRows.SHARING, IphoneVaultRows.SORT_FILTER, IphoneVaultRows.SETTINGS, IphoneVaultRows.LOCK, IphoneVaultRows.NEW,
+            ),
+            b.ids(l).filter { id -> id.startsWith("vault.") && id != IphoneVaultRows.SYNC && menus.none { id.startsWith(it) } },
+        )
         assertEquals(b.ids(l).toSet().size, b.ids(l).size, "no id twice")
         val search = b.row<IphoneRow.Input>(IphoneVaultRows.SEARCH, l)
         assertTrue(search.echo && !search.kind.secret, "a plain echoed input")

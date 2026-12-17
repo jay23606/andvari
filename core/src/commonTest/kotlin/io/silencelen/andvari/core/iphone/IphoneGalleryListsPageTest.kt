@@ -26,7 +26,8 @@ class IphoneGalleryListsPageTest {
     @Test
     fun theSixthPageHoldsTheLongList() {
         val b = RowsBed()
-        assertEquals(6, IphoneGallery.PAGES)
+        // Eight since the two pages of the bar's presses drawn as their words came after this one (IphoneGalleryBarPressTest).
+        assertEquals(8, IphoneGallery.PAGES)
         assertEquals(listOf("lists.title", "lists.many", "lists.field.plain", "lists.field.plain.clip", "lists.field.masked", "lists.field.masked.eye", "lists.field.masked.clip", "lists.field.shown", "lists.field.shown.eye", "lists.field.shown.clip", "lists.header.login", "lists.header.card", "lists.header.note", "lists.header.none"), ids(b, 5))
         assertNull(said(b))
         val entries = many(b).entries
@@ -69,8 +70,12 @@ class IphoneGalleryListsPageTest {
     @Test
     fun aPageIndexPastTheEndReadsAsTheLastPageAndTheFirstFiveAreAsBefore() {
         val b = RowsBed()
-        assertEquals(ids(b, 5), ids(b, 6))
-        assertEquals(ids(b, 5), ids(b, 99))
+        // The long list is no longer the last page: the two pages of the bar's presses drawn as their words follow it, so
+        // that no page before them changes. An index past the end reads as the last of those.
+        val last = IphoneGallery.PAGES - 1
+        assertEquals(listOf("barEditor.title", "barEditor.bar.cancel", "barEditor.bar.save"), ids(b, last))
+        assertEquals(ids(b, last), ids(b, last + 1))
+        assertEquals(ids(b, last), ids(b, 99))
         val before = listOf(
             listOf("words.mark", "words.mark.compact", "words.empty.mark", "words.empty", "words.title", "words.title.small", "words.title.shrink", "words.line.plain", "words.line.quiet", "words.line.mono", "words.line.error", "words.line.caution", "words.moment", "words.gap", "words.code.numbered", "words.code.large", "words.back"),
             listOf("notices.title", "notices.plain", "notices.plain.dismiss", "notices.plain.action", "notices.caution", "notices.caution.dismiss", "notices.caution.action", "notices.error", "notices.error.dismiss", "notices.error.action", "notices.bare", "notices.again", "notices.gap", "notices.waiting.spinner", "notices.waiting.percent", "notices.waiting.line"),

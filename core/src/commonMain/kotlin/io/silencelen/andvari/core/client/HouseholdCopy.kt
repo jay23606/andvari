@@ -280,9 +280,9 @@ object HouseholdCopy {
      * engine names them and binds them again. A file an older server removed at the delete is left
      * out of the restore and said then
      * ([io.silencelen.andvari.core.app.content.ContentCopy.trashRestoredWithoutFiles]).
-     * The Trash header is byte-equal on every client. The constant keeps its earlier name.
+     * The Trash header is byte-equal on every client.
      */
-    const val TRASH_RESTORE_NO_ATTACHMENTS = "Restoring an item brings its attached files back too."
+    const val TRASH_RESTORE_BRINGS_FILES = "Restoring an item brings its attached files back too."
 
     // ---- lifecycle-notice copy (spec 03 §11) ----
 

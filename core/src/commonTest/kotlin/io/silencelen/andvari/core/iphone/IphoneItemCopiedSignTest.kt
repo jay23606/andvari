@@ -90,6 +90,10 @@ class IphoneItemCopiedSignTest {
          */
         override fun requestSecret(itemId: String, field: SecretField, use: io.silencelen.andvari.core.app.SecretUse, onResult: (String?) -> Unit) =
             onResult(content?.revealSecret(itemId, field))
+
+        /** As [requestSecret]: the code's copy reads only through the ask, answered at once with the content's read. */
+        override fun requestOneTimeCode(itemId: String, use: io.silencelen.andvari.core.app.SecretUse, onResult: (io.silencelen.andvari.core.app.OneTimeCodeAnswer?) -> Unit) =
+            onResult(content?.oneTimeCode(itemId)?.let { io.silencelen.andvari.core.app.OneTimeCodeAnswer.Code(it) })
     }
 
     private class Bed {
@@ -288,8 +292,8 @@ class IphoneItemCopiedSignTest {
                 assertNull(b.tapAnswering(b.copy(mark), answer), "$what: no clip")
                 assertNull(b.mark(), "$what: no mark")
                 assertFalse(IphoneScreenPart.ITEM in b.parts, "$what: the part is not told: ${b.parts}")
-                // A stored secret's copy is a press: its run in flight and its end are changes of the form, and nothing else is told.
-                val told = if (mark == HIDDEN_COPY) b.parts.filter { it != IphoneScreenPart.FORM } else b.parts
+                // A stored secret's copy (the code's too) is a press: its run in flight and its end are changes of the form, and nothing else is told.
+                val told = if (mark == HIDDEN_COPY || mark == CODE_COPY) b.parts.filter { it != IphoneScreenPart.FORM } else b.parts
                 if (answer != Answer.THROW) assertEquals(emptyList(), told, "$what: no part told")
                 assertTrue(b.ids().none { it.endsWith(SAID) }, "$what: no said line")
                 b.crashes.none()

@@ -578,7 +578,7 @@ class IphoneSharingWarningTest {
             b.tap(b.share(w))
             assertEquals(emptyList(), b.api.confirmed, "the hold anew after $name")
             b.now += HOLD
-            b.tap(share)
+            b.tap(b.share(w))
             assertEquals(1, b.api.confirmed.size, "after the new hold: $name")
             assertSame(w, b.api.confirmed[0])
             b.crashes.none()

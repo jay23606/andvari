@@ -88,6 +88,7 @@ const READS: Record<string, string> = Object.fromEntries(
       ["cacheDurable", "read"],
       ["cacheDemoted", "read"],
       ["hasPendingSync", "read"],
+      ["changeWaits", "read"],
       ["queuedMutationCount", "read"],
       ["unsentChangeCount", "read"],
       ["sentOf", "read"],

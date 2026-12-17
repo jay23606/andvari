@@ -340,7 +340,7 @@ class IphoneTrashActionsTest {
             "the engine's close" to { b -> b.api.trash = null; b.seen() },
             "a lock" to { b -> b.actions.lock(); b.seen(); b.unlock() },
             "an item opened" to { b -> b.actions.openItem(assertNotNull(b.m.contentState.value).items.first().itemId); b.seen() },
-            "an editor opened" to { b -> b.actions.askAddKinds(); b.actions.openAddingItem(IphoneItemNewRows.KINDS.first()); b.seen() },
+            "an editor opened" to { b -> b.actions.openAddingItem(IphoneItemNewRows.KINDS.first()); b.seen() },
             "the model's close" to { b -> b.m.close() },
             "no longer listed" to { b -> b.api.trash = FOUR.filter { it.itemId != "x1" }; b.seen() },
         )

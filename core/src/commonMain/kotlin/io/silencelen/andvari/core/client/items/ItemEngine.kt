@@ -2493,7 +2493,7 @@ class ItemEngine(
                 }
                 if (job != null) reached += copyId
                 // A save's run still going holds the copies: the row keeps its mark until a later pull finds that run ended.
-                if (job != null && copyRunGoing?.isActive == true) continue
+                if (job != null && copyRunGoing.value?.isActive == true) continue
                 if (job != null && !runFlaggedJob(job) && !givenUpUnder(copyId, job.row.blob)) continue
                 mutations += putMutation(provenance, item.itemId, doc, item.rev) // clears the flag
                 push(mutations)
@@ -2506,7 +2506,7 @@ class ItemEngine(
         }
         // Every other flagged job still waiting runs in this pass too, whether or not its row came back marked (another
         // device may have cleared the mark): no flagged job waits from one pull to the next without being run.
-        if (copyRunGoing?.isActive != true) {
+        if (copyRunGoing.value?.isActive != true) {
             val rest = kotlinx.atomicfu.locks.synchronized(conflictJobLock) {
                 conflictJobs.values.filter { it.road == ConflictCopyFiles.Road.FLAGGED && it.copyId !in reached }
             }
@@ -2948,18 +2948,28 @@ class ItemEngine(
         store.atomically { for ((newId, record) in records) store.setConflictBody(job.copyId, newId, owner, record) }
     }
 
-    /** A save's conflict-copy run that was still going when the save was answered ([runConflictJobsForSave]). */
-    private var copyRunGoing: kotlinx.coroutines.Deferred<Unit>? = null
+    /**
+     * A save's conflict-copy run that was still going when the save was answered ([runConflictJobsForSave]). It is set only
+     * under the engine's lock, but the run a save leaves going clears it from where that run goes, outside the lock
+     * ([afterCopyRunGoing]), while a later save may set a newer run here. So it is an atomic reference, and every clear is
+     * one compare-and-set against the run that ended: a clear never wipes a newer run's mark, and the next sync never starts
+     * a second run of a job that run still holds.
+     */
+    private val copyRunGoing = kotlinx.atomicfu.atomic<kotlinx.coroutines.Deferred<Unit>?>(null)
 
-    /** Waits for the run a save left going, if any: never two runs of one job at once. That run holds its own faults ([holdingFault]). */
-    private suspend fun afterCopyRunGoing() {
-        val going = copyRunGoing ?: return
+    /**
+     * Waits for [going], a run a save left going, if any: never two runs of one job at once. That run holds its own faults
+     * ([holdingFault]). The caller names the run; this never reads the mark itself, because a newer save may have set its
+     * own run there meanwhile, and a wait that read it could wait for its own caller forever, holding the mark set.
+     */
+    private suspend fun afterCopyRunGoing(going: kotlinx.coroutines.Deferred<Unit>?) {
+        if (going == null) return
         try {
             going.await()
         } catch (e: Stop) {
             // That run stopped without settling: its jobs wait, said as waiting, for this run or a later one.
         } finally {
-            if (copyRunGoing === going) copyRunGoing = null
+            copyRunGoing.compareAndSet(going, null)
         }
     }
 
@@ -2968,8 +2978,9 @@ class ItemEngine(
      * waits for nothing, and that run goes on by itself (a later drain runs what it leaves).
      */
     private suspend fun runConflictJobsInTurn() {
-        if (copyRunGoing?.isActive == true) return
-        afterCopyRunGoing()
+        val going = copyRunGoing.value
+        if (going?.isActive == true) return
+        afterCopyRunGoing(going)
         runConflictJobs()
     }
 
@@ -3005,20 +3016,21 @@ class ItemEngine(
      */
     private suspend fun runConflictJobsForSave() {
         saveBoundStart = clock()
-        val before = copyRunGoing
+        val before = copyRunGoing.value
         val held = HeldFault()
         val run = ConflictCopyFiles.startApart {
             holdingFault(held) {
-                if (before != null && copyRunGoing === before) afterCopyRunGoing()
+                // The run before this one, by name: waited for even when this save has set its own run as the mark already.
+                afterCopyRunGoing(before)
                 runConflictJobs()
             }
         }
-        copyRunGoing = run
+        copyRunGoing.value = run
         if (!ConflictCopyFiles.waitBounded(run, clock, saveBoundStart)) {
             noteConflictCopiesWaiting()
             return
         }
-        if (copyRunGoing === run) copyRunGoing = null
+        copyRunGoing.compareAndSet(run, null)
         try {
             run.await()
         } catch (e: Stop) {
@@ -3040,15 +3052,15 @@ class ItemEngine(
      * a run that ended within the bound is thrown here.
      */
     private suspend fun runInSaveBound(block: suspend () -> Unit): Boolean {
-        if (copyRunGoing?.isActive == true) return false
+        if (copyRunGoing.value?.isActive == true) return false
         val held = HeldFault()
         val run = ConflictCopyFiles.startApart { holdingFault(held, block) }
-        copyRunGoing = run
+        copyRunGoing.value = run
         if (!ConflictCopyFiles.waitBounded(run, clock, saveBoundStart)) {
             noteConflictCopiesWaiting()
             return false
         }
-        if (copyRunGoing === run) copyRunGoing = null
+        copyRunGoing.compareAndSet(run, null)
         run.await()
         held.fault?.let { throw it }
         return true

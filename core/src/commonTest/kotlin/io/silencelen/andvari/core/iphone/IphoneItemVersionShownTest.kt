@@ -2,6 +2,8 @@ package io.silencelen.andvari.core.iphone
 
 import io.silencelen.andvari.core.app.ActionResult
 import io.silencelen.andvari.core.app.AppApi
+import io.silencelen.andvari.core.app.AskAgainApi
+import io.silencelen.andvari.core.app.SecretUse
 import io.silencelen.andvari.core.app.ItemHistoryView
 import io.silencelen.andvari.core.app.ItemVersionView
 import io.silencelen.andvari.core.app.content.ContentState
@@ -25,7 +27,17 @@ import kotlin.test.assertTrue
  */
 class IphoneItemVersionShownTest {
     /** The fake, its content holding the history chosen here; the engine's open, close, restore and reads counted. */
-    private class Versions(val fake: FakeAppApi) : AppApi by fake {
+    private class Versions(val fake: FakeAppApi) : AppApi by fake, AskAgainApi by fake {
+        /** The ask inside its grace: it answers at once with what the content gives, a failing read answering nothing. */
+        override fun requestHistoryPassword(itemId: String, rev: Long, use: SecretUse, onResult: (String?) -> Unit) {
+            val text = try {
+                content?.historyPassword(itemId, rev)
+            } catch (e: IllegalStateException) {
+                null
+            }
+            onResult(text)
+        }
+
         var history: ItemHistoryView? = null
         var onOpen: List<ItemVersionView>? = null
         var canRestore = true
@@ -133,6 +145,13 @@ class IphoneItemVersionShownTest {
             for (x in versions) api.answers[x.rev] = "v9-held-${x.rev}"
             tap("$ROOT.open.$login")
             assertEquals(login, api.history?.itemId, "the bed: the history is open")
+        }
+
+        /** The model's copy of version [rev] in [opening], as a press asks it: the clip it hands over, or null. */
+        fun modelCopy(opening: Any, rev: Long = 7L): IphoneClip? {
+            var given: IphoneClip? = null
+            m.versionPasswordToCopy(login, opening, rev, "${pw(rev)}.copy") { given = it }
+            return given
         }
 
         fun show(rev: Long) = tap("${pw(rev)}.show.$login")
@@ -340,7 +359,7 @@ class IphoneItemVersionShownTest {
         val id = "${pw(7)}.copy.${b.login}"
         val tap = b.press(id).tap
         assertTrue(b.api.reads.isEmpty(), "nothing read before the press")
-        val clip = assertNotNull(tap.clip(), "a clip")
+        val clip = assertNotNull(b.screens.copyStored(tap), "a clip")
         assertEquals("v9-held-7", clip.text)
         assertEquals(listOf(b.login to 7L), b.api.reads, "one read at the press")
         assertEquals(IphonePlaceholder.ITEM_COPIED, ph(b.press(id).label).placeholder)
@@ -353,14 +372,14 @@ class IphoneItemVersionShownTest {
         assertEquals(IphonePlaceholder.ITEM_COPY, ph(b.press("${IphoneItemRows.PASSWORD_ROW}.copy.${b.login}").label).placeholder)
         assertTrue(b.held().isEmpty(), "a copy shows nothing")
         assertEquals(IphoneItemRows.MASK, b.value(7))
-        tap.clip()
+        b.screens.copyStored(tap)
         assertEquals(2, b.api.reads.size, "each press reads afresh")
 
         // Another opening; another item on show: nothing given, nothing read.
         val before = b.api.reads.size
-        assertNull(b.m.versionPasswordToCopy(b.login, Any(), 7L, "${pw(7)}.copy"))
+        assertNull(b.modelCopy(Any()))
         b.open(b.other)
-        assertNull(tap.clip(), "a kept press on another item's page")
+        assertNull(b.screens.copyStored(tap), "a kept press on another item's page")
         assertEquals(before, b.api.reads.size)
         b.crashes.none()
     }
@@ -384,7 +403,7 @@ class IphoneItemVersionShownTest {
         f.screens.actions.showVersionPassword(f.login, 7L)
         assertTrue(f.held().isEmpty())
         assertEquals(IphoneItemRows.MASK, f.value(7))
-        assertNull(f.press("${pw(7)}.copy.${f.login}").tap.clip())
+        assertNull(f.screens.copyStored(f.press("${pw(7)}.copy.${f.login}").tap))
         assertEquals(2, f.api.reads.size, "the bed: both reads reached the engine")
         assertNull(f.m.itemOnShow.value?.copied, "no sign of a copy")
         b.crashes.none()
@@ -398,7 +417,7 @@ class IphoneItemVersionShownTest {
         b.opened(listOf(NEWER, MIDDLE, OLDER))
         b.show(7)
         b.show(5)
-        b.press("${pw(5)}.copy.${b.login}").tap.clip()
+        b.screens.copyStored(b.press("${pw(5)}.copy.${b.login}").tap)
         val ids = b.ids()
         assertEquals(ids.size, ids.toSet().size, "no id twice: ${ids.groupBy { it }.filter { it.value.size > 1 }.keys}")
         b.crashes.none()
@@ -454,8 +473,8 @@ class IphoneItemVersionShownTest {
         val tap = b.press("${pw(7)}.copy.${b.login}").tap
         val o = assertNotNull(b.m.itemOnShow.value).opening
         b.tap("$ROOT.hide")
-        assertNull(tap.clip(), "a kept copy press after the hide")
-        assertNull(b.m.versionPasswordToCopy(b.login, o, 7L, "${pw(7)}.copy"), "the model's copy after the hide")
+        assertNull(b.screens.copyStored(tap), "a kept copy press after the hide")
+        assertNull(b.modelCopy(o), "the model's copy after the hide")
         assertEquals(0, b.api.reads.size, "nothing read")
         b.crashes.none()
     }
@@ -469,7 +488,7 @@ class IphoneItemVersionShownTest {
         b.api.stateThrows = true
         b.m.showVersionPassword(b.login, 7L)
         assertNotNull(b.m.wentWrong.value, "the show's fault is said")
-        assertNull(b.m.versionPasswordToCopy(b.login, o, 7L, "${pw(7)}.copy"), "the copy gives nothing")
+        assertNull(b.modelCopy(o), "the copy gives nothing")
         b.api.stateThrows = false
         assertTrue(b.held().isEmpty(), "nothing shown")
         assertNull(b.m.itemOnShow.value?.copied, "no sign of a copy")

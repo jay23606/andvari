@@ -85,6 +85,8 @@ import { DELETED_PARKED_ONE, VAULT_OPTION_SHARED } from "./copy";
 import { PASSKEY_STAYS_COPY, PASSKEY_STAYS_MOVE } from "./copy";
 import { trashRestoreLeftOutText, versionRestoreLeftOutText } from "./copy";
 import { CARD_NUMBER_HIDDEN_SPOKEN, HIDDEN_SPOKEN, HIDE_FIELD_NAMED, SHOW_FIELD_NAMED } from "./copy";
+import { GENERATE_SAVED_ELSEWHERE, GENERATE_SAVED_ELSEWHERE_UNNAMED, GENERATE_SAVED_SITE_STEP, GENERATE_WAITING_SITE_STEP, SAVED_HERE_WAITING } from "./copy";
+import { clearEditorCuts, closedByLock, type EditorCutLine, editorCutLines, noteEditorCut } from "./editorcut";
 import { PasskeyStaysPersonalError } from "../vault/passkey-boundary";
 import {
   ITEMS_SET_ASIDE_FROZEN_NOTICE,
@@ -101,6 +103,16 @@ import { endedUnconfirmed } from "./sessionend";
 import { CopyBeingRemovedError } from "../vault/policywipe";
 
 type View = "vault" | "sharing" | "health" | "settings" | "admin" | "trash";
+
+/**
+ * What the generate offer says of its save for the item [itemId]: the server took it (APPLIED), it waits in this
+ * browser's offline copy to be sent (WAITING), or it failed ([failure], the save's own sentence).
+ */
+interface GenerateSaid {
+  itemId: string;
+  outcome: "APPLIED" | "WAITING" | "FAILED";
+  failure?: string;
+}
 
 /** The view the vault opens on: Settings while a kit made there waits at its check for this account, else the address's. */
 export function openingView(hash: string, isAdmin: boolean, holder: KitHolder | null, nowMs: number): View {
@@ -297,9 +309,16 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
   const [selected, setSelected] = useState<string | null>(null);
   // The line after the last version restore that left files out because the server no longer holds them (null: none).
   const [versionLeftOutLine, setVersionLeftOutLine] = useState<string | null>(null);
-  // H117: the next Editor mount should open with a freshly generated password (the verification
-  // run's post-"Wrong password" offer). Consumed by the Editor at mount and cleared with it.
-  const [editorGenerate, setEditorGenerate] = useState(false);
+  // The generate offer's password whose save failed; the next Editor opens holding it, unsaved, so
+  // the person can try again. Consumed by the Editor at mount and cleared with it.
+  const [editorPassword, setEditorPassword] = useState<string | null>(null);
+  // What the generate offer said once its save answered (the save's outcome, then the site step where it applies).
+  const [generateSaid, setGenerateSaid] = useState<GenerateSaid | null>(null);
+  // The generate offer's save, applied after the person left the login: said on the vault page; it goes with the next
+  // navigation.
+  const [savedElsewhere, setSavedElsewhere] = useState<string | null>(null);
+  // What a lock closed before it was saved, said at this unlock, once (the record is cleared at mount, below).
+  const [lockCut, setLockCut] = useState<EditorCutLine[]>(() => editorCutLines(account.userId));
   const [editing, setEditing] = useState<ItemDoc | null>(null);
   /** INV-EDIT (root cause A §5.1, A1b): the vault the open editor was bound to when it OPENED on an existing item.
    *  The save names it; a home that changed since refuses the save ("reopen it") instead of re-targeting it. */
@@ -313,10 +332,46 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
   const editorDirty = useRef(false);
   // Whether Save was pressed in the editor and the store's save has not settled yet (its answer may still be on its way).
   const saveWaiting = useRef(false);
+  // While the generate offer's save runs, nothing opens an editor (Add, the item's Edit): one opened meanwhile would hold
+  // the login's old password, and its Save would write it back over the new one. Nor does anything else write that login
+  // (Delete, Restore of an earlier version, Move or Copy to a vault; in Health, Merge and Keep of its duplicates and Move
+  // to Deleted items of it marked gone): such a write could clash with the save, bring the
+  // login back, or take away the new password the page then says was saved. The ref (the login's id) refuses the action
+  // itself at once; the state greys the buttons.
+  const offerSavingRef = useRef<string | null>(null);
+  const [offerSavingItem, setOfferSavingItem] = useState<string | null>(null);
+  const offerSaving = offerSavingItem !== null;
   // Whether followStore closed the editor while that save waited (and said its outcome was unknown).
   const closedWhileSaving = useRef(false);
   // The one line that says why an open item or editor was closed (followStore); it goes with the next navigation.
   const [closedLine, setClosedLine] = useState<string | null>(null);
+  // The web's own record (editorcut.ts). At this unlock: what the last lock closed is said once
+  // (read above, cleared here). At the screen's close: where App's lock takes it down while an editor holds work not
+  // saved (its Save not pressed, or pressed and settled), the kind is noted, with the item's name as the vault holds it
+  // in memory only; a new item is never named. Any other close (a sign-out, a session's end) notes nothing.
+  useEffect(() => {
+    const userId = account.userId;
+    closedByLock(); // a lock's word no close took is not this screen's
+    if (editorCutLines(userId).length > 0) clearEditorCuts(userId);
+    return () => {
+      if (!closedByLock()) return;
+      if (editingRef.current === null || !editorDirty.current || saveWaiting.current) return;
+      const itemId = selectedRef.current;
+      if (itemId === null) {
+        noteEditorCut(userId, "NEW_ITEM", "");
+        return;
+      }
+      let name = "";
+      try {
+        name = shownName(store.get(itemId)?.doc.name ?? "");
+      } catch {
+        /* the item could not be read: the edit is told without its name */
+      }
+      noteEditorCut(userId, "EDIT", name);
+    };
+    // The screen's account and store for its whole life: a lock or a sign-out takes the screen down.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [importOpen, setImportOpen] = useState(false);
   const [exportMode, setExportMode] = useState<ExportMode | null>(null);
   // DN-1 (A1): the Sharing view's per-vault settings layer. The id lives HERE — not in
@@ -446,7 +501,8 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
     editingRef.current = null;
     editorDirty.current = false;
     setEditing(null);
-    setEditorGenerate(false);
+    setEditorPassword(null);
+    setGenerateSaid(null);
     setEditingVaultId(null);
     setSelected(null);
   }, [store]);
@@ -669,7 +725,10 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
    */
   const closeLayers = useCallback(() => {
     setEditing(null);
-    setEditorGenerate(false);
+    setEditorPassword(null);
+    setGenerateSaid(null);
+    setSavedElsewhere(null);
+    setLockCut([]);
     setEditingVaultId(null);
     setImportOpen(false);
     setExportMode(null);
@@ -680,6 +739,7 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
   }, []);
 
   const startNew = (type: "login" | "note" | "card") => {
+    if (offerSavingRef.current !== null) return;
     closeLayers();
     setEditing(
       type === "login"
@@ -714,7 +774,8 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
       setClosedLine((line) => (line === ITEM_CLOSED_EDITING_SENT ? ITEM_CLOSED : line));
     }
     refresh();
-    setEditorGenerate(false);
+    setEditorPassword(null);
+    setGenerateSaid(null);
     setEditing(null);
     setSelected(null);
   };
@@ -734,25 +795,71 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
   /**
    * Jump to an item from a health/staleness surface. `generate` (H117) is the verification run's
    * post-"Wrong password" offer: the design's §4 table promises "bad → offers: open the item /
-   * generate a new password", and the second one is only honest if it lands the user IN the
-   * editor with a fresh password already in the field — an offer that merely opened the item
-   * would be the first offer twice. Nothing is written until the user presses Save, so this is
-   * still the human deciding; the Editor's own generate-confirm (which exists to stop a stray tap
-   * clobbering a real password) is deliberately not re-asked here, because the whole click the
-   * user just made WAS that consent.
+   * generate a new password". The click on the offer is the person's consent to the new password.
+   * The offer SAVES the new password first ({@link takeGenerateOffer}) and only
+   * then says to change it on the site, so a lock while the person is at the site loses nothing.
    */
   const goToItem = (itemId: string, opts?: { generate?: boolean }) => {
+    // One offer at a time: the hold names one login, so a second offer started while the first one's save runs would
+    // take the hold over, and its end would free the first login while that save still runs. It starts nothing.
+    if (opts?.generate && offerSavingRef.current !== null) return;
     setView("vault");
     closeLayers();
     setSelected(itemId);
     if (opts?.generate) {
-      // The editor opens with the hidden fields closed; the generated password replaces the kept one.
+      // The editor's copy holds the hidden fields closed; the save takes each from the item, the password excepted.
       const it = store.editItem(itemId);
       if (it && it.doc.type === "login") {
-        setEditorGenerate(true);
+        // The marks the offer's answer checks, as the next render sets them (the answer may come before it).
+        selectedRef.current = itemId;
+        editingRef.current = null;
+        void takeGenerateOffer(itemId, it);
+      }
+    }
+  };
+
+  /**
+   * The generate offer's save: a new password is generated and saved at once through the store's save of an edit,
+   * every other field as the item holds it, in the vault it is in; only then is the outcome said, as any save's: taken
+   * by the server, the saved-first line (the site step); kept in this browser's offline copy to be sent, its waiting line
+   * and then the site step; failed, its failure and never the site step, and the login's editor opens holding the new
+   * password, unsaved, to try again. Without the offline copy a save that cannot reach the server fails (the store).
+   */
+  const takeGenerateOffer = async (itemId: string, it: VaultItem) => {
+    const made = generatePassword();
+    const kept = keptFields(it.doc).filter((f) => f !== "password");
+    const doc = withKeptList({ ...it.doc, login: { ...(it.doc.login ?? {}), password: made } }, kept);
+    // Said only while the person is still on that item, its editor not opened meanwhile.
+    const stillHere = () => selectedRef.current === itemId && editingRef.current === null;
+    offerSavingRef.current = itemId;
+    setOfferSavingItem(itemId);
+    let outcome: "WAITING" | "APPLIED";
+    try {
+      try {
+        await store.save(itemId, doc, [], undefined, it.vaultId);
+      } catch (err) {
+        if (!stillHere()) return;
+        const owns = it.vaultId === account.personalVaultId || account.roleFor(it.vaultId) === "owner";
+        setGenerateSaid({ itemId, outcome: "FAILED", failure: saveErrorText(err, owns) });
+        setEditorPassword(made);
         setEditing(it.doc);
         setEditingVaultId(it.vaultId);
+        return;
       }
+      refresh();
+      // Saved only once the server applied it: a change of the login that still waits in this browser (marked, queued,
+      // or parked with its vault held back) is said as waiting, never as saved.
+      outcome = (await store.changeWaits(itemId)) ? "WAITING" : "APPLIED";
+    } finally {
+      offerSavingRef.current = null;
+      setOfferSavingItem(null);
+    }
+    if (stillHere()) setGenerateSaid({ itemId, outcome });
+    // The person left the login before the answer came: an applied save is still said, on the vault page, naming the
+    // login by the name the vault holds (never what an editor open meanwhile holds typed), as the other notices name it.
+    else if (outcome === "APPLIED") {
+      const name = shownName(store.get(itemId)?.doc.name ?? doc.name ?? "");
+      setSavedElsewhere(name === "" ? GENERATE_SAVED_ELSEWHERE_UNNAMED : fill(GENERATE_SAVED_ELSEWHERE, name));
     }
   };
 
@@ -795,7 +902,7 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
         // edit hasn't synced yet, and invisible to contrast.test.ts (it only reads tokens).
         // --ink-dim is the AA-cleared "stronger than muted" tone the fallback was reaching
         // for (6.3:1 / 5.8:1 on --bg-raised), and it is now pinned in that test.
-        <span className="tag" title="Saved on this device — waiting to sync when you reconnect" aria-label="Pending sync" style={{ color: "var(--ink-dim)" }}>pending sync</span>
+        <span className="tag" title={SAVED_HERE_WAITING} aria-label="Pending sync" style={{ color: "var(--ink-dim)" }}>pending sync</span>
       )}
       {it.vaultId !== account.personalVaultId && (
         <span className="tag vault-name" style={{ color: "var(--gold-text)" }}>{shownName(vaultNameById.get(it.vaultId) ?? "shared")}</span>
@@ -967,10 +1074,34 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
             both deliberately carry no visible view title; every other view's ViewHeader title
             IS the <h1>, so exactly one is mounted either way. */}
         {(view === "vault" || view === "trash") && <h1 className="visually-hidden">{VIEW_TITLES[view]}</h1>}
+        {/* What the last lock closed before it was saved, said at this unlock, once; it goes with the next navigation. */}
+        {lockCut.map((l, i) => (
+          <div key={i} className="msg err" style={{ display: "block", marginTop: 12 }} role="status" data-lock-closed-editor={l.kind}>{l.text}</div>
+        ))}
+        {/* The generate offer's save, applied after the person left the login: said here, wherever they went. */}
+        {savedElsewhere !== null && (
+          <div className="msg info" style={{ display: "block", marginTop: 12 }} role="status" data-generate-saved-elsewhere="">{savedElsewhere}</div>
+        )}
+        {/* The generate offer's save, said as any save's outcome; the site step only after a save that was taken or
+            waits in the offline copy, never after a failure. Over the login it was for, its detail or (failed) its editor. */}
+        {view === "vault" && generateSaid !== null && generateSaid.itemId === selected && (
+          <div className={generateSaid.outcome === "FAILED" ? "msg err" : "msg info"} style={{ display: "block", marginTop: 12 }} role={generateSaid.outcome === "FAILED" ? "alert" : "status"} data-generate-save={generateSaid.outcome}>
+            {generateSaid.outcome === "APPLIED" ? (
+              <span data-generate-site-step="">{GENERATE_SAVED_SITE_STEP}</span>
+            ) : generateSaid.outcome === "WAITING" ? (
+              <>
+                <span style={{ display: "block" }}>{SAVED_HERE_WAITING}</span>
+                <span style={{ display: "block", marginTop: 4 }} data-generate-site-step="">{GENERATE_WAITING_SITE_STEP}</span>
+              </>
+            ) : (
+              generateSaid.failure
+            )}
+          </div>
+        )}
         {view === "health" ? (
           // bug-web--1: items (live state, refreshed by syncNow) — never the identity-stable
           // store, which froze Health's rows for the whole mount.
-          <Health items={items} client={client} userId={account.userId} onOpenItem={goToItem} store={store} onChanged={refresh} clipboardClearSeconds={policy?.clipboardClearSeconds ?? 30} lastUsedAt={usage.lookup} onUsed={(id) => usage.record(id)} />
+          <Health items={items} client={client} userId={account.userId} onOpenItem={goToItem} store={store} onChanged={refresh} clipboardClearSeconds={policy?.clipboardClearSeconds ?? 30} lastUsedAt={usage.lookup} onUsed={(id) => usage.record(id)} writesWaitOn={offerSavingItem} writesHeld={(id) => offerSavingRef.current === id} />
         ) : view === "trash" ? (
           <TrashView store={store} roleFor={(vaultId) => account.roleFor(vaultId)} onRestored={refresh} />
         ) : view === "sharing" ? (
@@ -1034,14 +1165,14 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
             // picker is drawn (the Editor draws one for more than one, or when the chosen vault is no longer offered).
             vaultChoices={selected === null ? newItemVaultChoices : undefined}
             dirtyRef={editorDirty}
-            generateOnOpen={editorGenerate}
+            startPassword={editorPassword ?? undefined}
             onSave={save}
             // Whose space a refused save filled: the vault it goes to, as save() resolves it (an edit keeps its vault).
             ownsTarget={(picked) => {
               const target = selected !== null ? editingVaultId : (picked ?? account.personalVaultId);
               return target === null || target === undefined || target === account.personalVaultId || account.roleFor(target) === "owner";
             }}
-            onCancel={() => { setEditing(null); setEditorGenerate(false); }}
+            onCancel={() => { setEditing(null); setEditorPassword(null); setGenerateSaid(null); }}
             backRef={editorBack}
             store={store}
             itemId={selected}
@@ -1063,7 +1194,9 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
             vaultName={current.vaultId !== account.personalVaultId ? shownName(vaultNameById.get(current.vaultId) ?? "") || undefined : undefined}
             moveTargets={newItemVaultChoices.filter((v) => v.vaultId !== current.vaultId)}
             onUsed={() => usage.record(current.itemId)}
-            onEdit={() => { const e = store.editItem(current.itemId); if (e) { setEditing(e.doc); setEditingVaultId(e.vaultId); } }}
+            editWaits={offerSaving}
+            writesWait={offerSavingItem === current.itemId}
+            onEdit={() => { if (offerSavingRef.current !== null) return; const e = store.editItem(current.itemId); if (e) { setEditing(e.doc); setEditingVaultId(e.vaultId); } }}
             onDelete={() => remove(current.itemId)}
             onMoved={() => { leaveItem(); refresh(); }}
             onBack={() => setSelected(null)}
@@ -1080,14 +1213,14 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
               {/* §4.4: a read-only copy (a forked pin, a session the server ended) is read, copied from and exported;
                   nothing is written, so it offers no add and no import (the walk's C16 and C18 still showed them). */}
               {phoneWidth ? (
-                !readOnlyCopy && <AddMenu onNew={(type) => startNew(type)} />
+                !readOnlyCopy && <AddMenu disabled={offerSaving} onNew={(type) => startNew(type)} />
               ) : (
                 <>
-              {!readOnlyCopy && <button className="ghost" onClick={() => startNew("login")}>+ Login</button>}
-              {!readOnlyCopy && <button className="ghost" onClick={() => startNew("note")}>+ Note</button>}
+              {!readOnlyCopy && <button className="ghost" disabled={offerSaving} onClick={() => startNew("login")}>+ Login</button>}
+              {!readOnlyCopy && <button className="ghost" disabled={offerSaving} onClick={() => startNew("note")}>+ Note</button>}
               {/* Dark until the Option A gate clears (0.2.x MSI retired) — see CARD_CREATE_ENABLED.
                   Everything downstream (row/detail/editor for EXISTING cards) renders regardless. */}
-              {CARD_CREATE_ENABLED && !readOnlyCopy && <button className="ghost" onClick={() => startNew("card")}>+ Card</button>}
+              {CARD_CREATE_ENABLED && !readOnlyCopy && <button className="ghost" disabled={offerSaving} onClick={() => startNew("card")}>+ Card</button>}
                 </>
               )}
               {/* Import/Export shrank to icons in the trash cluster so
@@ -1694,11 +1827,12 @@ function ExportMenu({ onBackup, onCsv }: { onBackup: () => void; onCsv: () => vo
 }
 
 /** At phone width the three add buttons fold under one: "+ Login" opens a menu of the kinds, so the toolbar keeps one
- *  row under the search. */
-function AddMenu({ onNew }: { onNew: (type: "login" | "note" | "card") => void }) {
+ *  row under the search. [disabled]: drawn greyed, and it opens no menu. */
+function AddMenu({ onNew, disabled = false }: { onNew: (type: "login" | "note" | "card") => void; disabled?: boolean }) {
   return (
     <ToolMenu
       trigger="+ Login"
+      disabled={disabled}
       items={[
         { text: "+ Login", run: () => onNew("login") },
         { text: "+ Note", run: () => onNew("note") },
@@ -1724,8 +1858,8 @@ function usePhoneWidth(): boolean {
 }
 
 /** A toolbar button that opens a menu of [items]: [trigger] is drawn in the button, [label] (when the trigger is only
- *  a symbol) names it for screen readers and as its tooltip. */
-function ToolMenu({ trigger, label, items }: { trigger: ReactNode; label?: string; items: { text: string; run: () => void }[] }) {
+ *  a symbol) names it for screen readers and as its tooltip. [disabled]: the button is drawn greyed and opens nothing. */
+function ToolMenu({ trigger, label, items, disabled = false }: { trigger: ReactNode; label?: string; items: { text: string; run: () => void }[]; disabled?: boolean }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const btnRef = useRef<HTMLButtonElement | null>(null);
@@ -1783,10 +1917,10 @@ function ToolMenu({ trigger, label, items }: { trigger: ReactNode; label?: strin
 
   return (
     <div className="menu-wrap" ref={wrapRef}>
-      <button ref={btnRef} type="button" className="ghost" aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open} onClick={toggle}>
+      <button ref={btnRef} type="button" className="ghost" aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open && !disabled} disabled={disabled} onClick={toggle}>
         {trigger}
       </button>
-      {open && (
+      {open && !disabled && (
         <div ref={menuRef} className="menu" role="menu" onKeyDown={onMenuKey}>
           {items.map((it, i) => (
             <button key={it.text} ref={(el) => { itemRefs.current[i] = el; }} type="button" role="menuitem" onClick={() => choose(it.run)}>{it.text}</button>
@@ -1808,9 +1942,12 @@ export function detailUris(uris: string[] | undefined): string[] {
 /**
  * An item's detail. [readOnly]: nothing that writes the item or its vault is offered. [copyOut]: the person may copy the
  * item out though [readOnly] holds, which is so where only its vault's log keeps the vault from being written (frozen or
- * withheld here: such a vault is read, written by no device, and its items are copied out).
+ * withheld here: such a vault is read, written by no device, and its items are copied out). [editWaits]: Edit is drawn
+ * greyed, as while the generate offer's save runs (the page refuses its action then too). [writesWait]: every other
+ * press that writes this item (Delete, Restore of an earlier version, Move or Copy to a vault) is drawn greyed and its
+ * action does nothing, as while the generate offer's save of this item runs; Show and Copy of a value stay.
  */
-export function Detail({ item, client, store, policy, readOnly, copyOut, vaultName, moveTargets, onUsed, onEdit, onDelete, onMoved, onBack, onVersionRestored }: { item: VaultItem; client: ApiClient; store: VaultStore; policy: ClientPolicy | null; readOnly: boolean; copyOut: boolean; vaultName?: string; moveTargets: VaultInfo[]; onUsed: () => void; onEdit: () => void; onDelete: () => Promise<void>; onMoved: () => void; onBack: () => void; onVersionRestored?: (leftOutLine: string | null) => void }) {
+export function Detail({ item, client, store, policy, readOnly, copyOut, vaultName, moveTargets, editWaits = false, writesWait = false, onUsed, onEdit, onDelete, onMoved, onBack, onVersionRestored }: { item: VaultItem; client: ApiClient; store: VaultStore; policy: ClientPolicy | null; readOnly: boolean; copyOut: boolean; vaultName?: string; moveTargets: VaultInfo[]; editWaits?: boolean; writesWait?: boolean; onUsed: () => void; onEdit: () => void; onDelete: () => Promise<void>; onMoved: () => void; onBack: () => void; onVersionRestored?: (leftOutLine: string | null) => void }) {
   const shownNow = useStillShown();
   // §2.3 clamp (B1-1): a server-declared clipboard window is honored only inside [1, 300 s].
   const clearSecs = clampClipboardClearSeconds(policy?.clipboardClearSeconds ?? 30);
@@ -1856,6 +1993,7 @@ export function Detail({ item, client, store, policy, readOnly, copyOut, vaultNa
   // failure is swallowed there), so "nothing was removed" is truthful in every branch —
   // but a 403 is a permissions problem, not a connectivity one, and must say so.
   const confirmDelete = async () => {
+    if (writesWait) return;
     setDelErr("");
     setDelBusy(true);
     try {
@@ -2009,7 +2147,7 @@ export function Detail({ item, client, store, policy, readOnly, copyOut, vaultNa
 
       {(doc.attachments?.length ?? 0) > 0 && <AttachmentList item={item} store={store} />}
 
-      <ItemHistory key={item.itemId} item={item} store={store} readOnly={readOnly} onRestored={(leftOutLine) => { if (onVersionRestored) onVersionRestored(leftOutLine); else onBack(); }} />
+      <ItemHistory key={item.itemId} item={item} store={store} readOnly={readOnly} restoreWaits={writesWait} onRestored={(leftOutLine) => { if (onVersionRestored) onVersionRestored(leftOutLine); else onBack(); }} />
 
       {/* A reader-role member cannot edit/delete/attach — the push would be denied. */}
       {!readOnly && (
@@ -2029,22 +2167,22 @@ export function Detail({ item, client, store, policy, readOnly, copyOut, vaultNa
                   )}
                 </span>
                 <div className="spacer" />
-                <button className="ghost" disabled={delBusy} onClick={confirmDelete} style={{ color: "var(--danger)" }}>{delBusy ? "Deleting…" : "Confirm delete"}</button>
+                <button className="ghost" disabled={delBusy || writesWait} onClick={confirmDelete} style={{ color: "var(--danger)" }}>{delBusy ? "Deleting…" : "Confirm delete"}</button>
                 <button className="ghost" disabled={delBusy} onClick={() => { setDeleting(false); setDelErr(""); }}>Keep</button>
               </>
             ) : (
               <>
-                <button className="primary" onClick={onEdit}>Edit</button>
+                <button className="primary" disabled={editWaits} onClick={onEdit}>Edit</button>
                 <div className="spacer" />
-                <button className="ghost" onClick={() => setDeleting(true)} style={{ color: "var(--danger)" }}>Delete</button>
+                <button className="ghost" disabled={writesWait} onClick={() => { if (!writesWait) setDeleting(true); }} style={{ color: "var(--danger)" }}>Delete</button>
               </>
             )}
           </div>
-          {!deleting && moveTargets.length > 0 && <MoveCopyControl item={item} store={store} targets={moveTargets} onMoved={onMoved} />}
+          {!deleting && moveTargets.length > 0 && <MoveCopyControl item={item} store={store} targets={moveTargets} runWaits={writesWait} onMoved={onMoved} />}
         </>
       )}
       {/* A vault only its log keeps from being written: its items are copied out, never moved (a move deletes the source). */}
-      {readOnly && copyOut && moveTargets.length > 0 && <MoveCopyControl item={item} store={store} targets={moveTargets} onMoved={onMoved} copyOnly />}
+      {readOnly && copyOut && moveTargets.length > 0 && <MoveCopyControl item={item} store={store} targets={moveTargets} runWaits={writesWait} onMoved={onMoved} copyOnly />}
     </div>
   );
 }
@@ -2218,8 +2356,9 @@ function TrashView({ store, roleFor, onRestored }: { store: VaultStore; roleFor:
  * server already keeps (up to the last 10), decrypts each under the held VK, and offers per-version
  * password reveal + "Restore" (a plain put over the live item). Readers can view but not restore.
  * Honest bound: "up to the last 10 saves" — never "nothing is ever lost" (spec 02 §7).
+ * [restoreWaits]: Restore is drawn greyed and does nothing (another save of the item runs); the versions still show.
  */
-function ItemHistory({ item, store, readOnly, onRestored }: { item: VaultItem; store: VaultStore; readOnly: boolean; onRestored: (leftOutLine: string | null) => void }) {
+function ItemHistory({ item, store, readOnly, restoreWaits = false, onRestored }: { item: VaultItem; store: VaultStore; readOnly: boolean; restoreWaits?: boolean; onRestored: (leftOutLine: string | null) => void }) {
   const shownNow = useStillShown();
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -2246,6 +2385,7 @@ function ItemHistory({ item, store, readOnly, onRestored }: { item: VaultItem; s
   };
 
   const restore = async (v: { rev: number; doc: ItemDoc }) => {
+    if (restoreWaits) return;
     setRestoringRev(v.rev);
     setErr("");
     try {
@@ -2286,8 +2426,14 @@ function ItemHistory({ item, store, readOnly, onRestored }: { item: VaultItem; s
           {!readOnly && (
             <button
               className="ghost"
-              disabled={restoringRev !== null}
-              onClick={() => (armedRev === v.rev ? (setArmedRev(null), restore(v)) : setArmedRev(v.rev))}
+              disabled={restoringRev !== null || restoreWaits}
+              onClick={() => {
+                if (restoreWaits) return;
+                if (armedRev === v.rev) {
+                  setArmedRev(null);
+                  void restore(v);
+                } else setArmedRev(v.rev);
+              }}
             >
               {restoringRev === v.rev ? "Restoring…" : armedRev === v.rev ? "Overwrite current?" : "Restore"}
             </button>
@@ -2304,8 +2450,11 @@ function ItemHistory({ item, store, readOnly, onRestored }: { item: VaultItem; s
  * gesture; a transient failure keeps the SAME gesture so Retry converges (never duplicates); a
  * denied copy or a changed source aborts with an honest message (source untouched).
  */
-/** [copyOnly]: only "Copy to vault…" is offered (the item's vault may be read, not written). */
-function MoveCopyControl({ item, store, targets, onMoved, copyOnly = false }: { item: VaultItem; store: VaultStore; targets: VaultInfo[]; onMoved: () => void; copyOnly?: boolean }) {
+/**
+ * [copyOnly]: only "Copy to vault…" is offered (the item's vault may be read, not written). [runWaits]: the press that
+ * moves or copies is drawn greyed and does nothing (another save of the item runs); the choice of vault still opens.
+ */
+function MoveCopyControl({ item, store, targets, onMoved, copyOnly = false, runWaits = false }: { item: VaultItem; store: VaultStore; targets: VaultInfo[]; onMoved: () => void; copyOnly?: boolean; runWaits?: boolean }) {
   const shownNow = useStillShown();
   const [mode, setMode] = useState<"move" | "copy" | null>(null);
   const [target, setTarget] = useState(targets[0]?.vaultId ?? "");
@@ -2320,7 +2469,7 @@ function MoveCopyControl({ item, store, targets, onMoved, copyOnly = false }: { 
   const resetGesture = () => { gestureRef.current = null; };
 
   const run = async () => {
-    if (!mode || !target) return;
+    if (!mode || !target || runWaits) return;
     setBusy(true);
     setErr("");
     setRefusal("");
@@ -2385,7 +2534,7 @@ function MoveCopyControl({ item, store, targets, onMoved, copyOnly = false }: { 
             <option key={v.vaultId} value={v.vaultId}>{optionWithOwner(`${v.type === "personal" ? "" : `${VAULT_OPTION_SHARED} `}${vaultLabel(v, listedVaults)}`, ownerOf(store, v))}</option>
           ))}
         </select>
-        <button type="button" className="primary" disabled={busy || !target} onClick={run}>
+        <button type="button" className="primary" disabled={busy || !target || runWaits} onClick={run}>
           {busy ? (progress && progress.total > 0 ? `Copying… ${progress.done}/${progress.total}` : "Working…") : err ? "Retry" : mode === "move" ? "Move" : "Copy"}
         </button>
         <button type="button" className="ghost" disabled={busy} onClick={() => { setMode(null); setErr(""); setRefusal(""); resetGesture(); }}>Cancel</button>
@@ -2672,7 +2821,7 @@ function expiryYearChoices(stored: (string | undefined)[]): string[] {
   return ys;
 }
 
-export function Editor({ initial, policy, vaultChoices, generateOnOpen, onSave, onCancel, backRef, dirtyRef, ownsTarget, store, itemId }: { initial: ItemDoc; policy: ClientPolicy | null; vaultChoices?: VaultInfo[]; generateOnOpen?: boolean; ownsTarget: (pickedVaultId: string | undefined) => boolean; onSave: (d: ItemDoc, files: PendingUpload[], onProgress?: (done: number, total: number) => void, vaultId?: string) => Promise<void>; onCancel: () => void; backRef?: React.MutableRefObject<(() => void) | null>; dirtyRef?: React.MutableRefObject<boolean>; store?: VaultStore; itemId?: string | null }) {
+export function Editor({ initial, policy, vaultChoices, startPassword, onSave, onCancel, backRef, dirtyRef, ownsTarget, store, itemId }: { initial: ItemDoc; policy: ClientPolicy | null; vaultChoices?: VaultInfo[]; startPassword?: string; ownsTarget: (pickedVaultId: string | undefined) => boolean; onSave: (d: ItemDoc, files: PendingUpload[], onProgress?: (done: number, total: number) => void, vaultId?: string) => Promise<void>; onCancel: () => void; backRef?: React.MutableRefObject<(() => void) | null>; dirtyRef?: React.MutableRefObject<boolean>; store?: VaultStore; itemId?: string | null }) {
   const shownNow = useStillShown();
   // The Show of a hidden field the editor holds closed: the stored value is opened at the press, through the ask where
   // a gate is wired, else through the store's opening point, and is held only while the field shows it.
@@ -2774,18 +2923,17 @@ export function Editor({ initial, policy, vaultChoices, generateOnOpen, onSave, 
     setConfirmGen(false);
   };
 
-  // H117: opened FROM the verification run's "Generate a new password" offer — the new password is
-  // in the field and revealed before the user's eyes land on it, and the notice says plainly that
-  // nothing is saved yet. Deliberately not routed through gen()'s confirm arm: the offer click IS
-  // the consent that arm exists to collect, and asking twice for one decision is the nag the
-  // house idiom avoids. Runs once per mount (empty deps) — a re-render must never re-roll a
-  // password the user is in the middle of reading or has already edited.
-  const [generated, setGenerated] = useState(false);
+  // Opened after the generate offer's save FAILED: the offer's new password is in the field,
+  // revealed, and not saved (the editor holds it as unsaved work, so the person can press Save again). The save's own
+  // failure is said above the editor. Runs once per mount (empty deps): a re-render never puts it back over an edit.
   useEffect(() => {
-    if (!generateOnOpen || !isLogin) return;
-    setDoc((d) => ({ ...d, login: { ...(d.login ?? {}), password: generatePassword() } }));
+    if (startPassword === undefined || !isLogin) return;
+    setDoc((d) => {
+      const withNew: ItemDoc = { ...d, login: { ...(d.login ?? {}), password: startPassword } };
+      const closed = keptFields(d);
+      return closed.includes("password") ? withKeptList(withNew, closed.filter((f) => f !== "password")) : withNew;
+    });
     setShowPw(true);
-    setGenerated(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -2968,10 +3116,6 @@ export function Editor({ initial, policy, vaultChoices, generateOnOpen, onSave, 
               <button type="button" className="ghost" onClick={gen}>{confirmGen ? "Replace?" : "Generate"}</button>
             </div>
             {confirmGen && <span className="muted" style={{ color: "var(--gold-text)" }}>{GENERATE_REPLACE_ASK}</span>}
-            {/* H117: arrived here from the verification run's "Generate a new password" offer.
-                Say what happened AND that it is not saved yet — the whole point of landing in the
-                editor rather than writing the password behind the user's back. */}
-            {generated && <span className="muted" style={{ color: "var(--gold-text)" }}>a new password is ready — change it on the site, then press Save to keep it here</span>}
             {login.password && <StrengthBar password={login.password} />}
           </div>
           <Field label="Website">

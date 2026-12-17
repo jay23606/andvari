@@ -47,9 +47,9 @@ class IphoneVaultAboveRowsTest {
         fun all(list: IphoneRowList = screens.rows): List<IphoneRow> = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(list.rows) { out += it } }
         fun ids(list: IphoneRowList = screens.rows): List<String> = all(list).map { it.id }.filter { !it.startsWith("frame.") }
 
-        /** The rows before the search, the frame's own and the line of how the last sync went left out. */
+        /** The rows before the search, the frame's own, the list's large title and the line of how the last sync went left out. */
         fun above(list: IphoneRowList = screens.rows): List<IphoneRow> =
-            all(list).filter { !it.id.startsWith("frame.") && it.id != IphoneVaultRows.SYNC }.takeWhile { it.id != IphoneVaultRows.SEARCH }
+            all(list).filter { !it.id.startsWith("frame.") && it.id != IphoneVaultRows.SYNC && it.id != IphoneVaultRows.TITLE }.takeWhile { it.id != IphoneVaultRows.SEARCH }
 
         fun unlock() {
             m.run({ unlock(assertNotNull(snapshot.locked), FakeScenes.PASSWORD) })
@@ -81,12 +81,18 @@ class IphoneVaultAboveRowsTest {
         assertTrue(b.shows(), "the bed: the list")
         val l = b.screens.rows
         assertEquals(emptyList(), b.above(l).map { it.id })
-        val ids = b.ids(l).filter { !it.startsWith(IphoneVaultRows.ITEMS + ".") && it != IphoneVaultRows.SYNC }
-        assertEquals(IphoneVaultRows.SEARCH, ids.first())
-        assertEquals(listOf(IphoneImportRows.ROOT, IphoneVaultRows.HEALTH, IphoneVaultRows.SYNC_NOW, IphoneVaultRows.TRASH, IphoneVaultRows.SHARING, IphoneVaultRows.SETTINGS, IphoneVaultRows.LOCK), ids.takeLast(7))
-        assertEquals(listOf(IphoneVaultRows.SORT, IphoneVaultRows.KIND, IphoneVaultRows.ADD), ids.subList(1, 4), "$ids")
-        val body = if (ids[4] == IphoneVaultRows.ITEMS) listOf(IphoneVaultRows.ITEMS) else listOf("${IphoneVaultRows.EMPTY}.mark", IphoneVaultRows.EMPTY)
-        assertEquals(body, ids.subList(4, 4 + body.size), "$ids")
+        val menus = listOf(IphoneVaultRows.SORT_FILTER + ".", IphoneVaultRows.NEW + ".")
+        val ids = b.ids(l).filter { id -> !id.startsWith(IphoneVaultRows.ITEMS + ".") && id != IphoneVaultRows.SYNC && menus.none { id.startsWith(it) } }
+        assertEquals(listOf(IphoneVaultRows.TITLE, IphoneVaultRows.SEARCH), ids.subList(0, 2), "$ids")
+        assertEquals(
+            listOf(
+                IphoneImportRows.ROOT, IphoneVaultRows.HEALTH, IphoneVaultRows.SYNC_NOW, IphoneVaultRows.TRASH, IphoneVaultRows.SHARING,
+                IphoneVaultRows.SORT_FILTER, IphoneVaultRows.SETTINGS, IphoneVaultRows.LOCK, IphoneVaultRows.NEW,
+            ),
+            ids.takeLast(9),
+        )
+        val body = if (ids[2] == IphoneVaultRows.ITEMS) listOf(IphoneVaultRows.ITEMS) else listOf("${IphoneVaultRows.EMPTY}.mark", IphoneVaultRows.EMPTY)
+        assertEquals(body, ids.subList(2, 2 + body.size), "$ids")
         assertEquals(11 + body.size, ids.size, "$ids")
         b.crashes.none()
     }

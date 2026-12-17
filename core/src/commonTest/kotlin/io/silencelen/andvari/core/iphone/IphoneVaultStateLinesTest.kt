@@ -294,7 +294,6 @@ class IphoneVaultStateLinesTest {
         assertNotNull(b.m.itemOnShow.value, "the bed: the page")
         assertTrue(b.ids().none { isStateLine(it) }, "the page: ${b.ids()}")
         b.screens.actions.closeItem()
-        b.screens.actions.askAddKinds()
         b.screens.actions.openAddingItem(IphoneItemNewRows.KINDS.first())
         assertNotNull(b.m.addingOnShow(), "the bed: the editor")
         assertTrue(b.ids().none { isStateLine(it) }, "the editor: ${b.ids()}")

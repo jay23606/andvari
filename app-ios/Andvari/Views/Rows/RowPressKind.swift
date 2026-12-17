@@ -70,9 +70,6 @@ private enum RowPressIds {
     static let linkIds = [
         "firstRun.signIn",
         "firstRun.savedSignInUnreadable.dismiss",
-        "vault.in.cancel",
-        "vault.add.cancel",
-        "vault.kind.cancel",
         "vault.sharing.deleted.back",
         "vault.item.move.back",
         "vault.compare.close",

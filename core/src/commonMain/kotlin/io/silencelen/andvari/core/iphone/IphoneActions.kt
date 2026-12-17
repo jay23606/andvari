@@ -613,23 +613,11 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
     /** The vault list's sort turns to the other one ([IphoneTrustModel.toggleListSort]). */
     fun toggleListSort() = model.toggleListSort()
 
-    /** The kind's choices are asked in place of its press ([IphoneTrustModel.askListKinds]). */
-    fun askListKinds() = model.askListKinds()
-
-    /** The list is cut to [kind] ("all", "login", "note" or "card") and the choices close ([IphoneTrustModel.chooseListKind]). */
+    /** The list is cut to [kind] ("all", "login", "note" or "card") ([IphoneTrustModel.chooseListKind]). */
     fun chooseListKind(kind: String) = model.chooseListKind(kind)
 
-    /** The kind's choices close, the kind as it was ([IphoneTrustModel.cancelListKinds]). */
-    fun cancelListKinds() = model.cancelListKinds()
-
-    /** The vault's choices are asked in place of its press ([IphoneTrustModel.askListVaults]). */
-    fun askListVaults() = model.askListVaults()
-
-    /** The list is cut to [vaultId] ("all" or a listed vault's id) and the choices close ([IphoneTrustModel.chooseListVault]). */
+    /** The list is cut to [vaultId] ("all" or a listed vault's id) ([IphoneTrustModel.chooseListVault]). */
     fun chooseListVault(vaultId: String) = model.chooseListVault(vaultId)
-
-    /** The vault's choices close, the vault as it was ([IphoneTrustModel.cancelListVaults]). */
-    fun cancelListVaults() = model.cancelListVaults()
 
     /**
      * The Trash on the vault's list ([IphoneTrustModel.openTrashAnswering]): the engine reads it once
@@ -2096,15 +2084,9 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
     fun showInItemEditor(itemId: String, opening: Any, editor: Long, field: IphoneTrustModel.EditField, answered: (Boolean) -> Unit) =
         model.showInItemEditor(itemId, opening, editor, field, answered)
 
-    /** Add on the vault's list: the kinds of a new item are asked in its place ([IphoneTrustModel.askAddKinds]). */
-    fun askAddKinds() = model.askAddKinds()
-
-    /** The kinds' cancel: the Add press stands again ([IphoneTrustModel.cancelAddKinds]). */
-    fun cancelAddKinds() = model.cancelAddKinds()
-
     /**
-     * A kind's press: the editor of a new item of [kind] stands in place of the list, with a new number
-     * ([IphoneTrustModel.openAddingItem]); only while the kinds are asked.
+     * A kind's press of the bar's New menu: the editor of a new item of [kind] stands in place of the list, with a new
+     * number ([IphoneTrustModel.openAddingItem]).
      */
     fun openAddingItem(kind: String) = model.openAddingItem(kind)
 
@@ -2158,6 +2140,15 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
 
     /** Hide the secret [field] of the item [itemId] again ([IphoneTrustModel.hideSecret]). */
     fun hideSecret(itemId: String, field: SecretField) = model.hideSecret(itemId, field)
+
+    /**
+     * Show the one-time code of the item [itemId] on its page ([IphoneTrustModel.showCode]): only while that item is on
+     * show in the vault's current opening, and only through the ask.
+     */
+    fun showCode(itemId: String) = model.showCode(itemId)
+
+    /** Hide the one-time code of the item [itemId] again ([IphoneTrustModel.hideCode]). */
+    fun hideCode(itemId: String) = model.hideCode(itemId)
 
     /**
      * The sign-out's confirmation, as the model makes it ([IphoneTrustModel.signOutAsk]): closed until the screen calls

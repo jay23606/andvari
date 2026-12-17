@@ -268,7 +268,6 @@ class IphoneHealthPageTest {
         val b = Bed()
         b.seedItem()
         b.actions.toggleListSort()
-        b.actions.askListKinds()
         b.actions.chooseListKind("note")
         b.screens.rows
         b.screens.typed(IphoneVaultRows.SEARCH, "Pla")
@@ -527,7 +526,6 @@ class IphoneHealthPageTest {
         assertEquals(0, b.api.opens, "the item's editor")
         b.actions.closeItem()
 
-        b.actions.askAddKinds()
         b.actions.openAddingItem(IphoneItemNewRows.KINDS.first())
         assertNotNull(b.m.addingOnShow(), "the bed: the editor")
         b.actions.openHealth()
@@ -571,19 +569,13 @@ class IphoneHealthPageTest {
         s.crashes.none()
     }
 
-    /** Attack: an open leaving the list's choices asked behind the page, or a second open asking the engine again. */
+    /** Attack: a second open asking the engine again. */
     @Test
-    fun anOpenClosesTheListsChoicesAndASecondOpenAsksNothing() {
+    fun aSecondOpenAsksNothing() {
         val b = Bed()
-        b.actions.askListKinds()
         b.actions.openHealth()
-        assertFalse(b.m.listKindsAsked, "kinds")
         b.actions.openHealth()
         assertEquals(1, b.api.opens, "a second open asks nothing")
-        b.actions.closeHealth()
-        b.actions.askAddKinds()
-        b.actions.openHealth()
-        assertFalse(b.m.addKindsAsked, "kinds of a new item")
         b.crashes.none()
     }
 
@@ -650,7 +642,6 @@ class IphoneHealthPageTest {
         b.seen()
         assertEquals(BACK, page(b).first(), "a sync leaves the page")
 
-        b.actions.askAddKinds()
         b.actions.openAddingItem(IphoneItemNewRows.KINDS.first())
         val adding = assertNotNull(b.m.addingOnShow(), "the editor opens")
         assertFalse(b.ids().any { it.startsWith("$HEALTH.") }, "only the editor: ${b.ids()}")

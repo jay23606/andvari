@@ -93,7 +93,12 @@ class DemoVaultPasskeyTest {
         page.open("GitHub")
         val ids = page.ids()
         assertFalse(ids.any { it.startsWith(IphoneItemRows.PASSKEY) }, "no passkey row")
-        assertTrue("${IphoneItemRows.CODE}.value" in ids, "the one-time code")
+        val github = page.b.itemId("GitHub")
+        val field = assertIs<IphoneRow.Field>(page.rows().single { it.id == IphoneItemRows.CODE }, "the one-time code, as one hidden field")
+        assertTrue("${IphoneItemRows.CODE}.show.$github" in ids, "behind its Show press")
+        val digits = assertNotNull(page.b.content.oneTimeCode(github), "the demo's code").code
+        assertFalse(field.value.shown().contains(digits), "the code is not in the field's text on open")
+        assertFalse("${IphoneItemRows.CODE}.value" in ids, "the code is not read before the ask")
         page.crashes.none()
     }
 

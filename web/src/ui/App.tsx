@@ -23,6 +23,7 @@ import { BrandSigil } from "./Sigil";
 import { Busy } from "./Busy";
 import { initTheme } from "./useTheme";
 import { Vault } from "./Vault";
+import { clearEditorCuts, lockClosesVault } from "./editorcut";
 import { clearBreachCache } from "./Health";
 import { Announcer } from "./Msg";
 import { inactivityNotice } from "./format";
@@ -537,6 +538,8 @@ export function App() {
     const keptStays = keptDropped && uid !== null && unconfirmedRefresh(uid) !== null;
     // The other tabs drop that account's kept token too (each tab's own, on a browser where each tab holds its session).
     if (kind === "user" && uid !== null) tellSignedOut(uid);
+    // What a lock closed before it was saved goes with the account's sign-out (editorcut.ts).
+    if (uid !== null) clearEditorCuts(uid);
     clearSession();
     clientRef.current?.setTokens(null);
     if (uid && !own) void wipeVaultCache(uid, { keepHeld: true });
@@ -627,6 +630,9 @@ export function App() {
       }
     } finally {
       clearTabTokens();
+      // The vault screen this takes down is closed by a lock (an editor it closes with work not saved is said at
+      // the next unlock; editorcut.ts).
+      if (phaseRef.current.kind === "vault") lockClosesVault();
       setPhase((p) => (p.kind === "vault" || p.kind === "unlock" ? { kind: "unlock", session: { ...meta, tokens: null }, notice } : p));
       perTabLockRef.current = false;
     }
@@ -648,6 +654,8 @@ export function App() {
       void lockPerTab(notice, meta, true);
       return;
     }
+    // The vault screen this takes down is closed by a lock (editorcut.ts).
+    if (phaseRef.current.kind === "vault") lockClosesVault();
     setPhase((p) => {
       if (p.kind !== "vault") return p; // nothing unlocked here — nothing to lock
       const session = loadSession();

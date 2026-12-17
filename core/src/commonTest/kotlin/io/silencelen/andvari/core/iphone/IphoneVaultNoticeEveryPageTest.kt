@@ -156,7 +156,6 @@ class IphoneVaultNoticeEveryPageTest {
             b.actions.openItemEditor(id)
         },
         Page("new item", NEW_ITEM) { b ->
-            b.actions.askAddKinds()
             b.actions.openAddingItem("login")
         },
         Page("trash", TRASH) { b -> b.actions.openTrash {} },
@@ -288,12 +287,13 @@ class IphoneVaultNoticeEveryPageTest {
     }
 
     /**
-     * Attack: a Close drawn on one page and pressed after the page changed acting on nothing, or on another notice. The
-     * pages of one opening share the list's key, and a kept press acts as the row of the same id at the same place of the
-     * list built at the tap: the same notice's Close stands there, so it puts that notice away, once.
+     * Attack: a Close drawn on one page and pressed after an item's page opened or closed acting, or the same notice's
+     * Close drawn on the new page acting on nothing. The pages of one opening share the list's key, but an item's page
+     * that opens or closes makes every tap of a list drawn before it do nothing; the new page's own Close puts the
+     * notice away, once.
      */
     @Test
-    fun aCloseKeptAcrossAPageChangeActsAsTheSameCloseOfTheNewPage() {
+    fun aCloseKeptAcrossAnItemsPageDoesNothingAndTheNewPagesCloseActs() {
         val b = Bed()
         val id = b.seedItem()
         b.put(Put(notice = "k9-kept", kind = ContentNoticeKind.REFUSED, mark = 51L))
@@ -303,7 +303,10 @@ class IphoneVaultNoticeEveryPageTest {
         assertTrue(ITEM_BACK in b.ids(), "the bed: the item's page")
         fromList.tap.press(emptyMap())
         b.seen()
-        assertEquals(1, b.content().noticesPutAway, "the list's Close, pressed on the item's page, puts its notice away")
+        assertEquals(0, b.content().noticesPutAway, "the list's Close, pressed on the item's page, does nothing")
+        b.close(51L).tap.press(emptyMap())
+        b.seen()
+        assertEquals(1, b.content().noticesPutAway, "the item page's own Close puts its notice away")
 
         b.put(Put(notice = "k9-kept-again", kind = ContentNoticeKind.REFUSED, mark = 52L))
         val fromItem = b.close(52L)
@@ -312,7 +315,10 @@ class IphoneVaultNoticeEveryPageTest {
         assertTrue(SEARCH in b.ids(), "the bed: the list")
         fromItem.tap.press(emptyMap())
         b.seen()
-        assertEquals(2, b.content().noticesPutAway, "the item page's Close, pressed on the list, puts its notice away")
+        assertEquals(1, b.content().noticesPutAway, "the item page's Close, pressed on the list, does nothing")
+        b.close(52L).tap.press(emptyMap())
+        b.seen()
+        assertEquals(2, b.content().noticesPutAway, "the list's own Close puts its notice away")
         b.crashes.none()
     }
 
@@ -516,11 +522,19 @@ class IphoneVaultNoticeEveryPageTest {
                 "vault.export.save", "vault.export.cancel", "vault.lock",
             ),
         )
-        val LIST_PAGE_IDS = listOf(
-            "vault.liveUpdates", "vault.readOnly.0", "vault.readOnly.1", "vault.contentNotice.9.0", "vault.contentNotice.9.close",
-            "vault.sync", "vault.search", "vault.sort", "vault.kind", "vault.add", "vault.items", "vault.import", "vault.health",
-            "vault.syncNow", "vault.trash", "vault.sharing", "vault.settings", "vault.lock",
+        /** The bar's Sort and filter menu with its items, one vault listed. */
+        val SORT_FILTER_ONE_VAULT = listOf(
+            "vault.sortFilter", "vault.sortFilter.sort.name", "vault.sortFilter.sort.recent", "vault.sortFilter.gap.kind",
+            "vault.sortFilter.kind.all", "vault.sortFilter.kind.login", "vault.sortFilter.kind.note", "vault.sortFilter.kind.card",
         )
+
+        /** The bar's New menu with its items. */
+        val NEW_MENU = listOf("vault.new", "vault.new.login", "vault.new.card", "vault.new.note")
+
+        val LIST_PAGE_IDS = listOf(
+            "vault.title", "vault.liveUpdates", "vault.readOnly.0", "vault.readOnly.1", "vault.contentNotice.9.0", "vault.contentNotice.9.close",
+            "vault.sync", "vault.search", "vault.items", "vault.import", "vault.health", "vault.syncNow", "vault.trash", "vault.sharing",
+        ) + SORT_FILTER_ONE_VAULT + listOf("vault.settings", "vault.lock") + NEW_MENU
 
         fun rebuilt(s: ContentState, p: Put): ContentState = ContentState(
             revision = s.revision, items = s.items, query = s.query, vaults = s.vaults, vaultNotices = s.vaultNotices, sync = s.sync,

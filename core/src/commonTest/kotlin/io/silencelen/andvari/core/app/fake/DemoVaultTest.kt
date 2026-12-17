@@ -133,7 +133,8 @@ class DemoVaultTest {
         val crashes = Crashes()
         val m = model(b.api, crashes)
         val screens = IphoneScreens(m, crashes.scope, {})
-        fun first(): IphoneRow = screens.rows.rows.first { !it.id.startsWith("frame.") }
+        // The list's large title left out: the bar draws it.
+        fun first(): IphoneRow = screens.rows.rows.first { !it.id.startsWith("frame.") && it.id != "vault.title" }
         m.onSnapshot(b.api.snapshot)
         assertEquals(QuickUnlockState.ON, requireNotNull(b.api.snapshot.account).quickUnlock.state, "the plain demo")
         assertNotEquals("vault.quickFront", first().id, "no question on the plain demo")

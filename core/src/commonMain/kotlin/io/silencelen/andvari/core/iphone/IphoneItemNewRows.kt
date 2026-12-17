@@ -3,13 +3,14 @@ package io.silencelen.andvari.core.iphone
 import io.silencelen.andvari.core.app.content.VaultContent
 
 /**
- * The rows of a new item's editor, drawn in place of the vault's list (no search, no items, no Add): the way back, which
- * asks before leaving and closes nothing; the title with the kind's words; where the content offers more than one vault
+ * The rows of a new item's editor, drawn in place of the vault's list (no search, no items, none of the list's bar presses): the way out, Cancel in
+ * the bar as the new item's sheet has it ([IphoneForm.backWords]), which asks before leaving and closes nothing; the title with the words of the New menu's item for its kind; where the content offers more than one vault
  * for a new item, the choice of the vault, the personal one chosen until the person chooses another, and under a chosen
  * shared vault the line that everyone in it will see the item; the name, which starts empty; the kind's own fields as the
  * existing item's editor draws them ([IphoneItemEditRows.ownFields]) and the notes last, each with no start but a login's
  * password, which starts only with the password its Generate press made ([IphoneItemEditRows.generateRows]); directly
- * after the notes, as Android's editor has it, the new item's files with a Remove each and the limits ([IphoneItemEditRows.fileRows]); the engine's message of a save that was not done, where one is held; and the save press. While the
+ * after the notes, as Android's editor has it, the new item's files with a Remove each and the limits ([IphoneItemEditRows.fileRows]); the engine's message of a save that was not done, where one is held; and the save press, Save in the bar
+ * ([IphoneForm.barWords]). While the
  * question for leaving stands, it is the editor's last row, in place; while a save runs, neither the way back, the
  * vault's choices nor the question's answers are enabled. Every id carries the editor's number
  * ([IphoneTrustModel.AddingItem.number]), so nothing kept from one editor acts in another.
@@ -28,10 +29,11 @@ internal object IphoneItemNewRows {
         // While the save runs, no way out of the editor is offered and the vault stays as it is.
         val leaving = !busy && !adding.saving
         val rows = ArrayList<IphoneRow>()
-        rows += form.back("$id.back", IphoneSentences.placeholder(IphonePlaceholder.ITEM_CANCEL), leaving) {
+        rows += form.backWords("$id.back", IphoneBarWord.CANCEL, leaving) {
             actions.askLeaveAddingItem(number)
         }
-        rows += IphoneRow.Title("$id.title", IphoneText.ph(IphonePlaceholder.ITEM_NEW, IphoneVaultRows.kindWords(adding.kind)), false, false)
+        // The title says what the New menu's item said: New login, New card or New note.
+        rows += IphoneRow.Title("$id.title", IphoneSentences.placeholder(IphoneVaultRows.newWords(adding.kind)), false, false)
         rows += vaultRows(form, id, content, adding, leaving, actions)
         rows += form.input(
             "$id.name",
@@ -78,7 +80,8 @@ internal object IphoneItemNewRows {
         val name = "$id.name"
         val fields = own.map { (field, look) -> field to "$id.${look.first}" } + (IphoneTrustModel.EditField.NOTES to "$id.${IphoneItemEditRows.NOTES}")
         val canSave = IphoneVaultRows.canAdd(content.state)
-        rows += form.press("$id.save", IphoneSentences.placeholder(IphonePlaceholder.ITEM_SAVE), null, IphonePressStyle.MAIN, canSave && !busy && !adding.saving, adding.saving, listOf(name), fields.map { it.second }) { typed, run ->
+        // Save stands in the bar as its words, at the trailing edge, as the sheet's confirmation action.
+        rows += form.barWords("$id.save", IphoneBarWord.SAVE, canSave && !busy && !adding.saving, adding.saving, listOf(name), fields.map { it.second }) { typed, run ->
             // Every field's text as typed, the empty text where nothing was typed; read at the press, held nowhere.
             val given = HashMap<IphoneTrustModel.EditField, String>()
             for ((field, rowId) in fields) typed[rowId]?.let { given[field] = it }

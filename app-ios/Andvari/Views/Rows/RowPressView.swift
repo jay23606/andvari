@@ -169,7 +169,9 @@ struct RowPressBody: View {
     }
 }
 
-/// The screen's way back, drawn in the bar where the iPhone draws one: a back chevron and the label, in gold.
+/// The screen's way back, drawn in the bar where the iPhone draws one: a back chevron and the label, in gold. A sheet's
+/// way out, a way back with a role in the bar, is its words alone, as a press drawn as its words is (`RowBarPressView`):
+/// the list's view puts it where the system puts its role, and the system draws it in that role's look.
 struct RowBackView: View {
     let row: IphoneRow.Back
 
@@ -177,12 +179,16 @@ struct RowBackView: View {
         Button {
             RowNames.press(row.tap, typed: [:])
         } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "chevron.backward")
-                    .font(.body.weight(.semibold))
-                RowWords(text: row.label, font: .body, color: Palette.goldText)
+            if row.barRole != nil {
+                Text(verbatim: RowNames.words(row.label))
+            } else {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.backward")
+                        .font(.body.weight(.semibold))
+                    RowWords(text: row.label, font: .body, color: Palette.goldText)
+                }
+                .foregroundStyle(Palette.goldText)
             }
-            .foregroundStyle(Palette.goldText)
         }
         .disabled(!row.enabled)
         .accessibilityIdentifier(RowNames.id(row))

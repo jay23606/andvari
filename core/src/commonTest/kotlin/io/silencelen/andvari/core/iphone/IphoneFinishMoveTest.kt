@@ -327,7 +327,6 @@ class IphoneFinishMoveTest {
     fun inTheOpenVaultThePressIsOffWhereTheFollowWouldBe() {
         val ways: List<Pair<String, (FinishBed) -> Unit>> = listOf(
             "above the new item's editor" to { b ->
-                b.actions.askAddKinds()
                 b.actions.openAddingItem("login")
                 assertNotNull(b.m.addingOnShow(), "the bed: the new item's editor")
             },

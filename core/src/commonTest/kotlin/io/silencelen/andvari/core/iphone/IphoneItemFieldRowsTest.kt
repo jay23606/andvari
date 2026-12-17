@@ -279,10 +279,14 @@ class IphoneItemFieldRowsTest {
     }
 
     /** The fake, its content holding a history with one version whose password is answered at a read. */
-    private class Versions(val fake: FakeAppApi) : AppApi by fake {
+    private class Versions(val fake: FakeAppApi) : AppApi by fake, io.silencelen.andvari.core.app.AskAgainApi by fake {
         var history: ItemHistoryView? = null
         var onOpen: List<ItemVersionView>? = null
         private var handed: Content? = null
+
+        /** The ask inside its grace: it answers at once with what the content gives. */
+        override fun requestHistoryPassword(itemId: String, rev: Long, use: io.silencelen.andvari.core.app.SecretUse, onResult: (String?) -> Unit) =
+            onResult(content?.historyPassword(itemId, rev))
 
         inner class Content(val inner: VaultContent) : VaultContent by inner {
             override val state: ContentState

@@ -30,6 +30,9 @@ class IphoneGalleryClipPressTest {
         listOf("inputs.echo.title", "inputs.echo", "inputs.kind.plain", "inputs.kind.name", "inputs.kind.email", "inputs.kind.username", "inputs.kind.address", "inputs.kind.number", "inputs.kind.one_time_code", "inputs.kind.password", "inputs.kind.new_password", "inputs.kind.no_learn", "inputs.kind.search", "inputs.gap.three", "inputs.three.a", "inputs.three.b", "inputs.three.c", "inputs.three.send", "inputs.gap.reset", "inputs.reset", "inputs.reset.answer", "inputs.reset.fault", "inputs.gap.chain", "inputs.chain.first", "inputs.chain.second", "inputs.chain.go", "inputs.gap.start", "inputs.start", "inputs.gap.empty", "inputs.empty.a", "inputs.empty.send", "inputs.gap.lines", "inputs.lines", "inputs.gap.tick", "inputs.tick", "inputs.tick.line", "inputs.tick.disabled", "inputs.scan", "inputs.scan.disabled", "inputs.picture", "inputs.picture.none"),
         listOf("asks.title", "asks.inPlace", "asks.inPlace.line", "asks.inPlace.notice", "asks.inPlace.more", "asks.inPlace.yes", "asks.inPlace.no", "asks.over.open"),
         listOf("lists.title", "lists.many", "lists.field.plain", "lists.field.plain.clip", "lists.field.masked", "lists.field.masked.eye", "lists.field.masked.clip", "lists.field.shown", "lists.field.shown.eye", "lists.field.shown.clip", "lists.header.login", "lists.header.card", "lists.header.note", "lists.header.none"),
+        // The two pages of the bar's presses drawn as their words, after the long list (IphoneGalleryBarPressTest).
+        listOf("barItem.title", "barItem.bar.edit"),
+        listOf("barEditor.title", "barEditor.bar.cancel", "barEditor.bar.save"),
     )
 
     // ---- 1: where it stands, and what it is ----

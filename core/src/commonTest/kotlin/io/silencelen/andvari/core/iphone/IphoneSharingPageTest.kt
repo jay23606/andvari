@@ -215,7 +215,8 @@ class IphoneSharingPageTest {
     @Test
     fun thePressStandsBeforeSettingsAndOpensThePageAlone() {
         val b = Bed()
-        val ids = b.ids()
+        // The bar's two menus and their items left out: they stand in the bar, not in the rows.
+        val ids = b.ids().filter { id -> listOf(IphoneVaultRows.SORT_FILTER, IphoneVaultRows.NEW).none { id.startsWith(it) } }
         assertEquals(1, ids.count { it == SHARING }, "once: $ids")
         assertEquals(ids.indexOf(IphoneVaultRows.SETTINGS) - 1, ids.indexOf(SHARING), "directly before Settings: $ids")
         val p = b.press(SHARING)
@@ -549,7 +550,6 @@ class IphoneSharingPageTest {
         e.screens.actions.openSharing()
         assertFalse(e.m.sharingHeld, "the item's editor")
         e.screens.actions.closeItem()
-        e.screens.actions.askAddKinds()
         e.screens.actions.openAddingItem(IphoneItemNewRows.KINDS.first())
         assertNotNull(e.m.addingOnShow(), "the bed: the editor")
         e.screens.actions.openSharing()

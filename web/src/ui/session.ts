@@ -8,6 +8,7 @@ import { emailNorm } from "../crypto/trust/grammar";
 import { copySealed, OWED_SEALED } from "../vault/copyseal";
 import { clearRestoreStop, restoreStopped } from "../vault/restorestop";
 import type { CopyKeeper, CopyWrite, SessionKeys } from "../vault/settingsflow";
+import { clearEditorCuts } from "./editorcut";
 
 /**
  * The session: non-secret metadata persisted across reloads, plus the token pair. The vault KEY is
@@ -787,6 +788,9 @@ export async function wipeLocalAccountState(userId: string, email?: string, dele
   const keepIdentity = deletion === "unconfirmed";
   clearSession();
   dropUnconfirmedRefresh(userId);
+  // The names this page holds in memory of the account's items whose editors a lock closed go with the account, as its
+  // record at rest does with its keys below.
+  clearEditorCuts(userId);
   const doomed: string[] = [];
   try {
     for (let i = 0; i < localStorage.length; i++) {

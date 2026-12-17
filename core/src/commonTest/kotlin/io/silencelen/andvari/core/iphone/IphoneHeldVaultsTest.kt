@@ -539,7 +539,6 @@ class IphoneHeldVaultsTest {
     fun aQuestionGoesWhenAnotherPageOfTheVaultHidesTheList() {
         val routes = listOf(
             Route("adding", { b ->
-                b.actions.askAddKinds()
                 b.actions.openAddingItem("note")
                 assertNotNull(b.m.addingOnShow(), "the bed: a new item's editor")
             }, { b ->

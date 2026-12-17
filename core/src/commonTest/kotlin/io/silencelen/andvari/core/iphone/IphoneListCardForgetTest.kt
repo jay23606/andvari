@@ -171,7 +171,6 @@ private val overs = listOf(
     Over(
         "a new item",
         { b ->
-            b.actions.askAddKinds()
             b.actions.openAddingItem("login")
             assertNotNull(b.m.addingOnShow(), "the bed: the new item's editor")
         },

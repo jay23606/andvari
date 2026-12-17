@@ -1862,6 +1862,19 @@ export class VaultStore {
     return this.pendingSyncItemIds.has(itemId);
   }
 
+  /** Whether a change to this item still waits in this browser rather than being applied by the server: it is marked as
+   *  waiting, a row for it is queued to be sent (or refused for its vault and kept), or a change to it is parked with its
+   *  vault held back. A save's own reconcile can clear the mark while its row is parked, or still queued after an offline
+   *  reconcile, so the mark alone does not say the server applied it (the generate offer says "saved" only when nothing
+   *  waits, ui/Vault.tsx). */
+  async changeWaits(itemId: string): Promise<boolean> {
+    if (this.pendingSyncItemIds.has(itemId)) return true;
+    const [pending, staged] = await Promise.all([this.cache.pending(), this.cache.stagedDenied()]);
+    if ([...pending, ...staged].some((m) => m.itemId === itemId)) return true;
+    for (const h of this.holding.values()) if (Array.isArray(h.parked) && h.parked.some((m) => m.itemId === itemId)) return true;
+    return false;
+  }
+
   /** §E.4 (breaker #9): total unsynced queue rows (pending + staged-denied) this wipe would
    *  destroy. Post-H135 the ASKING and the wiping are two seams: SignOutLink arms the inline
    *  confirm carrying this count before a USER sign-out, and App.signOut is the unconditional

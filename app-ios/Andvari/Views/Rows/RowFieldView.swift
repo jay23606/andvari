@@ -119,8 +119,8 @@ struct RowFieldView: View {
     }
 }
 
-/// One of a row's own presses (a field's eye or copy, a one-time code's copy) as a symbol in a 32-point frame inside a
-/// tap area of at least 44 points square, with a spinner in its place while the press is busy, drawn at half strength
+/// One of a row's own presses (a field's eye or copy, a one-time code's eye or copy) as a symbol in a 32-point frame
+/// inside a tap area of at least 44 points square, with a spinner in its place while the press is busy, drawn at half strength
 /// while it may not be pressed. A screen reader hears the press's own words, not the symbol's name.
 struct RowFieldPress: View {
     let press: IphoneRow.Press

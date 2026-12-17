@@ -143,8 +143,8 @@ final class N1AppFlowTests: UITestCase {
         }
     }
 
-    /// An item's page: its username, its password hidden until the press that shows it, its one-time code with the
-    /// seconds it has left, and its way back to the list.
+    /// An item's page: its username, its password hidden until the press that shows it, its one-time code hidden until
+    /// its own Show press and then shown with the seconds it has left, and its way back to the list.
     func test05_AnItemsPageShowsItsUsernameRevealsItsPasswordAndRunsItsCode() {
         launchNewScreens()
         step("vault") {
@@ -166,13 +166,18 @@ final class N1AppFlowTests: UITestCase {
             require(newElement(beginningWith: "vault.item.password.show."), "the press that shows the password")
         }
         step("password-revealed") {
+            let hide = newElement(beginningWith: "vault.item.password.hide.")
             pressNew(newElement(beginningWith: "vault.item.password.show."), "the press that shows the password")
+            // The press asks unless a yes of the last 30 s still stands, so the ask is answered only where it comes.
+            guard answerNewAsk(with: Fixture.password, at: "the press that shows the password", required: false, until: { hide.exists }) else { return }
             XCTAssertTrue(waitUntil(10) { valueLine.label == Fixture.sitePassword }, "the shown password is the item's")
             require(newElement(beginningWith: "vault.item.password.hide."), "the press that hides the password again")
         }
         step("one-time-code") {
-            // One row: the code heard as its six digits one at a time, the seconds it has left heard in words inside the
-            // same row, and the row's own copy press. No line of seconds and no copy press stand apart from it.
+            // The code stands hidden until its Show press, which asks; once shown, one row: the code heard as its six
+            // digits one at a time, the seconds it has left heard in words inside the same row, and the row's own copy
+            // press. No line of seconds and no copy press stand apart from it.
+            guard showNewItemCode(answering: Fixture.password) else { return }
             let code = element("vault.item.code.value")
             require(code, "the one-time code")
             reachNewRow(code)
@@ -239,8 +244,7 @@ final class N1AppFlowTests: UITestCase {
             reachNewVault()
         }
         step("editor") {
-            pressNew(element("vault.add"), "the vault list's Add press")
-            pressNew(element("vault.add.login"), "the Add's choice of a login")
+            pressNewInMenu(of: element("vault.new"), "vault.new.login", words: "New login", "the New menu's New login")
             expectNewScreen(.itemEditor)
             let nameField = app.textFields.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@", "vault.item.new.", ".name")).firstMatch
             require(nameField, "the new login's name field")

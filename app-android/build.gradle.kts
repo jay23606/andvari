@@ -445,6 +445,13 @@ android {
             it.javaLauncher.set(unitTestLauncher)
             it.dependsOn(hostSodiumForUnitTests)
             it.systemProperty("jna.library.path", hostSodiumDir.get().asFile.absolutePath)
+            // Robolectric's Conscrypt stays off in every test class. At Robolectric's default it is put first among the
+            // JVM's security providers and stays first for the classes after it in the same process; the JDK's own TLS
+            // then reads its key-exchange curves from Conscrypt, fails on the binary-field ones for good, and every later
+            // TLS test fails by the order the classes ran in alone (TlsAfterRobolectricDefaultTest). A case that needs
+            // Conscrypt inserts it by hand and removes it after, as AndroidBellSocketTest.withConscryptFirst does, or
+            // names it as the provider of one call; @ConscryptMode(ON) would leave it first for the classes after it.
+            it.systemProperty("robolectric.conscryptMode", "OFF")
             // UpdateSourceGuardTest reads the manifest the build under test merges: the debug one for the debug tests,
             // the release one (the build that ships) for the release tests. Each test task builds its own first.
             val testedVariant = if (it.name.contains("Release")) "release" else "debug"

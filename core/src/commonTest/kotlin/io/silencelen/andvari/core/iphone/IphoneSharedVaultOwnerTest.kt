@@ -83,8 +83,7 @@ class IphoneSharedVaultOwnerTest {
     @Test
     fun theNewItemsVaultChoiceDrawsEachSharedVaultsOwner() {
         val b = Bed()
-        b.tap("vault.add")
-        b.tap("vault.add.login")
+        b.tap("vault.new.login")
         val n = assertNotNull(b.m.addingItem, "the bed: a new item's editor stands").number
         val root = "${IphoneItemNewRows.ROOT}.$n.into."
         val ids = listOf(b.personal, OWN, THEIRS, STRANGER)

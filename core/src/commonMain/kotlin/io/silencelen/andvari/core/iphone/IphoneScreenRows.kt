@@ -62,7 +62,9 @@ internal object IphoneScreenRows {
     fun of(form: IphoneForm, model: IphoneTrustModel, place: Place, snapshot: AppSnapshot, actions: IphoneActions, now: () -> AppSnapshot): IphoneRowList {
         val entry = snapshot.entry
         val key = keyOf(form, place, snapshot, model)
-        val frame: (List<IphoneRow>) -> List<IphoneRow> = { own -> IphoneFrameRows.inFront(form, model, now, actions, own) }
+        val framed: (List<IphoneRow>) -> List<IphoneRow> = { own -> IphoneFrameRows.inFront(form, model, now, actions, own) }
+        // A page another builder draws over the open vault while Settings stands under it is drawn inside Settings' sheet.
+        val frame = IphoneVaultRows.inSettings(form, model, place, snapshot, now, actions, framed)
         return when {
             place.screen == EntryScreen.FirstRun::class && entry is EntryScreen.FirstRun ->
                 IphoneEntryRows.firstRun(form, key, now, actions, frame)

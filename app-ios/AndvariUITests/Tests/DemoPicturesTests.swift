@@ -3,8 +3,9 @@ import XCTest
 /// Pictures of the new engine's screens drawn over the made-up demo vault, for the app's product page. Each test starts
 /// a new process of a Debug build with the new screens' argument and one of the demo arguments, in English, and takes
 /// its pictures through `step`. No server is used: nothing is signed in to and no address is typed; the passwords
-/// typed are the made-up engine's own: on the recovery kit's page, where the made-up kit asks for one, and a wrong
-/// one in the panel that asks before Settings' switch goes off.
+/// typed are the made-up engine's own: on the recovery kit's page, where the made-up kit asks for one, a wrong one in
+/// the panel that asks before Settings' switch goes off, and the demo vault's own in the ask before its one-time code
+/// is shown or copied.
 ///
 /// The first check of every launch is hostile to its own setup: it proves the made-up vault is on show before any
 /// picture is taken. A build that links the release framework hands out no demo and starts as it always does, so these
@@ -115,6 +116,21 @@ final class DemoPicturesTests: UITestCase {
     /// The hidden password's eye and copy presses, each followed by the item's id.
     private static let passwordShowPrefix = "vault.item.password.show."
     private static let passwordCopyPrefix = "vault.item.password.copy."
+    /// The demo vault's own made-up master password, which answers its ask: test data of the made-up engine; it opens
+    /// nothing real.
+    private static let demoMasterWord = "a made-up master password for the demo"
+    /// The one-time code's hidden field (its label's id), its Show press and its copy press (each followed by the
+    /// item's id), the line under it once a copy was written, and its Hide press while shown.
+    private static let codeLabelId = "vault.item.code"
+    private static let codeShowPrefix = "vault.item.code.show."
+    private static let codeCopyPrefix = "vault.item.code.copy."
+    private static let codeCopiedId = "vault.item.code.copy.said"
+    private static let codeHidePrefix = "vault.item.code.hide."
+
+    /// An ask for the master password that comes up while a picture's wait looks for something else, and that nobody
+    /// answers, fails that test once the watch's looks, one every 5 s, have found it standing for 40 s (about 50 s after
+    /// it came up at most), naming the test and the screen, so the job of pictures never waits on under it.
+    override var askLeftStandingLimit: TimeInterval? { 40 }
 
     /// A new process of the app, on the new screens, over the demo that [demoArgument] names, in English, with the
     /// arguments [extra] after the others.
@@ -627,6 +643,7 @@ final class DemoPicturesTests: UITestCase {
                 XCTFail("the page of the demo's login with a one-time code did not open; on show: \(newScreenOnShow())")
                 return
             }
+            guard showNewItemCode(answering: Self.demoMasterWord) else { return }
             let code = element(Self.codeValueId)
             let near = waitUntil(45) {
                 guard let left = self.codeSecondsLeft(code) else { return false }
@@ -639,8 +656,8 @@ final class DemoPicturesTests: UITestCase {
         }
     }
 
-    /// The one-time code's row at the largest text size: its code, its seconds left and its copy press all stand inside
-    /// the window, and the copy press can be pressed. No picture.
+    /// The one-time code's row at the largest text size, once shown by its Show press: its code, its seconds left, its
+    /// Hide press and its copy press all stand inside the window, and both presses can be pressed. No picture.
     func test46_LoginOneTimeCodeWholeLargestText() {
         guard launchOverDemoVault(adding: Self.largestTextArguments) else { return }
         step("46-login-one-time-code-whole-largest-text") {
@@ -648,19 +665,124 @@ final class DemoPicturesTests: UITestCase {
                 XCTFail("the page of the demo's login with a one-time code did not open; on show: \(newScreenOnShow())")
                 return
             }
+            guard showNewItemCode(answering: Self.demoMasterWord) else { return }
             let code = element(Self.codeValueId)
             reachNewRow(code)
             let copy = code.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "vault.item.code.copy.")).firstMatch
+            let hide = code.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", Self.codeHidePrefix)).firstMatch
             let seconds = code.staticTexts.matching(NSPredicate(format: "label MATCHES %@", #"^\d+\s*[^\d\s].*"#)).firstMatch
             let digits = code.staticTexts.matching(NSPredicate(format: "label MATCHES %@", #"^\d( \d){5}$"#)).firstMatch
-            XCTAssertTrue(waitUntil(20) { copy.exists && seconds.exists && digits.exists }, "the code's row lacks its code, its seconds left or its copy press; on show: \(newScreenOnShow())")
+            XCTAssertTrue(waitUntil(20) { copy.exists && hide.exists && seconds.exists && digits.exists }, "the code's row lacks its code, its seconds left, its Hide press or its copy press; on show: \(newScreenOnShow())")
             let window = app.windows.firstMatch.frame
-            for (part, what) in [(digits, "the code"), (seconds, "the seconds left"), (copy, "the copy press")] where part.exists {
+            for (part, what) in [(digits, "the code"), (seconds, "the seconds left"), (hide, "the Hide press"), (copy, "the copy press")] where part.exists {
                 let frame = part.frame
                 XCTAssertTrue(frame.minX >= window.minX - 0.5 && frame.maxX <= window.maxX + 0.5, "\(what) stands outside the window's width: \(frame) in \(window)")
             }
+            XCTAssertTrue(hide.isHittable, "the Hide press cannot be pressed at the largest text size")
             XCTAssertTrue(copy.isHittable, "the copy press cannot be pressed at the largest text size")
         }
+    }
+
+    // MARK: - The one-time code behind the ask, beside the password row
+
+    /// The hidden one-time code, in the four looks: one field row under its label, its mask on one line (never as dots
+    /// to a screen reader) with its Show and copy presses, the password row standing on the same page.
+    func test78_CodeHidden() {
+        pictureInFourLooks("78-code-hidden") { extra in
+            guard let itemId = self.openDemoCodePage(adding: extra) else { return nil }
+            return self.element(Self.codeShowPrefix + itemId)
+        } check: { _, largest in
+            self.expectDemoCodeHidden(largest: largest)
+        }
+    }
+
+    /// The shown one-time code with its ring mid-count, in the four looks: shown by its Show press (the ask answered),
+    /// then waited for until it has between 8 and 22 seconds left, shown again where its period ended meanwhile; its
+    /// Hide press and its copy press in the row, the password row on the same page.
+    func test79_CodeShownMidCount() {
+        pictureInFourLooks("79-code-shown-mid-count") { extra in
+            guard self.openDemoCodePage(adding: extra) != nil else { return nil }
+            guard self.showNewItemCode(answering: Self.demoMasterWord) else { return nil }
+            let code = self.element(Self.codeValueId)
+            var mid = false
+            for _ in 0..<3 where !mid {
+                mid = self.waitUntil(25) {
+                    guard let left = self.codeSecondsLeft(code) else { return false }
+                    return (8...22).contains(left)
+                }
+                if !mid && !self.newElement(beginningWith: Self.codeHidePrefix).exists {
+                    guard self.showNewItemCode(answering: Self.demoMasterWord) else { return nil }
+                }
+            }
+            XCTAssertTrue(mid, "the shown code never had between 8 and 22 seconds left; it said \(String(describing: self.codeSecondsLeft(code)))")
+            return self.newElement(beginningWith: Self.codeHidePrefix)
+        } check: { _, _ in
+            XCTAssertTrue(self.element(Self.passwordValueId).exists, "the password row does not stand on the page beside the shown code")
+        }
+    }
+
+    /// The one-time code after its period, in the four looks: shown by its Show press (the ask answered), then left until
+    /// its period ends; the row is back to hidden in place, its Show press stands again, and nothing asks.
+    func test80_CodeBackToHiddenAfterThePeriod() {
+        pictureInFourLooks("80-code-back-to-hidden") { extra in
+            guard let itemId = self.openDemoCodePage(adding: extra) else { return nil }
+            guard self.showNewItemCode(answering: Self.demoMasterWord) else { return nil }
+            let show = self.element(Self.codeShowPrefix + itemId)
+            let asked = self.newAskField
+            let back = self.waitUntil(40) { show.exists || asked.exists }
+            XCTAssertTrue(back, "the shown code did not go back to hidden within 40 s; on show: \(self.newScreenOnShow())")
+            XCTAssertFalse(asked.exists, "an ask came by itself when the code's period ended")
+            return show
+        } check: { _, largest in
+            XCTAssertFalse(self.newAskField.exists, "an ask stands after the code's period ended")
+            self.expectDemoCodeHidden(largest: largest)
+        }
+    }
+
+    /// The hidden one-time code just copied, in the four looks: its copy pressed, the ask answered, and the line of the
+    /// copy under the row while the code stays hidden; the password row on the same page.
+    func test81_CodeCopied() {
+        pictureInFourLooks("81-code-copied") { extra in
+            guard let itemId = self.openDemoCodePage(adding: extra) else { return nil }
+            let copy = self.element(Self.codeCopyPrefix + itemId)
+            let said = self.element(Self.codeCopiedId)
+            self.pressNew(copy, "the hidden code's copy press")
+            guard self.answerNewAsk(with: Self.demoMasterWord, at: "the code's copy", required: true, until: { said.exists }) else { return nil }
+            if !self.waitUntil(10, { said.exists }) { return nil }
+            XCTAssertGreaterThanOrEqual(said.frame.minY, copy.frame.maxY - 0.5, "the line of the copy does not stand under the code's row: \(said.frame) under \(copy.frame)")
+            return said
+        } check: { _, _ in
+            XCTAssertTrue(self.newElement(beginningWith: Self.codeShowPrefix).exists, "the copy showed the code: its Show press is gone")
+        }
+    }
+
+    /// A new process over the demo vault with the arguments [extra] added, the page of its login with a one-time code
+    /// opened and its code's row brought where it shows, under the password row; the item's id, or nil with the test
+    /// failed.
+    private func openDemoCodePage(adding extra: [String]) -> String? {
+        guard launchOverDemoVault(adding: extra) else { return nil }
+        guard let itemId = openNewEntry(named: Self.demoCodeLogin) else {
+            XCTFail("the page of the demo's login with a one-time code did not open; on show: \(newScreenOnShow())")
+            return nil
+        }
+        reachNewRow(element(Self.codeLabelId))
+        return itemId
+    }
+
+    /// The code's row as hidden: its label over the mask, which is heard as words, never as dots, and stands on one line
+    /// (less than 1.6 times as tall as its one-line label, as the password's mask is checked) at the largest text size
+    /// too; its Show press stands and no digit of a code is drawn; the password row stands on the same page.
+    private func expectDemoCodeHidden(largest: Bool) {
+        let label = element(Self.codeLabelId)
+        let mask = element(Self.codeValueId)
+        XCTAssertTrue(waitUntil(10) { label.exists && mask.exists }, "the hidden code has no label over its mask; on show: \(newScreenOnShow())")
+        XCTAssertFalse(mask.label.contains("•"), "the hidden code is heard as dots, not as the words for a hidden value: \(mask.label)")
+        XCTAssertFalse(mask.label.contains(where: \.isNumber), "the hidden code's row holds a digit: \(mask.label)")
+        if largest && label.frame.height > 0 {
+            XCTAssertLessThan(mask.frame.height, label.frame.height * 1.6, "the hidden code's mask stands on more than one line: \(mask.frame.height) points tall beside its label of \(label.frame.height)")
+        }
+        XCTAssertTrue(newElement(beginningWith: Self.codeShowPrefix).exists, "the hidden code has no Show press")
+        XCTAssertTrue(element(Self.passwordValueId).exists, "the password row does not stand on the page beside the code")
     }
 
     /// The website row of the login with a one-time code: its address, the press that opens it and its copy at the far
@@ -778,6 +900,9 @@ final class DemoPicturesTests: UITestCase {
         }
         let before = copy.label
         pressNew(copy, "the check run's copy of the login's password")
+        // The copy asks for the demo vault's master password unless a yes of the last 30 s still stands: within 3 s of
+        // the tap the ask or the line must come, and where the ask came, the line within 3 s of its answer.
+        guard answerNewAsk(with: Self.demoMasterWord, at: "the check run's copy of the login's password", required: false, timeout: 3, until: { said.exists }) else { return }
         let shown = waitUntil(3) { said.exists }
         XCTAssertTrue(shown, "the line of the copy did not stand within 3 s of the tap; \(newHealthOnShow())")
         if shown {
@@ -864,6 +989,46 @@ final class DemoPicturesTests: UITestCase {
                 XCTAssertEqual(choices.count, count, "the new login offers \(count) vaults as rows: \(choices.map(\.identifier))")
                 XCTAssertFalse(self.app.segmentedControls.firstMatch.exists, "a segmented control stands on the new login's page")
             }
+        }
+    }
+
+    // MARK: - Pages shown as sheets
+
+    /// Settings in its sheet over the demo's vault list, the list frozen under it, in the four looks.
+    func test82_SettingsSheet() {
+        pictureInFourLooks("82-settings-sheet") { extra in
+            guard self.launchOverDemoVault(adding: extra) else { return nil }
+            self.openNewSettingsPage()
+            return self.newSettingsBack
+        } check: { done, _ in
+            XCTAssertFalse(self.newVaultSearchField.exists, "the vault list under the sheet of Settings is in the accessibility tree")
+            XCTAssertTrue(done.isHittable, "the Done of the sheet of Settings cannot be tapped")
+        }
+    }
+
+    /// The editor of the demo's login with a one-time code in its sheet over the login's page, the page frozen under it
+    /// with its values hidden, in the four looks.
+    func test83_EditorSheet() {
+        pictureInFourLooks("83-editor-sheet") { extra in
+            guard self.launchOverDemoVault(adding: extra) else { return nil }
+            guard let itemId = self.openNewEntry(named: Self.demoCodeLogin) else { return nil }
+            guard let root = self.openNewItemEditor(itemId: itemId) else { return nil }
+            return self.element(root + ".back")
+        } check: { cancel, _ in
+            XCTAssertFalse(self.element("vault.item.back").exists, "the item's page under the editor's sheet is in the accessibility tree")
+            XCTAssertTrue(cancel.isHittable, "the Cancel of the editor's sheet cannot be tapped")
+        }
+    }
+
+    /// A new login's editor in its sheet over the demo's vault list, the list frozen under it, in the four looks.
+    func test84_NewItemSheet() {
+        pictureInFourLooks("84-new-item-sheet") { extra in
+            guard self.launchOverDemoVault(adding: extra) else { return nil }
+            guard let root = self.openNewLoginForm() else { return nil }
+            return self.element(root + ".back")
+        } check: { cancel, _ in
+            XCTAssertFalse(self.newVaultSearchField.exists, "the vault list under the new login's sheet is in the accessibility tree")
+            XCTAssertTrue(cancel.isHittable, "the Cancel of the new login's sheet cannot be tapped")
         }
     }
 
@@ -1196,7 +1361,8 @@ final class DemoPicturesTests: UITestCase {
     }
 
     /// Over the demo vault with the arguments [extra] added: the page of the demo's login with a one-time code opened
-    /// from the vault list, and pictured as [picture] with its code on show.
+    /// from the vault list, its hidden code shown by its Show press (the ask answered), and pictured as [picture] with
+    /// its code on show.
     private func pictureDemoCodePage(adding extra: [String], as picture: String) {
         guard launchOverDemoVault(adding: extra) else { return }
         step(picture) {
@@ -1204,6 +1370,7 @@ final class DemoPicturesTests: UITestCase {
                 XCTFail("the page of the demo's login with a one-time code did not open; on show: \(newScreenOnShow())")
                 return
             }
+            guard showNewItemCode(answering: Self.demoMasterWord) else { return }
             let code = element(Self.codeValueId)
             if !waitUntil(30, { code.exists }) {
                 dumpTree(app, as: "demo-no-code")
@@ -1267,6 +1434,10 @@ final class DemoPicturesTests: UITestCase {
         }
         let field = element(Self.askFieldId)
         let confirm = element(Self.askConfirmId)
+        // From the switch's press on, the ask stands on purpose, pictured and answered wrong until the vault locks: the
+        // watch for an ask nobody answers holds off until this case ends.
+        holdAskWatch()
+        defer { releaseAskWatch() }
         pressNew(askSwitch, "\(number): the switch of Settings that asks for the master password")
         let asked = waitUntil(30, { field.exists && confirm.exists })
         if !asked {

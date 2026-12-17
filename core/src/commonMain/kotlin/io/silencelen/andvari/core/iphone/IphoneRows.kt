@@ -68,6 +68,18 @@ enum class IphonePressPlace {
 }
 
 /**
+ * What a press drawn as its words in the top bar is ([IphoneRow.Press.barRole]): there are four such presses, each with
+ * its fixed place and role. [CANCEL] (Cancel) stands at the leading edge, as the system's cancellation action. [CONFIRM]
+ * (Save, Done) stands at the trailing edge, as the system's confirmation action, which it draws bold. [PRIMARY] (Edit)
+ * stands at the trailing edge, as the system's primary action, in the regular weight.
+ */
+enum class IphoneBarRole {
+    CANCEL,
+    CONFIRM,
+    PRIMARY,
+}
+
+/**
  * What an [IphoneRow.Input] takes: it sets the keyboard, the autofill hint and what the keyboard may learn. A secret
  * kind is never echoed to the shared code ([IphoneRow.Input.echo]).
  */
@@ -107,6 +119,18 @@ enum class IphoneInputKind(internal val secret: Boolean) {
  * or goes, when a card of the page opens or closes, when the list is searched or filtered, when an item is added or
  * removed. It is made of the screen key and, where a page names itself in its build ([IphoneForm.page]), that fixed
  * name; it carries nothing of a person's data, so the pages of two items share one mark.
+ *
+ * [sheet]: the key of the sheet this list is drawn in, null where it is drawn in none: "settings" for Settings and every
+ * page opened inside it, "item.edit" for an item's editor, "item.new" for a new item's editor. One key stands for one
+ * sheet for as long as it is open: a page opened inside the sheet keeps the key with a [pageMark] of its own, another
+ * key is another sheet, and null ends it. A key is never a press's id and holds nothing of a person's data.
+ *
+ * [sheetBase]: while [sheet] is not null, the page under the sheet, built in the same build as this list with every
+ * shown value hidden (no shown secret, no one-time code, no captured login's password, in any value of any row) and
+ * without the rows above every screen (the ask before a secret is shown or copied among them); null exactly while
+ * [sheet] is null. Swift draws it under the sheet, still, as this list carries it, never a list it kept from before the
+ * sheet, and lets it go with the sheet. No tap of it ever acts: the form never offers its rows, so a press, an input, a
+ * tick or a scan of it does nothing. Its own [sheet] is null and its [fileMark] 0, and it gives no file.
  */
 class IphoneRowList internal constructor(
     val screenKey: String,
@@ -116,6 +140,8 @@ class IphoneRowList internal constructor(
     val keepAwake: Boolean,
     val fileMark: Int,
     val pageMark: String,
+    val sheet: String? = null,
+    val sheetBase: IphoneRowList? = null,
     private val take: () -> IphoneFile?,
     /**
      * Goes up each time a copy of a stored secret, answered through the ask, hands its form a clip to put on the
@@ -145,7 +171,7 @@ class IphoneRowList internal constructor(
 
 /**
  * One row of a screen. Every row, a gap too, has an [id] that is stable and unique within its list (the rows inside an
- * [Ask], the presses inside a [Notice] and a [Field], and a field's value id count): Swift uses it as the row's identity and as its accessibility
+ * [Ask], the presses inside a [Notice] and a [Field], the items of a [Press]'s menu, and a field's value id count): Swift uses it as the row's identity and as its accessibility
  * identifier, and keeps a typed text under it.
  */
 sealed class IphoneRow(val id: String) {
@@ -206,7 +232,18 @@ sealed class IphoneRow(val id: String) {
      * [IphoneTap.address] in place of [IphoneTap.press] and opens the web address it gets, where it gets one.
      * [place]: where the press stands, in the page's rows or in its top bar at one edge. [symbol]: the name of a system
      * symbol that stands for the press where it is drawn without its words; its words stay its [label], and they are
-     * what a screen reader reads. A press whose place is in the bar always has a symbol and never an [under] line.
+     * what a screen reader reads. A press whose place is in the bar never has an [under] line, is never [IphonePressStyle.DANGER],
+     * and has a symbol, or else is one of the four presses drawn as their words ([barRole]).
+     *
+     * [barRole]: null for every press but the four the bar draws as their words (Cancel, Save, Done, Edit); for those, what
+     * the press is and so where the system puts it ([IphoneBarRole]), and [symbol] is null. On each edge of the bar at most
+     * one press is drawn as words, and never beside a press drawn as a symbol on that edge.
+     *
+     * [menu]: empty for every press but a bar press that opens a menu. Its tap then does nothing: Swift draws the press as a
+     * menu whose items are [menu], in their order. An item is a [Press] in the rows' place with its words and a symbol (its
+     * words are its label), a [Pick] that is one of several (never an on/off), its check mark shown while [Pick.chosen] and
+     * its [Pick.detail] as a second line, or a [Gap] that parts two groups of items (never first, last, or beside another
+     * gap). An item acts as any press or pick of the list does, by its own tap.
      */
     class Press internal constructor(
         id: String,
@@ -225,6 +262,8 @@ sealed class IphoneRow(val id: String) {
         val tap: IphoneTap,
         val place: IphonePressPlace = IphonePressPlace.LIST,
         val symbol: String? = null,
+        val barRole: IphoneBarRole? = null,
+        val menu: List<IphoneRow> = emptyList(),
         /**
          * The press is a field's copy that hands its text over later, through its run ([IphoneForm.clipRunPress]): Swift
          * presses it as any press, and takes the clip when [IphoneRowList.clipMark] changes. Shared code only.
@@ -232,8 +271,13 @@ sealed class IphoneRow(val id: String) {
         internal val handsClip: Boolean = false,
     ) : IphoneRow(id)
 
-    /** The screen's way back, drawn where the iPhone draws one. */
-    class Back internal constructor(id: String, val label: IphoneText, val enabled: Boolean, val tap: IphoneTap) : IphoneRow(id)
+    /**
+     * The screen's way back, drawn where the iPhone draws one. Where [barRole] is set it is a sheet's way out, drawn as its
+     * words in the top bar as a words press is ([IphonePressPlace], [IphoneBarRole]): Cancel at the leading edge as the
+     * system's cancellation action, Done at the trailing edge as its confirmation action, each alone on its edge; a swipe
+     * down of the sheet presses it.
+     */
+    class Back internal constructor(id: String, val label: IphoneText, val enabled: Boolean, val tap: IphoneTap, val barRole: IphoneBarRole? = null) : IphoneRow(id)
 
     /**
      * One line of typed text, which lives in Swift only, under the row's [id]. [eye]: the text is hidden and a show or
@@ -334,6 +378,9 @@ sealed class IphoneRow(val id: String) {
      * this row, offered and pressed as a [Field]'s presses are. A screen reader reads the code as its digits, then
      * [secondsSpoken] (the seconds left in words, never drawn) in place of [seconds], then the press its own label. A
      * code that is not [oneTime] has no seconds (0, 0 and null) and no press.
+     *
+     * [eyePress]: where a one-time code stands behind the ask, the press that hides it again, drawn as a struck eye to the
+     * left of [clipPress], as a [Field]'s eye is while not masked. Null where the row has none.
      */
     class Code internal constructor(
         id: String,
@@ -348,6 +395,7 @@ sealed class IphoneRow(val id: String) {
         val secondsSpoken: IphoneText? = null,
         val clipPress: Press? = null,
         val clipDone: Boolean = false,
+        val eyePress: Press? = null,
     ) : IphoneRow(id)
 
     /**
@@ -634,9 +682,11 @@ internal sealed class IphoneAsked {
  * next list. A press already running is not started a second time. A tap may be kept across lists of its screen: it acts
  * while exactly one row of the newest list of its screen draws the same tap enabled at the same place, and exactly one
  * row of that list built again at the tap does too, and then as the tap of that fresh list does. A tap whose screen has
- * moved on, or was left and read again since, does nothing; so does a tap that was never read in a list. The place of
- * an [IphoneEntry] is its row's id, whatever its position among the row's entries; the place of a press of an entry's
- * [IphoneEntry.menu] is its row's id and its entry's id together.
+ * moved on, or was left and read again since, does nothing; so does a tap that was never read in a list. Within one
+ * screen too, a tap does nothing once a page turned since its list was read (an item's page or an editor opened or
+ * closed) or a list of another page of that screen was read: Swift draws the page again from the fresh rows, whose
+ * taps act. The place of an [IphoneEntry] is its row's id, whatever its position among the row's entries; the place of
+ * a press of an entry's [IphoneEntry.menu] is its row's id and its entry's id together.
  */
 class IphoneTap internal constructor(
     private val form: IphoneForm,
@@ -704,7 +754,8 @@ class IphoneTap internal constructor(
  * Where a [IphoneRow.Scan] hands a code it read. It never throws into Swift, except a cancellation thrown by the row's
  * reader or by the list's build at the read, which passes through as it is. A scan that is not drawn enabled by exactly
  * one row of the newest list of its screen at the same place, and of that list built again at the read, whose screen has moved on or was left and read again
- * since, or that was never read in a list, hands the code to nobody.
+ * since, whose page turned or whose screen's other page was read since (as for an [IphoneTap]), or that was never read
+ * in a list, hands the code to nobody.
  */
 class IphoneScanRead internal constructor(
     private val form: IphoneForm,
@@ -722,7 +773,9 @@ class IphoneScanRead internal constructor(
 
 /**
  * Where a [IphoneRow.Tick] is ticked or cleared. It acts as an [IphoneTap] acts: while its screen has not moved on or been
- * left and read again since, and while the newest list of its screen draws the same tick enabled.
+ * left and read again since, no page turned and no other page of its screen was read since, and while the newest list
+ * of its screen draws the same tick enabled. Otherwise it does nothing, and Swift draws the tick again from the fresh
+ * rows.
  */
 class IphoneTickTap internal constructor(private val form: IphoneForm, internal val key: String?, internal val generation: Int, internal val id: String) {
     fun tick(on: Boolean) = form.tick(this, on)
@@ -730,7 +783,9 @@ class IphoneTickTap internal constructor(private val form: IphoneForm, internal 
 
 /**
  * Where an echoed [IphoneRow.Input] hands every change of its text. It acts as an [IphoneTap] acts: while its screen has
- * not moved on or been left and read again since, and while the newest list of its screen draws the same input echoed.
+ * not moved on or been left and read again since, no page turned and no other page of its screen was read since, and
+ * while the newest list of its screen draws the same input echoed. Otherwise it does nothing, and Swift draws the input
+ * again from the fresh rows.
  */
 class IphoneTextTap internal constructor(private val form: IphoneForm, internal val key: String?, internal val generation: Int, internal val id: String) {
     fun typed(text: String) = form.typed(this, text)
@@ -738,7 +793,8 @@ class IphoneTextTap internal constructor(private val form: IphoneForm, internal 
 
 /**
  * Where an [IphoneRow.Input] asks for the text it starts with. It answers while its screen has not moved on or been left
- * and read again since, and while the newest list of its screen draws exactly one input of its id, with a start; the
+ * and read again since, no page turned and no other page of its screen was read since, and while the newest list of
+ * its screen draws exactly one input of its id, with a start; the
  * text is made at the call and kept by neither the tap nor the form. Otherwise it answers null and asks nothing.
  */
 class IphoneStartTap internal constructor(private val form: IphoneForm, internal val key: String?, internal val generation: Int, internal val id: String) {

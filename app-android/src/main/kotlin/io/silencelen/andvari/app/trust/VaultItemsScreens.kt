@@ -12,6 +12,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -19,6 +20,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -76,6 +78,7 @@ import kotlinx.coroutines.delay
 import io.silencelen.andvari.app.launchOvertakable
 import kotlinx.coroutines.withContext
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -128,9 +131,31 @@ internal fun VaultItemsSection(model: TrustModel, header: @Composable () -> Unit
     val first = LocalFirstVaultView.current
     var open by remember(opening) { mutableStateOf(first?.open) }
     // The editor: null = closed; else which kind, and the item being edited (null for a new one).
-    var editing by remember(opening) { mutableStateOf(first?.editKind?.let { Editing(it, first.editItem) }) }
+    var editing by remember(opening) { mutableStateOf(first?.editKind?.let { Editing(it, first.editItem, first.offerSaid?.password, first.offerSaid?.failure) }) }
+    // What vault health's offer of a new password said once its save answered, over the login's detail; of a failed save
+    // made while an editor the person had open kept the login's editor from opening, only the fact (no password).
+    var offerSaid by remember(opening) { mutableStateOf(first?.offerSaid?.takeUnless { it.step == NewPasswordStep.FAILED }) }
+    // The offer's save runs here, not in the health page it is pressed on: that page closes as the offer is taken.
+    val offerScope = rememberCoroutineScope()
+    // While the offer's save runs, nothing opens an editor (Add, an item's Edit): one opened meanwhile could be replaced by
+    // the failed save's editor, or hold the login's old password and save it over the new one.
+    var offerSaving by remember(opening) { mutableStateOf(false) }
+    // The login that save is for: nothing else writes it meanwhile either ([LocalWritesHeld]).
+    val offerItem = remember(opening) { mutableStateOf<String?>(null) }
+    val writesHeld = remember(offerItem) { { itemId: String -> offerItem.value == itemId } }
     val detail = open?.let { c.itemDetail(it) }
     val e = editing
+    // What the open editor holds typed, kept here beside [editing] and not inside the editor's drawing, so that vault
+    // health drawn over the editor loses none of it: a new one for each editor that opens, emptied as it closes.
+    val draft = remember(opening, e) { e?.let { EditorDraft() } }
+    DisposableEffect(draft) { onDispose { draft?.clear() } }
+    // The open editor's files ([ContentState.attachmentDraft]) live as long as its draft: opened as the editor opens (and
+    // on a content composed again under it), given up only as it closes, never when vault health is drawn over it.
+    DisposableEffect(c, draft) {
+        if (draft == null) return@DisposableEffect onDispose {}
+        c.openAttachmentDraft(e?.itemId)
+        onDispose { c.closeAttachmentDraft() }
+    }
     val trash = state.trash
     val deleted = state.deletedVaults
     val history = state.history
@@ -161,10 +186,10 @@ internal fun VaultItemsSection(model: TrustModel, header: @Composable () -> Unit
     // The current app's structure: one top bar over every vault screen, the floating Add button over the list only.
     Scaffold(
         topBar = { if (page != null) PageTopBar(subPageTitle(page), closePage) else VaultTopBar(bar, working = state.busy) },
-        floatingActionButton = { if (onList && canSave(state)) AddButton(EDITOR_KINDS) { editing = Editing(it, null) } },
+        floatingActionButton = { if (onList && canSave(state)) AddButton(EDITOR_KINDS, offered = !offerSaving) { if (!offerSaving) editing = Editing(it, null) } },
         contentWindowInsets = WindowInsets(0),
     ) { pad ->
-        Box(Modifier.padding(pad).fillMaxSize()) {
+        WritesHeldBox(writesHeld, Modifier.padding(pad).fillMaxSize()) {
             // What the page says above whichever vault screen is on show: the account's lines, then the content's notice
             // (a write whose screen left while it was on the wire answers here), then what the bar answered.
             // [told]: the model is told the notice is drawn only where it cannot scroll out of view, the list at its very top.
@@ -182,19 +207,53 @@ internal fun VaultItemsSection(model: TrustModel, header: @Composable () -> Unit
             } else {
                 Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
                     above(false)
+                    offerSaid?.takeIf { e == null && detail?.itemId == it.itemId }?.let { NewPasswordStepLine(it) { offerSaid = null } }
                     when {
-                        // The bad-password offer opens the item: its detail, or its editor with a new password, unsaved, on show.
+                        // The bad-password offer opens the item's detail; its offer of a new password saves it first, then
+                        // shows the login with the step its save's outcome calls for (a failed save: its editor, the new
+                        // password kept in it, unsaved).
                         health != null -> HealthPanel(model, c, state, health) { itemId, generate ->
-                            c.closeHealth()
-                            if (generate) editing = Editing("login", itemId, generate = true) else open = itemId
+                            if (generate) {
+                                offerSaid = null
+                                offerSaving = true
+                                offerItem.value = itemId
+                                offerScope.launchOvertakable {
+                                    try {
+                                        takeNewPasswordOffer(c, itemId) { s ->
+                                            when {
+                                                s.step != NewPasswordStep.FAILED -> {
+                                                    // An editor of the login open since before the save: its Save is refused.
+                                                    editing?.takeIf { it.itemId == itemId }?.offerLanded = true
+                                                    offerSaid = s
+                                                    open = itemId
+                                                }
+                                                // An editor the person has open is never replaced, and no password is
+                                                // held for later: it was never saved, so nothing is lost. Only the fact
+                                                // of the failure is kept.
+                                                editing != null -> offerSaid = NewPasswordShown(s.itemId, s.step, failure = s.failure)
+                                                else -> editing = Editing("login", itemId, generated = s.password, failure = s.failure)
+                                            }
+                                        }
+                                    } finally {
+                                        offerSaving = false
+                                        offerItem.value = null
+                                    }
+                                }
+                            } else {
+                                c.closeHealth()
+                                open = itemId
+                            }
                         }
                         deleted != null -> DeletedVaultsView(model, c, state, deleted)
                         trash != null -> TrashView(c, state, trash)
                         // An item's history is part of its detail, as the current app's "Version history"; one opened
                         // without its item on show is drawn on its own.
                         history != null && (detail == null || detail.itemId != history.itemId) -> HistoryView(model, c, state, history)
-                        e != null -> ItemEditor(model, c, opening, state, e.kind, e.itemId, e.itemId?.let { c.itemDetail(it) }, e.generate) { editing = null }
-                        detail != null -> ItemDetailView(model, c, state, detail, history, onEdit = { editing = Editing(detail.type, detail.itemId) }) { open = null }
+                        e != null -> ItemEditor(model, c, opening, state, e.kind, e.itemId, e.itemId?.let { c.itemDetail(it) }, e.generated, e.failure, checkNotNull(draft), { e.offerLanded }) { editing = null }
+                        // Edit opens the item's editor as it is stored; never while the offer's save runs.
+                        detail != null -> ItemDetailView(model, c, state, detail, history, editOffered = !offerSaving, onEdit = {
+                            if (!offerSaving) editing = Editing(detail.type, detail.itemId)
+                        }) { open = null }
                     }
                 }
             }
@@ -202,6 +261,22 @@ internal fun VaultItemsSection(model: TrustModel, header: @Composable () -> Unit
             exporting?.let { ExportPanel(c, it) }
         }
     }
+}
+
+/**
+ * Whether the writes of an item are held now: true for the login whose new password vault health's offer is saving,
+ * while that save runs. Each press that writes the item (Delete, Remove of its passkey, Copy or Move to a vault, Restore
+ * of an earlier version; in vault health, Merge and Keep this of its duplicates and To trash of it marked gone) is then
+ * drawn disabled, and its action, read again at the press, does nothing: such a write
+ * could clash with the save, bring the item back, or take away the new password the screen then says was saved. Show
+ * and Copy only read, and stay.
+ */
+internal val LocalWritesHeld = staticCompositionLocalOf<(String) -> Boolean> { { false } }
+
+/** A [Box] over [modifier] whose content holds the writes of an item while [held] says so ([LocalWritesHeld]). */
+@Composable
+private fun WritesHeldBox(held: (String) -> Boolean, modifier: Modifier, content: @Composable BoxScope.() -> Unit) {
+    CompositionLocalProvider(LocalWritesHeld provides held) { Box(modifier, content = content) }
 }
 
 /** The vault's screens that are pages of their own, with their title and the way back in the top bar. */
@@ -328,12 +403,127 @@ internal class FirstVaultView(
     val restoreAsked: Boolean = false,
     /** The import's sheet open before the file picker, for the screen images only. */
     val importAsked: Boolean = false,
+    /**
+     * What vault health's offer of a new password said once its save answered, over [open]'s detail (or, for a failed
+     * save, in [editKind]'s editor of [editItem], holding the new password), for the screen images only.
+     */
+    val offerSaid: NewPasswordShown? = null,
 )
 
 internal val LocalFirstVaultView = androidx.compose.runtime.staticCompositionLocalOf<FirstVaultView?> { null }
 
-/** [generate]: the editor opens with a freshly generated password in its field, shown and not saved. */
-private class Editing(val kind: String, val itemId: String?, val generate: Boolean = false)
+/**
+ * [generated]: the editor opens with this password in its field, shown and not saved (vault health's offer of a new
+ * password, whose save failed: [failure] is that save's own sentence, said at the editor's top, above Cancel).
+ */
+private class Editing(val kind: String, val itemId: String?, val generated: String? = null, val failure: String? = null) {
+    /**
+     * Vault health's offer saved a new password for this editor's item after the editor opened: whatever the editor holds
+     * (the password kept, shown, typed or generated), its Save would write the item as it was before that save, so it is
+     * refused as changed elsewhere and the new password stays.
+     */
+    var offerLanded = false
+}
+
+/**
+ * What an open editor holds: its fields as typed, the stored values it read for them, and its own marks. Held beside
+ * [Editing], above the page's choice of screen, not inside the editor's drawing: vault health drawn over the editor takes
+ * the editor out of the drawing, and when health closes the editor is drawn again with what was typed. One for each
+ * editor that opens, set up by that editor at its first drawing, and emptied as it closes; nothing else holds what it
+ * holds.
+ */
+private class EditorDraft {
+    var started = false
+
+    /** Whether the kept form below was asked for: once per editor, whether or not one was handed out. */
+    var formOpened = false
+
+    /** The kept form an edit opened through ([keptForm]); null for a new item, or where none could be opened. */
+    var form: Any? = null
+
+    /** The secret fields still held kept: drawn as the fixed stand-in and written back as stored. */
+    val kept = androidx.compose.runtime.mutableStateListOf<SecretField>()
+    val lastRead = arrayOfNulls<ItemDetail>(1)
+    val name = mutableStateOf("")
+    val username = mutableStateOf("")
+    val password = mutableStateOf("")
+    val passwordShown = mutableStateOf(false)
+    val uri = mutableStateOf("")
+    val notes = mutableStateOf("")
+    val totp = mutableStateOf("")
+    val holder = mutableStateOf("")
+    val number = mutableStateOf("")
+    val expMonth = mutableStateOf("")
+    val expYear = mutableStateOf("")
+    val code = mutableStateOf("")
+    val postal = mutableStateOf("")
+    val vaultId = mutableStateOf<String?>(null)
+    val answer = mutableStateOf<String?>(null)
+    var start: List<String> = emptyList()
+    val confirmDiscard = mutableStateOf(false)
+    val confirmGenerate = mutableStateOf(false)
+
+    /** The typed fields, in one list (never the vault picked, which is not work to lose). */
+    fun fields(): List<String> = listOf(
+        name.value, username.value, password.value, uri.value, notes.value, totp.value, holder.value, number.value,
+        expMonth.value, expYear.value, code.value, postal.value,
+    )
+
+    /**
+     * The kept field [f] was filled with its stored value after a yes: that value is the item as it opened, so [start]
+     * takes it too, and showing it is no work not saved.
+     */
+    fun filledAsStored(f: SecretField) {
+        val i = draftIndexOf(f)
+        if (i < 0 || i >= start.size) return
+        start = start.toMutableList().also { it[i] = fields()[i] }
+    }
+
+    /** Empties every field and mark: the editor closed. */
+    fun clear() {
+        started = false
+        formOpened = false
+        form = null
+        kept.clear()
+        lastRead[0] = null
+        for (s in listOf(name, username, password, uri, notes, totp, holder, number, expMonth, expYear, code, postal)) s.value = ""
+        passwordShown.value = false
+        vaultId.value = null
+        answer.value = null
+        start = emptyList()
+        confirmDiscard.value = false
+        confirmGenerate.value = false
+    }
+}
+
+/** Where the secret field [f] stands in an editor draft's fields (EditorDraft.fields). */
+private fun draftIndexOf(f: SecretField): Int = when (f) {
+    SecretField.PASSWORD -> 2
+    SecretField.NOTES -> 4
+    SecretField.TOTP_SECRET -> 5
+    SecretField.CARD_NUMBER -> 7
+    SecretField.CARD_CODE -> 10
+}
+
+/**
+ * What vault health's offer of a new password says over the login's detail once its save answered: the saved-first
+ * line for a save that reached the server; for a save that waits, the step to change it on the site (the content's own
+ * notice above says it waits). With its Close.
+ */
+@Composable
+private fun NewPasswordStepLine(s: NewPasswordShown, onClose: () -> Unit) {
+    val line = when (s.step) {
+        NewPasswordStep.SAVED_THEN_SITE -> Placeholder.HEALTH_NEW_PASSWORD_SAVED
+        NewPasswordStep.WAITING_THEN_SITE -> Placeholder.HEALTH_NEW_PASSWORD_SITE_STEP
+        NewPasswordStep.FAILED -> return
+    }
+    androidx.compose.material3.Card(Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+        Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) { Say(UiText.ph(line), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary) }
+            TextButton(onClick = onClose, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) { Say(UiText.ph(Placeholder.CLOSE)) }
+        }
+    }
+}
 
 /**
  * An attached file's Save opens the system's picker: not on a copy stopped at a jump of the server's change counter,
@@ -409,18 +599,14 @@ private fun AttachmentsOnDetail(c: VaultContent, d: ItemDetail) {
 
 /**
  * The open editor's files ([ContentState.attachmentDraft]): the kept and the added, each removable, and Add, which reads
- * a file the person picks and hands it to the content (it encrypts and zeroes the bytes). The draft is opened with the
- * editor and closed when the editor leaves the screen.
+ * a file the person picks and hands it to the content (it encrypts and zeroes the bytes). The draft is opened and closed
+ * with the editor's own draft ([VaultItemsSection]), not here: vault health drawn over the editor leaves it open.
  */
 @Composable
-private fun AttachmentsInEditor(c: VaultContent, state: ContentState, itemId: String?, key: String) {
+private fun AttachmentsInEditor(c: VaultContent, state: ContentState, key: String) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var answer by remember(c, key) { mutableStateOf<String?>(null) }
-    DisposableEffect(c, key) {
-        c.openAttachmentDraft(itemId)
-        onDispose { c.closeAttachmentDraft() }
-    }
     val currentDraft by rememberUpdatedState(state.attachmentDraft)
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         val d = currentDraft
@@ -538,6 +724,9 @@ private fun RecentlyRemovedSection(c: VaultContent, state: ContentState) {
 @Composable
 private fun MoveOrCopy(c: VaultContent, state: ContentState, d: ItemDetail, onMoved: () -> Unit) {
     val scope = rememberCoroutineScope()
+    // The choice of vault still opens while the item's writes are held; its Copy and Move do not ([LocalWritesHeld]).
+    val held = LocalWritesHeld.current
+    val waits = held(d.itemId)
     var open by remember(c, d.itemId) { mutableStateOf(false) }
     var answer by remember(c, d.itemId) { mutableStateOf<String?>(null) }
     answer?.let { Say(UiText.Plain(it), color = MaterialTheme.colorScheme.error) }
@@ -553,16 +742,16 @@ private fun MoveOrCopy(c: VaultContent, state: ContentState, d: ItemDetail, onMo
         ChoiceLines(vaultChoiceLines(choice), nameStyle = MaterialTheme.typography.bodyLarge)
         if (!choice.personal) Say(Placeholder.ITEM_SHARED_VAULT_SEES)
         ButtonRow {
-            Quieter(UiText.ph(Placeholder.COPY_TO_VAULT), enabled = !state.busy) {
-                scope.launchOvertakable {
+            Quieter(UiText.ph(Placeholder.COPY_TO_VAULT), enabled = !state.busy && !waits) {
+                if (!held(d.itemId)) scope.launchOvertakable {
                     val r = c.moveOrCopyItem(d.itemId, choice.vaultId, move = false)
                     answer = sentence(r)
                     if (r is ActionResult.Ok) open = false
                 }
             }
             if (canMove) {
-                Quieter(UiText.ph(Placeholder.MOVE_TO_VAULT), enabled = !state.busy) {
-                    scope.launchOvertakable {
+                Quieter(UiText.ph(Placeholder.MOVE_TO_VAULT), enabled = !state.busy && !waits) {
+                    if (!held(d.itemId)) scope.launchOvertakable {
                         val r = c.moveOrCopyItem(d.itemId, choice.vaultId, move = true)
                         answer = sentence(r)
                         if (r is ActionResult.Ok) onMoved()
@@ -591,15 +780,19 @@ internal fun HistoryView(model: TrustModel, c: VaultContent, state: ContentState
     // A drawn screen may open on the question for the newest earlier version (FirstVaultView.restoreAsked).
     val drawnRestore = LocalFirstVaultView.current?.restoreAsked == true
     var restoring by remember(c, h.itemId) { mutableStateOf(if (drawnRestore) h.versions.firstOrNull()?.let { it.rev to it.archivedAtMs } else null) }
+    // While the item's writes are held ([LocalWritesHeld]), Restore and its question's Restore are disabled, and the
+    // question's does nothing; the versions and their passwords still show.
+    val held = LocalWritesHeld.current
+    val waits = held(h.itemId)
     restoring?.let { (rev, archivedAt) ->
         AlertDialog(
             onDismissRequest = { restoring = null },
             title = { Say(UiText.ph(Placeholder.HISTORY_RESTORE_CONFIRM)) },
             text = { Say(UiText.ph(Placeholder.HISTORY_RESTORE_CONFIRM_BODY, Dates.date(archivedAt))) },
             confirmButton = {
-                TextButton(enabled = canSave(state) && !state.busy, onClick = {
+                TextButton(enabled = canSave(state) && !state.busy && !waits, onClick = {
                     restoring = null
-                    scope.launchOvertakable {
+                    if (!held(h.itemId)) scope.launchOvertakable {
                         answer = when (val r = c.restoreItemVersion(h.itemId, rev)) {
                             is ActionResult.Failed -> r.message
                             is ActionResult.NotDone -> r.message
@@ -656,7 +849,7 @@ internal fun HistoryView(model: TrustModel, c: VaultContent, state: ContentState
                 }
                 if (h.canRestore) {
                     // The current app asks first ("Restore this version?"): a restore replaces the current version.
-                    Quieter(UiText.ph(Placeholder.TRASH_RESTORE), enabled = canSave(state) && !state.busy) { restoring = v.rev to v.archivedAtMs }
+                    Quieter(UiText.ph(Placeholder.TRASH_RESTORE), enabled = canSave(state) && !state.busy && !waits) { restoring = v.rev to v.archivedAtMs }
                 }
             }
           }
@@ -816,54 +1009,100 @@ internal fun ChoiceLines(lines: List<String>, modifier: Modifier = Modifier, nam
 @Composable
 private fun ItemEditor(
     model: TrustModel, c: VaultContent, opening: Any, state: ContentState, kind: String, itemId: String?, found: ItemDetail?,
-    generate: Boolean, onDone: () -> Unit,
+    generated: String?, failure: String?, draft: EditorDraft, offerLanded: () -> Boolean, onClose: () -> Unit,
 ) {
+    // The editor closes after a Save that was kept or a Discard: it holds no unsaved work then.
+    val onDone: () -> Unit = {
+        c.editorUnsaved(false)
+        onClose()
+    }
     val scope = rememberCoroutineScope()
     val key = kind + ":" + (itemId ?: "")
-    // What is typed is the editor's own, kept per opening ([GuardedContent.opening]): when the shared code composes the
-    // account's vault again while it is open (the policy's wipe of the copy), it stays on the screen, and Save goes to the
-    // new content. The item as last read here stands in while the new content does not hold it yet (before its sync).
-    val lastRead = remember(opening, key) { arrayOfNulls<ItemDetail>(1) }
+    // What is typed is held by [draft], the open editor's own, kept per opening ([GuardedContent.opening]) and through a
+    // trip to vault health: when the shared code composes the account's vault again while it is open (the policy's wipe
+    // of the copy), it stays on the screen, and Save goes to the new content. The item as last read here stands in while
+    // the new content does not hold it yet (before its sync).
+    val lastRead = draft.lastRead
     if (found != null) lastRead[0] = found
     val d = found ?: lastRead[0]
-    // An edit opens through the kept form: no secret is read into the editor. A secret set in the item stays kept (the
-    // fixed stand-in) until it is typed over, cleared, or shown after a yes; a save writes a kept one back as stored.
-    val form = remember(opening, key) { itemId?.let { keptForm(c, kind, it) } }
+    // An edit opens through the kept form, opened once with the draft and held by it: no secret is read into the editor.
+    // A secret set in the item stays kept (the fixed stand-in) until it is typed over, cleared, or shown after a yes; a
+    // save writes a kept one back as stored.
+    if (!draft.started && !draft.formOpened) {
+        draft.formOpened = true
+        draft.form = itemId?.let { keptForm(c, kind, it) }
+        draft.kept.addAll(keptFieldsOf(draft.form))
+    }
+    val form = draft.form
     if (itemId != null && form == null) {
         EditorCouldNotOpen(model, onDone)
         return
     }
-    val kept = remember(opening, key) { androidx.compose.runtime.mutableStateListOf<SecretField>().apply { addAll(keptFieldsOf(form)) } }
+    val kept = draft.kept
     val present = stillDrawn()
     fun keptDraw(f: SecretField, fill: (String) -> Unit) = KeptDraw(f in kept) { filled ->
         if (itemId != null) model.askAgain?.requestSecret(itemId, f, SecretUse.SHOW) { value ->
-            value?.takeIf { present() && f in kept }?.let { fill(it); kept.remove(f); filled() }
+            value?.takeIf { present() && f in kept }?.let { fill(it); kept.remove(f); draft.filledAsStored(f); filled() }
         }
     }
-    var name by remember(opening, key) { mutableStateOf(d?.name ?: "") }
-    var username by remember(opening, key) { mutableStateOf(d?.username ?: "") }
-    var password by remember(opening, key) {
-        mutableStateOf(if (generate) c.generatePassword(GeneratorSettings.standard).also { kept.remove(SecretField.PASSWORD) } else "")
-    }
-    val passwordShown = remember(opening, key) { mutableStateOf(generate) }
-    var uri by remember(opening, key) { mutableStateOf(d?.uris?.firstOrNull() ?: "") }
-    var notes by remember(opening, key) { mutableStateOf("") }
-    var totp by remember(opening, key) { mutableStateOf("") }
-    var holder by remember(opening, key) { mutableStateOf(d?.card?.cardholder ?: "") }
-    var number by remember(opening, key) { mutableStateOf("") }
-    var expMonth by remember(opening, key) { mutableStateOf(d?.card?.expMonth ?: "") }
-    var expYear by remember(opening, key) { mutableStateOf(d?.card?.expYear ?: "") }
-    var code by remember(opening, key) { mutableStateOf("") }
-    var postal by remember(opening, key) { mutableStateOf(d?.card?.postalCode ?: "") }
     // Read from the content on show, again when it changes or the copy's removal begins or ends: none is offered while
     // the copy is being removed (the screen then says the removal's line), and they come back with the new content.
     val choices = remember(c, key, state.removingLine) { if (itemId == null) c.vaultsForNewItems() else emptyList() }
-    var vaultId by remember(opening, key) { mutableStateOf(d?.vaultId ?: choices.firstOrNull { it.personal }?.vaultId ?: choices.firstOrNull()?.vaultId) }
-    var answer by remember(opening, key) { mutableStateOf<String?>(null) }
     val drawnAsking = LocalFirstVaultView.current?.discard == true
-    var confirmDiscard by remember(opening, key) { mutableStateOf(drawnAsking) }
+    // The fields as the kept form holds them (empty for a new item), taken once, as the editor opens: a secret set in the
+    // item is empty and kept.
+    if (!draft.started) {
+        draft.started = true
+        draft.name.value = d?.name ?: ""
+        draft.username.value = d?.username ?: ""
+        draft.password.value = ""
+        draft.passwordShown.value = generated != null
+        draft.uri.value = d?.uris?.firstOrNull() ?: ""
+        draft.notes.value = ""
+        draft.totp.value = ""
+        draft.holder.value = d?.card?.cardholder ?: ""
+        draft.number.value = ""
+        draft.expMonth.value = d?.card?.expMonth ?: ""
+        draft.expYear.value = d?.card?.expYear ?: ""
+        draft.code.value = ""
+        draft.postal.value = d?.card?.postalCode ?: ""
+        draft.vaultId.value = d?.vaultId ?: choices.firstOrNull { it.personal }?.vaultId ?: choices.firstOrNull()?.vaultId
+        draft.answer.value = null
+        // The editor holds work not saved while what is typed differs from these, or a file was added or removed (the
+        // vault picked for a new item is not work).
+        draft.start = draft.fields()
+        // The offer's new password, kept after its save failed, is work not saved, typed over the kept one.
+        generated?.let {
+            draft.password.value = it
+            draft.kept.remove(SecretField.PASSWORD)
+        }
+        draft.confirmDiscard.value = drawnAsking
+        draft.confirmGenerate.value = false
+    }
+    // Each field is the draft's own state, remembered per opening and kind of editor as it is drawn.
+    var name by remember(opening, key) { draft.name }
+    var username by remember(opening, key) { draft.username }
+    var password by remember(opening, key) { draft.password }
+    val passwordShown = remember(opening, key) { draft.passwordShown }
+    var uri by remember(opening, key) { draft.uri }
+    var notes by remember(opening, key) { draft.notes }
+    var totp by remember(opening, key) { draft.totp }
+    var holder by remember(opening, key) { draft.holder }
+    var number by remember(opening, key) { draft.number }
+    var expMonth by remember(opening, key) { draft.expMonth }
+    var expYear by remember(opening, key) { draft.expYear }
+    var code by remember(opening, key) { draft.code }
+    var postal by remember(opening, key) { draft.postal }
+    var vaultId by remember(opening, key) { draft.vaultId }
+    // What a Save pressed here answered; the offer's own failure is said at the top instead ([OfferFailedLine]).
+    var answer by remember(opening, key) { draft.answer }
+    val start = draft.start
+    val draftNow = state.attachmentDraft
+    val filesChanged = draftNow != null && (draftNow.added.isNotEmpty() || draftNow.kept.size != (d?.attachments?.size ?: 0))
+    val unsaved = filesChanged || listOf(name, username, password, uri, notes, totp, holder, number, expMonth, expYear, code, postal) != start
+    var confirmDiscard by remember(opening, key) { draft.confirmDiscard }
     // Generate over a password already typed asks first, as the current app does: one more tap replaces it.
-    var confirmGenerate by remember(opening, key) { mutableStateOf(false) }
+    var confirmGenerate by remember(opening, key) { draft.confirmGenerate }
 
     // The current app's editor: Cancel at the top and Back both ask before typed work is thrown away.
     ActiveBackHandler(model) { confirmDiscard = true }
@@ -876,6 +1115,8 @@ private fun ItemEditor(
             dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Say(Placeholder.ITEM_KEEP_EDITING) } },
         )
     }
+    // An editor opened by vault health's offer of a new password, whose save failed: why it opened, first, above Cancel.
+    failure?.let { OfferFailedLine(it) }
     // Then the title large, the vault a new item goes to, the fields, and Save as the main button.
     TextButton(onClick = { confirmDiscard = true }) { Text(UiText.ph(Placeholder.ITEM_CANCEL).shown()) }
     Say(itemEditorTitle(itemId, kind), style = MaterialTheme.typography.headlineMedium)
@@ -949,7 +1190,13 @@ private fun ItemEditor(
     CompositionLocalProvider(LocalKeptField provides keptDraw(SecretField.NOTES) { notes = it }) {
         LinesField(UiText.ph(Placeholder.ITEM_NOTES), notes) { notes = it; kept.remove(SecretField.NOTES) }
     }
-    AttachmentsInEditor(c, state, itemId, key)
+    AttachmentsInEditor(c, state, key)
+    // The content hears whether this editor holds work not saved (never what), after the draft above opened it, so that a
+    // lock that closes the editor is said at the next unlock.
+    DisposableEffect(c, key, unsaved) {
+        c.editorUnsaved(unsaved)
+        onDispose {}
+    }
     Spacer(Modifier.height(16.dp))
     answer?.let { Say(UiText.Plain(it), color = MaterialTheme.colorScheme.error) }
     Main(UiText.ph(Placeholder.ITEM_SAVE), enabled = canSave(state) && !state.busy && name.isNotBlank(), busy = state.busy) {
@@ -962,6 +1209,12 @@ private fun ItemEditor(
                 "login" -> LoginInput(name, username, password, listOf(uri) + (d?.uris?.drop(1) ?: emptyList()), notes, totp, fav)
                 "card" -> CardInput(name, holder, number, expMonth, expYear, code, postal, notes, fav)
                 else -> NoteInput(name, notes, fav)
+            }
+            // Vault health's offer saved a new password for the item since this editor opened: refused, as changed
+            // elsewhere, whatever the editor holds ([Editing.offerLanded]).
+            if (itemId != null && offerLanded()) {
+                answer = ContentCopy.forRefusal("item_changed", 409, ContentCopy.During.SAVE)
+                return@launchOvertakable
             }
             val r = saveTyped(c, itemId, typed, form, kept, into)
             when (r) {
@@ -1037,6 +1290,23 @@ private fun EditorCouldNotOpen(model: TrustModel, onDone: () -> Unit) {
     ActiveBackHandler(model) { onDone() }
     Say(UiText.ph(Placeholder.EDITOR_COULD_NOT_OPEN), color = MaterialTheme.colorScheme.error)
     Quieter(UiText.ph(Placeholder.CLOSE)) { onDone() }
+}
+
+/**
+ * Why the editor opened holding a new password not saved: vault health's offer saved it first, and that save failed
+ * ([text] is its own sentence). The person pressed the offer, not this editor's Save, and lands at the editor's top, so
+ * the line stands there, above Cancel and the title, in the error bar's colours. It is said as the editor opens: an
+ * assertive live region, as the error bar's. It stays while the editor is open; a Save pressed here says its own
+ * answer above Save.
+ */
+@Composable
+private fun OfferFailedLine(text: String) {
+    androidx.compose.material3.Card(
+        Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Assertive },
+        colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+    ) {
+        Say(UiText.Plain(text), Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onErrorContainer)
+    }
 }
 
 /** The line for how the last sync went, or null when there is nothing to say (synced, nothing waiting). */
@@ -1216,7 +1486,7 @@ private fun PendingSaveLine(line: UiText, step: Boolean) {
 }
 
 @Composable
-private fun ItemDetailView(model: TrustModel, c: VaultContent, state: ContentState, d: ItemDetail, history: ItemHistoryView?, onEdit: () -> Unit, onBack: () -> Unit) {
+private fun ItemDetailView(model: TrustModel, c: VaultContent, state: ContentState, d: ItemDetail, history: ItemHistoryView?, editOffered: Boolean = true, onEdit: () -> Unit, onBack: () -> Unit) {
     val context = LocalContext.current
     // What was revealed lives only while this detail is on show.
     val shown = remember(c, d.itemId) { mutableStateMapOf<SecretField, String>() }
@@ -1279,7 +1549,7 @@ private fun ItemDetailView(model: TrustModel, c: VaultContent, state: ContentSta
     if (canDelete(d, c.state)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (d.type in EDITOR_KINDS) {
-                Button(onClick = onEdit, modifier = Modifier.weight(1f)) { Text(UiText.ph(Placeholder.ITEM_EDIT_BUTTON).shown()) }
+                Button(onClick = onEdit, enabled = editOffered, modifier = Modifier.weight(1f)) { Text(UiText.ph(Placeholder.ITEM_EDIT_BUTTON).shown()) }
                 Spacer(Modifier.width(12.dp))
             }
             DeleteItem(c, d, onBack)
@@ -1464,6 +1734,9 @@ private fun PasskeyRow(c: VaultContent, d: ItemDetail, row: PasskeyRowView, remo
     val scope = rememberCoroutineScope()
     var asking by remember(c, d.itemId) { mutableStateOf(false) }
     var answer by remember(c, d.itemId) { mutableStateOf<String?>(null) }
+    // While the item's writes are held ([LocalWritesHeld]), Remove is disabled and asks nothing.
+    val held = LocalWritesHeld.current
+    val waits = held(d.itemId)
     Column(Modifier.padding(vertical = 6.dp)) {
         Say(row.label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(row.site)
@@ -1471,7 +1744,7 @@ private fun PasskeyRow(c: VaultContent, d: ItemDetail, row: PasskeyRowView, remo
         Say(row.created, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         row.notUsable?.let { Say(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         if (removable) {
-            OutlinedButton(onClick = { asking = true }, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+            OutlinedButton(onClick = { if (!held(d.itemId)) asking = true }, enabled = !waits, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
                 Text(UiText.ph(Placeholder.ITEM_PASSKEY_REMOVE).shown())
             }
         }
@@ -1484,8 +1757,8 @@ private fun PasskeyRow(c: VaultContent, d: ItemDetail, row: PasskeyRowView, remo
         title = { Text(q.title) },
         text = { Say(q.line) },
         confirmButton = {
-            TextButton(enabled = !c.state.busy, onClick = {
-                scope.launchOvertakable {
+            TextButton(enabled = !c.state.busy && !waits, onClick = {
+                if (!held(d.itemId)) scope.launchOvertakable {
                     answer = when (val r = answerPasskeyQuestion(c, d.itemId, yes = true)) {
                         is ActionResult.Failed -> r.message
                         is ActionResult.NotDone -> r.message
@@ -1504,8 +1777,11 @@ private fun DeleteItem(c: VaultContent, d: ItemDetail, onGone: () -> Unit) {
     val scope = rememberCoroutineScope()
     var asking by remember(c, d.itemId) { mutableStateOf(false) }
     var answer by remember(c, d.itemId) { mutableStateOf<String?>(null) }
+    // While the item's writes are held ([LocalWritesHeld]), Delete is disabled and asks nothing.
+    val held = LocalWritesHeld.current
+    val waits = held(d.itemId)
     Column {
-        OutlinedButton(onClick = { asking = true }, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
+        OutlinedButton(onClick = { if (!held(d.itemId)) asking = true }, enabled = !waits, colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
             Text(UiText.ph(Placeholder.ITEM_DELETE).shown())
         }
         answer?.let { Say(UiText.Plain(it), color = MaterialTheme.colorScheme.error) }
@@ -1517,8 +1793,8 @@ private fun DeleteItem(c: VaultContent, d: ItemDetail, onGone: () -> Unit) {
         title = { Text(d.name) },
         text = { Say(UiText.ph(Placeholder.ITEM_DELETE_CONFIRM)) },
         confirmButton = {
-            TextButton(enabled = !c.state.busy, onClick = {
-                scope.launchOvertakable {
+            TextButton(enabled = !c.state.busy && !waits, onClick = {
+                if (!held(d.itemId)) scope.launchOvertakable {
                     when (val r = c.deleteItem(d.itemId)) {
                         is ActionResult.Ok -> onGone()
                         is ActionResult.Failed -> { answer = r.message; asking = false }

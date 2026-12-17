@@ -251,8 +251,15 @@ internal class ContentController(
     private var lockCut: List<LockCut> = emptyList()
     private var noticeToken = 0L
 
-    /** With the notice of a version restore: how many of the version's files it left out ([ContentState.versionFilesLeftOut]). */
-    private var versionFilesLeftOut = 0
+    /** With the notice of a restore: how many of the files it named it left out ([ContentState.restoreFilesLeftOut]), and of which restore. */
+    private var restoreFilesLeftOut = 0
+    private var restoreFilesLeftOutKind: RestoreKind? = null
+
+    /** The restore of [kind] that left [count] files out: the state says so with the notice just said (nothing when 0). */
+    private fun countLeftOut(kind: RestoreKind, count: Int) {
+        restoreFilesLeftOut = count.coerceAtLeast(0)
+        restoreFilesLeftOutKind = if (restoreFilesLeftOut > 0) kind else null
+    }
 
     /**
      * [text] becomes the notice, of [kind] ([ContentState.noticeKind]); [cuts] only with [ContentNoticeKind.LOCK]. Each
@@ -263,7 +270,8 @@ internal class ContentController(
         noticeKind = kind
         lockCut = cuts
         noticeToken = nextNoticeToken()
-        versionFilesLeftOut = 0
+        restoreFilesLeftOut = 0
+        restoreFilesLeftOutKind = null
     }
 
     /** The editors whose save runs now, by item id ([NEW_ITEM] for a new one): a second tap is not a second save. */
@@ -451,7 +459,8 @@ internal class ContentController(
             space = space,
             storage = AccountStorage.of(source.quota()),
             removingLine = if (removing) ContentCopy.removingLine(host.policyRemovalWait()) else null,
-            versionFilesLeftOut = if (notice == null) 0 else versionFilesLeftOut,
+            restoreFilesLeftOut = if (notice == null) 0 else restoreFilesLeftOut,
+            restoreFilesLeftOutKind = if (notice == null) null else restoreFilesLeftOutKind,
         )
     }
 
@@ -1901,6 +1910,8 @@ internal class ContentController(
                     if (removed > 0) ContentCopy.trashRestoredWithoutFiles(doc.name, removed, source.trashFilesNamed) else ContentCopy.trashRestored(source.keptDeletedFilesLeftOut),
                     ContentNoticeKind.DONE,
                 )
+                // The state counts the number the line just said names, from the same count.
+                countLeftOut(RestoreKind.TRASH, if (removed > 0) removed else source.keptDeletedFilesLeftOut)
                 ActionResult.Ok
             }
             is ItemResult.Failed -> writeFailed(r.why, ContentCopy.During.OTHER, deleted.vaultId)
@@ -2008,8 +2019,12 @@ internal class ContentController(
         val token = historyToken
         when (val r = notingUnkept(item.doc.name, itemId, kind = LockCutKind.VERSION) { source.save(itemId, doc, item.vaultId, emptyList(), null, null, null) }) {
             is ItemResult.Ok -> {
-                say(ContentCopy.kept(r.value.outcome) ?: ContentCopy.VERSION_RESTORED, if (r.value.outcome.waits) ContentNoticeKind.QUEUED else ContentNoticeKind.DONE)
-                versionFilesLeftOut = leftOut
+                // A restore that waits says so; one that landed says which files it left out, where it left any.
+                val line = ContentCopy.kept(r.value.outcome)
+                    ?: ContentCopy.restoreLeftOut(RestoreKind.VERSION, version.name, version.attachments.size, leftOut)
+                    ?: ContentCopy.VERSION_RESTORED
+                say(line, if (r.value.outcome.waits) ContentNoticeKind.QUEUED else ContentNoticeKind.DONE)
+                countLeftOut(RestoreKind.VERSION, leftOut)
             }
             is ItemResult.Failed -> return@action writeFailed(r.why, ContentCopy.During.SAVE, item.vaultId)
         }

@@ -567,6 +567,8 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     HEALTH_OFFER_BAD("marked as refusing its password; change it?", words = "You said the site refused the password for {0}. Change it now?"),
     HEALTH_OPEN_ITEM("open the item", words = "Open the item"),
     HEALTH_NEW_PASSWORD("generate a new password", words = "Make a new password"),
+    HEALTH_NEW_PASSWORD_SAVED("the new password is saved; change it on the site", words = "The new password is saved. Now change it on the site. If the site doesn't take it, the old one is in this item's earlier versions."),
+    HEALTH_NEW_PASSWORD_SITE_STEP("now change it on the site", words = "Now change it on the site."),
 
     // ---- Settings: two-step, the policy, the kit after a move, password, deletion ----
     TURN_ON("turn on", words = "Turn on"),

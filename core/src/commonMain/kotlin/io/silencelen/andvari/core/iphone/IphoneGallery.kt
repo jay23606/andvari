@@ -4,7 +4,7 @@ package io.silencelen.andvari.core.iphone
  * The gallery of rows: lists that hold every kind of row in every look, style, tone and kind, and every behaviour a
  * row has (an echo that changes a title, a press that sends two of three inputs, a reset after an answer and none after
  * a fault, a return-key chain, an input that starts with a text, a tick and a pick that change a line, an ask with a body in place and over the screen, a
- * notice with its two presses, waiting in its three forms, a busy press, presses in the top bar, a press that returns a file, a press that gives
+ * notice with its two presses, waiting in its three forms, a busy press, presses in the top bar, the bar's presses drawn as their words, a press that returns a file, a press that gives
  * a clip and says each one on its page's line, a field with an eye and a clip press at its right). The Swift view
  * is walked over it. None of its words is a sentence for a person, and none is a line of the app's: each is plain text
  * whose parts, joined by [PARTS], say what the row shows. Only a build made for developers shows the gallery.
@@ -27,7 +27,9 @@ internal class IphoneGallery(private val form: IphoneForm) {
             2 -> form.list("gallery:presses", false, false, false) { presses() }
             3 -> form.list("gallery:inputs", false, false, false) { inputs() }
             4 -> form.list("gallery:asks", false, true, false) { asks() }
-            else -> form.list("gallery:lists", false, false, false) { lists() }
+            5 -> form.list("gallery:lists", false, false, false) { lists() }
+            6 -> form.list("gallery:barItem", false, false, false) { barItem() }
+            else -> form.list("gallery:barEditor", false, false, false) { barEditor() }
         }
     }
 
@@ -255,6 +257,38 @@ internal class IphoneGallery(private val form: IphoneForm) {
         for (k in IphoneEntryKind.entries) add(IphoneRow.Header("lists.header." + k.name.lowercase(), k, "G", g("a page's head", k.name.lowercase())))
     }
 
+    // ---- 6 and 7: the bar's presses drawn as their words ----
+    // Pages of their own, after every other page, so that no row of the pages before moves. A press drawn as its words
+    // stands alone on its edge of the bar, so they cannot join the bar presses of the page of presses; and Edit and
+    // Save both stand at the trailing edge, so they take a page each: an item's page with Edit, an editor with Cancel
+    // and Save, as the app draws them.
+
+    private fun barItem(): List<IphoneRow> = buildList {
+        add(IphoneRow.Title("barItem.title", g("the bar's words", "an item's page"), false, false))
+        addAll(said("barItem"))
+        add(barWord("barItem.bar.edit", IphoneBarWord.EDIT, g("a bar press as its words", "primary"), saying("pressed", "bar edit")))
+    }
+
+    private fun barEditor(): List<IphoneRow> = buildList {
+        add(IphoneRow.Title("barEditor.title", g("the bar's words", "an editor"), false, false))
+        addAll(said("barEditor"))
+        add(barWord("barEditor.bar.cancel", IphoneBarWord.CANCEL, g("a bar press as its words", "cancel"), saying("pressed", "bar cancel")))
+        add(barWord("barEditor.bar.save", IphoneBarWord.SAVE, g("a bar press as its words", "confirm"), saying("pressed", "bar save")))
+    }
+
+    /**
+     * One of the bar's presses drawn as its words, as [IphoneForm.barWords] makes it (its edge, role, style and tap), but
+     * with the gallery's plain [label] in place of the app's own word: no text of the gallery is a line of the app's.
+     */
+    private fun barWord(id: String, word: IphoneBarWord, label: IphoneText, action: (Map<String, String>, IphoneRun) -> Unit): IphoneRow.Press {
+        val p = form.barWords(id, word, true, false, emptyList(), emptyList(), action)
+        return IphoneRow.Press(
+            p.id, label, p.under, p.style, p.enabled, p.busy, p.sends, p.mayBeEmpty,
+            returnsFile = p.returnsFile, givesClip = p.givesClip, printsPage = p.printsPage, asksFile = p.asksFile, opensAddress = p.opensAddress,
+            tap = p.tap, place = p.place, symbol = p.symbol, barRole = p.barRole, menu = p.menu,
+        )
+    }
+
     /** A clip press of a field: it gives the gallery's clip and says it on the page's line, as the clip press does. */
     private fun fieldClip(id: String): IphoneRow.Press =
         form.clipPress(id, g("copy"), null, IphonePressStyle.QUIET, true, { CLIP_MS }) {
@@ -275,7 +309,7 @@ internal class IphoneGallery(private val form: IphoneForm) {
     }
 
     companion object {
-        const val PAGES = 6
+        const val PAGES = 8
 
         /** What stands between the parts of a gallery text. */
         internal const val PARTS = ", "

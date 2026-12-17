@@ -64,6 +64,9 @@ declare const __ANDVARI_PASSKEYS_ENABLED__: boolean | undefined;
 /** The tests' hooks (the block at the end of the held-copy code): true only where the Node test harness sets it before
  *  it loads this file; build.mjs defines it false, so a bundle has none of what it guards. */
 declare const __ANDVARI_HARNESS_HOOKS__: boolean | undefined;
+/** The test site's stand-in payment provider in the Safari UI-test build (build.mjs UITEST=1), "" in every other build
+ *  (folded away by esbuild there); undefined where the source runs unbundled. Read as the define itself. */
+declare const __ANDVARI_UITEST_PROVIDER__: string | undefined;
 import { passkeyScripts, PASSKEY_PAGE_SCRIPT_ID, PASSKEY_RELAY_SCRIPT_ID } from "./passkeyflag";
 import { cardFillPlan, choicesSpanForms, chosenCardFrames, frameOriginOf, framesWithChoices, kindsOfferedTwice, mayReceiveCard, mayRedeem, pageCardFormsOnly, providerCardFrames, sameFrames, supersededChoices, type CardFrameRecord, type CardGrant } from "./cardrelease";
 import type {
@@ -1325,6 +1328,15 @@ try {
 // it, and serverReady/doLock wait for it.)
 
 atLoad("runtime.onMessage", () => chrome.runtime.onMessage.addListener((msg: Req, sender, sendResponse) => {
+  // UI-test build only: how the browser described this sender, before any verdict and changing none (safari-boot.js
+  // keeps the first from an extension page and the first from a web page for the popup's Details).
+  if (typeof __ANDVARI_UITEST_PROVIDER__ === "string" && __ANDVARI_UITEST_PROVIDER__ !== "") {
+    try {
+      (globalThis as { __andvariBootSender?: (s: unknown, base: string, id: string) => void }).__andvariBootSender?.(sender, chrome.runtime.getURL(""), chrome.runtime.id);
+    } catch {
+      /* a diagnostic never stops a message */
+    }
+  }
   // 0.17.0 biometric connector RPC — a PRIVATE protocol (not part of Req), handled before the normal
   // dispatch and gated on a same-extension connector-page sender inside handleBioConnector.
   // A session past the lock's deadline is locked before anything here is served (handle() checks it again

@@ -85,8 +85,8 @@ class IphoneQuickUnlockFrontTest {
         fun all(): List<IphoneRow> = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(screens.rows.rows) { out += it } }
         fun ids(): List<String> = all().map { it.id }.filter { !it.startsWith("frame.") }
 
-        /** The first row of the page, the rows drawn above every screen left out. */
-        fun first(): IphoneRow = screens.rows.rows.first { !it.id.startsWith("frame.") }
+        /** The first row of the page, the rows drawn above every screen and the list's large title (the bar draws it) left out. */
+        fun first(): IphoneRow = screens.rows.rows.first { !it.id.startsWith("frame.") && it.id != IphoneVaultRows.TITLE }
         fun row(id: String): IphoneRow = all().single { it.id == id }
         fun press(id: String): IphoneRow.Press = assertIs<IphoneRow.Press>(row(id), id)
         fun ask(): IphoneRow.Ask = assertIs<IphoneRow.Ask>(row(QUICK_FRONT))

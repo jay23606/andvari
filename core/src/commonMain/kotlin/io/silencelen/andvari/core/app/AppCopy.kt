@@ -1170,6 +1170,12 @@ enum class CopyKey(
 
     TRASH_IN_AGAIN("In the trash again: “{0}”, deleted again after your change, on another device or by another member."),
 
+    /** After a restore of an earlier version that left out the one file the version named (the server no longer holds it for this account). {0} the item. */
+    VERSION_RESTORE_FILE_LEFT_OUT("Restored that version of “{0}” without its attached file: the server no longer holds it for you."),
+
+    /** The same after every other restore of an earlier version that left files out. {0} the item, {1} how many were left out. */
+    VERSION_RESTORE_FILES_LEFT_OUT("Restored that version of “{0}” without {1} of its attached files: the server no longer holds them for you."),
+
     /**
      * §6.3, §6.7: a link carries the name its account goes by, as the person chose it, and the server serves no account
      * its own name; on a device where the account was not made, the name is asked for before a link is made or answered.

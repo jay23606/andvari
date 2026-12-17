@@ -508,6 +508,18 @@ enum class IphonePlaceholder(val gloss: String, val words: String? = null) {
     UNLOCK_WRONG_PASSWORD("the master password is wrong", words = "That master password isn't right."),
     LOCK("lock", words = "Lock"),
     VAULT_SEARCH("search vault", words = "Search your vault"),
+
+    /** The vault list's large title, read as the page's heading. */
+    VAULT_TITLE("the vault list's title", words = "Vault"),
+
+    /** Spoken only: the words of the bar's sort-and-filter menu press, drawn as its symbol. */
+    VAULT_SORT_FILTER("sort and filter the list", words = "Sort and filter"),
+
+    /** The bar's New menu: its three items, and the words of its press, spoken only, drawn as its symbol. */
+    NEW_LOGIN("new login", words = "New login"),
+    NEW_CARD("new card", words = "New card"),
+    NEW_NOTE("new note", words = "New note"),
+    NEW_ITEM("new item: the menu of the three", words = "New item"),
     VAULT_EMPTY("no items", words = "Nothing here yet."),
     ITEM_WAITING("not on the server yet", words = "Not on the server yet"),
     KIND_LOGIN("login", words = "Login"),

@@ -114,9 +114,7 @@ class IphoneSegmentedChoiceTest {
             val f = assertNotNull(b.api.fake.fakeContent, "the bed: the vault is open")
             for (n in 1..shared) f.addSharedVault("k9-vault-$n", "Shared $n", VaultAccess.ROLE_OWNER, VaultStanding.VERIFIED, FakeVaultContent.Owner.Me)
             b.seen()
-            assertIs<IphoneRow.Press>(b.all().single { it.id == "vault.add" }).tap.press(emptyMap())
-            b.seen()
-            assertIs<IphoneRow.Press>(b.all().single { it.id == "vault.add.$kind" }).tap.press(emptyMap())
+            assertIs<IphoneRow.Press>(b.all().single { it.id == "vault.new.$kind" }).tap.press(emptyMap())
             b.seen()
             val vaults = b.all().filterIsInstance<IphoneRow.Pick>().filter { ".into." in it.id }
             assertEquals(shared + 1, vaults.size, "$kind, ${shared + 1} vaults: the bed: a choice of every vault: ${vaults.map { it.id }}")

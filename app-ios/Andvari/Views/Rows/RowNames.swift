@@ -53,6 +53,12 @@ enum RowNames {
     static var placeBarLeading: IphonePressPlace { IphonePressPlace.barLeading }
     static var placeBarTrailing: IphonePressPlace { IphonePressPlace.barTrailing }
 
+    /// What a press drawn as its words in the top bar is, and so where the system puts it: Cancel, a confirming Save or
+    /// Done, and Edit. Kotlin's `CANCEL`, `CONFIRM` and `PRIMARY`; no other spelling is likely.
+    static var barRoleCancel: IphoneBarRole { IphoneBarRole.cancel }
+    static var barRoleConfirm: IphoneBarRole { IphoneBarRole.confirm }
+    static var barRolePrimary: IphoneBarRole { IphoneBarRole.primary }
+
     /// The input kind for a person's name. Kotlin's `NAME`; it may cross as `.name_`, beside the enum's own `name`.
     static var kindName: IphoneInputKind {
         IphoneInputKind.name
@@ -174,6 +180,27 @@ enum RowNames {
         return (text: made.text, goneAfter: TimeInterval(made.goneAfterMs) / 1000)
     }
 
+    /// The clip a copy of a stored secret handed the list's form after its ask, taken once from the list on show: its
+    /// text, the seconds after which the copy must be gone, and the clip itself, which is told once the text is written;
+    /// nil when none waits for this list. Kotlin's `takeClip()`, a function with no argument; `goneAfterMs` is an Int64
+    /// of milliseconds, as a press's clip has it.
+    static func takeClip(_ list: IphoneRowList) -> (text: String, goneAfter: TimeInterval, clip: IphoneClip)? {
+        guard let made = list.takeClip() else { return nil }
+        return (text: made.text, goneAfter: TimeInterval(made.goneAfterMs) / 1000, clip: made)
+    }
+
+    /// The text of a clip taken from the list is on the pasteboard: the page it was copied on may now say so. Kotlin's
+    /// `written()`, a function with no argument.
+    static func written(_ clip: IphoneClip) {
+        clip.written()
+    }
+
+    /// The number of clips the list's form was handed by copies through the ask; it changes each time one begins to
+    /// wait. Kotlin's `Int` crosses as `Int32`.
+    static func clipMark(_ list: IphoneRowList) -> Int32 {
+        list.clipMark
+    }
+
     /// A code the camera read, handed to the scan row's reader.
     static func read(_ row: IphoneRow.Scan, text: String) {
         row.read.read(text: text)
@@ -200,6 +227,18 @@ enum RowNames {
     /// The rows of the screen on show. Reading them asks the engine nothing, so the root reads them on every pass.
     static func rows(_ screens: IphoneScreens) -> IphoneRowList {
         screens.rows
+    }
+
+    /// The key of the sheet a list is drawn in, or nil where it is drawn in none. Kotlin's `sheet: String?`, which
+    /// crosses as an optional `String`; no other spelling is likely.
+    static func sheet(_ list: IphoneRowList) -> String? {
+        list.sheet
+    }
+
+    /// The page under a list's sheet, drawn by Kotlin with every shown value hidden; nil exactly while the list is drawn
+    /// in no sheet. Kotlin's `sheetBase: IphoneRowList?`; no other spelling is likely.
+    static func sheetBase(_ list: IphoneRowList) -> IphoneRowList? {
+        list.sheetBase
     }
 
     // MARK: - The gallery

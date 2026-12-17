@@ -25,7 +25,7 @@ final class RowGalleryUITests: XCTestCase {
         app.launchArguments = ["-AndvariNewEngine", "-AndvariRowGallery"]
         app.launch()
 
-        // Page 1 of 6: words.
+        // Page 1 of 8: words.
         require("words.title", "the gallery's first page")
         require("words.line.mono", "the first page's lines")
         require("words.code.numbered", "the first page's code")
@@ -129,6 +129,17 @@ final class RowGalleryUITests: XCTestCase {
         let last = scrollTo("lists.many.e40", "the long list's last entry")
         last.tap()
         changes(said, from: saidFifth, "the line that names the entry tapped last")
+        next()
+
+        // Page 7: an item's bar, its Edit drawn as its words where the system puts the primary action.
+        require("barItem.title", "the item bar page")
+        require("barItem.bar.edit", "the item bar's Edit, the primary action")
+        next()
+
+        // Page 8: an editor's bar, Cancel as the cancellation action and Save as the confirmation action.
+        require("barEditor.title", "the editor bar page")
+        require("barEditor.bar.cancel", "the editor bar's Cancel, the cancellation action")
+        require("barEditor.bar.save", "the editor bar's Save, the confirmation action")
         XCTAssertFalse(element("rows-gallery-next").isEnabled, "the last page offers a next page; \(describeScreen())")
     }
 

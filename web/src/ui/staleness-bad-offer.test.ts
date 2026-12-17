@@ -50,14 +50,14 @@ describe("H117 — the post-'Wrong password' offer row", () => {
     expect(staleness).not.toMatch(/generatePassword\(/);
   });
 
-  it("Vault honours the generate leg by opening the EDITOR with a fresh password, login items only", () => {
+  it("Vault honours the generate leg by saving a fresh password first, login items only", () => {
     const goTo = vault.slice(vault.indexOf("const goToItem = "), vault.indexOf("const navBtn = "));
     expect(goTo).toContain("if (opts?.generate)");
     expect(goTo).toContain('it.doc.type === "login"');
-    expect(goTo).toContain("setEditorGenerate(true)");
-    // The editor generates once at mount and says so; nothing is persisted until Save.
-    expect(vault).toContain("if (!generateOnOpen || !isLogin) return;");
-    expect(vault).toContain("a new password is ready — change it on the site, then press Save to keep it here");
+    expect(goTo).toContain("void takeGenerateOffer(itemId, it)");
+    // The offer saves the new password through the store's save first; the site step is said only after it.
+    expect(goTo).toContain("await store.save(itemId, doc, [], undefined, it.vaultId)");
+    expect(vault).not.toContain("a new password is ready — change it on the site, then press Save to keep it here");
   });
 
   // R03/R14/R15: this file also pinned the Android twin (the same sentence, the same three labels
@@ -72,8 +72,8 @@ describe("H117 — the post-'Wrong password' offer row", () => {
   it("the generate flag cannot leak into the NEXT editor the user opens", () => {
     // closeLayers (every navigation), Cancel and a completed save all clear it — otherwise the
     // next "+ Login" would silently arrive pre-generated.
-    expect(vault).toContain("setEditing(null);\n    setEditorGenerate(false);");
-    expect(vault).toContain("onCancel={() => { setEditing(null); setEditorGenerate(false); }}");
-    expect(vault).toContain("setEditorGenerate(false);\n    setEditing(null);");
+    expect(vault).toContain("setEditing(null);\n    setEditorPassword(null);");
+    expect(vault).toContain("onCancel={() => { setEditing(null); setEditorPassword(null); setGenerateSaid(null); }}");
+    expect(vault).toContain("setEditorPassword(null);\n    setGenerateSaid(null);\n    setEditing(null);");
   });
 });

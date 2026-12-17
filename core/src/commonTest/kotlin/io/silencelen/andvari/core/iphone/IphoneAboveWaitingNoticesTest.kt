@@ -1036,7 +1036,6 @@ class IphoneAboveWaitingNoticesTest {
         val pages = listOf(
             Page("item") { b -> b.actions.openItem(b.anItem()) },
             Page("new item") { b ->
-                b.actions.askAddKinds()
                 b.actions.openAddingItem("note")
                 assertNotNull(b.m.addingItem, "the bed: the editor opened")
             },
@@ -1088,7 +1087,6 @@ class IphoneAboveWaitingNoticesTest {
             Away("import", { it.actions.openImportSource() }, { it.actions.closeImportSource() }),
             Away("trash", { it.actions.openTrash {} }, { it.actions.closeTrash() }),
             Away("new item", { b ->
-                b.actions.askAddKinds()
                 b.actions.openAddingItem("note")
                 assertNotNull(b.m.addingItem, "the bed: the editor opened")
             }, { b ->

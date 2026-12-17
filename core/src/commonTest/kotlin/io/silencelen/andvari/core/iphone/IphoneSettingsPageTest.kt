@@ -179,7 +179,7 @@ class IphoneSettingsPageTest {
         for (id in LIST_ONLY) assertFalse(id in b.ids(), "not on the page: $id")
 
         val back = assertIs<IphoneRow.Back>(b.all().single { it.id == BACK })
-        assertEquals(IphonePlaceholder.ITEM_BACK, ph(back.label, "back").placeholder)
+        assertEquals(IphonePlaceholder.DONE, ph(back.label, "back").placeholder)
         assertEquals(IphonePlaceholder.SETTINGS, ph(assertIs<IphoneRow.Title>(b.all().single { it.id == TITLE }).text, "title").placeholder)
         assertEquals(IphonePlaceholder.ACCOUNT_ID_TITLE, ph(assertIs<IphoneRow.Field>(b.all().single { it.id == ID_FIELD }).label, "id label").placeholder)
         assertEquals(IphonePlaceholder.ACCOUNT_ID_LINE, ph(b.line(ID_LINE).text, "id line").placeholder)
@@ -196,7 +196,6 @@ class IphoneSettingsPageTest {
         val b = Bed()
         b.seedItem()
         b.screens.actions.toggleListSort()
-        b.screens.actions.askListKinds()
         b.screens.actions.chooseListKind("note")
         b.screens.rows
         b.screens.typed(IphoneVaultRows.SEARCH, "Pla")
@@ -313,7 +312,6 @@ class IphoneSettingsPageTest {
         assertFalse(b.m.settingsOnShow(), "the item's editor")
         b.screens.actions.closeItem()
 
-        b.screens.actions.askAddKinds()
         b.screens.actions.openAddingItem(IphoneItemNewRows.KINDS.first())
         assertNotNull(b.m.addingOnShow(), "the bed: the editor")
         b.screens.actions.openSettings()
@@ -356,20 +354,6 @@ class IphoneSettingsPageTest {
         b.seen()
         b.screens.actions.openSettings()
         assertTrue(b.m.settingsOnShow(), "free again")
-        b.crashes.none()
-    }
-
-    /** Attack: an open leaving the list's choices asked behind the page. */
-    @Test
-    fun anOpenClosesTheListsChoices() {
-        val b = Bed()
-        b.screens.actions.askListKinds()
-        b.screens.actions.openSettings()
-        assertFalse(b.m.listKindsAsked, "kinds")
-        b.screens.actions.closeSettings()
-        b.screens.actions.askAddKinds()
-        b.screens.actions.openSettings()
-        assertFalse(b.m.addKindsAsked, "kinds of a new item")
         b.crashes.none()
     }
 
@@ -427,14 +411,11 @@ class IphoneSettingsPageTest {
         b.seen()
         assertTrue(b.m.settingsOnShow(), "a sync leaves the page")
 
-        b.screens.actions.askAddKinds()
         b.screens.actions.openAddingItem(IphoneItemNewRows.KINDS.first())
-        val adding = assertNotNull(b.m.addingOnShow(), "the editor opens")
-        assertFalse(b.ids().any { it.startsWith("$SETTINGS.") }, "only the editor: ${b.ids()}")
-        b.screens.actions.askLeaveAddingItem(adding.number)
-        b.screens.actions.leaveAddingItem(adding.number)
         b.seen()
-        assertEquals(BACK, page(b).first(), "the page again")
+        assertNull(b.m.addingOnShow(), "no new item over Settings: one sheet at a time")
+        assertFalse(b.ids().any { it.startsWith("vault.item.new") }, "no new item's rows under Settings: ${b.ids()}")
+        assertEquals(BACK, page(b).first(), "Settings stays the page")
 
         b.screens.actions.openTrash {}
         b.seen()

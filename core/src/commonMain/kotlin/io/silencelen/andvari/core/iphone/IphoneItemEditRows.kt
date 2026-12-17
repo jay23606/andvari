@@ -6,7 +6,8 @@ import io.silencelen.andvari.core.app.content.ContentState
 
 /**
  * The rows of the editor that stands on an item's page, in place of all the page's own rows (no secret, no copy, no code,
- * no Delete): the way back, which asks before leaving and closes nothing; the title with the item's kind as Android
+ * no Delete): the way out, Cancel in the bar as the editor's sheet has it ([IphoneForm.backWords]), which asks before
+ * leaving and closes nothing; the title with the item's kind as Android
  * gives it; the name, starting with the item's name read from the content at the ask only; for a login, its user name,
  * password with Android's Generate press under it ([generateRows]), first address and one-time key, and for a card, its cardholder, number, expiry month, expiry year, security
  * code and postal code, each starting with the item's value read at the ask only
@@ -42,7 +43,7 @@ internal object IphoneItemEditRows {
         // While the save runs, no way out of the editor is offered.
         val leaving = !busy && !editor.saving
         val rows = ArrayList<IphoneRow>()
-        rows += form.back("$id.back", IphoneSentences.placeholder(IphonePlaceholder.ITEM_CANCEL), leaving) {
+        rows += form.backWords("$id.back", IphoneBarWord.CANCEL, leaving) {
             actions.askLeaveItemEditor(itemId, number)
         }
         rows += IphoneRow.Title("$id.title", IphoneText.ph(IphonePlaceholder.ITEM_EDIT, d.type), false, false)
@@ -265,9 +266,10 @@ internal object IphoneItemEditRows {
     }
 
     /**
-     * The save press, as Android's editor offers it: it sends the name as typed and the item's [own] fields (a login's
-     * four, a card's six) and for every kind the notes, as typed or empty, and its run ends with the engine's answer
-     * ([IphoneActions.saveItem], for the item, the opening and the editor of this list only).
+     * The save press, as Android's editor offers it, drawn as its words Save at the trailing edge of the bar
+     * ([IphoneForm.barWords]): it sends the name as typed and the item's [own] fields (a login's four, a card's six) and
+     * for every kind the notes, as typed or empty, and its run ends with the engine's answer ([IphoneActions.saveItem], for
+     * the item, the opening and the editor of this list only).
      */
     private fun savePress(
         form: IphoneForm,
@@ -282,7 +284,7 @@ internal object IphoneItemEditRows {
     ): IphoneRow.Press {
         val name = "$id.name"
         val fields = own.map { (field, look) -> field to "$id.${look.first}" } + (IphoneTrustModel.EditField.NOTES to "$id.$NOTES")
-        return form.press("$id.save", IphoneSentences.placeholder(IphonePlaceholder.ITEM_SAVE), null, IphonePressStyle.MAIN, enabled, saving, listOf(name), fields.map { it.second }) { typed, run ->
+        return form.barWords("$id.save", IphoneBarWord.SAVE, enabled, saving, listOf(name), fields.map { it.second }) { typed, run ->
             val given = HashMap<IphoneTrustModel.EditField, String>()
             for ((field, rowId) in fields) typed[rowId]?.let { given[field] = it }
             actions.saveItem(itemId, opening, number, typed[name].orEmpty(), given) { run.done() }

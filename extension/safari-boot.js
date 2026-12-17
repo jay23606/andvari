@@ -42,4 +42,26 @@
   self.__andvariBootReady = function () {
     put({ "diag.backgroundReadyAt": new Date().toISOString() });
   };
+  // The UI-test build calls this for every message, before any verdict: the first sender from an extension page and the
+  // first from a web page, with the base and id they are judged against. JSON, so case, slashes and empty strings show.
+  // No message body. A web page's URL loses its query and fragment.
+  var sendersSeen = {};
+  self.__andvariBootSender = function (sender, base, runtimeId) {
+    try {
+      var s = sender || {};
+      var u = s.url;
+      var kind = typeof u === "string" && /^[a-z][a-z0-9+.-]*-extension:/i.test(u) ? "extension" : typeof u === "string" && /^https?:/i.test(u) ? "web" : "other";
+      if (sendersSeen[kind]) return;
+      sendersSeen[kind] = true;
+      if (kind === "web") u = u.replace(/[?#].*$/, "");
+      var j = function (v) { return String(JSON.stringify(v)).slice(0, 300); };
+      var item = {};
+      item["diag.sender." + kind] =
+        new Date().toISOString() + " getURL(\"\") " + j(base) + "; runtime.id " + j(runtimeId) + "; sender.origin " + j(s.origin) +
+        " (" + typeof s.origin + "); sender.url " + j(u) + "; sender.id " + j(s.id);
+      put(item);
+    } catch (e) {
+      /* a diagnostic never stops a message */
+    }
+  };
 })();

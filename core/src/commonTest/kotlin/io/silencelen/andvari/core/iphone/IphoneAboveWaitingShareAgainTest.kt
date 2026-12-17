@@ -370,7 +370,6 @@ class IphoneAboveWaitingShareAgainTest {
                 b.actions.openItem(id)
             },
             Page("new item") { b ->
-                b.actions.askAddKinds()
                 b.actions.openAddingItem("note")
                 assertNotNull(b.m.addingItem, "the bed: the editor opened")
             },
