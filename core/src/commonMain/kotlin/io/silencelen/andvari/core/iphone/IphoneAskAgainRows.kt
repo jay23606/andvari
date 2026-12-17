@@ -31,7 +31,9 @@ internal object IphoneAskAgainRows {
      * engine asks, the vault is open and [s] holds an asking. A fill is asked for by the AutoFill window in its own words
      * and has no sheet here, as on the Android app.
      *
-     * Its body, in order: for a show and a copy the quiet line that one yes covers the next 30 seconds; the master
+     * Its title is the export's own for the ask before an export ([AskState.Asking.forExport]), else its use's.
+     * Its body, in order: for a show and a copy whose yes opens the grace ([AskState.Asking.opensGrace]; an export's
+     * does not) the quiet line that one yes covers the next 30 seconds; the master
      * password field, with the lock screen's settings (its eye, never echoed, no strength); then one line in the error
      * look where there is something to say: during a wait the wait's line with its whole seconds left, counted on
      * [IphoneTrustModel.askWallClock] (the wrong-answer line where the app has not handed that clock in), else after a
@@ -43,13 +45,13 @@ internal object IphoneAskAgainRows {
     fun panel(form: IphoneForm, model: IphoneTrustModel, s: AppSnapshot): IphoneRow.Ask? {
         if (model.askAgain == null || s.phase != AppPhase.UNLOCKED) return null
         val ask = s.ask as? AskState.Asking ?: return null
-        val title = title(ask.use) ?: return null
+        val title = title(ask.use, ask.forExport) ?: return null
         // Without the app's wall clock a wait cannot be counted: it stands, and only its seconds go unsaid.
         val clock = model.askWallClock
         val waiting = ask.waitUntilMs != null && (clock == null || waitSeconds(ask.waitUntilMs, clock()) != null)
         val wait = clock?.let { waitSeconds(ask.waitUntilMs, it()) }
         val body = ArrayList<IphoneRow>()
-        if (ask.use == SecretUse.SHOW || ask.use == SecretUse.CLIPBOARD_COPY) {
+        if (ask.opensGrace && (ask.use == SecretUse.SHOW || ask.use == SecretUse.CLIPBOARD_COPY)) {
             body += IphoneRow.Line(LINE, IphoneSentences.placeholder(IphonePlaceholder.ASK_LINE), IphoneLineLook.QUIET)
         }
         body += form.input(FIELD, IphoneSentences.placeholder(IphonePlaceholder.ASK_PASSWORD_FIELD), IphoneInputKind.PASSWORD, false, true, false, false, CONFIRM)
@@ -86,6 +88,10 @@ internal object IphoneAskAgainRows {
             IphoneRow.Line(SWITCH_LINE, IphoneSentences.placeholder(IphonePlaceholder.ASK_SETTING_LINE_MASTER), IphoneLineLook.QUIET),
         )
     }
+
+    /** The sheet's title: an export's own ([forExport]), else by the ask's use; none for a fill, which this sheet does not draw. */
+    private fun title(use: SecretUse, forExport: Boolean): IphoneText? =
+        if (forExport) IphoneSentences.placeholder(IphonePlaceholder.ASK_TITLE_EXPORT) else title(use)
 
     /** The sheet's title by the ask's use; none for a fill, which this sheet does not draw. */
     private fun title(use: SecretUse): IphoneText? = when (use) {

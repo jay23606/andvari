@@ -3,6 +3,8 @@ package io.silencelen.andvari.desktop
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CardColors
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Typography
@@ -121,6 +123,19 @@ private val LightColors = lightColorScheme(
     surfaceContainer = Color(0xFFF4EFE4), surfaceContainerHigh = Color(0xFFEFE9DB),
     surfaceContainerHighest = Color(0xFFE9E1CF),
 )
+/**
+ * The colours of a filled card that keeps Material's own plate: its words in the theme's full text colour. Material
+ * would give a default card's words the colour it pairs with the card's plate, and in the light scheme that plate
+ * equals surfaceVariant, so the words came out in the quiet onSurfaceVariant. A card that chooses its own plate does
+ * not take these: it passes that plate to CardDefaults.cardColors and keeps the words Material pairs with it. These
+ * are built on the filled card's colours, so an elevated or outlined card would lose its own plate here.
+ */
+@Composable
+fun andvariCardColors(
+    containerColor: Color = Color.Unspecified,
+    contentColor: Color = MaterialTheme.colorScheme.onSurface,
+): CardColors = CardDefaults.cardColors(containerColor = containerColor, contentColor = contentColor)
+
 private val AndvariType = Typography(
     headlineMedium = TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 26.sp),
     titleLarge = TextStyle(fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold, fontSize = 22.sp),

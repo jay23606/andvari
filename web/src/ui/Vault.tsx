@@ -40,6 +40,7 @@ import type { SettingsSession } from "../vault/settingsflow";
 import type { OwnCopyTab } from "./session";
 import { answerLimitText, CLIPBOARD_FAILED, CLIPBOARD_NOT_CLEARED, CLIPBOARD_NOT_CLEARED_SHORT, net, NetworkError, UNREACHABLE } from "./errors";
 import { ExportPanel, type ExportMode } from "./ExportPanel";
+import type { LockReason } from "../export/exportask";
 import { KindTile } from "./KindTile";
 import { Field } from "./Field";
 import { fmtDay, fmtDayYear, humanSize } from "./format";
@@ -233,8 +234,8 @@ interface Props {
   usageWire: UsageWire;
   /** The session the post-cut-over Settings flows act for. */
   settings?: SettingsSession;
-  /** F26: locks — keeps the persisted session; the user gets the Unlock card. */
-  onLock: () => void;
+  /** F26: locks — keeps the persisted session; the user gets the Unlock card. [reason]: the export ask's lock, said on the card. */
+  onLock: (reason?: LockReason) => void;
   /** The session died server-side: App ends it (design §4.4: the offline copy stays; without one, a full sign-out).
    *  `kind` says whether it was an explicit revocation or plain expiry (the copy differs). */
   onRevoked: (kind: SessionEndKind) => void;
@@ -980,7 +981,7 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
               <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z" />
             </svg>
           </button>
-          <button className="ghost" onClick={onLock}>Lock</button>
+          <button className="ghost" onClick={() => onLock()}>Lock</button>
         </div>
       </header>
 
@@ -1147,6 +1148,7 @@ export function Vault({ account, store, client, email, policy, readOnlyCopy: rea
             store={store}
             policy={policy}
             onClose={() => { setExportMode(null); refresh(); }}
+            onLock={onLock}
           />
         ) : importOpen ? (
           <ImportPanel

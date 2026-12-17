@@ -365,12 +365,17 @@ class Mail(
         /**
          * The account ID (spec 01 §5.6, spec 03 §18.6): the short form of the account's F3, made from its STORED genesis
          * (`users.genesis`, base64url) through the genesis' own `identityKey` and `kemKey`. A genesis that names no ML-KEM
-         * key (version 2) or does not read gives [NO_ACCOUNT_ID].
+         * key (version 2) or does not read gives [NO_ACCOUNT_ID]. For an operator account that took the identity step
+         * ([stepB64], `identity_steps.step`), its F3 comes from the step's `identityKey` and `kemKey` (spec 01 §5.7).
          */
-        fun accountId(genesisB64: String): String = runCatching {
-            val frame = io.silencelen.andvari.core.crypto.Bytes.fromB64Canonical(genesisB64) ?: return@runCatching null
-            val (identityKey, kemKey) = io.silencelen.andvari.core.trust.AccountGenesis.storedIdentityAndKemKey(f3Crypto, frame)
-                ?: return@runCatching null
+        fun accountId(genesisB64: String, stepB64: String? = null): String = runCatching {
+            val (identityKey, kemKey) = if (stepB64 != null) {
+                val step = io.silencelen.andvari.core.crypto.Bytes.fromB64Canonical(stepB64) ?: return@runCatching null
+                io.silencelen.andvari.core.trust.IdentityStep.storedIdentityAndKemKey(step) ?: return@runCatching null
+            } else {
+                val frame = io.silencelen.andvari.core.crypto.Bytes.fromB64Canonical(genesisB64) ?: return@runCatching null
+                io.silencelen.andvari.core.trust.AccountGenesis.storedIdentityAndKemKey(f3Crypto, frame) ?: return@runCatching null
+            }
             val f3 = io.silencelen.andvari.core.crypto.IdentityF3.fromEkHash(f3Crypto, identityKey, kemKey, io.silencelen.andvari.core.crypto.IdentityF3.EMPTY_PLACE)
             (f3 as? io.silencelen.andvari.core.crypto.F3Verdict.Value)?.let { io.silencelen.andvari.core.crypto.IdentityF3.shortForm(it.f3) }
         }.getOrNull() ?: NO_ACCOUNT_ID

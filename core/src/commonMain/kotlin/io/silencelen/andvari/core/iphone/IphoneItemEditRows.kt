@@ -47,6 +47,8 @@ internal object IphoneItemEditRows {
             actions.askLeaveItemEditor(itemId, number)
         }
         rows += IphoneRow.Title("$id.title", IphoneText.ph(IphonePlaceholder.ITEM_EDIT, d.type), false, false)
+        // A change of any input tells the editor it holds work not saved yet, with nothing of the text.
+        val changed = { actions.editorChanged(number) }
         rows += form.input(
             "$id.name",
             IphoneSentences.placeholder(IphonePlaceholder.ITEM_NAME),
@@ -56,6 +58,7 @@ internal object IphoneItemEditRows {
             false,
             false,
             null,
+            changed = changed,
         ) { owner.editorName(itemId, opening, number) }
         val own = ownFields(d.type)
         for ((field, look) in own) {
@@ -64,7 +67,7 @@ internal object IphoneItemEditRows {
             val eye = kind == IphoneInputKind.NO_LEARN
             val labelText = IphoneSentences.placeholder(label)
             val kept = keptHint(owner, editor, itemId, field, labelText)
-            rows += form.input("$id.$name", labelText, kind, false, eye, false, false, null, kept = kept) {
+            rows += form.input("$id.$name", labelText, kind, false, eye, false, false, null, kept = kept, changed = changed) {
                 owner.editorStart(itemId, opening, number, field)
             }
             rows += showRows(form, "$id.$name", kept, labelText, leaving) { answered ->
@@ -90,6 +93,7 @@ internal object IphoneItemEditRows {
             null,
             lines = true,
             kept = notesKept,
+            changed = changed,
         ) { owner.editorStart(itemId, opening, number, IphoneTrustModel.EditField.NOTES) }
         rows += showRows(form, "$id.$NOTES", notesKept, notesLabel, leaving) { answered ->
             actions.showInItemEditor(itemId, opening, number, IphoneTrustModel.EditField.NOTES, answered)

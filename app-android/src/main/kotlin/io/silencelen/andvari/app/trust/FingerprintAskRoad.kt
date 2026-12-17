@@ -156,7 +156,7 @@ internal class FingerprintAskRoad(private val api: AppApi, private val scope: Co
         shown.update { it.copy(promptUp = true) }
         scope.launchOvertakable {
             val result = try {
-                ask.answer(gate, asking.use, accountId)
+                ask.answer(gate, asking.use, accountId, asking.forExport, asking.opensGrace)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

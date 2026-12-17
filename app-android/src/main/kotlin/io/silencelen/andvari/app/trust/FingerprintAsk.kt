@@ -141,20 +141,28 @@ internal sealed interface AskPromptOutcome {
     data object Failed : AskPromptOutcome
 }
 
-/** The system prompt's words: its title, the line under it and its button to the master password. */
-internal class AskPromptWords(val title: String, val subtitle: String, val negative: String)
+/** The system prompt's words: its title, the line under it (null: none) and its button to the master password. */
+internal class AskPromptWords(val title: String, val subtitle: String?, val negative: String)
 
-/** The prompt's words for [use]: the ask's own title for it, the ask's line, and the way to the master password. */
-internal fun askPromptWords(use: SecretUse): AskPromptWords {
-    val title = when (use) {
-        SecretUse.SHOW -> Placeholder.ASK_TITLE_SHOW
-        SecretUse.CLIPBOARD_COPY -> Placeholder.ASK_TITLE_COPY
-        SecretUse.FILL -> Placeholder.ASK_TITLE_FILL
-        SecretUse.SETTING_OFF -> Placeholder.ASK_TITLE_SETTING_OFF
+/**
+ * The prompt's words for [use]: the ask's own title for it (the export's own where [forExport], the engine's mark), the
+ * line under it by the same rule as the master password dialog ([askLineFor]: none for turning the ask off, none where
+ * the yes opens no 30 seconds, [opensGrace]), and the way to the master password.
+ */
+internal fun askPromptWords(use: SecretUse, forExport: Boolean = false, opensGrace: Boolean = true): AskPromptWords {
+    val title = if (forExport) {
+        Placeholder.ASK_TITLE_EXPORT
+    } else {
+        when (use) {
+            SecretUse.SHOW -> Placeholder.ASK_TITLE_SHOW
+            SecretUse.CLIPBOARD_COPY -> Placeholder.ASK_TITLE_COPY
+            SecretUse.FILL -> Placeholder.ASK_TITLE_FILL
+            SecretUse.SETTING_OFF -> Placeholder.ASK_TITLE_SETTING_OFF
+        }
     }
     return AskPromptWords(
         title = UiText.ph(title).shown(),
-        subtitle = UiText.ph(Placeholder.ASK_LINE).shown(),
+        subtitle = askLineFor(use, turnsOnFingerprint = false, opensGrace = opensGrace)?.shown(),
         negative = AndroidKeyWrap.NEGATIVE,
     )
 }
@@ -306,8 +314,11 @@ internal class FingerprintAsk(
         }
     }
 
-    /** One ask by fingerprint on [gate], before [use], with the ask key of [accountId]. */
-    suspend fun answer(gate: AskAgainApi, use: SecretUse, accountId: String): FingerprintAskResult {
+    /**
+     * One ask by fingerprint on [gate], before [use], with the ask key of [accountId]; [forExport] and [opensGrace] are the
+     * ask's own marks, for the prompt's words.
+     */
+    suspend fun answer(gate: AskAgainApi, use: SecretUse, accountId: String, forExport: Boolean = false, opensGrace: Boolean = true): FingerprintAskResult {
         val challenge = gate.askChallenge() ?: return FingerprintAskResult.BY_PASSWORD
         val alias = AskKey.alias(accountId)
         val signature = try {
@@ -316,7 +327,7 @@ internal class FingerprintAsk(
             if (goneForGood(e)) signer.deleteKey(alias)
             return keyUnusable(gate, e)
         }
-        return when (val outcome = prompt(signature, askPromptWords(use))) {
+        return when (val outcome = prompt(signature, askPromptWords(use, forExport, opensGrace))) {
             is AskPromptOutcome.Signed -> {
                 gate.answerAskWithBiometric(SignedAnswer(challenge, outcome.signature))
                 FingerprintAskResult.ANSWERED

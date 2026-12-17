@@ -20,6 +20,10 @@ object WireErrors {
     const val REAUTH_FAILED = "reauth_failed"
     const val NOT_OPERATOR = "not_operator"
     const val OPERATOR_WEB_REFUSED = "operator_web_refused"
+    /** `PUT /account/identity-step` (spec 03 §3, row 97): a step is stored for the account, or its stored genesis is version 3. */
+    const val STEP_TAKEN = "step_taken"
+    /** `PUT /account/identity-step` (spec 03 §3, row 97): one code for every check of the step (spec 01 §5.7.4). */
+    const val BAD_STEP = "bad_step"
     const val UPGRADE_REQUIRED = "upgrade_required"
     const val NOT_FOUND = "not_found"
 

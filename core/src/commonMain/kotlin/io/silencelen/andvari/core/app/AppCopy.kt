@@ -1660,6 +1660,12 @@ enum class CopyKey(
     /** On the kit screen after a recovery or registration whose session this device refused for another reason, which the result says ([KitScreen.notKeptLine]). */
     KIT_NOT_KEPT_HERE("This is now this account's only recovery kit: any earlier kit no longer works. Save it now."),
 
+    /**
+     * On the reveal of a kit made in Settings whose answer was lost after its request left ([KitScreen.earlierKitVoidLine]):
+     * the server may hold this new kit or still the old one, and this device cannot tell which.
+     */
+    KIT_ANSWER_LOST_KEEP_BOTH("andvari didn't get a clear answer from the server, so it can't tell whether this new kit is the one that works. Save it now, and keep your old kit too."),
+
     /** After a recovery's commit the server took, refused here as the identity fault ([ReplacePasswordResult.IDENTITY_FAULT_COMMITTED]); also the kit screen's line. */
     RECOVERY_COMMITTED_IDENTITY_FAULT("Your new master password is set, and your old recovery kit no longer works: save this kit now. This device knows this address as another account, or with different security details, so it didn't open the account and keeps nothing of it."),
 

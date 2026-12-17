@@ -123,7 +123,7 @@ class IphoneGalleryBarPressTest {
     @Test
     fun theLastTwoPagesHoldTheBarsPressesDrawnAsTheirWordsOneOfEachRole() {
         val b = RowsBed()
-        assertEquals(8, IphoneGallery.PAGES)
+        assertEquals(10, IphoneGallery.PAGES)
         val roles = HashSet<IphoneBarRole>()
         for ((id, want) in BAR_WORDS) {
             val pageAt = want[0] as Int

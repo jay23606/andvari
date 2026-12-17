@@ -1743,6 +1743,11 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
     /** What a sign-in step came to. [password] is this binding's own copy: handed on, kept for the code, or wiped here. */
     private suspend fun signInAnswer(screen: EntryScreen.SignIn, flow: EngineFlow, email: String, password: CharArray, r: SignIn): SignInAnswer {
         val origin = flow.origin
+        // Spec 01 §5.7.3: the same refusal, made before anything of the account was opened; the session is already ended.
+        if (r is SignIn.Refused && r.code == io.silencelen.andvari.core.client.onboard.WireOnboarding.OPERATOR_REFUSED_FIRST) {
+            password.fill('\u0000')
+            return SignInAnswer.OPERATOR_NEEDS_COMPUTER
+        }
         if (r is SignIn.SignedIn) {
             if (r.role == "operator" && !app.takesSetupLinks) {
                 // §9.1: the operator account signs in only where the operator views are. The session the engine just
@@ -2189,8 +2194,16 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
             }
             is NewStep.Stopped -> {
                 forKit.fill('\u0000')
-                linkEnded(flow, next.reason, next.addressKnownHere, next.anotherAccountServed, next.retryAfterSeconds)
-                pickupStopped(next.reason)
+                if (next.reason == DeviceLinkStop.OPERATOR_REFUSED_FIRST) {
+                    // Spec 01 §5.7.3: refused before the pickup opened anything, its session ended there: the same answer and
+                    // first screen as the refusal that followed a pickup before.
+                    reset(FirstRunNotice.OPERATOR_NEEDS_COMPUTER)
+                    app.publish()
+                    LinkPasswordResult.OPERATOR_NEEDS_COMPUTER
+                } else {
+                    linkEnded(flow, next.reason, next.addressKnownHere, next.anotherAccountServed, next.retryAfterSeconds)
+                    pickupStopped(next.reason)
+                }
             }
             else -> {
                 forKit.fill('\u0000')
@@ -2405,6 +2418,9 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
                         WireKitRecovery.OPERATOR_ACCOUNT_HELD -> KitRecoverResult.OPERATOR_ACCOUNT_HELD
                         WireKitRecovery.KEPT_COPY_DAMAGED -> KitRecoverResult.KEPT_COPY_DAMAGED
                         WireKitRecovery.UNREACHABLE -> KitRecoverResult.UNREACHABLE
+                        // Spec 01 §5.7.3: the verify's answer (its role) or the pinned card names the operator account, which
+                        // this phone never opens: refused before the kit opened anything, and no commit was sent.
+                        io.silencelen.andvari.core.client.onboard.WireOnboarding.OPERATOR_REFUSED_FIRST -> KitRecoverResult.OPERATOR_NEEDS_COMPUTER
                         else -> common(r.reason, null)?.let { troubleOf<KitRecoverResult>(it) } ?: KitRecoverResult.FAILED
                     }
                     else -> KitRecoverResult.FAILED
@@ -2426,7 +2442,9 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
             chars.fill('\u0000')
         }
         val answered = (called as? Called.Answered)?.value
-        if (answered is KitRecoveryStep.Stopped && app.commitWatch.notTaken != watched) {
+        // A commit refused as the operator account before any open (spec 01 §5.7.3) ended its session too: it has its own answer below.
+        if (answered is KitRecoveryStep.Stopped && app.commitWatch.notTaken != watched &&
+            answered.reason != io.silencelen.andvari.core.client.onboard.WireOnboarding.OPERATOR_REFUSED_FIRST) {
             flow.kitStep = null
             return committedNotOpened()
         }
@@ -2450,7 +2468,8 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
             is KitRecoveryStep.Recovered -> {
                 flow.kitStep = null
                 if (app.keeper.session?.role == "operator" && !app.takesSetupLinks) {
-                    // §9.1: known only from the commit's session. The new password is in force; the session ends here.
+                    // §9.1: known only from the commit's session (the verify's answer carried no role, and no card named the
+                    // account). The new password is in force; the session ends here, and the new kit is made on a computer.
                     r.newKit.wipe()
                     app.endServerSaidOperator()
                     reset(null)
@@ -2468,6 +2487,15 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
             is KitRecoveryStep.Stopped -> when (r.reason) {
                 // The step stays: choose another.
                 WireKitRecovery.PASSWORD_TOO_WEAK -> ReplacePasswordResult.WEAK_PASSWORD
+                // Spec 01 §5.7.3: the commit's session names the operator account (the after-commit check, where the
+                // verify's answer carried no role and no card named the account); refused before anything of it opened,
+                // that session ended. The new password is in force, and the new kit is made on a computer.
+                io.silencelen.andvari.core.client.onboard.WireOnboarding.OPERATOR_REFUSED_FIRST -> {
+                    flow.kitStep = null
+                    reset(null)
+                    app.publish()
+                    ReplacePasswordResult.OPERATOR_NEEDS_COMPUTER
+                }
                 WireKitRecovery.UNKNOWN -> {
                     // It may have landed: the way on is a sign-in with the new password.
                     flow.kitStep = null
@@ -2747,7 +2775,8 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
         }
         val answered = (called as? Called.Answered)?.value
         // The engine used the request up with the commit: it is not kept, and the screen never says it is.
-        if (answered is AssistedStep.Stopped && app.commitWatch.notTaken != watched) {
+        if (answered is AssistedStep.Stopped && app.commitWatch.notTaken != watched &&
+            answered.reason != io.silencelen.andvari.core.client.onboard.WireOnboarding.OPERATOR_REFUSED_FIRST) {
             flow.assistStep = null
             return committedNotOpened()
         }
@@ -2787,6 +2816,13 @@ internal class EngineEntry(private val app: EngineAppApi) : EntryApi {
             }
             is AssistedStep.Stopped -> when (r.reason) {
                 WireAssistedRecovery.PASSWORD_TOO_WEAK -> ReplacePasswordResult.WEAK_PASSWORD
+                // Spec 01 §5.7.3: as for the kit's commit above.
+                io.silencelen.andvari.core.client.onboard.WireOnboarding.OPERATOR_REFUSED_FIRST -> {
+                    flow.assistStep = null
+                    reset(null)
+                    app.publish()
+                    ReplacePasswordResult.OPERATOR_NEEDS_COMPUTER
+                }
                 WireAssistedRecovery.UNKNOWN -> {
                     // It may have landed: the way on is a sign-in with the new password.
                     flow.assistStep = null

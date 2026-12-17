@@ -64,6 +64,12 @@ sealed class Reauthed<out T> {
          */
         const val PROOF_REFUSED = "reauth_failed"
 
+        /**
+         * The code of [Refused] made on this device when nothing of the request left it (no connection was made, or the
+         * request was held back for the server's card): the change was certainly not made. Never the server's code.
+         */
+        const val NOT_SENT = "not_sent"
+
         /** The most characters of a server's own message that [Refused.message] carries. */
         const val MESSAGE_MAX = 300
 

@@ -203,11 +203,16 @@ class RevealedKit internal constructor(
  * down first, so that the kit is kept even when that request's answer never comes. [groups], [qr] and [accountId] are
  * the ones the [RevealedKit] of that request's success carries. A flow hands it to its `beforeSend` hook once, with
  * nothing of the request sent yet; a hook that throws stops the flow there, and the request is never sent.
+ *
+ * [secret]: the kit's secret, set by the Settings rotation only, so the app can still show the kit when the answer is
+ * lost. It is the rotation's own array, zeroed when the rotation returns: a hook that keeps it keeps a copy. No host
+ * sees it.
  */
 class KitBeforeSend internal constructor(
     val groups: List<String>,
     val qr: String,
     val accountId: String,
+    internal val secret: ByteArray? = null,
 )
 
 /** What the person's type-back of three kit groups came to (design §10). */
@@ -349,6 +354,8 @@ class PendingLogin internal constructor(
      * wrap whose salt or cost differ from the prelogin's ([KeptWrapKeys]); null when it keeps nothing there.
      */
     internal val kept: KeptWrapKeys? = null,
+    /** The identity step's own road (spec 01 §5.7.1, [WireOnboarding.identityStep]); null on every other sign-in. */
+    internal val step: IdentityStepRoute? = null,
 ) {
     /**
      * The sign-in's hold on its address ([SessionSink.underWay]) while its code is asked for: released when this sign-in
@@ -739,6 +746,29 @@ fun interface SessionSink {
      * /auth/end-session`), best effort, and no other session of the device. The default sends nothing.
      */
     suspend fun notTaken(origin: String, accessToken: String, refreshToken: String) {}
+
+    /**
+     * Spec 01 §5.7.2: the operator pairs (userId, `operatorSignKey`) of the cards this device holds for [origin], handed
+     * to every open of an account [userId] there: the pinned card's, plus the pair this device kept with a step of
+     * [userId] it accepted. Only a device where the operator account opens at all hands any (the desktop app and the
+     * command line); the default hands none, so every version-2 genesis is `bad_statement`.
+     */
+    fun operatorPairs(origin: String, userId: String): List<Pair<String, ByteArray>> = emptyList()
+
+    /** Spec 01 §5.7.2 step 10: the step hash this device keeps for [userId] at [origin], or null (the default). */
+    fun keptStepHash(origin: String, userId: String): String? = null
+
+    /**
+     * Spec 01 §5.7.3: true where this device never opens the operator account and the sign-in answer's [role], or a card
+     * this device verified, names [userId] at [origin] as operator. The sign-in is then refused as the operator account
+     * before anything of the account is opened, and its session is ended ([endRefusedOperator]). [role] is null where the
+     * answer carries none (a kit's verify answer from a server before that field, spec 03 §12): a card alone decides then,
+     * and null never means `member`. The default: false.
+     */
+    fun refusesOperatorFirst(origin: String, userId: String, role: String?): Boolean = false
+
+    /** The session of a sign-in refused as the operator account ([refusesOperatorFirst]) is ended there; by default as [notTaken]. */
+    suspend fun endRefusedOperator(origin: String, accessToken: String, refreshToken: String) = notTaken(origin, accessToken, refreshToken)
 
     /**
      * [session] handed over as [established] does, answering why it was not kept (the sink then ended it itself), or null

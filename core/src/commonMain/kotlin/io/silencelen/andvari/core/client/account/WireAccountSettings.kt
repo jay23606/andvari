@@ -175,6 +175,10 @@ class WireAccountSettings(
      * [beforeSend] is given the new kit ([io.silencelen.andvari.core.client.onboard.KitBeforeSend]: the groups, code and
      * account ID of the kit the answer makes) once the password is proved here and just before the request is sent, so a
      * device can keep it even when the answer never comes. A [beforeSend] that throws sends nothing.
+     *
+     * Once the server took the kit, the result says so: a success answer whose piece id does not read here is still
+     * [Reauthed.Done], with an empty [RevealedKit.pieceId] (the kit is made; its check cannot be told to the server). A
+     * request of which nothing left this device is [Reauthed.Refused] with [Reauthed.NOT_SENT]: the old kit stands.
      */
     suspend fun rotateKit(password: CharArray, beforeSend: (io.silencelen.andvari.core.client.onboard.KitBeforeSend) -> Unit = {}): Reauthed<RevealedKit> {
         // The piece first, under the account's guard; the re-authentication is a wait, after which a lock sends nothing.
@@ -195,11 +199,14 @@ class WireAccountSettings(
                 val qr = RecoveryKit.composeQr(origin, card0Hash, emailNorm, piece.recoverySecret) ?: return@reauthed Reauthed.Refused("bad_kit")
                 val groups = RecoveryKit.groups(piece.recoverySecret)
                 val accountId = account.accountId(crypto)
-                beforeSend(io.silencelen.andvari.core.client.onboard.KitBeforeSend(groups, qr, accountId))
+                beforeSend(io.silencelen.andvari.core.client.onboard.KitBeforeSend(groups, qr, accountId, piece.recoverySecret))
                 val r = proved.call(WireRoute.RECOVERY_SELF_SETUP, bodyJson = WireJson.json.encodeToString(RecoverySelfSetupRequest.serializer(), body),
                     decode = { WireJson.json.decodeFromString(RecoverySelfSetupResponse.serializer(), it) })
-                if (r is WireResult.Ok && !TrustGrammar.isB64_32(r.value.pieceId)) return@reauthed Reauthed.Unknown
-                answer(r) { RevealedKit(groups, qr, (r as WireResult.Ok).value.pieceId, accountId, piece.recoverySecret.copyOf()) }
+                // Nothing of the request left this device: the server cannot have taken the kit.
+                if (r is WireResult.NoAnswer && r.neverLeft) return@reauthed Reauthed.Refused(Reauthed.NOT_SENT)
+                // A success answer: the server took the kit, whatever its id says. An id that does not read is never used.
+                val pieceId = (r as? WireResult.Ok)?.value?.pieceId?.takeIf { TrustGrammar.isB64_32(it) } ?: ""
+                answer(r) { RevealedKit(groups, qr, pieceId, accountId, piece.recoverySecret.copyOf()) }
             }
         } finally {
             piece.recoverySecret.fill(0)

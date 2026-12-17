@@ -4,7 +4,8 @@ package io.silencelen.andvari.core.iphone
  * The gallery of rows: lists that hold every kind of row in every look, style, tone and kind, and every behaviour a
  * row has (an echo that changes a title, a press that sends two of three inputs, a reset after an answer and none after
  * a fault, a return-key chain, an input that starts with a text, a tick and a pick that change a line, an ask with a body in place and over the screen, a
- * notice with its two presses, waiting in its three forms, a busy press, presses in the top bar, the bar's presses drawn as their words, a press that returns a file, a press that gives
+ * notice with its two presses, waiting in its three forms, a busy press, presses in the top bar, the bar's presses drawn as their words, a sheet's
+ * way out drawn as its words in each of its two roles, a press that returns a file, a press that gives
  * a clip and says each one on its page's line, a field with an eye and a clip press at its right). The Swift view
  * is walked over it. None of its words is a sentence for a person, and none is a line of the app's: each is plain text
  * whose parts, joined by [PARTS], say what the row shows. Only a build made for developers shows the gallery.
@@ -29,7 +30,9 @@ internal class IphoneGallery(private val form: IphoneForm) {
             4 -> form.list("gallery:asks", false, true, false) { asks() }
             5 -> form.list("gallery:lists", false, false, false) { lists() }
             6 -> form.list("gallery:barItem", false, false, false) { barItem() }
-            else -> form.list("gallery:barEditor", false, false, false) { barEditor() }
+            7 -> form.list("gallery:barEditor", false, false, false) { barEditor() }
+            8 -> form.list("gallery:backCancel", false, false, false) { backCancel() }
+            else -> form.list("gallery:backDone", false, false, false) { backDone() }
         }
     }
 
@@ -276,6 +279,32 @@ internal class IphoneGallery(private val form: IphoneForm) {
         add(barWord("barEditor.bar.save", IphoneBarWord.SAVE, g("a bar press as its words", "confirm"), saying("pressed", "bar save")))
     }
 
+    // ---- 8 and 9: a sheet's way out drawn as its words ----
+    // Pages of their own, after every other page, so that no row of the pages before moves. A page has one way out, and
+    // Cancel and Done would be two, so each takes a page: Cancel at the bar's leading edge and Done at its trailing edge,
+    // as a sheet of the app draws them, with no system way back beside them.
+
+    private fun backCancel(): List<IphoneRow> = buildList {
+        add(IphoneRow.Title("backCancel.title", g("the bar's words", "back", "cancel"), false, false))
+        addAll(said("backCancel"))
+        add(wayOut("backCancel.back", IphoneBarWord.CANCEL, g("back", "cancel"), g("pressed", "back", "cancel")))
+    }
+
+    private fun backDone(): List<IphoneRow> = buildList {
+        add(IphoneRow.Title("backDone.title", g("the bar's words", "back", "confirm"), false, false))
+        addAll(said("backDone"))
+        add(wayOut("backDone.back", IphoneBarWord.DONE, g("back", "confirm"), g("pressed", "back", "confirm")))
+    }
+
+    /**
+     * A sheet's way out drawn as its words, as [IphoneForm.backWords] makes it (its role and its tap), but with the
+     * gallery's plain [label] in place of the app's own word; a press on it says [says] on the page's line.
+     */
+    private fun wayOut(id: String, word: IphoneBarWord, label: IphoneText, says: IphoneText): IphoneRow.Back {
+        val way = form.backWords(id, word, true) { form.say(says) }
+        return IphoneRow.Back(way.id, label, way.enabled, way.tap, way.barRole)
+    }
+
     /**
      * One of the bar's presses drawn as its words, as [IphoneForm.barWords] makes it (its edge, role, style and tap), but
      * with the gallery's plain [label] in place of the app's own word: no text of the gallery is a line of the app's.
@@ -309,7 +338,7 @@ internal class IphoneGallery(private val form: IphoneForm) {
     }
 
     companion object {
-        const val PAGES = 8
+        const val PAGES = 10
 
         /** What stands between the parts of a gallery text. */
         internal const val PARTS = ", "

@@ -22,6 +22,8 @@ import {
   KIT_NEW_WRONG_PASSWORD,
   KIT_ROTATE_WRONG_PASSWORD,
   KIT_RETRY_IDLE_WARNING,
+  KIT_ROTATE_ANSWER_LOST,
+  KIT_ROTATE_TAKEN_ID_UNREAD,
   KIT_RECOVERY_STORED_KIT_GONE,
   KIT_RECOVERY_UNKNOWN_KIT_GONE,
   KIT_REPLACED,
@@ -76,6 +78,7 @@ export function KitCard({
   firstNotice,
   atCheck,
   checkLine,
+  serverLine,
 }: {
   secret: Uint8Array;
   email: string;
@@ -97,6 +100,8 @@ export function KitCard({
   atCheck?: boolean;
   /** A line shown above the groups to type. */
   checkLine?: string;
+  /** How things stand at the server for this kit ({@link kitServerLine}), shown above it at its reveal step. */
+  serverLine?: string;
 }) {
   const [step, setStep] = useState<"show" | "confirm">(atCheck ? "confirm" : "show");
   const [notice, setNotice] = useState(firstNotice ?? "");
@@ -159,6 +164,7 @@ export function KitCard({
     <div className="kit">
       {warning}
       <Announcer text={notice} />
+      {serverLine && <Msg kind="note">{serverLine}</Msg>}
       {notice && <Msg kind="note">{notice}</Msg>}
       {/* The kit document is meant to be printed: `.print-keep` keeps it (and its QR) visible on paper. */}
       <section className="kit-document print-keep" aria-label={KIT_TITLE}>
@@ -244,10 +250,27 @@ export function threeWrongLine(gone: string): string {
 }
 
 /**
+ * The line a Settings kit whose check cannot be told to the server is shown with ({@link FreshKit.checkHere}): the server
+ * took it but its id did not read (it is now the account's only kit), or its answer was lost (keep the old kit too).
+ */
+export function kitServerLine(kit: FreshKit): string | undefined {
+  switch (kit.checkHere) {
+    case "id_unread":
+      return KIT_ROTATE_TAKEN_ID_UNREAD;
+    case "lost":
+      return KIT_ROTATE_ANSWER_LOST;
+    default:
+      return undefined;
+  }
+}
+
+/**
  * Shows [kit] and waits for its confirmation (§10) before [onDone]. `409 recovery_piece_stale` (another device
  * replaced it) rotates a fresh one through [rotate]; any other failure is shown with a retry, never swallowed.
  * [describe] words a failure. The secret is wiped on each way out (confirmed, replaced, timed out), not in an effect
- * cleanup: StrictMode's rehearsal unmount would wipe a kit still on screen.
+ * cleanup: StrictMode's rehearsal unmount would wipe a kit still on screen. A kit whose check cannot be told to the
+ * server ({@link FreshKit.checkHere}) is shown with its line and checked here only: typed back, it is wiped and done,
+ * and the server is never told.
  */
 export function KitGate({ wire, kit, email, pin, opened, rotate, describe, onDone, onTimeout, onCannotRenew, onCheck, onGiveUp, firstNotice, atCheck, checkLine, retryIdle = false }: {
   wire: KitWire;
@@ -257,8 +280,8 @@ export function KitGate({ wire, kit, email, pin, opened, rotate, describe, onDon
   opened: OpenedAccount;
   rotate: () => Promise<FreshKit>;
   describe: (e: unknown) => string;
-  /** The kit is confirmed. An entry it starts is handed back: the retry view's idle limit stays off until it has ended. */
-  onDone: () => void | Promise<unknown>;
+  /** The kit is confirmed ([done], its bytes already wiped). An entry it starts is handed back: the retry view's idle limit stays off until it has ended. */
+  onDone: (done: FreshKit) => void | Promise<unknown>;
   onTimeout: () => void;
   /** Where no new kit can be made here (no password at hand), the given-up kit is handed back instead of rotated. */
   onCannotRenew?: (why: "tries" | "replaced") => void;
@@ -320,7 +343,7 @@ export function KitGate({ wire, kit, email, pin, opened, rotate, describe, onDon
       const r = await confirmKit(wire, current.pieceId);
       if (r.kind === "confirmed") {
         current.secret.fill(0);
-        const entry = onDone();
+        const entry = onDone(current);
         if (entry instanceof Promise) {
           setEntering(true);
           const ended = () => setEntering(false);
@@ -398,9 +421,16 @@ export function KitGate({ wire, kit, email, pin, opened, rotate, describe, onDon
         firstNotice={notice}
         atCheck={first && atCheck}
         checkLine={first && atCheck ? checkLine : undefined}
+        serverLine={kitServerLine(current)}
         onTriesUsed={triesUsed}
         onCheck={() => onCheck?.(current)}
         onConfirmed={() => {
+          if (current.checkHere !== undefined) {
+            // Its check cannot be told to the server: checked here only, then wiped.
+            current.secret.fill(0);
+            void onDone(current);
+            return;
+          }
           setConfirmed(true);
           void send();
         }}
@@ -534,9 +564,12 @@ export function RotateKitCard({ settings }: { settings: SettingsSession }) {
           opened={settings.opened}
           rotate={rotate}
           describe={(x) => (x instanceof KitRotateRefused ? x.message : kitRotateText({ kind: "unknown", error: x }))}
-          onDone={() => close(true)}
+          // A kit whose answer was lost may not be the one that works: KIT_ROTATE_DONE (the old one no longer works) is not said.
+          onDone={(k) => close(k.checkHere !== "lost")}
           onTimeout={() => close(false)}
           onCheck={(k) => {
+            // A kit whose check cannot be told to the server is never held across a lock.
+            if (k.checkHere !== undefined) return;
             const made = madeAt.current.get(k);
             if (holder !== null && made !== undefined) void holdKitAtCheck(holder, settings.opened, k, made);
           }}

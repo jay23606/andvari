@@ -988,7 +988,8 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
     val healthDuplicateAsked: Any? get() = model.healthDuplicateAsked
 
     /**
-     * Sync now on the vault's list ([IphoneTrustModel.syncNowAnswering]): the engine syncs once ([VaultContent.refresh]),
+     * Sync now, the run of the vault list's pull to sync ([IphoneRowList.refresh], [IphoneTrustModel.syncNowAnswering]):
+     * the engine syncs once ([VaultContent.refresh]),
      * only while nothing is busy and no other sync of this press runs. [answer] gets the engine's answer, or null where
      * nothing was launched.
      */
@@ -2052,6 +2053,12 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
 
     /** The editor's way back: its question for leaving opens and nothing closes ([IphoneTrustModel.askLeaveItemEditor]). */
     fun askLeaveItemEditor(itemId: String, editor: Long) = model.askLeaveItemEditor(itemId, editor)
+
+    /**
+     * An input of the editor [editor], of an item or of a new item, changed, as Swift tells it with nothing of the text:
+     * the first change tells the content the editor holds work not saved yet ([IphoneTrustModel.editorChanged]).
+     */
+    internal fun editorChanged(editor: Long) = model.editorChanged(editor)
 
     /** Keep editing, the question's no: it closes and the editor stays ([IphoneTrustModel.keepItemEditor]). */
     fun keepItemEditor(itemId: String, editor: Long) = model.keepItemEditor(itemId, editor)

@@ -82,6 +82,7 @@ object AuditKinds {
         "device_revoke_denied",
         "email_dropped", "email_failed", "email_sent",
         "enrol_link_mint", "escrow_self_reseal",
+        "identity_step_stored",
         "instance_card_update", "instance_identity_reset", "instance_tie_moved",
         "item_purge", "item_restore",
         "link_answer", "link_create", "link_revoke",

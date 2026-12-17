@@ -170,6 +170,11 @@ enum RowSections {
                 close()
                 continue
             }
+            // The search input that stands in the bar is drawn there by the system (`RowBarSearch`), never as a row; it
+            // keeps its place and id in the list, so nothing around it moves.
+            if let search = item.row as? IphoneRow.Input, search.inBar {
+                continue
+            }
             let placed = place(item.row, shape: shape)
             if placed != .tile {
                 closeGrid()

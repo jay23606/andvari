@@ -83,6 +83,7 @@ object Cli {
         |  sign-up --email E [--name N] [--age-confirm] [--kit-out FILE]        public sign-up (the emailed code: --code-file / ${'$'}ANDVARI_SIGNUP_CODE / prompt)
         |  sign-in | sign-out | whoami | sync
         |  upgrade-sign-in [--email E]                                          once, for an account still on the old sign-in: moves it to the new one; the old recovery kit stops working
+        |  account identity-step [--email E]                                    once, for an operator account made before this version: takes its identity step
         |  recover kit --kit-file FILE|- [--email E] --kit-out NEW-KIT          a lost master password: the kit (never an argument), a new password, a new kit
         |  recover assist --email E [--trust-card H]                             ask the operator for help (prints the request code; the emailed code: --code-file / ${'$'}ANDVARI_RECOVERY_CODE)
         |                 [--mailbox-value-file F]                               a value from a mail about a request you did not make (or ${'$'}ANDVARI_MAILBOX_VALUE; asked at a terminal)
@@ -181,6 +182,10 @@ object Cli {
         argv: List<String>, out: PrintStream, env: (String) -> String?, stdin: () -> String?, clock: () -> Long,
         http: (() -> io.ktor.client.HttpClient)?,
         crypto: ((io.silencelen.andvari.core.crypto.CryptoProvider) -> io.silencelen.andvari.core.crypto.CryptoProvider)? = null,
+        /** A test's console ([Ctx.console]); null in the tool itself. */
+        console: ((String) -> Unit)? = null,
+        /** A test's view of what the local proof of a re-authentication answered ([Ctx.proof]); null in the tool itself. */
+        proof: ((io.silencelen.andvari.core.client.account.ReauthKey) -> io.silencelen.andvari.core.client.account.ReauthKey)? = null,
     ): Int {
         var ctx: Ctx? = null
         // An answer the engine refused as too large in this run: whatever the command made of it, that is the fault.
@@ -206,7 +211,7 @@ object Cli {
                 if (dials) home.keyPlaceReady()
                 val wait = HomeLock.waitMs(env)
                 lock = HomeLock.take(home.dir, wait) ?: throw homeBusyError(home.dir, wait)
-                val c = Ctx(a, home, out, env, stdin, clock, http, crypto).also { ctx = it }
+                val c = Ctx(a, home, out, env, stdin, clock, http, crypto, console, proof).also { ctx = it }
                 // A newer version this device held, removed during the command and said, keeps the run from ending 0.
                 val code = exitAfterHeldCopies(runBlocking { Commands(c).dispatch() }, c.versionRemoved)
                 // A proof of the password this run refused because the server's keys are not the ones it knows: the

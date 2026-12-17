@@ -624,9 +624,12 @@ export class WireApi {
     return s;
   }
 
-  /** Rotating the kit (spec 03 §12, row 34): on a proof, answers the new piece id. */
-  recoverySelfSetup(req: RecoverySelfSetupRequestV2, p: Prover): Promise<string> {
-    return this.provedReauth("PUT", "/recovery/self-setup", {}, req, p.signSecret, p.userId, p.origin, jsonOf("/recovery/self-setup", decodeRecoveryPieceId));
+  /**
+   * Rotating the kit (spec 03 §12, row 34): on a proof, answers the new piece id. [sending] is called only as the request
+   * itself goes out (after the row-94 challenge and the signing).
+   */
+  recoverySelfSetup(req: RecoverySelfSetupRequestV2, p: Prover, sending?: () => void): Promise<string> {
+    return this.provedReauth("PUT", "/recovery/self-setup", {}, req, p.signSecret, p.userId, p.origin, jsonOf("/recovery/self-setup", decodeRecoveryPieceId), sending);
   }
 
   recoverySelfConfirm(pieceId: string | null): Promise<void> {

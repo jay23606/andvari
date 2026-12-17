@@ -55,6 +55,7 @@ internal class EngineAsk(private val app: EngineAppApi) : ContentGate {
     /**
      * An ask on show and what waits on it: [onYes] after the yes, [onDrop] when it goes without one. [opensGrace]: whether
      * its yes opens the grace (an export's does not). [turnsOn]: the ask before the fingerprint ask is turned on.
+     * [forExport]: the ask before an export, marked so on show ([AskState.Asking.forExport]).
      */
     private class Waiting(
         val itemId: String?,
@@ -63,6 +64,7 @@ internal class EngineAsk(private val app: EngineAppApi) : ContentGate {
         val onDrop: () -> Unit,
         val opensGrace: Boolean = true,
         val turnsOn: Boolean = false,
+        val forExport: Boolean = false,
     ) {
         /** "Use master password" was chosen on this ask. */
         var byPassword = false
@@ -316,7 +318,7 @@ internal class EngineAsk(private val app: EngineAppApi) : ContentGate {
     fun onShow(): AskState? {
         val w = waiting ?: return null
         if (app.phase != AppPhase.UNLOCKED) return null
-        return AskState.Asking(w.itemId, w.use, method(w), account()?.let(::wrongTries) ?: 0, null, w.turnsOn)
+        return AskState.Asking(w.itemId, w.use, method(w), account()?.let(::wrongTries) ?: 0, null, w.turnsOn, w.forExport, w.opensGrace)
     }
 
     fun notice(): AskNotice? =
@@ -398,7 +400,7 @@ internal class EngineAsk(private val app: EngineAppApi) : ContentGate {
     override fun askForExport(onAnswer: (Boolean) -> Unit) {
         if (!vaultOpen()) return onAnswer(false)
         if (!settingOn()) return onAnswer(true)
-        putOnShow(Waiting(null, SecretUse.SHOW, onYes = { onAnswer(vaultOpen()) }, onDrop = { onAnswer(false) }, opensGrace = false))
+        putOnShow(Waiting(null, SecretUse.SHOW, onYes = { onAnswer(vaultOpen()) }, onDrop = { onAnswer(false) }, opensGrace = false, forExport = true))
     }
 
     override fun askToShow(itemId: String, onAnswer: (Boolean) -> Unit) {

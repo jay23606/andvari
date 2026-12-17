@@ -201,8 +201,9 @@ class RecoveryRouteLiesTest {
      * `PUT /recovery/self-setup` (row 34, a new kit) answered, after the server stored the new piece, with Bob's piece id
      * (A), Alice's own earlier one (R), an id that is not one (W), `{}` (X). The piece id only binds the kit's
      * "I saved it" confirmation; the kit itself is the secret this device made. A and R: the kit is revealed and it
-     * recovers Alice's account on a fresh device. W and X: `Unknown` (never a kit the server may not hold, never "wrong
-     * password"), and the next rotation gives a kit that recovers the account.
+     * recovers Alice's account on a fresh device. W: `Done` with an empty piece id (the server took the kit; its check
+     * cannot be recorded); X: `Unknown` (never a kit the server may not hold, never "wrong password"), and the next
+     * rotation gives a kit that recovers the account.
      */
     @Test fun aKitRotationAnswerOfAnotherPieceStillRevealsAKitThatRecoversTheAccount() = world {
         operator()
@@ -233,7 +234,11 @@ class RecoveryRouteLiesTest {
             val rule = proxy.on(WireRoute.RECOVERY_SELF_SETUP, "alice", handler = io.silencelen.andvari.hostile.proxy.Handler { x -> x.forward().let { if (it.ok) lie(it) else it } })
             val out = ah.settings(ah.session(origin)!!).rotateKit(password)
             rule.remove()
-            assertEquals(Reauthed.Unknown, out, what)
+            if (what.endsWith("(W)")) {
+                val kit = assertIs<Reauthed.Done<RevealedKit>>(out, what).value
+                assertEquals("", kit.pieceId, what)
+                kit.wipe()
+            } else assertEquals(Reauthed.Unknown, out, what)
         }
         server.advance(61_000) // past the server's five new kits a minute
         recovers(assertIs<Reauthed.Done<RevealedKit>>(ah.settings(ah.session(origin)!!).rotateKit(password)).value, "k9", "the next rotation")

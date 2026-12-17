@@ -38,6 +38,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.silencelen.andvari.app.AndvariTheme
+import io.silencelen.andvari.app.andvariCardColors
 import io.silencelen.andvari.app.trust.Placeholder
 import io.silencelen.andvari.app.trust.UiText
 import io.silencelen.andvari.app.trust.nameLines
@@ -246,7 +247,7 @@ internal fun ChooserList(
                 is FillRow.LoginConfirm -> listOfNotNull(AppFillGate.oneLine(item?.doc?.login?.username), row.pageDomain?.let { FillPlan.pageSubtitle(it) }).joinToString(" · ")
                 else -> AppFillGate.oneLine(item?.doc?.login?.username)
             }
-            Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onPick(row) }) {
+            Card(Modifier.fillMaxWidth().padding(vertical = 4.dp).clickable { onPick(row) }, colors = andvariCardColors()) {
                 Column(Modifier.padding(16.dp)) {
                     Text(name, style = MaterialTheme.typography.titleMedium, maxLines = nameLines(), overflow = TextOverflow.Ellipsis)
                     if (!second.isNullOrEmpty()) Text(second, style = MaterialTheme.typography.bodyMedium, maxLines = nameLines(), overflow = TextOverflow.Ellipsis)

@@ -68,7 +68,7 @@ object AccountDeletion {
         "recovery_self_commit", "recovery_self_setup", "recovery_self_setup_fail", "recovery_request_commit", "recovery_request_veto",
         "login_wait", "reauth_wait", "totp_verify_wait", "account_delete_stale",
         "push_denied", "attachment_cross_vault", "account_delete", "account_delete_denied", "account_delete_reauth_fail",
-        "account_device_revoke", "require_link_set", "account_recovery_change", "escrow_self_reseal",
+        "account_device_revoke", "require_link_set", "account_recovery_change", "identity_step_stored", "escrow_self_reseal",
         "device_link_create", "device_link_approve", "device_link_pickup", "device_link_pickup_denied",
         "link_create", "link_answer", "link_revoke",
         "operator_disable", "operator_disable_denied", "operator_enable", "operator_delete", "operator_device_revoke",
@@ -257,6 +257,8 @@ object AccountDeletion {
                 devicePseudonyms[by]?.let { alias -> c.exec("UPDATE audit SET meta=? WHERE id=?", meta!!.replace(",by=$by", ",by=$alias"), id) }
             }
 
+        // The operator account's identity step goes with its users row, in the same transaction (spec 02 section 5).
+        c.exec("DELETE FROM identity_steps WHERE userId=?", userId)
         check(c.exec("DELETE FROM users WHERE userId=?", userId) == 1) { "account row vanished mid-deletion" }
         s.audit.pseudonymOn(c, "account_delete", pseudonym, deviceId?.let { devicePseudonyms[it] }, ip, "vaults=${owned.size + purgedOwn}")
         for (id in listOf(userId, pseudonym)) c.exec("INSERT OR IGNORE INTO retired_ids(idHash) VALUES(?)", sha256Hex(id))

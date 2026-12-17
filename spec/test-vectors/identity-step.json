@@ -1,0 +1,623 @@
+{
+  "_about": [
+    "The operator account's identity step of spec 01 \u00a75.7 (purpose 0x0B, the identity-step version-3 template of \u00a75.1): the open of a version-2 genesis on a device (\u00a75.7.2) and the server's checks of a posted step (\u00a75.7.4).",
+    "Written by the independent oracle in tools/vector-gen/oracle (src/identitystep.mjs and src/files/identity-step.mjs: Node, @noble, and the pure-Python FIPS 203 of tools/hybrid-vectors/python for the ML-KEM key; no andvari code). Regenerate with `npm run generate` there; `npm run check` fails on any difference and grades every row with the oracle's own checks.",
+    "The two accounts are f3.json's seed rows (`accounts`): for each, the identity seed, its X25519 identity key, its Ed25519 joint key, kemKey = hexLower(SHA-256(ek)) of its ML-KEM-768 key and the short form of its F3, all checked against f3.json. On every row the session's userId is `userId` and the served identityPub is the seed's.",
+    "Each row is one open of the account of `seedRow` with its seed: the served AccountKeys are as an honest registration leaves them (the seed's identityPub, a personal wrap for `personalVaultId`), with genesis = `genesisB64` and identityStep = `stepB64`, absent when null. `operators` are the operator pairs the device holds (userId, operatorSignKey), and `keptStepHash` the step hash it keeps for the account, or null. The pinned card's instance is `instanceId`.",
+    "Version-2 geneses are {\"v\":2,\"purpose\":\"account-genesis\",\"userId\",\"identityKey\",\"instanceId\",\"personalVaultId\",\"createdAt\"} with createdAt = `createdAt`. A step is {\"v\":3,\"purpose\":\"identity-step\",\"userId\",\"identityKey\",\"kemKey\",\"pqSig\",\"genesisHash\",\"issuedAt\"}, genesisHash = H(the genesis frame), issuedAt = `issuedAt` unless the row says otherwise, signed under 0x0B with the seed's Ed25519 key. `stepStatementUtf8` is the statement that was signed and `stepSigner` who signed it, where the row has them.",
+    "expect.verdict is the first failing check of \u00a75.7.2: the genesis parse; a step beside a version-3 genesis (bad_statement); a version-2 genesis no pair names (bad_statement, the step not read); the version-2 genesis under \u00a75.4 (signer_not_pinned_key, bad_signature, identity_mismatch, user_mismatch, instance_mismatch, personal_vault_mismatch); no step (no_identity_step); the step's parse (bad_frame, unknown_format, non_canonical, needs_newer_andvari, bad_statement); the signer is the seed's Ed25519 key AND the operatorSignKey of the pair naming the account, byte for byte (signer_not_pinned_key); the signature (bad_signature); genesisHash, userId, identityKey and kemKey (identity_mismatch); a kept step hash that is not H(step) (identity_mismatch). Every failure is the identity security fault. On ok rows, expect.shortForm is the account ID (the short form of F3 over the step's identityKey and kemKey with the empty place: f3.json's) and expect.stepHash the hash the device keeps, H(step).",
+    "expect.server, where present, is the server's answer to PUT /api/v1/account/identity-step with body {\"step\": stepB64} from a session (not a web session) of the account, on a server whose stored genesis is genesisB64, whose stored identityPub is the seed's, whose card chain names the accounts of `operators` with those keys, and which holds no step: stored (200 {}), not_operator (403), step_taken (409) or bad_step (400). It is absent where the server never sees the row: no step to post (not-named-no-step, named-no-step), a kept hash, which lives on the device (kept-other-step, kept-same-step), and a genesis the server's registration refuses: signed by another key (genesis-signed-by-other), or naming another account (genesis-names-other-user).",
+    "Graded by core only (JVM, Android unit tests and iOS, through its common tests); the server runs core's checks. The web vault and the extension never open the operator account (spec 01 \u00a75.7.3) and read no row."
+  ],
+  "userId": "11111111-1111-4111-8111-111111111111",
+  "otherUserId": "22222222-2222-4222-8222-222222222222",
+  "instanceId": "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee",
+  "personalVaultId": "33333333-3333-4333-8333-333333333333",
+  "createdAt": 1794744000000,
+  "issuedAt": 1794745000000,
+  "accounts": [
+    {
+      "seedRow": "seed-0",
+      "identitySeedHex": "0101010101010101010101010101010101010101010101010101010101010101",
+      "identityPubB64": "GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c",
+      "signPubB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "kemKey": "4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8",
+      "shortForm": "ac0f0d919425051c86faf37aecd7b3ec"
+    },
+    {
+      "seedRow": "seed-1",
+      "identitySeedHex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "identityPubB64": "RwHQhIhFH1RaQJ-1iuPlhYHKQKw_fxFGmM1x3qxzygE",
+      "signPubB64": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+      "kemKey": "6617f036087594f6e12ee2c720264215927622a1c402f843a2e9d2a87bdef9e3",
+      "shortForm": "0c58e5b4d35acc7bc85680989619d40d"
+    }
+  ],
+  "rows": [
+    {
+      "name": "accepted-a",
+      "why": "The operator's honest step: the account of seed-0, its version-2 genesis, the step its seed signed over that genesis, and the pinned card naming the account with the seed's Ed25519 key. It opens; the account ID is the short form of the F3 the step names (f3.json's seed-0), and the device keeps stepHash.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXFjTqD7oOpyrUxUbjTKnr8ORJe3OSOP5jlCFSVTZ7rY-BzDw-X4lhdrnen56zSutDu_tF0LR0p_u54yZ0xh0uAl7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiMDIzN2E2M2YzMWU5ZjI4Y2I0NDY1NGE0NTQyZjVhZDQ1ZDIyYmE1YjIwZmE3ZDMyNTY2MTU4MzkzYWU3NmM1YyIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"0237a63f31e9f28cb44654a4542f5ad45d22ba5b20fa7d32566158393ae76c5c\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "ok",
+        "shortForm": "ac0f0d919425051c86faf37aecd7b3ec",
+        "stepHash": "126fd1e1a16d73f5c58c838828f2338c03cf09c7819473d2689e0335685f70e7",
+        "server": "stored"
+      }
+    },
+    {
+      "name": "accepted-b",
+      "why": "The same with the seed of f3.json's seed-1: its own version-2 genesis, its own step, a card naming the account with its key.",
+      "seedRow": "seed-1",
+      "genesisB64": "YXZzAgUDoQe_884Qvh1w3RjnS8CZZ-TWMJulDV8d3IZkElUxuIvi95YoW8NThLEfzSNEdOBYKfeQGpxUm-SSTMS2j5d4QzPrQIvi33dZh753A9iPPke1HMEqs3Ks_JdlmzN2iQV7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6IlJ3SFFoSWhGSDFSYVFKLTFpdVBsaFlIS1FLd19meEZHbU0xeDNxeHp5Z0UiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAgsDoQe_884Qvh1w3RjnS8CZZ-TWMJulDV8d3IZkElUxuEKn8CljdNj3MKb8KrYaMWPgrAR9Gg5u8M2uddJqJ6gacSVQaYXiI-BQYSANZwwTeAV7XdW7nvWy7ZXphtOocAh7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJSd0hRaEloRkgxUmFRSi0xaXVQbGhZSEtRS3dfZnhGR21NMXgzcXh6eWdFIiwia2VtS2V5IjoiNjYxN2YwMzYwODc1OTRmNmUxMmVlMmM3MjAyNjQyMTU5Mjc2MjJhMWM0MDJmODQzYTJlOWQyYTg3YmRlZjllMyIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiYWU4OWQxOGVmNGI1MWIxOTQyMzBlYjc3YWE0YWVjYjBjMjg2YTNiNTcxYTUwYTcxZjQ0ZDcyN2M2OTc2Y2Y3ZCIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"RwHQhIhFH1RaQJ-1iuPlhYHKQKw_fxFGmM1x3qxzygE\",\"kemKey\":\"6617f036087594f6e12ee2c720264215927622a1c402f843a2e9d2a87bdef9e3\",\"pqSig\":\"none\",\"genesisHash\":\"ae89d18ef4b51b194230eb77aa4aecb0c286a3b571a50a71f44d727c6976cf7d\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-1",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "ok",
+        "shortForm": "0c58e5b4d35acc7bc85680989619d40d",
+        "stepHash": "7a25ab8092e27beb6b6ad6ec263bdc6fed6b6817e23644986554b719fb5b0678",
+        "server": "stored"
+      }
+    },
+    {
+      "name": "not-named-with-step",
+      "why": "An honest version-2 genesis and step, but no pair the device holds names the account as operator: the identity fault, before the step is read. The server refuses the step of an account no card names.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXFjTqD7oOpyrUxUbjTKnr8ORJe3OSOP5jlCFSVTZ7rY-BzDw-X4lhdrnen56zSutDu_tF0LR0p_u54yZ0xh0uAl7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiMDIzN2E2M2YzMWU5ZjI4Y2I0NDY1NGE0NTQyZjVhZDQ1ZDIyYmE1YjIwZmE3ZDMyNTY2MTU4MzkzYWU3NmM1YyIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"0237a63f31e9f28cb44654a4542f5ad45d22ba5b20fa7d32566158393ae76c5c\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0",
+      "operators": [],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "bad_statement",
+        "server": "not_operator"
+      }
+    },
+    {
+      "name": "not-named-no-step",
+      "why": "An honest version-2 genesis, no step, and no pair naming the account: the identity fault, as for every version-2 genesis of an account that is not the operator.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": null,
+      "operators": [],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "bad_statement"
+      }
+    },
+    {
+      "name": "named-no-step",
+      "why": "The operator's honest version-2 genesis with no step served: the identity fault no_identity_step (the step has not been taken yet).",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": null,
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "no_identity_step"
+      }
+    },
+    {
+      "name": "v3-genesis-with-step",
+      "why": "An honest version-3 genesis with a step served beside it, which an honest server never does: the identity fault, before the step is read. The server takes no step for an account whose stored genesis is version 3.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXJPGVGkzxGb_igFIU5pc56LPS61pdKp5nAjpFPk-Em-HnjGMHKIkfUPvFjvkHSmETWaCsYKURob8MySFKyeBJwx7InYiOjMsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJrZW1LZXkiOiI0YTc3ZDZkZTRlNDc4MGQ4Y2ZkYTZkMGI5YmNlMjM2YzkyMjkwMGJmOTliNGE3ZTU2MTc0ODA5NzQ3MzlkNWE4IiwicHFTaWciOiJub25lIiwiaW5zdGFuY2VJZCI6ImVlZWVlZWVlLWVlZWUtNGVlZS04ZWVlLWVlZWVlZWVlZWVlZSIsInBlcnNvbmFsVmF1bHRJZCI6IjMzMzMzMzMzLTMzMzMtNDMzMy04MzMzLTMzMzMzMzMzMzMzMyIsImNyZWF0ZWRBdCI6MTc5NDc0NDAwMDAwMH0",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXF4g6_oyfD3PVrquXfEm0xvuz0THZdFmz_cGc7EPqyRkSqSMj-8Z23KMM_wrk7ZcCte-KjIAeg2A55uPtoJOGQ57InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiMmExNzVlYWM2MjkzMjMyOTcxMjMzMzM4ZWExM2NlNmZjNzI4ZDIyYzIxNTFmNDc2ZGY3NjgyNGRmYjYzZmY4MSIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"2a175eac6293232971233338ea13ce6fc728d22c2151f476df76824dfb63ff81\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "bad_statement",
+        "server": "step_taken"
+      }
+    },
+    {
+      "name": "step-v2",
+      "why": "The step's fields with \"v\":2: canonical under the version-3 template, refused at step 6.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXHpqbjwDFzf2JPV2CZ-6BNBsZdzYo2n2otpnegdu-Wg8OHDiq3i5PBcK1nmG-v0ZXghGXrSsxAb9Am5aFr6bWgR7InYiOjIsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiMDIzN2E2M2YzMWU5ZjI4Y2I0NDY1NGE0NTQyZjVhZDQ1ZDIyYmE1YjIwZmE3ZDMyNTY2MTU4MzkzYWU3NmM1YyIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":2,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"0237a63f31e9f28cb44654a4542f5ad45d22ba5b20fa7d32566158393ae76c5c\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "bad_statement",
+        "server": "bad_step"
+      }
+    },
+    {
+      "name": "step-pqsig-filled",
+      "why": "A filled post-quantum place, pqSig \"ed25519\": a later version's step, never read as the empty place.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXAt2V9OOqGwh7SDdoYVbEcfjclRHk_B_j-BLV_zdtEk0QmDfKSBMYAw95inXLU6DaOe5e7133cNOZufkjuLWIwB7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoiZWQyNTUxOSIsImdlbmVzaXNIYXNoIjoiMDIzN2E2M2YzMWU5ZjI4Y2I0NDY1NGE0NTQyZjVhZDQ1ZDIyYmE1YjIwZmE3ZDMyNTY2MTU4MzkzYWU3NmM1YyIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"ed25519\",\"genesisHash\":\"0237a63f31e9f28cb44654a4542f5ad45d22ba5b20fa7d32566158393ae76c5c\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "needs_newer_andvari",
+        "server": "bad_step"
+      }
+    },
+    {
+      "name": "step-key-order",
+      "why": "kemKey moved after pqSig.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLYhVWx4-VG38qHeZ_vkoO2ldjZgziRT0Hc6qTE5_Vee4J5AwsAItR9TZVkPdo-ruEhBBMuSEBmKfVC3z2qVpg57InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwicHFTaWciOiJub25lIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsImdlbmVzaXNIYXNoIjoiMDIzN2E2M2YzMWU5ZjI4Y2I0NDY1NGE0NTQyZjVhZDQ1ZDIyYmE1YjIwZmE3ZDMyNTY2MTU4MzkzYWU3NmM1YyIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"pqSig\":\"none\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"genesisHash\":\"0237a63f31e9f28cb44654a4542f5ad45d22ba5b20fa7d32566158393ae76c5c\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "non_canonical",
+        "server": "bad_step"
+      }
+    },
+    {
+      "name": "step-kemkey-upper",
+      "why": "kemKey in upper-case hex.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXO58QwzQPpGrXvf7z_39Jj0v0tIuFyw7G65dnFn0aAVPXYguOZmmP8UmuftkRZfi9j6SnUbp8vj-4CX9mf3LfAZ7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNEE3N0Q2REU0RTQ3ODBEOENGREE2RDBCOUJDRTIzNkM5MjI5MDBCRjk5QjRBN0U1NjE3NDgwOTc0NzM5RDVBOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiMDIzN2E2M2YzMWU5ZjI4Y2I0NDY1NGE0NTQyZjVhZDQ1ZDIyYmE1YjIwZmE3ZDMyNTY2MTU4MzkzYWU3NmM1YyIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4A77D6DE4E4780D8CFDA6D0B9BCE236C922900BF99B4A7E5617480974739D5A8\",\"pqSig\":\"none\",\"genesisHash\":\"0237a63f31e9f28cb44654a4542f5ad45d22ba5b20fa7d32566158393ae76c5c\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "non_canonical",
+        "server": "bad_step"
+      }
+    },
+    {
+      "name": "step-no-genesishash",
+      "why": "The step without its genesisHash.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXMn95nXIDIvTRvdQSptBOEa6yNl_hUh89OQO0_uk3_RyAERlG11-Iriq7_LBgpUw71UeF4HgSyVoHA8yv9ywNQN7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "non_canonical",
+        "server": "bad_step"
+      }
+    },
+    {
+      "name": "step-genesis-purpose",
+      "why": "The honest step's statement signed and framed under purpose 0x05 (byte 4) instead of 0x0B.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXKPnzn18-aZ6F3ku91at9q_Mh70VDAgLaPRia8pL0Y7ZFjn8_etk-JxWFTHCsXz-jntkzgr7FG0V5mWtmG_fGQd7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiMDIzN2E2M2YzMWU5ZjI4Y2I0NDY1NGE0NTQyZjVhZDQ1ZDIyYmE1YjIwZmE3ZDMyNTY2MTU4MzkzYWU3NmM1YyIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"0237a63f31e9f28cb44654a4542f5ad45d22ba5b20fa7d32566158393ae76c5c\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "bad_frame",
+        "server": "bad_step"
+      }
+    },
+    {
+      "name": "step-not-a-frame",
+      "why": "Sixteen bytes: the honest step cut after its sixteenth byte. The magic is right and the length is not.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2w",
+      "stepSigner": "seed-0, then cut to 16 bytes",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "bad_frame",
+        "server": "bad_step"
+      }
+    },
+    {
+      "name": "step-magic-v3",
+      "why": "The honest step with format byte 0x03 in the magic.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAwuKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXFjTqD7oOpyrUxUbjTKnr8ORJe3OSOP5jlCFSVTZ7rY-BzDw-X4lhdrnen56zSutDu_tF0LR0p_u54yZ0xh0uAl7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiMDIzN2E2M2YzMWU5ZjI4Y2I0NDY1NGE0NTQyZjVhZDQ1ZDIyYmE1YjIwZmE3ZDMyNTY2MTU4MzkzYWU3NmM1YyIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"0237a63f31e9f28cb44654a4542f5ad45d22ba5b20fa7d32566158393ae76c5c\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0, then byte 3 set to 0x03",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "unknown_format",
+        "server": "bad_step"
+      }
+    },
+    {
+      "name": "signer-other-account",
+      "why": "The honest step's statement, word for word, signed by the key of the other seed.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAgsDoQe_884Qvh1w3RjnS8CZZ-TWMJulDV8d3IZkElUxuIVD9_-vpmh3oETcNLNl7mEHdI9vy4jXgIjA4sPHP2431AArVh6I-bHJl5IvZJlX_iWcABUV6YOJw9N7wPc43wB7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiMDIzN2E2M2YzMWU5ZjI4Y2I0NDY1NGE0NTQyZjVhZDQ1ZDIyYmE1YjIwZmE3ZDMyNTY2MTU4MzkzYWU3NmM1YyIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"0237a63f31e9f28cb44654a4542f5ad45d22ba5b20fa7d32566158393ae76c5c\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-1",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "signer_not_pinned_key",
+        "server": "bad_step"
+      }
+    },
+    {
+      "name": "signer-negated-key",
+      "why": "The honest step's statement VALIDLY signed under -A, the negation of the account's Ed25519 key A: signed with the negated secret scalar, so the signature verifies under signerPub = -A, which has the X25519 image of A. A device compares the signer with the seed's Ed25519 key byte for byte, and the server with the card's operatorSignKey byte for byte: both refuse it.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9v3ChySp50o_tMcj64Km8kt_qAtR9QOoY_4OFoMszYvmHsKpPc72HLh6q2VPv6slf7WCeg6PMHUOLy3W-UPOpfIAp7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiMDIzN2E2M2YzMWU5ZjI4Y2I0NDY1NGE0NTQyZjVhZDQ1ZDIyYmE1YjIwZmE3ZDMyNTY2MTU4MzkzYWU3NmM1YyIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"0237a63f31e9f28cb44654a4542f5ad45d22ba5b20fa7d32566158393ae76c5c\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0, under the negated key -A",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "signer_not_pinned_key",
+        "server": "bad_step"
+      }
+    },
+    {
+      "name": "card-key-other",
+      "why": "The honest step, but the pair naming the account carries the other seed's Ed25519 key as operatorSignKey: the step is signed by the seed's key, not by the card's.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXFjTqD7oOpyrUxUbjTKnr8ORJe3OSOP5jlCFSVTZ7rY-BzDw-X4lhdrnen56zSutDu_tF0LR0p_u54yZ0xh0uAl7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiMDIzN2E2M2YzMWU5ZjI4Y2I0NDY1NGE0NTQyZjVhZDQ1ZDIyYmE1YjIwZmE3ZDMyNTY2MTU4MzkzYWU3NmM1YyIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"0237a63f31e9f28cb44654a4542f5ad45d22ba5b20fa7d32566158393ae76c5c\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "signer_not_pinned_key",
+        "server": "bad_step"
+      }
+    },
+    {
+      "name": "bad-signature",
+      "why": "The honest step with one bit of its signature flipped (byte 37).",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXFnTqD7oOpyrUxUbjTKnr8ORJe3OSOP5jlCFSVTZ7rY-BzDw-X4lhdrnen56zSutDu_tF0LR0p_u54yZ0xh0uAl7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiMDIzN2E2M2YzMWU5ZjI4Y2I0NDY1NGE0NTQyZjVhZDQ1ZDIyYmE1YjIwZmE3ZDMyNTY2MTU4MzkzYWU3NmM1YyIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"0237a63f31e9f28cb44654a4542f5ad45d22ba5b20fa7d32566158393ae76c5c\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0, then one signature bit flipped",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "bad_signature",
+        "server": "bad_step"
+      }
+    },
+    {
+      "name": "signer-and-hash-wrong",
+      "why": "Signed by the other seed's key AND a genesisHash of zeros: the signer is checked first.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAgsDoQe_884Qvh1w3RjnS8CZZ-TWMJulDV8d3IZkElUxuOPMelCH2h-JeTTdJvxKrnI26UG_nudbvERYlmsI8mwHJHURY2BtVJByNfSb15X1ZbbgcTpS7jAf7YgoU0iViAt7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-1",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "signer_not_pinned_key",
+        "server": "bad_step"
+      }
+    },
+    {
+      "name": "genesishash-zeros",
+      "why": "A genesisHash of zeros.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXFOuCCBbOKDsQ4t93yXNSICWCV9TjztV31jl3cNM1GiGaHAZFFAoLFgpZf1sxMoWpwJf2pH0YIQ7cJWg9ZdU3wp7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMCIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "identity_mismatch",
+        "server": "bad_step"
+      }
+    },
+    {
+      "name": "genesishash-other-genesis",
+      "why": "The genesisHash of another account's honest version-2 genesis (the other seed's, under the other userId).",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXH3kGag3aSPnuXsyT3F_Rk995x6UV-RQzW9vo5emwWNXZoS8C93wxGCxDLhLB53RFGREP4-NtUgHHGR9mLckzgd7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiM2ExYjNjZmZkNGNjMGY1OWRhMWE3OWZjYjM1NzE4YzZjMWEzZWYwZmI4Y2Q5NjcyNzk5NmViY2UwODIzYTJkZCIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"3a1b3cffd4cc0f59da1a79fcb35718c6c1a3ef0fb8cd96727996ebce0823a2dd\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "identity_mismatch",
+        "server": "bad_step"
+      }
+    },
+    {
+      "name": "genesishash-v3-twin",
+      "why": "The genesisHash of the account's own version-3 genesis, which is not the genesis served.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXF4g6_oyfD3PVrquXfEm0xvuz0THZdFmz_cGc7EPqyRkSqSMj-8Z23KMM_wrk7ZcCte-KjIAeg2A55uPtoJOGQ57InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiMmExNzVlYWM2MjkzMjMyOTcxMjMzMzM4ZWExM2NlNmZjNzI4ZDIyYzIxNTFmNDc2ZGY3NjgyNGRmYjYzZmY4MSIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"2a175eac6293232971233338ea13ce6fc728d22c2151f476df76824dfb63ff81\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "identity_mismatch",
+        "server": "bad_step"
+      }
+    },
+    {
+      "name": "userid-other",
+      "why": "Another account's userId.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXIE6nv5PrXy2o1IB3hmBk-VIFM7_u5LIw1bj3rIbdCMYYhuxLpCqSQkcCIIHzYZwfu6F4dRdS9JppJRCHOzHsQx7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMjIyMjIyMjItMjIyMi00MjIyLTgyMjItMjIyMjIyMjIyMjIyIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiMDIzN2E2M2YzMWU5ZjI4Y2I0NDY1NGE0NTQyZjVhZDQ1ZDIyYmE1YjIwZmE3ZDMyNTY2MTU4MzkzYWU3NmM1YyIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"22222222-2222-4222-8222-222222222222\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"0237a63f31e9f28cb44654a4542f5ad45d22ba5b20fa7d32566158393ae76c5c\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "identity_mismatch",
+        "server": "bad_step"
+      }
+    },
+    {
+      "name": "identitykey-other",
+      "why": "The other seed's identityKey.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXCPJ5DgGyCBeqqee97dyEWvwtO6YdkaovUBOHyDLKhlHc8eHiEMPbVxcsye9pA2qPPUXpqHq3BlykCAdeiMjJgp7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJSd0hRaEloRkgxUmFRSi0xaXVQbGhZSEtRS3dfZnhGR21NMXgzcXh6eWdFIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiMDIzN2E2M2YzMWU5ZjI4Y2I0NDY1NGE0NTQyZjVhZDQ1ZDIyYmE1YjIwZmE3ZDMyNTY2MTU4MzkzYWU3NmM1YyIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"RwHQhIhFH1RaQJ-1iuPlhYHKQKw_fxFGmM1x3qxzygE\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"0237a63f31e9f28cb44654a4542f5ad45d22ba5b20fa7d32566158393ae76c5c\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "identity_mismatch",
+        "server": "bad_step"
+      }
+    },
+    {
+      "name": "kemkey-other",
+      "why": "The other seed's kemKey, signed by the account's own key. The server holds no seed and cannot check kemKey, so it stores this step; only the account's own seed can sign it, and every device of the account refuses it.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXNnO3WRXMzN0memocT8awZsYxMjXZSW8Zw8WFBdxzSuCTT01wrjJ2aVoU14o6XsgqrzkrIODe6FFTQb1uoh1CAx7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNjYxN2YwMzYwODc1OTRmNmUxMmVlMmM3MjAyNjQyMTU5Mjc2MjJhMWM0MDJmODQzYTJlOWQyYTg3YmRlZjllMyIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiMDIzN2E2M2YzMWU5ZjI4Y2I0NDY1NGE0NTQyZjVhZDQ1ZDIyYmE1YjIwZmE3ZDMyNTY2MTU4MzkzYWU3NmM1YyIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"6617f036087594f6e12ee2c720264215927622a1c402f843a2e9d2a87bdef9e3\",\"pqSig\":\"none\",\"genesisHash\":\"0237a63f31e9f28cb44654a4542f5ad45d22ba5b20fa7d32566158393ae76c5c\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "identity_mismatch",
+        "server": "stored"
+      }
+    },
+    {
+      "name": "kept-other-step",
+      "why": "The device kept the hash of the step of accepted-a; the server serves another honest step of the account (issuedAt one more). The kept hash lives on the device; the server never sees it.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXDJctmSEFfrx1yVh1CsKx3h_r4oX2tcAWRvkVZAjjsg9rpIvbkq_3K72OcRwIRmDjjcel1vu6eW4huJ8cLCHHA57InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiMDIzN2E2M2YzMWU5ZjI4Y2I0NDY1NGE0NTQyZjVhZDQ1ZDIyYmE1YjIwZmE3ZDMyNTY2MTU4MzkzYWU3NmM1YyIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAxfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"0237a63f31e9f28cb44654a4542f5ad45d22ba5b20fa7d32566158393ae76c5c\",\"issuedAt\":1794745000001}",
+      "stepSigner": "seed-0",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": "126fd1e1a16d73f5c58c838828f2338c03cf09c7819473d2689e0335685f70e7",
+      "expect": {
+        "verdict": "identity_mismatch"
+      }
+    },
+    {
+      "name": "kept-same-step",
+      "why": "The device kept the hash of the step of accepted-a, and the same step is served: it opens.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXFjTqD7oOpyrUxUbjTKnr8ORJe3OSOP5jlCFSVTZ7rY-BzDw-X4lhdrnen56zSutDu_tF0LR0p_u54yZ0xh0uAl7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiMDIzN2E2M2YzMWU5ZjI4Y2I0NDY1NGE0NTQyZjVhZDQ1ZDIyYmE1YjIwZmE3ZDMyNTY2MTU4MzkzYWU3NmM1YyIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"0237a63f31e9f28cb44654a4542f5ad45d22ba5b20fa7d32566158393ae76c5c\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": "126fd1e1a16d73f5c58c838828f2338c03cf09c7819473d2689e0335685f70e7",
+      "expect": {
+        "verdict": "ok",
+        "shortForm": "ac0f0d919425051c86faf37aecd7b3ec",
+        "stepHash": "126fd1e1a16d73f5c58c838828f2338c03cf09c7819473d2689e0335685f70e7"
+      }
+    },
+    {
+      "name": "genesis-signed-by-other",
+      "why": "The account's version-2 genesis, word for word, signed by the other seed's key, with the account's own step over it: refused by the genesis check, before the step is read. The server never holds such a genesis: registration refuses a genesis whose signer does not map to identityPub (server/src/main/kotlin/io/silencelen/andvari/server/Register.kt:270, through CoreTrust.kt:43, AccountGenesis.verifyAtRegistration).",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgUDoQe_884Qvh1w3RjnS8CZZ-TWMJulDV8d3IZkElUxuGUS7hfH5rQ5KPwj3Eebs_Dg4BlkbtOnTijb8gJyEH38Hop27PVrMLhm3bfWEdBXCbZycIN4vGcqmV7vFL20Lgd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXBVnEYbMzTDFqD4ZBqGdCa6rjbozVS_fQRVIsHm5WgEgNW4tTKfgDLbDb20mutZeo4VY0ddwufTC39zfm5qO-gl7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiM2NkNGQwY2NiZjNlN2MwMTQwZDgzNzVlM2I2M2U2Y2E1MjM4Nzc5OGMzMzI3Y2ViMTEzOWRhZGM4N2I3OGIyOCIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"3cd4d0ccbf3e7c0140d8375e3b63e6ca52387798c3327ceb1139dadc87b78b28\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "signer_not_pinned_key"
+      }
+    },
+    {
+      "name": "step-over-1024-bytes",
+      "why": "The honest statement padded with spaces before its closing brace to 1,025 bytes, signed: a frame of 1,126 bytes, refused by the length check of the frame.",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXLxUavWBnSdG9ukqHSuRXKqrF8XaopqWRyHrV6h6klgUM28Iqou0xlftZqZ2O1XvdMSEJf8Cy9SVWx4GXvxQxAd7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIxMTExMTExMS0xMTExLTQxMTEtODExMS0xMTExMTExMTExMTEiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXDPMXTnjTr3mZcewUM4aQ5klmQzQMPvxUYYi6LmOlVve2F23zlItw3yD_sbuEMRjKfsR0n-IIDnbVrZLr7cRnwh7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiMDIzN2E2M2YzMWU5ZjI4Y2I0NDY1NGE0NTQyZjVhZDQ1ZDIyYmE1YjIwZmE3ZDMyNTY2MTU4MzkzYWU3NmM1YyIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"0237a63f31e9f28cb44654a4542f5ad45d22ba5b20fa7d32566158393ae76c5c\",\"issuedAt\":1794745000000                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               }",
+      "stepSigner": "seed-0",
+      "operators": [
+        {
+          "userId": "11111111-1111-4111-8111-111111111111",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "bad_frame",
+        "server": "bad_step"
+      }
+    },
+    {
+      "name": "genesis-names-other-user",
+      "why": "A version-2 genesis signed by the account's own key that names another account's userId, a pair naming that userId (so the genesis is weighed), and the account's own step over it: refused by the genesis check (\u00a75.4's userId), before the step is read. The server never holds such a genesis: registration refuses a genesis whose userId is not the account's (the same check as row genesis-signed-by-other cites).",
+      "seedRow": "seed-0",
+      "genesisB64": "YXZzAgWKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXKsGvahJEn1mKwUIzB23YwbUt5MzOvRayduBGXdFmxtv9BVXE3LQJQKe1GuT-bX6Q2iWrj6G9VbyVv2SFWPEYgh7InYiOjIsInB1cnBvc2UiOiJhY2NvdW50LWdlbmVzaXMiLCJ1c2VySWQiOiIyMjIyMjIyMi0yMjIyLTQyMjItODIyMi0yMjIyMjIyMjIyMjIiLCJpZGVudGl0eUtleSI6Ikd4dFkzVkRxRkxZTm9YdDVETkFuVk5sd3licTRaT3V6d1BNQmItVWRQMWMiLCJpbnN0YW5jZUlkIjoiZWVlZWVlZWUtZWVlZS00ZWVlLThlZWUtZWVlZWVlZWVlZWVlIiwicGVyc29uYWxWYXVsdElkIjoiMzMzMzMzMzMtMzMzMy00MzMzLTgzMzMtMzMzMzMzMzMzMzMzIiwiY3JlYXRlZEF0IjoxNzk0NzQ0MDAwMDAwfQ",
+      "stepB64": "YXZzAguKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXHV61VRLMU108TiTg3YSGLL-zlPsY0JWV4bzdOqT8XS9FwG9cJA9v_XNNJxGKEfnYZyjEEQAmTmyz917OkC3awt7InYiOjMsInB1cnBvc2UiOiJpZGVudGl0eS1zdGVwIiwidXNlcklkIjoiMTExMTExMTEtMTExMS00MTExLTgxMTEtMTExMTExMTExMTExIiwiaWRlbnRpdHlLZXkiOiJHeHRZM1ZEcUZMWU5vWHQ1RE5BblZObHd5YnE0Wk91endQTUJiLVVkUDFjIiwia2VtS2V5IjoiNGE3N2Q2ZGU0ZTQ3ODBkOGNmZGE2ZDBiOWJjZTIzNmM5MjI5MDBiZjk5YjRhN2U1NjE3NDgwOTc0NzM5ZDVhOCIsInBxU2lnIjoibm9uZSIsImdlbmVzaXNIYXNoIjoiOGNiMWMwYjgzMmJmMmVhMWE3ZjIxNzQ2Y2UyYTZkYzMyZGQ5ZmRkOGNkOGI5ZDc3MDE1MTAwMzI2NGY4YWE2YiIsImlzc3VlZEF0IjoxNzk0NzQ1MDAwMDAwfQ",
+      "stepStatementUtf8": "{\"v\":3,\"purpose\":\"identity-step\",\"userId\":\"11111111-1111-4111-8111-111111111111\",\"identityKey\":\"GxtY3VDqFLYNoXt5DNAnVNlwybq4ZOuzwPMBb-UdP1c\",\"kemKey\":\"4a77d6de4e4780d8cfda6d0b9bce236c922900bf99b4a7e5617480974739d5a8\",\"pqSig\":\"none\",\"genesisHash\":\"8cb1c0b832bf2ea1a7f21746ce2a6dc32dd9fdd8cd8b9d770151003264f8aa6b\",\"issuedAt\":1794745000000}",
+      "stepSigner": "seed-0",
+      "operators": [
+        {
+          "userId": "22222222-2222-4222-8222-222222222222",
+          "operatorSignKeyB64": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w"
+        }
+      ],
+      "keptStepHash": null,
+      "expect": {
+        "verdict": "user_mismatch"
+      }
+    }
+  ]
+}

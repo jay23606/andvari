@@ -120,16 +120,18 @@ object EscrowCopy {
 /**
  * The recovery posture rules (spec 03 §3.1, §14.3 step 8), shared by register and `PUT /account/recovery`:
  * `private` with an escrow is `escrow_not_allowed`; `operator` with no card recovery key (and always
- * before card 0), on a public instance, or for the operator account is `operator_recovery_unavailable`;
+ * before card 0), on a public instance, for the operator account, or for an account whose stored genesis is version 2
+ * ([storedGenesisV2]: no recovery copy is ever made for an account recovery-cli cannot anchor, spec 04 §4) is
+ * `operator_recovery_unavailable`;
  * `operator` with a malformed escrow or a fingerprint other than the newest card's is `bad_escrow`; a copy that is
  * not the version-3 size for the account's address [emailNorm] is `escrow_wrong_form` ([EscrowCopy]).
  */
-fun checkPosture(s: Services, c: Connection, posture: String, escrow: EscrowUpload?, isOperatorAccount: Boolean, emailNorm: String) {
+fun checkPosture(s: Services, c: Connection, posture: String, escrow: EscrowUpload?, isOperatorAccount: Boolean, emailNorm: String, storedGenesisV2: Boolean = false) {
     when (posture) {
         RecoveryPosture.PRIVATE -> if (escrow != null) badRequest(WireErrors.ESCROW_NOT_ALLOWED)
         RecoveryPosture.OPERATOR -> {
             val fp = s.instance.recoveryFp(c)
-            if (fp == null || fp == "none" || s.config.isPublic || isOperatorAccount) badRequest(WireErrors.OPERATOR_RECOVERY_UNAVAILABLE)
+            if (fp == null || fp == "none" || s.config.isPublic || isOperatorAccount || storedGenesisV2) badRequest(WireErrors.OPERATOR_RECOVERY_UNAVAILABLE)
             if (!escrowShapeOk(escrow) || escrow!!.fingerprint != fp) badRequest(WireErrors.BAD_ESCROW)
             EscrowCopy.requireCurrentForm(escrow, emailNorm)
         }

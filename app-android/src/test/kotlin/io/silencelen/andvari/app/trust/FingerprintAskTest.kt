@@ -314,7 +314,7 @@ class FingerprintAskTest {
         assertEquals(AndroidKeyWrap.NEGATIVE, words.negative, "the way to the master password")
     }
 
-    @Test fun eachUseHasItsOwnTitle_theSameLineAndTheSameWayToTheMasterPassword() {
+    @Test fun eachUseHasItsOwnTitle_theLineOfItsDialogAndTheSameWayToTheMasterPassword() {
         val titles = mapOf(
             SecretUse.SHOW to Placeholder.ASK_TITLE_SHOW,
             SecretUse.CLIPBOARD_COPY to Placeholder.ASK_TITLE_COPY,
@@ -325,7 +325,7 @@ class FingerprintAskTest {
         for ((use, key) in titles) {
             val words = askPromptWords(use)
             assertEquals(UiText.ph(key).shown(), words.title, "$use")
-            assertEquals(UiText.ph(Placeholder.ASK_LINE).shown(), words.subtitle, "$use")
+            assertEquals(if (use == SecretUse.SETTING_OFF) null else UiText.ph(Placeholder.ASK_LINE).shown(), words.subtitle, "$use: the line its dialog has, none for turning the ask off")
             assertEquals(AndroidKeyWrap.NEGATIVE, words.negative, "$use")
         }
     }

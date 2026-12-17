@@ -129,6 +129,7 @@ class KemEngineReachGuardTest {
         "core/src/jvmTest/kotlin/io/silencelen/andvari/core/client/onboard/KeysAccountIdSourceGuardTest.kt",
         "core/src/commonTest/kotlin/io/silencelen/andvari/core/client/onboard/GenesisV3OpenRig.kt",
         "core/src/commonTest/kotlin/io/silencelen/andvari/core/trust/LinksV3Rig.kt",
+        "core/src/commonTest/kotlin/io/silencelen/andvari/core/client/onboard/OperatorStepRig.kt",
     )
 
     /** The only files that may name Bouncy Castle's engine object: its own file, the provider that holds it, its test. */

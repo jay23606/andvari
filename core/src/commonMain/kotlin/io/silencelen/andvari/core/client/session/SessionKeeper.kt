@@ -491,6 +491,27 @@ class SessionKeeper(
      */
     override suspend fun notTaken(origin: String, accessToken: String, refreshToken: String) = endOne(origin, refreshToken)
 
+    /**
+     * Spec 01 §5.7.2: the operator pairs this device hands an open of an account at an origin; set by the engine where
+     * the identity step's exception may apply. None by default, so every version-2 genesis is `bad_statement`.
+     */
+    var operatorPairsFor: (origin: String, userId: String) -> List<Pair<String, ByteArray>> = { _, _ -> emptyList() }
+
+    /**
+     * Spec 01 §5.7.3: true where this device never opens the operator account and the sign-in answer's role, or a card it
+     * verified, names the account as operator; set by the engine. False by default.
+     */
+    var refusesOperatorFirstFor: (origin: String, userId: String, role: String?) -> Boolean = { _, _, _ -> false }
+
+    override fun operatorPairs(origin: String, userId: String): List<Pair<String, ByteArray>> = operatorPairsFor(origin, userId)
+
+    override fun keptStepHash(origin: String, userId: String): String? = keptStep(userId)?.first
+
+    override fun refusesOperatorFirst(origin: String, userId: String, role: String?): Boolean = refusesOperatorFirstFor(origin, userId, role)
+
+    /** A sign-in refused as the operator account: its session is ended with its own token, as the role's refusal did. */
+    override suspend fun endRefusedOperator(origin: String, accessToken: String, refreshToken: String) = discard(origin, accessToken)
+
     /** [establish], answering its refusal's reason, or null when the session was taken. */
     override suspend fun take(session: EstablishedSession): String? = (establish(session) as? Establishing.Refused)?.reason
 
@@ -690,6 +711,7 @@ class SessionKeeper(
             // that nothing names yet. A stop between the two leaves the address's record, which holds the same key.
             recordEmailBinding(session.origin, session.emailNorm, session.userId, session.account.identityPub())
             recordIdentity(session.userId, session.account.identityPub())
+            recordStep(session.account)
             // Taken again under the key kept for it: the identity record holds that key from here on, and the kept record
             // goes (so that a deletion this device runs later leaves nothing of the account, as before).
             if (state.get(earlierKeyKey(session.origin, session.userId)) != null) state.set(earlierKeyKey(session.origin, session.userId), null)
@@ -1373,10 +1395,12 @@ class SessionKeeper(
     }
 
     private fun openWith(s: Stored, instanceId: String, uvk: ByteArray, gen: Long): KeptUnlock {
-        val account = when (val o = AccountOpen.open(crypto, s.userId, uvk, s.accountKeys, instanceId, knownIdentity(s.userId))) {
+        val account = when (val o = AccountOpen.open(crypto, s.userId, uvk, s.accountKeys, instanceId, knownIdentity(s.userId),
+            operatorPairs(s.origin, s.userId), keptStepHash(s.origin, s.userId))) {
             is AccountOpenResult.IdentityFault -> return KeptUnlock.IdentityFault(o.reason)
             is AccountOpenResult.Opened -> o.account
         }
+        recordStep(account)
         // Spec 01 §5: the kept account's address is bound here to another account.
         if (emailBindingRefuses(s.origin, s.emailNorm, s.userId, account.identityPub())) {
             account.wipe()
@@ -2244,6 +2268,24 @@ class SessionKeeper(
     private fun identityKey(userId: String) = "ovh.identity|$userId"
 
     /**
+     * Spec 01 §5.7.2 steps 10 and 11: the hash of the identity step this device first accepted for [userId] and the
+     * `operatorSignKey` of the pair it was checked against, kept beside the identity record; null when either does not read.
+     */
+    internal fun keptStep(userId: String): Pair<String, ByteArray>? {
+        val hash = state.get(STEP_KEY + userId)?.takeIf { it.length == 64 && it.all { c -> c in '0'..'9' || c in 'a'..'f' } } ?: return null
+        val key = state.get(STEP_PAIR_KEY + userId)?.let { Bytes.fromB64Exact(it, 32) } ?: return null
+        return hash to key
+    }
+
+    /** Written once, from the first open that accepted a step (the account's own Ed25519 key is the checked pair's key). */
+    private fun recordStep(account: io.silencelen.andvari.core.client.onboard.OpenedAccount) {
+        val hash = account.identityStepHash ?: return
+        if (!TrustGrammar.isUuid(account.userId) || keptStep(account.userId) != null) return
+        state.set(STEP_PAIR_KEY + account.userId, account.signingKeyB64())
+        state.set(STEP_KEY + account.userId, hash)
+    }
+
+    /**
      * Spec 01 §5, "bound to the typed email": the (userId, identityPub) of the first session this
      * device took for an address at an origin, so that a server which hands the same address another user id (a
      * minted account) meets a mismatch, never a fresh pin. Written once, never from a later value.
@@ -2293,6 +2335,10 @@ class SessionKeeper(
     companion object {
         /** The [secure] key the session is kept under. */
         const val KEY = "ovh.session"
+
+        /** The kept identity step's records in [state] (spec 01 §5.7.2 step 11), per account: its hash, and the checked pair's key. */
+        const val STEP_KEY = "ovh.identity-step|"
+        const val STEP_PAIR_KEY = "ovh.identity-step-key|"
 
         /**
          * The email binding's records (spec 01 §5): `<prefix><origin>|<emailNorm>` → `<userId>|<identityPub b64>`. Records

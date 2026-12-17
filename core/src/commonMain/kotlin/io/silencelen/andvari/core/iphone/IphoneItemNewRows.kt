@@ -35,6 +35,8 @@ internal object IphoneItemNewRows {
         // The title says what the New menu's item said: New login, New card or New note.
         rows += IphoneRow.Title("$id.title", IphoneSentences.placeholder(IphoneVaultRows.newWords(adding.kind)), false, false)
         rows += vaultRows(form, id, content, adding, leaving, actions)
+        // A change of any input tells the editor it holds work not saved yet, with nothing of the text.
+        val changed = { actions.editorChanged(number) }
         rows += form.input(
             "$id.name",
             IphoneSentences.placeholder(IphonePlaceholder.ITEM_NAME),
@@ -44,6 +46,7 @@ internal object IphoneItemNewRows {
             false,
             false,
             null,
+            changed = changed,
         )
         // The kind's own fields, as the existing item's editor draws them, with nothing filled in.
         val own = IphoneItemEditRows.ownFields(adding.kind)
@@ -52,11 +55,11 @@ internal object IphoneItemNewRows {
             // A secret field is drawn hidden with the eye, of a kind the system offers no password of its own for.
             val eye = kind == IphoneInputKind.NO_LEARN
             if (field != IphoneTrustModel.EditField.PASSWORD) {
-                rows += form.input("$id.$ending", IphoneSentences.placeholder(label), kind, false, eye, false, false, null)
+                rows += form.input("$id.$ending", IphoneSentences.placeholder(label), kind, false, eye, false, false, null, changed = changed)
                 continue
             }
             // A login's password starts with the password its Generate press made, once, and with nothing otherwise.
-            rows += form.input("$id.$ending", IphoneSentences.placeholder(label), kind, false, eye, false, false, null) {
+            rows += form.input("$id.$ending", IphoneSentences.placeholder(label), kind, false, eye, false, false, null, changed = changed) {
                 actions.addingPasswordStart(opening, number)
             }
             rows += IphoneItemEditRows.generateRows(form, id, "$id.$ending", adding.generateAsk != null, leaving) { typed ->
@@ -74,6 +77,7 @@ internal object IphoneItemNewRows {
             false,
             null,
             lines = true,
+            changed = changed,
         )
         rows += IphoneItemEditRows.fileRows(form, content.state, actions.editorFilesSaid(number), !busy && !adding.saving, number, actions)
         adding.said?.let { rows += IphoneRow.Line("$id.said", IphoneText.Plain(it), IphoneLineLook.ERROR) }

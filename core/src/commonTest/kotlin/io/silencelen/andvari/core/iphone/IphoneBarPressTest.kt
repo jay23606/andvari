@@ -212,7 +212,7 @@ class IphoneBarPressTest {
     /** Attack: another press of the list moved into the bar or given a symbol, also while a filter or a question stands. */
     @Test
     fun everyOtherPressOfTheListStandsInTheRows() {
-        val bar = setOf(SETTINGS, LOCK, NEW, SORT_FILTER) + NEW_ITEMS
+        val bar = setOf(SETTINGS, LOCK, NEW, SORT_FILTER, IphoneVaultRows.SYNC_NOW) + NEW_ITEMS
         val b = Bed()
         b.seedItem()
         assertTrue(b.presses().size > bar.size, "the bed: more presses than the bar's")

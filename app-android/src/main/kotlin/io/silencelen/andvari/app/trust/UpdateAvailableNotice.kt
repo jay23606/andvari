@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -27,6 +26,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
+import io.silencelen.andvari.app.andvariCardColors
 import io.silencelen.andvari.app.update.AndroidUpdateNotice
 import io.silencelen.andvari.app.update.AndroidUpdateState
 import io.silencelen.andvari.app.update.AndroidUpdates
@@ -141,7 +141,7 @@ private fun OpenPagePress(updates: AndroidUpdates, offer: AndroidUpdateState.Ava
 }
 
 /**
- * The vault list's new-version notice, while [updateNoticeShown] gives an offer: a card in the default card colours, its
+ * The vault list's new-version notice, while [updateNoticeShown] gives an offer: a card in the shared card colours, its
  * sentence in the plain ink (a state, never red), a polite live region, the press that opens the download page, and the
  * press that sets this one version aside, which is not drawn while "this server needs a newer andvari" stands.
  */
@@ -153,7 +153,7 @@ internal fun UpdateAvailableNotice() {
     val required = updateRequiredHere(parts.model, s)
     var setAside by remember(parts) { mutableStateOf(parts.setAside.version) }
     val offer = updateNoticeShown(state, setAside, required) ?: return
-    Card(Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }, colors = CardDefaults.cardColors()) {
+    Card(Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }, colors = andvariCardColors()) {
         Column(Modifier.padding(12.dp)) {
             OfferSentence(offer, MaterialTheme.typography.bodyMedium, MaterialTheme.colorScheme.onSurface)
             OpenPagePress(parts.updates, offer) {

@@ -45,6 +45,7 @@ const MODULES = [
   './files/answer-reader.mjs',
   './files/operator-accept.mjs',
   './files/recovery-hybrid.mjs',
+  './files/identity-step.mjs',
 ];
 
 /** JSON text as committed: two-space indent, ASCII only (everything else as \uXXXX), one final newline. */

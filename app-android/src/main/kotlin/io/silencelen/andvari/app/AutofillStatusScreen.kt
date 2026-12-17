@@ -98,7 +98,7 @@ fun AutofillStatusScreen(vm: AndvariViewModel, ui: UiState) {
     ) { pad ->
         Column(Modifier.padding(pad).fillMaxSize().padding(16.dp).verticalScroll(rememberScrollState())) {
             // ---- section 1: service + vault state ----
-            Card(Modifier.fillMaxWidth()) {
+            Card(Modifier.fillMaxWidth(), colors = andvariCardColors()) {
                 Column(Modifier.padding(16.dp)) {
                     Text("Service", style = MaterialTheme.typography.titleLarge)
                     Spacer(Modifier.height(8.dp))
@@ -166,7 +166,7 @@ fun AutofillStatusScreen(vm: AndvariViewModel, ui: UiState) {
             Spacer(Modifier.height(16.dp))
 
             // ---- section 2: last fill request ----
-            Card(Modifier.fillMaxWidth()) {
+            Card(Modifier.fillMaxWidth(), colors = andvariCardColors()) {
                 Column(Modifier.padding(16.dp)) {
                     Text("Last fill request", style = MaterialTheme.typography.titleLarge)
                     Spacer(Modifier.height(8.dp))
@@ -235,7 +235,7 @@ fun AutofillStatusScreen(vm: AndvariViewModel, ui: UiState) {
             // ---- section 2b: browsers trusted on this device (self-service pins) ----
             val trusted = remember(tick) { ApprovedBrowsers.all(ctx) }
             if (trusted.isNotEmpty()) {
-                Card(Modifier.fillMaxWidth()) {
+                Card(Modifier.fillMaxWidth(), colors = andvariCardColors()) {
                     Column(Modifier.padding(16.dp)) {
                         Text("Trusted browsers", style = MaterialTheme.typography.titleLarge)
                         Text(
@@ -255,7 +255,7 @@ fun AutofillStatusScreen(vm: AndvariViewModel, ui: UiState) {
             }
 
             // ---- section 2c: per-browser reach (2026-07-11 Fold triage: only Brave dispatched natively) ----
-            Card(Modifier.fillMaxWidth()) {
+            Card(Modifier.fillMaxWidth(), colors = andvariCardColors()) {
                 Column(Modifier.padding(16.dp)) {
                     Text("Browser support", style = MaterialTheme.typography.titleLarge)
                     Text(
@@ -274,7 +274,7 @@ fun AutofillStatusScreen(vm: AndvariViewModel, ui: UiState) {
             Spacer(Modifier.height(16.dp))
 
             // ---- section 3: debug ring buffer ----
-            Card(Modifier.fillMaxWidth()) {
+            Card(Modifier.fillMaxWidth(), colors = andvariCardColors()) {
                 Column(Modifier.padding(16.dp)) {
                     Text("Debug log", style = MaterialTheme.typography.titleLarge)
                     Text(

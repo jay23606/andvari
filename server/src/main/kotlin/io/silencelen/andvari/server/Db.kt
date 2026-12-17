@@ -951,8 +951,13 @@ class Db(path: String, durable: Boolean = true, belongs: ((Connection) -> Unit)?
             // version back still takes the database (spec 02 section 5.1); no foreign key, so that version's deletes are
             // never blocked. Written in the request's transaction, decoys too; deleted before its request's row, in the same
             // transaction; a row whose request is gone is swept by the janitor. Read by LEFT JOIN: no row is rKem null.
-            // The last table, so the start-up step creates it after every other one on an older database.
+            // After every older table, so the start-up step creates it after them on an older database.
             "CREATE TABLE recovery_request_kems(requestId TEXT PRIMARY KEY, rKem TEXT NOT NULL)",
+            // The operator account's identity step (spec 01 section 5.7, spec 02 section 5): the frame of purpose 0x0B as posted,
+            // canonical unpadded base64url, at most one row per account (the key). A table of its own, never a column of `users`,
+            // so the version before still takes the database; no foreign key. Deleted with its users row, in the same
+            // transaction; a row whose user is gone is swept by the janitor. Read by LEFT JOIN: no row is no step.
+            "CREATE TABLE identity_steps(userId TEXT PRIMARY KEY, step TEXT NOT NULL, storedAt INTEGER NOT NULL)",
             "INSERT INTO meta(key,value) VALUES('baseline','$BASELINE')",
             "INSERT INTO meta(key,value) VALUES('oldestRetainedRev','0')",
         )

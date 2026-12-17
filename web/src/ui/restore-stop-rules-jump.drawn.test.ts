@@ -20,6 +20,7 @@ import type { VaultStore } from "../vault/store";
 import { App } from "./App";
 import { FORKED_COPY_OPEN, FORKED_NO_COPY, RESTORED_ASK_OPERATOR, RESTORED_KEEP_SAVES, RESTORED_STOPPED } from "./copy";
 import { buttonNamed, buttonsNamed, click, closePage, draw, type Drawn, openPage, pressEnter, settle, type } from "./dom.testkit";
+import { answerExportAsk } from "./exportask.testkit";
 import { cachedAccountKeys, createWebContext, enterVault, START_STOP_READ_MS, type WebContext } from "./opensession";
 import { filesWritten } from "./removal.testkit";
 import { cardReadsCarriedNothing, login, markAt, RESTORE_JUMP, watchCardReads, webStorage } from "./restorestop.testkit";
@@ -460,6 +461,7 @@ describe("a stopped copy under a rule that forbids copies opens from its card, w
     await type(inputs[1]!, BACKUP_PASSWORD);
     const written = await filesWritten(screen, async () => {
       await click(buttonNamed(app.page, "Create encrypted backup"));
+      await answerExportAsk(app.page);
       for (let i = 0; i < 200 && !(app.page.textContent ?? "").includes("Done"); i++) await settle(20);
     });
     expect(written.length, (app.page.textContent ?? "").slice(0, 400)).toBe(1);

@@ -12,6 +12,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import io.silencelen.andvari.desktop.andvariCardColors
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,7 +57,7 @@ internal fun AttentionCard(p: AccountPrompt, content: @Composable () -> Unit) {
     val recoveryKey = p is AccountPrompt.RecoveryKeyChanged || p is AccountPrompt.KeepOperatorRecovery
     Card(
         Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        colors = if (recoveryKey) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer) else CardDefaults.cardColors(),
+        colors = if (recoveryKey) CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer) else andvariCardColors(),
     ) {
         Column(Modifier.padding(16.dp)) { content() }
     }

@@ -367,6 +367,7 @@ fun Application.andvariModule(s: Services) {
         signupRoutes(s)
         registerRoutes(s)
         authRoutes(s)
+        identityStepRoutes(s)
         upgradeRoutes(s)
         linkRoutes(s)
         deviceRoutes(s)

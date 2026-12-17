@@ -143,6 +143,13 @@ enum class DeviceLinkStop(val code: String) {
     OPERATOR_ACCOUNT_HELD("operator_account_held"),
 
     /**
+     * Spec 01 §5.7.3: on a device where the operator account never opens, the pickup's answer (its role) or a card this
+     * device verified names the account as operator: refused before its wrapped keys are opened, and the session the
+     * pickup opened is ended there; nothing of the account is derived, opened or kept.
+     */
+    OPERATOR_REFUSED_FIRST("operator_refused_first"),
+
+    /**
      * Spec 01 §7: N keeps the link's account, no kept wrap opened with the typed password, and the copy's sealed identity
      * seed does not open because the copy itself is damaged: nothing could be compared, nothing N keeps was replaced, and
      * the pickup's session was ended there. The way out is to remove this device's copy, then link or sign in again.

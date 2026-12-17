@@ -216,6 +216,12 @@ enum RowNames {
         row.tap?.typed(text: text)
     }
 
+    /// A change of any input's text, handed with nothing of the text: an editor's input tells its editor that it holds
+    /// work not saved yet; any other input does nothing. Kotlin's `changed()`, a function with no argument.
+    static func changed(_ row: IphoneRow.Input) {
+        row.changed()
+    }
+
     /// The text an input starts with, made by the shared code at this call; nil where the input has no start or its
     /// screen has moved on. An input without a start has no tap for it.
     static func start(_ row: IphoneRow.Input) -> String? {

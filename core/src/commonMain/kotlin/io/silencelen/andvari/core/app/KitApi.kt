@@ -61,6 +61,11 @@ class KitScreen internal constructor(
      * down or stored of that earlier kit no longer works and must not be kept ([CopyKey.KIT_EARLIER_NOT_CONFIRMED_VOID]).
      * Null on every other step and for every other kit, including where this device cannot know: a kit shown on another
      * device, or by a build of the app before this one, or one whose mark this device could not keep. Additive.
+     *
+     * On a kit made in Settings whose check cannot be told to the server, the same slot says how things stand there, and
+     * comes first: the server took the kit but its answer did not read here ([CopyKey.KIT_NOT_KEPT_HERE]: this is now the
+     * account's only kit, save it now), or its answer was lost after the request left ([CopyKey.KIT_ANSWER_LOST_KEEP_BOTH]:
+     * this device cannot tell which kit works, save this one and keep the old one too).
      */
     val earlierKitVoidLine: CopyKey? = null,
     /**

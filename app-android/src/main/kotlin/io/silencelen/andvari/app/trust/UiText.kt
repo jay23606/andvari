@@ -1002,6 +1002,7 @@ enum class Placeholder(val gloss: String, val words: String? = null) {
     ASK_TITLE_COPY("ask again: title, copy", words = "Confirm it's you to copy this"),
     ASK_TITLE_FILL("ask again: title, fill", words = "Confirm it's you to fill this"),
     ASK_TITLE_SETTING_OFF("ask again: title, turning the setting off", words = "Confirm it's you to turn this off"),
+    ASK_TITLE_EXPORT("ask again: title, export", words = "Confirm it's you to export this"),
     ASK_LINE("ask again: line under the title", words = "You won't be asked again for 30 seconds."),
     ASK_KEY_GONE("ask again: the fingerprint ask key is gone, said with the master password ask", words = "andvari can't use your fingerprint or face for this anymore, so it asks for your master password."),
     ASK_PASSWORD_FIELD("ask again: password field label", words = "Master password"),

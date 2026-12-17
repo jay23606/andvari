@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.offset
 import kotlin.math.ceil
 import io.silencelen.andvari.app.PrimaryButton
+import io.silencelen.andvari.app.andvariCardColors
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.CompositionLocalProvider
@@ -394,7 +395,7 @@ internal val LocalInSettingsCard = staticCompositionLocalOf { false }
  */
 @Composable
 internal fun SettingsCard(content: @Composable () -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
+    Card(Modifier.fillMaxWidth(), colors = andvariCardColors()) {
         Column(Modifier.padding(16.dp)) {
             CompositionLocalProvider(LocalInSettingsCard provides true) { content() }
         }

@@ -59,6 +59,9 @@ internal object IphoneVaultRows {
     /** The system symbol that stands for the list's Lock in its top bar ([IphoneRow.Press.symbol]). */
     const val SYMBOL_LOCK = "lock"
 
+    /** The system symbol that stands for the list's Sync now in its top bar ([IphoneRow.Press.symbol]). */
+    const val SYMBOL_SYNC_NOW = "arrow.triangle.2.circlepath"
+
     /** The quick-unlock question in front of the list ([quickFrontRows]), next after the list's title, and the ids of its parts. */
     const val QUICK_FRONT = "vault.quickFront"
     const val QUICK_FRONT_LATER = "$QUICK_FRONT.later"
@@ -193,6 +196,7 @@ internal object IphoneVaultRows {
     const val PENDING_SAID = "vault.saves.pending.said"
     const val APPLIED = "vault.saves.applied"
     const val APPLIED_TITLE = "vault.saves.applied.title"
+    /** The id of the list's pull to sync and of its run, once the id of the Sync now press it replaced ([syncNowRows]). */
     const val SYNC_NOW = "vault.syncNow"
     const val SYNC_NOW_SAID = "vault.syncNow.said"
     const val HEALTH = "vault.health"
@@ -521,7 +525,10 @@ internal object IphoneVaultRows {
         rows += aboveRows
         rows += openVaultLines(form, model, s, state, actions)
         if (state != null) rows += stateLines(form, model, state, rows.any { it.id == STOPPED }, s, actions)
-        rows += form.input(SEARCH, IphoneSentences.placeholder(IphonePlaceholder.VAULT_SEARCH), IphoneInputKind.SEARCH, false, false, false, true, null)
+        // Where the last sync now was not done, the engine's message stands at the top of the list, after the state's lines.
+        if (state != null) model.syncNowSaid?.let { rows += IphoneRow.Line(SYNC_NOW_SAID, IphoneText.Plain(it), IphoneLineLook.ERROR) }
+        // The search stands in the page's top bar, as the system's search field; it keeps its place among the rows.
+        rows += form.input(SEARCH, IphoneSentences.placeholder(IphonePlaceholder.VAULT_SEARCH), IphoneInputKind.SEARCH, false, false, false, true, null, inBar = true)
         // The closed line of the vault in force stays where the vault's press stood, above the items.
         if (state != null) state.vaults.firstOrNull { it.vaultId == vault }?.closedLine?.let {
             rows += IphoneRow.Line(VAULT_IN_CLOSED_LINE, IphoneText.Plain(it), IphoneLineLook.QUIET)
@@ -556,11 +563,12 @@ internal object IphoneVaultRows {
         if (state != null) rows += heldRows(form, model, state, actions)
         if (state != null && canAdd(state)) rows += importPress(form, model, state, s, actions)
         if (state != null) rows += healthPress(form, model, state, s, actions)
-        if (state != null) rows += syncNowPress(form, model, state, s, actions)
+        if (state != null) rows += syncNowRows(form, model, state, s, actions)
         if (state != null) rows += trashPress(form, model, s, actions)
         if (state != null) rows += sharingPress(form, model, state, s, actions)
-        // The plain list's bar: Settings at the leading edge; at the trailing edge, in this order, Sort and filter, Lock and
-        // New, each a symbol, the two menus with their items.
+        // The plain list's bar: Settings at the leading edge; at the trailing edge, in this order, Sync now (drawn above,
+        // or the sync mark in its place while a sync runs), Sort and filter, Lock and New, each a symbol, the two menus
+        // with their items.
         if (state != null) rows += sortFilterMenu(form, model, state, vault, s, actions)
         if (state != null) rows += settingsPress(form, model, state, s, actions, IphonePressPlace.BAR_LEADING)
         rows += lockPress(form, s, actions, place = IphonePressPlace.BAR_TRAILING)
@@ -1013,18 +1021,31 @@ internal object IphoneVaultRows {
         }
 
     /**
-     * Sync now, a quiet press on the list, enabled only while neither the engine nor the content is busy, no sync of the
-     * engine's own runs and no sync of the press runs ([IphoneActions.syncNow]). A done sync is said by the state's lines;
-     * where its last press was not done, the engine's message ([IphoneTrustModel.syncNowSaid]) is drawn directly above it
-     * in the error look, whatever else the list draws, until the state says another outcome of a sync.
+     * Sync now and its sync mark in the list's bar, and the list's pull to sync. Both run the one sync now
+     * ([IphoneActions.syncNow]) under the one id [SYNC_NOW], so one run is in flight for both, and both may start it
+     * only while neither the engine nor the content is busy, no sync of the engine's own runs and no sync now runs.
+     *
+     * Sync now is a quiet press at the bar's trailing edge ([SYMBOL_SYNC_NOW]), drawn where it stands in the rows: before
+     * every other trailing press of the list, so first of them. While a sync runs ([IphoneTrustModel.syncRuns]) the list
+     * draws no Sync now and says it syncs ([IphoneForm.syncing]): Swift draws the sync mark in its place. The pull
+     * ([IphoneForm.refresh]) stands always; one made while a sync runs waits for that one ([IphoneForm.pull]). A done sync
+     * is said by the state's lines; one not done by the engine's message at the top of the list ([SYNC_NOW_SAID]).
      */
-    private fun syncNowPress(form: IphoneForm, model: IphoneTrustModel, state: ContentState, s: AppSnapshot, actions: IphoneActions): List<IphoneRow> {
+    private fun syncNowRows(form: IphoneForm, model: IphoneTrustModel, state: ContentState, s: AppSnapshot, actions: IphoneActions): List<IphoneRow> {
         val rows = ArrayList<IphoneRow>()
-        model.syncNowSaid?.let { rows += IphoneRow.Line(SYNC_NOW_SAID, IphoneText.Plain(it), IphoneLineLook.ERROR) }
         val enabled = !s.busy && !state.busy && !state.syncing && !model.syncNowRuns
-        rows += form.press(SYNC_NOW, IphoneSentences.placeholder(IphonePlaceholder.SYNC_NOW), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
+        val action: (Map<String, String>, IphoneRun) -> Unit = { _, run ->
             actions.syncNow { run.done() }
         }
+        val syncing = model.syncRuns
+        form.syncing(syncing)
+        if (!syncing) {
+            rows += form.barPress(
+                SYNC_NOW, IphoneSentences.placeholder(IphonePlaceholder.SYNC_NOW), IphonePressStyle.QUIET, enabled,
+                IphonePressPlace.BAR_TRAILING, SYMBOL_SYNC_NOW, action,
+            )
+        }
+        form.refresh(SYNC_NOW, enabled, action)
         return rows
     }
 

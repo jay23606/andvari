@@ -597,6 +597,7 @@ spec violation.
 | escrow | userId, sealed blob, fingerprint (of the recovery key), updatedAt — operator-posture accounts on private instances only. Only the version-3 form is stored (spec 04 §3): every route that stores a copy reads its algorithm id (spec 01 §6.7) first: a copy of the old form (`0x01`) is refused at any size (`400 escrow_wrong_form`), any other id but `0x02`, or a `0x02` copy shorter than 1,240 or longer than 2,262 bytes, is `400 bad_escrow`, and a `0x02` copy within those bounds whose size is not exactly `1,544 + E` bytes (the id included), `E` the length of the unpadded base64url of the account's `emailNorm`, is `400 escrow_wrong_form` (spec 03 §3.1, §3.2, §14.3). A row an earlier development build stored in the old form is left as it is at start: the server cannot open a copy, and the offline tool and the fleet check name it |
 | account_state | userId, sealedState (UVK ciphertext, §9), seq (the compare-and-set counter), **updatedAt** (when the blob was last written: an operational timestamp like `escrow.updatedAt`, served by no route; the server sees each write as it happens anyway) |
 | personal_wrap | userId, vaultId, wrappedVk (UVK ciphertext) |
+| identity_steps | userId (TEXT PRIMARY KEY), step (TEXT NOT NULL: the operator account's identity step, spec 01 §5.7, the frame of purpose 0x0B as canonical unpadded base64url, the exact characters posted: public, signed), storedAt (INTEGER NOT NULL). At most one row per account, which the key enforces too: a second insert is refused (`409 step_taken`, spec 03 §3). A table of its own, never a column of `users`, so the version before still starts (§5.1, "A roll-back stays possible"); no foreign key. Every delete of a `users` row deletes its row here in the same transaction; the janitor deletes rows whose user is gone. Read by `LEFT JOIN` on `userId`: no row means no step, and `AccountKeys.identityStep` is then absent |
 | usage_ledger | userId, **sealedUsage** (the per-user "last used" map sealed under the VK(personal)-derived usageKey (§2/§8.2) — ciphertext, opaque; AD `andvari/v1\|usage\|{userId}`, §2), updatedAt — the staleness-ranking input (§8.2). ONE aggregate blob by design, never per-item rows: the server sees THAT a user's ledger changed and its size, never WHICH login |
 | member_recovery | userId, **recoveryWrappedUvk** (the UVK sealed under the member's recovery-secret-derived wrap key — ciphertext, opaque; AD `andvari/v1\|recovery-uvk\|{userId}`, §2), **recoveryVerifier** (`ed25519:v1:` + `recoverySignPub`; a legacy row: hex `crypto_pwhash_str(recoveryAuthKey)`, only while the account is legacy), **pieceId** (opaque random id of the current kit, spec 03 §12; not a secret), **setupDeviceId**, updatedAt — the recovery-kit row (spec 04 §6); ZK-clean |
 | audit | event type, userId, deviceId, ip, timestamp, coarse metadata (never names, URIs, emails, or any decrypted content). After an account deletion (spec 03 §13) the account's retained security rows, and its activity rows about vaults that outlive the deletion, carry a random **pseudonym** in place of its userId (a UUIDv4 naming no user, not derived from the userId or email, its mapping stored nowhere; purged 90 days after the deletion), its rows about vaults the deletion purged are gone, other rows' meta names the pseudonym, and a row written later for the gone userId carries no userId (meta prefixed `deleted_account`) |
@@ -639,7 +640,7 @@ two-step sign-in locked), `totp_unlock` (an unlock event; meta `password_change`
 `recovery_self_confirm_stale`, `recovery_self_confirm_unbound`; the account: `account_delete`,
 `account_delete_denied`, `account_delete_reauth_fail`, `account_delete_stale` (a deletion refused
 `409 account_delete_log_stale` because a vault's log moved on; once per account per hour, never per try; meta
-`vaults=` and how many vaults the refusal named), `account_recovery_change`,
+`vaults=` and how many vaults the refusal named), `account_recovery_change`, `identity_step_stored`,
 `account_device_revoke`, `escrow_self_reseal`, `push_denied`; the operator: `operator_disable`,
 `operator_disable_denied`, `operator_enable`, `operator_delete`, `operator_delete_denied`,
 `operator_device_revoke`, `device_revoke_denied`, `operator_quota`, `operator_policy`,
@@ -759,6 +760,10 @@ After that step, the table `recovery_request_kems` is created (§5, the request'
 §7). A request made before it has no row there: it reads as `rKem` null and can never be answered.
 The marker does not change; the version before ignores the table, so it still starts on a database
 this version has run on.
+The start-up step also creates the table `identity_steps` on an older database (§5, the operator
+account's identity step, spec 01 §5.7). An account with no row there has taken no step. The marker does
+not change, and the version before ignores the table, so it still starts on a database this version
+has run on.
 
 **A roll-back stays possible (rule of 2026-11-17).** A server of the version before must start on a
 database this one has run on: its start-up step refuses a column of a table it knows that its baseline

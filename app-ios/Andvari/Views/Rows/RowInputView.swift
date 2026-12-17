@@ -145,13 +145,27 @@ struct RowInputView: View {
     /// The field of the input: for an input of many lines, the app's field for a secret of several lines, which lets
     /// the keyboard learn nothing and whose return key makes a new line; for one line, [RowLineField], which draws
     /// nothing inside while it is empty and carries the row's label for VoiceOver only. [masked]: drawn hidden whatever
-    /// the eye says (a kit's text while the screen is captured).
+    /// the eye says (a kit's text while the screen is captured). A stored secret kept as it is (`kept`) draws the fixed
+    /// stand-in (`keptFace`) while the field is empty, as drawing only, and VoiceOver reads the kept hint as the
+    /// field's value instead; a typed character replaces the stand-in and emptying the field brings it back.
     @ViewBuilder
     private func field(id: String, masked: Bool) -> some View {
         let text = binding(id: id)
+        let keptSpoken = row.kept.map { RowNames.words($0) }
         if row.lines {
-            SecretTextEditor(text: text, monospaced: row.mono, identifier: id, label: RowNames.words(row.label))
+            SecretTextEditor(text: text, monospaced: row.mono, identifier: id, label: RowNames.words(row.label), emptyValue: keptSpoken)
                 .frame(minHeight: 96)
+                .overlay(alignment: .topLeading) {
+                    // Where the view's first line starts (its text inset), hidden from VoiceOver and from touches.
+                    if let face = row.keptFace, text.wrappedValue.isEmpty {
+                        Text(verbatim: face)
+                            .font(row.mono ? .body.monospaced() : .body)
+                            .foregroundStyle(Palette.inkDim)
+                            .padding(.top, 6)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
         } else {
             RowLineField(
                 kind: row.kind,
@@ -163,7 +177,9 @@ struct RowInputView: View {
                 monospaced: row.mono,
                 focus: ctx.focus,
                 returns: returns,
-                onSubmit: { returned() }
+                onSubmit: { returned() },
+                keptFace: row.keptFace,
+                keptSpoken: keptSpoken
             )
         }
     }
@@ -194,9 +210,14 @@ struct RowInputView: View {
             set: { new in
                 // Typing happens in the keyboard, outside the window the touch watcher sees: count it as use here.
                 screens.model.touched()
+                let changed = new != hub.text(id, shape: shape)
                 hub.setText(new, id: id, shape: shape)
                 if echo {
                     RowNames.typed(row, text: new)
+                }
+                // Every input hands the change itself, never its text: an editor's input marks work not saved yet.
+                if changed {
+                    RowNames.changed(row)
                 }
             }
         )
@@ -245,6 +266,10 @@ struct RowLineField: View {
     var focus: FocusState<String?>.Binding? = nil
     var returns: RowReturn = .done
     var onSubmit: () -> Void = {}
+    /// A stored secret kept as it is: the fixed stand-in drawn as the field's placeholder while it is empty, never its
+    /// text; and the kept hint VoiceOver reads as its value meanwhile, never the stand-in. Nil for any other input.
+    var keptFace: String? = nil
+    var keptSpoken: String? = nil
 
     var body: some View {
         let keys = RowKeys(kind)
@@ -252,6 +277,7 @@ struct RowLineField: View {
         if RowNames.isSecret(kind) || hidden {
             SecretTextField(
                 text: $text,
+                placeholder: keptFace ?? "",
                 secure: hidden,
                 monospaced: monospaced,
                 keyboard: keys.keyboard,
@@ -270,7 +296,8 @@ struct RowLineField: View {
                 identifier: identifier,
                 label: label,
                 // Done and Go let go of the keyboard, as the SwiftUI field of a plain row does; Next moves the focus.
-                resignOnReturn: returns != .next
+                resignOnReturn: returns != .next,
+                emptyValue: keptSpoken
             )
         } else {
             TextField("", text: $text)

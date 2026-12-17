@@ -50,6 +50,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.lifecycleScope
 import io.silencelen.andvari.app.AndvariTheme
+import io.silencelen.andvari.app.andvariCardColors
 import io.silencelen.andvari.app.BrandSigil
 import io.silencelen.andvari.app.SigilMark
 import io.silencelen.andvari.app.trust.TrustModel
@@ -474,7 +475,7 @@ internal fun UnlockCard(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Card(Modifier.fillMaxWidth()) {
+        Card(Modifier.fillMaxWidth(), colors = andvariCardColors()) {
             Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 // #25: geometry, not the raw ᛅ codepoint — this overlay renders over arbitrary
                 // apps, exactly where a tofu box would undercut the anti-spoof brand signal.

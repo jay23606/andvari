@@ -627,6 +627,9 @@ enum class IphonePlaceholder(val gloss: String, val words: String? = null) {
     LINK_ANSWERED("answered by (person)", words = "{0} answered this link."),
     LINK_ANSWERED_KEY_CHANGED("answered by (person), whose key changed", words = "{0} answered this link, but their security details are different from before."),
     SYNC_NOW("sync now", words = "Sync now"),
+
+    /** What a screen reader hears on the vault list's sync mark while a sync runs ([IphoneRowList.syncingSaid]). */
+    SYNCING("a sync runs now: the sync mark's spoken words", words = "Syncing"),
     SETTINGS("settings", words = "Settings"),
     ACCOUNT_ID_TITLE("your account ID", words = "Your account ID"),
     ACCOUNT_ID_LINE("the same ID is on your recovery kit and in andvari's emails about this account, except those about a request for the operator's help", words = "The same ID is on your recovery kit and in andvari's emails about this account, except the emails about a request for the admin's help."),
@@ -1040,6 +1043,7 @@ enum class IphonePlaceholder(val gloss: String, val words: String? = null) {
     ASK_TITLE_SHOW("ask again: title, show", words = "Confirm it's you to show this"),
     ASK_TITLE_COPY("ask again: title, copy", words = "Confirm it's you to copy this"),
     ASK_TITLE_SETTING_OFF("ask again: title, turning the setting off", words = "Confirm it's you to turn this off"),
+    ASK_TITLE_EXPORT("ask again: title, export", words = "Confirm it's you to export this"),
     ASK_LINE("ask again: line under the title", words = "You won't be asked again for 30 seconds."),
     ASK_PASSWORD_FIELD("ask again: password field label", words = "Master password"),
     ASK_CONFIRM("ask again: the password dialog's yes", words = "Confirm"),
@@ -1293,7 +1297,7 @@ internal object IphoneOutcomeWords {
         ReplacePasswordResult.TOO_LATE to "This recovery took too long, or was already used. Start again.",
         ReplacePasswordResult.ACCOUNT_DISABLED to "This account is turned off on this server, so it can't be recovered yet. Ask the server's admin to turn it on again.",
         ReplacePasswordResult.MAY_HAVE_WORKED to "The server didn't answer, so andvari can't tell whether your new master password was set. Try signing in with the new one: if it was set, your old master password and kit no longer work.",
-        ReplacePasswordResult.OPERATOR_NEEDS_COMPUTER to "This is the server's admin account. It can only be used in the andvari desktop app or in andvari-cli, so andvari doesn't keep it on this phone.",
+        ReplacePasswordResult.OPERATOR_NEEDS_COMPUTER to "Your new master password is set, and your old recovery kit no longer works. This is the server's admin account, so andvari doesn't keep it on this phone. Sign in with the new master password in the andvari desktop app or in andvari-cli, then make a new recovery kit there.",
         AskOperatorResult.INVALID_EMAIL to "That doesn't look like an email address.",
         MoveResult.MOVED_NOT_VERIFIED to "andvari followed the move, but can't confirm the server at the new address is genuine, so it isn't sending it anything.",
         KitConfirmResult.MISMATCH to "Those groups don't match. Check them against the copy you saved, then try again.",
@@ -1443,7 +1447,7 @@ internal object IphoneOutcomeWords {
         ReplacePasswordResult.TOO_LATE to "the recovery ran out of time or was used: start again",
         ReplacePasswordResult.ACCOUNT_DISABLED to "this account is disabled: the operator turns it on again first",
         ReplacePasswordResult.MAY_HAVE_WORKED to "no answer came: the new password may be in force; sign in with it",
-        ReplacePasswordResult.OPERATOR_NEEDS_COMPUTER to "the new password is set, but the operator account signs in only on a computer",
+        ReplacePasswordResult.OPERATOR_NEEDS_COMPUTER to "the new password is set and the old kit no longer works: sign in on a computer and make a new kit there",
         AskOperatorResult.INVALID_EMAIL to "that is not an email address",
 
         // ---- the server moved; the kit ----

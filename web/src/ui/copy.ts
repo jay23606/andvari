@@ -1490,8 +1490,14 @@ export const KIT_NEW_WRONG_PASSWORD = "That master password isn't right, so no k
 export const KIT_ROTATE_SESSION_ENDED = "You were signed out before the new kit was made. Sign in again, then make a new kit. Your current kit still works.";
 /** Approved wording: the rotation's outcome is not known (no answer, or a 5xx). */
 export const KIT_ROTATE_UNKNOWN = "The server didn't answer, so your old kit may already have stopped working. Make a new kit to be sure you have one that works.";
+/** Approved wording: the new kit's request failed before it left this browser, so nothing was rotated. */
+export const KIT_ROTATE_NOT_SENT = "Nothing was sent, so no new kit was made and your current kit still works. Try again.";
 /** The new kit was confirmed. */
 export const KIT_ROTATE_DONE = "Your new recovery kit is saved. The old one no longer works.";
+/** Approved wording: shown with a new kit whose request left and got no clear answer (the server may hold it, or still the old one). */
+export const KIT_ROTATE_ANSWER_LOST = "andvari didn't get a clear answer from the server, so it can't tell whether this new kit is the one that works. Save it now, and keep your old kit too.";
+/** Approved wording: shown with a new kit the server took whose piece id did not read here (the web twin of the shared code's KIT_NOT_KEPT_HERE). */
+export const KIT_ROTATE_TAKEN_ID_UNREAD = "This is now this account's only recovery kit: any earlier kit no longer works. Save it now.";
 
 /**
  * Turning two-factor sign-in off (server rule: the master password as well as a current code). The card
@@ -2511,6 +2517,12 @@ export const MERGE_PASSKEYS_DIFFER = "These logins have different passkeys, so t
 export const ASK_TITLE_SHOW = "Confirm it's you to show this";
 /** Approved wording: the ask before a secret is copied: its title. */
 export const ASK_TITLE_COPY = "Confirm it's you to copy this";
+/** Approved wording: the ask before an export (encrypted backup or CSV): its title (no line under it: no grace). */
+export const ASK_TITLE_EXPORT = "Confirm it's you to export this";
+/** Approved wording: the lock screen's line after five wrong answers to the ask before an export, in place of the plain lock line. */
+export const EXPORT_ASK_LOCKED = "andvari locked because the master password was wrong 5 times. Unlock with your master password to carry on.";
+/** Approved wording: the ask before an export, when this tab cannot check the master password; nothing is built. */
+export const EXPORT_ASK_UNCHECKED = "andvari can't check your master password in this tab, so nothing was exported. Lock andvari, unlock it with your master password while you're online, then export again.";
 /** Approved wording: the ask before the setting is turned off: its title (no line under it). */
 export const ASK_TITLE_SETTING_OFF = "Confirm it's you to turn this off";
 /** Approved wording: the ask before showing or copying: the quiet line under the title. */

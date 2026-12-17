@@ -194,7 +194,10 @@ sealed interface AskState {
      * set, is when the next answer may be given (unix milliseconds): the screen shows the wait and takes no answer
      * before it. It is for showing only: the engine itself enforces the wait on a monotonic clock, so an answer given
      * early, or after the wall clock was set forward, is refused whatever this value says. [turnsOnFingerprint] is true
-     * only for the ask before the fingerprint ask is turned on ([AskKeyApi.askToTurnOn]).
+     * only for the ask before the fingerprint ask is turned on ([AskKeyApi.askToTurnOn]). [forExport] is true only for
+     * the ask before an export (an encrypted backup or a CSV file); its [use] stays [SecretUse.SHOW]. [opensGrace] is
+     * whether the yes to this ask opens the 30 seconds in which nothing is asked again: false for an export's ask and for
+     * the ask before the fingerprint ask is turned on. A screen draws the 30-second line only where it is true.
      */
     class Asking internal constructor(
         val itemId: String?,
@@ -203,6 +206,8 @@ sealed interface AskState {
         val wrongTries: Int,
         val waitUntilMs: Long?,
         val turnsOnFingerprint: Boolean = false,
+        val forExport: Boolean = false,
+        val opensGrace: Boolean = true,
     ) : AskState
 }
 

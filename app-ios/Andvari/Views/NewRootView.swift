@@ -28,9 +28,12 @@ enum NewEngineSwitch {
 /// (a UI test pictures an entry that waits so); without `-AndvariDemoVault` that argument does nothing. Started with
 /// `-AndvariDemoSessionEnded` beside `-AndvariDemoVault`, the demo vault's session is ended by its pretend server before
 /// anything is drawn, so the app opens on the lock screen with the line of that end; without `-AndvariDemoVault` that
-/// argument does nothing. Started with `-AndvariDemoCodeNearZero` beside `-AndvariDemoVault`, the demo vault's own clock,
-/// which stands still on the demo's day, stands 26 s on, so a one-time code of a 30 s period has 4 s left (a UI test
-/// pictures a code near its period's end so); without `-AndvariDemoVault` that argument does nothing. Started with
+/// argument does nothing. Started with `-AndvariDemoSyncHeld` beside `-AndvariDemoVault`, the demo vault is the same,
+/// but every sync its pretend server is asked for runs on and never ends, so a pull or Sync now leaves a sync running
+/// (a UI test pictures the pull's spinner and the sync mark so); without `-AndvariDemoVault` that argument does nothing.
+/// Started with `-AndvariDemoCodeNearZero` beside `-AndvariDemoVault`, the demo vault's own clock, which stands still
+/// on the demo's day, stands 26 s on, so a one-time code of a 30 s period has 4 s left (a UI test pictures a code near
+/// its period's end so); without `-AndvariDemoVault` that argument does nothing. Started with
 /// `-AndvariDemoFirstRunNotice`, over the made-up first run with one notice on its
 /// first screen (a recovery that stopped), signed out. Where
 /// the bridge hands out no interface (the release framework, which every build that leaves the project links), nothing
@@ -46,6 +49,7 @@ enum DemoSwitch {
     static let quickQuestionArgument = "-AndvariDemoQuickQuestion"
     static let offlineArgument = "-AndvariDemoOffline"
     static let sessionEndedArgument = "-AndvariDemoSessionEnded"
+    static let syncHeldArgument = "-AndvariDemoSyncHeld"
     static let firstRunNoticeArgument = "-AndvariDemoFirstRunNotice"
     static let codeNearZeroArgument = "-AndvariDemoCodeNearZero"
 
@@ -90,6 +94,9 @@ enum DemoSwitch {
             if let app = AndvariBridge.shared.demoApp(samShares: true, quickAskInFront: asked) {
                 if arguments.contains(offlineArgument) {
                     app.fakeContent?.setOffline(offline: true)
+                }
+                if arguments.contains(syncHeldArgument) {
+                    app.fakeContent?.holdSyncs(on: true)
                 }
                 if arguments.contains(codeNearZeroArgument), let content = app.fakeContent {
                     content.nowMs += codeNearZeroMs

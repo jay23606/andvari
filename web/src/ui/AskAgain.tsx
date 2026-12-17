@@ -1,5 +1,5 @@
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useId, useReducer, useRef, useState } from "react";
-import { type AskGate, AskGateStub, type AskState, type SecretField, type SecretUse, type VaultStore } from "../vault/store";
+import { type AskAnswer, type AskGate, AskGateStub, type AskState, type SecretField, type SecretUse, type VaultStore } from "../vault/store";
 import {
   ASK_CANCEL,
   ASK_CONFIRM,
@@ -104,15 +104,50 @@ export function useAskHost(gate: AskGate | null): AskHost {
     gate,
     request: (itemId, field, use) => (gate ? around({ use, itemId }, () => gate.requestSecret(itemId, field, use), null) : Promise.resolve(null)),
     setOn: (on) => (gate ? around({ use: "setting-off", itemId: null }, () => gate.setAskAgain(on), undefined) : Promise.resolve()),
-    dialog: gate && isMine(ask) ? <AskDialog key={`${ask.use}:${ask.itemId ?? ""}`} gate={gate} ask={ask} onAnswered={redraw} /> : null,
+    dialog:
+      gate && isMine(ask) ? (
+        <AskDialog
+          key={`${ask.use}:${ask.itemId ?? ""}`}
+          title={askTitle(ask.use)}
+          line={ask.use === "setting-off" ? null : ASK_LINE}
+          waitUntil={ask.waitUntil}
+          answer={(given) => gate.answerAsk(given)}
+          waitAfter={() => gate.ask?.waitUntil ?? null}
+          cancel={() => gate.cancelAsk()}
+          onAnswered={redraw}
+        />
+      ) : null,
   };
 }
 
+/** What one ask dialog draws and whom it hands the answer to. */
+export type AskDialogProps = {
+  /** The title. */
+  title: string;
+  /** The line under the title, or null for none. */
+  line: string | null;
+  /** When the next answer may be given (unix milliseconds), or null. */
+  waitUntil: number | null;
+  /**
+   * Checks the typed password; a throw means the check itself failed, and the dialog stays with no line. "unchecked":
+   * the password could not be checked here; the dialog stays and says [uncheckedLine] where a wrong answer's line goes.
+   */
+  answer(password: string): Promise<AskAnswer | "unchecked">;
+  /** The line for an "unchecked" answer (an ask that never gives one has none). */
+  uncheckedLine?: string;
+  /** The wait after an answer, read once the answer is in, or null. */
+  waitAfter(): number | null;
+  /** The person turned the ask away. */
+  cancel(): void;
+  onAnswered: () => void;
+};
+
 /** The dialog for one ask. The typed password lives only in the field until Confirm, and is emptied when it is handed over. */
-function AskDialog({ gate, ask, onAnswered }: { gate: AskGate; ask: NonNullable<AskState>; onAnswered: () => void }) {
+export function AskDialog({ title, line: underTitle, waitUntil, answer: check, uncheckedLine = "", waitAfter, cancel: turnAway, onAnswered }: AskDialogProps) {
   const [typed, setTyped] = useState("");
   const [visible, setVisible] = useState(false);
   const [wrong, setWrong] = useState(false);
+  const [unchecked, setUnchecked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(() => Date.now());
   const [heard, setHeard] = useState("");
@@ -131,7 +166,7 @@ function AskDialog({ gate, ask, onAnswered }: { gate: AskGate; ask: NonNullable<
     };
   }, []);
 
-  const until = ask.waitUntil;
+  const until = waitUntil;
   const waiting = until !== null && now < until;
   useEffect(() => {
     if (!waiting) return;
@@ -140,11 +175,11 @@ function AskDialog({ gate, ask, onAnswered }: { gate: AskGate; ask: NonNullable<
   }, [waiting]);
 
   const waitLine = waiting ? askWaitLine(askWaitSeconds(until!, now)) : "";
-  const line = waitLine || (wrong ? ASK_WRONG_PASSWORD : "");
+  const line = waitLine || (wrong ? ASK_WRONG_PASSWORD : unchecked ? uncheckedLine : "");
 
   const cancel = () => {
     setTyped("");
-    gate.cancelAsk();
+    turnAway();
     onAnswered();
   };
 
@@ -154,9 +189,9 @@ function AskDialog({ gate, ask, onAnswered }: { gate: AskGate; ask: NonNullable<
     const given = typed;
     setTyped("");
     setBusy(true);
-    let answer: Awaited<ReturnType<AskGate["answerAsk"]>> | null;
+    let answer: AskAnswer | "unchecked" | null;
     try {
-      answer = await gate.answerAsk(given);
+      answer = await check(given);
     } catch {
       // The check itself failed: the dialog stays as it was, with no line, and the person may try again.
       answer = null;
@@ -165,10 +200,15 @@ function AskDialog({ gate, ask, onAnswered }: { gate: AskGate; ask: NonNullable<
     }
     const at = Date.now();
     setNow(at);
-    const left = gate.ask?.waitUntil ?? null;
+    const left = waitAfter();
     if (answer === "wrong") {
       setWrong(true);
+      setUnchecked(false);
       setHeard(left !== null && at < left ? askWaitLine(askWaitSeconds(left, at)) : ASK_WRONG_PASSWORD);
+    } else if (answer === "unchecked") {
+      setWrong(false);
+      setUnchecked(true);
+      setHeard(uncheckedLine);
     } else if (answer === "wait") {
       setHeard(left !== null && at < left ? askWaitLine(askWaitSeconds(left, at)) : "");
     }
@@ -209,12 +249,11 @@ function AskDialog({ gate, ask, onAnswered }: { gate: AskGate; ask: NonNullable<
     return () => document.removeEventListener("keydown", outside);
   }, []);
 
-  const settingOff = ask.use === "setting-off";
   return (
     <div className="ask-backdrop">
-      <div ref={panel} className="ask-panel" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={settingOff ? undefined : lineId} onKeyDown={onKey}>
-        <h2 id={titleId}>{askTitle(ask.use)}</h2>
-        {!settingOff && <p id={lineId} className="ask-line">{ASK_LINE}</p>}
+      <div ref={panel} className="ask-panel" role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={underTitle === null ? undefined : lineId} onKeyDown={onKey}>
+        <h2 id={titleId}>{title}</h2>
+        {underTitle !== null && <p id={lineId} className="ask-line">{underTitle}</p>}
         <form onSubmit={(e) => void confirm(e)}>
           <label htmlFor={fieldId}>{ASK_PASSWORD_FIELD}</label>
           <div className="secret-row">

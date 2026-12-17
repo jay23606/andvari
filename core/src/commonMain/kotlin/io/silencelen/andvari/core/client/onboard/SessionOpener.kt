@@ -145,7 +145,18 @@ internal object SessionOpener {
             uvk.fill(0)
             return Opening.Bad
         }
-        val account = when (val o = AccountOpen.open(crypto, response.userId, uvk, response.accountKeys, pinnedInstanceId, knownIdentityPub)) {
+        // Spec 01 §5.7.3: where the operator account never opens, the account the answer's role or a verified card names as
+        // operator is refused before anything of it is opened, whatever its genesis (a recovery's commit among the roads):
+        // the caller ends the session as for any refusal of the open.
+        if (sink.refusesOperatorFirst(origin, response.userId, response.role)) {
+            uvk.fill(0)
+            return Opening.Fault(WireOnboarding.OPERATOR_REFUSED_FIRST)
+        }
+        // Spec 01 §5.7.2: the operator pairs and the kept step hash come from the sink, which hands them only where the
+        // operator account opens at all.
+        val pairs = sink.operatorPairs(origin, response.userId)
+        val keptStep = sink.keptStepHash(origin, response.userId)
+        val account = when (val o = AccountOpen.open(crypto, response.userId, uvk, response.accountKeys, pinnedInstanceId, knownIdentityPub, pairs, keptStep)) {
             is AccountOpenResult.IdentityFault -> return Opening.Fault(o.reason)
             is AccountOpenResult.Opened -> o.account
         }

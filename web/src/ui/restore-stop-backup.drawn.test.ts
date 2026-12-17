@@ -9,6 +9,7 @@ import { initSodium } from "../crypto/sodium";
 import { openBackup } from "../export/export";
 import { ALICE, type Browser, FakeSyncServer, freshDb } from "../vault/fakesyncserver.testkit";
 import { buttonNamed, click, closePage, settle, type } from "./dom.testkit";
+import { answerExportAsk } from "./exportask.testkit";
 import { filesWritten } from "./removal.testkit";
 import { aliceAfterBackup, drawAsApp, markFromAnotherTab, RESTORE_JUMP, stoppedByMarks, webStorage } from "./restorestop.testkit";
 import type { DrawnVault } from "./vaultscreen.testkit";
@@ -113,6 +114,7 @@ const SYNCING = "Syncing your vault…";
 async function backUp(screen: DrawnVault): Promise<Blob[]> {
   return filesWritten(screen, async () => {
     await click(buttonNamed(screen.page, "Create encrypted backup"));
+    await answerExportAsk(screen.page);
     for (let i = 0; i < 120 && !screen.text().includes("Done"); i++) await settle(20);
   });
 }

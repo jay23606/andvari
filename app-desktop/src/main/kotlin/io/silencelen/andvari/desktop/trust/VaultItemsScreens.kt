@@ -44,6 +44,7 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import io.silencelen.andvari.desktop.BrandRune
+import io.silencelen.andvari.desktop.andvariCardColors
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
@@ -1047,7 +1048,7 @@ internal fun healthDay(ms: Long): String = java.text.DateFormat.getDateInstance(
 @Composable
 private fun ItemRow(item: ItemSummary, shared: UiText?, health: ItemHealthLine?, onClick: () -> Unit) {
     val (source, mark) = focusMark(item.name, CardDefaults.shape)
-    Card(onClick = guarded(onClick = onClick), modifier = Modifier.fillMaxWidth().then(mark), interactionSource = source) {
+    Card(onClick = guarded(onClick = onClick), modifier = Modifier.fillMaxWidth().then(mark), colors = andvariCardColors(), interactionSource = source) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Text((item.name.firstOrNull() ?: '?').uppercase(), color = MaterialTheme.colorScheme.primary, fontFamily = FontFamily.Serif, modifier = Modifier.padding(end = 12.dp))
             Column(Modifier.weight(1f)) {

@@ -8,6 +8,7 @@ import type { AttachmentRef } from "../api/types";
 import type { VaultItem } from "../vault/store";
 import { openBackup } from "../export/export";
 import { buttonNamed, closePage, settle } from "./dom.testkit";
+import { answerExportAsk } from "./exportask.testkit";
 import { filesWritten } from "./removal.testkit";
 import * as Seam from "./backupreseal.seam.testkit";
 import { resetSealing, sealing } from "./backupreseal.hook.testkit";
@@ -68,6 +69,7 @@ async function backUp(w: World): Promise<Blob[]> {
   return filesWritten(w.f.screen, async () => {
     const end = performance.now() + RUN_BOUND_MS;
     await act(async () => buttonNamed(w.f.screen.page, "Create encrypted backup").click());
+    await answerExportAsk(w.f.screen.page, { totalMs: null });
     while (!runEnded(w) && performance.now() < end) await act(async () => new Promise((r) => setTimeout(r, 5)));
     await settle(20);
   });

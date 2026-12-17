@@ -193,6 +193,7 @@ index is a defect.
 | 17 | `GET /account/keys` | session | — | `200 AccountKeys` | — | read 60/min | §3 |
 | 18 | `GET /account/state` | session | — | `200 {sealedState, seq}` | — | read 60/min | §3 |
 | 19 | `PUT /account/state` | session, V | `{sealedState, baseSeq}` | `200 {sealedState, seq}` | `409 stale_state`; `400 bad_account_state` | `account_state` 60/min | §3 |
+| 97 | `PUT /account/identity-step` | session, V | `{step}` (the step frame, canonical unpadded base64url; spec 01 §5.7) | `200 {}` | in this order: `403 operator_web_refused` (a web session, §1); `403 not_operator` (no card of the stored chain names the caller as operator; before the body is read); `409 step_taken` (a step is stored for the account, or its stored genesis is version 3); `400 bad_step` (one code for every check of the step) | write 60/h | §3 |
 | 20 | — (retired: `PUT /account/personal-wrap` is deleted; row numbers are kept stable) | — | — | — | — | — | — |
 | 21 | `PUT /account/password` | session†, V | `{newAuthPub, newKdfSalt, newKdfParams, newWrappedUvk}` + proof | `200 ok` | `400 old_sign_in_key` (right after the proof, before the body is read: a body that names `authKey`, `newAuthKey` or `recoveryAuthKey` anywhere, null included; nothing stored, as row 8); `401 credential_changed`; `400 kdf_too_weak`; `400 kdf_mem_not_kib_multiple`; `400 bad_kdf_salt`; `400 bad_auth_pub` | `password_change` 5/min | §3, §2.3 |
 | 22 | `PUT /account/recovery` | session†, V | `{posture, escrow?, accountState}` + proof | `200 {sealedState, seq}` | `400 escrow_not_allowed`; `400 operator_recovery_unavailable`; `400 bad_escrow`; `400 escrow_wrong_form`; `400 bad_account_state`; `409 stale_state` | † | §3.1 |
@@ -206,7 +207,7 @@ index is a defect.
 | 30 | `GET /account/delete/preview` | session, V | — | `200 AccountDeletePreview` | — | read 60/min | §13 |
 | 31 | `POST /account/delete` | session†, V | `{confirmEmail, totp?, leaves}` + proof | `200 {deletedAt}` | `400 confirm_email_mismatch`; `403 reauth_failed`; `401 credential_changed`; `400 totp_code_required`; `400 bad_totp_code` (the proof before the code, §13); `409 account_delete_blocked {blockers}`; `409 account_delete_log_stale {vaultIds}`; `400 at_ahead`; `400 bad_leaves` | `account_delete` 5/h; `totp_verify` 5/min when a code is sent; the codes' back-off (§8) | §13 |
 | **Recovery with the kit** |
-| 32 | `POST /recovery/self/verify` | none | `{email}` + proof (kit key, `recovery-verify`); legacy kit of a legacy account: `{email, recoveryAuthKey}` | `200 {recoveryTicket, userId, recoveryWrappedUvk, encryptedIdentitySeed, identityPub}` | `401 invalid_credentials` (uniform) | `recovery_verify` 5/min per IP | §12 |
+| 32 | `POST /recovery/self/verify` | none | `{email}` + proof (kit key, `recovery-verify`); legacy kit of a legacy account: `{email, recoveryAuthKey}` | `200 {recoveryTicket, userId, recoveryWrappedUvk, encryptedIdentitySeed, identityPub, role?}` | `401 invalid_credentials` (uniform) | `recovery_verify` 5/min per IP | §12 |
 | 33 | `POST /recovery/self/commit` | none, V | `{recoveryTicket, newAuthPub, newKdfSalt, newKdfParams, newWrappedUvk, newMemberRecovery{recoveryWrappedUvk, recoverySignPub}, device}` + proof (kit key, `recovery-commit`; none for a legacy kit's ticket) | `200` SessionResponse + `recoveryPieceId` | `400 old_sign_in_key` (first, before the ticket is spent: a body that names `authKey`, `newAuthKey` or `recoveryAuthKey` anywhere, null included; nothing stored, as row 8); `401 invalid_ticket`; `400 recovery_account_not_active`; `400 kdf_too_weak`; `400 kdf_mem_not_kib_multiple`; `400 bad_kdf_salt`; `400 recovery_required`; `400 bad_auth_pub`; `400 bad_recovery_pub` | `recovery_commit` 5/min per IP | §12, §2.3 |
 | 34 | `PUT /recovery/self-setup` | session†, V | `{memberRecovery}` + proof | `200 {pieceId}` | `400 old_sign_in_key` (right after the proof, before the body is read: a body that names `authKey`, `newAuthKey` or `recoveryAuthKey` anywhere, null included; nothing stored, as row 8); `400 recovery_required`; `400 bad_recovery_pub` | `recovery_setup` 5/min per device | §12 |
 | 35 | `POST /recovery/self/confirm` | session | `{pieceId?}` | `200 ok` | `409 recovery_piece_stale` | `recovery_confirm` 5/min per device | §12 |
@@ -426,7 +427,8 @@ row is V: an old (0.30.x) client gets `426 upgrade_required` ("update") on every
 ended at the swap, so it meets 426 at sign-in.
 
 The header also decides one operator rule: a session minted by a request whose header platform is
-`web` is a **web session**, and every operator route refuses it (`403 operator_web_refused`, §7).
+`web` is a **web session**, and every operator route refuses it (`403 operator_web_refused`, §7), as
+does the operator account's identity step (§3, row 97).
 
 ### 1.1 Instance policy & the POLICY-TRUST BOUNDARY
 
@@ -1203,7 +1205,7 @@ authenticator gets a bounded number of code guesses on an account, however many 
 ## 3. Account key material
 
 - `GET /account/keys` → `AccountKeys = { kdfSalt, kdfParams, wrappedUvk, encryptedIdentitySeed,
-  identityPub, recoveryConfirmed, personalWrap, genesis }`.
+  identityPub, recoveryConfirmed, personalWrap, genesis, identityStep? }`.
   - **What it asks of its caller** (established by the server's tests, 2026-11-19): any live session
     of the account, of any kind, the operator's and a web session's included, and nothing else:
     nothing of the device beyond its not being removed, no client header and no version check; it
@@ -1234,6 +1236,29 @@ authenticator gets a bounded number of code guesses on an account, however many 
     `valid-no-wrap-served` in `accountgenesis.json`), and a wrap the device already cached still
     stands. Clients run
     spec 01 §5.4's checks on it at every unlock, and cache it with the AccountKeys for offline unlock.
+  - `identityStep` is the operator account's identity step (spec 01 §5.7): the step frame of purpose
+    0x0B as canonical unpadded base64url, the exact characters the account posted (below). It is absent
+    when the account has taken no step, and always for an account whose genesis is version 3. A sign-in's
+    `accountKeys` serves it the same way. Clients run spec 01 §5.7.2 on it at every unlock and cache it
+    with the AccountKeys; a device whose cached keys lack it opens the account once it reads keys that
+    serve it.
+- `PUT /account/identity-step { step }` → `200 {}` (row 97): the operator account's one identity step
+  (spec 01 §5.7), `step` the frame as canonical unpadded base64url. Any session of the account may send
+  it, with no proof: the step's own Ed25519 signature, made with a key only the master password reaches,
+  is the proof, so a session thief can store nothing the account did not sign.
+  - **Checks, in order** (spec 01 §5.7.4): a web session → `403 operator_web_refused`; no card of the
+    stored chain names the caller as `operator` → `403 not_operator`, before the body is read (every
+    stored card counts, so a former operator that an earlier card names may still take its step after a
+    handover); a step is stored for the account, the same bytes included, or its stored genesis is
+    version 3 → `409 step_taken`, before the step is parsed; any check of the step fails →
+    `400 bad_step`, one code for every check.
+  - **Effect, in one transaction with the checks:** the step is stored (spec 02 §5, `identity_steps`)
+    and served from then on as `AccountKeys.identityStep`, byte for byte as posted, and an
+    `identity_step_stored` audit row is written. No rev, no change-feed row, no mail and no notice: the
+    step changes no key and no vault data, and the account's devices read it at their next keys fetch.
+    From then on the server's account ID for the account (§18.6) is the step's F3.
+  - A lost answer costs nothing: the command meets `409 step_taken` on a retry and opens with the stored
+    step (spec 01 §5.7.1).
 - `GET /account/state` → `{ sealedState: string | null, seq }`; `PUT /account/state { sealedState,
   baseSeq }` → `{ sealedState, seq }` or `409 stale_state`. ONE opaque blob per user,
   `Envelope(UVK, JSON, "andvari/v1|account-state|{userId}")`. Its records and their merge rules are
@@ -1309,7 +1334,11 @@ posture (spec 04 §2).
   password change); the posture:
   - `private` with an `escrow` → `400 escrow_not_allowed`;
   - `operator` while the newest stored card's `recoveryFp` is `none`, on a `public` instance (§18.6),
-    or for the operator account itself → `400 operator_recovery_unavailable`;
+    for the operator account itself, or for any account whose stored genesis is version 2 →
+    `400 operator_recovery_unavailable`. Registration takes only a version-3 genesis (§14.3), so an
+    account whose stored genesis is version 2 is the operator account of an instance set up before
+    version 3, or was until a handover made it a member; either way no recovery copy is ever made for an
+    account that recovery-cli cannot anchor (spec 04 §4);
   - `operator` with an escrow whose algorithm id (spec 01 §6.7), its first byte, is `0x01`, the old
     form → `400 escrow_wrong_form` at any size; this byte is read first, before the size and the
     fingerprint;
@@ -3081,9 +3110,18 @@ form (below) takes `recoveryAuthKey`, and no client sends it (spec 01 §2):
   `401 invalid_credentials` as a bad proof — shape-uniform across all three states, mirroring login; a
   null/absent/malformed stored key never matches. On success **only** → mint a **single-use, short-TTL, userId-bound recovery ticket**
   (same store as the §6 WS ticket) and return `{ recoveryTicket, userId, recoveryWrappedUvk,
-  encryptedIdentitySeed, identityPub }`. No UVK ciphertext is ever served before this verifier gate
+  encryptedIdentitySeed, identityPub, role }`. No UVK ciphertext is ever served before this verifier gate
   passes. `userId` is needed to open `recoveryWrappedUvk` (AD
   `andvari/v1|recovery-uvk|{userId}`) and the identity seed, and for the identity-key hard-fail.
+  `role` is the account's role, `operator` or `member`, read from the account row the verify already
+  reads (no other read, nothing written). It is optional on the wire: a server from before it sends
+  none, and a client must not take its absence to mean `member`. Where the operator account never
+  opens (spec 01 §5.7.3: the phone apps), the client refuses an account this `role`, or a card it
+  verified, names as `operator` right at this answer: before the kit opens anything, before anything
+  is derived from it, and before any commit (the verify opened no session). Where `role` is absent and
+  no card names the account, the check on the commit's own session (its `role`) stands: the commit
+  went through, its session is ended at once, the new password is in force, and the new kit is made
+  in the desktop app or andvari-cli.
 - **Phase 2 — `POST /recovery/self/commit { recoveryTicket, newAuthPub, newKdfSalt, newKdfParams,
   newWrappedUvk, newMemberRecovery: { recoveryWrappedUvk, recoverySignPub }, device: { platform, name,
   deviceSecret } }` + a `recovery-commit` proof by the kit key (none for a legacy kit's ticket)** →
@@ -4808,6 +4846,6 @@ instances already behave this way.
 |---|---|
 | Card | `PUT /instance/card` stops refusing a public card with a `recoveryFp` (that `400 bad_card` case goes). |
 | Routes | Routes 4, 5, 23, 29, 68–72 and 84–86 stop answering `404 not_found` and behave as on a private instance. |
-| Refusals | Register and `PUT /account/recovery` accept `posture: operator`; `400 operator_recovery_unavailable` is then returned only when `recoveryFp = none` or for the operator account. |
+| Refusals | Register and `PUT /account/recovery` accept `posture: operator`; `400 operator_recovery_unavailable` is then returned only when `recoveryFp = none`, for the operator account, or for an account whose stored genesis is version 2. |
 | `/sync` | `recoveryRequests` counts as on a private instance. |
 | Client rule | Store builds drop "`kind = public` means no escrow" (spec 04 §2), which needs a client release. |

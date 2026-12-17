@@ -4,6 +4,12 @@ The headless andvari client (design `docs/design/2026-11-15-onboarding-trust.md`
 home directory (`--home`, `$ANDVARI_CLI_HOME` or `~/.andvari-cli`), the engine of `:core` over the JVM's HTTP client.
 `andvari-cli --help` lists every command.
 
+`andvari-cli account identity-step [--email E]` takes the identity step of the server's operator account (spec 01 §5.7.1),
+once, with the master password, on a device whose pinned card names that account as the operator: it sends one step,
+and the account opens only with the step the server then serves. For any other account it stops before anything of
+the account is opened: where the device already knows the address's account it sends nothing; otherwise it learns it
+from its sign-in, and at once ends the session that sign-in opened.
+
 ## Secrets
 
 A secret is never a command-line argument: the master password (`--password-file` / `$ANDVARI_PASSWORD`), a new one

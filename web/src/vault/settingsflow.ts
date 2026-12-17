@@ -32,7 +32,7 @@ import { logPosition, logPositionAfter, signLogEntry, type VaultState } from "..
 import type { OpenedAccount } from "./accountopen";
 import { holdsRecovery } from "./accountdoc";
 import type { AccountStateStore } from "./accountdocstore";
-import { type FreshKit, type KitWire, reauthDecision, rotateKit } from "./kitflow";
+import { type FreshKit, KitNotSentError, type KitWire, reauthDecision, rotateKit } from "./kitflow";
 import type { GateDecision } from "./passwordgate";
 import type { PinStore, WebPin } from "./pinstore";
 import { passesReKeyFence, shouldUpgrade } from "./kdfupgrade";
@@ -73,7 +73,8 @@ export interface SettingsWire extends KitWire {
   deletePreview(): Promise<AccountDeletePreviewV2>;
   /** [sending] is called only as the delete request itself goes out, never when its challenge or signing stopped it. */
   deleteAccountWithLeaves(req: AccountDeleteRequestV2, p: Prover, sending?: () => void): Promise<number>;
-  recoverySelfSetup(req: RecoverySelfSetupRequestV2, p: Prover): Promise<string>;
+  /** [sending] is called only as the request itself goes out, never when its challenge or signing stopped it. */
+  recoverySelfSetup(req: RecoverySelfSetupRequestV2, p: Prover, sending?: () => void): Promise<string>;
   putEscrowSelf(req: EscrowSelfPut): Promise<void>;
 }
 
@@ -392,9 +393,45 @@ async function changeWithProof(
 
 // ---- The kit, and the account's own devices (spec 03 §12, §16.7, §16.8) -----------------------------------
 
-/** "Make a new recovery kit": the old kit stops working when the server stores the new piece; the caller shows and confirms it. */
-export function rotateKitFor(s: SettingsSession, password: string): Promise<Reauthed<FreshKit>> {
-  return reauthed(s, password, (p) => rotateKit(s.wire, s.opened, p));
+/**
+ * A request for a new kit of which nothing left this browser: the old kit still works, and nothing changed. Made here,
+ * never the server's code.
+ */
+export const NOT_SENT = "not_sent";
+
+/**
+ * "Make a new recovery kit": the old kit stops working when the server stores the new piece; the caller shows and confirms
+ * it. A kit the server may hold is handed on whatever else went wrong ({@link FreshKit.checkHere}); nothing of the request
+ * sent is a refusal with {@link NOT_SENT}, unless what stopped it is a refusal of its own (it then reads as before).
+ *
+ * Whether the request left is told by the wire alone: `left` is set only as the kit request itself goes out (its
+ * `sending`). Until then nothing of it was sent, whatever stopped it (the password step, a pending password change
+ * settled first, or the making of the new kit, thrown or not), so the old kit still works: {@link NOT_SENT}, never
+ * "unknown". The password step's own results (a wrong password, the rule, a session that ended) read as before.
+ */
+export async function rotateKitFor(s: SettingsSession, password: string): Promise<Reauthed<FreshKit>> {
+  let left = false;
+  const wire: KitWire = {
+    recoverySelfSetup: (req, p, sending) =>
+      s.wire.recoverySelfSetup(req, p, () => {
+        left = true;
+        sending?.();
+      }),
+    recoverySelfConfirm: (pieceId) => s.wire.recoverySelfConfirm(pieceId),
+  };
+  let r: Reauthed<FreshKit>;
+  try {
+    r = await reauthed(s, password, (p) => rotateKit(wire, s.opened, p, "settings"));
+  } catch (e) {
+    if (!left) return { kind: "refused", code: NOT_SENT };
+    throw e;
+  }
+  if (r.kind === "unknown" && r.error instanceof KitNotSentError) {
+    const why = refusalOf(r.error.error, s.wrap);
+    return why.kind === "unknown" ? { kind: "refused", code: NOT_SENT } : why;
+  }
+  if (r.kind === "unknown" && !left) return { kind: "refused", code: NOT_SENT };
+  return r;
 }
 
 /** Revokes another of the account's own devices (it is no longer a known device, §8.6). */

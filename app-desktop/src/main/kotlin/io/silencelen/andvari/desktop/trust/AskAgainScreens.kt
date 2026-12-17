@@ -33,6 +33,13 @@ internal fun askTitle(use: SecretUse): UiText? = when (use) {
     SecretUse.FILL -> null
 }
 
+/** The ask's title: the export's own for the ask before an export ([forExport], the engine's mark), else its use's. */
+internal fun askTitleFor(use: SecretUse, forExport: Boolean): UiText? =
+    if (forExport) UiText.ph(Placeholder.ASK_TITLE_EXPORT) else askTitle(use)
+
+/** The line under the title: none where the ask's yes opens no 30 seconds ([opensGrace], the engine's mark), else its use's. */
+internal fun askLineFor(use: SecretUse, opensGrace: Boolean): UiText? = if (opensGrace) askLine(use) else null
+
 /** Whether this dialog draws the ask for [use]: every use but a fill, which the desktop never asks for. */
 internal fun askDrawnHere(use: SecretUse): Boolean = use != SecretUse.FILL
 
@@ -85,19 +92,31 @@ internal fun askAgainRowShown(model: TrustModel): Boolean = model.askAgain != nu
 internal fun AskAgainDialog(model: TrustModel, s: AppSnapshot) {
     if (model.askAgain == null) return
     val ask = s.ask as? AskState.Asking ?: return
-    AskPasswordDialog(ask.use, model.askWrongShown(s), ask.waitUntilMs, onCancel = { model.cancelAsk() }) { model.answerAsk(it) }
+    AskPasswordDialog(
+        ask.use, model.askWrongShown(s), ask.waitUntilMs, forExport = ask.forExport, opensGrace = ask.opensGrace,
+        onCancel = { model.cancelAsk() },
+    ) { model.answerAsk(it) }
 }
 
 /**
  * The ask by master password, in the leave question's dialog form: the title, the quiet line under it, the field with
  * its eye, the wrong-password line (or, during a wait, the wait's line) in the error colour, then Cancel and Confirm.
  * Enter confirms and Escape cancels. The typed text lives only while the dialog is on show and is emptied when it is
- * handed over. The field has the keyboard's focus when the dialog opens.
+ * handed over. The field has the keyboard's focus when the dialog opens. [forExport] and [opensGrace]: the engine's
+ * marks of the ask, the export's own title and no line where its yes opens no 30 seconds.
  */
 @Composable
-internal fun AskPasswordDialog(use: SecretUse, wrong: Boolean, waitUntilMs: Long?, onCancel: () -> Unit, onConfirm: (CharArray) -> Unit) {
+internal fun AskPasswordDialog(
+    use: SecretUse,
+    wrong: Boolean,
+    waitUntilMs: Long?,
+    forExport: Boolean = false,
+    opensGrace: Boolean = true,
+    onCancel: () -> Unit,
+    onConfirm: (CharArray) -> Unit,
+) {
     if (!askDrawnHere(use)) return
-    val title = askTitle(use)
+    val title = askTitleFor(use, forExport)
     var typed by remember(use) { mutableStateOf("") }
     val field = remember { FocusRequester() }
     LaunchedEffect(use) { field.requestFocus() }
@@ -124,7 +143,7 @@ internal fun AskPasswordDialog(use: SecretUse, wrong: Boolean, waitUntilMs: Long
         title = if (title != null) { { Say(title) } } else null,
         text = {
             Column {
-                askLine(use)?.let {
+                askLineFor(use, opensGrace)?.let {
                     Say(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Gap(16)
                 }

@@ -43,6 +43,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.silencelen.andvari.app.BrandSigil
 import io.silencelen.andvari.app.SigilMark
+import io.silencelen.andvari.app.andvariCardColors
 
 /** The old save confirm runs on the old code and never runs in this app: saves are queued by [AutofillSave]. */
 internal const val OLD_SAVE_CONFIRM_RETIRED = true
@@ -150,7 +151,7 @@ internal fun SaveCard(
 ) {
     val update = plan as? LoginPlan.Update
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Card(Modifier.fillMaxWidth()) {
+        Card(Modifier.fillMaxWidth(), colors = andvariCardColors()) {
             Column(Modifier.padding(20.dp)) {
                 Text(if (update != null) "Update login?" else "Save to andvari?", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(4.dp))
@@ -199,7 +200,7 @@ internal fun CardSaveCard(
 ) {
     val isUpdate = plan is CardPlan.Update
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Card(Modifier.fillMaxWidth()) {
+        Card(Modifier.fillMaxWidth(), colors = andvariCardColors()) {
             Column(Modifier.padding(20.dp)) {
                 Text(if (isUpdate) "Update card?" else "Save card to andvari?", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(4.dp))
@@ -236,7 +237,7 @@ internal fun UnlockToSaveCard(
 ) {
     var password by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-        Card(Modifier.fillMaxWidth()) {
+        Card(Modifier.fillMaxWidth(), colors = andvariCardColors()) {
             Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 // #25: geometry, not the raw ᛅ codepoint (tofu on font-hostile surfaces) — see
                 // Theme.kt BrandSigil.

@@ -130,7 +130,16 @@ enum class IphoneInputKind(internal val secret: Boolean) {
  * without the rows above every screen (the ask before a secret is shown or copied among them); null exactly while
  * [sheet] is null. Swift draws it under the sheet, still, as this list carries it, never a list it kept from before the
  * sheet, and lets it go with the sheet. No tap of it ever acts: the form never offers its rows, so a press, an input, a
- * tick or a scan of it does nothing. Its own [sheet] is null and its [fileMark] 0, and it gives no file.
+ * tick or a scan of it does nothing. Its own [sheet] is null, its [fileMark] 0, its [refresh] null and its [syncing]
+ * false, and it gives no file.
+ *
+ * [refresh]: the list's pull to sync, null where the list offers none. Where it stands, Swift lets the person pull the
+ * list down, calls [IphoneRefresh.pull] at the pull and holds its refresh control until the callback it handed is called.
+ *
+ * [syncing]: a sync runs now (a sync now, from its press or a pull, or the engine's own), false otherwise and on every
+ * list but the vault's own. While it holds, Swift draws the sync mark, a small spinner, as the first of the bar's
+ * trailing items: the place of the list's Sync now press, which the list does not draw while a sync runs, so the bar
+ * does not shift. A screen reader hears the mark as [syncingSaid].
  */
 class IphoneRowList internal constructor(
     val screenKey: String,
@@ -142,6 +151,8 @@ class IphoneRowList internal constructor(
     val pageMark: String,
     val sheet: String? = null,
     val sheetBase: IphoneRowList? = null,
+    val refresh: IphoneRefresh? = null,
+    val syncing: Boolean = false,
     private val take: () -> IphoneFile?,
     /**
      * Goes up each time a copy of a stored secret, answered through the ask, hands its form a clip to put on the
@@ -153,6 +164,9 @@ class IphoneRowList internal constructor(
     val clipMark: Int,
     private val clipTake: () -> IphoneClip?,
 ) {
+    /** The words a screen reader hears on the sync mark while [syncing]: "Syncing". None otherwise. */
+    val syncingSaid: IphoneText? get() = if (syncing) IphoneText.ph(IphonePlaceholder.SYNCING) else null
+
     /**
      * The file a run handed the form, given once in all and forgotten in the same call: any list its form read after the
      * file began to wait may take it, and the first take of them gets it. Null when none waits, when another list took
@@ -167,6 +181,21 @@ class IphoneRowList internal constructor(
      * the check run it was copied on stands no more, or when it waited untaken for a second or more.
      */
     fun takeClip(): IphoneClip? = clipTake()
+}
+
+/**
+ * The pull to sync of an [IphoneRowList] ([IphoneRowList.refresh]). A pull starts the sync the list's tap starts, only
+ * where that tap may start one now, as a press of the list would; where a sync already runs it starts none and waits for
+ * that one; where none may start (something is busy, the vault is locked, another page stands now) it starts none.
+ */
+class IphoneRefresh internal constructor(private val form: IphoneForm, internal val tap: IphoneTap) {
+    /**
+     * The person pulled the list down. [done] is called exactly once, on the main thread: when the sync this pull started
+     * or found running ends, whatever it answered (done, failed, not done), and also when a lock, a sign-out or the
+     * model's end cuts it short; at once where no sync started and none runs. A fault [done] throws is said above the
+     * screen, never thrown on.
+     */
+    fun pull(done: () -> Unit) = form.pull(this, done)
 }
 
 /**
@@ -300,6 +329,11 @@ sealed class IphoneRow(val id: String) {
      * (recorded, mirrored or shown over AirPlay), Swift draws the text hidden whatever the eye said, with no eye and
      * nothing to copy, and keeps the text as typed; the eye is closed again, so that the end of the capture shows the
      * text only after a press of the eye.
+     *
+     * [inBar]: Swift draws the input in the page's top bar as the system's search field, with its [label] as the
+     * placeholder, and never among the rows; it keeps its id, its typed text and its echo as any input does. Only an
+     * input of the kind [IphoneInputKind.SEARCH] stands there: the row refuses the bar to any other kind, whatever it
+     * was built with.
      */
     class Input internal constructor(
         id: String,
@@ -321,9 +355,23 @@ sealed class IphoneRow(val id: String) {
          * hint, as the field's spoken value; typing replaces the stored secret. Null for every other input.
          */
         val kept: IphoneText? = null,
+        inBar: Boolean = false,
+        /** What a change of the typed text tells ([changed]); null where it tells nothing. */
+        private val onChange: (() -> Unit)? = null,
     ) : IphoneRow(id) {
+        /**
+         * Swift calls this at every change of the typed text, of any kind, and hands nothing of the text: an editor's
+         * input tells its editor that it holds work not saved yet; any other input does nothing.
+         */
+        fun changed() {
+            onChange?.invoke()
+        }
+
         /** The row itself refuses an echo of a secret kind, whatever it was built with. */
         val echo: Boolean = echo && !kind.secret
+
+        /** The row itself refuses the bar to any kind but a search, whatever it was built with. */
+        val inBar: Boolean = inBar && kind == IphoneInputKind.SEARCH
 
         /** Where an echoed input hands its text; null where the row is not echoed. */
         val tap: IphoneTextTap? = if (this.echo) tap else null
@@ -339,6 +387,13 @@ sealed class IphoneRow(val id: String) {
          * label's own words; null without an eye.
          */
         val eyeHide: IphoneText? = if (eye) IphoneText.ph(IphonePlaceholder.HIDE_FIELD_NAMED, label.shown()) else null
+
+        /**
+         * Drawn only, never text of the field and never sent: the fixed stand-in Swift draws while a [kept] field stays
+         * empty, the eight bullets every hidden secret shows in its place ([IphoneItemRows.MASK]). A screen reader hears
+         * [kept] in its place, never the bullets. Null where [kept] is null.
+         */
+        val keptFace: String? = if (kept != null) IphoneItemRows.MASK else null
     }
 
     /** A box with words; Swift hands a tick or a clear to [tap] and the state lives in the shared code's form. */

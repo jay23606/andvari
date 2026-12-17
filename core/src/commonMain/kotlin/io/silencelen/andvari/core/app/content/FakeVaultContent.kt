@@ -398,6 +398,14 @@ class FakeVaultContent private constructor(
         controller.publish()
     }
 
+    /**
+     * Every sync from now on (true) runs on and never ends until it is cut off, or each ends at once again (false): for
+     * pictures of a sync that runs. A sync already under way is not changed.
+     */
+    fun holdSyncs(on: Boolean) {
+        fake.syncsHeld = on
+    }
+
     /** The server's card chain forked on this device (design §4.4): for good. */
     fun stopServer() {
         fake.forked = true
@@ -585,6 +593,9 @@ internal class FakeContentSource(val crypto: CryptoProvider) : ContentSource, Co
     val refused = ArrayList<Queued>()
     val noticeList = ArrayList<ItemNotice>()
     var offline = false
+
+    /** Every sync runs on until it is cut off ([FakeVaultContent.holdSyncs]). */
+    var syncsHeld = false
     /** The server's card chain forked ([FakeVaultContent.stopServer]): for good. */
     var forked = false
 
@@ -667,6 +678,7 @@ internal class FakeContentSource(val crypto: CryptoProvider) : ContentSource, Co
     private fun scripted(): ItemFailure? = nextFailure.also { nextFailure = null }
 
     override suspend fun sync(): ItemResult<SyncReport> {
+        if (syncsHeld) kotlinx.coroutines.awaitCancellation()
         if (stopped) return ItemResult.Failed(ItemFailure.Halted)
         scripted()?.let { return ItemResult.Failed(it) }
         if (offline) return ItemResult.Failed(ItemFailure.Unreachable(NoAnswerKind.TRANSPORT))

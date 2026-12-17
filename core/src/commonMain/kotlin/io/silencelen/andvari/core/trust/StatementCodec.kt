@@ -556,6 +556,41 @@ internal object StatementCodec {
         return bytes
     }
 
+    /** Spec 01 §5.1 and §5.7, purpose 0x0B ([IdentityStep]): a code outside [TrustPurpose], parsed by the same matcher. */
+    private val IDENTITY_STEP = t(
+        *HEAD, "userId" to FieldType.UUID, "identityKey" to FieldType.B64_32, "kemKey" to FieldType.HEX64, "pqSig" to FieldType.PQSIG,
+        "genesisHash" to FieldType.HEX64, "issuedAt" to FieldType.MS,
+    )
+
+    /** The literals the step template's `purpose` may hold before the literal check: every statement literal and its own. */
+    private val STEP_LITERALS: Set<String> = TrustPurpose.LITERALS + IdentityStep.LITERAL
+
+    /**
+     * Spec 01 §5.7.2 step 6 for an identity step (purpose 0x0B, outside [TrustPurpose]): `bad_frame` for a length outside
+     * 2..1024; `non_canonical` when the statement is not printable ASCII or not the canonical rendering of the version-3
+     * template with every value in its grammar; `needs_newer_andvari` for a `pqSig` other than `"none"`; `bad_statement`
+     * when `v` is not 3 or the `purpose` literal is another's. The verdict is its code, as [IdentityStep] names it.
+     */
+    fun parseIdentityStep(statement: ByteArray): Checked<RawStatement, String> {
+        if (statement.size !in SignedFrame.MIN_STATEMENT_BYTES..SignedFrame.MAX_STATEMENT_BYTES) return Checked.Refused(FrameVerdict.BAD_FRAME.code)
+        if (!isPrintableAscii(statement)) return Checked.Refused(FrameVerdict.NON_CANONICAL.code)
+        val raw = matchWhole(statement, IDENTITY_STEP, STEP_LITERALS) ?: return Checked.Refused(FrameVerdict.NON_CANONICAL.code)
+        if (raw.str("pqSig") != GenesisFields.PQ_SIG_NONE) return Checked.Refused(IdentityStep.NEEDS_NEWER_ANDVARI)
+        if (raw.str("v") != IdentityStep.VERSION.toString() || raw.str("purpose") != IdentityStep.LITERAL) return Checked.Refused(FrameVerdict.BAD_STATEMENT.code)
+        return Checked.Ok(raw)
+    }
+
+    /**
+     * The canonical bytes of an identity step with [fields] (every field but `v` and `purpose`, as its statement text).
+     * Refuses (`IllegalArgumentException`) whatever [parseIdentityStep] would refuse.
+     */
+    fun encodeIdentityStep(fields: Map<String, String>): ByteArray {
+        val bytes = render(IDENTITY_STEP, IdentityStep.LITERAL, fields, emptyMap(), IdentityStep.VERSION)
+        val back = parseIdentityStep(bytes)
+        require(back is Checked.Ok) { "${IdentityStep.LITERAL} statement is outside its grammar (${back.verdictOrNull()})" }
+        return bytes
+    }
+
     /** The §2 parse of a STORED genesis frame that also takes version 2; for [AccountGenesis.signerOf] only. */
     fun parseStoredGenesisFrame(frame: ByteArray): Checked<ParsedFrame, FrameVerdict> {
         val parts = when (val split = SignedFrame.split(frame)) {

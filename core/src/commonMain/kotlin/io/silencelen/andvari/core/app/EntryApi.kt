@@ -2208,9 +2208,11 @@ enum class KitRecoverResult(override val trouble: Trouble? = null, override val 
     IDENTITY_FAULT(sentence = CopyKey.IDENTITY_FAULT_ADDRESS_KNOWN),
 
     /**
-     * The kit is the server's operator account's (its pinned card names that account as the operator), and this is a
-     * phone (§9.1): as [SignInAnswer.OPERATOR_NEEDS_COMPUTER]. Nothing was changed; recover it in the desktop app or
-     * `andvari-cli`. The kit's secret is gone from this device, as on every refusal here.
+     * The kit is the server's operator account's (the verify's answer gives the account the operator role, or its pinned
+     * card names that account as the operator), and this is a phone (§9.1, spec 01 §5.7.3): as
+     * [SignInAnswer.OPERATOR_NEEDS_COMPUTER]. Refused at the verify's answer, before the kit opened anything: nothing was
+     * changed, and no commit was sent; recover it in the desktop app or `andvari-cli`. The kit's secret is gone from this
+     * device, as on every refusal here.
      */
     OPERATOR_NEEDS_COMPUTER,
 
@@ -2296,12 +2298,14 @@ enum class ReplacePasswordResult(override val trouble: Trouble? = null, override
     MAY_HAVE_WORKED,
 
     /**
-     * The recovered account is its server's operator account, and this is a phone (§9.1), found only from the
-     * session the commit answered with (a kit recovery is refused before that, at [KitRecoverResult.OPERATOR_NEEDS_COMPUTER],
-     * when the pinned card names the account as its operator). The commit went through: **the new master password is
-     * in force** and the old kit is dead. The session it opened is ended at once and nothing of the account is kept
-     * here; the journey is back at the first screen. Sign in with the new password in the desktop app or
-     * `andvari-cli`, which then makes the account's new kit.
+     * A recovery's commit landed for its server's operator account, on a phone (§9.1, spec 01 §5.7.3), which never keeps
+     * that account; known only from the session the commit answered with. Answered after a kit recovery's commit (the
+     * after-commit check, which stands where the verify's answer carried no role, a server's from before that field, spec
+     * 03 §12, and no card this phone verified named the account: either refuses before the commit, at
+     * [KitRecoverResult.OPERATOR_NEEDS_COMPUTER]) and after the operator's help's commit. **The new master password is in
+     * force** and the old kit is dead; the new kit was wiped unseen. The session the commit opened is ended at once and
+     * nothing of the account is kept here; the journey is back at the first screen. The new kit is made in the desktop
+     * app or `andvari-cli`, after a sign-in there with the new password.
      *
      * GAP (§9.1): the design gives no sentence for it.
      */

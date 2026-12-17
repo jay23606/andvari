@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import io.silencelen.andvari.app.EmptySigil
 import io.silencelen.andvari.app.SigilMark
 import io.silencelen.andvari.app.Wordmark
+import io.silencelen.andvari.app.andvariCardColors
 import io.silencelen.andvari.app.launchOvertakable
 import io.silencelen.andvari.core.app.ItemSummary
 import io.silencelen.andvari.core.app.content.ContentState
@@ -381,7 +382,7 @@ internal fun sharedVaultMark(item: ItemSummary): String? =
  */
 @Composable
 internal fun ItemCard(item: ItemSummary, onClick: () -> Unit) {
-    Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
+    Card(onClick = onClick, modifier = Modifier.fillMaxWidth(), colors = andvariCardColors()) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             // Decoration: screen readers read the name itself.
             ItemTile(tileMark(item.type, item.name))

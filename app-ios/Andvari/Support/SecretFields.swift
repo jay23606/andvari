@@ -66,6 +66,9 @@ struct SecretTextField: UIViewRepresentable {
     /// Whether the return key also lets go of the keyboard after [onSubmit], as a SwiftUI field's return does: a row
     /// whose return key ends or presses something. A return that moves on to another input leaves that to the focus.
     var resignOnReturn: Bool = false
+    /// While the field is empty, the words VoiceOver reads as its value in place of the placeholder (a kept secret's
+    /// hint, whose stand-in is the placeholder); nil leaves the field's own value.
+    var emptyValue: String? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -99,6 +102,7 @@ struct SecretTextField: UIViewRepresentable {
         field.tintColor = UIColor(Palette.gold)
         if let identifier = identifier { field.accessibilityIdentifier = identifier }
         if let label = label { field.accessibilityLabel = label }
+        context.coordinator.speak(field)
         // Every key typed changes the binding, and every change runs this update. Focus is therefore applied only when the
         // caller's request changes: an update that merely repeats "false" must never resign the field the person is typing
         // in (it did, after every key, in the login and card editors, which pass no focus at all). The first update asks
@@ -124,6 +128,8 @@ struct SecretTextField: UIViewRepresentable {
         var parent: SecretTextField
         /// The caller's focus request as last applied; nil before the first update.
         var requestedFocus: Bool?
+        /// Whether the field's spoken value is the caller's [emptyValue], set here.
+        private var speaksEmptyValue = false
 
         init(_ parent: SecretTextField) {
             self.parent = parent
@@ -131,6 +137,17 @@ struct SecretTextField: UIViewRepresentable {
 
         @objc func changed(_ field: UITextField) {
             parent.text = field.text ?? ""
+            speak(field)
+        }
+
+        /// While the field is empty and the caller gives [emptyValue], VoiceOver reads those words as its value; once it
+        /// holds text, or the caller gives none, the field's own value again. A field never given one is left alone.
+        func speak(_ field: UITextField) {
+            let words = (field.text ?? "").isEmpty ? parent.emptyValue : nil
+            if words != nil || speaksEmptyValue {
+                field.accessibilityValue = words
+                speaksEmptyValue = words != nil
+            }
         }
 
         func textFieldShouldReturn(_ field: UITextField) -> Bool {
@@ -157,6 +174,9 @@ struct SecretTextEditor: UIViewRepresentable {
     var monospaced: Bool = false
     var identifier: String? = nil
     var label: String? = nil
+    /// While the text is empty, the words VoiceOver reads as its value (a kept secret's hint, whose stand-in the caller
+    /// draws over the empty view); nil leaves the view's own value.
+    var emptyValue: String? = nil
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -183,11 +203,14 @@ struct SecretTextEditor: UIViewRepresentable {
         view.tintColor = UIColor(Palette.gold)
         view.accessibilityIdentifier = identifier
         if let label = label { view.accessibilityLabel = label }
+        context.coordinator.speak(view)
     }
 
     @MainActor
     final class Coordinator: NSObject, UITextViewDelegate {
         var parent: SecretTextEditor
+        /// Whether the view's spoken value is the caller's [emptyValue], set here.
+        private var speaksEmptyValue = false
 
         init(_ parent: SecretTextEditor) {
             self.parent = parent
@@ -195,6 +218,16 @@ struct SecretTextEditor: UIViewRepresentable {
 
         func textViewDidChange(_ view: UITextView) {
             parent.text = view.text ?? ""
+            speak(view)
+        }
+
+        /// As [SecretTextField.Coordinator.speak]: the caller's [emptyValue] while the text is empty, else the view's own.
+        func speak(_ view: UITextView) {
+            let words = (view.text ?? "").isEmpty ? parent.emptyValue : nil
+            if words != nil || speaksEmptyValue {
+                view.accessibilityValue = words
+                speaksEmptyValue = words != nil
+            }
         }
     }
 }

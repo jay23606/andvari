@@ -883,7 +883,8 @@ empty      = 0x00 ‖ 0x00 0x00             (alg 0, length 0, no value)
   contact pins (spec 02 §9), which keep `identityPub`, the full `ek` and `pqSig`, and compare all
   three; the genesis (§5.4), which names every input; the account ID on the recovery kit and in every
   notice; and the server's own short form for the operator's list and its mails (spec 03 §18.6), which
-  it computes from the stored genesis. The Trust Gate's operator key short form is not an account's F3:
+  it computes from the stored genesis, or from the stored step for an operator account that took one
+  (§5.7). The Trust Gate's operator key short form is not an account's F3:
   it names the card's Ed25519 key (§5.2), and card 0 stays as it is.
 - **Why both keys are hashed into F3 rather than signed.** An account's statements are signed only
   with Ed25519. If elliptic curves fail, a signed statement binding the ML-KEM key could be forged
@@ -906,12 +907,11 @@ and card 0 stays as it is. That account takes one step instead:
   version 2, and only once: **at most one step per account chain**, and a second is refused, because
   otherwise whoever can later forge Ed25519 could move the operator's ML-KEM key to one of their own and
   receive what is sealed to it. Every other request is refused (`403 not_operator`, `409 step_taken`,
-  `400 bad_step`). A client accepts a version-2 genesis only together with a step that passes the checks
-  below and only for an account some card of the pinned chain names as `operator`; any other version-2
-  genesis is the identity fault (§5.4). The reason: every other account is wiped and registered again
+  `400 bad_step`). A client opens a version-2 genesis only as 5.7.2 says, and makes a step only as 5.7.1
+  says. The reason: every other account is wiped and registered again
   with a version-3 genesis, so allowing the step elsewhere would only open a weaker way in for accounts
   that do not need one.
-- **Checks at every unlock** of such an account, after the version-2 genesis passes §5.4: the parse
+- **Checks at every unlock** of such an account (in 5.7.2's order), after the version-2 genesis passes §5.4: the parse
   verdicts; the signer equals the account's own Ed25519 key, and equals the `operatorSignKey` of the
   card that names the account as `operator` (`signer_not_pinned_key`); the signature
   (`bad_signature`); `genesisHash` equals `H(genesis)`, and `userId`, `identityKey` and `kemKey` equal
@@ -925,6 +925,101 @@ and card 0 stays as it is. That account takes one step instead:
 - **Its strength.** The step binds the ML-KEM key with an Ed25519 signature alone, so it is only as
   strong as Ed25519, exactly as card 0 is (spec 05 R49). People who link with the operator account
   after the step pin its F3 like any other account's.
+
+**5.7.1 Taking the step (the operator's own device).** Only andvari-cli makes and sends a step, by the
+command `andvari-cli account identity-step`, with the account's master password, on a device whose
+pinned card names the account as `operator`. No other client makes or sends one: the desktop app doesn't
+open the account until the step is taken (it shows its general security fault line), and the web vault,
+the extension and the phone apps never open the operator account (5.7.3).
+
+1. The command signs in (spec 03 §2; an account still on the legacy sign-in key takes the upgrade of
+   spec 03 §2.2 first) and reads the account keys, opening nothing. If they serve an `identityStep`,
+   it takes no step and opens as 5.7.2. The account must be one that an operator pair this device
+   holds names (its pinned card's, or the pair it kept with a step it accepted; never a server value):
+   any other account is a member, whatever its genesis. A device that records the address's account
+   decides this before it sends anything; a device with none decides it right after the sign-in's
+   answer, before anything of the account is opened. A member gets the command's own refusal (not the
+   identity fault) and a non-zero exit, the session the sign-in opened is ended, and nothing is kept.
+2. It opens the identity seed and makes the account's keys (§5, §5.6), then runs 5.7.2 steps 1 to 4,
+   and checks the seed's identity key against this device's own record of it, before anything is
+   signed (§5, `self_identity_mismatch`). Any failure is the identity fault, nothing is sent, and the
+   session the sign-in opened is ended. A version-3 genesis needs no step: the command sends nothing
+   and opens as 5.7.2.
+3. It writes the step (the frame of 5.7): `kemKey` from the seed's `ek`, `genesisHash` = H(the served
+   genesis frame), `issuedAt` = now, and signs it with the seed's Ed25519 key under 0x0B.
+4. It runs its own frame through 5.7.2 steps 6 to 9, against the seed it holds, the served genesis and
+   the operator pairs this device holds. If any check fails, it sends nothing: a stored step can never
+   be replaced (`409 step_taken`), so a step the account's devices would refuse must never reach the
+   server. It then wipes the UVK, the seed, the private keys and `dk`.
+5. Until the step is served back and passes 5.7.2, the ML-KEM key is used for nothing else: nothing is
+   sealed to `ek` or opened with `dk`, no account ID is shown or compared, and no link, grant, answer
+   or vault is opened.
+6. It sends `PUT /account/identity-step {step}` (spec 03 §3). `200`: stored. `409 step_taken`: a step
+   is already stored. Any other answer stops the command, and nothing is kept.
+7. It reads the account keys again and opens as 5.7.2 with the served step. Only then does the device
+   keep the step's hash (5.7.2 step 11).
+
+**5.7.2 Opening a version-2 genesis (every open, desktop app and andvari-cli).** The open is handed the
+operator pairs (userId, `operatorSignKey`) of the cards this device holds: its pinned card's, plus the
+pair it kept with a step it accepted. It is also handed the step hash it keeps for the account, if
+any. In order; the first failure decides:
+
+1. The served `identityPub` equals the seed's (`identity_mismatch`); a genesis is served
+   (`no_genesis`); the genesis frame and statement parse (§5.1 steps 1 to 6, under the version-3 or
+   the version-2 template).
+2. A version-3 genesis: §5.4 as today. An `identityStep` served beside it is `bad_statement`.
+3. A version-2 genesis whose `userId` no handed pair names: `bad_statement`. The step is not read.
+4. The version-2 genesis passes §5.4's checks under its own template, each with §5.4's verdict: the
+   signer is byte for byte the seed's Ed25519 key (`signer_not_pinned_key`); the signature
+   (`bad_signature`); `identityKey` (`identity_mismatch`); `userId` (`user_mismatch`); `instanceId`
+   (`instance_mismatch`); `personalVaultId` (`personal_vault_mismatch`). A version-2 genesis names no
+   `kemKey`; the step supplies it.
+5. No `identityStep` served: `no_identity_step`.
+6. The step frame: §5.1 step 1 with 0x0B as the expected purpose (`bad_frame`, `unknown_format`);
+   steps 2 to 5 against the identity-step version-3 template (`non_canonical`; a `pqSig` other than
+   `"none"` is `needs_newer_andvari`); step 6, `v` is 3 and the literal is `identity-step`
+   (`bad_statement`).
+7. The signer is byte for byte the seed's Ed25519 key AND the `operatorSignKey` of the pair naming the
+   account (`signer_not_pinned_key`).
+8. The signature verifies over M (§5.1) (`bad_signature`).
+9. `genesisHash` = H(the served genesis frame); `userId` is the account's; `identityKey` is the seed's
+   `identityPub`; `kemKey` = hexLower(SHA-256(the seed's `ek`)). Any failure: `identity_mismatch`.
+10. A kept step hash for the account that is not H(step): `identity_mismatch`.
+11. The self-identity record (§5, `self_identity_mismatch`) and the personal wrap, as today. F3 comes
+    from the step's `identityKey` and `kemKey`, with the empty place. If no hash is kept, the device
+    keeps H(step) and the pair checked in step 7 with the identity record: written once, from the
+    first open that accepted a step, never from a server value, and kept through sign-out and the end
+    of every session. A kept record that does not read counts as none, as on a new install (spec 05
+    R49).
+
+Each failure of steps 1 to 10 is the identity security fault, and it wipes the UVK, the seed, every
+private key and `dk` before it returns. Vectors: `spec/test-vectors/identity-step.json`.
+
+**5.7.3 Where.** Only the desktop app and andvari-cli open the operator account (spec 05 R30). On the
+phone apps, the web vault and the extension the operator refusal runs before any open: whenever the
+sign-in answer's `role`, or a pinned card this device verified, names the account as `operator`, the
+app refuses the account with its own operator refusal, and nothing of the account is opened or used
+first, whatever its genesis (version 2 with a step or without one, or version 3). A phone's recovery
+with the kit refuses it at the verify's answer (its `role`, spec 03 §12, or the pinned card), before
+the kit opens anything and before any commit. A served role may
+only refuse, never open: a hostile server that names an account as operator can only deny it service,
+which it can do anyway. Their opens are handed no operator pair, so the version-2 genesis of an account
+that no role and no card names is `bad_statement` at 5.7.2 step 3. On the server's side, the operator
+routes and the step's route refuse a web session (spec 03 §7, `operator_web_refused`).
+
+**5.7.4 The server** (`PUT /account/identity-step`, spec 03 §3), in order: (0) a web session gives
+`403 operator_web_refused`. (1) No card of the stored chain names the caller as `operator`:
+`403 not_operator`, before the body is read. (2) A step is stored for the account, or its stored
+genesis is version 3: `409 step_taken`, before the step is parsed. (3) Any of these gives
+`400 bad_step`: the step does not parse (§5.1 steps 1 to 6 with 0x0B as the expected purpose, under the
+identity-step version-3 template; a `pqSig` other than `"none"` included); its signer is not byte for
+byte the `operatorSignKey` of a card naming the account, or its X25519 image is not the stored
+`identityPub` (so a step validly signed under the negated key, which passes the image check, is
+refused); the signature fails; `genesisHash` is not H(the stored genesis frame); `userId` is not the
+caller; `identityKey` is not the stored `identityPub`. (4) The step is stored in the same transaction as
+the checks (spec 02 §5, `identity_steps`): `200 {}`. The server cannot check `kemKey` (it holds no
+seed). It refuses a bad step at the door because a stored step can never be replaced and every device
+refuses a bad one, so the operator would be locked out for good.
 
 ### 5.8 Accepting the operator role (purpose 0x0D)
 
@@ -1922,7 +2017,8 @@ database (spec 02 section 5.1):
       design §3.11 has each point; **not kept yet (2026-11-21):** `andvari-cli` has no sweep, R46): every record kept by the id of an
       account the device knows nowhere goes, whatever the tie said when something ended (the
       identity record, which goes last, the stored account state with its marks, the vault logs'
-      records, the item engine's records, the recovery mirror, the escrow mark). An account is known
+      records, the item engine's records, the recovery mirror, the escrow mark, the kept identity
+      step's hash and pair of 5.7.2 step 11). An account is known
       while a session is kept for it (by this process's keeper, or in the secure store now), a copy is
       held for it at any address, an address record at any server names it, or something of it is in
       flight (an end of the person's own not yet settled, a forgetting not finished, a deletion whose

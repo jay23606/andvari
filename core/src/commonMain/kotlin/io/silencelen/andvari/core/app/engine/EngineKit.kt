@@ -65,6 +65,17 @@ internal class EngineKit(private val app: EngineAppApi) : KitApi {
         /** Made in Settings: also after another device's newer kit voided it and it was made again here. */
         val fromSettings = reason == KitReason.MADE_IN_SETTINGS
 
+        /**
+         * A Settings kit whose check cannot be told to the server: the server took it but its id did not read here, or the
+         * answer was lost after the request left. Its check is made on this device only ([confirmHere]), and it is never
+         * held across a lock ([keeps]): the kept "kit confirmed" stays as the server left it, so the next unlock asks for a
+         * fresh kit where the server holds none confirmed.
+         */
+        var checkHere = false
+
+        /** On the reveal, before anything else: how things stand at the server for [checkHere] ([KitScreen.earlierKitVoidLine]). */
+        var serverLine: io.silencelen.andvari.core.app.CopyKey? = null
+
         fun wipe() {
             kit?.wipe()
             kit = null
@@ -171,7 +182,7 @@ internal class EngineKit(private val app: EngineAppApi) : KitApi {
      * One record at a time: every new kit removes the others.
      */
     private fun keeps(s: Showing): Boolean =
-        s.fromSettings && (s.step == KitStep.REVEAL || s.step == KitStep.CONFIRM) && s.notKept == null && s.kit != null
+        s.fromSettings && (s.step == KitStep.REVEAL || s.step == KitStep.CONFIRM) && s.notKept == null && !s.checkHere && s.kit != null
 
     /** The wait before a held kit's day ends; a test hands its own. */
     internal var wait: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) }
@@ -345,7 +356,7 @@ internal class EngineKit(private val app: EngineAppApi) : KitApi {
     }
 
     override fun setKitAside(screen: io.silencelen.andvari.core.app.KitScreen): io.silencelen.andvari.core.app.KitAside {
-        val s = on(screen)?.takeIf { !it.inEntry && it.fromSettings && it.notKept == null && it.kit != null }
+        val s = on(screen)?.takeIf { !it.inEntry && it.fromSettings && it.notKept == null && !it.checkHere && it.kit != null }
             ?: return io.silencelen.andvari.core.app.KitAside.NOT_ASIDE
         val held = when (s.step) {
             KitStep.CONFIRM -> io.silencelen.andvari.core.app.KitAside.CHECK_HELD
@@ -474,6 +485,7 @@ internal class EngineKit(private val app: EngineAppApi) : KitApi {
         val (limit, warnBefore, warning) = KitScreen.idleLimits(policy, s.notKept != null)
         val void = when {
             s.step != KitStep.REVEAL -> null
+            s.serverLine != null -> s.serverLine
             s.afterThreeWrong -> io.silencelen.andvari.core.app.CopyKey.KIT_NEW_AFTER_THREE_WRONG
             s.replacesShown -> io.silencelen.andvari.core.app.CopyKey.KIT_EARLIER_NOT_CONFIRMED_VOID
             else -> null
@@ -553,12 +565,42 @@ internal class EngineKit(private val app: EngineAppApi) : KitApi {
             return KitConfirmResult.STALE
         }
         val userId = app.keeper.established?.userId
-        val r = try {
-            app.working { settings.rotateKit(password) }
-        } catch (e: io.silencelen.andvari.core.crypto.KeysGoneException) {
-            // A lock before the request went: nothing was sent, the old kit stands.
-            return KitConfirmResult.STALE
+        // The new kit as it stood just before its request went: shown in Settings when the answer is lost after that, so a
+        // kit the server may hold is never thrown away. Wiped on every way out where it is not shown.
+        var sent: RevealedKit? = null
+        try {
+            val answered = try {
+                app.working {
+                    settings.rotateKit(password) { k ->
+                        k.secret?.let { secret ->
+                            sent?.wipe()
+                            sent = RevealedKit(k.groups, k.qr, "", k.accountId, secret.copyOf())
+                        }
+                    }
+                }
+            } catch (e: io.silencelen.andvari.core.crypto.KeysGoneException) {
+                // A lock before the request went: nothing was sent, the old kit stands.
+                return KitConfirmResult.STALE
+            }
+            val lost = sent
+            val (result, shown) = rotated(s, answered, lost, userId)
+            if (shown != null && shown === lost) sent = null
+            return result
+        } finally {
+            sent?.wipe()
         }
+    }
+
+    /**
+     * What the rotation [answered] comes to on [s]; [lost] is the kit as it stood before its request went (or null).
+     * Answers the result and the kit put on show, if any.
+     */
+    private suspend fun rotated(s: Showing, answered: Reauthed<RevealedKit>, lost: RevealedKit?, userId: String?): Pair<KitConfirmResult, RevealedKit?> {
+        // In the journey an id that does not read is answered as before: the kit is wiped, and one read settles the mark.
+        val r = if (s.inEntry && answered is Reauthed.Done && answered.value.pieceId.isEmpty()) {
+            answered.value.wipe()
+            Reauthed.Unknown
+        } else answered
         // The server replaced the kit: the old one is void and the new one is not confirmed until it is, whatever the
         // screen does next (a lock, a crash, the screen left).
         if (r is Reauthed.Done && userId != null) app.keeper.recoveryUnconfirmed(userId)
@@ -573,37 +615,56 @@ internal class EngineKit(private val app: EngineAppApi) : KitApi {
         }
         if (showing !== s) {
             if (r is Reauthed.Done) r.value.wipe()
-            return KitConfirmResult.STALE
+            return KitConfirmResult.STALE to null
         }
-        return when (r) {
-            is Reauthed.Done -> {
-                s.kit = r.value
-                s.step = KitStep.REVEAL
-                s.failed = 0
-                s.madeAtMs = app.engine.clock()
-                // The server replaced the account's kit: one shown here before and never confirmed is void now.
-                s.replacesShown = shownBefore(s)
-                // After three wrong entries the reveal says that this new kit voided the one before.
-                s.afterThreeWrong = s.checkFailed
-                s.checkFailed = false
-                s.resumed = false
-                markShown(s)
-                // A Settings kit is kept on the device from its making, so a lock, a close or a lost process keeps it.
-                keep(s)
-                remake(s)
-                KitConfirmResult.DONE
-            }
-            else -> {
-                s.step = KitStep.NOT_MADE
-                remake(s)
-                reauthedTrouble(r)
-            }
+        // In Settings, a kit the server may hold is shown whatever else was wrong: one it took whose id did not read here,
+        // and the kit as it stood before its request went when the answer was lost after that.
+        val made = (r as? Reauthed.Done)?.value
+        val idUnread = made != null && made.pieceId.isEmpty()
+        val shown = when {
+            made != null -> made
+            !s.inEntry && r == Reauthed.Unknown && lost != null -> lost
+            else -> null
         }
+        if (shown == null) {
+            s.checkHere = false
+            s.serverLine = null
+            s.step = KitStep.NOT_MADE
+            remake(s)
+            return reauthedTrouble(r) to null
+        }
+        val mayHaveChanged = made == null
+        s.kit = shown
+        s.step = KitStep.REVEAL
+        s.failed = 0
+        s.madeAtMs = app.engine.clock()
+        s.checkHere = idUnread || mayHaveChanged
+        // Made, its id unread: this is now the account's only kit, said on its reveal. Lost: this device cannot tell which
+        // kit works, so the line says to keep the old one too (never that the earlier kit no longer works, which may be
+        // untrue). A kit made in full has no such line.
+        s.serverLine = when {
+            idUnread -> io.silencelen.andvari.core.app.CopyKey.KIT_NOT_KEPT_HERE
+            mayHaveChanged -> io.silencelen.andvari.core.app.CopyKey.KIT_ANSWER_LOST_KEEP_BOTH
+            else -> null
+        }
+        // The server replaced the account's kit: one shown here before and never confirmed is void now.
+        s.replacesShown = !mayHaveChanged && shownBefore(s)
+        // After three wrong entries the reveal says that this new kit voided the one before.
+        s.afterThreeWrong = !mayHaveChanged && s.checkFailed
+        s.checkFailed = false
+        s.resumed = false
+        markShown(s)
+        // A Settings kit is kept on the device from its making, so a lock, a close or a lost process keeps it; one whose
+        // check cannot be told to the server is not ([keeps]).
+        keep(s)
+        remake(s)
+        return KitConfirmResult.DONE to shown
     }
 
     /**
      * A rotation's answer that leaves open whether the server took the kit: [Reauthed.Unknown], and the refusal made here
-     * when the kit cannot be composed, which comes after the request went whatever the server answered.
+     * when the kit cannot be composed. Since the code is composed before the request, that refusal sends nothing; the
+     * read it brings is harmless.
      */
     private fun unsettled(r: Reauthed<*>): Boolean =
         r == Reauthed.Unknown || (r is Reauthed.Refused && r.code == io.silencelen.andvari.core.client.recovery.WireKitRecovery.BAD_KIT)
@@ -615,6 +676,8 @@ internal class EngineKit(private val app: EngineAppApi) : KitApi {
                 WireErrors.RATE_LIMITED -> KitConfirmResult.RATE_LIMITED
                 WireErrors.UPGRADE_REQUIRED -> KitConfirmResult.UPDATE_REQUIRED
                 Reauthed.PROOF_REFUSED -> app.proofRefused(KitConfirmResult.KEYS_NOT_KNOWN_HERE, KitConfirmResult.PROOF_REFUSED)
+                // Nothing left this device: the server was not reached, and the old kit stands.
+                Reauthed.NOT_SENT -> KitConfirmResult.UNREACHABLE
                 else -> KitConfirmResult.FAILED
             }
         }
@@ -668,6 +731,7 @@ internal class EngineKit(private val app: EngineAppApi) : KitApi {
         val kit = s.kit ?: return KitConfirmResult.STALE
         if (s.step != KitStep.CONFIRM || typedGroups.size != s.groups.size) return KitConfirmResult.STALE
         if (s.notKept != null) return confirmNotKept(s, kit, typedGroups)
+        if (s.checkHere) return confirmHere(s, kit, typedGroups)
         val typed = s.groups.zip(typedGroups).toMap()
         val r = app.working { app.onboardingFor(s.origin).confirmKit(kit, typed) }
         if (showing !== s) return KitConfirmResult.STALE
@@ -735,6 +799,26 @@ internal class EngineKit(private val app: EngineAppApi) : KitApi {
         }
         s.wipe()
         showing = null
+        s.onDone()
+        app.publish()
+        return KitConfirmResult.DONE
+    }
+
+    /**
+     * The check of a Settings kit whose check cannot be told to the server ([Showing.checkHere]): the groups are checked on
+     * this device against the kit's own secret. The server is not told, so the kept "kit confirmed" and the mark that a kit
+     * was shown here stay as they are, and the next unlock asks for a fresh kit where the server holds none confirmed.
+     * Three wrong entries void the kit as on any Settings kit ([voidAfterThreeWrong]).
+     */
+    private fun confirmHere(s: Showing, kit: RevealedKit, typedGroups: List<String>): KitConfirmResult {
+        if (!io.silencelen.andvari.core.trust.RecoveryKit.confirmMatches(kit.secret, s.groups, typedGroups)) {
+            s.failed++
+            if (s.failed >= 3) voidAfterThreeWrong(s) else remake(s)
+            return KitConfirmResult.MISMATCH
+        }
+        s.wipe()
+        showing = null
+        dropHeld()
         s.onDone()
         app.publish()
         return KitConfirmResult.DONE

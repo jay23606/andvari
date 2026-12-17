@@ -37,7 +37,7 @@ class AskFillWordsTest {
         val file = src("AskAgainScreens.kt")
         val dialog = file.substringAfter("internal fun AskPasswordDialog(").substringBefore("\n}\n")
         assertFalse(dialog.contains("askDrawnHere("), "the password dialog draws whatever ask it is handed, a fill among them")
-        assertTrue(dialog.contains("val title = askTitleFor(use, turnsOnFingerprint)"), "with the title by its use")
+        assertTrue(dialog.contains("val title = askTitleFor(use, turnsOnFingerprint, forExport)"), "with the title by its use")
         val overVault = file.substringAfter("internal fun AskAgainDialog(").substringBefore("\n}\n")
         assertTrue(overVault.contains("if (!askDrawnHere(ask.use)) return"), "over the open vault a fill is still not drawn")
         assertFalse(askDrawnHere(SecretUse.FILL))

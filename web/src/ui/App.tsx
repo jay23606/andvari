@@ -11,6 +11,8 @@ import { endKitCaptures } from "../vault/kitcapture";
 import { storedCardNamesOperator } from "../vault/operatorcheck";
 import { ANOTHER_ACCOUNT_SIGNED_IN, fill, kdfRefusalText, LOCK_INTERRUPTED_WORK, OFFLINE_COPY_OFFER, OPERATOR_NOT_ON_WEB, policyWipeText, REMADE_ACCOUNT_REMEMBERED, RESTORED_STOPPED, SIGN_OUT_KEPT_NOT_REMOVED, SIGN_OUT_NOT_CONFIRMED } from "./copy";
 import { OFFLINE_COPY_OFF_ARMED_LABEL, OFFLINE_COPY_OFF_KEEP, offlineCopyOffAsk, offlineCopyOffSentLine } from "./copy";
+import { EXPORT_ASK_LOCKED } from "./copy";
+import { EXPORT_ASK_LOCK_REASON, type LockReason } from "../export/exportask";
 import { RESTORE_STOP } from "../vault/restorestop";
 import { dismissRemembered, REMEMBERED_NOTICES_KEY, rememberedNotices } from "../vault/selfidentity";
 import { onPolicyWipeMadeLater, type PolicyWipeNotice, retryHeldPolicyWipes, senderForCopy, serverNameOf, takePolicyWipeNotice } from "../vault/policywipe";
@@ -675,7 +677,9 @@ export function App() {
 
   // Stable identities: Vault's WS-subscription effect depends on onRevoked — a fresh
   // closure per render would tear down and re-mint the events socket every render.
-  const onManualLock = useCallback(() => lock("Locked."), [lock]);
+  // The lock the person asks for says "Locked."; the lock after five wrong answers to the ask before an export says why.
+  // The line lives only in this tab's lock card: a reload shows the plain unlock.
+  const onManualLock = useCallback((reason?: LockReason) => lock(reason === EXPORT_ASK_LOCK_REASON ? EXPORT_ASK_LOCKED : "Locked."), [lock]);
   // Design §4.4 "A session the server ends does not delete the device's copy": the session ends and its tokens go
   // (sessionend.ts endSessionByServer). With the offline copy on, the copy, its unsent changes and the session record
   // stay, and the tab lands on that session's unlock card: the sign-in there restores it and sends the changes, or

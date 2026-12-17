@@ -13,8 +13,8 @@ import kotlinx.serialization.json.JsonPrimitive
 /**
  * The sweep: every record kept by the id of an account this device no longer knows anywhere goes,
  * whatever the tie between servers said when something ended. The records are those of [PinStore.ACCOUNT_KEYED]: the
- * identity record, the state copy and its marks, the vault logs, the item engine's records, the recovery mirror and the
- * escrow mark. It only ever removes.
+ * identity record, the state copy and its marks, the vault logs, the item engine's records, the recovery mirror, the
+ * escrow mark, and the session keeper's two records of an accepted identity step. It only ever removes.
  *
  * An account is known where at least one of these is so:
  * - a session is kept for it: the one this process's keeper holds, or the one the secure store holds now (another process

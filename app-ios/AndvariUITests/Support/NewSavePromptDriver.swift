@@ -119,12 +119,25 @@ extension UITestCase {
         // that never lands is named in the activities and the caller's own checks fail on what is missing.
         // Only entry names count: when the App Group cannot be read the reader returns a sentence, never a new entry.
         let isEntry = { (name: String) in name.hasPrefix("q-") && name.hasSuffix(".json") }
+        // After the choice iOS can ask once more: a second "Save Password?" with andvari's icon and its own Not Now and
+        // Save. The login goes to the extension only once that Save is pressed: on one simulator run the alert stood
+        // unanswered for the whole 30 s and the queue stayed empty, while on the next try no second alert came and the
+        // entry landed about 4 s after the choice. A person presses that Save; so does this, once, and the wait goes on.
+        // The choice's own alert has no Save: a press labelled Save in an alert is this second one.
+        let confirm = safari.alerts.buttons.matching(NSPredicate(format: "label == 'Save'")).firstMatch
+        var confirmed = false
         var after = newSavePromptQueueFiles()
         let landed = waitUntil(30, {
             after = self.newSavePromptQueueFiles()
-            return after.contains { isEntry($0) && !before.contains($0) }
+            if after.contains(where: { isEntry($0) && !before.contains($0) }) { return true }
+            if !confirmed && self.safelyHittable(confirm) {
+                confirmed = true
+                self.shot("save-confirm")
+                self.tapWhereItIs(confirm, in: self.safari)
+            }
+            return false
         })
-        XCTContext.runActivity(named: "save queue before \(user): \(before.joined(separator: ", ")); after: \(after.joined(separator: ", "))\(landed ? "" : "; NO new entry within 30 s of the press")") { _ in }
+        XCTContext.runActivity(named: "save queue before \(user): \(before.joined(separator: ", ")); after: \(after.joined(separator: ", "))\(confirmed ? "; iOS asked again and its Save was pressed" : "")\(landed ? "" : "; NO new entry within 30 s of the press")") { _ in }
         if !landed {
             // What Safari shows then: the extension's page saying the login was not kept, an offer still standing.
             dumpTree(safari, as: "save-never-landed")

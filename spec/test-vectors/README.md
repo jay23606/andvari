@@ -401,6 +401,47 @@ Here, before any of those suites reads the file: Bouncy Castle 1.87 computed eve
 libsodium.js 0.8.4 (libsodium 1.0.22) and 0.7.16 (libsodium 1.0.20, as the web app ships it)
 recomputed every key and signature row and refused every `refuse` row.
 
+## The operator's identity step (`identity-step.json`)
+
+`identity-step.json` pins spec 01 §5.7: the open of a version-2 genesis on a device (§5.7.2) and the
+server's checks of a posted step (§5.7.4). It is written by the independent oracle
+(`tools/vector-gen/oracle/src/identitystep.mjs` with `src/files/identity-step.mjs`; the account's
+ML-KEM key from the pure-Python FIPS 203 of `tools/hybrid-vectors/python`). `npm run check` regenerates
+it byte for byte and grades every row with the oracle's own checks; no row is written by hand.
+
+- `accounts`: `f3.json`'s two seed rows (`seed-0`, `seed-1`), each with the identity seed, its X25519
+  identity key, its Ed25519 joint key, its `kemKey` and the short form of its F3, all checked against
+  `f3.json`. Fixed values beside them: the session's `userId` (on every row), `otherUserId`,
+  `instanceId` (the pinned card's), `personalVaultId` (the served wrap's), the genesis's `createdAt`
+  and the step's `issuedAt`.
+- `rows` (30), each one open of the account of `seedRow` with its seed: the served genesis
+  (`genesisB64`), the served step (`stepB64`, null for none), the operator pairs the device holds
+  (`operators`: `userId` and `operatorSignKeyB64`), the step hash it keeps (`keptStepHash`, or null),
+  and, where the row has them, the signed statement (`stepStatementUtf8`) and who signed it
+  (`stepSigner`). `expect.verdict` is the first failing check of §5.7.2. On `ok` rows `expect.shortForm`
+  is the account ID (the seed's short form in `f3.json`) and `expect.stepHash` the hash the device
+  keeps, H(step). `expect.server`, where present, is the server's answer to
+  `PUT /api/v1/account/identity-step` with that step: `stored` (200), `not_operator` (403),
+  `step_taken` (409) or `bad_step` (400). It is absent where the server never sees the row: no step to
+  post, a kept hash (it lives on the device), and a genesis that registration refuses: signed by
+  another key, or naming another account.
+- What the rows cover: two honest steps that open; an account no pair names, with a step and without
+  (`bad_statement`, the step not read); the operator with no step (`no_identity_step`); a step beside a
+  version-3 genesis (`bad_statement`); the step's parse (`v` 2, a filled `pqSig`, a moved key, an
+  upper-case `kemKey`, no `genesisHash`, the genesis purpose, sixteen bytes, another magic, a statement
+  over 1,024 bytes); the signer (another account's key, a step validly signed under the negated key,
+  which has the same X25519 image, a card naming the account with another key, the signer checked
+  before a wrong `genesisHash`); a flipped signature bit; a `genesisHash`, `userId`, `identityKey` or
+  `kemKey` that is not the account's (`kemKey` is the one the server cannot check, so it stores that
+  step); a kept step hash against another step and against the same step; a version-2 genesis signed by
+  another key, refused before the step is read; a version-2 genesis signed by the account's own key that
+  names another account, with a pair naming that account (`user_mismatch`, before the step is read).
+
+**Graded by core only**, in its common tests: on the JVM, in the Android unit tests and on iOS. There is
+no web or extension grader: the web vault and the extension never open the operator account (spec 01
+§5.7.3). 0x0B stays outside the purpose table the other statement readers share, so the row of
+`statement-v2.json` for the reserved code 0x0b (`bad_frame`) stays right in every engine.
+
 ## Hybrid seal and F3 (planned)
 
 The hybrid pieces write these files, beside `ml-kem-768.json` above (spec 01 §5.6, §5.7, §6.8, §6.9). Every engine (the Kotlin
@@ -416,7 +457,7 @@ values come from running the engines and an independent oracle, never from this 
 | `recovery-hybrid.json` | spec 04 §1, §3, §4 and §7 with spec 01 §6.8: the recovery key set from a sheet seed (`seed`, the ML-KEM seed, `ek`, `SHA-256(ek)`, the fingerprint over both keys, and the one-key form it replaces, which nothing accepts), the request code over `rPub` and `SHA-256(rKem)`, the recovery copy (`0x02`, purpose `recovery-copy`, `1,544 + E` bytes) and the answer's sealed part (purpose `recovery-answer`, without its id, `1,613 + E` bytes) through every opener, each with a `control` row; negative rows: another purpose (`grant` included), either half of the sheet wrong, a genuine `0x01` copy and a hybrid copy whose id is set back to `0x01` (`old_seal`, no key used), any other id and an empty copy (`needs_newer_andvari`), a flipped, cut or extended copy or answer (`unopenable`), the old form of the fingerprint inside the statement, an answer signed by a key the pinned card does not cover, a version-3 answer (`old_seal`) | the independent oracle (`tools/vector-gen/oracle/src/recoveryhybrid.mjs` with the pure-Python FIPS 203 bridge `recoveryhybrid_kem.py`, run by path); `npm run check` byte-identical | core `crypto/RecoveryCopyVectorTest`, web `crypto/recoverycopy.vectors.test.ts`; rows that are another client's are named in the grader. Not the extension |
 | (note) | With the hybrid recovery copy and answer: the `0x01` copies of `escrow-v2.json`, `escrow-v3.json` and `recovery.json`'s escrow rows are graded `old_seal` (never opened); `recovery.json`'s rotations are version 3 over the two-key fingerprints (rewritten by the oracle on 2026-12-13), with a few version-2 rows kept as `bad_statement`, and its request code over `rPub` alone is no longer the code; `recovery-v3.json`'s answers and `answer-reader.json`'s `:3` tokens are history (a `:3` token is `not_an_answer` to the reader, `old_seal` to the device); the files stay as they are, and their graders say which rows changed meaning. One addition, by the oracle: `escrow-v3.json`'s `open` rows `hybrid-*` are the F3-anchored rows again with a whole copy of today's form (`0x02` first, the hybrid seal to both keys of the sheet, the fingerprint over both keys in the statement), so the anchored open is graded on copies that open; every other row's bytes are unchanged | - | - |
 | `statement-v3.json` | the version-3 templates of spec 01 §5.1 (genesis, link offer and answer, rotation, identity step): canonical frames, the longest link offer, and every parse verdict, `pqsig` included | hand-authored rows, frames signed by the reference |
-| `identity-step.json` | the operator account's step (spec 01 §5.7): an accepted step, and each refusal (another account, a version-3 genesis, a second step, a wrong `genesisHash`, a key mismatch) | hand-authored rows, frames signed by the reference |
+| `identity-step.json` (exists, above) | the operator account's step (spec 01 §5.7): an accepted step, and each refusal (another account, a version-3 genesis, a kept step, a wrong `genesisHash`, a key mismatch), with the server's answer where it sees the row | the independent oracle (`tools/vector-gen/oracle`), every row; graded by core only |
 | `hybrid-sizes.json` (exists) | the sizes of spec 01 §6.8 and §6.9: the seal's own sizes, each purpose's associated data, info length and largest plaintext, each cap at and one past its limit, the exact recovery copy and answer sizes for addresses of 5, 17 and 254 octets | written from the spec text, by hand; the oracle of `hybrid-seal.json` checks that its largest rows have these blob sizes |
 
 The existing files that name the old forms (`sealed-prefix.json`, `links.json`, `devicelink.json`,

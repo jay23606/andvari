@@ -17,6 +17,7 @@ import { buttonNamed, click, settle } from "./dom.testkit";
 import { backupPanel, filesWritten, opened, type Opened, removeBob } from "./removal.testkit";
 import * as Seam from "./backupreseal.seam.testkit";
 import { sealing } from "./backupreseal.hook.testkit";
+import { answerExportAsk } from "./exportask.testkit";
 
 /** The backup's passphrase, joined from short words (the same one the removal tests use). */
 export const PW = ["violet", "harbour", "quartz", "1987", "ledger", "sunrise"].join("-");
@@ -152,6 +153,7 @@ const RUN_TOTAL_MS = 240_000;
 export async function backUp(w: World): Promise<Blob[]> {
   return filesWritten(w.f.screen, async () => {
     await click(buttonNamed(w.f.screen.page, "Create encrypted backup"), RUN_TOTAL_MS);
+    await answerExportAsk(w.f.screen.page, { totalMs: RUN_TOTAL_MS });
     for (let i = 0; i < 200 && !runEnded(w); i++) await settle(20, RUN_TOTAL_MS);
   });
 }
@@ -160,6 +162,7 @@ export async function backUp(w: World): Promise<Blob[]> {
 export async function backUpLocked(w: World, seals: number): Promise<Blob[]> {
   return filesWritten(w.f.screen, async () => {
     await click(buttonNamed(w.f.screen.page, "Create encrypted backup"), RUN_TOTAL_MS);
+    await answerExportAsk(w.f.screen.page, { totalMs: RUN_TOTAL_MS });
     for (let i = 0; i < 200 && sealing.ended < seals; i++) await settle(20, RUN_TOTAL_MS);
     await settle(40, RUN_TOTAL_MS);
   });

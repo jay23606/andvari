@@ -127,6 +127,31 @@ spec/public-instance.json
 docs/REVIEWING.md
 **/CODEOWNERS
 
+# What people read and follow: install commands, download addresses and hashes, self-hosting steps
+README.md
+CONTRIBUTING.md
+docs/**
+
+# The words the apps say to people, and the iPhone's screens that hold its words, where a change could mislead someone about their secrets
+web/src/ui/copy.ts
+**/UiText.kt
+core/**/*Copy.kt
+app-desktop/**/*Copy.kt
+app-ios/Andvari/Views/**
+app-ios/**/Localizable*
+app-android/src/*/res/values*/strings*.xml
+
+# Instruction files for coding tools, wherever they are, and the config that runs on a contributor's machine when they open the repo
+# A changed instruction file steers every later run of those tools. They are covered by kind, not by name:
+# every Markdown file, in each spelling of its extension, and every dot-file and dot-folder with everything in it,
+# at any depth
+**/*.md
+**/*.MD
+**/*.Md
+**/*.mD
+**/.*
+**/.*/**
+
 # How it is built, signed and shipped
 scripts/**/*.ps1
 scripts/**/build*.sh

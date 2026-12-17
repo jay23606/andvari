@@ -1,0 +1,110 @@
+# Holds back a pull request into main that changes a test that already exists (an edited, deleted, renamed or retyped
+# test file, or a file that can switch tests off) until the owner approves its latest commit. The quickest way to make
+# a broken change pass is to change the test that catches it. New test files pass without an approval: adding
+# coverage needs none.
+#
+# The job, existing-tests, passes in two cases only:
+#   - the pull request changes no existing test; or
+#   - the owner's latest deciding review is APPROVED, matched on the owner's numeric user id (never the login text),
+#     is not dismissed, and was given on the pull request's current head commit.
+# Nothing else counts: no label, comment, review text, App, bot or other reviewer. The decision is in
+# scripts/ci/existing-tests-approval.sh, and the rules for what counts as a test file are at the top of
+# scripts/ci/existing-tests-check.sh; both are proved offline by their .test.sh files.
+#
+# An approval counts only when it was submitted after the pull request's last change of base branch: an approval given
+# while it targeted another branch judged a different diff.
+#
+# THE PULL REQUEST'S CODE IS NEVER RUN OR CHECKED OUT. Everything about the pull request is read from GitHub's API:
+# the pull request itself, its changed-files list, its reviews and its events (for base changes). The only checkout is of the base commit on main
+# (the scripts/ci folder of it alone, without credentials), so the scripts that judge a pull request are main's.
+#
+# Events:
+#   - pull_request_target (opened, edited, synchronize, reopened) for pull requests into main: a new or moved head, or
+#     a pull request retargeted to main (edited), which is judged again at once. An edit that does not change the base
+#     only works the same head out again. GitHub runs this event's workflow file from the repository's default branch,
+#     not from the pull request.
+#   - pull_request_review (submitted, edited, dismissed): the owner approves, asks for changes, or a review is
+#     dismissed, so the result is worked out again for the same head. GitHub runs this event's workflow file from the
+#     pull request's merge commit, so a pull request that edits this file judges itself with its own copy: .github/**
+#     is code-owned by the owner, so such a pull request cannot merge without that same approval anyway.
+# A review on a pull request into any other branch reports under a different name, existing-tests (not into main),
+# and judges nothing, so it can never stand in for this check on a commit that is also the head of a pull request
+# into main. (A job skipped by a condition would report success under the required name.)
+#
+# Read-only permissions, no secret beyond the job's own read-only token, no cache, and every action pinned by commit.
+# Only numbers and commit ids are taken from the event, through the environment; no text a pull request controls
+# (title, body, branch names, commit messages) reaches a shell.
+name: Existing tests
+
+on:
+  pull_request_target:
+    types: [opened, edited, synchronize, reopened]
+    branches: [main]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+# Least privilege: the job reads the base commit's scripts and the pull request's files, reviews and events, and asks
+# for nothing more. The pull request's timeline and issue events are readable with pull-requests: read (GitHub lists
+# both endpoints under the Issues and the Pull requests permissions, either one enough), so issues: read is not asked.
+permissions:
+  contents: read
+  pull-requests: read
+
+# One run per pull request at a time; a newer event replaces an older run, so the last result on a head is the one
+# worked out from the latest reviews.
+concurrency:
+  group: existing-tests-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  judge:
+    name: ${{ github.event.pull_request.base.ref == 'main' && 'existing-tests' || 'existing-tests (not into main)' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Not a pull request into main
+        if: github.event.pull_request.base.ref != 'main'
+        run: echo "This pull request is not into main, so the existing-tests check does not judge it."
+
+      # main's own scripts, from the pull request's base commit: never the pull request's head or merge commit.
+      - name: Check out main's check scripts
+        if: github.event.pull_request.base.ref == 'main'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+          sparse-checkout: scripts/ci
+
+      - name: Read the pull request, its changed files and its reviews
+        if: github.event.pull_request.base.ref == 'main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]] || { echo "not a pull request number" >&2; exit 2; }
+          d="$RUNNER_TEMP/existing-tests"
+          mkdir -p "$d"
+          gh api "repos/$REPO/pulls/$PR_NUMBER" >"$d/pull-before.json"
+          gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files?per_page=100" >"$d/files.json"
+          gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/reviews?per_page=100" >"$d/reviews.json"
+          # Base changes (base_ref_changed). GitHub documents this event in the issue events list; the timeline is
+          # read too, and the latest change found in either counts.
+          gh api --paginate "repos/$REPO/issues/$PR_NUMBER/timeline?per_page=100" >"$d/timeline.json"
+          gh api --paginate "repos/$REPO/issues/$PR_NUMBER/events?per_page=100" >"$d/events.json"
+          gh api "repos/$REPO/pulls/$PR_NUMBER" >"$d/pull-after.json"
+
+      - name: No existing test changed, or the owner approved this head
+        if: github.event.pull_request.base.ref == 'main'
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # The owner's numeric GitHub user id (the number in the owner's noreply address).
+          OWNER_ID: '88355883'
+        run: |
+          d="$RUNNER_TEMP/existing-tests"
+          bash "$GITHUB_WORKSPACE/scripts/ci/existing-tests-approval.sh" \
+            --files "$d/files.json" --reviews "$d/reviews.json" \
+            --events "$d/timeline.json" --events "$d/events.json" --head "$HEAD_SHA" --owner "$OWNER_ID" \
+            --pr "$d/pull-before.json" --pr "$d/pull-after.json"

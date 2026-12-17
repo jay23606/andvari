@@ -8,7 +8,7 @@ import { assertServerKdfParams, authSignKeypair, type KdfParams, masterKey, wrap
 import { checkedSignPubB64, generate as generateMemberRecovery, openUvk, recoverySignKeypair } from "../crypto/member-recovery";
 import { selfCheck } from "../crypto/authproof";
 import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
-import { emailNorm, fromB64Exact } from "../crypto/trust/grammar";
+import { emailNorm, fromB64Exact, isB64_32 } from "../crypto/trust/grammar";
 import { type Kit, parseKitQr, parseTypedSecret } from "../crypto/trust/recoverykit";
 import { accountIdOfSeed, type OpenedAccount, SELF_IDENTITY_MISMATCH } from "./accountopen";
 import { outcomeOfThrow, type UnknownWhy, unknownWhy } from "./afterstore";
@@ -76,7 +76,8 @@ export async function captureProver(pins: PinStore, session: SessionRef, passwor
 }
 
 export interface KitWire {
-  recoverySelfSetup(req: RecoverySelfSetupRequestV2, p: Prover): Promise<string>;
+  /** [sending] is called only as the request itself goes out, never when its challenge or signing stopped it. */
+  recoverySelfSetup(req: RecoverySelfSetupRequestV2, p: Prover, sending?: () => void): Promise<string>;
   recoverySelfConfirm(pieceId: string | null): Promise<void>;
 }
 
@@ -84,6 +85,13 @@ export interface KitWire {
 export interface FreshKit {
   readonly secret: Uint8Array;
   readonly pieceId: string | null;
+  /**
+   * Set on the Settings road only ({@link rotateKit} with `"settings"`), for a kit the server may hold whose check cannot
+   * be told to it: `id_unread`, the server answered with success and its piece id did not read here (this is now the
+   * account's only kit); `lost`, the request left and no clear answer came (the server may hold this kit or still the old
+   * one). Such a kit is shown, checked on this device only, and never held across a lock.
+   */
+  readonly checkHere?: "id_unread" | "lost";
 }
 
 /**
@@ -91,21 +99,48 @@ export interface FreshKit {
  * stops working when the server stores the new piece. The password rule is asked inside [captureProver]. The new
  * kit's sign key is self-checked first (spec 01 §2): a failure sends nothing ([KitSelfCheckError]). [p]'s secret is
  * zeroed on every path.
+ *
+ * On the Settings road ([road] `"settings"`) a kit the server may hold is never wiped: a success whose piece id does not
+ * read, and any answer after the request left that is not a clear refusal (none came, a 5xx, an answer that does not
+ * read), hand the kit on with {@link FreshKit.checkHere}. A clear refusal wipes it and is thrown as before; a request of
+ * which nothing left this browser wipes it and throws {@link KitNotSentError}. Without [road] (the sign-up and sign-in
+ * journey) every throw wipes the kit, and the id is handed on as it came.
  */
-export async function rotateKit(wire: KitWire, opened: Pick<OpenedAccount, "userId" | "uvk">, p: Prover): Promise<FreshKit> {
+export async function rotateKit(wire: KitWire, opened: Pick<OpenedAccount, "userId" | "uvk">, p: Prover, road?: "settings"): Promise<FreshKit> {
   try {
     const piece = await generateMemberRecovery(opened.userId, opened.uvk);
+    // Set as the request itself goes out: from then on the server may hold the new kit.
+    const out = { sent: false };
     try {
       const recoverySignPub = await checkedSignPubB64(piece.recoverySecret);
       if (recoverySignPub === null) throw new KitSelfCheckError();
-      const pieceId = await wire.recoverySelfSetup({ memberRecovery: { recoveryWrappedUvk: piece.recoveryWrappedUvk, recoverySignPub } }, p);
+      const pieceId = await wire.recoverySelfSetup({ memberRecovery: { recoveryWrappedUvk: piece.recoveryWrappedUvk, recoverySignPub } }, p, () => {
+        out.sent = true;
+      });
+      // The server took the kit; an id that does not read is never used.
+      if (road === "settings" && !isB64_32(pieceId)) return { secret: piece.recoverySecret, pieceId: null, checkHere: "id_unread" };
       return { secret: piece.recoverySecret, pieceId };
     } catch (e) {
+      if (road !== "settings") {
+        piece.recoverySecret.fill(0);
+        throw e;
+      }
+      const outcome = out.sent ? outcomeOfThrow(e, opened.userId) : "not_sent";
+      if (outcome === "unknown" || outcome === "stored") return { secret: piece.recoverySecret, pieceId: null, checkHere: "lost" };
       piece.recoverySecret.fill(0);
+      if (outcome === "not_sent") throw new KitNotSentError(e);
       throw e;
     }
   } finally {
     p.signSecret.fill(0);
+  }
+}
+
+/** Nothing of the request for a new kit left this browser ([error] stopped it): the old kit still works; carries no secret. */
+export class KitNotSentError extends Error {
+  constructor(readonly error: unknown) {
+    super("nothing of the request for a new kit was sent");
+    this.name = "KitNotSentError";
   }
 }
 

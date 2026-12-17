@@ -12,6 +12,7 @@ import { openBackup, type BackupPayload } from "../export/export";
 import { BOB, browser, type Browser, family, freshDb, listed } from "../vault/fakesyncserver.testkit";
 import { openVaultCache } from "../vault/idbcache";
 import { buttonNamed, click, closePage, settle } from "./dom.testkit";
+import { answerExportAsk } from "./exportask.testkit";
 import { backupPanel, filesWritten, GATE, PLAN_ID, wireOf } from "./removal.testkit";
 import { drawVault, type DrawnVault } from "./vaultscreen.testkit";
 
@@ -133,6 +134,7 @@ async function backUpWithFiles(who: Browser, leftOut: string): Promise<{ payload
     await click(tick!);
     const written = await filesWritten(screen, async () => {
       await click(buttonNamed(screen.page, "Create encrypted backup"));
+      await answerExportAsk(screen.page);
       for (let i = 0; i < 120 && !screen.text().includes("Done"); i++) await settle(20);
     });
     expect(written.length, screen.text().slice(0, 800)).toBe(1);

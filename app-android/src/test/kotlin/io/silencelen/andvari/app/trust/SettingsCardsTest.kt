@@ -33,7 +33,7 @@ class SettingsCardsTest {
         }
         // The card: full width, 16 dp inside and after it, titleLarge inside; and no accent bar on it.
         val ui = src("TrustUi.kt").substringAfter("internal fun SettingsCard(").substringBefore("\n}\n")
-        assertTrue(ui.contains("Card(Modifier.fillMaxWidth())") && ui.contains("Column(Modifier.padding(16.dp))") && ui.contains("Spacer(Modifier.height(16.dp))"))
+        assertTrue(ui.contains("Card(Modifier.fillMaxWidth(), colors = andvariCardColors())") && ui.contains("Column(Modifier.padding(16.dp))") && ui.contains("Spacer(Modifier.height(16.dp))"))
         assertFalse(ui.contains("border") || ui.contains("drawBehind") || ui.contains("width(4"), "no accent bar")
         assertTrue(src("TrustUi.kt").contains("if (LocalInSettingsCard.current) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleSmall"))
         // Inside a card, no section draws its own divider or a small title any more.

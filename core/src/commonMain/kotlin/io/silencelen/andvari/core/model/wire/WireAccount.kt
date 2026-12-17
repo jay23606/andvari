@@ -34,7 +34,21 @@ data class AccountKeys(
     val recoveryConfirmed: Boolean,
     val personalWrap: PersonalWrap? = null,
     val genesis: String? = null,
+    /**
+     * The operator account's identity step (spec 01 §5.7, spec 03 §3): the step frame of purpose 0x0B as canonical
+     * unpadded base64url, exactly as the account posted it. Absent when the account has taken no step, and always for
+     * an account whose genesis is version 3. Clients run spec 01 §5.7.2 on it at every unlock.
+     */
+    val identityStep: String? = null,
 )
+
+/** `PUT /account/identity-step` (spec 03 §3, row 97): [step] is the step frame as canonical unpadded base64url. */
+@Serializable
+data class IdentityStepPut(val step: String)
+
+/** The answer of a stored identity step: `200 {}` (spec 03 §3, row 97). */
+@Serializable
+class IdentityStepStored
 
 /**
  * `GET /account/state` and the answer of `PUT /account/state` / `PUT /account/recovery` (spec 03 §3):
@@ -235,6 +249,13 @@ data class RecoveryVerifyResponse(
     val recoveryWrappedUvk: String,
     val encryptedIdentitySeed: String,
     val identityPub: String,
+    /**
+     * The account's role, `operator` or `member`, read from the account row the verify already reads. Optional on the
+     * wire: a server from before it sends none, and its absence never means `member`. Where the operator account never
+     * opens (spec 01 §5.7.3), the client refuses an account this names as operator before the kit opens anything; where
+     * it is absent, the check on the commit's own session stands.
+     */
+    val role: String? = null,
 )
 
 /**

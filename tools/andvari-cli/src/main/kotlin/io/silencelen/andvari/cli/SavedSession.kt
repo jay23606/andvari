@@ -247,7 +247,8 @@ class SavedSessions(private val secure: DeviceState) {
         val forReKey = password.copyOf()
         try {
             // The engine derives and wipes the password's keys itself; this host never holds the wrap key.
-            val account = when (val o = AccountOpen.openWithPassword(host.crypto, saved.userId, password, keys, pin.instanceId, host.knownIdentity(origin, saved.userId))) {
+            val account = when (val o = AccountOpen.openWithPassword(host.crypto, saved.userId, password, keys, pin.instanceId, host.knownIdentity(origin, saved.userId),
+                host.operatorPairs(origin, saved.userId), host.keptStepHash(origin, saved.userId))) {
                 is PasswordOpen.Opened -> o.account
                 is PasswordOpen.WrongPassword, is PasswordOpen.Refused -> return Reopen.None
                 // The record of the account's key decided: said as that ([IDENTITY_KEY_REFUSED_OPEN]); any other fault as before.

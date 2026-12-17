@@ -69,7 +69,7 @@ describe("App.signOut — the usage-ledger flush cannot be revoked out from unde
 
   it("Vault has no sign-out seam — its Props expose onLock and onRevoked only", () => {
     const props = vaultTsx.slice(vaultTsx.indexOf("interface Props {"), vaultTsx.indexOf("export function Vault("));
-    expect(props).toContain("onLock: () => void;");
+    expect(props).toContain("onLock: (reason?: LockReason) => void;");
     expect(props).toContain("onRevoked: (kind: SessionEndKind) => void;");
     expect(props).not.toMatch(/onSignOut|onForget/);
   });

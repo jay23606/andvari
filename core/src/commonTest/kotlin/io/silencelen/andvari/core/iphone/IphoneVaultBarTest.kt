@@ -142,13 +142,14 @@ class IphoneVaultBarTest {
         b.crashes.none()
     }
 
-    /** Attack: a bar press out of its order or edge, with a wrong symbol or words, or a fourth trailing press. */
+    /** Attack: a bar press out of its order or edge, with a wrong symbol or words, or a fifth trailing press. */
     @Test
     fun theBarHoldsSettingsThenSortAndFilterLockAndNew() {
         val b = Bed()
         val bar = b.own().filterIsInstance<IphoneRow.Press>().filter { it.place != IphonePressPlace.LIST }
         assertEquals(listOf(SETTINGS), bar.filter { it.place == IphonePressPlace.BAR_LEADING }.map { it.id }, "leading")
-        assertEquals(listOf(SORT_FILTER, LOCK, NEW), bar.filter { it.place == IphonePressPlace.BAR_TRAILING }.map { it.id }, "trailing, in order")
+        // Sync now stands first at rest; the sync mark takes its place while a sync runs.
+        assertEquals(listOf(IphoneVaultRows.SYNC_NOW, SORT_FILTER, LOCK, NEW), bar.filter { it.place == IphonePressPlace.BAR_TRAILING }.map { it.id }, "trailing, in order")
         val sort = b.press(SORT_FILTER)
         assertEquals("line.3.horizontal.decrease.circle", sort.symbol)
         assertEquals(IphonePlaceholder.VAULT_SORT_FILTER, ph(sort.label, "Sort and filter"))

@@ -29,9 +29,11 @@ import {
   planAttachments,
   writeLastExportAt,
 } from "../export/plan";
+import { answerExportAsk, EXPORT_ASK_LOCK_REASON, type ExportYes, type LockReason } from "../export/exportask";
 import type { Account } from "../vault/account";
-import type { VaultItem, VaultStore } from "../vault/store";
-import { BACKUP_FILES_NOT_ATTACHED, BACKUP_NOT_MADE_CHANGED, BACKUP_UNOPENED, BACKUP_UNOPENED_ONE, fill, VAULT_OPTION_SHARED } from "./copy";
+import type { AskAnswer, VaultItem, VaultStore } from "../vault/store";
+import { AskDialog } from "./AskAgain";
+import { ASK_TITLE_EXPORT, EXPORT_ASK_UNCHECKED, BACKUP_FILES_NOT_ATTACHED, BACKUP_NOT_MADE_CHANGED, BACKUP_UNOPENED, BACKUP_UNOPENED_ONE, fill, VAULT_OPTION_SHARED } from "./copy";
 import { vaultLabel } from "./vaultlabel";
 import { ownerLine, ownerOf } from "./vaultowner";
 import { Field } from "./Field";
@@ -51,6 +53,8 @@ interface Props {
   store: VaultStore;
   policy: ClientPolicy | null;
   onClose: () => void;
+  /** Locks the vault, with the reason: called when the ask before an export has had too many wrong answers in this unlocked session. */
+  onLock: (reason: LockReason) => void;
 }
 
 // libsodium crypto_pwhash minima — mirrors export.ts's private MIN_KDF_* (argon2id
@@ -126,8 +130,10 @@ const MAX_SEALS = 3;
  *   cap, verify-before-success, then a Blob download.
  * - "csv": the plaintext migration escape hatch (§1) — by-name loss enumeration and a
  *   plaintext warning gate before the download button enables.
+ * Either file is built only after the master password is confirmed for it on this device (export/exportask.ts): each
+ * build road starts by spending the ask's yes, which lets one file be built, so every export asks again.
  */
-export function ExportPanel({ mode, account, store, policy, onClose }: Props) {
+export function ExportPanel({ mode, account, store, policy, onClose, onLock }: Props) {
   // A copy stopped after a jump of the server's counter (vault/restorestop.ts) asks the server nothing: its backup holds
   // the items, never their attached files, which would have to be fetched from the server. Its store syncs nothing (the
   // sync below returns at once), so the panel starts as synced and never says it is syncing.
@@ -234,7 +240,8 @@ export function ExportPanel({ mode, account, store, policy, onClose }: Props) {
   const advice = passwordAdvice(pw, "backup");
   const passOk = pw.length > 0 && strength >= BACKUP_FLOOR && pw === confirm;
 
-  const runBackup = async () => {
+  const runBackup = async (yes: ExportYes) => {
+    if (!yes.spend()) return; // leave for this one file, given by the ask
     setBusy(true);
     setErr("");
     // Every file's plain bytes fetched for this run. Each seal is handed its own copy (the sealer zeroes what it seals),
@@ -413,7 +420,8 @@ export function ExportPanel({ mode, account, store, policy, onClose }: Props) {
   const loginCount = orderedItems.filter((it) => it.doc.type === "login").length;
   const downloadAllowed = csvDownloadAllowed({ plaintextAck, loginCount, cells: warnings.formulaCells, formulaAcked });
 
-  const runCsv = () => {
+  const runCsv = (yes: ExportYes) => {
+    if (!yes.spend()) return; // leave for this one file, given by the ask
     if (!downloadAllowed) return; // the button's gate, re-checked where the file is written
     setErr("");
     try {
@@ -430,6 +438,25 @@ export function ExportPanel({ mode, account, store, policy, onClose }: Props) {
     } catch {
       setErr("Export failed — no file was saved.");
     }
+  };
+
+  // ---- the ask before the file is built ----
+  // A press asks; only a correct master password, checked on this device, builds the file, and each yes builds one. A
+  // cancel or a wrong answer builds nothing. The wrong answers are counted per unlocked session, beside its store.
+  const [asking, setAsking] = useState<ExportMode | null>(null);
+  const builds = useRef<Record<ExportMode, (yes: ExportYes) => unknown>>({ backup: runBackup, csv: runCsv });
+  builds.current = { backup: runBackup, csv: runCsv };
+  const answerAsk = async (given: string): Promise<AskAnswer | "unchecked"> => {
+    const which = asking;
+    const out = await answerExportAsk(account, store, given, () => onLock(EXPORT_ASK_LOCK_REASON));
+    if (out.kind === "yes") {
+      setAsking(null);
+      if (which !== null && mounted.current) void builds.current[which](out.yes);
+      return "ok";
+    }
+    // A session that cannot check a password builds nothing and counts nothing: the ask stays, and says so.
+    if (out.kind === "unchecked") return "unchecked";
+    return "wrong";
   };
 
   const title = mode === "backup" ? "Back up vault" : "Export for another password manager";
@@ -590,7 +617,7 @@ export function ExportPanel({ mode, account, store, policy, onClose }: Props) {
               {err && <Msg kind="err">{err}</Msg>}
               {busy && progress && <p className="muted">{progress}</p>}
               <div className="actions">
-                <button type="button" className="primary" disabled={busy || !passOk} onClick={runBackup}>
+                <button type="button" className="primary" disabled={busy || !passOk} onClick={() => setAsking("backup")}>
                   {busy ? "Working…" : "Create encrypted backup"}
                 </button>
                 <div className="spacer" />
@@ -668,7 +695,7 @@ export function ExportPanel({ mode, account, store, policy, onClose }: Props) {
 
               {err && <Msg kind="err">{err}</Msg>}
               <div className="actions">
-                <button type="button" className="primary" disabled={!downloadAllowed} onClick={runCsv}>
+                <button type="button" className="primary" disabled={!downloadAllowed} onClick={() => setAsking("csv")}>
                   Download {loginCount} {loginCount === 1 ? "login" : "logins"} as CSV
                 </button>
                 <div className="spacer" />
@@ -677,6 +704,19 @@ export function ExportPanel({ mode, account, store, policy, onClose }: Props) {
             </>
           )}
         </>
+      )}
+      {asking !== null && (
+        <AskDialog
+          key={asking}
+          title={ASK_TITLE_EXPORT}
+          line={null}
+          waitUntil={null}
+          answer={answerAsk}
+          uncheckedLine={EXPORT_ASK_UNCHECKED}
+          waitAfter={() => null}
+          cancel={() => setAsking(null)}
+          onAnswered={() => {}}
+        />
       )}
     </div>
   );

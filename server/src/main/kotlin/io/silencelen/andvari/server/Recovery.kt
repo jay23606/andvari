@@ -216,7 +216,9 @@ fun Route.recoveryRoutes(s: Services) {
             val (old, role, email) = c.queryOne("SELECT recovery,role,email FROM users WHERE userId=?", principal.userId) {
                 Triple(it.getString(1), it.getString(2), it.getString(3))
             }!!
-            checkPosture(s, c, req.posture, req.escrow, isOperatorAccount = role == "operator", emailNorm = email)
+            // No recovery copy for an account recovery-cli cannot anchor: a stored genesis that is not version 3 (spec 03 §3.1).
+            val genesisV2 = !storedGenesisIsVersion3(c.queryOne("SELECT genesis FROM users WHERE userId=?", principal.userId) { it.getString(1) })
+            checkPosture(s, c, req.posture, req.escrow, isOperatorAccount = role == "operator", emailNorm = email, storedGenesisV2 = genesisV2)
             val st = putAccountState(c, principal.userId, req.accountState, now)
             if (req.posture == RecoveryPosture.PRIVATE) {
                 c.exec("DELETE FROM escrow WHERE userId=?", principal.userId)
@@ -294,10 +296,10 @@ fun Route.recoveryRoutes(s: Services) {
         val row = email?.let { e ->
             s.db.read { c ->
                 c.queryOne(
-                    """SELECT u.userId,u.encryptedIdentitySeed,u.identityPub,m.recoveryWrappedUvk,m.recoveryVerifier,u.verifier
+                    """SELECT u.userId,u.encryptedIdentitySeed,u.identityPub,m.recoveryWrappedUvk,m.recoveryVerifier,u.verifier,u.role
                        FROM users u JOIN member_recovery m ON m.userId=u.userId WHERE u.email=?""",
                     e,
-                ) { listOf(it.getString(1), it.getString(2), it.getString(3), it.getString(4), it.getString(5), it.getString(6)) }
+                ) { listOf(it.getString(1), it.getString(2), it.getString(3), it.getString(4), it.getString(5), it.getString(6), it.getString(7)) }
             }
         }
         // A kit's recoveryAuthKey opens only while BOTH the kit row and the account's verifier are in the legacy form:
@@ -326,7 +328,9 @@ fun Route.recoveryRoutes(s: Services) {
             unauthorized()
         }
         val ticket = s.recoveryTickets.mint(row[0], row[4], row[5])
-        respond(RecoveryVerifyResponse(row[0], ticket, row[3], row[1], row[2]))
+        // The account's role from the row read above (spec 03 §12): where the operator account never opens, the client
+        // refuses it here, before the kit opens anything.
+        respond(RecoveryVerifyResponse(row[0], ticket, row[3], row[1], row[2], role = row[6]))
     }
 
     /**

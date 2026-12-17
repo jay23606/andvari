@@ -7,6 +7,7 @@ import { openBackup } from "../export/export";
 import { BOB } from "../vault/fakesyncserver.testkit";
 import { ITEM_FORMAT_VERSION } from "../vault/account";
 import { buttonNamed, click, closePage, settle } from "./dom.testkit";
+import { answerExportAsk } from "./exportask.testkit";
 import { backupPanel, filesWritten, opened, type Opened } from "./removal.testkit";
 
 beforeAll(async () => {
@@ -47,6 +48,7 @@ async function backUp(f: Opened): Promise<{ text: string; drawn: string; said: s
   await backupPanel(f.screen, PHRASE);
   const written = await filesWritten(f.screen, async () => {
     await click(buttonNamed(f.screen.page, "Create encrypted backup"));
+    await answerExportAsk(f.screen.page);
     for (let i = 0; i < 80 && !f.screen.text().includes("Done"); i++) await settle(20);
   });
   expect(written.length, f.screen.text().slice(0, 600)).toBe(1);

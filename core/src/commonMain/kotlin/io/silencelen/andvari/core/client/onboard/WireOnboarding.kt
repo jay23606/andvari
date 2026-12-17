@@ -554,11 +554,22 @@ class WireOnboarding(
         }
     }
 
-    override suspend fun signIn(email: String, password: CharArray, totp: String?): SignIn {
+    override suspend fun signIn(email: String, password: CharArray, totp: String?): SignIn = signInOn(email, password, totp, null)
+
+    /**
+     * `andvari-cli account identity-step` (spec 01 §5.7.1): a sign-in on which the operator account's identity step is
+     * taken between the server's answer and the open, so that no open runs before the step is stored and served back.
+     * [route] sends the step and reads the keys on the session the sign-in opened, and says what the road did
+     * ([IdentityStepRoute.done], [IdentityStepRoute.refused]). A two-step code continues it through [signInCode]. Any stop
+     * on the road ends that session at the server, as every refused sign-in does.
+     */
+    suspend fun identityStep(email: String, password: CharArray, totp: String?, route: IdentityStepRoute): SignIn = signInOn(email, password, totp, route)
+
+    private suspend fun signInOn(email: String, password: CharArray, totp: String?, step: IdentityStepRoute?): SignIn {
         val done = TrustGrammar.emailNorm(email)?.let { sink.underWay(origin, it) }
         var handed = false
         try {
-            val r = signInHeld(email, password, totp)
+            val r = signInHeld(email, password, totp, step)
             // A two-step code asked for: the sign-in is under way until the code's answer, a cancel or a stop ends it.
             if (r is SignIn.TotpRequired && done != null) {
                 r.pending.holdUntilWiped(done)
@@ -570,7 +581,7 @@ class WireOnboarding(
         }
     }
 
-    private suspend fun signInHeld(email: String, password: CharArray, totp: String?): SignIn {
+    private suspend fun signInHeld(email: String, password: CharArray, totp: String?, step: IdentityStepRoute? = null): SignIn {
         val emailNorm = TrustGrammar.emailNorm(email)
         if (emailNorm == null) {
             password.fill('\u0000')
@@ -621,7 +632,7 @@ class WireOnboarding(
             kept?.wipe()
             return SignIn.Refused(KDF_REFUSED)
         }
-        return login(PendingLogin(emailNorm, email, keys, pin.instanceId, kept), totp, nonce = ProvedCalls.nonceOf(p.nonce))
+        return login(PendingLogin(emailNorm, email, keys, pin.instanceId, kept, step), totp, nonce = ProvedCalls.nonceOf(p.nonce))
     }
 
     /**
@@ -703,6 +714,18 @@ class WireOnboarding(
                 return answer
             }
             if (!TrustGrammar.isUuid(resp.userId) || io.silencelen.andvari.core.client.UserIds.isNil(resp.userId)) return refused(SignIn.Refused(BAD_RESPONSE))
+            // Spec 01 §5.7.3: where the operator account never opens, the account the answer's role or a verified card names
+            // as operator is refused before anything of it is opened, whatever its genesis; its session is ended there.
+            if (sink.refusesOperatorFirst(origin, resp.userId, resp.role)) {
+                sink.endRefusedOperator(origin, resp.accessToken, resp.refreshToken)
+                return SignIn.Refused(OPERATOR_REFUSED_FIRST)
+            }
+            // Spec 01 §5.7.1 step 1: the identity step's road is only for the account an operator pair this device holds
+            // names (its pinned card's, or the pair kept with a step it accepted), never a server value. Any other account
+            // is a member, whatever its genesis: decided from the sign-in's answer, before anything of the account is
+            // opened, and its session is ended there.
+            val stepPairs = pending.step?.let { sink.operatorPairs(origin, resp.userId) }
+            if (stepPairs != null && stepPairs.none { it.first == resp.userId }) return refused(SignIn.Refused(STEP_NOT_OPERATOR))
             // The server accepted authKey, so a wrappedUvk that does not open under the wrap key is not a wrong
             // password: it is key material this account never had (design §5.2's identity fault).
             val uvk = try {
@@ -721,10 +744,22 @@ class WireOnboarding(
                 uvk.fill(0)
                 return refused(SignIn.Refused(if (match == KeptMatch.DAMAGED) KEPT_COPY_DAMAGED else SERVER_KEYS_NOT_KNOWN_HERE))
             }
+            // Spec 01 §5.7.1, the identity step's own road: the step is taken before the account opens, and the account
+            // then opens with the keys served after it.
+            val served = pending.step?.let { route ->
+                val pairs = stepPairs.orEmpty()
+                when (val t = IdentityStepRoad.take(crypto, resp, uvk, pending.instanceId, knownIdentity(resp.userId), pairs, route, clock())) {
+                    is IdentityStepRoad.Result.Open -> resp.copy(accountKeys = t.keys)
+                    is IdentityStepRoad.Result.Stop -> {
+                        uvk.fill(0)
+                        return refused(t.answer)
+                    }
+                }
+            } ?: resp
             // The comparison held by a kept wrap the typed password opened: the keeper is handed that wrap key and checks
             // it itself, so a copy whose sealed seed is damaged is taken (and repaired) by this sign-in.
             val proof = if (match == KeptMatch.OPENED && keptHere != null) KeptAccountCheck.provingKey(crypto, resp.userId, uvk, keptHere, pending.keys) else null
-            val opened = SessionOpener.open(crypto, origin, pending.emailNorm, resp, uvk, null, pending.instanceId, knownIdentity(resp.userId),
+            val opened = SessionOpener.open(crypto, origin, pending.emailNorm, served, uvk, null, pending.instanceId, knownIdentity(resp.userId),
                 device.deviceSecret, SessionHow.PASSWORD, devices, sink, KnownKdf(pending.keys.salt, pending.keys.params), keptWrapKey = proof)
             return when (opened) {
                 // The session layer refused it (and ended it there itself): the sign-in's own answer says so.
@@ -943,6 +978,16 @@ class WireOnboarding(
          * password changed in between cannot be ruled out). The derived keys are wiped; signing in again starts over.
          */
         const val REFUSED_AFTER_CODE = "refused_after_code"
+
+        /** Spec 01 §5.7.3: a sign-in refused as the operator account before any open ([SessionSink.refusesOperatorFirst]). */
+        const val OPERATOR_REFUSED_FIRST = "operator_refused_first"
+
+        /**
+         * Spec 01 §5.7.1 step 1: the identity step's own sign-in ([identityStep]) answered for an account that no operator
+         * pair this device holds names: a member, whatever its genesis. Decided before anything of the account was opened;
+         * the session the sign-in opened is ended, and nothing is kept.
+         */
+        const val STEP_NOT_OPERATOR = "step_not_operator"
 
         /** `YYYY-MM-DD` of [ms] in UTC (the proof of work's date, design §2.3). */
         fun utcDate(ms: Long): String {

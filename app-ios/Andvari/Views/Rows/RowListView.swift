@@ -57,6 +57,9 @@ struct RowListView: View {
                         .id(Anchor.top)
                     }
                     .scrollDismissesKeyboard(.interactively)
+                    // A list with a pull: pulled down, the shared code's run starts and the spinner stays until its done
+                    // signal, which comes exactly once whatever the run's end. A frozen base offers no pull at all.
+                    .modifier(RowPull(refresh: frozen ? nil : list.refresh))
                     // On the scroll view, not on the view that carries the sheet for saving a file: two system file sheets on
                     // one view can keep each other from showing.
                     .fileImporter(
@@ -90,6 +93,9 @@ struct RowListView: View {
                 }
             }
             .background(TreasuryBackground())
+            // The list's search input that stands in the bar: drawn by the system under the bar, typed into as the row.
+            // In a frozen base it is drawn empty and takes nothing typed.
+            .modifier(RowBarSearch(row: RowListView.barSearch(in: list.rows), shape: shape, desk: desk, screens: screens, frozen: frozen))
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(true)
             .toolbar {
@@ -108,8 +114,16 @@ struct RowListView: View {
                         .modifier(RowInert(on: frozen))
                     }
                 }
-                // Each press that stands at the bar's trailing edge, in the list's order.
+                // Each press that stands at the bar's trailing edge, in the list's order. While a sync runs, the sync
+                // mark stands first, in the place of the list's Sync now press (which the list leaves out then), so the
+                // bar does not shift; a screen reader hears it as the list's words for it. A frozen base draws no mark.
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    if list.syncing && !frozen {
+                        ProgressView()
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel(Text(verbatim: list.syncingSaid.map { RowNames.words($0) } ?? ""))
+                            .accessibilityIdentifier("vault.syncing")
+                    }
                     ForEach(shape.barTrailing, id: \.id) { press in
                         RowBarPressView(row: press, shape: shape, desk: desk)
                             .modifier(RowInert(on: frozen))
@@ -325,6 +339,11 @@ struct RowListView: View {
     }
 
     /// Whether `id` names an input of the search kind among the list's own rows, the rows the scroll view finds by id.
+    /// The list's search input that stands in the bar (`inBar`), where it has one: it is drawn there, never as a row.
+    static func barSearch(in rows: [IphoneRow]) -> IphoneRow.Input? {
+        rows.lazy.compactMap { $0 as? IphoneRow.Input }.first { $0.inBar }
+    }
+
     static func isSearch(_ id: String, in rows: [IphoneRow]) -> Bool {
         rows.contains { row in
             guard let input = row as? IphoneRow.Input else { return false }
@@ -462,6 +481,66 @@ struct RowView: View {
             RowManyView(row: r, ctx: ctx, desk: desk)
         default:
             RowUnknownView(row: row)
+        }
+    }
+}
+
+/// The pull of a list that has one (`IphoneRowList.refresh`): the system's pull to refresh, whose spinner stays until the
+/// shared code's done signal; a list with none gets no pull at all.
+struct RowPull: ViewModifier {
+    let refresh: IphoneRefresh?
+
+    func body(content: Content) -> some View {
+        if let refresh {
+            content.refreshable {
+                await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                    refresh.pull { done.resume() }
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+
+/// The list's search input that stands in the bar (`IphoneRow.Input.inBar`): the system's search field under the bar,
+/// with the row's words as its prompt and the row's id as its identifier. What is typed is the row's own typed text,
+/// echoed to the shared code as the row would echo it; the rows draw the input nowhere else. In a sheet's frozen base
+/// (`frozen`) the field is drawn empty and inert: it shows no text, keeps nothing typed, touches no model and echoes
+/// nothing to the shared code.
+struct RowBarSearch: ViewModifier {
+    let row: IphoneRow.Input?
+    let shape: RowShape
+    @ObservedObject var desk: RowDesk
+    let screens: IphoneScreens
+    var frozen = false
+
+    func body(content: Content) -> some View {
+        if let row {
+            let id = RowNames.id(row)
+            let shape = self.shape
+            let hub = desk
+            let screens = self.screens
+            let frozen = self.frozen
+            content.searchable(
+                text: Binding(
+                    get: { frozen ? "" : hub.text(id, shape: shape) },
+                    set: { new in
+                        if frozen {
+                            return
+                        }
+                        screens.model.touched()
+                        hub.setText(new, id: id, shape: shape)
+                        if row.echo {
+                            RowNames.typed(row, text: new)
+                        }
+                    }
+                ),
+                placement: .navigationBarDrawer(displayMode: .always),
+                prompt: Text(verbatim: RowNames.words(row.label))
+            )
+        } else {
+            content
         }
     }
 }

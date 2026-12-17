@@ -10,6 +10,11 @@ import { BOB, browser, type Browser, family, freshDb, listed } from "../vault/fa
 import { openVaultCache } from "../vault/idbcache";
 import { EDITOR_VAULT_GONE, ITEM_CLOSED, ITEM_CLOSED_EDITING, ITEM_CLOSED_EDITING_NOT_KEPT } from "./copy";
 import { buttonNamed, buttonsNamed, click, closePage, settle, type } from "./dom.testkit";
+import { answerExportAsk } from "./exportask.testkit";
+import { vi } from "vitest";
+import { Account } from "../vault/account";
+import { ASK_CONFIRM } from "./copy";
+import { EXPORT_ASK_TEST_PW, testCheck } from "./exportask.testkit";
 import { byText, drawVault, type DrawnVault } from "./vaultscreen.testkit";
 
 beforeAll(async () => {
@@ -355,8 +360,43 @@ describe("what the next look will try: a removal while each part of the screen i
     await removeBob(f.alice, f.old);
     await anotherTabSyncs(f);
     // The button this tab drew before the other tab moved the log still counts the vault's two logins.
-    const written = await downloadCsv(f.screen, "Download 2 logins as CSV");
-    expect({ files: written.length, fieldsLeft: FIELDS.filter((x) => written.join("").includes(x)), bank: written.join("").includes("bank") }).toEqual({ files: 1, fieldsLeft: [], bank: false });
+    const written = await downloadCsvAnyCount(f.screen, "Download 2 logins as CSV");
+    expect({ files: written.length, fieldsLeft: FIELDS.filter((x) => written.join("").includes(x)), bank: written.join("").includes("bank") }).toEqual({ files: 0, fieldsLeft: [], bank: false });
+  });
+
+  it("while the ask before the CSV export is open and another tab carries the removal out: a yes given before this tab renders again writes nothing of the vault", async () => {
+    const f = await opened({ cache: true });
+    await csvPanelAcked(f.screen);
+    await click(buttonNamed(f.screen.page, "Download 2 logins as CSV"));
+    const ask = f.screen.page.querySelector('[role="dialog"]');
+    expect(ask, f.screen.text()).not.toBeNull();
+    await type(ask!.querySelector("input") as HTMLInputElement, EXPORT_ASK_TEST_PW);
+    // The removal lands while the ask is open, with the password typed.
+    await removeBob(f.alice, f.old);
+    await anotherTabSyncs(f);
+    const written: Blob[] = [];
+    const url = globalThis.URL as unknown as { createObjectURL: (b: Blob) => string };
+    const real = url.createObjectURL;
+    url.createObjectURL = (b: Blob) => {
+      written.push(b);
+      return "blob:written";
+    };
+    const g = globalThis as { Event: typeof Event };
+    const nodeEvent = g.Event;
+    g.Event = winOf(f.screen).Event;
+    const check = vi.spyOn(Account.prototype, "checkPassword").mockImplementation(testCheck);
+    try {
+      // Confirm as the browser delivers it: the click handler runs before this tab renders again.
+      buttonNamed(ask!, ASK_CONFIRM).click();
+      await settle();
+      expect(check.mock.calls.length, "the answer was checked").toBe(1);
+    } finally {
+      check.mockRestore();
+      url.createObjectURL = real;
+      g.Event = nodeEvent;
+    }
+    const files = await Promise.all(written.map((b) => b.text()));
+    expect({ files: written.length, fieldsLeft: FIELDS.filter((x) => files.join("").includes(x)), bank: files.join("").includes("bank") }).toEqual({ files: 1, fieldsLeft: [], bank: false });
   });
 });
 
@@ -390,12 +430,42 @@ async function downloadCsv(screen: DrawnVault, label: string): Promise<string[]>
     expect((download as HTMLButtonElement).disabled, screen.text()).toBe(false);
     // The press as the browser delivers it: the click handler runs before this tab renders again.
     (download as HTMLButtonElement).click();
+    await answerExportAsk(screen.page);
   } finally {
     url.createObjectURL = real;
     g.Event = nodeEvent;
   }
   await settle();
   expect(written.length, screen.text()).toBe(1);
+  return Promise.all(written.map((b) => b.text()));
+}
+
+/** The same press and answer as downloadCsv, but returns the text of every file the page wrote, however many: the caller counts them. */
+async function downloadCsvAnyCount(screen: DrawnVault, label: string): Promise<string[]> {
+  const written: Blob[] = [];
+  const url = globalThis.URL as unknown as { createObjectURL: (b: Blob) => string };
+  const real = url.createObjectURL;
+  url.createObjectURL = (b: Blob) => {
+    written.push(b);
+    return "blob:written";
+  };
+  // The export dispatches an `Event` on the window (it keeps the auto-lock awake): the page's own Event, as in a browser,
+  // not Node's, which the page's window refuses.
+  const g = globalThis as { Event: typeof Event };
+  const nodeEvent = g.Event;
+  g.Event = winOf(screen).Event;
+  try {
+    const download = [...screen.page.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Download "));
+    expect(download?.textContent).toBe(label);
+    expect((download as HTMLButtonElement).disabled, screen.text()).toBe(false);
+    // The press as the browser delivers it: the click handler runs before this tab renders again.
+    (download as HTMLButtonElement).click();
+    await answerExportAsk(screen.page);
+  } finally {
+    url.createObjectURL = real;
+    g.Event = nodeEvent;
+  }
+  await settle();
   return Promise.all(written.map((b) => b.text()));
 }
 

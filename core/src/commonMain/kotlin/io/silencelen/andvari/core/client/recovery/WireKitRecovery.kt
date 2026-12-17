@@ -302,6 +302,11 @@ class WireKitRecovery(
             is WireResult.NoAnswer -> return stop(step.handle, UNREACHABLE)
         }
         if (!TrustGrammar.isUuid(resp.userId) || io.silencelen.andvari.core.client.UserIds.isNil(resp.userId)) return stop(step.handle, BAD_RESPONSE)
+        // Spec 01 §5.7.3, where the operator account never opens: the account the answer's role (spec 03 §12; a server from
+        // before it sends none), or a card this device verified, names as operator is refused here, before the kit opens
+        // anything, before anything is derived from it and before any commit. The verify opened no session; the flow's
+        // pin and secret go with the stop.
+        if (sink.refusesOperatorFirst(p.origin, resp.userId, resp.role)) return stop(step.handle, io.silencelen.andvari.core.client.onboard.WireOnboarding.OPERATOR_REFUSED_FIRST)
         // Phase 1's hard-fail (spec 01 §5): the kit opens the UVK, the UVK the seed, and the seed's key is the served one.
         val uvk = try {
             MemberRecovery.openUvk(crypto, p.secret, resp.recoveryWrappedUvk, resp.userId)

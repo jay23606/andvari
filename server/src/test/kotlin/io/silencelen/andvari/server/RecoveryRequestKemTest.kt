@@ -48,7 +48,7 @@ class RecoveryRequestKemTest {
     fun theVersionBefore_isThisSchemaWithoutTheKemTable_andTheTableIsTheLastOne() {
         val dropped = Db.SCHEMA.filter { it !in versionBefore }
         assertEquals(listOf("CREATE TABLE recovery_request_kems(requestId TEXT PRIMARY KEY, rKem TEXT NOT NULL)"), dropped)
-        assertEquals("recovery_request_kems", BaselineCatchUp.tablesOf(Db.SCHEMA).last().name, "the last table the start-up step creates")
+        assertEquals(listOf("recovery_request_kems", "identity_steps"), BaselineCatchUp.tablesOf(Db.SCHEMA).takeLast(2).map { it.name }, "the last tables the start-up step creates: this one, then the identity steps' table added after it")
     }
 
     @Test

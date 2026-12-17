@@ -33,6 +33,9 @@ class IphoneGalleryClipPressTest {
         // The two pages of the bar's presses drawn as their words, after the long list (IphoneGalleryBarPressTest).
         listOf("barItem.title", "barItem.bar.edit"),
         listOf("barEditor.title", "barEditor.bar.cancel", "barEditor.bar.save"),
+        // The two pages of a sheet's way out drawn as its words, after those (IphoneGalleryWayOutTest).
+        listOf("backCancel.title", "backCancel.back"),
+        listOf("backDone.title", "backDone.back"),
     )
 
     // ---- 1: where it stands, and what it is ----

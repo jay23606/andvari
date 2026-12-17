@@ -10,6 +10,7 @@ import { BOB, type Browser, listed } from "../vault/fakesyncserver.testkit";
 import { openBackup } from "../export/export";
 import { BACKUP_NOT_MADE_CHANGED } from "./copy";
 import { buttonNamed, click, closePage, settle, type } from "./dom.testkit";
+import { answerExportAsk } from "./exportask.testkit";
 import { backupPanel, filesWritten, opened, type Opened, removeBob } from "./removal.testkit";
 
 /** What runs at the start of each of the next seals (the real seal runs right after it), one per seal, in order. */
@@ -82,6 +83,7 @@ async function backUp(f: Opened): Promise<Blob[]> {
   return filesWritten(f.screen, async () => {
     const end = performance.now() + RUN_BOUND_MS;
     await act(async () => buttonNamed(f.screen.page, "Create encrypted backup").click());
+    await answerExportAsk(f.screen.page, { totalMs: null });
     while (!ended() && performance.now() < end) await act(async () => new Promise((r) => setTimeout(r, 5)));
     await settle(20);
   });
@@ -106,6 +108,7 @@ describe("a backup across a removal", () => {
     ];
     const written = await filesWritten(f.screen, async () => {
       await click(buttonNamed(f.screen.page, "Create encrypted backup"));
+      await answerExportAsk(f.screen.page);
       await settle(80);
     });
     expect(written.length).toBe(0);

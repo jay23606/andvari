@@ -1032,6 +1032,65 @@ final class DemoPicturesTests: UITestCase {
         }
     }
 
+    // MARK: - The search in the bar, the pull to sync and the sync mark
+
+    /// The demo's vault list with its search field in the bar, at rest: Sync now first of the bar's trailing presses and
+    /// no sync mark, in the four looks.
+    func test85_VaultBarSearch() {
+        pictureInFourLooks("85-vault-bar-search") { extra in
+            guard self.launchOverDemoVault(adding: extra) else { return nil }
+            return self.newVaultSearchField
+        } check: { search, _ in
+            XCTAssertTrue(search.isHittable, "the vault list's search field in the bar cannot be tapped")
+            XCTAssertTrue(self.newSyncNowPress.exists, "Sync now does not stand in the vault list's bar at rest")
+            XCTAssertFalse(self.element(Self.syncMarkId).exists, "the sync mark stands in the vault list's bar at rest")
+        }
+    }
+
+    /// The demo's vault list pulled down to sync, the pull's spinner running at the top of its rows, in the four looks.
+    /// The demo's pretend server holds every sync (`-AndvariDemoSyncHeld`, which only tests 86 and 87 pass), so the
+    /// sync is still running when the picture is taken.
+    func test86_PulledDownSync() {
+        pictureInFourLooks("86-pulled-down-sync") { extra in
+            guard self.launchOverDemoVault(adding: [Self.demoSyncHeldArgument] + extra) else { return nil }
+            self.pullTheDemoListDown()
+            return self.element(Self.syncMarkId)
+        } check: { _, _ in
+            XCTAssertTrue(self.app.scrollViews.firstMatch.activityIndicators.firstMatch.exists, "no spinner of the pull runs on the vault list")
+            XCTAssertFalse(self.newSyncNowPress.exists, "Sync now stands in the bar while the pull's sync runs")
+        }
+    }
+
+    /// The sync mark standing in the demo's vault list's bar, first of its trailing items in Sync now's place, while a
+    /// sync runs, in the four looks. The demo's pretend server holds every sync (`-AndvariDemoSyncHeld`), and Sync now,
+    /// where it stands, starts one.
+    func test87_SyncMarkInTheBar() {
+        pictureInFourLooks("87-sync-mark-in-bar") { extra in
+            guard self.launchOverDemoVault(adding: [Self.demoSyncHeldArgument] + extra) else { return nil }
+            let press = self.newSyncNowPress
+            if self.waitUntil(10, { press.exists && press.isHittable }) {
+                self.pressNew(press, "the vault list's Sync now")
+            }
+            return self.element(Self.syncMarkId)
+        } check: { mark, _ in
+            XCTAssertFalse(self.newSyncNowPress.exists, "Sync now stands in the bar beside the sync mark")
+            XCTAssertFalse(mark.label.isEmpty, "the sync mark has no words for a screen reader")
+        }
+    }
+
+    /// The Debug launch argument that starts the demo with its pretend server holding every sync, and the id of the
+    /// sync mark in the vault list's bar.
+    private static let demoSyncHeldArgument = "-AndvariDemoSyncHeld"
+    private static let syncMarkId = "vault.syncing"
+
+    /// The demo's vault list pulled down from near the top of its rows, as a person pulls it to sync.
+    private func pullTheDemoListDown() {
+        let list = app.scrollViews.firstMatch
+        let from = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.15))
+        let to = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.85))
+        from.press(forDuration: 0.1, thenDragTo: to)
+    }
+
     /// Settings' Appearance: its segmented choice's id, and its three choices' own rows (Auto, Light, Dark).
     private static let appearanceId = "vault.settings.appearance"
     private static let appearanceRows = ["vault.settings.appearance.auto", "vault.settings.appearance.light", "vault.settings.appearance.dark"]

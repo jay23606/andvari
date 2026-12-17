@@ -405,7 +405,8 @@ class PinStore(private val state: DeviceState) {
      * 1. the records of every account kept under [origin]: those named in [accounts] (user ids; a host passes the kept
      *    session's) and those this store finds in the origin's own records (`<prefix><origin>|<userId>…`): the account
      *    state copy and its marks (`ovh.acct|`), the vault logs (`ovh.log|`), the recovery mirror (`ovh.rmirror|`), the
-     *    escrow mark (`ovh.escrowfp|`) and the item engine's records (`ovh.items|`), kept by the account's id alone, so
+     *    escrow mark (`ovh.escrowfp|`), the item engine's records (`ovh.items|`) and the session keeper's records of an
+     *    accepted identity step (`ovh.identity-step|`, `ovh.identity-step-key|`), kept by the account's id alone, so
      *    only for an account that nothing at ANOTHER origin ties ([tiedElsewhere]: the same id served there too);
      * 2. every per-origin record of [origin] ([serverKeyed]: hosts' registered prefixes and the session keeper's records of
      *    which account each address there is included);
@@ -611,9 +612,13 @@ class PinStore(private val state: DeviceState) {
 
         /**
          * The key prefixes of the records the engine kept by account (`<prefix><userId>…`): never per origin. The engine's
-         * sweep of accounts the device no longer knows removes exactly these.
+         * sweep of accounts the device no longer knows removes exactly these. The session keeper's two records of an
+         * accepted identity step (its hash and the checked pair's key, beside the identity record) are among them.
          */
-        internal val ACCOUNT_KEYED =listOf("ovh.acct|", "ovh.log|", "ovh.identity|", "ovh.rmirror|", "ovh.escrowfp|", "ovh.items|")
+        internal val ACCOUNT_KEYED = listOf(
+            "ovh.acct|", "ovh.log|", "ovh.identity|", "ovh.rmirror|", "ovh.escrowfp|", "ovh.items|",
+            io.silencelen.andvari.core.client.session.SessionKeeper.STEP_KEY, io.silencelen.andvari.core.client.session.SessionKeeper.STEP_PAIR_KEY,
+        )
 
         /** The account-keyed records [wipeOrigin] deletes by account: all of [ACCOUNT_KEYED] but the identity record. */
         private const val IDENTITY_PREFIX = "ovh.identity|"

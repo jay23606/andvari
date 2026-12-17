@@ -26,8 +26,9 @@ class IphoneGalleryListsPageTest {
     @Test
     fun theSixthPageHoldsTheLongList() {
         val b = RowsBed()
-        // Eight since the two pages of the bar's presses drawn as their words came after this one (IphoneGalleryBarPressTest).
-        assertEquals(8, IphoneGallery.PAGES)
+        // Ten since the two pages of the bar's presses drawn as their words (IphoneGalleryBarPressTest) and the two of a
+        // sheet's way out drawn as its words (IphoneGalleryWayOutTest) came after this one.
+        assertEquals(10, IphoneGallery.PAGES)
         assertEquals(listOf("lists.title", "lists.many", "lists.field.plain", "lists.field.plain.clip", "lists.field.masked", "lists.field.masked.eye", "lists.field.masked.clip", "lists.field.shown", "lists.field.shown.eye", "lists.field.shown.clip", "lists.header.login", "lists.header.card", "lists.header.note", "lists.header.none"), ids(b, 5))
         assertNull(said(b))
         val entries = many(b).entries
@@ -70,10 +71,10 @@ class IphoneGalleryListsPageTest {
     @Test
     fun aPageIndexPastTheEndReadsAsTheLastPageAndTheFirstFiveAreAsBefore() {
         val b = RowsBed()
-        // The long list is no longer the last page: the two pages of the bar's presses drawn as their words follow it, so
-        // that no page before them changes. An index past the end reads as the last of those.
+        // The long list is no longer the last page: the two pages of the bar's presses drawn as their words and the two of a
+        // sheet's way out follow it, so that no page before them changes. An index past the end reads as the last of those.
         val last = IphoneGallery.PAGES - 1
-        assertEquals(listOf("barEditor.title", "barEditor.bar.cancel", "barEditor.bar.save"), ids(b, last))
+        assertEquals(listOf("backDone.title", "backDone.back"), ids(b, last))
         assertEquals(ids(b, last), ids(b, last + 1))
         assertEquals(ids(b, last), ids(b, 99))
         val before = listOf(

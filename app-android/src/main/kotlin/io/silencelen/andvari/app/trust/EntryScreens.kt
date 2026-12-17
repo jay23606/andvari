@@ -24,6 +24,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import io.silencelen.andvari.app.AuthColumn
 import io.silencelen.andvari.app.Sigil
+import io.silencelen.andvari.app.andvariCardColors
 import io.silencelen.andvari.core.app.AddressMismatchFor
 import io.silencelen.andvari.core.app.AppSnapshot
 import io.silencelen.andvari.core.app.CopyKey
@@ -204,7 +205,7 @@ internal fun HeldOperatorCard(model: TrustModel, s: AppSnapshot, held: io.silenc
             model.removeHeldAskTaken()
         }
     }
-    androidx.compose.material3.Card(Modifier.fillMaxWidth()) {
+    androidx.compose.material3.Card(Modifier.fillMaxWidth(), colors = andvariCardColors()) {
         Column(Modifier.padding(16.dp)) {
             Say(held.line)
             Gap(8)

@@ -201,6 +201,8 @@ class IphoneTrustModel(
         syncNowSaidHeld = null
         syncNowSaidOutcome = null
         syncNowRunning = null
+        // The pulls to sync that wait end with the content they waited on: no end of its sync is awaited any more.
+        endEverySyncWait()
         adding = null
         if (settingsFor != null) {
             settingsFor = null
@@ -278,6 +280,8 @@ class IphoneTrustModel(
                 followSyncNowSaid(st)
                 followPendingShown(st)
                 contentStateFlow.value = st
+                // The engine's own sync ended: the pulls that waited for it end now.
+                if (!st.syncing) endSyncWaits(ownSyncEnds)
             }
         }
     }
@@ -1519,9 +1523,10 @@ class IphoneTrustModel(
 
     /**
      * The engine's draft of files that the editor [number] opened ([VaultContent.openAttachmentDraft]), in [content], the
-     * one content that is asked to close it; [said] is the line about its files, as Android's editor holds one.
+     * one content that is asked to close it; [said] is the line about its files, as Android's editor holds one;
+     * [changed]: the editor's work changed (an input, a made password, a file) and the content was told so ([editorChanged]).
      */
-    private class EditorDraft(val number: Long, val content: GuardedContent, val said: String?)
+    private class EditorDraft(val number: Long, val content: GuardedContent, val said: String?, var changed: Boolean = false)
 
     /** The draft of files of the editor that stands, of an item or of a new item; null while no editor holds one. */
     private var editorDraft: EditorDraft? = null
@@ -1564,7 +1569,19 @@ class IphoneTrustModel(
         if (item == null && fresh == null) return
         if (item?.saving == true || fresh?.saving == true) return
         if (!fileIdle(shown)) return
+        // A file the draft lists goes: work not saved yet, as a typed change is; any other id changes nothing.
+        val listed = draftLists(shown, attachmentId)
         shown.removeAttachment(attachmentId)
+        if (listed) editorChanged(number)
+    }
+
+    /** The draft in [shown] lists the file [attachmentId], kept or added; a fault while reading it is contained and said above. */
+    private fun draftLists(shown: GuardedContent, attachmentId: String): Boolean = try {
+        shown.state.attachmentDraft?.let { d -> d.kept.any { it.id == attachmentId } || d.added.any { it.id == attachmentId } } == true
+    } catch (t: Throwable) {
+        if (!Contained.isFault(t)) throw t
+        fault(null)
+        false
     }
 
     /**
@@ -1586,7 +1603,22 @@ class IphoneTrustModel(
     /** The line about the files of the editor [number] becomes [said], while that editor still stands in [shown]. */
     private fun editorFilesSay(number: Long, shown: GuardedContent, said: String?) {
         if (editorDraftIn(number) !== shown) return
-        editorDraft = EditorDraft(number, shown, said)
+        editorDraft = EditorDraft(number, shown, said, editorDraft?.changed == true)
+    }
+
+    /**
+     * A change of an input of the editor [number], as Swift tells it, never with the text, or a password its Generate
+     * press made, or a file added to or taken off its draft: at the first, while that
+     * editor stands with its draft open in the content handed now, the content hears that the editor holds work not
+     * saved yet ([VaultContent.editorUnsaved]), so that a lock that closes it is said at the next unlock. A later change,
+     * or one of an editor that went, tells nothing; a save, a cancel or a close lets the draft go, and its mark with it.
+     */
+    internal fun editorChanged(number: Long) {
+        val shown = editorDraftIn(number) ?: return
+        val held = editorDraft ?: return
+        if (held.changed) return
+        held.changed = true
+        shown.editorUnsaved(true)
     }
 
     /**
@@ -1637,6 +1669,8 @@ class IphoneTrustModel(
             else -> null
         }
         editorFilesSay(number, shown, message?.takeIf { it.isNotEmpty() })
+        // A file the engine took is work not saved yet, as a typed change is.
+        if (r is ActionResult.Ok) editorChanged(number)
     }
 
     /**
@@ -1813,6 +1847,8 @@ class IphoneTrustModel(
         if (now !== held) return false
         editor.generated.text = made
         itemFlow.value = held.withEditor(editor.withGenerateAsk(null))
+        // A made password is work not saved yet, as a typed change is.
+        editorChanged(number)
         return true
     }
 
@@ -2911,6 +2947,94 @@ class IphoneTrustModel(
     internal val syncNowRuns: Boolean get() = syncNowRunning != null
 
     /**
+     * The ends of the pulls to sync that wait ([whenSyncEnds]): those that wait for the sync now that runs
+     * ([syncNowRunning]), called at its end, and those that wait for the engine's own sync ([ContentState.syncing]),
+     * called at the first state of the content that says none runs. Both are called, and let go, when the content goes
+     * (a lock, a sign-out, another account) and at [close].
+     */
+    private val syncNowEnds = ArrayList<() -> Unit>()
+    private val ownSyncEnds = ArrayList<() -> Unit>()
+
+    /**
+     * A sync runs on the content handed now: a sync now of the list ([syncNowRuns]) or the engine's own
+     * ([ContentState.syncing]). None without a content, and none where its state cannot be read.
+     */
+    internal val syncRuns: Boolean
+        get() {
+            if (syncNowRunning != null) return true
+            val shown = listedContent() ?: return false
+            return try {
+                shown.state.syncing
+            } catch (t: Throwable) {
+                if (!Contained.isFault(t)) throw t
+                false
+            }
+        }
+
+    /**
+     * [done] as the end of a pull to sync: whoever calls it, it calls [done] once in all, and a fault [done] throws is
+     * said as the model says one ([fault]), never thrown on.
+     */
+    internal fun syncEnd(done: () -> Unit): () -> Unit {
+        var called = false
+        return {
+            if (!called) {
+                called = true
+                try {
+                    done()
+                } catch (t: Throwable) {
+                    if (!Contained.isFault(t)) throw t
+                    fault(null)
+                }
+            }
+        }
+    }
+
+    /**
+     * [end] waits for the end of the sync that runs now ([syncRuns]): the sync now that runs, else the engine's own; it
+     * is called at once where none runs.
+     */
+    internal fun whenSyncEnds(end: () -> Unit) {
+        when {
+            syncNowRunning != null -> syncNowEnds += end
+            syncRuns -> ownSyncEnds += end
+            else -> end()
+        }
+    }
+
+    /** Every end of [ends] is let go and called once; one that throws (a cancellation) keeps none of the others from it. */
+    private fun endSyncWaits(ends: MutableList<() -> Unit>) {
+        if (ends.isEmpty()) return
+        val now = ends.toList()
+        ends.clear()
+        var thrown: Throwable? = null
+        for (e in now) {
+            try {
+                e()
+            } catch (t: Throwable) {
+                if (thrown == null) thrown = t
+            }
+        }
+        thrown?.let { throw it }
+    }
+
+    /** Every pull to sync that waits ends now, whatever sync it waited for. */
+    private fun endEverySyncWait() {
+        try {
+            endSyncWaits(syncNowEnds)
+        } finally {
+            endSyncWaits(ownSyncEnds)
+        }
+    }
+
+    /** The sync now of [mark] ended: no sync now runs any more, and the pulls that waited for it end. */
+    private fun syncNowEnded(mark: Any) {
+        if (syncNowRunning !== mark) return
+        syncNowRunning = null
+        endSyncWaits(syncNowEnds)
+    }
+
+    /**
      * Sync now on the list: the engine syncs once ([VaultContent.refresh]) through the guarded content handed now. Only
      * while the list stands (no item's page, no editor), nothing is busy, no sync of the engine's own runs
      * ([ContentState.syncing]) and no other sync of the press runs; otherwise nothing is launched and null is answered.
@@ -2931,13 +3055,15 @@ class IphoneTrustModel(
                 try {
                     val r = shown.refresh()
                     syncNowAnswered(shown, r)
+                    // The sync ended: it is told before the press's own answer, which ends the press's run.
+                    syncNowEnded(mark)
                     after(r)
                 } finally {
-                    if (syncNowRunning === mark) syncNowRunning = null
+                    syncNowEnded(mark)
                 }
             }
         } catch (t: Throwable) {
-            if (syncNowRunning === mark) syncNowRunning = null
+            syncNowEnded(mark)
             throw t
         }
     }
@@ -10622,6 +10748,8 @@ class IphoneTrustModel(
         if (adding !== held) return false
         held.generated.text = made
         adding = held.with(generateAsk = null)
+        // A made password is work not saved yet, as a typed change is.
+        editorChanged(number)
         return true
     }
 
@@ -12453,6 +12581,7 @@ class IphoneTrustModel(
         syncNowSaidHeld = null
         syncNowSaidOutcome = null
         syncNowRunning = null
+        endEverySyncWait()
         adding = null
         settingsFor = null
         letGoBackup()

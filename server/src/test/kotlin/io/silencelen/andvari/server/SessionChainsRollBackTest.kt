@@ -110,7 +110,7 @@ class SessionChainsRollBackTest {
             assertEquals(
                 listOf(
                     "table session_chains is missing", "table item_version_files is missing", "table item_version_sizes is missing", "table vault_log_cuts is missing", "table attachment_released is missing",
-                    "table item_purges is missing", "table instance_card_accepts is missing", "table device_link_kems is missing", "table recovery_request_kems is missing", "index idx_session_chains_chain is missing", "index idx_item_version_sizes_vault is missing",
+                    "table item_purges is missing", "table instance_card_accepts is missing", "table device_link_kems is missing", "table recovery_request_kems is missing", "table identity_steps is missing", "index idx_session_chains_chain is missing", "index idx_item_version_sizes_vault is missing",
                     "index idx_item_purges_vault_rev is missing",
                 ),
                 BaselineCatchUp.differences(c),
@@ -119,7 +119,7 @@ class SessionChainsRollBackTest {
         assertEquals(emptyList(), asTheVersionBeforeSeesIt(path))
         Db(path, durable = false).use {
             assertEquals(
-                listOf("created table session_chains", "created table item_version_files", "created table item_version_sizes", "created table vault_log_cuts", "created table attachment_released", "created table item_purges", "created table instance_card_accepts", "created table device_link_kems", "created table recovery_request_kems"),
+                listOf("created table session_chains", "created table item_version_files", "created table item_version_sizes", "created table vault_log_cuts", "created table attachment_released", "created table item_purges", "created table instance_card_accepts", "created table device_link_kems", "created table recovery_request_kems", "created table identity_steps"),
                 it.addedAtStart,
             )
         }

@@ -122,9 +122,15 @@ class IphoneListSyncNowTest {
         }
         fun all(): List<IphoneRow> = ArrayList<IphoneRow>().also { out -> IphoneForm.walk(screens.rows.rows) { out += it } }
         fun ids(): List<String> = all().map { it.id }.filter { !it.startsWith("frame.") }
-        fun press(id: String): IphoneRow.Press = assertIs<IphoneRow.Press>(all().single { it.id == id }, id)
-        fun tap(id: String) {
-            press(id).tap.press(emptyMap())
+        /** The list on show offers its pull to sync. */
+        fun offersPull(): Boolean = screens.rows.refresh != null
+
+        /** A pull of the list on show would start a sync now: its tap is offered enabled, as the press was. */
+        fun pullStarts(): Boolean = assertNotNull(screens.rows.refresh, "the list offers a pull: ${ids()}").tap.live
+
+        /** The person pulls the list on show down, as they pressed Sync now. */
+        fun pull() {
+            assertNotNull(screens.rows.refresh, "the list offers a pull: ${ids()}").pull {}
             seen()
         }
 
@@ -165,15 +171,16 @@ class IphoneListSyncNowTest {
     fun thePressStandsOnceDirectlyBeforeTheTrashPressAndNotWithoutAContent() {
         val b = Bed()
         val ids = b.ids()
-        assertEquals(1, ids.count { it == SYNC_NOW }, "once: $ids")
+        assertTrue(b.offersPull(), "the list offers its pull: $ids")
+        assertEquals(1, ids.count { it == SYNC_NOW }, "the press stands in the bar, once: $ids")
+        assertEquals(IphonePressPlace.BAR_TRAILING, assertIs<IphoneRow.Press>(b.all().single { it.id == SYNC_NOW }).place, "in the bar")
         assertTrue(SYNC_NOW.startsWith("vault."), SYNC_NOW)
-        assertEquals(ids.indexOf(TRASH) - 1, ids.indexOf(SYNC_NOW), "directly before the Trash press: $ids")
-        assertEquals(IphonePressStyle.QUIET, b.press(SYNC_NOW).style, "a quiet press")
-        assertTrue(b.press(SYNC_NOW).enabled, "enabled")
+        assertTrue(TRASH in ids, "the Trash press stands: $ids")
+        assertTrue(b.pullStarts(), "enabled")
 
         b.lock()
         assertNull(b.m.content.value, "the bed: no content")
-        assertTrue(SYNC_NOW !in b.ids(), "not drawn without a content: ${b.ids()}")
+        assertTrue(!b.offersPull(), "not offered without a content: ${b.ids()}")
         val answers = ArrayList<ActionResult?>()
         b.actions.syncNow { answers += it }
         assertEquals(listOf<ActionResult?>(null), answers, "nothing launched without a content")
@@ -187,10 +194,10 @@ class IphoneListSyncNowTest {
         val b = Bed()
         val g = CompletableDeferred<ActionResult>()
         b.api.gate = g
-        b.tap(SYNC_NOW)
+        b.pull()
         assertEquals(1, b.api.refreshes, "asked once")
-        assertFalse(b.press(SYNC_NOW).enabled, "disabled in flight")
-        b.tap(SYNC_NOW)
+        assertFalse(b.pullStarts(), "disabled in flight")
+        b.pull()
         val answers = ArrayList<ActionResult?>()
         b.actions.syncNow { answers += it }
         assertEquals(listOf<ActionResult?>(null), answers, "a second press launches nothing")
@@ -198,8 +205,8 @@ class IphoneListSyncNowTest {
         b.api.gate = null
         g.complete(ActionResult.Ok)
         b.seen()
-        assertTrue(b.press(SYNC_NOW).enabled, "enabled after the answer")
-        b.tap(SYNC_NOW)
+        assertTrue(b.pullStarts(), "enabled after the answer")
+        b.pull()
         assertEquals(2, b.api.refreshes, "a later press asks again")
         b.crashes.none()
     }
@@ -212,14 +219,14 @@ class IphoneListSyncNowTest {
             b.api.snapshotBusy = snapshot
             b.api.stateBusy = !snapshot
             b.seen()
-            assertFalse(b.press(SYNC_NOW).enabled, "snapshot=$snapshot: disabled")
-            b.tap(SYNC_NOW)
+            assertFalse(b.pullStarts(), "snapshot=$snapshot: disabled")
+            b.pull()
             b.actions.syncNow {}
             assertEquals(0, b.api.refreshes, "snapshot=$snapshot: nothing asked")
             b.api.snapshotBusy = false
             b.api.stateBusy = false
             b.seen()
-            assertTrue(b.press(SYNC_NOW).enabled, "snapshot=$snapshot: enabled again")
+            assertTrue(b.pullStarts(), "snapshot=$snapshot: enabled again")
             b.crashes.none()
         }
     }
@@ -228,30 +235,30 @@ class IphoneListSyncNowTest {
     @Test
     fun aFailureTheStateLeavesOutIsDrawnAbovePressUntilTheNextPress() {
         val b = Bed()
-        b.tap(SYNC_NOW)
+        b.pull()
         assertEquals(1, b.api.refreshes, "the bed: asked")
         assertNull(b.saidText(), "done draws nothing: ${b.ids()}")
         assertEquals(emptyList(), b.saidLines, "done says nothing")
 
         b.api.answer = ActionResult.Failed("k9-sync-failed")
-        b.tap(SYNC_NOW)
+        b.pull()
         assertEquals("k9-sync-failed", b.saidText(), "drawn: ${b.ids()}")
         val ids = b.ids()
         assertEquals(1, ids.count { it == SAID }, "once: $ids")
-        assertEquals(ids.indexOf(SYNC_NOW) - 1, ids.indexOf(SAID), "directly above the press: $ids")
+        assertEquals(ids.indexOf("vault.search") - 1, ids.indexOf(SAID), "at the top of the list, directly before the search: $ids")
         assertEquals(IphoneLineLook.ERROR, assertIs<IphoneRow.Line>(b.all().single { it.id == SAID }).look, "in the error look")
         assertEquals(emptyList(), b.saidLines, "nothing said by the model")
 
         val g = CompletableDeferred<ActionResult>()
         b.api.gate = g
-        b.tap(SYNC_NOW)
+        b.pull()
         assertNull(b.saidText(), "gone at the next press, before the answer: ${b.ids()}")
         b.api.gate = null
         g.complete(ActionResult.NotDone("k9-not-done"))
         b.seen()
         assertEquals("k9-not-done", b.saidText(), "a not-done with a message")
         b.api.answer = ActionResult.NotDone(null)
-        b.tap(SYNC_NOW)
+        b.pull()
         assertNull(b.saidText(), "a not-done with no message: ${b.ids()}")
         assertEquals(emptyList(), b.saidLines, "nothing said by the model")
         b.crashes.none()
@@ -269,7 +276,7 @@ class IphoneListSyncNowTest {
             val b = Bed()
             road(b.api)
             b.api.answer = ActionResult.Failed("k9-sync-failed")
-            b.tap(SYNC_NOW)
+            b.pull()
             assertTrue(SYNC in b.ids(), "$name: the bed: the state's sync line: ${b.ids()}")
             assertEquals("k9-sync-failed", b.saidText(), "$name: drawn: ${b.ids()}")
             assertEquals(emptyList(), b.saidLines, "$name: nothing said by the model")
@@ -283,7 +290,7 @@ class IphoneListSyncNowTest {
         val b = Bed()
         b.api.sync = VaultSyncState.OFFLINE
         b.api.answer = ActionResult.Failed("k9-sync-failed")
-        b.tap(SYNC_NOW)
+        b.pull()
         assertTrue(SYNC in b.ids(), "the bed: the state's sync line: ${b.ids()}")
         assertEquals("k9-sync-failed", b.saidText(), "drawn beside the sync line: ${b.ids()}")
         b.api.error = "k9-state-error"
@@ -300,7 +307,7 @@ class IphoneListSyncNowTest {
         val b = Bed()
         b.api.sync = VaultSyncState.OFFLINE
         b.api.answer = ActionResult.Failed("k9-sync-failed")
-        b.tap(SYNC_NOW)
+        b.pull()
         assertEquals("k9-sync-failed", b.saidText(), "the bed: drawn")
         b.api.sync = VaultSyncState.SYNCED
         b.seen()
@@ -319,15 +326,15 @@ class IphoneListSyncNowTest {
         val b = Bed()
         b.api.syncing = true
         b.seen()
-        assertFalse(b.press(SYNC_NOW).enabled, "disabled")
-        b.tap(SYNC_NOW)
+        assertFalse(b.pullStarts(), "disabled")
+        b.pull()
         val answers = ArrayList<ActionResult?>()
         b.actions.syncNow { answers += it }
         assertEquals(listOf<ActionResult?>(null), answers, "nothing launched")
         assertEquals(0, b.api.refreshes, "nothing asked")
         b.api.syncing = false
         b.seen()
-        assertTrue(b.press(SYNC_NOW).enabled, "enabled again")
+        assertTrue(b.pullStarts(), "enabled again")
         b.crashes.none()
     }
 
@@ -336,11 +343,11 @@ class IphoneListSyncNowTest {
     fun aContainedFaultIsSaidOnceAndDrawsNoLine() {
         val c = Bed()
         c.api.throwing = true
-        c.tap(SYNC_NOW)
+        c.pull()
         assertEquals(1, c.api.refreshes, "the bed: asked")
         assertNull(c.saidText(), "no empty line: ${c.ids()}")
         assertEquals(1, c.saidLines.size, "said once: ${c.saidLines}")
-        assertTrue(c.press(SYNC_NOW).enabled, "enabled after a fault")
+        assertTrue(c.pullStarts(), "enabled after a fault")
         c.crashes.none()
     }
 
@@ -352,7 +359,7 @@ class IphoneListSyncNowTest {
             "a new content" to { b, g ->
                 b.lock()
                 b.unlock()
-                assertTrue(b.press(SYNC_NOW).enabled, "a new content: enabled while the old answer is out")
+                assertTrue(b.pullStarts(), "a new content: enabled while the old answer is out")
                 g.complete(ActionResult.Failed("k9-late"))
                 b.seen()
             },
@@ -365,7 +372,7 @@ class IphoneListSyncNowTest {
                 val g = CompletableDeferred<ActionResult>()
                 b.api.gate = g
                 b.api.throwing = fault
-                b.tap(SYNC_NOW)
+                b.pull()
                 assertEquals(1, b.api.refreshes, "$name, fault=$fault: the bed")
                 b.api.gate = null
                 road(b, g)
@@ -374,7 +381,7 @@ class IphoneListSyncNowTest {
                 assertEquals(emptyList(), b.saidLines, "$name, fault=$fault: nothing said")
                 if (name != "the model's close") {
                     assertNull(b.saidText(), "$name, fault=$fault: nothing drawn: ${b.ids()}")
-                    assertTrue(b.press(SYNC_NOW).enabled, "$name, fault=$fault: enabled")
+                    assertTrue(b.pullStarts(), "$name, fault=$fault: enabled")
                 }
                 b.crashes.none()
             }
@@ -386,14 +393,14 @@ class IphoneListSyncNowTest {
     fun theHeldLineGoesAtALockAndAtTheClose() {
         val b = Bed()
         b.api.answer = ActionResult.Failed("k9-sync-failed")
-        b.tap(SYNC_NOW)
+        b.pull()
         assertEquals("k9-sync-failed", b.saidText(), "the bed: drawn")
         b.lock()
         b.unlock()
         assertNull(b.m.syncNowSaid, "a lock: nothing held")
         assertNull(b.saidText(), "a lock: nothing drawn: ${b.ids()}")
 
-        b.tap(SYNC_NOW)
+        b.pull()
         assertEquals("k9-sync-failed", b.saidText(), "the bed: drawn again")
         b.m.close()
         assertNull(b.m.syncNowSaid, "the close: nothing held")
@@ -405,7 +412,7 @@ class IphoneListSyncNowTest {
         b.api.sync = VaultSyncState.REFUSED
         b.seen()
         b.api.answer = ActionResult.Failed("k9-first-reason")
-        b.tap(SYNC_NOW)
+        b.pull()
         assertEquals("k9-first-reason", b.saidText(), "the bed: drawn")
         val itemId = assertNotNull(b.api.fake.fakeContent).seedNote(FakeVaultContent.PERSONAL_VAULT_ID, "k9-note", "k9-body")
         b.seen()
@@ -428,11 +435,11 @@ class IphoneListSyncNowTest {
         val itemId = heldWithANote(b)
         b.actions.openItem(itemId)
         b.seen()
-        assertFalse(SYNC_NOW in b.ids(), "the bed: the item's page stands: ${b.ids()}")
+        assertFalse(b.offersPull(), "the bed: the item's page stands: ${b.ids()}")
         awayAndBack(b)
         b.actions.closeItem()
         b.seen()
-        assertTrue(SYNC_NOW in b.ids(), "the bed: the list again: ${b.ids()}")
+        assertTrue(b.offersPull(), "the bed: the list again: ${b.ids()}")
         assertNull(b.saidText(), "not drawn after a newer outcome: ${b.ids()}")
         assertNull(b.m.syncNowSaid, "nothing held")
         b.crashes.none()
@@ -446,11 +453,11 @@ class IphoneListSyncNowTest {
         b.actions.openTrash {}
         b.seen()
         assertNotNull(b.m.contentState.value?.trash, "the bed: the Trash opens")
-        assertFalse(SYNC_NOW in b.ids(), "the bed: the Trash stands: ${b.ids()}")
+        assertFalse(b.offersPull(), "the bed: the Trash stands: ${b.ids()}")
         awayAndBack(b)
         b.actions.closeTrash()
         b.seen()
-        assertTrue(SYNC_NOW in b.ids(), "the bed: the list again: ${b.ids()}")
+        assertTrue(b.offersPull(), "the bed: the list again: ${b.ids()}")
         assertNull(b.saidText(), "not drawn after a newer outcome: ${b.ids()}")
         assertNull(b.m.syncNowSaid, "nothing held")
         b.crashes.none()
@@ -463,7 +470,7 @@ class IphoneListSyncNowTest {
         val itemId = heldWithANote(b)
         b.actions.openItem(itemId)
         b.seen()
-        assertFalse(SYNC_NOW in b.ids(), "the bed: the item's page stands: ${b.ids()}")
+        assertFalse(b.offersPull(), "the bed: the item's page stands: ${b.ids()}")
         b.actions.closeItem()
         b.seen()
         assertEquals("k9-first-reason", b.saidText(), "still drawn: ${b.ids()}")

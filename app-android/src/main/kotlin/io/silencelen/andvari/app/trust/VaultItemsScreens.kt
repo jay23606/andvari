@@ -27,6 +27,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import io.silencelen.andvari.app.andvariCardColors
 import io.silencelen.andvari.app.copyToClipboard
 import io.silencelen.andvari.core.app.AskAgainApi
 import io.silencelen.andvari.core.app.ItemDetail
@@ -369,7 +370,7 @@ internal fun VaultNotice(model: TrustModel, c: VaultContent, state: ContentState
     val colors = if (warn) {
         androidx.compose.material3.CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
     } else {
-        androidx.compose.material3.CardDefaults.cardColors()
+        andvariCardColors()
     }
     val text = if (warn) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.secondary
     val region = if (warn) LiveRegionMode.Assertive else LiveRegionMode.Polite
@@ -517,7 +518,7 @@ private fun NewPasswordStepLine(s: NewPasswordShown, onClose: () -> Unit) {
         NewPasswordStep.WAITING_THEN_SITE -> Placeholder.HEALTH_NEW_PASSWORD_SITE_STEP
         NewPasswordStep.FAILED -> return
     }
-    androidx.compose.material3.Card(Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+    androidx.compose.material3.Card(Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }, colors = andvariCardColors()) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) { Say(UiText.ph(line), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary) }
             TextButton(onClick = onClose, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onSurfaceVariant)) { Say(UiText.ph(Placeholder.CLOSE)) }

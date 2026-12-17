@@ -87,6 +87,10 @@ class Ctx(
     internal val http: (() -> io.ktor.client.HttpClient)? = null,
     /** A test's view of the host's crypto provider (it counts the password derivations); null in the tool itself. */
     internal val crypto: ((io.silencelen.andvari.core.crypto.CryptoProvider) -> io.silencelen.andvari.core.crypto.CryptoProvider)? = null,
+    /** A test's console: the lines a command writes on the terminal itself, as [Shown.text] makes them; null in the tool itself. */
+    internal val console: ((String) -> Unit)? = null,
+    /** A test's view of what the local proof of a re-authentication answered ([Host.proofSeam]); null in the tool itself. */
+    internal val proof: ((io.silencelen.andvari.core.client.account.ReauthKey) -> io.silencelen.andvari.core.client.account.ReauthKey)? = null,
 ) {
     val state = home.deviceState()
     val secrets = Secrets(a.single, env, stdin)
@@ -137,6 +141,7 @@ class Ctx(
         val provider = io.silencelen.andvari.core.crypto.createCryptoProvider().let { p -> crypto?.invoke(p) ?: p }
         Host(state, home.secureState(startOver), clock, http, provider, deviceName = given ?: defaultDeviceName()).also { h ->
             h.onSession = { saved.save(it) }
+            h.proofSeam = proof
             // The server ended the session: its saved tokens go, and nothing else (design §4.4).
             h.onEnded = { saved.forget(it.origin, it.emailNorm) }
             // The saved session a sign-in names as the one it replaces.
@@ -226,6 +231,10 @@ class Commands(private val c: Ctx) {
     private fun flush() = c.term.flush()
     private fun arg(value: String) = Shown.arg(value)
 
+    /** One line on the terminal itself, never on standard output: a test's console ([Ctx.console]), else the console; null when there is none. */
+    private fun consoleOut(): ((String) -> Unit)? =
+        c.console?.let { t -> { line: String -> t(Shown.text(line)) } } ?: Term.console()?.let { con -> { line: String -> Term.console(con, line) } }
+
     /**
      * `--json`: the command's list or state as ONE JSON document on standard output and nothing else there; every other
      * word goes to standard error, and the exit codes are as without it. The shapes are in [Cli.HELP] and the README.
@@ -285,7 +294,7 @@ class Commands(private val c: Ctx) {
             }
             "recovery" -> recoveryPosture()
             "recovery-requests" -> recoveryRequests()
-            "account" -> account(a.pos(1, "account password|kit|devices|revoke-device|require-link|delete"))
+            "account" -> account(a.pos(1, "account password|kit|devices|revoke-device|require-link|delete|identity-step"))
             // The restore's own status: 1 when it ended with items the server refused.
             "restore" -> return signedIn { s -> Restore(c, s).run() }
             "seed" -> signedIn { s -> Demo(c, s).seed(a.opt("items")?.toIntOrNull() ?: 5) }
@@ -705,7 +714,7 @@ class Commands(private val c: Ctx) {
      */
     private fun kitCapturable() {
         val file = a.opt("kit-out")?.let(::File)
-        if (file == null && Term.console() == null) {
+        if (file == null && consoleOut() == null) {
             throw CliError("the recovery kit must be captured: pass --kit-out FILE when no terminal is attached. Nothing was sent", 2)
         }
         if (file != null && file.exists()) throw CliError("--kit-out $file exists; it is never overwritten. Nothing was sent", 2)
@@ -829,7 +838,15 @@ class Commands(private val c: Ctx) {
         private var text: String? = null
         private var mark = 0
 
+        /**
+         * The new kit's account ID and groups, copied as its request went: what `account kit` shows on the terminal when
+         * no `--kit-out` was named and the answer is lost after that.
+         */
+        var copied: Pair<String, List<String>>? = null
+            private set
+
         fun keep(kit: KitBeforeSend) {
+            copied = kit.accountId to kit.groups.toList()
             val f = file ?: return
             val t = kitText(kit.accountId, kit.groups, kit.qr)
             try {
@@ -897,6 +914,21 @@ class Commands(private val c: Ctx) {
             kitText(kit).lines().filter { it.isNotEmpty() }.forEach(::say)
         }
         return COMMITTED_KIT_SHOWN
+    }
+
+    /**
+     * The kit of account [accountId] as its [groups], on the terminal itself as at registration; where no terminal is
+     * attached, on standard output (a kit the server may hold is never lost for want of a terminal).
+     */
+    private fun showOnConsole(accountId: String, groups: List<String>) {
+        val line = consoleOut()
+        if (line == null) {
+            say("andvari recovery kit for account $accountId")
+            groups.forEachIndexed { i, g -> say("${i + 1}. $g") }
+            return
+        }
+        line("YOUR RECOVERY KIT (account $accountId). Write it down now:")
+        groups.forEachIndexed { i, g -> line("  ${(i + 1).toString().padStart(2)}. $g") }
     }
 
     /** Why this home did not keep the session after a commit ([Host.sink]'s take), in words. */
@@ -2058,6 +2090,10 @@ class Commands(private val c: Ctx) {
     private suspend fun account(sub: String) {
         when (sub) {
             "password" -> signedIn { s -> changePassword(s) }
+            // Spec 01 §5.7.1: its own sign-in, on which the step is taken before the account opens.
+            "identity-step" -> IdentityStepCommand(c, { passwordPin(it, signingIn = true) }) { code ->
+                if (code == RATE_LIMITED) tooManySignIns() else CliError(refusal("sign-in refused", code))
+            }.run()
             "kit" -> {
                 // The new kit must be capturable before anything is sent: the server replaces the old one when it answers.
                 kitCapturable()
@@ -2117,7 +2153,7 @@ class Commands(private val c: Ctx) {
                     else -> throw CliError(CardChanges.acceptRefused(r), 1)
                 }
             }
-            else -> throw CliError("account password|kit|devices|revoke-device ID|require-link on|off|delete|quota|signing-key", 2)
+            else -> throw CliError("account password|kit|devices|revoke-device ID|require-link on|off|delete|quota|signing-key|identity-step", 2)
         }
     }
 
@@ -2158,18 +2194,39 @@ class Commands(private val c: Ctx) {
         }
     }
 
-    /** `account kit`: a new kit (`PUT /recovery/self-setup`), captured as at registration; the old kit stops working. */
+    /**
+     * `account kit`: a new kit (`PUT /recovery/self-setup`), captured as at registration; the old kit stops working. A kit
+     * the server may hold is never thrown away: without `--kit-out` it is shown on the terminal when the answer is lost
+     * after the request went, or when the server took it and its id did not read (with `--kit-out` it is in that file).
+     * When nothing of the kit request left (no copy was made), it says so: the old kit still works.
+     */
     private suspend fun newKit(s: AccountSession) {
         val first = KitFirst()
         val kit = when (val r = host.settings(s.held).rotateKit(c.password(s.held.emailNorm), first::keep)) {
-            is Reauthed.Done -> r.value
-            // The new kit was written before the request: it may be the account's kit now, and that is what is said.
-            Reauthed.Unknown -> throw first.written?.let { CliError(fill(KIT_MAY_BE_IN_FORCE, it.path), 1, "outcome_unknown") } ?: CliError(
-                "cannot tell yet whether the server replaced your kit: its answer did not arrive, so the old kit may no longer work. " +
-                    "Run `andvari-cli account kit` again to make one you hold",
-                1, "outcome_unknown",
-            )
+            // A success whose id does not read: the server took the kit, so it is the account's only kit now. It is in the
+            // file written before the request, or shown here as a made kit is; its check cannot be recorded.
+            is Reauthed.Done -> if (r.value.pieceId.isEmpty()) {
+                try {
+                    if (first.written == null) showOnConsole(r.value.accountId, r.value.groups)
+                } finally {
+                    r.value.wipe()
+                }
+                say(KIT_TAKEN_ID_UNREAD)
+                return
+            } else r.value
+            Reauthed.Unknown -> {
+                // The new kit was written before the request: it may be the account's kit now, and that is what is said.
+                first.written?.let { throw CliError(fill(KIT_MAY_BE_IN_FORCE, it.path), 1, "outcome_unknown") }
+                // No copy: the hook never ran. It runs before the kit's challenge and request on every path, so nothing of
+                // the kit request left this device (the re-authentication stopped first) and the old kit still works.
+                val copied = first.copied ?: throw CliError(KIT_NOT_SENT)
+                // The request went and no clear answer came: the kit as it stood then is shown, beside the old one.
+                showOnConsole(copied.first, copied.second)
+                throw CliError(KIT_ANSWER_LOST_KEEP_BOTH, 1, "outcome_unknown")
+            }
             else -> {
+                // Nothing of the request left this device: the old kit still works, and a kit file written for it never will.
+                if (r is Reauthed.Refused && r.code == Reauthed.NOT_SENT) throw CliError(first.written?.let { fill(KIT_NOT_SENT_FILE, it.path) } ?: KIT_NOT_SENT)
                 try { done(r) } catch (e: CliError) { throw first.afterNoCommit(WireRoute.RECOVERY_SELF_SETUP, e) }
                 return
             }

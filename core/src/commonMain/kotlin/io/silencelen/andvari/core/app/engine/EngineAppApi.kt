@@ -217,6 +217,14 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
     internal val crypto: CryptoProvider get() = engine.crypto
     internal val takesSetupLinks: Boolean get() = this is io.silencelen.andvari.core.app.DesktopAppApi
 
+    /** Spec 01 §5.7.2: the pinned card's (operator, operatorSignKey) at [origin], and the pair [keeper] kept with an accepted step of [userId]. */
+    private fun operatorPairsOf(keeper: SessionKeeper, origin: String, userId: String): List<Pair<String, ByteArray>> {
+        val pairs = ArrayList<Pair<String, ByteArray>>()
+        trust.pinFor(origin)?.let { pin -> io.silencelen.andvari.core.crypto.Bytes.fromB64Exact(pin.operatorSignKey, 32)?.let { pairs += pin.operator to it } }
+        keeper.keptStep(userId)?.let { pairs += userId to it.second }
+        return pairs
+    }
+
     init {
         // The end a close may ask for is made ready now, while memory is there to load it ([closeCaught]).
         readyProcessEnd()
@@ -1837,6 +1845,10 @@ open class EngineAppApi(internal val engine: AppEngine) : AppApi, io.silencelen.
         PinStore.carryWithMoves(REMEMBERED_PREFIX)
         val keeper = SessionKeeper(engine.transport, engine.secure, engine.state, DelegatingTrust { trust }, crypto)
         this.keeper = keeper
+        // Spec 01 §5.7.2 and §5.7.3: the chain's operator pairs go to an open only where the identity step's exception may
+        // apply; where the operator account never opens (a phone), it is refused before any open.
+        keeper.operatorPairsFor = { origin, userId -> if (OperatorStepException.mayApply(engine.platform)) operatorPairsOf(keeper, origin, userId) else emptyList() }
+        keeper.refusesOperatorFirstFor = { origin, userId, role -> !takesSetupLinks && (role == "operator" || trust.pinFor(origin)?.operator == userId) }
         // A copy stopped at a jump of its server's counter sends that server only what the rule allows by name.
         keeper.copyStop = { origin, userId -> copyStopOf(origin, userId) }
         // "Update required" is a state the instance on show carries; it changes nothing else.

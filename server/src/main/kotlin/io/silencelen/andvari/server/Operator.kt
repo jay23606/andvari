@@ -237,12 +237,14 @@ fun Route.operatorRoutes(s: Services) {
                 Triple(it.getString(1), it.longOrNull("disabledAt"), it.getString(3))
             }!!
             if (disabledAt == null || (!underAge && nowMs - disabledAt < OperatorRules.DELETE_AFTER_DISABLED_MS)) notDisabledLongEnough(disabledAt)
+            // Read before the deletion takes the row: the account ID of an operator account that took its step is the step's F3.
+            val step = storedStep(c, id)
             val blockers = AccountDeletion.blockers(c, id)
             if (blockers.isNotEmpty()) accountDeleteBlocked(blockers)
             val o = AccountDeletion.deleteRows(s, c, id, null, ip, nowMs)
             val meta = if (underAge) "target=${o.pseudonym},reason=${OperatorDeleteRequest.UNDER_MINIMUM_AGE}" else "target=${o.pseudonym}"
             s.audit.on(c, "operator_delete", op.userId, op.deviceId, ip, meta)
-            s.mail.enqueue(c, "account_deleted_by_operator", email, Mail.Ctx(Mail.accountId(genesis), nowMs, mapOf("disabledSince" to Mail.utc(disabledAt))))
+            s.mail.enqueue(c, "account_deleted_by_operator", email, Mail.Ctx(Mail.accountId(genesis, step), nowMs, mapOf("disabledSince" to Mail.utc(disabledAt))))
             o
         }
         finishDeletion(s, target, out)
@@ -393,7 +395,7 @@ fun Route.operatorRoutes(s: Services) {
                 .map { r ->
                     val (email, genesis) = c.queryOne("SELECT email,genesis FROM users WHERE userId=?", r.account) { it.getString(1) to it.getString(2) }!!
                     fps[r.requestId] = c.queryOne("SELECT fingerprint FROM escrow WHERE userId=?", r.account) { it.getString(1) }
-                    AdminRecoveryRequest(r.requestId, r.account, email, Mail.accountId(genesis), r.rPub, r.platform, r.createdAt, r.verifiedAt!!, r.holdEndsAt!!,
+                    AdminRecoveryRequest(r.requestId, r.account, email, Mail.accountId(genesis, storedStep(c, r.account)), r.rPub, r.platform, r.createdAt, r.verifiedAt!!, r.holdEndsAt!!,
                         Assisted.stateOf(r, now), rKem = r.rKem)
                 }
         }

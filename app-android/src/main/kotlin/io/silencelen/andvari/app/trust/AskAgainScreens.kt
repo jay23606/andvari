@@ -45,14 +45,20 @@ internal fun askTitle(use: SecretUse): UiText? = when (use) {
 
 /**
  * The ask's title: its own when it is the ask to turn the fingerprint ask on ([turnsOnFingerprint], whatever its use),
- * else the title of its use.
+ * the export's own when it is the ask before an export ([forExport], the engine's mark), else the title of its use.
  */
-internal fun askTitleFor(use: SecretUse, turnsOnFingerprint: Boolean): UiText? =
-    if (turnsOnFingerprint) UiText.ph(Placeholder.ASK_TITLE_SETTING_ON) else askTitle(use)
+internal fun askTitleFor(use: SecretUse, turnsOnFingerprint: Boolean, forExport: Boolean = false): UiText? = when {
+    turnsOnFingerprint -> UiText.ph(Placeholder.ASK_TITLE_SETTING_ON)
+    forExport -> UiText.ph(Placeholder.ASK_TITLE_EXPORT)
+    else -> askTitle(use)
+}
 
-/** The line under the title: none for the ask to turn the fingerprint ask on, which opens no 30 seconds. */
-internal fun askLineFor(use: SecretUse, turnsOnFingerprint: Boolean): UiText? =
-    if (turnsOnFingerprint) null else askLine(use)
+/**
+ * The line under the title: none for the ask to turn the fingerprint ask on, and none for an ask whose yes opens no 30
+ * seconds ([opensGrace], the engine's mark: false for an export's ask); else the line of its use.
+ */
+internal fun askLineFor(use: SecretUse, turnsOnFingerprint: Boolean, opensGrace: Boolean = true): UiText? =
+    if (turnsOnFingerprint || !opensGrace) null else askLine(use)
 
 /** Whether the dialog over the open vault draws the ask for [use]: every use but a fill, which the autofill window asks for. */
 internal fun askDrawnHere(use: SecretUse): Boolean = use != SecretUse.FILL
@@ -113,6 +119,7 @@ internal fun AskAgainDialog(model: TrustModel, s: AppSnapshot) {
     if (fingerprint.promptUp) return
     AskPasswordDialog(
         ask.use, model.askWrongShown(s), ask.waitUntilMs, turnsOnFingerprint = ask.turnsOnFingerprint, keyGone = fingerprint.keyGone,
+        forExport = ask.forExport, opensGrace = ask.opensGrace,
         onCancel = { model.cancelAsk() },
     ) { model.answerAsk(it) }
 }
@@ -123,7 +130,8 @@ internal fun AskAgainDialog(model: TrustModel, s: AppSnapshot) {
  * The typed text lives only while the dialog is on show, never in saved state, and is emptied when it is handed over.
  * The field has the focus when the dialog opens, and the keyboard opens with it. [turnsOnFingerprint]: the ask to turn
  * the fingerprint ask on, under its own title and with no line. [keyGone]: the fingerprint key of this ask is gone, which
- * its first line says.
+ * its first line says. [forExport] and [opensGrace]: the engine's marks of the ask, the export's own title and no line
+ * where its yes opens no 30 seconds.
  */
 @Composable
 internal fun AskPasswordDialog(
@@ -132,10 +140,12 @@ internal fun AskPasswordDialog(
     waitUntilMs: Long?,
     turnsOnFingerprint: Boolean = false,
     keyGone: Boolean = false,
+    forExport: Boolean = false,
+    opensGrace: Boolean = true,
     onCancel: () -> Unit,
     onConfirm: (CharArray) -> Unit,
 ) {
-    val title = askTitleFor(use, turnsOnFingerprint)
+    val title = askTitleFor(use, turnsOnFingerprint, forExport)
     var typed by remember(use) { mutableStateOf("") }
     val field = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
@@ -170,7 +180,7 @@ internal fun AskPasswordDialog(
                     Say(UiText.ph(Placeholder.ASK_KEY_GONE), style = MaterialTheme.typography.bodyMedium)
                     Gap(12)
                 }
-                askLineFor(use, turnsOnFingerprint)?.let {
+                askLineFor(use, turnsOnFingerprint, opensGrace)?.let {
                     Say(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Gap(16)
                 }

@@ -146,13 +146,16 @@ internal class IphoneForm(
      * build: what it names its page names the base's page and leaves the sheet's own name as it was ([page]), and is no
      * page read, so it moves no [generation] and the sheet's own taps of the same read act; the start
      * readers of its inputs are not kept, and its rows are never walked, so that none of its taps, inputs, ticks or scans is
-     * ever offered and each does nothing. The last call of a build wins. A build at a tap and a call outside a build do
-     * nothing, and [base] is not run then.
+     * ever offered and each does nothing. A pull to sync ([refresh]) or a sync mark ([syncing]) that [base] gives is
+     * let go with it: neither the base nor the sheet's own list carries it. The last call of a build wins. A build at a
+     * tap and a call outside a build do nothing, and [base] is not run then.
      */
     fun sheet(key: IphoneSheet, base: () -> List<IphoneRow>) {
         if (building == 0 || !reading) return
         val named = pageNamed
         val made = startsMade
+        val pull = refreshMade
+        val syncs = syncingMade
         pageNamed = null
         startsMade = HashMap()
         reading = false
@@ -162,8 +165,35 @@ internal class IphoneForm(
         } finally {
             pageNamed = named
             startsMade = made
+            refreshMade = pull
+            syncingMade = syncs
             reading = true
         }
+    }
+
+    /** The tap of the pull to sync the running build gave its list ([refresh]); null while it gave none. */
+    private var refreshMade: IphoneTap? = null
+
+    /**
+     * Gives the list the running build draws its pull to sync ([IphoneRowList.refresh]), of id [id]: a pull acts as a
+     * press of that id would ([press]), offered only while [enabled] and while no run of [id] is in flight on this key,
+     * and its [action] runs as a press's run, one in flight for [id] on this key. Only a build of a list counts (a read or
+     * at a tap), and the last one given in it wins; outside a build it does nothing.
+     */
+    fun refresh(id: String, enabled: Boolean, action: (Map<String, String>, IphoneRun) -> Unit) {
+        if (building == 0) return
+        refreshMade = tapOf(listOf(REFRESH, id), id, emptyList(), enabled && !running(id), action, null)
+    }
+
+    /** Whether the running build said a sync runs ([syncing]); false while it said nothing. */
+    private var syncingMade = false
+
+    /**
+     * Says, for the list the running build draws, whether a sync runs ([IphoneRowList.syncing]). Only a build of a list
+     * read counts, and the last word in it wins; outside a build it does nothing.
+     */
+    fun syncing(on: Boolean) {
+        if (building > 0) syncingMade = on
     }
 
     private val ticks = HashMap<String, Boolean>()
@@ -348,6 +378,8 @@ internal class IphoneForm(
         baseMade = null
         var sheet: String? = null
         var baseOf: Pair<List<IphoneRow>, String?>? = null
+        refreshMade = null
+        syncingMade = false
         building++
         reading = true
         val rows = try {
@@ -365,13 +397,18 @@ internal class IphoneForm(
         barEdges(rows)
         val page = pageNamed?.let { screenKey + PAGE_MARK + it } ?: screenKey
         pageNamed = null
-        // The base the build made for its sheet is never walked: it offers no tap and hands out no file and no clip.
+        // The base the build made for its sheet is never walked: it offers no tap, no pull and no sync mark, and hands
+        // out no file and no clip.
         val base = baseOf?.takeIf { sheet != null }?.let { (baseRows, baseName) ->
-            IphoneRowList(screenKey, baseRows, centred, backRefused, keepAwake, 0, baseName?.let { screenKey + PAGE_MARK + it } ?: screenKey, null, null, { null }, 0) { null }
+            IphoneRowList(screenKey, baseRows, centred, backRefused, keepAwake, 0, baseName?.let { screenKey + PAGE_MARK + it } ?: screenKey, null, null, null, false, { null }, 0) { null }
         }
+        val pull = refreshMade
+        refreshMade = null
+        val syncs = syncingMade
+        syncingMade = false
         val made = startsMade
         startsMade = HashMap()
-        val walked = walked(rows)
+        val walked = walked(rows, pull)
         // A read places the taps it hands out; a build at a tap ([fresh]) never moves them.
         walked.placeTaps()
         echoIds = walked.echo
@@ -385,7 +422,10 @@ internal class IphoneForm(
         // A clip whose time or page is over is let go at the read too, so that its text never waits for a take.
         if (waitingClip != null && !clipStands()) dropClip()
         val clipOf = clipMark
-        return IphoneRowList(screenKey, rows, centred, backRefused, keepAwake, mark, page, sheet, base, { takeFile(of, screenKey, mark) }, clipOf) {
+        return IphoneRowList(
+            screenKey, rows, centred, backRefused, keepAwake, mark, page, sheet, base, pull?.let { IphoneRefresh(this, it) }, syncs,
+            { takeFile(of, screenKey, mark) }, clipOf,
+        ) {
             takeClip(of, screenKey, clipOf)
         }
     }
@@ -438,9 +478,10 @@ internal class IphoneForm(
     /**
      * Walk [rows] as one list: only an enabled tap or scan claimed by exactly one row at its place is offered. The walk
      * writes nothing into a tap or a scan: a list built at a tap reads places, it does not move them, whether its build
-     * returns the row objects of the read or new ones.
+     * returns the row objects of the read or new ones. The tap of the list's pull to sync ([refresh]), where the build
+     * gave one, stands at its own place, apart from every row.
      */
-    private fun walked(rows: List<IphoneRow>): Walked {
+    private fun walked(rows: List<IphoneRow>, refresh: IphoneTap? = null): Walked {
         val echo = HashSet<String>()
         val tick = HashSet<String>()
         val inputs = HashMap<String, Boolean>()
@@ -495,6 +536,7 @@ internal class IphoneForm(
                 if (scan.enabled) scanned[at] = scan
             }
         }
+        if (refresh != null) claim(refresh, REFRESH_AT, true)
         // Two rows that claim one offer at one place: neither is offered, so that neither runs the other's action.
         for ((at, n) in claims) {
             if (n > 1) {
@@ -514,6 +556,7 @@ internal class IphoneForm(
      */
     private fun fresh(): Walked? {
         val make = build ?: return null
+        refreshMade = null
         building++
         val rows = try {
             make()
@@ -525,7 +568,9 @@ internal class IphoneForm(
             startsMade = HashMap()
         }
         lookedAfterBuild()
-        return walked(rows)
+        val pull = refreshMade
+        refreshMade = null
+        return walked(rows, pull)
     }
 
     // ---- what Swift hands ----
@@ -1133,7 +1178,9 @@ internal class IphoneForm(
      * [start], the row gets an [IphoneStartTap] and the form keeps [start] for [id] of the list being built: it is called
      * only at an ask of that tap ([start]), never here. With [lines] the input is of many lines ([IphoneRow.Input.lines])
      * and is made with no eye, no strength and no return key, whatever was asked; a hidden kind is always of one line.
-     * [kitText]: a recovery kit's text, or groups of one, typed here ([IphoneRow.Input.kitText]).
+     * [kitText]: a recovery kit's text, or groups of one, typed here ([IphoneRow.Input.kitText]). [inBar]: asked to
+     * stand in the page's top bar, which the row grants a search only ([IphoneRow.Input.inBar]). [changed]: what a change
+     * of the typed text tells, with nothing of the text ([IphoneRow.Input.changed]).
      */
     fun input(
         id: String,
@@ -1147,6 +1194,8 @@ internal class IphoneForm(
         lines: Boolean = false,
         kitText: Boolean = false,
         kept: IphoneText? = null,
+        inBar: Boolean = false,
+        changed: (() -> Unit)? = null,
         start: (() -> String?)? = null,
     ): IphoneRow.Input {
         if (start != null) startsMade[id] = start
@@ -1167,6 +1216,8 @@ internal class IphoneForm(
             many,
             kitText,
             kept,
+            inBar,
+            changed,
         )
     }
 
@@ -1248,6 +1299,26 @@ internal class IphoneForm(
         val run = IphoneRun(this, generation, keyChanges, now.key, now.id)
         changed()
         contained({ run.end(emptyList(), true) }) { action(given, run) }
+    }
+
+    /**
+     * A pull to sync of a list this form built ([IphoneRefresh.pull]). Where no sync runs ([IphoneTrustModel.syncRuns]),
+     * the pull acts as a press of its tap ([press]): it starts its run only where the newest list read offers that tap
+     * enabled and the list built at the pull does too, so a pull kept from a list that no longer stands, or made while
+     * the run may not start (busy, locked), starts nothing. Then [done] waits for the end of the sync that runs, the one
+     * the pull started or the one it found running ([IphoneTrustModel.whenSyncEnds]); at once where none runs. A pull
+     * while the form builds, or whose form no longer holds its tap (another screen, the form dropped), starts nothing,
+     * waits for nothing, and [done] is called at once. [done] is called once in all.
+     */
+    fun pull(refresh: IphoneRefresh, done: () -> Unit) {
+        val end = model.syncEnd(done)
+        val tap = refresh.tap
+        if (building > 0 || !holds(tap.key, tap.generation)) return end()
+        try {
+            if (!model.syncRuns) press(tap, emptyMap())
+        } finally {
+            model.whenSyncEnds(end)
+        }
     }
 
     fun file(tap: IphoneTap, typed: Map<String, String>): IphoneFile? {
@@ -1552,6 +1623,10 @@ internal class IphoneForm(
 
         /** What a page mark carries between the screen key and the name its build gave the page ([page]). */
         private const val PAGE_MARK = "/page:"
+
+        /** What the offer of a list's pull to sync starts with ([refresh]), and the place its tap stands at. */
+        private const val REFRESH = "refresh"
+        private val REFRESH_AT = listOf(REFRESH)
 
         /** The time after which a copy must be gone, clamped into one second to the clipboard's ceiling. */
         internal fun clipTime(ms: Long): Long = ms.coerceIn(1_000L, ClientPolicyClamps.CLIPBOARD_CLEAR_MAX_SECONDS * 1_000L)

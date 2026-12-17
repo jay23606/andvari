@@ -37,7 +37,7 @@ enum class BodyShape {
 }
 
 /**
- * Spec 03 §0.2's route index as data: 98 HTTP routes (row 20 is retired; rows 91 and 92 hold three and
+ * Spec 03 §0.2's route index as data: 99 HTTP routes (row 20 is retired; rows 91 and 92 hold three and
  * two routes). [row] is the index row, [path] the full path with `{param}` segments, [success] the
  * success status. [request] / [response] name the body type when the shape is [BodyShape.JSON].
  *
@@ -96,6 +96,11 @@ enum class WireRoute(
     ACCOUNT_KEYS(17, "GET", "/api/v1/account/keys", Caller.SESSION, false, false, 200, BodyShape.NONE, null, BodyShape.JSON, AccountKeys::class),
     ACCOUNT_STATE_GET(18, "GET", "/api/v1/account/state", Caller.SESSION, false, false, 200, BodyShape.NONE, null, BodyShape.JSON, AccountStateResponse::class),
     ACCOUNT_STATE_PUT(19, "PUT", "/api/v1/account/state", Caller.SESSION, true, false, 200, BodyShape.JSON, AccountStatePut::class, BodyShape.JSON, AccountStateResponse::class),
+    /**
+     * The operator account's one identity step (spec 01 §5.7.4): any session of the account, no proof (the step's own
+     * signature is one); a web session is refused by the route's own check, since a former operator may take its step.
+     */
+    ACCOUNT_IDENTITY_STEP(97, "PUT", "/api/v1/account/identity-step", Caller.SESSION, true, false, 200, BodyShape.JSON, IdentityStepPut::class, BodyShape.JSON, IdentityStepStored::class),
     PASSWORD_CHANGE(21, "PUT", "/api/v1/account/password", Caller.SESSION_REAUTH, true, false, 200, BodyShape.JSON, PasswordChangeRequest::class, BodyShape.OK, null),
     ACCOUNT_RECOVERY_PUT(22, "PUT", "/api/v1/account/recovery", Caller.SESSION_REAUTH, true, false, 200, BodyShape.JSON, AccountRecoveryPut::class, BodyShape.JSON, AccountStateResponse::class),
     ESCROW_SELF(23, "PUT", "/api/v1/escrow/self", Caller.SESSION, true, true, 200, BodyShape.JSON, EscrowSelfPut::class, BodyShape.OK, null),

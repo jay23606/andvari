@@ -38,8 +38,8 @@ class FingerprintAskWordsTest {
             assertEquals(askLine(use)?.shown(), askLineFor(use, turnsOnFingerprint = false)?.shown(), "$use: and its line")
         }
         val dialog = FingerprintAskRig.main("AskAgainScreens.kt").substringAfter("internal fun AskPasswordDialog(").substringBefore("\n}\n")
-        assertTrue("val title = askTitleFor(use, turnsOnFingerprint)" in dialog, "the dialog takes the title by the rule")
-        assertTrue("askLineFor(use, turnsOnFingerprint)?.let {" in dialog, "and the line")
+        assertTrue("val title = askTitleFor(use, turnsOnFingerprint, forExport)" in dialog, "the dialog takes the title by the rule")
+        assertTrue("askLineFor(use, turnsOnFingerprint, opensGrace)?.let {" in dialog, "and the line")
         val overVault = FingerprintAskRig.main("AskAgainScreens.kt").substringAfter("internal fun AskAgainDialog(").substringBefore("\n}\n")
         assertTrue("turnsOnFingerprint = ask.turnsOnFingerprint" in overVault, "the dialog over the open vault hands on whether the ask turns it on")
     }

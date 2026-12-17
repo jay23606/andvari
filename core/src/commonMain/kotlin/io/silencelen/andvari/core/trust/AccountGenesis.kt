@@ -210,6 +210,58 @@ object AccountGenesis {
         return identityKey to ekSha256
     }
 
+    /**
+     * The `userId` a stored genesis of either template names (§5.1 steps 1 to 6, under the version-3 or the version-2
+     * template), with its version, or the parse verdict. It verifies nothing; spec 01 §5.7.2 steps 1 to 3 read it to
+     * choose the checks that follow.
+     */
+    fun versionAndUserOf(frame: ByteArray): Checked<Pair<Int, String>, GenesisVerdict> =
+        when (val p = StatementCodec.parseStoredGenesisFrame(frame)) {
+            is Checked.Ok -> Checked.Ok((if (p.value.raw.str("v") == "3") 3 else 2) to p.value.raw.str("userId"))
+            is Checked.Refused -> Checked.Refused(GenesisVerdict.of(p.verdict))
+        }
+
+    /**
+     * Spec 01 §5.7.2 step 4: a version-2 genesis passes §5.4's checks under its own template, each with §5.4's verdict:
+     * the signer is byte for byte [signPub], the seed's Ed25519 key (`signer_not_pinned_key`); the signature
+     * (`bad_signature`); `identityKey` is [identityPub] (`identity_mismatch`); `userId` is [userId] (`user_mismatch`);
+     * `instanceId` is [instanceId] (`instance_mismatch`); when given, `personalVaultId` is [personalVaultId]
+     * (`personal_vault_mismatch`). A version-2 genesis names no `kemKey`: the identity step supplies it, as [kemKey], into
+     * the fields of the result.
+     */
+    fun verifyVersion2(
+        crypto: CryptoProvider,
+        frame: ByteArray,
+        signPub: ByteArray,
+        identityPub: ByteArray,
+        userId: String,
+        instanceId: String,
+        personalVaultId: String?,
+        kemKey: String,
+    ): Checked<VerifiedGenesis, GenesisVerdict> {
+        val parsed = when (val p = StatementCodec.parseStoredGenesisFrame(frame)) {
+            is Checked.Ok -> p.value
+            is Checked.Refused -> return Checked.Refused(GenesisVerdict.of(p.verdict))
+        }
+        val raw = parsed.raw
+        if (raw.str("v") != "2") return Checked.Refused(GenesisVerdict.BAD_STATEMENT)
+        if (!SignedFrame.signerIs(parsed.parts, signPub)) return Checked.Refused(GenesisVerdict.SIGNER_NOT_PINNED_KEY)
+        if (!SignedFrame.signatureValid(crypto, parsed.parts)) return Checked.Refused(GenesisVerdict.BAD_SIGNATURE)
+        val named = Bytes.fromB64Exact(raw.str("identityKey"), 32)
+        if (named == null || !Bytes.ctEquals(named, identityPub)) return Checked.Refused(GenesisVerdict.IDENTITY_MISMATCH)
+        if (raw.str("userId") != userId) return Checked.Refused(GenesisVerdict.USER_MISMATCH)
+        if (raw.str("instanceId") != instanceId) return Checked.Refused(GenesisVerdict.INSTANCE_MISMATCH)
+        if (personalVaultId != null && raw.str("personalVaultId") != personalVaultId) return Checked.Refused(GenesisVerdict.PERSONAL_VAULT_MISMATCH)
+        val fields = GenesisFields(raw.str("userId"), raw.str("identityKey"), kemKey, raw.str("instanceId"), raw.str("personalVaultId"), raw.long("createdAt"))
+        return Checked.Ok(VerifiedGenesis(fields, SignedFrame.hash(crypto, frame)))
+    }
+
+    /**
+     * True when [frame] parses as a genesis, which only the version-3 template does (§5.1); a version-2 genesis, or
+     * anything that does not parse, is false. It reads and verifies nothing else.
+     */
+    fun isVersion3(frame: ByteArray): Boolean = StatementCodec.parseFrame(frame, TrustPurpose.ACCOUNT_GENESIS) is Checked.Ok
+
     private inline fun verifyBound(
         crypto: CryptoProvider,
         frame: ByteArray,

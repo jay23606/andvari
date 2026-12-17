@@ -77,12 +77,12 @@ class EngineKitLostAnswerTest {
         e.serverTakesRotation()
         e.server.override[WireRoute.RECOVERY_SELF_SETUP] = noAnswer
         val from = e.server.seen.size
-        assertEquals(RecoveryChangeResult.UNREACHABLE, e.app.recovery.makeKit(STRONG))
+        assertEquals(RecoveryChangeResult.DONE, e.app.recovery.makeKit(STRONG))
         e.server.override.remove(WireRoute.RECOVERY_SELF_SETUP)
         assertEquals(1, e.sent(WireRoute.RECOVERY_SELF_SETUP, from))
         assertEquals(1, e.sent(WireRoute.ACCOUNT_KEYS, from), "one read of the server's flag")
         assertFalse(e.markKept(), "lowered before the answer")
-        assertEquals(KitStep.NOT_MADE, e.app.snapshot.account?.kit?.step)
+        assertEquals(KitStep.REVEAL, e.app.snapshot.account?.kit?.step)
         assertEquals(AppPhase.ENTRY to true, e.lockAndUnlock(), "the very next unlock keeps the vault shut for a fresh kit")
     }
 
@@ -100,7 +100,7 @@ class EngineKitLostAnswerTest {
 
         e.serverTakesRotation()
         e.server.override[WireRoute.RECOVERY_SELF_SETUP] = noAnswer
-        assertEquals(RecoveryChangeResult.UNREACHABLE, e.app.recovery.makeKit(STRONG))
+        assertEquals(RecoveryChangeResult.DONE, e.app.recovery.makeKit(STRONG))
         e.server.override.remove(WireRoute.RECOVERY_SELF_SETUP)
         assertFalse(e.markKept())
         e.app.lock()
@@ -113,7 +113,7 @@ class EngineKitLostAnswerTest {
         e.server.override[WireRoute.RECOVERY_SELF_SETUP] = noAnswer
         e.server.override[WireRoute.ACCOUNT_KEYS] = noAnswer
         val from = e.server.seen.size
-        assertEquals(RecoveryChangeResult.UNREACHABLE, e.app.recovery.makeKit(STRONG))
+        assertEquals(RecoveryChangeResult.DONE, e.app.recovery.makeKit(STRONG))
         assertEquals(1, e.sent(WireRoute.ACCOUNT_KEYS, from))
         assertTrue(e.markKept())
         e.server.down = true
@@ -127,7 +127,7 @@ class EngineKitLostAnswerTest {
         val e = opened()
         e.server.override[WireRoute.RECOVERY_SELF_SETUP] = noAnswer
         val from = e.server.seen.size
-        assertEquals(RecoveryChangeResult.UNREACHABLE, e.app.recovery.makeKit(STRONG))
+        assertEquals(RecoveryChangeResult.DONE, e.app.recovery.makeKit(STRONG))
         assertEquals(1, e.sent(WireRoute.ACCOUNT_KEYS, from))
         assertTrue(e.markKept())
         e.server.override.remove(WireRoute.RECOVERY_SELF_SETUP)
@@ -139,7 +139,7 @@ class EngineKitLostAnswerTest {
         e.serverTakesRotation()
         e.server.override[WireRoute.RECOVERY_SELF_SETUP] = noAnswer
         e.server.override[WireRoute.ACCOUNT_KEYS] = noAnswer
-        assertEquals(RecoveryChangeResult.UNREACHABLE, e.app.recovery.makeKit(STRONG))
+        assertEquals(RecoveryChangeResult.DONE, e.app.recovery.makeKit(STRONG))
         assertTrue(e.markKept(), "no answer: nothing is guessed")
         e.server.override.remove(WireRoute.RECOVERY_SELF_SETUP)
         e.server.override.remove(WireRoute.ACCOUNT_KEYS)
@@ -153,9 +153,9 @@ class EngineKitLostAnswerTest {
         e.serverTakesRotation()
         e.server.override[WireRoute.RECOVERY_SELF_SETUP] = WireResult.Ok("{\"pieceId\":\"not-a-piece\"}", 200)
         val from = e.server.seen.size
-        assertEquals(RecoveryChangeResult.UNREACHABLE, e.app.recovery.makeKit(STRONG))
+        assertEquals(RecoveryChangeResult.DONE, e.app.recovery.makeKit(STRONG))
         e.server.override.remove(WireRoute.RECOVERY_SELF_SETUP)
-        assertEquals(1, e.sent(WireRoute.ACCOUNT_KEYS, from))
+        assertEquals(0, e.sent(WireRoute.ACCOUNT_KEYS, from), "a success answer lowers the mark itself")
         assertFalse(e.markKept())
         assertEquals(AppPhase.ENTRY to true, e.lockAndUnlock())
     }

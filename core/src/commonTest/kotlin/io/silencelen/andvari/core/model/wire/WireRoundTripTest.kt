@@ -275,10 +275,10 @@ class WireRoundTripTest {
 
     @Test fun routeTableIsComplete() {
         val routes = WireRoute.entries
-        assertEquals(98, routes.size, "spec 03 §0.2: 98 HTTP routes")
+        assertEquals(99, routes.size, "spec 03 §0.2: 99 HTTP routes")
         assertEquals(routes.size, routes.map { it.method to it.path }.toSet().size, "every (method, path) is unique")
         val rows = routes.map { it.row }.toSet()
-        assertEquals((1..96).toSet() - 20, rows, "every index row but the retired 20")
+        assertEquals((1..97).toSet() - 20, rows, "every index row but the retired 20")
         // Row 93 ends exactly one session: no bearer, the refresh token in the body, so not credential-free.
         assertEquals(WireRoute.REFRESH.request, WireRoute.END_SESSION.request)
         assertTrue(!WireRoute.END_SESSION.credentialFree && WireRoute.END_SESSION.caller == Caller.NONE)

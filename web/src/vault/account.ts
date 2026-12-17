@@ -469,6 +469,21 @@ export class Account {
   }
 
   /**
+   * Checks [password] on this device as the unlock checked it: the master key and the wrap key are derived under the
+   * salt and cost of the wrap the unlock opened, and that wrap must open to the account key this session holds
+   * ({@link SessionWrap.prove}: the unlock's own derivation and open, with every derived key zeroed). Nothing is sent.
+   * "unchecked": this session keeps no wrap, or the kept cost is outside this client's bounds, so nothing may go ahead.
+   */
+  async checkPassword(password: string): Promise<"proven" | "wrong_password" | "unchecked"> {
+    const p = await this.sessionWrapValue.prove(password, this.userId, this.uvk);
+    if (p.kind === "proven") {
+      p.signSecret.fill(0);
+      return "proven";
+    }
+    return p.kind === "wrong_password" ? "wrong_password" : "unchecked";
+  }
+
+  /**
    * Apply the personal vault's grant row from sync or the cache (spec 03 §10). The personal key came from the
    * UVK-authenticated personal wrap at unlock (design §5.3), and a shared vault's key comes only from its verified log
    * (design §3.6), so no row installs a key here. The row carries the role, and this account's own UVK wrap of the

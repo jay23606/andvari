@@ -121,7 +121,7 @@ internal object OutcomePageWords {
         ReplacePasswordResult.TOO_LATE to "This recovery took too long, or was already used. Start again.",
         ReplacePasswordResult.ACCOUNT_DISABLED to "This account is turned off on this server, so it can't be recovered yet. Ask the server's admin to turn it on again.",
         ReplacePasswordResult.MAY_HAVE_WORKED to "The server didn't answer, so andvari can't tell whether your new master password was set. Try signing in with the new one: if it was set, your old master password and kit no longer work.",
-        ReplacePasswordResult.OPERATOR_NEEDS_COMPUTER to "This is the server's admin account. It can only be used in the andvari desktop app or in andvari-cli, so andvari doesn't keep it on this phone.",
+        ReplacePasswordResult.OPERATOR_NEEDS_COMPUTER to "Your new master password is set, and your old recovery kit no longer works. This is the server's admin account, so andvari doesn't keep it on this phone. Sign in with the new master password in the andvari desktop app or in andvari-cli, then make a new recovery kit there.",
         AskOperatorResult.INVALID_EMAIL to "That doesn't look like an email address.",
         MoveResult.MOVED_NOT_VERIFIED to "andvari followed the move, but can't confirm the server at the new address is genuine, so it isn't sending it anything.",
         KitConfirmResult.MISMATCH to "Those groups don't match. Check them against the copy you saved, then try again.",

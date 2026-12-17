@@ -551,9 +551,20 @@ extension UITestCase {
         }
         menu.tap()
         let entry = safari.cells["andvari"]
+        // Safari can take a press on its page menu button as nothing: on one simulator run the tree 8 s after the press
+        // was the tree before it, with no menu and not one cell, and Safari was idle again about a second after it,
+        // while the same press on the next try opened the menu in under three. So while Safari shows no cell at all
+        // and the button still stands, it is pressed again, at most twice. A menu that opens without andvari still
+        // fails below.
+        let anyCell = safari.cells.firstMatch
+        var presses = 1
+        for _ in 0..<2 where !waitUntil(4, { self.onScreen(anyCell) }) && menuInReach() {
+            menu.tap()
+            presses += 1
+        }
         if !waitUntil(8, { self.safelyHittable(entry) }) {
             dumpTree(safari, as: "no-andvari-in-page-menu")
-            XCTFail("andvari is not in Safari's page menu")
+            XCTFail("andvari is not in Safari's page menu" + (onScreen(anyCell) ? "" : "; Safari showed no menu after \(presses) presses of its button"))
             return false
         }
         entry.tap()

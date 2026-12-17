@@ -1,5 +1,6 @@
 package io.silencelen.andvari.cli
 
+import io.silencelen.andvari.core.client.onboard.AccountOpen
 import io.silencelen.andvari.core.client.onboard.PasswordKeys
 import io.silencelen.andvari.core.client.onboard.SignInUpgrade
 import io.silencelen.andvari.core.client.net.WireClient
@@ -38,7 +39,13 @@ const val UPGRADE_NEW_KIT_ALL_OUT = "Make a new recovery kit now: sign in again 
 /** The commit went through, but this device could not keep the session that came back; `{email}` is the account. */
 const val UPGRADE_DONE_SESSION_LOST = "Done: {email} now uses the new sign-in, and its other devices were signed out. This device couldn't stay signed in, so sign in again, here with `andvari-cli sign-in` or on another of your devices."
 
-/** Said last, after an empty line, after [UPGRADE_DONE_SESSION_LOST]. */
+/**
+ * The commit went through for the operator account whose version-2 genesis has no identity step yet (spec 01 §5.7.1):
+ * it opens only once the step is taken; `{email}` is the account.
+ */
+const val UPGRADE_DONE_STEP_NEXT = "Done: {email} now uses the new sign-in, and its other devices were signed out. Next, take its identity step with `andvari-cli account identity-step`; until then it doesn't open on this device."
+
+/** Said last, after an empty line, after [UPGRADE_DONE_SESSION_LOST] or [UPGRADE_DONE_STEP_NEXT]. */
 const val UPGRADE_NEW_KIT_SESSION_LOST = "Then make a new recovery kit, with `andvari-cli account kit` or in the app's Settings. Your old kit stopped working, so until you do, this account has no working kit."
 
 /**
@@ -126,6 +133,14 @@ internal class UpgradeSignIn(private val c: Ctx, private val gate: suspend (Stri
                         return
                     }
                     is SignInUpgrade.CommittedNotOpened -> {
+                        // Spec 01 §5.7.1: the operator account's version-2 genesis opens only with its identity step. The
+                        // commit ended this device's earlier session at the server, so its saved record goes; the step is next.
+                        if (r.reason == AccountOpen.NO_IDENTITY_STEP) {
+                            c.saved.forget(origin, emailNorm)
+                            c.term.say(UPGRADE_DONE_STEP_NEXT.replace("{email}", email))
+                            if (r.kitRetired) newKitLast(UPGRADE_NEW_KIT_SESSION_LOST)
+                            return
+                        }
                         c.term.say(UPGRADE_DONE_SESSION_LOST.replace("{email}", email))
                         if (r.kitRetired) newKitLast(UPGRADE_NEW_KIT_SESSION_LOST)
                         return

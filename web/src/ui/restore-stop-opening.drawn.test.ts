@@ -19,6 +19,7 @@ import { markRestoreStop, RESTORE_STOP_PREFIX, resetRestoreStopHoldsForTest, res
 import { App } from "./App";
 import { FORKED_COPY_OPEN, FORKED_NO_COPY, RESTORED_ASK_OPERATOR, RESTORED_KEEP_SAVES, RESTORED_STOPPED } from "./copy";
 import { buttonNamed, buttonsNamed, click, closePage, draw, type Drawn, openPage, settle, type } from "./dom.testkit";
+import { answerExportAsk } from "./exportask.testkit";
 import { cachedAccountKeys, copyAsItIs, createWebContext, enterVault, type WebContext } from "./opensession";
 import { filesWritten } from "./removal.testkit";
 import { cardReadsCarriedNothing, login, markAt, RESTORE_JUMP, watchCardReads, webStorage } from "./restorestop.testkit";
@@ -274,6 +275,7 @@ async function toItsEnd(app: Drawn, c: Course, cardRead = true): Promise<void> {
   await type(inputs[1]!, BACKUP_PASSWORD);
   const written = await filesWritten(screen, async () => {
     await click(buttonNamed(app.page, "Create encrypted backup"));
+    await answerExportAsk(app.page);
     for (let i = 0; i < 200 && !(app.page.textContent ?? "").includes("Done"); i++) await settle(20);
   });
   expect(written.length, (app.page.textContent ?? "").slice(0, 400)).toBe(1);

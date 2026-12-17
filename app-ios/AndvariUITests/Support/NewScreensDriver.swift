@@ -34,7 +34,8 @@ extension UITestCase {
     var newSignInEmailField: XCUIElement { element("signIn.email") }
     var newSignInPasswordField: XCUIElement { element("signIn.password") }
     var newLockPasswordField: XCUIElement { element("lock.password") }
-    var newVaultSearchField: XCUIElement { element("vault.search") }
+    /// The vault list's search: the system's search field under the bar, the only one on the list's screen.
+    var newVaultSearchField: XCUIElement { app.searchFields.firstMatch }
     var newVaultLock: XCUIElement { element("vault.lock") }
     var newVaultSettingsPress: XCUIElement { element("vault.settings") }
     var newSettingsLock: XCUIElement { element("vault.settings.lock") }

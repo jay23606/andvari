@@ -32,6 +32,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.silencelen.andvari.app.AndvariTheme
+import io.silencelen.andvari.app.andvariCardColors
 import io.silencelen.andvari.app.trust.Placeholder
 import io.silencelen.andvari.app.trust.UiText
 import io.silencelen.andvari.app.trust.nameLines
@@ -192,7 +193,7 @@ internal fun ConfirmCard(bake: AppFillBinding.Bake, login: LoginLine, armed: Boo
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Card(Modifier.fillMaxWidth()) {
+        Card(Modifier.fillMaxWidth(), colors = andvariCardColors()) {
             Column(Modifier.padding(20.dp)) {
                 Text(confirmTitle(bake.pageDomain), style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(8.dp))

@@ -156,6 +156,8 @@ class Janitor(private val s: Services) {
         // A key row whose request is gone: deleted by a server of the version before, which does not know the key table.
         // Never read for a live request (the read joins on the request), and removed here in the same pass.
         step("recovery request keys") { prune(Assisted.KEM_TABLE, "requestId NOT IN (SELECT requestId FROM recovery_requests)") }
+        // An identity step whose account is gone (its delete takes the row in the same transaction; this is the backstop).
+        step("identity steps") { prune("identity_steps", "userId NOT IN (SELECT userId FROM users)") }
         step("item tombstones") {
             if (dry) 0 else s.db.tx { c ->
                 val cutoff = purgeMs - ITEM_TOMBSTONE_RETENTION_MS

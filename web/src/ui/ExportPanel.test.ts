@@ -132,7 +132,7 @@ describe("A14 — the formula warning gates Download", () => {
   it("the button and the write both go through csvDownloadAllowed", () => {
     expect(panel).toContain("const downloadAllowed = csvDownloadAllowed({ plaintextAck, loginCount, cells: warnings.formulaCells, formulaAcked });");
     expect(panel).toContain("disabled={!downloadAllowed}");
-    const run = panel.slice(panel.indexOf("const runCsv = () => {"), panel.indexOf("writeCsv(", panel.indexOf("const runCsv = () => {")));
+    const run = panel.slice(panel.indexOf("const runCsv = (yes: ExportYes) => {"), panel.indexOf("writeCsv(", panel.indexOf("const runCsv = (yes: ExportYes) => {")));
     expect(run).toContain("if (!downloadAllowed) return;");
   });
 

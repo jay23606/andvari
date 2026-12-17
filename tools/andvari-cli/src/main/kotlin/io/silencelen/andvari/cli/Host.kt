@@ -168,6 +168,9 @@ class Host(
 ) {
     private val held = HashMap<String, HeldSession>()
 
+    /** A test's view of what the local proof of [reauth] answered (it may answer another [ReauthKey]); null in the tool itself. */
+    internal var proofSeam: ((ReauthKey) -> ReauthKey)? = null
+
     /** Called when a session is established; the CLI persists it from here (null for the test devices). */
     var onSession: ((HeldSession) -> Unit)? = null
 
@@ -176,6 +179,7 @@ class Host(
     /** Hold a session reopened from the saved ones; its account checks its own operator key from now on ([ownKeyCheck]). */
     fun adopt(h: HeldSession) {
         recordIdentity(h.origin, h.session.userId, h.session.account.identityPub())
+        recordStep(h.origin, h.session.account)
         recordAddress(h.origin, h.emailNorm, h.session.userId)
         offerSettled(h.origin, h.emailNorm)
         held[h.origin] = h
@@ -234,6 +238,7 @@ class Host(
             }
             synchronized(sessionCosts) { sessionCosts["${s.origin}|${s.userId}"] }?.let { OpenedCosts.note(s, it) }
             recordIdentity(s.origin, s.userId, s.account.identityPub())
+            recordStep(s.origin, s.account)
             recordAddress(s.origin, s.emailNorm, s.userId)
             offerSettled(s.origin, s.emailNorm)
             val remade = "$CLI_REMADE${s.origin}|${s.emailNorm}"
@@ -277,6 +282,11 @@ class Host(
          * exactly that session is ended there by its own refresh token ([endOne]), and no other session of this device.
          */
         override suspend fun notTaken(origin: String, accessToken: String, refreshToken: String) = endOne(origin, refreshToken)
+
+        /** Spec 01 §5.7.2: the command line is one of the two places the operator account opens ([Host.operatorPairs]). */
+        override fun operatorPairs(origin: String, userId: String): List<Pair<String, ByteArray>> = this@Host.operatorPairs(origin, userId)
+
+        override fun keptStepHash(origin: String, userId: String): String? = this@Host.keptStepHash(origin, userId)
 
         /**
          * Asked by a recovery, a registration and a device link before what commits at the server is sent ([keptRefusal]):
@@ -533,7 +543,7 @@ class Host(
         // The tool's own per-origin records in the device state follow a move with the pin and go with "Forget this server".
         PinStore.carryWithMoves(CLI_NAME)
         PinStore.carryWithMoves(CLI_EMAIL)
-        for (p in listOf(CLI_IDENTITY, CLI_EARLIER, CLI_FORGETTING, CLI_REMADE, CLI_ADDRESS)) PinStore.carryWithMoves(p)
+        for (p in listOf(CLI_IDENTITY, CLI_IDENTITY_STEP, CLI_IDENTITY_STEP_KEY, CLI_EARLIER, CLI_FORGETTING, CLI_REMADE, CLI_ADDRESS)) PinStore.carryWithMoves(p)
     }
 
     // ---- An earlier account under a known address ----
@@ -563,6 +573,44 @@ class Host(
     /** Records [pub] as [userId]'s identity key at [origin] when this home keeps none for it there; never replaces one. */
     private fun recordIdentity(origin: String, userId: String, pub: ByteArray) {
         if (io.silencelen.andvari.core.trust.TrustGrammar.isUuid(userId) && knownIdentity(origin, userId) == null) state.set("$CLI_IDENTITY$origin|$userId", Bytes.toB64(pub))
+    }
+
+    /**
+     * Spec 01 §5.7.2 step 10: the hash of the identity step this home first accepted for [userId] at [origin]
+     * ([CLI_IDENTITY_STEP]), or null. A record that does not read (either half missing or malformed) counts as none.
+     */
+    fun keptStepHash(origin: String, userId: String): String? = keptStep(origin, userId)?.first
+
+    /** The kept step's hash and the `operatorSignKey` of the pair it was checked against, or null when they do not read. */
+    private fun keptStep(origin: String, userId: String): Pair<String, ByteArray>? {
+        val hash = state.get("$CLI_IDENTITY_STEP$origin|$userId")?.takeIf { STEP_HASH.matches(it) } ?: return null
+        val key = state.get("$CLI_IDENTITY_STEP_KEY$origin|$userId")?.let { Bytes.fromB64Exact(it, 32) } ?: return null
+        return hash to key
+    }
+
+    /**
+     * Spec 01 §5.7.2: the operator pairs (userId, `operatorSignKey`) this home holds for [origin], handed to every open of
+     * [userId] there: the pinned card's, and the pair kept with a step of [userId] this home accepted.
+     */
+    fun operatorPairs(origin: String, userId: String): List<Pair<String, ByteArray>> {
+        val pairs = ArrayList<Pair<String, ByteArray>>()
+        trust.pinFor(origin)?.let { pin -> Bytes.fromB64Exact(pin.operatorSignKey, 32)?.let { pairs += pin.operator to it } }
+        keptStep(origin, userId)?.let { pairs += userId to it.second }
+        return pairs
+    }
+
+    /**
+     * Spec 01 §5.7.2 step 11: once an open of [account] at [origin] accepted a step and this home keeps none that reads,
+     * the step's hash and the pair it was checked against (the account's own Ed25519 key, which step 7 found equal to the
+     * pair's `operatorSignKey`) are kept beside the identity record. Written once, never from a server value, and kept
+     * through sign-out and the end of every session.
+     */
+    private fun recordStep(origin: String, account: io.silencelen.andvari.core.client.onboard.OpenedAccount) {
+        val hash = account.identityStepHash ?: return
+        val userId = account.userId
+        if (!io.silencelen.andvari.core.trust.TrustGrammar.isUuid(userId) || keptStep(origin, userId) != null) return
+        state.set("$CLI_IDENTITY_STEP_KEY$origin|$userId", account.signingKeyB64())
+        state.set("$CLI_IDENTITY_STEP$origin|$userId", hash)
     }
 
     /** The account [emailNorm] is at [origin] on this home ([CLI_ADDRESS]), or null where none is recorded. */
@@ -641,7 +689,9 @@ class Host(
         val tie = listOf("cli.session|$origin|$emailNorm", "ovh.dev|$origin|$emailNorm", "$CLI_EARLIER$origin|$emailNorm", "$CLI_ADDRESS$origin|$emailNorm") +
             listOfNotNull("$CLI_EMAIL$origin".takeIf { state.get(it) == emailNorm }, request)
         val all = (state.keys() ?: return null) + (secure.keys() ?: return null)
-        return all.filter { k -> k in tie || (userId in k.split('|') && !k.startsWith(CLI_IDENTITY) && !namesAnotherServer(k, origin)) }.distinct().sorted()
+        return all.filter { k ->
+            k in tie || (userId in k.split('|') && !k.startsWith(CLI_IDENTITY) && !k.startsWith(CLI_IDENTITY_STEP) && !k.startsWith(CLI_IDENTITY_STEP_KEY) && !namesAnotherServer(k, origin))
+        }.distinct().sorted()
     }
 
     /**
@@ -981,7 +1031,7 @@ class Host(
     fun reauth(h: HeldSession): Reauth = Reauth(object : ReauthSession {
         override val origin: String get() = h.origin
         override val emailNorm: String get() = h.emailNorm
-        override suspend fun proveCurrentAuthKey(password: CharArray): ReauthKey = localProof(h, password)
+        override suspend fun proveCurrentAuthKey(password: CharArray): ReauthKey = localProof(h, password).let { k -> proofSeam?.invoke(k) ?: k }
     }, trust::gatePins)
 
     /**
@@ -1110,6 +1160,24 @@ class Host(
          * next account under the address is taken and the person is told once.
          */
         const val CLI_IDENTITY = "cli.identity|"
+
+        /**
+         * The operator account's identity step this home first accepted (spec 01 §5.7.2 step 11), per origin and account,
+         * beside [CLI_IDENTITY] and kept as it is: `cli.identity-step|<origin>|<userId>` the step's hash (lowercase hex
+         * SHA-256 of the whole frame), `cli.identity-step-key|<origin>|<userId>` the `operatorSignKey` of the pair it was
+         * checked against.
+         */
+        const val CLI_IDENTITY_STEP = "cli.identity-step|"
+        const val CLI_IDENTITY_STEP_KEY = "cli.identity-step-key|"
+        private val STEP_HASH = Regex("[0-9a-f]{64}")
+
+        /** The keys of the records that keep the identity step this home accepted for [userId] at [origin]. */
+        fun keptStepRecords(origin: String, userId: String): Set<String> = setOf("$CLI_IDENTITY_STEP$origin|$userId", "$CLI_IDENTITY_STEP_KEY$origin|$userId")
+
+        /** The kept step hash for [userId] at [origin] in [records] (the device state's records), or null when it does not read. */
+        fun keptStepHashIn(records: Map<String, String>, origin: String, userId: String): String? =
+            records["$CLI_IDENTITY_STEP$origin|$userId"]?.takeIf { STEP_HASH.matches(it) && records["$CLI_IDENTITY_STEP_KEY$origin|$userId"]?.let { k -> Bytes.fromB64Exact(k, 32) } != null }
+
         const val CLI_EARLIER = "cli.earlier|"
         const val CLI_FORGETTING = "cli.forgetting|"
         const val CLI_REMADE = "cli.remade|"
@@ -1411,6 +1479,27 @@ const val KIT_NOT_IN_FORCE_MARK = "NOT CONFIRMED: andvari couldn't confirm that 
  * the old one).
  */
 const val KIT_MAY_BE_IN_FORCE = "andvari can't confirm whether the kit in {0} is now your account's recovery kit. Keep it, and keep your old kit too."
+
+/**
+ * `account kit` without `--kit-out`: the request for a new kit left and no clear answer came. Said after the new kit is
+ * shown on the terminal: the server may hold it, or still the old one.
+ */
+const val KIT_ANSWER_LOST_KEEP_BOTH = "andvari didn't get a clear answer from the server, so it can't tell whether this new kit is the one that works. Save it now, and keep your old kit too."
+
+/**
+ * `account kit`: the server answered with success, and the new kit's id did not read here. Said once the kit is in the
+ * person's hands (the `--kit-out` file, or shown on the terminal); its check cannot be recorded.
+ */
+const val KIT_TAKEN_ID_UNREAD = "the server took the new kit: it's now this account's only recovery kit, and the old one no longer works. Save the new kit now."
+
+/**
+ * `account kit`: nothing of the request for a new kit left this device, after the kit was written to `{0}` (`--kit-out`,
+ * a file this run created new).
+ */
+const val KIT_NOT_SENT_FILE = "nothing was sent, so your old recovery kit still works. The kit in {0} never reached the server and won't work: delete it."
+
+/** `account kit` without `--kit-out`: nothing of the request for a new kit left this device. */
+const val KIT_NOT_SENT = "nothing was sent, so your old recovery kit still works."
 
 /** Why the session was not kept: `{0}` the other account's address. */
 const val NOT_KEPT_ANOTHER = "it keeps {0} at that server now, and keeps one account per server"

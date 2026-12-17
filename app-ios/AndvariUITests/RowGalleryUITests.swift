@@ -25,7 +25,7 @@ final class RowGalleryUITests: XCTestCase {
         app.launchArguments = ["-AndvariNewEngine", "-AndvariRowGallery"]
         app.launch()
 
-        // Page 1 of 8: words.
+        // Page 1 of 10: words.
         require("words.title", "the gallery's first page")
         require("words.line.mono", "the first page's lines")
         require("words.code.numbered", "the first page's code")
@@ -140,7 +140,60 @@ final class RowGalleryUITests: XCTestCase {
         require("barEditor.title", "the editor bar page")
         require("barEditor.bar.cancel", "the editor bar's Cancel, the cancellation action")
         require("barEditor.bar.save", "the editor bar's Save, the confirmation action")
+        next()
+
+        // Page 9: a sheet's way out drawn as Cancel, where the system puts the cancellation action.
+        require("backCancel.title", "the page of the way out drawn as Cancel")
+        require("backCancel.back", "the way out drawn as Cancel")
+        next()
+
+        // Page 10: a sheet's way out drawn as Done, where the system puts the confirmation action.
+        require("backDone.title", "the page of the way out drawn as Done")
+        require("backDone.back", "the way out drawn as Done")
         XCTAssertFalse(element("rows-gallery-next").isEnabled, "the last page offers a next page; \(describeScreen())")
+    }
+
+    func testTheWaysOutInTheTopBarStandWhereTheirRolesPutThemAndPressAsTheRowsDo() {
+        app.launchArguments = ["-AndvariNewEngine", "-AndvariRowGallery", "-AndvariRowGalleryPage", "9"]
+        app.launch()
+
+        // Page 9: a sheet's way out drawn as Cancel, at the bar's leading edge, with no system way back beside it.
+        require("backCancel.title", "the page of the way out drawn as Cancel")
+        wayOut("backCancel.back", said: "backCancel.said", leading: true, "the way out drawn as Cancel")
+        next()
+
+        // Page 10: a sheet's way out drawn as Done, at the bar's trailing edge, with no way back at the leading edge.
+        require("backDone.title", "the page of the way out drawn as Done")
+        wayOut("backDone.back", said: "backDone.said", leading: false, "the way out drawn as Done")
+        XCTAssertFalse(element("rows-gallery-next").isEnabled, "the last page offers a next page; \(describeScreen())")
+    }
+
+    /// A way out drawn as its words: one button in the top bar, on the half of the bar its role puts it, and no other
+    /// button in the bar's leading third, where the system's way back would stand. A tap says so on the page's line,
+    /// which stood nowhere before, and the gallery stays on its page.
+    private func wayOut(_ id: String, said: String, leading: Bool, _ what: String) {
+        let bar = app.navigationBars.firstMatch
+        let way = bar.buttons.matching(identifier: id).firstMatch
+        if !way.waitForExistence(timeout: wait) {
+            XCTFail("no button \(what) (\(id)) in the top bar; \(describeScreen())")
+            return
+        }
+        XCTAssertEqual(app.buttons.matching(identifier: id).count, 1, "\(what) is drawn more than once; \(describeScreen())")
+        enabled(way, what)
+        if leading {
+            XCTAssertLessThan(way.frame.midX, bar.frame.midX, "\(what) stands in the bar's trailing half; \(describeScreen())")
+        } else {
+            XCTAssertGreaterThan(way.frame.midX, bar.frame.midX, "\(what) stands in the bar's leading half; \(describeScreen())")
+        }
+        let edge = bar.frame.minX + bar.frame.width / 3
+        let beside: [String] = bar.buttons.allElementsBoundByIndex.filter { $0.identifier != id && $0.frame.maxX < edge }.map { $0.identifier }
+        XCTAssertTrue(beside.isEmpty, "a way back beside \(what): \(beside); \(describeScreen())")
+        let page = require("rows-gallery-page", "the page's label")
+        let pageBefore = page.label
+        XCTAssertFalse(element(said).exists, "the page's line stood before \(what) was tapped; \(describeScreen())")
+        way.tap()
+        require(said, "the line a tap of \(what) says")
+        XCTAssertEqual(page.label, pageBefore, "the gallery left its page at a tap of \(what); \(describeScreen())")
     }
 
     func testThePressesInTheTopBarAreButtonsThatPressAsTheRowsDo() {

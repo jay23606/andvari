@@ -105,6 +105,7 @@ import io.silencelen.andvari.core.app.InstanceLabel
 import io.silencelen.andvari.core.client.Strength
 import io.silencelen.andvari.desktop.BrandRune
 import io.silencelen.andvari.desktop.Wordmark
+import io.silencelen.andvari.desktop.andvariCardColors
 
 // The small pieces every screen of the new path is made of, in the desktop's existing visual language (Material 3
 // with the andvari treasury theme, the old app's 480 dp auth column, its Enter-to-submit fields). No accent bars;
@@ -474,7 +475,7 @@ internal fun ErrorBar(text: UiText, onDismiss: () -> Unit) {
  */
 @Composable
 internal fun NoticeBar(text: UiText, onDismiss: () -> Unit) {
-    Card(Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+    Card(Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }, colors = andvariCardColors()) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             val style = MaterialTheme.typography.bodySmall.let { if (text.isPlaceholder) it.copy(fontStyle = FontStyle.Italic) else it }
             Text(text.shown(), Modifier.weight(1f), style = style, color = MaterialTheme.colorScheme.secondary)
@@ -899,7 +900,7 @@ internal fun PageHeader(title: UiText, enabled: Boolean = true, onBack: () -> Un
  */
 @Composable
 internal fun SectionCard(content: @Composable ColumnScope.() -> Unit) {
-    Card(Modifier.fillMaxWidth()) {
+    Card(Modifier.fillMaxWidth(), colors = andvariCardColors()) {
         Column(Modifier.fillMaxWidth().padding(16.dp), content = content)
     }
     Spacer(Modifier.height(16.dp))

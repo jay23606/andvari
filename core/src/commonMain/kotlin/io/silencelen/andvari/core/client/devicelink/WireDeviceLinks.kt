@@ -918,6 +918,9 @@ class WireDeviceLinks(
             // refused as any other answer that is not the session it must be, before anything is opened or kept.
             if (!io.silencelen.andvari.core.client.onboard.ServedKeyForm.canonical(s.accountKeys)) return refuse(DeviceLinkStop.IDENTITY_MISMATCH)
             val pin = trust.pinFor(flow.origin) ?: return refuse(DeviceLinkStop.PIN_MISMATCH)
+            // Spec 01 §5.7.3: where the operator account never opens, the account the answer's role or a verified card names
+            // as operator is refused before its wrapped keys are opened, whatever its genesis; the session is ended there.
+            if (sink.refusesOperatorFirst(flow.origin, s.userId, s.role)) return refuse(DeviceLinkStop.OPERATOR_REFUSED_FIRST)
             val uvk = try {
                 Envelope.openB64(crypto, keys.wrapKey, s.accountKeys.wrappedUvk, Ad.uvk(s.userId))
             } catch (e: CryptoException) {
@@ -946,7 +949,8 @@ class WireDeviceLinks(
             }
             // The unlock verifies the genesis, as every unlock does, before the bundle is touched (§2.4), and holds the
             // account to this device's own record of its identity key (design §2.4) where it has one, as a sign-in does.
-            val account = when (val o = AccountOpen.open(crypto, s.userId, uvk, s.accountKeys, pin.instanceId, sink.knownIdentity(s.userId))) {
+            val account = when (val o = AccountOpen.open(crypto, s.userId, uvk, s.accountKeys, pin.instanceId, sink.knownIdentity(s.userId),
+                sink.operatorPairs(flow.origin, s.userId), sink.keptStepHash(flow.origin, s.userId))) {
                 is AccountOpenResult.Opened -> o.account
                 is AccountOpenResult.IdentityFault -> return refuse(DeviceLinkStop.IDENTITY_MISMATCH)
             }

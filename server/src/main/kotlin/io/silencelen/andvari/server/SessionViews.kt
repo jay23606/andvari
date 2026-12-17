@@ -6,12 +6,16 @@ import io.silencelen.andvari.core.model.wire.SessionResponse
 import io.silencelen.andvari.core.model.wire.WireErrors
 import java.sql.Connection
 
-/** `AccountKeys` (spec 03 §3): the server always sends both `personalWrap` and `genesis`. */
+/**
+ * `AccountKeys` (spec 03 §3): the server always sends both `personalWrap` and `genesis`, and `identityStep` only when the
+ * account took the operator account's identity step (spec 01 §5.7), byte for byte as stored.
+ */
 fun accountKeys(c: Connection, userId: String): AccountKeys =
     c.queryOne(
         """SELECT u.kdfSalt,u.kdfParams,u.wrappedUvk,u.encryptedIdentitySeed,u.identityPub,u.recoveryConfirmed,u.genesis,
-                  pw.vaultId AS pwVault, pw.wrappedVk AS pwWrap
-           FROM users u LEFT JOIN personal_wrap pw ON pw.userId=u.userId WHERE u.userId=?""",
+                  pw.vaultId AS pwVault, pw.wrappedVk AS pwWrap, st.step AS identityStep
+           FROM users u LEFT JOIN personal_wrap pw ON pw.userId=u.userId LEFT JOIN identity_steps st ON st.userId=u.userId
+           WHERE u.userId=?""",
         userId,
     ) { rs ->
         AccountKeys(
@@ -23,6 +27,7 @@ fun accountKeys(c: Connection, userId: String): AccountKeys =
             recoveryConfirmed = rs.bool("recoveryConfirmed"),
             personalWrap = rs.getString("pwVault")?.let { PersonalWrap(it, rs.getString("pwWrap")) },
             genesis = rs.getString("genesis"),
+            identityStep = rs.getString("identityStep"),
         )
     } ?: unauthorized(WireErrors.INVALID_CREDENTIALS)
 
@@ -55,7 +60,19 @@ fun nextRev(c: Connection, kind: String, entityId: String, vaultId: String?, now
 
 fun currentRev(c: Connection): Long = c.queryOne("SELECT COALESCE(MAX(rev),0) FROM changes") { it.getLong(1) } ?: 0L
 
-/** The account ID of [userId] for notices: the short form of F3 from the stored genesis ([Mail.accountId]). */
+/**
+ * The account ID of [userId] for notices: the short form of F3 from the stored genesis, or from the stored identity step
+ * for an operator account that took one ([Mail.accountId]).
+ */
 fun accountIdOf(c: Connection, userId: String): String? =
-    c.queryOne("SELECT genesis FROM users WHERE userId=?", userId) { Mail.accountId(it.getString(1)) }
+    c.queryOne("SELECT u.genesis, st.step FROM users u LEFT JOIN identity_steps st ON st.userId=u.userId WHERE u.userId=?", userId) {
+        Mail.accountId(it.getString(1), it.getString(2))
+    }
 
+/** The operator account's identity step as stored (spec 02 §5, `identity_steps`): the exact characters posted, or null. */
+fun storedStep(c: Connection, userId: String): String? =
+    c.queryOne("SELECT step FROM identity_steps WHERE userId=?", userId) { it.getString(1) }
+
+/** How many identity steps are stored for [userId]: 0 or 1 (the primary key holds at most one). */
+fun storedStepCount(c: Connection, userId: String): Int =
+    c.queryOne("SELECT COUNT(*) FROM identity_steps WHERE userId=?", userId) { it.getInt(1) } ?: 0

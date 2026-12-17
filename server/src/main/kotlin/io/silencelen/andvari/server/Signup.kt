@@ -115,7 +115,7 @@ fun Route.signupRoutes(s: Services) {
                 if (notice != null) {
                     // A transaction that fails sends nothing, so the day's one notice is not spent by it.
                     onRollback(c) { s.limiter.refund(notice) }
-                    s.mail.enqueue(c, "signup_existing", email, Mail.Ctx(Mail.accountId(existing.second), now))
+                    s.mail.enqueue(c, "signup_existing", email, Mail.Ctx(Mail.accountId(existing.second, storedStep(c, existing.first)), now))
                 }
             } else {
                 val code = Signup.newCode()
