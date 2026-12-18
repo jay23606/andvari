@@ -14,6 +14,7 @@ import { personalVaultKey, type WrapRecords } from "./wraps";
 import { decodeDeviceRecord, deviceKey, deviceObject, emailNorm, LAST_EMAIL_KEY, newDeviceRecord, rememberableEmail, type DeviceRecord } from "./device";
 import { wipeOldFormatOnce } from "./formatwipe";
 import { admitRows, sealGate, serverItemDecision } from "./itemhome";
+import { counterOfDoc, decodeItemMarks, encodeItemMarks, ITEM_COUNTER_KEY, ITEM_REPLAY_DELETED, ITEM_REPLAY_OLDER, type ItemMark, itemVerdict, markApplied, markDeleted, markDisplaced, nextItemCounter, parseMetaV, withoutCounter } from "./itemcounter";
 import { AndvariApi, ApiError, clampAutoLockSeconds, ORIGIN_MOVED, clampClipboardClearSeconds, type AccountKeys, type ItemUpload, type ItemVersion, type MutationResult, type SessionResponse, type SyncResponse, type WireItem } from "./api";
 import { isUuid } from "./wireids";
 import { FILE_CHUNK_BYTES, FILE_CHUNK_OVERHEAD, FILE_HEADER_BYTES, openFileBody, sealFileBodyUnder } from "./filestream";
@@ -58,8 +59,9 @@ declare const __ANDVARI_CARDFILL__: boolean;
 /** The test server's origin in a person's test build (build.mjs TESTBUILD=1), null in every other build (folded away by
  *  esbuild there); undefined where the source runs unbundled. Read as the define itself, like the one above. */
 declare const __ANDVARI_TEST_SERVER__: string | null | undefined;
-/** Passkeys for sites in this build (passkeyflag.ts): false in every build build.mjs makes, undefined unbundled. Read as
- *  the define itself, like the ones above, so that a build without it bundles no passkey registration at all. */
+/** Passkeys for sites in this build (passkeyflag.ts): true in the Chrome and Firefox builds build.mjs makes, false in
+ *  the Safari build, undefined unbundled. Read as the define itself, like the ones above, so that a build without it
+ *  bundles no passkey registration at all. */
 declare const __ANDVARI_PASSKEYS_ENABLED__: boolean | undefined;
 /** The tests' hooks (the block at the end of the held-copy code): true only where the Node test harness sets it before
  *  it loads this file; build.mjs defines it false, so a bundle has none of what it guards. */
@@ -420,6 +422,9 @@ interface DecryptedItem {
   doc: ItemDoc;
   /** The sealed envelope (base64) under the item's vault key and AD, as served or as last sent. */
   blob: string;
+  /** The server holds this row with the conflict flag (spec 03 section 5): a save over it is sealed above every archived
+   *  version of the item that opens (putItem). Kept with a version held that the counter keeps (judgeRows). */
+  conflict?: true;
 }
 
 interface Session {
@@ -477,6 +482,21 @@ interface Session {
   homesKnown: boolean;
   /** A1b: rows the last snapshot sent under the wrong vault (refused); the popup says so while it is > 0. */
   wrongVault?: number;
+  /** The per-item counter (itemcounter.ts): the account's marks as the trusted store holds them, in memory; null when the
+   *  record could not be read (unknown, never empty: nothing is compared, and the record is never written over);
+   *  undefined until this worker life has read it. */
+  itemMarks?: Map<string, ItemMark> | null;
+  /** What the counter kept off in this session, one notice per vault and case (set-aside items apart), each item counted
+   *  once, for the status answer. Kept in the snapshot until the lock. */
+  itemReplay?: ItemReplayNotice[];
+  /** The lines of [itemReplay] the person dismissed in this session, by {@link itemReplayKey}, with the number of items
+   *  the line showed then: the line stays hidden while it counts no more than that. Kept in the snapshot until the lock. */
+  itemReplayDismissed?: Map<string, number>;
+  /** The rows set aside or kept deleted in this session, by item id, at the rev they were said at (said once per rev).
+   *  Kept in the snapshot until the lock. */
+  keptOffRevs?: Map<string, number>;
+  /** The vaults whose older meta record (a lower metaV) this session did not take, for the status answer. */
+  metaKeptNewer?: string[];
   /** How this session was opened. `enroll` COPIES the surviving full-password stamp regardless, but the
    *  provenance makes the "never mint `now` from a QUICK session" invariant (breaker A4) explicit. */
   provenance: "PASSWORD" | "QUICK";
@@ -549,6 +569,13 @@ interface SessionSnapshot {
   lockAt?: number;
   /** Session.askKeys (no key material); absent in an older snapshot = the ask cannot be answered until the next unlock. */
   askKeys?: AskKeys;
+  /** Session.itemReplay: each notice's vault, case and item ids (no other item data); absent in an older snapshot =
+   *  nothing told yet. */
+  itemReplay?: ItemReplayNotice[];
+  /** Session.itemReplayDismissed, by line key; absent = none dismissed. */
+  itemReplayDismissed?: Record<string, number>;
+  /** Session.keptOffRevs, by item id; absent = none said yet. */
+  keptOffRevs?: Record<string, number>;
   /** Each item with the facts of its closed form beside it (itemclosed.ts closedFromCopy). */
   items: (DecryptedItem & { facts?: unknown })[];
 }
@@ -1500,8 +1527,8 @@ async function reconcileAutofillScripts(): Promise<void> {
     await unregisterAutofillScripts();
     return;
   }
-  // Passkeys (passkeyflag.ts): with the build's switch off, as in every build build.mjs makes, this is not even
-  // bundled and nothing is registered. On, the relay and the page script follow autofill: the same hosts, the same
+  // Passkeys (passkeyflag.ts): with the build's switch off, as in the Safari build, this is not even bundled and
+  // nothing is registered. On, the relay and the page script follow autofill: the same hosts, the same
   // excluded vault origins, and gone wherever autofill is gone.
   if (typeof __ANDVARI_PASSKEYS_ENABLED__ === "boolean" && __ANDVARI_PASSKEYS_ENABLED__) await reconcilePasskeyScripts(desired.matches ?? [], excludeMatches);
 }
@@ -2624,6 +2651,11 @@ function ensureLoaded(): Promise<void> {
         // §4.4: a session the server ended stays ended across a worker restart (its snapshot carries no tokens).
         ...(snap.serverEnded === true ? { serverEnded: true as const } : {}),
         ...(snap.serverEnded === true && snap.endedUnconfirmed === true ? { endedUnconfirmed: true as const } : {}),
+        // What the counter kept off, the lines dismissed and the revs said go with the session until the lock: a restart
+        // tells the notice again, as the session's other notices.
+        itemReplay: snapItemReplay(snap.itemReplay),
+        itemReplayDismissed: snapWholeNumbers(snap.itemReplayDismissed),
+        keptOffRevs: snapWholeNumbers(snap.keptOffRevs),
         // A snapshot that carries no deadline is past it (fail closed): it is locked at once, below.
         lockAt: typeof snap.lockAt === "number" && Number.isFinite(snap.lockAt) ? snap.lockAt : 0,
         askKeys: askKeysOf(snap.askKeys),
@@ -2705,6 +2737,9 @@ function persistSession(): Promise<void> {
     ...(session.endedUnconfirmed ? { endedUnconfirmed: true as const } : {}),
     lockAt: session.lockAt, // the deadline is kept with the session; a worker that restores it checks it
     ...(session.askKeys ? { askKeys: session.askKeys } : {}),
+    itemReplay: (session.itemReplay ?? []).map((n) => ({ ...n, itemIds: [...n.itemIds] })),
+    itemReplayDismissed: Object.fromEntries(session.itemReplayDismissed ?? []),
+    keptOffRevs: Object.fromEntries(session.keptOffRevs ?? []),
     // The closed form's facts are held under a symbol, which the copy cannot carry: each item's facts go beside it.
     items: session.items.map((i) => ({ ...i, facts: closedFacts(i.doc) })),
   };
@@ -3368,12 +3403,25 @@ async function resync(): Promise<void> {
     // has VANISHED from the feed loses its role entry here, with its key above.
     for (const vaultId of [...session.vaultRoles.keys()]) if (!granted.has(vaultId)) session.vaultRoles.delete(vaultId);
     if (dropped) void persistSession();
-    // A1b INV-HOME: the snapshot's rows are admitted against this browser's homes BEFORE anything is decrypted.
-    const homed = await homeAndDecrypt(sync, session.vaultKeys, session.userId, session.personalVaultId, { homes: session.homes, known: session.homesKnown });
+    // The per-item counter reads the account's record of marks once in a worker life, before the first pull it judges.
+    if (session.itemMarks === undefined) {
+      const marks = await loadItemMarks(session.userId);
+      if (writesInFlight > 0 || session !== asker) return;
+      session.itemMarks = marks;
+    }
+    // A1b INV-HOME: the snapshot's rows are admitted against this browser's homes BEFORE anything is decrypted; the rows
+    // admitted are then judged by the per-item counter against the versions this session holds (judgeRows).
+    const homed = await homeAndDecrypt(sync, session.vaultKeys, session.userId, session.personalVaultId, { homes: session.homes, known: session.homesKnown }).then((h) =>
+      judgeRows(h, { held: asker.items, vaultKeys: asker.vaultKeys, marks: asker.itemMarks ?? null, keptOff: asker.keptOffRevs ?? new Map() }),
+    );
+    // The marks the judging raised are written before the install (a record that could not be read is never written).
+    if (homed.marksChanged && session === asker && asker.itemMarks) await saveItemMarks(asker.userId, asker.itemMarks);
     if (writesInFlight > 0 || session !== asker) return;
     session.items = itemsUnderHeldKeys(homed.items, session.vaultKeys);
+    session.keptOffRevs = homed.keptOff;
+    if (homed.said.length > 0) session.itemReplay = withItemReplay(session.itemReplay ?? [], homed.said);
     session.wrongVault = homed.wrongVault;
-    session.vaultMeta = vaultMetaOf(sync.vaults); // A11 (q14)
+    session.vaultMeta = keepNewerMeta(session, vaultMetaOf(sync.vaults)); // A11 (q14); an older record is not taken
     session.vaultMade = vaultMadeOf(sync.vaults);
     // A6 (§1.7): a new grant waits for a full client; the count needs no UVK, so it stays honest after an eviction.
     session.waitingGrants = waitingGrantCount(sync.grants, new Set(session.vaultKeys.keys()), session.personalVaultId);
@@ -3844,6 +3892,10 @@ async function dispatch(msg: Req, sender: chrome.runtime.MessageSender): Promise
         serverEnded: session?.serverEnded === true,
         serverEndedUnconfirmed: session?.endedUnconfirmed === true,
         wrongVault: session?.wrongVault ?? 0,
+        // The per-item counter and the meta records' counter: what this session kept off, and whether the marks are unknown.
+        itemReplay: itemReplayForStatus(session),
+        itemMarksUnknown: session?.itemMarks === null,
+        metaKeptNewer: session?.metaKeptNewer ?? [],
         rememberedEmail: session ? null : await readRememberedEmail(),
         unsavedCaptures: unsavedCaptures(),
         // Said above the unlock form, once: taken by the popup's render.
@@ -3907,6 +3959,8 @@ async function dispatch(msg: Req, sender: chrome.runtime.MessageSender): Promise
       return disableQuickUnlock();
     case "dismissQuickUnlockOffer":
       return dismissQuickUnlockOffer();
+    case "dismissItemReplay":
+      return dismissItemReplay(msg);
     case "purgeServerData":
       // §4.2/B2-7 — the ONLY destructive per-origin path (the options page's explicit "Remove data for
       // this server"). Trust gate: the sender must be one of OUR extension pages, judged by its
@@ -4318,7 +4372,7 @@ async function forgetEarlierAccount(email: unknown): Promise<Res<"forgetEarlierA
   // records changed since the refusal, and nothing is forgotten on what was not offered.
   if (bound !== null && bound !== u) return { ok: false, code: "not_offered" };
   if (session !== null && session.userId === u) return { ok: false, code: "open" }; // opened while the reads were out
-  const names = [addressName, nsk(`itemHomes:${u}`), nsk(`personalWrap:${u}`), nsk(`accountStateMemory:${u}`), ...heldLogs, ...heldCopyRecords, vaultLogTurnName(currentOriginKey, u), ...(device === null ? [] : [nsk(deviceKey(device))])];
+  const names = [addressName, nsk(`itemHomes:${u}`), nsk(`itemVs:${u}`), nsk(`personalWrap:${u}`), nsk(`accountStateMemory:${u}`), ...heldLogs, ...heldCopyRecords, vaultLogTurnName(currentOriginKey, u), ...(device === null ? [] : [nsk(deviceKey(device))])];
   if ((bio as { userId?: unknown } | undefined)?.userId === u) names.push(nsk(BKEY));
   // The earlier account's default vault for new logins (keyed by its id): the record goes with the removal where it is
   // the only entry; otherwise every other account's entry is written back without it.
@@ -4900,7 +4954,10 @@ async function hydrateSession(
     // Until the install below, only this unlock holds the keys: a throw on the way wipes them (finally).
     let keysInstalled = false;
     try {
-      const homed = await homeAndDecrypt(sync, vaultKeys, s.userId, personalVaultId);
+      // The per-item counter: nothing is held at an unlock, so a row below its mark is set aside (or kept deleted).
+      const itemMarks = await loadItemMarks(s.userId);
+      const homed = await homeAndDecrypt(sync, vaultKeys, s.userId, personalVaultId).then((h) => judgeRows(h, { held: [], vaultKeys, marks: itemMarks, keptOff: new Map() }));
+      if (homed.marksChanged && itemMarks && gen === redeemGen && !session) await saveItemMarks(s.userId, itemMarks);
       if (gen !== redeemGen || session) {
         wipeJudged({ vaultKeys }); // the keys built above are never installed: their bytes go now
         await endAbandonedSignIn(from, minted, s.userId, mine, true); // a switch/lock landed meanwhile — install nothing (the sync-time rule above)
@@ -4912,6 +4969,9 @@ async function hydrateSession(
         userId: s.userId,
         email,
         items: itemsUnderHeldKeys(homed.items, vaultKeys),
+        itemMarks,
+        itemReplay: homed.said,
+        keptOffRevs: homed.keptOff,
         vaultKeys,
         vaultRoles,
         accepted,
@@ -5411,7 +5471,10 @@ async function finishRedeem(begin: BeginRedeemOk, gen: number): Promise<RedeemDa
           // Until the install below, only this redeem holds the keys: a throw on the way wipes them (finally).
           let keysInstalled = false;
           try {
-            const homed = await homeAndDecrypt(sync, vaultKeys, begin.userId, personalVaultId);
+            // The per-item counter: nothing is held at an unlock, so a row below its mark is set aside (or kept deleted).
+            const itemMarks = await loadItemMarks(begin.userId);
+            const homed = await homeAndDecrypt(sync, vaultKeys, begin.userId, personalVaultId).then((h) => judgeRows(h, { held: [], vaultKeys, marks: itemMarks, keptOff: new Map() }));
+            if (homed.marksChanged && itemMarks && gen === redeemGen && !session) await saveItemMarks(begin.userId, itemMarks);
             // A live session is never replaced, as on the password road and at this redeem's own start: its keys may
             // still be held by its pull, seal or settle. The redeem stops and wipes only the keys it built itself.
             if (gen !== redeemGen || session) {
@@ -5423,6 +5486,9 @@ async function finishRedeem(begin: BeginRedeemOk, gen: number): Promise<RedeemDa
               userId: begin.userId,
               email: begin.email,
               items: itemsUnderHeldKeys(homed.items, vaultKeys),
+              itemMarks,
+              itemReplay: homed.said,
+              keptOffRevs: homed.keptOff,
               vaultKeys,
               vaultRoles,
               accepted,
@@ -5692,7 +5758,7 @@ async function homeAndDecrypt(
   userId: string,
   personalVaultId: string,
   held?: { homes: Map<string, string>; known: boolean },
-): Promise<{ items: DecryptedItem[]; homes: Map<string, string>; known: boolean; wrongVault: number }> {
+): Promise<{ items: DecryptedItem[]; homes: Map<string, string>; known: boolean; wrongVault: number; counted: CountedRows }> {
   const loaded = held === undefined ? await loadHomes(userId) : null;
   const known = held !== undefined ? held.known : loaded !== null;
   const h = held?.homes ?? loaded ?? new Map<string, string>();
@@ -5701,21 +5767,224 @@ async function homeAndDecrypt(
   // admitted, since nothing can be checked against its home, and the record is not written back.
   const rows = known ? sync.items : sync.items.filter((it) => personalVaultId !== "" && it.vaultId === personalVaultId);
   if (!known) console.warn("andvari: this browser's record of item homes could not be read; shared vaults' items stay hidden this session");
-  const opened = new Map<SyncResponse["items"][number], DecryptedItem>();
+  const opened = new Map<SyncResponse["items"][number], { item: DecryptedItem; itemV: number }>();
   const applies = (it: SyncResponse["items"][number]): boolean => {
     if (it.deleted || !it.blob || !vaultKeys.has(it.vaultId)) return false;
-    const d = decryptItem(it, vaultKeys);
+    const d = decryptItemCounted(it, vaultKeys);
     if (d) opened.set(it, d);
     return d !== null;
   };
   const { admitted, tally, changed } = admitRows(rows, h, applies);
   if (changed && known) await saveHomes(userId, h);
   const items: DecryptedItem[] = [];
+  // What the per-item counter judges after the admission (judgeRows): each opened row's counter and flag, the live rows
+  // that did not open under a key held, and the tombstones admitted.
+  const counted: CountedRows = { counters: new Map(), flagged: new Set(), unopened: new Set(), tombstones: [] };
   for (const it of admitted) {
-    const d = opened.get(it) ?? decryptItem(it, vaultKeys);
-    if (d) items.push(d);
+    if (it.deleted) {
+      counted.tombstones.push(it.itemId);
+      continue;
+    }
+    const d = opened.get(it) ?? decryptItemCounted(it, vaultKeys);
+    if (!d) {
+      // Within the read ceiling (a row of a newer format is not one that fails to open: it is left out, as before).
+      if (it.blob && vaultKeys.has(it.vaultId) && it.formatVersion <= MAX_ITEM_FORMAT_VERSION) counted.unopened.add(it.itemId);
+      continue;
+    }
+    items.push(d.item);
+    counted.counters.set(it.itemId, d.itemV);
+    if (it.conflict === true) counted.flagged.add(it.itemId);
   }
-  return { items, homes: h, known, wrongVault: tally.refused };
+  return { items, homes: h, known, wrongVault: tally.refused, counted };
+}
+
+/** One pull's admitted rows as the per-item counter reads them: each opened row's counter, the flagged rows, the live rows
+ *  that did not open, the tombstones. */
+interface CountedRows {
+  readonly counters: Map<string, number>;
+  readonly flagged: Set<string>;
+  readonly unopened: Set<string>;
+  readonly tombstones: string[];
+}
+
+/** The trusted-store key of [userId]'s record of item marks, beside the item homes and under the same namespace. */
+const itemMarksKey = (userId: string): string => nsk(`itemVs:${userId}`);
+
+/** The account's item marks, or null when the record is there and cannot be read (unknown, never empty). */
+async function loadItemMarks(userId: string): Promise<Map<string, ItemMark> | null> {
+  const k = itemMarksKey(userId);
+  let marks: Map<string, ItemMark> | null;
+  try {
+    marks = decodeItemMarks((await trusted.get(k))[k]);
+  } catch {
+    marks = null;
+  }
+  if (marks === null) console.warn("andvari: this browser's record of item marks could not be read; each item held counts at its own version, and the record is left as it is");
+  return marks;
+}
+
+/** [marks] written as the account's record; never called while the record is unknown. */
+function saveItemMarks(userId: string, marks: ReadonlyMap<string, ItemMark>): Promise<void> {
+  return trusted.set({ [itemMarksKey(userId)]: encodeItemMarks(marks) }).catch(() => {});
+}
+
+/** What the per-item counter judges one pull's admitted rows against. */
+interface CounterBasis {
+  /** The versions the session holds (none at an unlock). */
+  readonly held: readonly DecryptedItem[];
+  readonly vaultKeys: ReadonlyMap<string, Uint8Array>;
+  /** The account's marks, changed in place by the judging; null when the record could not be read (unknown). */
+  readonly marks: Map<string, ItemMark> | null;
+  /** By item id, the rev each row set aside or kept deleted was said at. */
+  readonly keptOff: ReadonlyMap<string, number>;
+}
+
+/**
+ * One notice of what the counter kept off: the vault, the reason, the items (each once, whatever number of its rows or
+ * revs was kept off), and [setAside] where nothing was held for them, so they are neither listed nor filled (without it,
+ * the newer version held stays the item, or the item stays deleted). Set-aside items are counted apart from the older
+ * rows whose newer version stays, as core counts them: one notice per vault and case ({@link itemReplayKey}).
+ */
+type ItemReplayNotice = { vaultId: string; reason: string; itemIds: string[]; setAside?: true };
+
+/** The key of one notice, and of the popup's line for it: its vault and case (the reason, and whether set aside). */
+function itemReplayKey(vaultId: string, reason: string, setAside: boolean): string {
+  return `${vaultId}|${reason}|${setAside ? "aside" : "held"}`;
+}
+
+/** [told] with the notices of [said] added: one notice per vault and case, each item once, in the order each first came. */
+function withItemReplay(told: readonly ItemReplayNotice[], said: readonly ItemReplayNotice[]): ItemReplayNotice[] {
+  const out = told.map((n) => ({ ...n, itemIds: [...n.itemIds] }));
+  for (const n of said) {
+    const key = itemReplayKey(n.vaultId, n.reason, n.setAside === true);
+    const at = out.find((o) => itemReplayKey(o.vaultId, o.reason, o.setAside === true) === key);
+    if (at === undefined) out.push({ ...n, itemIds: [...new Set(n.itemIds)] });
+    else for (const id of n.itemIds) if (!at.itemIds.includes(id)) at.itemIds.push(id);
+  }
+  return out;
+}
+
+/**
+ * The guard of the per-item counter (itemcounter.ts), after the admission of one pull's rows (each pull is a whole list):
+ * [homed]'s opened rows judged against [basis]. Answers [homed] with the items to install in place of its own: a row
+ * below the mark never replaces a version held (that version stays, with its own flag, under the higher of its own rev
+ * and the served one), unless the row carries the conflict flag and the version held is no newer than it: the
+ * extension makes no copy, so a flagged row is kept off as any older row wherever a newer version is held. With
+ * nothing held, the row is set aside, unless it carries the conflict flag, whose word the item then takes. A row at
+ * or below a deleted mark leaves the item deleted. A row that does not open never replaces a version
+ * held that opens. Each row kept off at a rev not said before puts its item in [said], one notice per vault and case,
+ * each item once, and [keptOff] is the basis's record of the revs said, to install with the items. With the record of
+ * marks unreadable, the mark of an item held is the counter of the version held, and a row with nothing held is set
+ * aside. The marks change in place; [marksChanged] says whether the record is to be written.
+ */
+function judgeRows<T extends { items: DecryptedItem[]; counted: CountedRows }>(
+  homed: T,
+  basis: CounterBasis,
+): T & { said: ItemReplayNotice[]; keptOff: Map<string, number>; marksChanged: boolean } {
+  const { counted, items } = homed;
+  const { vaultKeys, marks } = basis;
+  const keptOff = new Map(basis.keptOff);
+  const heldById = new Map(basis.held.map((i) => [i.itemId, i]));
+  const said = new Map<string, ItemReplayNotice>();
+  /** A row kept off is said once for each of its revs, its item once in its notice; one set aside ([setAside]: nothing
+   *  held) is counted apart. */
+  const sayOnce = (it: DecryptedItem, reason: string, setAside = false) => {
+    if (keptOff.get(it.itemId) === it.rev) return;
+    keptOff.set(it.itemId, it.rev);
+    const key = itemReplayKey(it.vaultId, reason, setAside);
+    const n: ItemReplayNotice = said.get(key) ?? (setAside ? { vaultId: it.vaultId, reason, itemIds: [], setAside: true } : { vaultId: it.vaultId, reason, itemIds: [] });
+    said.set(key, n.itemIds.includes(it.itemId) ? n : { ...n, itemIds: [...n.itemIds, it.itemId] });
+  };
+  let marksChanged = false;
+  const setMark = (itemId: string, m: ItemMark | null) => {
+    if (marks === null) return;
+    const old = marks.get(itemId) ?? null;
+    if (old?.v === m?.v && old?.deleted === m?.deleted) return;
+    if (m === null) marks.delete(itemId);
+    else marks.set(itemId, m);
+    marksChanged = true;
+  };
+  for (const itemId of counted.tombstones) {
+    const h = heldById.get(itemId);
+    setMark(itemId, markDeleted(marks?.get(itemId) ?? null, heldCounterOf(h, vaultKeys)));
+    keptOff.delete(itemId);
+  }
+  const out: DecryptedItem[] = [];
+  for (const it of items) {
+    const delivered = counted.counters.get(it.itemId) ?? 0;
+    const before = heldById.get(it.itemId);
+    const h = before !== undefined && before.vaultId === it.vaultId ? before : undefined;
+    let mark: ItemMark | null;
+    if (marks === null) {
+      // The record of marks does not read: an item held counts at the version held; with nothing held the row is set
+      // aside and said, never taken as a first sight.
+      const own = heldCounterOf(h, vaultKeys);
+      if (own === null) {
+        sayOnce(it, ITEM_REPLAY_OLDER, true);
+        continue;
+      }
+      mark = { v: own, deleted: false };
+    } else {
+      mark = marks.get(it.itemId) ?? null;
+    }
+    // The version held counts only where the verdict turns on it: a live mark above the row.
+    const heldV = mark !== null && !mark.deleted && delivered < mark.v ? heldCounterOf(h, vaultKeys) : null;
+    const verdict = itemVerdict(mark, heldV, delivered, counted.flagged.has(it.itemId));
+    if ((verdict === "keep-held" || verdict === "conflict-copy-held") && h !== undefined) {
+      // The newer version held stays the item, with its own flag, under the higher of its own rev and the served one: the
+      // next save goes from the rev the server holds, never from an older one. A row whose rev differs is said, as an
+      // older version. A row served with the conflict flag is judged the same way: the extension makes no copy (the web
+      // vault and the apps make it), so the row is kept off as any older one, said as one, and moves no mark.
+      if (it.rev !== h.rev) sayOnce(it, ITEM_REPLAY_OLDER);
+      out.push({ ...h, rev: Math.max(h.rev, it.rev) });
+      continue;
+    }
+    if (verdict === "set-aside" || verdict === "keep-deleted") {
+      sayOnce(it, verdict === "set-aside" ? ITEM_REPLAY_OLDER : ITEM_REPLAY_DELETED, verdict === "set-aside");
+      continue;
+    }
+    // apply: the server's row is the item.
+    setMark(it.itemId, markApplied(mark, delivered));
+    keptOff.delete(it.itemId);
+    out.push(it);
+  }
+  // A row that does not open never replaces a version held that opens, under a live mark (or any mark, while the record
+  // of marks does not read): the version held stays the item as it is, and the row is judged again at the next pull.
+  for (const itemId of counted.unopened) {
+    const h = heldById.get(itemId);
+    if (h === undefined || out.some((i) => i.itemId === itemId)) continue;
+    const mark = marks === null ? undefined : marks.get(itemId);
+    if (marks !== null && (mark === undefined || mark.deleted)) continue;
+    if (heldCounterOf(h, vaultKeys) !== null) out.push(h);
+  }
+  return { ...homed, items: out, said: [...said.values()], keptOff, marksChanged };
+}
+
+/**
+ * The highest counter among [itemId]'s archived versions that open under [vk] as that item, in [vaultId] (0 where none
+ * does); null when they cannot be read (no answer, or a fault). The value is for a seal only: it never raises a mark.
+ * The versions route has no pages.
+ */
+async function archivedCounterTop(itemId: string, vaultId: string, vk: Uint8Array): Promise<number | null> {
+  let versions: ItemVersion[];
+  try {
+    versions = await api.itemVersions(itemId);
+  } catch {
+    return null;
+  }
+  let top = 0;
+  for (const v of versions) {
+    let plain: Uint8Array | null = null;
+    try {
+      plain = openEnvelope(vk, { vaultId, itemId, formatVersion: v.formatVersion, blob: v.blob });
+      top = Math.max(top, counterOfDoc(JSON.parse(new TextDecoder().decode(plain))));
+    } catch {
+      /* a version that does not open as this item never counts */
+    } finally {
+      plain?.fill(0);
+    }
+  }
+  return top;
 }
 
 /** The plaintext of one item envelope under [vk], bound to the item's vault, id and format version; throws when it does
@@ -5724,8 +5993,10 @@ function openEnvelope(vk: Uint8Array, row: { vaultId: string; itemId: string; fo
   return open(vk, fromB64(row.blob), adItem(row.vaultId, row.itemId, row.formatVersion));
 }
 
-/** One row, decrypted under a held key to a well-formed doc, or null (tombstone, no key, undecryptable, malformed). */
-function decryptItem(it: SyncResponse["items"][number], vaultKeys: Map<string, Uint8Array>): DecryptedItem | null {
+/** One row, decrypted under a held key to a well-formed doc, or null (tombstone, no key, undecryptable, malformed). The
+ *  per-item counter the sealed document carries (itemcounter.ts) is taken out of the document here, so nothing that holds
+ *  or opens the item sees it; a caller that judges the row by it passes [counter], which is set to it (0 where none). */
+function decryptItem(it: SyncResponse["items"][number], vaultKeys: Map<string, Uint8Array>, counter?: { itemV: number }): DecryptedItem | null {
   if (it.deleted || !it.blob) return null;
   // Fail closed above the read ceiling (web account.ts parity): an fv this client doesn't
   // understand may carry doc semantics an edit would corrupt. Items we CAN read carry their
@@ -5741,10 +6012,33 @@ function decryptItem(it: SyncResponse["items"][number], vaultKeys: Map<string, U
     // spec 02 §3.2 (security review 2026-10): any writer of a shared vault can seal any JSON
     // under its VK — a malformed doc is skipped like an undecryptable one, never admitted.
     if (itemDocProblem(doc) !== null) return null;
+    if (counter) counter.itemV = counterOfDoc(doc);
     // Held closed beside the envelope it came in: the whole document is not kept (openItem opens it for each use).
-    return { itemId: it.itemId, vaultId: it.vaultId, rev: it.rev, formatVersion: it.formatVersion, doc: closeItemDoc(doc as ItemDoc), blob: it.blob };
+    return { itemId: it.itemId, vaultId: it.vaultId, rev: it.rev, formatVersion: it.formatVersion, doc: closeItemDoc(withoutCounter(doc as ItemDoc)), blob: it.blob, ...(it.conflict === true ? { conflict: true as const } : {}) };
   } catch {
     return null; // undecryptable — skip
+  }
+}
+
+/** {@link decryptItem}, with the counter the sealed document carried; null where the row does not open to an item. */
+function decryptItemCounted(it: SyncResponse["items"][number], vaultKeys: Map<string, Uint8Array>): { item: DecryptedItem; itemV: number } | null {
+  const counter = { itemV: 0 };
+  const item = decryptItem(it, vaultKeys, counter);
+  return item === null ? null : { item, itemV: counter.itemV };
+}
+
+/** The counter the sealed envelope of the held item [it] carries; null when it does not open here. */
+function heldCounterOf(it: DecryptedItem | undefined, vaultKeys: ReadonlyMap<string, Uint8Array> | undefined): number | null {
+  const vk = it === undefined ? undefined : vaultKeys?.get(it.vaultId);
+  if (it === undefined || vk === undefined || typeof it.blob !== "string") return null;
+  let plain: Uint8Array | null = null;
+  try {
+    plain = openEnvelope(vk, { vaultId: it.vaultId, itemId: it.itemId, formatVersion: it.formatVersion, blob: it.blob });
+    return counterOfDoc(JSON.parse(new TextDecoder().decode(plain)));
+  } catch {
+    return null;
+  } finally {
+    plain?.fill(0);
   }
 }
 
@@ -5779,7 +6073,7 @@ function openItem(it: DecryptedItem, vaultKeys: ReadonlyMap<string, Uint8Array> 
   try {
     plain = openEnvelope(vk, { vaultId: it.vaultId, itemId: it.itemId, formatVersion: it.formatVersion, blob: it.blob });
     const doc: unknown = JSON.parse(new TextDecoder().decode(plain));
-    return itemDocProblem(doc) === null ? withoutMarkTexts(doc as ItemDoc) : null;
+    return itemDocProblem(doc) === null ? withoutMarkTexts(withoutCounter(doc as ItemDoc)) : null;
   } catch {
     return null;
   } finally {
@@ -6256,13 +6550,14 @@ async function savePasskey(s: Session, made: Extract<PasskeyCreateOutcome, { kin
       // putExisting's own steps, with the put's outcomes kept apart: a lost answer cannot be told, and a put that landed
       // is replaced whatever the steps after it do.
       const fv = Math.max(LOGIN_FORMAT_VERSION, held.formatVersion);
-      let r: SentPut | undefined;
+      let r: SentPut | undefined | typeof VERSIONS_UNREAD;
       try {
         r = await putItem(held.itemId, held.vaultId, doc, held.rev, fv);
       } catch (e) {
         return e instanceof PutAnswerLostError ? "cannotTell" : "notSaved";
       }
-      if (!putLanded(r)) return "notSaved";
+      // Nothing was sent while the item's archived versions could not be read: not saved.
+      if (versionsUnread(r) || !putLanded(r)) return "notSaved";
       try {
         holdSent(held, r.sealed);
         held.rev = r.newItemRev ?? held.rev + 1;
@@ -6279,7 +6574,7 @@ async function savePasskey(s: Session, made: Extract<PasskeyCreateOutcome, { kin
     const p = await putNewItem(ids, s.personalVaultId, doc, LOGIN_FORMAT_VERSION);
     if ("lostAnswer" in p) return "notSaved";
     const r = p.landed;
-    if (!putLanded(r)) return "notSaved";
+    if (versionsUnread(r) || !putLanded(r)) return "notSaved";
     // A lock or a sign-out meanwhile: the write landed under its account (its next unlock pulls it), never added here.
     // The put landed: saved, whatever the steps after it do.
     try {
@@ -7729,6 +8024,39 @@ function vaultMetaOf(vaults: readonly { vaultId: string; metaBlob?: string }[] |
   return m;
 }
 
+/**
+ * Spec 02, section 4, keep the newer record: a vault meta record served with a lower `metaV` than the one [s] holds is not
+ * taken. The record held stays in [delivered] (changed in place), on every pull and, through the sealed snapshot, across a
+ * worker restart, and the status answer names the vault. Compared only where both records open under a key the session
+ * holds; anything else takes what is served. The counter is read by core's and the web's rule (itemcounter.ts).
+ */
+function keepNewerMeta(s: Session, delivered: Map<string, string>): Map<string, string> {
+  const held = s.vaultMeta;
+  if (held === undefined) return delivered;
+  for (const [vaultId, served] of delivered) {
+    const was = held.get(vaultId);
+    if (was === undefined || was === served) continue;
+    const vk = s.vaultKeys.get(vaultId);
+    const heldV = metaVOf(vk, vaultId, was);
+    const servedV = metaVOf(vk, vaultId, served);
+    if (heldV === null || servedV === null || servedV >= heldV) continue;
+    console.warn(`andvari: vault ${vaultId} was served an older meta record (metaV ${servedV} below ${heldV}); the newer one is kept`);
+    delivered.set(vaultId, was);
+    if (!(s.metaKeptNewer ?? []).includes(vaultId)) s.metaKeptNewer = [...(s.metaKeptNewer ?? []), vaultId];
+  }
+  return delivered;
+}
+
+/** The `metaV` of a vault meta record opened under [vk]; null when it does not open here. */
+function metaVOf(vk: Uint8Array | undefined, vaultId: string, metaBlob: string): number | null {
+  if (vk === undefined) return null;
+  try {
+    return parseMetaV(new TextDecoder().decode(open(vk, fromB64(metaBlob), new TextEncoder().encode(`andvari/v1|vaultmeta|${vaultId}`))));
+  } catch {
+    return null;
+  }
+}
+
 /** vaultId → when the server says the vault was made (ms), from a full sync's vault rows (only a positive whole time kept;
  *  shown only to tell apart two save-switch rows whose names read the same). */
 /** A snapshot's owner contacts, each record kept only in its own shape (two strings); anything else is left out. */
@@ -7740,6 +8068,29 @@ function snapOwnerContacts(raw: unknown): Record<string, OwnerContact> | undefin
     const { identityPub, label } = r as Record<string, unknown>;
     if (typeof identityPub === "string" && identityPub !== "" && typeof label === "string") out[userId] = { identityPub, label };
   }
+  return out;
+}
+
+/** A snapshot's item-replay notices, each kept only in its own shape (a vault, a reason, item ids); anything else is left
+ *  out, and an item named twice in one notice counts once. */
+function snapItemReplay(raw: unknown): ItemReplayNotice[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ItemReplayNotice[] = [];
+  for (const n of raw) {
+    if (n === null || typeof n !== "object") continue;
+    const { vaultId, reason, itemIds, setAside } = n as Record<string, unknown>;
+    if (typeof vaultId !== "string" || typeof reason !== "string" || !Array.isArray(itemIds) || !itemIds.every((i) => typeof i === "string")) continue;
+    const ids = [...new Set(itemIds as string[])];
+    out.push(setAside === true ? { vaultId, reason, itemIds: ids, setAside: true } : { vaultId, reason, itemIds: ids });
+  }
+  return withItemReplay([], out);
+}
+
+/** A snapshot's whole numbers by key (the lines dismissed, the revs said), each kept only as a whole number from 0. */
+function snapWholeNumbers(raw: unknown): Map<string, number> {
+  const out = new Map<string, number>();
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) if (typeof v === "number" && Number.isSafeInteger(v) && v >= 0) out.set(k, v);
   return out;
 }
 
@@ -8454,6 +8805,47 @@ function sharedVaultName(s: Session, vaultId: string): string | null {
   return shownVaultName(vaultNameFromMeta(s.vaultKeys.get(vaultId), vaultId, s.vaultMeta?.get(vaultId)), false);
 }
 
+/** [s]'s notices of what the counter kept off, for the status answer: each with the number of its items, the name the
+ *  popup shows its vault by (the personal vault by andvari's own name; null where a shared vault has none it may show),
+ *  and [dismissed] while the person dismissed its line and it counts no more items than the line showed then. No item
+ *  ids. None without a session. */
+function itemReplayForStatus(s: Session | null): { vaultId: string; reason: string; count: number; setAside?: true; vaultName: string | null; dismissed?: true }[] {
+  if (s === null) return [];
+  return (s.itemReplay ?? []).map((n) => {
+    const count = n.itemIds.length;
+    const shown = s.itemReplayDismissed?.get(itemReplayKey(n.vaultId, n.reason, n.setAside === true));
+    return {
+      vaultId: n.vaultId,
+      reason: n.reason,
+      count,
+      ...(n.setAside === true ? { setAside: true as const } : {}),
+      vaultName: n.vaultId === s.personalVaultId ? shownVaultName(null, true) : sharedVaultName(s, n.vaultId),
+      ...(shown !== undefined && count <= shown ? { dismissed: true as const } : {}),
+    };
+  });
+}
+
+/**
+ * The popup's Dismiss on one line of the item-replay notice ([msg]: its vault and case, and the number of items the line
+ * showed): the line is hidden for the rest of the session while it counts no more items than that, so a higher count, a
+ * new case or a new vault shows again. Only what was shown is hidden: a number above the line's own counts as the line's.
+ * Nothing is sent to the server and no item changes; the lock ends it with the session (the next unlock tells the line
+ * again while its items stay kept off). Refused without a session, or for a line the session does not tell.
+ */
+function dismissItemReplay(msg: Extract<Req, { type: "dismissItemReplay" }>): Res<"dismissItemReplay"> {
+  const s = session;
+  if (s === null || typeof msg.vaultId !== "string" || typeof msg.reason !== "string" || typeof msg.setAside !== "boolean") return { ok: false };
+  if (!Number.isSafeInteger(msg.count) || msg.count < 1) return { ok: false };
+  const key = itemReplayKey(msg.vaultId, msg.reason, msg.setAside);
+  const line = (s.itemReplay ?? []).find((n) => itemReplayKey(n.vaultId, n.reason, n.setAside === true) === key);
+  if (line === undefined) return { ok: false };
+  const dismissed = s.itemReplayDismissed ?? new Map<string, number>();
+  dismissed.set(key, Math.max(dismissed.get(key) ?? 0, Math.min(msg.count, line.itemIds.length)));
+  s.itemReplayDismissed = dismissed;
+  void persistSession();
+  return { ok: true };
+}
+
 /** Each of [ids]' rows, from the gate's facts on the logs held NOW (savevault.ts vaultRowReason); null when [s] ended. */
 async function rowReasonsNow(s: Session, ids: readonly string[], owners?: Map<string, RowOwner>): Promise<Map<string, RowReason | null> | null> {
   const want = ids.filter((id) => id !== "" && id !== s.personalVaultId);
@@ -8611,7 +9003,7 @@ async function putItem(
   // A value put back as the server served it (a newer app's, which this extension cannot open): sent as it is after the
   // same checks and the same gate, never sealed here, at [formatVersion]; [doc] is then not sent.
   asServed?: Omit<ItemUpload, "formatVersion">,
-): Promise<SentPut | undefined> {
+): Promise<SentPut | undefined | typeof VERSIONS_UNREAD> {
   // A closed form stands for an item without its hidden fields: sealing it would overwrite them (as the web refuses).
   if (isClosedDoc(doc)) throw new Error("a closed item form is never sealed");
   if (!session || session.personalVaultId === "") return undefined;
@@ -8647,7 +9039,32 @@ async function putItem(
   const gate = sealGate(vk !== undefined, session?.homes.get(itemId), vaultId);
   if (!vk || !session || gate === "no_key" || gate === "refuse") return undefined;
   const owner = session;
-  const blob = asServed?.blob ?? toB64(seal(vk, new TextEncoder().encode(JSON.stringify(doc)), adItem(vaultId, itemId, formatVersion)));
+  // A value put back as served is sent as it is: it carries its own counter, which this extension cannot read, so none is
+  // set here and no mark moves for it ([itemV] null).
+  let itemV: number | null = null;
+  let blob: string;
+  if (asServed !== undefined) blob = asServed.blob;
+  else {
+    // The per-item counter: one above the account's mark and the version the session holds (a new id has neither, so 1).
+    if (owner.itemMarks === undefined) owner.itemMarks = await loadItemMarks(owner.userId);
+    if (session !== owner) return undefined;
+    // A save over a row the server holds with the conflict flag goes above every archived version of the item that opens
+    // under the vault key: the version the conflict displaced may be newer than anything this worker saw. While those
+    // versions cannot be read nothing of the item is sent, and the save answers as not made (its capture stays offered),
+    // as a save that failed and may be tried again ({@link VERSIONS_UNREAD}).
+    let archivedTop = 0;
+    if (owner.items.find((i) => i.itemId === itemId && i.vaultId === vaultId)?.conflict === true) {
+      const top = await archivedCounterTop(itemId, vaultId, vk);
+      if (session !== owner) return undefined;
+      if (top === null) return VERSIONS_UNREAD;
+      archivedTop = top;
+    }
+    const heldNow = owner.items.find((i) => i.itemId === itemId && i.vaultId === vaultId);
+    const sealedAt = Math.max(nextItemCounter(owner.itemMarks?.get(itemId) ?? null, heldCounterOf(heldNow, owner.vaultKeys), null), nextItemCounter(null, archivedTop, null));
+    itemV = sealedAt;
+    doc = withoutCounter(doc);
+    blob = toB64(seal(vk, new TextEncoder().encode(JSON.stringify({ ...doc, [ITEM_COUNTER_KEY]: sealedAt })), adItem(vaultId, itemId, formatVersion)));
+  }
   writesInFlight++; // hold off resync's wholesale session.items replace until this rev lands
   try {
     const resp = await api.push([
@@ -8666,6 +9083,19 @@ async function putItem(
         throw answerMayBeLost(e) ? new PutAnswerLostError(mutationId) : e;
       });
     const r = resp.results[0];
+    // A put the server took raises the mark to the counter it was sealed at; a refused one raises nothing.
+    if ((r?.status === "applied" || r?.status === "conflict" || r?.status === "duplicate") && owner.itemMarks && itemV !== null) {
+      const was = owner.itemMarks.get(itemId) ?? null;
+      const now = markApplied(was, itemV);
+      if (was?.v !== now.v || was?.deleted !== now.deleted) {
+        owner.itemMarks.set(itemId, now);
+        await saveItemMarks(owner.userId, owner.itemMarks);
+      }
+    }
+    // The row the server holds now is this put: flagged where its answer is a conflict (a version was displaced), else not.
+    const held = owner.items.find((i) => i.itemId === itemId && i.vaultId === vaultId);
+    if (held !== undefined && r?.status === "conflict") held.conflict = true;
+    else if (held !== undefined && r?.status === "applied") delete held.conflict;
     if (gate === "new_home" && (r?.status === "applied" || r?.status === "conflict") && !owner.homes.has(itemId)) {
       owner.homes.set(itemId, vaultId);
       if (owner.homesKnown) void saveHomes(owner.userId, owner.homes); // §4.4: an unread record is never written back
@@ -8680,6 +9110,25 @@ async function putItem(
 /** A put's answer, with what the worker holds of the item it sent: the closed form of the sealed document (its log head
  *  included) and the envelope itself. */
 type SentPut = MutationResult & { readonly sealed: { readonly doc: ItemDoc; readonly blob: string } };
+
+/**
+ * {@link putItem}'s answer where the item's row is flagged and its archived versions could not be read: nothing of it was
+ * sent. A save says so as one that failed and may be tried again ({@link versionsUnreadFailure}), never as the shared
+ * vault's refusal: the vault did not refuse it.
+ */
+const VERSIONS_UNREAD = { versionsUnread: true } as const;
+
+/** Whether [r], a put's answer, is {@link VERSIONS_UNREAD}. */
+function versionsUnread(r: SentPut | undefined | typeof VERSIONS_UNREAD): r is typeof VERSIONS_UNREAD {
+  return r === VERSIONS_UNREAD;
+}
+
+/** The answer of a save {@link putItem} did not send for {@link VERSIONS_UNREAD}: "failed", the retryable line, after a
+ *  fork or an ended session, which say themselves first as in {@link saveFailure}. */
+function versionsUnreadFailure(): { ok: false; code: SaveErrorCode; error: string; reason?: string } {
+  const f = saveFailure(undefined);
+  return f.code === "failed" ? { ok: false, code: "failed", error: "the item's archived versions could not be read" } : f;
+}
 
 /** [target] now holds what its landed put sent: the closed form and the envelope. Its password mark is worked out again
  *  at its next use. */
@@ -8725,7 +9174,7 @@ interface LostPut {
 type NewPutResult = { ok: boolean; code?: SaveErrorCode; error?: string; reason?: string; storageFull?: "yours" | "theirs"; lost?: LostPut; savedIn?: string; savedShared?: boolean; alsoMaybeIn?: { shared: boolean; name?: string }; copy?: CopyOutcome };
 
 /** {@link putItem} of a NEW item under [ids]: its answer, or, where the answer was lost, the `cannot_tell` result. */
-async function putNewItem(ids: LostPut, vaultId: string, doc: ItemDoc, fv: number): Promise<{ readonly landed: SentPut | undefined } | { readonly lostAnswer: NewPutResult }> {
+async function putNewItem(ids: LostPut, vaultId: string, doc: ItemDoc, fv: number): Promise<{ readonly landed: SentPut | undefined | typeof VERSIONS_UNREAD } | { readonly lostAnswer: NewPutResult }> {
   try {
     return { landed: await putItem(ids.itemId, vaultId, doc, 0, fv, ids.mutationId) };
   } catch (e) {
@@ -8810,6 +9259,16 @@ async function materializeConflictCopy(r: MutationResult, vaultId: string, owner
   // binding and the undecryptable-skip all live there; a second open here would dodge those pins).
   const [displaced] = decryptItems({ rev: 0, vaults: [], grants: [], items: [losing] }, owner.vaultKeys);
   if (!displaced) return; // above the read ceiling, no key, or not ours to read — nothing safe to copy
+  // The version this save displaced, opened here: the mark rises to its counter (never lowered).
+  const displacedV = decryptItemCounted(losing, owner.vaultKeys)?.itemV;
+  if (displacedV !== undefined && owner.itemMarks) {
+    const was = owner.itemMarks.get(losing.itemId) ?? null;
+    const now = markDisplaced(was, displacedV);
+    if (was?.v !== now.v || was?.deleted !== now.deleted) {
+      owner.itemMarks.set(losing.itemId, now);
+      await saveItemMarks(owner.userId, owner.itemMarks);
+    }
+  }
   const copyId = conflictCopyId(losing.itemId, r.newItemRev);
   // The displaced version is held closed like every item: it is opened whole for the copy's seal only.
   const losingDoc = openItem(displaced, owner.vaultKeys);
@@ -9713,7 +10172,8 @@ async function moveCopyAside(s: Session, job: HeldCopy, r: SentPut, row: WireIte
   const attachmentIds = Array.isArray(named) && named.every((x) => isUuid(x)) ? [...(named as string[])] : [];
   let back: MutationResult | undefined;
   try {
-    back = await putItem(job.copyId, job.vaultId, putDoc, putRev, row.formatVersion, putBackId(job.putId), { attachmentIds, blob });
+    const put = await putItem(job.copyId, job.vaultId, putDoc, putRev, row.formatVersion, putBackId(job.putId), { attachmentIds, blob });
+    back = versionsUnread(put) ? undefined : put; // nothing was sent: it waits
   } catch {
     return "waits";
   }
@@ -9849,7 +10309,10 @@ async function endHeldCopy(s: Session, copyId: string, names: (string | null)[],
  */
 async function sendConflictCopyAs(copyId: string, vaultId: string, doc: ItemDoc, copyOf: readonly string[], fv: number, mutationId: string): Promise<SentPut | undefined> {
   if (namesSourceFile(doc.attachments, copyOf)) throw new ConflictCopyNamesSourceFile();
-  return putItem(copyId, vaultId, doc, 0, fv, mutationId);
+  // Held by the server with the conflict flag, and its archived versions could not be read: nothing was sent, and the
+  // copy waits as for a put that got no answer.
+  const r = await putItem(copyId, vaultId, doc, 0, fv, mutationId);
+  return versionsUnread(r) ? undefined : r;
 }
 
 /** The worker's conflict-copy put as one call: [doc] as a new item of [vaultId] copying a version that names [copyOf]
@@ -9926,6 +10389,7 @@ async function putExisting(target: DecryptedItem, doc: ItemDoc, kind: CopyLeftOu
   const fv = Math.max(LOGIN_FORMAT_VERSION, target.formatVersion);
   const owner = session; // the session this write is made under (materializeConflictCopy)
   const r = await putItem(target.itemId, target.vaultId, doc, target.rev, fv);
+  if (versionsUnread(r)) return versionsUnreadFailure();
   if (!putLanded(r)) return saveFailure(r?.status, r?.reason, target.vaultId);
   holdSent(target, r.sealed);
   target.rev = r.newItemRev ?? target.rev + 1;
@@ -9956,6 +10420,7 @@ async function putNewLogin(host: string, username: string, password: string, uri
   const p = await putNewItem(ids, vaultId, doc, LOGIN_FORMAT_VERSION);
   if ("lostAnswer" in p) return p.lostAnswer;
   const r = p.landed;
+  if (versionsUnread(r)) return versionsUnreadFailure();
   if (!putLanded(r)) return saveFailure(r?.status, r?.reason, vaultId); // H20: a conflict on a fresh id still LANDED
   // Work that outlives a lock: a lock, a sign-out or another account's sign-in while this write was on the
   // wire ended [owner]. The write landed under its account (the next unlock there pulls it); the new login is never
@@ -9995,6 +10460,7 @@ async function putNewCard(rec: {
   const p = await putNewItem(ids, owner.personalVaultId, doc, CARD_FORMAT_VERSION);
   if ("lostAnswer" in p) return p.lostAnswer;
   const r = p.landed;
+  if (versionsUnread(r)) return versionsUnreadFailure();
   if (!putLanded(r)) return saveFailure(r?.status, r?.reason); // H20: a conflict on a fresh id still LANDED
   if (session !== owner) return { ok: true }; // ended while on the wire: as putNewLogin
   const rev = r.newItemRev ?? 1;
@@ -10059,6 +10525,7 @@ async function putCard(target: DecryptedItem, doc: ItemDoc): Promise<{ ok: boole
   const fv = Math.max(CARD_FORMAT_VERSION, target.formatVersion);
   const owner = session; // the session this write is made under (materializeConflictCopy)
   const r = await putItem(target.itemId, target.vaultId, doc, target.rev, fv);
+  if (versionsUnread(r)) return versionsUnreadFailure();
   // H20 (recheck R01): the FOURTH put path — a card UPDATE conflicts exactly like a login update
   // (the server applied our value, the displaced card comes back as serverItem), so it gets the
   // putExisting treatment: a landed conflict is ok:true and the displaced version is materialized.

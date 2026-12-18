@@ -167,7 +167,7 @@ class IphoneLinkPasswordRowsTest {
         if (!screen.codeNeeded) {
             val field = b.row<IphoneRow.Input>(LinkPasswordBed.PASSWORD_FIELD, l)
             assertEquals(IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD).shown(), field.label.shown(), "$what: the field by its constant")
-            assertEquals(IphoneInputKind.PASSWORD, field.kind, "$what: a password field")
+            assertEquals(IphoneInputKind.MASTER_PASSWORD, field.kind, "$what: a password field")
             assertFalse(field.echo, "$what: the password is never echoed")
             assertTrue(field.eye, "$what: with its eye")
             checkMain(b.row(LinkPasswordBed.SEND, l), listOf(LinkPasswordBed.PASSWORD_FIELD), what)

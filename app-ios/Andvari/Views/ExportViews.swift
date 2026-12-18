@@ -231,10 +231,10 @@ struct ExportScreen: View {
         .listRowBackground(Palette.raised)
         Section {
             SecureField("Backup passphrase", text: $passphrase)
-                .textContentType(.newPassword)
+                .textContentType(.oneTimeCode)
                 .accessibilityIdentifier(AccessID.field("Backup passphrase"))
             SecureField("Confirm passphrase", text: $confirm)
-                .textContentType(.newPassword)
+                .textContentType(.oneTimeCode)
                 .accessibilityIdentifier(AccessID.field("Backup passphrase again"))
             if !passphrase.isEmpty {
                 let score = Strength.shared.estimateStrength(pw: passphrase)

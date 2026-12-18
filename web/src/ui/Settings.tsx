@@ -11,7 +11,8 @@ import { PasswordRuleRefused } from "../vault/kitflow";
 import { COPY_NOT_REMOVED_HELD_MOVE, SERVER_REFUSED_PROOF, TWO_STEP_CHECK_FAILED, TWO_STEP_QR_LABEL, TWO_STEP_REQUIRED_HERE, TWO_STEP_SECRET_CLEARS, TWO_STEP_TITLE, TWO_STEP_TURN_ON, TWO_STEP_TURNED_ON } from "./copy";
 import { fill, kdfRefusalText, OFFLINE_COPY_ABOUT, OFFLINE_COPY_KEPT_NOT_USED, passwordRuleText, OFFLINE_COPY_LIMIT, OFFLINE_SETTINGS_WAIT, SERVER_KEYS_NOT_KNOWN_SETTINGS, TOTP_OFF_PASSWORD_LABEL, TOTP_WRONG_CODE, TOTP_WRONG_PASSWORD } from "./copy";
 import { UNSENT_ALL_SENT, UNSENT_SEND_FIRST, UNSENT_SEND_FIRST_FAILED, unsentLine } from "./copy";
-import { copyNotRemovedHeldMoveLine, OFFLINE_COPY_OFF_ARMED_LABEL, OFFLINE_COPY_OFF_KEEP, offlineCopyOffAsk, offlineCopyOffSentLine, offlineCopyRemovedNowText } from "./copy";
+import { copyNotRemovedHeldMoveLine, OFFLINE_COPY_OFF_ARMED_LABEL, OFFLINE_COPY_OFF_KEEP, OFFLINE_COPY_REMOVE_ANYWAY_LABEL, offlineCopyOffAsk, offlineCopyOffSentLine, offlineCopyRemovedNowText } from "./copy";
+import { offlineCopyOffArmedLabel, type OwedAtRemoval, owedAfterRemovalLines, owedAtRemovalCounted, owedAtRemovalLines, sameOwedCount } from "./copy";
 import { unsentArmStep } from "./SignOutLink";
 import type { VaultStore } from "../vault/store";
 import { BackLink } from "./BackLink";
@@ -36,6 +37,7 @@ import {
   confirmAtCopyLock,
   heldCopiesKeptApart,
   orgOfflineCacheDisallowed,
+  type OwedCopiesAtRemoval,
   type OwnCopyTab,
   setOfflineCopyEnabled,
   turnOffWaits,
@@ -316,8 +318,9 @@ export function OfflineCopyBody({
   /** Design §4.4: "try sending them first", offered in the armed confirm where sending is possible (absent: it is not). */
   onSendFirst?: () => void;
   /** The switch turned off left changes not sent: the lines said ({@link offlineCopyOffAsk}), under the switch with the
-   *  armed turn-off and the keep buttons. null: nothing asked. */
-  offAsk?: { readonly lines: readonly string[] } | null;
+   *  armed turn-off ([label], {@link offlineCopyOffArmedLabel}; absent: {@link OFFLINE_COPY_OFF_ARMED_LABEL}) and the keep
+   *  buttons. null: nothing asked. */
+  offAsk?: { readonly lines: readonly string[]; readonly label?: string } | null;
   /** The armed turn-off's click: removes the copy at the count shown, or shows the new count. */
   onTurnOffArmed?: () => void;
   /** "Keep the offline copy": the copy stays on, and a turn-off that waited no longer does. */
@@ -371,7 +374,7 @@ export function OfflineCopyBody({
             <div className="confirm-row">
               <span>{offAskText}</span>
               <button type="button" className="ghost" style={{ color: "var(--danger)" }} disabled={busy} onClick={onTurnOffArmed}>
-                {OFFLINE_COPY_OFF_ARMED_LABEL}
+                {offAsk.label ?? OFFLINE_COPY_OFF_ARMED_LABEL}
               </button>
               <button type="button" className="ghost" disabled={busy} onClick={onKeepCopy}>
                 {OFFLINE_COPY_OFF_KEEP}
@@ -478,20 +481,37 @@ export function OfflineCopyBody({
  * The removal it asks before ("Remove the offline copy now") leaves the held store and carries the copy's own holding
  * area into it first, so the count is that removal's (VaultStore unsentChangeCount with leavingHeld: the queued changes
  * parked with no held copy); a change kept with a held copy is not counted.
+ * The owed conflict copies the removal meets are counted apart from the changes, where the store counts them
+ * (VaultStore owedCopiesAtRemoval): those the copy keeps that go with it, then those this page holds and keeps in its
+ * memory once the copy goes, each said after the changes' line, and asked about also where no change is counted.
+ * [owed] is set only where some are counted.
  */
-export async function queueLossQuestion(store: Pick<VaultStore, "unsentChangeCount">): Promise<{ question: string; unsent: number | null } | null> {
+export async function queueLossQuestion(
+  store: Pick<VaultStore, "unsentChangeCount"> & Partial<Pick<VaultStore, "owedCopiesAtRemoval">>,
+): Promise<{ question: string; unsent: number | null; owed?: OwedCopiesAtRemoval } | null> {
   let unsent: number | null;
   try {
     unsent = await store.unsentChangeCount({ leavingHeld: true });
   } catch {
     unsent = null;
   }
-  const question = unsentLine(unsent);
-  return question === undefined ? null : { question, unsent };
+  const owed = store.owedCopiesAtRemoval === undefined ? undefined : await store.owedCopiesAtRemoval().catch(() => undefined);
+  const counted = owed !== undefined && owedAtRemovalCounted(owed) ? { owed } : {};
+  const lines = [unsentLine(unsent), ...owedAtRemovalLines(owed)].filter((l): l is string => l !== undefined);
+  return lines.length === 0 ? null : { question: lines.join(" "), unsent, ...counted };
 }
 
 /** The armed button of "Remove the offline copy now" over changes not sent. */
 const WIPE_VERB = "Remove it and lose them";
+
+/**
+ * The armed button of "Remove the offline copy now" for the question [ask] counted: {@link OFFLINE_COPY_REMOVE_ANYWAY_LABEL}
+ * where no change is counted and owed conflict copies are, {@link WIPE_VERB} wherever changes are counted (or their count
+ * could not be read).
+ */
+export function wipeArmedLabel(ask: { readonly unsent: number | null; readonly owed?: OwedAtRemoval }): string {
+  return ask.unsent === 0 && owedAtRemovalCounted(ask.owed) ? OFFLINE_COPY_REMOVE_ANYWAY_LABEL : WIPE_VERB;
+}
 
 export function OfflineCopyCard({ store, userId, ownCopyTab }: { store: VaultStore; userId: string; ownCopyTab?: () => OwnCopyTab | null }) {
   const [model, setModel] = useState<OfflineCopyModel | null>(null);
@@ -502,9 +522,9 @@ export function OfflineCopyCard({ store, userId, ownCopyTab }: { store: VaultSto
   // H135: the armed inline confirm. `run` is the destructive action the second click performs —
   // held here (not re-derived) so the confirm and the deed can never drift apart.
   const [pendingConfirm, setPendingConfirm] = useState<{ question: string; unsent: number | null; verb: string; run: (shown: { question: string; unsent: number | null } | null) => Promise<void> } | null>(null);
-  // The switch turned off left changes not sent: the count the armed button removes the copy at, and whether nothing
-  // reached the server (its own line).
-  const [offAsk, setOffAsk] = useState<{ notSent: number | null; unreachable: boolean } | null>(null);
+  // The switch turned off left changes not sent, or met owed conflict copies: the counts the armed button removes the
+  // copy at, and whether nothing reached the server (its own line).
+  const [offAsk, setOffAsk] = useState<{ notSent: number | null; unreachable: boolean; owed: OwedAtRemoval | null } | null>(null);
 
   // (Re-)assemble the model; guarded so a slow probe never lands state on an unmounted card.
   useEffect(() => {
@@ -550,12 +570,14 @@ export function OfflineCopyCard({ store, userId, ownCopyTab }: { store: VaultSto
    * the copy goes when nothing is left unsent, or at the armed button's click over the count shown ([confirmed]). A
    * count that moved shows the new line, and the button then removes at that one.
    */
-  const turnOff = async (confirmed?: { notSent: number | null }) => {
+  const turnOff = async (confirmed?: { notSent: number | null; owed: OwedAtRemoval | null }) => {
     const tab = ownCopyTab?.() ?? null;
     if (tab === null) return;
     setBusy(true);
     setNotice("");
     try {
+      // The first press sends the conflict copies this page owes once, before anything is counted, as the changes are sent.
+      if (confirmed === undefined) await store.sendOwedCopiesOnce();
       const r = await turnOwnOfflineCopyOff(userId, tab, confirmed);
       if (!r.tried) {
         // Not tried (this tab holds no session of the account, or the run failed before it counted): nothing was sent,
@@ -566,7 +588,11 @@ export function OfflineCopyCard({ store, userId, ownCopyTab }: { store: VaultSto
         // from it now, so a save()/remove() this session can't black-hole into the dead handle.
         store.demoteCache();
         setOffAsk(null);
-        setNotice((r.notSent === 0 ? offlineCopyOffSentLine(r.sent) : undefined) ?? "Offline copy removed from this device.");
+        // Then the owed conflict copies that went with the copy, counted once the move of the page's own has ended, and the
+        // given-up versions that went with it, where this end said them in its question.
+        const givenUpAtRest = r.givenUpSaidByEnd === true ? r.owed?.givenUpAtRest : undefined;
+        const gone = r.owed === undefined ? [] : owedAfterRemovalLines(await store.owedCopiesGoneWith(r.owed.atRest, givenUpAtRest), tab.server ?? "");
+        setNotice([(r.notSent === 0 ? offlineCopyOffSentLine(r.sent) : undefined) ?? "Offline copy removed from this device.", ...gone].join(" "));
       } else if (r.heldNotMoved === true) {
         // The copy was not removed: what is under Recently removed and Items set aside could not be moved out of it first.
         // It stays sealed until the next start makes its removal; this tab's store lets go of it now, as on removal. The
@@ -574,12 +600,13 @@ export function OfflineCopyCard({ store, userId, ownCopyTab }: { store: VaultSto
         store.demoteCache();
         setOffAsk(null);
         setNotice(copyNotRemovedHeldMoveLine(r.sent), "err");
-      } else if (r.notSent === 0) {
-        // Nothing left unsent, and still here: the browser did not delete it (the deletion stays owed and is made at
-        // the next start), or this tab no longer holds the account's session. The switch says which way it stands.
+      } else if (r.notSent === 0 && (!owedAtRemovalCounted(r.owed) || sameOwedCount(confirmed?.owed, r.owed))) {
+        // Nothing left unsent, and no owed copy counted that was not asked about, and still here: the browser did not
+        // delete it (the deletion stays owed and is made at the next start), or this tab no longer holds the account's
+        // session. The switch says which way it stands.
         setOffAsk(null);
       } else {
-        setOffAsk({ notSent: r.notSent, unreachable: r.unreachable });
+        setOffAsk({ notSent: r.notSent, unreachable: r.unreachable, owed: r.owed ?? null });
       }
       await refresh();
     } finally {
@@ -603,16 +630,25 @@ export function OfflineCopyCard({ store, userId, ownCopyTab }: { store: VaultSto
     setBusy(true);
     setNotice("");
     try {
-      let moved: { question: string; unsent: number | null } | null = null;
+      let moved: { question: string; unsent: number | null; owed?: OwedAtRemoval } | null = null;
+      // The owed conflict copies the copy keeps at the count let through, for the line after the removal, and the given-up
+      // versions it keeps.
+      let atRest: readonly string[] = [];
+      let givenUpAtRest: readonly string[] = [];
       const go = await confirmAtCopyLock(userId, true, async () => {
         const now = await queueLossQuestion(store);
         const at = unsentArmStep(shown === null ? null : { text: shown.question, unsent: shown.unsent }, now === null ? null : { text: now.question, unsent: now.unsent });
+        atRest = now?.owed?.atRest ?? [];
+        givenUpAtRest = now?.owed?.givenUpAtRest ?? [];
         if (at.act) return "seal";
         moved = now;
         return "ask_again";
       });
       if (!go) {
-        if (moved !== null) setPendingConfirm({ ...(moved as { question: string; unsent: number | null }), verb: WIPE_VERB, run: wipeNow });
+        if (moved !== null) {
+          const again = moved as { question: string; unsent: number | null; owed?: OwedAtRemoval };
+          setPendingConfirm({ ...again, verb: wipeArmedLabel(again), run: wipeNow });
+        }
         await refresh();
         return;
       }
@@ -625,7 +661,11 @@ export function OfflineCopyCard({ store, userId, ownCopyTab }: { store: VaultSto
       // does this too; this is the synchronous belt). A copy whose held copies could not be moved out first is not
       // removed, and stays closed until its wipe is made: the store is severed from it all the same.
       store.demoteCache();
-      setNotice(end === "held_not_moved" ? COPY_NOT_REMOVED_HELD_MOVE : offlineCopyRemovedNowText(await heldCopiesKeptApart(userId)), end === "held_not_moved" ? "err" : "info");
+      // Removed: the line, then the owed conflict copies that went with the copy, counted once the move of the page's own
+      // has ended (none said for those the page keeps in its memory).
+      const removedLines = async (): Promise<string> =>
+        [offlineCopyRemovedNowText(await heldCopiesKeptApart(userId)), ...owedAfterRemovalLines(await store.owedCopiesGoneWith(atRest, givenUpAtRest), ownCopyTab?.()?.server ?? "")].join(" ");
+      setNotice(end === "held_not_moved" ? COPY_NOT_REMOVED_HELD_MOVE : await removedLines(), end === "held_not_moved" ? "err" : "info");
       await refresh();
     } finally {
       setBusy(false);
@@ -633,11 +673,13 @@ export function OfflineCopyCard({ store, userId, ownCopyTab }: { store: VaultSto
   };
 
   /** Arm the inline confirm when there is queued work to lose; otherwise just do it. */
-  const guard = async (verb: string, run: (shown: { question: string; unsent: number | null } | null) => Promise<void>) => {
+  const guard = async (run: (shown: { question: string; unsent: number | null } | null) => Promise<void>) => {
     setNotice("");
+    // The conflict copies this page owes are sent once first, before anything is counted.
+    await store.sendOwedCopiesOnce();
     const ask = await queueLossQuestion(store);
     if (!ask) return run(null);
-    setPendingConfirm({ ...ask, verb, run });
+    setPendingConfirm({ ...ask, verb: wipeArmedLabel(ask), run });
   };
 
   /** Design §4.4: "try sending them first", where the vault is open and its traffic not stopped. The count is read
@@ -655,8 +697,9 @@ export function OfflineCopyCard({ store, userId, ownCopyTab }: { store: VaultSto
         // A change parked with a held copy is kept, so nothing is asked; it was not sent, and is not said as sent.
         setNotice(left === 0 ? UNSENT_ALL_SENT : UNSENT_SEND_FIRST_FAILED);
       } else {
-        setPendingConfirm({ ...armed, question: now.question, unsent: now.unsent });
-        setNotice(UNSENT_SEND_FIRST_FAILED);
+        setPendingConfirm({ ...armed, question: now.question, unsent: now.unsent, verb: wipeArmedLabel(now) });
+        // The question can stay for the owed conflict copies alone: every change was sent then, and is said so.
+        setNotice(now.unsent === 0 && left === 0 ? UNSENT_ALL_SENT : UNSENT_SEND_FIRST_FAILED);
       }
       await refresh();
     } finally {
@@ -671,10 +714,10 @@ export function OfflineCopyCard({ store, userId, ownCopyTab }: { store: VaultSto
       notice={shownNotice.text}
       noticeKind={shownNotice.kind}
       pendingConfirm={pendingConfirm}
-      offAsk={offAsk ? { lines: offlineCopyOffAsk(offAsk.notSent, offAsk.unreachable, false) } : null}
+      offAsk={offAsk ? { lines: offlineCopyOffAsk(offAsk.notSent, offAsk.unreachable, false, offAsk.owed), label: offlineCopyOffArmedLabel(offAsk.notSent, offAsk.owed) } : null}
       onTurnOffArmed={() => {
         const armed = offAsk;
-        if (armed) void turnOff({ notSent: armed.notSent });
+        if (armed) void turnOff({ notSent: armed.notSent, owed: armed.owed });
       }}
       onKeepCopy={() => void keepCopy()}
       onToggle={(enabled) => {
@@ -687,8 +730,8 @@ export function OfflineCopyCard({ store, userId, ownCopyTab }: { store: VaultSto
         else if (enabled) void toggleNow(true);
         else void turnOff();
       }}
-      onWipe={() => void guard(WIPE_VERB, wipeNow)}
-      onSendFirst={pendingConfirm && pendingConfirm.unsent !== null && !store.isReadOnlyCopy() ? () => void sendFirst() : undefined}
+      onWipe={() => void guard(wipeNow)}
+      onSendFirst={pendingConfirm && pendingConfirm.unsent !== null && pendingConfirm.unsent > 0 && !store.isReadOnlyCopy() ? () => void sendFirst() : undefined}
       onConfirm={() => {
         // The second click counts again: a count that moved since the first arms the confirm again with the new number.
         const armed = pendingConfirm;
@@ -698,7 +741,7 @@ export function OfflineCopyCard({ store, userId, ownCopyTab }: { store: VaultSto
           if (step.act) {
             setPendingConfirm(null);
             void armed.run(now);
-          } else if (now !== null) setPendingConfirm({ ...armed, ...now });
+          } else if (now !== null) setPendingConfirm({ ...armed, ...now, verb: wipeArmedLabel(now) });
         });
       }}
       onCancelConfirm={() => setPendingConfirm(null)}
@@ -866,7 +909,7 @@ function TotpCard({ client, policy, account, settings, offline = false }: Pick<P
           <div className="field">
             <label>{TOTP_OFF_PASSWORD_LABEL}</label>
             <div className="secret-row">
-              <input type="password" autoComplete="current-password" aria-label={TOTP_OFF_PASSWORD_LABEL} value={password} onChange={(e) => setPassword(e.target.value)} />
+              <input type="password" autoComplete="off" aria-label={TOTP_OFF_PASSWORD_LABEL} value={password} onChange={(e) => setPassword(e.target.value)} />
             </div>
           </div>
           <div className="field">
@@ -928,7 +971,7 @@ function TotpCard({ client, policy, account, settings, offline = false }: Pick<P
           <div className="field">
             <label>Master password (to turn it on)</label>
             <div className="secret-row">
-              <input type="password" autoComplete="current-password" aria-label="Master password" value={password} onChange={(e) => setPassword(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && password && !busy) begin(); }} />
+              <input type="password" autoComplete="off" aria-label="Master password" value={password} onChange={(e) => setPassword(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && password && !busy) begin(); }} />
             </div>
           </div>
           <button type="button" className="ghost" disabled={busy || !password} onClick={begin}>{busy ? <Busy>Working…</Busy> : TWO_STEP_TURN_ON}</button>
@@ -1002,7 +1045,7 @@ function PasswordCard({ account, policy, onPasswordChanged, settings }: Pick<Pro
       {/* BL-1: "password changed — other devices signed out" is async info → persistent region. */}
       <Announcer text={msg} />
       <Field label="Current master password">
-        <input type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} />
+        <input type="password" autoComplete="off" value={current} onChange={(e) => setCurrent(e.target.value)} />
       </Field>
       {/* F31: same advisory hint as enrollment, on the other surface a master password is
           CHOSEN. Warns only — a pattern-weak choice never blocks the change (a member locked

@@ -5,6 +5,7 @@ import type { AccountKeysV2 } from "../api/wire";
 import { WireApi } from "../api/wireclient";
 import type { BakedInstance } from "../vault/publicinstance";
 import { Account } from "../vault/account";
+import { askPasswordUnlocked, browserAskPlace } from "../vault/askgate";
 import { accountId, type OpenedAccount } from "../vault/accountopen";
 import { AccountStateStore, type StateWrite } from "../vault/accountdocstore";
 import { bringHeldBack, type CopyAsItIs, endHeldCopies, HeldOnlyCache, heldStoreExists, heldStoreOwners, idbSupported, NullCache, openExistingVaultCache, openVaultCache, readCopyAsItIs, type VaultCache } from "../vault/idbcache";
@@ -16,7 +17,7 @@ import { exclusiveForCopy } from "../vault/policywipe";
 import type { SessionKeys } from "../vault/sessionwrap";
 import type { CopyAtUnlock } from "../vault/onboardflow";
 import { loadSelfIdentityPub, recordSelfIdentityPub } from "../vault/selfidentity";
-import { heldRecordEnded, VaultStore } from "../vault/store";
+import { copiesGivenUpAtRest, copiesGivenUpOnlyInPage, copiesOwedAtRest, givenUpKeptWithHolds, heldRecordEnded, VaultStore } from "../vault/store";
 import type { SessionHow } from "../vault/contactbook";
 import { boundTo, SessionClosedError, SessionFence } from "../vault/sessionfence";
 import { SharedLogSession } from "../vault/sharedlogs";
@@ -26,6 +27,7 @@ import { emailNorm } from "../crypto/trust/grammar";
 import { NONE } from "../crypto/trust/grammar";
 import { net } from "./errors";
 import { cacheCopyKeeper, copyChosenHere, ensureCachePersistenceRequested, finishOwedWipe, keepCopyWithWaitingChanges, loadSession, offlineCopyExists, offlineCopyStopped, orgOfflineCacheDisallowed, saveSession, type Session, turnOffWaits, waitingChangeIds, webCacheEnabled, wipeIsOwed } from "./session";
+import { NO_OWED_COPIES, type OwedCopies } from "./sessionend";
 
 /** What every signed-out screen works with: the one transport, its post-cut-over calls, the pins, and the origin that served this page. */
 export interface WebContext {
@@ -223,6 +225,53 @@ export async function serverEndStopWithin(
   const s = await Promise.race([waits, late]);
   clearTimeout(timer);
   return s;
+}
+
+/**
+ * The conflict copies owed here and not yet taken at an end of [userId]'s session, counted apart from the changes
+ * (sessionend.ts OwedCopies): those [userId]'s copy keeps at rest (vault/store.ts copiesOwedAtRest), and those the open
+ * [store] keeps only in this page's memory, which go with the page. [readCopy] false: the copy is not asked (a storage
+ * that did not answer in time). [pageWaitMs]: how long the page's own count is waited for; it waits on the storage only
+ * while records move out of an offline copy the page let go of, and none is counted where it does not answer in time.
+ * The page's count comes first, and the copy is read after it: a page letting go of its offline copy moves the records
+ * of the copies it owes out of that copy into its memory, and its count waits for that move. The copy's read then
+ * leaves out every copy the page carries, also where the move only read and the records stay at rest (a copy sealed for
+ * its removal), so no copy is counted in both places, and one the page's sync took is counted in neither. Never rejects.
+ * The newer versions whose conflict copies were given up are counted apart the same way, each only where there is some:
+ * those only in the page (vault/store.ts copiesGivenUpOnlyInPage), those the copy keeps (copiesGivenUpAtRest), and those
+ * its held copies keep (givenUpKeptWithHolds); [readCopy] false reads neither of the last two.
+ */
+export async function copiesOwedAtEnd(
+  userId: string | null,
+  store: Pick<VaultStore, "copiesOwedOnlyInPage"> | null,
+  opts: { readonly readCopy?: boolean; readonly pageWaitMs?: number } = {},
+): Promise<OwedCopies> {
+  if (userId === null) return NO_OWED_COPIES;
+  const inPage = store === null ? 0 : await countWithin(store.copiesOwedOnlyInPage(), opts.pageWaitMs);
+  const givenUpInPage = store === null ? 0 : await countWithin(copiesGivenUpOnlyInPage(store), opts.pageWaitMs);
+  const atRest = opts.readCopy === false ? 0 : await copiesOwedAtRest(userId);
+  const givenUpAtRest = opts.readCopy === false ? 0 : await copiesGivenUpAtRest(userId);
+  const givenUpHeld = opts.readCopy === false ? 0 : await givenUpKeptWithHolds(userId);
+  return {
+    atRest,
+    inPage,
+    ...(givenUpAtRest > 0 ? { givenUpAtRest } : {}),
+    ...(givenUpInPage > 0 ? { givenUpInPage } : {}),
+    ...(givenUpHeld > 0 ? { givenUpHeld } : {}),
+  };
+}
+
+/** [count] once it answers, within [waitMs] where one is given; 0 where it fails or does not answer in time. */
+async function countWithin(count: Promise<number>, waitMs: number | undefined): Promise<number> {
+  const counted = count.catch(() => 0);
+  if (waitMs === undefined) return counted;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<number>((resolve) => {
+    timer = setTimeout(() => resolve(0), waitMs);
+  });
+  const n = await Promise.race([counted, late]);
+  clearTimeout(timer);
+  return n;
 }
 
 /** The stop reason while the copy of a session the server ended is open (design §4.4). */
@@ -702,6 +751,11 @@ export async function enterVault(
   // Design §12.2 rule 7: the pinned card names this account as the operator: nothing of the session is kept.
   // The one check reads the card as this browser stores it, in force or kept under a fork; the road's own card is not read.
   if (storedCardNamesOperator(ctx.pins, ctx.origin, opened.userId)) throw new OperatorAccountError();
+  // Where the typed master password opened the account's keys on this device, the ask's count of wrong answers and its
+  // lock notice go for this account, before its store and gate are made: the unlock of a held session (the web has no
+  // other unlock; online, or this browser's copy opened by password) and a sign-in with the password. A kit recovery
+  // and a sign-up never checked the old password, so they keep them, as does an entry that names no way in.
+  if (params.how === null || params.how === "password") askPasswordUnlocked(browserAskPlace(), opened.userId);
   const id = accountId(opened);
   // The shared-vault layer borrows the session's keys before the Account takes ownership of them.
   const parts = { userId: opened.userId, uvk: opened.uvk, identity: opened.identity, signing: opened.signing, kem: opened.kem };
@@ -784,7 +838,8 @@ export async function enterVault(
     /* a cache that does not read is skipped; the sync below repopulates */
   }
   // `copy`: the offline copy's side of a password change, on the same cache this session opened (a closed gate keeps none).
-  const settings: SettingsSession = { wire, pins: ctx.pins, origin: ctx.origin, account: emailNorm(email) ?? email.trim().toLowerCase(), opened, wrap: account.sessionWrap, ...(readOnly ? {} : { copy: cacheCopyKeeper(account.userId, openCache) }) };
+  // `askPlace`: the store's ask place, so a wrong Settings re-check counts with the ask's wrong answers.
+  const settings: SettingsSession = { wire, pins: ctx.pins, origin: ctx.origin, account: emailNorm(email) ?? email.trim().toLowerCase(), opened, wrap: account.sessionWrap, askPlace: browserAskPlace(), ...(readOnly ? {} : { copy: cacheCopyKeeper(account.userId, openCache) }) };
   // A turn-off of this account's own copy that waits: what waits in the copy is counted before this opening sends any.
   const waitingAtOpening = !readOnly && turnOffWaits(account.userId) ? await waitingChangeIds(account.userId).catch(() => null) : undefined;
   const meta: LoginMeta = { pin: params.pin, cardNotice: params.cardNotice, email, accountId: id, settings, client, usageWire: boundTo(ctx.wire, () => ctx.client.boundUserId === account.userId), openedFrom: mode, ...(params.copySealedElsewhere === true && mode === "online" && !notKnown ? { copySealedElsewhere: true as const } : {}), ...(waitingAtOpening !== undefined ? { waitingAtOpening } : {}) };

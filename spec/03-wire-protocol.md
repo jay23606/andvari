@@ -106,7 +106,7 @@ index:
 | every route | `400 bad_request` (the body is not JSON of the route's shape); `400 bad_<field>` (a field fails its type or limit; `<field>` is the field's name in snake_case, for example `bad_vault_id`, and the first failing field in body order decides); `413 body_too_large`; `429 rate_limited` with `Retry-After` (seconds) when the route's bucket (§0.2) is spent; `500 internal` |
 | session, session†, operator, operator† | `401 missing_token` (no bearer); `401 invalid_credentials` (an unknown, expired or revoked token, or an account that is not `active`); `403 totp_enrollment_required` (a restricted session, §2, on any route but TOTP setup, confirm and logout, and on row 94 for any purpose but row 14's) |
 | session†, operator† | `403 reauth_required` when the request carries no proof header at all (the proofs' back-off counts nothing, no nonce is spent and nothing is audited; the client then asks for the master password); `403 reauth_failed` (a malformed, wrong, expired, used or foreign proof, one answer for all; audited), on **every** re-authenticated route (`PUT /account/password`, `PUT /account/recovery`, `PUT /recovery/self-setup`, the device revoke, the device-link approval, `PUT /account/require-link`, `POST /account/delete`, `POST /account/totp/disable` and the operator's † routes; the same answer on `POST /account/totp/setup`, row 14): a `401` on a live session would read as an expired session to the client's refresh logic. That is also why `401 credential_changed` (rows 21 and 31) stays a `401`: it means the session itself is no longer valid, because the credential was changed or recovered elsewhere, so the client must sign in again, which is exactly what a `401` tells the refresh logic. Routes with no session keep the uniform `401`: login, device-link pickup, and `POST /recovery/self/verify` and `/commit`, which run on a recovery ticket. On a † route a refusal for the request's own shape or size (a body that does not parse, an empty or oversized blob such as `400 bad_account_state`) may come before the password is checked. So may a refusal that tells the session only what that session can read for itself: `POST /account/totp/disable` says `400 totp_not_enrolled` (two-step sign-in is not set up, which `GET /account/totp` says too, §2), and `POST /account/delete` says `400 confirm_email_mismatch` (the typed address is not this account's, §13). Every other refusal that depends on what the server stores comes after the password is checked. Every † route has a bucket of 5 per minute per device, with the ceiling per account of the rate buckets' rule below (each verify is one signature check against the stored sign-in key), unless its row names another. **Every proof also draws on its device's own proof back-off (§8: per device), never the sign-in's**, on every route that takes one (the † routes and the proof on row 14), the operator's and an ordinary account's alike: a wrong proof is counted on it, and while it is in force the proof is refused before it is checked with `429 rate_limited`, whose `Retry-After` is its own device's real remaining wait (§8, "The waits a refusal names"). It has the sign-in back-off's curve, so the routes together give a session no more guesses than the sign-in gives, and no number of wrong sign-ins refuses a signed-in account's proof. A `currentAuthKey` field is no longer read; a body that still carries one, with a proof header, is refused `403 reauth_failed` in the same shape as a wrong proof, before anything in the body is checked |
-| every route on a sign-in proof (§2.1: rows 10, 14, 32, 33, 66, 96 and every † row) | `421 origin_moved` when the request names, in `X-Andvari-Origin`, any string but the server's canonical origin (§2.1, "The named origin"): the same bytes on every such route, for every caller and account state (on a † route, after the session's own token check), with `Cache-Control: no-store`, no `Retry-After`, no `Location`, and nothing in the body or a header that names the canonical origin. It comes after the caller's own checks (R, V, the session above, and on the operator rows `403 not_operator` and `403 operator_web_refused` below) and before the route's bucket and anything the route itself does, `403 reauth_required` included; it draws on no bucket or back-off, takes no nonce or ticket, and is not audited |
+| every route on a sign-in proof (§2.1: rows 10, 14, 32, 33, 66, 96 and every † row), and row 95 (§2.2), which carries the old password and no proof | `421 origin_moved` when the request names, in `X-Andvari-Origin`, any string but the server's canonical origin (§2.1, "The named origin"): the same bytes on every such route, for every caller and account state (on a † route, after the session's own token check), with `Cache-Control: no-store`, no `Retry-After`, no `Location`, and nothing in the body or a header that names the canonical origin. It comes after the caller's own checks (R, V, the session above, and on the operator rows `403 not_operator` and `403 operator_web_refused` below) and before the route's bucket and anything the route itself does, `403 reauth_required` included; it draws on no bucket or back-off, takes no nonce or ticket, and is not audited |
 | operator, operator† | `403 not_operator` (the caller is not the operator account); `403 operator_web_refused` (the session was minted by a request whose `X-Andvari-Client` platform was `web`, §7) |
 | V | `426 upgrade_required` |
 | marked **R** in the index | on an instance whose `ANDVARI_INSTANCE_KIND` is `public`, the route answers `404 not_found` before anything else, and does nothing (§18.6: variant R) |
@@ -183,8 +183,8 @@ index is a defect.
 | 12 | `POST /auth/logout` | session | — | `200 ok` | — | write 60/h | §2 |
 | 93 | `POST /auth/end-session` | none (the refresh token is the proof) | `{refreshToken}` | `200 ok`, whatever the token | — (`400 bad_request` only for a body that is not that shape) | `end_session` 30/min per IP, drawn only when the token names no live session (a live one is always served) | §2 |
 | 94 | `POST /account/challenge` | session | `{purpose}` (a `reauth\|<METHOD>\|<path>` of a † route or row 14) | `200 {nonce, expiresAt}` | `400 bad_purpose`; `403 totp_enrollment_required` (a restricted session, §2, asking any purpose but row 14's, the only one it is issued) | `auth_challenge` 20/min per device (with the ceiling of §0.1) | §2.1 |
-| 95 | `POST /auth/upgrade/verify` | none, V | `{email, authKey}` | `200 {upgradeTicket, userId, wrappedUvk, encryptedIdentitySeed, identityPub, kdfSalt, kdfParams}` | `401 invalid_credentials` (uniform) | `login` per IP; email back-off (§8) | §2.2 |
-| 96 | `POST /auth/upgrade/commit` | none, V | `{upgradeTicket, newAuthPub, statement, device, totp?}` + proof (`auth-key-upgrade`) | `200` SessionResponse + `kitRetired?` | `401 invalid_credentials` (uniform); `401 totp_required`; `400 bad_auth_pub`; `403 link_required` + `kitRetired?` | `upgrade_commit` 5/min per IP; the account's two-step lock (§2.3) | §2.2, §2.3 |
+| 95 | `POST /auth/upgrade/verify` | none, V | `{email, authKey, totp?}` | `200 {upgradeTicket, userId, wrappedUvk, encryptedIdentitySeed, identityPub, kdfSalt, kdfParams}` | `401 invalid_credentials` (uniform); `401 totp_required` | `login` per IP; email back-off (§8); the account's two-step lock (§2.3) | §2.2, §2.3 |
+| 96 | `POST /auth/upgrade/commit` | none, V | `{upgradeTicket, newAuthPub, statement, device}` + proof (`auth-key-upgrade`) | `200` SessionResponse + `kitRetired?` | `401 invalid_credentials` (uniform); `400 bad_auth_pub`; `403 link_required` + `kitRetired?` | `upgrade_commit` 5/min per IP | §2.2 |
 | 13 | `GET /account/totp` | session | — | `200 {enrolled, pendingSetup}` (`pendingSetup` only while the waiting secret can still be confirmed, §2) | — | read 60/min | §2 |
 | 14 | `POST /account/totp/setup` | session, V | `{code?}` + proof (an account with two-step sign-in sends both, §2) | `200 {secretBase32, otpauthUri}` | `403 reauth_required` (no proof header); `403 reauth_failed` (any other proof failure, or a non-empty body that is not a JSON object or still carries `currentAuthKey`); `400 bad_totp_code` (an account with two-step sign-in: a missing, wrong or used code, checked after the proof) | `totp_setup` 5/min per device; the proofs' back-off and the codes' back-off (§8) | §2 |
 | 15 | `POST /account/totp/confirm` | session | `{code}` | `200 ok` (every other session of the account ends, §2) | `400 no_pending_totp` (none waiting, or one this session may not confirm: another session's, or past its 10 minutes, §2; before the code); `400 bad_totp_code` | `totp_confirm` 5/min; the codes' back-off (§8) | §2 |
@@ -1074,10 +1074,11 @@ M = ASCII("andvari/v2|auth-proof") ‖ 0x00 ‖ ASCII(purpose) ‖ 0x00 ‖ ASCI
   grammar); the client uses the origin it pinned, in that form, and refuses to sign for any other string.
 - **The named origin.** Every request on a proof that the Android, desktop and iPhone apps (the shared core), andvari-cli, the web app and the
   browser extension send also names the origin its proof was signed for, the exact `origin` string of `M`, in the header
-  `X-Andvari-Origin: <origin>`. The server compares a named origin with `ANDVARI_CANONICAL_ORIGIN` byte for byte, with no normalisation (a trailing slash or upper
+  `X-Andvari-Origin: <origin>`. andvari-cli's legacy upgrade names it the same way at row 95 (§2.2), which carries the old password and no
+  proof: the origin the command sends to, the one it signs for at row 96. The server compares a named origin with `ANDVARI_CANONICAL_ORIGIN` byte for byte, with no normalisation (a trailing slash or upper
   case is another origin), before anything else the route does (on a † route, after the session's own token check): before any account, link, kit-row or ticket lookup, any back-off's reserve or lock
   check, any nonce or ticket take, the verify, Argon2 and the two-step code. A request that names any other string, or names the header more than
-  once, gets the one moved answer `421 origin_moved` (§0.1) on every route that takes a proof, for every caller and account state: no account data,
+  once, gets the one moved answer `421 origin_moved` (§0.1) on every route that takes a proof and at row 95, for every caller and account state: no account data,
   no `Retry-After`, no `Location`, `Cache-Control: no-store`, and nothing in the body or a header that names the canonical origin or its host (the
   card chain says where the server is, spec 01 §5.2). It costs no verify and no hashing, takes no nonce or ticket, counts on no back-off, writes no
   audit row and sends no mail. A request that names the canonical origin, or names nothing (a client from before the header), is checked exactly as below, and `M` is always built from the server's own origin, never from what a request names. The name is not authenticated and needs not be:
@@ -1126,22 +1127,27 @@ M = ASCII("andvari/v2|auth-proof") ‖ 0x00 ‖ ASCII(purpose) ‖ 0x00 ‖ ASCI
   clean break, spec 07 §3.1; accounts an old jar registers during a rollback). Only andvari-cli does it, on the operator's typed command (working
   name `andvari-cli upgrade-sign-in`), run at the release deploy before anything else. No other client sends row 95; the desktop, Android and iPhone apps, the
   web client and the extension never send `authKey` at all (spec 01 §2); rows 10 and 8 refuse it.
-- **Phase 1, row 95** `POST /auth/upgrade/verify { email, authKey }`: the email back-off, then `crypto_pwhash_str_verify` on a legacy-form verifier (the
-  dummy verifier for an unknown, inactive or signing-form account: one shape, `401 invalid_credentials`). On success only: a single-use upgrade ticket
+- **Phase 1, row 95** `POST /auth/upgrade/verify { email, authKey, totp? }` + `X-Andvari-Origin` (§2.1, "The named origin"): a request that names
+  another origin than the server's is `421 origin_moved` before any step below (after V's `426`; no bucket, no back-off, no Argon2, no audit row,
+  no ticket), and the command takes it as a sign-in takes it (spec 01 §5.2): it reads the card chain again at the same origin and sends nothing
+  else, so no commit and no session. Then the email back-off, then `crypto_pwhash_str_verify` on a legacy-form verifier (the
+  dummy verifier for an unknown, inactive or signing-form account: one shape, `401 invalid_credentials`). Then TOTP as any sign-in: with two-step sign-in
+  on, no code is `401 totp_required` and nothing else (no ticket, no `wrappedUvk`, no seed); a wrong or replayed code is `401 invalid_credentials`,
+  stays counted on the email back-off and counts on the account's two-step lock, and while it holds every code is refused here too, a right one
+  included (§2.3); a right code is consumed (single use). On success only: a single-use upgrade ticket
   (32 random bytes, 5 min, bound to the userId and the verifier it passed) and `{ upgradeTicket, userId, wrappedUvk, encryptedIdentitySeed,
   identityPub, kdfSalt, kdfParams }`. An edge holding a captured `authKey` gets this far and no further: it cannot open `wrappedUvk` without the password.
 - **The client** then derives MK → wrapKey → UVK → identitySeed, checks the seed-derived `identityPub` against the served one and its own backstop record
   (spec 01 §5: a mismatch is the identity fault and stops), derives the new sign-in key and self-checks it (spec 01 §2), and signs a 0x0C statement
   (spec 01 §5.1) `{userId, origin, newAuthPub, nonce = upgradeTicket, issuedAt}` with the identity joint key.
-- **Phase 2, row 96** `POST /auth/upgrade/commit { upgradeTicket, newAuthPub, statement, device, totp? }` + `X-Andvari-Proof` signed by the NEW key
+- **Phase 2, row 96** `POST /auth/upgrade/commit { upgradeTicket, newAuthPub, statement, device }` + `X-Andvari-Proof` signed by the NEW key
   (purpose `auth-key-upgrade`, subject `emailNorm`, nonce = the ticket's 32 bytes). The ticket is taken as soon as the body parses as a JSON
   object, before anything else in it is checked, so it is consumed by any attempt from there on. The answers given before that leave the ticket as it
   was: `413 body_too_large`, V's `426 upgrade_required`, `421 origin_moved` for a request that names another origin than the server's (§2.1, "The
   named origin"), the row's bucket's `429 rate_limited`, and `400 bad_request` for a body that is not a JSON object. Checks, all before any write,
   every failure `401 invalid_credentials`: the proof under `newAuthPub`; the statement's strict parse; its signer maps to the account's STORED
   `identityPub` (as the 0x0A veto, §18.3); its signature; `userId` = the ticket's, `origin` = the canonical origin, `newAuthPub` = the body's, `nonce` =
-  the ticket; TOTP as any sign-in (a wrong or replayed code counts on the account's two-step lock, and while it holds
-  every code is refused here too, a right one included, §2.3). Then one transaction: `UPDATE users SET verifier = 'ed25519:v1:' || :newAuthPub WHERE userId = :u AND verifier =
+  the ticket. No code is asked here: row 95 minted the ticket only after the code verified, so holding it is the proof. Then one transaction: `UPDATE users SET verifier = 'ed25519:v1:' || :newAuthPub WHERE userId = :u AND verifier =
   :ticketVerifier AND status = 'active'` (0 rows: `401 invalid_credentials`, audited `credential_changed`); every other session of the account ends
   (revoked as at a password change: their next request is the uniform `401 invalid_credentials`, sockets told); the device and its session are created as at a sign-in; audited `proof_upgrade`;
   mail `sign_in_upgraded` (facts only: the account ID, the time, the device and its name, "the sign-in was changed to the
@@ -1150,7 +1156,10 @@ M = ASCII("andvari/v2|auth-proof") ‖ 0x00 ‖ ASCII(purpose) ‖ 0x00 ‖ ASCI
   `kitRetired: true` when this commit retired an old-form kit row (below), and leave the field out otherwise (no kit, or a kit in the signing form);
   the command says the new-kit line only on `true`.
 - **After the swap** `authKey` is refused for that account on every route: row 95 answers as for an unknown account, row 10 refuses the field.
-  A legacy kit row of an account in signing form is refused at row 32 (uniform `401`), so the old kit stops working at the swap; the runbook has
+  A legacy kit row of an account in signing form is refused at row 32 (uniform `401`), so the old kit stops working at the swap. The commit retires an
+  old-form kit row: `recoveryVerifier` takes a value that never matches, `pieceId` a fresh one, `setupDeviceId` none, and `recoveryWrappedUvk` is
+  overwritten, as a kit rotation overwrites it, with fresh random bytes of the same length that open nothing; the write-ahead file is truncated after
+  the transaction (spec 04 §3). The runbook has
   the operator make a new kit (row 34) right after the upgrade, and until then the account has no working kit.
 - **Tests required:** a good upgrade; a valid `authKey` with no statement, a statement by another key, or a statement naming another userId, origin,
   `newAuthPub` or nonce: refused and nothing written; after the swap the same phase-1 and phase-2 bodies replayed are refused; the legacy kit is
@@ -1166,18 +1175,18 @@ The rules of 2026-12-08, amended 2026-12-13. Whoever has the master password but
 authenticator gets a bounded number of code guesses on an account, however many addresses and devices they use.
 
 - **What counts.** A wrong or replayed two-step code sent after a right password, at a sign-in (row 10), a device
-  link's pickup (row 66) and the legacy upgrade's commit (row 96). It counts for the account, whatever client address
+  link's pickup (row 66) and the legacy upgrade's verify (row 95). It counts for the account, whatever client address
   or device sent it, and the count is stored, so a restart of the server keeps it. A missing code
   (`401 totp_required`) and a wrong password count nothing here. A successful sign-in does not reset the count, and neither
-  does the upgrade's commit, which hands out a session as a sign-in does. The codes checked on a signed-in session (the
+  does the upgrade's verify, which hands out the upgrade ticket and the keys after a right code. The codes checked on a signed-in session (the
   setup's rotation, the confirm, the disable and an account deletion's code) neither count nor are refused by the lock:
   they keep their own back-off (§2, §8), and refusing them would let someone who has the password but no session keep
   the owner from managing two-step sign-in.
 - **The lock.** The tenth code counted within 30 days, counted since the account's last unlock event, locks the
-  account's two-step sign-in. While it holds, rows 10, 66 and 96 refuse every code, a right one too, without using its
+  account's two-step sign-in. While it holds, rows 10, 66 and 95 refuse every code, a right one too, without using its
   step, with exactly the answer a wrong code gets there: the uniform `401 invalid_credentials`, the same body, no
   `Retry-After`. So the answer tells nobody whether the account is locked. A missing code and a wrong password are
-  answered as before the lock, and so is row 95, the upgrade's password step, which takes no code. A code tried while
+  answered as before the lock, and so is row 96, the upgrade's commit, which takes no code. A code tried while
   the account is locked leaves its refusal's audit row and nothing else: no mail, and it never lifts the lock. Time
   alone never lifts it.
 - **The unlock events.** A master password change from a signed-in session (row 21, §3); a recovery commit with the
@@ -1191,7 +1200,7 @@ authenticator gets a bounded number of code guesses on an account, however many 
   `two_step_unlocked` when the operator's command lifted a lock. A missing code and a wrong password mail nothing. Each
   goes to the account's address, as every notice does.
 - **Where it is kept.** In the audit table, with no new table or column. The count is the account's refusal rows of
-  those three routes (`login_fail` at rows 10 and 96, `device_link_pickup_denied` at row 66, each with meta `totp`)
+  those three routes (`login_fail` at rows 10 and 95, `device_link_pickup_denied` at row 66, each with meta `totp`)
   within 30 days and after its last unlock event, read inside the transaction that writes the refusal's row.
   `totp_lock` marks the lock; `totp_unlock` marks an unlock event (meta `password_change`, `recovery` or `operator`),
   written when there was a lock or a counted code to lift, and at every

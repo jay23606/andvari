@@ -54,9 +54,9 @@ describe("the vault shows the line from the version restore's count", () => {
 
   it("the history's restore chooses the line from the store's count and the files the version named", () => {
     expect(start).toBeGreaterThan(-1);
-    expect(history).toContain("const named = store.openItemVersion(item.itemId, item.vaultId, v.rev)?.attachments?.length ?? 0;");
-    expect(history).toContain("const { filesLeftOut } = await store.restoreItemVersion(item.itemId, item.vaultId, v.rev);");
-    expect(history).toContain("onRestored(versionRestoreLeftOutText(v.doc.name, named, filesLeftOut));");
+    expect(history).not.toContain("store.openItemVersion(");
+    expect(history).toContain("const { filesNamed, filesLeftOut } = await store.restoreItemVersion(item.itemId, item.vaultId, v.rev);");
+    expect(history).toContain("onRestored(versionRestoreLeftOutText(v.doc.name, filesNamed, filesLeftOut));");
   });
 
   it("the vault keeps the line it is handed, draws it only when there is one, and clears it with the other layers", () => {

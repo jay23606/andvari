@@ -238,7 +238,7 @@ internal object IphoneKitRows {
             said?.let { IphoneRow.Line(p + "notMadeSaid", it, IphoneLineLook.ERROR) },
             IphoneRow.Gap(p + "notMadeGap"),
             IphoneRow.Line(p + "account", IphoneText.of(CopyKey.MASTER_PASSWORD_FOR, kit.email, kit.instance.name, kit.instance.origin), IphoneLineLook.PLAIN),
-            form.input(field, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.PASSWORD, false, true, false, false, retry),
+            form.input(field, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.MASTER_PASSWORD, false, true, false, false, retry),
             form.press(retry, IphoneSentences.placeholder(IphonePlaceholder.KIT_RETRY), null, IphonePressStyle.MAIN, !s.busy, s.busy, listOf(field)) { texts, run ->
                 val typed = texts[field].orEmpty()
                 if (typed.isEmpty()) run.done() else actions.retryKit(kit, typed) { run.answered(listOf(field)) }

@@ -570,16 +570,7 @@ class Commands(private val c: Ctx) {
                 is SignIn.TotpRequired -> throw CliError("two-step code refused")
                 // The server moved, and checked no password. The shared step then read the card chain itself, never the
                 // card check's lent verdict, so a move named here is one this run verified from the pin.
-                is SignIn.ServerMoved -> {
-                    val move = r.move
-                    throw CliError(
-                        when {
-                            move == null -> SIGN_IN_SERVER_MOVED_UNCONFIRMED
-                            move.storeBuildMustUpdate -> CARD_MOVED_UPDATE_TOOL
-                            else -> fill(SIGN_IN_SERVER_MOVED, move.newest.origin)
-                        },
-                    )
-                }
+                is SignIn.ServerMoved -> throw CliError(serverMovedLine(r.move))
             }
             c.remember(email)
             host.session(origin)?.let { host.reKeyAfterOpening(it, forReKey) }

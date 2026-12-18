@@ -213,32 +213,32 @@ export function planUnsnooze(items: VaultItem[], itemId: string, roleFor: RoleFo
   return { write: { itemId, doc: { ...item.doc, check: rest } } };
 }
 
-/** What a planned check is saved through: the store's opening point and its save. */
-export type CheckStore = Pick<VaultStore, "openItem" | "save">;
+/** What a planned check is saved through: the store's own record of a check. */
+export type CheckStore = Pick<VaultStore, "recordCheck">;
 
 /**
  * Saves a planned verdict, snooze or unsnooze. A plan is made from the list, which holds every item in its closed form
- * (no password, note or card field), and a closed form is never sealed; so the saved document is the item opened whole
- * through the store's opening point for this one write, with only the plan's check put on it.
+ * (no password, note or card field), and a closed form is never sealed; so only the plan's check is handed to the
+ * store, which opens the item inside itself for this one write and puts the check on it. Nothing of the item comes
+ * out, so it asks nothing.
  */
 export async function saveCheckPlan(store: CheckStore, write: { itemId: string; doc: ItemDoc }, vaultId?: string): Promise<void> {
-  const opened = store.openItem(write.itemId);
-  if (!opened) throw new Error("the item is no longer held");
-  const doc: ItemDoc = { ...opened.doc };
-  const was = opened.doc.check;
-  const plan = write.doc.check;
+  await store.recordCheck(write.itemId, write.doc.check, vaultId);
+}
+
+/**
+ * The whole document [opened] with the check [plan] put on it, every other field as it is (no check when [plan] is
+ * undefined). The same verdict with only its horizon changed (a snooze or an unsnooze) keeps the item's own check, fields
+ * this client does not know included, and puts only the plan's fields on it.
+ */
+export function withPlannedCheck(opened: ItemDoc, plan: ItemDoc["check"]): ItemDoc {
+  const doc: ItemDoc = { ...opened };
+  const was = opened.check;
   if (plan === undefined) delete doc.check;
   else if (was !== undefined && was !== null && was.at === plan.at && was.result === plan.result) {
-    // The same verdict with only its horizon changed (a snooze or an unsnooze): the item's own check is kept, fields this
-    // client does not know included, and only the plan's fields are put on it.
     const kept: Record<string, unknown> = { ...was };
     for (const k of ["at", "result", "okAt", "until"]) delete kept[k];
     doc.check = { ...kept, ...plan } as ItemDoc["check"];
   } else doc.check = plan;
-  await store.save(write.itemId, doc, [], undefined, vaultId ?? opened.vaultId);
-}
-
-/** The password of [itemId] for one copy, opened through the store's opening point; null when it has none. */
-export function passwordForCopy(store: Pick<VaultStore, "openItem">, itemId: string): string | null {
-  return store.openItem(itemId)?.doc.login?.password || null;
+  return doc;
 }

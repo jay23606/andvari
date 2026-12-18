@@ -156,7 +156,8 @@ class IphoneSharingWarningTest {
         }
 
         fun open() {
-            tap(SHARING)
+            screens.actions.openSharing()
+            seen()
             assertTrue(m.sharingOnShow(), "the bed: the page")
         }
 
@@ -220,7 +221,6 @@ class IphoneSharingWarningTest {
     }
 
     private companion object {
-        const val SHARING = "vault.sharing"
         const val TITLE = "vault.sharing.title"
         const val W = "vault.sharing.warning."
         const val LINE = "vault.sharing.warning.line"
@@ -539,13 +539,13 @@ class IphoneSharingWarningTest {
         b.crashes.none()
     }
 
-    /** Attack: an item, the Trash or Settings over the page with no snapshot seen between; a hold run out unseen under it. */
+    /** Attack: an item, the Trash or Password health over the page with no snapshot seen between; a hold run out unseen under it. */
     @Test
     fun aCoverAsksNothingAndBackOnThePageTheHoldStartsAnew() {
         val covers = listOf<Triple<String, (IphoneActions, String) -> Unit, (IphoneActions) -> Unit>>(
             Triple("item", { x, id -> x.openItem(id) }, { it.closeItem() }),
             Triple("trash", { x, _ -> x.openTrash {} }, { it.closeTrash() }),
-            Triple("settings", { x, _ -> x.openSettings() }, { it.closeSettings() }),
+            Triple("health", { x, _ -> x.openHealth() }, { it.closeHealth() }),
         )
         val opened = ArrayList<String>()
         var bounded = 0
@@ -583,7 +583,7 @@ class IphoneSharingWarningTest {
             assertSame(w, b.api.confirmed[0])
             b.crashes.none()
         }
-        assertEquals(listOf("item", "trash", "settings"), opened, "covers that really opened")
+        assertEquals(listOf("item", "trash", "health"), opened, "covers that really opened")
     }
 
     /** Attack: a direct call with no warning, a number never given, zero, negative, or after a lock; another road reached. */

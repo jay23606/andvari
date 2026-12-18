@@ -501,7 +501,11 @@ class IphoneSecretFieldGuardTest {
     @Test
     fun rowNamesIsSecretNamesEveryKindTheSharedCodeMarksSecret() {
         val shared = IphoneInputKind.entries.filter { it.secret }.map { SecretFieldGuard.swiftCase(it.name) }.toSet()
-        assertEquals(setOf("oneTimeCode", "password", "theNewPassword", "noLearn"), shared, "the shared code's secret kinds")
+        assertEquals(
+            setOf("oneTimeCode", "password", "theNewPassword", "noLearn", "masterPassword", "theNewMasterPassword"),
+            shared,
+            "the shared code's secret kinds",
+        )
         assertEquals(shared, kinds.secretCases, "the kinds RowNames.isSecret names")
         assertTrue(kinds.notSecret.isNotEmpty(), "RowNames names no kind that is no secret")
     }

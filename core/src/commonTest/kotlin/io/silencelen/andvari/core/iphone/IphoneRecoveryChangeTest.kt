@@ -304,7 +304,7 @@ class IphoneRecoveryChangeTest {
             assertEquals(offered, rows.any { it.id == TURN_OFF }, name)
             if (!changes) continue
             val field = assertIs<IphoneRow.Input>(rows.single { it.id == FIELD }, name)
-            assertEquals(IphoneInputKind.PASSWORD, field.kind, name)
+            assertEquals(IphoneInputKind.MASTER_PASSWORD, field.kind, name)
             assertFalse(field.echo, "$name: never echoed")
             assertEquals(IphonePlaceholder.PASSWORD_FIELD, assertIs<IphoneText.Ph>(field.label).placeholder, name)
             assertNull(field.returnKey, "$name: no return key")

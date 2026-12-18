@@ -20,7 +20,8 @@ import kotlin.test.assertTrue
 
 /**
  * Where a press stands: the plain vault list puts its Settings in the top bar at the leading edge and its Lock at the
- * trailing edge, each with its system symbol; every other press of every page stands in the page's rows, with no symbol.
+ * trailing edge, each with its system symbol; every other press of every page stands in the page's rows, with no symbol
+ * but where one leads its words there: the presses that open Settings' cards and the first screen's three choices.
  */
 class IphoneBarPressTest {
     /** The fake, whose snapshot can say busy, whose content can say busy, and which can hand no content at all. */
@@ -113,17 +114,42 @@ class IphoneBarPressTest {
         const val NEW = "vault.new"
         const val SORT_FILTER = "vault.sortFilter"
         val NEW_ITEMS = listOf("login", "card", "note").map { "$NEW.$it" }
+
+        /**
+         * The presses of Settings' first section and those that open Settings' cards, each with the symbol that leads its
+         * words in the rows.
+         */
+        val SETTINGS_SYMBOLS = mapOf(
+            IphoneVaultRows.SETTINGS_PAGES_SHARING to IphoneVaultRows.SYMBOL_PAGES_SHARING,
+            IphoneVaultRows.SETTINGS_PAGES_HEALTH to IphoneVaultRows.SYMBOL_PAGES_HEALTH,
+            IphoneVaultRows.SETTINGS_PAGES_TRASH to IphoneVaultRows.SYMBOL_PAGES_TRASH,
+            IphoneVaultRows.SETTINGS_PAGES_IMPORT to IphoneVaultRows.SYMBOL_PAGES_IMPORT,
+            IphonePassChangeRows.OPEN to IphonePassChangeRows.SYMBOL_OPEN,
+            IphoneTwoStepRows.OPEN to IphoneTwoStepRows.SYMBOL_OPEN,
+            IphoneDevicesRows.OPEN to IphoneDevicesRows.SYMBOL_OPEN,
+            IphoneRecoveryRows.OPEN to IphoneRecoveryRows.SYMBOL_OPEN,
+        )
+
+        /** The first screen's three choices, each with the symbol that leads its words in the rows. */
+        val FIRST_SYMBOLS = mapOf(
+            "firstRun.invite" to IphoneEntryRows.SYMBOL_INVITE,
+            "firstRun.createAccount" to IphoneEntryRows.SYMBOL_CREATE_ACCOUNT,
+            "firstRun.ownServer" to IphoneEntryRows.SYMBOL_OWN_SERVER,
+        )
     }
 
     private fun ph(text: IphoneText, what: String): IphoneText.Ph = assertIs<IphoneText.Ph>(text, what)
 
-    /** Every press in [presses] but those of [except] stands in the page's rows and has no symbol. */
-    private fun allInRows(presses: List<IphoneRow.Press>, what: String, except: Set<String> = emptySet()) {
+    /**
+     * Every press in [presses] but those of [except] stands in the page's rows, with the symbol [symbols] names for its id
+     * leading its words, and with no symbol where [symbols] names none.
+     */
+    private fun allInRows(presses: List<IphoneRow.Press>, what: String, except: Set<String> = emptySet(), symbols: Map<String, String> = emptyMap()) {
         val checked = presses.filter { it.id !in except }
         assertTrue(checked.isNotEmpty(), "$what: the bed draws presses")
         for (p in checked) {
             assertEquals(IphonePressPlace.LIST, p.place, "$what: ${p.id} stands in the rows")
-            assertNull(p.symbol, "$what: ${p.id} has no symbol")
+            assertEquals(symbols[p.id], p.symbol, "$what: ${p.id}'s symbol")
         }
     }
 
@@ -209,19 +235,22 @@ class IphoneBarPressTest {
         b.crashes.none()
     }
 
-    /** Attack: another press of the list moved into the bar or given a symbol, also while a filter or a question stands. */
+    /**
+     * Attack: another press of the list moved into the bar or given a symbol, also while a filter or a question stands.
+     * The plain list draws no press of its own beside the bar's (Settings' first section holds its pages' presses), so
+     * any other press drawn there fails too.
+     */
     @Test
     fun everyOtherPressOfTheListStandsInTheRows() {
         val bar = setOf(SETTINGS, LOCK, NEW, SORT_FILTER, IphoneVaultRows.SYNC_NOW) + NEW_ITEMS
         val b = Bed()
         b.seedItem()
-        assertTrue(b.presses().size > bar.size, "the bed: more presses than the bar's")
-        allInRows(b.presses(), "the list", bar)
+        assertEquals(emptyList(), b.presses().map { it.id }.filter { it !in bar }, "the list: no press but the bar's")
 
         b.screens.actions.chooseListKind("note")
         b.seen()
         assertEquals("note", b.m.listKind, "the bed: a filter")
-        allInRows(b.presses(), "a filter", bar)
+        assertEquals(emptyList(), b.presses().map { it.id }.filter { it !in bar }, "a filter: no press but the bar's")
 
         val c = Bed()
         c.asking()
@@ -245,16 +274,17 @@ class IphoneBarPressTest {
         assertTrue(b.m.settingsOnShow(), "the bed: Settings")
         assertTrue(SETTINGS_LOCK in b.ids(), "the page's own Lock: ${b.ids()}")
         assertFalse(LOCK in b.ids(), "not the list's Lock: ${b.ids()}")
-        allInRows(b.presses(), "Settings")
+        allInRows(b.presses(), "Settings", symbols = SETTINGS_SYMBOLS)
         b.tap(SIGN_OUT)
         assertTrue(b.all().any { it is IphoneRow.Ask }, "the bed: the sign-out question")
-        allInRows(b.presses(), "Settings, asking")
+        allInRows(b.presses(), "Settings, asking", symbols = SETTINGS_SYMBOLS)
 
         val c = Bed()
         val id = c.seedItem()
         c.crashes.scope.launch { c.fakeContent().deleteItem(id) }
         c.seen()
-        c.tap(IphoneVaultRows.TRASH)
+        c.screens.actions.openTrash {}
+        c.seen()
         assertNotNull(c.m.contentState.value?.trash, "the bed: the Trash")
         assertTrue(LOCK in c.ids(), "the Trash's Lock: ${c.ids()}")
         allInRows(c.presses(), "the Trash")
@@ -292,7 +322,7 @@ class IphoneBarPressTest {
 
         val c = Bed(FakeScene.FIRST_RUN)
         assertEquals(AppPhase.ENTRY, c.api.snapshot.phase, "the bed: signed out")
-        allInRows(c.presses(), "the first screen")
+        allInRows(c.presses(), "the first screen", symbols = FIRST_SYMBOLS)
         b.crashes.none()
         c.crashes.none()
     }

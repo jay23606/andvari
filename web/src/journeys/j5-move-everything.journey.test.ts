@@ -2,6 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { toB64, utf8 } from "../crypto/bytes";
 import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
+import { answerAskForReads } from "./askanswer.journey-kit";
 import { Browser } from "./browser";
 import { journeysUnavailable, type SharePeerProcess, TestInstance } from "./harness";
 import { HOOK } from "./wait";
@@ -73,6 +74,7 @@ describe.skipIf(skip !== null)("journey 5: Move everything to a new vault, with 
     expect(fresh.some((i) => oldIds.includes(i.itemId))).toBe(false);
     const lease = fresh.find((i) => i.doc.name === "lease")!;
     expect(lease.doc.attachments![0]!.id).not.toBe(attId);
+    await answerAskForReads(store, PASSWORD);
     expect(new TextDecoder().decode(await store.downloadAttachment(lease, lease.doc.attachments![0]!))).toBe("lease");
     expect(Object.keys(shared.logs.verifiedState(moved.newVaultId)!.members).sort()).toEqual([alice, bob].sort());
     expect(shared.logs.verifiedState(old)?.deleteId).not.toBeNull();

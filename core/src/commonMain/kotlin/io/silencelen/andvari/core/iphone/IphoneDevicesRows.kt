@@ -21,6 +21,9 @@ import io.silencelen.andvari.core.app.content.ItemText
 internal object IphoneDevicesRows {
     const val ROOT = "vault.settings.devices"
     const val OPEN = "$ROOT.open"
+
+    /** The system symbol that leads the words of [OPEN] ([IphoneRow.Press.symbol]). */
+    const val SYMBOL_OPEN = "iphone"
     const val TITLE = "$ROOT.title"
     const val REVOKE_LINE = "$ROOT.revokeLine"
     const val ADD = "$ROOT.add"
@@ -49,7 +52,7 @@ internal object IphoneDevicesRows {
     fun card(form: IphoneForm, screen: DevicesScreen?, appBusy: Boolean, contentBusy: Boolean, awaited: Boolean, actions: IphoneActions, linkStands: Boolean = false): List<IphoneRow> {
         val rows = ArrayList<IphoneRow>()
         if (screen == null) {
-            rows += form.press(OPEN, IphoneSentences.placeholder(IphonePlaceholder.DEVICES), null, IphonePressStyle.QUIET, openEnabled(appBusy, contentBusy, awaited), false, emptyList()) { _, run ->
+            rows += form.press(OPEN, IphoneSentences.placeholder(IphonePlaceholder.DEVICES), null, IphonePressStyle.QUIET, openEnabled(appBusy, contentBusy, awaited), false, emptyList(), emptyList(), symbol = SYMBOL_OPEN) { _, run ->
                 actions.openDevices { run.done() }
             }
             return rows
@@ -75,7 +78,7 @@ internal object IphoneDevicesRows {
             }
             rows += IphoneRow.Line("$ROOT.device.$n.state", stateLine(row), IphoneLineLook.QUIET)
         }
-        rows += form.input(PASSWORD_FIELD, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.PASSWORD, false, true, false, false, null)
+        rows += form.input(PASSWORD_FIELD, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.MASTER_PASSWORD, false, true, false, false, null)
         // The setting's name, what it does, then how it stands as this device knows it, then a press per choice.
         rows += IphoneRow.Title(LINK_TITLE, IphoneSentences.placeholder(IphonePlaceholder.DEVICE_REQUIRE_LINK_TITLE), true, false)
         rows += IphoneRow.Line(LINK_BODY, IphoneSentences.placeholder(IphonePlaceholder.DEVICE_REQUIRE_LINK_BODY), IphoneLineLook.QUIET)

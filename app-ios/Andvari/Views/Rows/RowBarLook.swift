@@ -49,6 +49,8 @@ struct RowBarPressView: View {
     let row: IphoneRow.Press
     let shape: RowShape
     @ObservedObject var desk: RowDesk
+    /// VoiceOver's focus on the list's presses, where the list's view keeps one (`RowVoiceOverTarget`).
+    var spoken: AccessibilityFocusState<String?>.Binding? = nil
 
     var body: some View {
         if row.menu.isEmpty {
@@ -60,6 +62,7 @@ struct RowBarPressView: View {
             .disabled(!desk.canPress(row, shape: shape))
             .accessibilityLabel(Text(verbatim: RowNames.words(row.label)))
             .accessibilityIdentifier(RowNames.id(row))
+            .modifier(RowSpokenFocus(focus: spoken, id: RowNames.id(row)))
         } else {
             // The menu's items are read from this drawing's row, which the list's view reads from the newest list at
             // every drawing: an item never presses with a tap of a list drawn before.
@@ -73,6 +76,7 @@ struct RowBarPressView: View {
             .disabled(!desk.canPress(row, shape: shape))
             .accessibilityLabel(Text(verbatim: RowNames.words(row.label)))
             .accessibilityIdentifier(RowNames.id(row))
+            .modifier(RowSpokenFocus(focus: spoken, id: RowNames.id(row)))
         }
     }
 

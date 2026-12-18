@@ -431,8 +431,17 @@ val WireRoute.onAProof: Boolean
         this == WireRoute.RECOVERY_SELF_COMMIT || this == WireRoute.AUTH_UPGRADE_COMMIT || this == WireRoute.TOTP_SETUP
 
 /**
- * The origin a request on a proof names as the one its proof was signed for ([io.silencelen.andvari.core.crypto.AuthProof.ORIGIN_HEADER]),
- * compared byte for byte with [canonical]: any other string, a trailing slash or upper case included, is [originMoved].
+ * The routes whose requests name the origin they were made for and get the moved answer for any other (spec 03 section
+ * 2.1, "The named origin"): every route that takes a sign-in proof ([onAProof]), and the legacy upgrade's verify (row 95),
+ * which carries the old password and no proof, so that a moved server checks no password there either.
+ */
+val WireRoute.namesItsOrigin: Boolean
+    get() = onAProof || this == WireRoute.AUTH_UPGRADE_VERIFY
+
+/**
+ * The origin a request names ([io.silencelen.andvari.core.crypto.AuthProof.ORIGIN_HEADER]): on a proof, the one its proof
+ * was signed for; at row 95, the one it was sent to. Compared byte for byte with [canonical]: any other string, a
+ * trailing slash or upper case included, is [originMoved].
  * It reads nothing stored, takes no nonce or ticket, counts on nothing and records nothing. A request that names nothing
  * is checked as before, and the proof's M is always built from [canonical], never from what a request names.
  */
@@ -474,9 +483,9 @@ fun Route.api(r: WireRoute, s: Services, bucket: Bucket? = if (r.caller == Calle
                 }
                 else -> {}
             }
-            // A request on a proof that names another origin than this server's gets the one moved answer here, before the
-            // bucket and before anything the route itself does (spec 03 section 2.1).
-            if (r.onAProof) refuseOtherOrigin(call, s.config.canonicalOrigin)
+            // A request on a proof, or at row 95, that names another origin than this server's gets the one moved answer
+            // here, before the bucket and before anything the route itself does (spec 03 section 2.1).
+            if (r.namesItsOrigin) refuseOtherOrigin(call, s.config.canonicalOrigin)
             bucket?.let { req.take(it) }
             req.handler()
         }

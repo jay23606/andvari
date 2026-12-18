@@ -53,14 +53,6 @@
       "file": "copy.ts",
       "text": "copy"
     },
-    "BTN_CVV": {
-      "file": "copy.ts",
-      "text": "cvv"
-    },
-    "BTN_EXP": {
-      "file": "copy.ts",
-      "text": "Expiry"
-    },
     "BTN_FILL": {
       "file": "copy.ts",
       "text": "Fill"
@@ -68,14 +60,6 @@
     "BTN_HIDE": {
       "file": "copy.ts",
       "text": "hide"
-    },
-    "BTN_NAME": {
-      "file": "copy.ts",
-      "text": "Name"
-    },
-    "BTN_NUM": {
-      "file": "copy.ts",
-      "text": "Number"
     },
     "BTN_PASS": {
       "file": "copy.ts",
@@ -168,14 +152,6 @@
     "CARD_FALLBACK_NAME": {
       "file": "copy.ts",
       "text": "Card"
-    },
-    "CARD_FILL_FROM_APP": {
-      "file": "errors.ts",
-      "text": "andvari fills no cards here: copy a card's number and code in the andvari app."
-    },
-    "CARD_FILL_OFF_COPY": {
-      "file": "errors.ts",
-      "text": "This build of andvari fills no cards into pages: copy a card's details with the buttons below."
     },
     "CARD_FORM_CHANGED": {
       "file": "errors.ts",

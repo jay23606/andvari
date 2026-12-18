@@ -19,6 +19,12 @@ import io.silencelen.andvari.core.app.LockedScreen
  * show asks nothing, and the list is read again.
  */
 internal object IphoneLockRows {
+    /** The system symbol that leads the words of quick unlock where the phone said it has Face ID ([IphoneRow.Press.symbol]). */
+    const val SYMBOL_FACE_ID = "faceid"
+
+    /** The system symbol that leads the words of quick unlock where the phone said it has Touch ID. */
+    const val SYMBOL_TOUCH_ID = "touchid"
+
     fun locked(form: IphoneForm, model: IphoneTrustModel, key: String, now: () -> AppSnapshot, actions: IphoneActions, frame: (List<IphoneRow>) -> List<IphoneRow> = { it }): IphoneRowList {
         val read = now().locked
         return form.list(key, false, false, false) { frame(lockRows(form, model, now, actions, read)) }
@@ -69,7 +75,7 @@ internal object IphoneLockRows {
         rows += IphoneRow.Gap("lock.gap")
         val field = "lock.password"
         val unlock = "lock.unlock"
-        rows += form.input(field, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.PASSWORD, false, true, false, false, unlock)
+        rows += form.input(field, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.MASTER_PASSWORD, false, true, false, false, unlock)
         rows += form.press(unlock, IphoneSentences.placeholder(IphonePlaceholder.UNLOCK_BUTTON), null, IphonePressStyle.MAIN, enabled, s.busy, listOf(field)) { texts, run ->
             val typed = texts[field]
             if (typed == null) {
@@ -81,8 +87,10 @@ internal object IphoneLockRows {
         }
         if (s.busy) rows += IphoneRow.Waiting("lock.unlocking", IphoneSentences.placeholder(IphonePlaceholder.UNLOCKING), false, false, 0)
         // Quick unlock, only while the engine offers it: off while one is awaited; the password field is not read by it.
+        // Its words and its symbol name the biometric the phone said, read at each build; where it said none, no symbol.
         if (locked.quickUnlock) {
-            rows += form.press("lock.quick", IphoneSentences.placeholder(IphonePlaceholder.QUICK_UNLOCK_BUTTON), null, IphonePressStyle.SECOND, enabled && !model.lockQuickAwaited, false, emptyList()) { _, run ->
+            val kind = model.quickUnlockKind
+            rows += form.press("lock.quick", IphoneSentences.placeholder(quickWords(kind)), null, IphonePressStyle.SECOND, enabled && !model.lockQuickAwaited, false, emptyList(), emptyList(), symbol = quickSymbol(kind)) { _, run ->
                 actions.quickUnlock(locked) { run.done() }
             }
         }
@@ -95,6 +103,20 @@ internal object IphoneLockRows {
         rows += IphoneRow.Gap("lock.signOutGap")
         rows += signOut(form, "lock.signOut", "lock.signOutAsk", enabled, actions)
         return rows
+    }
+
+    /** The words of quick unlock for the biometric [kind] the phone said; where it said none, the words that name no kind. */
+    private fun quickWords(kind: IphoneBiometryKind): IphonePlaceholder = when (kind) {
+        IphoneBiometryKind.FACE_ID -> IphonePlaceholder.QUICK_UNLOCK_BUTTON_FACE_ID
+        IphoneBiometryKind.TOUCH_ID -> IphonePlaceholder.QUICK_UNLOCK_BUTTON_TOUCH_ID
+        IphoneBiometryKind.UNKNOWN -> IphonePlaceholder.QUICK_UNLOCK_BUTTON
+    }
+
+    /** The symbol of quick unlock for the biometric [kind] the phone said; where it said none, none. */
+    private fun quickSymbol(kind: IphoneBiometryKind): String? = when (kind) {
+        IphoneBiometryKind.FACE_ID -> SYMBOL_FACE_ID
+        IphoneBiometryKind.TOUCH_ID -> SYMBOL_TOUCH_ID
+        IphoneBiometryKind.UNKNOWN -> null
     }
 
     /** The title: the prompt's own, else [CopyKey.MASTER_PASSWORD_FOR] with the server's name and address. */

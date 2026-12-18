@@ -9,6 +9,9 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -254,7 +257,8 @@ internal fun ImportView(c: VaultContent, state: ContentState, v: CsvImportView) 
     v.progress?.let { Say(Placeholder.IMPORT_PROGRESS, it.done.toString(), it.total.toString()) }
     v.error?.let { Say(UiText.Plain(it), color = if (importStopIsFailure(v)) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified) }
     v.done?.let { Say(UiText.Plain(it)) }
-    importClosingLine(v)?.let { Say(UiText.Plain(it)) }
+    // The closing line comes as the Import press goes, with no change of screen: said once, politely.
+    importClosingLine(v)?.let { Say(UiText.Plain(it), Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
 }
 
 /**
@@ -614,8 +618,9 @@ private fun ExportBody(
         SecretField(UiText.ph(Placeholder.EXPORT_PASSPHRASE).shown(), passphrase) { onPassphrase(it) }
         SecretField(UiText.ph(Placeholder.EXPORT_PASSPHRASE_AGAIN).shown(), confirm) { onConfirm(it) }
     }
-    (stop ?: v.error?.let { UiText.Plain(it) })?.let { Say(it, color = MaterialTheme.colorScheme.error) }
-    v.done?.let { Say(UiText.Plain(it)) }
+    // How the export stopped or ended comes after a press with no change of screen: said once, politely.
+    (stop ?: v.error?.let { UiText.Plain(it) })?.let { Say(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error) }
+    v.done?.let { Say(UiText.Plain(it), Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
     if (v.busy || writing) Say(Placeholder.WORKING)
 }
 

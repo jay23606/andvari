@@ -80,7 +80,7 @@ enum RowSections {
             switch RowPressKind.of(r) {
             case .danger:
                 return .ownSection
-            case .choice, .quietRow, .quietRowDanger:
+            case .choice, .quietPage, .quietAction, .quietRowDanger:
                 return .inSection
             case .main, .second, .quietLink:
                 return .alone
@@ -258,12 +258,32 @@ enum RowSections {
         return RowLook.standAloneGap
     }
 
-    /// Where the hairline above a row starts: after the tile where the row's first entry has one.
+    /// Where the hairline above a row starts: after the tile where the row's first entry has one. A row led by a symbol
+    /// has it start at its words instead, where it is drawn (`hairlineStart`).
     static func inset(before row: IphoneRow) -> CGFloat {
         if let many = row as? IphoneRow.Many, isTiled(many) {
             return RowLook.hairlineInsetAfterTile
         }
         return RowLook.hairlineInset
+    }
+
+    /// Whether a row of a section is led by a symbol in a column of its own: a press there is drawn as a row, led by
+    /// its symbol where its look draws one and the system knows it.
+    static func ledBySymbol(_ row: IphoneRow) -> Bool {
+        guard let press = row as? IphoneRow.Press else {
+            return false
+        }
+        return RowPressView.drawnSymbol(press.symbol, kind: RowPressKind.of(press)) != nil
+    }
+
+    /// Where the hairline above a row of a section starts, from the section's left edge: where the row's words start.
+    /// A row led by a symbol has its words after the row's padding, the symbol's column (`symbolColumn`, as wide as the
+    /// row draws it) and the gap; every other row keeps the start its block gave it (`inset`).
+    static func hairlineStart(inset: CGFloat, symbolColumn: CGFloat?) -> CGFloat {
+        guard let symbolColumn else {
+            return inset
+        }
+        return RowLook.rowPadH + symbolColumn + RowLook.symbolGap
     }
 }
 
@@ -422,11 +442,8 @@ struct RowInSectionView: View {
         content
             .overlay(alignment: .top) {
                 if !row.first {
-                    Rectangle()
-                        .fill(Palette.edge)
-                        .frame(height: RowLook.sectionHairline)
-                        .padding(.leading, row.inset)
-                        .accessibilityHidden(true)
+                    RowSectionHairline(inset: row.inset, ledBySymbol: RowSections.ledBySymbol(row.item.row))
+                        .dynamicTypeSize(RowLook.symbolSizes)
                 }
             }
             .id(row.id)
@@ -443,5 +460,22 @@ struct RowInSectionView: View {
                 .padding(.horizontal, RowLook.rowPadH)
                 .frame(maxWidth: .infinity, minHeight: RowLook.rowMinHeight, alignment: .leading)
         }
+    }
+}
+
+/// The hairline above a row of a section, from where the row's words start (`RowSections.hairlineStart`) to the
+/// section's right edge. Its caller draws it under `RowLook.symbolSizes`, as a row's symbol column is drawn, so that
+/// the column read here is as wide as the row's.
+struct RowSectionHairline: View {
+    let inset: CGFloat
+    let ledBySymbol: Bool
+    @ScaledMetric(relativeTo: .body) private var symbolColumn: CGFloat = RowLook.symbolColumn
+
+    var body: some View {
+        Rectangle()
+            .fill(Palette.edge)
+            .frame(height: RowLook.sectionHairline)
+            .padding(.leading, RowSections.hairlineStart(inset: inset, symbolColumn: ledBySymbol ? symbolColumn : nil))
+            .accessibilityHidden(true)
     }
 }

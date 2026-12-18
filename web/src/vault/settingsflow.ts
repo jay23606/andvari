@@ -30,6 +30,7 @@ import { recoveryKeyMatches, type VerifiedCard, verifyCardChain } from "../crypt
 import { type FpChange, rotationChain, rotationsLink, signVeto, unsignedChanges } from "../crypto/trust/recovery";
 import { logPosition, logPositionAfter, signLogEntry, type VaultState } from "../crypto/trust/vaultlog";
 import type { OpenedAccount } from "./accountopen";
+import { type AskPlace, askNoticeFor, countWrongAnswer } from "./askgate";
 import { holdsRecovery } from "./accountdoc";
 import type { AccountStateStore } from "./accountdocstore";
 import { type FreshKit, KitNotSentError, type KitWire, reauthDecision, rotateKit } from "./kitflow";
@@ -89,6 +90,11 @@ export interface SettingsSession {
   readonly wrap: SessionWrap;
   /** The offline copy's keeper of the account keys and the pending wraps; absent where this session keeps no copy. */
   readonly copy?: CopyKeeper;
+  /**
+   * The browser's ask place, whose one count of wrong master-password answers the re-check adds to ({@link reauth}); the
+   * fifth locks the account as the ask's does. Absent: the re-check counts nothing (a session built outside a browser).
+   */
+  readonly askPlace?: AskPlace;
 }
 
 /** What a write beside the offline copy did: written; nothing to write (this browser keeps no copy); or it failed. */
@@ -177,11 +183,19 @@ export function refusalOf(e: unknown, wrap?: Pick<SessionWrap, "serverKeysNotKno
  * session's userId and origin), with the wrap that proved; or why nothing may be sent. The caller zeroes the secret on
  * every path. Nothing is dialed here: not the account's keys, not a prelogin; the row-94 nonce is asked only after
  * this derivation, by the proved call itself.
+ *
+ * A wrong password counts in the account's one count of wrong master-password answers in this browser
+ * ({@link SettingsSession.askPlace}, the ask's count), and the fifth locks the account as the ask's does. A right one
+ * leaves the count as it was (only a way in with the master password clears it); a proof that judged no password (no
+ * wrap, a cost out of bounds) is not counted. While the account is locked so, nothing is derived: the re-check is refused
+ * as a session with no wrap to prove against, whose way on is to lock and unlock again with the master password.
  */
 export async function reauth(
   s: SettingsSession,
   password: string,
 ): Promise<{ readonly kind: "key"; readonly prover: Prover; readonly wrap: SessionKeys; readonly copyFailed: boolean } | Refusal> {
+  const place = s.askPlace;
+  if (place !== undefined && askNoticeFor(place, s.opened.userId) !== null) return { kind: "refused", code: NO_SESSION_WRAP };
   const d = reauthDecision(s.pins, { origin: s.origin, account: s.account });
   if (d !== "proceed") return { kind: "password_rule", decision: d };
   // A proof is never sent while a password change hangs: which password the server holds is found out first.
@@ -192,6 +206,7 @@ export async function reauth(
     case "proven":
       return { kind: "key", prover: { signSecret: p.signSecret, userId: s.opened.userId, origin: s.origin }, wrap: p.wrap, copyFailed: st.copyFailed };
     case "wrong_password":
+      if (place !== undefined) await countWrongAnswer(place, s.opened.userId);
       return { kind: "wrong_password" };
     case "weakened":
       return refusalOf(p.error);

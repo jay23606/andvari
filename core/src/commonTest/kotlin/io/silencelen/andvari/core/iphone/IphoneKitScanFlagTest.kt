@@ -40,7 +40,8 @@ class IphoneKitScanFlagTest {
         }
 
         val links = RowsBed(FakeScene.VAULTS)
-        links.press(SHARING)
+        links.screens.actions.openSharing()
+        links.m.onSnapshot(links.api.snapshot)
         links.press(IphoneSharingRows.LINKS)
         val linkRows = links.all(links.screens.rows)
         assertTrue(linkRows.any { it.id == IphoneLinksRows.TITLE }, "the bed: the Links page stands: ${linkRows.map { it.id }}")
@@ -96,7 +97,6 @@ class IphoneKitScanFlagTest {
 
     private companion object {
         const val KIT_SCAN = "kitEntry.scan"
-        const val SHARING = "vault.sharing"
 
         /** Every camera the shared code builds, the sent link's by its prefix. */
         val EVERY_SCAN = setOf(KIT_SCAN, "inviteEntry.scan", "linkEntry.scan", IphoneLinksRows.OPEN, "inputs.scan", "inputs.scan.disabled")

@@ -115,7 +115,7 @@ struct DeleteAccountView: View {
                 .autocorrectionDisabled()
                 .accessibilityIdentifier(AccessID.field("Delete email"))
             SecureField("Master password", text: $password)
-                .textContentType(.password)
+                .textContentType(.oneTimeCode)
                 .accessibilityIdentifier(AccessID.field("Delete password"))
             if preview.totpRequired {
                 TextField("Code from your authenticator app", text: $code)

@@ -3,6 +3,7 @@ import { ApiError } from "../api/client";
 import { initSodium } from "../crypto/sodium";
 import { accountId, wipeOpened } from "../vault/accountopen";
 import { isClosedDoc } from "../vault/itemclosed";
+import { answerAskForReads } from "./askanswer.journey-kit";
 import { Browser } from "./browser";
 import { journeysUnavailable, TestInstance } from "./harness";
 import { HOOK } from "./wait";
@@ -76,11 +77,13 @@ describe.skipIf(skip !== null)("journey 1: sign-up and sign-in on a public insta
     expect(login).toMatchObject({ vaultId: personal, doc: { login: { username: "carol" } } });
     expect(isClosedDoc(login.doc)).toBe(true);
     expect(JSON.stringify({ ...login.doc, name: "" })).not.toContain("hunter2");
+    await answerAskForReads(v1.store, PASSWORD);
     expect(v1.store.openItem(login.itemId)).toMatchObject({ vaultId: personal, doc: { login: { username: "carol", password: "hunter2" } } });
     expect(login.rev).toBeGreaterThan(0);
     // An edit of the opened item lands over the stored row, and the store's pull sees its own write.
     const opened = v1.store.openItem(login.itemId)!;
     await v1.store.save(login.itemId, { ...opened.doc, login: { username: "carol", password: "hunter3" } }, [], undefined, personal);
+    await answerAskForReads(v1.store, PASSWORD);
     expect(v1.store.openItem(login.itemId)!.doc.login!.password).toBe("hunter3");
     expect(isClosedDoc(v1.store.get(login.itemId)!.doc)).toBe(true);
     expect(JSON.stringify({ ...v1.store.get(login.itemId)!.doc, name: "" })).not.toContain("hunter3");
@@ -110,12 +113,14 @@ describe.skipIf(skip !== null)("journey 1: sign-up and sign-in on a public insta
     expect(v2.store.list().map((i) => i.doc.name).sort()).toEqual(["A note", "Example"]);
     expect(isClosedDoc(v2.store.get(login.itemId)!.doc)).toBe(true);
     expect(JSON.stringify({ ...v2.store.get(login.itemId)!.doc, name: "" })).not.toContain("hunter3");
+    await answerAskForReads(v2.store, PASSWORD);
     expect(v2.store.openItem(login.itemId)!.doc.login).toEqual({ username: "carol", password: "hunter3" });
     // History holds the version the edit displaced (listed closed, opened whole for one use); a delete goes to the
     // trash (listed closed) and comes back from the deleted item opened whole.
     const versions = await v2.store.itemVersions(login.itemId, personal);
     for (const v of versions) expect(isClosedDoc(v.doc)).toBe(true);
     expect(JSON.stringify(versions.map((v) => ({ ...v.doc, name: "" })))).not.toContain("hunter2");
+    await answerAskForReads(v2.store, PASSWORD);
     expect(versions.map((v) => v2.store.openItemVersion(login.itemId, personal, v.rev)?.login?.password)).toContain("hunter2");
     await v2.store.remove(login.itemId);
     expect(v2.store.get(login.itemId)).toBeUndefined();
@@ -123,9 +128,11 @@ describe.skipIf(skip !== null)("journey 1: sign-up and sign-in on a public insta
     expect(trash.map((t) => t.itemId)).toEqual([login.itemId]);
     expect(isClosedDoc(trash[0]!.doc!)).toBe(true);
     expect(JSON.stringify({ ...trash[0]!.doc!, name: "" })).not.toContain("hunter3");
+    await answerAskForReads(v2.store, PASSWORD);
     const whole = v2.store.deletedItemDoc(login.itemId, personal)!;
     expect(whole.login?.password).toBe("hunter3");
     await v2.store.restoreDeleted(login.itemId, personal, whole);
+    await answerAskForReads(v2.store, PASSWORD);
     expect(v2.store.openItem(login.itemId)!.doc.login!.password).toBe("hunter3");
     expect(isClosedDoc(v2.store.get(login.itemId)!.doc)).toBe(true);
 

@@ -238,7 +238,7 @@ const COPY_ON = ["local:andvari.cacheChoice.<userId>", "local:andvari.cacheOptIn
 /** No offline copy: the account's own answer. */
 const COPY_OFF = ["local:andvari.cacheChoice.<userId>"];
 /** The offline copy: one database for the account (the account keys it unlocks with, the vault, its grant, the item, the item's home,
- *  and the mark that the item's kept file list is the one a pull served). */
+ *  its counter's mark, and the mark that the item's kept file list is the one a pull served). */
 const COPY = [
   "idb:andvari-vault-<userId>",
   "idb:andvari-vault-<userId>/grants:<vault> [u]",
@@ -247,6 +247,7 @@ const COPY = [
   "idb:andvari-vault-<userId>/kv:createdAt",
   "idb:andvari-vault-<userId>/kv:cursor",
   "idb:andvari-vault-<userId>/kv:itemHome:<id>",
+  "idb:andvari-vault-<userId>/kv:itemV:<id>",
   "idb:andvari-vault-<userId>/kv:lastSyncAt",
   "idb:andvari-vault-<userId>/kv:servedList:<id>",
   "idb:andvari-vault-<userId>/kv:userId [u]",

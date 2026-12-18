@@ -28,7 +28,8 @@ object WireErrors {
     const val NOT_FOUND = "not_found"
 
     /**
-     * `421`: a request on a proof named an origin that is not the server's canonical origin (spec 03 section 2.1), as a device
+     * `421`: a request on a proof, or at the legacy upgrade's verify (row 95), named an origin that is not the server's
+     * canonical origin (spec 03 section 2.1), as a device
      * that has not followed a move does. One answer for every route and caller (on a † route, after the session's own token
      * check); it names no origin.
      */

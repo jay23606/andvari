@@ -11,6 +11,7 @@ import { boxKeypairFromSeed, randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { operatorOffer, setRecoveryPosture } from "../vault/settingsflow";
 import { SessionWrap } from "../vault/sessionwrap";
+import { answerAskForReads } from "./askanswer.journey-kit";
 import { Browser } from "./browser";
 import { journeysUnavailable, recoveryCliUnavailable, type SharePeerProcess, TestInstance } from "./harness";
 import { HOOK } from "./wait";
@@ -141,6 +142,7 @@ describe.skipIf(skip !== null)("journey 7: a browser-made account is helped by t
     const after = await fresh.openVault(again.opened, again.wrap);
     const kept = after.store.list().find((i) => i.doc.name === KEPT_NAME);
     expect(kept, "the item saved before the request is in the vault").toBeDefined();
+    await answerAskForReads(after.store, P2);
     const keptDoc = after.store.openItem(kept!.itemId)!.doc;
     expect(keptDoc.name).toBe(KEPT_NAME);
     expect(keptDoc.login).toEqual(KEPT_LOGIN);

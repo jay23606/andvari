@@ -7,6 +7,7 @@ import { KeysGoneError } from "../crypto/keyfloor";
 import type { KdfParams } from "../crypto/keys";
 import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
+import { openAskGrace } from "./askanswer.testkit";
 import { SessionClosedError } from "./sessionfence";
 import { DamagedAttachmentError, type ItemWire, VaultStore, type VaultItem } from "./store";
 import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
@@ -48,6 +49,7 @@ async function rig() {
   const store = new VaultStore({} as ApiClient, account, undefined, undefined, items);
   const ref = (fileKey: string): AttachmentRef => ({ id: ATT, name: "f", size: data.length, fileKey });
   const item = (r: AttachmentRef): VaultItem => ({ itemId: "i", vaultId: "v", rev: 1, updatedAt: 0, formatVersion: 1, doc: { type: "note", name: "n", attachments: [r] } satisfies ItemDoc });
+  await openAskGrace(store);
   return { store, wire, ref, item, key, data };
 }
 

@@ -150,6 +150,7 @@ export function KitCard({
               value={typed[i]}
               autoFocus={i === 0}
               spellCheck={false}
+              autoCorrect="off"
               autoCapitalize="off"
               onChange={(e) => setTyped((t) => t.map((x, j) => (j === i ? e.target.value : x)))}
             />
@@ -594,7 +595,7 @@ export function RotateKitCard({ settings }: { settings: SettingsSession }) {
           <p className="muted">{KIT_NEW_VOIDS_OLD}</p>
           {err && <Msg kind="err">{err}</Msg>}
           <Field label="Master password">
-            <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} disabled={busy} />
+            <input type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} disabled={busy} />
           </Field>
           <button className="primary" disabled={busy || !password}>{busy ? <Busy>Checking…</Busy> : "Make a new recovery kit"}</button>
         </form>

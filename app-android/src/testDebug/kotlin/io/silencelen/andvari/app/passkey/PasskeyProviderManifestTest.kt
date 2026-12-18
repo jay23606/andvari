@@ -10,10 +10,9 @@ import kotlin.test.assertTrue
 import kotlin.test.fail
 
 /**
- * The passkey provider is registered the way Android 14+ finds one, and it ships switched off: the manifest takes
- * `android:enabled` from `@bool/passkeys_enabled`, which is false below Android 14 whatever the build says and, from
- * Android 14 on, is the build's PASSKEYS_ENABLED switch, false in every build that is not given the testing property on
- * its command line. So the APK behaves as it did before the service.
+ * The passkey provider is registered the way Android 14+ finds one, and it ships switched on from Android 14: the
+ * manifest takes `android:enabled` from `@bool/passkeys_enabled`, which is false below Android 14 whatever the build says
+ * and, from Android 14 on, is the build's PASSKEYS_ENABLED switch, true in every build.
  * Read off the debug manifest exactly as the build merged it, off the debug AND release builds' own resource values,
  * and off every manifest and values folder of every source set, so that no build type, overlay or configuration
  * folder can turn the service on in the APK people install while the debug build still says off.
@@ -69,25 +68,11 @@ class PasskeyProviderManifestTest {
         assertEquals(mapOf("android.credentials.provider" to "@xml/passkey_provider"), meta)
     }
 
-    /**
-     * The value of `-Pandvari.passkeysForTesting` on the command line of the build that ran these tests, as the test
-     * task reports it: empty when the build was given none, which is every ordinary build.
-     */
-    private fun testingPropertyGiven(): String =
-        System.getProperty("andvari.passkeysForTestingGiven") ?: fail("the test task names no andvari.passkeysForTestingGiven")
-
-    /**
-     * Off in the debug and the release build unless the build's own command line says `-Pandvari.passkeysForTesting=true`;
-     * on in both when it does. An ordinary run of these tests gives no property and so pins the default, off.
-     */
+    /** On in the debug and the release build alike: no command line, file or variable turns it off. */
     @Test
-    fun theSwitchIsOffUnlessTheBuildIsGivenTheTestingProperty() {
-        val given = testingPropertyGiven()
-        assertTrue(given in listOf("", "false", "true"), "the build takes only true or false for the property, not '$given'")
-        val expected = (given == "true").toString()
-        println("passkeys testing property given: '$given'; both switches expected: $expected")
-        assertEquals(expected, boolIn(builtFile("andvari.debugResValues"), "passkeys_switch"), "the debug build's switch (property '$given')")
-        assertEquals(expected, releaseValues()["bool.passkeys_switch"], "the release build's switch (property '$given')")
+    fun theSwitchIsOnInEveryBuild() {
+        assertEquals("true", boolIn(builtFile("andvari.debugResValues"), "passkeys_switch"), "the debug build's switch")
+        assertEquals("true", releaseValues()["bool.passkeys_switch"], "the release build's switch")
     }
 
     @Test
@@ -120,7 +105,7 @@ class PasskeyProviderManifestTest {
                 .map { "${set.name}/res/${it.parentFile.name}/${it.name}" }
         }.sorted()
         assertEquals(listOf("main/res/values-v34/passkeys.xml", "main/res/values/passkeys.xml"), naming,
-            "no other resource file may turn the provider on")
+            "no other resource file may give the provider another value")
     }
 
     /**

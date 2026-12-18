@@ -189,7 +189,7 @@ class IphoneCreateAccountRowsTest {
         for ((id, ph) in listOf(CreateBed.NEW to IphonePlaceholder.NEW_PASSWORD_FIELD, CreateBed.AGAIN to IphonePlaceholder.NEW_PASSWORD_AGAIN_FIELD)) {
             val field = b.row<IphoneRow.Input>(id, list)
             assertEquals(IphoneSentences.placeholder(ph).shown(), field.label.shown(), "$what $id: the label")
-            assertEquals(IphoneInputKind.NEW_PASSWORD, field.kind, "$what $id: a new password")
+            assertEquals(IphoneInputKind.NEW_MASTER_PASSWORD, field.kind, "$what $id: a new password")
             assertTrue(field.kind.secret, "$what $id: a secret kind")
             assertTrue(field.eye, "$what $id: the eye")
             assertFalse(field.echo, "$what $id: never echoed")

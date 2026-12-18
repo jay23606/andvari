@@ -298,9 +298,9 @@ class IphonePassChangeTest {
             assertFalse(field.echo, "$id hidden")
             assertNull(field.start, "$id starts empty")
         }
-        assertEquals(IphoneInputKind.PASSWORD, b.input(CURRENT).kind)
-        assertEquals(IphoneInputKind.NEW_PASSWORD, b.input(NEW).kind)
-        assertEquals(IphoneInputKind.NEW_PASSWORD, b.input(AGAIN).kind)
+        assertEquals(IphoneInputKind.MASTER_PASSWORD, b.input(CURRENT).kind)
+        assertEquals(IphoneInputKind.NEW_MASTER_PASSWORD, b.input(NEW).kind)
+        assertEquals(IphoneInputKind.NEW_MASTER_PASSWORD, b.input(AGAIN).kind)
         assertTrue(b.input(NEW).strength, "the strength lines")
         assertFalse(b.input(CURRENT).strength)
         assertFalse(b.input(AGAIN).strength)

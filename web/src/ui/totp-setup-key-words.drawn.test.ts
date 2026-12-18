@@ -9,6 +9,7 @@ import type { KdfParams } from "../crypto/keys";
 import { initSodium } from "../crypto/sodium";
 import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 import { type ItemWire, VaultStore } from "../vault/store";
+import { answerShowAsk } from "./askanswer.testkit";
 import { buttonsNamed, click, closePage, draw, type Drawn, openPage, settle, type } from "./dom.testkit";
 import { Editor } from "./Vault";
 
@@ -116,6 +117,7 @@ describe("the one-time code field in the item editor", () => {
     expect(press.textContent).toBe("Show");
     expect(press.getAttribute("aria-label")).toBe(`Show ${SETUP_KEY_LABEL}`);
     await click(press);
+    await answerShowAsk(screen.page);
     expect(press.textContent).toBe("Hide");
     expect(press.getAttribute("aria-label")).toBe(`Hide ${SETUP_KEY_LABEL}`);
     expect(buttonsNamed(screen.page, "Hide").map((b) => b.getAttribute("aria-label"))).toContain(`Hide ${SETUP_KEY_LABEL}`);

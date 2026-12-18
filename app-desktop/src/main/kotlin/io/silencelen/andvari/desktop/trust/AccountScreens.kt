@@ -28,6 +28,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
@@ -128,10 +129,11 @@ internal fun LockScreen(model: TrustModel, s: AppSnapshot, locked: LockedScreen)
             else -> {}
         }
         Gap()
-        // The desktop toolkit has no polite announcement, so the wrong password's line is read when focus is on the
-        // field: while the line stands it is the field's own description, and the focus stays in the field.
+        // The desktop toolkit has no polite announcement, so the wrong password's line takes the focus once for each wrong
+        // answer ([heardForAnswer]); while it stands it is also the field's own description, read back in the field. The
+        // first printable key typed on the line comes back to this field ([RetryField]), so a quick retry is not lost.
         model.said.collectAsState().value
-        Box(Modifier.fillMaxWidth().onFocusChanged { fieldFocused = it.hasFocus }) {
+        Box(Modifier.fillMaxWidth().onFocusChanged { fieldFocused = it.hasFocus }.then(heard.retry.target)) {
             SecretField(UiText.ph(Placeholder.PASSWORD_FIELD), password, onEnter = { submit() }, description = lockWrongPasswordLine(model, s)) { password = it }
         }
         Main(UiText.ph(Placeholder.UNLOCK_BUTTON), enabled = password.isNotEmpty() && !s.busy, busy = s.busy) { submit() }
@@ -328,12 +330,20 @@ private fun SignedInPages(model: TrustModel, s: AppSnapshot, account: AccountSna
                 val answered = model.saidOn(s) != null
                 // A press of "Make my acceptance" on Settings that found a change of the server's kind: the page goes
                 // back to its head, where the server's card asks about it (the step to take next). Each answer is its
-                // own object, so each such press does it once, and the person may scroll away again.
+                // own object, so each such press does it once, and the person may scroll away again. The focus goes
+                // with it, to the question there: the press it left is dimmed until the question is answered.
                 val scroll = rememberScrollState()
+                val question = remember { FocusRequester() }
                 val acceptance by model.operator.acceptance.collectAsState()
                 val toTheQuestion = page == SignedInPage.SETTINGS && model.operator.acceptanceWaitsOnTheQuestion(acceptance, s)
-                LaunchedEffect(acceptance, toTheQuestion) { if (toTheQuestion) scroll.animateScrollTo(0) }
-                PageColumn(scroll) {
+                LaunchedEffect(acceptance, toTheQuestion) {
+                    if (toTheQuestion) {
+                        scroll.animateScrollTo(0)
+                        // A card drawn without the question (none stands any more) leaves nothing to focus.
+                        runCatching { question.requestFocus() }
+                    }
+                }
+                CompositionLocalProvider(LocalKindChangeQuestion provides question) { PageColumn(scroll) {
                     PageHeader(UiText.ph(pageTitle(page))) { go(SignedInPage.VAULT) }
                     AttentionArea(model, s, account, page, fork, go, saidInPlace = false)
                     when (page) {
@@ -348,7 +358,7 @@ private fun SignedInPages(model: TrustModel, s: AppSnapshot, account: AccountSna
                     }
                     // Room at the end, so the last card scrolls clear of the bar.
                     if (answered) Spacer(Modifier.height(PAGE_SAID_ROOM))
-                }
+                } }
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 16.dp)) { SaidHere(model, s) }
             }
         }

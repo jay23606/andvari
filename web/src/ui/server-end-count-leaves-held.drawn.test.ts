@@ -5,6 +5,7 @@ import { initSodium } from "../crypto/sodium";
 import { heldCopiesAtRest, HeldOnlyCache, openVaultCache, readWaiting } from "../vault/idbcache";
 import { ORG_CACHE_OFF_KEY } from "../vault/policywipe";
 import { resetRestoreStopHoldsForTest } from "../vault/restorestop";
+import { fill, UNSENT_LOST_SESSION_ENDED_MANY, UNSENT_LOST_SESSION_ENDED_ONE } from "./copy";
 import { closePage, type Drawn, openPage, pressEnter, settle, type } from "./dom.testkit";
 import { change, heldCopy, SHARED } from "./offline-copy-held.testkit";
 import { copyWithItems, install, net, PASSWORD, POLICY_READ, REFRESH, start } from "./restorestop-course.testkit";
@@ -77,7 +78,7 @@ describe("the server ends the session while the copy is still at rest under a ru
     expect.soft(kept.map((h) => h.vault.vaultId), "the held copy stays").toEqual([SHARED]);
     expect.soft(kept.flatMap((h) => h.parked.map((m) => m.mutationId)).sort(), "both parked changes stay").toEqual(["p1", "p2"]);
     const text = app.page.textContent ?? "";
-    expect.soft(text, "one change is counted as lost").toMatch(/1 offline change could not be synced/);
-    expect.soft(text, "the change kept in the held store is not counted").not.toMatch(/2 offline changes could not be synced/);
+    expect.soft(text, "one change is counted as lost").toContain(UNSENT_LOST_SESSION_ENDED_ONE);
+    expect.soft(text, "the change kept in the held store is not counted").not.toContain(fill(UNSENT_LOST_SESSION_ENDED_MANY, "2"));
   }, 240_000);
 });

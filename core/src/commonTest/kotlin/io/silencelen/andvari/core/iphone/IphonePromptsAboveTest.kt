@@ -294,7 +294,8 @@ class IphonePromptsAboveTest {
         }
 
         fun open() {
-            tap(SHARING)
+            screens.actions.openSharing()
+            seen()
             assertTrue(m.sharingOnShow(), "the bed: the Sharing page")
         }
 
@@ -325,7 +326,6 @@ class IphonePromptsAboveTest {
     }
 
     private companion object {
-        const val SHARING = "vault.sharing"
         const val CREATE = "vault.sharing.create"
         const val NAME = "vault.sharing.create.name"
         const val TITLE = "vault.above.prompts.title"
@@ -1788,7 +1788,7 @@ class IphonePromptsAboveTest {
         assertEquals(IphoneSentences.line(ko.question).shown(), b.line("$k.question").text.shown())
         for (field in listOf("$r.field", "$k.field")) {
             val input = assertIs<IphoneRow.Input>(b.row(field), field)
-            assertEquals(IphoneInputKind.PASSWORD, input.kind, field)
+            assertEquals(IphoneInputKind.MASTER_PASSWORD, input.kind, field)
             assertEquals(IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD).shown(), input.label.shown(), field)
         }
         fun check(id: String, key: CopyKey, style: IphonePressStyle, sends: List<String>) {

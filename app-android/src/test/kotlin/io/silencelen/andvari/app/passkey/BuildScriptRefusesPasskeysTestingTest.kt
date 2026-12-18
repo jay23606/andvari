@@ -8,14 +8,13 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 /**
- * scripts/build.sh makes the APK people install. It never builds with the passkeys testing property, whether that comes
- * as an argument or through the environment, and it says why before any build starts; with no such property it goes on
- * to the build as before. After the build it reads the passkeys switch out of the APK itself and publishes nothing when
- * the switch is on. Each case runs a copy of the script in a folder of its own, with no Gradle beside it and a stand-in
+ * scripts/build.sh makes the APK people install. It never builds with the retired passkeys testing property, whether
+ * that comes as an argument or through the environment, and it says why before any build starts; with no such property
+ * it goes on to the build as before. After the build it reads the passkeys switch out of the APK itself and publishes
+ * nothing unless the switch is on. Each case runs a copy of the script in a folder of its own, with no Gradle beside it and a stand-in
  * `flock` first on the PATH that only records that a build would have started.
  */
 class BuildScriptRefusesPasskeysTestingTest {
@@ -79,8 +78,8 @@ class BuildScriptRefusesPasskeysTestingTest {
 
     private fun assertRefused(ran: Ran, how: String) {
         assertFalse(ran.buildStarted, "$how: no build starts")
-        assertNotEquals(0, ran.code, "$how: the script fails")
-        assertTrue("andvari.passkeysForTesting" in ran.err && "refus" in ran.err, "$how: it says why: ${ran.err}")
+        assertEquals(1, ran.code, "$how: the script refuses: ${ran.err}")
+        assertTrue("andvari.passkeysForTesting" in ran.err && "retired" in ran.err && "refus" in ran.err, "$how: it says why: ${ran.err}")
     }
 
     @Test
@@ -124,21 +123,21 @@ class BuildScriptRefusesPasskeysTestingTest {
         for (args in spellings) assertRefused(run(args), args.joinToString(" "))
     }
 
-    /** The APK the build wrote is read before anything else: with the passkeys switch on, nothing reaches dist/. */
+    /** The APK the build wrote is read before anything else: with the passkeys switch off, nothing reaches dist/. */
     @Test
-    fun aBuiltApkWithTheSwitchOn_isRefused_andNothingIsPublished() {
-        for (values in listOf(mapOf("values" to "true"), mapOf("values" to "false", "values-v34" to "true"), emptyMap())) {
+    fun aBuiltApkWithTheSwitchOff_isRefused_andNothingIsPublished() {
+        for (values in listOf(mapOf("values" to "false"), mapOf("values" to "true", "values-v34" to "false"), emptyMap())) {
             val ran = run(listOf("debug"), buildExit = 0, builtApk = { PasskeysSwitchArtifacts.make(it, "built.apk", values) })
             assertTrue(ran.buildStarted, "$values: the build ran")
-            assertNotEquals(0, ran.code, "$values: the script fails")
-            assertTrue("passkeys_switch" in ran.err && "refus" in ran.err, "$values: it says why: ${ran.err}")
+            assertEquals(1, ran.code, "$values: the script refuses: ${ran.err}")
+            assertTrue("[passkeys_switch] refusing:" in ran.err && "not proved on" in ran.err, "$values: the check itself says why: ${ran.err}")
             assertEquals(emptyList(), ran.dist, "$values: no APK and no manifest in dist/")
         }
     }
 
     @Test
-    fun aBuiltApkWithTheSwitchOff_isPublishedAsBefore() {
-        val values = mapOf("values" to "false", "values-v34" to "false")
+    fun aBuiltApkWithTheSwitchOn_isPublished() {
+        val values = mapOf("values" to "true", "values-v34" to "true")
         val ran = run(listOf("debug"), buildExit = 0, builtApk = { PasskeysSwitchArtifacts.make(it, "built.apk", values) })
         assertEquals(0, ran.code, ran.err)
         assertEquals(2, ran.dist.size, "${ran.dist}")
@@ -150,7 +149,7 @@ class BuildScriptRefusesPasskeysTestingTest {
     /**
      * A release build's APK is signed; the script copies it once, right after the build, and checks, verifies, publishes
      * and describes that one private copy. Stand-ins first on the PATH play another build and another writer in the same
-     * tree: a `cp` writes an unsigned APK with the switch on over Gradle's output right after each copy, and a
+     * tree: a `cp` writes an unsigned APK with the switch off over Gradle's output right after each copy, and a
      * `sha256sum` keeps what dist/ was given, then adds a byte to the APK in dist/ before hashing what it is asked to. A
      * stand-in apksigner notes the hash of the file it is asked to verify, then runs the real one. The check passes and
      * the real apksigner accepts the file, so neither read Gradle's output; the verified file, the APK given to dist/ and
@@ -158,21 +157,21 @@ class BuildScriptRefusesPasskeysTestingTest {
      */
     @Test
     fun aReleaseApk_isPublishedAsTheBytesThatWereChecked() {
-        val off = mapOf("values" to "false", "values-v34" to "false")
+        val on = mapOf("values" to "true", "values-v34" to "true")
         var checked: ByteArray? = null
         val ran = run(
             listOf("release"),
             buildExit = 0,
             builtApk = { dir ->
-                PasskeysSwitchArtifacts.signed(dir, PasskeysSwitchArtifacts.make(dir, "unsigned-off.apk", off), "built.apk")
+                PasskeysSwitchArtifacts.signed(dir, PasskeysSwitchArtifacts.make(dir, "unsigned-on.apk", on), "built.apk")
                     .also { checked = it.readBytes() }
             },
             variant = "release",
             prepare = { dir, output ->
-                val on = PasskeysSwitchArtifacts.make(dir, "unsigned-on.apk", mapOf("values" to "true"))
+                val off = PasskeysSwitchArtifacts.make(dir, "unsigned-off.apk", mapOf("values" to "false"))
                 val bin = File(dir, "bin").apply { mkdirs() }
                 File(bin, "cp").apply {
-                    writeText("#!/bin/sh\n/bin/cp \"\$@\" || exit \$?\n/bin/cp -- '${on.absolutePath}' '${output.absolutePath}'\n")
+                    writeText("#!/bin/sh\n/bin/cp \"\$@\" || exit \$?\n/bin/cp -- '${off.absolutePath}' '${output.absolutePath}'\n")
                     setExecutable(true)
                 }
                 File(bin, "sha256sum").apply {
@@ -195,7 +194,7 @@ class BuildScriptRefusesPasskeysTestingTest {
             },
         )
         val bytes = checked ?: error("no APK was built")
-        assertEquals(0, ran.code, "the check passed though Gradle's output had the switch on: ${ran.err}")
+        assertEquals(0, ran.code, "the check passed though Gradle's output had the switch off: ${ran.err}")
         val output = File(ran.dir, "app-android/build/outputs/apk/release/app-android-release.apk")
         assertFalse(bytes.contentEquals(output.readBytes()), "the stand-in cp wrote over Gradle's output")
         val verified = File(ran.dir, "apksigner-read.txt").readLines()

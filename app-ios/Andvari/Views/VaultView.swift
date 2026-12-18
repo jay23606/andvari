@@ -679,7 +679,7 @@ private struct PersonalVaultNotice: View {
         }
         if proposal.needsPassword {
             SecureField("Master password (required)", text: $password)
-                .textContentType(.password)
+                .textContentType(.oneTimeCode)
                 .font(.subheadline)
         }
         HStack(spacing: 16) {

@@ -4,6 +4,7 @@ import type { ItemDoc, Mutation, PushResponse, SyncResponse, WireItem } from "..
 import type { KdfParams } from "../crypto/keys";
 import { initSodium } from "../crypto/sodium";
 import { KEPT_MARK, cardLastFour, hasCardCode, hasNotes, hasPassword, hasTotp, isClosedDoc, keptFields } from "./itemclosed";
+import { openAskGrace } from "./askanswer.testkit";
 import { type ItemWire, VaultStore } from "./store";
 import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
@@ -62,6 +63,7 @@ async function storeWith(docs: Record<string, unknown>): Promise<{ store: VaultS
   api.queue.push({ rev: 2, full: true, vaults: [], grants: [], items, removedGrants: [] });
   const store = new VaultStore(api as unknown as ApiClient, account, undefined, undefined, api as unknown as ItemWire);
   await store.sync();
+  await openAskGrace(store);
   return { store, ids, vaultId };
 }
 

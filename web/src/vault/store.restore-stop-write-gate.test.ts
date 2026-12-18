@@ -14,6 +14,7 @@ import { initSodium } from "../crypto/sodium";
 import { VaultKeyNotVerifiedError } from "./account";
 import { ALICE, BOB, browser, type Browser, contact, FakeSyncServer, freshDb, listed, person } from "./fakesyncserver.testkit";
 import { openVaultCache } from "./idbcache";
+import { openAskGrace } from "./askanswer.testkit";
 import { resetRestoreStopHoldsForTest, restoreStopped } from "./restorestop";
 import { READ_ONLY_RESTORED_REFUSED, ReadOnlyCopyError, ServerCounterJumpedError } from "./store";
 
@@ -324,6 +325,7 @@ describe("the browser's stop and the write gate of a shared vault, asked of the 
           vi.stubGlobal("navigator", { storage: { persisted: async () => true } });
           const bank = itemOf(s.bob, "bank");
           const photo = itemOf(s.bob, "photo");
+          await openAskGrace(s.bob.store);
           s.server.pushDown = true;
           await s.bob.store.save(bank.itemId, { ...s.bob.store.openItem(bank.itemId)!.doc, name: "bank-queued" }, [], undefined, s.old);
           await s.bob.store.save(photo.itemId, { ...s.bob.store.openItem(photo.itemId)!.doc, name: "photo-queued" }, [], undefined, s.personal);

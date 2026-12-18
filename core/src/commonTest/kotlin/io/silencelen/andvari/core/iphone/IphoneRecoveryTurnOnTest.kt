@@ -303,7 +303,7 @@ class IphoneRecoveryTurnOnTest {
             assertFalse(tick.on, "$name: the tick starts off")
             assertEquals(IphoneSentences.key(warning.understand).shown(), tick.label.shown(), name)
             val field = assertIs<IphoneRow.Input>(rows.single { kind(it.id) == "warning.password" })
-            assertEquals(IphoneInputKind.PASSWORD, field.kind, name)
+            assertEquals(IphoneInputKind.MASTER_PASSWORD, field.kind, name)
             assertFalse(field.echo, name)
             assertNull(field.returnKey, "$name: no return key")
             assertEquals(IphonePlaceholder.PASSWORD_FIELD, assertIs<IphoneText.Ph>(field.label).placeholder, name)

@@ -28,6 +28,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import type { Mutation, WireItem } from "../api/types";
 import { initSodium } from "../crypto/sodium";
+import { openAskGrace } from "./askanswer.testkit";
 import { givenUpLine, linesSaid, toldCopyWaits } from "./conflictCopyFilesSeam";
 import { BASE_DOC, carriesWinningText, LOSING_DOC, liveRows, openRow, PASSPORT, RECEIPT, refFor, reopenBob } from "./conflictfiles.testkit";
 import {
@@ -412,6 +413,7 @@ describe("a lost answer to this device's put of its copy applies nothing twice",
     const copyId = copyIdOfRace(r);
     expect(r.server.items.get(copyId), `rig: this device's put of the copy landed: ${r.server.trail.join(" ")}`).toBeDefined();
     await settleOne(r.other);
+    await openAskGrace(r.other.store);
     const held = r.other.store.openItem(copyId);
     expect(held, `rig: the other device holds the copy: ${r.server.trailOf(OTHER_DEVICE).join(" ")}`).toBeDefined();
     await r.other.store.save(copyId, { ...held!.doc, notes: EDITED }, [], undefined, r.vaultId).catch(() => undefined);
@@ -468,6 +470,8 @@ describe("the rig", () => {
     await f.other.store.sync();
     const held = f.other.store.get(itemId);
     expect(held?.doc.name, "the second device holds the item of the shared vault").toBe(BASE_DOC.name);
+    await openAskGrace(f.other.store);
+    await openAskGrace(f.bob.store);
     expect(await f.other.store.downloadAttachment(held!, passport), "and its file opens there").toEqual(PASSPORT.bytes());
     const mineHeld = f.bob.store.get(itemId)!;
 

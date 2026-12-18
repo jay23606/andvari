@@ -10,6 +10,7 @@ import type { ItemDoc, Mutation, PushResponse, SyncResponse, WireItem } from "..
 import type { KdfParams } from "../crypto/keys";
 import { initSodium } from "../crypto/sodium";
 import { type ItemWire, VaultStore } from "../vault/store";
+import { answerShowAsk } from "./askanswer.testkit";
 import { buttonNamed, buttonsNamed, click, closePage, draw, type Drawn, openPage, settle } from "./dom.testkit";
 import { Detail } from "./Vault";
 import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
@@ -108,8 +109,9 @@ describe("the item detail drawn from the closed form", () => {
     const opened = vi.spyOn(store, "openItem");
     screen = await drawItem(store, ids.short!);
     await click(buttonsNamed(screen.page, "Show")[0]!);
+    await answerShowAsk(screen.page);
     await settle();
-    expect(opened).toHaveBeenCalledTimes(1);
+    expect(opened).not.toHaveBeenCalled();
     expect(fieldNamed(screen.page, "Password").value).toBe(PW_SHORT);
     await click(buttonsNamed(screen.page, "Copy").at(-1)!);
     await settle();
@@ -130,6 +132,7 @@ describe("the item detail drawn from the closed form", () => {
     expect(screen.page.textContent).not.toContain(NOTE_D);
     const shows = buttonsNamed(screen.page, "Show");
     await click(shows.at(-1)!);
+    await answerShowAsk(screen.page);
     await settle();
     expect((screen.page.querySelector("textarea") as HTMLTextAreaElement).value).toBe(NOTE_D);
   });
@@ -142,6 +145,7 @@ describe("the item detail drawn from the closed form", () => {
     expect(before.value).toBe(MASK);
     const rows = before.rows;
     await click(buttonsNamed(screen.page, "Show").at(-1)!);
+    await answerShowAsk(screen.page);
     const after = screen.page.querySelector('[aria-label="Notes"]') as HTMLTextAreaElement;
     expect(after).toBe(before);
     expect(after.value).toBe(NOTE_D);
@@ -174,6 +178,7 @@ describe("the item detail drawn from the closed form", () => {
     const button = buttonNamed(screen.page, "Show");
     expect(button.classList.contains("reveal")).toBe(true);
     await click(button);
+    await answerShowAsk(screen.page);
     await settle();
     const after = fieldNamed(screen.page, "Password");
     expect(after).toBe(before);

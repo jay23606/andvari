@@ -14,18 +14,18 @@ EPOCH_2026=1767225600
 BUILT_AT_EPOCH=$(date +%s)
 VERSIONCODE=$(( BUILT_AT_EPOCH - EPOCH_2026 ))
 
-# The passkeys testing property turns passkeys on in the build for testers only (app-android/build.gradle.kts). This
-# script makes the APK people install, so it refuses to run while the property is in its arguments (in any place and
-# spelling: -P, --project-prop, --project-prop=) or anywhere in its environment (ANDVARI_PASSKEYS_FOR_TESTING,
-# ORG_GRADLE_PROJECT_..., GRADLE_OPTS and the like), before any build starts. After the build it also reads the switch
-# out of the APK itself (scripts/passkeys-switch.sh) and publishes nothing unless it is off.
+# The passkeys testing property is retired: passkeys are on in every build, and app-android/build.gradle.kts stops when
+# it is given. This script refuses to run while the property is in its arguments (in any place and spelling: -P,
+# --project-prop, --project-prop=) or anywhere in its environment (ANDVARI_PASSKEYS_FOR_TESTING, ORG_GRADLE_PROJECT_...,
+# GRADLE_OPTS and the like), before any build starts. After the build it also reads the switch out of the APK itself
+# (scripts/passkeys-switch.sh) and publishes nothing unless it is on.
 names_passkeys_testing() {
   local a
   for a in "$@"; do case "$a" in *passkeysForTesting*) return 0 ;; esac; done
   return 1
 }
 if [ -n "${ANDVARI_PASSKEYS_FOR_TESTING:-}" ] || names_passkeys_testing "$@" || names_passkeys_testing "$(env)"; then
-  echo "[build] ERROR: the passkeys testing property (andvari.passkeysForTesting) is set; this script makes the APK people install, which never has passkeys on for testing: refusing to build." >&2
+  echo "[build] ERROR: the passkeys testing property (andvari.passkeysForTesting) is set, but it is retired, as passkeys are on in every build: refusing to build." >&2
   exit 1
 fi
 # The closed-test mode (-Pandvari.closedTestPasskeys=true) makes only the release app bundle for Google Play's closed
@@ -59,15 +59,15 @@ STAGE_DIR="$(mktemp -d)"
 trap 'rm -rf -- "$STAGE_DIR"' EXIT
 SRC_APK="$STAGE_DIR/checked.apk"
 cp -- "$BUILT_APK" "$SRC_APK"
-# The APK just built must say, in its own resource table, that the passkeys switch is off: read before it is checked,
-# copied to dist/ or named in a manifest, so a build for testers is never published from here.
+# The APK just built must say, in its own resource table, that the passkeys switch is on, and carry no closed-test mark:
+# read before it is checked, copied to dist/ or named in a manifest, so no other build is ever published from here.
 # Sourced for its functions only: without PASSKEYS_SWITCH_LIB_ONLY=1 (set here, not exported) the file would check
 # this script's own arguments.
 PASSKEYS_SWITCH_LIB_ONLY=1
 # shellcheck source=passkeys-switch.sh
 . "$REPO_DIR/scripts/passkeys-switch.sh"
-if ! passkeys_switch_off "$SRC_APK"; then
-  echo "[build] ERROR: $BUILT_APK does not prove the passkeys switch off: refusing; nothing written to dist/." >&2
+if ! passkeys_switch_on "$SRC_APK"; then
+  echo "[build] ERROR: $BUILT_APK does not prove the passkeys switch on: refusing; nothing written to dist/." >&2
   exit 1
 fi
 # A release build with no keystore is unsigned — refuse to ship it. apksigner is the ONLY authority:

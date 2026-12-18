@@ -598,9 +598,9 @@ it.
     An address the chain has ever named must stay the operator's: the chain is public, so whoever
     later controls an old address can serve the genuine chain cut off before the move, and no client
     check can tell a cut-off chain from a current one (spec 05 R36).
-  - **A moved answer** (`421 origin_moved`, spec 03 §2.1) to the sign-in (its password step or its two-step code step) is one more
-    time the client reads the chain, beside the policy probe and the sync. The sign-in is the only road that reads the chain on that
-    answer: every other request on a proof (the device-link pickup, the kit's verify and commit, the upgrade's commit, two-step
+  - **A moved answer** (`421 origin_moved`, spec 03 §2.1) to the sign-in (its password step or its two-step code step), or to
+    andvari-cli's legacy upgrade at its verify (spec 03 §2.2, row 95), is one more time the client reads the chain, beside the
+    policy probe and the sync. The sign-in and that verify are the only roads that read the chain on that answer: every other request on a proof (the device-link pickup, the kit's verify and commit, the upgrade's commit, two-step
     sign-in's setup and every † request) takes it as a refusal like any other, with no chain read and no change of origin.
     The answer itself names no origin and moves nothing: the client does not change origin on it and reads nothing from it. It
     fetches the chain again at once, never answering from a verdict lent by an earlier read, and verifies it forward from the pinned
@@ -608,7 +608,7 @@ it.
     line for the baked public instance); any other verdict (the chain still names this origin, a fork, withheld, no chain, a `kind`
     change, a chain that cannot be fetched) leaves the client where it is, and the sign-in says only that the server says it moved (a
     fork found by that read is kept as a fork, as above). Either way the
-    sign-in that met the answer opens no session and sends nothing after it but the chain read.
+    sign-in (or the upgrade) that met the answer opens no session, makes no commit, and sends nothing after it but the chain read.
   - **`kind` change.** A verified card that changes `kind` is never followed silently: store builds
     never follow one for the baked public instance ("This server says it changed. Update andvari."),
     and for any other instance the client shows the Trust Gate again naming the change. Until the

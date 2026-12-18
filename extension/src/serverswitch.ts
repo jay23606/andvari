@@ -154,11 +154,11 @@ export async function purgeOriginRecords(originKey: string, areas: readonly KvAr
 /**
  * What "Remove data for this server" keeps. It removes cached state (the quick-unlock
  * record, caches, the device secret), never the records this browser decides what to trust by: the card pin (with its
- * fork mark), the session's fork marker, the account-state high-water marks and vault records, and the item homes.
- * "Forget this server" is the only thing that removes a pin.
+ * fork mark), the session's fork marker, the account-state high-water marks and vault records, the item homes, and the
+ * item marks (the per-item counter). "Forget this server" is the only thing that removes a pin.
  */
 export function isTrustRecord(name: string): boolean {
   // The records of which account an address is and of each account's key (accountmemory.ts) stay with the server's pin.
   // A shared vault's held log (vaultloghold.ts) stays too: removing it would thaw a frozen vault.
-  return name === "cardPin" || name === "forkSeen" || name.startsWith("accountStateMemory:") || name.startsWith("itemHomes:") || name.startsWith("selfIdentityByEmail:") || name.startsWith("selfIdentityPub:") || name.startsWith("vaultLog:");
+  return name === "cardPin" || name === "forkSeen" || name.startsWith("accountStateMemory:") || name.startsWith("itemHomes:") || name.startsWith("itemVs:") || name.startsWith("selfIdentityByEmail:") || name.startsWith("selfIdentityPub:") || name.startsWith("vaultLog:");
 }

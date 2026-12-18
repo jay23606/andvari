@@ -26,6 +26,9 @@ internal object IphonePassChangeRows {
     const val THIS_PHONE = "$ROOT.thisPhone"
     const val NO_KIT = "$ROOT.noKit"
 
+    /** The system symbol that leads the words of [OPEN] ([IphoneRow.Press.symbol]). */
+    const val SYMBOL_OPEN = "key.horizontal"
+
     /** The card is offered as Android offers it: the cards that ask the server are offered and the server is not stopped. */
     fun offered(account: AccountSnapshot): Boolean = IphoneTwoStepRows.offered(account) && !account.serverStopped
 
@@ -38,7 +41,7 @@ internal object IphonePassChangeRows {
     fun card(form: IphoneForm, open: Boolean, done: Boolean, appBusy: Boolean, awaited: Boolean, said: IphoneText?, actions: IphoneActions): List<IphoneRow> {
         val rows = ArrayList<IphoneRow>()
         if (!open) {
-            rows += form.press(OPEN, IphoneSentences.placeholder(IphonePlaceholder.CHANGE_PASSWORD), null, IphonePressStyle.QUIET, !appBusy && !awaited, false, emptyList()) { _, run ->
+            rows += form.press(OPEN, IphoneSentences.placeholder(IphonePlaceholder.CHANGE_PASSWORD), null, IphonePressStyle.QUIET, !appBusy && !awaited, false, emptyList(), emptyList(), symbol = SYMBOL_OPEN) { _, run ->
                 actions.openPasswordChange()
                 run.done()
             }
@@ -54,9 +57,9 @@ internal object IphonePassChangeRows {
             return rows
         }
         rows += IphoneRow.Line(EFFECT, IphoneSentences.placeholder(IphonePlaceholder.CHANGE_PASSWORD_EFFECT), IphoneLineLook.QUIET)
-        rows += form.input(CURRENT_FIELD, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.PASSWORD, false, true, false, false, NEW_FIELD)
-        rows += form.input(NEW_FIELD, IphoneSentences.placeholder(IphonePlaceholder.NEW_PASSWORD_FIELD), IphoneInputKind.NEW_PASSWORD, false, true, true, false, AGAIN_FIELD)
-        rows += form.input(AGAIN_FIELD, IphoneSentences.placeholder(IphonePlaceholder.NEW_PASSWORD_AGAIN_FIELD), IphoneInputKind.NEW_PASSWORD, false, true, false, false, CHANGE)
+        rows += form.input(CURRENT_FIELD, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.MASTER_PASSWORD,false, true, false, false, NEW_FIELD)
+        rows += form.input(NEW_FIELD, IphoneSentences.placeholder(IphonePlaceholder.NEW_PASSWORD_FIELD), IphoneInputKind.NEW_MASTER_PASSWORD,false, true, true, false, AGAIN_FIELD)
+        rows += form.input(AGAIN_FIELD, IphoneSentences.placeholder(IphonePlaceholder.NEW_PASSWORD_AGAIN_FIELD), IphoneInputKind.NEW_MASTER_PASSWORD,false, true, false, false, CHANGE)
         said?.let { rows += IphoneRow.Line(SAID, it, IphoneLineLook.ERROR) }
         val sent = listOf(CURRENT_FIELD, NEW_FIELD, AGAIN_FIELD)
         rows += form.press(CHANGE, IphoneSentences.placeholder(IphonePlaceholder.CHANGE_PASSWORD), null, IphonePressStyle.MAIN, !appBusy && !awaited, awaited, sent) { texts, run ->

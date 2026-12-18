@@ -7,6 +7,7 @@ import { initSodium } from "../crypto/sodium";
 import type { AttachmentRef } from "../api/types";
 import type { VaultItem } from "../vault/store";
 import { openBackup } from "../export/export";
+import type { ExportYes } from "../export/exportask";
 import { buttonNamed, closePage, settle } from "./dom.testkit";
 import { answerExportAsk } from "./exportask.testkit";
 import { filesWritten } from "./removal.testkit";
@@ -105,11 +106,11 @@ describe("the fetched files are zeroed once the backup's run ends, on the other 
     await panelWithFiles(w);
     const c = census(w);
     // The item goes right after its file was fetched, before the panel seals anything.
-    const store = w.f.bob.store as unknown as { downloadAttachment: (item: VaultItem, ref: AttachmentRef) => Promise<Uint8Array> };
+    const store = w.f.bob.store as unknown as { downloadAttachment: (item: VaultItem, ref: AttachmentRef, leave?: ExportYes) => Promise<Uint8Array> };
     const watched = store.downloadAttachment;
     let gone = false;
-    store.downloadAttachment = async (item: VaultItem, ref: AttachmentRef) => {
-      const bytes = await watched(item, ref);
+    store.downloadAttachment = async (item: VaultItem, ref: AttachmentRef, leave?: ExportYes) => {
+      const bytes = await watched(item, ref, leave);
       if (ref.name === "shed.jpg" && !gone) {
         gone = true;
         await itemGoes(w, "Shed code")();

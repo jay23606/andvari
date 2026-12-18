@@ -8,6 +8,7 @@ import type { SyncResponse, WireItem } from "../api/types";
 import { toB64 } from "../crypto/bytes";
 import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
+import { openAskGrace } from "./askanswer.testkit";
 import { BOB, browser, type Browser, family, freshDb, noticesOf } from "./fakesyncserver.testkit";
 import { openVaultCache } from "./idbcache";
 
@@ -28,6 +29,7 @@ const OTHER = "items-set-aside-other";
 async function setAsideAfterTwoContents() {
   freshDb();
   const { server, bob } = await family(await openVaultCache(BOB));
+  await openAskGrace(bob.store);
   const pv = bob.profile.personalVaultId;
   await bob.store.save(null, { type: "login", name: "my-own", login: { username: "b", password: "first" } }, [], undefined, pv);
   await bob.store.sync();
@@ -56,28 +58,32 @@ describe("an item set aside is back only when served again with the same content
     await initSodium();
   });
 
-  it("served again with older content: the served row shows as on any road, the copy set aside stays, and the person is told once; also after a reload", async () => {
+  it("served again with older content after it was set aside: the older row is kept off, each notice is told once, and only the newer version can be copied out", async () => {
     const { bob, pv, first, serveOnDeltas, server } = await setAsideAfterTwoContents();
     serveOnDeltas(first);
     await bob.store.sync();
-    expect(passwordsOf(bob, pv, "my-own")).toEqual(["first"]);
+    expect(passwordsOf(bob, pv, "my-own")).toEqual([]);
     expect(aside(bob)).toEqual([["personal", 1]]);
     expect(noticesOf(bob, pv).filter((k) => k === OTHER)).toEqual([OTHER]);
+    expect(noticesOf(bob, pv).filter((k) => k === "item-replay")).toEqual(["item-replay"]);
     bob.store.dismissNotice(bob.store.notices().find((n) => n.kind === OTHER)!.id);
+    bob.store.dismissNotice(bob.store.notices().find((n) => n.kind === "item-replay")!.id);
     server.rev++;
     await bob.store.sync();
-    expect(noticesOf(bob, pv).filter((k) => k === OTHER)).toEqual([]);
+    expect(noticesOf(bob, pv).filter((k) => k === OTHER || k === "item-replay")).toEqual([]);
     expect(await asideAtRest()).toEqual([1]);
     const again = await browser(server, bob.person, bob.contacts, { cache: await openVaultCache(BOB), again: bob.profile });
     expect(aside(again)).toEqual([["personal", 1]]);
-    expect(noticesOf(again, pv).filter((k) => k === OTHER)).toEqual([]);
+    expect(noticesOf(again, pv).filter((k) => k === OTHER || k === "item-replay")).toEqual([]);
     await again.store.copySetAsideToPersonal(pv);
-    expect(passwordsOf(again, pv, "my-own")).toEqual(["first", "second"]);
+    await openAskGrace(again.store);
+    expect(passwordsOf(again, pv, "my-own")).toEqual(["second"]);
   });
 
-  it("the comparison, on the ordinary road: older content served by a delta with nothing set aside shows as served, with no notice", async () => {
+  it("the comparison, on the ordinary road: older content served again is kept off, the held version stays, and the replay is told", async () => {
     freshDb();
     const { server, bob } = await family(await openVaultCache(BOB));
+    await openAskGrace(bob.store);
     const pv = bob.profile.personalVaultId;
     await bob.store.save(null, { type: "login", name: "my-own", login: { username: "b", password: "first" } }, [], undefined, pv);
     await bob.store.sync();
@@ -89,8 +95,8 @@ describe("an item set aside is back only when served again with the same content
     const bump = ++server.rev;
     server.tamper = (r, _s, userId) => (userId !== BOB || r.full ? r : ({ ...r, items: [...r.items.filter((i) => i.itemId !== id), { ...first, rev: bump }] } as SyncResponse));
     await bob.store.sync();
-    expect(passwordsOf(bob, pv, "my-own")).toEqual(["first"]);
-    expect(noticesOf(bob, pv)).toEqual([]);
+    expect(passwordsOf(bob, pv, "my-own")).toEqual(["second"]);
+    expect(noticesOf(bob, pv)).toEqual(["item-replay"]);
   });
 
   it("served again as a row that cannot be read: not back; the copy set aside stays in the session, after a reload, and at rest", async () => {
@@ -138,6 +144,7 @@ describe("an item set aside is back only when served again with the same content
     expect(aside(again)).toEqual([["personal", 1]]);
     serveOnDeltas(second);
     await again.store.sync();
+    await openAskGrace(again.store);
     expect(passwordsOf(again, pv, "my-own")).toEqual(["second"]);
     expect(aside(again)).toEqual([["personal", 1]]);
     expect(noticesOf(again, pv).filter((k) => k === OTHER)).toEqual([]);

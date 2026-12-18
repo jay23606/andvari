@@ -154,7 +154,8 @@ class IphoneHealthDuplicatesTest {
         }
 
         fun open() {
-            tap(HEALTH)
+            actions.openHealth()
+            seen()
             assertTrue(BACK in ids(), "the bed: the page: ${ids()}")
         }
 

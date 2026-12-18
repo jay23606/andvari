@@ -12,7 +12,8 @@ object AuthProof {
     const val HEADER = "X-Andvari-Proof"
 
     /**
-     * The header beside [HEADER] that names the origin the proof was signed for, the exact string in M (spec 03 section 2.1). A
+     * The header beside [HEADER] that names the origin the proof was signed for, the exact string in M (spec 03 section 2.1);
+     * at the legacy upgrade's verify (row 95), which carries no proof, it names the origin the request is sent to. A
      * server compares it with its canonical origin before anything else (on a † route, after the session's own token
      * check); it is never authenticated and never builds M.
      */

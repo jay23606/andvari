@@ -8,8 +8,10 @@ import type { ApiClient } from "../api/client";
 import type { ItemDoc, Mutation, PushResponse, SyncResponse, WireItem } from "../api/types";
 import type { KdfParams } from "../crypto/keys";
 import { initSodium } from "../crypto/sodium";
+import { openAskGrace } from "../vault/askanswer.testkit";
 import { keptFields } from "../vault/itemclosed";
 import { type AskGate, type ItemWire, VaultStore } from "../vault/store";
+import { answerShowAsk } from "./askanswer.testkit";
 import { buttonNamed, buttonsNamed, click, closePage, draw, type Drawn, openPage, settle, type } from "./dom.testkit";
 import { Editor } from "./Vault";
 import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
@@ -127,11 +129,12 @@ describe("the editor's hidden fields", () => {
     expect(opened).not.toHaveBeenCalled();
     const [showPw, showCode] = buttonsNamed(screen.page, "Show");
     await click(showPw!);
+    await answerShowAsk(screen.page);
     expect(inputNamed(screen.page, "Password").value).toBe(PW_E);
     expect(inputNamed(screen.page, "Password").type).toBe("text");
     await click(showCode!);
     expect(inputNamed(screen.page, TOTP_LABEL).value).toBe(TOTP_E);
-    expect(opened).toHaveBeenCalledTimes(2);
+    expect(opened).not.toHaveBeenCalled();
   });
 
   it("the card number's and the security code's Show put the stored value in the field", async () => {
@@ -140,6 +143,7 @@ describe("the editor's hidden fields", () => {
     for (const v of [NUMBER_E, CODE_E]) expect(pageText(screen.page)).not.toContain(v);
     const [showNumber, showCode] = buttonsNamed(screen.page, "Show");
     await click(showNumber!);
+    await answerShowAsk(screen.page);
     await click(showCode!);
     expect(inputNamed(screen.page, "Card number").value).toBe(NUMBER_E);
     expect(inputNamed(screen.page, "Security code").value).toBe(CODE_E);
@@ -150,6 +154,7 @@ describe("the editor's hidden fields", () => {
 
   it("with a gate wired, each Show asks through it and never opens the item itself", async () => {
     const { store, ids } = await storeWith({ login: LOGIN, card: CARD });
+    await openAskGrace(store);
     const { gate, asked } = yesGate(store);
     Object.defineProperty(store, "askGate", { value: gate });
     const opened = vi.spyOn(store, "openItem");
@@ -170,6 +175,7 @@ describe("the editor's hidden fields", () => {
   it("a shown field left as it was is still kept at the save; a changed one replaces the stored value", async () => {
     const { store, ids } = await storeWith({ login: LOGIN, card: CARD });
     screen = await drawEditor(store, ids.login!);
+    await openAskGrace(store);
     for (const b of buttonsNamed(screen.page, "Show")) await click(b);
     await type(inputNamed(screen.page, "Password"), `${PW_E}x`);
     await submit(screen.page);
@@ -193,6 +199,8 @@ describe("the editor's hidden fields", () => {
 
 describe("the editor's notes, held closed like the other hidden fields", () => {
   const notesField = (page: ParentNode): HTMLTextAreaElement => page.querySelector('textarea[aria-label="Notes"]') as HTMLTextAreaElement;
+  /** The dots drawn beside [field] in its row, hidden from a screen reader; null when none are drawn. */
+  const maskBeside = (field: Element): string | null => field.closest(".secret-row")?.querySelector('[aria-hidden="true"].kept-mask')?.textContent ?? null;
 
   it("open as the fixed mask holding no value; Show puts the stored notes in the same field, opened at the press, and Hide drops them", async () => {
     const { store, ids } = await storeWith({ note: NOTE });
@@ -201,19 +209,21 @@ describe("the editor's notes, held closed like the other hidden fields", () => {
     expect(pageText(screen.page)).not.toContain(NOTES_E);
     const field = notesField(screen.page);
     expect(field).not.toBeNull();
-    expect({ value: field.value, mask: field.placeholder }).toEqual({ value: "", mask: MASK });
+    expect({ value: field.value, placeholder: field.placeholder, mask: maskBeside(field) }).toEqual({ value: "", placeholder: "", mask: MASK });
     expect(opened).not.toHaveBeenCalled();
     await click(buttonNamed(screen.page, "Show"));
+    await answerShowAsk(screen.page);
     expect(notesField(screen.page)).toBe(field);
     expect(field.value).toBe(NOTES_E);
-    expect(opened).toHaveBeenCalledTimes(1);
+    expect(opened).not.toHaveBeenCalled();
     await click(buttonNamed(screen.page, "Hide"));
     expect(pageText(screen.page)).not.toContain(NOTES_E);
-    expect(notesField(screen.page).placeholder).toBe(MASK);
+    expect({ value: notesField(screen.page).value, placeholder: notesField(screen.page).placeholder, mask: maskBeside(notesField(screen.page)) }).toEqual({ value: "", placeholder: "", mask: MASK });
   });
 
   it("with a gate wired, the notes' Show asks through it and never opens the item itself", async () => {
     const { store, ids } = await storeWith({ note: NOTE });
+    await openAskGrace(store);
     const { gate, asked } = yesGate(store);
     Object.defineProperty(store, "askGate", { value: gate });
     const opened = vi.spyOn(store, "openItem");
@@ -229,6 +239,7 @@ describe("the editor's notes, held closed like the other hidden fields", () => {
     const { store, ids } = await storeWith({ note: NOTE });
     screen = await drawEditor(store, ids.note!);
     await click(buttonNamed(screen.page, "Show"));
+    await answerShowAsk(screen.page);
     await submit(screen.page);
     expect(keptFields(saved[0]!)).toEqual(["notes"]);
     expect(saved[0]!.notes ?? "").toBe("");
@@ -251,6 +262,7 @@ describe("the editor's notes, held closed like the other hidden fields", () => {
     expect(opened).not.toHaveBeenCalled();
     await submit(screen.page);
     expect(keptFields(saved[0]!)).toEqual([]);
+    await openAskGrace(store);
     expect(store.openItem(ids.note!)!.doc.notes).toBe("new words only");
   });
 });

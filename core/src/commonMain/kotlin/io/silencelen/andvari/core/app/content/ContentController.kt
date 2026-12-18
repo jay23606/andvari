@@ -226,6 +226,19 @@ internal class ContentController(
      * its state.
      */
     private val takenUnseen = ArrayList<Pair<Long, UnsavedAtLock.Taken>>()
+
+    /**
+     * A notice said once of a conflict copy ([CARRIED_KINDS]) that the person has not put away ([dismissVaultNotice]) is
+     * carried across this content's close ([giveBackUnseen]) to the next opening of the account, which says it again,
+     * after each lock until it is put away. Only its own Close counts as seen: a report that the content's notice stood
+     * on the screen ([noticeShown]) marks none of them, as that notice can stand on a page that does not draw them.
+     */
+    private var noticesCarried = false
+    private val CARRIED_KINDS = setOf(
+        io.silencelen.andvari.core.client.items.ItemNotice.CONFLICT_COPY_GIVEN_UP,
+        io.silencelen.andvari.core.client.items.ItemNotice.CONFLICT_COPY_FILES_LEFT_OUT,
+        io.silencelen.andvari.core.client.items.ItemNotice.CONFLICT_COPY_SAVED_OVER,
+    )
     private var opened = false
     private var revision = 0L
     private var query = ""
@@ -326,6 +339,12 @@ internal class ContentController(
     internal val heldHistoryAndTrashDocs: List<ItemDoc>
         get() = historyRead?.second.orEmpty().map { it.doc } + trashRead?.values.orEmpty().mapNotNull { it.doc }
 
+    init {
+        // What an earlier opening of this account said once of its conflict copies, and closed before it was shown, is
+        // said again from the first state on.
+        unsaved.takeNotices().takeIf { it.isNotEmpty() }?.let { source.sayAgain(it) }
+    }
+
     private val flow = MutableStateFlow(build())
     private val listeners = LinkedHashMap<Int, (ContentState) -> Unit>()
     private var nextListener = 0
@@ -384,7 +403,8 @@ internal class ContentController(
     /**
      * The app reports that the notice of [token] stood on its screen: what that notice said of [unsaved] is told, and is
      * not said again. Only this marks it; reading the content, a step's return or a lock marks nothing. A token of an
-     * earlier or a later notice, one never given, a second report, or a closed content: nothing is marked.
+     * earlier or a later notice, one never given, a second report, or a closed content: nothing is marked. It marks no
+     * vault notice: one counts as seen only by its own Close ([dismissVaultNotice]).
      */
     override fun noticeShown(token: Long) {
         if (closed) return
@@ -399,6 +419,11 @@ internal class ContentController(
     internal fun giveBackUnseen() {
         takenUnseen.forEach { unsaved.giveBack(it.second) }
         takenUnseen.clear()
+        // The copy notices said once that the list still holds, not put away, wait for the next opening; once per content.
+        if (!noticesCarried) {
+            noticesCarried = true
+            unsaved.carryNotices(source.notices().filter { it.kind in CARRIED_KINDS })
+        }
     }
 
     // ---- state ----
@@ -421,12 +446,13 @@ internal class ContentController(
         // The notes word index is made at the unlock and kept up with each change; a search reads notes only through it.
         noteWords.refresh(all)
         val inNotes = if (q.isEmpty()) emptySet() else noteWords.hits(q)
+        val vaultNotices = source.notices().mapNotNull { n -> ContentCopy.notice(n).let { (text, warning) -> if (text.isEmpty()) null else VaultNoticeView(n.id, text, warning) } }
         return ContentState(
             revision = ++revision,
             items = all.filter { matches(it, q) || it.itemId in inNotes }.map { summaryOf(it, it.itemId in pending, byVault[it.vaultId], stopped) },
             query = query,
             vaults = held.map { contentVault(it, stopped) },
-            vaultNotices = source.notices().mapNotNull { n -> ContentCopy.notice(n).let { (text, warning) -> if (text.isEmpty()) null else VaultNoticeView(n.id, text, warning) } },
+            vaultNotices = vaultNotices,
             sync = if (stopped) VaultSyncState.STOPPED else sync,
             queued = pending.size,
             serverStopped = stopped,
@@ -985,7 +1011,11 @@ internal class ContentController(
                 totp = if (SecretField.TOTP_SECRET in kept) base.login?.totp else totp.ifEmpty { null },
             ),
         )
-        write(itemId, existing, doc, vaultId).also { if (it == ActionResult.Ok) dropOpen(input.openId) }
+        // A form from no editor ([LoginInput.fromNoEditor]) takes no open editor's files and keeps no save.
+        write(
+            itemId, existing, doc, vaultId, fromEditor = input.fromEditor,
+            formRev = input.openedRev?.takeIf { itemId != null && input.openedItemId == itemId },
+        ).also { if (it == ActionResult.Ok) dropOpen(input.openId) }
     }
 
     override suspend fun saveCard(itemId: String?, input: CardInput, vaultId: String?): ActionResult = closedSave(input.name, itemId) ?: action {
@@ -1019,7 +1049,8 @@ internal class ContentController(
                 brand = if (SecretField.CARD_NUMBER in kept) base.card?.brand else CardNormalize.brand(input.number),
             ),
         )
-        write(itemId, existing, doc, vaultId).also { if (it == ActionResult.Ok) dropOpen(input.openId) }
+        write(itemId, existing, doc, vaultId, formRev = input.openedRev?.takeIf { itemId != null && input.openedItemId == itemId })
+            .also { if (it == ActionResult.Ok) dropOpen(input.openId) }
     }
 
     override fun cardNumberWarning(number: String): String? {
@@ -1041,7 +1072,8 @@ internal class ContentController(
         val base = existing?.doc ?: ItemDoc(type = "note", name = "")
         // A kept body stays as stored, byte for byte, whitespace and all.
         val notes = if (SecretField.NOTES in kept) base.notes else input.text.ifBlank { null }
-        write(itemId, existing, base.copy(name = input.name.trim(), notes = notes, favorite = input.favorite), vaultId)
+        val formRev = input.openedRev?.takeIf { itemId != null && input.openedItemId == itemId }
+        write(itemId, existing, base.copy(name = input.name.trim(), notes = notes, favorite = input.favorite), vaultId, formRev = formRev)
             .also { if (it == ActionResult.Ok) dropOpen(input.openId) }
     }
 
@@ -1052,6 +1084,21 @@ internal class ContentController(
      * A save that comes from no editor ([fromEditor] false: a passkey's) takes no open editor's files with it.
      * [mustReachServer]: the save is Ok only once the server took it; one that would wait in the queue fails instead
      * and leaves nothing waiting ([ContentSource.save]).
+     *
+     * An editor's save of an existing item goes from the revision the editor opened on: its draft's ([Draft.openedRev]),
+     * or [formRev] (the revision its kept form was opened at) where that is older, since a needless conflict copy loses
+     * nothing and a base too new loses a change. It is the put's base only where it differs from the revision held at
+     * the save ([existing]): a change that reached this device since the opening then meets the server's conflict
+     * handling, and the version the put displaces is kept as a conflict copy. A save with new files keeps it with its
+     * record ([keepSave]).
+     *
+     * A save with new files uploads them before its put, and a sync may move the item while they go up. The item's
+     * revision is read again once they are up, right before the engine's call, with nothing that suspends between that
+     * read and the engine's own read of the item: where it moved since [existing] was read, the put goes from the older
+     * of the opened revision and [existing]'s (the revision the document was built from), and no waiting put is folded
+     * into it, so a change that came in while the files went up meets the conflict handling too. Where the item did not
+     * move, before the save and while its files went up, no base is passed, and the engine folds the item's waiting puts
+     * into this one as before. A save with no draft of its item, a new item and a save from no editor pass none.
      */
     private suspend fun write(
         itemId: String?,
@@ -1060,12 +1107,16 @@ internal class ContentController(
         vaultId: String?,
         fromEditor: Boolean = true,
         mustReachServer: Boolean = false,
+        formRev: Long? = null,
     ): ActionResult {
         if (source.halted) return ActionResult.Failed(stoppedLine)
         if (existing == null) newHomeRefusal(vaultId)?.let { return it }
         val key = itemId ?: if (fromEditor) NEW_ITEM else NEW_PASSKEY_LOGIN
         if (!saving.add(key)) return ActionResult.NotDone(null) // this editor's save runs already
         val d = if (fromEditor) draft?.takeIf { it.itemId == itemId } else null
+        // The revision this editor opened on, as the put's base only where the item moved between the opening and the
+        // save's read of it ([existing]); a move while the new files go up is read again before the engine's call.
+        val openedBase = if (existing == null || d == null) null else listOfNotNull(d.openedRev, formRev).minOrNull()?.takeIf { it != existing.rev }
         try {
             val target = if (existing != null) vaultId ?: existing.vaultId else vaultId
             d?.saving = true
@@ -1076,7 +1127,7 @@ internal class ContentController(
                 if (d.uploadedTo != null && d.uploadedTo != home) d.rebind(crypto)
                 d.uploadedTo = home
                 val id = itemId ?: d.newItemId
-                if (d.added.isNotEmpty()) keepSave(d, itemId, existing, doc, home)?.let { return it }
+                if (d.added.isNotEmpty()) keepSave(d, itemId, existing, doc, home, openedBase)?.let { return it }
                 val pending = d.added.filter { it.id !in d.uploaded }
                 var done = d.added.size - pending.size
                 if (pending.isNotEmpty()) {
@@ -1101,8 +1152,17 @@ internal class ContentController(
             var queuedHere = false
             // A save kept here goes under the change id written with it, so its record, taken again, never puts it twice.
             val changeId = if (d != null && d.added.isNotEmpty()) d.keptChange else null
+            // Read again once the files are up: a sync while they went up may have moved the item past the revision the
+            // document was built from, and a put from the revision held now would take this document over that change.
+            // Moved: from the older of the opened revision and that one, never folded. Nothing suspends between this read
+            // and the engine's own read of the item.
+            val putBase = if (d != null && existing != null && itemId != null && source.item(itemId)?.rev != existing.rev) {
+                listOfNotNull(d.openedRev, formRev, existing.rev).minOrNull()
+            } else {
+                openedBase
+            }
             val r = notingUnkept(doc.name, itemId ?: draftId, kept = d?.keptId != null) {
-                source.save(itemId, withFiles, target, emptyList(), null, draftId, null, { queuedHere = true }, changeId, mustReachServer)
+                source.save(itemId, withFiles, target, emptyList(), null, draftId, putBase, { queuedHere = true }, changeId, mustReachServer)
             }
             // The copy closed for the policy's wipe while this save ran, with its change already in the copy's queue: the
             // policy's one try sends it, so it is not said as "not made" (it may or may not arrive; the notice tells). The
@@ -1127,6 +1187,7 @@ internal class ContentController(
                     if (d != null && draft === d) {
                         // Sent: the encrypted bytes are let go, not zeroed, since a transport may still hold them.
                         d.sealed.clear()
+                        // No app keeps its editor open after an Ok save: the draft goes with its editor, so no second Save needs its opened revision.
                         draft = null
                     }
                     ActionResult.Ok
@@ -1144,8 +1205,10 @@ internal class ContentController(
      * Keep the editor's save with its new files before anything is sent ([KeptSave]), so one a lock cuts short is
      * finished after the next unlock under the same ids ([resumeKeptSaves]), and a second Save of the same editor
      * replaces it. Each new file is set aside, encrypted as it already is. A failure answers what to say; null: kept.
+     * [openedRev]: the revision the editor opened on where it differs from the one held now ([write]), kept as
+     * [KeptSave.openedRev] beside the held one ([KeptSave.baseRev]) for the finish to put from.
      */
-    private fun keepSave(d: Draft, itemId: String?, existing: VaultItem?, doc: ItemDoc, home: String): ActionResult? {
+    private fun keepSave(d: Draft, itemId: String?, existing: VaultItem?, doc: ItemDoc, home: String, openedRev: Long?): ActionResult? {
         for (ref in d.added) {
             if (ref.id in d.keptFiles) continue
             val sealed = d.sealed[ref.id] ?: return ActionResult.Failed(ContentCopy.FILE_NOT_SET_ASIDE)
@@ -1167,6 +1230,7 @@ internal class ContentController(
             before = rows.map { it.id }, beforeSeals = rows.mapNotNull { r -> r.sealed?.let(::sealDigest) },
             keptBefore = earlier,
             changeId = freshId(crypto),
+            openedRev = openedRev,
         )
         when (kept.keep(save)) {
             ContentKeptSaves.Kept.KEPT -> Unit
@@ -1424,6 +1488,11 @@ internal class ContentController(
      * Finish a save a lock cut short, after a sync: its new files go up under their ids, then the item. A save older than
      * what happened since ([keptOlder]) adds only its new files to the item as it is now; nothing else of it is applied,
      * the files it took off included.
+     *
+     * Older or not is judged by the revision held when it was kept ([KeptSave.baseRev]). The put of a later one goes from
+     * the revision its editor opened on where the record holds one ([KeptSave.openedRev]: a change reached this device
+     * between the opening and the save), so the server meets that change as a conflict and keeps it as a conflict copy;
+     * otherwise as before.
      */
     private suspend fun finishKept(kept0: KeptSave): KeptEnd {
         // Its change id is written with it before anything is sent: one of a build before it gets one now, and waits for
@@ -1466,14 +1535,15 @@ internal class ContentController(
             }
         } else {
             // The later one: over the rows that waited before it (folded into this put), or over the revision one of them
-            // moved the item to; from the revision it was edited from otherwise.
+            // moved the item to; from the revision it was edited from otherwise. From the revision its editor opened on
+            // wherever the record holds one: a needless conflict copy loses nothing, a base too new loses a change.
             val moved = current != null && current.rev != p.baseRev
             // Moved, or waiting in the queue, by a change made before it: the files that change put on the item and this
             // save did not take off stay (an earlier save kept to finish, whose files this save's editor never saw).
             val doc = finishedDoc(p, current, older = false, keepHeld = overHeldChange(p, current))
             val r = source.save(
                 p.itemId, doc, p.vaultId, emptyList(), null, if (p.itemId == null) p.newItemId else null,
-                if (p.itemId != null && !waiting && !moved) p.baseRev else null, null, p.changeId,
+                p.openedRev ?: if (p.itemId != null && !waiting && !moved) p.baseRev else null, null, p.changeId,
             )
             when (r) {
                 is ItemResult.Ok -> if (r.value.earlier) KeptEnd.Finished(filesOnly = false, removalsNotKept = false, outcome = Written.APPLIED) else {
@@ -1603,8 +1673,14 @@ internal class ContentController(
      * under a key of its own as it is added (its plaintext zeroed then) and held, encrypted, in memory until the save.
      * A new item's id is minted when its editor opens, so every try of its save uses it. It lives while the editor is
      * open, never across a lock.
+     *
+     * [openedRev] is the revision of the item as this device held it when the editor opened ([openAttachmentDraft]): the
+     * revision of the values the editor shows. Null for a new item, or an item this device did not hold then. The
+     * editor's save goes from it where the item moved since ([write]): a put from the revision held at the save would
+     * take the values the editor read at its opening over a change that reached this device meanwhile, with no conflict
+     * for the server to meet and no copy kept.
      */
-    private class Draft(val itemId: String?, val newItemId: String) {
+    private class Draft(val itemId: String?, val newItemId: String, val openedRev: Long?) {
         val removed = LinkedHashSet<String>()
         val added = ArrayList<AttachmentRef>()
         val sealed = HashMap<String, ByteArray>()
@@ -1658,10 +1734,15 @@ internal class ContentController(
 
     private fun attachmentView(ref: AttachmentRef) = AttachmentView(ref.id, AttachmentRules.safeFileName(ref.name), ref.size)
 
+    /**
+     * An editor opened. Its draft ([Draft]) also records the revision of its item as this device holds it now
+     * ([Draft.openedRev]; null for a new item): the revision the editor's save goes from where the item moves before the
+     * save ([write]). Every app calls this as its editor opens, so no app passes a revision of its own.
+     */
     override fun openAttachmentDraft(itemId: String?) {
         if (closed) return
         draft?.takeIf { !it.saving }?.let(::giveUp)
-        draft = Draft(itemId, itemId ?: freshId(crypto))
+        draft = Draft(itemId, itemId ?: freshId(crypto), itemId?.let { source.item(it)?.rev })
         publish()
     }
 
@@ -3022,7 +3103,8 @@ internal class ContentController(
         val current = p.itemId?.let { source.open(it) }
         val older = keptOlder(p, current)
         val doc = finishedDoc(p, current, older, overHeldChange(p, current))
-        val base = if (older) current!!.rev else p.baseRev
+        // A later one goes from the revision its editor opened on where the record holds one ([KeptSave.openedRev]).
+        val base = if (older) current!!.rev else p.openedRev ?: p.baseRev
         val mutationId = Bytes.uuidV4FromBytes(crypto.sha256("kept-save|${p.id}|$base".encodeToByteArray()))
         fun sealed(top: Long?) = try {
             (source.sealedPut(mutationId, p.newItemId, doc, p.vaultId, base, isNew = p.itemId == null, top = top) as? ItemResult.Ok)?.value

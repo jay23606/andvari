@@ -180,7 +180,8 @@ class IphoneSharingMembersTest {
         }
 
         fun open() {
-            tap(SHARING)
+            screens.actions.openSharing()
+            seen()
             assertTrue(m.sharingOnShow(), "the bed: the page")
         }
 
@@ -205,7 +206,6 @@ class IphoneSharingMembersTest {
     }
 
     private companion object {
-        const val SHARING = "vault.sharing"
         const val BACK = "vault.sharing.back"
         const val VAULTS_TITLE = "vault.sharing.vaults.title"
         const val INCOMING_TITLE = "vault.above.prompts.title"
@@ -519,7 +519,7 @@ class IphoneSharingMembersTest {
         b.back()
         assertEquals(listOf(OPEN, CLOSE, OPEN, CLOSE), b.api.kinds())
         assertNull(b.api.members)
-        assertTrue(SHARING in b.ids(), "the list stands")
+        assertTrue(IphoneVaultRows.SEARCH in b.ids(), "the list stands")
         // The way back with no list open asks nothing.
         b.open()
         b.back()
@@ -528,7 +528,7 @@ class IphoneSharingMembersTest {
         // A members screen that stands while the page does not never hides the vault's list.
         b.put(a, member(0, PersonName.Contact("Ann")))
         val list = b.ids()
-        assertTrue(SHARING in list, "the list drawn: $list")
+        assertTrue(IphoneVaultRows.SEARCH in list, "the list drawn: $list")
         assertEquals(emptyList(), list.filter { it.startsWith(M) })
         b.api.members = null
         b.seen()
@@ -559,14 +559,14 @@ class IphoneSharingMembersTest {
         assertNotNull(b.api.members)
 
         b.open()
-        b.screens.actions.openSettings()
-        assertTrue(b.m.settingsOnShow(), "the bed: Settings over the page")
+        b.screens.actions.openHealth()
+        assertTrue(b.m.healthOnShow(), "the bed: Password health over the page")
         b.screens.actions.openMembers(VAULT_A) {}
         b.screens.actions.closeMembers()
         b.seen()
         assertEquals(emptyList(), b.api.asked, "under another page")
         assertNotNull(b.api.members)
-        b.screens.actions.closeSettings()
+        b.screens.actions.closeHealth()
         b.seen()
         assertTrue(b.m.sharingOnShow(), "the bed: the page again")
 

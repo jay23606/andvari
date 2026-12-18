@@ -311,8 +311,8 @@ test("a field in the viewport but covered at the tap is not looked at again, and
   assert.equal(f.open(), 0);
 });
 
-test("a field the viewport gave no answer about at the tap is not looked at again", async () => {
-  const f = field([[FIRST_VIEW_LIMIT_MS + 100, "shown"]]);
+test("a field the viewport gave no answer about at the tap, that no longer holds focus then, is not looked at again", async () => {
+  const f = field([[FIRST_VIEW_LIMIT_MS + 100, "shown"]], { still: () => false });
   assert.equal(await f.take(), false);
   assert.equal(f.endedAt(), FIRST_VIEW_LIMIT_MS);
   assert.deepEqual(f.asked, ["seen"]);

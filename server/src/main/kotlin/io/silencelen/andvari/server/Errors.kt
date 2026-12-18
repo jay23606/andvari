@@ -47,7 +47,7 @@ fun unavailable(code: String): Nothing = throw ApiException(503, code)
 
 /**
  * `421 origin_moved` (spec 03 section 2.1): the request names another origin than this server's canonical one for its
- * proof. The same bytes on every route and for every caller (on a † route, after the session's own token check): no
+ * proof (at row 95, the legacy upgrade's verify, which carries no proof: for its old password). The same bytes on every route and for every caller (on a † route, after the session's own token check): no
  * account data, no `Retry-After`, no `Location`, nothing that names the canonical origin (the signed card says where
  * the server is), and kept by no cache.
  */

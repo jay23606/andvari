@@ -6,11 +6,12 @@ import { initSodium } from "../crypto/sodium";
 import { KdfPolicyError } from "../crypto/keys";
 import { Account } from "../vault/account";
 import { wipeAtLock } from "../vault/lockwipe";
+import { askNoticeFor, browserAskPlace, type WebAskGate, webAskGateOf } from "../vault/askgate";
 import { dropHeldKit } from "../vault/kithold";
 import { endKitCaptures } from "../vault/kitcapture";
 import { storedCardNamesOperator } from "../vault/operatorcheck";
 import { ANOTHER_ACCOUNT_SIGNED_IN, fill, kdfRefusalText, LOCK_INTERRUPTED_WORK, OFFLINE_COPY_OFFER, OPERATOR_NOT_ON_WEB, policyWipeText, REMADE_ACCOUNT_REMEMBERED, RESTORED_STOPPED, SIGN_OUT_KEPT_NOT_REMOVED, SIGN_OUT_NOT_CONFIRMED } from "./copy";
-import { OFFLINE_COPY_OFF_ARMED_LABEL, OFFLINE_COPY_OFF_KEEP, offlineCopyOffAsk, offlineCopyOffSentLine } from "./copy";
+import { OFFLINE_COPY_OFF_KEEP, offlineCopyOffArmedLabel, offlineCopyOffAsk, offlineCopyOffSentLine, type OwedAtRemoval, owedAfterRemovalLines, owedAtRemovalCounted, removedAtStartLines } from "./copy";
 import { EXPORT_ASK_LOCKED } from "./copy";
 import { EXPORT_ASK_LOCK_REASON, type LockReason } from "../export/exportask";
 import { RESTORE_STOP } from "../vault/restorestop";
@@ -18,8 +19,8 @@ import { dismissRemembered, REMEMBERED_NOTICES_KEY, rememberedNotices } from "..
 import { onPolicyWipeMadeLater, type PolicyWipeNotice, retryHeldPolicyWipes, senderForCopy, serverNameOf, takePolicyWipeNotice } from "../vault/policywipe";
 import { bakedInstance } from "../vault/publicinstance";
 import { VaultStore } from "../vault/store";
-import { clientEndWaitsForStop, createWebContext, endedCopyHold, endRestoreStopAtSignOut, endsAsOperator, expireHeldCopies, heldWithoutPin, listenForRestoreStop, operatorEndUnderWay, readStopAtStart, serverEndStopWithin, stopSessionTraffic, type WebContext } from "./opensession";
-import { endByClientDecision, endedUnconfirmed, endSessionByServer, firstScreenAccount, heldEndNotice, keptChangesLine, lostChangesLine, sessionEndLine } from "./sessionend";
+import { clientEndWaitsForStop, copiesOwedAtEnd, createWebContext, endedCopyHold, endRestoreStopAtSignOut, endsAsOperator, expireHeldCopies, heldWithoutPin, listenForRestoreStop, operatorEndUnderWay, readStopAtStart, serverEndStopWithin, START_STOP_READ_MS, stopSessionTraffic, type WebContext } from "./opensession";
+import { endByClientDecision, endedUnconfirmed, endSessionByServer, firstScreenAccount, heldEndNotice, keptChangesLine, landedElsewhereNotice, lostChangesLine, NO_OWED_COPIES, sessionEndLine } from "./sessionend";
 import { Welcome, type LoginMeta } from "./Welcome";
 import { BrandSigil } from "./Sigil";
 import { Busy } from "./Busy";
@@ -39,6 +40,9 @@ import {
   applyOrgOfflineCachePolicy,
   clearTurnOffWaits,
   finishWaitingTurnOff,
+  owedNoteDrawnByEnd,
+  owedNoteNotDrawnByEnd,
+  type OwnCopyOffResult,
   type OwnCopyTab,
   turnOwnOfflineCopyOff,
   policyWipeQuestion,
@@ -67,6 +71,11 @@ import {
   REVOKE_UNCONFIRMED,
   setOfflineCopyEnabled,
   settleForgettings,
+  onOwedRemovedAtStart,
+  owedRemovedAtStartSaid,
+  owedRemovedNotesToDraw,
+  endSaysOwed,
+  endSaysGivenUp,
   shouldOfferCacheNudge,
   tokensKeptAcrossLock,
   unsentChangeCount,
@@ -121,6 +130,26 @@ const CACHE_NUDGE_ACCEPTED = "Offline copy turned on — it will be created at y
 /** A14 (F5): how long a per-tab lock waits for the Vault's usage flush before revoking (H33 order). */
 const LOCK_USAGE_FLUSH_WAIT_MS = 2_000;
 
+/** The plain lock lines whose place the ask's lock line takes: the person's own lock and another tab's. */
+const PLAIN_LOCK_LINES: readonly string[] = ["Locked.", "Locked in another tab."];
+
+/**
+ * The line of [userId]'s unlock card, whose phase says [notice]. While that account's ask stands locked after five wrong
+ * answers, the card says why, in the tab where the fifth wrong answer was given, in every other tab the lock brings along
+ * and after a reload alike: a card with no line, or with a plain lock line, says the ask's lock line instead, and a plain
+ * lock line followed by more (the server did not confirm the end of the tab's session, the lock cut off work on its way)
+ * keeps what follows after it. A line that already says why, and any other line, stay as they are. The lock is read here,
+ * as the card is drawn, as a plain value from what this browser keeps for the ask: the lock screen holds no gate. It
+ * names one account only, and a master-password way in clears it.
+ */
+function unlockCardLine(notice: string | undefined, userId: string): string | undefined {
+  const line = notice ?? "";
+  const plainStart = line === "" ? "" : PLAIN_LOCK_LINES.find((plain) => line === plain || line.startsWith(`${plain} `));
+  if (plainStart === undefined) return notice;
+  if (askNoticeFor(browserAskPlace(), userId) !== "ask-locked-after-wrong-answers") return notice;
+  return EXPORT_ASK_LOCKED + line.slice(plainStart.length);
+}
+
 /** The notice of copies a server's rule removed, with the copies it counts (each one's account id, as kept). */
 type WipeNotice = { readonly notice: PolicyWipeNotice; readonly copies: readonly string[] };
 
@@ -163,16 +192,57 @@ export function App() {
   // A copy a server's policy removed: the notice kept apart from the copy, taken once when the
   // app starts (a tab closed before it could say it) and after each such wipe.
   const [policyWipe, setPolicyWipe] = useState<WipeNotice | null>(() => takeWipeNotice());
+  // A made wipe of a copy (a start's, or any end's) removed owed conflict copies with it that its end did not say: the line
+  // said on the next screen drawn after it (one per copy), and shown until dismissed. The notes are read from where the
+  // wipe kept them and cleared there, by their ids, only after the render that shows the line has committed (the effect
+  // below), so a tab closed in between says them at the next start: a second showing, never a lost line.
+  const [removedAtStart, setRemovedAtStart] = useState<string | null>(null);
+  // The ids of the notes this tab has put in the line and not cleared yet, and those of them in the render being committed.
+  const removedAtStartShown = useRef<number[]>([]);
+  const [removedAtStartDrawn, setRemovedAtStartDrawn] = useState<readonly number[]>([]);
+  const sayOwedRemovedAtStart = useCallback(() => {
+    // Only notes this tab has not drawn yet: one already in the line has its clearing on its way, and a note another tab
+    // made since is never taken for one of them.
+    const fresh = owedRemovedNotesToDraw(removedAtStartShown.current);
+    if (fresh.length === 0) return;
+    // Each note's owed copies, then its given-up versions (a note of its own, made right after theirs).
+    const lines = fresh.flatMap((t) => removedAtStartLines(t.n, t.g ?? 0));
+    removedAtStartShown.current = [...removedAtStartShown.current, ...fresh.map((t) => t.id)];
+    setRemovedAtStart((was) => [was, ...lines].filter(Boolean).join(" "));
+    setRemovedAtStartDrawn([...removedAtStartShown.current]);
+  }, []);
   // After "Forget the earlier account on this device": the addresses whose new account this browser
   // now remembers, each said once and kept until dismissed, also across a reload, a lock and a closed tab.
   const [remembered, setRemembered] = useState<string[]>(() => rememberedNotices());
   // A turn-off of the open account's own copy, asked while the server couldn't be reached, found at this opening: its
   // send left changes unsent (the count ask, with the lead-in), or it sent them all and the copy went (said once).
   const [copyOff, setCopyOff] = useState<
-    | { readonly kind: "ask"; readonly userId: string; readonly notSent: number | null; readonly busy: boolean }
-    | { readonly kind: "done"; readonly userId: string; readonly line: string }
+    | { readonly kind: "ask"; readonly userId: string; readonly notSent: number | null; readonly owed: OwedAtRemoval | null; readonly busy: boolean }
+    | { readonly kind: "done"; readonly userId: string; readonly line: string; readonly owedNote?: number }
     | null
   >(null);
+  // The note the removal at that opening made of the owed copies that went with the copy, held for the bar's line ([id]
+  // is its owedNote; [said], how many of them that line counts): set in the same step as the bar, so the render that
+  // commits one commits the other. Once that render has committed (the effect below), the note is cleared where the bar
+  // is on the screen and its line counts at least the note's count, and let go to the screen drawn otherwise (a lock, a
+  // new session, another bar, a line that counts fewer): said at least once in this tab, never lost.
+  const [offOwedNote, setOffOwedNote] = useState<{ readonly id: number; readonly said: number } | null>(null);
+  // A landing on the first screen for a session that ended elsewhere while this tab had its vault open: the notice it
+  // landed with, and that notice with the conflict copies owed only in the page's memory, which went with the page.
+  const [landedOwed, setLandedOwed] = useState<{ readonly notice: string; readonly line: string } | null>(null);
+  /**
+   * After a landing with [notice] for [userId]'s session that ended elsewhere: the copies owed only in the open page of
+   * [store] (null: no vault was open, so none) are counted, within the bound a start's read of the copy takes, and said
+   * after the notice while that landing is on show. The landing itself is made at once, as before.
+   */
+  const sayOwedAfterLanding = useCallback((notice: string, userId: string, store: VaultStore | null) => {
+    setLandedOwed(null);
+    if (store === null) return;
+    void copiesOwedAtEnd(userId, store, { readCopy: false, pageWaitMs: START_STOP_READ_MS }).then((owed) => {
+      const line = landedElsewhereNotice(notice, owed);
+      if (line !== notice) setLandedOwed({ notice, line });
+    });
+  }, []);
   // A notice raised, or dismissed, in another tab is drawn here at once, not only at this tab's next unlock or reload.
   useEffect(() => {
     const onNoticesChanged = (e: StorageEvent) => {
@@ -243,12 +313,22 @@ export function App() {
             ? { userId: p0.account.userId, personalVaultId: p0.account.personalVaultId, pulled: () => p0.store.pulledInThisSession(), mayWrite: (v: string) => p0.store.mayWrite(v) }
             : null;
         const question = uid === null ? null : policyWipeQuestion(open, uid);
+        // The account open in this tab seals a change over a flagged row above the item's archived versions; where none
+        // is open, such a change is not sent and is counted as not sent.
+        const sealing = p0.kind === "vault" ? p0.account : undefined;
         const sent =
-          allowed || uid === null || question === null ? null : { send: senderForCopy(ctx.client, ctx.wire, uid, question), server: serverNameOf(ctx.pins, ctx.origin), mayWrite: question };
+          allowed || uid === null || question === null ? null : { send: senderForCopy(ctx.client, ctx.wire, uid, question, sealing), server: serverNameOf(ctx.pins, ctx.origin), mayWrite: question };
         // A device looks for the jump before it follows the server's rules: the number of
         // the server's last jump that this answer carried is held against each copy's cursor before the rule acts on it.
         const jump = p.lastJumpRev;
-        void applyOrgOfflineCachePolicy(allowed, uid, sent, {}, jump).then(async (kept) => {
+        // The conflict copies the open page owes are sent once before the removal, as the changes are; after it, the
+        // page says which of those the copy kept went with it (those it keeps in its memory are sent at its next sync).
+        const openStore = p0.kind === "vault" ? p0.store : null;
+        const removal = async () => {
+          if (sent !== null && openStore !== null) await openStore.sendOwedCopiesOnce();
+          return applyOrgOfflineCachePolicy(allowed, uid, sent, openStore === null ? {} : { owedGoneWith: (ids) => openStore.owedCopiesGoneWith(ids) }, jump);
+        };
+        void removal().then(async (kept) => {
           // Said only now that the copy is gone; kept here too where storage refused to keep it.
           if (kept !== null) setPolicyWipe(takeWipeNotice() ?? { notice: kept, copies: uid === null ? [] : [uid] });
           // The card stopped verifying since the read (the one try was held back for it): the wipe waits for the card,
@@ -364,13 +444,27 @@ export function App() {
   }, []);
 
   /** What a turn-off of [account]'s own copy sends with: this tab's session and wire (as a server's policy wipe sends),
-   *  and the question the open store asks of each change before it is sent (policyWipeQuestion). Null before the start. */
+   *  the question the open store asks of each change before it is sent (policyWipeQuestion), and the open account, which
+   *  seals a change over a flagged row above the item's archived versions. Null before the start. */
   const ownCopyTab = (account: Account, store: VaultStore): OwnCopyTab | null => {
     const ctx = ctxRef.current;
     if (ctx === null) return null;
     const open = { userId: account.userId, personalVaultId: account.personalVaultId, pulled: () => store.pulledInThisSession(), mayWrite: (v: string) => store.mayWrite(v) };
-    return { client: ctx.client, wire: ctx.wire, mayWrite: policyWipeQuestion(open, account.userId) };
+    // The owed conflict copies the removal meets, counted by the open store apart from the changes, and the server's name
+    // the lines after the removal say. A removal that asks nothing first notes them, and holds the note for the line this
+    // page draws after it (finishTurnOffAtOpening) where this vault is still open here as the removal is made.
+    return { client: ctx.client, wire: ctx.wire, mayWrite: policyWipeQuestion(open, account.userId), account, owed: () => store.owedCopiesAtRemoval(), server: serverNameOf(ctx.pins, ctx.origin), drawsOwedAfter: () => stillOpen(account.userId) };
   };
+
+  /**
+   * The lines after a turn-off of [store]'s own copy that removed it: the owed copies that went with it ([r].owed), only
+   * where the removal was told that this end says them ([r].owedSaidByEnd); otherwise the removal says them itself. The
+   * given-up versions that went with it likewise, only where this end said them in its question ([r].givenUpSaidByEnd).
+   */
+  const owedGoneAfterTurnOff = async (store: VaultStore, r: OwnCopyOffResult, tab: OwnCopyTab): Promise<string[]> =>
+    r.owed === undefined || r.owedSaidByEnd !== true
+      ? []
+      : owedAfterRemovalLines(await store.owedCopiesGoneWith(r.owed.atRest, r.givenUpSaidByEnd === true ? r.owed.givenUpAtRest : undefined), tab.server ?? "");
 
   /** Whether [userId]'s vault is still the one open in this tab (a lock or a sign-out ends what was started for it). */
   const stillOpen = (userId: string): boolean => {
@@ -383,7 +477,11 @@ export function App() {
    * the store's own send of what waits, then the turn-off's one try for what is left, and the copy goes only when
    * nothing is left unsent. Otherwise the count is asked again at the top of the vault. [before]: the ids of the changes
    * that waited before this opening sent any. The line said once the copy is gone counts only the changes the server
-   * really took in this opening (the store's sends of those, and the turn-off's own), never one it refused.
+   * really took in this opening (the store's sends of those, and the turn-off's own), never one it refused. The owed
+   * copies that went with the copy are said once: the removal notes them as it is made ([r].owedNote, held for this
+   * line); the line clears that note once it is drawn, where it counts at least the note's count, and where it is not
+   * drawn (the vault closed first, or no line of them) or counts fewer, the note is let go to the screen drawn. A tab
+   * closed in between says the note at the next start.
    */
   const finishTurnOffAtOpening = async (account: Account, store: VaultStore, before: readonly string[] | null) => {
     const userId = account.userId;
@@ -395,31 +493,52 @@ export function App() {
     if (r.gone) {
       // CR-01: the copy the live store held is gone: sever the store from the dead handle now.
       store.demoteCache();
-      const line = before !== null ? offlineCopyOffSentLine(store.sentOf(before) + r.sent) : undefined;
-      if (stillOpen(userId)) setCopyOff(line === undefined ? null : { kind: "done", userId, line });
+      // The changes the server took, then the owed conflict copies that went with the copy (counted apart).
+      const sentLine = before !== null ? offlineCopyOffSentLine(store.sentOf(before) + r.sent) : undefined;
+      const lines = [sentLine, ...(await owedGoneAfterTurnOff(store, r, tab))].filter((l): l is string => l !== undefined);
+      const note = r.owedNote;
+      if (stillOpen(userId) && lines.length > 0) {
+        // The bar and its note in one step: once the render that holds the bar has committed, cleared where the bar's
+        // line counts at least the note's count (the page's count at rest), let go otherwise.
+        setCopyOff({ kind: "done", userId, line: lines.join(" "), owedNote: note });
+        if (note !== undefined) setOffOwedNote({ id: note, said: r.owed?.atRest.length ?? 0 });
+      } else if (stillOpen(userId)) {
+        // No line of them to show: the note is let go, never cleared, and the screen drawn says it.
+        setCopyOff(null);
+        if (note !== undefined) owedNoteNotDrawnByEnd(note);
+      }
+      // The vault closed before the line was drawn: the screen drawn says the note.
+      else if (note !== undefined) owedNoteNotDrawnByEnd(note);
       return;
     }
     if (r.notSent === 0 || !stillOpen(userId)) return;
-    setCopyOff({ kind: "ask", userId, notSent: r.notSent, busy: false });
+    setCopyOff({ kind: "ask", userId, notSent: r.notSent, owed: r.owed ?? null, busy: false });
   };
 
   /** The bar's armed button: the copy goes at the count shown; a count that moved shows the new line instead. */
-  const copyOffArmed = async (account: Account, store: VaultStore, notSent: number | null) => {
+  const copyOffArmed = async (account: Account, store: VaultStore, notSent: number | null, owed: OwedAtRemoval | null) => {
     const userId = account.userId;
     const tab = ownCopyTab(account, store);
     if (tab === null) return;
-    setCopyOff({ kind: "ask", userId, notSent, busy: true });
-    const r = await turnOwnOfflineCopyOff(userId, tab, { notSent });
+    setCopyOff({ kind: "ask", userId, notSent, owed, busy: true });
+    const r = await turnOwnOfflineCopyOff(userId, tab, { notSent, owed });
     if (!stillOpen(userId)) return;
     // Not tried (no session of the account in this tab, or the run failed before it counted): the bar stays as it was.
     if (!r.tried) {
-      setCopyOff({ kind: "ask", userId, notSent, busy: false });
+      setCopyOff({ kind: "ask", userId, notSent, owed, busy: false });
       return;
     }
-    if (r.gone) store.demoteCache();
-    // Gone (the person's own second click, over the count the bar said): the bar closes. Still there with nothing left
-    // unsent: nothing more to ask. Otherwise the new count, and the button then removes at that one.
-    setCopyOff(r.gone || r.notSent === 0 ? null : { kind: "ask", userId, notSent: r.notSent, busy: false });
+    if (r.gone) {
+      store.demoteCache();
+      // Gone (the person's own second click, over the count the bar said): the bar closes, or says the owed conflict
+      // copies that went with the copy.
+      const lines = await owedGoneAfterTurnOff(store, r, tab);
+      if (stillOpen(userId)) setCopyOff(lines.length === 0 ? null : { kind: "done", userId, line: lines.join(" ") });
+      return;
+    }
+    // Still there with nothing left unsent and no owed copy counted: nothing more to ask. Otherwise the new count, and
+    // the button then removes at that one.
+    setCopyOff(r.notSent === 0 && !owedAtRemovalCounted(r.owed) ? null : { kind: "ask", userId, notSent: r.notSent, owed: r.owed ?? null, busy: false });
   };
 
   const onUnlocked = (account: Account, store: VaultStore, meta: LoginMeta) => {
@@ -435,6 +554,7 @@ export function App() {
     // The session just kept took the address's record afresh where a forgetting left it new: its notice is read now.
     setRemembered(rememberedNotices());
     setCopyOff(null); // an earlier session's bar about the copy is not this one's
+    setLandedOwed(null); // nor an earlier landing's line about its page's owed copies
     // §4.4: a copy read under a forked pin asks nothing of the server: no nudge (it would write), no policy probe (the
     // last-known auto-lock window persisted for this user stands).
     if (store.isReadOnlyCopy()) {
@@ -508,6 +628,10 @@ export function App() {
     // browser's own) leaves them, sealed, to their day, and counts as lost only what goes with the copy.
     const own = kind === "user" && !byBrowser;
     const unsynced = uid ? await (own ? pendingSyncCount(uid) : pendingLostKeepingHeld(uid)) : 0;
+    // The conflict copies owed here and not yet taken, counted apart from the changes: those the copy keeps go with it,
+    // and those only in this page's memory go with the session. The person's own sign-out asked at its count of them.
+    const shown = phaseRef.current;
+    const owed = own ? NO_OWED_COPIES : await copiesOwedAtEnd(uid, shown.kind === "vault" && shown.account.userId === uid ? shown.store : null);
     // Audit F07 kept the gate this comment describes — a fully-synced device still took the whole
     // destructive path (session cleared, offline copy deleteDatabase'd) off one click of a control
     // that reads like an account switcher — but implemented it as a native window.confirm right
@@ -520,7 +644,7 @@ export function App() {
     // SignOutLink, or it will wipe without asking. `unsynced` is still read here — the "expired"
     // notice below surfaces the count that could not be blocked.
     // "unconfirmed" (a session this browser could not confirm in time) did not expire: its count has a line of its own.
-    const lostCount = lostChangesLine(kind, notice, unsynced);
+    const lostCount = lostChangesLine(kind, notice, unsynced, owed);
     // bug-web--0 (spec 03): a USER sign-out revokes the device session server-side BEFORE the
     // local wipe — bounded + best-effort, mirroring the natives; without it the refresh token
     // stays refreshable for ~30 days. "expired"/"revoked" skip it (already dead server-side).
@@ -544,6 +668,11 @@ export function App() {
     if (uid !== null) clearEditorCuts(uid);
     clearSession();
     clientRef.current?.setTokens(null);
+    // An end the person did not ask for says the owed copies it counted at rest in its own line (lostCount): the wipe says
+    // only the rest. The person's own sign-out said those its ask counted, the count this tab read last (session.ts
+    // takeOwedSaidByEnd). So too of the given-up versions the copy keeps (those its held copies keep stay with them here).
+    if (uid && !own) endSaysOwed(uid, owed.atRest);
+    if (uid && !own) endSaysGivenUp(uid, owed.givenUpAtRest ?? 0);
     if (uid && !own) void wipeVaultCache(uid, { keepHeld: true });
     else if (uid) void wipeVaultCache(uid);
     // The person's own sign-out ends a stop after a jump of the server's counter (vault/restorestop.ts): the copy's wipe
@@ -594,6 +723,8 @@ export function App() {
   // the session's last uses land first (the H33 flush-before-revoke rule).
   const usageFlushRef = useRef<(() => Promise<void>) | null>(null);
   const perTabLockRef = useRef(false);
+  /** The ask gate of the vault open in this tab, ended at the start of every lock road; null when none is open. */
+  const askGateRef = useRef<WebAskGate | null>(null);
 
   // A14 (F5): a browser NOT opted into the offline copy keeps no token once locked.
   // Lock (manual, idle, or a lock announced by another tab) therefore: lets the Vault's usage flush
@@ -614,6 +745,8 @@ export function App() {
   // neither its sign copy nor the password past the lock.
   const lockPerTab = useCallback(async (notice: string, meta: Session, revoke: boolean) => {
     endKitCaptures("lock");
+    // The lock starts here: the ask's grace and any waiting ask end now, not once the session's flush has ended.
+    askGateRef.current?.endAtLock();
     if (perTabLockRef.current) return;
     perTabLockRef.current = true;
     try {
@@ -647,6 +780,9 @@ export function App() {
   // ever persisted (spec 01 §8). That is the offline-copy-ON browser; without the
   // offline copy the lock is lockPerTab above (A14, F5).
   const lockLocal = useCallback((notice: string) => {
+    // The lock starts here: from now on no show, copy or download hands anything out, and an answer to a waiting ask
+    // opens no grace.
+    askGateRef.current?.endAtLock();
     // A kit capture's hold at sign-in or unlock ends with any lock of this browser.
     endKitCaptures("lock");
     const meta = loadSession();
@@ -678,7 +814,7 @@ export function App() {
   // Stable identities: Vault's WS-subscription effect depends on onRevoked — a fresh
   // closure per render would tear down and re-mint the events socket every render.
   // The lock the person asks for says "Locked."; the lock after five wrong answers to the ask before an export says why.
-  // The line lives only in this tab's lock card: a reload shows the plain unlock.
+  // Other tabs and a reload read the same line from what the browser keeps for the account (unlockCardLine).
   const onManualLock = useCallback((reason?: LockReason) => lock(reason === EXPORT_ASK_LOCK_REASON ? EXPORT_ASK_LOCKED : "Locked."), [lock]);
   // Design §4.4 "A session the server ends does not delete the device's copy": the session ends and its tokens go
   // (sessionend.ts endSessionByServer). With the offline copy on, the copy, its unsent changes and the session record
@@ -715,6 +851,8 @@ export function App() {
         dropHeldPair(clientRef.current); // the client is bound to the ended account, so the other account's record is not written
         clearTabTokens();
         setPhase((q) => (q.kind === "vault" || q.kind === "unlock" ? { kind: "welcome", notice: ANOTHER_ACCOUNT_SIGNED_IN } : q));
+        // The copies owed only in this page's memory go with it: said after the landing.
+        if (held !== null) sayOwedAfterLanding(ANOTHER_ACCOUNT_SIGNED_IN, held, p.kind === "vault" && p.account.userId === held ? p.store : null);
         return;
       }
       // Where another tab signed the same account in afresh during the read (the record holds another refresh token, or
@@ -741,7 +879,10 @@ export function App() {
       const uid = end.session.userId;
       if (deletedAccountRef.current === uid) return; // the deletion's own landing wins (see signOut)
       // A storage that did not answer the read of the stop in time is not asked for the count: the card goes up within the bound.
-      const kept = keptChangesLine(stop === "not_read" ? 0 : await pendingSyncCount(uid));
+      // The conflict copies owed here and not yet taken are counted apart from the changes: those the copy keeps stay with
+      // it, and those only in this page's memory go with the session (that count is waited for within the same bound).
+      const owed = await copiesOwedAtEnd(uid, p.kind === "vault" && p.account.userId === uid ? p.store : null, stop === "not_read" ? { readCopy: false, pageWaitMs: START_STOP_READ_MS } : {});
+      const kept = keptChangesLine(stop === "not_read" ? 0 : await pendingSyncCount(uid), owed);
       // The card says a session not confirmed itself (Welcome, sessionend.ts endedUnconfirmed): not said twice.
       setPhase({ kind: "unlock", session: end.session, notice: heldEndNotice(kind, notice, line, kept) });
     },
@@ -806,12 +947,15 @@ export function App() {
         lockRevokeRef.current = clientRef.current?.endSession() ?? null;
         dropHeldPairLeavingRecord(clientRef.current);
       }
-      if (unsent === 0) {
+      // The conflict copies owed here and not yet taken, counted apart from the changes: the copy stays over those it keeps,
+      // as over its changes; those only in this page's memory go with the session, and alone they leave nothing to keep.
+      const owed = await copiesOwedAtEnd(uid, p.kind === "vault" && p.account.userId === uid ? p.store : null);
+      if (unsent === 0 && owed.atRest === 0) {
         await signOut(notice, kind, undefined, true);
         return;
       }
       const revoked = kind === "user" ? await revokeForSignOut(clientRef.current, lockRevokeRef.current, lockRevokeUnconfirmed(uid)) : true;
-      const end = endByClientDecision(clientRef.current, notice, unsent);
+      const end = endByClientDecision(clientRef.current, notice, unsent, owed);
       if (end.kind === "sign_out") {
         // The record went meanwhile: the sign-out reads the same answer (lockRevokeRef is let go only after it).
         await signOut(notice, kind, undefined, true);
@@ -921,9 +1065,12 @@ export function App() {
           // W4: without the offline copy this tab's pair is its own device session — revoked, then dropped.
           void dropOnSignOutElsewhere(clientRef.current, v.revokeOwn);
           clearTabTokens(); // A14 (F5): this tab's own pair goes with the sign-out
+          const shown = phaseRef.current;
           setPhase((p) =>
             p.kind === "vault" || p.kind === "unlock" ? { kind: "welcome", notice: "Signed out in another tab." } : p,
           );
+          // The copies owed only in this page's memory go with it: said after the landing.
+          if (shown.kind === "vault") sayOwedAfterLanding("Signed out in another tab.", shown.account.userId, shown.store);
           return;
         case "lockWithoutRevoke":
           // Another tab turned the offline copy OFF and took the shared pair into its own sessionStorage.
@@ -965,7 +1112,10 @@ export function App() {
       if (landing.kind === "event") return onStorage(landing.event as StorageEvent);
       // Another account is signed in on this browser now: this tab's pair is already dropped (nothing was sent).
       clearTabTokens();
+      const shown = phaseRef.current;
       setPhase((p) => (p.kind === "vault" || p.kind === "unlock" ? { kind: "welcome", notice: ANOTHER_ACCOUNT_SIGNED_IN } : p));
+      // The copies owed only in this page's memory go with it: said after the landing.
+      if (shown.kind === "vault") sayOwedAfterLanding(ANOTHER_ACCOUNT_SIGNED_IN, shown.account.userId, shown.store);
     };
     window.addEventListener("storage", onStorage);
     return () => {
@@ -1074,6 +1224,39 @@ export function App() {
     if (openStore === null) return;
     return () => openStore.close();
   }, [openStore]);
+  // The fifth wrong answer to any ask of the open vault (a show, a copy, a download, the history's Show, the setting
+  // turned off) locks it the same way and with the same line as the export's ask does. A lock heard from another tab
+  // only refuses here: the tab that counted it brings this one along on the lock channel.
+  useEffect(() => {
+    const gate = webAskGateOf(openStore);
+    askGateRef.current = gate;
+    if (gate === null) return;
+    const stop = gate.onAskLock((fromHere) => {
+      if (fromHere) onManualLock(EXPORT_ASK_LOCK_REASON);
+    });
+    return () => {
+      stop();
+      if (askGateRef.current === gate) askGateRef.current = null;
+    };
+  }, [openStore, onManualLock]);
+  // The owed conflict copies a made wipe removed and its end did not say are said on the first screen drawn after it,
+  // whatever screen it is (an open vault, where the start's opening made the wipe), and taken from where the wipe kept
+  // them once they are drawn.
+  const screenDrawn = phase.kind !== "loading";
+  useEffect(() => {
+    if (screenDrawn) sayOwedRemovedAtStart();
+  }, [screenDrawn, sayOwedRemovedAtStart]);
+  // A wipe made once a screen is drawn (a start's: finishOwedWipes, settleForgettings, an opening's; or any end's) is said
+  // there as it is made.
+  useEffect(() => (screenDrawn ? onOwedRemovedAtStart(sayOwedRemovedAtStart) : undefined), [screenDrawn, sayOwedRemovedAtStart]);
+  // Runs after the render that put those notes in the line has committed: only now are they cleared where the wipe kept
+  // them, exactly the notes drawn, by their ids.
+  useEffect(() => {
+    if (!screenDrawn || removedAtStartDrawn.length === 0) return;
+    owedRemovedAtStartSaid(removedAtStartDrawn);
+    removedAtStartShown.current = removedAtStartShown.current.filter((id) => !removedAtStartDrawn.includes(id));
+    setRemovedAtStartDrawn([]);
+  }, [screenDrawn, removedAtStartDrawn]);
   // After that close, once the session's work on its way has settled, the opened account's keys are zero-filled
   // (vault/lockwipe.ts): nothing of them stays in the tab after a lock, and nothing is sealed under a zeroed key.
   useEffect(() => {
@@ -1103,15 +1286,27 @@ export function App() {
   // bar survives lock/unlock/sign-out and every in-vault navigation; it blocks
   // nothing — the server serves the web bundle, so the one Reload click IS the update.
   // BL-1: the current lock/sign-out/enroll reason line (welcome + unlock phases carry it).
+  // On an unlock card the line is read again at each drawing: while the account's ask stands locked, it says why.
   const phaseNotice =
-    phase.kind === "welcome" || phase.kind === "unlock" ? phase.notice : phase.kind === "deletionUnknown" ? DELETION_MOST_LIKELY_DONE : undefined;
+    phase.kind === "unlock" ? unlockCardLine(phase.notice, phase.session.userId) : phase.kind === "welcome" ? phase.notice : phase.kind === "deletionUnknown" ? DELETION_MOST_LIKELY_DONE : undefined;
   // B2-11: the nudge shows only in the vault phase, and a belt against the org forbidding
   // caching between the unlock-time check and a fresh policy landing (§E.4 pin wins anyway).
   const cacheNudgeVisible = phase.kind === "vault" && cacheNudge !== null && policy?.offlineCacheAllowed !== false;
   const cacheNudgeText = cacheNudgeVisible ? (cacheNudge.state === "offered" ? CACHE_NUDGE_OFFER : CACHE_NUDGE_ACCEPTED) : "";
   // The bar about a turn-off of the open account's own copy that waited: shown over that account's vault only.
   const copyOffOpen = phase.kind === "vault" && copyOff !== null && copyOff.userId === phase.account.userId ? { copyOff, account: phase.account, store: phase.store } : null;
-  const copyOffText = copyOffOpen === null ? "" : copyOffOpen.copyOff.kind === "done" ? copyOffOpen.copyOff.line : offlineCopyOffAsk(copyOffOpen.copyOff.notSent, false, true).join(" ");
+  // The held note of the owed copies the bar's line says, after the render that set them both has committed: cleared
+  // where that bar is on the screen and its line counts at least the note's count; otherwise let go, and the screen
+  // drawn says it.
+  const offOwedNoteShown = copyOffOpen !== null && copyOffOpen.copyOff.kind === "done" ? copyOffOpen.copyOff.owedNote : undefined;
+  useEffect(() => {
+    if (offOwedNote === null) return;
+    if (offOwedNoteShown === offOwedNote.id) owedNoteDrawnByEnd(offOwedNote.id, offOwedNote.said);
+    else owedNoteNotDrawnByEnd(offOwedNote.id);
+    setOffOwedNote(null);
+  }, [offOwedNote, offOwedNoteShown]);
+  const copyOffText =
+    copyOffOpen === null ? "" : copyOffOpen.copyOff.kind === "done" ? copyOffOpen.copyOff.line : offlineCopyOffAsk(copyOffOpen.copyOff.notSent, false, true, copyOffOpen.copyOff.owed).join(" ");
   const policyWipeLine = wipeNoticeText(policyWipe, ctxRef.current);
   const withUpgradeBar = (content: JSX.Element): JSX.Element => (
     <>
@@ -1126,6 +1321,7 @@ export function App() {
       <Announcer text={lockWarning ? LOCK_WARNING_NOTICE : ""} />
       <Announcer text={cacheNudgeText} />
       <Announcer text={policyWipeLine} />
+      <Announcer text={screenDrawn && removedAtStart !== null ? removedAtStart : ""} />
       <Announcer text={remembered.map((e) => fill(REMADE_ACCOUNT_REMEMBERED, e)).join(" ")} />
       <Announcer text={copyOffText} />
       {/* H137: print-only line (display:none on screen) — it explains the blanks a printed page
@@ -1143,6 +1339,12 @@ export function App() {
           <button className="link" onClick={() => setPolicyWipe(null)}>OK</button>
         </div>
       )}
+      {screenDrawn && removedAtStart !== null && (
+        <div className="banner" data-testid="owed-removed-at-start">
+          <span>{removedAtStart}</span>
+          <button className="link" onClick={() => setRemovedAtStart(null)}>OK</button>
+        </div>
+      )}
       {/* A turn-off of this account's own copy asked while the server couldn't be reached, at this opening: the count
           ask again, with the same buttons as Settings ("Keep the offline copy" withdraws the turn-off: the setting is on
           again, and no bar comes at the next opening); or, where everything was sent and the copy went, that, once. */}
@@ -1155,10 +1357,10 @@ export function App() {
             disabled={copyOffOpen.copyOff.busy}
             onClick={() => {
               const { account, store, copyOff: ask } = copyOffOpen;
-              if (ask.kind === "ask") void copyOffArmed(account, store, ask.notSent);
+              if (ask.kind === "ask") void copyOffArmed(account, store, ask.notSent, ask.owed);
             }}
           >
-            {OFFLINE_COPY_OFF_ARMED_LABEL}
+            {offlineCopyOffArmedLabel(copyOffOpen.copyOff.notSent, copyOffOpen.copyOff.owed)}
           </button>
           <button
             className="link"
@@ -1286,7 +1488,7 @@ export function App() {
       policyErrorMessage={policyErrorMessage}
       onRetryPolicy={loadPolicy}
       mode={phase.kind === "unlock" ? { unlock: phase.session } : { fresh: true }}
-      notice={phase.notice}
+      notice={phase.kind === "welcome" && landedOwed !== null && phase.notice === landedOwed.notice ? landedOwed.line : phaseNotice}
       knownEmail={phase.kind === "welcome" ? phase.knownEmail : undefined}
       onReady={onUnlocked}
       // §E.4: the Unlock card's "Sign out / use a different account" calls onForget() with NO
@@ -1298,6 +1500,12 @@ export function App() {
       onForget={(notice?: string) => {
         if (notice) setPhase((p) => ((p.kind === "welcome" || p.kind === "unlock") && p.notice !== notice ? { ...p, notice } : p));
         void (notice ? endByClient(notice, "expired") : signOut(undefined, "user"));
+      }}
+      // "Forget this server" removed the copy of the session the card held: the person's own sign-out, as onForget() with
+      // no notice, and the first screen says [line] (the owed conflict copies that went with the copy).
+      onForgetWithLine={(line: string) => {
+        endKitCaptures("sign_out");
+        void signOut(line, "user");
       }}
       endedByBrowser={phase.kind === "unlock" && phase.endedHere !== undefined}
       // Design §4.4: the unlock card found the session gone server-side (a definitive 401). It ends as every session the

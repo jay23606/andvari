@@ -1,6 +1,7 @@
 import { createContext, useContext, useState } from "react";
 import { restoreStopped } from "../vault/restorestop";
-import { operatorUnsentLine, RESTORED_KEEP_SAVES, unsentLine } from "./copy";
+import { copiesOwedAtRest, givenUpTakenWithHolds } from "../vault/store";
+import { givenUpLine, operatorUnsentLine, owedCopiesLine, RESTORED_KEEP_SAVES, unsentLine } from "./copy";
 import { Announcer, Msg } from "./Msg";
 import { confirmAtCopyLock, heldCopiesKeptApart, offlineCopyStamp, offlineCopyStopped, unsentChangeCount } from "./session";
 
@@ -67,7 +68,8 @@ export function unsentArmStep(armed: UnsentAsk | null, next: UnsentAsk | null): 
 /**
  * The confirm this sign-out needs, or `null` when it needs none. Exported pure (with the probes injectable) so the gate
  * is unit-pinned without a DOM — the repo's node-env test posture. [sendFirst]: the line that says how to try sending
- * unsent changes first from where the person is (shown only when there are any, or this browser cannot tell).
+ * unsent changes first from where the person is (shown only when there are any, or this browser cannot tell, or when
+ * owed conflict copies are said, which the same opening sends).
  */
 /**
  * Whether the account's copy here stopped after a jump of the server's counter (vault/restorestop.ts): the localStorage
@@ -84,6 +86,16 @@ export async function signOutAsk(
     durable?: (userId: string) => Promise<boolean>;
     /** Whether the account's copy here stopped after a jump of the server's counter (vault/restorestop.ts). */
     stopped?: (userId: string) => Promise<boolean>;
+    /**
+     * The conflict copies owed here and not yet taken, which the sign-out removes. The ask is drawn where this tab has no
+     * vault open (the unlock card), so no owed copy is held only in this page's memory: those the copy keeps are all.
+     */
+    owed?: (userId: string) => Promise<number>;
+    /**
+     * The newer versions whose conflict copies were given up that the copy and its held copies keep, which the sign-out
+     * removes with them (it takes the held copies too); nothing sends them.
+     */
+    givenUp?: (userId: string) => Promise<number>;
   },
   sendFirst?: string,
   /** A card of the operator account ({@link OperatorCard}): its question and count in that account's words, with no backup line and no [sendFirst]. */
@@ -91,6 +103,8 @@ export async function signOutAsk(
 ): Promise<UnsentAsk | null> {
   if (!userId) return null; // no session to lose anything from
   const unsentProbe = probes?.unsent ?? unsentChangeCount;
+  const owedProbe = probes?.owed ?? copiesOwedAtRest;
+  const givenUpProbe = probes?.givenUp ?? givenUpTakenWithHolds;
   // A copy here: the account's copy, or the held copies a server's rule kept apart from it (the sign-out deletes those too),
   // the two read side by side, not one after the other.
   const durableProbe =
@@ -119,14 +133,31 @@ export async function signOutAsk(
   } catch {
     durableFailed = true;
   }
-  if (unsent === 0 && !durable && !durableFailed) return null;
+  // Counted apart from the changes: an owed copy is no change made in this browser (it may be another member's edit).
+  let owed = 0;
+  try {
+    owed = await owedProbe(userId);
+  } catch {
+    owed = 0; // a count that cannot be read is not said
+  }
+  // Counted apart again: a given-up version waits for nothing, so it never asks for the way to send first.
+  let givenUp = 0;
+  try {
+    givenUp = await givenUpProbe(userId);
+  } catch {
+    givenUp = 0; // a count that cannot be read is not said
+  }
+  if (unsent === 0 && owed === 0 && givenUp === 0 && !durable && !durableFailed) return null;
   const line = operator ? operatorUnsentLine(unsent) : unsentLine(unsent);
   const question = operator ? SIGN_OUT_QUESTION_OPERATOR : SIGN_OUT_QUESTION;
+  const copies = owedCopiesLine(owed, "signOut");
+  const gaveUp = givenUpLine(givenUp, "signOut");
   // A stopped copy asks about the backup file first, but the operator account's: a backup file needs the copy opened.
-  const parts = stopped && !operator ? [RESTORED_KEEP_SAVES, question, line] : [question, line];
+  const parts = stopped && !operator ? [RESTORED_KEEP_SAVES, question, line, copies, gaveUp] : [question, line, copies, gaveUp];
   // A stopped copy never sends its changes, so it is not told how to try sending them first; nor is the operator
-  // account, which no browser opens to send them.
-  if (!stopped && !operator && line !== undefined) parts.push(sendFirst);
+  // account, which no browser opens to send them. The way to try first is said after the owed copies too, also where no
+  // change waits: the next opening sends them (the copy keeps them for it).
+  if (!stopped && !operator && (line !== undefined || copies !== undefined)) parts.push(sendFirst);
   const text = parts.filter(Boolean).join(" ");
   return { text, unsent };
 }

@@ -182,6 +182,9 @@ internal object IphoneSharingRows {
     const val MEMBERS_ADD = "vault.sharing.members.add"
     const val MEMBERS_CLOSE = "vault.sharing.members.close"
 
+    /** The system symbol that leads the words of [MEMBERS_ADD] ([IphoneRow.Press.symbol]). */
+    const val SYMBOL_MEMBERS_ADD = "person.badge.plus"
+
     /**
      * A member's press Change role (a press of the member's menu) and its question, by the model's number of the member;
      * the quiet line of what the role allows.
@@ -449,7 +452,7 @@ internal object IphoneSharingRows {
         if (screen.mayBeIncomplete) rows += IphoneRow.Line(MEMBERS_INCOMPLETE, IphoneText.Plain(IphoneApproved.MEMBERS_MAY_BE_INCOMPLETE_WHY), IphoneLineLook.QUIET)
         val open = account.contacts
         if (screen.canManage && open == null) {
-            rows += form.press(MEMBERS_ADD, IphoneSentences.placeholder(IphonePlaceholder.VAULT_ADD_MEMBER), null, IphonePressStyle.QUIET, actions.sharingCreateFree, false, emptyList()) { _, run ->
+            rows += form.press(MEMBERS_ADD, IphoneSentences.placeholder(IphonePlaceholder.VAULT_ADD_MEMBER), null, IphonePressStyle.QUIET, actions.sharingCreateFree, false, emptyList(), emptyList(), symbol = SYMBOL_MEMBERS_ADD) { _, run ->
                 actions.addSomeone { run.done() }
             }
         }

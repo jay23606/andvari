@@ -149,7 +149,7 @@ internal object IphoneDeletionRows {
         val rows = ArrayList<IphoneRow>()
         rows += IphoneRow.Line(TYPE_EMAIL, IphoneText.ph(IphonePlaceholder.DELETION_TYPE_EMAIL, screen.email), IphoneLineLook.PLAIN)
         rows += form.input(ADDRESS, IphoneSentences.placeholder(IphonePlaceholder.EMAIL_FIELD), IphoneInputKind.USERNAME, false, false, false, true, MASTER)
-        rows += form.input(MASTER, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.PASSWORD, false, true, false, false, if (codeDrawn) CODE else DELETE)
+        rows += form.input(MASTER, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.MASTER_PASSWORD, false, true, false, false, if (codeDrawn) CODE else DELETE)
         if (codeDrawn) {
             rows += form.input(CODE, IphoneSentences.placeholder(IphonePlaceholder.TWO_STEP_CODE_FIELD), IphoneInputKind.ONE_TIME_CODE, true, false, false, false, DELETE)
         }

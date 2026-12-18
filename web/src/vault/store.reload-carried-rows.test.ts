@@ -10,6 +10,7 @@ import type { KdfParams } from "../crypto/keys";
 import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { Account } from "./account";
+import { openAskGrace } from "./askanswer.testkit";
 import { FakeSharedLogs } from "./fakesharedlogs.testkit";
 import { type IdbVaultCache, openVaultCache } from "./idbcache";
 import { type ItemWire, VaultStore } from "./store";
@@ -192,6 +193,7 @@ async function openTab(s: Scenario, cache?: IdbVaultCache): Promise<{ store: Vau
 async function reload(s: Scenario): Promise<{ store: VaultStore; cache: IdbVaultCache }> {
   const tab = await openTab(s);
   await tab.store.hydrate();
+  await openAskGrace(tab.store);
   return tab;
 }
 

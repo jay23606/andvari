@@ -64,6 +64,7 @@ const EXPECTED_REFUSAL: Record<string, unknown> = {
   enrollQuickUnlockBio: { ok: false, code: "need_full_unlock" },
   disableQuickUnlock: { ok: false },
   dismissQuickUnlockOffer: { ok: false },
+  dismissItemReplay: { ok: false },
   purgeServerData: { ok: false },
   ping: { ok: false },
   allItems: { locked: true, items: [] },

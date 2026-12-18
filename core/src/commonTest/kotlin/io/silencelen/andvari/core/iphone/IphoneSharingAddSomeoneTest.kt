@@ -168,7 +168,8 @@ class IphoneSharingAddSomeoneTest {
         }
 
         fun open() {
-            tap(SHARING)
+            screens.actions.openSharing()
+            seen()
             assertTrue(m.sharingOnShow(), "the bed: the page")
         }
 
@@ -228,7 +229,6 @@ class IphoneSharingAddSomeoneTest {
     }
 
     private companion object {
-        const val SHARING = "vault.sharing"
         const val TITLE = "vault.sharing.title"
         const val M = "vault.sharing.members."
         const val ADD = "vault.sharing.members.add"
@@ -395,13 +395,13 @@ class IphoneSharingAddSomeoneTest {
         n.crashes.none()
     }
 
-    /** Attack: an item, the Trash or Settings over the page with no snapshot seen between. */
+    /** Attack: an item, the Trash or Password health over the page with no snapshot seen between. */
     @Test
     fun aCoverOverThePageAsksNothing() {
         val covers = listOf<Triple<String, (IphoneActions, String) -> Unit, (IphoneActions) -> Unit>>(
             Triple("item", { x, id -> x.openItem(id) }, { it.closeItem() }),
             Triple("trash", { x, _ -> x.openTrash {} }, { it.closeTrash() }),
-            Triple("settings", { x, _ -> x.openSettings() }, { it.closeSettings() }),
+            Triple("health", { x, _ -> x.openHealth() }, { it.closeHealth() }),
         )
         val opened = ArrayList<String>()
         var bounded = 0
@@ -425,7 +425,7 @@ class IphoneSharingAddSomeoneTest {
             assertEquals(1, b.api.contactAsks, "the bed: free again after $name")
             b.crashes.none()
         }
-        assertEquals(listOf("item", "trash", "settings"), opened, "covers that really opened")
+        assertEquals(listOf("item", "trash", "health"), opened, "covers that really opened")
     }
 
     /** Attack: the contacts open hiding the pages under a members list, or showing them with none. */
@@ -442,7 +442,7 @@ class IphoneSharingAddSomeoneTest {
         b.api.members = screen
         b.seen()
         val list = b.ids()
-        assertTrue(SHARING in list, "the bed: the vault's list")
+        assertTrue(IphoneVaultRows.SEARCH in list, "the bed: the vault's list")
         b.actions.openSettings()
         b.seen()
         val settings = b.ids()
@@ -538,7 +538,7 @@ class IphoneSharingAddSomeoneTest {
         s.seen()
         assertFalse(s.contactsOpen(), "the way back")
         assertTrue(s.shows(), "the vault's list shows")
-        assertTrue(SHARING in s.ids(), "the vault's list draws")
+        assertTrue(IphoneVaultRows.SEARCH in s.ids(), "the vault's list draws")
         s.crashes.none()
 
         val o = Bed()

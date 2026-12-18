@@ -38,6 +38,8 @@ struct RowAsked: Hashable {
 /// in the bar, and the question drawn over the screen: as the system's own question, or as a sheet.
 struct RowShape {
     let key: String
+    /// The list's page mark: which page the list draws.
+    let page: String
     let resets: [String: Int32]
     let presses: [String: IphoneRow.Press]
     /// The inputs that start with a text, by id.
@@ -154,6 +156,7 @@ struct RowShape {
             }
         }
         key = list.screenKey
+        page = list.pageMark
         self.resets = resets
         self.presses = presses
         self.starts = starts
@@ -195,6 +198,8 @@ struct RowContext {
     let shape: RowShape
     let screens: IphoneScreens
     let focus: FocusState<String?>.Binding
+    /// VoiceOver's focus on the list's presses, where the list's view keeps one (`RowVoiceOverTarget`); nil elsewhere.
+    var spoken: AccessibilityFocusState<String?>.Binding? = nil
 }
 
 /// The text a person types into a list's inputs, by the input's id, which hidden fields are shown for now, and a file
@@ -207,6 +212,9 @@ final class RowDesk: ObservableObject {
     /// The starts already asked for; a start's answer lives in `typed` only.
     private var asked: Set<RowAsked> = []
     @Published private(set) var revealed: Set<String> = []
+    /// The presses that left the list's pages, for where VoiceOver goes back to; kept with the list's view, drawn by
+    /// nothing.
+    var voiceOver = RowVoiceOverTarget()
     private var revealedKey = ""
     @Published var fileToSave: RowFile?
     /// The file of a sheet that has just closed, kept until its end is told.
@@ -323,6 +331,8 @@ final class RowDesk: ObservableObject {
     /// the list's clip mark changes (`takeClip`).
     func press(_ row: IphoneRow.Press, shape: RowShape) {
         guard canPress(row, shape: shape) else { return }
+        // Kept with its page: where VoiceOver goes back to when that page comes back.
+        voiceOver.press(RowNames.id(row), on: shape.page)
         var given: [String: String] = [:]
         for id in row.sends {
             given[id] = text(id, shape: shape)

@@ -130,7 +130,8 @@ class IphoneSharingCreateTest {
         }
 
         fun open() {
-            tap(SHARING)
+            screens.actions.openSharing()
+            seen()
             assertTrue(m.sharingOnShow(), "the bed: the page")
         }
 
@@ -148,7 +149,6 @@ class IphoneSharingCreateTest {
     }
 
     private companion object {
-        const val SHARING = "vault.sharing"
         const val BACK = "vault.sharing.back"
         const val NAME = "vault.sharing.create.name"
         const val CREATE = "vault.sharing.create"

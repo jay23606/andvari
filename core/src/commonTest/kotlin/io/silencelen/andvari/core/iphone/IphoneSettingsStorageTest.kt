@@ -73,6 +73,11 @@ class IphoneSettingsStorageTest {
         val NO_METERS = listOf(
             "vault.settings.back",
             "vault.settings.title",
+            "vault.settings.pages.sharing",
+            "vault.settings.pages.health",
+            "vault.settings.pages.trash",
+            "vault.settings.pages.import",
+            "vault.settings.pages.gap",
             "vault.settings.email",
             "vault.settings.accountId",
             "vault.settings.accountId.copy",

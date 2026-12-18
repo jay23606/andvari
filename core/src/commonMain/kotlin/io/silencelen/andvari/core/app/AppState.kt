@@ -906,6 +906,29 @@ class LoginInput(
         next.keptOpenId = openId
         return next
     }
+
+    /**
+     * A save of this form is an editor's own Save, which takes that editor's files with it: true for every form, except
+     * one made by [fromNoEditor]. The engine's own.
+     */
+    internal val fromEditor: Boolean get() = !noEditor
+
+    private var noEditor = false
+
+    /**
+     * This form, everything held kept carried over, as a save that comes from no editor makes it: its save takes no file
+     * an open editor added or took off, and keeps nothing to finish after a lock. Made last: [edited] and [keptAt] make
+     * an editor's form again.
+     */
+    internal fun noEditorForm(): LoginInput {
+        val next = LoginInput(name, username, password, uris, notes, totp, favorite)
+        next.kept = kept
+        next.keptRev = keptRev
+        next.keptItemId = keptItemId
+        next.keptOpenId = keptOpenId
+        next.noEditor = true
+        return next
+    }
 }
 
 /**
@@ -925,6 +948,9 @@ fun LoginInput.edited(name: String = this.name, username: String = this.username
     )
     return next.keptAt(from, rev, keptFields - typed, openId)
 }
+
+/** This form for a save that is not an editor's own Save: such a save takes no editor's draft of files with it. */
+fun LoginInput.fromNoEditor(): LoginInput = noEditorForm()
 
 /** The enroll form. Not a data class: no toString of the password. */
 class EnrollForm(

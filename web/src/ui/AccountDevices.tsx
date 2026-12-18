@@ -153,7 +153,7 @@ export function AccountDevicesCard({ settings, offline = false }: { settings: Se
         <form onSubmit={revoke}>
           <p>{revokeConfirmText(rows?.find((d) => d.deviceId === revoking)?.name ?? "")}</p>
           <Field label="Master password">
-            <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+            <input type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} />
           </Field>
           <button className="primary" disabled={busy || password === ""}>{busy ? <Busy>{DEVICES_REVOKE}</Busy> : DEVICES_REVOKE}</button>{" "}
           <button type="button" className="link" onClick={() => setRevoking(null)}>Cancel</button>

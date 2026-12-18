@@ -169,7 +169,8 @@ class IphoneLinksListTest {
         /** The Sharing page, then its press that opens the links: the Links page stands. */
         fun linksPage(vararg links: OwnLinkRow, answered: List<AnsweredLinkRow> = emptyList(), waiting: List<PendingShareRow> = emptyList()) {
             api.screen = LinksScreen(links.toList(), answered, waiting, false)
-            tap(SHARING)
+            actions.openSharing()
+            seen()
             assertTrue(IphoneSharingRows.TITLE in ids(), "the bed: the Sharing page")
             tap(IphoneSharingRows.LINKS)
             assertNotNull(api.snapshot.account?.links, "the bed: the links stand")
@@ -353,7 +354,8 @@ class IphoneLinksListTest {
     fun theSharingPressOpensTheLinksCloseBringsTheSharingPageBackAndALockClosesThem() {
         val b = Bed()
         b.api.screen = LinksScreen(listOf(own(LINK_A)), emptyList(), emptyList(), false)
-        b.tap(SHARING)
+        b.actions.openSharing()
+        b.seen()
         val ids = b.ids()
         assertTrue(ids.none { it.startsWith("vault.sharing.") && it.endsWith(".notDrawn") }, "no quiet line of the page: $ids")
         val open = b.press(IphoneSharingRows.LINKS)
@@ -388,7 +390,8 @@ class IphoneLinksListTest {
     @Test
     fun busyDrawsEveryPressOffAndTheSharingPageKeepsItsRows() {
         val b = Bed()
-        b.tap(SHARING)
+        b.actions.openSharing()
+        b.seen()
         val before = b.ids()
         assertEquals(listOf(IphoneSharingRows.LINKS, IphoneVaultRows.LOCK), before.takeLast(2), "$before")
         assertTrue(IphoneSharingRows.CREATE in before && IphoneSharingRows.CREATE_NAME in before, "$before")
@@ -496,7 +499,8 @@ class IphoneLinksListTest {
         assertTrue(IphoneLinksRows.TITLE !in b.ids(), "the bed: locked: ${b.ids()}")
         runBlocking { b.api.fake.unlock(assertNotNull(b.api.fake.snapshot.locked), FakeScenes.PASSWORD) }
         b.seen()
-        b.tap(SHARING)
+        b.actions.openSharing()
+        b.seen()
         b.tap(IphoneSharingRows.LINKS)
         assertTrue(IphoneLinksRows.TITLE in b.ids(), "the bed: open again: ${b.ids()}")
         b.api.calls.clear()

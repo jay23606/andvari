@@ -8,6 +8,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../api/client";
 import { initSodium } from "../crypto/sodium";
 import { fill, TRASH_RESTORE_FILE_LEFT_OUT, trashRestoreLeftOutText } from "../ui/copy";
+import { openAskGrace } from "./askanswer.testkit";
 import { SessionClosedError } from "./sessionfence";
 import { LOCKER, openInBrowser, openRow, saveWithFiles, T_LEASE, T_PASSPORT, type TrashFamily, trashFamily } from "./trashfiles.testkit";
 
@@ -33,6 +34,7 @@ async function bobRestores(f: TrashFamily, itemId: string): Promise<{ filesLeftO
 describe("a restore from the trash leaves out the files the server no longer holds", () => {
   it("one file held and one gone: the item comes back with the held file, and one file is counted as left out", async () => {
     const f = await trashFamily();
+    await openAskGrace(f.bob.store);
     const item = await saveWithFiles(f, f.bob, LOCKER, [T_PASSPORT, T_LEASE]);
     const [passport, lease] = item.doc.attachments!;
     await f.bob.store.remove(item.itemId);
@@ -65,6 +67,7 @@ describe("a restore from the trash leaves out the files the server no longer hol
 
   it("every file gone: the item comes back with no files, and each is counted", async () => {
     const f = await trashFamily();
+    await openAskGrace(f.bob.store);
     const item = await saveWithFiles(f, f.bob, LOCKER, [T_PASSPORT, T_LEASE]);
     await f.bob.store.remove(item.itemId);
     await f.bob.store.sync();
@@ -81,6 +84,7 @@ describe("a restore from the trash leaves out the files the server no longer hol
 
   it("a check that fails other than with 403 restores nothing and sends nothing", async () => {
     const f = await trashFamily();
+    await openAskGrace(f.bob.store);
     const item = await saveWithFiles(f, f.bob, LOCKER, [T_PASSPORT, T_LEASE]);
     const [passport] = item.doc.attachments!;
     await f.bob.store.remove(item.itemId);
@@ -114,6 +118,7 @@ describe("a restore from the trash leaves out the files the server no longer hol
 
   it("the one file it named gone: the item comes back with no files, and the one-file line is the one said", async () => {
     const f = await trashFamily();
+    await openAskGrace(f.bob.store);
     const item = await saveWithFiles(f, f.bob, LOCKER, [T_LEASE]);
     const [lease] = item.doc.attachments!;
     await f.bob.store.remove(item.itemId);
@@ -130,6 +135,7 @@ describe("a restore from the trash leaves out the files the server no longer hol
 
   it("every file still held: the item comes back with all of them, and nothing is counted or said", async () => {
     const f = await trashFamily();
+    await openAskGrace(f.bob.store);
     const item = await saveWithFiles(f, f.bob, LOCKER, [T_PASSPORT, T_LEASE]);
     await f.bob.store.remove(item.itemId);
     await f.bob.store.sync();
@@ -144,6 +150,7 @@ describe("a restore from the trash leaves out the files the server no longer hol
 
   it("a check answered 404 restores nothing and sends nothing", async () => {
     const f = await trashFamily();
+    await openAskGrace(f.bob.store);
     const item = await saveWithFiles(f, f.bob, LOCKER, [T_PASSPORT, T_LEASE]);
     const [, lease] = item.doc.attachments!;
     await f.bob.store.remove(item.itemId);
@@ -174,6 +181,7 @@ describe("a restore from the trash leaves out the files the server no longer hol
 
   it("a check answered 403 with a code other than no_grant restores nothing and sends nothing", async () => {
     const f = await trashFamily();
+    await openAskGrace(f.bob.store);
     const item = await saveWithFiles(f, f.bob, LOCKER, [T_PASSPORT, T_LEASE]);
     const [, lease] = item.doc.attachments!;
     await f.bob.store.remove(item.itemId);
@@ -204,6 +212,7 @@ describe("a restore from the trash leaves out the files the server no longer hol
 
   it("a lock while the files are checked: nothing is sent", async () => {
     const f = await trashFamily();
+    await openAskGrace(f.bob.store);
     const item = await saveWithFiles(f, f.bob, LOCKER, [T_PASSPORT, T_LEASE]);
     const [, lease] = item.doc.attachments!;
     await f.bob.store.remove(item.itemId);

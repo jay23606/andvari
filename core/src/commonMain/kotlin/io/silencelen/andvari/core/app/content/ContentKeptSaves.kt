@@ -6,6 +6,8 @@ import io.silencelen.andvari.core.app.InMemoryBlobs
 import io.silencelen.andvari.core.client.ItemDoc
 import io.silencelen.andvari.core.client.items.ItemFailure
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.EncodeDefault
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -14,7 +16,8 @@ import kotlinx.serialization.json.Json
  * A save with new files, kept until it is done: the item as it is to be saved, where it
  * goes, the revision it was edited from, and the id a new item was given. Its new files (each one's id and key are in
  * [ItemDoc.attachments]) lie beside it, each encrypted under its own key, so a save a lock cut short is finished after
- * the next unlock under the same ids and is never made twice. The old `PendingSave`, field for field.
+ * the next unlock under the same ids and is never made twice. The old `PendingSave`, field for field, and
+ * [openedRev] besides.
  */
 @Serializable
 internal class KeptSave(
@@ -25,7 +28,11 @@ internal class KeptSave(
     val newItemId: String,
     /** The vault the item goes to: an edit's own, or the one a new item was put in. */
     val vaultId: String,
-    /** The revision the edit was made from (0 for a new item). */
+    /**
+     * The revision of the item this device held when the save was kept (0 for a new item). What the save is judged by
+     * ([ContentController] keptOlder, the finish, the policy's attempt and a backup): moved since, the save is the
+     * older one. Its put goes from it where no [openedRev] is held.
+     */
     val baseRev: Long,
     val doc: ItemDoc,
     /** The ids of the new files, which go up before the item that names them. */
@@ -71,37 +78,48 @@ internal class KeptSave(
      * over a newer edit of its item. Null in a record of a build before it: one is minted and written before it is sent.
      */
     val changeId: String? = null,
+    /**
+     * The revision of the item its editor opened on, where that is not [baseRev]: a change reached this device between
+     * the editor's opening and the save. Every put of this save that goes from a revision of its own goes from this one
+     * (the finish, the policy's attempt), so the server meets that change as a conflict and keeps it as a conflict copy
+     * instead of taking the values the editor read at its opening over it. [baseRev] stays what the save is judged by.
+     * Null where the editor opened on [baseRev], for a new item, and in a record of a build before it, which finishes
+     * as before. Omitted from the encoding while null, so such a record is written as before.
+     */
+    @OptIn(ExperimentalSerializationApi::class)
+    @EncodeDefault(EncodeDefault.Mode.NEVER)
+    val openedRev: Long? = null,
 ) {
     /** This save, its change handed to the durable queue when the server held the item at [rev]: a new change, no refusal. */
-    fun queued(rev: Long) = KeptSave(id, itemId, newItemId, vaultId, baseRev, doc, newFiles, removedFiles, rev, null, before, beforeSeals, keptBefore, changeId)
+    fun queued(rev: Long) = KeptSave(id, itemId, newItemId, vaultId, baseRev, doc, newFiles, removedFiles, rev, null, before, beforeSeals, keptBefore, changeId, openedRev)
 
     /** This save, to be judged by [why]; null for a failure that is not a refusal for good. */
     fun refusedWith(why: ItemFailure): KeptSave? {
         val r = KeptRefusal.of(why) ?: return null
-        return KeptSave(id, itemId, newItemId, vaultId, baseRev, doc, newFiles, removedFiles, queuedAt, r, before, beforeSeals, keptBefore, changeId)
+        return KeptSave(id, itemId, newItemId, vaultId, baseRev, doc, newFiles, removedFiles, queuedAt, r, before, beforeSeals, keptBefore, changeId, openedRev)
     }
 
     /** This save, kept after [older] of its item as a later save of one opening is ([keptBefore]). */
-    fun after(older: List<String>) = KeptSave(id, itemId, newItemId, vaultId, baseRev, doc, newFiles, removedFiles, queuedAt, refusal, before, beforeSeals, (keptBefore.orEmpty() + older).distinct(), changeId)
+    fun after(older: List<String>) = KeptSave(id, itemId, newItemId, vaultId, baseRev, doc, newFiles, removedFiles, queuedAt, refusal, before, beforeSeals, (keptBefore.orEmpty() + older).distinct(), changeId, openedRev)
 
     /** This save, judged by its refusal and not given up: the refusal goes. */
-    fun judged() = KeptSave(id, itemId, newItemId, vaultId, baseRev, doc, newFiles, removedFiles, queuedAt, null, before, beforeSeals, keptBefore, changeId)
+    fun judged() = KeptSave(id, itemId, newItemId, vaultId, baseRev, doc, newFiles, removedFiles, queuedAt, null, before, beforeSeals, keptBefore, changeId, openedRev)
 
     /** This save, with [seal] (the digest of the item as an earlier kept save of it landed) among [beforeSeals]. */
-    fun afterLanding(seal: String) = KeptSave(id, itemId, newItemId, vaultId, baseRev, doc, newFiles, removedFiles, queuedAt, refusal, before, beforeSeals + seal, keptBefore, changeId)
+    fun afterLanding(seal: String) = KeptSave(id, itemId, newItemId, vaultId, baseRev, doc, newFiles, removedFiles, queuedAt, refusal, before, beforeSeals + seal, keptBefore, changeId, openedRev)
 
     /** This save, with [seal] (the digest of a row that waited before it, as that row was sealed again) among [beforeSeals]. */
-    fun afterSealedAgain(seal: String) = KeptSave(id, itemId, newItemId, vaultId, baseRev, doc, newFiles, removedFiles, queuedAt, refusal, before, beforeSeals + seal, keptBefore, changeId)
+    fun afterSealedAgain(seal: String) = KeptSave(id, itemId, newItemId, vaultId, baseRev, doc, newFiles, removedFiles, queuedAt, refusal, before, beforeSeals + seal, keptBefore, changeId, openedRev)
 
     /**
      * This save, with [rows] (the queue rows an earlier kept save of its item made when its change was handed to the
      * durable queue) among [before], and the digests of the envelopes they carry ([seals]) among [beforeSeals].
      */
     fun afterQueued(rows: List<String>, seals: List<String>) =
-        KeptSave(id, itemId, newItemId, vaultId, baseRev, doc, newFiles, removedFiles, queuedAt, refusal, before.orEmpty() + rows, beforeSeals + seals, keptBefore, changeId)
+        KeptSave(id, itemId, newItemId, vaultId, baseRev, doc, newFiles, removedFiles, queuedAt, refusal, before.orEmpty() + rows, beforeSeals + seals, keptBefore, changeId, openedRev)
 
     /** This save with [id] as its change id ([changeId]). */
-    fun withChange(id: String) = KeptSave(this.id, itemId, newItemId, vaultId, baseRev, doc, newFiles, removedFiles, queuedAt, refusal, before, beforeSeals, keptBefore, id)
+    fun withChange(id: String) = KeptSave(this.id, itemId, newItemId, vaultId, baseRev, doc, newFiles, removedFiles, queuedAt, refusal, before, beforeSeals, keptBefore, id, openedRev)
 }
 
 /**

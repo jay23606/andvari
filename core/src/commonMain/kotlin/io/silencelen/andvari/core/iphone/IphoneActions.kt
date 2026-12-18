@@ -620,9 +620,9 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
     fun chooseListVault(vaultId: String) = model.chooseListVault(vaultId)
 
     /**
-     * The Trash on the vault's list ([IphoneTrustModel.openTrashAnswering]): the engine reads it once
-     * ([VaultContent.openTrash]), only while the list stands. [answer] gets the engine's answer, or null where nothing was
-     * launched.
+     * The Trash, from its press in Settings' first section ([IphoneTrustModel.openTrashAnswering]): the engine reads it
+     * once ([VaultContent.openTrash]), only while the list or Settings stands. [answer] gets the engine's answer, or null
+     * where nothing was launched.
      */
     fun openTrash(answer: (ActionResult?) -> Unit) = answerOnce(answer) { after -> model.openTrashAnswering(after) }
 
@@ -687,8 +687,9 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
         answerOnce(answer) { after -> model.purgeFromTrashAnswering(itemId, opening, after) }
 
     /**
-     * Password health on the vault's list: its page stands in place of the list ([IphoneTrustModel.openHealth]), only
-     * while the list stands and nothing is busy; the content opens its health view ([VaultContent.openHealth]).
+     * Password health, from its press in Settings' first section: its page stands over Settings inside its sheet, or in
+     * place of the list where no Settings stands ([IphoneTrustModel.openHealth]), only while the list or Settings stands
+     * and nothing is busy; the content opens its health view ([VaultContent.openHealth]).
      */
     fun openHealth() = model.openHealth()
 
@@ -1020,8 +1021,9 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
     fun acknowledgeOldData() = model.acknowledgeOldData()
 
     /**
-     * Sharing on the vault's list: its page of the shared vaults, read only, stands in place of the list
-     * ([IphoneTrustModel.openSharing]), only while the list stands and nothing is busy. Nothing is asked of the engine.
+     * Sharing, from its press in Settings' first section: its page of the shared vaults, read only, stands over Settings
+     * inside its sheet, or in place of the list where no Settings stands ([IphoneTrustModel.openSharing]), only while the
+     * list or Settings stands and nothing is busy. Nothing is asked of the engine.
      */
     fun openSharing() = model.openSharing()
 
@@ -1722,9 +1724,9 @@ class IphoneActions internal constructor(private val model: IphoneTrustModel) {
     fun closeImport() = model.closeImport()
 
     /**
-     * Import on the vault's list: the import's first page stands in place of the list
-     * ([IphoneTrustModel.openImportSource]), only while the list stands, something can be saved and nothing is busy.
-     * Nothing is asked of the engine.
+     * Import, from its press in Settings' first section: the import's first page stands over Settings inside its sheet,
+     * or in place of the list where no Settings stands ([IphoneTrustModel.openImportSource]), only while the list or
+     * Settings stands, something can be saved and nothing is busy. Nothing is asked of the engine.
      */
     fun openImportSource() = model.openImportSource()
 

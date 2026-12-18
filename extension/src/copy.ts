@@ -60,7 +60,7 @@ export const FORGET_THIS_SERVER = "Forget this server";
 /** Approved wording: the server choice's heading. */
 export const CHOOSE_YOUR_SERVER = "Choose your server";
 /** Approved wording: the public server's line in the server choice. */
-export const PUBLIC_SERVER_LEAD = "Free · best effort · US only · 13+";
+export const PUBLIC_SERVER_LEAD = "Free \u00b7 best effort \u00b7 offered in the US \u00b7 13+";
 /** Approved wording: the line under the public server, about choosing one's own. */
 export const OWN_SERVER_BODY = "Or use your own andvari server. andvari checks that it's genuine before you connect.";
 /** Approved wording: the button that opens the options page to choose one's own server. */
@@ -119,14 +119,14 @@ export const BTN_FILL = "Fill";
 export const CARD_KIND_NUMBER = "number";
 /** Approved wording (the released extension's own words): a card detail's short name in a partial fill's line: the expiry. */
 export const CARD_KIND_EXPIRY = "expiry";
-/** Approved wording (the released extension's own words): a card row's terse button text, copy the number. */
-export const BTN_NUM = "Number";
-/** Approved wording (the released extension's own words): a card row's terse button text, copy the expiry. */
-export const BTN_EXP = "Expiry";
-/** Approved wording (the released extension's own words): a card row's terse button text, copy the name on the card. */
-export const BTN_NAME = "Name";
-/** Approved wording (the released extension's own words): a card row's terse button text, copy the security code. */
-export const BTN_CVV = "cvv";
+/** Approved wording: a card row's button text, copy the number. */
+export const BTN_NUM = "Copy number";
+/** Approved wording: a card row's button text, copy the expiry. */
+export const BTN_EXP = "Copy expiry";
+/** Approved wording: a card row's button text, copy the name on the card. */
+export const BTN_NAME = "Copy name";
+/** Approved wording: a card row's button text, copy the security code. */
+export const BTN_CVV = "Copy code";
 /** Approved wording (the released extension's own words): the one-time-code chip's text for a moment after a copy. */
 export const COPIED_FLASH = "copied";
 /** Approved wording (the released extension's own words): the button that copies the username. */
@@ -808,3 +808,32 @@ export const PASSKEY_PROMPT_WRONG_PASSWORD = "That master password isn't right. 
 export const PASSKEY_PROMPT_LOCKED_END = "andvari locked or was signed out, so nothing was saved or used, and {0} got nothing. Unlock or sign in to andvari, then try again from the page.";
 /** Approved wording: the window's last state after the fifth wrong master password locked andvari. */
 export const PASSKEY_PROMPT_LOCKED_WRONG = "andvari locked because the master password was wrong 5 times. Unlock with your master password to carry on.";
+
+// ---- the popup: the notice of items the per-item counter kept off (itemreplay.ts)
+
+/** Approved wording: the popup's notice of an older version of an item the server sent as if it were new, kept off while the newer version held here stays the item: one item, in a vault with no name to show; a warning. */
+export const ITEM_REPLAY_OLDER_ONE = "The server sent an older version of an item as if it were new. andvari didn't show it and kept the newer version it already had. You can see the item's earlier versions in the web vault or the andvari apps. The server may be misbehaving: if it happens again, ask the server's admin.";
+/** Approved wording: the popup's notice of an older version of an item the server sent as if it were new, kept off while the newer version held here stays the item: {0} items (a number above one), in a vault with no name to show; a warning. */
+export const ITEM_REPLAY_OLDER_MANY = "The server sent older versions of {0} items as if they were new. andvari didn't show them and kept the newer versions it already had. You can see the items' earlier versions in the web vault or the andvari apps. The server may be misbehaving: if it happens again, ask the server's admin.";
+/** Approved wording: the popup's notice of an older version of an item the server sent as if it were new, kept off while the newer version held here stays the item: one item, in the vault shown as {0}; a warning. */
+export const ITEM_REPLAY_OLDER_VAULT_ONE = "The server sent an older version of an item in \u201c{0}\u201d as if it were new. andvari didn't show it and kept the newer version it already had. You can see the item's earlier versions in the web vault or the andvari apps. The server may be misbehaving: if it happens again, ask the server's admin.";
+/** Approved wording: the popup's notice of an older version of an item the server sent as if it were new, kept off while the newer version held here stays the item: {0} items (a number above one), in the vault shown as {1}; a warning. */
+export const ITEM_REPLAY_OLDER_VAULT_MANY = "The server sent older versions of {0} items in \u201c{1}\u201d as if they were new. andvari didn't show them and kept the newer versions it already had. You can see the items' earlier versions in the web vault or the andvari apps. The server may be misbehaving: if it happens again, ask the server's admin.";
+/** Approved wording: the popup's notice of an older version of an item the server sent as if it were new, with no newer version held here, so the item is neither listed nor filled: one item, in a vault with no name to show; a warning. */
+export const ITEM_REPLAY_SET_ASIDE_ONE = "The server sent an older version of an item as if it were new, so andvari isn't showing or filling it in this browser. You can see the item's earlier versions in the web vault or the andvari apps. The server may be misbehaving: if it happens again, ask the server's admin.";
+/** Approved wording: the popup's notice of an older version of an item the server sent as if it were new, with no newer version held here, so the item is neither listed nor filled: {0} items (a number above one), in a vault with no name to show; a warning. */
+export const ITEM_REPLAY_SET_ASIDE_MANY = "The server sent older versions of {0} items as if they were new, so andvari isn't showing or filling them in this browser. You can see the items' earlier versions in the web vault or the andvari apps. The server may be misbehaving: if it happens again, ask the server's admin.";
+/** Approved wording: the popup's notice of an older version of an item the server sent as if it were new, with no newer version held here, so the item is neither listed nor filled: one item, in the vault shown as {0}; a warning. */
+export const ITEM_REPLAY_SET_ASIDE_VAULT_ONE = "The server sent an older version of an item in \u201c{0}\u201d as if it were new, so andvari isn't showing or filling it in this browser. You can see the item's earlier versions in the web vault or the andvari apps. The server may be misbehaving: if it happens again, ask the server's admin.";
+/** Approved wording: the popup's notice of an older version of an item the server sent as if it were new, with no newer version held here, so the item is neither listed nor filled: {0} items (a number above one), in the vault shown as {1}; a warning. */
+export const ITEM_REPLAY_SET_ASIDE_VAULT_MANY = "The server sent older versions of {0} items in \u201c{1}\u201d as if they were new, so andvari isn't showing or filling them in this browser. You can see the items' earlier versions in the web vault or the andvari apps. The server may be misbehaving: if it happens again, ask the server's admin.";
+/** Approved wording: the popup's notice of a change the server sent to an item after it was deleted, so the item stays deleted: one item, in a vault with no name to show; a plain notice. */
+export const ITEM_REPLAY_DELETED_ONE = "The server sent a change to an item after it was deleted. The change may have been made on another device before the delete, or in an older version of andvari. The item stays deleted in this browser. If you need it back, look for it in the web vault or the andvari apps.";
+/** Approved wording: the popup's notice of a change the server sent to an item after it was deleted, so the item stays deleted: {0} items (a number above one), in a vault with no name to show; a plain notice. */
+export const ITEM_REPLAY_DELETED_MANY = "The server sent changes to {0} items after they were deleted. The changes may have been made on another device before the delete, or in an older version of andvari. The items stay deleted in this browser. If you need them back, look for them in the web vault or the andvari apps.";
+/** Approved wording: the popup's notice of a change the server sent to an item after it was deleted, so the item stays deleted: one item, in the vault shown as {0}; a plain notice. */
+export const ITEM_REPLAY_DELETED_VAULT_ONE = "The server sent a change to an item in \u201c{0}\u201d after it was deleted. The change may have been made on another device before the delete, or in an older version of andvari. The item stays deleted in this browser. If you need it back, look for it in the web vault or the andvari apps.";
+/** Approved wording: the popup's notice of a change the server sent to an item after it was deleted, so the item stays deleted: {0} items (a number above one), in the vault shown as {1}; a plain notice. */
+export const ITEM_REPLAY_DELETED_VAULT_MANY = "The server sent changes to {0} items in \u201c{1}\u201d after they were deleted. The changes may have been made on another device before the delete, or in an older version of andvari. The items stay deleted in this browser. If you need them back, look for them in the web vault or the andvari apps.";
+/** Approved wording: the press at the end of each line of the popup's item-replay notice, which hides that line until the lock (the web's word for the same notices). */
+export const ITEM_REPLAY_DISMISS = "Dismiss";

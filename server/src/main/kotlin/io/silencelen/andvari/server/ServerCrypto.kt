@@ -127,6 +127,9 @@ object ServerCrypto {
 
     fun newToken(): String = Bytes.toB64(crypto.randomBytes(32))
 
+    /** [bytes] fresh random bytes, base64 as a stored wrap is. */
+    fun randomB64(bytes: Int): String = Bytes.toB64(crypto.randomBytes(bytes))
+
     fun sha256(data: ByteArray): ByteArray = crypto.sha256(data)
 
     fun hashToken(token: String): String = Bytes.toB64(crypto.sha256(token.encodeToByteArray()))

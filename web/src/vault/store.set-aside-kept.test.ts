@@ -5,6 +5,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import type { ItemDoc, SyncResponse, WireItem } from "../api/types";
 import { initSodium } from "../crypto/sodium";
+import { openAskGrace } from "./askanswer.testkit";
 import { BOB, browser, type Browser, family, freshDb, noticesOf } from "./fakesyncserver.testkit";
 import { openVaultCache } from "./idbcache";
 
@@ -21,6 +22,7 @@ const OTHER = "items-set-aside-other";
 async function setAside() {
   freshDb();
   const { server, bob } = await family(await openVaultCache(BOB));
+  await openAskGrace(bob.store);
   const pv = bob.profile.personalVaultId;
   await bob.store.save(null, { type: "login", name: "my-own", login: { username: "b", password: "second" } }, [], undefined, pv);
   await bob.store.sync();
@@ -33,8 +35,9 @@ async function setAside() {
   await bob.store.sync();
   expect(aside(bob)).toEqual([["personal", 1]]);
   /** From now on every delta serves the item with [password] (sealed as any writer of the vault could), every full list leaves it out. */
+  let written = 1; // the counter of the item's one save here
   const serveOnDeltas = (password: string): void => {
-    const sealed = bob.account.encryptItem(pv, id, { ...doc, login: { username: "b", password } } as ItemDoc);
+    const sealed = bob.account.sealItem({ kind: "chosen", vaultId: pv }, id, { ...doc, login: { username: "b", password } } as ItemDoc, ++written);
     const bump = ++server.rev;
     const row: WireItem = { ...base, rev: bump, formatVersion: sealed.formatVersion, blob: sealed.blob };
     server.tamper = (r, _s, userId) => (userId !== BOB ? r : r.full ? leaveOut(r) : ({ ...leaveOut(r), items: [...leaveOut(r).items, row] } as SyncResponse));
@@ -62,6 +65,7 @@ describe("a copy set aside is never replaced", () => {
     expect(passwordsOf(bob, pv, "my-own")).toEqual([]);
     expect(aside(bob)).toEqual([["personal", 2]]);
     const again = await browser(server, bob.person, bob.contacts, { cache: await openVaultCache(BOB), again: bob.profile, sync: false });
+    await openAskGrace(again.store);
     expect(aside(again)).toEqual([["personal", 2]]);
     expect(passwordsOf(again, pv, "my-own")).toEqual([]);
     leaveOutEverywhere();
@@ -82,6 +86,7 @@ describe("a copy set aside is never replaced", () => {
     // Told once per item: the first "other" content was told, the later one is the same item.
     expect(noticesOf(bob, pv).filter((k) => k === OTHER).length).toBe(1);
     const again = await browser(server, bob.person, bob.contacts, { cache: await openVaultCache(BOB), again: bob.profile, sync: false });
+    await openAskGrace(again.store);
     expect(aside(again)).toEqual([["personal", 3]]);
     leaveOutEverywhere();
     await again.store.copySetAsideToPersonal(pv);

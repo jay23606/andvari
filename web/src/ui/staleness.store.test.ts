@@ -3,9 +3,10 @@ import type { ApiClient } from "../api/client";
 import type { ItemDoc, Mutation, PushResponse, SyncResponse, WireItem } from "../api/types";
 import type { KdfParams } from "../crypto/keys";
 import { initSodium } from "../crypto/sodium";
+import { openAskGrace } from "../vault/askanswer.testkit";
 import { boundVault } from "../vault/itemhome";
 import { type ItemWire, VaultStore } from "../vault/store";
-import { SNOOZE_MS, passwordForCopy, planCheck, planUnsnooze, saveCheckPlan } from "./staleness";
+import { SNOOZE_MS, planCheck, planUnsnooze, saveCheckPlan } from "./staleness";
 import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
 /**
@@ -60,7 +61,6 @@ async function storeWith(docs: Record<string, ItemDoc>): Promise<{ store: VaultS
 }
 
 const MAIL: ItemDoc = { type: "login", name: "Mail", notes: "a note", login: { username: "robin", password: PW_S, uris: ["https://mail.example.com"] } };
-const BARE: ItemDoc = { type: "login", name: "Bare", login: { username: "robin", uris: ["https://bare.example.com"] } };
 
 describe("staleness saves through a real store", () => {
   beforeAll(async () => {
@@ -73,6 +73,7 @@ describe("staleness saves through a real store", () => {
     const plan = planCheck(items, ids.mail!, "ok", NOW, owner);
     await saveCheckPlan(store, plan.write!, boundVault(items, ids.mail!));
     expect(store.get(ids.mail!)!.doc.check).toEqual({ at: NOW, result: "ok", okAt: NOW });
+    await openAskGrace(store);
     const opened = store.openItem(ids.mail!)!.doc;
     expect(opened.login?.password).toBe(PW_S);
     expect(opened.notes).toBe("a note");
@@ -87,6 +88,7 @@ describe("staleness saves through a real store", () => {
     const unsnooze = planUnsnooze(store.list(), ids.mail!, owner);
     await saveCheckPlan(store, unsnooze.write!, boundVault(store.list(), ids.mail!));
     expect(store.get(ids.mail!)!.doc.check).toEqual({ at: NOW, result: "ok", okAt: NOW });
+    await openAskGrace(store);
     expect(store.openItem(ids.mail!)!.doc.login?.password).toBe(PW_S);
   });
 
@@ -95,14 +97,8 @@ describe("staleness saves through a real store", () => {
     const { store, ids } = await storeWith({ mail: { ...MAIL, check } });
     const unsnooze = planUnsnooze(store.list(), ids.mail!, owner);
     await saveCheckPlan(store, unsnooze.write!, boundVault(store.list(), ids.mail!));
+    await openAskGrace(store);
     expect(store.openItem(ids.mail!)!.doc.check).toEqual({ at: NOW, result: "bad", laterField: "lf-c3" });
     expect(store.openItem(ids.mail!)!.doc.login?.password).toBe(PW_S);
-  });
-
-  it("the run's password copy is opened through the opening point; a login with none gives none", async () => {
-    const { store, ids } = await storeWith({ mail: MAIL, bare: BARE });
-    expect(store.get(ids.mail!)!.doc.login?.password).toBeUndefined();
-    expect(passwordForCopy(store, ids.mail!)).toBe(PW_S);
-    expect(passwordForCopy(store, ids.bare!)).toBeNull();
   });
 });

@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { initSodium } from "../crypto/sodium";
 import { family } from "../vault/fakesyncserver.testkit";
+import { answerShowAsk } from "./askanswer.testkit";
 import { buttonNamed, buttonsNamed, click, closePage, openPage, settle } from "./dom.testkit";
 import { drawVault, type DrawnVault } from "./vaultscreen.testkit";
 
@@ -149,6 +150,7 @@ describe("a card's number, hidden", () => {
     expect(field.type).toBe("text");
     const show = [...(field.parentElement?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "Show");
     await click(show!);
+    await answerShowAsk(screen.page);
     expect((screen.page.querySelector('input[aria-label="Card number"]') as HTMLInputElement).value).toBe("4242 4242 4242 4242");
   }, 120_000);
 });

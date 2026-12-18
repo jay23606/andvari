@@ -21,6 +21,9 @@ internal object IphoneTwoStepRows {
     const val ROOT = "vault.settings.twoStep"
     const val TITLE = "$ROOT.title"
     const val OPEN = "$ROOT.open"
+
+    /** The system symbol that leads the words of [OPEN] ([IphoneRow.Press.symbol]). */
+    const val SYMBOL_OPEN = "lock.shield"
     const val SAID = "$ROOT.said"
     const val STATE = "$ROOT.state"
     const val CLOSE = "$ROOT.close"
@@ -70,7 +73,7 @@ internal object IphoneTwoStepRows {
         val rows = ArrayList<IphoneRow>()
         rows += IphoneRow.Title(TITLE, IphoneSentences.placeholder(IphonePlaceholder.TWO_STEP_TITLE), true, false)
         if (screen == null) {
-            rows += form.press(OPEN, IphoneSentences.placeholder(IphonePlaceholder.TWO_STEP_OPEN), null, IphonePressStyle.QUIET, openEnabled(appBusy, contentBusy, awaited), false, emptyList()) { _, run ->
+            rows += form.press(OPEN, IphoneSentences.placeholder(IphonePlaceholder.TWO_STEP_OPEN), null, IphonePressStyle.QUIET, openEnabled(appBusy, contentBusy, awaited), false, emptyList(), emptyList(), symbol = SYMBOL_OPEN) { _, run ->
                 actions.openTwoStep { run.done() }
             }
             said?.let { rows += IphoneRow.Line(SAID, it, IphoneLineLook.ERROR) }
@@ -103,7 +106,7 @@ internal object IphoneTwoStepRows {
      */
     private fun onRows(form: IphoneForm, appBusy: Boolean, awaited: Boolean, actions: IphoneActions): List<IphoneRow> {
         val rows = ArrayList<IphoneRow>()
-        rows += form.input(MASTER_FIELD, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.PASSWORD, false, true, false, false, CODE_FIELD)
+        rows += form.input(MASTER_FIELD, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.MASTER_PASSWORD,false, true, false, false, CODE_FIELD)
         rows += form.input(CODE_FIELD, IphoneSentences.placeholder(IphonePlaceholder.TWO_STEP_CODE_FIELD), IphoneInputKind.ONE_TIME_CODE, true, false, false, false, TURN_OFF)
         val sent = listOf(MASTER_FIELD, CODE_FIELD)
         rows += form.press(TURN_OFF, IphoneSentences.placeholder(IphonePlaceholder.TURN_OFF), null, IphonePressStyle.SECOND, !appBusy && !awaited, false, sent) { texts, run ->
@@ -123,7 +126,7 @@ internal object IphoneTwoStepRows {
      */
     private fun offRows(form: IphoneForm, appBusy: Boolean, awaited: Boolean, actions: IphoneActions): List<IphoneRow> {
         val rows = ArrayList<IphoneRow>()
-        rows += form.input(TURN_ON_FIELD, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.PASSWORD, false, true, false, false, TURN_ON)
+        rows += form.input(TURN_ON_FIELD, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.MASTER_PASSWORD,false, true, false, false, TURN_ON)
         val sent = listOf(TURN_ON_FIELD)
         rows += form.press(TURN_ON, IphoneSentences.placeholder(IphonePlaceholder.TURN_ON), null, IphonePressStyle.SECOND, !appBusy && !awaited, false, sent) { texts, run ->
             actions.startTwoStep(texts[TURN_ON_FIELD].orEmpty()) { run.answered(sent) }

@@ -1,6 +1,6 @@
 import type { ApiClient, SessionEndKind } from "../api/client";
 import { restoreStopped } from "../vault/restorestop";
-import { fill, KEPT_CHANGES_MANY, KEPT_CHANGES_ONE, OPERATOR_NOT_ON_WEB, operatorUnsentLine, SESSION_NOT_CONFIRMED, SIGN_IN_ENDED_KEPT, SIGN_IN_ENDED_KEPT_OPERATOR, UNSENT_LOST_NOT_CONFIRMED, UNSENT_LOST_NOT_CONFIRMED_ONE, unsentLine } from "./copy";
+import { fill, givenUpLine, KEPT_CHANGES_MANY, KEPT_CHANGES_ONE, OPERATOR_NOT_ON_WEB, operatorUnsentLine, owedCopiesLine, SESSION_NOT_CONFIRMED, SIGN_IN_ENDED_KEPT, SIGN_IN_ENDED_KEPT_COPY, SIGN_IN_ENDED_KEPT_OPERATOR, UNSENT_LOST_NOT_CONFIRMED, UNSENT_LOST_NOT_CONFIRMED_ONE, UNSENT_LOST_SESSION_ENDED_MANY, UNSENT_LOST_SESSION_ENDED_ONE, unsentLine } from "./copy";
 import { clearLockRevoke, clearTabTokens, endedUnconfirmedInThisDocument, loadSession, noteEndedUnconfirmed, saveSession, type Session, tokensKeptAcrossLock, unconfirmedRefresh } from "./session";
 
 /**
@@ -59,6 +59,26 @@ function dropPair(client: Pick<ApiClient, "setTokens"> | null, s: Session, uncon
 }
 
 /**
+ * The conflict copies this browser owes at an end of the session and has not seen taken (each one a newer version held
+ * here that a served older one displaced): [atRest], those this browser's copy keeps, which go or stay with it, and
+ * [inPage], those only in this page's memory, which go with the page. They are no change made in this browser (they may
+ * be another member's edits), so every line counts them apart from the changes (copy.ts owedCopiesLine).
+ * The newer versions whose conflict copies were given up (kept, never sent) are counted apart again, each only where
+ * there is some: [givenUpAtRest], those the copy keeps; [givenUpInPage], those only in this page's memory; [givenUpHeld],
+ * those the held copies keep at rest, which stay with them where the end leaves the held copies (copy.ts givenUpLine).
+ */
+export type OwedCopies = {
+  readonly atRest: number;
+  readonly inPage: number;
+  readonly givenUpAtRest?: number;
+  readonly givenUpInPage?: number;
+  readonly givenUpHeld?: number;
+};
+
+/** No owed copy, at rest or in this page. */
+export const NO_OWED_COPIES: OwedCopies = { atRest: 0, inPage: 0 };
+
+/**
  * Design §4.4: a sign-in, or an open session, that this browser ends by itself (the recovery kit
  * was not confirmed in time; the account turned out to be the operator's, which the web does not take) deletes nothing
  * the person has not been told about, with the same two steps as every other way out: the number first, and the copy
@@ -66,9 +86,11 @@ function dropPair(client: Pick<ApiClient, "setTokens"> | null, s: Session, uncon
  * one the sign-in opened (or ends the open one), and the pair goes here.
  *
  * [unsent] is the count of changes this browser's copy holds that were not sent (session.ts unsentChangeCount: null
- * when it cannot tell). With none, and with no session record, the answer is the ordinary sign-out, which deletes the
- * copy as before. Otherwise the copy, its queue and the session record stay, without a pair, and the answer carries the
- * card's line: the browser's own reason, the number (or "cannot tell"), and what stays.
+ * when it cannot tell), and [owed] the owed copies counted apart. With no change and no owed copy at rest, and with no
+ * session record, the answer is the ordinary sign-out, which deletes the copy as before and says the copies only in this
+ * page, which nothing keeps. Otherwise the copy, its queue, the owed copies it keeps and the session record stay, without
+ * a pair, and the answer carries the card's line: the browser's own reason, the number (or "cannot tell"), the owed
+ * copies, and what stays.
  */
 export type ClientEnd =
   /** Nothing unsent: the caller signs out, deleting the copy as before. */
@@ -76,21 +98,29 @@ export type ClientEnd =
   /** Changes not sent, or the browser cannot tell: the copy and the record stay, the pair is gone, and [line] is said. */
   | { readonly kind: "kept"; readonly session: Session; readonly line: string };
 
-export function endByClientDecision(client: Pick<ApiClient, "setTokens"> | null, notice: string, unsent: number | null): ClientEnd {
+export function endByClientDecision(client: Pick<ApiClient, "setTokens"> | null, notice: string, unsent: number | null, owed: OwedCopies = NO_OWED_COPIES): ClientEnd {
   const s = loadSession();
-  if (s === null || unsent === 0) return { kind: "sign_out" };
+  if (s === null || (unsent === 0 && owed.atRest === 0)) return { kind: "sign_out" };
   const session = dropPair(client, s);
-  return { kind: "kept", session, line: clientEndLine(notice, unsent) };
+  return { kind: "kept", session, line: clientEndLine(notice, unsent, owed) };
 }
 
 /**
- * The line on the card the person lands on after {@link endByClientDecision} kept the copy. After the operator account's
- * end the count and what stays are said in that account's own words ({@link operatorUnsentLine},
- * SIGN_IN_ENDED_KEPT_OPERATOR): no browser opens it to send them.
+ * The line on the card the person lands on after {@link endByClientDecision} kept the copy: the reason, the changes not
+ * sent, the owed copies the copy keeps (they stay), those only in this page (removed with the session), and what stays.
+ * Where copies only in this page are said, what stays is said without "anything not sent yet", which they are too.
+ * After the operator account's end the count and what stays are said in that account's own words
+ * ({@link operatorUnsentLine}, SIGN_IN_ENDED_KEPT_OPERATOR): no browser opens it to send them. Of the owed copies only
+ * those in this page are said there, which go with the session; its sign-out's question says those the copy keeps.
  */
-export function clientEndLine(notice: string, unsent: number | null): string {
-  if (operatorEndLine(notice)) return [notice, operatorUnsentLine(unsent), SIGN_IN_ENDED_KEPT_OPERATOR].filter((l): l is string => !!l).join(" ");
-  return [notice, unsentLine(unsent), SIGN_IN_ENDED_KEPT].filter((l): l is string => !!l).join(" ");
+export function clientEndLine(notice: string, unsent: number | null, owed: OwedCopies = NO_OWED_COPIES): string {
+  const inPage = owedCopiesLine(owed.inPage, "inPage");
+  // The given-up versions, each line right after the waiting copies' line of its kind: those kept at rest stay.
+  const givenUpInPage = givenUpLine(owed.givenUpInPage ?? 0, "inPage");
+  if (operatorEndLine(notice)) return [notice, operatorUnsentLine(unsent), inPage, givenUpInPage, SIGN_IN_ENDED_KEPT_OPERATOR].filter((l): l is string => !!l).join(" ");
+  const stays = inPage === undefined && givenUpInPage === undefined ? SIGN_IN_ENDED_KEPT : SIGN_IN_ENDED_KEPT_COPY;
+  const givenUpStay = givenUpLine((owed.givenUpAtRest ?? 0) + (owed.givenUpHeld ?? 0), "stays");
+  return [notice, unsentLine(unsent), owedCopiesLine(owed.atRest, "stays"), givenUpStay, inPage, givenUpInPage, stays].filter((l): l is string => !!l).join(" ");
 }
 
 /**
@@ -145,16 +175,44 @@ export function sessionEndLine(kind: SessionEndKind): string {
 
 /**
  * The line of a sign-out that deletes this browser's copy (App signOut) about the changes it held unsent: for a session
- * that expired, the count and that it expired; for a session this browser could not confirm, the count in a line of its
- * own ({@link UNSENT_LOST_NOT_CONFIRMED}), never "expired"; for a session the server revoked, the count of changes lost
- * with this browser's copy ({@link unsentLine}: a browser whose copy is no longer chosen still holds its queue until this
- * sign-out deletes it). [notice] first where there is one.
+ * that ended, the count of the changes lost with it ({@link UNSENT_LOST_SESSION_ENDED_MANY}); for a session this browser
+ * could not confirm, the count in a line of its own ({@link UNSENT_LOST_NOT_CONFIRMED}); for a session the server
+ * revoked, the count of changes lost with this browser's copy ({@link unsentLine}: a browser whose copy is no longer
+ * chosen still holds its queue until this sign-out deletes it). The person's own sign-out asked before, with its count,
+ * so it says none. Then the owed copies [owed], counted apart from the changes: those the copy kept go with it, and
+ * those only in this page go with the session. [notice] first where there is one.
  */
-export function lostChangesLine(kind: "user" | SessionEndKind, notice: string | undefined, unsynced: number): string | undefined {
-  if (unsynced <= 0 || kind === "user") return notice;
-  if (kind === "revoked") return [notice, unsentLine(unsynced)].filter(Boolean).join(" ");
-  if (kind === "expired") return `${notice ? notice + " " : ""}${unsynced} offline ${unsynced === 1 ? "change" : "changes"} could not be synced — this session expired before reconnecting.`;
-  return [notice, unsynced === 1 ? UNSENT_LOST_NOT_CONFIRMED_ONE : fill(UNSENT_LOST_NOT_CONFIRMED, String(unsynced))].filter(Boolean).join(" ");
+export function lostChangesLine(kind: "user" | SessionEndKind, notice: string | undefined, unsynced: number, owed: OwedCopies = NO_OWED_COPIES): string | undefined {
+  // The given-up versions, each line right after the waiting copies' line of its kind; those the held copies keep stay
+  // with them (an end that counts them here leaves the held copies).
+  const lines = [
+    kind === "user" ? undefined : lostCountLine(kind, unsynced),
+    owedCopiesLine(owed.atRest, "removed"),
+    givenUpLine(owed.givenUpAtRest ?? 0, "removed"),
+    owedCopiesLine(owed.inPage, "inPage"),
+    givenUpLine(owed.givenUpInPage ?? 0, "inPage"),
+    givenUpLine(owed.givenUpHeld ?? 0, "stays"),
+  ].filter((l): l is string => l !== undefined);
+  if (lines.length === 0) return notice;
+  return [notice, ...lines].filter(Boolean).join(" ");
+}
+
+/** {@link lostChangesLine}'s count of the [unsynced] changes a sign-out after an end of [kind] deletes (none for 0). */
+function lostCountLine(kind: SessionEndKind, unsynced: number): string | undefined {
+  if (unsynced <= 0) return undefined;
+  if (kind === "revoked") return unsentLine(unsynced);
+  if (kind === "expired") return unsynced === 1 ? UNSENT_LOST_SESSION_ENDED_ONE : fill(UNSENT_LOST_SESSION_ENDED_MANY, String(unsynced));
+  return unsynced === 1 ? UNSENT_LOST_NOT_CONFIRMED_ONE : fill(UNSENT_LOST_NOT_CONFIRMED, String(unsynced));
+}
+
+/**
+ * The notice of a landing on the first screen for a session that ended elsewhere while this tab held it open (signed out
+ * in another tab, or another account signed in on this browser): [notice], then the owed copies only in this page's
+ * memory, which go with the page ([owed].inPage). The copy at rest is not this landing's: what it keeps is said by the
+ * end that removes it, or stays with it.
+ */
+export function landedElsewhereNotice(notice: string, owed: OwedCopies = NO_OWED_COPIES): string {
+  return [notice, owedCopiesLine(owed.inPage, "inPage"), givenUpLine(owed.givenUpInPage ?? 0, "inPage")].filter((l): l is string => l !== undefined).join(" ");
 }
 
 /**
@@ -166,8 +224,21 @@ export function heldEndNotice(kind: SessionEndKind, notice: string | undefined, 
   return [kind === "unconfirmed" && notice === undefined ? undefined : line, kept].filter(Boolean).join(" ");
 }
 
-/** The line App adds to its notice when the server ended the session and the kept queue holds changes. */
-export function keptChangesLine(unsent: number): string | undefined {
-  if (unsent <= 0) return undefined;
-  return unsent === 1 ? KEPT_CHANGES_ONE : fill(KEPT_CHANGES_MANY, String(unsent));
+/**
+ * The line App adds to its notice when the server ended the session and the copy stays: the changes its kept queue holds,
+ * then the owed copies [owed], counted apart from them: those the copy keeps stay with it, and the next sign-in sends
+ * them; those only in this page go with the session. None where there is none of either.
+ */
+export function keptChangesLine(unsent: number, owed: OwedCopies = NO_OWED_COPIES): string | undefined {
+  const changes = unsent <= 0 ? undefined : unsent === 1 ? KEPT_CHANGES_ONE : fill(KEPT_CHANGES_MANY, String(unsent));
+  // The given-up versions, each line right after the waiting copies' line of its kind: those the copy and the held
+  // copies keep stay, those only in this page go with it.
+  const lines = [
+    changes,
+    owedCopiesLine(owed.atRest, "stays"),
+    givenUpLine((owed.givenUpAtRest ?? 0) + (owed.givenUpHeld ?? 0), "stays"),
+    owedCopiesLine(owed.inPage, "inPage"),
+    givenUpLine(owed.givenUpInPage ?? 0, "inPage"),
+  ].filter((l): l is string => l !== undefined);
+  return lines.length === 0 ? undefined : lines.join(" ");
 }

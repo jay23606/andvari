@@ -3,6 +3,7 @@
 import { act } from "react";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { initSodium } from "../crypto/sodium";
+import { openAskGrace } from "../vault/askanswer.testkit";
 import { BOB, listed } from "../vault/fakesyncserver.testkit";
 import { click, closePage } from "./dom.testkit";
 import type { DrawnVault } from "./vaultscreen.testkit";
@@ -49,6 +50,7 @@ describe("the import's report across a removal", () => {
     const fileInput = [...screen.page.querySelectorAll("input")].find((i) => i.type === "file" && i.getAttribute("aria-label") !== "Attach files")!;
     // One row is the gate as the vault holds it (the report says it is already there); one is new.
     const csv = `name,url,username,password,note\n${GATE.name},${GATE.login!.uris![0]},${GATE.login!.username},${GATE.login!.password},${GATE.notes}\nImported row,https://row.example.org,row-user,row-pw-61,\n`;
+    await openAskGrace(f.bob.store);
     await pick(screen, fileInput as HTMLInputElement, "browser.csv", csv);
     const select = [...screen.page.querySelectorAll("select")].find((s) => [...s.options].some((o) => o.value === old)) as HTMLSelectElement | undefined;
     expect(select, screen.text()).toBeDefined();

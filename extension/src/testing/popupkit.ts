@@ -1,6 +1,7 @@
 // The desktop popup (popup.ts as the Chrome bundle) drawn against a stand-in DOM, driven as a person drives it: its
 // buttons pressed (a pointer down, a key down, a click), its fields filled, and its worker a function of the test's. The
-// stand-in keeps what the popup sets on each element (text, hidden, focus, attributes) so a test reads the screen as drawn.
+// stand-in keeps what the popup sets on each element (text, hidden, focus and its options, attributes) so a test reads
+// the screen as drawn.
 import vm from "node:vm";
 import * as esbuild from "esbuild";
 
@@ -45,7 +46,11 @@ function fakeElement(page: Page, id = ""): Record<string, unknown> {
     },
     insertAdjacentElement: (_where: string, n: Record<string, unknown>) => (page.placed.add(n), n),
     remove: () => void page.placed.delete(proxy),
-    focus: () => void (page.active = proxy),
+    /** Takes the focus, keeping the options of the call (`preventScroll`) as [focusOptions]. */
+    focus: (options?: unknown) => {
+      page.active = proxy;
+      base.focusOptions = options ?? null;
+    },
     blur: () => void (page.active === proxy ? (page.active = null) : undefined),
     append: (...n: Record<string, unknown>[]) => void kids.push(...n),
     appendChild: (n: Record<string, unknown>) => (kids.push(n), n),

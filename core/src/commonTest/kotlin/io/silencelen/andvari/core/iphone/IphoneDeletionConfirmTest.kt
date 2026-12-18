@@ -241,7 +241,7 @@ class IphoneDeletionConfirmTest {
         assertEquals(IphonePlaceholder.EMAIL_FIELD, entry(rows, ADDRESS))
         assertEquals(IphoneInputKind.USERNAME, b.input(ADDRESS).kind)
         assertEquals(IphonePlaceholder.PASSWORD_FIELD, entry(rows, MASTER))
-        assertEquals(IphoneInputKind.PASSWORD, b.input(MASTER).kind)
+        assertEquals(IphoneInputKind.MASTER_PASSWORD, b.input(MASTER).kind)
         assertFalse(b.input(MASTER).echo, "never echoed")
         val p = b.press(DELETE)
         assertEquals(IphonePlaceholder.DELETE_ACCOUNT, entry(rows, DELETE))

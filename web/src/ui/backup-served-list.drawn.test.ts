@@ -10,6 +10,7 @@ import { toB64, utf8 } from "../crypto/bytes";
 import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { openBackup, type BackupPayload } from "../export/export";
+import { openAskGrace } from "../vault/askanswer.testkit";
 import { BOB, browser, type Browser, family, freshDb, listed } from "../vault/fakesyncserver.testkit";
 import { openVaultCache } from "../vault/idbcache";
 import { buttonNamed, click, closePage, settle } from "./dom.testkit";
@@ -70,6 +71,7 @@ async function bed(): Promise<Bed> {
 
 /** Bob's edit of "Alpha copy" (its document still names the plan); the server refuses it. */
 async function refusedEdit(f: Bed, who: Browser = f.bob): Promise<void> {
+  await openAskGrace(who.store);
   const doc: ItemDoc = { ...who.store.openItem(f.copyId)!.doc, name: "Alpha copy, edited" };
   await expect(who.store.save(f.copyId, doc, [], undefined, f.alpha)).rejects.toThrow("the server refused this write: unknown_attachment");
 }
@@ -157,6 +159,7 @@ describe("an item keeps only the file list its row was served with", () => {
     vi.stubGlobal("navigator", { storage: { persisted: async () => true } });
     const f = await bed();
     await offline(f.bob, async () => {
+      await openAskGrace(f.bob.store);
       await f.bob.store.save(f.copyId, { ...f.bob.store.openItem(f.copyId)!.doc, name: "Alpha copy, edited" }, [], undefined, f.alpha);
     });
     expect(f.bob.store.get(f.copyId)?.doc.name).toBe("Alpha copy, edited");

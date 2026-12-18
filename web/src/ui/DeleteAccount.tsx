@@ -177,7 +177,7 @@ export function DeleteAccountBody({
                 <input type="email" autoComplete="off" spellCheck={false} value={v.typedEmail} disabled={v.busy} onChange={(e) => onTypedEmail(e.target.value)} />
               </Field>
               <Field label="Master password">
-                <input type="password" autoComplete="current-password" value={v.password} disabled={v.busy} onChange={(e) => onPassword(e.target.value)} />
+                <input type="password" autoComplete="off" value={v.password} disabled={v.busy} onChange={(e) => onPassword(e.target.value)} />
               </Field>
               {v.totpRequired && (
                 <Field label="Code from your authenticator app">

@@ -17,6 +17,7 @@ import { Account } from "./account";
 import { accountIdOfSeed } from "./accountopen";
 import { type AccountDocument, type ContactRecord, EMPTY_DOCUMENT, encodeDocument, PQ_SIG_NONE } from "./accountdoc";
 import { openVaultCache, type VaultCache } from "./idbcache";
+import { openAskGrace } from "./askanswer.testkit";
 import { kemKeyOfSeed } from "./kemkey.testkit";
 import { SharedLogSession } from "./sharedlogs";
 import { VAULT_META_MOVE_OF } from "./logstore";
@@ -373,6 +374,8 @@ async function family(carolCompared = true, bobCache?: VaultCache, aliceCache?: 
   expect((await bob.shared.answer(bob.shared.pendingAsks()[0]!, true)).kind).toBe("adopted");
   await bob.store.sync();
   expect(bob.store.list().filter((i) => i.vaultId === old).map((i) => i.doc.name).sort()).toEqual(["bank", "deeds"]);
+  await openAskGrace(alice.store);
+  await openAskGrace(bob.store);
   return { server, alice, bob, old, carolPerson: c };
 }
 
@@ -1753,6 +1756,7 @@ describe("Move everything to a new vault (design §3.13)", () => {
     const bank = bob.store.list().find((i) => i.vaultId === old && i.doc.name === "bank")!;
     await bob.store.save(bank.itemId, { ...bob.store.openItem(bank.itemId)!.doc, login: { username: "a", password: "pw3" } }, [], undefined, old);
     const again = await browser(server, alice.person, alice.contacts, undefined, alice.profile);
+    await openAskGrace(again.store);
     const r = await again.store.finishMove(again.store.unfinishedMoves()[0]!);
     expect(r.oldDeleted).not.toBeNull();
     const live = [...server.items.values()].filter((it) => it.vaultId === target && !it.deleted);
@@ -2270,7 +2274,7 @@ describe("spec 03 §14.4: the check for space before \"Move everything\" and bef
 
   const csv = (n: number, prefix = "site") =>
     Array.from({ length: n }, (_, i) => ({ itemId: crypto.randomUUID(), doc: { type: "login" as const, name: `${prefix} ${i}`, login: { username: "u", password: `p${i}` } } }));
-  const sealedBytes = (rows: ReturnType<typeof csv>) => rows.reduce((s, r) => s + sealedBlobLength(utf8(JSON.stringify(r.doc)).length), 0);
+  const sealedBytes = (rows: ReturnType<typeof csv>) => rows.reduce((s, r) => s + sealedBlobLength(utf8(JSON.stringify({ ...r.doc, itemV: 1 })).length), 0);
 
   it("an import: short on items or on space, nothing is sent; exactly at the limit, everything lands, at the bytes the check counted", async () => {
     const { server, alice } = await family();

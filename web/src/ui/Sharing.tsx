@@ -17,6 +17,7 @@ import { madeWhen, storeVaultLabel, vaultLabel } from "./vaultlabel";
 import { ownerLine, ownerOf } from "./vaultowner";
 import { RESEND_WITHDRAW, RESEND_WITHDRAWN, RESEND_WITHDRAWN_UNKNOWN, OFFLINE_SHARING_WAIT, ROLE_LOCKED_NOW, SAME_NAME_MADE_LINE, MOVE_OLD_FROZEN } from "./copy";
 import { ITEMS_SET_ASIDE_COPY, ITEMS_SET_ASIDE_INTRO, ITEMS_SET_ASIDE_LINE, ITEMS_SET_ASIDE_PERSONAL_NAME, ITEMS_SET_ASIDE_REMOVE_CONFIRM, ITEMS_SET_ASIDE_TITLE } from "./copy";
+import { heldRemoveGivenUpLine } from "./copy";
 import { LEAVE_LINE, LEAVE_QUESTION, LEAVE_QUESTION_UNNAMED } from "./copy";
 import type { HeldKnown } from "../vault/logstore";
 import { heldWaitingText } from "./heldtext";
@@ -1392,8 +1393,18 @@ export function ItemsSetAside({ store }: { store: VaultStore }) {
   );
 }
 
+/**
+ * The question of "Remove from this device" on a held copy ([held].name), or on a vault's items set aside ([setAside]):
+ * for a held copy that keeps newer versions whose conflict copies were given up ([held].givenUp), the line that says it
+ * removes them too, right after.
+ */
+export function heldRemoveConfirm(held: { readonly name: string; readonly setAside?: boolean; readonly givenUp?: number }): string {
+  if (held.setAside === true) return fill(ITEMS_SET_ASIDE_REMOVE_CONFIRM, held.name);
+  return [fill(HELD_REMOVE_CONFIRM, held.name), heldRemoveGivenUpLine(held.givenUp ?? 0)].filter((l): l is string => l !== undefined).join(" ");
+}
+
 /** "Remove from this device" (spec 02 §10.6) on a held copy: confirmed once, then gone at once, whatever its date. */
-function HeldRemove({ held, store, onRemoved, setAside = false }: { held: { vaultId: string; name: string }; store: VaultStore; onRemoved: () => void; setAside?: boolean }) {
+function HeldRemove({ held, store, onRemoved, setAside = false }: { held: { vaultId: string; name: string; givenUp?: number }; store: VaultStore; onRemoved: () => void; setAside?: boolean }) {
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
@@ -1419,7 +1430,7 @@ function HeldRemove({ held, store, onRemoved, setAside = false }: { held: { vaul
   }
   return (
     <>
-      <p className="muted" style={{ margin: "6px 0" }}>{fill(setAside ? ITEMS_SET_ASIDE_REMOVE_CONFIRM : HELD_REMOVE_CONFIRM, held.name)}</p>
+      <p className="muted" style={{ margin: "6px 0" }}>{heldRemoveConfirm({ name: held.name, setAside, givenUp: held.givenUp })}</p>
       {err && <Msg kind="err">{err}</Msg>}
       <div className="actions">
         <button type="button" className="ghost" disabled={busy} onClick={() => { setConfirming(false); setErr(""); }}>Cancel</button>

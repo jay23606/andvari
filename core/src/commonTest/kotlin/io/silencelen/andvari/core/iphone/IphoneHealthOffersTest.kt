@@ -162,7 +162,8 @@ class IphoneHealthOffersTest {
         }
 
         fun open() {
-            tap(HEALTH)
+            actions.openHealth()
+            seen()
             assertTrue(BACK in ids(), "the bed: the page: ${ids()}")
         }
 
@@ -207,7 +208,6 @@ class IphoneHealthOffersTest {
     }
 
     private companion object {
-        const val HEALTH = "vault.health"
         const val BACK = "vault.health.back"
         const val TITLE = "vault.health.title"
         const val SAID = "vault.health.said"
@@ -494,7 +494,7 @@ class IphoneHealthOffersTest {
         assertEquals(listOf("offer:bad:true"), b.api.asked, "the answer, as Android gives it")
         assertNull(b.m.itemOnShow.value, "no page of a login that is not there")
         assertFalse(b.m.healthOnShow(), "health left")
-        assertTrue(HEALTH in b.ids(), "the vault's list stands: ${b.ids()}")
+        assertTrue(IphoneVaultRows.SEARCH in b.ids(), "the vault's list stands: ${b.ids()}")
         assertNull(b.actions.healthBreachesSaid, "nothing said")
         assertFalse(SAID in b.ids(), "${b.ids()}")
         b.crashes.none()

@@ -12,13 +12,13 @@
 # What it checks, each by the build's own answer:
 #   1. The mode is refused, at configuration, before any task, with a line naming it: with an APK task, a debug task,
 #      a test task, the bundle task spelt another way or beside another task, any -x, another value, or another property
-#      beside it (the testers' property among them).
+#      beside it. The retired testers' property, with any value, stops the build first, with a line naming that property.
 #   2. The mode on the release bundle task alone is accepted, and the tasks that run (a dry run) make no APK and touch
 #      no debug variant.
 #   3. Nothing but the command line asks for it: Gradle's project-property environment variable, a system property in
 #      GRADLE_OPTS or on the command line (-D), the build script's own variable: the release variant's resource values
-#      (written by :app-android:writeReleaseResValuesForTests, which runs no release task) then hold the switch off and
-#      no mark. The testers' property still turns the switch on, still with no mark.
+#      (written by :app-android:writeReleaseResValuesForTests, which runs no release task) then hold the switch on, as
+#      in every build, and no mark. The retired testers' property stops that task's build too.
 #   4. (--full) The bundle made with the mode passes scripts/passkeys-switch.sh --expect-closed-test and fails the plain
 #      check; the bundle made without it passes the plain check and fails --expect-closed-test. Both are built with no
 #      release keystore (ANDVARI_KEYSTORE_PROPERTIES points at a file that does not exist), so nothing is signed.
@@ -32,6 +32,7 @@ GRADLE="${GRADLE:-./gradlew}"
 read -r -a EXTRA <<<"${GRADLE_ARGS:-}"
 MODE="andvari.closedTestPasskeys"      # the mode's property, as in the unit tests' seam
 MODE_ON="true"
+RETIRED="andvari.passkeysForTesting"  # the retired testers' property, which stops every build
 MARK="closed_test_build"
 EXPECT="--expect-closed-test"
 BUNDLE=":app-android:bundleRelease"
@@ -64,6 +65,15 @@ refused() { # refused <why> <args...>: the build stops at configuration with a l
     fail "failed, but no line names $MODE: $why ($*); see the end of the log:"; tail -5 "$log" >&2
   fi
 }
+retired() { # retired <why> <args...>: the build stops at configuration with a line naming the retired property
+  local why="$1"; shift
+  n=$((n + 1)); local log="$W/retired-$n.log"
+  if gradle "$log" -- --dry-run "$@"; then
+    fail "accepted, not refused: $why ($*)"
+  elif ! grep -q -F "$RETIRED" "$log"; then
+    fail "failed, but no line names $RETIRED: $why ($*); see the end of the log:"; tail -5 "$log" >&2
+  fi
+}
 
 echo "==> 1. the mode is refused with anything but the release bundle task alone"
 refused "the release APK task"     ":app-android:assembleRelease" "-P$MODE=$MODE_ON"
@@ -76,8 +86,8 @@ refused "beside an APK task"       "$BUNDLE" ":app-android:assembleRelease" "-P$
 refused "the words check left out" "$BUNDLE" "-x" ":checkReleaseWording" "-P$MODE=$MODE_ON"
 refused "another value"            "$BUNDLE" "-P$MODE=TRUE"
 refused "no value"                 "$BUNDLE" "-P$MODE"
-refused "the testers' property"    "$BUNDLE" "-P$MODE=$MODE_ON" "-Pandvari.passkeysForTesting=true"
-refused "the testers' property off" "$BUNDLE" "-P$MODE=$MODE_ON" "-Pandvari.passkeysForTesting=false"
+retired "the testers' property"    "$BUNDLE" "-P$MODE=$MODE_ON" "-P$RETIRED=true"
+retired "the testers' property off" "$BUNDLE" "-P$MODE=$MODE_ON" "-P$RETIRED=false"
 refused "another application id"   "$BUNDLE" "-P$MODE=$MODE_ON" "-PandvariApplicationId=com.example.other"
 
 echo "==> 2. the mode on the release bundle task alone is accepted, and runs no APK or debug task"
@@ -107,7 +117,7 @@ check_off() { # check_off <why> <env assignments...> -- <args...>
   n=$((n + 1))
   local got
   got="$(values "$W/values-$n.log" "$@")" || { fail "$why: the build failed"; tail -5 "$W/values-$n.log" >&2; return; }
-  printf '%s\n' "$got" | grep -q -x 'bool.passkeys_switch=false' || fail "$why: the release switch is not off: $got"
+  printf '%s\n' "$got" | grep -q -x 'bool.passkeys_switch=true' || fail "$why: the release switch is not on: $got"
   printf '%s\n' "$got" | grep -q -F "$MARK" && fail "$why: the release variant carries the mark: $got"
 }
 check_off "nothing given" --
@@ -116,10 +126,7 @@ check_off "a system property in GRADLE_OPTS" "GRADLE_OPTS=-Dorg.gradle.project.$
 check_off "the build script's own variable" "$BUILD_SCRIPT_ENV=$MODE_ON" --
 check_off "a system property on the command line" -- "-Dorg.gradle.project.$MODE=$MODE_ON"
 check_off "a system property of the mode's own name" -- "-D$MODE=$MODE_ON"
-n=$((n + 1))
-got="$(values "$W/values-$n.log" -- "-Pandvari.passkeysForTesting=true")" || fail "the testers' property: the build failed"
-printf '%s\n' "$got" | grep -q -x 'bool.passkeys_switch=true' || fail "the testers' property no longer turns the release switch on: $got"
-printf '%s\n' "$got" | grep -q -F "$MARK" && fail "the testers' property writes the mark: $got"
+retired "the testers' property on the values task" ":app-android:writeReleaseResValuesForTests" "-P$RETIRED=true"
 
 if [ "$FULL" = 1 ]; then
   echo "==> 4. the two bundles, built, and the two checks"

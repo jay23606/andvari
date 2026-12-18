@@ -27,6 +27,15 @@ export function importDoneStep(plan: ImportPlan): { advisesDelete: boolean; show
   return { advisesDelete: shown.every((r) => r.reason === "empty"), shown };
 }
 
+/**
+ * What the import panel's announcer says at the finished step: [said], what it says of the import, then the closing
+ * line where the step ends with it (`step` does not advise deleting the file), so a screen reader hears it once,
+ * politely, as the step draws it last. With no step, or one that advises deleting the file, [said] alone.
+ */
+export function importFinishedSaid(said: string, step: { advisesDelete: boolean } | null): string {
+  return step !== null && !step.advisesDelete ? `${said} ${IMPORT_NOT_IMPORTED_CLOSING}` : said;
+}
+
 /** Where a row is in the file, as the person reads it: "Row 7 (line 9 of the file)". */
 export function importRowWhere(line: number, rowNoByLine: Map<number, number>): string {
   const row = rowNoByLine.get(line);

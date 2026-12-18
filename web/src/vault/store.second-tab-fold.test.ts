@@ -10,6 +10,7 @@ import type { KdfParams } from "../crypto/keys";
 import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { Account } from "./account";
+import { openAskGrace } from "./askanswer.testkit";
 import { FakeSharedLogs } from "./fakesharedlogs.testkit";
 import { type IdbVaultCache, openVaultCache } from "./idbcache";
 import { type ItemWire, VaultStore } from "./store";
@@ -216,6 +217,8 @@ async function twoTabs() {
   const b = await openTab(s, api, await Account.unlock(s.member.account.userId, s.member.password, s.member.keys));
   await b.store.hydrate();
   await b.store.sync();
+  await openAskGrace(a.store);
+  await openAskGrace(b.store);
   return { s, api, a, b };
 }
 
@@ -288,6 +291,7 @@ describe("VaultStore: a save in one tab and another tab's waiting change of the 
     await a.store.save(s.itemId, { ...DOC, login: { ...DOC.login, password: NEW_PASSWORD } }, [], undefined, s.vaultId);
     const late = await openTab(s, api, await Account.unlock(s.member.account.userId, s.member.password, s.member.keys));
     await late.store.hydrate();
+    await openAskGrace(late.store);
     const shown = late.store.openItem(s.itemId)!.doc;
     expect(shown.login?.password).toBe(NEW_PASSWORD);
     await late.store.save(s.itemId, { ...shown, notes: "notes from the later tab" }, [], undefined, s.vaultId);

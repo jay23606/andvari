@@ -19,6 +19,7 @@ import { initSodium } from "../crypto/sodium";
 import { VaultKeyNotVerifiedError } from "./account";
 import { ALICE, BOB, browser, type Browser, contact, FakeSyncServer, freezeByRecord, freshDb, listed, person } from "./fakesyncserver.testkit";
 import { openVaultCache } from "./idbcache";
+import { openAskGrace } from "./askanswer.testkit";
 import { LogActionError } from "./store";
 
 const CAROL = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
@@ -119,6 +120,7 @@ async function scene(opts: { cache?: boolean } = {}) {
   await carol.store.leaveSharedVault(old);
   await bob.store.sync();
   expect(bob.shared.logs.verifiedState(old)?.head.seq).toBe(at);
+  await openAskGrace(bob.store);
   return { server, alice, bob, old, personal, at, scrapId, scrapDoc: scrap!.doc as ItemDoc };
 }
 type Scene = Awaited<ReturnType<typeof scene>>;

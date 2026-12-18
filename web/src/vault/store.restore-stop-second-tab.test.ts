@@ -12,6 +12,7 @@ import { initSodium } from "../crypto/sodium";
 import { VaultKeyNotVerifiedError } from "./account";
 import { ALICE, BOB, browser, type Browser, contact, FakeSyncServer, freezeByRecord, freshDb, person } from "./fakesyncserver.testkit";
 import { openVaultCache, type VaultCache } from "./idbcache";
+import { openAskGrace } from "./askanswer.testkit";
 import { CopyBeingRemovedError, markCopyBeingRemoved } from "./policywipe";
 import { RESTORE_STOP_PREFIX, resetRestoreStopHoldsForTest, restoreStopped } from "./restorestop";
 import { MoveStoppedError, MoveWaitingError, NoPersonalVaultError, READ_ONLY_RESTORED_REFUSED, ReadOnlyCopyError, ServerCounterJumpedError } from "./store";
@@ -203,6 +204,7 @@ describe("a second tab on a copy another tab stopped, the localStorage mark refu
     const deeds = itemOf(s.bob, "deeds");
     await stoppedInAnotherTab(s);
     const downloads = s.server.downloads;
+    await openAskGrace(s.bob.store);
     const answer = await outcomeOf(s.bob.store.downloadAttachment(deeds, deeds.doc.attachments![0]!));
     expect(s.server.downloads).toBe(downloads + 1);
     expect(answer).toBeInstanceOf(ReadOnlyCopyError);
@@ -214,6 +216,7 @@ describe("a second tab on a copy another tab stopped, the localStorage mark refu
     const s = await scene();
     const deeds = itemOf(s.bob, "deeds");
     const downloads = s.server.downloads;
+    await openAskGrace(s.bob.store);
     expect(await outcomeOf(s.bob.store.downloadAttachment(deeds, deeds.doc.attachments![0]!))).toBe("resolved");
     expect(s.server.downloads).toBe(downloads + 1);
     expect(s.bob.store.isReadOnlyCopy()).toBe(false);

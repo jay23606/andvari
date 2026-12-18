@@ -21,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -261,6 +262,9 @@ internal fun AccountShell(model: TrustModel, s: AppSnapshot, account: AccountSna
     ActiveBackHandler(model, enabled = page != SignedInPage.VAULT) {
         if (page == SignedInPage.SHARING && sharingVault != null) sharingVaultId = null else page = SignedInPage.VAULT
     }
+    // The autofill set-up page opens from Settings, so Back there returns to Settings: a handler of its own, composed
+    // after the one above, is asked first while it is enabled.
+    ActiveBackHandler(model, enabled = page == SignedInPage.AUTOFILL) { page = SignedInPage.SETTINGS }
     // The current app's structure: each page has its top bar (the vault's with its actions, Sharing's and Settings'
     // with the way back), and what needs the person wherever they are stands at the top of every page's body.
     val header: @Composable () -> Unit = { AccountLines(model, s, account) }
@@ -287,8 +291,11 @@ internal fun AccountShell(model: TrustModel, s: AppSnapshot, account: AccountSna
         }
         SignedInPage.SETTINGS -> PageScaffold(UiText.ph(Placeholder.SETTINGS), onBack = { page = SignedInPage.VAULT }) {
             header()
-            AccountSettingsPage(model, s, account)
+            // Settings' autofill row opens the set-up page.
+            CompositionLocalProvider(LocalOpenAutofill provides { page = SignedInPage.AUTOFILL }) { AccountSettingsPage(model, s, account) }
         }
+        // The autofill set-up page, with its own bar; its arrow and Back return to Settings.
+        SignedInPage.AUTOFILL -> io.silencelen.andvari.app.AutofillStatusScreen(onBack = { page = SignedInPage.SETTINGS })
     }
 }
 
@@ -373,7 +380,7 @@ internal fun moveStoredLines(n: io.silencelen.andvari.core.app.MoveStoredNotice)
     listOfNotNull(UiText.of(n.line), n.carriedLine?.let { UiText.of(it) }, n.keptLine?.let { UiText.of(it) })
 
 /** The signed-in area's pages, the vault first: it is the home screen. */
-internal enum class SignedInPage { VAULT, SHARING, SETTINGS }
+internal enum class SignedInPage { VAULT, SHARING, SETTINGS, AUTOFILL }
 
 /**
  * The page a drawn screen opens on, for the screen images (ScreenImagesTest) only. Nothing in the app provides it, so on

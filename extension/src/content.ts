@@ -25,7 +25,7 @@ import { digitsOnly, luhnValid, padMonth, yearTo4 } from "./card";
 import { bumpLabelGeneration, chooseEnteredCapture, fieldWrapperOf, findCardForms, findLoginForms, isMaskedCode, isSubmitLike, labelSourcesOf, MIN_OPACITY, probeVisibility, proxiedAtFill, visibilityOf, type CardFieldKind, type CardForm, type CardFormFieldRef, type FillableControl, type LoginForm } from "./detect";
 import { isCardEntryDocument, isCardProviderOrigin, providerAccountOf } from "./cardproviders";
 import { frameCounts } from "./cardrelease";
-import { ChoiceReport, choiceTaken, fieldHolds, fieldViewOf, noteTake, noteTakeWith, type FieldView } from "./choicereport";
+import { ChoiceReport, choiceTaken, endLateLooks, fieldHolds, fieldViewOf, noteTake, noteTakeWith, type FieldView } from "./choicereport";
 import { copyToastParts, savedToast, savedToastParts, saveOfferCopy, sharedLoginNotice } from "./saveoffer";
 import * as T from "./copy";
 /**
@@ -573,6 +573,7 @@ function setCardFocus(next: FillableControl | null): void {
   if (next !== null) {
     chosenSeq++;
     chosenAt = performance.now();
+    endLateLooks(); // a field is chosen: no take still in progress is taken late after it
   }
   if (next === cardFocus && next === null) return;
   cardFocus = next;
@@ -691,7 +692,10 @@ function chooseIfFits(t: FillableControl): void {
   if (!chosenFieldSeen(t)) return;
   // A field the on-screen keyboard or the page's scroll kept out of the viewport at the first look stays watched until
   // the viewport shows it, for a bounded time, and every rule is asked again then; a field covered at the first look
-  // is not (choicereport.ts choiceTaken). This frame must still have focus: a tap in another frame ends the choice here.
+  // is not (choicereport.ts choiceTaken). A field the viewport gave no first answer about in time (a page still
+  // loading can hold it back) is watched on the same way, up to a cap, while the person's choice stands: the listeners
+  // in init() and the fill request end that late look when the person moves on. This frame must still have focus: a
+  // tap in another frame ends the choice here.
   const still = (): boolean => fieldHolds({ filling, connected: t.isConnected, frameFocused: document.hasFocus(), focused: deepActiveElement() === t });
   void choiceTaken(userActivated(), { seen: () => chosenFieldSeen(t), observe: (heard) => watchInTopViewport(t, heard), still }, choiceTimers).then((taken) => {
     if (!taken || !still()) return;
@@ -1856,6 +1860,14 @@ function init(): void {
     window.addEventListener("popstate", dismissCardChip); // [K8]
     window.addEventListener("hashchange", dismissCardChip);
   }
+  // A card field's take that still waits for the viewport's late first answer (choicereport.ts choiceTaken) stops
+  // waiting once the person moves on: focus leaves the field or this frame, the person types, or the page goes or
+  // changes its route. The field is then not chosen by that answer. Any key or edit counts as typing, not only the
+  // input event: a page that cancels each key or edit and writes the field's value itself fires no input.
+  if (__ANDVARI_CARDFILL__) {
+    for (const type of ["focusout", "input", "keydown", "beforeinput"]) document.addEventListener(type, endLateLooks, true);
+    for (const type of ["blur", "pagehide", "popstate", "hashchange"]) window.addEventListener(type, endLateLooks);
+  }
 
   new MutationObserver(onMutations).observe(document.documentElement, OBSERVE_OPTS);
 
@@ -1894,7 +1906,9 @@ function init(): void {
         // S3: the SW sent this to THIS frame only (frameId-targeted), one where the person chose a card
         // field. We redeem this frame's one-shot card grant and write the returned fields; the SW
         // re-verifies the frameId and the provider origin the browser reports for this frame. [U12]:
-        // the form holding the chosen field, only while its sig is msg.sig; otherwise no_form.
+        // the form holding the chosen field, only while its sig is msg.sig; otherwise no_form. A take still waiting
+        // for a late answer ends first: no field is chosen late once a fill reached this frame.
+        endLateLooks();
         void fillCardIntoForm(msg.itemId, msg.sig).then(sendResponse);
         return true; // keep the channel open for the async outcome
       }
@@ -1914,8 +1928,11 @@ function init(): void {
       }
       if (msg.type === "dropCardChoice") {
         // A newer choice in another frame of the same payment form covers a kind of this frame's chosen
-        // form. Or the person pressed Start over in the popup.
-        if (__ANDVARI_CARDFILL__) setCardFocus(null);
+        // form. Or the person pressed Start over in the popup. A take still waiting for a late answer ends too.
+        if (__ANDVARI_CARDFILL__) {
+          endLateLooks();
+          setCardFocus(null);
+        }
         sendResponse({ ok: true });
         return undefined;
       }

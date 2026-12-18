@@ -105,12 +105,13 @@ class IphoneSettingsPageTest {
             return fakeContent().state.items.single().itemId
         }
 
-        /** One item deleted and the Trash open through the list's press. */
+        /** One item deleted and the Trash open by the model's own call, in place of the list. */
         fun trashOpen() {
             val id = seedItem()
             crashes.scope.launch { fakeContent().deleteItem(id) }
             seen()
-            tap(IphoneVaultRows.TRASH)
+            screens.actions.openTrash {}
+            seen()
             assertNotNull(m.contentState.value?.trash, "the bed: the Trash")
         }
     }
@@ -132,6 +133,12 @@ class IphoneSettingsPageTest {
         val APPEARANCE = listOf(
             "vault.settings.appearance.title", "vault.settings.appearance.line", "vault.settings.appearance.auto",
             "vault.settings.appearance.light", "vault.settings.appearance.dark",
+        )
+
+        /** The first section: the presses of Sharing, Password health, the Trash and the import, then its gap. */
+        val PAGES = listOf(
+            "vault.settings.pages.sharing", "vault.settings.pages.health", "vault.settings.pages.trash",
+            "vault.settings.pages.import", "vault.settings.pages.gap",
         )
 
         /** The rows of the list that never stand on the page. */
@@ -175,7 +182,7 @@ class IphoneSettingsPageTest {
         val backup = listOf(IphoneVaultRows.SETTINGS_BACKUP_TITLE, IphoneVaultRows.SETTINGS_BACKUP_BACKUP, IphoneVaultRows.SETTINGS_BACKUP_CSV)
         val server = b.ids().filter { it.startsWith(SERVER) }
         assertTrue(server.isNotEmpty(), "the server's section")
-        assertEquals(listOf(BACK, TITLE, EMAIL, ID_FIELD, ID_COPY, ID_LINE) + server + APPEARANCE + policyIds + backup + listOf(IphoneAutofillRows.TITLE, IphoneAutofillRows.LINE, IphoneQuickUnlockRows.TITLE, IphoneQuickUnlockRows.LINE, IphoneQuickUnlockRows.TURN_OFF, IphoneTwoStepRows.TITLE, IphoneTwoStepRows.OPEN, IphoneDevicesRows.OPEN, IphonePassChangeRows.OPEN, IphoneRecoveryRows.OPEN, IphoneVaultRows.SETTINGS_PRIVACY, IphoneDeletionRows.OPEN, LOCK, SIGN_OUT), page(b))
+        assertEquals(listOf(BACK, TITLE) + PAGES + listOf(EMAIL, ID_FIELD, ID_COPY, ID_LINE) + server + APPEARANCE + policyIds + backup + listOf(IphoneAutofillRows.TITLE, IphoneAutofillRows.LINE, IphoneQuickUnlockRows.TITLE, IphoneQuickUnlockRows.LINE, IphoneQuickUnlockRows.TURN_OFF, IphoneTwoStepRows.TITLE, IphoneTwoStepRows.OPEN, IphoneDevicesRows.OPEN, IphonePassChangeRows.OPEN, IphoneRecoveryRows.OPEN, IphoneVaultRows.SETTINGS_PRIVACY, IphoneDeletionRows.OPEN, LOCK, SIGN_OUT), page(b))
         for (id in LIST_ONLY) assertFalse(id in b.ids(), "not on the page: $id")
 
         val back = assertIs<IphoneRow.Back>(b.all().single { it.id == BACK })
@@ -234,11 +241,12 @@ class IphoneSettingsPageTest {
         assertEquals(account.email, assertIs<IphoneText.Plain>(email.text).text)
         assertEquals(IphoneLineLook.PLAIN, email.look)
         // Nothing else of the account is drawn: every other row is a placeholder or the policy's own lines (the server's
-        // section draws the server's own values and is pinned by its own cases).
+        // section draws the server's own values and is pinned by its own cases); a gap between two groups of rows draws
+        // no words at all.
         val shown = assertNotNull(b.api.snapshot.account).policy
         val policyTexts = IphoneVaultRows.policyLines(shown).map { it.shown() }
         assertEquals(policyTexts, b.all().filter { it.id.startsWith(POLICY) }.map { assertIs<IphoneRow.Line>(it).text.shown() }, "the policy's lines")
-        for (r in b.all().filter { it.id in page(b) && it.id != EMAIL && it.id != ID_FIELD &&!it.id.startsWith(POLICY) && !it.id.startsWith(SERVER) }) {
+        for (r in b.all().filter { it.id in page(b) && it.id != EMAIL && it.id != ID_FIELD &&!it.id.startsWith(POLICY) && !it.id.startsWith(SERVER) && it !is IphoneRow.Gap }) {
             val text = when (r) {
                 is IphoneRow.Line -> r.text
                 is IphoneRow.Title -> r.text

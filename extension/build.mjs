@@ -46,11 +46,11 @@ const CARD_PATH_MARKERS = ["card fill wrote nothing", "no card grant"];
 // redemption (content.ts gates each on the define, so a build without card fill bundles none of them).
 const CONTENT_CARD_MARKERS = ["cardFormInfo", "cardChipOffer", "Fill card with andvari", "revealCardForFill"];
 
-// Passkeys for sites (src/passkeyflag.ts): switched OFF in every build. With it off the worker registers no passkey
-// script (background.ts gates the registration on the define, so esbuild drops it) and passkey-page.js and
-// passkey-relay.js are not built; the check at the end fails a build that has either. The Safari build never has it:
-// the iPhone's passkeys go through the andvari app.
-const PASSKEYS_ENABLED = false;
+// Passkeys for sites (src/passkeyflag.ts): switched ON in the Chrome and Firefox builds. The Safari build never has it:
+// the iPhone's passkeys go through the andvari app. With it off the worker registers no passkey script (background.ts
+// gates the registration on the define, so esbuild drops it) and passkey-page.js and passkey-relay.js are not built;
+// the check at the end fails a build without it that has either, and a build with it that lost one.
+const PASSKEYS_ENABLED = true;
 const passkeys = PASSKEYS_ENABLED && target !== "safari";
 const PASSKEY_FILES = ["passkey-page.js", "passkey-relay.js"];
 // andvari's own passkey prompt: an extension window the worker opens with windows.create, never the page and never

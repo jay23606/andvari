@@ -18,7 +18,10 @@
  * field the first look found in the viewport but not visible (covered, faded, under an overlay) is never looked at
  * again: a page that uncovers it after the tap does not make it the choice. Only a browser with IntersectionObserver
  * v2 (Chrome) tells covered from out of view; elsewhere (Firefox, Safari) every field that does not show at the tap is
- * taken as out of view and looked at again, and the fill's own rules (seen) are what keep a covered one out. Whatever
+ * taken as out of view and looked at again, and the fill's own rules (seen) are what keep a covered one out. A first
+ * answer that comes after [FIRST_VIEW_LIMIT_MS] (a page still loading can hold it back) is still heard by the same look
+ * while the person's choice stands, up to [LATE_VIEW_LIMIT_MS] after the take began: only "shown" takes the field
+ * then, every rule asked again, and the late look ends at once when the person moves on ([endLateLooks]). Whatever
  * the look, the field must still hold focus in a frame that still has focus.
  */
 import { CHOICE_TTL_MS } from "./cardrelease.ts";
@@ -37,6 +40,8 @@ export const CHOICE_REPORT_ANSWER_LIMIT_MS = 2000;
 export const FIRST_VIEW_LIMIT_MS = 1500;
 /** How long a field out of the viewport at the first answer is watched for an answer that it shows. */
 export const SECOND_VIEW_LIMIT_MS = 3000;
+/** How long after the take began a first answer that came after [FIRST_VIEW_LIMIT_MS] may still take the field. */
+export const LATE_VIEW_LIMIT_MS = 5000;
 
 /**
  * The words for the step a choice reached, as it reaches each one: the person's activation was missing; the field
@@ -63,6 +68,9 @@ export function noteTake(word: TakeWord): void {
 export interface Timers {
   later(fn: () => void, ms: number): unknown;
   cancel(handle: unknown): void;
+  /** The time in ms on the clock the timers run by; performance.now() when not given. A timer can run late (a busy page
+   *  holds it back), so a limit counted from a fixed moment is read on this clock, not left to a timer alone. */
+  now?(): number;
 }
 
 /** The worker's answer to a report, or undefined when the send failed. */
@@ -198,14 +206,40 @@ export interface FieldLook {
   still(): boolean;
 }
 
+/** For each take in progress, what ends its late look ([endLateLooks]). */
+const lateLooks: (() => void)[] = [];
+
+/**
+ * The person moved on: focus left the field or its frame, they typed, another take began or a field was chosen, a fill
+ * request reached the frame, the choice was let go, or the page went or changed its route. No take in progress is then
+ * taken by a late first answer: one waiting for it ends now, not taken, its watch closed; one still at its first look
+ * ends at [FIRST_VIEW_LIMIT_MS] if no answer came by then. Answers that come in time are heard as before.
+ */
+export function endLateLooks(): void {
+  for (const end of [...lateLooks]) end();
+}
+
 /**
  * Whether the field is taken as the person's choice: [activated] (the page held the person's activation at the press),
  * it passes the fill's rules, and the top-level viewport shows it at its first answer, or, when that answer found it
  * out of the viewport, at the first later answer that it shows, within [SECOND_VIEW_LIMIT_MS]; then the fill's rules
- * are asked again. A field covered, or not answered about, at the first answer is not taken; nor one covered while it
- * is watched, nor one that does not show in time. One watch serves the whole take, and it is stopped however it ends.
+ * are asked again. A field covered at the first answer is not taken; nor one covered while it is watched, nor one that
+ * does not show in time. One watch serves the whole take, and it is stopped however it ends.
+ *
+ * No first answer within [FIRST_VIEW_LIMIT_MS] is noted as before ("unknown"). The take then ends there, not taken,
+ * unless the person's choice still stands: the field still holds, and nothing ended the take's late look since it
+ * began ([endLateLooks]; a take that begins ends the late look of every one before it). While it stands, the same
+ * watch waits for that first answer until [LATE_VIEW_LIMIT_MS] after the take began: "shown" takes the field when it
+ * still holds and passes the fill's rules, asked again then; any other answer ends the take, not taken. That limit is
+ * read on the timers' clock ([Timers.now]), so a timer the page held back does not stretch it: a first look that ends
+ * late leaves only what is left of it, none when nothing is, and an answer heard once it has passed is not taken.
  */
 export function choiceTaken(activated: boolean, look: FieldLook, timers: Timers): Promise<boolean> {
+  // A take begins: the person chose again, so no take before it is taken late.
+  endLateLooks();
+  // The late look's limit counts from here.
+  const now = (): number => timers.now?.() ?? performance.now();
+  const began = now();
   if (!activated) {
     noteTake("noactivation");
     return Promise.resolve(false);
@@ -217,17 +251,26 @@ export function choiceTaken(activated: boolean, look: FieldLook, timers: Timers)
   };
   if (!seen()) return Promise.resolve(false);
   return new Promise((resolve) => {
-    let phase: "first" | "away" | "done" = "first";
+    let phase: "first" | "away" | "late" | "done" = "first";
     let stop: (() => void) | null = null;
     let timer: unknown = null;
+    /** The person's choice still stands for a late answer: nothing ended this take's late look since it began. */
+    let stands = true;
     const ended = (): boolean => phase === "done";
     const end = (taken: boolean): void => {
       if (phase === "done") return;
       phase = "done";
+      const at = lateLooks.indexOf(movedOn);
+      if (at >= 0) lateLooks.splice(at, 1);
       timers.cancel(timer);
       stop?.();
       resolve(taken);
     };
+    const movedOn = (): void => {
+      stands = false;
+      if (phase === "late") end(false);
+    };
+    lateLooks.push(movedOn);
     const heard = (view: FieldView): void => {
       if (phase !== "done") noteTake(view);
       if (phase === "first") {
@@ -238,6 +281,12 @@ export function choiceTaken(activated: boolean, look: FieldLook, timers: Timers)
         timer = timers.later(() => end(false), SECOND_VIEW_LIMIT_MS);
         return;
       }
+      if (phase === "late") {
+        // The first answer, late: only "shown" takes the field, held to the same rules as at the second look, and only
+        // within the limit by the clock, as the timer that ends the late look can run late itself.
+        if (view !== "shown" || now() - began >= LATE_VIEW_LIMIT_MS) return end(false);
+        return end(look.still() && seen() && look.still());
+      }
       if (phase !== "away") return;
       if (view === "covered") return end(false);
       if (view !== "shown") return;
@@ -245,7 +294,12 @@ export function choiceTaken(activated: boolean, look: FieldLook, timers: Timers)
     };
     timer = timers.later(() => {
       noteTake("unknown");
-      end(false);
+      // No first answer in time. While the person's choice stands, the same watch waits on for one, up to the cap,
+      // counted from the take's start: this timer itself can run late, and the late look gets only what is left.
+      const left = LATE_VIEW_LIMIT_MS - (now() - began);
+      if (!stands || !look.still() || left <= 0) return end(false);
+      phase = "late";
+      timer = timers.later(() => end(false), left);
     }, FIRST_VIEW_LIMIT_MS);
     const close = look.observe(heard);
     if (ended()) close(); // it ended while the watch was starting

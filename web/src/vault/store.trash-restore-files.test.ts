@@ -7,6 +7,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { ApiError } from "../api/client";
 import { initSodium } from "../crypto/sodium";
+import { openAskGrace } from "./askanswer.testkit";
 import { FakeSyncServer } from "./fakesyncserver.testkit";
 import {
   DAY_MS,
@@ -38,6 +39,7 @@ describe("a restore from the trash keeps the item's files", () => {
   for (const files of FILE_SETS) {
     it(`${label(files)}: deleted then restored, the item names the same files, bound and opening, and nothing else changes`, async () => {
       const f = await trashFamily();
+      await openAskGrace(f.bob.store);
       await saveWithFiles(f, f.bob, GARAGE, [T_RECEIPT]);
       const item = await saveWithFiles(f, f.bob, LOCKER, files);
       await f.bob.store.remove(item.itemId);
@@ -55,6 +57,7 @@ describe("a restore from the trash keeps the item's files", () => {
 
     it(`${label(files)}: the files stay through the server's sweep while the item is in the trash, and the restore after it binds them`, async () => {
       const f = await trashFamily();
+      await openAskGrace(f.bob.store);
       const item = await saveWithFiles(f, f.bob, LOCKER, files);
       await f.bob.store.remove(item.itemId);
       await f.bob.store.sync();
@@ -77,10 +80,12 @@ describe("a restore from the trash keeps the item's files", () => {
 
     it(`${label(files)}: a restore after a reload, over the same kept copy, still keeps the files`, async () => {
       const f = await trashFamily();
+      await openAskGrace(f.bob.store);
       const item = await saveWithFiles(f, f.bob, LOCKER, files);
       await f.bob.store.remove(item.itemId);
       await f.bob.store.sync();
       const again = await reopenBob(f);
+      await openAskGrace(again.store);
       await again.store.sync();
 
       const from = f.server.trail.length;
@@ -92,6 +97,8 @@ describe("a restore from the trash keeps the item's files", () => {
 
   it("a writer restores an item another member gave a file and deleted, and that member opens the file afterwards", async () => {
     const f = await trashFamily();
+    await openAskGrace(f.bob.store);
+    await openAskGrace(f.alice.store);
     const item = await saveWithFiles(f, f.alice, LOCKER, [T_RECEIPT]);
     await f.bob.store.sync();
     expect(f.bob.store.get(item.itemId), "Bob holds Alice's item").toBeDefined();
@@ -113,6 +120,7 @@ describe("a restore from the trash keeps the item's files", () => {
 describe("controls: green today; a red control means the rig is wrong, not the product", () => {
   it("an item with no files, deleted then restored, comes back with its text", async () => {
     const f = await trashFamily();
+    await openAskGrace(f.bob.store);
     const item = await saveWithFiles(f, f.bob, LOCKER, []);
     await f.bob.store.remove(item.itemId);
     await f.bob.store.sync();
@@ -126,6 +134,7 @@ describe("controls: green today; a red control means the rig is wrong, not the p
 
   it("an item deleted forever is restorable no more", async () => {
     const f = await trashFamily();
+    await openAskGrace(f.bob.store);
     const item = await saveWithFiles(f, f.bob, LOCKER, [T_PASSPORT]);
     await f.bob.store.remove(item.itemId);
     await f.bob.store.sync();
@@ -145,6 +154,7 @@ describe("controls: green today; a red control means the rig is wrong, not the p
 
   it("the rig refuses a restore naming a file bound to another item (attachment_mismatch) and of a live item, where the plain fake server takes both", async () => {
     const f = await trashFamily();
+    await openAskGrace(f.bob.store);
     const holder = await saveWithFiles(f, f.alice, GARAGE, [T_PASSPORT]);
     const trashed = await saveWithFiles(f, f.alice, LOCKER, []);
     await f.alice.store.remove(trashed.itemId);
@@ -169,6 +179,7 @@ describe("controls: green today; a red control means the rig is wrong, not the p
 
   it("the rig keeps a trashed item's file through its sweep, and removes an upload nothing names a day after it landed", async () => {
     const f = await trashFamily();
+    await openAskGrace(f.bob.store);
     const item = await saveWithFiles(f, f.alice, LOCKER, [T_PASSPORT]);
     await f.alice.store.remove(item.itemId);
     await f.alice.store.sync();

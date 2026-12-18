@@ -31,6 +31,13 @@
 // among its item's earlier versions (the newest ten, oldest first, each with the files it named), as the real server
 // keeps a version at every write over a row. A put answered from the journal replaces nothing, so it keeps none.
 //
+// The versions route, as the real server answers it (spec 03 section 4): GET /api/v1/items/{id}/versions serves the
+// earlier versions kept of an item the server holds, newest rev first, each as { rev, blob, formatVersion, archivedAt }
+// (the time it was kept), all in one answer: the route has no pages. An item the server does not hold, or one of a vault
+// this account holds no grant on, is answered 403 `no_grant`, as the real server answers both; a request with no session
+// is answered 401 by the harness. `refuseVersions` (off by default; `lift()` turns it off) fails the read instead: a
+// status and code of the test's choosing, or "offline" for no answer at all. The route leaves nothing in the trail.
+//
 // Holds, for a race: `hold(match)` keeps the first request of the file routes that `match` accepts unanswered until the
 // test releases it, so a run of the worker's copy stands still at that download or upload while another device writes.
 // A hold is not a refusal: `lift()` leaves it, and once released the request is answered as the switches say. A hold
@@ -130,11 +137,15 @@ export class CopyRig {
   loseAnswer: ((ms: Mutation[]) => boolean) | null = null;
   /** A push that never reaches the server: nothing applied, nothing in `sent`, and the worker's request gets no answer. */
   dropPush: ((ms: Mutation[]) => boolean) | null = null;
+  /** A read of [itemId]'s versions answered with this [status, code] instead, or with no answer at all ("offline"). */
+  refuseVersions: ((itemId: string) => [number, string] | "offline" | null) | null = null;
   /** The server's journal of applied mutation ids, kept only while this is on (see the header). */
   journal = false;
   private readonly journaled = new Map<string, Record<string, unknown>>();
   /** Each item's earlier versions, oldest first (see the header). */
   private readonly versions = new Map<string, Row[]>();
+  /** When each earlier version was kept, by `<itemId>|<rev>`: its archive time on the versions route. */
+  private readonly keptAt = new Map<string, number>();
   readonly trail: string[] = [];
   readonly sent: Mutation[] = [];
   /** The other device's version in the last clash startClash played (its text and the files it names). */
@@ -159,6 +170,11 @@ export class CopyRig {
     rig.life = ++lives;
     rig.w = rig.made.w as W;
     rig.made.server.override = (m: string, path: string, body: any, headers: any) => {
+      const versionsOf = m === "GET" ? /^\/api\/v1\/items\/([0-9a-f-]{36})\/versions$/.exec(path) : null;
+      if (versionsOf !== null) {
+        if (rig.made.server.account(headers?.authorization) === null) return null; // the harness answers 401
+        return rig.versionsAnswer(versionsOf[1]!);
+      }
       if (m !== "POST" || path !== "/api/v1/sync/push") return null;
       if (rig.made.server.account(headers?.authorization) === null) return null; // the harness answers 401
       return rig.push(body.mutations as Mutation[]);
@@ -178,6 +194,7 @@ export class CopyRig {
     this.refuseUpload = null;
     this.loseAnswer = null;
     this.dropPush = null;
+    this.refuseVersions = null;
   }
 
   /**
@@ -245,6 +262,24 @@ export class CopyRig {
     if (row.deleted) return;
     const kept = [...(this.versions.get(row.itemId) ?? []), structuredClone(row)];
     this.versions.set(row.itemId, kept.slice(-10));
+    this.keptAt.set(`${row.itemId}|${row.rev}`, Date.now());
+  }
+
+  /**
+   * `GET /api/v1/items/{itemId}/versions`, answered as the header says: the earlier versions kept of [itemId], newest rev
+   * first, in one answer; 403 `no_grant` for an item the server does not hold or one of a vault not granted to this
+   * account; or as `refuseVersions` says.
+   */
+  private versionsAnswer(itemId: string): Response {
+    const refused = this.refuseVersions?.(itemId) ?? null;
+    if (refused === "offline") return Promise.reject(new TypeError("fetch failed")) as unknown as Response;
+    if (refused !== null) return refuse(refused[0], refused[1]);
+    const row = this.rows.find((r) => r.itemId === itemId);
+    if (row === undefined || !this.granted(row.vaultId)) return refuse(403, "no_grant");
+    const versions = [...(this.versions.get(itemId) ?? [])]
+      .sort((a, b) => b.rev - a.rev)
+      .map((v) => ({ rev: v.rev, blob: v.blob, formatVersion: v.formatVersion, archivedAt: this.keptAt.get(`${itemId}|${v.rev}`) ?? v.updatedAt }));
+    return json(200, { itemId, versions });
   }
 
   openRow(row: Row): Doc {

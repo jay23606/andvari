@@ -314,7 +314,7 @@ class UpgradeSignInTest {
             val wrong = if (right == "000000") "111111" else "000000"
             val refused = upgrade(w, home, email, env = { mapOf("ANDVARI_PASSWORD" to Steps.PASSWORD, "ANDVARI_TOTP" to wrong)[it] })
             assertEquals(1, refused.code, refused.out + refused.err)
-            assertTrue(refused.err.contains(UPGRADE_REFUSED_COMMIT), refused.err)
+            assertTrue(refused.err.contains(fill(WRONG_CODE_AT_SIGN_IN, s.origin)), refused.err)
             assertFalse((refused.out + refused.err).contains(UPGRADE_NEW_KIT), refused.out + refused.err)
             assertFalse((refused.out + refused.err).contains("Done:"), refused.out + refused.err)
             assertFalse(verifier(s, email).startsWith("ed25519:"), "nothing was changed")

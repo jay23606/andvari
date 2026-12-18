@@ -10,6 +10,7 @@ import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { arrangementProblem } from "../export/backupDupRefsSeam";
 import { openBackup, type BackupPayload } from "../export/export";
+import { openAskGrace } from "../vault/askanswer.testkit";
 import { BOB, family, freshDb, listed } from "../vault/fakesyncserver.testkit";
 import { openVaultCache } from "../vault/idbcache";
 import { buttonNamed, click, closePage, settle } from "./dom.testkit";
@@ -78,6 +79,7 @@ describe("a backup over planted file references", () => {
     await f.alice.store.save(null, doc, [{ id: PLAN_ID, data: f.data }], undefined, f.old);
     await f.bob.store.sync();
     const gate = f.bob.store.list().find((i) => i.doc.name === GATE.name)!;
+    await openAskGrace(f.bob.store);
     expect(f.bob.store.openItem(gate.itemId)?.doc.attachments?.length, "the planted document reached bob as written").toBe(2);
     const screen = await drawVault(f.bob);
     const { payload, sections } = await backUpWithFiles(screen);

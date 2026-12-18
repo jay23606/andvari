@@ -357,6 +357,7 @@ const NOT_CALLED = new Set([
   "sharedRecord",
   "onEndedElsewhere",
   "onRefusedIds",
+  "dropOnRefusedIds",
   "setTokens",
   "useSessionTokens",
   "getTokens",

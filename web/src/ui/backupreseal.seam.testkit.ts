@@ -12,6 +12,7 @@
 // hook file, which loads this one.
 import type { AttachmentRef } from "../api/types";
 import type { AttachmentSection } from "../export/export";
+import type { ExportYes } from "../export/exportask";
 import type { VaultItem, VaultStore } from "../vault/store";
 
 /**
@@ -54,9 +55,9 @@ export function handing(section: unknown, give: (bytes: Uint8Array) => Uint8Arra
  */
 export function watchFetches(store: VaultStore, seen: (bytes: Uint8Array) => void): () => void {
   const real = store.downloadAttachment.bind(store);
-  const own = store as unknown as { downloadAttachment: (item: VaultItem, ref: AttachmentRef) => Promise<Uint8Array> };
-  own.downloadAttachment = async (item: VaultItem, ref: AttachmentRef) => {
-    const bytes = await real(item, ref);
+  const own = store as unknown as { downloadAttachment: (item: VaultItem, ref: AttachmentRef, leave?: ExportYes) => Promise<Uint8Array> };
+  own.downloadAttachment = async (item: VaultItem, ref: AttachmentRef, leave?: ExportYes) => {
+    const bytes = await real(item, ref, leave);
     seen(bytes);
     return bytes;
   };

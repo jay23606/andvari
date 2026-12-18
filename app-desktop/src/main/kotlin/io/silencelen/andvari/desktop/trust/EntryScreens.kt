@@ -16,6 +16,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
@@ -250,9 +254,17 @@ internal fun trustGateConfirmLabel(prompt: TrustGatePrompt): UiText =
 internal fun trustGateTitle(prompt: TrustGatePrompt): UiText =
     prompt.title?.let { UiText.of(it) } ?: UiText.approved("GATE_TITLE_KIND_CHANGE.title")
 
+/**
+ * The gate's body. Given [question] (a page that sends the focus to the question at its head), the title can take the
+ * keyboard's focus, with the focus mark; it is no control, and nothing is pressed on it.
+ */
 @Composable
-internal fun TrustGateBody(prompt: TrustGatePrompt, titled: Boolean = true) {
-    if (titled) Title(trustGateTitle(prompt))
+internal fun TrustGateBody(prompt: TrustGatePrompt, titled: Boolean = true, question: FocusRequester? = null) {
+    if (titled && question != null) {
+        val title = trustGateTitle(prompt)
+        val (_, mark) = focusMark(title.shown(), MaterialTheme.shapes.small)
+        Say(title, Modifier.padding(bottom = 8.dp).then(mark).focusRequester(question).focusable(), MaterialTheme.typography.titleLarge)
+    } else if (titled) Title(trustGateTitle(prompt))
     // As the current app's gate: the address it will dial, dominant, monospaced, in the brand colour.
     Text(prompt.origin, style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Monospace), color = MaterialTheme.colorScheme.primary)
     Gap(10)
@@ -367,7 +379,7 @@ internal fun InstanceCard(model: TrustModel, s: AppSnapshot, instance: InstanceS
             }
         }
         is InstanceCardState.KindChanged -> {
-            TrustGateBody(card.gate)
+            TrustGateBody(card.gate, question = LocalKindChangeQuestion.current)
             // Continue accepts the change; Not now closes the gate until the next unlock. The gate's
             // buttons as the current app's: the way out first, as a text button.
             WayOutThenMain(
@@ -378,6 +390,12 @@ internal fun InstanceCard(model: TrustModel, s: AppSnapshot, instance: InstanceS
         is InstanceCardState.UpdateAndvari -> Say(card.sentence)
     }
 }
+
+/**
+ * Where a page sends the focus to the question of a change of the server's kind in the card at its head (the Settings
+ * page, after "Make my acceptance" found that change); null everywhere else.
+ */
+internal val LocalKindChangeQuestion = staticCompositionLocalOf<FocusRequester?> { null }
 
 /** this device's record of the server does not decode. Its title, then its two paragraphs. */
 @Composable

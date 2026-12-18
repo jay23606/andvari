@@ -3,6 +3,7 @@ import { initSodium } from "../crypto/sodium";
 import { fill, ITEM_BROUGHT_BACK } from "../ui/copy";
 import { noticeBody } from "../ui/Vault";
 import { isClosedDoc } from "../vault/itemclosed";
+import { answerAskForReads } from "./askanswer.journey-kit";
 import { Browser } from "./browser";
 import { journeysUnavailable, type SharePeerProcess, TestInstance } from "./harness";
 import { HOOK } from "./wait";
@@ -77,6 +78,7 @@ describe.skipIf(skip !== null)("journey 22: a change saved over an item deleted 
     // The store holds it closed; the change opens through the opening point a page uses.
     expect(isClosedDoc(two.store.get(itemId)!.doc)).toBe(true);
     expect(JSON.stringify({ ...two.store.get(itemId)!.doc, name: "" })).not.toContain("changed");
+    await answerAskForReads(two.store, PASSWORD);
     expect(two.store.openItem(itemId)?.doc.login?.password).toBe("changed");
   }, 400_000);
 });

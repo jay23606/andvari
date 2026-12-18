@@ -159,8 +159,9 @@ internal class IphoneGallery(private val form: IphoneForm) {
         add(form.input("inputs.echo", g("an echoed input"), IphoneInputKind.PLAIN, false, false, false, true, null))
         for (kind in IphoneInputKind.entries) {
             val name = kind.name.lowercase()
-            val eye = kind == IphoneInputKind.PASSWORD || kind == IphoneInputKind.NEW_PASSWORD
-            add(form.input("inputs.kind.$name", g("an input", name), kind, kind == IphoneInputKind.ADDRESS, eye, kind == IphoneInputKind.NEW_PASSWORD, false, null))
+            val newOne = kind == IphoneInputKind.NEW_PASSWORD || kind == IphoneInputKind.NEW_MASTER_PASSWORD
+            val eye = newOne || kind == IphoneInputKind.PASSWORD || kind == IphoneInputKind.MASTER_PASSWORD
+            add(form.input("inputs.kind.$name", g("an input", name), kind, kind == IphoneInputKind.ADDRESS, eye, newOne, false, null))
         }
         add(IphoneRow.Gap("inputs.gap.three"))
         for (n in THREE) add(form.input("inputs.three.$n", g("one of three inputs", n), IphoneInputKind.PLAIN, false, false, false, false, null))
@@ -275,8 +276,10 @@ internal class IphoneGallery(private val form: IphoneForm) {
     private fun barEditor(): List<IphoneRow> = buildList {
         add(IphoneRow.Title("barEditor.title", g("the bar's words", "an editor"), false, false))
         addAll(said("barEditor"))
-        add(barWord("barEditor.bar.cancel", IphoneBarWord.CANCEL, g("a bar press as its words", "cancel"), saying("pressed", "bar cancel")))
-        add(barWord("barEditor.bar.save", IphoneBarWord.SAVE, g("a bar press as its words", "confirm"), saying("pressed", "bar save")))
+        // Short words, as short as the app's own: two long ones do not both fit the bar of a narrow phone, and the
+        // system then moves the second into its overflow menu, out of the bar.
+        add(barWord("barEditor.bar.cancel", IphoneBarWord.CANCEL, g("bar", "cancel"), saying("pressed", "bar cancel")))
+        add(barWord("barEditor.bar.save", IphoneBarWord.SAVE, g("bar", "confirm"), saying("pressed", "bar save")))
     }
 
     // ---- 8 and 9: a sheet's way out drawn as its words ----

@@ -10,6 +10,7 @@ import type { KdfParams } from "../crypto/keys";
 import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { Account } from "./account";
+import { openAskGrace } from "./askanswer.testkit";
 import { FakeSharedLogs } from "./fakesharedlogs.testkit";
 import { type IdbVaultCache, openVaultCache } from "./idbcache";
 import { type ItemWire, VaultStore } from "./store";
@@ -202,6 +203,8 @@ async function secondTabOnAGuess() {
   const b = await openTab(s);
   await b.store.hydrate();
   expect(b.store.get(s.itemId)?.rev, "the second tab shows the guessed revision").toBe(7);
+  await openAskGrace(b.store);
+  await openAskGrace(a.store);
   const draft = b.store.openItem(s.itemId)!.doc;
   expect(draft.name).toBe("draft 3");
   await a.store.save(s.itemId, { ...a.store.openItem(s.itemId)!.doc, login: { ...DOC.login, password: NEW_PASSWORD } }, [], undefined, s.vaultId);

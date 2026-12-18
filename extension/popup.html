@@ -77,6 +77,9 @@
     <div id="grants-waiting" class="must-change-strip grants-waiting" role="status" hidden></div>
     <!-- Root cause A §5.1 INV-HOME (A1b): the server sent an item under the wrong vault; it was not applied. -->
     <div id="wrong-vault" class="must-change-strip grants-waiting" role="status" hidden></div>
+    <!-- Items the per-item counter kept off in this session: one line per vault and case, each in its tone. Lines are set
+         by popup.ts (itemreplay.ts), text only; unlocked-only, gone with the lock. -->
+    <div id="item-replay" hidden></div>
     <!-- Shown when the browser refused an alarm (the auto-lock's first); the deadline still locks on time. -->
     <div id="timer-notice" class="must-change-strip grants-waiting" role="status" hidden></div>
     <!-- Design §4.4: logins and cards a lock nobody was asked about (the idle lock, or the sign-out after the server

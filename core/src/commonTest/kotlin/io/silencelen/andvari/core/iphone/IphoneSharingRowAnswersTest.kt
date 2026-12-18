@@ -145,7 +145,7 @@ class IphoneSharingRowAnswersTest {
         }
 
         fun open() {
-            assertIs<IphoneRow.Press>(all().single { it.id == "vault.sharing" }).tap.press(emptyMap())
+            actions.openSharing()
             seen()
             assertTrue(m.sharingOnShow(), "the bed: the page")
         }

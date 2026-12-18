@@ -1637,8 +1637,8 @@ fun fill(template: String, vararg args: Any): String =
 const val WRONG_CODE_AT_LINK = "The server at {0} didn't take the two-step code. It was probably wrong or already used. Nothing was linked: start again with a new link from your other device and the current code."
 
 /**
- * A sign-in the server answered with "moved" (spec 03 section 2.1: no password was checked and no wrong password was
- * counted), after
+ * A sign-in (or the upgrade's first step, row 95) the server answered with "moved" (spec 03 section 2.1: no password was
+ * checked and no wrong password was counted), after
  * which the sign-in's own read of the card chain, never a lent verdict, verified a card naming the new address. Said only
  * where the build may follow the move. `{0}` is the new address.
  */
@@ -1649,6 +1649,16 @@ const val SIGN_IN_SERVER_MOVED_UNCONFIRMED = "this server says it has moved to a
 
 /** A move of the baked public server, which a store build never follows (design section 4.4). */
 const val CARD_MOVED_UPDATE_TOOL = "this server says it moved. Update andvari-cli"
+
+/**
+ * What the tool says when the server answered "moved" to a sign-in or to the upgrade's first step (row 95), after that
+ * road's own read of the card chain: [move] is the verified move that read found, or null where none was found.
+ */
+internal fun serverMovedLine(move: io.silencelen.andvari.core.client.pin.CardStatus.Moved?): String = when {
+    move == null -> SIGN_IN_SERVER_MOVED_UNCONFIRMED
+    move.storeBuildMustUpdate -> CARD_MOVED_UPDATE_TOOL
+    else -> fill(SIGN_IN_SERVER_MOVED, move.newest.origin)
+}
 
 /** The same at a sign-in ([WRONG_CODE_AT_LINK]). `{0}` is the server's address. */
 const val WRONG_CODE_AT_SIGN_IN = "The server at {0} didn't take the two-step code. It was probably wrong or already used. You're not signed in: run the command again with the current code."

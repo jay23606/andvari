@@ -6,6 +6,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import type { ItemDoc, SyncResponse } from "../api/types";
 import { initSodium } from "../crypto/sodium";
+import { openAskGrace } from "./askanswer.testkit";
 import { BOB, type Browser, family, freshDb, namesIn } from "./fakesyncserver.testkit";
 import { openVaultCache } from "./idbcache";
 
@@ -45,6 +46,7 @@ const outcome = (p: Promise<unknown>): Promise<string> => p.then(() => "done", (
 async function setUp() {
   freshDb();
   const f = await family(await openVaultCache(BOB));
+  await openAskGrace(f.bob.store);
   const pv = f.bob.account.personalVaultId!;
   return { ...f, pv };
 }

@@ -143,6 +143,7 @@ export const API_CLIENT_ROWS: RowsOf<ApiClient> = {
   sharedRecord: not(TRANSPORT, REFUSED),
   onEndedElsewhere: not(TRANSPORT, REFUSED),
   onRefusedIds: not(TRANSPORT, REFUSED),
+  dropOnRefusedIds: not(TRANSPORT, REFUSED),
   holdsSessionOf: not(TRANSPORT, REFUSED),
   endSession: not("ends this browser's session at the server", allowed("POST /auth/end-session")),
   sendRequest: not(TRANSPORT, REFUSED),

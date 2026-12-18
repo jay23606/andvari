@@ -1286,6 +1286,9 @@ class TrustModel(
         kitIdleWarningFlow.value = null
     }
 
+    /** How long since the last touch or key, on [monotonicMs]'s clock: the idle time the app's window counts. */
+    internal fun idleMs(): Long = (monotonicMs() - lastActivityMs).coerceAtLeast(0L)
+
     private val kitIdleWarningFlow = MutableStateFlow<io.silencelen.andvari.core.app.CopyLine?>(null)
 
     /**

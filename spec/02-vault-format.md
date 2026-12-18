@@ -176,7 +176,10 @@ item (section 2). The rules:
   raises its mark from the version the conflict displaced, so its own row, below that mark but
   flagged and no older than what it holds, raises no notice and no second copy. A server that sets
   the flag on a replay gets the older version shown as the item and the newer one as a visible copy
-  once it is saved: nothing is lost without a word. A seal made over a row that carries the conflict
+  once it is saved: nothing is lost without a word. The browser extension makes no such copy: it
+  keeps a flagged row below the mark off like any other older version, and the visible copy comes
+  only from another device that holds the newer version (spec 05 R51). A seal made over a row that
+  carries the conflict
   flag (the flag clear, an edit of the flagged row, the clear after a held copy) and a restore
   through the server's trash route go one above the highest counter among the item's archived
   versions that open under the vault key as well as one above what the device knows (that value is
@@ -197,9 +200,6 @@ item (section 2). The rules:
   was kept deleted, the item shows in that device's trash and its kept envelope is not pruned; the
   server's trash list and restore route leave a live row out, so a restore there is an ordinary edit
   of that live row, from its rev, sealed one above the mark.
-
-The web client and the browser extension take the counter's rules in their own change; until it
-lands they take every version they are served (spec 05 R51).
 
 `spec/test-vectors/itemcounter.json` grades the reading rule (`parse`), the value a seal writes
 (`next`) and what a device does with a delivered row (`verdict`).

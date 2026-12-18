@@ -163,7 +163,8 @@ class IphoneLinksMakeTest {
         /** The Sharing page, then its press that opens the links: the Links page stands. */
         fun linksPage(vararg links: OwnLinkRow, invitations: Boolean = true) {
             api.screen = LinksScreen(links.toList(), emptyList(), emptyList(), invitations)
-            tap(SHARING)
+            screens.actions.openSharing()
+            seen()
             tap(IphoneSharingRows.LINKS)
             assertNotNull(api.snapshot.account?.links, "the bed: the links stand")
             assertTrue(vaults().size >= 2, "the bed: two vaults")
@@ -188,7 +189,6 @@ class IphoneLinksMakeTest {
     }
 
     private companion object {
-        const val SHARING = "vault.sharing"
         const val MAKE = "vault.links.make"
         const val LIFE = "$MAKE.lifetime"
         const val VAULT_AT = "$MAKE.vault."
@@ -414,7 +414,8 @@ class IphoneLinksMakeTest {
         b.seen()
         runBlocking { b.api.fake.unlock(assertNotNull(b.api.fake.snapshot.locked), FakeScenes.PASSWORD) }
         b.seen()
-        b.tap(SHARING)
+        b.screens.actions.openSharing()
+        b.seen()
         b.tap(IphoneSharingRows.LINKS)
         assertTrue(IphoneLinksRows.TITLE in b.ids(), "the bed: open again: ${b.ids()}")
         assertTrue(b.ticks().none { it.on }, "nothing ticked after the lock")

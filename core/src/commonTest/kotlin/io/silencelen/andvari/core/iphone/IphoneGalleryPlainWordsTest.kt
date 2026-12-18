@@ -105,6 +105,7 @@ class IphoneGalleryPlainWordsTest {
             "3" to listOf(
                 "inputs.echo.title", "inputs.echo", "inputs.kind.plain", "inputs.kind.name", "inputs.kind.email", "inputs.kind.username",
                 "inputs.kind.address", "inputs.kind.number", "inputs.kind.one_time_code", "inputs.kind.password", "inputs.kind.new_password",
+                "inputs.kind.master_password", "inputs.kind.new_master_password",
                 "inputs.kind.no_learn", "inputs.kind.search", "inputs.gap.three", "inputs.three.a", "inputs.three.b", "inputs.three.c", "inputs.three.send",
                 "inputs.gap.reset", "inputs.reset", "inputs.reset.answer", "inputs.reset.fault", "inputs.gap.chain", "inputs.chain.first",
                 "inputs.chain.second", "inputs.chain.go", "inputs.gap.start", "inputs.start", "inputs.gap.empty", "inputs.empty.a",

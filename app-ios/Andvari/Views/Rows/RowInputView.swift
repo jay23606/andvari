@@ -20,7 +20,7 @@ struct RowKeys {
             noCorrection = true
         } else if kind == RowNames.kindUsername {
             keyboard = .emailAddress
-            content = .username
+            content = .emailAddress
             capitals = .never
             noCorrection = true
         } else if kind == RowNames.kindAddress {
@@ -32,24 +32,10 @@ struct RowKeys {
             keyboard = .numberPad
             capitals = .never
             noCorrection = true
-        } else if kind == RowNames.kindOneTimeCode {
+        } else if RowNames.isSecret(kind) {
+            // Not a password's type, hidden or shown: the system neither offers to keep what is typed nor fills a password.
             keyboard = .asciiCapable
             content = .oneTimeCode
-            capitals = .never
-            noCorrection = true
-        } else if kind == RowNames.kindPassword {
-            keyboard = .asciiCapable
-            content = .password
-            capitals = .never
-            noCorrection = true
-        } else if kind == RowNames.kindNewPassword {
-            keyboard = .asciiCapable
-            content = .newPassword
-            capitals = .never
-            noCorrection = true
-        } else if kind == RowNames.kindNoLearn {
-            // Shown as typed, yet a secret: no correction, no suggestions, no autofill hint.
-            keyboard = .asciiCapable
             capitals = .never
             noCorrection = true
         } else if kind == RowNames.kindSearch {
@@ -59,9 +45,10 @@ struct RowKeys {
         }
     }
 
-    /// A password kind is typed into a hidden field.
+    /// A password kind or a master-password kind is typed into a hidden field.
     static func isHidden(_ kind: IphoneInputKind) -> Bool {
         kind == RowNames.kindPassword || kind == RowNames.kindNewPassword
+            || kind == RowNames.kindMasterPassword || kind == RowNames.kindNewMasterPassword
     }
 }
 

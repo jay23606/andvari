@@ -51,10 +51,10 @@ class IphonePageMarksApartTest {
             { close(); back(IphoneVaultRows.SETTINGS_BACK) },
         )
 
-        fun sharingThen(name: String, witness: String, open: Bed.() -> Unit, close: Bed.() -> Unit) = Page(
+        fun sharingThen(name: String, witness: String, open: Bed.() -> Unit, close: Bed.() -> Unit) = settingsThen(
             name, witness,
-            { tap(IphoneVaultRows.SHARING); open() },
-            { close(); screens.actions.closeSharing(); seen() },
+            { tap(IphoneVaultRows.SETTINGS_PAGES_SHARING); open() },
+            { close(); back(IphoneSharingRows.BACK) },
         )
 
         fun pages(): List<Page> = listOf(
@@ -63,24 +63,24 @@ class IphonePageMarksApartTest {
                 { tap(IphoneVaultRows.SETTINGS) },
                 { back(IphoneVaultRows.SETTINGS_BACK) },
             ),
-            Page(
+            settingsThen(
                 "trash", IphoneVaultRows.TRASH_TITLE,
-                { tap(IphoneVaultRows.TRASH) },
+                { tap(IphoneVaultRows.SETTINGS_PAGES_TRASH) },
                 { back(IphoneVaultRows.TRASH_BACK) },
             ),
-            Page(
+            settingsThen(
                 "health", "vault.health.",
-                { tap(IphoneVaultRows.HEALTH) },
-                { screens.actions.closeHealth(); seen() },
+                { tap(IphoneVaultRows.SETTINGS_PAGES_HEALTH) },
+                { back(IphoneHealthRows.BACK) },
             ),
-            Page(
+            settingsThen(
                 "sharing", IphoneSharingRows.TITLE,
-                { tap(IphoneVaultRows.SHARING) },
-                { screens.actions.closeSharing(); seen() },
+                { tap(IphoneVaultRows.SETTINGS_PAGES_SHARING) },
+                { back(IphoneSharingRows.BACK) },
             ),
-            Page(
+            settingsThen(
                 "import source", IphoneImportRows.SOURCE_BACK,
-                { tap(IphoneImportRows.ROOT) },
+                { tap(IphoneVaultRows.SETTINGS_PAGES_IMPORT) },
                 { back(IphoneImportRows.SOURCE_BACK) },
             ),
             settingsThen(

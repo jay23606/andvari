@@ -95,7 +95,7 @@ class IphoneHealthCheckedKeptTapsTest {
         fun press(id: String): IphoneRow.Press = assertIs<IphoneRow.Press>(all().single { it.id == id }, id)
         fun choice(): IphoneRow.Pick = assertIs<IphoneRow.Pick>(all().single { it.id == SHOW }, SHOW)
         fun open() {
-            press("vault.health").tap.press(emptyMap())
+            actions.openHealth()
             seen()
             assertTrue(all().any { it.id == "vault.health.back" }, "the bed: the page")
         }

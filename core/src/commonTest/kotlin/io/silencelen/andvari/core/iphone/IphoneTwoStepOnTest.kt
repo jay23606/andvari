@@ -280,7 +280,7 @@ class IphoneTwoStepOnTest {
         assertEquals(listOf(TITLE, STATE, FIELD, TURN_ON, CLOSE), b.built(off).map { it.id })
         assertEquals(IphonePlaceholder.TWO_STEP_OFF, entry(rows, STATE))
         val field = assertIs<IphoneRow.Input>(rows.single { it.id == FIELD })
-        assertEquals(IphoneInputKind.PASSWORD, field.kind)
+        assertEquals(IphoneInputKind.MASTER_PASSWORD, field.kind)
         assertTrue(field.kind.secret, "hidden")
         assertEquals(IphonePlaceholder.PASSWORD_FIELD, entry(rows, FIELD))
         val turnOn = assertIs<IphoneRow.Press>(rows.single { it.id == TURN_ON })

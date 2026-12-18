@@ -10,6 +10,7 @@ import { boxKeypairFromSeed, signKeypairFromSeed } from "../crypto/provider";
 import { CryptoError } from "../crypto/sodium";
 import { plainTextOf } from "../crypto/trust/grammar";
 import { KEPT_MARK, isClosedDoc, noteWordKey, withoutMarkTexts } from "./itemclosed";
+import { counterOfDoc, ITEM_COUNTER_KEY } from "./itemcounter";
 import { itemDocProblem, vaultMetaName } from "./itemdoc-shape";
 import { type ItemLogHead, stampLogHead } from "./itemhead";
 import type { SealProvenance } from "./itemhome";
@@ -85,6 +86,12 @@ export function docFloor(doc: ItemDoc): number {
 export interface ItemUpload {
   formatVersion: number;
   blob: string;
+}
+
+/** An opened item and the counter its sealed document carried (itemcounter.ts; 0 where it carried none). */
+export interface CountedItem {
+  doc: ItemDoc;
+  itemV: number;
 }
 
 /**
@@ -800,11 +807,11 @@ export class Account {
    * formatVersion — also bound into the AD — is max(docFloor, the fv this itemId was last decrypted/sealed at), so
    * callers never thread fv explicitly. The wire fv and the AD fv come from this ONE computation.
    */
-  sealItem(provenance: SealProvenance, itemId: string, doc: ItemDoc): ItemUpload {
+  sealItem(provenance: SealProvenance, itemId: string, doc: ItemDoc, itemV?: number): ItemUpload {
     if (!this.canSealUnder(provenance.vaultId)) throw new VaultKeyNotVerifiedError(provenance.vaultId); // INV-WRITE-KEY
     // Design §3.9: a write to a shared vault carries that vault's verified log head; any other write carries none.
     const head = this.isLogGoverned(provenance.vaultId) ? this.logHeads(provenance.vaultId) : null;
-    return this.sealUnder(provenance.vaultId, itemId, stampLogHead(doc, head));
+    return this.sealUnder(provenance.vaultId, itemId, stampLogHead(doc, head), itemV);
   }
 
   private logHeads: (vaultId: string) => ItemLogHead | null = () => null;
@@ -828,28 +835,39 @@ export class Account {
    * pre-edit snapshot, and the revert of a refused write. Not a new provenance and not something the household
    * receives, so INV-WRITE-KEY does not apply: a removed vault this account could only read is parked like any other.
    */
-  resealLocal(vaultId: string, itemId: string, doc: ItemDoc): ItemUpload {
-    return this.sealUnder(vaultId, itemId, doc);
+  resealLocal(vaultId: string, itemId: string, doc: ItemDoc, itemV?: number): ItemUpload {
+    return this.sealUnder(vaultId, itemId, doc, itemV);
   }
 
   /** The holding-area snapshot: {@link resealLocal}. */
-  resealForHolding(vaultId: string, itemId: string, doc: ItemDoc): ItemUpload {
-    return this.resealLocal(vaultId, itemId, doc);
+  resealForHolding(vaultId: string, itemId: string, doc: ItemDoc, itemV?: number): ItemUpload {
+    return this.resealLocal(vaultId, itemId, doc, itemV);
   }
 
-  private sealUnder(vaultId: string, itemId: string, doc: ItemDoc): ItemUpload {
+  /**
+   * [itemV]: the item's counter, written inside the sealed document (itemcounter.ts); a local re-seal passes the counter
+   * of the envelope it seals again. Without one the document is sealed with no counter.
+   */
+  private sealUnder(vaultId: string, itemId: string, doc: ItemDoc, itemV?: number): ItemUpload {
     // A closed form stands for an item and lacks its hidden fields: sealing it would write it over the item.
     if (isClosedDoc(doc)) throw new Error("a closed item form is never sealed");
     // An editor's copy with fields held closed is sealed only after the save took them back from the item.
     if (KEPT_MARK in (doc as object)) throw new Error("an item form with kept fields is never sealed");
     const fv = Math.max(docFloor(doc), this.itemFv.get(itemId) ?? 1);
     this.itemFv.set(itemId, fv);
-    const blob = seal(this.vk(vaultId), utf8(JSON.stringify(doc)), adItem(vaultId, itemId, fv));
+    const { [ITEM_COUNTER_KEY]: _carried, ...rest } = doc as ItemDoc & Record<string, unknown>;
+    const body = itemV === undefined ? rest : { ...rest, [ITEM_COUNTER_KEY]: itemV };
+    const blob = seal(this.vk(vaultId), utf8(JSON.stringify(body)), adItem(vaultId, itemId, fv));
     return { formatVersion: fv, blob: toB64(blob) };
   }
 
   /** An item opened under the ring's key; for a log-governed vault only while that key works ({@link keyWorks}). */
   decryptItem(item: WireItem): ItemDoc {
+    return this.decryptItemCounted(item).doc;
+  }
+
+  /** {@link decryptItem}, with the counter the sealed document carried (itemcounter.ts; 0 where it carried none). */
+  decryptItemCounted(item: WireItem): CountedItem {
     if (!this.keyWorks(item.vaultId)) throw new CryptoError(`the key of vault ${item.vaultId} does not work now`);
     return this.decryptItemWith(item, () => this.vk(item.vaultId));
   }
@@ -859,7 +877,7 @@ export class Account {
    * checked against the log's commitment; the key is not put in the ring, so nothing is written under it.
    */
   decryptHeldItem(item: WireItem, vk: Uint8Array): ItemDoc {
-    return this.decryptItemWith(item, () => vk);
+    return this.decryptItemWith(item, () => vk).doc;
   }
 
   /** The key of this unlock's notes word index, derived from the UVK (itemclosed.ts {@link noteWordKey}). */
@@ -873,11 +891,19 @@ export class Account {
    * ({@link resealLocal}).
    */
   openKeptItem(item: WireItem): ItemDoc {
+    return this.openKeptItemCounted(item).doc;
+  }
+
+  /** {@link openKeptItem}, with the counter the sealed document carried. */
+  openKeptItemCounted(item: WireItem): CountedItem {
     return this.decryptItemWith(item, () => this.vk(item.vaultId));
   }
 
-  /** [vk] is read only after the format gate, so a newer format fails as such before any key is looked up. */
-  private decryptItemWith(item: WireItem, vk: () => Uint8Array): ItemDoc {
+  /**
+   * [vk] is read only after the format gate, so a newer format fails as such before any key is looked up. The item's
+   * counter is taken out of the document here, and answered beside it.
+   */
+  private decryptItemWith(item: WireItem, vk: () => Uint8Array): CountedItem {
     if (!item.blob) throw new CryptoError("item has no blob (tombstone?)");
     // Fail closed on documents from a NEWER format: unknown-field preservation (spec 02 §3)
     // is scoped WITHIN a formatVersion, and editing a v3 doc here would re-seal it silently
@@ -898,12 +924,15 @@ export class Account {
     // already treats a throw here as undecryptable: the item is quarantined, never rendered.
     const problem = itemDocProblem(parsed);
     if (problem !== null) throw new MalformedItemError(`item document is malformed: ${problem}`);
+    // The item's counter is read, then taken out: no caller sees it, and only a seal writes it.
+    const itemV = counterOfDoc(parsed);
+    const { [ITEM_COUNTER_KEY]: _counter, ...uncounted } = parsed as Record<string, unknown>;
     // The text keys the closed form's and an edit's marks once used are taken out: a document never marks itself.
-    const doc = withoutMarkTexts(parsed as ItemDoc);
+    const doc = withoutMarkTexts(uncounted as unknown as ItemDoc);
     // Remember the fv monotonically (an OLDER archived version arriving via
     // decryptItemVersion must not lower it) so a later re-seal can't downgrade.
     this.itemFv.set(item.itemId, Math.max(this.itemFv.get(item.itemId) ?? 1, item.formatVersion));
-    return doc;
+    return { doc, itemV };
   }
 
   /**

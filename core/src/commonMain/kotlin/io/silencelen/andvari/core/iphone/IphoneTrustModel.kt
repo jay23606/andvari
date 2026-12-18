@@ -93,10 +93,12 @@ import io.silencelen.andvari.core.app.TwoStepEnrolment
 import io.silencelen.andvari.core.app.TwoStepKey
 import io.silencelen.andvari.core.app.TwoStepResult
 import io.silencelen.andvari.core.app.UncomparedShareWarning
+import io.silencelen.andvari.core.app.content.ContentNoticeKind
 import io.silencelen.andvari.core.app.content.ContentState
 import io.silencelen.andvari.core.app.content.VaultContent
 import io.silencelen.andvari.core.app.content.VaultSyncState
 import io.silencelen.andvari.core.app.edited
+import io.silencelen.andvari.core.app.fromNoEditor
 import io.silencelen.andvari.core.crypto.platformSha256
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -171,6 +173,8 @@ class IphoneTrustModel(
 
     private fun refreshContent(s: AppSnapshot) {
         if (s.phase != AppPhase.LOCKED) lockLeaves++
+        // With no session standing, the offer's step kept for a page gone before its save answered goes unsaid.
+        if (s.phase != AppPhase.LOCKED && s.phase != AppPhase.UNLOCKED) offerSaved = null
         // The vault open in front: a lock from here on is made in front of the person, and asks nothing by itself.
         if (s.phase == AppPhase.UNLOCKED && !away) quickMayAskByItself = false
         val now = if (!lockFailed(s) && s.phase == AppPhase.UNLOCKED) api.content else null
@@ -232,6 +236,9 @@ class IphoneTrustModel(
         importSource = null
         // The content that goes is asked to close the health view opened for it, before it is retired below.
         letGoHealth()
+        // The offer's step said over the content that goes was said once: it is never said again in a later opening. One
+        // not said yet waits for its account's open vault ([offerSavedOnShow]).
+        if (offerSaved?.said == true) offerSaved = null
         // What a lock cut short is the next unlock's content's to say: the model keeps nothing of the closed content.
         // The opening goes on only where the vault was composed again with no lock between (the content never went to
         // null) for the same account: the policy's wipe of the copy, after which the account goes on from the server.
@@ -307,7 +314,8 @@ class IphoneTrustModel(
      * copy was made is held here too, as the mark of the press and a time ([copied], [copiedUntil]), never the copied text.
      * So is the delete of the page: its question standing ([deleteAsked]), a delete running ([deleting]) and the engine's
      * message of a delete that was not done ([deleteSaid]). So is the editor that stands on the page ([editor]), which goes
-     * with the item.
+     * with the item. So is the bad-password offer's new password on the page ([offer]): its save running, or the next step
+     * once it answered.
      */
     class ItemOnShow internal constructor(
         val itemId: String,
@@ -356,43 +364,56 @@ class IphoneTrustModel(
         internal val passkeySaid: String? = null,
         /** The one-time code shown on the page, as the ask answered it ([showCode]); null while it is not shown. */
         internal val code: ShownCode? = null,
+        /** The bad-password offer's new password on the page ([makeBadOfferPassword]); null for none. */
+        internal val offer: OfferStep? = null,
     ) {
         /** This page made anew with [shown] and the sign of a copy, its delete, its editor and its earlier versions carried over. */
         internal fun remade(shown: Map<SecretField, String>, copied: String?, copiedUntil: Long): ItemOnShow =
-            ItemOnShow(itemId, opening, shown, owner, copied, copiedUntil, deleteAsked, deleting, deleteSaid, editor, versionAsk, versionShown, historySaid, moveOpen, moving, moveSaid, files, passkeyAsked, passkeyRemoving, passkeySaid, code)
+            ItemOnShow(itemId, opening, shown, owner, copied, copiedUntil, deleteAsked, deleting, deleteSaid, editor, versionAsk, versionShown, historySaid, moveOpen, moving, moveSaid, files, passkeyAsked, passkeyRemoving, passkeySaid, code, offer)
 
         /** This page made anew with its delete as given, everything else carried over. */
         internal fun withDelete(asked: Boolean, running: Boolean, said: String?): ItemOnShow =
-            ItemOnShow(itemId, opening, shown, owner, copied, copiedUntil, asked, running, said, editor, versionAsk, versionShown, historySaid, moveOpen, moving, moveSaid, files, passkeyAsked, passkeyRemoving, passkeySaid, code)
+            ItemOnShow(itemId, opening, shown, owner, copied, copiedUntil, asked, running, said, editor, versionAsk, versionShown, historySaid, moveOpen, moving, moveSaid, files, passkeyAsked, passkeyRemoving, passkeySaid, code, offer)
 
         /** This page made anew with [editor] standing on it (null for none), everything else carried over. */
         internal fun withEditor(editor: ItemEditor?): ItemOnShow =
-            ItemOnShow(itemId, opening, shown, owner, copied, copiedUntil, deleteAsked, deleting, deleteSaid, editor, versionAsk, versionShown, historySaid, moveOpen, moving, moveSaid, files, passkeyAsked, passkeyRemoving, passkeySaid, code)
+            ItemOnShow(itemId, opening, shown, owner, copied, copiedUntil, deleteAsked, deleting, deleteSaid, editor, versionAsk, versionShown, historySaid, moveOpen, moving, moveSaid, files, passkeyAsked, passkeyRemoving, passkeySaid, code, offer)
 
         /** This page made anew with the question of a restore and the message of its earlier versions as given, everything else carried over. */
         internal fun withVersions(ask: VersionAsk?, said: String?): ItemOnShow =
-            ItemOnShow(itemId, opening, shown, owner, copied, copiedUntil, deleteAsked, deleting, deleteSaid, editor, ask, versionShown, said, moveOpen, moving, moveSaid, files, passkeyAsked, passkeyRemoving, passkeySaid, code)
+            ItemOnShow(itemId, opening, shown, owner, copied, copiedUntil, deleteAsked, deleting, deleteSaid, editor, ask, versionShown, said, moveOpen, moving, moveSaid, files, passkeyAsked, passkeyRemoving, passkeySaid, code, offer)
 
         /** This page made anew with the earlier versions' passwords shown as given ([versionShown]), everything else carried over. */
         internal fun withVersionShown(versionShown: Map<Long, String>): ItemOnShow =
-            ItemOnShow(itemId, opening, shown, owner, copied, copiedUntil, deleteAsked, deleting, deleteSaid, editor, versionAsk, versionShown, historySaid, moveOpen, moving, moveSaid, files, passkeyAsked, passkeyRemoving, passkeySaid, code)
+            ItemOnShow(itemId, opening, shown, owner, copied, copiedUntil, deleteAsked, deleting, deleteSaid, editor, versionAsk, versionShown, historySaid, moveOpen, moving, moveSaid, files, passkeyAsked, passkeyRemoving, passkeySaid, code, offer)
 
         /** This page made anew with its choices of another vault as given ([moveOpen], [moving], [moveSaid]), everything else carried over. */
         internal fun withMove(open: Any?, running: Boolean, said: String?): ItemOnShow =
-            ItemOnShow(itemId, opening, shown, owner, copied, copiedUntil, deleteAsked, deleting, deleteSaid, editor, versionAsk, versionShown, historySaid, open, running, said, files, passkeyAsked, passkeyRemoving, passkeySaid, code)
+            ItemOnShow(itemId, opening, shown, owner, copied, copiedUntil, deleteAsked, deleting, deleteSaid, editor, versionAsk, versionShown, historySaid, open, running, said, files, passkeyAsked, passkeyRemoving, passkeySaid, code, offer)
 
         /** This page made anew with what its files hold as given ([files]), everything else carried over. */
         internal fun withFiles(files: PageFiles): ItemOnShow =
-            ItemOnShow(itemId, opening, shown, owner, copied, copiedUntil, deleteAsked, deleting, deleteSaid, editor, versionAsk, versionShown, historySaid, moveOpen, moving, moveSaid, files, passkeyAsked, passkeyRemoving, passkeySaid, code)
+            ItemOnShow(itemId, opening, shown, owner, copied, copiedUntil, deleteAsked, deleting, deleteSaid, editor, versionAsk, versionShown, historySaid, moveOpen, moving, moveSaid, files, passkeyAsked, passkeyRemoving, passkeySaid, code, offer)
 
         /** This page made anew with the removal of its passkey as given ([passkeyAsked], [passkeyRemoving], [passkeySaid]), everything else carried over. */
         internal fun withPasskey(asked: Boolean, running: Boolean, said: String?): ItemOnShow =
-            ItemOnShow(itemId, opening, shown, owner, copied, copiedUntil, deleteAsked, deleting, deleteSaid, editor, versionAsk, versionShown, historySaid, moveOpen, moving, moveSaid, files, asked, running, said, code)
+            ItemOnShow(itemId, opening, shown, owner, copied, copiedUntil, deleteAsked, deleting, deleteSaid, editor, versionAsk, versionShown, historySaid, moveOpen, moving, moveSaid, files, asked, running, said, code, offer)
 
         /** This page made anew with the one-time code shown as given ([code], null for none), everything else carried over. */
         internal fun withCode(code: ShownCode?): ItemOnShow =
-            ItemOnShow(itemId, opening, shown, owner, copied, copiedUntil, deleteAsked, deleting, deleteSaid, editor, versionAsk, versionShown, historySaid, moveOpen, moving, moveSaid, files, passkeyAsked, passkeyRemoving, passkeySaid, code)
+            ItemOnShow(itemId, opening, shown, owner, copied, copiedUntil, deleteAsked, deleting, deleteSaid, editor, versionAsk, versionShown, historySaid, moveOpen, moving, moveSaid, files, passkeyAsked, passkeyRemoving, passkeySaid, code, offer)
+
+        /** This page made anew with the offer's new password as given ([offer], null for none), everything else carried over. */
+        internal fun withOffer(offer: OfferStep?): ItemOnShow =
+            ItemOnShow(itemId, opening, shown, owner, copied, copiedUntil, deleteAsked, deleting, deleteSaid, editor, versionAsk, versionShown, historySaid, moveOpen, moving, moveSaid, files, passkeyAsked, passkeyRemoving, passkeySaid, code, offer)
     }
+
+    /**
+     * The bad-password offer's new password on its login's own page ([makeBadOfferPassword]): its save runs and the page
+     * waits for it ([SAVING]); or the save answered done and the page says the next step: saved on the server
+     * ([SAVED]), or waiting on this device ([WAITING]), the content's own notice above saying so.
+     */
+    internal enum class OfferStep { SAVING, SAVED, WAITING }
 
     /**
      * The one-time code shown on an item's page, as the ask answered it at the person's press ([showCode]): its [text] and
@@ -686,8 +707,12 @@ class IphoneTrustModel(
         return if (held.itemId == itemId && shown.opening === held.opening && !shown.retired) held to shown else null
     }
 
-    /** As [onShowIn], while no editor stands on the page: the page's own calls act only then. */
-    private fun pageIn(itemId: String): Pair<ItemOnShow, GuardedContent>? = onShowIn(itemId)?.takeIf { it.first.editor == null }
+    /**
+     * As [onShowIn], while no editor stands on the page and no save of the offer's new password runs for it
+     * ([OfferStep.SAVING]): the page's own calls act only then.
+     */
+    private fun pageIn(itemId: String): Pair<ItemOnShow, GuardedContent>? =
+        onShowIn(itemId)?.takeIf { it.first.editor == null && it.first.offer != OfferStep.SAVING }
 
     /**
      * Show the secret [field] of [itemId] on its page: only while that item is on show in the opening of the content
@@ -1752,13 +1777,14 @@ class IphoneTrustModel(
     /**
      * Edit on the page of [itemId]: an editor of a new number stands on that page, once every other question has
      * closed. Only while that item is on show in the content handed now, may be edited there, no editor stands, no
-     * delete of it runs and no ask stands ([askStands]). Nothing of the item changes; the page lets go of the secrets it
-     * shows, so that they are hidden again when the editor is left.
+     * delete of it runs, no save of the offer's new password runs for it ([OfferStep.SAVING]) and no ask stands
+     * ([askStands]). Nothing of the item changes; the page lets go of the secrets it shows, so that they are hidden
+     * again when the editor is left.
      */
     internal fun openItemEditor(itemId: String) {
         if (adding != null || askStands()) return
         val (held, shown) = onShowIn(itemId) ?: return
-        if (held.editor != null || held.deleting) return
+        if (held.editor != null || held.deleting || held.offer == OfferStep.SAVING) return
         if (!editable(shown, itemId)) return
         closeAsks()
         // The choices of another vault close with an unfinished move or copy of theirs ([letGoMove]).
@@ -2076,13 +2102,14 @@ class IphoneTrustModel(
     internal val listVault: String get() = listVaultHeld
 
     /**
-     * What the engine said when the Trash did not open, said on the list after its press until the next press of the list
-     * or a successful open; it goes at a lock, a sign-out, a new opening and [close]. Whether an open runs now.
+     * What the engine said when the Trash did not open, said after the Trash's press in Settings' first section until the
+     * next press of that section or of the list, Settings' own press, or a successful open; it goes at a lock, a sign-out,
+     * a new opening and [close]. Whether an open runs now.
      */
     private var trashSaidHeld: String? = null
     private var trashOpening: Any? = null
 
-    /** The engine's message of the last open of the Trash that did not open, while it is said on the list; null otherwise. */
+    /** The engine's message of the last open of the Trash that did not open, while it is said in Settings; null otherwise. */
     internal val trashSaid: String? get() = trashSaidHeld
 
     /**
@@ -2167,21 +2194,22 @@ class IphoneTrustModel(
         listVaultHeld = vaultId
     }
 
-    /** A press of the list: what the Trash's open said goes. */
+    /** A press of the list or of Settings' first section: what the Trash's open said goes. */
     internal fun trashSaidGoes() {
         trashSaidHeld = null
     }
 
     /**
-     * The Trash's press on the list: the engine reads it, once ([VaultContent.openTrash]), through the guarded content
-     * handed now. Only while the list stands (no item's page, no editor) and no open runs; otherwise nothing is launched
-     * and null is answered. What was said before goes at the press; a message of the engine's that did not open it is held
-     * ([trashSaid]) while that content is still the one handed. The engine's answer is handed to [after].
+     * The Trash's press in Settings' first section: the engine reads it, once ([VaultContent.openTrash]), through the
+     * guarded content handed now. Only while the list or Settings stands (no item's page, no editor), no ask stands
+     * ([askStands]) and no open runs; otherwise nothing is launched and null is answered. What was said before goes
+     * at the press; a message of the engine's that did not open it is held ([trashSaid]) while that content is still the
+     * one handed. The engine's answer is handed to [after].
      */
     internal fun openTrashAnswering(after: (ActionResult) -> Unit): Job? {
         if (trashOpening != null) return null
         val shown = listedContent() ?: return null
-        if (itemFlow.value != null || adding != null) return null
+        if (itemFlow.value != null || adding != null || askStands()) return null
         // The Trash stands over Settings where Settings is held, else over the vault's own page.
         shutVaultForgetServerAsk()
         trashSaidHeld = null
@@ -3105,13 +3133,15 @@ class IphoneTrustModel(
 
     /**
      * Settings on the vault's list: its page stands in place of the list, for the content handed now. Only while the list
-     * stands (no item's page, no editor, no new item's editor, no Trash held or being opened), no ask stands
+     * stands (no item's page, no editor, no new item's editor, no Trash held or being opened, and none of Password health,
+     * the Sharing page or the import's first page, which Settings' first section opens over Settings), no ask stands
      * ([askStands]) and neither the engine nor the content is busy; otherwise nothing changes. Nothing is asked of the engine. Where the page opens, a call to the phone's AutoFill settings that has
      * not been answered is let go, so that its press asks again.
      */
     internal fun openSettings() {
         val shown = listedContent() ?: return
         if (itemFlow.value != null || adding != null || trashOpening != null || askStands()) return
+        if (healthOnShow() || sharingOnShow() || importSourceOnShow()) return
         val state = try {
             shown.state
         } catch (t: Throwable) {
@@ -3195,15 +3225,17 @@ class IphoneTrustModel(
     internal val sharingHeld: Boolean get() = sharingFor != null
 
     /**
-     * Sharing on the vault's list: its page of the shared vaults, read only, stands in place of the list, for the content
-     * handed now. Only while the list stands (no item's page, no editor, no new item's editor, no Trash held or being
-     * opened, no Password health, Settings or import's page) and neither the engine nor the content is busy; otherwise
-     * nothing changes. Nothing is asked of the engine: the page draws the shared vaults the
-     * snapshot lists at each drawing.
+     * Sharing, from its press in Settings' first section: its page of the shared vaults, read only, stands over Settings
+     * inside its sheet, or in place of the list where no Settings stands, for the content handed now. The vault's list
+     * draws no press for it. Only while the list or Settings stands
+     * (no item's page, no editor, no new item's editor, no Trash held or being opened, no Password health or import's
+     * page), no ask stands ([askStands]) and neither the engine nor the content is busy; otherwise nothing changes. Over
+     * Settings, Settings' questions close ([shutSettingsAsks]), as under every page drawn over it. Nothing is asked of the
+     * engine: the page draws the shared vaults the snapshot lists at each drawing.
      */
     internal fun openSharing() {
         val shown = listedContent() ?: return
-        if (itemFlow.value != null || adding != null || trashOpening != null || settingsFor != null || healthFor != null || importSourceIn() != null) return
+        if (itemFlow.value != null || adding != null || trashOpening != null || healthFor != null || importSourceIn() != null || askStands()) return
         val state = try {
             shown.state
         } catch (t: Throwable) {
@@ -3212,6 +3244,7 @@ class IphoneTrustModel(
         }
         if (state.trash != null || state.csvImport != null || state.busy || appBusy()) return
         shutVaultForgetServerAsk()
+        if (settingsOnShow()) shutSettingsAsks()
         letGoHeldAsk()
         sharingFor = shown
     }
@@ -3299,14 +3332,14 @@ class IphoneTrustModel(
     internal fun sharingCreateFree(): Boolean = !sharingAsking() && sharingAlone() != null
 
     /**
-     * The content of the Sharing page while it stands with no other page over it (no item's page, no editor, no new
-     * item's editor, no Trash held or being opened, no Password health, Settings or import's page), the rows would draw
-     * the vault's pages ([vaultPagesHidden]) and neither the engine nor the content is busy; null otherwise.
+     * The content of the Sharing page while it stands with no other page over it ([pageOverSharing]; Settings, drawn
+     * under it, is none), the rows would draw the vault's pages ([vaultPagesHidden]) and neither the engine nor the
+     * content is busy; null otherwise.
      */
     private fun sharingAlone(): GuardedContent? {
         if (!sharingOnShow()) return null
         val shown = listedContent() ?: return null
-        if (itemFlow.value != null || adding != null || trashOpening != null || settingsFor != null || healthFor != null || importSourceIn() != null) return null
+        if (pageOverSharing()) return null
         if (vaultPagesHidden()) return null
         val busy = try {
             val state = shown.state
@@ -3316,6 +3349,25 @@ class IphoneTrustModel(
             true
         }
         return if (busy) null else shown
+    }
+
+    /**
+     * Whether a page is drawn over the Sharing page, read in the order the vault's pages are drawn in
+     * ([IphoneVaultRows.open]): an item's page or a new item's editor, the Trash (open, or being opened), Password health,
+     * the import's first page, or the content's own import or export. Settings is drawn under the Sharing page: Sharing
+     * opened from Settings' first section stands over it, inside its sheet. A content whose state cannot be read counts as
+     * covered.
+     */
+    private fun pageOverSharing(): Boolean {
+        if (itemFlow.value != null || adding != null || trashOpening != null || healthFor != null || importSourceIn() != null) return true
+        val shown = listedContent() ?: return true
+        return try {
+            val state = shown.state
+            state.trash != null || state.csvImport != null || state.exporting != null
+        } catch (t: Throwable) {
+            if (!Contained.isFault(t)) throw t
+            true
+        }
     }
 
     /** Whether [asked] is still the ask that runs, for the Sharing page that stands now as it stood when it was asked. */
@@ -3791,13 +3843,15 @@ class IphoneTrustModel(
     /**
      * Whether Settings' card Recovery is drawn open now, by the very look by which the vault's pages draw the Settings
      * page ([IphoneVaultRows.open]): the vault's pages are on show, Settings stands for the content handed now, that
-     * content holds no import, export or Trash of its own and no Password health page on show, no item's page and no
+     * content holds no import, export or Trash of its own and no Password health page on show, no Sharing page and no
+     * import's first page stands over Settings, no item's page and no
      * new item's editor of its opening stands over Settings, and the card is offered with a recovery screen standing.
      * A Trash or an item still being opened hides nothing until its page stands, as on the page.
      */
     internal fun recoveryCardOpen(): Boolean {
         val shown = listedContent() ?: return false
         if (!settingsOnShow()) return false
+        if (sharingOnShow() || importSourceOnShow()) return false
         val s = snapshotOrNull() ?: return false
         if (!IphoneVaultRows.shows(placeOf(s), s)) return false
         val account = s.account ?: return false
@@ -5140,7 +5194,7 @@ class IphoneTrustModel(
      */
     internal fun saveElsewhereAsked(): String? {
         val vaultId = saveElsewhereAskFor ?: return null
-        val covered = itemFlow.value != null || adding != null || trashOpening != null || settingsFor != null || healthFor != null || importSourceIn() != null
+        val covered = pageOverSharing()
         if (!covered && sharingOnShow() && sharingRowNow(vaultId)?.canSaveElsewhere == true) return vaultId
         saveElsewhereAskFor = null
         return null
@@ -5432,7 +5486,7 @@ class IphoneTrustModel(
      */
     internal fun removeFromThisDeviceAsked(): String? {
         val vaultId = removeAskFor ?: return null
-        val covered = itemFlow.value != null || adding != null || trashOpening != null || settingsFor != null || healthFor != null || importSourceIn() != null
+        val covered = pageOverSharing()
         val row = if (covered || !sharingOnShow()) null else sharingRowNow(vaultId)
         if (row != null && row.canRemoveFromDevice) {
             val lost = maxOf(row.lostWithCopy, 0)
@@ -5527,7 +5581,7 @@ class IphoneTrustModel(
      */
     internal fun leaveVaultAsked(): String? {
         val vaultId = leaveAskFor ?: return null
-        val covered = itemFlow.value != null || adding != null || trashOpening != null || settingsFor != null || healthFor != null || importSourceIn() != null
+        val covered = pageOverSharing()
         val row = if (covered || !sharingOnShow()) null else sharingRowNow(vaultId)
         if (row != null && IphoneSharingRows.leaveOffered(row)) return vaultId
         letGoLeaveAsk()
@@ -6180,7 +6234,7 @@ class IphoneTrustModel(
     internal fun roleChangeAsked(): Pair<Long, MemberRole>? {
         val number = roleAskFor ?: return null
         val next = roleAskNext
-        val covered = itemFlow.value != null || adding != null || trashOpening != null || settingsFor != null || healthFor != null || importSourceIn() != null
+        val covered = pageOverSharing()
         val screen = membersScreenNow()
         val m = memberRowNow(number)
         if (next != null && !covered && sharingOnShow() && screen != null && m != null && roleChangeOffered(screen, m)) return number to next
@@ -6281,7 +6335,7 @@ class IphoneTrustModel(
      */
     internal fun memberRemoveAsked(): Long? {
         val number = memberRemoveAskFor ?: return null
-        val covered = itemFlow.value != null || adding != null || trashOpening != null || settingsFor != null || healthFor != null || importSourceIn() != null
+        val covered = pageOverSharing()
         val screen = membersScreenNow()
         val m = memberRowNow(number)
         if (!covered && sharingOnShow() && screen != null && m != null && roleChangeOffered(screen, m)) return number
@@ -6419,7 +6473,7 @@ class IphoneTrustModel(
      */
     internal fun ownershipOfferAsked(): Long? {
         val number = offerAskFor ?: return null
-        val covered = itemFlow.value != null || adding != null || trashOpening != null || settingsFor != null || healthFor != null || importSourceIn() != null
+        val covered = pageOverSharing()
         val screen = membersScreenNow()
         val m = memberRowNow(number)
         if (!covered && sharingOnShow() && screen != null && m != null && roleChangeOffered(screen, m)) return number
@@ -6589,13 +6643,13 @@ class IphoneTrustModel(
 
     /**
      * The content of the Sharing page while the page of the people ([IphonePeopleRows]) stands over it with no other page
-     * over them (no item's page, no editor, no new item's editor, no Trash held or being opened, no Password health,
-     * Settings or import's page), the rows draw that page, and neither the engine nor the content is busy; null otherwise.
+     * over them ([pageOverSharing]; Settings, drawn under the Sharing page, is none), the rows draw that page, and neither
+     * the engine nor the content is busy; null otherwise.
      */
     private fun peopleAlone(): GuardedContent? {
         if (!sharingOnShow()) return null
         val shown = listedContent() ?: return null
-        if (itemFlow.value != null || adding != null || trashOpening != null || settingsFor != null || healthFor != null || importSourceIn() != null) return null
+        if (pageOverSharing()) return null
         val s = snapshotOrNull() ?: return null
         if (!IphonePeopleRows.shows(placeOf(s), s, this)) return null
         val busy = try {
@@ -6872,7 +6926,7 @@ class IphoneTrustModel(
      * reading, so neither a drawing nor a tap shortens or restarts its hold.
      */
     internal fun warningDrawnOnSharing(number: Long) {
-        val covered = itemFlow.value != null || adding != null || trashOpening != null || settingsFor != null || healthFor != null || importSourceIn() != null
+        val covered = pageOverSharing()
         if (covered || !sharingOnShow()) return
         val standing = standingWarning() ?: return
         if (standing.second != number || warningDrawnFor == number) return
@@ -7050,13 +7104,11 @@ class IphoneTrustModel(
     }
 
     /**
-     * Another page stands over the Sharing page: an item's page, an editor, the Trash, Password health, Settings or the
-     * import's page, or a screen of the account or of the entry that the rows draw in place of the vault's pages
-     * ([vaultPagesHidden]).
+     * Another page stands over the Sharing page ([pageOverSharing]: an item's page, an editor, the Trash, Password health,
+     * the import's page, or the content's own import or export; Settings, drawn under it, is none), or a screen of the
+     * account or of the entry that the rows draw in place of the vault's pages ([vaultPagesHidden]).
      */
-    private fun sharingCovered(): Boolean =
-        itemFlow.value != null || adding != null || trashOpening != null || settingsFor != null || healthFor != null || importSourceIn() != null ||
-            vaultPagesHidden()
+    private fun sharingCovered(): Boolean = pageOverSharing() || vaultPagesHidden()
 
     /**
      * The rows would not draw the vault's pages, and with them the Sharing page, for the snapshot that stands now
@@ -7484,7 +7536,7 @@ class IphoneTrustModel(
 
     /**
      * The content of the Sharing page while it is the page drawn, for the list of recently deleted shared vaults: the page
-     * stands with nothing over it (no item's page, editor, Trash, Settings, Password health or import's page, and none of
+     * stands with nothing over it (no item's page, editor, Trash, Password health or import's page, and none of
      * the account's own screens such as a recovery kit's page, a device link, an opened link, comparing or a move), the
      * members list does not stand and no name field is open; null otherwise, and while locked.
      */
@@ -7940,15 +7992,17 @@ class IphoneTrustModel(
     private var importSourceAsking: GuardedContent? = null
 
     /**
-     * Import on the vault's list: the import's first page stands in place of the list, for the content handed now, its
-     * export steps closed and no answer line. Only while the list stands (no item's page, no editor, no new item's
-     * editor, no Trash held or being opened, no Password health or Settings page) where something can be saved
-     * ([IphoneVaultRows.canAdd]), no import is open and neither the engine nor the content is busy; otherwise nothing
-     * changes. Nothing is asked of the engine.
+     * Import, from its press in Settings' first section: the import's first page stands over Settings inside its sheet,
+     * or in place of the list where no Settings stands, for the content handed now, its export steps closed and no answer
+     * line. The vault's list draws no press for it. Only while
+     * the list or Settings stands (no item's page, no editor, no new item's editor, no Trash held or being opened, no
+     * Password health page) where something can be saved ([IphoneVaultRows.canAdd]), no import is open, no ask stands
+     * ([askStands]) and neither the engine nor the content is busy; otherwise nothing changes. Over Settings, Settings'
+     * questions close ([shutSettingsAsks]), as under every page drawn over it. Nothing is asked of the engine.
      */
     internal fun openImportSource() {
         val shown = listedContent() ?: return
-        if (itemFlow.value != null || adding != null || trashOpening != null || settingsFor != null || healthFor != null) return
+        if (itemFlow.value != null || adding != null || trashOpening != null || healthFor != null || askStands()) return
         val state = try {
             shown.state
         } catch (t: Throwable) {
@@ -7958,6 +8012,7 @@ class IphoneTrustModel(
         if (state.trash != null || state.csvImport != null || state.busy || appBusy() || !IphoneVaultRows.canAdd(state)) return
         shutVaultForgetServerAsk()
         closeRemoveAskUnderCover()
+        if (settingsOnShow()) shutSettingsAsks()
         letGoHeldAsk()
         importSource = ImportSourcePage(shown)
     }
@@ -8465,12 +8520,13 @@ class IphoneTrustModel(
 
     /**
      * The card can be acted on now, read from what stands: the Settings page is on show for the content handed now with
-     * no other page over it (an import, an export, an item's page, an editor, the Trash, Password health, a screen of
-     * the account), the card is offered, and neither the engine nor the content is busy. A fault reading the content
-     * answers false.
+     * no other page over it (an import, an export, an item's page, an editor, the Trash, Password health, the Sharing
+     * page, the import's first page, a screen of the account), the card is offered, and neither the engine nor the
+     * content is busy. A fault reading the content answers false.
      */
     private fun deletionCardFree(s: AppSnapshot, account: AccountSnapshot): Boolean {
         if (!settingsOnShow() || !IphoneVaultRows.shows(placeOf(s), s) || !IphoneDeletionRows.offered(account)) return false
+        if (sharingOnShow() || importSourceOnShow()) return false
         val shown = listedContent() ?: return false
         return try {
             val state = shown.state
@@ -9006,7 +9062,8 @@ class IphoneTrustModel(
 
     /**
      * Whether the Settings page stands: opened for the content handed now. An item's page, an editor and the Trash are
-     * drawn over it while they stand, as they are over the list.
+     * drawn over it while they stand, as they are over the list, and so are Password health, the Sharing page and the
+     * import's first page, which Settings' first section opens inside Settings' sheet.
      */
     internal fun settingsOnShow(): Boolean {
         val held = settingsFor ?: return false
@@ -9026,15 +9083,18 @@ class IphoneTrustModel(
     private var healthFor: GuardedContent? = null
 
     /**
-     * Password health on the vault's list: its page stands in place of the list, for the content handed now, and the
-     * content opens its health view ([VaultContent.openHealth]). Only while the list stands (no item's page, no editor, no
-     * new item's editor, no Trash held or being opened, no Settings page, no Password health page already on show) and
-     * neither the engine nor the content is busy; otherwise nothing changes and nothing is asked. An opening held for this content whose page never stood is
+     * Password health, from its press in Settings' first section: its page stands over Settings inside its sheet, or in
+     * place of the list where no Settings stands, for the content handed now, and the content opens its health view
+     * ([VaultContent.openHealth]). The vault's list draws no press for it. Only while the list or Settings stands (no
+     * item's page, no editor, no new item's editor, no Trash held or being opened, no Password health page already on
+     * show), no ask stands ([askStands]) and neither
+     * the engine nor the content is busy; otherwise nothing changes and nothing is asked. Over Settings, Settings'
+     * questions close ([shutSettingsAsks]), as under every page drawn over it. An opening held for this content whose page never stood is
      * closed first, so every opening is closed once.
      */
     internal fun openHealth() {
         val shown = listedContent() ?: return
-        if (itemFlow.value != null || adding != null || trashOpening != null || settingsOnShow()) return
+        if (itemFlow.value != null || adding != null || trashOpening != null || askStands()) return
         val state = try {
             shown.state
         } catch (t: Throwable) {
@@ -9046,6 +9106,7 @@ class IphoneTrustModel(
         shutVaultForgetServerAsk()
         letGoHealth()
         closeRemoveAskUnderCover()
+        if (settingsOnShow()) shutSettingsAsks()
         letGoHeldAsk()
         healthFor = shown
         healthOpenings++
@@ -9555,14 +9616,21 @@ class IphoneTrustModel(
     }
 
     /**
-     * Make a new password, in Android's order: the engine takes the offer of the login [itemId] that refused its password
-     * ([VaultContent.answerBadOffer] with true) once, the page lets health go ([letGoHealth]), that login's page opens
-     * ([openItem]) with its editor ([openItemEditor]), and the engine's standard password is made once by the road of the
-     * editor's own Generate press ([generateFor]) and held in that editor's [GeneratedHold], so that the password field's
-     * next ask hands it out once, unsaved, and every road that lets go of what that press made lets go of it too. Only
-     * while the vault can be written and nothing of the page is busy ([healthWritable]), the offer stands for that login
-     * ([healthOffer]) and no editor stands. Where the login is no longer in the vault, nothing is made and the vault's
-     * list stands; where it is there but cannot be edited, nothing is made and its page stands without an editor.
+     * Make a new password, saved first, in Android's order: the engine takes the offer of the login [itemId] that refused
+     * its password ([VaultContent.answerBadOffer] with true) once, the page lets health go ([letGoHealth]), that login's
+     * page opens ([openItem]), the engine's standard password is made once ([generateFor]) and saved to that login at once
+     * ([VaultContent.saveLogin]), before anything else is shown. The save is built on the login's kept form
+     * ([VaultContent.keptLoginForm]): every other field is the login's own, and its notes and one-time key are written
+     * back as stored and never read, so only the password leaves the kept fields. It is no editor's Save: it takes no
+     * file an editor added or took off, and keeps nothing to finish after a lock ([LoginInput.fromNoEditor]).
+     *
+     * While the save runs the page waits ([OfferStep.SAVING]): its presses and its way back are drawn off, its own calls
+     * act on nothing ([pageIn]) and no editor of it opens. The answer is taken by that very page alone; where that page
+     * was gone before it, a done answer's step is said once where the person is ([offerAnswered]).
+     * Only while the vault can be written and nothing of the page is busy ([healthWritable]), the offer stands for that
+     * login ([healthOffer]) and no editor stands. Where the login is no longer in the vault, nothing is made and the
+     * vault's list stands; where it is there but cannot be edited, nothing is made and its page stands. Where no password
+     * is made, or the kept form cannot be opened, nothing is saved and the model's line is said ([containedLine]).
      */
     internal fun makeBadOfferPassword(itemId: String) {
         healthAsking = null
@@ -9573,14 +9641,160 @@ class IphoneTrustModel(
         if (closed || shown.retired || !healthOnShow()) return
         letGoHealth()
         openItem(itemId)
-        if (shown.itemDetail(itemId)?.type != "login") return
-        openItemEditor(itemId)
-        val (held, now) = onShowIn(itemId) ?: return
-        val editor = held.editor ?: return
-        editor.generated.text = null
+        val d = shown.itemDetail(itemId) ?: return
+        if (d.type != "login" || !editable(shown, itemId)) return
+        val (held, now) = pageIn(itemId) ?: return
         val made = generateFor(now) ?: return
         if (itemFlow.value !== held) return
-        editor.generated.text = made
+        // An empty value is never saved over the login's own: a form that cannot be opened stops it with nothing saved.
+        val form = now.keptLoginForm(itemId)
+        if (form == null) {
+            containedLine(Contained.FAILED)?.let { say(it) }
+            return
+        }
+        // The content's notice before the save: a waiting notice this save raised says that it waits, an earlier one not.
+        val before = try {
+            now.state.noticeToken
+        } catch (t: Throwable) {
+            if (!Contained.isFault(t)) throw t
+            fault(null)
+            return
+        }
+        if (itemFlow.value !== held) return
+        val opening = held.opening
+        val page = pagesOpened
+        // The account whose open vault asks: a done answer after its page was gone is said only in that account's vault.
+        val account = snapshotOrNull()?.let { accountKey(it) }
+        itemFlow.value = held.withOffer(OfferStep.SAVING)
+        try {
+            scope.launchOvertakable(onFault = { fault(null) }) {
+                try {
+                    val r = now.saveLogin(itemId, form.edited(password = made).fromNoEditor(), d.vaultId)
+                    offerAnswered(itemId, opening, page, account, made, before, r)
+                } finally {
+                    offerEnded(itemId, opening, page)
+                }
+            }
+        } catch (t: Throwable) {
+            offerEnded(itemId, opening, page)
+            throw t
+        }
+    }
+
+    /**
+     * The engine's answer [r] to the offer's save of [made] for the login [itemId], asked from the page opened as [page] in
+     * [opening] of the open vault of [account], taken by that very page while it stands with its save running. Done: the
+     * page says the next step, the site step alone where the content says this save waits on this device
+     * ([OfferStep.WAITING]: a waiting notice newer than [before]), else that it is saved ([OfferStep.SAVED]). Not done:
+     * the login's editor opens holding [made] for the password field's next ask, as work not saved yet ([editorChanged]),
+     * with the save's own words, or the model's line where the failure is the model's own contained one
+     * ([containedLine]); never the site step. Where that page was gone before the answer (a lock took it), a done answer
+     * keeps its step to be said once wherever the person is in that account's open vault, naming the login
+     * ([offerSavedOnShow]); any other answer takes nothing.
+     */
+    private fun offerAnswered(itemId: String, opening: Any, page: Long, account: String?, made: String, before: Long?, r: ActionResult) {
+        if (closed) return
+        val standing = if (pagesOpened == page) onShowIn(itemId)?.takeIf { it.first.opening === opening } else null
+        if (standing == null) {
+            if (r is ActionResult.Ok && account != null) offerSaved = OfferSaved(itemId, account, ++offerSavedCount)
+            return
+        }
+        val (held, shown) = standing
+        if (held.offer != OfferStep.SAVING) return
+        if (r is ActionResult.Ok) {
+            val waits = try {
+                val after = shown.state
+                after.noticeKind == ContentNoticeKind.QUEUED && after.noticeToken != before
+            } catch (t: Throwable) {
+                if (!Contained.isFault(t)) throw t
+                fault(null)
+                false
+            }
+            itemFlow.value = held.withOffer(if (waits) OfferStep.WAITING else OfferStep.SAVED)
+            return
+        }
+        itemFlow.value = held.withOffer(null)
+        val line = containedLine(r)
+        val message = if (line != null) null else when (r) {
+            is ActionResult.Failed -> r.message
+            is ActionResult.NotDone -> r.message
+            else -> null
+        }
+        openItemEditor(itemId)
+        val now = onShowIn(itemId)?.first
+        val editor = now?.editor
+        if (now != null && editor != null) {
+            editor.generated.text = made
+            itemFlow.value = now.withEditor(editor.withSave(running = false, message = message?.takeIf { it.isNotEmpty() }))
+            editorChanged(editor.number)
+        }
+        line?.let { say(it) }
+    }
+
+    /**
+     * The offer's save asked from the page opened as [page] in [opening] ended, answered or not: where that page still
+     * waits for it, it waits no more, and nothing is said.
+     */
+    private fun offerEnded(itemId: String, opening: Any, page: Long) {
+        if (pagesOpened != page) return
+        val held = itemFlow.value ?: return
+        if (held.itemId == itemId && held.opening === opening && held.offer == OfferStep.SAVING) itemFlow.value = held.withOffer(null)
+    }
+
+    /** The Close of the offer's next step on the page of [itemId]: the step goes, and the page stays. */
+    internal fun closeOfferStep(itemId: String) {
+        val (held, _) = onShowIn(itemId) ?: return
+        if (held.offer == OfferStep.SAVED || held.offer == OfferStep.WAITING) itemFlow.value = held.withOffer(null)
+    }
+
+    /**
+     * The next step of the offer's save of a new password for the login [itemId], done after the page that asked for it
+     * was gone, for the open vault of [account] ([accountKey]). [number] counts these steps, so that each is a status
+     * line's own appearance. [said] once it was handed to be drawn ([offerSavedOnShow]).
+     */
+    internal class OfferSaved(val itemId: String, internal val account: String, val number: Int) {
+        internal var said = false
+    }
+
+    /** The offer's step to say, or said and standing, for a login whose page was gone before its save answered; null for none. */
+    private var offerSaved: OfferSaved? = null
+
+    /** How many such steps were kept ([OfferSaved.number]). */
+    private var offerSavedCount = 0
+
+    /**
+     * The offer's step kept for a login whose page was gone before its save answered ([offerAnswered]), with the name the
+     * vault holds for that login, while the open vault is the account's that asked; null otherwise. It is handed first
+     * once the vault lists that login, and is then said ([OfferSaved.said]): it stands, on whatever page of the open vault
+     * is on show, until its Close or the next content. A login whose change still waits on this device when it is first
+     * listed says nothing more than the content's own lines, as the web says nothing more for a save that waits: its step
+     * goes unsaid. A login the vault no longer holds once its step was said lets it go.
+     */
+    internal fun offerSavedOnShow(): Pair<OfferSaved, String>? {
+        val saved = offerSaved ?: return null
+        val shown = listedContent() ?: return null
+        val s = snapshotOrNull() ?: return null
+        if (accountKey(s) != saved.account) return null
+        if (!saved.said) {
+            val listed = shown.state.items.firstOrNull { it.itemId == saved.itemId } ?: return null
+            if (listed.pendingSync) {
+                offerSaved = null
+                return null
+            }
+            saved.said = true
+            return saved to listed.name
+        }
+        val detail = shown.itemDetail(saved.itemId)
+        if (detail == null) {
+            offerSaved = null
+            return null
+        }
+        return saved to detail.name
+    }
+
+    /** The Close of the offer's step said for the login [itemId] whose page was gone before its save answered: it goes. */
+    internal fun closeOfferSaved(itemId: String) {
+        if (offerSaved?.itemId == itemId) offerSaved = null
     }
 
     /**
@@ -9603,11 +9817,12 @@ class IphoneTrustModel(
 
     /**
      * The content handed now with its state, while the Settings page stands with no other page drawn over it (an item's
-     * page, a new item's editor, the Trash, Password health, an export or an import) and no screen of the engine over
-     * the vault's own pages (as [deletionCardFree] reads it); null otherwise.
+     * page, a new item's editor, the Trash, Password health, the Sharing page, the import's first page, an export or an
+     * import) and no screen of the engine over the vault's own pages (as [deletionCardFree] reads it); null otherwise.
      */
     private fun settingsDrawn(): Pair<GuardedContent, ContentState>? {
         if (!settingsOnShow() || itemFlow.value != null || adding != null || trashOpening != null) return null
+        if (sharingOnShow() || importSourceOnShow()) return null
         val s = snapshotOrNull() ?: return null
         if (!IphoneVaultRows.shows(placeOf(s), s)) return null
         val shown = listedContent() ?: return null
@@ -10366,8 +10581,9 @@ class IphoneTrustModel(
     internal val quickUnlockKind: IphoneBiometryKind get() = quickUnlockKindFlow.value
 
     /**
-     * The phone says which biometric it unlocks with ([kind]): the quick-unlock question in front of the vault's list names
-     * it. Like [autofillProviderIs] it throws nothing in any state of the model: it reads no snapshot, asks the engine
+     * The phone says which biometric it unlocks with ([kind]): the quick-unlock question in front of the vault's list, the
+     * offer on Settings' quick unlock card and the lock screen's quick unlock press name it, the press with its symbol
+     * too. Like [autofillProviderIs] it throws nothing in any state of the model: it reads no snapshot, asks the engine
      * nothing and only sets a flow's value. A closed model takes nothing. A fact of the phone, not of an account: a lock,
      * a sign-out and another account keep it.
      */

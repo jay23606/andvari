@@ -163,7 +163,10 @@ class IphoneMoveEverythingTest {
         }
 
         fun sharing() {
-            if (!m.sharingOnShow()) tap(SHARING)
+            if (!m.sharingOnShow()) {
+                actions.openSharing()
+                seen()
+            }
             assertTrue(m.sharingOnShow(), "the bed: the page")
         }
 

@@ -47,7 +47,7 @@ class IphoneHealthCopiedSignTest {
 
         /** The Password health page, with the check run standing on the seeded login. */
         fun runOnTheLogin() {
-            assertIs<IphoneRow.Press>(row(IphoneVaultRows.HEALTH)).tap.press(emptyMap())
+            screens.actions.openHealth()
             seen()
             assertTrue(m.healthOnShow(), "the bed: the page")
             screens.actions.checkLogin(coded)

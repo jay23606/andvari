@@ -236,6 +236,7 @@ body:has(#msg:not([hidden])) #locked .hero { display: none; }
 /* A15 review F1: the pending-server card shown instead of the sign-in form (reuses the locked card's padding). */
 .confirm-server-h { margin: 0 0 8px; font-size: 15px; font-weight: 600; }
 .confirm-server-body { margin: 0 0 10px; font-size: 12.5px; color: var(--ink-dim); }
+#confirm-server-lead { text-wrap: balance; }
 /* The two choices of the first popup touched. */
 .confirm-server .primary + .primary { margin-top: 8px; }
 /* In the two stops "Forget this server" is the only way on, and it was an 11px dim link with a
@@ -374,6 +375,14 @@ input:disabled { opacity: 0.6; cursor: not-allowed; }
 .personal-change button[hidden], .personal-change-coholders[hidden] { display: none; } /* A6: "Use new" stays hidden until co-holders load */
 .personal-change-coholders { display: block; margin-top: 6px; font-weight: 400; }
 .grants-waiting { cursor: default; font-weight: 500; } /* A6 (§1.7): informational, not a link */
+/* The item-replay notice's plain line (a deleted item that stays deleted): the calm plate, set in line with the strips. */
+.item-replay-note { margin: 10px 16px 0; }
+/* Each item-replay line: its words, then its Dismiss at the line's end, in the link gold, as the web's notices have it:
+   on the right of the last line of words, or under it on the right where that line is full. The words keep the line's
+   whole width, so three notices stay whole in the popup's first view; the press keeps its 24 px height, set on the line
+   of words it ends without making that line taller. */
+#item-replay > .must-change-strip, #item-replay > .item-replay-note { display: flow-root; }
+#item-replay .item-replay-dismiss { float: right; margin: -4px 0 -4px 12px; }
 /* Where a new login is saved: the popup's switch and the options page's default list the same rows (vaultrows.ts). */
 .save-vault[hidden], .vault-rows:empty { display: none; }
 .vault-rows { display: flex; flex-direction: column; gap: 2px; margin: 4px 16px 6px; }
@@ -476,9 +485,13 @@ input:disabled { opacity: 0.6; cursor: not-allowed; }
 }
 /* A card row: the text (name, masked number, where a fill would go) gets the row's width beside the glyph, and the
    buttons stand on a line of their own under it. The destination line wraps, and breaks inside an address that has no
-   break, so it is never cut off. The name and the masked number stay one line each. */
+   break, so it is never cut off. The name and the masked number stay one line each.
+   The copy buttons say what they copy, which is too wide for one line, so they sit in two equal columns, two by two in
+   the row's order; each cell is a fixed width, so the copied flash moves nothing. Fill, when offered, takes the whole
+   first line above them. */
 .item.card { flex-wrap: wrap; row-gap: 6px; }
-.item.card .acts { flex: 1 0 100%; display: flex; }
+.item.card .acts { flex: 1 0 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.item.card .acts > .card-fill { grid-column: 1 / -1; }
 .item.card .card-fill-dest { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 .item .fill-btn.did, .item .fill-btn.did:hover { color: var(--ok); border-color: var(--ok); background: transparent; }
 
@@ -535,6 +548,9 @@ input:disabled { opacity: 0.6; cursor: not-allowed; }
 .empty { text-align: center; color: var(--ink-faint); padding: 26px 0 22px; font-size: 12.5px; }
 .empty .sigil { font-family: var(--serif); font-size: 30px; color: var(--gold-deep); }
 .empty.slim { padding: 8px 0 10px; }
+/* The Cards group's one line (why the rows copy instead of filling): read before the rows, under the label and
+   aligned with it. A state, not a notice, and not the centred faint style of an empty list. */
+.cards-note { padding: 0 14px; font-size: 13px; line-height: 1.45; color: var(--ink-dim); text-align: left; }
 
 /* ---- generator: one collapsible section, not a settings page ---- */
 .gen { padding: 0 12px 2px; border-bottom: 1px solid var(--edge); }

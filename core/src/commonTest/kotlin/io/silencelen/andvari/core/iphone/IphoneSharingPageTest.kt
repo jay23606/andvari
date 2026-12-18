@@ -127,7 +127,8 @@ class IphoneSharingPageTest {
         }
 
         fun open() {
-            tap(SHARING)
+            screens.actions.openSharing()
+            seen()
             assertTrue(m.sharingOnShow(), "the bed: the page")
         }
 
@@ -141,7 +142,8 @@ class IphoneSharingPageTest {
             val id = seedItem()
             crashes.scope.launch { fakeContent().deleteItem(id) }
             seen()
-            tap(IphoneVaultRows.TRASH)
+            screens.actions.openTrash {}
+            seen()
             assertNotNull(m.contentState.value?.trash, "the bed: the Trash")
         }
 
@@ -211,19 +213,22 @@ class IphoneSharingPageTest {
 
     private fun ph(text: IphoneText, what: String): IphoneText.Ph = assertIs<IphoneText.Ph>(text, what)
 
-    /** Attack: the press out of place, twice or loud; the page missing a part or drawn with a row of the list; no way back. */
+    /** Attack: the press out of place, twice or loud; the page missing a part or drawn with a row of the list or of Settings; no way back. */
     @Test
-    fun thePressStandsBeforeSettingsAndOpensThePageAlone() {
+    fun thePressStandsFirstInSettingsAndOpensThePageAlone() {
         val b = Bed()
-        // The bar's two menus and their items left out: they stand in the bar, not in the rows.
-        val ids = b.ids().filter { id -> listOf(IphoneVaultRows.SORT_FILTER, IphoneVaultRows.NEW).none { id.startsWith(it) } }
-        assertEquals(1, ids.count { it == SHARING }, "once: $ids")
-        assertEquals(ids.indexOf(IphoneVaultRows.SETTINGS) - 1, ids.indexOf(SHARING), "directly before Settings: $ids")
-        val p = b.press(SHARING)
+        assertFalse(SHARING in b.ids(), "the list draws no Sharing press: ${b.ids()}")
+        b.tap(IphoneVaultRows.SETTINGS)
+        assertTrue(b.m.settingsOnShow(), "the bed: Settings")
+        val ids = b.ids()
+        assertEquals(1, ids.count { it == IphoneVaultRows.SETTINGS_PAGES_SHARING }, "once: $ids")
+        assertEquals(ids.indexOf(IphoneVaultRows.SETTINGS_TITLE) + 1, ids.indexOf(IphoneVaultRows.SETTINGS_PAGES_SHARING), "directly after Settings' title: $ids")
+        val p = b.press(IphoneVaultRows.SETTINGS_PAGES_SHARING)
         assertEquals(IphonePressStyle.QUIET, p.style)
         assertTrue(p.enabled)
         assertEquals(IphonePlaceholder.SHARING, ph(p.label, "the words").placeholder)
-        b.open()
+        b.tap(IphoneVaultRows.SETTINGS_PAGES_SHARING)
+        assertTrue(b.m.sharingOnShow(), "the page")
         val page = b.page().map { it.id }
         assertEquals(listOf(BACK, TITLE, VAULTS_TITLE), page.take(3), "$page")
         assertEquals(IphonePlaceholder.ITEM_BACK, ph(assertIs<IphoneRow.Back>(b.page().first()).label, "back").placeholder)
@@ -236,7 +241,7 @@ class IphoneSharingPageTest {
         assertFalse(b.ids().any { it.startsWith(IphoneVaultRows.SETTINGS) }, "${b.ids()}")
         b.back()
         assertFalse(b.m.sharingOnShow(), "gone")
-        assertTrue(IphoneVaultRows.SEARCH in b.ids() && SHARING in b.ids() && BACK !in b.ids(), "the list: ${b.ids()}")
+        assertTrue(IphoneVaultRows.SETTINGS_TITLE in b.ids() && BACK !in b.ids(), "Settings again: ${b.ids()}")
         b.crashes.none()
     }
 
@@ -570,7 +575,8 @@ class IphoneSharingPageTest {
         h.screens.actions.openSettings()
         assertTrue(h.m.settingsOnShow(), "the bed: Settings")
         h.screens.actions.openSharing()
-        assertFalse(h.m.sharingHeld, "Settings")
+        assertTrue(h.m.sharingOnShow(), "Settings: the page opens over it")
+        assertTrue(h.m.settingsOnShow(), "Settings: still held under the page")
         val i = Bed()
         i.screens.actions.openImportSource()
         assertTrue(i.m.importSourceOnShow(), "the bed: the import's page")
@@ -578,15 +584,22 @@ class IphoneSharingPageTest {
         assertFalse(i.m.sharingHeld, "the import's page")
 
         val j = Bed()
+        // One content handed from here on, so that its busy state below turns without a new content: Settings stands only
+        // for the content it was opened for.
+        j.api.other = true
+        j.seen()
+        j.screens.actions.openSettings()
+        j.seen()
+        assertTrue(j.m.settingsOnShow(), "the bed: Settings")
         j.api.busy = true
         j.seen()
-        assertFalse(j.press(SHARING, j.drawn()).enabled, "busy: not enabled")
+        assertFalse(j.press(IphoneVaultRows.SETTINGS_PAGES_SHARING, j.drawn()).enabled, "busy: not enabled")
         j.screens.actions.openSharing()
         assertFalse(j.m.sharingHeld, "busy")
         j.api.busy = false
         j.api.stateBusy = true
         j.seen()
-        assertFalse(j.press(SHARING, j.drawn()).enabled, "the content busy: not enabled")
+        assertFalse(j.press(IphoneVaultRows.SETTINGS_PAGES_SHARING, j.drawn()).enabled, "the content busy: not enabled")
         j.screens.actions.openSharing()
         assertFalse(j.m.sharingHeld, "the content busy")
         j.api.stateBusy = false
@@ -616,7 +629,7 @@ class IphoneSharingPageTest {
         b.api.other = false
         b.seen()
         assertFalse(b.m.sharingOnShow(), "not there again")
-        assertTrue(SHARING in b.ids() && BACK !in b.ids(), "${b.ids()}")
+        assertTrue(IphoneVaultRows.SEARCH in b.ids() && BACK !in b.ids(), "${b.ids()}")
         b.crashes.none()
     }
 

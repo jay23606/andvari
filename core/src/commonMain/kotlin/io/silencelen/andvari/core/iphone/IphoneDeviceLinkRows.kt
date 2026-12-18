@@ -141,7 +141,7 @@ internal object IphoneDeviceLinkRows {
                     IphoneLineLook.PLAIN,
                 )
                 val approve = "$APPROVE.$number"
-                rows += form.input(MASTER_FIELD, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.PASSWORD, false, true, false, false, approve)
+                rows += form.input(MASTER_FIELD, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.MASTER_PASSWORD, false, true, false, false, approve)
                 said(model, s)?.let { rows += it }
                 val sent = listOf(MASTER_FIELD)
                 // One ask at a time: while an approval or a Verify of digits is awaited, the press is off.

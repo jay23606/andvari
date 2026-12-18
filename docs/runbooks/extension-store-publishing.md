@@ -57,7 +57,8 @@ Privacy · Distribution** (plus one-time Account items). Everything below is pas
   commerce. (Moot if distribution is US-only, but set it anyway; the field is account-level.)
 
 ### Package tab
-- Draft package = `andvari-extension-chrome-<version>.zip` (0.14.0 on the day). The **Summary** ("description" in
+- Draft package = `andvari-extension-chrome-store-<version>.<n>.zip`, the store's own package (on the day, before
+  there was one, the plain `andvari-extension-chrome-0.14.0.zip`). The **Summary** ("description" in
   `manifest.json`) and the item name come from the package, not the form — read the live value out of
   `extension/manifest.json` rather than trusting this file; since 21 November 2026 it is
   *"Fill and save passwords from your andvari vault. Free and open source, with our server or your
@@ -175,7 +176,8 @@ The listing screenshots show the unlocked experience.
 - After approval, Chrome installs/auto-updates it **store-signed** — that's the H2 fix for Chrome.
   Record the **item ID + store URL here** when granted.
 - **Future releases:** bump the 3 lockstep version files → `npm run package` → Package tab →
-  upload the new chrome zip → Submit. Each upload must have a strictly higher `version`.
+  upload the new `andvari-extension-chrome-store-<version>.<n>.zip` → Submit. Each upload must have a strictly
+  higher `version`.
 
 ---
 

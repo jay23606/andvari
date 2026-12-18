@@ -147,7 +147,7 @@ class IphoneSignInRowsTest {
         assertEquals(password, e.returnKey, "the address's return key moves to the password")
         val p = b.row<IphoneRow.Input>(l, password)
         assertEquals(IphonePlaceholder.PASSWORD_FIELD, assertIs<IphoneText.Ph>(p.label, "the password field's label").placeholder, "the password field's words")
-        assertEquals(IphoneInputKind.PASSWORD, p.kind, "the password's kind")
+        assertEquals(IphoneInputKind.MASTER_PASSWORD, p.kind, "the password's kind")
         assertTrue(p.eye, "the password: the eye")
         assertFalse(p.strength, "the password: no strength")
         assertFalse(p.echo, "the password: never echoed")

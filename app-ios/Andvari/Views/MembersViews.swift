@@ -1028,7 +1028,7 @@ struct OwnershipConfirmRows: View {
                 }
             }
             SecureField("Master password (required)", text: $password)
-                .textContentType(.password)
+                .textContentType(.oneTimeCode)
                 .font(.subheadline)
             HStack(spacing: 20) {
                 Button("Confirm") {

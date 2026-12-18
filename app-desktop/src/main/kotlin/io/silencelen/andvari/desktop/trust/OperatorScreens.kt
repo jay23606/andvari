@@ -1177,6 +1177,11 @@ internal fun OperatorAcceptSection(model: TrustModel, s: AppSnapshot) {
     val acceptance by op.acceptance.collectAsState()
     val clipboard = LocalClipboardManager.current
     val mayMake = op.acceptanceMayBeMade(s)
+    // Each answer replaces the focused press, and the desktop toolkit has no live region: the answer's line (the made
+    // acceptance's, or the first line of a refusal) is heard once for that answer ([heardForAnswer]). Not an answer that
+    // already stood when the page was drawn, and not one the page answers by going to the question at its head.
+    val shownAtStart = remember { acceptance }
+    val heard = { a: io.silencelen.andvari.core.app.OperatorAcceptance -> a !== shownAtStart && !op.acceptanceWaitsOnTheQuestion(a, s) }
     SectionTitle(Placeholder.OP_ACCEPT_TITLE)
     Say(acceptanceBeforeLine(s))
     Gap(8)
@@ -1184,7 +1189,8 @@ internal fun OperatorAcceptSection(model: TrustModel, s: AppSnapshot) {
     when (val a = acceptance) {
         is io.silencelen.andvari.core.app.OperatorAcceptance.Made -> {
             Gap(8)
-            Say(acceptanceMadeLine(a))
+            val made = acceptanceMadeLine(a)
+            Say(made, if (heard(a)) Modifier.fillMaxWidth().heardForAnswer(made, a) else Modifier)
             Gap(8)
             Text(a.text, Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
             Gap(16)
@@ -1192,9 +1198,10 @@ internal fun OperatorAcceptSection(model: TrustModel, s: AppSnapshot) {
             Second(UiText.ph(Placeholder.OP_ACCEPT_MAKE), enabled = mayMake) { op.makeAcceptance() }
         }
         is io.silencelen.andvari.core.app.OperatorAcceptance.NotMade -> {
-            for (line in op.acceptanceRefusal(a, s)) {
+            for ((i, line) in op.acceptanceRefusal(a, s).withIndex()) {
                 Gap(8)
-                Say(line, Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+                val place = if (i == 0 && heard(a)) Modifier.fillMaxWidth().heardForAnswer(line, a) else Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }
+                Say(line, place, color = MaterialTheme.colorScheme.error)
             }
             Gap(16)
             Main(UiText.ph(Placeholder.OP_ACCEPT_MAKE), enabled = mayMake, busy = s.busy) { op.makeAcceptance() }

@@ -7,6 +7,7 @@ import { randomBytes } from "./crypto/provider";
 import { initSodium } from "./crypto/sodium";
 import type { Account } from "./vault/account";
 import { memoryClientState } from "./vault/accountstatesync";
+import { openAskGrace } from "./vault/askanswer.testkit";
 import { FakeSharedLogs, sharedVaultFixture, testAccount } from "./vault/fakesharedlogs.testkit";
 import { NullCache } from "./vault/idbcache";
 import { type ItemWire, VaultStore } from "./vault/store";
@@ -94,6 +95,7 @@ async function seededMember(): Promise<Seed> {
   logs.share(fx.vaultId, fx.vk, "writer");
   api.queue.push({ rev: 5, full: true, vaults: [fx.vault], grants: [], items: [item], removedGrants: [] });
   await store.sync();
+  await openAskGrace(store);
   expect(store.openItem(item.itemId)?.doc).toEqual(DOC);
   return { member, store, api, logs, vaultId: fx.vaultId, vk: fx.vk, itemId: item.itemId, vault: fx.vault, item };
 }

@@ -219,18 +219,16 @@ object TwoStepLockKit {
 
     /**
      * One try of the legacy upgrade for [me]'s account from a new device, after waiting out the address back-off: row 95
-     * with the old password, whose ticket must be handed out (the password step is answered as before any lock), then
-     * row 96 with the code [code] makes, made only now so that the clock's move cannot turn a right code wrong. Returns
-     * row 96's answer.
+     * with the old password and the code [code] makes, made only now so that the clock's move cannot turn a right code
+     * wrong; a refusal there is returned as it is; on a ticket, row 96 with no code. Returns the last answer.
      */
     suspend fun upgradeTry(b: Bed, me: Me, code: () -> String?): HttpResponse {
         waitOutAddress(b, me.email)
-        val t = TwoStepLockSeam.upgradeTicket(b.c, me)
-        val text = t.bodyAsText()
-        assertEquals(200, t.status.value, "row 95 with the old password: $text")
-        val ticket = WireJson.json.parseToJsonElement(text).jsonObject["upgradeTicket"]!!.jsonPrimitive.content
+        val t = TwoStepLockSeam.upgradeTicket(b.c, me, totp = code())
+        if (t.status.value != 200) return t
+        val ticket = WireJson.json.parseToJsonElement(t.bodyAsText()).jsonObject["upgradeTicket"]!!.jsonPrimitive.content
         b.s.limiter.clear()
-        return TwoStepLockSeam.upgradeCommit(b.c, b.s, me, ticket, code())
+        return TwoStepLockSeam.upgradeCommit(b.c, b.s, me, ticket, null)
     }
 
     /** Whether [token] still authenticates (an ended session is `401`). */

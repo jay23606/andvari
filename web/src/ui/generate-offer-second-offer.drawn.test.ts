@@ -7,6 +7,7 @@
 import { act } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { initSodium } from "../crypto/sodium";
+import { openAskGrace } from "../vault/askanswer.testkit";
 import { ALICE } from "../vault/fakesyncserver.testkit";
 import { buttonNamed, buttonsNamed, click, closePage, settle } from "./dom.testkit";
 import { GENERATE_OFFER_LABEL } from "./editorLockSeam.testkit";
@@ -135,6 +136,7 @@ describe("a second offer while the first offer's save runs", () => {
     expect(firstId, "bed: the first offer's save started").not.toBeNull();
     const firstName = store.get(firstId!)!.doc.name ?? "";
     const secondId = store.list().find((i) => i.doc.type === "login" && i.itemId !== firstId)!.itemId;
+    await openAskGrace(store);
     // Passwords are read whole, opened from the item's sealed envelope (the listed copy holds them closed).
     const passwordOf = (id: string): string | undefined => store.openItem(id)?.doc.login?.password;
     const secondPassword = passwordOf(secondId);

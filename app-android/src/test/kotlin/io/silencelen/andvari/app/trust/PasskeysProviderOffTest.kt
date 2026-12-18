@@ -58,7 +58,6 @@ class PasskeysProviderOffTest {
             assertEquals(Placeholder.PASSKEYS_PROVIDER_OFF, ph(off.line), "sdk $sdk")
             assertEquals(Placeholder.PASSKEYS_OPEN, ph(off.press), "the press that opens the setting stays")
             assertEquals(Placeholder.PASSKEYS_TITLE, ph(off.title))
-            assertEquals(Placeholder.PASSKEYS_TESTING, ph(off.testing))
             assertEquals(failed, off.noSetting != null)
             val on = assertNotNull(passkeysCard(sdk, switchOn = true, openFailed = failed, provider = ProviderState.ON))
             assertEquals(Placeholder.PASSKEYS_PROVIDER_ON, ph(on.line))

@@ -130,7 +130,8 @@ class IphoneSharingRoleTest {
         }
 
         fun open() {
-            tap(SHARING)
+            screens.actions.openSharing()
+            seen()
             assertTrue(m.sharingOnShow(), "the bed: the page")
         }
 
@@ -173,7 +174,6 @@ class IphoneSharingRoleTest {
     }
 
     private companion object {
-        const val SHARING = "vault.sharing"
         const val BACK = "vault.sharing.back"
         const val M = "vault.sharing.members."
         const val M_TITLE = "vault.sharing.members.title"
@@ -564,9 +564,9 @@ class IphoneSharingRoleTest {
         none("the member went", kept)
 
         kept = opened()
-        b.actions.openSettings()
+        b.actions.openHealth()
         b.seen()
-        b.actions.closeSettings()
+        b.actions.closeHealth()
         b.seen()
         assertTrue(b.m.sharingOnShow(), "the bed: the page again")
         none("a cover", kept)
@@ -577,7 +577,7 @@ class IphoneSharingRoleTest {
     @Test
     fun aCoverWithNoSnapshotBetweenClosesTheQuestion() {
         val covers = listOf<Triple<String, (IphoneActions) -> Unit, (IphoneActions) -> Unit>>(
-            Triple("settings", { it.openSettings() }, { it.closeSettings() }),
+            Triple("trash", { it.openTrash {} }, { it.closeTrash() }),
             Triple("health", { it.openHealth() }, { it.closeHealth() }),
             Triple("import", { it.openImportSource() }, { it.closeImportSource() }),
         )
@@ -600,7 +600,7 @@ class IphoneSharingRoleTest {
             assertNull(b.actions.roleChangeAsked, "question after $name")
             b.crashes.none()
         }
-        assertEquals(listOf("settings", "health", "import"), opened, "covers that really opened")
+        assertEquals(listOf("trash", "health", "import"), opened, "covers that really opened")
     }
 
     /** Attack: a direct call with no question, a number never given, this account's or an owner's, or no page. */
@@ -629,11 +629,11 @@ class IphoneSharingRoleTest {
         assertEquals(emptyList(), b.api.roles)
 
         // Covered, busy, the list closed, the page not drawn.
-        b.actions.openSettings()
+        b.actions.openHealth()
         b.seen()
         b.actions.changeRole(na)
         assertNull(b.actions.roleChangeAsked, "covered")
-        b.actions.closeSettings()
+        b.actions.closeHealth()
         b.seen()
         b.api.busy = true
         b.seen()

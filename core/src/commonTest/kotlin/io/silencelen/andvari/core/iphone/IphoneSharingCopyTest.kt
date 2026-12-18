@@ -162,7 +162,8 @@ class IphoneSharingCopyTest {
         }
 
         fun open() {
-            tap(SHARING)
+            screens.actions.openSharing()
+            seen()
             assertTrue(m.sharingOnShow(), "the bed: the page")
         }
 
@@ -201,7 +202,6 @@ class IphoneSharingCopyTest {
     }
 
     private companion object {
-        const val SHARING = "vault.sharing"
         const val BACK = "vault.sharing.back"
         const val SAVE = "copyItems"
         const val REMOVE = "removeFromDevice"

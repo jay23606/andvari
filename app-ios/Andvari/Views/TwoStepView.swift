@@ -52,7 +52,7 @@ struct TwoStepView: View {
                     .listRowBackground(Palette.raised)
                     Section {
                         SecureField("Master password", text: $password)
-                            .textContentType(.password)
+                            .textContentType(.oneTimeCode)
                         Button("Turn on") {
                             let typed = password
                             password = ""

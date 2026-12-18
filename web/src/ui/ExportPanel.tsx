@@ -31,6 +31,7 @@ import {
 } from "../export/plan";
 import { answerExportAsk, EXPORT_ASK_LOCK_REASON, type ExportYes, type LockReason } from "../export/exportask";
 import type { Account } from "../vault/account";
+import { webAskGateOf } from "../vault/askgate";
 import type { AskAnswer, VaultItem, VaultStore } from "../vault/store";
 import { AskDialog } from "./AskAgain";
 import { ASK_TITLE_EXPORT, EXPORT_ASK_UNCHECKED, BACKUP_FILES_NOT_ATTACHED, BACKUP_NOT_MADE_CHANGED, BACKUP_UNOPENED, BACKUP_UNOPENED_ONE, fill, VAULT_OPTION_SHARED } from "./copy";
@@ -200,9 +201,17 @@ export function ExportPanel({ mode, account, store, policy, onClose, onLock }: P
       items: orderedItems.filter((it) => listed.has(it.vaultId) && store.get(it.itemId) !== undefined),
     };
   };
-  /** The whole items of [items], each opened through the store's opening point for this one write; an item no longer
-   *  handed out is left out. */
-  const wholeItems = (items: readonly VaultItem[]): VaultItem[] => items.flatMap((it) => store.openItem(it.itemId) ?? []);
+  /** The whole items of [items] (each still handed out), each opened through the store's opening point for this one
+   *  write. An item the store refuses to open (the account's ask locked, or the store closed, during the build) fails
+   *  the build: a file is never written without an item it planned. */
+  const wholeItems = (items: readonly VaultItem[], yes?: ExportYes): VaultItem[] =>
+    items.map((it) => {
+      const whole = store.openItem(it.itemId, yes);
+      if (whole === undefined) throw new Error("an item planned for the file was not opened");
+      return whole;
+    });
+  /** Whether the account's ask locked since the build began: the build then stops and writes no file. */
+  const askLocked = (): boolean => webAskGateOf(store)?.refusing === true;
 
   const toggleVault = (vaultId: string) =>
     setExcluded((old) => {
@@ -266,17 +275,21 @@ export function ExportPanel({ mode, account, store, policy, onClose, onLock }: P
       if (withFiles) {
         for (const planned of attachmentPlan.included) {
           // The item is opened for this one fetch: the file's key is in the whole item only.
-          const item = store.openItem(planned.item.itemId);
-          if (item === undefined) continue; // no longer handed out: neither fetched nor written
+          const item = store.openItem(planned.item.itemId, yes);
+          if (item === undefined) {
+            // Refused while still listed (the ask locked, the store closed): no file is written without it.
+            if (store.get(planned.item.itemId) !== undefined || askLocked()) throw new Error("an item planned for the file was not opened");
+            continue; // no longer handed out: neither fetched nor written
+          }
           const ref = item.doc.attachments?.find((a) => a.id === planned.ref.id) ?? planned.ref;
           setProgress(`Fetching attachment “${ref.name}”…`);
           keepAutoLockAlive();
           let data: Uint8Array | null = null;
           try {
-            data = await store.downloadAttachment(item, ref);
+            data = await store.downloadAttachment(item, ref, yes);
           } catch {
             try {
-              data = await store.downloadAttachment(item, ref); // retry once
+              data = await store.downloadAttachment(item, ref, yes); // retry once
             } catch (e) {
               fetchFailed.push({ itemId: item.itemId, name: ref.name });
               fetchLimit = answerLimitText(e) ?? fetchLimit; // the server stopped answering: said beside the list
@@ -334,7 +347,7 @@ export function ExportPanel({ mode, account, store, policy, onClose, onLock }: P
           userId: account.userId,
           identityFingerprint: fingerprint,
           vaults: now.vaults.map((v) => ({ vaultId: v.vaultId, type: v.type, name: v.name, role: v.role ?? "" })),
-          items: wholeItems(now.items).map((it) => ({
+          items: wholeItems(now.items, yes).map((it) => ({
             itemId: it.itemId,
             vaultId: it.vaultId,
             formatVersion: it.formatVersion,
@@ -380,6 +393,7 @@ export function ExportPanel({ mode, account, store, policy, onClose, onLock }: P
 
         // A lock during the seal or the check (the panel unmounted, the store closed) writes no file.
         if (!mounted.current || store.isClosed()) return;
+        if (askLocked()) throw new Error("the account's ask locked during the build");
         const again = handedOutNow();
         const stillThere = new Set(again.items.map((it) => it.itemId));
         const vaultsThere = new Set(again.vaults.map((v) => v.vaultId));
@@ -402,6 +416,7 @@ export function ExportPanel({ mode, account, store, policy, onClose, onLock }: P
     } catch {
       setErr("Backup failed — no file was saved. Nothing about your vault changed; try again.");
     } finally {
+      yes.end(); // the store opens nothing more for this build
       for (const b of fetchedFiles) b.fill(0);
       setBusy(false);
       setProgress("");
@@ -409,10 +424,9 @@ export function ExportPanel({ mode, account, store, policy, onClose, onLock }: P
   };
 
   // ---- CSV (spec 07 §1) ----
-  // The warnings read every written cell: the items are opened for this one reading, and only the names and columns
-  // the warnings list are kept.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const warnings = useMemo(() => csvWarnings(mode === "csv" ? wholeItems(orderedItems).map((it) => it.doc) : []), [mode, orderedItems]);
+  // The warnings read every written cell inside the store, before the export's ask: only the names, the columns and
+  // the counts the warnings list come back, never a cell's text.
+  const warnings = useMemo(() => (mode === "csv" ? store.csvFormulaCheck(orderedItems.map((it) => it.itemId)) : csvWarnings([])), [store, mode, orderedItems]);
   const [plaintextAck, setPlaintextAck] = useState(false);
   // A14 (F6): the cells the user acknowledged, exactly as shown. A vault re-included afterwards
   // brings new cells, and formulaAckSatisfied then asks again.
@@ -422,14 +436,18 @@ export function ExportPanel({ mode, account, store, policy, onClose, onLock }: P
 
   const runCsv = (yes: ExportYes) => {
     if (!yes.spend()) return; // leave for this one file, given by the ask
-    if (!downloadAllowed) return; // the button's gate, re-checked where the file is written
-    setErr("");
     try {
+      if (!downloadAllowed) return; // the button's gate, re-checked where the file is written
+      setErr("");
       keepAutoLockAlive();
       // Every cell is written verbatim, formula characters included. A CSV export is input for
       // another password manager, and a ' prefix would corrupt a real password that starts with
       // = + - or @ there; the acknowledged warning above is the control instead.
-      const csv = writeCsv(wholeItems(handedOutNow().items).map((it) => it.doc));
+      const docs = wholeItems(handedOutNow().items, yes).map((it) => it.doc);
+      // The vault may have changed since the warnings were drawn: the gate is checked again on the cells written, and a
+      // file it refuses is not built.
+      if (!csvDownloadAllowed({ plaintextAck, loginCount, cells: csvWarnings(docs).formulaCells, formulaAcked })) throw new Error("the written cells were not acknowledged");
+      const csv = writeCsv(docs);
       const filename = exportFilename("csv");
       // UTF-8, no BOM (spec 07 §1) — encode explicitly rather than trusting Blob string handling.
       downloadBlob([utf8(csv) as BlobPart], "text/csv", filename);
@@ -437,6 +455,8 @@ export function ExportPanel({ mode, account, store, policy, onClose, onLock }: P
       setDone({ filename, overCap: [], fetchFailed: [], notAttached: [], fetchLimit: null, unopened: 0 });
     } catch {
       setErr("Export failed — no file was saved.");
+    } finally {
+      yes.end(); // the store opens nothing more for this build
     }
   };
 

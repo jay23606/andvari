@@ -9,7 +9,8 @@ import UniformTypeIdentifiers
 /// waiting to be saved, and obeys the list's own properties: centred rows on a first screen, a refused way back, and a
 /// screen that does not dim. A copy that the list hands over after its ask is written to the pasteboard when the list's
 /// clip mark changes, and kept nowhere. A new screen key forgets every typed text and tells a screen reader that the screen
-/// changed. A new page mark shows the new page from its top and takes the focus away. A search field that takes the
+/// changed. A new page mark shows the new page from its top and takes the focus away, and a page that comes back after
+/// a press of the list left it sends VoiceOver back to that press (`RowVoiceOverTarget`). A search field that takes the
 /// focus is brought to the top of the shown part; a focused field that the list empties gives the focus up. A status
 /// line of the list (one with an announce key) is said by a screen reader once per appearance, politely. A list drawn in
 /// a sheet (`RowSheetHost`) cannot be swiped away: a swipe down runs the sheet's own way out instead.
@@ -23,6 +24,8 @@ struct RowListView: View {
     var frozen = false
     @StateObject private var desk = RowDesk()
     @FocusState private var focused: String?
+    /// VoiceOver's focus on the list's presses: set only where a page comes back to the press that left it.
+    @AccessibilityFocusState private var spoken: String?
     @Environment(\.openURL) private var openURL
 
     /// The identity of the scroll view's whole content, the same at every drawing: the place a new page is shown from.
@@ -32,7 +35,7 @@ struct RowListView: View {
 
     var body: some View {
         let shape = RowShape(list)
-        let ctx = RowContext(shape: shape, screens: screens, focus: $focused)
+        let ctx = RowContext(shape: shape, screens: screens, focus: $focused, spoken: $spoken)
         let barTitle = RowBar.title(list.rows, shape: shape)
         NavigationStack {
             GeometryReader { geometry in
@@ -108,7 +111,7 @@ struct RowListView: View {
                                 RowBackView(row: back)
                             }
                             ForEach(shape.barLeading, id: \.id) { press in
-                                RowBarPressView(row: press, shape: shape, desk: desk)
+                                RowBarPressView(row: press, shape: shape, desk: desk, spoken: $spoken)
                             }
                         }
                         .modifier(RowInert(on: frozen))
@@ -125,7 +128,7 @@ struct RowListView: View {
                             .accessibilityIdentifier("vault.syncing")
                     }
                     ForEach(shape.barTrailing, id: \.id) { press in
-                        RowBarPressView(row: press, shape: shape, desk: desk)
+                        RowBarPressView(row: press, shape: shape, desk: desk, spoken: $spoken)
                             .modifier(RowInert(on: frozen))
                     }
                 }
@@ -135,7 +138,7 @@ struct RowListView: View {
                 // edge. On a page without one, its item holds nothing.
                 ToolbarItem(placement: .cancellationAction) {
                     if let press = shape.barCancel {
-                        RowBarPressView(row: press, shape: shape, desk: desk)
+                        RowBarPressView(row: press, shape: shape, desk: desk, spoken: $spoken)
                             .modifier(RowInert(on: frozen))
                     } else if let back = shape.backCancel {
                         RowBackView(row: back)
@@ -144,7 +147,7 @@ struct RowListView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     if let press = shape.barConfirm {
-                        RowBarPressView(row: press, shape: shape, desk: desk)
+                        RowBarPressView(row: press, shape: shape, desk: desk, spoken: $spoken)
                             .modifier(RowInert(on: frozen))
                     } else if let back = shape.backConfirm {
                         RowBackView(row: back)
@@ -153,7 +156,7 @@ struct RowListView: View {
                 }
                 ToolbarItem(placement: .primaryAction) {
                     if let press = shape.barPrimary {
-                        RowBarPressView(row: press, shape: shape, desk: desk)
+                        RowBarPressView(row: press, shape: shape, desk: desk, spoken: $spoken)
                             .modifier(RowInert(on: frozen))
                     }
                 }
@@ -256,6 +259,22 @@ struct RowListView: View {
             focused = nil
             UIAccessibility.post(notification: .screenChanged, argument: nil)
         }
+        // A page that a press of this list left comes back: VoiceOver goes back to that press, after the screen-changed
+        // notice above where the screen changed too. A new page keeps the screen reader's own way.
+        .onChange(of: RowListView.page(list)) { before, now in
+            if frozen { return }
+            if case .press(let id) = desk.voiceOver.change(from: before, to: now, drawn: Set(shape.presses.keys)) {
+                // Half a second: later than the notice's own move and a closing question's return of the focus, which would win.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    spoken = id
+                }
+            }
+        }
+        // VoiceOver moves to another element of the page: a press it left there did not lead away from the page.
+        .onChange(of: spoken) { _, now in
+            if frozen { return }
+            desk.voiceOver.heard(now, on: list.pageMark)
+        }
         .onChange(of: shape.signature) { _, _ in
             if frozen { return }
             desk.keep(shape)
@@ -323,6 +342,12 @@ struct RowListView: View {
         } catch {
             RowNames.fileNotRead(tap)
         }
+    }
+
+    /// The page on show, for where VoiceOver goes (`RowVoiceOverTarget`): the list's screen key, its page mark and the
+    /// key of its sheet.
+    static func page(_ list: IphoneRowList) -> RowVoiceOverTarget.Page {
+        RowVoiceOverTarget.Page(key: list.screenKey, mark: list.pageMark, sheet: RowNames.sheet(list))
     }
 
     /// The focused input with the list's key and the reset number the list gives it now; nothing while no input of the

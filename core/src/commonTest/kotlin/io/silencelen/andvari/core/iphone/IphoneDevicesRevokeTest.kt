@@ -324,7 +324,7 @@ class IphoneDevicesRevokeTest {
             assertFalse(b.press(id, b.busyList()).enabled, "busy: not enabled")
         }
         val field = b.input()
-        assertEquals(IphoneInputKind.PASSWORD, field.kind)
+        assertEquals(IphoneInputKind.MASTER_PASSWORD, field.kind)
         assertTrue(field.kind.secret, "hidden")
         assertFalse(field.echo, "never echoed")
         assertEquals(IphonePlaceholder.PASSWORD_FIELD, assertIs<IphoneText.Ph>(field.label).placeholder)

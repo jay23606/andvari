@@ -137,7 +137,8 @@ class IphoneDeletedVaultsTest {
         }
 
         fun open() {
-            tap(SHARING)
+            actions.openSharing()
+            seen()
             assertTrue(m.sharingOnShow(), "the bed: the page")
         }
 
@@ -163,7 +164,6 @@ class IphoneDeletedVaultsTest {
     }
 
     private companion object {
-        const val SHARING = "vault.sharing"
         const val OPEN = "vault.sharing.deleted.open"
         const val SAID = "vault.sharing.deleted.said"
         const val BACK = "vault.sharing.deleted.back"
@@ -569,7 +569,8 @@ class IphoneDeletedVaultsTest {
         val seeded = assertNotNull(api.fakeContent, "the bed: a content")
         val first = seeded.seedDeletedVault("Alpha", daysAgo = 1)
         val second = seeded.seedDeletedVault("Beta", daysAgo = 2)
-        tap(SHARING)
+        actions.openSharing()
+        seen()
         assertTrue(m.sharingOnShow(), "the bed: the page")
         tap(OPEN)
         assertTrue(rowId(second, "restore") in all().map { it.id }, "the bed: listed")

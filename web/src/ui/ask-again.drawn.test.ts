@@ -114,11 +114,11 @@ describe("the ask before showing or copying, web vault", () => {
     expect(liveAskGate({ askGate: g })).toBe(g);
   });
 
-  it("with no gate, Show and Copy work as before and nothing asks", async () => {
+  it("with no gate, Show opens nothing and nothing asks", async () => {
     screen = await drawDetail(login, noGate);
     await click(buttonNamed(screen.page, "Show"));
     expect(dialog(screen.page)).toBeNull();
-    expect((screen.page.querySelector('input[aria-label="Password"]') as HTMLInputElement).value).toBe(PW);
+    expect((screen.page.querySelector('input[aria-label="Password"]') as HTMLInputElement).value).not.toContain(PW);
   });
 
   it("Show asks with the show title and the 30-second line, and a yes shows the value", async () => {
@@ -275,20 +275,20 @@ describe("an ask belongs to the screen that started it, web vault", () => {
     expect(used).toBe(0);
   });
 
-  it("with no gate, Copy of the password and of the card fields copies at once, as before", async () => {
+  it("with no gate, Copy of the password and of the card fields copies nothing and nothing asks", async () => {
     let used = 0;
     screen = await drawDetail(login, noGate, () => used++);
     await click(buttonsNamed(screen.page, "Copy").at(-1)!);
     expect(dialog(screen.page)).toBeNull();
-    expect(copied).toEqual([PW]);
-    expect(used).toBe(1);
+    expect(copied).toEqual([]);
+    expect(used).toBe(0);
     await screen.unmount();
     screen = await drawDetail(card, noGate);
     const [number, code] = buttonsNamed(screen.page, "Copy");
     await click(number!);
     await click(code!);
     expect(dialog(screen.page)).toBeNull();
-    expect(copied).toEqual([PW, CARD, CODE]);
+    expect(copied).toEqual([]);
   });
 
   it("Confirm stays off while an answer is being checked", async () => {

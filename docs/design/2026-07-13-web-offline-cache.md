@@ -468,8 +468,9 @@ changes will be lost" + destructive-action styling), not an advisory toast (brea
 revocation may drop a queue silently (server-initiated; spec 03 §4 accepts losing a revoked
 member's queue), but a user destroying their OWN pending edits gets a gate. A definitive-401 wipe
 that finds a non-empty queue cannot be blocked (spec 02 §8 mandates the wipe) but MUST surface the
-count ("N offline changes could not be synced — this session expired before reconnecting") so that
-loss is never silent either.
+count (`UNSENT_LOST_SESSION_ENDED_ONE` / `_MANY` in web/src/ui/copy.ts: "N changes made in this
+browser weren't sent before your session ended, and they are lost.") so that loss is never silent
+either.
 **Wipe wiring (breaker #8).** The wipe hook lands in App's `signOut` callback (App.tsx) — the ONE
 choke point that already handles user sign-out, `onRevoked`, and the definitive-401 session-end —
 NOT in Welcome's copy path: today `Welcome` merely shows "Session expired — sign in again."

@@ -10,7 +10,9 @@ import type { ItemDoc, Mutation, PushResponse, SyncResponse, WireItem } from "..
 import type { KdfParams } from "../crypto/keys";
 import { initSodium } from "../crypto/sodium";
 import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
+import { openAskGrace } from "../vault/askanswer.testkit";
 import { type ItemWire, VaultStore } from "../vault/store";
+import { answerShowAsk } from "./askanswer.testkit";
 import { CARD_NUMBER_HIDDEN_SPOKEN, HIDDEN_SPOKEN, HIDE_FIELD_NAMED, SHOW_FIELD_NAMED } from "./copy";
 import { buttonsNamed, click, closePage, draw, type Drawn, openPage, settle, type } from "./dom.testkit";
 import { Detail, Editor } from "./Vault";
@@ -144,6 +146,7 @@ describe("the item detail", () => {
     const { store, ids } = await storeWith({ login: LOGIN, card: CARD });
     screen = await drawItem(store, ids.login!);
     expect(pressNames(screen.page)).toEqual(["Show Password", "Show One-time code", "Show Notes"]);
+    await openAskGrace(store);
     for (const b of buttonsNamed(screen.page, "Show")) await click(b);
     await settle();
     expect(pressNames(screen.page)).toEqual(["Hide Password", "Hide One-time code", "Hide Notes"]);
@@ -167,6 +170,7 @@ describe("the item detail", () => {
     const spoken = rowOf(screen.page, "Password").querySelector(".visually-hidden")!;
     expect(spoken.textContent).toBe("Password, hidden");
     await click(buttonsNamed(screen.page, "Show")[0]!);
+    await answerShowAsk(screen.page);
     await settle();
     const after = readOut(rowOf(screen.page, "Password"));
     expect(after.slice(0, 2)).toEqual(["Password", "pw-s1"]);
@@ -192,6 +196,7 @@ describe("the item editor", () => {
     const { store, ids } = await storeWith({ login: LOGIN, card: CARD });
     screen = await drawEditor(store, ids.login!);
     expect(pressNames(screen.page)).toEqual(["Show Password", `Show ${TOTP_LABEL}`, "Show Notes"]);
+    await openAskGrace(store);
     for (const b of buttonsNamed(screen.page, "Show")) await click(b);
     await settle();
     expect(pressNames(screen.page)).toEqual(["Hide Password", `Hide ${TOTP_LABEL}`, "Hide Notes"]);

@@ -456,7 +456,8 @@ class IphoneAutofillCardTest {
         val itemId = content.state.items.single().itemId
         b.crashes.scope.launch { content.deleteItem(itemId) }
         b.seen()
-        b.tap(IphoneVaultRows.TRASH)
+        b.open()
+        b.tap(IphoneVaultRows.SETTINGS_PAGES_TRASH)
         assertNotNull(b.m.contentState.value?.trash, "the bed: the Trash")
         assertFalse(SETTINGS_TITLE in b.ids(), "the bed: another page: ${b.ids()}")
         assertTrue(b.ids().none { it.startsWith(ROOT) }, "the Trash: ${b.ids()}")

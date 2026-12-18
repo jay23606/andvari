@@ -1,7 +1,9 @@
 package io.silencelen.andvari.app.trust
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -569,6 +571,9 @@ internal fun AutofillTrustSection() {
     }
     SectionDivider()
     Say(Placeholder.AUTOFILL_TRUST_TITLE, style = sectionTitleStyle())
+    // The row that says whether andvari is the phone's autofill service and opens the set-up page, where the
+    // signed-in area hands the way there.
+    LocalOpenAutofill.current?.let { AutofillServiceRow(io.silencelen.andvari.app.rememberAutofillServiceState(), it) }
     if (rows.isEmpty()) Quiet(UiText.ph(Placeholder.AUTOFILL_TRUST_NONE))
     for (row in rows) {
         Say(if (row.kind == AutofillTrustRow.Kind.BROWSER) Placeholder.AUTOFILL_TRUSTED_BROWSER else Placeholder.AUTOFILL_REMEMBERED_APP, row.name)
@@ -583,27 +588,43 @@ internal fun AutofillTrustSection() {
     }
 }
 
+/** The way to the autofill set-up page, handed by the signed-in area to Settings; null where there is none. */
+internal val LocalOpenAutofill = androidx.compose.runtime.staticCompositionLocalOf<(() -> Unit)?> { null }
+
 /**
- * What Settings' passkeys card shows: its title, the quiet line that passkeys are on for testing (Android 14 and
- * later), its line, the press (Android 14 and later) and the line when it failed.
+ * Settings' autofill row: "Autofill" with the state on its second line, plainly (never red), one stop that opens the
+ * set-up page ([onOpen]).
  */
-internal class PasskeysCardView(val title: UiText, val testing: UiText?, val line: UiText, val press: UiText?, val noSetting: UiText?)
+@Composable
+internal fun AutofillServiceRow(state: io.silencelen.andvari.app.AutofillServiceState, onOpen: () -> Unit) {
+    androidx.compose.foundation.layout.Column(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(onClick = onOpen).semantics(mergeDescendants = true) {}.padding(vertical = 8.dp),
+    ) {
+        Text(UiText.ph(Placeholder.AUTOFILL_ROW).shown(), style = MaterialTheme.typography.bodyLarge)
+        Text(io.silencelen.andvari.app.autofillRowLine(state).shown(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+/**
+ * What Settings' passkeys card shows: its title, its line, the press (Android 14 and later) and the line when it
+ * failed.
+ */
+internal class PasskeysCardView(val title: UiText, val line: UiText, val press: UiText?, val noSetting: UiText?)
 
 /**
  * The passkeys card on Android [sdk], or null for no card: none while the build's passkey switch is off, since its
- * lines speak of a passkey provider that such a build does not have. The switch is on only in a build given the
- * passkeys testing property, so from Android 14 on the card says under its title that passkeys are on for testing,
- * then the line and the press that opens Android's own setting, always offered (the line follows the phone's answer on
- * whether andvari is chosen there: [withProvider]); below 14 no provider can run, so the line for those versions, no
- * press and no line on testing.
+ * lines speak of a passkey provider that such a build does not have (the switch is on in every build). From Android 14
+ * on the card shows the line and the press that opens Android's own setting, always offered (the line follows the
+ * phone's answer on whether andvari is chosen there: [withProvider]); below 14 no provider can run, so the line for
+ * those versions and no press.
  */
 internal fun passkeysCard(sdk: Int, switchOn: Boolean, openFailed: Boolean): PasskeysCardView? = when {
     !switchOn -> null
     sdk >= 34 -> PasskeysCardView(
-        UiText.ph(Placeholder.PASSKEYS_TITLE), UiText.ph(Placeholder.PASSKEYS_TESTING), UiText.ph(Placeholder.PASSKEYS_LINE),
+        UiText.ph(Placeholder.PASSKEYS_TITLE), UiText.ph(Placeholder.PASSKEYS_LINE),
         UiText.ph(Placeholder.PASSKEYS_OPEN), UiText.ph(Placeholder.PASSKEYS_NO_SETTING).takeIf { openFailed },
     )
-    else -> PasskeysCardView(UiText.ph(Placeholder.PASSKEYS_TITLE), null, UiText.ph(Placeholder.PASSKEYS_BELOW_14), null, null)
+    else -> PasskeysCardView(UiText.ph(Placeholder.PASSKEYS_TITLE), UiText.ph(Placeholder.PASSKEYS_BELOW_14), null, null)
 }
 
 /** [passkeysCard] with the phone's answer on whether it uses andvari for passkeys ([withProvider]). */
@@ -617,8 +638,8 @@ internal fun passkeysCard(sdk: Int, switchOn: Boolean, openFailed: Boolean, prov
  */
 internal fun PasskeysCardView.withProvider(sdk: Int, provider: io.silencelen.andvari.app.passkey.ProviderState): PasskeysCardView = when {
     sdk < 34 -> this
-    provider == io.silencelen.andvari.app.passkey.ProviderState.ON -> PasskeysCardView(title, testing, UiText.ph(Placeholder.PASSKEYS_PROVIDER_ON), press, noSetting)
-    provider == io.silencelen.andvari.app.passkey.ProviderState.OFF -> PasskeysCardView(title, testing, UiText.ph(Placeholder.PASSKEYS_PROVIDER_OFF), press, noSetting)
+    provider == io.silencelen.andvari.app.passkey.ProviderState.ON -> PasskeysCardView(title, UiText.ph(Placeholder.PASSKEYS_PROVIDER_ON), press, noSetting)
+    provider == io.silencelen.andvari.app.passkey.ProviderState.OFF -> PasskeysCardView(title, UiText.ph(Placeholder.PASSKEYS_PROVIDER_OFF), press, noSetting)
     else -> this
 }
 
@@ -669,7 +690,6 @@ internal fun PasskeysCard() {
     SettingsCard {
         SectionDivider()
         Say(card.title, style = sectionTitleStyle())
-        card.testing?.let { Say(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
         Say(card.line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         card.press?.let { Quieter(it) { failed = !openPasskeySetting(context) } }
         card.noSetting?.let { Say(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }

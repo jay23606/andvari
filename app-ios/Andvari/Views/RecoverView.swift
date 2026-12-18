@@ -78,7 +78,7 @@ struct RecoverView: View {
             text: $email,
             focus: $focus,
             field: .email,
-            contentType: .username,
+            contentType: .emailAddress,
             keyboard: .emailAddress,
             onSubmit: { focus = .phrase }
         )
@@ -105,7 +105,7 @@ struct RecoverView: View {
             focus: $focus,
             field: .password,
             secure: true,
-            contentType: .newPassword,
+            contentType: .oneTimeCode,
             onSubmit: { focus = .confirm }
         )
         InputField(
@@ -114,7 +114,7 @@ struct RecoverView: View {
             focus: $focus,
             field: .confirm,
             secure: true,
-            contentType: .newPassword,
+            contentType: .oneTimeCode,
             submitLabel: .go,
             onSubmit: submit
         )

@@ -39,9 +39,12 @@ import io.silencelen.andvari.core.trust.LinkUrl
  * new item's editor stands ([IphoneTrustModel.addingItem]), that editor ([IphoneItemNewRows]) stands there in the same
  * way; else, while the content holds its Trash open ([ContentState.trash]), the Trash's page ([trashRows]); else, while the
  * model holds the Password health page of this content ([IphoneTrustModel.healthOnShow]) and the content its health view
- * ([ContentState.health]), that page ([IphoneHealthRows]); else, while the model holds the Settings page of this content
- * ([IphoneTrustModel.settingsOnShow]), that page ([settingsRows]); else, while the model holds the Sharing page of this
- * content ([IphoneTrustModel.sharingOnShow]), that page ([IphoneSharingRows]). Each of those pages, the import's and the export's too, stands under the same rows
+ * ([ContentState.health]), that page ([IphoneHealthRows]); else, while the model holds the import's first page of this
+ * content ([IphoneTrustModel.importSourceOnShow]), that page ([IphoneImportRows.sourceRows]); else, while the model holds
+ * the Sharing page of this content ([IphoneTrustModel.sharingOnShow]), that page ([IphoneSharingRows]); else, while the
+ * model holds the Settings page of this content ([IphoneTrustModel.settingsOnShow]), that page ([settingsRows]). A page
+ * drawn before Settings while Settings stands is drawn inside Settings' sheet ([sheetOf]): Settings' first section opens
+ * Sharing, Password health, the Trash and the import's first page there. Each of those pages, the import's and the export's too, stands under the same rows
  * the list has above its search ([above], [openVaultLines]). Only what the engine's summary of an item gives is drawn ([ItemSummary]), never a secret, and
  * only while the vault is open: the content the model hands goes at a lock, a sign-out or a session's end, and so does
  * everything this list drew of it. The list's key carries the number of the vault's opening ([keyMark]), so that a search
@@ -86,6 +89,24 @@ internal object IphoneVaultRows {
 
     /** What stands for the notice's token where the content hands none (it hands one with every notice). */
     const val NO_NOTICE_MARK = -1L
+
+    /**
+     * The line of the bad-password offer's next step on its login's page ([offerStepRows]); its Close is this, ".close",
+     * a dot and the login's id.
+     */
+    const val OFFER_STEP = "vault.item.offerStep"
+
+    /** The announce key of the offer's next step: a status line, said once as it appears. */
+    const val OFFER_STEP_ANNOUNCED = "offerStep"
+
+    /**
+     * The line of the bad-password offer's next step said where the login's page that asked for it was gone before its
+     * save answered ([offerSavedRows]); its Close is this, ".close", a dot and the login's id.
+     */
+    const val OFFER_SAVED = "vault.offerSaved"
+
+    /** The first part of that line's announce key, then a dot and the step's own number: a status line, said once as it appears. */
+    const val OFFER_SAVED_ANNOUNCED = "offerSaved"
 
     /**
      * "Forget this server" on the card of a stopped or damaged server, and of a server moved to an address this device
@@ -246,6 +267,25 @@ internal object IphoneVaultRows {
     const val SETTINGS_LOCK = "vault.settings.lock"
     const val SETTINGS_SIGN_OUT = "vault.settings.signOut"
     const val SETTINGS_SIGN_OUT_ASK = "vault.settings.signOutAsk"
+
+    /**
+     * Settings' first section ([pagesRows]): the presses that open the Sharing page, Password health, the Trash and the
+     * import's first page inside Settings' sheet, each this id, a dot and its page; the line after the Trash's press where
+     * its last open did not open it, that press's id and ".said"; the gap that closes the section this id and ".gap".
+     */
+    const val SETTINGS_PAGES = "vault.settings.pages"
+    const val SETTINGS_PAGES_SHARING = "$SETTINGS_PAGES.sharing"
+    const val SETTINGS_PAGES_HEALTH = "$SETTINGS_PAGES.health"
+    const val SETTINGS_PAGES_TRASH = "$SETTINGS_PAGES.trash"
+    const val SETTINGS_PAGES_TRASH_SAID = "$SETTINGS_PAGES_TRASH.said"
+    const val SETTINGS_PAGES_IMPORT = "$SETTINGS_PAGES.import"
+    const val SETTINGS_PAGES_GAP = "$SETTINGS_PAGES.gap"
+
+    /** The system symbols that lead the words of Settings' first section's presses ([IphoneRow.Press.symbol]), one each. */
+    const val SYMBOL_PAGES_SHARING = "person.2"
+    const val SYMBOL_PAGES_HEALTH = "checkmark.shield"
+    const val SYMBOL_PAGES_TRASH = "trash"
+    const val SYMBOL_PAGES_IMPORT = "square.and.arrow.down"
 
     /** The first part of every row of the copies of vaults no longer shared with this account ([heldRows]). */
     const val HELD = "vault.held"
@@ -446,8 +486,13 @@ internal object IphoneVaultRows {
             // One mark for the page of every item, and one for every item's editor: no item's id is in a mark.
             form.page(if (editing) "item.editor" else "item")
             rows += top(if (editing) CardPresses.OFF else CardPresses.ON)
-            rows += openVaultLines(form, model, s, content.state, actions)
-            rows += IphoneItemRows.rows(form, content, onShow, s.busy, actions, hidden = base != null)
+            rows += openVaultLines(form, model, s, content.state, actions, onShow = base == null)
+            // The offer's next step, under the content's notice, on its login's own page while no editor stands there.
+            val page = actions.itemOnShow?.takeIf { it.itemId == onShow.itemId }
+            if (base == null && !editing && page != null) rows += offerStepRows(form, model, page)
+            // While the offer's save runs, the page waits as it does while the engine is busy.
+            val waits = s.busy || page?.offer == IphoneTrustModel.OfferStep.SAVING
+            rows += IphoneItemRows.rows(form, content, onShow, waits, actions, hidden = base != null)
             rows += lockPress(form, s, actions)
             return rows
         }
@@ -481,16 +526,8 @@ internal object IphoneVaultRows {
             rows += IphoneHealthRows.rows(form, content.state, health, s, actions)
             return rows
         }
-        // The Settings page of this content stands in place of the search, the items and the list's bar presses.
-        val account = s.account
-        if (base == null && content != null && account != null && model.settingsOnShow()) {
-            form.page("settings")
-            rows += top(CardPresses.SETTINGS)
-            rows += openVaultLines(form, model, s, content.state, actions)
-            rows += settingsRows(form, model, account, s, content.state, model.backupSaid, actions)
-            return rows
-        }
-        // The import's first page of this content stands in place of the search, the items and the list's bar presses.
+        // The import's first page of this content stands in place of the search, the items and the list's bar presses, and
+        // over Settings, inside its sheet, where Settings' first section opened it.
         if (base == null && content != null && model.importSourceOnShow()) {
             form.page("import.source")
             rows += top()
@@ -499,7 +536,9 @@ internal object IphoneVaultRows {
             rows += lockPress(form, s, actions)
             return rows
         }
-        // The Sharing page of this content stands in place of the search, the items and the list's bar presses, drawn from this snapshot.
+        // The Sharing page of this content stands in place of the search, the items and the list's bar presses, drawn from this snapshot,
+        // and over Settings, inside its sheet, where Settings' first section opened it.
+        val account = s.account
         if (base == null && content != null && account != null && model.sharingOnShow()) {
             form.page("sharing")
             rows += top()
@@ -507,6 +546,14 @@ internal object IphoneVaultRows {
             rows += openVaultLines(form, model, s, content.state, actions, readOnlyAbove = false)
             rows += IphoneSharingRows.rows(form, account, actions)
             rows += lockPress(form, s, actions)
+            return rows
+        }
+        // The Settings page of this content stands in place of the search, the items and the list's bar presses.
+        if (base == null && content != null && account != null && model.settingsOnShow()) {
+            form.page("settings")
+            rows += top(CardPresses.SETTINGS)
+            rows += openVaultLines(form, model, s, content.state, actions)
+            rows += settingsRows(form, model, account, s, content.state, model.backupSaid, actions)
             return rows
         }
         form.page("list")
@@ -523,7 +570,7 @@ internal object IphoneVaultRows {
         // The quick-unlock question stands next, and comes only while nothing else stands above the list.
         rows += quickFrontRows(form, model, s, aboveRows.isEmpty(), actions)
         rows += aboveRows
-        rows += openVaultLines(form, model, s, state, actions)
+        rows += openVaultLines(form, model, s, state, actions, onShow = base == null)
         if (state != null) rows += stateLines(form, model, state, rows.any { it.id == STOPPED }, s, actions)
         // Where the last sync now was not done, the engine's message stands at the top of the list, after the state's lines.
         if (state != null) model.syncNowSaid?.let { rows += IphoneRow.Line(SYNC_NOW_SAID, IphoneText.Plain(it), IphoneLineLook.ERROR) }
@@ -561,11 +608,8 @@ internal object IphoneVaultRows {
         if (state != null) rows += appliedSaveRows(form, model, state, pendingOpening, s, actions)
         if (state != null) rows += pendingSaveRows(form, model, state, pendingOpening, s, actions)
         if (state != null) rows += heldRows(form, model, state, actions)
-        if (state != null && canAdd(state)) rows += importPress(form, model, state, s, actions)
-        if (state != null) rows += healthPress(form, model, state, s, actions)
+        // The import, Password health, the Trash and Sharing have no press here: Settings' first section is their road.
         if (state != null) rows += syncNowRows(form, model, state, s, actions)
-        if (state != null) rows += trashPress(form, model, s, actions)
-        if (state != null) rows += sharingPress(form, model, state, s, actions)
         // The plain list's bar: Settings at the leading edge; at the trailing edge, in this order, Sync now (drawn above,
         // or the sync mark in its place while a sync runs), Sort and filter, Lock and New, each a symbol, the two menus
         // with their items.
@@ -579,17 +623,20 @@ internal object IphoneVaultRows {
     /**
      * What Android draws above every screen of the open vault, after the lines of [above]: the account's lines
      * ([accountLines]), then the content's own notice with its Close ([contentNoticeRows]) where a content's [state]
-     * stands. The list and every other page of the open vault draw these same rows under the same ids: a notice that
-     * arrives while any page stands is drawn on that page. The pages share the list's key, yet a Close drawn on one page
-     * does nothing once another page of the open vault was read, or an item's page or an editor opened or closed, since
-     * it was drawn ([IphoneForm]); Swift draws the Close again from the fresh rows. The Sharing page alone leaves out
-     * the read-only vaults' lines ([readOnlyAbove] false): it says each in that vault's own block.
+     * stands, then the offer's step said for a login whose page was gone before its save answered ([offerSavedRows]), on
+     * the page on show ([onShow]) and never in the page under a sheet. The list and every other page of the open vault
+     * draw these same rows under the same ids: a notice that arrives while any page stands is drawn on that page. The
+     * pages share the list's key, yet a Close drawn on one page does nothing once another page of the open vault was read,
+     * or an item's page or an editor opened or closed, since it was drawn ([IphoneForm]); Swift draws the Close again
+     * from the fresh rows. The Sharing page alone leaves out the read-only vaults' lines ([readOnlyAbove] false): it says
+     * each in that vault's own block.
      */
     private fun openVaultLines(
-        form: IphoneForm, model: IphoneTrustModel, s: AppSnapshot, state: ContentState?, actions: IphoneActions, readOnlyAbove: Boolean = true,
+        form: IphoneForm, model: IphoneTrustModel, s: AppSnapshot, state: ContentState?, actions: IphoneActions, readOnlyAbove: Boolean = true, onShow: Boolean = true,
     ): List<IphoneRow> {
         val rows = ArrayList<IphoneRow>(accountLines(s, readOnlyAbove))
         if (state != null) rows += contentNoticeRows(form, model, state, actions)
+        if (state != null && onShow) rows += offerSavedRows(form, model)
         return rows
     }
 
@@ -651,6 +698,53 @@ internal object IphoneVaultRows {
             run.done()
         }
         return rows
+    }
+
+    /**
+     * What the bad-password offer says on its login's [page] once its save answered done, as Android draws it over the
+     * login's detail: that the new password is saved and to change it on the site now; for a save that waits on this
+     * device, whose waiting the content's own notice above says, the site step alone. A status line, said once as it
+     * appears, then its quiet Close ([IphoneTrustModel.closeOfferStep]), always enabled as Android's is. Nothing while the
+     * save runs, and nothing for a page with no such step.
+     */
+    private fun offerStepRows(form: IphoneForm, model: IphoneTrustModel, page: IphoneTrustModel.ItemOnShow): List<IphoneRow> {
+        val words = when (page.offer) {
+            IphoneTrustModel.OfferStep.SAVED -> IphonePlaceholder.HEALTH_NEW_PASSWORD_SAVED
+            IphoneTrustModel.OfferStep.WAITING -> IphonePlaceholder.HEALTH_NEW_PASSWORD_SITE_STEP
+            IphoneTrustModel.OfferStep.SAVING, null -> return emptyList()
+        }
+        val itemId = page.itemId
+        val line = IphoneRow.Line(OFFER_STEP, IphoneSentences.placeholder(words), IphoneLineLook.PLAIN, announceKey = OFFER_STEP_ANNOUNCED)
+        val close = form.press("$OFFER_STEP.close.$itemId", IphoneSentences.placeholder(IphonePlaceholder.CLOSE), null, IphonePressStyle.QUIET, true, false, emptyList()) { _, run ->
+            model.closeOfferStep(itemId)
+            run.done()
+        }
+        return listOf(line, close)
+    }
+
+    /**
+     * What the bad-password offer says where its save answered done once the login's page that asked for it was gone (a
+     * lock took it while the save ran), as the web says it on its vault page: that the new password for the login, named
+     * by the name the vault holds as one safe line, is saved and to change it on the site now; for a login whose name
+     * shows nothing, the same for a login with no name. A status line, said once as it appears, then its quiet Close
+     * ([IphoneTrustModel.closeOfferSaved]), always enabled. Nothing where no such step stands
+     * ([IphoneTrustModel.offerSavedOnShow]).
+     */
+    private fun offerSavedRows(form: IphoneForm, model: IphoneTrustModel): List<IphoneRow> {
+        val (step, stored) = model.offerSavedOnShow() ?: return emptyList()
+        val itemId = step.itemId
+        val name = ItemText.label(stored)
+        val text = if (name.isBlank()) {
+            IphoneText.ph(IphonePlaceholder.GENERATE_SAVED_ELSEWHERE_UNNAMED)
+        } else {
+            IphoneText.ph(IphonePlaceholder.GENERATE_SAVED_ELSEWHERE, name)
+        }
+        val line = IphoneRow.Line(OFFER_SAVED, text, IphoneLineLook.PLAIN, announceKey = "$OFFER_SAVED_ANNOUNCED.${step.number}")
+        val close = form.press("$OFFER_SAVED.close.$itemId", IphoneSentences.placeholder(IphonePlaceholder.CLOSE), null, IphonePressStyle.QUIET, true, false, emptyList()) { _, run ->
+            model.closeOfferSaved(itemId)
+            run.done()
+        }
+        return listOf(line, close)
     }
 
     /**
@@ -778,15 +872,24 @@ internal object IphoneVaultRows {
     }
 
     /**
-     * Sharing, a quiet press on the list, enabled only while neither the engine nor the content is busy: its page of the
-     * shared vaults, read only, stands in place of the list ([IphoneActions.openSharing], [IphoneSharingRows]). It asks the
-     * engine nothing.
+     * Sharing, the quiet press [id] led by its [symbol] in Settings' first section ([pagesRows]), enabled only while
+     * neither the engine nor the content is busy: its page of the shared vaults, read only, stands over Settings inside
+     * its sheet ([IphoneActions.openSharing], [IphoneSharingRows]). It asks the engine nothing.
      */
-    private fun sharingPress(form: IphoneForm, model: IphoneTrustModel, state: ContentState, s: AppSnapshot, actions: IphoneActions): IphoneRow =
-        form.press(SHARING, IphoneSentences.placeholder(IphonePlaceholder.SHARING), null, IphonePressStyle.QUIET, !s.busy && !state.busy, false, emptyList()) { _, run ->
+    private fun sharingPress(
+        form: IphoneForm,
+        model: IphoneTrustModel,
+        state: ContentState,
+        s: AppSnapshot,
+        actions: IphoneActions,
+        id: String,
+        symbol: String,
+    ): IphoneRow =
+        form.press(id, IphoneSentences.placeholder(IphonePlaceholder.SHARING), null, IphonePressStyle.QUIET, !s.busy && !state.busy, false, emptyList(), emptyList(), symbol = symbol) { _, run ->
             model.trashSaidGoes()
-            // The field's text is held by the engine's query while the page stands, as for an item's page.
-            run.setFlag(SEARCH_HELD, true)
+            // The field's text is held by the engine's query while the page stands, as for an item's page; over Settings,
+            // Settings' own press holds it already.
+            if (!model.settingsOnShow()) run.setFlag(SEARCH_HELD, true)
             actions.openSharing()
             run.done()
         }
@@ -819,7 +922,8 @@ internal object IphoneVaultRows {
 
     /**
      * The Settings page, in Android's order: its way out to the list, Done in the bar as Settings' sheet has it
-     * ([IphoneForm.backWords], [IphoneActions.closeSettings]), and its title; the
+     * ([IphoneForm.backWords], [IphoneActions.closeSettings]), and its title; its first section, the presses that open
+     * the Sharing page, Password health, the Trash and the import's first page inside Settings' sheet ([pagesRows]); the
      * account's email; the account ID as one field row under its title, in groups of four ([accountIdGroups]), with its
      * copy press, which after a copy draws the check and the line of the copy as an item field's does, then its line;
      * while a server is on
@@ -842,6 +946,7 @@ internal object IphoneVaultRows {
         val held = model.deletionUnderWay || model.passwordChangeUnderWay
         rows += form.backWords(SETTINGS_BACK, IphoneBarWord.DONE, !held) { actions.closeSettings() }
         rows += IphoneRow.Title(SETTINGS_TITLE, IphoneSentences.placeholder(IphonePlaceholder.SETTINGS), false, false)
+        rows += pagesRows(form, model, state, s, actions)
         rows += IphoneRow.Line(SETTINGS_EMAIL, IphoneText.Plain(account.email), IphoneLineLook.PLAIN)
         // The account ID as one field row, its title as the label, with its copy press: the copy gives the ID as the
         // account holds it, with no space or line break, for the model's clipboard time. The press and the line of a
@@ -994,28 +1099,48 @@ internal object IphoneVaultRows {
     )
 
     /**
-     * Import, a quiet press on the list, drawn only where something can be saved ([canAdd]) and enabled only while neither
-     * the engine nor the content is busy: the import's first page stands in place of the list
-     * ([IphoneActions.openImportSource], [IphoneImportRows.sourceRows]). It asks the engine nothing.
+     * Import, the quiet press [id] led by its [symbol] in Settings' first section ([pagesRows]), drawn only where
+     * something can be saved ([canAdd]) and enabled only while neither the engine nor the content is busy: the import's
+     * first page stands over Settings inside its sheet ([IphoneActions.openImportSource], [IphoneImportRows.sourceRows]).
+     * It asks the engine nothing.
      */
-    private fun importPress(form: IphoneForm, model: IphoneTrustModel, state: ContentState, s: AppSnapshot, actions: IphoneActions): IphoneRow =
-        form.press(IphoneImportRows.ROOT, IphoneSentences.placeholder(IphonePlaceholder.IMPORT_CSV), null, IphonePressStyle.QUIET, !s.busy && !state.busy, false, emptyList()) { _, run ->
+    private fun importPress(
+        form: IphoneForm,
+        model: IphoneTrustModel,
+        state: ContentState,
+        s: AppSnapshot,
+        actions: IphoneActions,
+        id: String,
+        symbol: String,
+    ): IphoneRow =
+        form.press(id, IphoneSentences.placeholder(IphonePlaceholder.IMPORT_CSV), null, IphonePressStyle.QUIET, !s.busy && !state.busy, false, emptyList(), emptyList(), symbol = symbol) { _, run ->
             model.trashSaidGoes()
-            // The field's text is held by the engine's query while the page stands, as for an item's page.
-            run.setFlag(SEARCH_HELD, true)
+            // The field's text is held by the engine's query while the page stands, as for an item's page; over Settings,
+            // Settings' own press holds it already.
+            if (!model.settingsOnShow()) run.setFlag(SEARCH_HELD, true)
             actions.openImportSource()
             run.done()
         }
 
     /**
-     * Password health, a quiet press on the list, enabled only while neither the engine nor the content is busy: its page
-     * stands in place of the list ([IphoneActions.openHealth], [IphoneHealthRows]).
+     * Password health, the quiet press [id] led by its [symbol] in Settings' first section ([pagesRows]), enabled only
+     * while neither the engine nor the content is busy: its page stands over Settings inside its sheet
+     * ([IphoneActions.openHealth], [IphoneHealthRows]).
      */
-    private fun healthPress(form: IphoneForm, model: IphoneTrustModel, state: ContentState, s: AppSnapshot, actions: IphoneActions): IphoneRow =
-        form.press(HEALTH, IphoneSentences.placeholder(IphonePlaceholder.HEALTH), null, IphonePressStyle.QUIET, !s.busy && !state.busy, false, emptyList()) { _, run ->
+    private fun healthPress(
+        form: IphoneForm,
+        model: IphoneTrustModel,
+        state: ContentState,
+        s: AppSnapshot,
+        actions: IphoneActions,
+        id: String,
+        symbol: String,
+    ): IphoneRow =
+        form.press(id, IphoneSentences.placeholder(IphonePlaceholder.HEALTH), null, IphonePressStyle.QUIET, !s.busy && !state.busy, false, emptyList(), emptyList(), symbol = symbol) { _, run ->
             model.trashSaidGoes()
-            // The field's text is held by the engine's query while the page stands, as for an item's page.
-            run.setFlag(SEARCH_HELD, true)
+            // The field's text is held by the engine's query while the page stands, as for an item's page; over Settings,
+            // Settings' own press holds it already.
+            if (!model.settingsOnShow()) run.setFlag(SEARCH_HELD, true)
             actions.openHealth()
             run.done()
         }
@@ -1050,16 +1175,42 @@ internal object IphoneVaultRows {
     }
 
     /**
-     * The Trash's quiet press on the list, enabled only while the engine is not busy: the engine reads the Trash
-     * ([IphoneActions.openTrash]). Where its last open did not open it, the engine's message is said directly after it in
-     * the error look ([IphoneTrustModel.trashSaid]).
+     * The Trash's quiet press [id] led by its [symbol] in Settings' first section ([pagesRows]), enabled only while the
+     * engine is not busy: the engine reads the Trash ([IphoneActions.openTrash]), whose page stands over Settings inside
+     * its sheet. Where its last open did not open it, the engine's message is said directly after it in the error look
+     * ([IphoneTrustModel.trashSaid]), under [said]; the vault's list never draws that line.
      */
-    private fun trashPress(form: IphoneForm, model: IphoneTrustModel, s: AppSnapshot, actions: IphoneActions): List<IphoneRow> {
+    private fun trashPress(
+        form: IphoneForm,
+        model: IphoneTrustModel,
+        s: AppSnapshot,
+        actions: IphoneActions,
+        id: String,
+        said: String,
+        symbol: String,
+    ): List<IphoneRow> {
         val rows = ArrayList<IphoneRow>()
-        rows += form.press(TRASH, IphoneSentences.placeholder(IphonePlaceholder.TRASH), null, IphonePressStyle.QUIET, !s.busy, false, emptyList()) { _, run ->
+        rows += form.press(id, IphoneSentences.placeholder(IphonePlaceholder.TRASH), null, IphonePressStyle.QUIET, !s.busy, false, emptyList(), emptyList(), symbol = symbol) { _, run ->
             actions.openTrash { run.done() }
         }
-        model.trashSaid?.let { rows += IphoneRow.Line(TRASH_SAID, IphoneText.Plain(it), IphoneLineLook.ERROR) }
+        model.trashSaid?.let { rows += IphoneRow.Line(said, IphoneText.Plain(it), IphoneLineLook.ERROR) }
+        return rows
+    }
+
+    /**
+     * Settings' first section, right after its title: a quiet press for each of the Sharing page, Password health, the
+     * Trash and, only where something can be saved ([canAdd]), the import's first page, each under its page's words and
+     * led by its symbol, then the gap that closes the section. Each opens its page over Settings, inside Settings' sheet;
+     * that page's own way back brings Settings again. This section is those pages' one road: the vault's list draws no
+     * press for any of them.
+     */
+    private fun pagesRows(form: IphoneForm, model: IphoneTrustModel, state: ContentState, s: AppSnapshot, actions: IphoneActions): List<IphoneRow> {
+        val rows = ArrayList<IphoneRow>()
+        rows += sharingPress(form, model, state, s, actions, SETTINGS_PAGES_SHARING, SYMBOL_PAGES_SHARING)
+        rows += healthPress(form, model, state, s, actions, SETTINGS_PAGES_HEALTH, SYMBOL_PAGES_HEALTH)
+        rows += trashPress(form, model, s, actions, SETTINGS_PAGES_TRASH, SETTINGS_PAGES_TRASH_SAID, SYMBOL_PAGES_TRASH)
+        if (canAdd(state)) rows += importPress(form, model, state, s, actions, SETTINGS_PAGES_IMPORT, SYMBOL_PAGES_IMPORT)
+        rows += IphoneRow.Gap(SETTINGS_PAGES_GAP)
         return rows
     }
 
@@ -1261,7 +1412,7 @@ internal object IphoneVaultRows {
 
     /**
      * The copies of vaults no longer shared with this account that this device keeps for a while ([ContentState.held]),
-     * after the items and before the import as Android places them; nothing while none is held or the bare list is not
+     * after the items as Android places them, directly before Sync now; nothing while none is held or the bare list is not
      * the page on show ([IphoneTrustModel.heldListOnShow], the one gate the presses' acts read too). The title; the
      * engine's message of the last copy or removal that was not done, in the error look
      * ([IphoneTrustModel.heldSaid]); while a copy runs, how far it got. Per copy, every id by the copy's own vault id: its
@@ -1350,8 +1501,11 @@ internal object IphoneVaultRows {
         return listOf(IphoneRow.Ask(QUICK_FRONT, IphoneSentences.placeholder(quickFrontQuestion(model.quickUnlockKind)), body, yes, no, false))
     }
 
-    /** The question in front of the list for the biometric [kind] the phone said; where it said none, the one naming no kind. */
-    private fun quickFrontQuestion(kind: IphoneBiometryKind): IphonePlaceholder = when (kind) {
+    /**
+     * The question in front of the list for the biometric [kind] the phone said, which Settings' offer asks too
+     * ([IphoneQuickUnlockRows.card]); where it said none, the one naming no kind.
+     */
+    internal fun quickFrontQuestion(kind: IphoneBiometryKind): IphonePlaceholder = when (kind) {
         IphoneBiometryKind.FACE_ID -> IphonePlaceholder.QUICK_UNLOCK_FRONT_FACE_ID
         IphoneBiometryKind.TOUCH_ID -> IphonePlaceholder.QUICK_UNLOCK_FRONT_TOUCH_ID
         IphoneBiometryKind.UNKNOWN -> IphonePlaceholder.QUICK_UNLOCK_OFFER
@@ -1664,7 +1818,7 @@ internal object IphoneVaultRows {
 
     /** The master password field of one of the two operator prompts, as Settings' card Recovery draws its own: hidden, no return key. */
     private fun operatorField(form: IphoneForm, id: String): IphoneRow =
-        form.input(id, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.PASSWORD, false, true, false, false, null)
+        form.input(id, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.MASTER_PASSWORD, false, true, false, false, null)
 
     /**
      * Somebody asked the server to recover this account, as Android draws this prompt: the alert's line in the error

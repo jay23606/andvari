@@ -6,9 +6,11 @@ import { toB64, utf8 } from "../crypto/bytes";
 import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import type { ItemDoc } from "../api/types";
+import { openAskGrace } from "../vault/askanswer.testkit";
 import { BOB, browser, type Browser, family, freshDb, listed } from "../vault/fakesyncserver.testkit";
 import { openVaultCache } from "../vault/idbcache";
 import { EDITOR_VAULT_GONE, ITEM_CLOSED, ITEM_CLOSED_EDITING, ITEM_CLOSED_EDITING_NOT_KEPT } from "./copy";
+import { answerShowAsk } from "./askanswer.testkit";
 import { buttonNamed, buttonsNamed, click, closePage, settle, type } from "./dom.testkit";
 import { answerExportAsk } from "./exportask.testkit";
 import { vi } from "vitest";
@@ -221,12 +223,12 @@ describe("controls: the parts of the item view that read through the guarded rea
     // One version in the item's history, as the server serves it (the fake serves none): the item's own sealed blob.
     wire.itemVersions = async (itemId: string) => ({ itemId, versions: [{ rev: 1, blob: sealed.blob, formatVersion: sealed.formatVersion, archivedAt: 1 }] });
     await openItem(f.screen, GATE.name);
-    await click(buttonNamed(f.screen.page, "Version history"));
-    const before = { fields: leftIn(f.screen), attachment: f.screen.html().includes("gate-plan.pdf"), history: f.screen.text().includes("Hide history") };
+    await click(buttonNamed(f.screen.page, "Earlier versions"));
+    const before = { fields: leftIn(f.screen), attachment: f.screen.html().includes("gate-plan.pdf"), history: f.screen.text().includes("Hide earlier versions") };
     expect(before).toEqual({ fields: SHOWN, attachment: true, history: true });
     await removeBob(f.alice, f.old);
     await f.screen.bell();
-    expect({ fields: leftIn(f.screen), attachment: f.screen.html().includes("gate-plan.pdf"), history: f.screen.text().includes("Hide history") }).toEqual({ fields: [], attachment: false, history: false });
+    expect({ fields: leftIn(f.screen), attachment: f.screen.html().includes("gate-plan.pdf"), history: f.screen.text().includes("Hide earlier versions") }).toEqual({ fields: [], attachment: false, history: false });
     await f.screen.unmount();
   });
 });
@@ -325,6 +327,7 @@ describe("what the next look will try: a removal while each part of the screen i
     await servePersonalRow(f);
     await click([...screen.page.querySelectorAll("button")].find((b) => b.getAttribute("aria-label") === "Import")!);
     const fileInput = [...screen.page.querySelectorAll('input')].find((i) => i.type === "file" && i.getAttribute("aria-label") !== "Attach files")!;
+    await openAskGrace(f.bob.store);
     await pick(screen, fileInput as HTMLInputElement, "browser.csv", "name,url,username,password\nImported row,https://row.example.org,row-user,row-pw-61\n");
     const select = () => [...screen.page.querySelectorAll("select")].find((s) => [...s.options].some((o) => o.value === old)) as HTMLSelectElement | undefined;
     expect(select(), screen.text()).toBeDefined();
@@ -583,6 +586,7 @@ describe("values shown in the item view are cleared from the page when the item 
     expect(leftIn(f.screen)).toEqual(SHOWN);
     // The password's Show first; once it reads Hide, the remaining Show is the notes'.
     await click(buttonsNamed(f.screen.page, "Show")[0]!);
+    await answerShowAsk(f.screen.page);
     await click(buttonNamed(f.screen.page, "Show"));
     expect(leftIn(f.screen)).toEqual(FIELDS);
     return f;

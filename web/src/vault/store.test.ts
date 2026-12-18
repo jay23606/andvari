@@ -10,6 +10,7 @@ import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { type BackupPayload, buildBackup, openBackup } from "../export/export";
 import { Account } from "./account";
+import { openAskGrace } from "./askanswer.testkit";
 import { type FakeRole, FakeSharedLogs, vaultMadeBy } from "./fakesharedlogs.testkit";
 import { type ItemWire, SyncIntegrityError, VaultStore, conflictCopyId } from "./store";
 import { fill, ITEM_BROUGHT_BACK } from "../ui/copy";
@@ -188,6 +189,7 @@ describe("VaultStore family sharing (P5)", () => {
 
     expect(s.member.hasVault(s.vaultId)).toBe(true);
     expect(s.member.roleFor(s.vaultId)).toBe("reader");
+    await openAskGrace(store);
     expect(store.openItem(s.itemId)?.doc).toEqual(DOC);
     const info = store.vaults().find((v) => v.vaultId === s.vaultId);
     expect(info).toEqual({ vaultId: s.vaultId, type: "shared", name: "Family", role: "reader", createdAt: 0 });
@@ -292,6 +294,7 @@ describe("VaultStore family sharing (P5)", () => {
     // Member holds the shared vault + item (our local base = the future winner).
     api.queue.push({ rev: 5, full: true, vaults: [s.vault], grants: [s.grant], items: [s.item], removedGrants: [] });
     await store.sync();
+    await openAskGrace(store);
     expect(store.openItem(s.itemId)?.doc).toEqual(DOC);
 
     // The DISPLACED (losing) value the server returns on our conflicting push: a different
@@ -348,7 +351,9 @@ describe("VaultStore family sharing (P5)", () => {
     const tombstone: WireItem = { ...s.item, rev: 6, updatedAt: 1_690_000_000_000, deleted: true, conflict: false, attachmentIds: [], blob: null };
     api.conflictOnce.set(s.itemId, { serverItem: tombstone, newItemRev: 9 });
     const ourDoc: ItemDoc = { type: "login", name: "Shared login", login: { username: "fam", password: "OURS" } };
-    const restored: WireItem = { ...s.item, rev: 9, conflict: rowMarked, blob: s.member.encryptItem(s.vaultId, s.itemId, ourDoc).blob };
+    // The restored row is the put this browser sent, as the server stores it: read from that put when the pull serves it.
+    const ourPut = (): Mutation | undefined => api.pushes.flat().find((m) => m.itemId === s.itemId && m.op === "put");
+    const restored = { ...s.item, rev: 9, conflict: rowMarked, get formatVersion() { return ourPut()?.item?.formatVersion ?? s.item.formatVersion; }, get blob() { return ourPut()?.item?.blob ?? null; } } as WireItem;
     api.queue.push({ rev: 9, full: false, vaults: [], grants: [], items: [restored], removedGrants: [] });
     const pushesBefore = api.pushes.length;
     await store.save(s.itemId, ourDoc, [], undefined, s.vaultId);
@@ -362,6 +367,7 @@ describe("VaultStore family sharing (P5)", () => {
     const { s, store, ourDoc, copyId, after } = await putOverDeleted(false);
     expect(after.some((m) => m.itemId === copyId), "no copy of the item that came back").toBe(false);
     expect(store.list().filter((i) => i.doc.name.startsWith("Shared login"))).toHaveLength(1);
+    await openAskGrace(store);
     expect(store.openItem(s.itemId)?.doc).toMatchObject(ourDoc);
     // On the code before: nothing was said.
     const n = store.notices().filter((x) => x.kind === "item-brought-back");
@@ -455,6 +461,7 @@ describe("VaultStore family sharing (P5)", () => {
     const versions = await store.itemVersions(s.itemId, s.vaultId);
     expect(versions.map((v) => v.rev)).toEqual([8, 7]); // newest first
     // The listed versions are closed; each opens whole through the store's one call for a version.
+    await openAskGrace(store);
     expect(store.openItemVersion(s.itemId, s.vaultId, versions[0]!.rev)!.login?.password).toBe("old-2");
     expect(store.openItemVersion(s.itemId, s.vaultId, versions[1]!.rev)!.login?.password).toBe("old-1");
 
@@ -493,6 +500,7 @@ describe("VaultStore family sharing (P5)", () => {
     expect(refused, "the restore is refused with the check's own failure").toBeInstanceOf(ApiError);
     expect((refused as ApiError).code, "only no_grant leaves a file out").toBe("forbidden");
     expect(api.pushes.length, "nothing was sent").toBe(pushesBefore);
+    await openAskGrace(store);
     expect(store.openItem(s.itemId)?.doc.login?.password, "the live item is as it was").not.toBe("old-1");
 
     // 403 no_grant: the server no longer holds the file, so it is left out and counted, and the restore goes on.
@@ -541,6 +549,7 @@ describe("VaultStore family sharing (P5)", () => {
     expect(asked).toEqual([s.itemId]);
 
     // The row is closed; the restore takes the deleted item opened whole through the store's one call for it.
+    await openAskGrace(store);
     await store.restoreDeleted(s.itemId, s.vaultId, store.deletedItemDoc(s.itemId, s.vaultId)!);
     expect(api.restored.map((r) => r.itemId)).toEqual([s.itemId]);
     expect(api.restored[0]!.upload.blob.length).toBeGreaterThan(0); // re-encrypted content POSTed
@@ -587,6 +596,7 @@ describe("VaultStore family sharing (P5)", () => {
       const kinds = store.notices().filter((n) => n.vaultId === s.vaultId).map((n) => n.kind);
       if (c.kind === null) {
         expect(kinds, "kept").toEqual([]);
+        await openAskGrace(store);
         expect(store.openItem(s.itemId)?.doc).toEqual(DOC);
       } else {
         expect(kinds, c.kind).toEqual([c.kind]);
@@ -745,6 +755,7 @@ describe("VaultStore undecryptable retention (spec 07 §2.4)", () => {
     api.queue.push({ rev: 6, full: false, vaults: [], grants: [], items: [{ ...s.item, rev: 6 }], removedGrants: [] });
     await store.sync();
     expect(store.undecryptable()).toEqual([]);
+    await openAskGrace(store);
     expect(store.openItem(s.itemId)?.doc).toEqual(DOC);
 
     // A newer undecryptable rev supersedes the held plaintext (never BOTH surfaces)…
@@ -832,6 +843,7 @@ describe("VaultStore rollback guards (F31)", () => {
       await expect(store.sync()).rejects.toBeInstanceOf(SyncIntegrityError);
 
       expect(warn).toHaveBeenCalledWith(expect.stringMatching(/went backwards/)); // surfaced, not silent
+      await openAskGrace(store);
       expect(store.openItem(s.itemId)?.doc).toEqual(DOC); // the tombstone was NOT applied
       expect(store.lastSyncAt).toBe(stamped); // not stamped as a successful sync
       api.queue.push(emptySync(5));
@@ -854,6 +866,7 @@ describe("VaultStore rollback guards (F31)", () => {
       await expect(store.sync()).rejects.toThrow(/unsolicited full snapshot/);
 
       expect(warn).toHaveBeenCalledWith(expect.stringMatching(/unsolicited full snapshot/));
+      await openAskGrace(store);
       expect(store.openItem(s.itemId)?.doc).toEqual(DOC); // store not wiped
       api.queue.push(emptySync(5));
       await store.sync();
@@ -883,6 +896,7 @@ describe("VaultStore rollback guards (F31)", () => {
     };
     api.queue.push({ rev: 8, full: true, vaults: [s.vault], grants: [s.grant], items: [s.item], removedGrants: [] });
     await store.sync(); // must NOT trip the unsolicited-snapshot guard
+    await openAskGrace(store);
     expect(store.openItem(s.itemId)?.doc).toEqual(DOC);
     api.queue.push(emptySync(8));
     await store.sync();
@@ -900,6 +914,7 @@ describe("VaultStore rollback guards (F31)", () => {
     };
     await expect(store.sync()).rejects.toThrow(/network down/);
     // The store was NOT emptied ahead of a snapshot that never arrived.
+    await openAskGrace(store);
     expect(store.openItem(s.itemId)?.doc).toEqual(DOC);
     expect(store.list()).toHaveLength(1);
   });
@@ -924,6 +939,7 @@ describe("VaultStore rollback guards (F31)", () => {
       await expect(store.sync()).rejects.toBeInstanceOf(SyncIntegrityError);
 
       expect(warn).toHaveBeenCalledWith(expect.stringMatching(/resync returned a non-full/));
+      await openAskGrace(store);
       expect(store.openItem(s.itemId)?.doc).toEqual(DOC); // nothing wiped, nothing applied
       expect(store.list()).toHaveLength(1);
       api.queue.push(emptySync(5));
@@ -973,6 +989,7 @@ describe("VaultStore sync single-flight", () => {
     api.sync = FakeApi.prototype.sync.bind(api);
     api.queue.push({ rev: 5, full: true, vaults: [s.vault], grants: [s.grant], items: [s.item], removedGrants: [] });
     await store.sync();
+    await openAskGrace(store);
     expect(store.openItem(s.itemId)?.doc).toEqual(DOC);
   });
 });
@@ -1133,6 +1150,7 @@ describe("VaultStore import destination vault (S2)", () => {
   it("importProjections(sharedVaultId) projects ONLY that vault's items", async () => {
     const { s, store } = await seeded();
     // Shared destination: only the shared item's identity feeds the F75 dedupe…
+    await openAskGrace(store);
     const shared = store.importProjections(s.vaultId);
     expect(shared.names).toEqual(["Shared login"]);
     expect(shared.logins.map((l) => l.username)).toEqual(["fam"]);
@@ -1195,6 +1213,7 @@ describe("VaultStore shared keys come from the log alone (design §3.6, §15)", 
     api.queue.push(emptySync(6)); // a delta: the vault row and the item are not re-sent
     await store.sync();
     expect(s.member.hasVault(s.vaultId)).toBe(true);
+    await openAskGrace(store);
     expect(store.openItem(s.itemId)?.doc).toEqual(DOC);
     expect(store.undecryptable()).toEqual([]);
   });

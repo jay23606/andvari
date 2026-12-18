@@ -21,7 +21,7 @@ import { storedCardNamesOperator } from "../vault/operatorcheck";
 import { type CardStatus, type FirstPin, type WebPin } from "../vault/pinstore";
 import { runPow } from "../vault/pow";
 import type { SessionKeys } from "../vault/sessionwrap";
-import type { VaultStore } from "../vault/store";
+import { copiesGivenUpAtRest, copiesOwedAtRest, givenUpTakenWithHolds, type VaultStore } from "../vault/store";
 import { Busy } from "./Busy";
 import {
   AGE_13_OR_OLDER,
@@ -48,6 +48,7 @@ import {
   ENDED_COPY_READ,
   ESCROW_WRONG_FORM_TEXT,
   fill,
+  FORGET_ANYWAY_LABEL,
   FORGET_ARMED_LABEL,
   FORGET_DELETES_COPY,
   FORGET_DELETES_COPY_OPERATOR,
@@ -141,6 +142,9 @@ import {
   STOPPED_COPY_REMOVE_CONFIRM,
   STOPPED_COPY_REMOVED,
   stoppedCopyRemoveAsk,
+  stoppedCopyRemoveAskWithOwed,
+  owedCopiesLine,
+  givenUpLine,
   withoutLastSentence,
 } from "./copy";
 import { answerLimitText, NetworkError, POLICY_UNAVAILABLE, UNREACHABLE } from "./errors";
@@ -313,6 +317,12 @@ interface Props {
    * endByClient): the notice says why and how many, so the card does not also say that the server ended it.
    */
   endedByBrowser?: boolean;
+  /**
+   * Leave this card after "Forget this server" removed the copy of the session it holds, with [line] said on the first
+   * screen (the owed conflict copies that went with the copy): the person's own sign-out, as {@link onForget} with no
+   * notice. Absent: {@link onForget}.
+   */
+  onForgetWithLine?: (line: string) => void;
 }
 
 export function Welcome(p: Props) {
@@ -325,7 +335,7 @@ export function Welcome(p: Props) {
         </div>
         {p.notice && <Msg kind="info">{p.notice}</Msg>}
         <OperatorLineAbove.Provider value={operatorEndLine(p.notice)}>
-          <PinSettled ctx={p.ctx} forPassword={"unlock" in p.mode} onForgotten={() => void p.onRetryPolicy()} held={"unlock" in p.mode ? { session: p.mode.unlock, onReady: p.onReady, onForget: p.onForget } : undefined}>
+          <PinSettled ctx={p.ctx} forPassword={"unlock" in p.mode} onForgotten={() => void p.onRetryPolicy()} held={"unlock" in p.mode ? { session: p.mode.unlock, onReady: p.onReady, onForget: p.onForget, onForgetWithLine: p.onForgetWithLine } : undefined}>
             {(pin, cardNotice) =>
               "unlock" in p.mode ? (
                 <Unlock ctx={p.ctx} policy={p.policy} pin={pin} cardNotice={cardNotice} session={p.mode.unlock} onReady={p.onReady} onForget={p.onForget} onSessionEnded={p.onSessionEnded ?? (() => p.onForget(SESSION_EXPIRED_NOTICE))} endedByBrowser={p.endedByBrowser === true} />
@@ -417,7 +427,20 @@ type PinView =
  * record. The forms then work under the pin.
  */
 /** A session this browser holds, for what a stop screen may still offer it (§4.4: its copy, read-only). */
-type Held = { session: Session; onReady: Ready; onForget: (notice?: string) => void };
+type Held = { session: Session; onReady: Ready; onForget: (notice?: string) => void; onForgetWithLine?: (line: string) => void };
+
+/**
+ * Leave a card whose "Forget this server" removed the copy of [held]'s session: where [owed] conflict copies the copy kept
+ * went with it, the first screen says them (the person's own sign-out, with that line); otherwise as before. The
+ * [givenUp] versions the copy and its held copies kept, which went with them, are said right after, or alone.
+ */
+function leaveAfterForget(held: Held, owed: number, givenUp = 0): void {
+  const line = owedCopiesLine(owed, "removed");
+  const gone = givenUpLine(givenUp, "removed");
+  if (gone !== undefined && held.onForgetWithLine !== undefined) held.onForgetWithLine(line === undefined ? gone : `${line} ${gone}`);
+  else if (line !== undefined && held.onForgetWithLine !== undefined) held.onForgetWithLine(line);
+  else held.onForget();
+}
 
 function PinSettled({ ctx, forPassword, held, onForgotten, children }: { ctx: WebContext; forPassword: boolean; held?: Held; onForgotten?: () => void; children: (pin: WebPin, notice: CardStatus | null) => JSX.Element }) {
   const [view, setView] = useState<PinView>({ kind: "checking" });
@@ -511,7 +534,7 @@ export function RecordDamaged({ origin, onForget, userId }: { origin: string; on
 /** What "Forget this server" asked, and whether it asked over a stopped copy (vault/restorestop.ts), or, with nothing
  *  unsent, because held copies kept here go with the forgetting ([held]). [apart]: the ask's first line and the operator
  *  account's count line under it, each said as a paragraph of its own. */
-export type ForgetAsk = UnsentAsk & { readonly stopped?: true; readonly held?: true; readonly apart?: readonly [string, string] };
+export type ForgetAsk = UnsentAsk & { readonly stopped?: true; readonly held?: true; readonly apart?: readonly [string, string]; readonly owed?: number; readonly givenUp?: number };
 
 /**
  * Where a stopped copy's backup file can be made from the card that offers "Forget this server": `export`, the fork card,
@@ -531,12 +554,23 @@ export type ForgetWhere = "export" | "no_backup";
  * first too, with its own line, then the count. [over.operator]: the account this browser's stored card names as the
  * operator, whose copy opens in no browser: no backup file is offered (`no_backup`), and the count is said in that
  * account's own words, as its Sign out says it, never as changes that can still be sent; under a line above it, the count
- * is a paragraph of its own ([apart]).
+ * is a paragraph of its own ([apart]). The owed conflict copies the copy keeps go with it: counted apart from the
+ * changes ([over.owed], vault/store.ts copiesOwedAtRest), said after them, and asked about also where nothing else is;
+ * a count that cannot be read is not said. So do the newer versions whose conflict copies were given up that the copy
+ * and its held copies keep (the forgetting takes the held copies): counted apart again ([over.givenUp], vault/store.ts
+ * givenUpTakenWithHolds), said right after the owed copies.
  */
 export async function forgetServerAsk(
   userId: string | null,
   unsent: (userId: string) => Promise<number | null> = unsentChangeCount,
-  over: { readonly where: ForgetWhere; readonly operator?: boolean; readonly stopped?: (userId: string) => Promise<boolean>; readonly held?: (userId: string) => Promise<boolean> } = { where: "no_backup" },
+  over: {
+    readonly where: ForgetWhere;
+    readonly operator?: boolean;
+    readonly stopped?: (userId: string) => Promise<boolean>;
+    readonly held?: (userId: string) => Promise<boolean>;
+    readonly owed?: (userId: string) => Promise<number>;
+    readonly givenUp?: (userId: string) => Promise<number>;
+  } = { where: "no_backup" },
 ): Promise<ForgetAsk | null> {
   if (!userId) return null;
   let stopped = false;
@@ -551,12 +585,29 @@ export async function forgetServerAsk(
   } catch {
     n = null;
   }
+  let owed = 0;
+  try {
+    owed = await (over.owed ?? copiesOwedAtRest)(userId);
+  } catch {
+    owed = 0;
+  }
+  let givenUp = 0;
+  try {
+    givenUp = await (over.givenUp ?? givenUpTakenWithHolds)(userId);
+  } catch {
+    givenUp = 0;
+  }
+  const owedLines = [owedCopiesLine(owed, "remove"), givenUpLine(givenUp, "remove")].filter((l): l is string => l !== undefined);
+  const owedLine = owedLines.length === 0 ? undefined : owedLines.join(" ");
+  const counted = { ...(owed > 0 ? { owed } : {}), ...(givenUp > 0 ? { givenUp } : {}) };
   const operator = over.operator === true;
   const where: ForgetWhere = operator ? "no_backup" : over.where;
   const line = operator ? operatorUnsentLine(n) : unsentLine(n);
   if (stopped) {
     const first = where === "export" ? FORGET_STOPPED_EXPORT_FIRST : FORGET_STOPPED_NO_BACKUP;
-    return { text: [first, line].filter(Boolean).join(" "), unsent: n, stopped: true, ...(operator && line !== undefined ? { apart: [first, line] as const } : {}) };
+    // Under the operator account's first line its count is a paragraph of its own, and the owed copies follow it there.
+    const apart = operator && line !== undefined ? { apart: [first, [line, owedLine].filter(Boolean).join(" ")] as const } : {};
+    return { text: [first, line, owedLine].filter(Boolean).join(" "), unsent: n, stopped: true, ...counted, ...apart };
   }
   if (line === undefined) {
     // Nothing unsent, but held copies kept here (Recently removed, Items set aside) go with the forgetting: it asks first.
@@ -566,11 +617,24 @@ export async function forgetServerAsk(
     } catch {
       held = true; // a held store that can't be read is asked about, never removed unasked
     }
-    return held ? { text: FORGET_HELD_ASK, unsent: n, held: true } : null;
+    if (held) return { text: [FORGET_HELD_ASK, owedLine].filter(Boolean).join(" "), unsent: n, held: true, ...counted };
+    return owedLine === undefined ? null : { text: owedLine, unsent: n, ...counted };
   }
   // On the fork card the copy opens here read-only and can be exported: the changes the forgetting would delete can be
   // kept in a backup file first, so that way is said before the count. The offer is a choice; the second click forgets.
-  return { text: where === "export" ? `${FORGET_FORK_EXPORT_FIRST} ${line}` : line, unsent: n };
+  const asked = where === "export" ? `${FORGET_FORK_EXPORT_FIRST} ${line}` : line;
+  return { text: owedLine === undefined ? asked : `${asked} ${owedLine}`, unsent: n, ...counted };
+}
+
+/**
+ * The armed "Forget this server" button's label over [ask]. The approved armed label names unsent changes: over a stopped
+ * copy it is said only where some were counted; where no change is counted and only owed conflict copies or given-up
+ * versions are, the press is "Forget anyway".
+ */
+export function forgetArmedLabel(ask: ForgetAsk | null): string {
+  if (ask?.stopped && !(ask.unsent !== null && ask.unsent > 0)) return FORGET_STOPPED_ARMED_LABEL;
+  if (ask?.held) return FORGET_HELD_ARMED_LABEL;
+  return ask?.unsent === 0 && ((ask.owed ?? 0) > 0 || (ask.givenUp ?? 0) > 0) ? FORGET_ANYWAY_LABEL : FORGET_ARMED_LABEL;
 }
 
 /** The operator account's count line under a line above it: a paragraph of its own, 8 px under it, in the body's ink. */
@@ -604,8 +668,7 @@ function ForgetServerButton({ userId, where, operator = false, onForget }: { use
   };
   const { armed, busy, click, cancel } = useUnsentArm(() => forgetServerAsk(userId, undefined, { where, operator }), forget, userId ? { userId, keepHeld: false } : undefined);
   const ask = armed as ForgetAsk | null;
-  // The approved armed label names unsent changes: over a stopped copy it is said only where some were counted.
-  const armedLabel = ask?.stopped && !(ask.unsent !== null && ask.unsent > 0) ? FORGET_STOPPED_ARMED_LABEL : ask?.held ? FORGET_HELD_ARMED_LABEL : FORGET_ARMED_LABEL;
+  const armedLabel = forgetArmedLabel(ask);
   return (
     <>
       {/* Nothing was forgotten: said in the error strip, which a screen reader says by itself, so the polite region below
@@ -717,6 +780,14 @@ function notForgottenLine(r: "account_open" | "open_cannot_tell"): string {
   return r === "account_open" ? STOPPED_COPY_NOT_REMOVED_OPEN : STOPPED_COPY_NOT_REMOVED_CANNOT_TELL;
 }
 
+/**
+ * [line] after a removal of a stopped copy, then the [owed] conflict copies that went with it, then the [givenUp] versions
+ * that went with it (none: [line] alone).
+ */
+function withOwedRemoved(line: string, owed: number, givenUp = 0): string {
+  return [line, owedCopiesLine(owed, "removed"), givenUpLine(givenUp, "removed")].filter((l): l is string => l !== undefined).join(" ");
+}
+
 /** The address typed into a form of the first screen that was refused because it is bound to a stopped account, and that account. */
 type StoppedAddress = { readonly userId: string; readonly email: string };
 
@@ -734,21 +805,30 @@ type StoppedAddress = { readonly userId: string; readonly email: string };
  * account's words as a paragraph of its own, and no hint to keep the copy. No password is asked on this road, and
  * nothing is sent, for any account.
  */
-function StoppedCopyWayOut({ ctx, stopped, onRemoved }: { ctx: WebContext; stopped: StoppedAddress; onRemoved: () => void }) {
+function StoppedCopyWayOut({ ctx, stopped, onRemoved }: { ctx: WebContext; stopped: StoppedAddress; onRemoved: (owed: number, givenUp: number) => void }) {
   const operator = storedCardNamesOperator(ctx.pins, ctx.origin, stopped.userId);
   const [ask, setAsk] = useState<{ readonly unsent: number | null; readonly held: boolean } | null>(null);
+  // The owed conflict copies the copy keeps, which go with it: read from the rows at rest without opening the copy,
+  // counted apart from the changes and said after them (none where they cannot be read). The given-up versions the copy
+  // keeps go with it too, counted apart again; those its held copies keep stay with them.
+  const [owed, setOwed] = useState(0);
+  const [givenUp, setGivenUp] = useState(0);
   const [busy, setBusy] = useState(false);
   const [line, setLine] = useState("");
   const open = async () => {
     setLine("");
+    setOwed(await copiesOwedAtRest(stopped.userId));
+    setGivenUp(await copiesGivenUpAtRest(stopped.userId));
     setAsk(await lostKeepingHeld(stopped.userId).catch(() => ({ unsent: null, held: false })));
   };
   const remove = async () => {
     setBusy(true);
     try {
+      const left = await copiesOwedAtRest(stopped.userId); // counted before the copy goes; nothing is sent
+      const leftGivenUp = await copiesGivenUpAtRest(stopped.userId);
       const r = await removeStoppedCopy(stopped.userId);
       setAsk(null);
-      if (r === "removed") onRemoved();
+      if (r === "removed") onRemoved(left, leftGivenUp);
       // Not removed (the stop stays): the held copies could not be moved out first, or a tab has the account open, or
       // this browser can't tell.
       else setLine(r === "held_not_moved" ? COPY_NOT_REMOVED_HELD_MOVE : r === "account_open" ? STOPPED_COPY_NOT_REMOVED_OPEN : STOPPED_COPY_NOT_REMOVED_CANNOT_TELL);
@@ -766,7 +846,7 @@ function StoppedCopyWayOut({ ctx, stopped, onRemoved }: { ctx: WebContext; stopp
   }
   return (
     <div className="msg info" role="group" aria-label={STOPPED_COPY_REMOVE} style={{ display: "block" }} data-testid="stopped-copy-remove">
-      {stoppedCopyRemoveAsk(stopped.email, ask.unsent, ask.held, operator).map((p, i) => (
+      {stoppedCopyRemoveAskWithOwed(stoppedCopyRemoveAsk(stopped.email, ask.unsent, ask.held, operator), owed, givenUp).map((p, i) => (
         <p key={p} style={operator && i > 0 ? COUNT_APART : undefined}>{p}</p>
       ))}
       <button type="button" className="ghost" disabled={busy} onClick={() => setAsk(null)}>{STOPPED_COPY_KEEP}</button>
@@ -779,9 +859,11 @@ function StoppedCopyWayOut({ ctx, stopped, onRemoved }: { ctx: WebContext; stopp
  * shows that orphan as its `Damaged` state, so the web shows CARD_RECORD_DAMAGED for it too. */
 function HeldWithoutPin({ ctx, held }: { ctx: WebContext; held: Held }) {
   const forget = async (): Promise<string | void> => {
+    const owed = await copiesOwedAtRest(held.session.userId); // the owed copies that go with the copy, said after
+    const givenUp = await givenUpTakenWithHolds(held.session.userId); // and the given-up versions, apart
     const r = await forgetHeldSession(ctx, held);
     if (r !== "forgotten") return notForgottenLine(r);
-    held.onForget();
+    leaveAfterForget(held, owed, givenUp);
   };
   return <RecordDamaged origin={ctx.origin} onForget={forget} userId={held.session.userId} />;
 }
@@ -791,13 +873,19 @@ export function PinStop({ ctx, first, held, onRetry, onForgotten }: { ctx: WebCo
     // §4.4: "Forget this server" deletes this browser's copy too (it says so beside the button), and the held session
     // with it: its pair is dropped first, unsent, so the next pin of this origin never carries the forgotten one. A
     // stopped copy another tab has open (or where this browser can't tell) is not removed: nothing is forgotten then.
+    // The owed conflict copies the copy keeps go with it: counted first, and said on the first screen after. So do the
+    // given-up versions the copy and its held copies keep, counted apart.
+    let owed = 0;
+    let givenUp = 0;
     if (held) {
+      owed = await copiesOwedAtRest(held.session.userId);
+      givenUp = await givenUpTakenWithHolds(held.session.userId);
       const r = await forgetHeldSession(ctx, held);
       if (r !== "forgotten") return notForgottenLine(r);
     }
     ctx.pins.forget(ctx.origin);
     clearSession();
-    if (held) held.onForget();
+    if (held) leaveAfterForget(held, owed, givenUp);
     else {
       onRetry();
       // The stop held back the server's settings too (the policy probe goes through the same gate): fetch them again,
@@ -937,7 +1025,7 @@ function HeldCopyUnlock({ ctx, held, mode, operator = false, onOperator }: { ctx
       <p>{ended ? ENDED_COPY_READ : FORKED_COPY_READ}</p>
       {err && <Msg kind="err">{err}</Msg>}
       <Field label="Master password">
-        <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+        <input type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} />
       </Field>
       <button className={ended ? "secondary" : "primary"} disabled={busy || !password}>{busy ? <Busy>Unsealing…</Busy> : ended ? ENDED_COPY_OPEN : FORKED_COPY_OPEN}</button>
     </form>
@@ -1906,7 +1994,7 @@ function Unlock({ ctx, policy, pin, cardNotice, session, onReady, onForget, onSe
       )}
       <Announcer text={busy ? UNSEALING_NOTICE : ""} />
       <Field label={fill(MASTER_PASSWORD_FOR, session.email, shownName(pin), origin)} prompt>
-        <input type="password" autoComplete="current-password" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} />
+        <input type="password" autoComplete="off" autoFocus value={password} onChange={(e) => setPassword(e.target.value)} />
       </Field>
       <button className="primary" disabled={busy || !password}>{busy ? <Busy>Unsealing…</Busy> : "Unlock"}</button>
       <SignOutLink userId={session.userId} onSignOut={() => onForget()} sendFirst={UNSENT_SEND_FIRST_UNLOCK} />
@@ -2312,10 +2400,10 @@ function SignUp({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitted }
         <StoppedCopyWayOut
           ctx={ctx}
           stopped={stoppedFor}
-          onRemoved={() => {
+          onRemoved={(owed, givenUp) => {
             setStoppedFor(null);
             setErr("");
-            setRemovedLine(withoutLastSentence(STOPPED_COPY_REMOVED));
+            setRemovedLine(withOwedRemoved(withoutLastSentence(STOPPED_COPY_REMOVED), owed, givenUp));
           }}
         />
       )}
@@ -2613,12 +2701,12 @@ function KitRecover({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitt
           <StoppedCopyWayOut
             ctx={ctx}
             stopped={stoppedFor}
-            onRemoved={() => {
+            onRemoved={(owed, givenUp) => {
               setStoppedFor(null);
               setErr("");
               // The kit's recovery of the account the stored card names as the operator is refused in a browser: the
               // line ends where the sign-up's does, without going on with the kit.
-              setRemovedLine(storedCardNamesOperator(ctx.pins, ctx.origin, stoppedFor.userId) ? withoutLastSentence(STOPPED_COPY_REMOVED) : STOPPED_COPY_REMOVED);
+              setRemovedLine(withOwedRemoved(storedCardNamesOperator(ctx.pins, ctx.origin, stoppedFor.userId) ? withoutLastSentence(STOPPED_COPY_REMOVED) : STOPPED_COPY_REMOVED, owed, givenUp));
             }}
           />
         )}
@@ -2641,7 +2729,7 @@ function KitRecover({ ctx, policy, pin, cardNotice, onReady, onForget, onCommitt
       {err && <Msg kind="err">{err}</Msg>}
       {forgotLine && <Msg kind="info">{forgotLine}</Msg>}
       <Field label={KIT_PASTE_LABEL} prompt>
-        <textarea rows={3} spellCheck={false} autoCapitalize="off" value={text} onChange={(e) => setText(e.target.value)} />
+        <textarea rows={3} spellCheck={false} autoCorrect="off" autoCapitalize="off" value={text} onChange={(e) => setText(e.target.value)} />
       </Field>
       {!text.trim().startsWith("andvari-kit:") && (
         <Field label="Email">

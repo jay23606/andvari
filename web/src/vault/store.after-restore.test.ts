@@ -12,6 +12,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { memoryStorage } from "../api/devicesecret";
 import { initSodium } from "../crypto/sodium";
 import { withRecovery, withVaultHead } from "./accountdoc";
+import { openAskGrace } from "./askanswer.testkit";
 import { ALICE, BOB, browser, type Browser, contact, FakeSyncServer, freshDb, listed, namesIn, person, type Profile } from "./fakesyncserver.testkit";
 import { openVaultCache } from "./idbcache";
 
@@ -147,6 +148,7 @@ describe("a shared vault after its server is put back from a backup, as the web 
     expect(fresh.store.mayWrite(s.old)).toBe(true);
     const bank = fresh.store.list().find((i) => i.vaultId === s.old && i.doc.name === "bank")!;
     const writes = s.server.writes.length;
+    await openAskGrace(fresh.store);
     await fresh.store.save(bank.itemId, { ...fresh.store.openItem(bank.itemId)!.doc, name: "bank-after" }, [], undefined, s.old);
     await fresh.store.sync();
     expect(s.server.writes.slice(writes)).toEqual([`push:${s.old}`]);

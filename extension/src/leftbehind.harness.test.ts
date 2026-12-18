@@ -50,6 +50,7 @@ const TRUST = [
   "idb:andvari-trusted/kv:ns.<origin>.cardPin",
   "idb:andvari-trusted/kv:ns.<origin>.device:<email>",
   "idb:andvari-trusted/kv:ns.<origin>.itemHomes:<userId>",
+  "idb:andvari-trusted/kv:ns.<origin>.itemVs:<userId>",
   "idb:andvari-trusted/kv:ns.<origin>.personalWrap:<userId>",
   "idb:andvari-trusted/kv:ns.<origin>.selfIdentityByEmail:<email> !",
   "idb:andvari-trusted/kv:ns.<origin>.selfIdentityPub:<userId>",

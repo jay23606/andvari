@@ -75,7 +75,8 @@ const CONTENT_JS_CAP = 96 * 1024; // a ceiling that catches a leak of the list, 
 // the store package is `<release>.<this>` (src/storeversion.ts), showing the release as its version_name. Raise it by
 // one for each further upload of the same release (1 for the first package, 2 for the next); a new release may start
 // at 1 again. Only the store package carries it.
-const CHROME_STORE_PACKAGE = 1;
+// 1.0.0's early package was 1.0.0.1, so its final one is 1.0.0.2.
+const CHROME_STORE_PACKAGE = 2;
 
 // The Chrome Web Store package ("chrome-store", build.mjs CHROMESTORE) is the Chrome build without the self-update
 // channel: the store updates it. The plain Chrome zip stays the sideload package for the server's /downloads.

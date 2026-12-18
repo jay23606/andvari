@@ -7,6 +7,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import type { ItemDoc } from "../api/types";
 import { initSodium } from "../crypto/sodium";
+import { openAskGrace } from "./askanswer.testkit";
 import { BOB, family, freshDb } from "./fakesyncserver.testkit";
 import { openVaultCache } from "./idbcache";
 import { P1, P1_REWRITTEN, P2, SHED, SHED_PW, elsewhere, idOf, names, passkeyIn, shed, storedAtServer } from "./passkey-kept.testkit";
@@ -20,6 +21,8 @@ type Rec = Record<string, unknown>;
 async function setUp() {
   freshDb();
   const f = await family(await openVaultCache(BOB));
+  await openAskGrace(f.bob.store);
+  await openAskGrace(f.alice.store);
   const pv = f.bob.account.personalVaultId!;
   return { ...f, pv };
 }

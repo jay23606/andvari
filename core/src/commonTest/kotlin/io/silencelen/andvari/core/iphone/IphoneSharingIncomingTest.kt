@@ -146,7 +146,8 @@ class IphoneSharingIncomingTest {
         }
 
         fun open() {
-            tap(SHARING)
+            screens.actions.openSharing()
+            seen()
             assertTrue(m.sharingOnShow(), "the bed: the page")
         }
 
@@ -696,7 +697,8 @@ class IphoneSharingIncomingTest {
     @Test
     fun aRenewalWithTheSameWordsGetsNewIdsAndAnOldObjectThatComesBackIsAskedOnlyAsItself() {
         val b = RenewalBed()
-        b.tap("vault.sharing")
+        b.screens.actions.openSharing()
+        b.seen()
         val p1 = incoming("v-a", 3)
         b.api.prompts = listOf(p1)
         b.seen()

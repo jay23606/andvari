@@ -16,6 +16,7 @@ import { VaultKeyNotVerifiedError } from "./account";
 import { type AccountDocument, withVaultHead } from "./accountdoc";
 import { ALICE, BOB, browser, type Browser, contact, FakeSyncServer, freshDb, listed, namesIn, person, type Profile } from "./fakesyncserver.testkit";
 import { openVaultCache } from "./idbcache";
+import { openAskGrace } from "./askanswer.testkit";
 import { LogActionError } from "./store";
 
 const CAROL = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
@@ -108,6 +109,8 @@ async function scene(opts: { cache?: boolean } = {}) {
   expect(bob.shared.accountState.local().vaults.get(old)).toMatchObject({ seq: at, hash: hashAt });
   expect(bob.store.mayWrite(old)).toBe(true);
   const bankId = itemOf(bob, "bank").itemId;
+  await openAskGrace(alice.store);
+  await openAskGrace(bob.store);
   return { server, alice, bob, old, at, hashAt, genesis: verified.genesisHash, bankId };
 }
 type Scene = Awaited<ReturnType<typeof scene>>;
@@ -211,6 +214,7 @@ async function twoTabs(s: Scene, mode: Mode): Promise<Tabs> {
   const tabB = await browser(s.server, s.bob.person, s.bob.contacts, { again: s.bob.profile });
   expect(s.server.holdNextSession).toBe(false);
   writableIn(s, tabB);
+  await openAskGrace(tabB.store);
   return { mode, tabA: s.bob, tabB, other };
 }
 

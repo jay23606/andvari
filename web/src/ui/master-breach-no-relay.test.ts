@@ -70,7 +70,7 @@ describe("root cause C — no master-password-derived request can reach the serv
     // The scope line: only master-password-derived data moved. The Vault editor's check and the
     // Health scan still exist, and still go through the session's relay, never upstream directly.
     const vault = src("./Vault.tsx");
-    expect(vault).toContain("await client.hibpRange(hibpPrefix(hash))");
+    expect(vault).toContain("client.hibpRange(prefix)");
     expect(vault).toContain("Check breach exposure");
     expect(src("./Health.tsx")).toContain("hibpRange(");
   });

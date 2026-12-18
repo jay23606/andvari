@@ -1,8 +1,8 @@
-// node --test. Passkeys are switched off at build time (build.mjs, the __ANDVARI_PASSKEYS_ENABLED__ define): the
-// worker then registers no page script and no relay, so navigator.credentials is never touched. With the switch on, as
-// a test build has it here, both are registered on the autofill road, bounded by the same granted hosts and the same
-// excluded vault origins, the page script in the page's own world at document_start. The real background.ts, through
-// testing/bgharness.ts, and as esbuild bundles it.
+// node --test. Passkeys are switched at build time (build.mjs, the __ANDVARI_PASSKEYS_ENABLED__ define): on in the
+// Chrome and Firefox builds, off in the Safari build. Off, the worker registers no page script and no relay, so
+// navigator.credentials is never touched. On, as the tests below set it, both are registered on the autofill road,
+// bounded by the same granted hosts and the same excluded vault origins, the page script in the page's own world at
+// document_start. The real background.ts, through testing/bgharness.ts, and as esbuild bundles it.
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -94,7 +94,7 @@ test("switched on in a test build: relay and page script registered with autofil
   }
 });
 
-test("the release worker bundles no passkey registration, only the unregister of the two ids a switched-on build left; a test build's does", async () => {
+test("a worker built with the switch off bundles no passkey registration, only the unregister of the two ids a switched-on build left; one built with it on does", async () => {
   const off = await chromeWorker(false);
   for (const marker of ["passkey-page.js", "passkey-relay.js", '"MAIN"', "andvari-passkey-request.", "andvari-passkey-prompt"]) assert.ok(!off.includes(marker), `the switched-off worker holds ${marker}`);
   for (const id of ["passkey-page", "passkey-relay"]) assert.equal(off.split(`"${id}"`).length - 1, 1, `the switched-off worker names ${id} once, in its unregister`);
@@ -111,9 +111,9 @@ test("the two passkey scripts bundle as plain content scripts: no export, no imp
   }
 });
 
-test("build.mjs: the switch is off, the Safari build never has it, and a build without it ships no passkey file", () => {
+test("build.mjs: the switch is on, the Safari build never has it, and a build without it ships no passkey file", () => {
   const build = readFileSync(new URL("../build.mjs", import.meta.url), "utf8");
-  assert.match(build, /const PASSKEYS_ENABLED = false;/);
+  assert.match(build, /const PASSKEYS_ENABLED = true;/);
   assert.match(build, /const passkeys = PASSKEYS_ENABLED && target !== "safari";/);
   assert.match(build, /__ANDVARI_PASSKEYS_ENABLED__: JSON\.stringify\(passkeys\),/);
   assert.match(build, /if \(!passkeys && passkeyFiles\.length > 0\) throw new Error/);

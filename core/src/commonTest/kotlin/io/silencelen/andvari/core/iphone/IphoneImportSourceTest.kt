@@ -154,7 +154,7 @@ class IphoneImportSourceTest {
         fun back() = assertIs<IphoneRow.Back>(row(BACK), BACK).tap.press(emptyMap())
 
         fun open() {
-            press(OPEN).tap.press(emptyMap())
+            actions.openImportSource()
             drain()
             assertEquals(BACK, page().firstOrNull(), "the bed: the page stands")
         }
@@ -182,7 +182,8 @@ class IphoneImportSourceTest {
         const val SAID = "vault.import.source.said"
         const val CHOOSE = "vault.import.source.choose"
         const val PLAN_TITLE = "vault.import.title"
-        const val HEALTH = "vault.health"
+        const val PRESS = "vault.settings.pages.import"
+        const val TRASH_PRESS = "vault.settings.pages.trash"
         const val SETTINGS_TITLE = "vault.settings.title"
         const val SEARCH = "vault.search"
         const val LOCK = "vault.lock"
@@ -211,23 +212,38 @@ class IphoneImportSourceTest {
     }
 
     @Test
-    fun thePressStandsBeforeHealthOnlyWhereTheVaultCanSaveAndOpensThePage() {
+    fun thePressStandsAfterTheTrashsInSettingsOnlyWhereTheVaultCanSaveAndOpensThePage() {
         val b = Bed()
+        assertFalse(OPEN in b.ids(), "the list draws no import: ${b.ids()}")
+        b.actions.openSettings()
+        b.seen()
         val ids = b.ids()
-        assertEquals(ids.indexOf(HEALTH) - 1, ids.indexOf(OPEN))
-        assertEquals(IphonePlaceholder.IMPORT_CSV, placeholderOf(b.press(OPEN).label))
-        assertTrue(b.press(OPEN).enabled)
+        assertEquals(ids.indexOf(TRASH_PRESS) + 1, ids.indexOf(PRESS))
+        assertEquals(IphonePlaceholder.IMPORT_CSV, placeholderOf(b.press(PRESS).label))
+        assertTrue(b.press(PRESS).enabled)
 
         b.api.busy = true
         b.seen()
-        assertFalse(b.press(OPEN).enabled)
+        assertFalse(b.press(PRESS).enabled)
         b.api.busy = false
         b.api.stopped = true
         b.seen()
-        assertFalse(OPEN in b.ids())
-        assertTrue(HEALTH in b.ids())
+        assertFalse(PRESS in b.ids())
+        assertTrue(TRASH_PRESS in b.ids())
         b.api.stopped = false
         b.seen()
+
+        b.press(PRESS).tap.press(emptyMap())
+        b.drain()
+        assertEquals(BACK, b.page().firstOrNull(), "the page stands over Settings")
+        assertTrue(b.m.settingsOnShow(), "Settings held under the page")
+        assertEquals(emptyList(), b.api.handed)
+        b.back()
+        b.seen()
+        assertTrue(SETTINGS_TITLE in b.ids(), "Settings again: ${b.ids()}")
+        assertIs<IphoneRow.Back>(b.row(IphoneVaultRows.SETTINGS_BACK)).tap.press(emptyMap())
+        b.seen()
+        assertTrue(SEARCH in b.ids(), "the list again: ${b.ids()}")
 
         b.open()
         assertEquals(emptyList(), b.api.handed)
@@ -465,7 +481,6 @@ class IphoneImportSourceTest {
             },
             "vault.trash.title" to { b -> b.actions.openTrash {} },
             "vault.health." to { b -> b.actions.openHealth() },
-            "vault.settings.title" to { b -> b.actions.openSettings() },
         )
         for ((mark, go) in opens) {
             val b = Bed()
@@ -479,14 +494,25 @@ class IphoneImportSourceTest {
             b.crashes.none()
         }
 
+        // Over Settings the page opens, inside Settings' sheet, as Settings' first section opens it.
+        val s = Bed()
+        s.actions.openSettings()
+        s.seen()
+        assertTrue(SETTINGS_TITLE in s.ids(), "the bed: Settings")
+        s.actions.openImportSource()
+        s.seen()
+        assertTrue(s.m.importSourceOnShow(), "Settings: the page opens over it")
+        assertEquals(BACK, s.page().first(), "Settings: the page drawn")
+        assertFalse(SETTINGS_TITLE in s.ids(), "Settings: one page drawn")
+        s.crashes.none()
+
+        // Settings is refused over the page, which stays.
         val b = Bed()
         b.open()
         b.actions.openSettings()
         b.seen()
-        assertFalse(b.page().isNotEmpty() && SETTINGS_TITLE in b.ids())
-        b.actions.closeSettings()
-        b.seen()
-        assertEquals(BACK, b.page().first())
+        assertFalse(SETTINGS_TITLE in b.ids(), "Settings refused")
+        assertEquals(BACK, b.page().first(), "the page stays")
 
         // A second choice while the first is awaited asks nothing.
         val gate = CompletableDeferred<ActionResult>()

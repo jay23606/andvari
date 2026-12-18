@@ -7,6 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import type { Mutation, PushResponse } from "../api/types";
 import { initSodium } from "../crypto/sodium";
 import { applyOrgOfflineCachePolicy, policyWipeQuestion, saveSession } from "../ui/session";
+import { openAskGrace } from "./askanswer.testkit";
 import { BOB, type Browser, browser, family, freshDb } from "./fakesyncserver.testkit";
 import { openVaultCache, readWaiting } from "./idbcache";
 import { sendWaitingOnce, senderForCopy } from "./policywipe";
@@ -104,6 +105,7 @@ describe("the one attempt before a policy's wipe asks mayWrite for every change"
     const { server, bob, old } = await family(await openVaultCache(BOB));
     const personal = bob.account.personalVaultId;
     const bank = bob.store.list().find((i) => i.vaultId === old)!;
+    await openAskGrace(bob.store);
     await offline(bob, async () => {
       await bob.store.save(bank.itemId, { ...bob.store.openItem(bank.itemId)!.doc, name: "bank edited" }, [], undefined, old);
       await bob.store.save(null, { type: "note", name: "mine", notes: "x" }, [], undefined, personal);
@@ -124,6 +126,7 @@ describe("the one attempt before a policy's wipe asks mayWrite for every change"
     const { server, bob, old } = await family(await openVaultCache(BOB));
     const personal = bob.account.personalVaultId;
     const bank = bob.store.list().find((i) => i.vaultId === old)!;
+    await openAskGrace(bob.store);
     await offline(bob, async () => {
       await bob.store.save(bank.itemId, { ...bob.store.openItem(bank.itemId)!.doc, name: "bank edited" }, [], undefined, old);
       await bob.store.save(null, { type: "note", name: "mine", notes: "x" }, [], undefined, personal);
@@ -207,7 +210,7 @@ describe("the one attempt before a policy's wipe asks mayWrite for every change"
       allowed = false; // the log moves while the first request is out: every later change of "v" may not be written
       return { rev: 1, results: batch.map((m) => ({ mutationId: m.mutationId, status: "applied" as const })) };
     };
-    const r = await sendWaitingOnce(rows, send, (v) => allowed && v === "v");
+    const r = await sendWaitingOnce(rows, send, (v) => allowed && v === "v", new Set());
     expect({ handed, taken: r.taken.size, unsure: r.unsure.size, requests: r.requests, end: r.end }).toEqual({ handed: [200], taken: 200, unsure: 0, requests: 1, end: "done" });
   });
 

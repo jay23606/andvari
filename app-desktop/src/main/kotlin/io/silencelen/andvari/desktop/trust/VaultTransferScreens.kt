@@ -179,7 +179,9 @@ internal fun ImportView(c: VaultContent, state: ContentState, v: CsvImportView) 
     v.progress?.let { Say(Placeholder.IMPORT_PROGRESS, it.done.toString(), it.total.toString()) }
     v.error?.let { Say(UiText.Plain(it), color = MaterialTheme.colorScheme.error) }
     v.done?.let { Say(UiText.Plain(it)) }
-    importClosingLine(v)?.let { Say(UiText.Plain(it)) }
+    // The closing line comes as the Import press goes, so it is heard once ([heardForAnswer]; a redraw of the same done
+    // step does not take the focus again).
+    importClosingLine(v)?.let { Say(UiText.Plain(it), Modifier.heardForAnswer(UiText.Plain(it), it)) }
     if (v.done == null) {
         val label = importButton(v)
         Main(UiText.ph(label), enabled = !v.busy && canSave(state) && v.toImport > 0, busy = v.busy) { scope.launch { c.confirmImport() } }

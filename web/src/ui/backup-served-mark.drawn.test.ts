@@ -9,6 +9,7 @@ import { toB64, utf8 } from "../crypto/bytes";
 import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { openBackup, type BackupPayload } from "../export/export";
+import { openAskGrace } from "../vault/askanswer.testkit";
 import { BOB, browser, type Browser, family, freshDb, listed } from "../vault/fakesyncserver.testkit";
 import { openVaultCache } from "../vault/idbcache";
 import { buttonNamed, click, closePage, settle } from "./dom.testkit";
@@ -89,6 +90,7 @@ async function offline<T>(who: Browser, fn: () => Promise<T>): Promise<T> {
 async function queuedEdit(f: Bed, itemId: string, vaultId: string): Promise<void> {
   vi.stubGlobal("navigator", { storage: { persisted: async () => true } });
   await offline(f.bob, async () => {
+    await openAskGrace(f.bob.store);
     const doc: ItemDoc = { ...f.bob.store.openItem(itemId)!.doc, name: `${f.bob.store.get(itemId)!.doc.name}, edited` };
     await f.bob.store.save(itemId, doc, [], undefined, vaultId);
   });

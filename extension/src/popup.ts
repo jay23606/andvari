@@ -17,6 +17,7 @@ import { ACCOUNT_REMEMBERED, FORGET_EARLIER_CONFIRM, FORGET_EARLIER_CONFIRM_BUTT
 import { capturesLostLine, COUNT_UNKNOWN, FORGET_SECOND_STEP_AFTER_MS, forgetUnsavedLine, lockCopiesLine, signOutCopiesLine, unsavedArmStep, unsavedCapturesLine } from "./unsavedarm";
 import { copyLeftOutLine, copyNoticeLines, copyStorageFullLine, copyWaitsLine } from "./saveoffer";
 import { wrongVaultLine } from "./itemhome";
+import { type ItemReplayShown, itemReplayShown } from "./itemreplay";
 import { clearLiveMsg, messageBlocks, renderBlocks, setLiveMsg, setLiveMsgBlocks } from "./livemsg";
 import { send, type CardItem, type FillFailCode, type MatchItem, type Req, type Res, type ServerBlockWire, type UnlockNotice } from "./messages";
 import type { OtherSiteQuestion } from "./othersite";
@@ -196,6 +197,7 @@ function showView(unlocked: boolean): void {
     stopTotp();
     el("grants-waiting").hidden = true; // unlocked-session chrome — refresh() re-derives it
     el("wrong-vault").hidden = true; // A1b: likewise
+    renderItemReplay([]); // the item-replay notice is the session's: it goes with the lock
     el("save-vault").hidden = true; // the switch is unlocked-only; its rows go with the lock
     el("save-vault-rows").replaceChildren();
     el("qu-offer").hidden = true; // quick-unlock offer/enroll are unlocked-only chrome (spec 01 §8.4)
@@ -274,6 +276,10 @@ async function refresh(): Promise<void> {
   const wrong = s.unlocked ? s.wrongVault ?? 0 : 0;
   el("wrong-vault").hidden = wrong <= 0;
   el("wrong-vault").textContent = wrongVaultLine(wrong);
+  // The items the per-item counter kept off in this session, one line per vault and case (itemreplay.ts), drawn again
+  // from the status answer at every render, as the lines above, and gone with the session at the lock. A line the person
+  // dismissed is not drawn (the worker keeps the dismissal until the lock).
+  renderItemReplay(s.unlocked ? itemReplayShown(s.itemReplay) : []);
   // An alarm the browser refused (twice); for the auto-lock's, the deadline still keeps the lock's time.
   const timerLine = s.unlocked ? timerNoticeLine(s.timerNotice) : "";
   el("timer-notice").hidden = timerLine === "";
@@ -481,6 +487,49 @@ function showConfirmServer(block: ServerBlockWire, storeKept: boolean): void {
   // Neither choice is preselected (§12.1's first-screen rule, the safer reading for this one):
   // a focused "andvari" made Enter pick the public server.
   if (document.activeElement === pub) pub.blur();
+}
+
+/** The item-replay notice's lines as last drawn, each with what its Dismiss tells the worker. */
+let itemReplayDrawn: readonly ItemReplayShown[] = [];
+
+/** The item-replay notice's lines in their box, each in its tone: a warning in the danger strip of the lines beside it,
+ *  a plain notice in the calm plate. Each is its words, then its Dismiss press (in the link look, as on the web). */
+function renderItemReplay(lines: readonly ItemReplayShown[]): void {
+  itemReplayDrawn = lines;
+  const box = el("item-replay");
+  box.replaceChildren(
+    ...lines.map((l) => {
+      const line = document.createElement("div");
+      line.className = l.warn ? "must-change-strip grants-waiting" : "msg info item-replay-note";
+      line.setAttribute("role", "status");
+      line.textContent = l.text;
+      const press = document.createElement("button");
+      press.type = "button";
+      press.className = "link item-replay-dismiss";
+      press.textContent = T.ITEM_REPLAY_DISMISS;
+      press.addEventListener("click", () => void dismissItemReplay(l));
+      line.append(press);
+      return line;
+    }),
+  );
+  box.hidden = lines.length === 0;
+}
+
+/**
+ * The Dismiss of one drawn line: the worker keeps the line dismissed until the lock, for what the line showed only, and
+ * the popup stops drawing it. The focus goes to the press of the line now in its place, else of the line before, else to
+ * the search. Nothing is sent to the server and no item changes; a dismissal the worker refuses leaves the line as it is.
+ */
+async function dismissItemReplay(line: ItemReplayShown): Promise<void> {
+  const r = await ask({ type: "dismissItemReplay", ...line.dismiss });
+  if (r?.ok !== true) return;
+  const at = itemReplayDrawn.indexOf(line);
+  if (at < 0) return; // drawn again meanwhile, from a status answer that already says the dismissal
+  const rest = itemReplayDrawn.filter((l) => l !== line);
+  renderItemReplay(rest);
+  const next = rest.length === 0 ? undefined : (el("item-replay").children[Math.min(at, rest.length - 1)]?.children[0] as HTMLElement | undefined);
+  if (next !== undefined) next.focus();
+  else focusSearch();
 }
 
 /** §4.4: the card notice beside a working server. Names are plain text, always beside their origin. */
@@ -708,7 +757,7 @@ async function loadUnlocked(): Promise<void> {
     cardFill = { fillable: false, origin: null, frames: [], pageFormOnly: false, fillOff: true };
     renderCards(cards.items);
     startTotp();
-    if (BUILD_TARGET !== "safari") el<HTMLInputElement>("search").focus();
+    focusSearch();
     return;
   }
   const offer = await ask({ type: "cardFillOffers" });
@@ -727,8 +776,17 @@ async function loadUnlocked(): Promise<void> {
     })();
   }, 350);
   startTotp();
-  // Safari on iOS: no focus on the search field. It would raise the keyboard over the list the moment it appears.
-  if (BUILD_TARGET !== "safari") el<HTMLInputElement>("search").focus();
+  focusSearch();
+}
+
+/**
+ * The search field takes the focus as the list opens, so typing searches at once. While an item-replay notice stands it
+ * takes it without scrolling: the popup stays at its top, so every notice is read from its first line. Safari on iOS: no
+ * focus on the search field. It would raise the keyboard over the list the moment it appears.
+ */
+function focusSearch(): void {
+  if (BUILD_TARGET === "safari") return;
+  el<HTMLInputElement>("search").focus({ preventScroll: !el("item-replay").hidden });
 }
 
 /** The switch of the vault a new login is saved in (savevault.ts): the rows, the chosen one, and the note when the write
@@ -1119,6 +1177,10 @@ function totpAddField(it: MatchItem): HTMLElement {
     input.className = "mono";
     input.placeholder = T.TOTP_SECRET_HINT;
     input.setAttribute("aria-label", T.TOTP_SECRET_LABEL);
+    // A code's setup key is a secret: no spell checking, correction or capitals on it.
+    input.setAttribute("spellcheck", "false");
+    input.setAttribute("autocorrect", "off");
+    input.setAttribute("autocapitalize", "off");
     const save = document.createElement("button");
     save.type = "button";
     save.className = "fill-btn";
@@ -1475,7 +1537,7 @@ cardsList.hidden = true;
  *  or (Safari) andvari is not running on the page at all (allow it on Every Website). Shown only while the SW reports
  *  one of them; the Fill button never renders then (cardRow gates Fill on `fillable` alone). */
 const cardsPspNote = document.createElement("div");
-cardsPspNote.className = "empty slim";
+cardsPspNote.className = "cards-note";
 cardsPspNote.hidden = true;
 /** Card fields tapped in two payment forms fill neither; Start over lets every choice go, and the person
  *  taps the one form they mean. */
@@ -1596,6 +1658,8 @@ function cardRow(it: CardItem): HTMLElement {
         (btn) => void fillCardRow(it.itemId, btn),
       ),
     );
+    // Fill, just appended, takes the whole first line of the buttons' grid, above the copies.
+    acts.children[acts.children.length - 1].className += " card-fill";
   }
   if (it.hasNumber && copiesLongLivedSecrets()) acts.append(actBtn(T.BTN_NUM, T.COPY_CARD_NUMBER, (btn) => void copyCardField(it.itemId, "number", btn)));
   if (it.hasExpiry) acts.append(actBtn(T.BTN_EXP, T.COPY_CARD_EXPIRY, (btn) => void copyCardField(it.itemId, "expiry", btn)));

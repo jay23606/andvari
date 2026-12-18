@@ -214,7 +214,7 @@ describe("a try held back by the card check never left: the wipe waits for the c
   it("the copy's own stop is not a try held back by the traffic gate: it ends the run as before, with nothing counted unsure", async () => {
     const ctx = await verifiedHere();
     ctx.client.stoppedCopyGate = () => RESTORE_STOP;
-    const r = await sendWaitingOnce([mutation(1), mutation(2)], senderForCopy(ctx.client, ctx.wire, X, anyVault), anyVault);
+    const r = await sendWaitingOnce([mutation(1), mutation(2)], senderForCopy(ctx.client, ctx.wire, X, anyVault), anyVault, new Set());
     expect(pushes, "nothing left").toEqual([]);
     expect([r.taken.size, r.unsure.size, r.end]).toEqual([0, 0, "failed"]);
   });
@@ -222,7 +222,7 @@ describe("a try held back by the card check never left: the wipe waits for the c
   it("a try that met the card check's refusal is not counted as one that may have arrived", async () => {
     const r = await sendWaitingOnce([mutation(1), mutation(2)], async () => {
       throw new CardNotVerifiedError("withheld");
-    }, anyVault);
+    }, anyVault, new Set());
     expect([r.taken.size, r.unsure.size]).toEqual([0, 0]);
     expect([r.end, r.requests]).toEqual(["never_left", 0]);
   });
@@ -286,7 +286,7 @@ describe("a try held back by the card check never left: the wipe waits for the c
     for (const e of [new RefreshUnansweredError("unanswered", new CardNotVerifiedError("withheld")), new RefreshUnansweredError("unanswered", new TypeError("Failed to fetch")), new RefreshUnansweredError("unavailable"), new SessionNotConfirmedError(), new SessionEndedElsewhereError()]) {
       const r = await sendWaitingOnce([mutation(1), mutation(2)], async () => {
         throw e;
-      }, anyVault);
+      }, anyVault, new Set());
       ends.push([r.end, r.taken.size, r.unsure.size]);
     }
     expect(ends).toEqual([["never_left", 0, 0], ["failed", 0, 0], ["failed", 0, 0], ["failed", 0, 0], ["failed", 0, 0]]);

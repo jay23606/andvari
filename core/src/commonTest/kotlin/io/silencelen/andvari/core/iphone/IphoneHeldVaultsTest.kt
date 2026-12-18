@@ -215,9 +215,9 @@ class IphoneHeldVaultsTest {
         fun at(vaultId: String, part: String) = HELD + IphoneImportRows.idPart(vaultId) + "." + part
     }
 
-    /** Attack: rows drawn with no copy held, copies out of order or after the import, or a Copy press where Android draws none. */
+    /** Attack: rows drawn with no copy held, copies out of order or not between the items and Sync now, or a Copy press where Android draws none. */
     @Test
-    fun theRowsStandInOrderBeforeTheImportAndOnlyWithACopy() {
+    fun theRowsStandInOrderAfterTheItemsAndOnlyWithACopy() {
         val none = Bed(hold = false)
         assertTrue(none.state().held.isEmpty(), "the bed: nothing held")
         assertEquals(emptyList(), none.heldIds(), "nothing drawn")
@@ -238,7 +238,7 @@ class IphoneHeldVaultsTest {
         val first = ids.indexOf(want.first())
         val last = ids.indexOf(want.last())
         assertEquals(want, ids.subList(first, last + 1), "the rows together")
-        assertEquals(IphoneImportRows.ROOT, ids[last + 1], "directly before the import")
+        assertEquals(IphoneVaultRows.SYNC_NOW, ids[last + 1], "directly before Sync now: the list draws no import")
         val itemsOrEmpty = ids.indexOfLast { it == IphoneVaultRows.EMPTY || it.startsWith(IphoneVaultRows.ITEMS) }
         assertTrue(itemsOrEmpty in 0 until first, "after the items: $ids")
         assertIs<IphoneRow.Title>(b.all().single { it.id == "${HELD}title" })

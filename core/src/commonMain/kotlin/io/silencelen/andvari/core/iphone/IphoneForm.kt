@@ -700,11 +700,14 @@ internal class IphoneForm(
         busy: Boolean,
         sends: List<String>,
         action: (Map<String, String>, IphoneRun) -> Unit,
-    ): IphoneRow.Press = press(id, label, under, style, enabled, busy, sends, emptyList(), action)
+    ): IphoneRow.Press = press(id, label, under, style, enabled, busy, sends, emptyList(), action = action)
 
     /**
      * A press that also hands its action the inputs of [mayBeEmpty], each exactly as typed, the empty text too; an
-     * input with no entry stops the run ([IphoneRow.Press.mayBeEmpty]).
+     * input with no entry stops the run ([IphoneRow.Press.mayBeEmpty]). [symbol]: the name of the system symbol that
+     * leads its words in the page's rows ([IphoneRow.Press.symbol]), null for none. Only a quiet, a choice or a second
+     * press carries one: a symbol on a [IphonePressStyle.MAIN] or a [IphonePressStyle.DANGER] press, or an empty one, is
+     * refused.
      */
     fun press(
         id: String,
@@ -715,13 +718,17 @@ internal class IphoneForm(
         busy: Boolean,
         sends: List<String>,
         mayBeEmpty: List<String>,
+        symbol: String? = null,
         action: (Map<String, String>, IphoneRun) -> Unit,
     ): IphoneRow.Press {
+        require(symbol == null || symbol.isNotEmpty()) { "a press's symbol has a name" }
+        require(symbol == null || (style != IphonePressStyle.MAIN && style != IphonePressStyle.DANGER)) { "no symbol on a main or a danger press" }
         val shownBusy = busy || running(id)
         return IphoneRow.Press(
             id, label, under, style, enabled, shownBusy, sends, mayBeEmpty,
             returnsFile = false, givesClip = false, printsPage = false, asksFile = false, opensAddress = false,
             tap = tapOf(listOf("press", id), id, sends, enabled && !shownBusy, action, null, mayBeEmpty = mayBeEmpty),
+            symbol = symbol,
         )
     }
 
@@ -1200,7 +1207,8 @@ internal class IphoneForm(
     ): IphoneRow.Input {
         if (start != null) startsMade[id] = start
         val startTap = if (start != null) IphoneStartTap(this, key, generation, id) else null
-        val many = lines && kind != IphoneInputKind.PASSWORD && kind != IphoneInputKind.NEW_PASSWORD
+        val many = lines && kind != IphoneInputKind.PASSWORD && kind != IphoneInputKind.NEW_PASSWORD &&
+            kind != IphoneInputKind.MASTER_PASSWORD && kind != IphoneInputKind.NEW_MASTER_PASSWORD
         return IphoneRow.Input(
             id,
             label,

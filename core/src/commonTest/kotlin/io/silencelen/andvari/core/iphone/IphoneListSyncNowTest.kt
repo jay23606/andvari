@@ -168,14 +168,14 @@ class IphoneListSyncNowTest {
 
     /** Attack: the press missing, drawn twice, out of place, under another list's id, or drawn without a content. */
     @Test
-    fun thePressStandsOnceDirectlyBeforeTheTrashPressAndNotWithoutAContent() {
+    fun thePressStandsOnceInTheBarAndNotWithoutAContent() {
         val b = Bed()
         val ids = b.ids()
         assertTrue(b.offersPull(), "the list offers its pull: $ids")
         assertEquals(1, ids.count { it == SYNC_NOW }, "the press stands in the bar, once: $ids")
         assertEquals(IphonePressPlace.BAR_TRAILING, assertIs<IphoneRow.Press>(b.all().single { it.id == SYNC_NOW }).place, "in the bar")
         assertTrue(SYNC_NOW.startsWith("vault."), SYNC_NOW)
-        assertTrue(TRASH in ids, "the Trash press stands: $ids")
+        assertFalse(TRASH in ids, "the Trash's press stands in Settings, not on the list: $ids")
         assertTrue(b.pullStarts(), "enabled")
 
         b.lock()

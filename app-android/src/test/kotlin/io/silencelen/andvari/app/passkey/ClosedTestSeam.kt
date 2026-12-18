@@ -32,9 +32,8 @@ internal sealed interface ClosedTestDecision {
 internal object ClosedTestSeam {
     /**
      * The Gradle project property that asks for the closed-test bundle, and the one value that asks for it. It is read
-     * from the build's own command line only (`gradle.startParameter.projectProperties`, `-P` / `--project-prop`), the
-     * way `andvari.passkeysForTesting` is read: never from a gradle.properties file, an environment variable, a system
-     * property or any file.
+     * from the build's own command line only (`gradle.startParameter.projectProperties`, `-P` / `--project-prop`): never
+     * from a gradle.properties file, an environment variable, a system property or any file.
      *
      * PLACEHOLDERS: `"andvari.closedTestPasskeys"` and `"true"`.
      */
@@ -62,16 +61,15 @@ internal object ClosedTestSeam {
 
     /**
      * The function the same file defines for callers that source it with PASSKEYS_SWITCH_LIB_ONLY=1, beside
-     * `passkeys_switch_off`: `<EXPECT_FUNCTION> <file.aab>` returns 0 only for a closed-test bundle, never ends the caller.
+     * `passkeys_switch_on`: `<EXPECT_FUNCTION> <file.aab>` returns 0 only for a closed-test bundle, never ends the caller.
      *
      * PLACEHOLDER: `"passkeys_switch_closed_test"`.
      */
     const val EXPECT_FUNCTION: String = "passkeys_switch_closed_test"
 
     /**
-     * The environment variable name scripts/build.sh refuses beside any environment value that names [PROPERTY], as it
-     * refuses ANDVARI_PASSKEYS_FOR_TESTING today. Gradle never reads it; build.sh refuses it so that no one can think it
-     * asks for anything. PLACEHOLDER: `"ANDVARI_CLOSED_TEST_PASSKEYS"`.
+     * The environment variable name scripts/build.sh refuses beside any environment value that names [PROPERTY]. Gradle
+     * never reads it; build.sh refuses it so that no one can think it asks for anything. PLACEHOLDER: `"ANDVARI_CLOSED_TEST_PASSKEYS"`.
      */
     const val BUILD_SCRIPT_ENV: String = "ANDVARI_CLOSED_TEST_PASSKEYS"
 

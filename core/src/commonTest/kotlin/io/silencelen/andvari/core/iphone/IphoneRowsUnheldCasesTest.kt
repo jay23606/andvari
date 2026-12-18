@@ -71,8 +71,7 @@ class IphoneRowsUnheldCasesTest {
         }
 
         fun open() {
-            val press = assertIs<IphoneRow.Press>(all(screens.rows).single { it.id == UNHELD_SHARING }, UNHELD_SHARING)
-            press.tap.press(emptyMap())
+            screens.actions.openSharing()
             seen()
             assertTrue(m.sharingOnShow(), "the bed: the page")
         }
@@ -207,7 +206,7 @@ class IphoneRowsUnheldCasesTest {
         fun line(id: String): IphoneRow.Line = assertIs<IphoneRow.Line>(all().single { it.id == id }, id)
 
         fun open() {
-            press(UNHELD_HEALTH).tap.press(emptyMap())
+            screens.actions.openHealth()
             seen()
             assertTrue(UNHELD_HEALTH_BACK in ids(), "the bed: the page: ${ids()}")
         }
@@ -280,9 +279,7 @@ class IphoneRowsUnheldCasesTest {
     }
 
     private companion object {
-        const val UNHELD_SHARING = "vault.sharing"
         const val UNHELD_SHARING_BACK = "vault.sharing.back"
-        const val UNHELD_HEALTH = "vault.health"
         const val UNHELD_HEALTH_BACK = "vault.health.back"
         const val UNHELD_CHECKED = "vault.health.checked."
         const val UNHELD_SYNC = "vault.sync"

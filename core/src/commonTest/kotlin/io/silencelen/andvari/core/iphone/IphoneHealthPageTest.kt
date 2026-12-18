@@ -135,7 +135,8 @@ class IphoneHealthPageTest {
         }
 
         fun open() {
-            tap(HEALTH)
+            actions.openHealth()
+            seen()
             assertTrue(BACK in ids(), "the bed: the page: ${ids()}")
         }
 
@@ -169,13 +170,15 @@ class IphoneHealthPageTest {
             val id = seedItem()
             crashes.scope.launch { fakeContent().deleteItem(id) }
             seen()
-            tap(IphoneVaultRows.TRASH)
+            actions.openTrash {}
+            seen()
             assertNotNull(m.contentState.value?.trash, "the bed: the Trash")
         }
     }
 
     private companion object {
         const val HEALTH = "vault.health"
+        const val PRESS = "vault.settings.pages.health"
         const val BACK = "vault.health.back"
         const val TITLE = "vault.health.title"
         const val MESSAGE = "vault.health.message"
@@ -234,19 +237,29 @@ class IphoneHealthPageTest {
 
     /** Attack: the press out of place, twice, loud; the page missing a part, out of order, with a row of the list; the way back losing the list. */
     @Test
-    fun thePressStandsBeforeSyncNowAndOpensThePageInAndroidsOrder() {
+    fun thePressStandsInSettingsAfterSharingAndOpensThePageInAndroidsOrder() {
         val b = Bed()
+        assertFalse(HEALTH in b.ids(), "the list draws no health press: ${b.ids()}")
+        b.actions.openSettings()
+        b.seen()
         val ids = b.ids()
-        assertEquals(1, ids.count { it == HEALTH }, "once: $ids")
-        assertEquals(ids.indexOf(IphoneVaultRows.SYNC_NOW) - 1, ids.indexOf(HEALTH), "directly before Sync now: $ids")
-        val p = b.press(HEALTH)
+        assertEquals(1, ids.count { it == PRESS }, "once: $ids")
+        assertEquals(ids.indexOf(IphoneVaultRows.SETTINGS_PAGES_SHARING) + 1, ids.indexOf(PRESS), "directly after Sharing's: $ids")
+        val p = b.press(PRESS)
         assertEquals(IphonePressStyle.QUIET, p.style)
         assertEquals(IphonePlaceholder.HEALTH, ph(p.label, "label").placeholder)
         assertTrue(p.enabled, "free: enabled")
         assertEquals(0, b.api.opens, "nothing asked before the press")
+        b.tap(PRESS)
+        assertTrue(BACK in b.ids() && b.m.settingsOnShow(), "the page over Settings: ${b.ids()}")
+        assertEquals(1, b.api.opens, "asked once")
+        b.back()
+        assertTrue(IphoneVaultRows.SETTINGS_TITLE in b.ids(), "Settings again: ${b.ids()}")
+        b.actions.closeSettings()
+        b.seen()
 
         b.open()
-        assertEquals(1, b.api.opens, "asked once")
+        assertEquals(2, b.api.opens, "asked once more")
         val head = listOf(BACK, TITLE) + TILES + listOf(CHECK, REFRESH) + TABS
         assertEquals(head, page(b))
         b.tab("duplicates")
@@ -276,8 +289,12 @@ class IphoneHealthPageTest {
         val before = b.ids()
         val kind = b.m.listKind
         val recent = b.m.listByRecent
-        b.open()
+        b.tap(IphoneVaultRows.SETTINGS)
+        b.tap(PRESS)
+        assertTrue(BACK in b.ids(), "the bed: the page: ${b.ids()}")
         b.back()
+        assertIs<IphoneRow.Back>(b.all().single { it.id == IphoneVaultRows.SETTINGS_BACK }).tap.press(emptyMap())
+        b.seen()
         assertFalse(BACK in b.ids(), "closed: ${b.ids()}")
         assertEquals(before, b.ids(), "the list as it was")
         assertEquals(kind, b.m.listKind)
@@ -510,12 +527,14 @@ class IphoneHealthPageTest {
         b.crashes.none()
     }
 
-    /** Attack: the page opened over an item's page, an editor, the new item's editor, the Trash or Settings, or while busy. */
+    /**
+     * Attack: the page opened over an item's page, an editor, the new item's editor or the Trash, or while busy.
+     * Over Settings the open is not refused: Settings' first section opens the page inside Settings' sheet.
+     */
     @Test
     fun anOpenIsRefusedWhileAnotherPageStandsOrWhileBusy() {
         val b = Bed()
         val id = b.seedItem()
-        assertTrue(b.press(HEALTH).enabled, "the bed: enabled")
         b.actions.openItem(id)
         assertNotNull(b.m.itemOnShow.value, "the bed: the page")
         b.actions.openHealth()
@@ -543,16 +562,20 @@ class IphoneHealthPageTest {
         assertTrue(s.m.settingsOnShow(), "the bed: Settings")
         s.actions.openHealth()
         s.seen()
-        assertEquals(0, s.api.opens, "Settings")
-        assertFalse(s.ids().any { it.startsWith(HEALTH) }, "${s.ids()}")
+        assertEquals(1, s.api.opens, "Settings: opened over it")
+        assertTrue(BACK in s.ids(), "Settings: the page drawn: ${s.ids()}")
+        assertTrue(s.m.settingsOnShow(), "Settings: still held under the page")
 
         for (snapshot in listOf(true, false)) {
             val d = Bed()
+            d.actions.openSettings()
+            d.seen()
+            assertTrue(d.m.settingsOnShow(), "snapshot=$snapshot: the bed: Settings")
             d.api.snapshotBusy = snapshot
             d.api.stateBusy = !snapshot
             d.seen()
-            assertFalse(d.press(HEALTH).enabled, "snapshot=$snapshot: disabled")
-            d.tap(HEALTH)
+            assertFalse(d.press(PRESS).enabled, "snapshot=$snapshot: disabled")
+            d.tap(PRESS)
             d.actions.openHealth()
             assertEquals(0, d.api.opens, "snapshot=$snapshot: busy")
             assertFalse(BACK in d.ids(), "snapshot=$snapshot: ${d.ids()}")
@@ -604,7 +627,9 @@ class IphoneHealthPageTest {
             if (name == "a lock") b.unlock()
             if (name != "the model's close") {
                 assertTrue(IphoneVaultRows.SEARCH in b.ids() && BACK !in b.ids(), "$name: the list: ${b.ids()}")
-                assertTrue(b.press(HEALTH).enabled, "$name: the press again")
+                b.actions.openSettings()
+                b.seen()
+                assertTrue(b.press(PRESS).enabled, "$name: the press again")
             }
             b.crashes.none()
         }

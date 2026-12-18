@@ -74,7 +74,7 @@ describe("INV-SEAL routing tripwire (web)", () => {
     for (const n of readdirSync(d)) {
       const p = join(d, n);
       if (statSync(p).isDirectory()) walk(p);
-      else if (/\.(ts|tsx)$/.test(n) && !/\.test\.tsx?$/.test(n) && !p.includes(`${"/"}vendor${"/"}`)) files.push(p);
+      else if (/\.(ts|tsx)$/.test(n) && !/\.test\.tsx?$|\.testkit\.ts$/.test(n) && !p.includes(`${"/"}vendor${"/"}`)) files.push(p);
     }
   };
   walk(src);

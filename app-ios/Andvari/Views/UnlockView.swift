@@ -35,7 +35,7 @@ struct UnlockView: View {
                     focus: $focus,
                     field: .password,
                     secure: true,
-                    contentType: .password,
+                    contentType: .oneTimeCode,
                     submitLabel: .go,
                     onSubmit: unlock
                 )

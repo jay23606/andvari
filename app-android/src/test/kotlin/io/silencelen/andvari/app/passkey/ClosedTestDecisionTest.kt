@@ -11,8 +11,7 @@ import kotlin.test.assertTrue
  * The closed-test passkey mode, as the Android build decides it from its own command line (ClosedTestSeam.decide, the
  * build's decision function twinned into the tests). One command line makes the closed-test bundle: the mode's property
  * with its one value, alone, on the release bundle task alone, with nothing excluded. Any other command line that names
- * the mode stops the build before any task runs; a command line that does not name it builds as before. The testers'
- * property (`andvari.passkeysForTesting`) keeps its own road, unchanged, and is never given together with the mode.
+ * the mode stops the build before any task runs; a command line that does not name it builds as before.
  */
 class ClosedTestDecisionTest {
     private val mode = ClosedTestSeam.PROPERTY
@@ -38,7 +37,7 @@ class ClosedTestDecisionTest {
         assertEquals(ClosedTestDecision.ClosedTestBundle, decide(mapOf(mode to on)))
     }
 
-    /** Without the mode's property nothing changes, whatever else the command line holds: the testers' road included. */
+    /** Without the mode's property nothing changes, whatever else the command line holds. */
     @Test
     fun withoutTheMode_theBuildIsAsBefore() {
         val lines: List<Triple<Map<String, String>, List<String>, Set<String>>> = listOf(
@@ -46,9 +45,8 @@ class ClosedTestDecisionTest {
             Triple(emptyMap(), listOf(":app-android:assembleRelease"), emptySet()),
             Triple(emptyMap(), listOf(":app-android:testDebugUnitTest"), emptySet()),
             Triple(emptyMap(), emptyList(), emptySet()),
-            Triple(mapOf("andvari.passkeysForTesting" to "true"), bundle, setOf(":checkReleaseWording")),
-            Triple(mapOf("andvari.passkeysForTesting" to "true"), listOf(":app-android:assembleDebug"), emptySet()),
-            Triple(mapOf("andvari.passkeysForTesting" to "false"), bundle, emptySet()),
+            Triple(emptyMap(), bundle, setOf(":checkReleaseWording")),
+            Triple(emptyMap(), listOf(":app-android:assembleDebug"), emptySet()),
             Triple(mapOf("andvariApplicationId" to "com.example.other"), bundle, emptySet()),
             Triple(mapOf("andvariScreens" to ""), listOf(":app-android:testDebugUnitTest"), emptySet()),
         )
@@ -123,15 +121,13 @@ class ClosedTestDecisionTest {
     }
 
     /**
-     * The mode is the only property on its command line. The testers' property, with any value, never goes with it, nor
-     * an application id of another app, nor the screen-drawing properties, nor any other property at all.
+     * The mode is the only property on its command line. An application id, of this app or another, never goes with it,
+     * nor the screen-drawing properties, nor any other property at all, with any value.
      */
     @Test
     fun theModeWithAnyOtherProperty_isRefused() {
         val others = listOf(
-            "andvari.passkeysForTesting" to "true",
-            "andvari.passkeysForTesting" to "false",
-            "andvari.passkeysForTesting" to "",
+            "someOther" to "",
             "andvariApplicationId" to "com.andvaripass.app",
             "andvariApplicationId" to "com.example.other",
             "andvariScreens" to "",
@@ -166,7 +162,7 @@ class ClosedTestDecisionTest {
             "\uFEFF" + mode,
         )
         for (name in alike) {
-            for (properties in listOf(mapOf(name to on), mapOf(name to on, "andvari.passkeysForTesting" to "false"))) {
+            for (properties in listOf(mapOf(name to on), mapOf(name to on, "someOther" to "false"))) {
                 val decision = decide(properties)
                 assertFalse(decision == ClosedTestDecision.ClosedTestBundle, "'$name' made the closed-test bundle")
             }

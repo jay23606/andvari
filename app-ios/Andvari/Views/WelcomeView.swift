@@ -169,7 +169,7 @@ struct SignInForm: View {
                 text: $draft.email,
                 focus: $focus,
                 field: .email,
-                contentType: .username,
+                contentType: .emailAddress,
                 keyboard: .emailAddress,
                 onSubmit: { focus = .password }
             )
@@ -179,7 +179,7 @@ struct SignInForm: View {
                 focus: $focus,
                 field: .password,
                 secure: true,
-                contentType: .password,
+                contentType: .oneTimeCode,
                 submitLabel: codeRequired ? .next : .go,
                 onSubmit: passwordSubmitted
             )
@@ -291,7 +291,7 @@ struct EnrollFormView: View {
                 text: $draft.email,
                 focus: $focus,
                 field: .email,
-                contentType: .username,
+                contentType: .emailAddress,
                 keyboard: .emailAddress,
                 onSubmit: { focus = .name }
             )
@@ -311,7 +311,7 @@ struct EnrollFormView: View {
                 focus: $focus,
                 field: .password,
                 secure: true,
-                contentType: .newPassword,
+                contentType: .oneTimeCode,
                 onSubmit: { focus = .confirm }
             )
             InputField(
@@ -320,7 +320,7 @@ struct EnrollFormView: View {
                 focus: $focus,
                 field: .confirm,
                 secure: true,
-                contentType: .newPassword,
+                contentType: .oneTimeCode,
                 submitLabel: .done,
                 onSubmit: { focus = nil }
             )

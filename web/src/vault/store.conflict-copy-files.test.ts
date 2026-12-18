@@ -7,6 +7,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import type { AttachmentRef, ItemDoc } from "../api/types";
 import { initSodium } from "../crypto/sodium";
+import { openAskGrace } from "./askanswer.testkit";
 import { FakeSyncServer } from "./fakesyncserver.testkit";
 import {
   BASE_DOC,
@@ -73,6 +74,7 @@ describe("the copy from the displaced value (the browser whose save won)", () =>
       expect((copyDoc.attachments ?? []).map((r) => r.name).sort()).toEqual([...p.losingPlain.keys()].sort());
       expect((winnerDoc.attachments ?? []).map((r) => r.name).sort()).toEqual([...p.winningPlain.keys()].sort());
       await settle(p.alice, 1);
+      await openAskGrace(p.alice.store);
       for (const [itemId, refs, plain] of [
         [copy.itemId, copyDoc.attachments ?? [], p.losingPlain],
         [p.itemId, winnerDoc.attachments ?? [], p.winningPlain],

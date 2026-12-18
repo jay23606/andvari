@@ -10,6 +10,7 @@ import type { KdfParams } from "../crypto/keys";
 import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { Account } from "./account";
+import { openAskGrace } from "./askanswer.testkit";
 import { type FakeRole, FakeSharedLogs } from "./fakesharedlogs.testkit";
 import { IdbVaultCache, openVaultCache, type VaultCache } from "./idbcache";
 import { conflictCopyId, type ItemWire, VaultStore } from "./store";
@@ -299,6 +300,8 @@ const clearMark = (d: ItemDoc): ItemDoc => ({ ...d, name: "peer value" });
 const WANT_A = [["mine", "hunter2"], ["new item", "hunter2"], [PEER_COPY, "here"], ["peer value (conflict 2026-01-03)", "there"]].sort();
 
 async function expectSeen(c: Ctx, st: VaultStore, other: VaultStore, want: string[][]): Promise<void> {
+  await openAskGrace(st);
+  await openAskGrace(other);
   expect(view(c.s, c.api)).toEqual(want);
   expect(listView(st, c.s)).toEqual(want);
   expect(listView(other, c.s)).toEqual(want);
@@ -479,6 +482,7 @@ describe("conflict copies against hostile and racing servers", () => {
     const other = await bothPullAgain(c, c.store);
     await quiet(() => result(store2.sync()));
     await expectSeen(c, c.store, other, WANT_A);
+    await openAskGrace(store2);
     expect(listView(store2, c.s)).toEqual(WANT_A);
   });
 

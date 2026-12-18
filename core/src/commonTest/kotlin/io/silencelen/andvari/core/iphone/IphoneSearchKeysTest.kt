@@ -48,8 +48,8 @@ class IphoneSearchKeysTest {
         }
         assertTrue(drawn > 0, "the bed: some scene draws the vault's list")
         val expected = mapOf(
-            "vault.above.prompts.recoveryKey.1.field" to IphoneInputKind.PASSWORD,
-            "vault.above.prompts.keepOperator.1.field" to IphoneInputKind.PASSWORD,
+            "vault.above.prompts.recoveryKey.1.field" to IphoneInputKind.MASTER_PASSWORD,
+            "vault.above.prompts.keepOperator.1.field" to IphoneInputKind.MASTER_PASSWORD,
         )
         assertEquals(expected, others, "the list's other inputs keep their kinds")
         val kinds = SearchKeysBed().inputs().map { it.kind }

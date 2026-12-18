@@ -11,15 +11,18 @@ import { act } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Mutation, WireVault } from "../api/types";
 import { initSodium } from "../crypto/sodium";
+import { openAskGrace } from "../vault/askanswer.testkit";
 import { ALICE } from "../vault/fakesyncserver.testkit";
 import { openVaultCache } from "../vault/idbcache";
-import { fill, GENERATE_SAVED_ELSEWHERE, GENERATE_SAVED_ELSEWHERE_UNNAMED } from "./copy";
+import { answerShowAsk } from "./askanswer.testkit";
+import { EDITOR_SECRET_KEPT_HINT, fill, GENERATE_SAVED_ELSEWHERE, GENERATE_SAVED_ELSEWHERE_UNNAMED } from "./copy";
 import { buttonNamed, buttonsNamed, click, closePage, settle, type } from "./dom.testkit";
 import { clearEditorCuts, editorCutLines, noteEditorCut } from "./editorcut";
 import { OUTCOME } from "./editorLockSeam.testkit";
 import { drawScreen, editorField, freshProfile, GATE, GATE_PASSWORD, generateSaid, openEditor, passwordField, pressGenerateOffer, pressSave, type Rig, type Screen, serverPassword, signedIn, toGenerateOffer, within } from "./editorLockRig.testkit";
 import { shownName } from "./itemtext";
 import { wipeLocalAccountState } from "./session";
+import { HIDDEN_MASK } from "./Vault";
 
 /** The notice's words, as they must be shown ({0}: the login's name). */
 const NOTICE_NAMED = "The new password for \u{201c}{0}\u{201d} is saved. Now change it on the site. If the site doesn't take it, the old one is in that item's earlier versions.";
@@ -268,10 +271,22 @@ describe("while the offer's save runs, no editor opens", () => {
     expect(saved, "bed: the offer's save reached the server").not.toBe(GATE_PASSWORD);
     if (!editorOpen(screen)) await click(buttonNamed(screen.page, "Edit"));
     expect(editorOpen(screen), "Edit opens once the save ended").toBe(true);
+    // The editor holds the password kept, as a kept field is drawn: no value in the field, the fixed mask in its row,
+    // and described as kept unchanged.
+    const kept = passwordField(screen);
+    expect({
+      value: kept.value,
+      mask: kept.closest(".secret-row")?.querySelector('[aria-hidden="true"].kept-mask')?.textContent ?? null,
+      said: kept.ownerDocument.getElementById(kept.getAttribute("aria-describedby") ?? "")?.textContent ?? null,
+    }, "the editor holds the password kept").toEqual({ value: "", mask: HIDDEN_MASK, said: fill(EDITOR_SECRET_KEPT_HINT, "Password") });
     await click(buttonsNamed(screen.page, "Show")[0]!);
+    await answerShowAsk(screen.page);
     expect(passwordField(screen).value).toBe(saved);
     await pressSave(screen);
     expect(serverPassword(rig)).toBe(saved);
+    // The store keeps the new password too, read with the grace open.
+    await openAskGrace(rig.who.store);
+    expect(rig.who.store.openItem(rig.itemId)?.doc.login?.password, "the store keeps the new password").toBe(saved);
   });
 });
 
@@ -366,7 +381,7 @@ describe("while the offer's save runs, nothing else writes the login", () => {
       const cancel = onlyButton(screen, "Cancel");
       if (cancel !== null) await click(cancel);
     }
-    const history = onlyButton(screen, "Version history");
+    const history = onlyButton(screen, "Earlier versions");
     if (history !== null) await click(history);
     await within(() => onlyButton(screen, "Restore") !== null);
     seen.restore = await triedTwice(writes, () => onlyButton(screen, "Restore"), () => onlyButton(screen, "Overwrite current?"));
@@ -386,6 +401,7 @@ describe("while the offer's save runs, nothing else writes the login", () => {
     const copy = buttonsNamed(screen.page, "Copy")[1]!;
     const live = { show: show.disabled, copy: copy.disabled };
     await click(show);
+    await answerShowAsk(screen.page);
     const field = screen.page.querySelector('input[aria-label="Password"]') as HTMLInputElement | null;
     const shownValue = field?.value ?? "";
     await click(copy);
@@ -409,7 +425,7 @@ describe("while the offer's save runs, nothing else writes the login", () => {
       await click(choicePress(screen, label)!);
       await click(buttonNamed(screen.page, "Cancel"));
     }
-    await click(buttonNamed(screen.page, "Version history"));
+    await click(buttonNamed(screen.page, "Earlier versions"));
     await within(() => onlyButton(screen, "Restore") !== null);
     await click(buttonNamed(screen.page, "Restore"));
     await click(buttonNamed(screen.page, "Overwrite current?"));

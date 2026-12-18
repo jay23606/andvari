@@ -90,7 +90,7 @@ class IphoneImportSourceMarkTest {
         fun said(): IphoneRow.Line? = all().singleOrNull { it.id == SAID } as IphoneRow.Line?
 
         fun open() {
-            press(OPEN).tap.press(emptyMap())
+            actions.openImportSource()
             drain()
             assertTrue(m.importSourceOnShow(), "the bed: the page stands")
         }
@@ -110,7 +110,6 @@ class IphoneImportSourceMarkTest {
     }
 
     private companion object {
-        const val OPEN = "vault.import"
         const val BACK = "vault.import.source.back"
         const val SAID = "vault.import.source.said"
         const val CHOOSE = "vault.import.source.choose"

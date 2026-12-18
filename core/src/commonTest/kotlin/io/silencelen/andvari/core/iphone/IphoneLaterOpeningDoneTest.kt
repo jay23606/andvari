@@ -58,7 +58,7 @@ class IphoneLaterOpeningDoneTest {
         fun press(id: String): IphoneRow.Press = assertIs<IphoneRow.Press>(all().single { it.id == id }, id)
 
         fun open() {
-            press(SHARING).tap.press(emptyMap())
+            screens.actions.openSharing()
             seen()
             assertTrue(m.sharingOnShow(), "the bed: the page")
         }
@@ -101,7 +101,6 @@ class IphoneLaterOpeningDoneTest {
     }
 
     private companion object {
-        const val SHARING = "vault.sharing"
         const val NAME = "vault.sharing.create.name"
         const val CREATE = "vault.sharing.create"
     }

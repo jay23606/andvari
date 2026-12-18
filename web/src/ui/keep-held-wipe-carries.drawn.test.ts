@@ -107,8 +107,8 @@ describe("the server ends the session while the copy, holding a held copy of its
     expect.soft(kept.map((h) => h.vault.vaultId).sort(), "both held copies are in the held store").toEqual([OTHER, SHARED].sort());
     expect.soft(kept.flatMap((h) => h.parked.map((m) => m.mutationId)).sort(), "p1, p2 and p3 stay").toEqual(["p1", "p2", "p3"]);
     const text = app.page.textContent ?? "";
-    expect.soft(text, "one change is counted as lost").toMatch(/1 offline change could not be synced/);
-    expect.soft(text, "p3 is not counted").not.toMatch(/2 offline changes could not be synced/);
+    expect.soft(text, "one change is counted as lost").toContain(copy.UNSENT_LOST_SESSION_ENDED_ONE);
+    expect.soft(text, "p3 is not counted").not.toContain(copy.fill(copy.UNSENT_LOST_SESSION_ENDED_MANY, "2"));
   }, 240_000);
 });
 

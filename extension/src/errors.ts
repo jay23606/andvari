@@ -797,11 +797,11 @@ export const CARD_DUPLICATE_FIELDS = "This page shows more than one payment form
  *  is never filled into a payment form inside a frame. */
 export const CARD_NO_FRAME_ORIGIN = "This browser doesn't tell andvari which site a payment form's frame comes from, so andvari fills no card into one. Update the browser to fill cards here.";
 
-/** Approved wording (the released extension's own words): the popup's line over the cards in a build without in-page card fill (cardfillflag.ts), in the Safari build, whose popup copies no card number or code: the app does. */
-export const CARD_FILL_FROM_APP = "andvari fills no cards here: copy a card's number and code in the andvari app.";
-/** Approved wording (the released extension's own words): the same line in a Chrome or Firefox build made with CARDFILL=0, whose popup copies every card detail
+/** Approved wording: the popup's line over the cards in a build without in-page card fill (cardfillflag.ts), in the Safari build, whose popup copies no card number or code: the app does. */
+export const CARD_FILL_FROM_APP = "andvari doesn't fill cards here: copy the expiry and name below and paste them into the page. Get the number and code from the andvari app.";
+/** Approved wording: the same line in a Chrome or Firefox build made with CARDFILL=0, whose popup copies every card detail
  *  itself. */
-export const CARD_FILL_OFF_COPY = "This build of andvari fills no cards into pages: copy a card's details with the buttons below.";
+export const CARD_FILL_OFF_COPY = "andvari doesn't fill cards here: copy a card's details with the buttons below and paste them into the page.";
 
 /** The line for a build without in-page card fill, by target: only the Safari popup sends the person to the app. */
 export function cardFillOffLine(safari: boolean): string {

@@ -110,7 +110,8 @@ class IphoneSharingRenameTest {
         }
 
         fun open() {
-            tap(SHARING)
+            screens.actions.openSharing()
+            seen()
             assertTrue(m.sharingOnShow(), "the bed: the page")
         }
 
@@ -136,7 +137,6 @@ class IphoneSharingRenameTest {
     }
 
     private companion object {
-        const val SHARING = "vault.sharing"
         const val VAULT_A = "vault-a"
         const val VAULT_B = "vault-b"
         const val BOUND = 12

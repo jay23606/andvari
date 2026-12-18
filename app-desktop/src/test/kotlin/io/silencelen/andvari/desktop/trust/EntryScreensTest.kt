@@ -69,10 +69,11 @@ class EntryScreensTest {
         assertEquals(CopyKey.FIRST_CREATE_ACCOUNT_LINE.english, choices[1].line?.shown())
         val first = body(entrySource, "FirstRunScreen")
         assertTrue(first.contains("EqualChoice(choice.label") && first.contains("CopyKey.FIRST_SIGN_IN"))
-        // Three exceptions: a kit's idle warning line takes the focus where the window has it, so that a screen reader
+        // The exceptions: a kit's idle warning line takes the focus where the window has it, so that a screen reader
         // reads it (the toolkit announces no line that appears); the line after five wrong answers takes it once as it
-        // comes up (heardOnce), for the same reason; and the ask's dialog, opened by the person's own press, starts in
-        // its one password field. Nowhere else.
+        // comes up (heardOnce), for the same reason; the ask's dialog, opened by the person's own press, starts in its
+        // one password field; the lines heard once for one answer, and the kind change's question (both below).
+        // Nowhere else.
         val trustUi = File(dir + "TrustUi.kt").readText()
         val warningLine = trustUi.substringAfter("internal fun KitIdleWarningLine(").substringBefore("\n}\n")
         assertTrue(warningLine.contains("requester.requestFocus()"))
@@ -88,7 +89,45 @@ class EntryScreensTest {
         val askDialog = File(dir + "AskAgainScreens.kt").readText().substringAfter("internal fun AskPasswordDialog(").substringBefore("\n}\n")
         assertEquals(1, Regex("requestFocus").findAll(askDialog).count(), "the ask's dialog focuses one thing")
         assertTrue(askDialog.contains("Box(Modifier.focusRequester(field)) { SecretField("), "its password field")
+        // A line that says one answer takes the focus once for that answer (heardForAnswer), for the same reason: the
+        // lock screen's wrong master password (in the error bar, for that answer only), the import's closing line, and
+        // the acceptance's made line and the first line of its refusal. Nowhere else.
+        val heardForAnswer = trustUi.substringAfter("internal fun Modifier.heardForAnswer(").substringBefore("\n}\n")
+        assertEquals(1, Regex("requestFocus").findAll(heardForAnswer).count(), "heardForAnswer takes the focus in one place")
+        val answerUses = main.sumOf { Regex("""(?<!fun Modifier\.)\bheardForAnswer\(""").findAll(it).count() }
+        val bar = trustUi.substringAfter("internal fun ErrorBar(").substringBefore("\n}\n")
+        assertTrue(bar.contains("val heardFor = LocalHeardAnswer.current") && bar.contains("it.heardForAnswer(text, heardFor)"), "the error bar's sentence, for the answer it is given")
+        val said = trustUi.substringAfter("internal fun SaidHere(").substringBefore("\n}\n")
+        assertTrue(said.contains("LocalHeardAnswer provides said.takeIf { it.result == VaultUnlockResult.WRONG_PASSWORD }"), "given only for a wrong master password")
+        val transfer = File(dir + "VaultTransferScreens.kt").readText()
+        assertEquals(1, Regex("""importClosingLine\(v\)\?\.let \{ Say\(UiText\.Plain\(it\), Modifier\.heardForAnswer\(""").findAll(transfer).count(), "the import's closing line")
+        val accept = File(dir + "OperatorScreens.kt").readText().substringAfter("internal fun OperatorAcceptSection(").substringBefore("\n}\n")
+        assertEquals(2, Regex("""\bheardForAnswer\(""").findAll(accept).count(), "the acceptance's made line and its refusal's first line")
+        assertEquals(4, answerUses, "heardForAnswer is applied to those four lines only, in the whole app")
+        // After a wrong master password the first printable key typed on that line goes back to the lock screen's own
+        // emptied field (RetryField): the person's key moves the focus there, never the screen by itself. One place
+        // takes the focus; the field it goes to is the lock screen's password field only, and only a line heard for one
+        // answer hands a key on. Nowhere else.
+        val retryField = trustUi.substringAfter("internal class RetryField").substringBefore("\n}\n")
+        assertEquals(1, Regex("requestFocus").findAll(retryField).count(), "the retry field takes the focus in one place")
+        assertTrue(retryField.contains("Modifier.onKeyEvent { e ->") && retryField.contains("e.type != KeyEventType.KeyDown || e.isCtrlPressed || e.isAltPressed || e.isMetaPressed || !handedBack(e.utf16CodePoint)"), "only an unmodified printable key, as it goes down")
+        assertEquals(1, main.sumOf { Regex("""\bretry\.target\b""").findAll(it).count() }, "one field is the target, in the whole app")
+        val lockScreen = File(dir + "AccountScreens.kt").readText().substringAfter("internal fun LockScreen(").substringBefore("\n}\n")
+        assertTrue(lockScreen.contains(".onFocusChanged { fieldFocused = it.hasFocus }.then(heard.retry.target)) {\n            SecretField(UiText.ph(Placeholder.PASSWORD_FIELD)"), "the lock screen's password field")
+        assertEquals(1, main.sumOf { Regex("""\bretry\?\.fromTheLine\b""").findAll(it).count() }, "one line hands a key on, in the whole app")
+        assertTrue(heardForAnswer.contains("heard?.retry?.fromTheLine"), "the line heard for one answer")
+        // When "Make my acceptance" found a change of the server's kind, Settings goes back to its head and the focus goes
+        // with it, once for that answer, to the question's title in the server's card there. Nowhere else.
+        val pages = File(dir + "AccountScreens.kt").readText().substringAfter("private fun SignedInPages(").substringBefore("\n}\n")
+        assertEquals(1, Regex("requestFocus").findAll(pages).count(), "Settings sends the focus to the question in one place")
+        assertTrue(pages.contains("LaunchedEffect(acceptance, toTheQuestion)"), "once for each such answer")
+        val entry = File(dir + "EntryScreens.kt").readText()
+        val gate = entry.substringAfter("internal fun TrustGateBody(").substringBefore("\n}\n")
+        assertTrue(gate.contains(".focusRequester(question).focusable()"), "the question's title, where a page gives the requester")
+        assertEquals(0, Regex("requestFocus").findAll(gate).count(), "the gate only receives a requester and never takes the focus itself")
+        val questionLocal = entry.lines().single { it.startsWith("internal val LocalKindChangeQuestion = ") }
         val all = File(dir).listFiles()!!.joinToString("\n") { it.readText() }.replace(warningLine, "").replace(heardOnce, "").replace(askDialog, "")
+            .replace(heardForAnswer, "").replace(retryField, "").replace(pages, "").replace(gate, "").replace(questionLocal, "")
             .lines().filterNot { it.startsWith("import ") }.joinToString("\n")
         assertFalse(all.contains("FocusRequester") || all.contains("requestFocus"), "nothing is focused by itself")
     }

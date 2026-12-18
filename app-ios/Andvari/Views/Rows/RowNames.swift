@@ -74,6 +74,10 @@ enum RowNames {
     static var kindPassword: IphoneInputKind { IphoneInputKind.password }
     /// Kotlin's `NEW_PASSWORD`: the generated header names it `theNewPassword`, because a name that begins with `new` is renamed for Objective-C.
     static var kindNewPassword: IphoneInputKind { IphoneInputKind.theNewPassword }
+    /// Kotlin's `MASTER_PASSWORD`: the master password; other likely spelling: `.master_password`.
+    static var kindMasterPassword: IphoneInputKind { IphoneInputKind.masterPassword }
+    /// Kotlin's `NEW_MASTER_PASSWORD`: a new master password; named `theNewMasterPassword` as `NEW_PASSWORD` is `theNewPassword`.
+    static var kindNewMasterPassword: IphoneInputKind { IphoneInputKind.theNewMasterPassword }
     /// Kotlin's `NO_LEARN`; other likely spelling: `.no_learn`.
     static var kindNoLearn: IphoneInputKind { IphoneInputKind.noLearn }
     /// Kotlin's `SEARCH`: what is typed to find something.
@@ -82,6 +86,7 @@ enum RowNames {
     /// The kinds whose text is a secret: it is never echoed to the shared code, whatever a row says.
     static func isSecret(_ kind: IphoneInputKind) -> Bool {
         kind == kindOneTimeCode || kind == kindPassword || kind == kindNewPassword || kind == kindNoLearn
+            || kind == kindMasterPassword || kind == kindNewMasterPassword
     }
 
     // MARK: - What Swift hands to the shared code

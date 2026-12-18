@@ -8,6 +8,7 @@
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { Mutation, PushResponse, WireItem } from "../api/types";
 import { initSodium } from "../crypto/sodium";
+import { openAskGrace } from "./askanswer.testkit";
 import { BOB, browser, type Browser, family, type FakeSyncServer, freshDb, heldOf, listed, namesIn, noticesOf } from "./fakesyncserver.testkit";
 import { type HeldVaultRecord, openVaultCache, type PullBatch, type VaultCache } from "./idbcache";
 
@@ -201,6 +202,7 @@ describe("added again to a shared vault: what was deleted or moved while the per
     answersPutOverDeletion(server, bob);
     const bank = bob.store.list().find((i) => i.vaultId === old)!;
     vi.stubGlobal("navigator", { storage: { persisted: async () => true } });
+    await openAskGrace(bob.store);
     try {
       await offline(bob, () => bob.store.save(bank.itemId, { ...bob.store.openItem(bank.itemId)!.doc, name: "bank (edited)" }, [], undefined, old));
       expect(await bob.store.queuedMutationCount()).toBe(1);
@@ -240,6 +242,7 @@ describe("added again to a shared vault: what was deleted or moved while the per
     vi.stubGlobal("navigator", { storage: { persisted: async () => true } });
     try {
       await alice.store.remove(bank.itemId);
+      await openAskGrace(bob.store);
       await offline(bob, async () => {
         await bob.store.save(bank.itemId, { ...bob.store.openItem(bank.itemId)!.doc, name: "bank (edited)" }, [], undefined, old);
         await bob.store.sync().catch(() => {});
@@ -347,6 +350,7 @@ describe("added again to a shared vault: what was deleted or moved while the per
   it("(i) a deletion served while the copy is held is recorded with it at rest; a live row of the item served later takes the record out, and back the item shows once, at the served revision", async () => {
     freshDb();
     const { server, alice, bob, old } = await family(await openVaultCache(BOB));
+    await openAskGrace(alice.store);
     const bank = alice.store.openItem(alice.store.list().find((i) => i.vaultId === old)!.itemId)!;
     await removeBob(alice, bob, old);
     expect((await heldAtRest(old))?.deletedServed).toBeUndefined();
@@ -477,6 +481,7 @@ describe("added again to a shared vault: what was deleted or moved while the per
     expect(namesIn(bob, old)).toEqual(["bank"]);
     expect(bob.store.get(bank.itemId)?.rev).toBe(bank.rev);
     expect(await atRest(bank.itemId)).toEqual({ live: 1, queued: 0 });
+    await openAskGrace(bob.store);
     await bob.store.save(bank.itemId, { ...bob.store.openItem(bank.itemId)!.doc, name: "bank (edited)" }, [], undefined, old);
     expect(server.items.get(bank.itemId)).toMatchObject({ vaultId: old, deleted: false });
     expect(noticesOf(bob, old)).toEqual(["removed", "restored"]);

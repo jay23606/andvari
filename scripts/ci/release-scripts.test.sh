@@ -23,15 +23,25 @@
 #                             line `signandvari <ver> -Commit <sha>`, and the release notes carry
 #                             the pinned desktop runtime as one field line. A runtime pin with any
 #                             field still marked as not set stops a real run with nothing created;
-#                             a --dry-run warns in one line and goes on.
+#                             a --dry-run warns in one line and goes on. The release is created only
+#                             from a tag already on GitHub (--verify-tag): when the tag is not there,
+#                             the create step fails and the run stops with nothing edited or uploaded.
 #   release-spec.sh           the same runtime pin rule: a real run refuses an unfilled pin before
 #                             it looks at any artifact, a --dry-run warns in one line and goes on,
 #                             --dry-run never publishes, and it writes its spec beside --out as
 #                             <name>.dry-run.json, leaving a spec at --out as it was.
 #   publish-extension.sh (q22) the minted Chrome Web Store access token is never on curl's argv.
+#                             --chrome sends the store's own package, the one
+#                             andvari-extension-chrome-store-<version>.<n>.zip, for any n: before any network call
+#                             it refuses a run with only the sideload zip, two store packages, or a package whose
+#                             manifest is not version <version>.<n> with version_name <version> or carries an
+#                             update_url; --dry-run names the package it would send, and a refusal still lets the
+#                             Firefox leg run.
 #   recovery-drill.sh   (q21) "RECOVERY DRILL PASSED" is printed only when vitest reports both
 #                             journey files run and exactly the script's count of passing cases; an
 #                             all-skipped run, a missing file or a run one case short fails.
+#   publish-extension.sh      --firefox hands web-ext the AMO key and secret in npx's environment
+#                             only: neither one is ever in env's or npx's argument list.
 #
 # RELEASE_SCRIPTS_SRC=<dir> runs the sections against another copy of scripts/ (used to show each
 # one failing against the pre-fix scripts). Needs: bsdtar, zstd, dpkg-deb, gpg, unzip, python3,
@@ -240,14 +250,19 @@ if command -v gpg >/dev/null 2>&1; then
       && git -c user.name=t -c user.email=t@example.invalid commit -qm r && git tag v9.9.9 )
   GR_COMMIT="$(git -C "$GR" rev-parse HEAD)"
 
-  # gh stub: the release does not exist yet; create/upload are recorded, uploads are kept.
+  # gh stub: the release does not exist yet; create/upload are recorded, uploads are kept. With
+  # GH_STUB_NO_TAG set the tag is not on GitHub either, and create does what gh 2.45.0 does then:
+  # it fails under --verify-tag, and without that flag makes the tag from the default branch.
   mkdir -p "$W/ghbin" "$W/uploaded"
   cat > "$W/ghbin/gh" <<STUB
 #!/usr/bin/env bash
 printf '%s\n' "gh \$*" >> "$W/gh.log"
 case "\$1 \$2" in
   "release view") case "\$*" in *--json\ body*) echo ""; exit 0 ;; esac; exit 1 ;;
-  "release create") exit 0 ;;
+  "release create")
+    [ -z "\${GH_STUB_NO_TAG:-}" ] && exit 0
+    case " \$* " in *" --verify-tag "*) echo "gh stub: tag \$3 is not on GitHub (--verify-tag)" >&2; exit 1 ;; esac
+    echo "tag \$3 made from the default branch" >> "$W/gh.log" ;;
   "release upload") shift 3; for f in "\$@"; do [ "\$f" = --clobber ] || cp -f "\$f" "$W/uploaded/"; done ;;
 esac
 exit 0
@@ -258,7 +273,8 @@ STUB
           bash scripts/gh-release.sh --version 9.9.9 --no-android --stage "$W/gr-stage" "$@" 2>&1); }
   signer_of() { gpg --batch --status-fd 1 --verify "$1" "$2" 2>/dev/null | awk '$2 == "VALIDSIG" { print $NF }'; }
 
-  # (a) everything signed by the release key: published, and SUMS is by the release key.
+  # (a) everything signed by the release key: published, SUMS is by the release key, and the create
+  # call carries --verify-tag.
   signas "$K_REL" "$GBIN/deb/andvari_9.9.9-1_amd64.deb" "$GBIN/deb/andvari-9.9.9.deb.asc"
   signas "$K_REL" "$GBIN/arch/andvari-9.9.9-1-x86_64.pkg.tar.zst" "$GBIN/arch/andvari-9.9.9-x86_64.pkg.tar.zst.asc"
   out="$(gr)" || fail "gh-release.sh refused a correctly signed release:
@@ -277,6 +293,9 @@ $out"
     || fail "the release notes do not carry the pinned desktop runtime field line"
   grep -qx 'android: none (deliberate)' "$W/gr-stage/.release-body.md" 2>/dev/null \
     || fail "the release notes lost the Android marker beside the runtime field line"
+  grep -q '^gh release create v9\.9\.9 .*--verify-tag' "$W/gh.log" \
+    || fail "gh-release.sh creates the release without --verify-tag (gh makes a missing tag from the default branch):
+$(grep 'release create' "$W/gh.log")"
 
   # (b) a stale .asc: the package bytes changed after it was signed (a --skip-gradle --no-sign re-run).
   printf 'pkg bytes, rebuilt\n' > "$GBIN/arch/andvari-9.9.9-1-x86_64.pkg.tar.zst"
@@ -315,6 +334,14 @@ $out"
   out="$(gr)" && fail "gh-release.sh published with the pin not filled in"
   grep -q 'release create\|release upload' "$W/gh.log" && fail "gh-release.sh created/uploaded with the pin not filled in"
   cp "$W/gr-pin.filled" "$GR_PIN"
+
+  # (f) the tag is not on GitHub yet: the create step fails, and the run stops with nothing edited or uploaded.
+  out="$(GH_STUB_NO_TAG=1 gr)" && fail "gh-release.sh went on after the create step failed (the tag is not on GitHub)"
+  grep -q '^gh release create ' "$W/gh.log" || fail "gh-release.sh stopped before the create step, so (f) shows nothing:
+$out"
+  grep -q 'made from the default branch' "$W/gh.log" && fail "gh-release.sh let gh make v9.9.9 from the default branch"
+  grep -q 'release edit\|release upload' "$W/gh.log" && fail "gh-release.sh edited or uploaded after the create step failed"
+  [ -z "$(ls -A "$W/uploaded")" ] || fail "gh-release.sh uploaded files after the create step failed: $(ls "$W/uploaded")"
   gpgconf --kill gpg-agent >/dev/null 2>&1 || true   # the scratch keyring's agent, not the host's
   unset GNUPGHOME
 else
@@ -363,6 +390,7 @@ PE="$W/pe"; fakerepo "$PE" publish-extension.sh
 mkdir -p "$PE/extension/artifacts" "$W/curlbin"
 printf '{ "version": "9.9.9" }\n' > "$PE/extension/manifest.json"
 printf 'zip\n' > "$PE/extension/artifacts/andvari-extension-chrome-9.9.9.zip"
+mkjar "$PE/extension/artifacts/andvari-extension-chrome-store-9.9.9.1.zip" 2026 'manifest.json={"version":"9.9.9.1","version_name":"9.9.9"}'
 cat > "$W/store.env" <<'ENV'
 CWS_CLIENT_ID=client-id
 CWS_CLIENT_SECRET=client-secret
@@ -392,6 +420,90 @@ $(grep -F "$TOKEN" "$W/curl.argv" | sed "s/$TOKEN/<TOKEN>/g")"
 [ "$(grep -cF "Authorization: Bearer $TOKEN" "$W/curl.stdin")" -ge 2 ] \
   || fail "the upload and publish calls no longer carry the token (expected it in two stdin configs)"
 grep -qE 'client-secret|refresh-token' "$W/curl.argv" && fail "a long-lived store secret appeared on curl's argv (H63)"
+
+# ============================================================== publish-extension.sh --chrome =
+echo "==> release scripts: publish-extension.sh --chrome sends the store's own package, checked before any network call"
+CS="$W/cs"; fakerepo "$CS" publish-extension.sh
+CSA="$CS/extension/artifacts"; mkdir -p "$CSA"
+printf '{ "version": "9.9.9" }\n' > "$CS/extension/manifest.json"
+# artifacts [<n>=<manifest.json>]... — a fresh artifacts dir: the sideload zip package.mjs makes beside the store's
+# (the release's three-part version), and andvari-extension-chrome-store-9.9.9.<n>.zip carrying each manifest given.
+artifacts() {
+  local a; rm -rf "$CSA"; mkdir -p "$CSA"
+  mkjar "$CSA/andvari-extension-chrome-9.9.9.zip" 2026 'manifest.json={"version":"9.9.9"}'
+  for a in "$@"; do mkjar "$CSA/andvari-extension-chrome-store-9.9.9.${a%%=*}.zip" 2026 "manifest.json=${a#*=}"; done
+}
+store() { printf '{"version":"9.9.9.%s","version_name":"9.9.9"}' "$1"; }   # the store package's manifest for <n>
+# pc [arg]... — publish-extension.sh --chrome against the stub store of (q22), its curl calls logged afresh.
+pc() { : > "$W/curl.argv"; : > "$W/curl.stdin"
+       (cd "$CS" && PATH="$W/curlbin:$PATH" ANDVARI_STORE_ENV="$W/store.env" ANDVARI_CWS_QUEUE="$W/cwsq" HOME="$W/home" \
+        bash scripts/publish-extension.sh --chrome "$@" 2>&1); }
+nonet() { [ -s "$W/curl.argv" ] && fail "publish-extension.sh --chrome called curl before refusing $1:
+$(cat "$W/curl.argv")"; }
+
+# (1) one store package, whatever its n: that package is the one uploaded, never the sideload zip.
+for n in 1 12; do
+  artifacts "$n=$(store "$n")"
+  out="$(pc)" || fail "publish-extension.sh --chrome refused the one store package andvari-extension-chrome-store-9.9.9.$n.zip:
+$out"
+  grep -qE "^upload-file = \".*/andvari-extension-chrome-store-9\.9\.9\.$n\.zip\"\$" "$W/curl.stdin" \
+    || fail "the upload did not send andvari-extension-chrome-store-9.9.9.$n.zip but:
+$(grep 'upload-file' "$W/curl.stdin")"
+done
+# (2) only the sideload zip: refused, naming the package it wants.
+artifacts
+out="$(pc)" && fail "publish-extension.sh --chrome went on with only the sideload zip andvari-extension-chrome-9.9.9.zip"
+nonet "a run with only the sideload zip"
+printf '%s\n' "$out" | grep -q 'andvari-extension-chrome-store-9\.9\.9\.<n>\.zip' \
+  || fail "the refusal of a run with no store package does not name the package it wants:
+$out"
+# (3) an update_url, at the top of the manifest or anywhere below it: refused.
+for m in '{"version":"9.9.9.1","version_name":"9.9.9","update_url":"https://example.invalid/updates.xml"}' \
+         '{"version":"9.9.9.1","version_name":"9.9.9","browser_specific_settings":{"gecko":{"update_url":"https://example.invalid/u.json"}}}'; do
+  artifacts "1=$m"
+  out="$(pc)" && fail "publish-extension.sh --chrome went on beside a store package whose manifest carries an update_url: $m"
+  nonet "a store package with an update_url"
+  printf '%s\n' "$out" | grep -q 'update_url' || fail "the update_url refusal does not say why:
+$out"
+done
+# (4) two store packages of the release: refused, naming both.
+artifacts "1=$(store 1)" "2=$(store 2)"
+out="$(pc)" && fail "publish-extension.sh --chrome went on with two store packages for 9.9.9 (9.9.9.1 and 9.9.9.2)"
+nonet "two store packages"
+for n in 1 2; do
+  printf '%s\n' "$out" | grep -q "andvari-extension-chrome-store-9\.9\.9\.$n\.zip" \
+    || fail "the refusal of two store packages does not name andvari-extension-chrome-store-9.9.9.$n.zip:
+$out"
+done
+# (5) a manifest that is not version 9.9.9.<n of the name> with version_name 9.9.9: refused.
+for m in '{"version":"9.9.9.1","version_name":"9.9.9"}' '{"version":"9.9.9","version_name":"9.9.9"}' \
+         '{"version":"9.9.8.2","version_name":"9.9.9"}' '{"version":"9.9.9.2"}' '{"version":"9.9.9.2","version_name":"9.9.9.2"}'; do
+  artifacts "2=$m"
+  out="$(pc)" && fail "publish-extension.sh --chrome went on beside andvari-extension-chrome-store-9.9.9.2.zip carrying $m"
+  nonet "andvari-extension-chrome-store-9.9.9.2.zip carrying $m"
+  printf '%s\n' "$out" | grep -q 'version 9\.9\.9\.2 and version_name 9\.9\.9' || fail "the refusal of $m does not say what the package must say:
+$out"
+done
+# (6) --dry-run names the package it would send, and sends nothing.
+artifacts "3=$(store 3)"
+out="$(pc --dry-run)" || fail "publish-extension.sh --chrome --dry-run refused the one store package:
+$out"
+printf '%s\n' "$out" | grep -q 'DRY-RUN: .*upload andvari-extension-chrome-store-9\.9\.9\.3\.zip' \
+  || fail "publish-extension.sh --chrome --dry-run did not name the store package it would send:
+$out"
+[ -s "$W/curl.argv" ] && fail "publish-extension.sh --chrome --dry-run called curl:
+$(cat "$W/curl.argv")"
+# A refused store package fails the Chrome leg alone: the Firefox leg still runs, and the run exits nonzero.
+mkdir -p "$CS/extension/node_modules/.bin" "$W/npxbin"
+printf '#!/bin/sh\nexit 1\n' | tee "$CS/extension/node_modules/.bin/web-ext" > "$W/npxbin/npx"
+chmod 755 "$CS/extension/node_modules/.bin/web-ext" "$W/npxbin/npx"
+{ cat "$W/store.env"; printf 'AMO_JWT_ISSUER=amo-issuer\nAMO_JWT_SECRET=amo-secret\n'; } > "$W/store-both.env"
+artifacts
+mkjar "$CSA/andvari-extension-firefox-9.9.9.zip" 2026 'manifest.json={"version":"9.9.9"}'
+out="$(cd "$CS" && PATH="$W/npxbin:$W/curlbin:$PATH" ANDVARI_STORE_ENV="$W/store-both.env" ANDVARI_CWS_QUEUE="$W/cwsq" \
+       HOME="$W/home" bash scripts/publish-extension.sh --dry-run 2>&1)" && fail "publish-extension.sh exited 0 with its Chrome leg refused"
+printf '%s\n' "$out" | grep -q '\[firefox\] DRY-RUN' || fail "a refused Chrome store package stopped the Firefox leg:
+$out"
 
 # ============================================================== recovery-drill.sh (q21) =======
 echo "==> release scripts: recovery-drill.sh prints PASSED only when both journeys ran every case"
@@ -439,6 +551,47 @@ done
 out="$(rd passed)" || fail "recovery-drill.sh failed a run that reported every case passing:
 $out"
 printf '%s\n' "$out" | grep -q "RECOVERY DRILL PASSED (${RD_N:-?} test(s))" || fail "recovery-drill.sh did not print PASSED with its count for a passing run"
+
+# ============================================================== publish-extension.sh --firefox ==
+echo "==> release scripts: publish-extension.sh --firefox gives web-ext the AMO pair in npx's environment, never as arguments"
+PF="$W/pf"; fakerepo "$PF" publish-extension.sh
+mkdir -p "$PF/extension/artifacts" "$PF/extension/node_modules/.bin" "$W/pfbin"
+printf '#!/bin/sh\nexit 1\n' > "$PF/extension/node_modules/.bin/web-ext"   # passes the install check; never run
+mkjar "$PF/extension/artifacts/andvari-extension-firefox-9.9.9.zip" 2026 \
+  'manifest.json={"version":"9.9.9","browser_specific_settings":{"gecko":{"id":"andvari@example.invalid","update_url":"https://example.invalid/downloads/firefox-updates.json"}}}'
+PF_KEY=user:00000:000-KEY-SENTINEL; PF_SECRET=AMO-SECRET-SENTINEL-5eed
+printf 'AMO_JWT_ISSUER=%s\nAMO_JWT_SECRET=%s\n' "$PF_KEY" "$PF_SECRET" > "$W/pf-store.env"
+# Stand-ins first on PATH. env records its argument list, then runs the real env on it. npx records its argument
+# list and whether WEB_EXT_API_KEY and WEB_EXT_API_SECRET are in its environment with the dummy values, then leaves
+# the fixture zip where web-ext leaves its signed xpi.
+REAL_ENV="$(command -v env)"
+cat > "$W/pfbin/env" <<STUB
+#!/bin/sh
+printf '%s\n' "\$*" >> "$W/pf-env.argv"
+exec "$REAL_ENV" "\$@"
+STUB
+cat > "$W/pfbin/npx" <<STUB
+#!/bin/sh
+printf '%s\n' "\$*" >> "$W/pf-npx.argv"
+k=unset; s=unset
+[ -n "\${WEB_EXT_API_KEY+set}" ] && { [ "\$WEB_EXT_API_KEY" = "$PF_KEY" ] && k=dummy || k=other; }
+[ -n "\${WEB_EXT_API_SECRET+set}" ] && { [ "\$WEB_EXT_API_SECRET" = "$PF_SECRET" ] && s=dummy || s=other; }
+printf 'WEB_EXT_API_KEY=%s WEB_EXT_API_SECRET=%s\n' "\$k" "\$s" >> "$W/pf-npx.env"
+for a in "\$@"; do
+  case "\$a" in --artifacts-dir=*) cp "$PF/extension/artifacts/andvari-extension-firefox-9.9.9.zip" "\${a#--artifacts-dir=}/andvari-9.9.9.xpi" ;; esac
+done
+STUB
+chmod 755 "$PF/extension/node_modules/.bin/web-ext" "$W/pfbin/env" "$W/pfbin/npx"
+: > "$W/pf-env.argv"; : > "$W/pf-npx.argv"; : > "$W/pf-npx.env"
+out="$(cd "$PF" && PATH="$W/pfbin:$PATH" ANDVARI_STORE_ENV="$W/pf-store.env" HOME="$W/home" \
+       bash scripts/publish-extension.sh --firefox --version 9.9.9 2>&1)" || fail "publish-extension.sh --firefox failed against the stand-in npx:
+$out"
+grep -qF -e "$PF_KEY" -e "$PF_SECRET" "$W/pf-env.argv" "$W/pf-npx.argv" \
+  && fail "the AMO key or secret was in a process's argument list (world-readable in /proc/<pid>/cmdline):
+$(grep -F -e "$PF_KEY" -e "$PF_SECRET" "$W/pf-env.argv" "$W/pf-npx.argv" | sed -e "s/$PF_KEY/<KEY>/g" -e "s/$PF_SECRET/<SECRET>/g")"
+grep -qx 'WEB_EXT_API_KEY=dummy WEB_EXT_API_SECRET=dummy' "$W/pf-npx.env" \
+  || fail "npx did not get the dummy AMO pair as WEB_EXT_API_KEY and WEB_EXT_API_SECRET in its environment:
+$(cat "$W/pf-npx.env")"
 
 if [ "$FAILED" = 0 ]; then
   echo "    release-scripts tests OK"

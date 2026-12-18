@@ -67,6 +67,6 @@ describe("a session the server ends, under a rule that forbids the offline copy"
     const kept = await heldCopiesAtRest(c.userId);
     expect(kept.map((h) => h.vault.vaultId), "the held copy stays").toEqual([SHARED]);
     expect(kept.flatMap((h) => h.parked.map((m) => m.mutationId)).sort(), "both parked changes stay").toEqual(["p1", "p2"]);
-    expect(app.page.textContent ?? "", "nothing kept is said as lost").not.toMatch(/could not be synced/);
+    expect(app.page.textContent ?? "", "nothing kept is said as lost").not.toMatch(/sent before your session ended/);
   }, 240_000);
 });

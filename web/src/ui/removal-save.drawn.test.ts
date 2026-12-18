@@ -4,6 +4,7 @@
 import { act } from "react";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { initSodium } from "../crypto/sodium";
+import { openAskGrace } from "../vault/askanswer.testkit";
 import { listed } from "../vault/fakesyncserver.testkit";
 import { ITEM_CLOSED, ITEM_CLOSED_EDITING_NOT_KEPT, ITEM_CLOSED_EDITING_SENT } from "./copy";
 import { buttonNamed, click, closePage, settle, type } from "./dom.testkit";
@@ -53,6 +54,7 @@ describe("the line after Save, when the item went with a removal", () => {
     await f.screen.bell().catch(() => {});
     expect(listed(f.bob.store, f.old)).toBe(false);
     await f.alice.store.sync();
+    await openAskGrace(f.alice.store);
     expect({ lines: linesShown(f), vaultHolds: f.alice.store.openItem(f.gate.itemId)?.doc.notes }).toEqual({
       lines: [ITEM_CLOSED],
       vaultHolds: TYPED,

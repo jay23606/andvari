@@ -316,7 +316,7 @@ describe("a batch the sender refuses because the copy took its stop", () => {
         calls++;
         if (calls === 2) throw refusal();
         return { rev: 1, results: b.map((m) => ({ mutationId: m.mutationId, status: "applied" as const })) };
-      }, () => true);
+      }, () => true, new Set());
     };
     const failed = await run(() => new TypeError("offline"));
     expect({ taken: failed.taken.size, unsure: failed.unsure.size, requests: failed.requests, end: failed.end }).toEqual({ taken: 200, unsure: 200, requests: 2, end: "failed" });

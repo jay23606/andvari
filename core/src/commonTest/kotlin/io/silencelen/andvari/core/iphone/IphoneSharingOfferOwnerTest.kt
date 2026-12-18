@@ -159,7 +159,8 @@ class IphoneSharingOfferOwnerTest {
         }
 
         fun open() {
-            tap(SHARING)
+            screens.actions.openSharing()
+            seen()
             assertTrue(m.sharingOnShow(), "the bed: the page")
         }
 
@@ -211,7 +212,6 @@ class IphoneSharingOfferOwnerTest {
     }
 
     private companion object {
-        const val SHARING = "vault.sharing"
         const val BACK = "vault.sharing.back"
         const val M = "vault.sharing.members."
         const val M_TITLE = "vault.sharing.members.title"
@@ -618,9 +618,9 @@ class IphoneSharingOfferOwnerTest {
         none("the member went", kept)
 
         kept = b.opened(ann)
-        b.actions.openSettings()
+        b.actions.openHealth()
         b.seen()
-        b.actions.closeSettings()
+        b.actions.closeHealth()
         b.seen()
         assertTrue(b.m.sharingOnShow(), "the bed: the page again")
         none("a cover", kept)
@@ -632,7 +632,7 @@ class IphoneSharingOfferOwnerTest {
     @Test
     fun aCoverWithNoSnapshotBetweenClosesTheQuestion() {
         val covers = listOf<Triple<String, (IphoneActions) -> Unit, (IphoneActions) -> Unit>>(
-            Triple("settings", { it.openSettings() }, { it.closeSettings() }),
+            Triple("trash", { it.openTrash {} }, { it.closeTrash() }),
             Triple("health", { it.openHealth() }, { it.closeHealth() }),
             Triple("import", { it.openImportSource() }, { it.closeImportSource() }),
         )
@@ -654,7 +654,7 @@ class IphoneSharingOfferOwnerTest {
             assertNull(b.actions.ownershipOfferAsked, "question after $name")
             b.crashes.none()
         }
-        assertEquals(listOf("settings", "health", "import"), opened, "covers that really opened")
+        assertEquals(listOf("trash", "health", "import"), opened, "covers that really opened")
     }
 
     /** Attack: an item's page, an item's editor or the Trash over the page and taken away with no snapshot seen between. */
@@ -770,11 +770,11 @@ class IphoneSharingOfferOwnerTest {
         assertEquals(emptyList(), b.api.offered)
 
         // Covered, busy, the list closed, the page not drawn.
-        b.actions.openSettings()
+        b.actions.openHealth()
         b.seen()
         b.actions.makeOwner(na)
         assertNull(b.actions.ownershipOfferAsked, "covered")
-        b.actions.closeSettings()
+        b.actions.closeHealth()
         b.seen()
         b.api.busy = true
         b.seen()

@@ -96,8 +96,8 @@ class NoOldSignInKeySentTest {
             .map { it.relativeTo(repo).invariantSeparatorsPath }
         assertEquals(listOf(UPGRADE_COMMAND_FILE), declaredIn, "the upgrade-verify request is declared in the upgrade command file alone")
         val text = File(repo, UPGRADE_COMMAND_FILE).readText()
-        assertTrue(Regex("""(?m)^internal data class $UPGRADE_REQUEST_TYPE\(val email: String, val $UPGRADE_REQUEST_FIELD: String\)$""").containsMatchIn(text),
-            "the request is internal to the command-line tool, with its two fields")
+        assertTrue(Regex("""(?m)^internal data class $UPGRADE_REQUEST_TYPE\(val email: String, val $UPGRADE_REQUEST_FIELD: String, val totp: String\? = null\)$""").containsMatchIn(text),
+            "the request is internal to the command-line tool, with its fields: email, the old key and the two-step code")
         assertEquals(1, Regex("""\b$UPGRADE_REQUEST_TYPE\(email = """).findAll(text).count(), "the command builds it once")
     }
 

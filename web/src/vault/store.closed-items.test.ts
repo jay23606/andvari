@@ -9,6 +9,7 @@ import { healthRows } from "../ui/Health";
 import { duplicateClusters } from "../ui/duplicates";
 import { Account } from "./account";
 import { NOTES_KEPT_FOR_SEARCH, closeItemDoc, isClosedDoc } from "./itemclosed";
+import { openAskGrace } from "./askanswer.testkit";
 import { type ItemWire, VaultStore, type VaultItem } from "./store";
 import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
@@ -240,6 +241,7 @@ describe("the store keeps items closed", () => {
 
   it("the opening point gives the right values and keeps nothing", async () => {
     const { store, ids } = await unlocked();
+    await openAskGrace(store);
     const mail = store.openItem(ids.a!)!.doc;
     expect(mail.login?.password).toBe(PW_A);
     expect(mail.login?.totp).toBe(SEED);
@@ -257,6 +259,7 @@ describe("the store keeps items closed", () => {
 
   it("an edit through the opened document saves the whole item, and the store keeps it closed", async () => {
     const { store, ids } = await unlocked();
+    await openAskGrace(store);
     const opened = store.openItem(ids.b!)!;
     await store.save(ids.b!, { ...opened.doc, name: "Shop 2" }, [], undefined, opened.vaultId);
     expect(store.get(ids.b!)!.doc.name).toBe("Shop 2");
@@ -266,6 +269,7 @@ describe("the store keeps items closed", () => {
 
   it("reuse, duplicates and health give the same answers from keyed marks as from whole items", async () => {
     const { store } = await unlocked();
+    await openAskGrace(store);
     const whole = store.list().map((it) => store.openItem(it.itemId)!);
     const marks = await store.itemMarks();
     const fromMarks = healthRows(store.list(), marks).map((r) => [r.itemId, r.reused, r.strength, r.hasTotp]);

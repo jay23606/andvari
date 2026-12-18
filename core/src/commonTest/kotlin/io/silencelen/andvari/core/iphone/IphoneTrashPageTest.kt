@@ -21,7 +21,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** The open vault's Trash: the press on the list, the page of what was deleted, its way back and what a lock lets go. */
+/** The open vault's Trash: its press in Settings' first section, the page of what was deleted, its way back and what a lock lets go. */
 class IphoneTrashPageTest {
     /** The fake, handing its open content with a Trash this bed chooses, and counting the Trash's opens and closes. */
     private class Trashing(val fake: FakeAppApi) : AppApi by fake {
@@ -104,18 +104,31 @@ class IphoneTrashPageTest {
             assertEquals(AppPhase.UNLOCKED, snapshot().phase, "the bed: opened")
         }
 
-        /** The Trash opened with [items] through the list's press. */
+        /** The Trash's open asked by the model's own call, as its press asks it, with the list or Settings standing. */
+        fun open() {
+            screens.actions.openTrash {}
+            seen()
+        }
+
+        /** The Trash opened with [items] by the model's own call. */
         fun openWith(items: List<TrashItemView>) {
             api.listed = items
             api.answer = ActionResult.Ok
-            tap(TRASH)
+            open()
             assertNotNull(api.trash, "the bed: the Trash is open")
+        }
+
+        /** Settings, by its press on the list. */
+        fun settings() {
+            tap(IphoneVaultRows.SETTINGS)
+            assertTrue(m.settingsOnShow(), "the bed: Settings")
         }
     }
 
     private companion object {
         const val TRASH = "vault.trash"
-        const val SAID = "vault.trash.said"
+        const val PRESS = "vault.settings.pages.trash"
+        const val SAID = "vault.settings.pages.trash.said"
         const val BACK = "vault.trash.back"
         const val TITLE = "vault.trash.title"
         const val EXPLANATION = "vault.trash.explanation"
@@ -168,20 +181,20 @@ class IphoneTrashPageTest {
 
     /** Attack: the press out of place, loud, calling the engine twice or not at all, or standing on another page. */
     @Test
-    fun thePressStandsQuietDirectlyBeforeTheLockAndOpensOnce() {
+    fun thePressStandsQuietInSettingsAfterHealthAndOpensOnce() {
         val b = Bed()
-        // The bar's two menus and their items left out: they stand in the bar, not in the rows.
-        val ids = b.ids().filter { id -> listOf(IphoneVaultRows.SORT_FILTER, IphoneVaultRows.NEW).none { id.startsWith(it) } }
-        val at = ids.indexOf(LOCK)
-        assertEquals(listOf(TRASH, IphoneVaultRows.SHARING, IphoneVaultRows.SETTINGS), ids.subList(at - 3, at), "$ids")
-        val p = b.press(TRASH)
+        assertFalse(TRASH in b.ids() || PRESS in b.ids(), "the list draws no Trash press: ${b.ids()}")
+        b.settings()
+        val ids = b.ids()
+        assertEquals(ids.indexOf(IphoneVaultRows.SETTINGS_PAGES_HEALTH) + 1, ids.indexOf(PRESS), "$ids")
+        val p = b.press(PRESS)
         assertEquals(IphonePressStyle.QUIET, p.style, "quiet")
         assertEquals(IphonePlaceholder.TRASH, ph(p.label, "label").placeholder, "label")
         assertTrue(p.enabled, "free: enabled")
         assertEquals(0, b.api.opens, "nothing opened at a build")
-        b.tap(TRASH)
+        b.tap(PRESS)
         assertEquals(1, b.api.opens, "one open")
-        assertFalse(TRASH in b.ids(), "the page itself: ${b.ids()}")
+        assertFalse(PRESS in b.ids(), "the page itself: ${b.ids()}")
 
         // On an item's page and in a new item's editor: no press.
         val c = Bed()
@@ -197,10 +210,11 @@ class IphoneTrashPageTest {
 
         // Busy: not enabled.
         val d = Bed()
+        d.settings()
         val s = d.snapshot()
         val busy = AppSnapshot(s.phase, s.entry, s.locked, s.account, s.instance, s.oldData, true)
         val l = IphoneVaultRows.open(IphoneForm(d.m, null, {}, {}), d.m, "case", { busy }, d.screens.actions) { it }
-        assertFalse(d.press(TRASH, l).enabled, "busy")
+        assertFalse(d.press(PRESS, l).enabled, "busy")
         b.crashes.none()
         c.crashes.none()
         d.crashes.none()
@@ -322,7 +336,6 @@ class IphoneTrashPageTest {
         assertEquals(1, b.api.closes, "one close")
         assertNull(b.api.trash, "closed")
         assertTrue(IphoneVaultRows.SEARCH in b.ids(), "the list again: ${b.ids()}")
-        assertTrue(TRASH in b.ids(), "the press again")
 
         // An item's page and an editor win over a held Trash.
         val c = Bed()
@@ -366,43 +379,49 @@ class IphoneTrashPageTest {
     fun aRefusedOpenIsSaidAfterThePressUntilTheNextPress() {
         val b = Bed()
         b.api.answer = ActionResult.Failed("k9-refused")
-        b.tap(TRASH)
+        b.settings()
+        b.tap(PRESS)
         assertNull(b.api.trash, "the bed: nothing open")
         var ids = b.ids()
-        assertEquals(ids.indexOf(TRASH) + 1, ids.indexOf(SAID), "$ids")
+        assertEquals(ids.indexOf(PRESS) + 1, ids.indexOf(SAID), "$ids")
         val said = b.line(SAID)
         assertEquals("k9-refused", assertIs<IphoneText.Plain>(said.text).text)
         assertEquals(IphoneLineLook.ERROR, said.look)
-        assertTrue(IphoneVaultRows.SEARCH in ids, "the list stands")
+        assertTrue(IphoneVaultRows.SETTINGS_TITLE in ids, "Settings stands")
 
-        // Another press of the list takes it away: a choice of the bar's Sort and filter menu.
-        assertIs<IphoneRow.Pick>(b.all().single { it.id == "${IphoneVaultRows.SORT_FILTER}.sort.recent" }).tap.press(emptyMap())
+        // Another press of the section takes it away: Sharing's, then that page's way back.
+        b.tap(IphoneVaultRows.SETTINGS_PAGES_SHARING)
+        assertTrue(b.m.sharingOnShow(), "the bed: Sharing")
+        b.screens.actions.closeSharing()
         b.seen()
+        assertTrue(IphoneVaultRows.SETTINGS_TITLE in b.ids(), "the bed: Settings again: ${b.ids()}")
         assertFalse(SAID in b.ids(), "after another press: ${b.ids()}")
 
         // Not done with a message: said; a good open then takes it away.
         b.api.answer = ActionResult.NotDone("k9-not-done")
-        b.tap(TRASH)
+        b.tap(PRESS)
         assertEquals("k9-not-done", assertIs<IphoneText.Plain>(b.line(SAID).text).text)
         b.openWith(emptyList())
         b.back()
+        assertTrue(IphoneVaultRows.SETTINGS_TITLE in b.ids(), "the bed: Settings again: ${b.ids()}")
         assertFalse(SAID in b.ids(), "after a good open: ${b.ids()}")
 
         // Not done with no message, and done: nothing said.
         b.api.answer = ActionResult.NotDone(null)
-        b.tap(TRASH)
+        b.tap(PRESS)
         assertFalse(SAID in b.ids(), "no message: ${b.ids()}")
 
         // A lock lets it go.
         b.api.answer = ActionResult.Failed("k9-refused")
-        b.tap(TRASH)
+        b.tap(PRESS)
         assertTrue(SAID in b.ids(), "the bed: said")
         b.screens.actions.lock()
         b.seen()
         b.unlock()
         ids = b.ids()
+        assertNull(b.m.trashSaid, "after a lock: nothing held")
         assertFalse(SAID in ids, "after a lock: $ids")
-        assertTrue(TRASH in ids, "the bed: the list")
+        assertTrue(IphoneVaultRows.SEARCH in ids, "the bed: the list")
         b.crashes.none()
     }
 
@@ -414,24 +433,26 @@ class IphoneTrashPageTest {
     fun aFaultInTheOpenDrawsNoLineOfTheTrashAndIsSaidByTheModel() {
         val b = Bed()
         b.api.throwing = true
-        b.tap(TRASH)
+        b.settings()
+        b.tap(PRESS)
         b.crashes.none()
         assertEquals(1, b.api.opens, "one open")
         assertNull(saidText(b), "no line held for the Trash: ${b.ids()}")
         assertNull(b.m.trashSaid, "nothing held")
         assertTrue(b.m.wentWrong.value != null || b.m.said.value != null, "said by the model: ${b.m.said.value}")
-        assertTrue(TRASH in b.ids(), "the list stands: ${b.ids()}")
+        assertTrue(IphoneVaultRows.SETTINGS_TITLE in b.ids(), "Settings stands: ${b.ids()}")
     }
 
     /** Attack: a refusal with an empty message drawn as an empty error line. */
     @Test
     fun anEmptyMessageOfARefusedOpenHoldsNoLine() {
         val b = Bed()
+        b.settings()
         b.api.answer = ActionResult.NotDone("")
-        b.tap(TRASH)
+        b.tap(PRESS)
         assertNull(saidText(b), "not done: ${b.ids()}")
         b.api.answer = ActionResult.Failed("")
-        b.tap(TRASH)
+        b.tap(PRESS)
         assertNull(saidText(b), "failed: ${b.ids()}")
         assertNull(b.m.trashSaid, "nothing held")
         b.crashes.none()
@@ -443,7 +464,7 @@ class IphoneTrashPageTest {
         val b = Bed()
         val g = CompletableDeferred<ActionResult>()
         b.api.gate = g
-        b.tap(TRASH)
+        b.open()
         assertEquals(1, b.api.opens, "first")
         b.screens.actions.openTrash {}
         assertNull(b.m.openTrashAnswering {}, "the model refuses a second open")
@@ -463,17 +484,18 @@ class IphoneTrashPageTest {
         val b = Bed()
         val g = CompletableDeferred<ActionResult>()
         b.api.gate = g
-        b.tap(TRASH)
+        b.open()
         b.screens.actions.lock()
         b.seen()
         b.unlock()
         g.complete(ActionResult.Failed("k9-late"))
         b.seen()
+        assertNull(b.m.trashSaid, "late message: nothing held")
         assertNull(saidText(b), "late message: ${b.ids()}")
-        assertTrue(TRASH in b.ids(), "the list: ${b.ids()}")
+        assertTrue(IphoneVaultRows.SEARCH in b.ids(), "the list: ${b.ids()}")
         b.api.gate = null
         b.api.answer = ActionResult.Ok
-        b.tap(TRASH)
+        b.open()
         assertEquals(2, b.api.opens, "the next open runs")
         assertTrue(BACK in b.ids(), "${b.ids()}")
         b.crashes.none()
@@ -496,14 +518,17 @@ class IphoneTrashPageTest {
     fun anOpenThatNeverAnswersDoesNotKillThePressAfterALock() {
         val b = Bed()
         b.api.gate = CompletableDeferred()
-        b.tap(TRASH)
+        b.settings()
+        b.tap(PRESS)
         assertEquals(1, b.api.opens, "the bed: the open waits")
         b.screens.actions.lock()
         b.seen()
         b.unlock()
         b.api.gate = null
         b.api.answer = ActionResult.Ok
-        b.tap(TRASH)
+        b.settings()
+        assertTrue(b.press(PRESS).enabled, "the press again: ${b.ids()}")
+        b.tap(PRESS)
         assertEquals(2, b.api.opens, "the next open runs")
         assertTrue(BACK in b.ids(), "${b.ids()}")
         b.crashes.none()
@@ -517,7 +542,7 @@ class IphoneTrashPageTest {
         b.seen()
         val g = CompletableDeferred<ActionResult>()
         b.api.gate = g
-        b.tap(TRASH)
+        b.open()
         b.screens.actions.openItem(b.fakeContent().state.items.single().itemId)
         assertNotNull(b.m.itemOnShow.value, "the bed: the page")
         b.api.gate = null
@@ -529,12 +554,12 @@ class IphoneTrashPageTest {
         b.screens.actions.closeItem()
         b.seen()
         assertTrue(b.ids().none { it.startsWith("$TRASH.") }, "no Trash page unasked: ${b.ids()}")
-        assertTrue(TRASH in b.ids(), "the list: ${b.ids()}")
+        assertTrue(IphoneVaultRows.SEARCH in b.ids(), "the list: ${b.ids()}")
 
         val c = Bed()
         val h = CompletableDeferred<ActionResult>()
         c.api.gate = h
-        c.tap(TRASH)
+        c.open()
         c.screens.actions.lock()
         c.seen()
         c.unlock()
@@ -555,7 +580,7 @@ class IphoneTrashPageTest {
         val b = Bed()
         val g = CompletableDeferred<ActionResult>()
         b.api.gate = g
-        b.tap(TRASH)
+        b.open()
         b.screens.actions.openAddingItem(IphoneItemNewRows.KINDS.first())
         val adding = assertNotNull(b.m.addingOnShow(), "the bed: the editor")
         b.api.gate = null
@@ -569,7 +594,7 @@ class IphoneTrashPageTest {
         b.seen()
         assertNull(b.m.addingOnShow(), "the bed: the editor left")
         assertTrue(BACK !in b.ids() && b.ids().none { it.startsWith("$TRASH.") }, "no Trash page: ${b.ids()}")
-        assertTrue(TRASH in b.ids(), "the list: ${b.ids()}")
+        assertTrue(IphoneVaultRows.SEARCH in b.ids(), "the list: ${b.ids()}")
         b.crashes.none()
     }
 

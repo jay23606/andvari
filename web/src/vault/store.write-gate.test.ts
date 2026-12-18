@@ -42,7 +42,7 @@ const DIRECT_READS: Record<string, readonly [number, string]> = {
   openedItems: [1, "the guarded read itself"],
   openedItem: [1, "the guarded read itself, for one item"],
   applyWireItem: [2, "the one writer of served and cached rows into the set (the row itself is put through keepItem)"],
-  pullOnce: [6, "the removal's rule: the resync's clear, the reinstate's items, what was opened before this answer and putting it back before a held copy is made (through keepItem)"],
+  pullOnce: [8, "the removal's rule: the resync's clear, the reinstate's items, what was opened before this answer and putting it back before a held copy is made (through keepItem); and the per-item counter: the versions held, which each served row is judged against (taken before a resync's clear)"],
   chaseItemHeads: [1, "the removal's rule: the heads of the rows this answer applied, read before the rule runs again"],
   nothingOpenedSinceRecord: [1, "the removal's rule: whether anything of the vault is opened here at all, whatever its key"],
   itemsHeldBeforeResync: [1, "the removal's rule: everything held before a resync replaces the set, to be set aside"],
@@ -52,7 +52,7 @@ const DIRECT_READS: Record<string, readonly [number, string]> = {
   moveToHolding: [1, "the removal's rule: the held copy holds everything the person held, whatever the key"],
   hardDropLocal: [2, "the drop of a vault's rows, called only by dropWithoutHeldCopy"],
   moveStoredOutside: [1, "the removal's notice: the items a move's deletion left behind"],
-  materializeConflict: [2, "a conflict copy of a row this pull served; sealed under the seal's gate and sent through the one sender"],
+  materializeConflict: [3, "a conflict copy of a row this pull served; sealed under the seal's gate and sent through the one sender; and the held row whose flag a clear took, kept under the clear's rev (through keepItem)"],
   conflictCopyMutation: [1, "a conflict copy the server's answer to this browser's own change displaced; sealed here, and sent through the one sender or the kept queue"],
   noteBroughtBack: [1, "the name of an item a change of this browser brought back, for its notice"],
   coalesceQueuedPuts: [1, "the queue's own: the pre-edit value of a change already made here"],
@@ -65,6 +65,11 @@ const DIRECT_READS: Record<string, readonly [number, string]> = {
   runGesture: [1, "the source's drop, after both legs were sent (the copy's optimistic apply goes through keepItem)"],
   foreignInHalfMade: [1, "counts all a half-made vault holds, so one holding anything else is never deleted; the deletion asks mayWrite at the log"],
   keepItem: [1, "the one place a row is put into the set (served and cached rows, an item opened only to seal the held copy, a row put back, an edit's and a copy's optimistic apply): its document closed, its sealed envelope beside it"],
+  hydrate: [1, "the per-item counter: each version the offline copy holds marks its item at load"],
+  judgeUnjudged: [1, "the per-item counter: a row parked unjudged is judged again against the versions held (applied through keepItem)"],
+  materializeOwed: [1, "the per-item counter: the held version a conflict copy is owed from, or whose flag's clear waits on its archived versions (sent through the one sender)"],
+  noteTakenChanges: [1, "the per-item counter: the version a taken delete leaves held, for the deleted mark"],
+  sealFor: [1, "the per-item counter: a seal goes one above the version held here"],
 };
 
 /** Every public function of the store that only reads, or changes only this browser's own state. */
@@ -91,6 +96,9 @@ const READS: Record<string, string> = Object.fromEntries(
       ["changeWaits", "read"],
       ["queuedMutationCount", "read"],
       ["unsentChangeCount", "read"],
+      ["copiesOwedOnlyInPage", "read"],
+      ["owedCopiesAtRemoval", "read"],
+      ["owedCopiesGoneWith", "read"],
       ["sentOf", "read"],
       ["ownsVault", "read"],
       ["demoteCache", "local"],
@@ -103,6 +111,11 @@ const READS: Record<string, string> = Object.fromEntries(
       ["itemMarks", "read; keyed marks of the items opened through the guarded read"],
       ["itemMarksMade", "read; the keyed marks already made, through the guarded read, opening nothing"],
       ["noteSearch", "read; compares keyed marks, sends nothing"],
+      ["checkBreaches", "read; sends only each 5-hex prefix to the range fetch, writes nothing"],
+      ["csvFormulaCheck", "read; names, columns and counts of the CSV formula cells, worked out inside the store, sends nothing"],
+      ["importPlan", "read; the import's plan of the person's file, compared with the vault inside the store, sends nothing"],
+      ["oneTimeCode", "read; the current code only, after the ask, never the key, sends nothing"],
+      ["checkBreach", "read; sends only the 5-hex prefix to the range fetch, writes nothing"],
       ["undecryptable", "read"],
       ["needsUpdateCount", "read"],
       ["vaults", "read; hides a vault whose key does not work"],
@@ -139,6 +152,9 @@ const READS: Record<string, string> = Object.fromEntries(
       ["moveLate", "read"],
       ["movePlan", "read; counts through the guarded read"],
       ["moveSize", "read; counts through the guarded read"],
+      ["copySourceOf", "read"],
+      ["itemMarkOf", "read"],
+      ["setAsideRow", "read"],
     ] as const
   ).map(([k, v]) => [k, v]),
 );
@@ -179,6 +195,13 @@ const CHANGES: Record<string, (c: Ctx) => Promise<unknown>> = {
     const versions = await c.bob.store.itemVersions(c.bank.itemId, c.old).catch(() => []);
     return c.bob.store.restoreItemVersion(c.bank.itemId, c.old, versions[0]?.rev ?? c.bank.rev);
   },
+  restoreFromTrash: async (c) => {
+    await c.bob.store.deletedItems().catch(() => []);
+    return c.bob.store.restoreFromTrash(c.bank.itemId, c.old);
+  },
+  mergeDuplicates: (c) => c.bob.store.mergeDuplicates([c.bank.itemId], c.bank.itemId),
+  recordCheck: (c) => c.bob.store.recordCheck(c.bank.itemId, { at: 1, result: "unchanged" }, c.old),
+  dismissDuplicates: (c) => c.bob.store.dismissDuplicates([c.bank.itemId], false),
   purgeDeleted: (c) => c.bob.store.purgeDeleted(c.bank.itemId, c.old),
   importDocs: (c) => c.bob.store.importDocs([{ itemId: crypto.randomUUID(), doc: { type: "note", name: "n", notes: "x" } }], undefined, c.old),
   renameVault: (c) => c.bob.store.renameVault(c.old, "Other"),
@@ -199,6 +222,7 @@ const CHANGES: Record<string, (c: Ctx) => Promise<unknown>> = {
   sendHeldDeletion: (c) => c.bob.store.sendHeldDeletion(c.old),
   resendHeldChanges: (c) => c.bob.store.resendHeldChanges(),
   sendBeforeDelete: (c) => c.bob.store.sendBeforeDelete(),
+  sendOwedCopiesOnce: (c) => c.bob.store.sendOwedCopiesOnce(),
   sync: (c) => c.bob.store.sync(),
 };
 

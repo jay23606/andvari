@@ -97,8 +97,8 @@ class IphoneVaultRowsTest {
         val menus = listOf(IphoneVaultRows.SORT_FILTER + ".", IphoneVaultRows.NEW + ".")
         assertEquals(
             listOf(
-                IphoneVaultRows.TITLE, IphoneVaultRows.SEARCH, IphoneVaultRows.ITEMS, IphoneImportRows.ROOT, IphoneVaultRows.HEALTH, IphoneVaultRows.SYNC_NOW,
-                IphoneVaultRows.TRASH, IphoneVaultRows.SHARING, IphoneVaultRows.SORT_FILTER, IphoneVaultRows.SETTINGS, IphoneVaultRows.LOCK, IphoneVaultRows.NEW,
+                IphoneVaultRows.TITLE, IphoneVaultRows.SEARCH, IphoneVaultRows.ITEMS, IphoneVaultRows.SYNC_NOW,
+                IphoneVaultRows.SORT_FILTER, IphoneVaultRows.SETTINGS, IphoneVaultRows.LOCK, IphoneVaultRows.NEW,
             ),
             b.ids(l).filter { id -> id.startsWith("vault.") && id != IphoneVaultRows.SYNC && menus.none { id.startsWith(it) } },
         )

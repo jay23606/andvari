@@ -1,5 +1,5 @@
-// The breach check of an item's password sends a prefix of the password's digest. It asks the open item's guard again
-// after the digest and before the request: a removal carried out while the digest ran sends nothing.
+// The breach check of an item's password sends a prefix of the password's digest. The store asks again after the
+// digest and before the request whether the item is still there: a removal carried out while the digest ran sends nothing.
 import { act } from "react";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { initSodium } from "../crypto/sodium";

@@ -51,7 +51,6 @@ internal object OldPathGuard {
         "core/src/commonMain/kotlin/io/silencelen/andvari/core/client/session/RecoveryCapture.kt",
         "core/src/iosMain/kotlin/io/silencelen/andvari/core/ios/IosSessionController.kt",
         "app-android/src/main/kotlin/io/silencelen/andvari/app/AndvariViewModel.kt",
-        "app-android/src/main/kotlin/io/silencelen/andvari/app/AutofillStatusScreen.kt",
         "app-android/src/main/kotlin/io/silencelen/andvari/app/UsageRecorder.kt",
         "app-android/src/main/kotlin/io/silencelen/andvari/app/VaultSession.kt",
         "app-android/src/main/kotlin/io/silencelen/andvari/app/autofill/AutofillUnlock.kt",
@@ -77,10 +76,6 @@ internal object OldPathGuard {
      */
     val ALLOWED = listOf(
         Allowed(listOf("FillLogin", "FillCard", "FillCredential"), "the plain values a fill hands over; the new fill code builds and returns them"),
-        Allowed(
-            listOf("browserLabel"), "a browser's shown name, worked out from its package name",
-            listOf("${APP}autofill/DatasetBuilder.kt", "${APP}autofill/TrustBrowserActivity.kt", "${APP}trust/SettingsScreens.kt"),
-        ),
         Allowed(listOf("AndroidClocks"), "the device's clocks, which the app and its trust seam read the time from", listOf("${APP}AndvariApplication.kt", "${APP}trust/TrustSeam.kt")),
         Allowed(listOf("authenticatorLink"), "builds an authenticator link from a two-step secret, text only", listOf("${CORE}app/engine/EngineTwoStep.kt")),
         Allowed(listOf("ReauthFailedException", "ReauthStaleSessionException"), "the account's own password check throws them", listOf("${CORE}client/Account.kt")),
@@ -814,14 +809,13 @@ class OldPathGuardTest {
 
     @Test
     fun anAllowedUseStaysAllowedOnlyWhereItIsAllowed() {
-        assertEquals(emptyList(), plantedIn(datasetBuilder, appended("private val planted = browserLabel(\"org.example\")")), "browserLabel where it is allowed")
+        assertEquals(emptyList(), plantedIn("app-android/src/main/kotlin/io/silencelen/andvari/app/AndvariApplication.kt", appended("private val planted = AndroidClocks")), "the clocks where they are allowed")
         val common = firstShipped("core/src/commonMain/")
         assertEquals(
             emptyList(),
             plantedIn(common, withImport("io.silencelen.andvari.core.app.FillLogin", "private fun planted(l: FillLogin): FillLogin = l")),
             "a fill value type, allowed anywhere",
         )
-        assertCaught(plantedIn(mainActivity, appended("val planted = browserLabel(\"org.example\")")), mainActivity, "browserLabel", "browserLabel elsewhere")
         assertCaught(
             plantedIn(datasetBuilder, withImport("io.silencelen.andvari.app.AndroidClocks", "private val planted = AndroidClocks")),
             datasetBuilder, "AndroidClocks", "the clocks outside the files that may use them",
@@ -832,7 +826,7 @@ class OldPathGuardTest {
     fun theOldFilesDeclarationsAreReadFromTheFilesThemselves() {
         val forbidden = OldPathGuard.forbidden(real)
         val names = forbidden.declared.map { it.name }.toSet()
-        for (name in listOf("AutofillHardLock", "UsageRecorder", "trustGateRender", "browserLabel", "AndroidClocks", "RecoveryCapture", "AppGroupServerShare", "groupSnapshotPath")) {
+        for (name in listOf("AutofillHardLock", "UsageRecorder", "trustGateRender", "AndroidClocks", "RecoveryCapture", "AppGroupServerShare", "groupSnapshotPath")) {
             assertTrue(name in names, "$name is declared in an old file; found $names")
         }
         assertTrue(forbidden.declared.single { it.name == "AutofillHardLock" }.pkg == "io.silencelen.andvari.app.autofill", "read with its package")

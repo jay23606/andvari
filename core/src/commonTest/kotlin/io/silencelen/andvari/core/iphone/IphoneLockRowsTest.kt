@@ -143,7 +143,7 @@ class IphoneLockRowsTest {
         assertEquals(ids.distinct(), ids, "no id twice: $ids")
         assertEquals(listOf("lock.mark", TITLE_FIRST), ids.take(2), "the Mark, then the title")
         val field = b.row<IphoneRow.Input>(LockBed.FIELD, l)
-        assertEquals(IphoneInputKind.PASSWORD, field.kind, "a secret field")
+        assertEquals(IphoneInputKind.MASTER_PASSWORD, field.kind, "a secret field")
         assertEquals(IphonePlaceholder.PASSWORD_FIELD, placeholderOf(field.label, "the field's label"))
         assertEquals(LockBed.UNLOCK, field.returnKey, "the return key unlocks")
         val unlock = b.row<IphoneRow.Press>(LockBed.UNLOCK, l)

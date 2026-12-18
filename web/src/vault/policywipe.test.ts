@@ -160,7 +160,7 @@ describe("one attempt to send what waits", () => {
     const r = await sendWaitingOnce(rows(450), async (b) => {
       batches.push(b.length);
       return all(b);
-    }, anyVault);
+    }, anyVault, new Set());
     expect(batches).toEqual([POLICY_WIPE_BATCH, POLICY_WIPE_BATCH, 50]);
     expect([r.taken.size, r.unsure.size, r.requests, r.end]).toEqual([450, 0, 3, "done"]);
   });
@@ -178,7 +178,7 @@ describe("one attempt to send what waits", () => {
         // m6: the answer does not say
         { mutationId: "m7", status: "conflict" }, // a put over a newer version: stored, the displaced one in its history
       ],
-    }), anyVault);
+    }), anyVault, new Set());
     // Turned round: a put's conflict counted as not sent before; it is stored by the server.
     expect([...r.taken].sort()).toEqual(["m1", "m2", "m7"]);
     expect([...r.unsure]).toEqual(["m6"]);
@@ -201,14 +201,14 @@ describe("one attempt to send what waits", () => {
         calls++;
         if (calls === 2) throw e;
         return all(b);
-      }, anyVault);
+      }, anyVault, new Set());
       expect(calls, String(e)).toBe(2);
       expect([r.taken.size, r.unsure.size, r.end], String(e)).toEqual([200, maybe ? 200 : 0, end]);
     }
   });
 
   it("with no live session nothing is sent", async () => {
-    const r = await sendWaitingOnce(rows(3), null, anyVault);
+    const r = await sendWaitingOnce(rows(3), null, anyVault, new Set());
     expect([r.taken.size, r.unsure.size, r.requests, r.end]).toEqual([0, 0, 0, "no_session"]);
   });
 });

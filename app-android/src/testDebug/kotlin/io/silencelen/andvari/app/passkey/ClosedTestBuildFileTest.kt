@@ -249,12 +249,11 @@ class ClosedTestBuildFileTest {
 
     /**
      * The build that runs these tests is an ordinary one (the mode stops every test run). Its debug resource values and
-     * its release variant's resource values carry no mark, and the switch is what the testers' property says, in both.
+     * its release variant's resource values carry no mark, and the switch is on in both, as in every build.
      */
     @Test
     fun anOrdinaryBuildCarriesNoMark() {
-        val given = System.getProperty("andvari.passkeysForTestingGiven") ?: fail("the test task names no andvari.passkeysForTestingGiven")
-        val expected = (given == "true").toString()
+        val expected = "true"
         val debug = builtFile("andvari.debugResValues").readText()
         assertFalse(ClosedTestSeam.MARK in debug, "the debug build carries no mark: $debug")
         assertTrue(Regex("""<bool name="passkeys_switch">$expected</bool>""").containsMatchIn(debug), "the debug switch is $expected: $debug")

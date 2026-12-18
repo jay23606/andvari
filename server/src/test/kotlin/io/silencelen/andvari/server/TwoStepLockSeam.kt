@@ -276,15 +276,16 @@ object TwoStepLockSeam {
     /**
      * Row 95 of the legacy upgrade, for [me]'s account whose sign-in is still in the old form: the old password [authKey]
      * opens it, and its answer holds the single-use ticket that row 96 spends. Sent once. TODAY:
-     * `POST /api/v1/auth/upgrade/verify {email, authKey}`, the one route that still takes the password stand-in itself.
+     * `POST /api/v1/auth/upgrade/verify {email, authKey, totp?}`, the one route that still takes the password stand-in itself.
      */
-    suspend fun upgradeTicket(c: HttpClient, me: Me, authKey: String = me.authKey): HttpResponse =
-        c.call(HttpMethod.Post, "/api/v1/auth/upgrade/verify", """{"email":"${me.email}","authKey":"$authKey"}""")
+    suspend fun upgradeTicket(c: HttpClient, me: Me, authKey: String = me.authKey, totp: String? = null): HttpResponse =
+        c.call(HttpMethod.Post, "/api/v1/auth/upgrade/verify",
+            """{"email":"${me.email}","authKey":"$authKey"${totp?.let { ",\"totp\":\"$it\"" } ?: ""}}""")
 
     /**
      * Row 96 of the legacy upgrade: [me]'s account, spending [ticket], moves to the sign-in key that [authKey] stands for
      * (so that it then signs in with the same stand-in), on a new device, with the code [totp] (null: none sent). Sent
-     * once. TODAY: `POST /api/v1/auth/upgrade/commit {upgradeTicket, newAuthPub, statement, device, totp?}`: the upgrade
+     * once. TODAY: `POST /api/v1/auth/upgrade/commit {upgradeTicket, newAuthPub, statement, device}`: the upgrade
      * statement signed by the account's identity key over the account, the server's origin, the new public key and the
      * ticket; the proof header over purpose `auth-key-upgrade` signed by the new sign-in key, with the ticket as its
      * nonce; as the server's own upgrade tests send it.

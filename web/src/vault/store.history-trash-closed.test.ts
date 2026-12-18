@@ -4,6 +4,7 @@ import type { DeletedItemsResponse, ItemDoc, ItemVersion, ItemVersionsResponse, 
 import type { KdfParams } from "../crypto/keys";
 import { initSodium } from "../crypto/sodium";
 import { isClosedDoc } from "./itemclosed";
+import { openAskGrace } from "./askanswer.testkit";
 import { type ItemWire, VaultStore } from "./store";
 import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
 
@@ -84,6 +85,7 @@ describe("history and trash stay closed while they are open", () => {
     for (const v of versions) expect(isClosedDoc(v.doc)).toBe(true);
     const shown = JSON.stringify(versions);
     for (const hidden of [PW_OLD, "pw-h0", "older note"]) expect(shown.includes(hidden), hidden).toBe(false);
+    await openAskGrace(store);
     const opened = store.openItemVersion(live, vaultId, 2)!;
     expect(opened.login?.password).toBe(PW_OLD);
     expect(opened.notes).toBe("older note");
@@ -99,6 +101,7 @@ describe("history and trash stay closed while they are open", () => {
     expect(isClosedDoc(rows[0]!.doc!)).toBe(true);
     const shown = JSON.stringify(rows);
     for (const hidden of [PW_GONE, NOTE_GONE]) expect(shown.includes(hidden), hidden).toBe(false);
+    await openAskGrace(store);
     const whole = store.deletedItemDoc(gone, vaultId)!;
     expect(whole.login?.password).toBe(PW_GONE);
     await store.restoreDeleted(gone, vaultId, whole);

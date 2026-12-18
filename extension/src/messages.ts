@@ -541,6 +541,10 @@ export type Req =
   | { type: "dismissQuickUnlockOffer" }
   /** Popup: the copy notices (Res<"status">.copyNotices) it has shown on its result line, by copy id: each is said once. */
   | { type: "dismissCopyNotices"; copyIds: string[] }
+  /** Popup: the person dismissed one line of the item-replay notice, the line of [vaultId] and its case ([reason], and
+   *  [setAside]), which showed [count] items. The worker hides that line until the lock while it counts no more items;
+   *  nothing is sent to the server and no item changes. */
+  | { type: "dismissItemReplay"; vaultId: string; reason: string; setAside: boolean; count: number }
   /** Options page ONLY: the explicit "Remove data for this server" action (design §4.2/B2-7 — the
    *  ONLY destructive per-origin path; a server switch PRESERVES the old origin's namespace). Purges
    *  exactly `origin`'s namespaced keys (quick-unlock/PIN co-key + cached channel state) everywhere,
@@ -833,6 +837,16 @@ export type Res<T extends Req["type"]> = T extends "status"
       serverEndedUnconfirmed?: boolean;
       /** Root cause A §5.1 INV-HOME (A1b): rows the last snapshot sent under the wrong vault (not applied). */
       wrongVault: number;
+      /** The per-item counter: each notice of what this session kept off (a version below the mark, or a deleted item
+       *  served live again), one per vault and case, with how many items (each counted once); [setAside] where nothing
+       *  was held for them (neither listed nor filled), counted apart; [vaultName] the name the popup shows the vault by
+       *  (null where a shared vault has none it may show); [dismissed] while the person dismissed its line (until the
+       *  lock, and while it counts no more items than then). No words: the popup says each in its own (itemreplay.ts). */
+      itemReplay?: { vaultId: string; reason: string; count: number; setAside?: true; vaultName?: string | null; dismissed?: true }[];
+      /** The record of item marks could not be read: nothing is compared this session, and the record is never written over. */
+      itemMarksUnknown?: boolean;
+      /** The vaults whose older meta record (a lower metaV) this session did not take. */
+      metaKeptNewer?: string[];
       /** A15: while LOCKED, the email this browser last signed in with (non-secret; prefills the form). Kept by the
        *  worker in its trusted store — the popup no longer writes storage.local. Null while unlocked. */
       rememberedEmail: string | null;
@@ -911,7 +925,9 @@ export type Res<T extends Req["type"]> = T extends "status"
                 ? { ok: boolean }
               : T extends "dismissCopyNotices"
                 ? { ok: boolean }
-                : T extends "ping"
+                : T extends "dismissItemReplay"
+                  ? { ok: boolean }
+                  : T extends "ping"
         ? { ok: boolean; serverTime?: number; error?: string; code?: "confirm_server" }
         : T extends "matches"
           ? { locked: boolean; matches: MatchItem[] }

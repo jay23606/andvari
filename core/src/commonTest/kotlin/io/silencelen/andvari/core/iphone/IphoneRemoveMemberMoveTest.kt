@@ -151,7 +151,8 @@ class IphoneRemoveMemberMoveTest {
 
         /** The page with vault A open and its members [who] listed, manageable. */
         fun ready(vararg who: MemberRow): SharedVaultRow {
-            tap(SHARING)
+            actions.openSharing()
+            seen()
             assertTrue(m.sharingOnShow(), "the bed: the page")
             val a = vault(VAULT_A)
             stand(a, vault(VAULT_B))
@@ -174,7 +175,6 @@ class IphoneRemoveMemberMoveTest {
     }
 
     private companion object {
-        const val SHARING = "vault.sharing"
         const val M = "vault.sharing.members."
         const val VAULT_A = "vault-a"
         const val VAULT_B = "vault-b"

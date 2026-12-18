@@ -256,7 +256,8 @@ export type KitVerifyResult =
   /** The uniform refusal: no such account, or the kit is not this account's current kit. */
   | { readonly kind: "invalid_credentials" }
   /**
-   * The kit is the operator account's (the pinned card names that account): the web never holds an operator
+   * The kit is the operator account's (the pinned card names that account, or the check's answer carries a role that
+   * is not "member"): the web never holds an operator
    * session and never takes the operator's master password (§9.1, §13). Nothing was committed: the kit still works.
    */
   | { readonly kind: "operator" }
@@ -269,8 +270,9 @@ export type KitVerifyResult =
  * Phase one (spec 03 §12): the kit's server must be the one this browser pinned (the kit root never replaces a
  * pin, §4.4); the rule is asked; then `/recovery/self/verify` is sent on the kit's proof. The served wrapped UVK
  * must open under the kit's secret, and the served identity key must be the one the seed inside derives, and
- * this browser's own earlier record of it. An answer for the account the pinned card names as the operator stops
- * here, before a new password is asked for. [secret] is wiped before this returns.
+ * this browser's own earlier record of it. An answer for the account the pinned card names as the operator, or one
+ * that carries a role other than "member", stops here, before the kit opens anything and before a new password is
+ * asked for. [secret] is wiped before this returns.
  */
 export async function verifyKit(params: {
   wire: KitRecoveryWire;
@@ -311,6 +313,9 @@ export async function verifyKit(params: {
     // serves. The card this browser stores names that account (read now: one stored while the check was on its way, in
     // this tab or another, counts), so this is decided before anything of it is opened and before the commit.
     if (operator(served.userId)) return { kind: "operator" };
+    // A role the answer carries that is not "member" is refused here too, before the kit opens anything; an absent role
+    // is not taken as member: the checks below and the commit's own role still run.
+    if (served.role !== undefined && served.role !== "member") return { kind: "operator" };
     const answered = served.userId;
     const refuseOperator = () => {
       if (operator(answered)) throw new OperatorRefusedError();

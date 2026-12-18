@@ -363,7 +363,8 @@ if gh release view "$TAG" >/dev/null 2>&1; then
   done
 else
   note "creating release $TAG"
-  create_args=(release create "$TAG" --title "andvari $VERSION")
+  # --verify-tag: refuse a tag that is not on GitHub yet; gh would make it from the default branch.
+  create_args=(release create "$TAG" --title "andvari $VERSION" --verify-tag)
   [ "$DRAFT" = 1 ] && create_args+=(--draft)
   if [ -n "$NOTES" ]; then create_args+=(--notes-file "$NOTES"); else create_args+=(--generate-notes); fi
   gh "${create_args[@]}"

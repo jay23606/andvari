@@ -183,7 +183,8 @@ class IphoneHealthRunTest {
         }
 
         fun open() {
-            tap(HEALTH)
+            actions.openHealth()
+            seen()
             assertTrue(BACK in ids(), "the bed: the page: ${ids()}")
         }
 
@@ -216,7 +217,6 @@ class IphoneHealthRunTest {
     }
 
     private companion object {
-        const val HEALTH = "vault.health"
         const val BACK = "vault.health.back"
         const val TITLE = "vault.health.title"
         const val TILE = "vault.health.tile."

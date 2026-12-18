@@ -184,6 +184,7 @@ class FakeApi {
       : { mutationId: m.mutationId, status: "applied" as const, newItemRev: newRev };
   }
 
+  async itemVersions(itemId: string) { return { itemId, versions: [] }; }
   async uploadAttachment(): Promise<void> {
     if (this.offline) throw new TypeError("offline");
     this.uploads.push("ok");

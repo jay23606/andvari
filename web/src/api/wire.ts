@@ -507,6 +507,11 @@ export interface RecoveryVerifyResponseV2 {
   recoveryWrappedUvk: string;
   encryptedIdentitySeed: string;
   identityPub: string;
+  /**
+   * The account's role as the answer names it, optional on the wire: absent from a server that sends none, and then
+   * never taken as "member". A present value that is not a string refuses the answer.
+   */
+  role?: string;
 }
 
 export function decodeRecoveryVerify(body: Json): RecoveryVerifyResponseV2 {
@@ -518,6 +523,7 @@ export function decodeRecoveryVerify(body: Json): RecoveryVerifyResponseV2 {
     recoveryWrappedUvk: r.b64(o.recoveryWrappedUvk, "recoveryWrappedUvk", 1024),
     encryptedIdentitySeed: r.b64(o.encryptedIdentitySeed, "encryptedIdentitySeed", 1024),
     identityPub: r.b64_32(o.identityPub, "identityPub"),
+    ...(o.role === undefined ? {} : { role: r.str(o.role, "role") }),
   };
 }
 

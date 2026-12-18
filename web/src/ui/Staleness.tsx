@@ -8,7 +8,8 @@ import { useCopy } from "./usecopy";
 import { safeSiteHref } from "./safeurl";
 import { Empty } from "./Empty";
 import { hasPassword } from "../vault/itemclosed";
-import { type RoleFor, SNOOZE_MS, type StalenessRow, passwordForCopy, planCheck, planUnsnooze, saveCheckPlan, stalenessRows } from "./staleness";
+import { type RoleFor, SNOOZE_MS, type StalenessRow, planCheck, planUnsnooze, saveCheckPlan, stalenessRows } from "./staleness";
+import { liveAskGate, useAskHost } from "./AskAgain";
 
 /**
  * The Staleness half of Vault health (design
@@ -105,6 +106,15 @@ export function useListedNow<T extends { readonly vaultId: string }>(store: Pick
 export function Staleness({ items: given, roleFor, store, onOpenItem, onChanged, clearSeconds, lastUsedAt, onUsed, writesWaitOn = null, writesHeld = () => false }: Props) {
   const items = useListedNow(store, given);
   const { flash, copyErr, wipeStuck, copy } = useCopy(clearSeconds);
+  // A password is copied only through the store's gate, after its ask.
+  const asking = useAskHost(liveAskGate(store));
+  const copyPassword = (itemId: string) => {
+    void asking.request(itemId, "password", "copy").then((pw) => {
+      if (pw === null) return;
+      onUsed?.(itemId);
+      copy("password", pw);
+    });
+  };
   const [showSnoozed, setShowSnoozed] = useState(false);
   const [msg, setMsg] = useState<{ kind: "err" | "info"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -347,7 +357,7 @@ export function Staleness({ items: given, roleFor, store, onOpenItem, onChanged,
               </button>
             )}
             {hasPassword(current.doc) && (
-              <button type="button" className="ghost" onClick={() => { const pw = passwordForCopy(store, current.itemId); if (pw === null) return; onUsed?.(current.itemId); copy("password", pw); }}>
+              <button type="button" className="ghost" onClick={() => copyPassword(current.itemId)}>
                 Copy password
               </button>
             )}
@@ -441,6 +451,7 @@ export function Staleness({ items: given, roleFor, store, onOpenItem, onChanged,
           </tbody>
         </table>
       </div>
+      {asking.dialog}
     </div>
   );
 }

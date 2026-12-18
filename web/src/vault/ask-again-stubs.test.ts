@@ -8,7 +8,7 @@ import { type AskAnswer, type AskGate, type AskState, type ItemWire, type Secret
 
 /**
  * The ask before showing or copying a secret, as the web vault's screens will draw it: its types, and the store's
- * stubs, which change nothing until the gate is wired (reveal and copy work as before).
+ * gate as it starts: no ask, and the setting on. The gate's own behaviour is pinned in the askgate tests.
  */
 const OWNER = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 
@@ -27,7 +27,7 @@ describe("the ask before showing or copying: types", () => {
     expectTypeOf<AskState>().toEqualTypeOf<{ use: SecretUse | "setting-off"; itemId: string | null; wrongTries: number; waitUntil: number | null } | null>();
     expectTypeOf<SecretField>().toEqualTypeOf<"password" | "notes" | "totp" | "cardNumber" | "cardCode">();
     expectTypeOf<AskGate["requestSecret"]>().toEqualTypeOf<(itemId: string, field: SecretField, use: SecretUse) => Promise<string | null>>();
-    expectTypeOf<AskAnswer>().toEqualTypeOf<"ok" | "wrong" | "wait">();
+    expectTypeOf<AskAnswer>().toEqualTypeOf<"ok" | "wrong" | "wait" | "unchecked">();
     expectTypeOf<VaultStore["askGate"]>().toEqualTypeOf<AskGate>();
     expectTypeOf<AskGate["answerAsk"]>().toEqualTypeOf<(password: string) => Promise<AskAnswer>>();
     expectTypeOf<AskGate["cancelAsk"]>().toEqualTypeOf<() => void>();
@@ -35,24 +35,10 @@ describe("the ask before showing or copying: types", () => {
   });
 });
 
-describe("the ask before showing or copying: the store's stubs", () => {
+describe("the ask before showing or copying: the store's gate at the start", () => {
   it("starts with no ask and the setting on", () => {
     const s = store().askGate;
     expect(s.ask).toBeNull();
     expect(s.askAgainOn).toBe(true);
-  });
-
-  it("opens nothing on an answer, and the cancel and the setting change nothing", async () => {
-    const s = store().askGate;
-    await expect(s.requestSecret("item-1", "password", "show")).resolves.toBeNull();
-    expect(s.ask).toBeNull();
-    await expect(s.answerAsk("pw-a1")).resolves.toBe("wrong");
-    s.cancelAsk();
-    expect(s.ask).toBeNull();
-    await expect(s.setAskAgain(false)).resolves.toBeUndefined();
-    expect(s.askAgainOn).toBe(true);
-    await expect(s.setAskAgain(true)).resolves.toBeUndefined();
-    expect(s.askAgainOn).toBe(true);
-    expect(s.ask).toBeNull();
   });
 });

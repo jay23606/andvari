@@ -508,6 +508,13 @@ class ItemEngine(
     fun clearNotices() = noticesLocked { noticeList.clear() }
 
     /**
+     * [said]: notices said once of conflict copies that an earlier engine of this account held when its opening closed
+     * before any screen showed them, said again by this one, in memory as every notice. One this engine holds already
+     * (by its id) is not added twice.
+     */
+    internal fun sayAgain(said: List<ItemNotice>) = noticesLocked { for (n in said) if (noticeList.none { it.id == n.id }) noticeList.add(n) }
+
+    /**
      * Guards [noticeList]: a copy run left going past a save's bound changes it outside the sync's mutex, on another
      * thread. Every read and change of the list goes through here; the block never calls out of the engine.
      */

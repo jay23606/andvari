@@ -153,7 +153,6 @@ class VaultPullToSyncTest {
     private companion object {
         const val SYNC_NOW = "vault.syncNow"
         const val SAID = "vault.syncNow.said"
-        const val TRASH = "vault.trash"
 
         fun ContentState.with(isSyncing: Boolean, isBusy: Boolean): ContentState = ContentState(
             revision = revision, items = items, query = query, vaults = vaults, vaultNotices = vaultNotices, sync = sync,
@@ -172,7 +171,7 @@ class VaultPullToSyncTest {
         b.pull()
         val syncNow = assertIs<IphoneRow.Press>(b.all().single { it.id == SYNC_NOW }, "Sync now stands at rest: ${b.ids()}")
         assertEquals(IphonePressPlace.BAR_TRAILING, syncNow.place, "Sync now stands in the bar, not among the rows")
-        assertTrue(TRASH in b.ids(), "the bed: the list's other presses stand: ${b.ids()}")
+        assertTrue(IphoneVaultRows.SEARCH in b.ids(), "the bed: the list's other rows stand: ${b.ids()}")
         val roads: List<Pair<String, (Bed) -> Unit>> = listOf(
             "an item's page" to { c -> c.actions.openItem(c.seedNote()) },
             "a new login" to { c ->
@@ -188,7 +187,7 @@ class VaultPullToSyncTest {
             c.pull()
             road(c)
             c.seen()
-            assertTrue(TRASH !in c.ids(), "$name: the bed: the list no longer stands: ${c.ids()}")
+            assertTrue(IphoneVaultRows.SEARCH !in c.ids(), "$name: the bed: the list no longer stands: ${c.ids()}")
             assertNull(VaultPullSeam.pull(c.screens.rows), "$name: no pull")
             c.crashes.none()
         }

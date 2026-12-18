@@ -200,10 +200,16 @@ function passkeyOfStored(login: Obj, base: ItemDoc | undefined): Obj {
   return out;
 }
 
-/** The keys of [o] named in [keys], copied. */
-function pick(o: Obj, keys: readonly string[]): Obj {
+/**
+ * The keys of [o] named in [keys], in that order, copied; a key [built] holds takes [built]'s value instead, and [o]'s
+ * value of it is never copied (an object that holds hidden values is built field by field, never copied whole).
+ */
+function pick(o: Obj, keys: readonly string[], built: Obj = {}): Obj {
   const out: Obj = {};
-  for (const k of keys) if (k in o) out[k] = structuredClone(o[k]);
+  for (const k of keys) {
+    if (k in built) out[k] = built[k];
+    else if (k in o) out[k] = structuredClone(o[k]);
+  }
   return out;
 }
 
@@ -223,24 +229,24 @@ function withOthers(into: Obj, from: unknown, known: readonly string[]): Obj {
  */
 export function editFormOf(doc: ItemDoc): ItemDoc {
   const d = doc as unknown as Obj;
-  const out = pick(d, EDIT_KEYS.doc);
+  const built: Obj = {};
   const kept: KeptField[] = [];
-  if (isObj(d.check)) out.check = pick(d.check, EDIT_KEYS.check);
+  if (isObj(d.check)) built.check = pick(d.check, EDIT_KEYS.check);
   if (isObj(d.login)) {
     const l = d.login;
     if (l.password) kept.push("password");
     if (l.totp) kept.push("totp");
-    const login = pick(l, EDIT_KEYS.login);
-    if (isObj(l.passkey)) login.passkey = { ...pick(l.passkey, EDIT_KEYS.passkey), privateKey: "" };
-    out.login = login;
+    const passkey: Obj = isObj(l.passkey) ? { passkey: { ...pick(l.passkey, EDIT_KEYS.passkey), privateKey: "" } } : {};
+    built.login = pick(l, EDIT_KEYS.login, passkey);
   }
   if (d.notes) kept.push("notes");
   if (isObj(d.card)) {
     if (d.card.number) kept.push("cardNumber");
     if (d.card.securityCode) kept.push("cardCode");
-    out.card = pick(d.card, EDIT_KEYS.card);
+    built.card = pick(d.card, EDIT_KEYS.card);
   }
-  if (Array.isArray(d.attachments)) out.attachments = d.attachments.map((a) => (isObj(a) ? { ...pick(a, EDIT_KEYS.attachment), fileKey: "" } : a));
+  if (Array.isArray(d.attachments)) built.attachments = d.attachments.map((a) => (isObj(a) ? { ...pick(a, EDIT_KEYS.attachment), fileKey: "" } : a));
+  const out = pick(d, EDIT_KEYS.doc, built);
   return withKeptList(out as unknown as ItemDoc, kept);
 }
 

@@ -1,13 +1,15 @@
 import { ApiClient, LOGOUT_TIMEOUT_MS, SECOND_TRY_AFTER_MS, type Tokens } from "../api/client";
 import { DeviceIdentity, type KeyValue } from "../api/devicesecret";
 import { isUuid } from "../api/wireids";
-import { carryHeld, deleteHeldStore, heldCopiesAtRest, heldStoreCount, heldStoreExists, idbSupported, openVaultCache, readWaiting, type VaultCache, vaultDbName, type WaitingRead } from "../vault/idbcache";
+import { carryHeld, deleteHeldStore, heldCopiesAtRest, heldStoreCount, heldStoreExists, idbSupported, openVaultCache, readWaiting, readWaitingFlagged, type VaultCache, vaultDbName, type WaitingRead } from "../vault/idbcache";
 import { afterOwnTurnOff, clearCopyBeingRemoved, clearOwnTurnOff, detachPolicyWipeNotice, dropHeldPolicyWipes, exclusiveForCopy, markCopyBeingRemoved, markOwnTurnOff, type MayWrite, ORG_CACHE_OFF_KEY, OWED_COPY_ONLY, OWN_TURN_OFF_PREFIX, owedWipeTakesHeld, releaseCopiesAfterLift, type PolicyWipeLimits, type PolicyWipeNotice, removeCopyForPolicy, senderForCopy, type SendOnce, type SentOnce, sendWaitingOnce, TURN_OFF_WAITS_PREFIX, WIPE_OWED_PREFIX } from "../vault/policywipe";
 import { boundAccountAt, forgetEarlierRecords, forgetSelfIdentity, forgettingMarks, markForgetting, rememberNextAt, selfIdentityPinKey, unmarkForgetting } from "../vault/selfidentity";
 import { emailNorm } from "../crypto/trust/grammar";
 import { copySealed, OWED_SEALED } from "../vault/copyseal";
 import { clearRestoreStop, restoreStopped } from "../vault/restorestop";
 import type { CopyKeeper, CopyWrite, SessionKeys } from "../vault/settingsflow";
+import { copiesOwedAtRest, copiesOwedAtRestRead, givenUpIdsAtRestRead, givenUpKeptWithHolds, givenUpTakenWithHolds, takeGivenUpCountReadAtRest, takeOwedCountReadAtRest } from "../vault/store";
+import { type OwedAtRemoval, owedAtRemovalCounted, sameOwedCount } from "./copy";
 import { clearEditorCuts } from "./editorcut";
 
 /**
@@ -512,6 +514,10 @@ function rehomeSessionTokens(before: Session | null, userId: string | null): voi
  */
 export async function wipeVaultCache(userId: string, opts: { readonly keepHeld?: boolean; readonly ownTurnOff?: boolean } = {}): Promise<CopyWipeEnd> {
   const keepHeld = opts.keepHeld === true;
+  // What the end that calls this says itself of the owed copies the wipe removes, told in the step just before this call
+  // ({@link endSaysOwed}; a start says none itself, {@link wipeAtStart}). So too of the given-up versions.
+  const said = takeOwedSaidByEnd(userId);
+  const givenUpSaid = takeGivenUpSaidByEnd(userId);
   // A third review: a wipe that waits for the lock (a policy's run holds it) was lost when the tab closed meanwhile, and
   // the copy of an account that signed out stayed on disk. The wipe is owed from this moment until it is made: a mark
   // that holds nothing but which copy, finished by the next start of the app in this browser (finishOwedWipes). A wipe
@@ -532,7 +538,7 @@ export async function wipeVaultCache(userId: string, opts: { readonly keepHeld?:
       // another, queues a change into the copy meanwhile (vault/store.ts waits for the run to end). Cleared below.
       if (opts.ownTurnOff === true) markOwnTurnOff(userId);
       try {
-        return await wipeUnderLock(userId, keepHeld);
+        return await wipeUnderLock(userId, keepHeld, said, undefined, givenUpSaid);
       } finally {
         // A mark of the account's own turn-off found under the copy's lock is one a run left behind (its tab closed in the
         // middle): it goes with the copy, as the account's other marks of it do (a sign-out, an account's deletion). A copy
@@ -582,15 +588,42 @@ function settledWithin(p: Promise<unknown>, ms: number): Promise<void> {
  * own ends (a sign-out, a deletion, forgetting the server, forgetting the earlier account) take the held store too; a
  * wipe with [keepHeld] never does (the account's own turn-off of its copy, an end of the session the person did not ask
  * for, a removal by a server's rule): the held copies a server's rule kept apart, and the changes parked with them, stay
- * for their days. Says how it ended ({@link CopyWipeEnd}).
+ * for their days. Says how it ended ({@link CopyWipeEnd}). [said]: what the end that runs it says itself of the owed
+ * conflict copies the wipe removes ({@link OwedSaidByEnd}); where the wipe is made, those it removes that the end does not
+ * say are said on the next screen drawn in this browser ({@link owedRemovedAtStartToSay}), whoever made it. [heldNote]:
+ * the least that note counts, and where it is held from this tab's screens for the end that draws its line itself, the
+ * note's id handed back. [givenUpSaid]: what that end says itself of the newer versions whose conflict copies were given
+ * up that the wipe removes (those the copy keeps, and where it takes the held store, those the held copies keep); those
+ * it does not say are noted after the copies still waiting, in a note of their own. Not passed, it is what the end told
+ * in the step just before the call ({@link endSaysGivenUp}).
  */
-async function wipeUnderLock(userId: string, keepHeld = false): Promise<CopyWipeEnd> {
+async function wipeUnderLock(
+  userId: string,
+  keepHeld = false,
+  said: OwedSaidByEnd = "read",
+  heldNote?: HeldOwedNote,
+  givenUpSaid: OwedSaidByEnd = takeGivenUpSaidByEnd(userId),
+): Promise<CopyWipeEnd> {
   // An account's end owed for this copy and not made yet takes the held store, whichever wipe of the copy runs now.
   const takeHeld = !keepHeld || owedWipeTakesHeld(userId);
   // A wipe that leaves the held store seals the copy from here (vault/copyseal.ts), before its carry: where the tab stops
   // after the carry and before the deletion, the wipe stays owed and no store of the account, in any tab, writes into the
   // copy until the next start makes it, so that wipe never takes a change nobody was asked about. Made, it ends the seal.
   markWipeOwed(userId, !takeHeld, false, !takeHeld);
+  // The owed conflict copies the copy keeps at rest just before its wipe, read from its rows without opening it. Kept with
+  // the owed wipe's mark, so that whoever makes the wipe later says the count kept here where it cannot read them.
+  // Only a read of rows that are there sets the kept count, and may lower it (another page's sync took some meanwhile).
+  // Where the copy is already gone (an earlier try deleted it, and the held store's deletion was refused) or its rows
+  // cannot be read, the count kept stands, and it is the one said when the wipe is made: never 0 from a copy not seen.
+  const owedNow = await copiesOwedAtRestRead(userId);
+  if (typeof owedNow === "number") keepOwedWithWipe(userId, owedNow);
+  const owedAtWipe = typeof owedNow === "number" ? owedNow : keptOwedWithWipe(userId);
+  // The given-up versions it removes, read and kept the same way: those the copy keeps, and where the held store goes
+  // with it, those its held copies keep. A wipe that leaves the held store carries those into it, and removes none.
+  const givenUpRest = await givenUpIdsAtRestRead(userId);
+  const givenUpNow = Array.isArray(givenUpRest) ? givenUpRest.length + (takeHeld ? await givenUpKeptWithHolds(userId) : 0) : null;
+  if (givenUpNow !== null) keepGivenUpWithWipe(userId, givenUpNow);
+  const givenUpAtWipe = givenUpNow ?? keptGivenUpWithWipe(userId);
   // A wipe that leaves the held store first carries the copy's own holding area into it (its held copies and the changes
   // parked in them), by the carry a server's rule's removal makes (idbcache carryHeld): nothing parked in the copy goes
   // with it. Where that carry fails (the copy cannot be read, the held store cannot be written), the copy is not deleted:
@@ -609,6 +642,22 @@ async function wipeUnderLock(userId: string, keepHeld = false): Promise<CopyWipe
   // opened to be wiped (a stopped one is never deleted for that), leaves the copy where it was. The wipe then stays owed,
   // and is made again at the next start (finishOwedWipes) and before the copy is opened again (opensession.ts copyHere).
   const gone = (await readWaiting(userId)).kind === "none" && (!takeHeld || !(await heldStoreExists(userId)));
+  // THE ONE POINT WHERE AN OWED WIPE IS MADE, for every road that wipes a copy (every wipe of a copy runs here, and a copy
+  // found gone counts as made). Every road added later that makes a wipe comes through here and keeps this rule: the count
+  // the wipe removes, read here or kept from an earlier try, leaves the account's keys for the counts to be said (numbers
+  // only, in one write with the account's id leaving them), less what the end that made it says itself
+  // ({@link owedUnsaidByEnd}); it is said on the next screen drawn in this browser. Never dropped unsaid, but where an
+  // account's deletion says in its own words that everything goes. A wipe still owed says nothing yet, and keeps its
+  // count.
+  if (gone) {
+    // A note made for an end that counted them itself never counts fewer than that end's count ([heldNote].atLeast),
+    // held for its line or not: where this read fails or reads too few, the page's count is said, never hidden.
+    const unsaid = owedUnsaidByEnd(said, owedNow, owedAtWipe);
+    const id = noteOwedRemovedAtStart(userId, heldNote === undefined ? unsaid : Math.max(unsaid, heldNote.atLeast), heldNote?.held === true);
+    if (heldNote?.held === true) heldNote.id = id;
+    // Then the given-up versions it removed that the end did not say, in a note of their own, said after that one.
+    noteGivenUpRemovedAtStart(owedUnsaidByEnd(givenUpSaid, givenUpNow, givenUpAtWipe));
+  }
   if (gone) clearWipeOwed(userId);
   // The account's own end takes the marks of its copy with it (a turn-off that waits, a server's removal under way), so
   // that none is left to act on a copy made later.
@@ -657,9 +706,13 @@ function owedWipeKeepsHeld(userId: string): boolean {
   }
 }
 
-/** The wipe owed for [userId]'s copy, made as it was asked: a copy-only one leaves the held store. Never rejects. */
+/**
+ * The wipe owed for [userId]'s copy, made as it was asked: a copy-only one leaves the held store. Where it removes the copy
+ * with owed conflict copies kept in it, the first screen says them ({@link owedRemovedAtStartToSay}). Never rejects.
+ */
 export async function finishOwedWipe(userId: string): Promise<void> {
   const endsStop = owedWipeEndsStop(userId);
+  wipeAtStart(userId);
   await wipeVaultCache(userId, { keepHeld: owedWipeKeepsHeld(userId) }).catch(() => {});
   // A removal of a stopped copy (removeStoppedCopy) whose tab closed before it ended: the copy is gone now, so its stop goes.
   if (endsStop && !wipeIsOwed(userId)) clearRestoreStop(userId);
@@ -680,9 +733,352 @@ function owedWipeEndsStop(userId: string): boolean {
 function clearWipeOwed(userId: string): void {
   try {
     localStorage.removeItem(WIPE_OWED_PREFIX + userId);
+    localStorage.removeItem(WIPE_OWED_COPIES_PREFIX + userId);
+    localStorage.removeItem(givenUpWithWipeKey(userId));
   } catch {
     /* storage unreachable */
   }
+  // The count a forgetting carried for this copy goes with the owed wipe ({@link carryOwedToStart}); a made wipe has moved
+  // it to the counts to be said first ({@link noteOwedRemovedAtStart}).
+  const r = owedAtStartRecord();
+  if (r.waiting.delete(userId)) writeOwedAtStartRecord(r);
+}
+
+/**
+ * What an end that wipes a copy says itself, in its own lines, of the owed conflict copies at rest the wipe removes:
+ * - a number: the count its own line says (140-5 after, or 140-9 in its ask), read from the rows before the wipe;
+ * - "read": what the rows show at the wipe: an end that says the owed copies it reads at rest, as every removal of a copy
+ *   at rest does, where no count of them was read in this tab since the last wipe (one read is taken as the number);
+ * - "all": its own words say that everything of the account goes (an account's deletion), so no count is said apart.
+ * A start that makes a wipe owed from an earlier visit says none itself: 0.
+ */
+export type OwedSaidByEnd = number | "read" | "all";
+
+/**
+ * Of the [owedAtWipe] owed copies a made wipe removed ([owedNow]: the rows as the wipe read them, a number only where they
+ * were there and read), those the end that made it did not say itself ([said]). Where the rows could not be read, or the
+ * copy was already gone, no end read them, so the count kept from the earlier try is said here in full, unless the end's
+ * own words cover everything.
+ */
+function owedUnsaidByEnd(said: OwedSaidByEnd, owedNow: number | "none" | null, owedAtWipe: number): number {
+  if (said === "all") return 0;
+  if (said === "read") return typeof owedNow === "number" ? 0 : owedAtWipe;
+  return Math.max(0, owedAtWipe - said);
+}
+
+/**
+ * By copy, what the end whose wipe of it is called next says itself ({@link OwedSaidByEnd}): told by {@link endSaysOwed}
+ * in the step just before the call, and taken by {@link wipeVaultCache} as it is called, before anything else can run.
+ * A wipe called with nothing told is one whose end says the owed copies its own count read at rest
+ * ({@link takeOwedSaidByEnd}).
+ */
+const owedSaidByEnds = new Map<string, OwedSaidByEnd>();
+
+/** Tells the wipe of [userId]'s copy called next, in this same step, what its end says itself ({@link OwedSaidByEnd}). */
+export function endSaysOwed(userId: string, said: OwedSaidByEnd): void {
+  owedSaidByEnds.set(userId, said);
+}
+
+/**
+ * What the end of the wipe of [userId]'s copy called now says itself ({@link endSaysOwed}). Where it told nothing, it says
+ * the owed copies its own count read at rest just before: that count, as this tab last read it (vault/store.ts
+ * takeOwedCountReadAtRest; 0 where that read saw no copy or could not read its rows, so none was said), or, where no
+ * count was read since, "read". Either way the count read is taken, so a later wipe never goes by it.
+ */
+function takeOwedSaidByEnd(userId: string): OwedSaidByEnd {
+  const told = owedSaidByEnds.get(userId);
+  owedSaidByEnds.delete(userId);
+  const counted = takeOwedCountReadAtRest(userId);
+  if (told !== undefined) return told;
+  return counted === undefined ? "read" : (counted ?? 0);
+}
+
+/**
+ * By copy, what the end whose wipe of it is called next says itself of the newer versions whose conflict copies were
+ * given up that the wipe removes ({@link OwedSaidByEnd}, as for the copies still waiting): told by {@link endSaysGivenUp}
+ * in the step just before the call, and taken by {@link wipeVaultCache} as it is called.
+ */
+const givenUpSaidByEnds = new Map<string, OwedSaidByEnd>();
+
+/** Tells the wipe of [userId]'s copy called next, in this same step, what its end says itself of the given-up versions. */
+export function endSaysGivenUp(userId: string, said: OwedSaidByEnd): void {
+  givenUpSaidByEnds.set(userId, said);
+}
+
+/**
+ * What the end of the wipe of [userId]'s copy called now says itself of the given-up versions ({@link endSaysGivenUp});
+ * where it told nothing, the count this tab last read for an end's question (vault/store.ts takeGivenUpCountReadAtRest),
+ * or "read" where none was read since. Either way the count read is taken.
+ */
+function takeGivenUpSaidByEnd(userId: string): OwedSaidByEnd {
+  const told = givenUpSaidByEnds.get(userId);
+  givenUpSaidByEnds.delete(userId);
+  const counted = takeGivenUpCountReadAtRest(userId);
+  if (told !== undefined) return told;
+  return counted === undefined ? "read" : (counted ?? 0);
+}
+
+/** Tells the wipe of [userId]'s copy called next, in this same step, that a start makes it: a start says none itself. */
+function wipeAtStart(userId: string): void {
+  endSaysOwed(userId, 0);
+  endSaysGivenUp(userId, 0);
+}
+
+/** The count of owed conflict copies a copy kept at rest when its wipe was last tried, kept with the owed wipe's mark. */
+const WIPE_OWED_COPIES_PREFIX = "andvari.wipeOwedCopies.";
+
+/**
+ * Keeps [n], read from the rows of [userId]'s copy that are there, as the count kept with its owed wipe: under the
+ * account's key, and in the count a forgetting carried for it where there is one ({@link carryOwedToStart}).
+ */
+function keepOwedWithWipe(userId: string, n: number): void {
+  try {
+    if (n <= 0) localStorage.removeItem(WIPE_OWED_COPIES_PREFIX + userId);
+    else localStorage.setItem(WIPE_OWED_COPIES_PREFIX + userId, String(n));
+  } catch {
+    /* storage unreachable: a start that cannot read the copy then says none */
+  }
+  const r = owedAtStartRecord();
+  if (!r.waiting.has(userId)) return;
+  if (n > 0) r.waiting.set(userId, n);
+  else r.waiting.delete(userId);
+  writeOwedAtStartRecord(r);
+}
+
+/** Where the count of given-up versions a copy kept when its wipe was last tried is kept: under the account's key. */
+const givenUpWithWipeKey = (userId: string): string => `${WIPE_OWED_COPIES_PREFIX}${userId}.givenUp`;
+
+/**
+ * Keeps [g], the given-up versions the wipe of [userId]'s copy removes as read from rows that are there, with its owed
+ * wipe, as {@link keepOwedWithWipe} keeps the copies still waiting: a wipe made later that cannot read them says this.
+ */
+function keepGivenUpWithWipe(userId: string, g: number): void {
+  try {
+    if (g <= 0) localStorage.removeItem(givenUpWithWipeKey(userId));
+    else localStorage.setItem(givenUpWithWipeKey(userId), String(g));
+  } catch {
+    /* storage unreachable: a wipe made later that cannot read the copy says none */
+  }
+}
+
+/** The count kept by {@link keepGivenUpWithWipe}; 0 where none is kept or it does not read. */
+function keptGivenUpWithWipe(userId: string): number {
+  try {
+    const g = Number(localStorage.getItem(givenUpWithWipeKey(userId)) ?? "0");
+    return isCount(g) ? g : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** The count kept under the account's key alone; 0 where none is kept or it does not read. */
+function keptUnderAccount(userId: string): number {
+  try {
+    const n = Number(localStorage.getItem(WIPE_OWED_COPIES_PREFIX + userId) ?? "0");
+    return isCount(n) ? n : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * The count kept by {@link keepOwedWithWipe}: under the account's key, or, where a forgetting's walk removed that key,
+ * the one the forgetting carried before the walk ({@link carryOwedToStart}). 0 where none is kept or it does not read.
+ */
+function keptOwedWithWipe(userId: string): number {
+  const n = keptUnderAccount(userId);
+  return n > 0 ? n : (owedAtStartRecord().waiting.get(userId) ?? 0);
+}
+
+/**
+ * A forgetting of [userId]'s account (the click's, or a start's that finishes one, {@link settleForgettings}) carries the
+ * count kept with the copy's owed wipe into the browser's own record, before its walk removes the account's keys: a count
+ * kept is never removed before it is said. The wipe that is made says it where it cannot read the rows; the count goes
+ * once that wipe is made ({@link noteOwedRemovedAtStart}).
+ */
+function carryOwedToStart(userId: string): void {
+  const n = keptUnderAccount(userId);
+  if (n <= 0) return;
+  const r = owedAtStartRecord();
+  r.waiting.set(userId, n);
+  writeOwedAtStartRecord(r);
+}
+
+/**
+ * The browser's record of the owed conflict copies that made wipes of copies removed and that their ends did not say
+ * themselves: [toSay], one note per copy, each with its own id, to be said once; and [waiting], the counts a forgetting
+ * carried for wipes not made yet, by account ({@link carryOwedToStart}). Not keyed by the account: a forgetting of that
+ * account keeps it.
+ */
+const OWED_REMOVED_AT_START_KEY = "andvari.owedRemovedAtStart";
+
+/**
+ * One count to be said ([n]), under an id of its own ([id], a random number), so a page clears only the notes it drew.
+ * [g]: the newer versions whose conflict copies were given up that the wipe removed, said after [n] ({@link
+ * noteGivenUpRemovedAtStart}: a note of its own, [n] 0); absent where there is none.
+ */
+export type OwedRemovedNote = { readonly id: number; readonly n: number; readonly g?: number };
+
+type OwedAtStartRecord = { toSay: OwedRemovedNote[]; readonly waiting: Map<string, number> };
+
+const isCount = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n > 0;
+
+/** The record kept under {@link OWED_REMOVED_AT_START_KEY}; empty where nothing reads. */
+function owedAtStartRecord(): OwedAtStartRecord {
+  const r: OwedAtStartRecord = { toSay: [], waiting: new Map() };
+  try {
+    const kept: unknown = JSON.parse(localStorage.getItem(OWED_REMOVED_AT_START_KEY) ?? "null");
+    if (kept === null || typeof kept !== "object") return r;
+    const { toSay, waiting } = kept as { toSay?: unknown; waiting?: unknown };
+    if (Array.isArray(toSay)) {
+      for (const t of toSay) {
+        if (!Array.isArray(t) || typeof t[0] !== "number" || !Number.isSafeInteger(t[0])) continue;
+        // A note of given-up versions alone counts none of the copies still waiting ([n] 0).
+        if (isCount(t[2]) && (t[1] === 0 || isCount(t[1]))) r.toSay.push({ id: t[0], n: t[1] as number, g: t[2] });
+        else if (isCount(t[1])) r.toSay.push({ id: t[0], n: t[1] });
+      }
+    }
+    if (Array.isArray(waiting)) for (const w of waiting) if (Array.isArray(w) && typeof w[0] === "string" && isCount(w[1])) r.waiting.set(w[0], w[1]);
+  } catch {
+    /* nothing reads: nothing kept */
+  }
+  return r;
+}
+
+/** Writes [r] in one step, each note as numbers only ([id, n], or [id, n, g]); the key goes where nothing is left in it. */
+function writeOwedAtStartRecord(r: OwedAtStartRecord): void {
+  try {
+    if (r.toSay.length === 0 && r.waiting.size === 0) localStorage.removeItem(OWED_REMOVED_AT_START_KEY);
+    else localStorage.setItem(OWED_REMOVED_AT_START_KEY, JSON.stringify({ toSay: r.toSay.map((t) => (t.g !== undefined && t.g > 0 ? [t.id, t.n, t.g] : [t.id, t.n])), waiting: [...r.waiting] }));
+  } catch {
+    /* storage unreachable */
+  }
+}
+
+/** A random id for a note, none of [taken]'s. */
+function freshNoteId(taken: readonly OwedRemovedNote[]): number {
+  for (;;) {
+    const [hi, lo] = crypto.getRandomValues(new Uint32Array(2));
+    const id = (hi! & 0x1fffff) * 0x100000000 + lo!;
+    if (!taken.some((t) => t.id === id)) return id;
+  }
+}
+
+/**
+ * Notes that the made wipe of [userId]'s copy removed [n] owed conflict copies with it that its end did not say (none
+ * noted for 0), under a new note's id, in the same write that drops the count a forgetting carried for that wipe (the
+ * account's id leaves the record there), and tells the page. [held]: the end that made it draws their line itself where
+ * it can, so this tab's screens leave the note to it ({@link notesHeldForEnd}) and the page is not told. Answers the id.
+ */
+function noteOwedRemovedAtStart(userId: string, n: number, held = false): number | undefined {
+  const r = owedAtStartRecord();
+  const carried = r.waiting.delete(userId);
+  const id = n > 0 ? freshNoteId(r.toSay) : undefined;
+  if (id !== undefined) r.toSay.push({ id, n });
+  if (id !== undefined && held) notesHeldForEnd.add(id);
+  if (id !== undefined || carried) writeOwedAtStartRecord(r);
+  if (id !== undefined && !held) tellOwedRemovedHeard();
+  return id;
+}
+
+/**
+ * Notes that the made wipe of a copy removed [g] newer versions whose conflict copies were given up that its end did not
+ * say (none noted for 0): a note of its own, made after the wipe's note of the copies still waiting, so the screen says
+ * its line right after theirs. Never held for an end: the next screen drawn says it. Tells the page.
+ */
+function noteGivenUpRemovedAtStart(g: number): void {
+  if (g <= 0) return;
+  const r = owedAtStartRecord();
+  r.toSay.push({ id: freshNoteId(r.toSay), n: 0, g });
+  writeOwedAtStartRecord(r);
+  tellOwedRemovedHeard();
+}
+
+/**
+ * The note a wipe makes for an end that counted the owed copies itself ({@link wipeUnderLock}). [atLeast]: the end's
+ * own count of the owed copies at rest, the least the note counts, held or not. [held]: the note is held for the end
+ * that draws its line, and the wipe hands back its [id].
+ */
+type HeldOwedNote = { readonly atLeast: number; readonly held: boolean; id?: number };
+
+/**
+ * The notes made in this tab that the end of a removal draws itself after it (a turn-off that waited, finished at an
+ * opening): this tab's screens leave them to that end until it clears them or lets them go. Only in this tab's memory, so
+ * a tab that ends first leaves them to the next start, as every note.
+ */
+const notesHeldForEnd = new Set<number>();
+
+/**
+ * The end that held note [id] drew its line, which counts [said] of the owed copies: the note is cleared, once that line
+ * is on the screen, only where [said] is at least the note's count. Otherwise (or where the note does not read) it is
+ * let go, and the screen drawn says it, even where the line said some of them: said twice, never lost.
+ */
+export function owedNoteDrawnByEnd(id: number, said: number): void {
+  const n = owedRemovedAtStartToSay().find((t) => t.id === id)?.n;
+  if (n === undefined || n > said) {
+    owedNoteNotDrawnByEnd(id);
+    return;
+  }
+  owedRemovedAtStartSaid([id]);
+  notesHeldForEnd.delete(id);
+}
+
+/** The end that held note [id] could not draw its line (its vault closed first): the screen drawn says the note. */
+export function owedNoteNotDrawnByEnd(id: number): void {
+  if (notesHeldForEnd.delete(id)) tellOwedRemovedHeard();
+}
+
+function tellOwedRemovedHeard(): void {
+  for (const fn of [...owedRemovedAtStartHeard]) fn();
+}
+
+/** What the page runs when a start's wipe noted owed conflict copies it removed ({@link onOwedRemovedAtStart}). */
+const owedRemovedAtStartHeard = new Set<() => void>();
+
+/**
+ * Runs [fn] each time a wipe a start makes notes owed conflict copies it removed with the copy (the page then reads them
+ * with {@link owedRemovedAtStartToSay}). Returns the way to stop.
+ */
+export function onOwedRemovedAtStart(fn: () => void): () => void {
+  owedRemovedAtStartHeard.add(fn);
+  return () => {
+    owedRemovedAtStartHeard.delete(fn);
+  };
+}
+
+/**
+ * The notes, one per copy, of the owed conflict copies that made wipes removed and their ends did not say
+ * ({@link wipeUnderLock}), still to be said. Only a wipe that was made is noted, and never a count of 0. Read without
+ * clearing them: the page clears the notes it drew, by their ids, only once the line is on the screen
+ * ({@link owedRemovedAtStartSaid}), so a tab closed before that says them at the next start.
+ */
+export function owedRemovedAtStartToSay(): OwedRemovedNote[] {
+  return owedAtStartRecord().toSay;
+}
+
+/**
+ * The notes still to be said that a page has not put in its line yet: those whose ids are not among [shown], the ids that
+ * page drew and has not cleared, nor held for an end that draws their line itself ({@link notesHeldForEnd}). Another
+ * page's note is never taken for one of this page's.
+ */
+export function owedRemovedNotesToDraw(shown: readonly number[]): OwedRemovedNote[] {
+  return owedRemovedAtStartToSay().filter((t) => !shown.includes(t.id) && !notesHeldForEnd.has(t.id));
+}
+
+/** Clears the notes of [ids], read with {@link owedRemovedAtStartToSay} and now drawn; every other note stays to be said. */
+export function owedRemovedAtStartSaid(ids: readonly number[]): void {
+  const r = owedAtStartRecord();
+  const left = r.toSay.filter((t) => !ids.includes(t.id));
+  if (left.length === r.toSay.length) return;
+  r.toSay = left;
+  writeOwedAtStartRecord(r);
+}
+
+/** {@link owedRemovedAtStartToSay} and {@link owedRemovedAtStartSaid} in one step, for a caller that says them at once. */
+export function takeOwedRemovedAtStart(): number[] {
+  const out = owedRemovedAtStartToSay();
+  owedRemovedAtStartSaid(out.map((t) => t.id));
+  return out.map((t) => t.n);
 }
 
 /**
@@ -812,6 +1208,10 @@ export async function wipeLocalAccountState(userId: string, email?: string, dele
   } catch {
     /* storage unreachable: nothing persisted to move */
   }
+  // The deletion's own words say that everything of the account goes, owed copies with it: no count is said apart, and a
+  // count a forgetting carried for the copy leaves the record with the wipe. So do the given-up versions.
+  endSaysOwed(userId, "all");
+  endSaysGivenUp(userId, "all");
   await wipeVaultCache(userId);
 }
 
@@ -925,6 +1325,12 @@ export interface EarlierCopy {
   readonly kept: boolean;
   readonly unsent: number | null;
   readonly held: number | null;
+  /** The owed conflict copies the copy keeps, which go with it (vault/store.ts copiesOwedAtRest), counted apart from the
+   *  changes; absent where there is none. */
+  readonly owed?: number;
+  /** The newer versions whose conflict copies were given up that the copy and its held copies keep, which go with them
+   *  (vault/store.ts givenUpTakenWithHolds), counted apart again; absent where there is none. */
+  readonly givenUp?: number;
 }
 
 /**
@@ -981,20 +1387,23 @@ export function heldSharedChanges(userId: string): number | null {
 export async function earlierCopyOf(userId: string): Promise<EarlierCopy> {
   // The held copies a server's rule kept apart from the copy go with the forgetting too: they are a copy kept here, and
   // the changes parked with them are counted with the copy's (each once). The copy and the held store are read side by
-  // side, not one after the other.
-  const [w, apart] = await Promise.all([readWaiting(userId), heldKeptApart(userId)]);
+  // side, not one after the other. The owed conflict copies the copy keeps go with it, counted apart from the changes.
+  const [w, apart, owedAtRest, givenUpTaken] = await Promise.all([readWaiting(userId), heldKeptApart(userId), copiesOwedAtRest(userId), givenUpTakenWithHolds(userId)]);
   const held = heldSharedChanges(userId);
   const keptApart = apart === "unreadable" || (apart !== null && apart.held > 0);
+  const owed = { ...(owedAtRest > 0 ? { owed: owedAtRest } : {}), ...(givenUpTaken > 0 ? { givenUp: givenUpTaken } : {}) };
   if (w.kind === "none" && !keptApart) return { kept: false, unsent: 0, held };
-  if (w.kind === "unreadable" || apart === "unreadable") return { kept: true, unsent: null, held };
+  if (w.kind === "unreadable" || apart === "unreadable") return { kept: true, unsent: null, held, ...owed };
   const inCopy = w.kind === "none" ? 0 : w.pending.length + w.staged.length + w.parked + w.conflictCopies;
-  return { kept: true, unsent: inCopy + (apart?.parked ?? 0), held };
+  return { kept: true, unsent: inCopy + (apart?.parked ?? 0), held, ...owed };
 }
 
 /** What a forgetting of an earlier account came to. Nothing is sent to the server in any of them. */
 export type ForgetEarlierResult =
-  /** The address is new to this browser: nothing of the earlier account is left here. */
-  | { readonly kind: "forgotten" }
+  /** The address is new to this browser: nothing of the earlier account is left here. [owed]: the owed conflict copies its
+   *  copy kept, which went with it (absent where there was none). [givenUp]: the newer versions whose conflict copies were
+   *  given up that its copy and held copies kept, which went with them (absent where there was none). */
+  | { readonly kind: "forgotten"; readonly owed?: number; readonly givenUp?: number }
   /** No record ties the address to that account any more, and no forgetting of it was begun: nothing was removed. */
   | { readonly kind: "nothing_to_forget" }
   /** The earlier account is the session this browser keeps (open or locked, in any tab), or a tab has it open: nothing was removed. */
@@ -1043,14 +1452,16 @@ export async function forgetEarlierAccount(email: string, userId: string, shown:
     const bound = boundAccountAt(n);
     if (bound !== userId) {
       if (!begun) return bound !== null && bound === served ? { kind: "no_longer_holds" } : { kind: "nothing_to_forget" };
-      await dropEarlierAccount(n, userId);
-      return { kind: "forgotten" };
+      const left = await copiesOwedAtRest(userId); // counted before the copy goes with the rest
+      const leftGivenUp = await givenUpTakenWithHolds(userId); // and the given-up versions, apart
+      await dropEarlierAccount(n, userId, left, leftGivenUp);
+      return { kind: "forgotten", ...(left > 0 ? { owed: left } : {}), ...(leftGivenUp > 0 ? { givenUp: leftGivenUp } : {}) };
     }
     const now = await earlierCopyOf(userId);
-    if (now.kept !== shown.kept || now.unsent !== shown.unsent || now.held !== shown.held) return { kind: "not_confirmed", copy: now };
+    if (now.kept !== shown.kept || now.unsent !== shown.unsent || now.held !== shown.held || (now.givenUp ?? 0) !== (shown.givenUp ?? 0) || (now.owed ?? 0) !== (shown.owed ?? 0)) return { kind: "not_confirmed", copy: now };
     markForgetting(n, userId);
-    await dropEarlierAccount(n, userId);
-    return { kind: "forgotten" };
+    await dropEarlierAccount(n, userId, now.owed ?? 0, now.givenUp ?? 0);
+    return { kind: "forgotten", ...((now.owed ?? 0) > 0 ? { owed: now.owed } : {}), ...((now.givenUp ?? 0) > 0 ? { givenUp: now.givenUp } : {}) };
   });
   if (r.ran) return r.value;
   return r.why === "open" ? { kind: "account_open" } : { kind: "open_cannot_tell" };
@@ -1118,7 +1529,7 @@ export async function removeStoppedCopy(userId: string, held?: HeldForgetting): 
  */
 export async function settleForgettings(): Promise<void> {
   for (const m of forgettingMarks()) {
-    if (boundAccountAt(m.email) !== m.userId && readPersisted()?.userId !== m.userId) await whileNotOpen(m.userId, () => dropEarlierAccount(m.email, m.userId));
+    if (boundAccountAt(m.email) !== m.userId && readPersisted()?.userId !== m.userId) await whileNotOpen(m.userId, () => dropEarlierAccount(m.email, m.userId, 0));
     else unmarkForgetting(m.email, m.userId);
   }
 }
@@ -1130,8 +1541,13 @@ const throwingLocalStore: KeyValue = {
   remove: (k) => localStorage.removeItem(k),
 };
 
-/** Everything of the earlier account [userId] under the address [email], in the order the mark relies on; then the mark goes. */
-async function dropEarlierAccount(email: string, userId: string): Promise<void> {
+/**
+ * Everything of the earlier account [userId] under the address [email], in the order the mark relies on; then the mark
+ * goes. [owedSaid]: the owed copies the forgetting's own line says went with the copy (the click's), or 0 where it says
+ * none (a start finishes a forgetting begun on an earlier visit, {@link settleForgettings}). [givenUpSaid]: the same of
+ * the given-up versions the copy and its held copies kept.
+ */
+async function dropEarlierAccount(email: string, userId: string, owedSaid: number, givenUpSaid = 0): Promise<void> {
   // First the record that ties the address to the account: from here the address is new to this browser. The record of
   // the account's identity key (its id-keyed pin) is kept, here and in the walk below.
   forgetEarlierRecords(userId, email);
@@ -1150,7 +1566,9 @@ async function dropEarlierAccount(email: string, userId: string): Promise<void> 
   if (readSlot()?.userId === userId || revokeNames()) throw new Error("this tab's record of the account could not be removed");
   // Every key of this origin's storage scoped to the account's id, by what it is keyed with ({@link isAccountScopedKey}),
   // so that a kind added later goes too. Keys of the server (its pin), of the device and of other accounts stay, and so does
-  // the record of this account's identity key.
+  // the record of this account's identity key. The count kept with the copy's owed wipe is first carried out of the
+  // account's keys, so that the walk never removes it before the wipe that is made says it ({@link carryOwedToStart}).
+  carryOwedToStart(userId);
   const keptPin = selfIdentityPinKey(userId);
   const doomed: string[] = [];
   for (let i = 0; i < localStorage.length; i++) {
@@ -1162,7 +1580,10 @@ async function dropEarlierAccount(email: string, userId: string): Promise<void> 
   // written through a store that throws where the write fails, so that the mark stands and nothing is answered forgotten.
   new DeviceIdentity(throwingLocalStore).forget(userId);
   // The copy: its database, as a sign-out wipes it (owed until made, so a tab closed meanwhile finishes it at the next start).
-  // A copy still there afterwards throws: the mark stands, and the next click or start finishes it.
+  // A copy still there afterwards throws: the mark stands, and the next click or start finishes it. The wipe is told what
+  // the forgetting's own line says of the owed copies it removes, so it says only the rest. So too of the given-up versions.
+  endSaysOwed(userId, owedSaid);
+  endSaysGivenUp(userId, givenUpSaid);
   await wipeVaultCache(userId);
   if ((await readWaiting(userId)).kind !== "none") throw new Error("the copy of the account could not be removed");
   // A server's policy wipe's notice for that copy stays (a word owed to the person), under a key that is not the account's
@@ -1327,7 +1748,9 @@ export async function setOfflineCopyEnabled(userId: string, enabled: boolean): P
   if (!enabled) {
     writeOwnNo(userId);
     rehomeSessionTokens(before, userId); // off disk, into this tab, before the wipe's await
-    // The account's own turn-off: the held store stays (wipeUnderLock).
+    // The account's own turn-off: the held store stays (wipeUnderLock). It says no owed copy itself, so the wipe says them.
+    endSaysOwed(userId, 0);
+    endSaysGivenUp(userId, 0);
     await wipeVaultCache(userId, { keepHeld: true });
     return;
   }
@@ -1368,7 +1791,34 @@ export interface OwnCopyTab {
   readonly wire: Parameters<typeof senderForCopy>[1];
   /** The question asked of each change before it is sent ({@link policyWipeQuestion}). */
   readonly mayWrite: MayWrite;
+  /** The account open in the tab, which seals a change over a flagged row above the item's archived versions; without
+   *  it such a change is not sent. */
+  readonly account?: Parameters<typeof senderForCopy>[4];
+  /**
+   * The open page's count of the owed conflict copies the removal meets (vault/store.ts owedCopiesAtRemoval), read under
+   * the copy's lock just before the copy goes: those the copy keeps, and of them how many go with it and how many the page
+   * holds and keeps in its memory. Without it, owed copies are not counted, and the turn-off is as before.
+   */
+  readonly owed?: () => Promise<OwedCopiesAtRemoval>;
+  /** The server's name, as the lines after the removal say it. */
+  readonly server?: string;
+  /**
+   * Whether the end of a removal that asks nothing first (the opening that finishes a turn-off that waited) draws the line
+   * of the owed copies that went with the copy after it: asked once, as the removal is made (the vault still open in this
+   * tab then). That removal always notes their count, as at a start ({@link noteOwedRemovedAtStart}). Where this answers
+   * true, the note is held from this tab's screens and handed to the end ([OwnCopyOffResult.owedNote]), which clears it
+   * once its line is drawn ({@link owedNoteDrawnByEnd}), or lets it go to the screen drawn ({@link owedNoteNotDrawnByEnd}).
+   * Otherwise the next screen drawn says it. A tab that ends before either says it at the next start.
+   */
+  readonly drawsOwedAfter?: () => boolean;
 }
+
+/**
+ * {@link OwnCopyTab.owed}'s count: the copy's owed copies, one for each version owed a copy ([atRest]), then those that
+ * go and those the page keeps; the given-up versions the copy keeps, one for each too ([givenUpAtRest]: absent, none),
+ * counted apart the same way.
+ */
+export type OwedCopiesAtRemoval = OwedAtRemoval & { readonly atRest: readonly string[]; readonly givenUpAtRest?: readonly string[] };
 
 /** How a turn-off of the account's own copy ended. */
 export interface OwnCopyOffResult {
@@ -1388,6 +1838,20 @@ export interface OwnCopyOffResult {
   /** Set where the copy was not removed because its held copies could not be moved out of it first: the copy stays,
    *  sealed (no store writes into it), and its removal is made at the next start in this browser. */
   readonly heldNotMoved?: true;
+  /** The owed conflict copies the removal met ({@link OwnCopyTab.owed}), where the tab counts them; counted apart from
+   *  the changes. */
+  readonly owed?: OwedCopiesAtRemoval;
+  /** Set where the copy is gone and this end says the owed copies at rest itself ([owed]'s [atRest]): in its question
+   *  before the removal (the removal is told so), or in the line it draws after it ([owedNote]). Where it is not set,
+   *  the removal says them on the next screen drawn, and this end draws none of them. */
+  readonly owedSaidByEnd?: true;
+  /** The id of the note the removal made of the owed copies it removed, held from this tab's screens for this end's line
+   *  after it ({@link OwnCopyTab.drawsOwedAfter}): cleared once that line is drawn, or let go to the next screen drawn. */
+  readonly owedNote?: number;
+  /** Set where the copy is gone and this end said the given-up versions at rest itself ([owed]'s [givenUpAtRest]), in
+   *  its question: the line after the removal says those that went with it. Where it is not set, the removal noted them
+   *  for the next screen drawn, and this end draws none of them. */
+  readonly givenUpSaidByEnd?: true;
 }
 
 /**
@@ -1400,8 +1864,17 @@ export interface OwnCopyOffResult {
  * server, the turn-off waits for the next opening here ({@link turnOffWaits}). From a tab that does not
  * hold [userId]'s own session nothing is sent, read or removed. Runs under the copy's lock, the lock every wipe of a
  * copy takes. Never rejects.
+ * Where the tab counts the owed conflict copies the removal meets ({@link OwnCopyTab.owed}), they are counted apart from
+ * the changes, under the same lock, and asked about as the changes are: the copy goes with none counted, or at the count
+ * [confirmed] carries ([owedAsks] false: they are counted and said, but hold nothing back, as at the opening that
+ * finishes a turn-off that waited, {@link finishWaitingTurnOff}).
  */
-export async function turnOwnOfflineCopyOff(userId: string, tab: OwnCopyTab, confirmed?: { readonly notSent: number | null }): Promise<OwnCopyOffResult> {
+export async function turnOwnOfflineCopyOff(
+  userId: string,
+  tab: OwnCopyTab,
+  confirmed?: { readonly notSent: number | null; readonly owed?: OwedAtRemoval | null },
+  opts: { readonly owedAsks?: boolean } = {},
+): Promise<OwnCopyOffResult> {
   const untouched: OwnCopyOffResult = { gone: false, sent: 0, notSent: null, unreachable: false, tried: false };
   const holds = (): boolean => tab.client.getTokens() !== null && tab.client.boundUserId === userId;
   if (!holds()) return untouched;
@@ -1415,7 +1888,7 @@ export async function turnOwnOfflineCopyOff(userId: string, tab: OwnCopyTab, con
       // that then goes with it.
       markOwnTurnOff(userId);
       try {
-        return await ownTurnOffRun(userId, tab, before, holds, caches, confirmed);
+        return await ownTurnOffRun(userId, tab, before, holds, caches, confirmed, opts.owedAsks !== false);
       } finally {
         // A copy left sealed (the held copies could not be moved out first) keeps the mark until its owed removal is made.
         if (!copySealed(userId)) clearOwnTurnOff(userId);
@@ -1436,11 +1909,20 @@ interface BrowserCachesEmptied {
 }
 
 /** {@link turnOwnOfflineCopyOff}'s run, under the copy's lock and its own turn-off mark. */
-async function ownTurnOffRun(userId: string, tab: OwnCopyTab, before: Session | null, holds: () => boolean, caches: BrowserCachesEmptied, confirmed?: { readonly notSent: number | null }): Promise<OwnCopyOffResult> {
-  const first = await readWaiting(userId);
+async function ownTurnOffRun(
+  userId: string,
+  tab: OwnCopyTab,
+  before: Session | null,
+  holds: () => boolean,
+  caches: BrowserCachesEmptied,
+  confirmed: { readonly notSent: number | null; readonly owed?: OwedAtRemoval | null } | undefined,
+  owedAsks: boolean,
+): Promise<OwnCopyOffResult> {
+  // Read with the rows the copy keeps flagged: a put over one leaves only sealed above the item's archived versions.
+  const first = await readWaitingFlagged(userId);
   let sent: SentOnce | null = null;
   if (first.kind === "read" && first.pending.length > 0) {
-    sent = await sendWaitingOnce(first.pending, senderForCopy(tab.client, tab.wire, userId, tab.mayWrite), tab.mayWrite);
+    sent = await sendWaitingOnce(first.pending, senderForCopy(tab.client, tab.wire, userId, tab.mayWrite, tab.account), tab.mayWrite, first.flagged ?? null);
     if (sent.taken.size > 0 && first.kind === "read") await dropTaken(userId, sent.taken);
   }
   const now = first.kind === "none" ? first : await readWaiting(userId);
@@ -1448,18 +1930,41 @@ async function ownTurnOffRun(userId: string, tab: OwnCopyTab, before: Session | 
   const notSent = owedWipeTakesHeld(userId) ? await notSentTakingHeld(now, sent, userId) : notSentIn(now, sent, now.kind === "read" ? await parkedWithHeld(userId) : new Set());
   const taken = sent?.taken.size ?? 0;
   const unreachable = sent !== null && taken === 0 && (sent.end === "never_left" || ((sent.end === "failed" || sent.end === "limit") && sent.unsure.size > 0));
-  const agreed = notSent === 0 || (confirmed !== undefined && confirmed.notSent === notSent);
+  // The owed conflict copies, counted apart from the changes just before the copy goes (a count that cannot be read is
+  // not said, and holds nothing back).
+  const owed = tab.owed === undefined ? undefined : await tab.owed().catch(() => undefined);
+  const owedAsked = owedAsks && owedAtRemovalCounted(owed);
+  const sameOwed = !owedAsks || owed === undefined || (confirmed !== undefined && sameOwedCount(confirmed.owed, owed));
+  const agreed = (notSent === 0 && !owedAsked) || (confirmed !== undefined && confirmed.notSent === notSent && sameOwed);
+  const counted = owed === undefined ? {} : { owed };
   // Offline: nothing is removed, and the turn-off waits for the next opening here that sends ({@link finishWaitingTurnOff}).
-  if (!agreed && unreachable && holds()) lsSet(turnOffWaitsKey(userId), String(Date.now()));
-  if (!agreed || !holds()) return { gone: false, sent: taken, notSent, unreachable, tried: true };
+  // Only changes not sent make it wait: the owed copies are asked about at once.
+  if (!agreed && notSent !== 0 && unreachable && holds()) lsSet(turnOffWaitsKey(userId), String(Date.now()));
+  if (!agreed || !holds()) return { gone: false, sent: taken, notSent, unreachable, tried: true, ...counted };
   writeOwnNo(userId);
   rehomeSessionTokens(before, userId);
   // This origin's Cache Storage goes with the copy, as at the ends of a session; the copy's removal never waits for it.
   caches.emptied = emptyBrowserCaches();
-  const end = await wipeUnderLock(userId, true); // never the held store: only the account's own ends take it
+  // never the held store: only the account's own ends take it. The removal is told only what this end has said itself of
+  // the owed copies counted at rest: all of them where it asked about them. Where it asks nothing first, always none, as
+  // at a start: the removal notes their count at the one point where the wipe is made, so a tab closed or locked before
+  // the end's line is drawn still says it on the next screen drawn. Where the end draws that line after the removal
+  // ({@link OwnCopyTab.drawsOwedAfter}), the note is held from this tab's screens for it, and the end clears it once the
+  // line is drawn where that line counts at least the note's count, or lets it go: said once in this tab where the
+  // counts agree, never lost where they do not. Held or not, the note never counts fewer than this end counted
+  // ([heldNote].atLeast), so a removal whose own read fails still says the page's count.
+  const saysOwedItself = owed !== undefined && owedAsks;
+  const heldNote: HeldOwedNote | undefined = !owedAsks && owed !== undefined ? { atLeast: owed.atRest.length, held: tab.drawsOwedAfter?.() === true } : undefined;
+  // The given-up versions the copy keeps: this end says them itself where it asked about them (in its question, then in
+  // the line after the removal); otherwise the removal notes them for the next screen drawn, in a note of their own.
+  endSaysGivenUp(userId, saysOwedItself ? (owed.givenUpAtRest?.length ?? 0) : 0);
+  const end = await wipeUnderLock(userId, true, saysOwedItself ? owed.atRest.length : 0, heldNote);
   // The held copies could not be moved out first: the copy stays, sealed, and its removal is made at the next start.
-  if (end === "held_not_moved") return { gone: false, sent: taken, notSent, unreachable, tried: true, heldNotMoved: true };
-  return { gone: end === "gone", sent: taken, notSent, unreachable, tried: true };
+  if (end === "held_not_moved") return { gone: false, sent: taken, notSent, unreachable, tried: true, heldNotMoved: true, ...counted };
+  const said = end === "gone" && (saysOwedItself || heldNote?.held === true) ? { owedSaidByEnd: true as const } : {};
+  const note = end === "gone" && heldNote?.id !== undefined ? { owedNote: heldNote.id } : {};
+  const givenUpSaid = end === "gone" && saysOwedItself ? { givenUpSaidByEnd: true as const } : {};
+  return { gone: end === "gone", sent: taken, notSent, unreachable, tried: true, ...counted, ...said, ...note, ...givenUpSaid };
 }
 
 /** The changes the server took leave [userId]'s copy's queue, so they are neither counted nor sent again. */
@@ -1507,11 +2012,14 @@ async function parkedWithHeld(userId: string): Promise<Set<string>> {
 /**
  * The next opening of [userId]'s vault after a turn-off that waited ({@link turnOffWaits}): what waits is sent once
  * and the copy is removed only when every change was sent. Where some are still not sent, nothing is removed, the
- * turn-off still waits, and the result says how many, for the count to be asked again. Null where no turn-off waits.
+ * turn-off still waits, and the result says how many, for the count to be asked again. Null where no turn-off waits. The
+ * owed conflict copies do not hold it back: they are counted, and said after the removal or with the count asked again.
+ * The removal notes those it removed, to be said on the next screen drawn; where the end draws their line after it
+ * ({@link OwnCopyTab.drawsOwedAfter}), it clears that note once the line is drawn, or lets it go.
  */
 export async function finishWaitingTurnOff(userId: string, tab: OwnCopyTab): Promise<OwnCopyOffResult | null> {
   if (!turnOffWaits(userId)) return null;
-  return turnOwnOfflineCopyOff(userId, tab);
+  return turnOwnOfflineCopyOff(userId, tab, undefined, { owedAsks: false });
 }
 
 /**
@@ -1637,7 +2145,10 @@ export async function applyOrgOfflineCachePolicy(
       clearCopyBeingRemoved(userId);
       return null;
     }
-    // A removal by the server's rule is not one of the account's own ends: the held store stays.
+    // A removal by the server's rule is not one of the account's own ends: the held store stays. With no notice of its
+    // own here, it says no owed copy itself, so the wipe says them, and the given-up versions with them.
+    endSaysOwed(userId, 0);
+    endSaysGivenUp(userId, 0);
     await wipeVaultCache(userId, { keepHeld: true });
     clearCopyBeingRemoved(userId);
     return null;

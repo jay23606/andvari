@@ -5,7 +5,8 @@
 #
 #   scripts/publish-extension.sh [--version X.Y.Z] [--chrome] [--firefox] [--dry-run]
 #
-# Default = BOTH browsers, version read from extension/manifest.json.
+# Default = BOTH browsers, version read from extension/manifest.json. Chrome gets the store's
+# own package (andvari-extension-chrome-store-<version>.<n>.zip, exactly one), never the sideload zip.
 # This is the local-publish pattern (like publish-image.sh) — deliberately NOT CI
 # (no hosted-runner minutes for this project). Zips must already be built
 # (extension/package.mjs). NOTE: each store STILL REVIEWS the update before it goes
@@ -44,12 +45,13 @@ done
 }
 # Sourced WITHOUT `set -a`: the credentials stay shell-local instead of being exported into the
 # environment of every child this script spawns. Each leg hands its own secrets over explicitly —
-# and NEVER on a command line (audit H63): argv of every process is world-readable on Linux via
+# and NEVER on a command line: argv of every process is world-readable on Linux via
 # /proc/<pid>/cmdline, while a process's environment is readable only by its own uid (and root).
-# The G17 fix that dropped `set -a` moved the secrets from the uid-private environment onto child
+# Dropping `set -a` had moved the secrets from the uid-private environment onto child
 # argv, the MORE visible channel. So: curl reads the CWS token-exchange form from a config block on
 # stdin (`--config -`), and web-ext reads the AMO pair from WEB_EXT_API_KEY / WEB_EXT_API_SECRET
-# set for THAT ONE child via `env` — scoped to it, never exported here, so the npm-installed
+# set by bash's own prefix assignment for THAT ONE child (npx) — scoped to it, never exported here,
+# and never through `env`, whose argument list would carry it — so the npm-installed
 # web-ext tree still never inherits the OTHER store's credential set.
 # shellcheck source=/dev/null
 . "$ENV_FILE"
@@ -58,7 +60,7 @@ done
 VERSION="${VERSION:-$(grep -oE '"version"[[:space:]]*:[[:space:]]*"[^"]+"' "$REPO_DIR/extension/manifest.json" | head -1 | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')}"
 [ -n "$VERSION" ] || { echo "ERROR: could not determine extension version" >&2; exit 1; }
 
-CHROME_ZIP="$REPO_DIR/extension/artifacts/andvari-extension-chrome-$VERSION.zip"
+CHROME_STORE_PREFIX="$REPO_DIR/extension/artifacts/andvari-extension-chrome-store-$VERSION."   # + <n>.zip (publish_chrome)
 FIREFOX_ZIP="$REPO_DIR/extension/artifacts/andvari-extension-firefox-$VERSION.zip"
 echo "[publish-ext] version $VERSION  chrome=$DO_CHROME firefox=$DO_FIREFOX dry-run=$DRY"
 
@@ -66,7 +68,29 @@ echo "[publish-ext] version $VERSION  chrome=$DO_CHROME firefox=$DO_FIREFOX dry-
 publish_chrome() {
   : "${CWS_CLIENT_ID:?set in $ENV_FILE}" "${CWS_CLIENT_SECRET:?set in $ENV_FILE}"
   : "${CWS_REFRESH_TOKEN:?set in $ENV_FILE}" "${CWS_ITEM_ID:?set in $ENV_FILE}"
-  [ -f "$CHROME_ZIP" ] || { echo "ERROR: missing $CHROME_ZIP — run: (cd extension && node package.mjs)" >&2; return 1; }
+  # The store gets its own package from extension/package.mjs, never the sideload zip
+  # andvari-extension-chrome-$VERSION.zip, which carries the release's three-part version (refused by the store once
+  # it holds a four-part one) and the self-update channel (the store updates its own build). So: exactly one
+  # andvari-extension-chrome-store-$VERSION.<n>.zip, whose manifest.json says version $VERSION.<n> (the n of its name)
+  # and version_name $VERSION, with no update_url anywhere in it. All checked here, before any network call.
+  local CHROME_ZIP f n m zips=()
+  for f in "$CHROME_STORE_PREFIX"*.zip; do
+    n="${f#"$CHROME_STORE_PREFIX"}"; n="${n%.zip}"
+    case "$n" in ''|0*|*[!0-9]*) continue ;; esac   # n: a whole number from 1, no leading zero
+    [ -f "$f" ] && zips+=("$f")
+  done
+  [ "${#zips[@]}" -gt 0 ] || { echo "ERROR: missing ${CHROME_STORE_PREFIX}<n>.zip, the Chrome Web Store package — run: (cd extension && node package.mjs)" >&2; return 1; }
+  [ "${#zips[@]}" -eq 1 ] || { echo "ERROR: ${#zips[@]} Chrome Web Store packages for $VERSION (${zips[*]##*/}) — leave only the one to upload" >&2; return 1; }
+  CHROME_ZIP="${zips[0]}"; n="${CHROME_ZIP#"$CHROME_STORE_PREFIX"}"; n="${n%.zip}"
+  m=$(unzip -p "$CHROME_ZIP" manifest.json 2>/dev/null) || m=""
+  [ -n "$m" ] || { echo "[chrome] ERROR: no manifest.json in $(basename "$CHROME_ZIP")" >&2; return 1; }
+  printf '%s\n' "$m" | jq -se --arg v "$VERSION.$n" --arg r "$VERSION" \
+      'length == 1 and .[0].version == $v and .[0].version_name == $r' >/dev/null 2>&1 || {
+    echo "[chrome] ERROR: $(basename "$CHROME_ZIP") is not the store package of $VERSION: its manifest.json must say version $VERSION.$n and version_name $VERSION, and says $(printf '%s\n' "$m" | jq -c '{version, version_name}' 2>/dev/null || echo 'nothing readable')" >&2
+    return 1; }
+  printf '%s\n' "$m" | jq -se 'length == 1 and ([.[0] | paths | .[-1] == "update_url"] | any | not)' >/dev/null 2>&1 || {
+    echo "[chrome] ERROR: $(basename "$CHROME_ZIP") carries an update_url, a self-update channel: the store package has none (the store updates it)" >&2
+    return 1; }
   echo "[chrome] item $CWS_ITEM_ID  package $(basename "$CHROME_ZIP")"
   if [ "$DRY" = 1 ]; then echo "[chrome] DRY-RUN: would mint token, upload $(basename "$CHROME_ZIP"), publish item $CWS_ITEM_ID"; return; fi
 
@@ -156,11 +180,13 @@ publish_firefox() {
 
   if [ "$DRY" = 1 ]; then echo "[firefox] DRY-RUN: would 'web-ext sign --channel=unlisted' the $VERSION firefox build"; rm -rf "$tmp"; return; fi
 
-  # H63: web-ext reads WEB_EXT_API_KEY / WEB_EXT_API_SECRET itself (its documented env form of
-  # --api-key/--api-secret). `env` scopes the pair to this ONE child process instead of putting
-  # the JWT secret on argv, where any local uid could read it for the whole sign run. The CWS
-  # creds are not in this env because this script never exported them (no `set -a` above).
-  (cd "$REPO_DIR/extension" && env WEB_EXT_API_KEY="$AMO_JWT_ISSUER" WEB_EXT_API_SECRET="$AMO_JWT_SECRET" \
+  # web-ext reads WEB_EXT_API_KEY / WEB_EXT_API_SECRET itself (its documented env form of
+  # --api-key/--api-secret). bash's own prefix assignment puts the pair only into npx's
+  # environment, readable by this uid and root alone, and never into any argument list, which any
+  # local uid can read in /proc/<pid>/cmdline (an `env` command here would carry both in its argv
+  # until it started npx). The CWS creds are not in npx's environment because this script never
+  # exported them (no `set -a` above).
+  (cd "$REPO_DIR/extension" && WEB_EXT_API_KEY="$AMO_JWT_ISSUER" WEB_EXT_API_SECRET="$AMO_JWT_SECRET" \
       npx --no-install web-ext sign \
       --channel=unlisted \
       --source-dir="$tmp" --artifacts-dir="$out") \

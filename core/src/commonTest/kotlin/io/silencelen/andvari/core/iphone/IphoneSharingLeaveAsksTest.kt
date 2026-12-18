@@ -156,7 +156,8 @@ class IphoneSharingLeaveAsksTest {
         }
 
         fun open() {
-            tap(SHARING)
+            screens.actions.openSharing()
+            seen()
             assertTrue(m.sharingOnShow(), "the bed: the page")
         }
 
@@ -188,7 +189,6 @@ class IphoneSharingLeaveAsksTest {
     }
 
     private companion object {
-        const val SHARING = "vault.sharing"
         const val BACK = "vault.sharing.back"
         const val LEFT = "leave"
         const val SAVE = "copyItems"
@@ -477,7 +477,6 @@ class IphoneSharingLeaveAsksTest {
             },
         ),
         Cover("the Trash", { it.screens.actions.openTrash {} }, { it.m.contentState.value?.trash != null }, { it.screens.actions.closeTrash() }),
-        Cover("Settings", { it.screens.actions.openSettings() }, { it.m.settingsOnShow() }, { it.screens.actions.closeSettings() }),
         Cover("the import's page", { it.screens.actions.openImportSource() }, { it.m.importSourceOnShow() }, { it.screens.actions.closeImportSource() }),
         Cover("Password health", { it.screens.actions.openHealth() }, { it.m.healthOnShow() }, { it.screens.actions.closeHealth() }),
     )
@@ -485,7 +484,7 @@ class IphoneSharingLeaveAsksTest {
     /** Attack: a question left standing under another page or after the page, a lock or a new account; a kept yes after it. */
     @Test
     fun anotherPageTheWayBackALockOrANewContentCloseTheQuestion() {
-        assertEquals(6, covers.size)
+        assertEquals(5, covers.size)
         val red = ArrayList<String>()
         for (cover in covers) {
             val b = Bed()

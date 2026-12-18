@@ -242,8 +242,13 @@ class UpgradeCommitRulesTest {
 
         // Five tries, each with the right password and a wrong code: as five wrong codes at sign-in, they lock the address.
         for (i in 1..5) {
-            val r = commit(c, s, a, ticketOf(c, s, a), totp = wrongCode(clock.now()))
+            s.limiter.clear()
+            val r = SigninKit.answer(
+                c.call(post, SigninSpec.UPGRADE_VERIFY, "{\"email\":\"${a.email}\",\"authKey\":\"${a.authKey}\",\"totp\":\"${wrongCode(clock.now())}\"}"),
+            )
             assertEquals(401, r.status, "try $i: ${r.body}")
+            assertTrue("\"invalid_credentials\"" in r.body, "try $i: ${r.body}")
+            assertFalse("\"upgradeTicket\"" in r.body, "try $i: no ticket: ${r.body}")
         }
         assertTrue(s.loginBackoff.blocked(a.email), "five wrong codes lock the address as at sign-in")
         val locked = ticket(c, s, a)

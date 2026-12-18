@@ -207,8 +207,10 @@ internal fun TrustCard(
                     Spacer(Modifier.height(8.dp))
                     if (offer == ApprovedBrowsers.Offer.SIGNER_CHANGED) {
                         Text(
-                            "This browser's signer changed since you trusted it. A real update keeps its signer; a different app " +
-                                "installed under the same name does not.",
+                            "This browser's signer changed since you trusted it. An update usually keeps the signer, " +
+                                "so this may be a different app using the same name. Trust it again only if the " +
+                                "update came from the browser's maker, such as through your phone's app store, not " +
+                                "from a file or a link.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.error,
                         )

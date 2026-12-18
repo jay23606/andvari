@@ -12,10 +12,10 @@ import XCTest
 /// autocorrection, spell checking, smart quotes, smart dashes, smart insert and delete, capitalization and inline
 /// predictions off, and Writing Tools off where the system has them (iOS 18 and later): the traits the app's hardened
 /// fields set (SecretFields.swift). With autocorrection, spell checking and predictions off, the keyboard learns
-/// nothing of what is typed; a hidden field is also a secure text entry. The content type is the one the row's kind
-/// gives today, the same hidden and shown, as the hardened one-line field keeps its caller's content type through a
-/// press of the eye: none for a secret shown as typed, the password types for the master password and the new
-/// password, so the system may offer the person's own saved sign-in, and the one-time code type for a code.
+/// nothing of what is typed; a hidden field is also a secure text entry. The content type is the one-time code type
+/// for every secret field, the same hidden and shown, as the hardened one-line field keeps its caller's content type
+/// through a press of the eye: no secret field carries a password type, which would invite the system to offer to
+/// keep what is typed.
 ///
 /// Then each text of TypedProbes is typed into a field of its own one character at a time, and the bound text and the
 /// field's own text must be those bytes exactly.
@@ -55,65 +55,66 @@ final class SecretFieldTests: XCTestCase {
     /// with the eye.
     @MainActor
     func test01_AnItemsPasswordIsTypedIntoAHardenedFieldHiddenAndShown() {
-        secret(Secret(what: "an item's password", kind: RowNames.kindNoLearn, eye: true, content: nil))
+        secret(Secret(what: "an item's password", kind: RowNames.kindNoLearn, eye: true, content: .oneTimeCode))
     }
 
     /// A login's two-step secret (the one-time code's seed) in both editors: NO_LEARN with the eye.
     @MainActor
     func test02_AnItemsTwoStepSecretIsTypedIntoAHardenedFieldHiddenAndShown() {
-        secret(Secret(what: "an item's two-step secret", kind: RowNames.kindNoLearn, eye: true, content: nil))
+        secret(Secret(what: "an item's two-step secret", kind: RowNames.kindNoLearn, eye: true, content: .oneTimeCode))
     }
 
     /// A card's number in both editors: NO_LEARN with the eye.
     @MainActor
     func test03_ACardNumberIsTypedIntoAHardenedFieldHiddenAndShown() {
-        secret(Secret(what: "a card's number", kind: RowNames.kindNoLearn, eye: true, content: nil))
+        secret(Secret(what: "a card's number", kind: RowNames.kindNoLearn, eye: true, content: .oneTimeCode))
     }
 
     /// A card's security code in both editors: NO_LEARN with the eye.
     @MainActor
     func test04_ACardSecurityCodeIsTypedIntoAHardenedFieldHiddenAndShown() {
-        secret(Secret(what: "a card's security code", kind: RowNames.kindNoLearn, eye: true, content: nil))
+        secret(Secret(what: "a card's security code", kind: RowNames.kindNoLearn, eye: true, content: .oneTimeCode))
     }
 
     /// The recovery kit's text pasted or typed at a sign-in with the kit (IphoneEntryRows, the kit entry): NO_LEARN with
     /// the eye, in a fixed-width face.
     @MainActor
     func test05_TheKitTextAtSignInIsTypedIntoAHardenedFieldHiddenAndShown() {
-        secret(Secret(what: "the kit's text at sign-in", kind: RowNames.kindNoLearn, eye: true, content: nil))
+        secret(Secret(what: "the kit's text at sign-in", kind: RowNames.kindNoLearn, eye: true, content: .oneTimeCode))
     }
 
     /// The kit's groups typed by hand at a sign-in with the kit (IphoneEntryRows, the kit entry): NO_LEARN with the eye.
     @MainActor
     func test06_TheKitGroupsAtSignInAreTypedIntoAHardenedFieldHiddenAndShown() {
-        secret(Secret(what: "the kit's groups at sign-in", kind: RowNames.kindNoLearn, eye: true, content: nil))
+        secret(Secret(what: "the kit's groups at sign-in", kind: RowNames.kindNoLearn, eye: true, content: .oneTimeCode))
     }
 
     /// A group of a new kit typed back to confirm it (IphoneKitRows, the confirm step): NO_LEARN without the eye, so it
     /// is only ever shown.
     @MainActor
     func test07_AKitGroupTypedBackToConfirmIsTypedIntoAHardenedField() {
-        secret(Secret(what: "a kit group typed back", kind: RowNames.kindNoLearn, eye: false, content: nil))
+        secret(Secret(what: "a kit group typed back", kind: RowNames.kindNoLearn, eye: false, content: .oneTimeCode))
     }
 
     /// The master password, wherever it is asked: sign-in, unlock, asked again, a device's approval, the current
-    /// password of a change, two-step settings, recovery, deleting the account, a retry after the kit: PASSWORD with
-    /// the eye.
+    /// password of a change, two-step settings, recovery, deleting the account, a retry after the kit: MASTER_PASSWORD
+    /// with the eye.
     @MainActor
     func test08_TheMasterPasswordIsTypedIntoAHardenedFieldHiddenAndShown() {
-        secret(Secret(what: "the master password", kind: RowNames.kindPassword, eye: true, content: .password))
+        secret(Secret(what: "the master password", kind: RowNames.kindMasterPassword, eye: true, content: .oneTimeCode))
     }
 
-    /// A new master password and its repeat, at sign-up, at a change and after a recovery: NEW_PASSWORD with the eye.
+    /// A new master password and its repeat, at sign-up, at a change and after a recovery: NEW_MASTER_PASSWORD with
+    /// the eye.
     @MainActor
     func test09_ANewMasterPasswordIsTypedIntoAHardenedFieldHiddenAndShown() {
-        secret(Secret(what: "a new master password", kind: RowNames.kindNewPassword, eye: true, content: UITextContentType.newPassword))
+        secret(Secret(what: "a new master password", kind: RowNames.kindNewMasterPassword, eye: true, content: .oneTimeCode))
     }
 
     /// The passphrase of an export and its repeat (IphoneExportRows): PASSWORD with the eye.
     @MainActor
     func test10_AnExportPassphraseIsTypedIntoAHardenedFieldHiddenAndShown() {
-        secret(Secret(what: "an export's passphrase", kind: RowNames.kindPassword, eye: true, content: .password))
+        secret(Secret(what: "an export's passphrase", kind: RowNames.kindPassword, eye: true, content: .oneTimeCode))
     }
 
     /// A code typed from another screen or app: a two-step code at sign-in, in two-step settings and when deleting the
@@ -165,7 +166,7 @@ final class SecretFieldTests: XCTestCase {
 
     @MainActor
     func test23_AUsernameKeepsItsField() {
-        plain(Plain(what: "a username", kind: RowNames.kindUsername, keyboard: .emailAddress, content: .username, capitals: .none, correctionOff: true))
+        plain(Plain(what: "a username", kind: RowNames.kindUsername, keyboard: .emailAddress, content: .emailAddress, capitals: .none, correctionOff: true))
     }
 
     @MainActor

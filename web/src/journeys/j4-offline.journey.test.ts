@@ -7,6 +7,7 @@ import { isClosedDoc } from "../vault/itemclosed";
 import { openFromCopy, unlockSession } from "../vault/onboardflow";
 import { cachedPendingWraps } from "../ui/session";
 import { changePassword, type SettingsSession } from "../vault/settingsflow";
+import { answerAskForReads } from "./askanswer.journey-kit";
 import { Browser } from "./browser";
 import { journeysUnavailable, TestInstance } from "./harness";
 import { HOOK } from "./wait";
@@ -97,6 +98,7 @@ describe.skipIf(skip !== null)("journey 4: the offline unlock", () => {
     // The item reads from the copy: held closed, its password opened through the opening point a page uses.
     expect(isClosedDoc(offline.store.get(bank.itemId)!.doc)).toBe(true);
     expect(JSON.stringify({ ...offline.store.get(bank.itemId)!.doc, name: "" })).not.toContain("s3cret");
+    await answerAskForReads(offline.store, PASSWORD);
     expect(offline.store.openItem(bank.itemId)?.doc.login).toEqual({ username: "dana", password: "s3cret" });
     expect(offline.store.vaults().map((v) => v.vaultId)).toEqual([personal]);
 

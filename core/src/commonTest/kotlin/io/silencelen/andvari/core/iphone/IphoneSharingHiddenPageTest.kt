@@ -132,7 +132,8 @@ class IphoneSharingHiddenPageTest {
 
         /** The Sharing page with vault A's members listed, the contacts closed. */
         fun page(vararg who: MemberRow) {
-            tap("vault.sharing")
+            actions.openSharing()
+            seen()
             api.rows = listOf(vault(VAULT_A))
             seen()
             api.members = MembersScreen(vault(VAULT_A), who.toList(), false, true)

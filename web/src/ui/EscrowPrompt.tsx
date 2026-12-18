@@ -122,7 +122,7 @@ export function EscrowPrompt({ settings, shared, storage = browserStorage }: { s
       )}
       {err && <Msg kind="err">{err}</Msg>}
       <Field label="Master password">
-        <input type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} disabled={busy} />
+        <input type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} disabled={busy} />
       </Field>
       <div className="actions">
         {unsigned ? (

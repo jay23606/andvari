@@ -147,7 +147,7 @@ describe("the lock after five wrong answers to the ask before an export", () => 
     expect(text(app)).not.toContain(EXPORT_ASK_LOCKED);
   }, 180_000);
 
-  it("after a reload the card is the plain unlock: no line of the export ask's lock is kept", async () => {
+  it("after a reload, while the lock stands, the card still says why it locked", async () => {
     const app = await openTheVault();
     await pressCsv(app);
     for (let i = 0; i < 5; i++) {
@@ -161,6 +161,6 @@ describe("the lock after five wrong answers to the ask before an export", () => 
     drawn = [];
     const again = await start(drawn);
     expect(again.page.querySelector('input[type="password"]'), "the card asks for the master password").not.toBeNull();
-    expect(text(again)).not.toContain(EXPORT_ASK_LOCKED);
+    expect(text(again)).toContain(EXPORT_ASK_LOCKED);
   }, 240_000);
 });

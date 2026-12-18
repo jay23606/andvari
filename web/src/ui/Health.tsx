@@ -1,10 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiClient } from "../api/client";
-import { hibpCountInRange, hibpPrefix, hibpSha1UpperHex } from "../crypto/hibp";
 import { type ItemMarks, hasTotp } from "../vault/itemclosed";
 import type { VaultItem, VaultStore } from "../vault/store";
-import { boundVault } from "../vault/itemhome";
-import { duplicateClusters, planDismiss, planKeep, type DuplicateCluster, type RoleFor } from "./duplicates";
+import { duplicateClusters, type DuplicateCluster, type RoleFor } from "./duplicates";
 import { Announcer, Msg } from "./Msg";
 import { ago } from "./format";
 import { clampClipboardClearSeconds } from "./policyclamp";
@@ -192,54 +190,17 @@ export function Health({ items: given, client, userId, onOpenItem, store, onChan
     setScanErr("");
     setScanMsg("");
     try {
-      // k-anonymity (spec 03 §8): hash every UNIQUE password, fetch each 5-hex
-      // prefix range once, then map suffix counts back — sequential, gentle on the relay.
-      // Rows carry a password's keyed mark: each is opened once, through the store's opening point, to be hashed.
-      const unique = [...new Set(rows.map((r) => r.password))];
-      const hashes = new Map<string, string>(); // password mark → sha1 upper hex
-      for (const pw of unique) {
-        const plain = rows.flatMap((r) => (r.password === pw ? [store.openItem(r.itemId)?.doc.login?.password ?? ""] : [])).find((p) => p !== "");
-        if (plain !== undefined) hashes.set(pw, await hibpSha1UpperHex(plain));
-      }
-      const byPrefix = new Map<string, string[]>(); // prefix → passwords
-      for (const [pw, hash] of hashes) {
-        const p = hibpPrefix(hash);
-        byPrefix.set(p, [...(byPrefix.get(p) ?? []), pw]);
-      }
-      setProgress({ done: 0, total: byPrefix.size });
-      const result = new Map<string, number>();
-      let done = 0;
-      let failedRanges = 0;
-      // A removal can land while the scan runs: a range is asked for only while one of its passwords belongs to an item
-      // the store's guarded reader still hands out, and the verdicts kept are only those of such items.
-      const itemsOf = new Map<string, string[]>(); // password → item ids
-      for (const r of rows) itemsOf.set(r.password, [...(itemsOf.get(r.password) ?? []), r.itemId]);
-      const handedOut = (pw: string) => (itemsOf.get(pw) ?? []).some((id) => store.get(id) !== undefined);
-      for (const [prefix, all] of byPrefix) {
-        const passwords = all.filter(handedOut);
-        if (passwords.length === 0) {
-          setProgress({ done: ++done, total: byPrefix.size });
-          continue;
-        }
-        // H73: FAIL OPEN, PER RANGE — the Android twin's rule (AndvariViewModel.scanBreaches).
-        // A vault of a few hundred distinct passwords is a few hundred sequential relay round
-        // trips, so one transient failure late in the run used to throw away every verdict the
-        // scan had already earned; on a flaky relay a large vault could never finish a scan on
-        // web while the phone finished it, and the two clients then disagreed about the same
-        // vault. A failed range now leaves ITS passwords out of the map, which the column
-        // already renders as "—" (unscanned), rather than scoring them 0 — "couldn't check" and
-        // "clean" are different statements and only one of them would be true.
-        let body: string | null = null;
-        try {
-          body = await client.hibpRange(prefix);
-        } catch {
-          body = null;
-        }
-        if (body === null) failedRanges++;
-        else for (const pw of passwords) result.set(pw, hibpCountInRange(body, hashes.get(pw)!));
-        setProgress({ done: ++done, total: byPrefix.size });
-      }
-      if (failedRanges === byPrefix.size) {
+      // k-anonymity (spec 03 §8), done inside the store: it hashes each distinct password, hands this screen's
+      // range fetch the 5-hex prefix only, makes the match itself and answers a count per password mark. No
+      // password, hash or range text reaches this screen. A range is fetched only while one of its passwords
+      // belongs to an item the store still hands out (a removal can land while the scan runs).
+      // H73: FAIL OPEN, PER RANGE (the Android twin's rule, AndvariViewModel.scanBreaches): a failed range leaves
+      // ITS passwords out of the answer, which the column renders as "—" (unscanned), rather than scoring them 0:
+      // "could not check" and "clean" are different statements.
+      const scanned = await store.checkBreaches((prefix) => client.hibpRange(prefix), setProgress);
+      const result = scanned.counts; // password mark → breach count
+      const failedRanges = scanned.failedRanges;
+      if (failedRanges === scanned.ranges) {
         // EVERY range failed — that is no scan at all, not an empty result. Keep the previous
         // breachByItem exactly as it was (publishing an empty non-null map would flip the tile
         // to a good-tone "Breached 0" while fully offline) and say so. Android's twin branch.
@@ -478,19 +439,20 @@ function Duplicates({ clusters: givenClusters, items: given, roleFor, store, vau
 
   // Refusal-preview at the first click (retiredAt 0 — the probe never writes), so a cluster
   // that can't be cleaned up says why IMMEDIATELY instead of after a confirm.
-  // The store keeps items closed: a clean-up plans and writes from the members opened through its opening point.
-  const openedMembers = (c: DuplicateCluster): VaultItem[] => c.members.flatMap((m) => store.openItem(m.itemId) ?? []);
+  // The store keeps items closed: a clean-up plans and writes inside the store, which opens the members itself and
+  // answers counts only.
+  const memberIds = (c: DuplicateCluster): string[] => c.members.map((m) => m.itemId);
 
-  // A merge or a keep writes every copy of the cluster: while the writes of any copy are held (the generate offer saves
-  // its new password), the action does nothing, and its buttons are greyed.
+  // A merge, a keep, and a mark as not duplicates or its undo write every copy of the cluster: while the writes of any
+  // copy are held (the generate offer saves its new password), the action does nothing, and its buttons are greyed.
   const held = (c: DuplicateCluster): boolean => c.members.some((m) => writesHeld(m.itemId));
   const waits = (c: DuplicateCluster): boolean => writesWaitOn !== null && c.members.some((m) => m.itemId === writesWaitOn);
 
-  const startKeep = (c: DuplicateCluster, keepId: string) => {
+  const startKeep = async (c: DuplicateCluster, keepId: string) => {
     if (held(c)) return;
-    const probe = planKeep(openedMembers(c), c.members.map((m) => m.itemId), keepId, roleFor, 0);
-    if (!probe.keep) {
-      setMsg({ kind: "err", text: probe.keepRefusal ?? "This cluster can't be cleaned up automatically." });
+    const probe = await store.mergeDuplicates(memberIds(c), keepId, { roleFor, probe: true });
+    if (probe.kind === "refused") {
+      setMsg({ kind: "err", text: probe.refusal ?? "This cluster can't be cleaned up automatically." });
       return;
     }
     setMsg(null);
@@ -499,19 +461,16 @@ function Duplicates({ clusters: givenClusters, items: given, roleFor, store, vau
 
   const runKeep = async (c: DuplicateCluster, keepId: string) => {
     if (mergingId !== null || held(c)) return;
-    const { keep, keepRefusal } = planKeep(openedMembers(c), c.members.map((m) => m.itemId), keepId, roleFor, Date.now());
-    if (!keep) {
-      setMsg({ kind: "err", text: keepRefusal ?? "This cluster can't be cleaned up automatically." });
-      setKeepConfirm(null);
-      return;
-    }
     setMergingId(keepId);
     setMsg(null);
     try {
-      // Survivor first (the runMerge rule): nothing is deleted before the history landed.
-      await store.save(keep.survivorId, keep.doc, [], undefined, boundVault(items, keep.survivorId));
-      for (const id of keep.loserIds) await store.remove(id);
-      const n = keep.loserIds.length;
+      // Survivor first (the runMerge rule): the store writes the kept item before it deletes the others.
+      const merged = await store.mergeDuplicates(memberIds(c), keepId, { roleFor });
+      if (merged.kind === "refused") {
+        setMsg({ kind: "err", text: merged.refusal ?? "This cluster can't be cleaned up automatically." });
+        return;
+      }
+      const n = merged.removed;
       setMsg({
         kind: "info",
         text: `Kept one copy — ${n === 1 ? "the other copy" : `${n} other copies`} moved to Deleted items (kept 30 days); the passwords they carried stay in the kept item's password history.`,
@@ -528,16 +487,19 @@ function Duplicates({ clusters: givenClusters, items: given, roleFor, store, vau
   // restore=false stamps the acknowledgment; restore=true clears it. Single click both ways —
   // nothing is destroyed, and each direction is the other's undo.
   const runDismiss = async (c: DuplicateCluster, restore: boolean) => {
-    if (mergingId !== null) return;
-    const { writes, dismissRefusal } = planDismiss(openedMembers(c), c.members.map((m) => m.itemId), restore ? "" : c.signature, roleFor);
-    if (!writes) {
-      setMsg({ kind: "err", text: dismissRefusal ?? "These copies can't be updated." });
-      return;
-    }
+    if (mergingId !== null || held(c)) return;
     setMergingId(c.signature);
     setMsg(null);
+    // A refusal writes nothing: it says why and leaves the list as it is.
+    let refused = false;
     try {
-      for (const w of writes) await store.save(w.itemId, w.doc, [], undefined, boundVault(items, w.itemId));
+      // Planned and written inside the store, each member with every other field kept; only a count or a refusal comes back.
+      const dismissed = await store.dismissDuplicates(memberIds(c), restore, { roleFor });
+      if (dismissed.kind === "refused") {
+        refused = true;
+        setMsg({ kind: "err", text: dismissed.refusal ?? "These copies can't be updated." });
+        return;
+      }
       setMsg(
         restore
           ? { kind: "info", text: "Back on the list." }
@@ -547,22 +509,25 @@ function Duplicates({ clusters: givenClusters, items: given, roleFor, store, vau
       setMsg({ kind: "err", text: "Couldn't update every copy — the group may reappear until a retry lands. Try again." });
     } finally {
       setMergingId(null);
-      onChanged();
+      if (!refused) onChanged();
     }
   };
 
   const runMerge = async (c: DuplicateCluster) => {
     if (!c.merge || mergingId !== null || held(c)) return;
-    // The shown plan was made from keyed marks; the written one is made again from the opened members.
-    const plan = duplicateClusters(openedMembers(c), roleFor).find((o) => o.merge?.survivorId === c.merge!.survivorId)?.merge;
-    if (!plan) return;
-    setMergingId(plan.survivorId);
+    const survivorId = c.merge.survivorId;
+    // The shown plan was made from keyed marks; the store plans the written one again from the members it opens, and
+    // a cluster whose plan no longer keeps the shown survivor is left as it is.
+    const planned = await store.mergeDuplicates(memberIds(c), survivorId, { roleFor, union: true, probe: true });
+    // The offer's save may have started while the store planned: the hold is read again before anything is written.
+    if (planned.kind === "refused" || held(c)) return;
+    setMergingId(survivorId);
     setMsg(null);
     try {
-      // Survivor first: if anything fails, no copy has been deleted before the union landed.
-      await store.save(plan.survivorId, plan.doc, [], undefined, boundVault(items, plan.survivorId));
-      for (const id of plan.loserIds) await store.remove(id);
-      const n = plan.loserIds.length;
+      // Survivor first, inside the store: if anything fails, no copy has been deleted before the union landed.
+      const merged = await store.mergeDuplicates(memberIds(c), survivorId, { roleFor, union: true });
+      if (merged.kind === "refused") return;
+      const n = merged.removed;
       setMsg({ kind: "info", text: `Merged — ${n === 1 ? "the duplicate copy" : `${n} duplicate copies`} moved to Deleted items (kept 30 days).` });
     } catch {
       // Partial outcomes are honest ones: whatever was removed is in Deleted items, and the
@@ -690,7 +655,7 @@ function Duplicates({ clusters: givenClusters, items: given, roleFor, store, vau
                 </div>
               ))}
             <div className="dupe-actions">
-              <button type="button" className="ghost" onClick={() => void runDismiss(c, false)} disabled={mergingId !== null}>
+              <button type="button" className="ghost" onClick={() => void runDismiss(c, false)} disabled={mergingId !== null || waits(c)}>
                 {c.members.length === 2 ? "Not duplicates — keep both" : "Not duplicates — keep all"}
               </button>
             </div>
@@ -706,7 +671,7 @@ function Duplicates({ clusters: givenClusters, items: given, roleFor, store, vau
               <span className="muted">
                 {c.members.length} copies · {c.members[0]!.username.trim() || "(no username)"}
               </span>
-              <button type="button" className="ghost" onClick={() => void runDismiss(c, true)} disabled={mergingId !== null}>
+              <button type="button" className="ghost" onClick={() => void runDismiss(c, true)} disabled={mergingId !== null || waits(c)}>
                 Restore
               </button>
             </div>

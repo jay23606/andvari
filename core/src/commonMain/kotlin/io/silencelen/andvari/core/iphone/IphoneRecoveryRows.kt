@@ -22,6 +22,9 @@ import io.silencelen.andvari.core.app.WhoCanRecover
 internal object IphoneRecoveryRows {
     const val ROOT = "vault.settings.recovery"
     const val OPEN = "$ROOT.open"
+
+    /** The system symbol that leads the words of [OPEN] ([IphoneRow.Press.symbol]). */
+    const val SYMBOL_OPEN = "doc.text"
     const val SAID = "$ROOT.said"
     const val TITLE = "$ROOT.title"
     const val TAKEOVER_TITLE = "$ROOT.takeover.title"
@@ -70,7 +73,7 @@ internal object IphoneRecoveryRows {
     fun card(form: IphoneForm, screen: RecoveryScreen?, appBusy: Boolean, contentBusy: Boolean, awaited: Boolean, said: IphoneText?, actions: IphoneActions, promptAsking: Boolean = false): List<IphoneRow> {
         val rows = ArrayList<IphoneRow>()
         if (screen == null) {
-            rows += form.press(OPEN, IphoneSentences.placeholder(IphonePlaceholder.RECOVERY_SETTINGS), null, IphonePressStyle.QUIET, openEnabled(appBusy, contentBusy, awaited), false, emptyList()) { _, run ->
+            rows += form.press(OPEN, IphoneSentences.placeholder(IphonePlaceholder.RECOVERY_SETTINGS), null, IphonePressStyle.QUIET, openEnabled(appBusy, contentBusy, awaited), false, emptyList(), emptyList(), symbol = SYMBOL_OPEN) { _, run ->
                 actions.openRecovery { run.done() }
             }
             said?.let { rows += IphoneRow.Line(SAID, it, IphoneLineLook.ERROR) }
@@ -132,7 +135,7 @@ internal object IphoneRecoveryRows {
         val rows = ArrayList<IphoneRow>()
         val enabled = !appBusy && !contentBusy && !awaited
         val sent = listOf(FIELD)
-        rows += form.input(FIELD, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.PASSWORD, false, true, false, false, null)
+        rows += form.input(FIELD, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.MASTER_PASSWORD,false, true, false, false, null)
         if (screen.whoCanRecover == WhoCanRecover.ME_OR_OPERATOR) {
             rows += form.press(TURN_OFF, IphoneSentences.placeholder(IphonePlaceholder.TURN_OFF), null, IphonePressStyle.SECOND, enabled, false, sent) { texts, run ->
                 actions.turnOffOperatorRecovery(texts[FIELD].orEmpty()) { run.answered(sent) }
@@ -170,7 +173,7 @@ internal object IphoneRecoveryRows {
         rows += IphoneRow.Title(WARNING_TITLE, IphoneSentences.line(warning.title), false, false)
         warning.paragraphs.forEachIndexed { i, p -> rows += IphoneRow.Line("$WARNING_P.$i", IphoneSentences.line(p), IphoneLineLook.PLAIN) }
         rows += form.tickRow(tick, IphoneSentences.key(warning.understand), enabled)
-        rows += form.input(field, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.PASSWORD, false, true, false, false, null)
+        rows += form.input(field, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.MASTER_PASSWORD,false, true, false, false, null)
         rows += form.press("$WARNING_TURN_ON.$n", IphoneSentences.key(warning.turnOn), null, IphonePressStyle.MAIN, enabled && form.ticked(tick), false, sent) { texts, run ->
             actions.turnOnOperatorRecovery(n, form.ticked(tick), texts[field].orEmpty()) { run.answered(sent) }
         }

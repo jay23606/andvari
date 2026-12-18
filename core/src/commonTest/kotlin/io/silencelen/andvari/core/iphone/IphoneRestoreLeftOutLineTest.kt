@@ -86,13 +86,14 @@ class IphoneRestoreLeftOutLineTest {
 
         /**
          * [id] deleted in the engine and the server's files of [gone] removed (an item deleted on an older server); then
-         * the Trash opened through the list's press.
+         * the Trash opened by the same call its press in Settings makes.
          */
         fun deletedLosing(id: String, gone: List<String>) {
             runBlocking { assertEquals(ActionResult.Ok, c.deleteItem(id)) }
             gone.forEach { r.server.attachments.remove(it) }
             seen()
-            tap(TRASH)
+            screens.actions.openTrash {}
+            seen()
             assertTrue(assertNotNull(c.state.trash, "the bed: the Trash is open").any { it.itemId == id }, "the bed: the item is in the Trash")
         }
 

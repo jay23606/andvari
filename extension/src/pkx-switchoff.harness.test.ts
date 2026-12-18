@@ -1,5 +1,5 @@
-// node --test. The build's passkey switch, off (this file never turns it on): the worker answers every passkey request
-// "not mine", as today, registers no passkey script, and at startup unregisters the two passkey scripts a switched-on
+// node --test. The build's passkey switch, off, as the Safari build has it (this file never turns it on): the worker answers every passkey request
+// "not mine", registers no passkey script, and at startup unregisters the two passkey scripts a switched-on
 // build left registered (they persist across sessions). The real background.ts through testing/pkxrig.ts's world.
 // Change an assertion only with a written security review.
 import { strict as assert } from "node:assert";

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ClientPolicyV2 } from "../api/wire";
 import { initSodium } from "../crypto/sodium";
 import * as Exported from "../export/export";
+import { csvWarnings } from "../export/export";
 import { EXPORT_ASK_LOCK_REASON, exportAskWrongAnswers } from "../export/exportask";
 import type { Account } from "../vault/account";
 import type { VaultItem, VaultStore } from "../vault/store";
@@ -51,6 +52,7 @@ function fakeStore(): VaultStore {
       calls.push("downloadAttachment");
       throw new Error("no file");
     },
+    csvFormulaCheck: () => csvWarnings([item.doc]),
   } as unknown as VaultStore;
 }
 
@@ -317,7 +319,7 @@ describe("every road to an export file passes the ask", () => {
     const root = here("../");
     const read = (p: string) => readFileSync(join(root, p), "utf8");
     expect(read("ui/ExportPanel.tsx")).toContain("await answerExportAsk(account, store, given, ");
-    expect(read("export/exportask.ts")).toContain("const checked = await account.checkPassword(password);");
+    expect(read("export/exportask.ts")).toContain("const checked = await askCheckOf(account)(password);");
     expect(read("vault/account.ts")).toContain("const p = await this.sessionWrapValue.prove(password, this.userId, this.uvk);");
     const files: string[] = [];
     const walk = (dir: string, depth: number): void => {

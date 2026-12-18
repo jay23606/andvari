@@ -25,6 +25,9 @@ internal object IphoneItemEditRows {
     /** The last part of the id of the notes input, every kind's last field. */
     internal const val NOTES = "notes"
 
+    /** The system symbol that leads the words of Generate in both editors, under both of its labels ([IphoneRow.Press.symbol]). */
+    const val SYMBOL_GENERATE = "wand.and.stars"
+
     fun rows(
         form: IphoneForm,
         page: IphoneTrustModel.ItemOnShow,
@@ -190,7 +193,7 @@ internal object IphoneItemEditRows {
 
     internal fun generateRows(form: IphoneForm, id: String, field: String, asked: Boolean, enabled: Boolean, generate: (String) -> Boolean): List<IphoneRow> {
         val label = if (asked) IphonePlaceholder.ITEM_GENERATE_REPLACE else IphonePlaceholder.ITEM_GENERATE
-        val press = form.press("$id.generate", IphoneSentences.placeholder(label), null, IphonePressStyle.QUIET, enabled, false, emptyList(), listOf(field)) { typed, run ->
+        val press = form.press("$id.generate", IphoneSentences.placeholder(label), null, IphonePressStyle.QUIET, enabled, false, emptyList(), listOf(field), symbol = SYMBOL_GENERATE) { typed, run ->
             val text = typed[field]
             if (text != null && generate(text)) run.answered(listOf(field)) else run.done()
         }

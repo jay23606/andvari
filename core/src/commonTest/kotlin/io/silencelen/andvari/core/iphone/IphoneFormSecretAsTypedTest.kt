@@ -14,7 +14,7 @@ import kotlin.test.assertTrue
 class IphoneFormSecretAsTypedTest {
     private fun t(s: String) = IphoneText.Plain(s)
 
-    private val secretKinds = listOf(IphoneInputKind.ONE_TIME_CODE, IphoneInputKind.PASSWORD, IphoneInputKind.NEW_PASSWORD, IphoneInputKind.NO_LEARN)
+    private val secretKinds = listOf(IphoneInputKind.ONE_TIME_CODE, IphoneInputKind.PASSWORD, IphoneInputKind.NEW_PASSWORD, IphoneInputKind.MASTER_PASSWORD, IphoneInputKind.NEW_MASTER_PASSWORD, IphoneInputKind.NO_LEARN)
     private val plainKinds = listOf(IphoneInputKind.PLAIN, IphoneInputKind.ADDRESS, IphoneInputKind.EMAIL, IphoneInputKind.USERNAME)
 
     /** A list of the inputs [inputs] (id to kind) and one press "p" that sends [sends]; what each run got goes to [got]. */

@@ -7,6 +7,7 @@ import { act, createElement } from "react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { ItemDoc } from "../api/types";
 import { initSodium } from "../crypto/sodium";
+import { openAskGrace } from "../vault/askanswer.testkit";
 import { BOB, type Browser, family, freshDb } from "../vault/fakesyncserver.testkit";
 import { openVaultCache } from "../vault/idbcache";
 import { BLANK_KEYS, KEY_TWO, P1, P2, SHED, SHED_PW, elsewhere, idOf, names, passkeyIn, shed, storedAtServer } from "../vault/passkey-kept.testkit";
@@ -88,6 +89,7 @@ describe("the editor saves an unrelated field over a passkey another device chan
     await f.bob.store.sync();
     await type(field(f.page, "Username"), "sam.r");
     await submit(f.page);
+    await openAskGrace(f.bob.store);
     const here = f.bob.store.openItem(f.id)!.doc;
     const there = storedAtServer(f.server, f.bob, f.id);
     expect({
@@ -106,6 +108,7 @@ describe("the editor saves an unrelated field over a passkey another device chan
     await submit(f.page);
     const there = storedAtServer(f.server, f.bob, f.id);
     const login = there.login as Record<string, unknown>;
+    await openAskGrace(f.bob.store);
     expect({
       passkeyField: "passkey" in (f.bob.store.openItem(f.id)!.doc.login as Record<string, unknown>),
       passkeyFieldAtServer: "passkey" in login,
@@ -123,6 +126,7 @@ describe("the editor saves an unrelated field over a passkey another device chan
     await type(field(f.page, "Username"), "sam.r");
     await submit(f.page);
     const there = storedAtServer(f.server, f.bob, f.id);
+    await openAskGrace(f.bob.store);
     expect({
       passkey: passkeyIn(f.bob.store.openItem(f.id)!.doc),
       passkeyAtServer: passkeyIn(there),

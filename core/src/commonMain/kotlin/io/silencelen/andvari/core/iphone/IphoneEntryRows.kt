@@ -29,6 +29,15 @@ import io.silencelen.andvari.core.client.pin.TrustGateWording
  * it runs ([IphoneForm] builds the list again at a tap), so that a tap acts only as the screen stands at that moment.
  */
 internal object IphoneEntryRows {
+    /** The system symbol that leads the words of the first screen's invite choice ([IphoneRow.Press.symbol]). */
+    const val SYMBOL_INVITE = "qrcode.viewfinder"
+
+    /** The system symbol that leads the words of the first screen's choice of an account on the public instance, under each of its labels. */
+    const val SYMBOL_CREATE_ACCOUNT = "person.crop.circle.badge.plus"
+
+    /** The system symbol that leads the words of the first screen's own-server choice. */
+    const val SYMBOL_OWN_SERVER = "server.rack"
+
     /**
      * The first screen: its notices first, where any stands ([firstRunNotices]), then the app's mark at its full size, then the three ways in as equal choices, none chosen in advance (the invite; an account on the public
      * instance, only in a build that has one; the person's own server), a gap, the sign-in as text below them, and the
@@ -48,9 +57,9 @@ internal object IphoneEntryRows {
         // Any notice is read first, so all of them stand above the mark; with none, the mark stands at the top.
         rows += firstRunNotices(form, s, screen, enabled, actions)
         rows += mark("firstRun", IphoneMarkSize.FULL)
-        rows += choice(form, "firstRun.invite", IphoneText.of(CopyKey.FIRST_SCAN_INVITE), null, enabled) { actions.openInviteEntry(screen) }
+        rows += choice(form, "firstRun.invite", IphoneText.of(CopyKey.FIRST_SCAN_INVITE), null, enabled, SYMBOL_INVITE) { actions.openInviteEntry(screen) }
         if (screen.offersPublicInstance) rows += createAccount(form, screen, enabled, actions)
-        rows += choice(form, "firstRun.ownServer", IphoneText.of(CopyKey.FIRST_OWN_SERVER), null, enabled) { actions.openOwnServer(screen) }
+        rows += choice(form, "firstRun.ownServer", IphoneText.of(CopyKey.FIRST_OWN_SERVER), null, enabled, SYMBOL_OWN_SERVER) { actions.openOwnServer(screen) }
         rows += IphoneRow.Gap("firstRun.gap")
         rows += form.press("firstRun.signIn", IphoneText.of(CopyKey.FIRST_SIGN_IN), null, IphonePressStyle.QUIET, enabled, false, emptyList()) { _, run ->
             actions.openSignIn(screen)
@@ -239,14 +248,14 @@ internal object IphoneEntryRows {
                 open = true
             }
         }
-        return form.press("firstRun.createAccount", label, under, IphonePressStyle.CHOICE, enabled && open, false, emptyList()) { _, run ->
+        return form.press("firstRun.createAccount", label, under, IphonePressStyle.CHOICE, enabled && open, false, emptyList(), emptyList(), symbol = SYMBOL_CREATE_ACCOUNT) { _, run ->
             actions.createAccountOnAndvari(screen) { run.done() }
         }
     }
 
-    /** One of the first screen's equal choices that moves to another screen: its run ends at once. */
-    private fun choice(form: IphoneForm, id: String, label: IphoneText, under: IphoneText?, enabled: Boolean, call: () -> Unit): IphoneRow.Press =
-        form.press(id, label, under, IphonePressStyle.CHOICE, enabled, false, emptyList()) { _, run ->
+    /** One of the first screen's equal choices that moves to another screen, the system symbol [symbol] leading its words: its run ends at once. */
+    private fun choice(form: IphoneForm, id: String, label: IphoneText, under: IphoneText?, enabled: Boolean, symbol: String, call: () -> Unit): IphoneRow.Press =
+        form.press(id, label, under, IphonePressStyle.CHOICE, enabled, false, emptyList(), emptyList(), symbol = symbol) { _, run ->
             call()
             run.done()
         }
@@ -394,7 +403,7 @@ internal object IphoneEntryRows {
         }
         rows += form.input(email, IphoneSentences.placeholder(IphonePlaceholder.EMAIL_FIELD), IphoneInputKind.USERNAME, false, false, false, true, emailNext)
         if (!screen.codeNeeded) {
-            rows += form.input(password, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.PASSWORD, false, true, false, false, send)
+            rows += form.input(password, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.MASTER_PASSWORD,false, true, false, false, send)
             rows += form.press(send, IphoneText.of(CopyKey.SERVER_SIGN_IN), null, IphonePressStyle.MAIN, enabled, s.busy, listOf(email, password)) { texts, run ->
                 actions.submitSignIn(screen, texts[email].orEmpty().trim(), texts[password].orEmpty()) { run.answered(listOf(password)) }
             }
@@ -742,7 +751,7 @@ internal object IphoneEntryRows {
             rows += instanceRows("linkPassword", label)
         }
         if (!screen.codeNeeded) {
-            rows += form.input(passwordField, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.PASSWORD, false, true, false, false, send)
+            rows += form.input(passwordField, IphoneSentences.placeholder(IphonePlaceholder.PASSWORD_FIELD), IphoneInputKind.MASTER_PASSWORD,false, true, false, false, send)
             rows += form.press(send, IphoneText.of(CopyKey.SERVER_SIGN_IN), null, IphonePressStyle.MAIN, enabled, s.busy, listOf(passwordField)) { texts, run ->
                 val typed = texts[passwordField].orEmpty()
                 if (typed.isEmpty()) run.done() else actions.submitLinkPassword(screen, typed) { run.answered(listOf(passwordField)) }
@@ -845,8 +854,8 @@ internal object IphoneEntryRows {
         rows += mark("replacePassword")
         rows += IphoneRow.Title("replacePassword.title", IphoneText.Plain(screen.email), false, false)
         rows += instanceRows("replacePassword", screen.instance)
-        rows += form.input(newPasswordField, IphoneSentences.placeholder(IphonePlaceholder.NEW_PASSWORD_FIELD), IphoneInputKind.NEW_PASSWORD, false, true, true, false, againField)
-        rows += form.input(againField, IphoneSentences.placeholder(IphonePlaceholder.NEW_PASSWORD_AGAIN_FIELD), IphoneInputKind.NEW_PASSWORD, false, true, false, false, go)
+        rows += form.input(newPasswordField, IphoneSentences.placeholder(IphonePlaceholder.NEW_PASSWORD_FIELD), IphoneInputKind.NEW_MASTER_PASSWORD,false, true, true, false, againField)
+        rows += form.input(againField, IphoneSentences.placeholder(IphonePlaceholder.NEW_PASSWORD_AGAIN_FIELD), IphoneInputKind.NEW_MASTER_PASSWORD,false, true, false, false, go)
         rows += IphoneRow.Gap("replacePassword.gap")
         rows += form.press(go, IphoneSentences.placeholder(IphonePlaceholder.CONTINUE), null, IphonePressStyle.MAIN, enabled, s.busy, listOf(newPasswordField, againField)) { texts, run ->
             val first = texts[newPasswordField].orEmpty()
@@ -1219,8 +1228,8 @@ internal object IphoneEntryRows {
         }
         rows += form.input(nameField, IphoneSentences.placeholder(IphonePlaceholder.DISPLAY_NAME_FIELD), IphoneInputKind.NAME, false, false, false, true, newPasswordField)
         rows += IphoneRow.Line("createAccount.nameUnder", IphoneSentences.placeholder(IphonePlaceholder.DISPLAY_NAME_UNDER), IphoneLineLook.QUIET)
-        rows += form.input(newPasswordField, IphoneSentences.placeholder(IphonePlaceholder.NEW_PASSWORD_FIELD), IphoneInputKind.NEW_PASSWORD, false, true, true, false, againField)
-        rows += form.input(againField, IphoneSentences.placeholder(IphonePlaceholder.NEW_PASSWORD_AGAIN_FIELD), IphoneInputKind.NEW_PASSWORD, false, true, false, false, if (question == null) create else null)
+        rows += form.input(newPasswordField, IphoneSentences.placeholder(IphonePlaceholder.NEW_PASSWORD_FIELD), IphoneInputKind.NEW_MASTER_PASSWORD,false, true, true, false, againField)
+        rows += form.input(againField, IphoneSentences.placeholder(IphonePlaceholder.NEW_PASSWORD_AGAIN_FIELD), IphoneInputKind.NEW_MASTER_PASSWORD,false, true, false, false, if (question == null) create else null)
         if (ageAsked) rows += form.tickRow(age, IphoneText.of(CopyKey.AGE_13_OR_OLDER), enabled)
         rows += IphoneRow.Gap("createAccount.fieldsGap")
         if (question == null) {

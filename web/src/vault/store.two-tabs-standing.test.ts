@@ -9,6 +9,7 @@ import { memoryStorage } from "../api/devicesecret";
 import { initSodium } from "../crypto/sodium";
 import { VaultKeyNotVerifiedError } from "./account";
 import { withVaultHead } from "./accountdoc";
+import { openAskGrace } from "./askanswer.testkit";
 import { ALICE, BOB, browser, type Browser, contact, FakeSyncServer, freshDb, listed, person, type Profile } from "./fakesyncserver.testkit";
 
 const CAROL = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
@@ -104,6 +105,7 @@ async function offerToBob(s: Scene, who: Browser): Promise<void> {
 /** A save of "bank" in [who]'s session: what it answered, and every write to [s]'s vault it and one more sync sent. */
 async function saveBank(s: Scene, who: Browser, name: string): Promise<{ answer: string; sent: string[] }> {
   const before = s.server.writes.length;
+  await openAskGrace(who.store);
   const bank = who.store.openItem(s.bankId)!;
   const answer = await who.store.save(bank.itemId, { ...bank.doc, name }, [], undefined, s.old).then(
     () => "ok",

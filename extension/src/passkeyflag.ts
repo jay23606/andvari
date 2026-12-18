@@ -1,8 +1,9 @@
 /**
- * Passkeys for sites, per build: switched OFF. build.mjs defines __ANDVARI_PASSKEYS_ENABLED__ false for every target
- * (and never true for Safari, whose passkeys go through the andvari app). With it off the worker registers no page
- * script and no relay (background.ts gates the registration on the define itself, so esbuild drops it), and build.mjs
- * does not even build passkey-page.js and passkey-relay.js: navigator.credentials is never touched.
+ * Passkeys for sites, per build: switched ON in the Chrome and Firefox builds. build.mjs defines
+ * __ANDVARI_PASSKEYS_ENABLED__ true for those targets and false for Safari, whose passkeys go through the andvari app.
+ * With it off the worker registers no page script and no relay (background.ts gates the registration on the define
+ * itself, so esbuild drops it), and build.mjs does not even build passkey-page.js and passkey-relay.js:
+ * navigator.credentials is never touched.
  *
  * Anything that loads the source unbundled (node --test, tsc) sees it off, unless a test sets the global itself to try
  * the switched-on worker.

@@ -96,6 +96,12 @@ enum class IphoneInputKind(internal val secret: Boolean) {
     PASSWORD(true),
     NEW_PASSWORD(true),
 
+    /** The master password, typed hidden: the system never offers to keep it nor fills or suggests one here. */
+    MASTER_PASSWORD(true),
+
+    /** A new master password or its repeat, typed hidden: the system never offers to keep it nor suggests one here. */
+    NEW_MASTER_PASSWORD(true),
+
     /** A secret that is shown as typed: no correction, no suggestions, not learned. */
     NO_LEARN(true),
 
@@ -214,7 +220,9 @@ sealed class IphoneRow(val id: String) {
      * [announceKey]: null for every line but a status line, one that appears because of what the person just did (the
      * kit's line above a new kit after three wrong entries, the kit's line after a screenshot of it, the lock screen's
      * line after five wrong answers, the ask's line after a wrong answer, the import's closing line when rows were left
-     * out). A screen reader says a status line once when it appears, at a polite priority that
+     * out, the bad-password offer's next step on its login's page once the save of its new password answered done, and
+     * the offer's note that the new password is saved, said once in the open vault when that save answered done after
+     * its login's page had gone). A screen reader says a status line once when it appears, at a polite priority that
      * does not cut off what it is reading, and not again while the list is drawn again with the same key under the same
      * id: the key names one appearance, so a line whose words change while it stands (the seconds of a wait) is not said
      * again, and a new appearance (a new wrong answer) gets a new key and is said. A line that goes and comes back is a
@@ -260,9 +268,12 @@ sealed class IphoneRow(val id: String) {
      * [IphoneTap.fileNotRead]; a chooser the person cancelled calls nothing. [opensAddress]: Swift calls
      * [IphoneTap.address] in place of [IphoneTap.press] and opens the web address it gets, where it gets one.
      * [place]: where the press stands, in the page's rows or in its top bar at one edge. [symbol]: the name of a system
-     * symbol that stands for the press where it is drawn without its words; its words stay its [label], and they are
-     * what a screen reader reads. A press whose place is in the bar never has an [under] line, is never [IphonePressStyle.DANGER],
-     * and has a symbol, or else is one of the four presses drawn as their words ([barRole]).
+     * symbol, with two uses. In the bar the symbol stands alone, in place of the words, and the words are the label. In the
+     * page's rows the symbol leads the words, drawn before them; there only a [IphonePressStyle.QUIET], a
+     * [IphonePressStyle.CHOICE] or a [IphonePressStyle.SECOND] press has one ([IphoneForm.press]). Either way its words
+     * stay its [label], and they are what a screen reader reads. A press whose place is in the bar never has an [under]
+     * line, is never [IphonePressStyle.DANGER], and has a symbol, or else is one of the four presses drawn as their words
+     * ([barRole]).
      *
      * [barRole]: null for every press but the four the bar draws as their words (Cancel, Save, Done, Edit); for those, what
      * the press is and so where the system puts it ([IphoneBarRole]), and [symbol] is null. On each edge of the bar at most

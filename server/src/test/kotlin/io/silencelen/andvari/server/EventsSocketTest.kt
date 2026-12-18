@@ -12,7 +12,6 @@ import io.ktor.http.HttpMethod
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import io.ktor.websocket.Frame
-import io.ktor.websocket.readReason
 import io.ktor.websocket.readText
 import io.silencelen.andvari.core.model.wire.SessionResponse
 import io.silencelen.andvari.core.model.wire.TokenPair
@@ -39,19 +38,22 @@ class EventsSocketTest {
         }
     }
 
-    /** The close reason the server sends on [path] (the first frame must be the close). */
+    /**
+     * The close code this client records for the socket at [path]: the code of the server's close frame, or 1006 when the
+     * channel ends without one.
+     */
     private suspend fun ApplicationTestBuilder.closeCodeOf(path: String, bearer: String? = null, send: Frame? = null): Short? {
         val ws = createClient { install(WebSockets) }
-        var code: Short? = null
-        ws.webSocket(path, request = { bearer?.let { header("Authorization", "Bearer $it") } }) {
-            send?.let { outgoing.send(it) }
-            // What this waits for is the server's close: its close frame, or the end of the channel, which completes
-            // `closeReason`. No wall-clock bound of its own (a loaded build host once took longer than five seconds to
-            // run the server's handler); a server that never closes is caught by the test framework's own limit.
-            val f = runCatching { incoming.receive() }.getOrNull()
-            code = (f as? Frame.Close)?.readReason()?.code ?: closeReason.await()?.code
+        try {
+            val session = ws.webSocketSession(path) { bearer?.let { header("Authorization", "Bearer $it") } }
+            send?.let { session.outgoing.send(it) }
+            // The one wait is for the close itself. A close frame never arrives on `incoming` (the session answers it and
+            // records it in `closeReason`), and the socket's own teardown is not what is asserted, so neither is waited for.
+            // No wall-clock bound of its own: a server that never closes is caught by the test framework's own limit.
+            return session.closeReason.await()?.code
+        } finally {
+            ws.close()
         }
-        return code
     }
 
     /** Index row 45: an unknown or spent ticket, a raw token in the query, a restricted bearer: 1008; a frame over the cap: 1009. */

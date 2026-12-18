@@ -76,6 +76,8 @@ export interface WireItem {
    *  before H20: it stamps the "(conflict YYYY-MM-DD)" copy name from the DISPLACED version's
    *  write day (web store.ts parity); absent ⇒ the materializer falls back to now. */
   updatedAt?: number;
+  /** The server's conflict flag on the row (spec 03 section 5): read only by the per-item counter (itemcounter.ts). */
+  conflict?: boolean;
 }
 export interface WireVault {
   vaultId: string;

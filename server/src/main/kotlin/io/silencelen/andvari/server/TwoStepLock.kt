@@ -5,7 +5,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * The account's two-step lock (spec 03 §2.3). A wrong or replayed code sent after a right password, at a sign-in
- * (row 10), a device-link pickup (row 66) or the legacy upgrade's commit (row 96), is counted for the ACCOUNT, whatever
+ * (row 10), a device-link pickup (row 66) or the legacy upgrade's verify (row 95), is counted for the ACCOUNT, whatever
  * client address or device sent it. The count is read from the audit rows those refusals write ([refused]), inside the
  * transaction that writes the row, so it survives a restart, no sign-in clears it, and parallel tries cannot pass
  * [LOCK_AT]: it is the account's rows of those kinds with meta `totp` within [WINDOW_MS] and after its last unlock event.
@@ -15,8 +15,8 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * The unlock events ([unlock], a `totp_unlock` row the count starts after): a master password change on a session
  * (row 21), a recovery commit with the kit or with the operator's help (rows 33 and 72, through [commitRecovery]), and
- * the operator's host command `andvari admin two-step-unlock <email>`. A successful sign-in, the upgrade's commit
- * included, is none.
+ * the operator's host command `andvari admin two-step-unlock <email>`. A successful sign-in, the upgrade's verify and
+ * commit included, is none.
  *
  * The mails: [MAIL_WRONG_CODE] at a counted code when none was sent to the account in the last
  * [WRONG_CODE_MAIL_WINDOW_MS] (marked by a `totp_warn_mail` row), [MAIL_LOCKED] once at the lock, [MAIL_UNLOCKED] when
@@ -53,7 +53,7 @@ object TwoStepLock {
 
     /**
      * Inside [c], ONE transaction: the whole decision on a code sent after a right password, at a route that checks one
-     * before a session (rows 10, 66 and 96; [failAudit], the route's own refusal kind). The lock is read; on an unlocked
+     * before a session (rows 10, 66 and 95; [failAudit], the route's own refusal kind). The lock is read; on an unlocked
      * account a right [step] (null: a wrong code) is consumed and true is returned; otherwise (a wrong or replayed code, or
      * any code while locked) the refusal is written with its count, the lock and the mail decision ([refused]) and false is
      * returned. The lock's read and the refusal's count are one transaction, so tries sent in parallel from any number of

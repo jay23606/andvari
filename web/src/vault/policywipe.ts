@@ -7,12 +7,13 @@ import {
   StoppedCopyRefusalError,
   TrafficStoppedError,
 } from "../api/client";
-import type { Mutation, PushResponse } from "../api/types";
+import type { ItemVersion, Mutation, PushResponse } from "../api/types";
 import { decodeName } from "../crypto/trust/grammar";
-import { carryHeld, type CopyDeletion, deleteCopy, type HeldCarried, heldCopiesAtRest, heldRowKey, markCopyStopped, readWaiting, sharedVaultAtRest, type WaitingRead } from "./idbcache";
+import { type SealsAbove, sealedAboveVersions } from "./archivedfloor";
+import { carryHeld, type CopyDeletion, deleteCopy, type HeldCarried, heldCopiesAtRest, heldRowKey, markCopyStopped, readWaiting, readWaitingFlagged, sharedVaultAtRest, type WaitingRead } from "./idbcache";
 import { COPY_BEING_REMOVED_PREFIX, copySealed, REMOVAL_SEALED, WIPE_OWED_PREFIX } from "./copyseal";
 import { counterJumped, markRestoreStop, restoreStopped } from "./restorestop";
-import { HOLDING_MS } from "./store";
+import { givenUpIdsAtRestRead, HOLDING_MS, owedCopyIdsAtRest } from "./store";
 
 /**
  * A server's policy that forbids the offline copy: before this browser wipes the copy it keeps of
@@ -63,6 +64,13 @@ export type SendOnce = ((mutations: Mutation[], signal: AbortSignal) => Promise<
    * where it answered with a full list (never asked for at a cursor above 0: the store refuses it as a possible rollback).
    */
   readonly removedSince?: (since: number) => Promise<readonly string[]>;
+  /** Where the sender can ask it: [itemId]'s archived versions, read with the same checks as a push. */
+  readonly versionsOf?: (itemId: string) => Promise<readonly ItemVersion[]>;
+  /**
+   * Where the account is open in the tab: [m], a put over a flagged row, sealed again above the item's archived
+   * [versions] that open, as the store's own sends seal it; null where it cannot be sealed here.
+   */
+  readonly sealAbove?: (m: Mutation, versions: readonly ItemVersion[]) => Mutation | null;
 };
 
 /** A sender's refusal: this tab no longer holds the copy's account's session, so nothing more is sent. */
@@ -107,6 +115,14 @@ export interface PolicyWipeLimits {
   /** How long a held removal's read of the copy is waited for ({@link POLICY_HELD_READ_MS}). */
   readonly heldReadMs?: number;
   readonly clock?: PolicyWipeClock;
+  /**
+   * The open page of the account, where one is (vault/store.ts owedCopiesGoneWith): of the owed conflict copies the copy
+   * kept at the removal (by item), those that went with it once the move of the page's own into its memory has ended,
+   * and of those, the ones whose put left in the page's one send before the removal and got no answer. Absent: every
+   * one the copy kept went with it, and no put of one left. Asked again with the items of the newer versions whose
+   * conflict copies were given up that the copy kept: those that went with it are its two counts together.
+   */
+  readonly owedGoneWith?: (atRest: readonly string[]) => Promise<{ readonly gone: number; readonly unsure: number }>;
 }
 
 /**
@@ -166,6 +182,11 @@ function mayHaveArrived(e: unknown): boolean {
   return true;
 }
 
+/** Whether a request that failed with [e] left and may have reached the server ({@link mayHaveArrived}'s rule). */
+export function requestMayHaveArrived(e: unknown): boolean {
+  return mayHaveArrived(e);
+}
+
 /**
  * Whether [e] is a refusal of the origin's traffic before the request left: the card's check held it back (the card did
  * not verify at the moment of the try) or the traffic gate stopped it (a forked or damaged pin, no pin in force). Told by
@@ -212,17 +233,108 @@ function allowedBy(mayWrite: MayWrite): (m: Mutation) => boolean {
   };
 }
 
+/** [p] within [ms] on [clock]: its answer, what it threw, or the limit. */
+function within<T>(p: Promise<T>, ms: number, clock: PolicyWipeClock): Promise<{ kind: "answer"; value: T } | { kind: "error"; e: unknown } | { kind: "limit" }> {
+  return new Promise((resolve) => {
+    const stop = clock.after(ms, () => resolve({ kind: "limit" }));
+    p.then(
+      (value) => resolve({ kind: "answer", value }),
+      (e: unknown) => resolve({ kind: "error", e }),
+    ).finally(stop);
+  });
+}
+
+/**
+ * [pending] made ready for the one attempt as the store's own sends make it: each put over a row the server holds with
+ * the conflict flag, as the copy keeps it ([flagged], read with [pending]; null: every put, as the copy's flags could not
+ * be read), is sealed again above the item's archived versions that open ({@link SendOnce.sealAbove}), read once per item
+ * through [send] itself ({@link SendOnce.versionsOf}: the session and card checks of a push), each read under the
+ * request's limit. An item whose versions cannot be read, cannot be opened here (no account open in the tab), or whose
+ * vault [may] not be written to now sends nothing: every change of it stays out, and counts as not sent. A read refused
+ * as a push would be refused ends the attempt as that push would end it. Where [flagged] was not given at all (a caller
+ * the type could not hold to it), every item with a put is held back the same way, and nothing is read.
+ */
+async function aboveArchivedOnce(
+  pending: readonly Mutation[],
+  send: SendOnce,
+  may: (m: Mutation) => boolean,
+  flagged: ReadonlySet<string> | null | undefined,
+  limits: { requestMs: number; deadline: number; clock: PolicyWipeClock },
+): Promise<{ readonly ready: Mutation[] } | { readonly end: AttemptEnd }> {
+  if (!pending.some((m) => m.op === "put")) return { ready: [...pending] };
+  if (flagged === undefined) {
+    const withPut = new Set(pending.filter((m) => m.op === "put").map((m) => m.itemId));
+    return { ready: pending.filter((m) => !withPut.has(m.itemId)) };
+  }
+  const over = (m: Mutation): boolean => m.op === "put" && (flagged === null || flagged.has(m.itemId));
+  const { versionsOf, sealAbove } = send;
+  const held = new Set<string>();
+  const versions = new Map<string, readonly ItemVersion[]>();
+  for (const m of pending) {
+    if (!over(m) || held.has(m.itemId) || versions.has(m.itemId)) continue;
+    if (versionsOf === undefined || sealAbove === undefined || !may(m)) {
+      held.add(m.itemId);
+      continue;
+    }
+    const left = limits.deadline - limits.clock.now();
+    if (left <= 0) return { end: "limit" };
+    let asked: Promise<readonly ItemVersion[]>;
+    try {
+      asked = versionsOf(m.itemId);
+    } catch (e) {
+      asked = Promise.reject(e);
+    }
+    const got = await within(asked, Math.min(limits.requestMs, left), limits.clock);
+    if (got.kind === "answer") {
+      versions.set(m.itemId, got.value);
+      continue;
+    }
+    if (got.kind === "error") {
+      if (got.e instanceof NotThisAccountError) return { end: "not_this_account" };
+      if (got.e instanceof CopyStoppedError) return { end: "copy_stopped" };
+      if (send.cardHeld?.() === true || heldByGate(got.e)) return { end: "never_left" };
+    } else if (limits.deadline - limits.clock.now() <= 0) {
+      return { end: "limit" };
+    }
+    held.add(m.itemId);
+  }
+  const ready: Mutation[] = [];
+  for (const m of pending) {
+    if (held.has(m.itemId)) continue;
+    if (!over(m)) {
+      ready.push(m);
+      continue;
+    }
+    const v = versions.get(m.itemId);
+    let sealed: Mutation | null = null;
+    try {
+      sealed = v === undefined || sealAbove === undefined ? null : sealAbove(m, v);
+    } catch {
+      sealed = null;
+    }
+    if (sealed === null) held.add(m.itemId);
+    else ready.push(sealed);
+  }
+  // An item held back late (its put could not be sealed) keeps its earlier changes back too.
+  return { ready: ready.filter((m) => !held.has(m.itemId)) };
+}
+
 /**
  * Sends [pending] once through [send] (null: nothing is sent), in the server's batches, until the first request that
  * fails, or the attempt's limit at [deadline] on [clock]: then whatever is in flight is cut off and the run ends. Each
  * request also has its own limit ([requestMs]). A change is handed to [send] only where [mayWrite] says yes for its vault
  * in the same step (a question that throws says no); one it holds back is neither taken nor unsure, so it is counted as
- * not sent, and a batch it holds back whole makes no request. Never throws.
+ * not sent, and a batch it holds back whole makes no request. A put over a flagged row ([flaggedAtRest]: the items whose
+ * row the copy keeps flagged, read with [pending], {@link readWaitingFlagged}; null where they could not be read, which
+ * counts every put; a caller that means none passes an empty set) leaves only sealed above the item's archived versions,
+ * read first ({@link aboveArchivedOnce}); one that cannot be sealed so is held back the same way. [flaggedAtRest] has no
+ * default: left out, every put is held back. Never throws.
  */
 export async function sendWaitingOnce(
   pending: readonly Mutation[],
   send: SendOnce | null,
   mayWrite: MayWrite,
+  flaggedAtRest: ReadonlySet<string> | null,
   opts: { requestMs?: number; deadline?: number; clock?: PolicyWipeClock } = {},
 ): Promise<SentOnce> {
   const clock = opts.clock ?? realClock;
@@ -233,11 +345,16 @@ export async function sendWaitingOnce(
   let requests = 0;
   if (send === null) return { taken, unsure, requests, end: "no_session" };
   const may = allowedBy(mayWrite);
-  for (let at = 0; at < pending.length; at += POLICY_WIPE_BATCH) {
+  // Anything else than a set or null in its place (left out, or the options where it should stand) is not given.
+  const given = flaggedAtRest === null || typeof (flaggedAtRest as { has?: unknown } | undefined)?.has === "function" ? flaggedAtRest : undefined;
+  const made = await aboveArchivedOnce(pending, send, may, given, { requestMs, deadline, clock });
+  if ("end" in made) return { taken, unsure, requests, end: made.end };
+  const ready = made.ready;
+  for (let at = 0; at < ready.length; at += POLICY_WIPE_BATCH) {
     const left = deadline - clock.now();
     if (left <= 0) return { taken, unsure, requests, end: "limit" };
     // Asked here, in the same step as the hand-over below (nothing is awaited between them).
-    const batch = pending.slice(at, at + POLICY_WIPE_BATCH).filter(may);
+    const batch = ready.slice(at, at + POLICY_WIPE_BATCH).filter(may);
     if (batch.length === 0) continue;
     const limit = new AbortController();
     type Outcome = { kind: "answer"; resp: PushResponse } | { kind: "error"; e: unknown } | { kind: "limit" };
@@ -307,12 +424,21 @@ export async function sendWaitingOnce(
  * may have refused the mark outside it, which the transport's gate reads): once the copy carries it, the batch is
  * refused with {@link CopyStoppedError} and nothing more is sent. The checks above follow that read, in the step that
  * hands the batch to the transport.
+ *
+ * A put over a row the copy keeps flagged leaves only sealed above the item's archived versions, read through [wire]
+ * under the same checks as a push and opened with [account], the account open in the tab; where none is open, such a
+ * put is not sent ({@link sendWaitingOnce}).
  */
 export function senderForCopy(
   client: { getTokens(): unknown; boundUserId: string | null; handedOn?(signal: AbortSignal): boolean; cardFirst?: { held(): boolean } },
-  wire: { pushMutations(mutations: Mutation[], opts: { signal?: AbortSignal }): Promise<PushResponse>; sync?(since: number): Promise<{ readonly removedGrants: readonly string[]; readonly full?: boolean }> },
+  wire: {
+    pushMutations(mutations: Mutation[], opts: { signal?: AbortSignal }): Promise<PushResponse>;
+    sync?(since: number): Promise<{ readonly removedGrants: readonly string[]; readonly full?: boolean }>;
+    itemVersions?(itemId: string): Promise<{ readonly versions: readonly ItemVersion[] }>;
+  },
   userId: string,
   mayWrite: MayWrite,
+  account?: SealsAbove,
 ): SendOnce | null {
   const holds = (): boolean => client.getTokens() !== null && client.boundUserId === userId;
   if (!holds()) return null;
@@ -326,10 +452,27 @@ export function senderForCopy(
   };
   // The transport says whether the push was handed to the network (a client that cannot tell: taken as handed on).
   const handedOn = client.handedOn;
-  const told: { left?: (signal: AbortSignal) => boolean; cardHeld: () => boolean; removedSince?: (since: number) => Promise<readonly string[]> } = {
+  const told: {
+    left?: (signal: AbortSignal) => boolean;
+    cardHeld: () => boolean;
+    removedSince?: (since: number) => Promise<readonly string[]>;
+    versionsOf?: (itemId: string) => Promise<readonly ItemVersion[]>;
+    sealAbove?: (m: Mutation, versions: readonly ItemVersion[]) => Mutation | null;
+  } = {
     // The card's state as the transport's card check reads it, asked when a try has ended (no card check: verified).
     cardHeld: () => client.cardFirst?.held() === true,
   };
+  // An item's archived versions, asked with the same checks as a send.
+  const itemVersions = wire.itemVersions;
+  if (itemVersions !== undefined) {
+    told.versionsOf = async (itemId: string): Promise<readonly ItemVersion[]> => {
+      const copy = await readWaiting(userId);
+      if (copy.kind === "read" && copy.stopped) throw new CopyStoppedError();
+      if (!holds()) throw new NotThisAccountError();
+      return (await itemVersions.call(wire, itemId)).versions;
+    };
+  }
+  if (account !== undefined) told.sealAbove = (m: Mutation, versions: readonly ItemVersion[]) => sealedAboveVersions(account, m, versions);
   if (handedOn !== undefined) told.left = (signal: AbortSignal) => handedOn.call(client, signal);
   // The server's word on the vaults it no longer serves to the account, asked with the same checks as a send.
   const sync = wire.sync;
@@ -660,6 +803,27 @@ export interface PolicyWipeNotice {
   readonly held: number;
   /** The changes parked with those held copies: not sent, kept with them, never counted in [unsent]. */
   readonly parked: number;
+  /**
+   * The owed conflict copies that went with the copy, counted apart from the changes (absent: none): those whose put
+   * never left. Copies the open page kept in its memory are not counted: its later syncs send them.
+   */
+  readonly owed?: number;
+  /** Of the owed conflict copies that went with the copy, those whose put left before the removal and got no answer (absent: none). */
+  readonly owedUnsure?: number;
+  /**
+   * The newer versions whose conflict copies were given up that went with the copy, counted apart again (absent: none).
+   * Those the open page kept in its memory are not counted, nor those the held copies keep (they stay with them).
+   */
+  readonly givenUp?: number;
+}
+
+/** The owed copies' counts of a notice, each only where above 0 (so that a notice with none reads as before). */
+function owedOf(n: { readonly owed?: unknown; readonly owedUnsure?: unknown; readonly givenUp?: unknown }): { owed?: number; owedUnsure?: number; givenUp?: number } {
+  const above = (x: unknown): number => (typeof x === "number" && Number.isSafeInteger(x) && x > 0 ? x : 0);
+  const owed = above(n.owed);
+  const owedUnsure = above(n.owedUnsure);
+  const givenUp = above(n.givenUp);
+  return { ...(owed > 0 ? { owed } : {}), ...(owedUnsure > 0 ? { owedUnsure } : {}), ...(givenUp > 0 ? { givenUp } : {}) };
 }
 
 /** A notice as it is handed to be kept or said: the counts of held copies and their parked changes, where absent, are 0. */
@@ -687,10 +851,10 @@ function readAll(storage: Pick<Storage, "getItem">): Record<string, KeptNotice> 
   const out: Record<string, KeptNotice> = {};
   if (!o || typeof o !== "object" || Array.isArray(o)) return out;
   for (const [copy, v] of Object.entries(o as Record<string, unknown>)) {
-    const n = v as { server?: unknown; unsent?: unknown; unsure?: unknown; held?: unknown; parked?: unknown; gone?: unknown } | null;
+    const n = v as { server?: unknown; unsent?: unknown; unsure?: unknown; held?: unknown; parked?: unknown; owed?: unknown; owedUnsure?: unknown; givenUp?: unknown; gone?: unknown } | null;
     if (!n || typeof n !== "object" || typeof n.server !== "string" || typeof n.gone !== "boolean") continue;
     const count = (x: unknown): number | null => (typeof x === "number" && Number.isSafeInteger(x) && x >= 0 ? x : null);
-    out[copy] = { server: n.server, unsent: count(n.unsent), unsure: count(n.unsure) ?? 0, held: count(n.held) ?? 0, parked: count(n.parked) ?? 0, gone: n.gone };
+    out[copy] = { server: n.server, unsent: count(n.unsent), unsure: count(n.unsure) ?? 0, held: count(n.held) ?? 0, parked: count(n.parked) ?? 0, ...owedOf(n), gone: n.gone };
   }
   return out;
 }
@@ -704,7 +868,7 @@ function writeAll(all: Record<string, KeptNotice>, storage: Store): void {
 export function keepPolicyWipeNotice(copy: string, n: PolicyWipeNoticeIn, gone: boolean, storage: Store = localStorage): void {
   try {
     const all = readAll(storage);
-    all[copy] = { server: n.server, unsent: n.unsent, unsure: n.unsure, held: n.held ?? 0, parked: n.parked ?? 0, gone };
+    all[copy] = { server: n.server, unsent: n.unsent, unsure: n.unsure, held: n.held ?? 0, parked: n.parked ?? 0, ...owedOf(n), gone };
     writeAll(all, storage);
   } catch {
     /* storage unreachable: the notice cannot be kept; the wipe itself is not held back for it */
@@ -731,7 +895,7 @@ export function detachPolicyWipeNotice(copy: string, storage: Store = localStora
 function heldNotice(copy: string, storage: Store = localStorage): PolicyWipeNotice | null {
   try {
     const n = readAll(storage)[copy];
-    return n && !n.gone ? { server: n.server, unsent: n.unsent, unsure: n.unsure, held: n.held, parked: n.parked } : null;
+    return n && !n.gone ? { server: n.server, unsent: n.unsent, unsure: n.unsure, held: n.held, parked: n.parked, ...owedOf(n) } : null;
   } catch {
     return null;
   }
@@ -764,13 +928,14 @@ export function takePolicyWipeNotice(storage: Store = localStorage, took?: (copy
       took?.(copy);
       said =
         said === null
-          ? { server: n.server, unsent: n.unsent, unsure: n.unsure, held: n.held, parked: n.parked }
+          ? { server: n.server, unsent: n.unsent, unsure: n.unsure, held: n.held, parked: n.parked, ...owedOf(n) }
           : {
               server: n.server,
               unsent: said.unsent === null || n.unsent === null ? null : said.unsent + n.unsent,
               unsure: said.unsure + n.unsure,
               held: said.held + n.held,
               parked: said.parked + n.parked,
+              ...owedOf({ owed: (said.owed ?? 0) + (n.owed ?? 0), owedUnsure: (said.owedUnsure ?? 0) + (n.owedUnsure ?? 0), givenUp: (said.givenUp ?? 0) + (n.givenUp ?? 0) }),
             };
       delete all[copy];
     }
@@ -981,7 +1146,8 @@ async function runOnceMarked(userId: string, server: string, send: SendOnce | nu
     const d = await wipe(userId, limits);
     return { notice: d === "gone" ? held : null, gone: d === "gone", sent: null, ...(d === "not_carried" ? { notCarried: true as const } : {}) };
   }
-  const first = await readWaiting(userId);
+  // Read with the rows the copy keeps flagged: a put over one leaves only sealed above the item's archived versions.
+  const first = await readWaitingFlagged(userId);
   if (first.kind === "none") return { notice: null, gone: true, sent: null }; // no copy, or another run wiped it: nothing is said
   // The copy carries its own stop (the browser may have refused the mark outside it): it is left as it is.
   if (first.kind === "read" && first.stopped) return leaveStoppedCopy(userId);
@@ -996,7 +1162,7 @@ async function runOnceMarked(userId: string, server: string, send: SendOnce | nu
   // Nothing is sent and nothing removed; the copy stays closed for new changes, and the rule's next read tries again.
   if (removed === null) return { notice: null, gone: false, sent: null, unlearned: true };
   const toSend = first.kind === "read" ? first.pending.filter((m) => !removed.has(m.vaultId)) : [];
-  const sent = first.kind === "read" ? await sendWaitingOnce(toSend, send, mayWrite, { requestMs: limits.requestMs, deadline, clock }) : null;
+  const sent = first.kind === "read" ? await sendWaitingOnce(toSend, send, mayWrite, first.flagged ?? null, { requestMs: limits.requestMs, deadline, clock }) : null;
   // The try was held back in front of the network for the server's card, or refused there by the traffic gate (a fork
   // at the moment of the try): nothing of it left, and nothing is wiped. The
   // copy stays closed for new changes; the rule's next run (the card's verify reads the rule again, as does the next
@@ -1020,10 +1186,51 @@ async function runOnceMarked(userId: string, server: string, send: SendOnce | nu
   // The copy vanished under the run all the same (a wipe that did not take the lock, such as a store's own clean-up of a
   // copy it cannot write): what waited in it is counted from this run's own first read and what the server took since,
   // never as "nothing was lost".
-  const notice: PolicyWipeNotice = { server, ...counted(first.kind === "read" && atWipe.kind === "none" ? first : atWipe, sent, kept) };
-  keepPolicyWipeNotice(userId, notice, false);
+  // The owed conflict copies the copy keeps go with it, counted apart from the changes (read from the rows at rest, no
+  // key needed): all of them, until the open page, where there is one, says which it kept in its memory.
+  const owedAtRest = await owedCopyIdsAtRest(userId);
+  // The newer versions whose conflict copies were given up that the copy keeps go with it too, counted apart again: all
+  // of them, until the open page says which it kept in its memory. Those the held copies keep stay with them (carried).
+  const givenUpRead = await givenUpIdsAtRestRead(userId);
+  const givenUpAtRest = Array.isArray(givenUpRead) ? givenUpRead : [];
+  const before: PolicyWipeNotice = {
+    server,
+    ...counted(first.kind === "read" && atWipe.kind === "none" ? first : atWipe, sent, kept),
+    ...owedOf({ owed: owedAtRest.length, givenUp: givenUpAtRest.length }),
+  };
+  keepPolicyWipeNotice(userId, before, false);
   const d = await wipe(userId, limits);
+  // Once the deletion was made or asked of the browser, the open page has let go of the copy, and its move has ended:
+  // the copies it kept are not said, and those whose put left in its one send and got no answer are said as such.
+  let notice = before;
+  if ((d === "gone" || d === "blocked") && limits.owedGoneWith !== undefined && (owedAtRest.length > 0 || givenUpAtRest.length > 0)) {
+    const g = owedAtRest.length === 0 ? { gone: 0, unsure: 0 } : await limits.owedGoneWith(owedAtRest).catch(() => null);
+    // Never sent, so none of them is unsure: those that went with the copy are the page's two counts together.
+    const gaveUp = givenUpAtRest.length === 0 ? { gone: 0, unsure: 0 } : await limits.owedGoneWith(givenUpAtRest).catch(() => null);
+    if (g !== null && gaveUp !== null) {
+      notice = { ...withoutOwed(before), ...owedOf({ owed: g.gone, owedUnsure: g.unsure, givenUp: gaveUp.gone + gaveUp.unsure }) };
+      keepOwedCounts(userId, notice);
+    }
+  }
   return { notice: d === "gone" ? notice : null, gone: d === "gone", sent, ...(d === "not_carried" ? { notCarried: true as const } : {}) };
+}
+
+/** The notice kept for [copy], if one still is (not said yet), with the owed copies' counts of [n]; its other counts and whether the copy is gone stay. */
+function keepOwedCounts(copy: string, n: PolicyWipeNotice, storage: Store = localStorage): void {
+  try {
+    const all = readAll(storage);
+    const kept = all[copy];
+    if (!kept) return;
+    all[copy] = { ...withoutOwed(kept), ...owedOf(n), gone: kept.gone };
+    writeAll(all, storage);
+  } catch {
+    /* storage unreachable: the notice keeps the count read before the removal */
+  }
+}
+
+/** [n] without its owed copies' counts. */
+function withoutOwed(n: PolicyWipeNotice): PolicyWipeNotice {
+  return { server: n.server, unsent: n.unsent, unsure: n.unsure, held: n.held, parked: n.parked };
 }
 
 /** [userId]'s copy read as {@link readWaiting} reads it, or null when the read does not come back within [ms]. */

@@ -14,6 +14,7 @@ import { initSodium } from "../crypto/sodium";
 import { Account, OldSignInRoadClosedError } from "./account";
 import { SessionWrap } from "./sessionwrap";
 import { memoryClientState } from "./accountstatesync";
+import { openAskGrace } from "./askanswer.testkit";
 import { decodeAccountState, emptyAccountState, isBlankAccountState, withPersonal } from "./accountstate";
 import { FakeSharedLogs, vaultMadeBy } from "./fakesharedlogs.testkit";
 import { type ItemWire, NoPersonalVaultError, ReauthStaleSessionError, VaultStore } from "./store";
@@ -380,6 +381,7 @@ describe("A9 — second API-review round (VaultStore / Account)", () => {
       await s.sync();
       const label = tombstoneFirst ? "tombstone first" : "unheld row first";
       expect(s.get(x)?.vaultId, label).toBe(p);
+      await openAskGrace(s);
       expect(s.openItem(x)?.doc, label).toEqual(doc);
       expect(s.quarantinedItems(), label).toEqual([]);
       expect(s.notices().filter((n) => n.kind === "wrong-vault"), label).toHaveLength(0);

@@ -5,7 +5,9 @@ import { earlierAccountAt, FORGETTING_KEY } from "../vault/selfidentity";
 import {
   fill,
   GATE_CANCEL,
+  givenUpLine,
   IDENTITY_FAULT,
+  owedCopiesLine,
   REMADE_ACCOUNT_CONFIRM,
   REMADE_ACCOUNT_CONFIRM_ALWAYS,
   REMADE_ACCOUNT_CONFIRM_COPY_ALL_SENT,
@@ -122,7 +124,25 @@ export function confirmLines(email: string, copy: EarlierCopy): string[] {
         : held === 1
           ? REMADE_ACCOUNT_CONFIRM_HELD_ONE_UNSENT
           : fill(REMADE_ACCOUNT_CONFIRM_HELD_UNSENT, email, String(held));
-  return [fill(REMADE_ACCOUNT_CONFIRM, email), ...(copyLine === null ? [] : [copyLine]), REMADE_ACCOUNT_CONFIRM_ALWAYS];
+  // The owed conflict copies the copy keeps go with it: counted apart from the changes, after the copy's line. Then the
+  // given-up versions the copy and its held copies keep, which go with them, counted apart again.
+  const owedLine = owedCopiesLine(copy.owed ?? 0, "remove");
+  const givenUpGoes = givenUpLine(copy.givenUp ?? 0, "remove");
+  return [
+    fill(REMADE_ACCOUNT_CONFIRM, email),
+    ...(copyLine === null ? [] : [copyLine]),
+    ...(owedLine === undefined ? [] : [owedLine]),
+    ...(givenUpGoes === undefined ? [] : [givenUpGoes]),
+    REMADE_ACCOUNT_CONFIRM_ALWAYS,
+  ];
+}
+
+/**
+ * The line after the earlier account was forgotten: the forgetting's own, then the [owed] copies that went with its copy,
+ * then the [givenUp] versions that went with it.
+ */
+export function forgottenLine(email: string, owed: number | undefined, givenUp?: number): string {
+  return [fill(REMADE_ACCOUNT_FORGOTTEN, email), owedCopiesLine(owed ?? 0, "removed"), givenUpLine(givenUp ?? 0, "removed")].filter((l): l is string => l !== undefined).join(" ");
 }
 
 /**
@@ -170,7 +190,7 @@ export function EarlierAccountOffer({ offer, server, onKeep, onDone }: { offer: 
       const r = await forgetEarlierAccount(offer.email, offer.userId, shown, offer.served);
       switch (r.kind) {
         case "forgotten":
-          onDone(fill(REMADE_ACCOUNT_FORGOTTEN, offer.email));
+          onDone(forgottenLine(offer.email, r.owed, r.givenUp));
           return;
         case "nothing_to_forget":
           onDone(fill(REMADE_ACCOUNT_NOTHING_TO_FORGET, offer.email));

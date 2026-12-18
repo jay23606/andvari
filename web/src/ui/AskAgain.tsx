@@ -1,5 +1,6 @@
 import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useId, useReducer, useRef, useState } from "react";
 import { type AskAnswer, type AskGate, AskGateStub, type AskState, type SecretField, type SecretUse, type VaultStore } from "../vault/store";
+import { WebAskGate } from "../vault/askgate";
 import {
   ASK_CANCEL,
   ASK_CONFIRM,
@@ -8,8 +9,11 @@ import {
   ASK_SETTING_LINE_PASSWORD,
   ASK_SETTING_ROW,
   ASK_TITLE_COPY,
+  ASK_TITLE_DOWNLOAD,
   ASK_TITLE_SETTING_OFF,
   ASK_TITLE_SHOW,
+  ASK_UNCHECKED,
+  ASK_UNCHECKED_SETTING_OFF,
   ASK_WAIT,
   ASK_WAIT_ONE,
   ASK_WRONG_PASSWORD,
@@ -51,14 +55,23 @@ export type AskHost = {
   gate: AskGate | null;
   /** The value of [field] of [itemId] for [use], through the gate; null when there is no gate or no yes. */
   request(itemId: string, field: SecretField, use: SecretUse): Promise<string | null>;
+  /** The password of version [rev] of [itemId] in [vaultId] for [use], through the gate; null when it has none or no yes. */
+  requestVersion(itemId: string, vaultId: string, rev: number, use: SecretUse): Promise<string | null>;
+  /** Whether a whole file of [itemId] may be taken now, through the gate's ask; false when it has none or no yes. */
+  requestOpen(itemId: string, use: SecretUse): Promise<boolean>;
+  /**
+   * Whether a value the store makes from [itemId] (its current one-time code) may be shown now, through the gate's ask
+   * with the show title; false when it has none or no yes. The store's own gated road then answers, and checks again.
+   */
+  requestShow(itemId: string): Promise<boolean>;
   /** The setting: on at once, off through the ask. */
   setOn(on: boolean): Promise<void>;
   /** The dialog, while the gate has an ask on show. */
   dialog: ReactNode;
 };
 
-/** One request a host made: a fresh object per request, so it is equal only to itself. */
-type Started = { use: NonNullable<AskState>["use"]; itemId: string | null };
+/** One request a host made: a fresh object per request, so it is equal only to itself. [file]: a whole file is asked for. */
+type Started = { use: NonNullable<AskState>["use"]; itemId: string | null; file?: boolean };
 
 /** The latest request started on each gate, by any host. The gate shows one ask at a time: the latest request's. */
 const latest = new WeakMap<AskGate, Started>();
@@ -103,15 +116,21 @@ export function useAskHost(gate: AskGate | null): AskHost {
   return {
     gate,
     request: (itemId, field, use) => (gate ? around({ use, itemId }, () => gate.requestSecret(itemId, field, use), null) : Promise.resolve(null)),
+    // Only the web vault's own gate reads an earlier version; any other gate hands no version out.
+    requestVersion: (itemId, vaultId, rev, use) =>
+      gate instanceof WebAskGate ? around({ use, itemId }, () => gate.requestVersionPassword(itemId, vaultId, rev, use), null) : Promise.resolve(null),
+    requestOpen: (itemId, use) => (gate instanceof WebAskGate ? around({ use, itemId, file: true }, () => gate.requestOpen(itemId, use), false) : Promise.resolve(false)),
+    requestShow: (itemId) => (gate instanceof WebAskGate ? around({ use: "show", itemId }, () => gate.requestOpen(itemId, "show"), false) : Promise.resolve(false)),
     setOn: (on) => (gate ? around({ use: "setting-off", itemId: null }, () => gate.setAskAgain(on), undefined) : Promise.resolve()),
     dialog:
       gate && isMine(ask) ? (
         <AskDialog
           key={`${ask.use}:${ask.itemId ?? ""}`}
-          title={askTitle(ask.use)}
+          title={mine.current?.file === true ? ASK_TITLE_DOWNLOAD : askTitle(ask.use)}
           line={ask.use === "setting-off" ? null : ASK_LINE}
           waitUntil={ask.waitUntil}
           answer={(given) => gate.answerAsk(given)}
+          uncheckedLine={ask.use === "setting-off" ? ASK_UNCHECKED_SETTING_OFF : ASK_UNCHECKED}
           waitAfter={() => gate.ask?.waitUntil ?? null}
           cancel={() => gate.cancelAsk()}
           onAnswered={redraw}
@@ -263,7 +282,7 @@ export function AskDialog({ title, line: underTitle, waitUntil, answer: check, u
               aria-label={ASK_PASSWORD_FIELD}
               className="mono"
               type={visible ? "text" : "password"}
-              autoComplete="current-password"
+              autoComplete="off"
               value={typed}
               disabled={busy}
               aria-invalid={line !== "" ? true : undefined}

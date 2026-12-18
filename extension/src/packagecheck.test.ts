@@ -4,6 +4,7 @@
 import { strict as assert } from "node:assert";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { chromeStoreVersion } from "./storeversion.ts";
 
 const read = (f: string): string => readFileSync(new URL(f, import.meta.url), "utf-8");
 
@@ -40,4 +41,10 @@ test("the store package's fourth version part is set in one place, and the packa
   assert.ok(pkg.indexOf('execFileSync("zip"') > skip, "and nothing is zipped");
   // The public-instance release check (serverchoice.test.ts) and the test run stay the packaging's own.
   assert.match(pkg, /if \(!check\) \{\s*const baked = publicInstanceReleaseProblem\(\);/);
+});
+
+test("1.0.0's final store package is 1.0.0.2: its early package was 1.0.0.1", () => {
+  const m = /^const CHROME_STORE_PACKAGE = (\d+);$/m.exec(read("../package.mjs"));
+  assert.ok(m !== null, "package.mjs no longer names CHROME_STORE_PACKAGE the way this test reads it");
+  assert.equal(chromeStoreVersion("1.0.0", Number(m[1])), "1.0.0.2");
 });

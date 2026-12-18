@@ -1,9 +1,12 @@
 package io.silencelen.andvari.desktop.trust
 
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.InternalComposeUiApi
 import androidx.compose.ui.graphics.asComposeCanvas
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.PlatformContext
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.scene.CanvasLayersComposeScene
 import androidx.compose.ui.scene.ComposeSceneContext
 import androidx.compose.ui.semantics.SemanticsActions
@@ -30,13 +33,18 @@ import kotlin.test.assertTrue
 /**
  * The lock screen's line for a wrong master password is the password field's own description for as long as the line
  * stands, word for word as drawn: the desktop toolkit has no polite announcement, so a screen reader reads the line
- * whenever the focus is on the field, and the focus stays there for the next try. Typing does not take it away; it goes
+ * whenever the focus is on the field. The line itself takes the focus once when it comes; back in the field, the focus
+ * stays there for the next try and the line does not take it again. Typing does not take the description away; it goes
  * when the line goes.
  */
 class WrongPasswordLineDescribesTheFieldTest {
-    /** The lock screen in a window that reads what it shows. */
+    private class WindowFocus : WindowInfo {
+        override val isWindowFocused: Boolean get() = true
+    }
+
+    /** The lock screen in a focused window that reads what it shows and keeps the focus walk in [log]. */
     @OptIn(InternalComposeUiApi::class)
-    private class Window(m: TrustModel) {
+    private class Window(m: TrustModel, val log: MutableList<String> = ArrayList()) {
         private val owners = LinkedHashSet<SemanticsOwner>()
         private val platform = object : PlatformContext by PlatformContext.Empty {
             override val semanticsOwnerListener: PlatformContext.SemanticsOwnerListener = object : PlatformContext.SemanticsOwnerListener {
@@ -64,7 +72,9 @@ class WrongPasswordLineDescribesTheFieldTest {
         private var t = 0L
 
         init {
-            scene.setContent { MaterialTheme { TrustApp(m, null, "log") } }
+            scene.setContent {
+                CompositionLocalProvider(LocalFocusLog provides log, LocalWindowInfo provides WindowFocus()) { MaterialTheme { TrustApp(m, null, "log") } }
+            }
             frames()
         }
 
@@ -132,12 +142,14 @@ class WrongPasswordLineDescribesTheFieldTest {
             assertEquals(UiText.ph(Placeholder.UNLOCK_WRONG_PASSWORD).shown(), line)
             assertEquals(1, w.drawing(line).size, "the line is drawn")
             assertEquals(listOf(line), w.field().config.getOrNull(SemanticsProperties.ContentDescription), "the field's description is the line")
-            assertTrue(w.fieldFocused(), "the focus stays in the field while the line stands")
-            // A key typed into the field keeps both the line and the description.
+            assertEquals(1, w.log.count { it == line }, "the line took the focus once when it came: ${w.log}")
+            // Back in the field, a key typed there keeps the line, the description and the focus in the field.
+            w.focusField()
             w.type("p")
             assertEquals(1, w.drawing(line).size, "the line still stands after a key")
             assertEquals(listOf(line), w.field().config.getOrNull(SemanticsProperties.ContentDescription), "still described after a key")
             assertTrue(w.fieldFocused(), "the focus stays in the field after a key")
+            assertEquals(1, w.log.count { it == line }, "the line did not take the focus again: ${w.log}")
             // The line goes, and the description with it.
             w.press(UiText.ph(Placeholder.DISMISS).shown())
             assertEquals(0, w.drawing(line).size, "the line is gone")

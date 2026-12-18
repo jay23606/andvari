@@ -261,6 +261,13 @@ export const UNSENT_LOST_NOT_CONFIRMED = "{0} changes made in this browser weren
  */
 export const UNSENT_LOST_NOT_CONFIRMED_ONE = "1 change made in this browser wasn't sent before andvari ended this browser's session, and it is lost.";
 /**
+ * Approved wording: the sign-out that deletes this browser's copy after its session ended (not revoked, not one this
+ * browser could not confirm), where one change made here was not sent. Counts only the person's own changes.
+ */
+export const UNSENT_LOST_SESSION_ENDED_ONE = "1 change made in this browser wasn't sent before your session ended, and it is lost.";
+/** Approved wording: as above, more than one. {0} the count. */
+export const UNSENT_LOST_SESSION_ENDED_MANY = "{0} changes made in this browser weren't sent before your session ended, and they are lost.";
+/**
  * PLACEHOLDER: a request that needed the session renewed, where this browser could not save the mark that a renewal is
  * on its way (its storage refused the write), so nothing was sent. Must say: this browser could not save what it needs to
  * renew the session, so nothing was sent; free some space in the browser's storage, or sign in again.
@@ -312,6 +319,108 @@ export const KEPT_CHANGES_ONE = "1 change hasn't been sent yet. It stays in this
 /** Approved wording: as above, more than one. {0} the count. */
 export const KEPT_CHANGES_MANY = "{0} changes haven't been sent yet. They stay in this browser and are sent when you sign in again.";
 
+// The conflict copies this browser owes: each one a newer version held here that a served older one displaced, waiting
+// for its own put to be taken. They are no change made in this browser (they may be another member's edits), so they
+// are counted apart from the changes, by where they are and what the moment does with them (owedCopiesLine).
+/** Approved wording: at an end of the session, the owed copies held only in this page's memory, which go with the page. */
+export const OWED_COPIES_IN_PAGE_ONE = "1 newer version of an item was waiting to be saved as a copy. It was only in this page, so it's removed with this session.";
+/** Approved wording: as above, more than one. {0} the count. */
+export const OWED_COPIES_IN_PAGE_MANY = "{0} newer versions of items were waiting to be saved as copies. They were only in this page, so they're removed with this session.";
+/** Approved wording: at an end of the session that deletes this browser's copy, the owed copies it kept. */
+export const OWED_COPIES_AT_REST_REMOVED_ONE = "1 newer version of an item was waiting to be saved as a copy. It's removed with this browser's copy.";
+/** Approved wording: as above, more than one. {0} the count. */
+export const OWED_COPIES_AT_REST_REMOVED_MANY = "{0} newer versions of items were waiting to be saved as copies. They're removed with this browser's copy.";
+/** Approved wording: at an end of the session where this browser's copy stays, the owed copies it keeps: the next sign-in sends them. */
+export const OWED_COPIES_AT_REST_STAY_ONE = "1 newer version of an item is waiting to be saved as a copy. It stays in this browser and is sent when you sign in again.";
+/** Approved wording: as above, more than one. {0} the count. */
+export const OWED_COPIES_AT_REST_STAY_MANY = "{0} newer versions of items are waiting to be saved as copies. They stay in this browser and are sent when you sign in again.";
+/** Approved wording: the person's own sign-out's question, the owed copies it removes, wherever they are kept. */
+export const OWED_COPIES_SIGN_OUT_ONE = "1 newer version of an item is waiting to be saved as a copy. Signing out removes it.";
+/** Approved wording: as above, more than one. {0} the count. */
+export const OWED_COPIES_SIGN_OUT_MANY = "{0} newer versions of items are waiting to be saved as copies. Signing out removes them.";
+/**
+ * Approved wording: the question before a removal of this browser's copy that is not a sign-out (Forget this server,
+ * Forget the earlier account, the removal of a stopped copy, Settings' turn-off and remove), after the changes' line: the
+ * owed copies kept in the copy that the removal takes with it.
+ */
+export const OWED_COPIES_REMOVE_ONE = "1 newer version of an item is waiting to be saved as a copy. It's removed with this browser's copy.";
+/** Approved wording: as above, more than one. {0} the count. */
+export const OWED_COPIES_REMOVE_MANY = "{0} newer versions of items are waiting to be saved as copies. They're removed with this browser's copy.";
+/**
+ * Approved wording: the question of Settings' turn-off and remove, after the changes' line and OWED_COPIES_REMOVE_*: the
+ * owed copies this page holds, which it keeps in its memory once the copy goes and sends at its later syncs.
+ */
+export const OWED_COPIES_CARRIED_ONE =
+  "1 newer version of an item is waiting to be saved as a copy. Without the offline copy, it stays only in this page until it's saved, so closing or reloading the page first removes it.";
+/** Approved wording: as above, more than one. {0} the count. */
+export const OWED_COPIES_CARRIED_MANY =
+  "{0} newer versions of items are waiting to be saved as copies. Without the offline copy, they stay only in this page until they're saved, so closing or reloading the page first removes them.";
+/**
+ * Approved wording: after a removal of this browser's copy that sent the owed copies once first, those whose put left in
+ * that send and got no answer in time, and went with the copy. {0} the server's name, {1} how many.
+ */
+export const OWED_COPIES_UNSURE_ONE = "1 newer version of an item was sent to be saved as a copy, but no answer came in time: it may or may not have reached {0}. Look for it in your vault.";
+/** Approved wording: as above, more than one. {0} the server's name, {1} how many. */
+export const OWED_COPIES_UNSURE_MANY =
+  "{1} newer versions of items were sent to be saved as copies, but no answer came in time: they may or may not have reached {0}. Look for them in your vault.";
+/**
+ * Approved wording: on the first screen of a start whose own wipe of a copy marked to be wiped on an earlier visit
+ * completed and removed owed copies kept in it, in place of OWED_COPIES_AT_REST_REMOVED_*. Never for a count of 0, never
+ * while that wipe is still owed.
+ */
+export const OWED_COPIES_REMOVED_AT_START_ONE = "This browser's copy has now been removed, with 1 newer version of an item that was waiting to be saved as a copy.";
+/** Approved wording: as above, more than one. {0} the count. */
+export const OWED_COPIES_REMOVED_AT_START_MANY = "This browser's copy has now been removed, with {0} newer versions of items that were waiting to be saved as copies.";
+/** Approved wording: the armed "Forget this server" in place of FORGET_ARMED_LABEL, where no change is counted and owed copies are. */
+export const FORGET_ANYWAY_LABEL = "Forget anyway";
+/** Approved wording: the armed turn-off in place of OFFLINE_COPY_OFF_ARMED_LABEL, where no change is counted and owed copies are. */
+export const OFFLINE_COPY_OFF_ANYWAY_LABEL = "Turn off anyway";
+/** Approved wording: the armed "Remove the offline copy now" in place of its press over changes, where no change is counted and owed copies are. */
+export const OFFLINE_COPY_REMOVE_ANYWAY_LABEL = "Remove anyway";
+// The newer versions whose conflict copies were given up (kept, never sent): counted apart from the copies still
+// waiting, by where they are and what the moment does with them (givenUpLine), each line right after the line of the
+// copies still waiting, with its own count.
+/** Approved wording: at an end of the session, the given-up versions held only in this page's memory, which go with the page. */
+export const GIVEN_UP_IN_PAGE_ONE = "1 newer version of an item couldn't be saved as a copy. It was only in this page, so it's removed with this session.";
+/** Approved wording: as above, more than one. {0} the count. */
+export const GIVEN_UP_IN_PAGE_MANY = "{0} newer versions of items couldn't be saved as copies. They were only in this page, so they're removed with this session.";
+/**
+ * Approved wording: at an end or a removal that deletes this browser's copy, and in the question before a removal that
+ * takes it, the given-up versions that go with it.
+ */
+export const GIVEN_UP_REMOVED_ONE = "1 newer version of an item couldn't be saved as a copy. It's removed with this browser's copy.";
+/** Approved wording: as above, more than one. {0} the count. */
+export const GIVEN_UP_REMOVED_MANY = "{0} newer versions of items couldn't be saved as copies. They're removed with this browser's copy.";
+/** Approved wording: at an end where this browser's copy, or a held copy, keeps them: the given-up versions that stay. */
+export const GIVEN_UP_STAY_ONE = "1 newer version of an item couldn't be saved as a copy. It stays in this browser.";
+/** Approved wording: as above, more than one. {0} the count. */
+export const GIVEN_UP_STAY_MANY = "{0} newer versions of items couldn't be saved as copies. They stay in this browser.";
+/** Approved wording: the person's own sign-out's question, the given-up versions it removes, wherever they are kept. */
+export const GIVEN_UP_SIGN_OUT_ONE = "1 newer version of an item couldn't be saved as a copy. Signing out removes it.";
+/** Approved wording: as above, more than one. {0} the count. */
+export const GIVEN_UP_SIGN_OUT_MANY = "{0} newer versions of items couldn't be saved as copies. Signing out removes them.";
+/**
+ * Approved wording: the question of Settings' turn-off and remove, the given-up versions this page holds, which it
+ * keeps in its memory once the copy goes.
+ */
+export const GIVEN_UP_CARRIED_ONE = "1 newer version of an item couldn't be saved as a copy. Without the offline copy, it stays only in this page, so locking andvari, signing out, or closing or reloading the page removes it.";
+/** Approved wording: as above, more than one. {0} the count. */
+export const GIVEN_UP_CARRIED_MANY = "{0} newer versions of items couldn't be saved as copies. Without the offline copy, they stay only in this page, so locking andvari, signing out, or closing or reloading the page removes them.";
+/**
+ * Approved wording: on the first screen after a made wipe of a copy that removed given-up versions its end did not
+ * say, after OWED_COPIES_REMOVED_AT_START_* where both are said. Never for a count of 0.
+ */
+export const GIVEN_UP_REMOVED_AT_START_ONE = "This browser's copy has now been removed, with 1 newer version of an item that couldn't be saved as a copy.";
+/** Approved wording: as above, more than one. {0} the count. */
+export const GIVEN_UP_REMOVED_AT_START_MANY = "This browser's copy has now been removed, with {0} newer versions of items that couldn't be saved as copies.";
+/**
+ * Approved wording: "Remove from this device" of a held copy that keeps given-up versions, said right after
+ * HELD_REMOVE_CONFIRM. Never at the held copy's own end on its day.
+ */
+export const HELD_REMOVE_GIVEN_UP_ONE = "This also removes 1 newer version of an item that couldn't be saved as a copy.";
+/** Approved wording: as above, more than one. {0} the count. */
+export const HELD_REMOVE_GIVEN_UP_MANY = "This also removes {0} newer versions of items that couldn't be saved as copies.";
+
 // Design §4.4: this browser's copy is never deleted over changes that were not sent without the
 // person having been told how many. Said before "Sign out", "Forget this server" and turning the offline copy off or
 // removing it; the act then needs a second click. Filled by unsentLine (session.ts counts them).
@@ -348,6 +457,11 @@ export const SIGN_IN_ENDED_KEPT = "No session is open in this browser now. Its c
  * after its count line: it says no later send, since no browser opens that account.
  */
 export const SIGN_IN_ENDED_KEPT_OPERATOR = "No session is open in this browser now. Its copy of your account stays here until you sign out of it below.";
+/**
+ * Approved wording: SIGN_IN_ENDED_KEPT in its place where the same line says that owed copies held only in this page are
+ * removed with the session (OWED_COPIES_IN_PAGE_ONE, _MANY): only the copy kept at rest stays.
+ */
+export const SIGN_IN_ENDED_KEPT_COPY = "No session is open in this browser now. Its copy of your account stays here until you sign out of it below.";
 /** The button beside that line in Settings, where the vault is open. */
 export const UNSENT_SEND_FIRST = "Try sending them first";
 /** After that button, when every change was sent: nothing is lost now, and the act needs one click again. */
@@ -472,6 +586,133 @@ export function operatorUnsentLine(unsent: number | null): string | undefined {
   if (unsent <= 0) return undefined;
   return unsent === 1 ? OPERATOR_UNSENT_ONE : fill(OPERATOR_UNSENT_MANY, String(unsent));
 }
+
+/**
+ * Where owed conflict copies are, and what the moment does with them: only in this page's memory, at an end of the
+ * session ("inPage"); in this browser's copy, at an end or a removal that deletes it ("removed") or an end where it stays
+ * ("stays"); the person's own sign-out's question, which removes them wherever they are ("signOut"); the question before
+ * a removal of the copy that is not a sign-out, those the copy keeps that go with it ("remove"); the question of
+ * Settings' turn-off and remove, those this page holds, which it keeps in its memory once the copy goes ("carried"); and
+ * after a removal that sent them once first, those whose put left in that send and got no answer ("unsure"); and on the
+ * first screen of a start whose own wipe of a copy marked to be wiped earlier removed them with it ("removedAtStart").
+ */
+export type OwedCopiesWhere = "inPage" | "removed" | "stays" | "signOut" | "remove" | "carried" | "unsure" | "removedAtStart";
+
+const OWED_COPIES_LINES: Readonly<Record<OwedCopiesWhere, readonly [string, string]>> = {
+  inPage: [OWED_COPIES_IN_PAGE_ONE, OWED_COPIES_IN_PAGE_MANY],
+  removed: [OWED_COPIES_AT_REST_REMOVED_ONE, OWED_COPIES_AT_REST_REMOVED_MANY],
+  stays: [OWED_COPIES_AT_REST_STAY_ONE, OWED_COPIES_AT_REST_STAY_MANY],
+  signOut: [OWED_COPIES_SIGN_OUT_ONE, OWED_COPIES_SIGN_OUT_MANY],
+  remove: [OWED_COPIES_REMOVE_ONE, OWED_COPIES_REMOVE_MANY],
+  carried: [OWED_COPIES_CARRIED_ONE, OWED_COPIES_CARRIED_MANY],
+  unsure: [OWED_COPIES_UNSURE_ONE, OWED_COPIES_UNSURE_MANY],
+  removedAtStart: [OWED_COPIES_REMOVED_AT_START_ONE, OWED_COPIES_REMOVED_AT_START_MANY],
+};
+
+/**
+ * The line for [n] owed conflict copies that are [where] (none for 0): the one place their words are chosen. [server]:
+ * the server's name, which only the "unsure" line says.
+ */
+export function owedCopiesLine(n: number, where: OwedCopiesWhere, server = ""): string | undefined {
+  if (n <= 0) return undefined;
+  const [one, many] = OWED_COPIES_LINES[where];
+  if (where === "unsure") return n === 1 ? fill(one, server) : fill(many, server, String(n));
+  return n === 1 ? one : fill(many, String(n));
+}
+
+/**
+ * Where newer versions whose conflict copies were given up are, and what the moment does with them, as for the copies
+ * still waiting ({@link OwedCopiesWhere}): a removal's question and the line after it ("remove", "removed") say the same
+ * words; none is ever sent, so none is "unsure".
+ */
+export type GivenUpWhere = "inPage" | "removed" | "remove" | "stays" | "signOut" | "carried" | "removedAtStart";
+
+const GIVEN_UP_LINES: Readonly<Record<GivenUpWhere, readonly [string, string]>> = {
+  inPage: [GIVEN_UP_IN_PAGE_ONE, GIVEN_UP_IN_PAGE_MANY],
+  removed: [GIVEN_UP_REMOVED_ONE, GIVEN_UP_REMOVED_MANY],
+  remove: [GIVEN_UP_REMOVED_ONE, GIVEN_UP_REMOVED_MANY],
+  stays: [GIVEN_UP_STAY_ONE, GIVEN_UP_STAY_MANY],
+  signOut: [GIVEN_UP_SIGN_OUT_ONE, GIVEN_UP_SIGN_OUT_MANY],
+  carried: [GIVEN_UP_CARRIED_ONE, GIVEN_UP_CARRIED_MANY],
+  removedAtStart: [GIVEN_UP_REMOVED_AT_START_ONE, GIVEN_UP_REMOVED_AT_START_MANY],
+};
+
+/** The line for [n] given-up versions that are [where] (none for 0): the one place their words are chosen. */
+export function givenUpLine(n: number, where: GivenUpWhere): string | undefined {
+  if (n <= 0) return undefined;
+  const [one, many] = GIVEN_UP_LINES[where];
+  return n === 1 ? one : fill(many, String(n));
+}
+
+/**
+ * The lines of one note of a made wipe of a copy (the first screen after it): the [n] copies still waiting that it
+ * removed, then the [g] given-up versions; none for 0.
+ */
+export function removedAtStartLines(n: number, g: number): string[] {
+  return [owedCopiesLine(n, "removedAtStart"), givenUpLine(g, "removedAtStart")].filter((l): l is string => l !== undefined);
+}
+
+/** The line "Remove from this device" adds after its question for the [n] given-up versions the held copy keeps (none for 0). */
+export function heldRemoveGivenUpLine(n: number): string | undefined {
+  if (n <= 0) return undefined;
+  return n === 1 ? HELD_REMOVE_GIVEN_UP_ONE : fill(HELD_REMOVE_GIVEN_UP_MANY, String(n));
+}
+
+/**
+ * The owed conflict copies a removal of this browser's copy that is not a sign-out meets, as its question counts them:
+ * [remove], those the copy keeps that go with it; [carried], those the open page holds and keeps in its memory (only
+ * Settings' turn-off and remove, where a vault is open, has any). The given-up versions, counted apart the same way
+ * ([givenUpRemove], [givenUpCarried]; absent counts none).
+ */
+export type OwedAtRemoval = { readonly remove: number; readonly carried: number; readonly givenUpRemove?: number; readonly givenUpCarried?: number };
+
+/**
+ * The lines of [owed] in a question before a removal, after the changes' line: those that go, then those the page keeps;
+ * each given-up line right after the line of the copies still waiting of its kind.
+ */
+export function owedAtRemovalLines(owed: OwedAtRemoval | null | undefined): string[] {
+  if (owed == null) return [];
+  return [owedCopiesLine(owed.remove, "remove"), givenUpLine(owed.givenUpRemove ?? 0, "remove"), owedCopiesLine(owed.carried, "carried"), givenUpLine(owed.givenUpCarried ?? 0, "carried")].filter(
+    (l): l is string => l !== undefined,
+  );
+}
+
+/**
+ * The lines after a removal of this browser's copy for the owed conflict copies that went with it ([gone.gone]), then
+ * the given-up versions that went with it ([gone.givenUpGone]), then those whose put left in the one send before it and
+ * got no answer ([gone.unsure], with the [server]'s name). Copies the open page kept in its memory are not said: its
+ * later syncs send them.
+ */
+export function owedAfterRemovalLines(gone: { readonly gone: number; readonly unsure: number; readonly givenUpGone?: number } | null | undefined, server: string): string[] {
+  if (gone == null) return [];
+  return [owedCopiesLine(gone.gone, "removed"), givenUpLine(gone.givenUpGone ?? 0, "removed"), owedCopiesLine(gone.unsure, "unsure", server)].filter((l): l is string => l !== undefined);
+}
+
+/** Whether [owed] counts any owed copy or given-up version: a question is then asked before the removal, also with no change counted. */
+export function owedAtRemovalCounted(owed: OwedAtRemoval | null | undefined): boolean {
+  return owed != null && (owed.remove > 0 || owed.carried > 0 || (owed.givenUpRemove ?? 0) > 0 || (owed.givenUpCarried ?? 0) > 0);
+}
+
+/** Whether [a] and [b] count the same owed copies and given-up versions (none counted is the same as no count). */
+export function sameOwedCount(a: OwedAtRemoval | null | undefined, b: OwedAtRemoval | null | undefined): boolean {
+  return (
+    (a?.remove ?? 0) === (b?.remove ?? 0) &&
+    (a?.carried ?? 0) === (b?.carried ?? 0) &&
+    (a?.givenUpRemove ?? 0) === (b?.givenUpRemove ?? 0) &&
+    (a?.givenUpCarried ?? 0) === (b?.givenUpCarried ?? 0)
+  );
+}
+
+/**
+ * [ask], the paragraphs of {@link stoppedCopyRemoveAsk}, with the [owed] copies the removal takes said after the count of
+ * the changes, then the [givenUp] versions it takes, before the hint that closes the question; as it was for none.
+ */
+export function stoppedCopyRemoveAskWithOwed(ask: readonly string[], owed: number, givenUp = 0): string[] {
+  const lines = [owedCopiesLine(owed, "remove"), givenUpLine(givenUp, "remove")].filter((l): l is string => l !== undefined);
+  if (lines.length === 0) return [...ask];
+  const at = ask.lastIndexOf(STOPPED_COPY_REMOVE_KEEP_HINT);
+  return at < 0 ? [...ask, ...lines] : [...ask.slice(0, at), ...lines, ...ask.slice(at)];
+}
 /** The line said once this account's own copy is removed after its one send try sent all of the [sent] changes that waited (none: no line). */
 export function offlineCopyOffSentLine(sent: number): string | undefined {
   if (sent <= 0) return undefined;
@@ -487,12 +728,19 @@ export function copyNotRemovedHeldMoveLine(sent: number): string {
   return sent === 1 ? COPY_NOT_REMOVED_HELD_MOVE_SENT_ONE : fill(COPY_NOT_REMOVED_HELD_MOVE_SENT, String(sent));
 }
 /**
- * The lines of the ask when turning this account's own copy off left changes not sent: the vault bar's lead-in where
- * [lead] (a turn-off asked for while the server couldn't be reached, found at a later opening), then the offline line
- * where nothing reached the server ([unreachable]) or the not-every-change line, then the count line.
+ * The lines of the ask when turning this account's own copy off left changes not sent, or meets owed conflict copies
+ * ([owed]): the vault bar's lead-in where [lead] (a turn-off asked for while the server couldn't be reached, found at a
+ * later opening), then, where changes are not sent, the offline line where nothing reached the server ([unreachable]) or
+ * the not-every-change line, and the count line; then the owed copies, counted apart from the changes.
  */
-export function offlineCopyOffAsk(notSent: number | null, unreachable: boolean, lead: boolean): string[] {
-  return [lead ? OFFLINE_COPY_OFF_PENDING_LEAD : undefined, unreachable ? OFFLINE_COPY_OFF_WAITS : UNSENT_SEND_FIRST_FAILED, unsentLine(notSent)].filter((l): l is string => l !== undefined);
+export function offlineCopyOffAsk(notSent: number | null, unreachable: boolean, lead: boolean, owed: OwedAtRemoval | null = null): string[] {
+  const changes = notSent === 0 && owedAtRemovalCounted(owed) ? [] : [unreachable ? OFFLINE_COPY_OFF_WAITS : UNSENT_SEND_FIRST_FAILED, unsentLine(notSent)];
+  return [lead ? OFFLINE_COPY_OFF_PENDING_LEAD : undefined, ...changes, ...owedAtRemovalLines(owed)].filter((l): l is string => l !== undefined);
+}
+
+/** The armed turn-off's label: {@link OFFLINE_COPY_OFF_ANYWAY_LABEL} where no change is counted and owed copies are. */
+export function offlineCopyOffArmedLabel(notSent: number | null, owed: OwedAtRemoval | null = null): string {
+  return notSent === 0 && owedAtRemovalCounted(owed) ? OFFLINE_COPY_OFF_ANYWAY_LABEL : OFFLINE_COPY_OFF_ARMED_LABEL;
 }
 export const CARD_WITHHELD = "This server is showing an older version of its identity card";
 /** §13: the web cannot follow a move. {0} the new origin. */
@@ -732,15 +980,14 @@ export const POLICY_WIPE_UNSENT_UNKNOWN =
 export const POLICY_WIPE_TRIED =
   "This browser removed its offline copy of your vault, because {0} asks browsers not to keep one. It tried once to send the changes waiting in it first.";
 /**
- * PLACEHOLDER: a sentence of its own after the notice, for one change whose request went out and
- * whose answer did not come in time. {0}: the server's name. Must say: it may or may not have arrived at the server;
- * how to find out (look for it there, from this or another device).
+ * Approved wording: a sentence of its own after the notice, for one change whose request went out in the one send and
+ * whose answer did not come in time. {0}: the server's name.
  */
 export const POLICY_WIPE_UNSURE_ONE =
-  "1 change was sent but no answer came in time: it may or may not have reached {0}. Look for it in your vault.";
-/** PLACEHOLDER: the same, for several. {0}: the server's name; {1}: how many. */
+  "1 change was sent, but no answer came in time: it may or may not have reached {0}. Look for it in your vault.";
+/** Approved wording: the same, for several. {0}: the server's name; {1}: how many. */
 export const POLICY_WIPE_UNSURE_MANY =
-  "{1} changes were sent but no answer came in time: they may or may not have reached {0}. Look for them in your vault.";
+  "{1} changes were sent, but no answer came in time: they may or may not have reached {0}. Look for them in your vault.";
 /** Approved wording: in place of POLICY_WIPE_NOTHING_LOST when the removal kept held copies. {0}: the server's name. */
 export const POLICY_WIPE_ALL_SENT =
   "This browser removed its offline copy of your vault, because {0} asks browsers not to keep one. Every change waiting in it was sent first.";
@@ -778,11 +1025,25 @@ export const POLICY_WIPE_HELD_KEPT_OPERATOR =
 
 /**
  * The notice for a copy a server's policy removed (vault/policywipe.ts): the lost changes and those that may or may not
- * have arrived, each number with a sentence of its own. "Cannot tell" when the copy could not be read. [operator]: the
- * notice counts a copy of the account this browser's stored card names as the operator, which no browser opens or sends
- * from: no line says that a change was sent first, or that a held copy opens again at an unlock.
+ * have arrived, each number with a sentence of its own. "Cannot tell" when the copy could not be read. Then the owed
+ * conflict copies the copy kept that went with it ([owed]), counted apart from the changes: never "nothing was lost"
+ * while one went. [owedUnsure]: those whose put left in the one send and got no answer, said as such. [givenUp]: the
+ * newer versions whose conflict copies were given up that went with the copy, counted apart again, right after the
+ * owed copies that went. [operator]: the notice counts a copy of the account this browser's stored card names as the
+ * operator, which no browser opens or sends from: no line says that a change was sent first, or that a held copy opens
+ * again at an unlock.
  */
-export function policyWipeText(n: { server: string; unsent: number | null; unsure: number; held?: number; parked?: number }, operator = false): string {
+export function policyWipeText(
+  n: { server: string; unsent: number | null; unsure: number; held?: number; parked?: number; owed?: number; owedUnsure?: number; givenUp?: number },
+  operator = false,
+): string {
+  const owedLines = [owedCopiesLine(n.owed ?? 0, "removed"), givenUpLine(n.givenUp ?? 0, "removed"), owedCopiesLine(n.owedUnsure ?? 0, "unsure", n.server)].filter((l): l is string => l !== undefined);
+  if (owedLines.length > 0) {
+    // The changes' notice as it would be, with "every change was sent first" in place of "nothing was lost".
+    const changes = policyWipeText({ server: n.server, unsent: n.unsent, unsure: n.unsure, held: n.held, parked: n.parked }, operator);
+    const said = changes === fill(POLICY_WIPE_NOTHING_LOST, n.server) ? fill(POLICY_WIPE_ALL_SENT, n.server) : changes;
+    return [said, ...owedLines].join(" ");
+  }
   const held = n.held ?? 0;
   const parked = n.parked ?? 0;
   // The held copies kept through the removal, and the changes parked with them, each said after the family's line;
@@ -2042,6 +2303,23 @@ export const COPY_GIVEN_UP_FLAGGED_GONE_MANY = "andvari couldn't save copies of 
 export const COPY_GIVEN_UP_FLAGGED_GONE_UNKNOWN = "andvari couldn't save a copy of an item: you no longer have access to the vault it was in.";
 /** The given-up notice for a kept copy whose record no longer opens in this browser: no road, vault or item known. */
 export const COPY_GIVEN_UP_UNOPENED = "andvari couldn't save a copy of an item: the copy kept on this device could no longer be opened.";
+// A copy owed of a newer version held here, given up: that version stays held, marked given up, and is never sent
+// again; no clear of the item's flag goes for it. Said once per copy, where it stays.
+/**
+ * Approved wording: in place of COPY_GIVEN_UP_FLAGGED_ONE for a copy owed of a newer version held here, given up
+ * (READER-ONLY, refused for good, or unreadable), where the offline copy keeps that version: {0} the item.
+ */
+export const COPY_GIVEN_UP_OWED_ONE = "andvari couldn't save the newer version of “{0}” as a copy. That version stays in this browser.";
+/** Approved wording: as above, MANY: {0} how many. */
+export const COPY_GIVEN_UP_OWED_MANY = "andvari couldn't save the newer versions of {0} items as copies. Those versions stay in this browser.";
+/** Approved wording: as above, item name unknown. */
+export const COPY_GIVEN_UP_OWED_UNKNOWN = "andvari couldn't save a newer version of an item as a copy. That version stays in this browser.";
+/** Approved wording: as COPY_GIVEN_UP_OWED_ONE, where the page keeps nothing at rest (no offline copy): {0} the item. */
+export const COPY_GIVEN_UP_OWED_PAGE_ONE = "andvari couldn't save the newer version of “{0}” as a copy. That version is kept only in this page, so locking andvari, signing out, or closing or reloading the page removes it.";
+/** Approved wording: as above, MANY: {0} how many. */
+export const COPY_GIVEN_UP_OWED_PAGE_MANY = "andvari couldn't save the newer versions of {0} items as copies. Those versions are kept only in this page, so locking andvari, signing out, or closing or reloading the page removes them.";
+/** Approved wording: as above, item name unknown. */
+export const COPY_GIVEN_UP_OWED_PAGE_UNKNOWN = "andvari couldn't save a newer version of an item as a copy. That version is kept only in this page, so locking andvari, signing out, or closing or reloading the page removes it.";
 /** The second line under the waiting notice while the copy's last refusal is quota_exceeded: the personal vault, or one this account owns. */
 export const COPY_WAITS_FULL_YOURS = "The copy is waiting because you're out of space on this server. To make room, delete items you no longer need and then delete them forever from the trash, or ask the operator for more space.";
 /** The second line under the waiting notice while the copy's last refusal is quota_exceeded: a vault someone else owns. */
@@ -2517,12 +2795,18 @@ export const MERGE_PASSKEYS_DIFFER = "These logins have different passkeys, so t
 export const ASK_TITLE_SHOW = "Confirm it's you to show this";
 /** Approved wording: the ask before a secret is copied: its title. */
 export const ASK_TITLE_COPY = "Confirm it's you to copy this";
+/** Approved wording: the ask before an attached file is downloaded: its title (the 30-second line goes under it). */
+export const ASK_TITLE_DOWNLOAD = "Confirm it's you to download this";
 /** Approved wording: the ask before an export (encrypted backup or CSV): its title (no line under it: no grace). */
 export const ASK_TITLE_EXPORT = "Confirm it's you to export this";
 /** Approved wording: the lock screen's line after five wrong answers to the ask before an export, in place of the plain lock line. */
 export const EXPORT_ASK_LOCKED = "andvari locked because the master password was wrong 5 times. Unlock with your master password to carry on.";
 /** Approved wording: the ask before an export, when this tab cannot check the master password; nothing is built. */
 export const EXPORT_ASK_UNCHECKED = "andvari can't check your master password in this tab, so nothing was exported. Lock andvari, unlock it with your master password while you're online, then export again.";
+/** Approved wording: the ask before showing or copying, when this tab cannot check the master password; nothing is shown or copied. */
+export const ASK_UNCHECKED = "andvari can't check your master password in this tab, so nothing was shown or copied. Lock andvari, unlock it with your master password while you're online, then try again.";
+/** Approved wording: the ask before the setting is turned off, when this tab cannot check the master password; the setting stays on. */
+export const ASK_UNCHECKED_SETTING_OFF = "andvari can't check your master password in this tab, so the setting wasn't changed. Lock andvari, unlock it with your master password while you're online, then try again.";
 /** Approved wording: the ask before the setting is turned off: its title (no line under it). */
 export const ASK_TITLE_SETTING_OFF = "Confirm it's you to turn this off";
 /** Approved wording: the ask before showing or copying: the quiet line under the title. */
@@ -2549,6 +2833,8 @@ export const SHOW_FIELD_NAMED = "Show {0}";
 export const HIDE_FIELD_NAMED = "Hide {0}";
 /** Approved wording: what a screen reader reads for a hidden value in place of its mask, {0} the field's label. */
 export const HIDDEN_SPOKEN = "{0}, hidden";
+/** Approved wording: the editor's line for a stored hidden field it keeps as it is, {0} the field's label. */
+export const EDITOR_SECRET_KEPT_HINT = "{0}, unchanged. Type a new one to replace it.";
 /** Approved wording: what a screen reader reads for a hidden card number in place of its mask, {0} its last four digits. */
 export const CARD_NUMBER_HIDDEN_SPOKEN = "Card number ending in {0}";
 
@@ -2561,4 +2847,40 @@ export function signInAnswerRefusedText(reason: "cost" | "other_kdf", ended: boo
 /** The sentence for a served cost the fence refused: below the floor or above the ceiling is the approved weakened-settings sentence; a cost that is not whole is {@link KDF_NOT_USABLE}. */
 export function kdfRefusalText(e: Pick<KdfPolicyError, "code">): string {
   return e.code === "kdf_not_whole" ? KDF_NOT_USABLE : WEAK_KDF_MESSAGE;
+}
+
+// The per-item counter's notice (kind `item-replay`): rows of a vault kept off because they were below this browser's
+// mark. Byte for byte core's HouseholdCopy, in the forms its item engine shows with the vault's notices. {0}: the item's
+// name, or how many items. Reasons older and set-aside are warnings; deleted and older-won are plain notices.
+export const ITEM_REPLAY_OLDER_NAMED = "The server sent an older version of \u201C{0}\u201D as if it were new. andvari didn't show it and kept the newer version on this device. The server may be misbehaving: if it happens again, ask the server's admin.";
+export const ITEM_REPLAY_OLDER_UNNAMED = "The server sent an older version of an item as if it were new. andvari didn't show it and kept the newer version on this device. The server may be misbehaving: if it happens again, ask the server's admin.";
+export const ITEM_REPLAY_OLDER_MANY = "The server sent older versions of {0} items as if they were new. andvari didn't show them and kept the newer versions on this device. The server may be misbehaving: if it happens again, ask the server's admin.";
+export const ITEM_REPLAY_DELETED_NAMED = "The server sent a change to \u201C{0}\u201D after it was deleted. The change may have been made on another device before the delete, or in an older version of andvari. \u201C{0}\u201D stays deleted on this device. If you need it back, look for it in the trash on this device.";
+export const ITEM_REPLAY_DELETED_UNNAMED = "The server sent a change to an item after it was deleted. The change may have been made on another device before the delete, or in an older version of andvari. The item stays deleted on this device. If you need it back, look for it in the trash on this device.";
+export const ITEM_REPLAY_DELETED_MANY = "The server sent changes to {0} items after they were deleted. The changes may have been made on another device before the delete, or in an older version of andvari. The items stay deleted on this device. If you need them back, look for them in the trash on this device.";
+export const ITEM_REPLAY_OLDER_WON_NAMED = "\u201C{0}\u201D now shows a change made on another device to an older version. Nothing is lost: this device's newer version is saved as a copy beside it.";
+export const ITEM_REPLAY_OLDER_WON_UNNAMED = "An item now shows a change made on another device to an older version. Nothing is lost: this device's newer version is saved as a copy beside it.";
+export const ITEM_REPLAY_OLDER_WON_MANY = "{0} items now show changes made on other devices to older versions. Nothing is lost: this device's newer versions are saved as copies beside them.";
+export const ITEM_REPLAY_SET_ASIDE_ONE = "The server sent an older version of an item as if it were new. andvari didn't show it. The server may be misbehaving: if it happens again, ask the server's admin.";
+export const ITEM_REPLAY_SET_ASIDE_MANY = "The server sent older versions of {0} items as if they were new. andvari didn't show them. The server may be misbehaving: if it happens again, ask the server's admin.";
+export const ITEM_REPLAY_SEE_EARLIER_VERSIONS = "See earlier versions";
+
+/**
+ * The line of an `item-replay` notice, and whether it is a warning: reason `older` ([setAside]: rows set aside, nothing
+ * newer held here), `deleted` or `older-won`; [parkedCount] items; [itemName] when it counts one. Core's
+ * HouseholdCopy.itemReplayNotice.
+ */
+export function itemReplayNotice(n: { reason?: string; setAside?: boolean; parkedCount?: number; itemName?: string }): { body: string; warn: boolean } {
+  const count = n.parkedCount ?? 1;
+  const many = count > 1;
+  const name = !many && n.itemName !== undefined && n.itemName.trim() !== "" ? n.itemName : null;
+  const c = String(count);
+  if (n.reason === "deleted") {
+    return { warn: false, body: many ? fill(ITEM_REPLAY_DELETED_MANY, c) : name !== null ? fill(ITEM_REPLAY_DELETED_NAMED, name) : ITEM_REPLAY_DELETED_UNNAMED };
+  }
+  if (n.reason === "older-won") {
+    return { warn: false, body: many ? fill(ITEM_REPLAY_OLDER_WON_MANY, c) : name !== null ? fill(ITEM_REPLAY_OLDER_WON_NAMED, name) : ITEM_REPLAY_OLDER_WON_UNNAMED };
+  }
+  if (n.setAside === true) return { warn: true, body: many ? fill(ITEM_REPLAY_SET_ASIDE_MANY, c) : ITEM_REPLAY_SET_ASIDE_ONE };
+  return { warn: true, body: many ? fill(ITEM_REPLAY_OLDER_MANY, c) : name !== null ? fill(ITEM_REPLAY_OLDER_NAMED, name) : ITEM_REPLAY_OLDER_UNNAMED };
 }

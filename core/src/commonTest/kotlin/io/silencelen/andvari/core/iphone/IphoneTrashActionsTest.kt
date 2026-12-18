@@ -120,7 +120,8 @@ class IphoneTrashActionsTest {
 
         fun openWith(items: List<TrashItemView>) {
             api.listed = items
-            tap(TRASH)
+            screens.actions.openTrash {}
+            seen()
             assertNotNull(api.trash, "the bed: the Trash is open")
             assertTrue(BACK in ids(), "the bed: the page")
         }

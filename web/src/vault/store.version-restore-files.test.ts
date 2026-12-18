@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { AttachmentRef, ItemDoc } from "../api/types";
 import { initSodium } from "../crypto/sodium";
+import { openAskGrace } from "./askanswer.testkit";
 import type { Browser } from "./fakesyncserver.testkit";
 import { restoreVersion } from "./trashRestoreFilesSeam";
 import {
@@ -36,6 +37,7 @@ const revOf = (f: TrashFamily, itemId: string): number => f.server.items.get(ite
 /** An item Bob saved three times: first with the passport, then the receipt added, then the receipt removed and the text changed. */
 async function history() {
   const f = await trashFamily();
+  await openAskGrace(f.bob.store);
   const first = await saveWithFiles(f, f.bob, LOCKER, [T_PASSPORT]);
   const itemId = first.itemId;
   const passport = first.doc.attachments![0]!;
@@ -105,12 +107,12 @@ describe("a version restore keeps the files the version named", () => {
       .filter((l) => !l.trim().startsWith("//"))
       .join("\n");
     expect(code, "no set of the live item's file ids to filter a version by").not.toMatch(/\bliveIds\b/);
-    let at = code.indexOf("openItemVersion(");
-    expect(at, "the page opens a version for its restore").toBeGreaterThanOrEqual(0);
+    let at = code.indexOf("restoreItemVersion(");
+    expect(at, "the page restores a version through the store").toBeGreaterThanOrEqual(0);
     while (at >= 0) {
       const after = code.slice(at, at + 600);
       expect(after, "an opened version's files are not filtered").not.toMatch(/attachments\s*\??\s*\.\s*filter\s*\(/);
-      at = code.indexOf("openItemVersion(", at + 1);
+      at = code.indexOf("restoreItemVersion(", at + 1);
     }
   });
 });
@@ -118,6 +120,7 @@ describe("a version restore keeps the files the version named", () => {
 describe("guards: green today, and they must stay green", () => {
   it("a file only the live item named stays on the server, named by the version the restore replaced", async () => {
     const f = await trashFamily();
+    await openAskGrace(f.bob.store);
     const first = await saveWithFiles(f, f.bob, LOCKER, [T_PASSPORT]);
     const firstRev = revOf(f, first.itemId);
     const passport = first.doc.attachments![0]!;

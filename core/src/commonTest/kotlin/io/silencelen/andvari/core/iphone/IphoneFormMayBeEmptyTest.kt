@@ -17,7 +17,7 @@ class IphoneFormMayBeEmptyTest {
 
     private fun t(s: String) = IphoneText.Plain(s)
 
-    private val secretKinds = listOf(IphoneInputKind.ONE_TIME_CODE, IphoneInputKind.PASSWORD, IphoneInputKind.NEW_PASSWORD, IphoneInputKind.NO_LEARN)
+    private val secretKinds = listOf(IphoneInputKind.ONE_TIME_CODE, IphoneInputKind.PASSWORD, IphoneInputKind.NEW_PASSWORD, IphoneInputKind.MASTER_PASSWORD, IphoneInputKind.NEW_MASTER_PASSWORD, IphoneInputKind.NO_LEARN)
 
     /** A list of [inputs] (id to kind) and one press "p" that sends [sends] and takes [mayBeEmpty]; each run goes to [got]. */
     private fun read(

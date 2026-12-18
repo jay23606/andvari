@@ -482,7 +482,9 @@ class IphoneVaultNoticeEveryPageTest {
                 "vault.editor.1.files.add", "vault.item.new.1.save", "vault.lock",
             ),
             "settings" to listOf(
-                "vault.settings.back", "vault.settings.title", "vault.settings.email", "vault.settings.accountId",
+                "vault.settings.back", "vault.settings.title", "vault.settings.pages.sharing", "vault.settings.pages.health",
+                "vault.settings.pages.trash", "vault.settings.pages.import", "vault.settings.pages.gap",
+                "vault.settings.email", "vault.settings.accountId",
                 "vault.settings.accountId.copy", "vault.settings.accountId.line", "vault.settings.server.title",
                 "vault.settings.server.instance", "vault.settings.server.origin", "vault.settings.server.keyLabel",
                 "vault.settings.server.key", "vault.settings.server.card", "vault.settings.server.hashLabel",
@@ -533,7 +535,7 @@ class IphoneVaultNoticeEveryPageTest {
 
         val LIST_PAGE_IDS = listOf(
             "vault.title", "vault.liveUpdates", "vault.readOnly.0", "vault.readOnly.1", "vault.contentNotice.9.0", "vault.contentNotice.9.close",
-            "vault.sync", "vault.search", "vault.items", "vault.import", "vault.health", "vault.syncNow", "vault.trash", "vault.sharing",
+            "vault.sync", "vault.search", "vault.items", "vault.syncNow",
         ) + SORT_FILTER_ONE_VAULT + listOf("vault.settings", "vault.lock") + NEW_MENU
 
         fun rebuilt(s: ContentState, p: Put): ContentState = ContentState(

@@ -152,7 +152,8 @@ class IphoneSharingAddMemberTest {
         }
 
         fun open() {
-            tap(SHARING)
+            screens.actions.openSharing()
+            seen()
             assertTrue(m.sharingOnShow(), "the bed: the page")
         }
 
@@ -194,7 +195,6 @@ class IphoneSharingAddMemberTest {
     }
 
     private companion object {
-        const val SHARING = "vault.sharing"
         const val TITLE = "vault.sharing.title"
         const val ADD = "vault.sharing.members.add"
         const val ADD_AT = "vault.sharing.members.add."
@@ -499,13 +499,13 @@ class IphoneSharingAddMemberTest {
         c.crashes.none()
     }
 
-    /** Attack: an item, the Trash or Settings over the page with no snapshot seen between, and a hold that outlives it. */
+    /** Attack: an item, the Trash or Password health over the page with no snapshot seen between, and a hold that outlives it. */
     @Test
     fun aCoverAsksNothingAndTheHoldStartsAnewAfterIt() {
         val covers = listOf<Triple<String, (IphoneActions, String) -> Unit, (IphoneActions) -> Unit>>(
             Triple("item", { x, id -> x.openItem(id) }, { it.closeItem() }),
             Triple("trash", { x, _ -> x.openTrash {} }, { it.closeTrash() }),
-            Triple("settings", { x, _ -> x.openSettings() }, { it.closeSettings() }),
+            Triple("health", { x, _ -> x.openHealth() }, { it.closeHealth() }),
         )
         val opened = ArrayList<String>()
         var bounded = 0
@@ -534,7 +534,7 @@ class IphoneSharingAddMemberTest {
             assertEquals(listOf("uid-bob"), b.asked(), "the bed: free again after $name")
             b.crashes.none()
         }
-        assertEquals(listOf("item", "trash", "settings"), opened, "covers that really opened")
+        assertEquals(listOf("item", "trash", "health"), opened, "covers that really opened")
     }
 
     /** Attack: a road that hands another role, an id twice or without the prefix, a new call with no fault row. */

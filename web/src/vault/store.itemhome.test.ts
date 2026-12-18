@@ -12,6 +12,7 @@ import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { Account, VaultKeyNotVerifiedError } from "./account";
 import { memoryClientState } from "./accountstatesync";
+import { openAskGrace } from "./askanswer.testkit";
 import { type FakeRole, FakeSharedLogs } from "./fakesharedlogs.testkit";
 import { openVaultCache, type VaultCache } from "./idbcache";
 import { type ItemWire, ItemChangedVaultsError, VaultStore } from "./store";
@@ -180,12 +181,14 @@ async function client(w: World, server: Server, cold: boolean): Promise<{ device
   server.queue.push(seedFeed(w));
   await s1.sync();
   expect(s1.get(w.x)?.vaultId).toBe(w.p);
+  await openAskGrace(s1);
   if (!cold) return { device: first, store: s1 };
   cache.close();
   const second = await unlock(w.victim);
   const s2 = new VaultStore(server.asClient(), second, await openVaultCache(w.victim.userId), local, server.asWire());
   new FakeSharedLogs(second).attachTo(s2).share(w.s, w.vkS, w.role);
   await s2.hydrate();
+  await openAskGrace(s2);
   return { device: second, store: s2 };
 }
 

@@ -1,5 +1,11 @@
-import type { ReactNode } from "react";
+import { createContext, useContext, type ReactNode } from "react";
 import { EmptySigil } from "./Sigil";
+
+/**
+ * True where an empty state stands inside a notice's strip, which has no room for the block: there it is one quiet
+ * line, start-aligned, with no sigil. That look is decided here too, so this stays the one place that decides it.
+ */
+export const EmptyInStrip = createContext(false);
 
 /**
  * The ONE empty-state affordance, the sibling of {@link Busy} for the other half of the
@@ -21,6 +27,8 @@ import { EmptySigil } from "./Sigil";
  *    unmounting them left snoozed logins unreachable for 30 days once already.
  */
 export function Empty({ children }: { children?: ReactNode }) {
+  const inStrip = useContext(EmptyInStrip);
+  if (inStrip) return <div className="muted empty-line">{children}</div>;
   return (
     <div className="empty">
       <div className="sigil"><EmptySigil /></div>

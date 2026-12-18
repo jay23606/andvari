@@ -120,8 +120,6 @@ class VaultSyncMarkTest {
     }
 
     private companion object {
-        const val TRASH = "vault.trash"
-
         fun ContentState.with(isSyncing: Boolean): ContentState = ContentState(
             revision = revision, items = items, query = query, vaults = vaults, vaultNotices = vaultNotices, sync = sync,
             queued = queued, serverStopped = serverStopped, syncing = syncing || isSyncing, busy = busy, error = error, notice = notice,
@@ -136,7 +134,7 @@ class VaultSyncMarkTest {
     @Test
     fun theListIsMarkedWhileAPullsSyncRunsAndNotAtRestNorAfterItEnded() {
         val b = Bed()
-        assertTrue(TRASH in b.ids(), "the bed: the list stands")
+        assertTrue(IphoneVaultRows.SEARCH in b.ids(), "the bed: the list stands")
         assertFalse(b.marked(), "at rest: no mark")
         val g = CompletableDeferred<ActionResult>()
         b.api.gate = g
@@ -245,7 +243,7 @@ class VaultSyncMarkTest {
         b.seen()
         b.actions.openItem(itemId)
         b.seen()
-        assertTrue(TRASH !in b.ids(), "the bed: the item's page stands: ${b.ids()}")
+        assertTrue(IphoneVaultRows.SEARCH !in b.ids(), "the bed: the item's page stands: ${b.ids()}")
         assertFalse(b.marked(), "the item's page has no mark")
         assertNull(VaultSyncMarkSeam.syncingSaid(b.list()), "nothing heard there")
         b.actions.closeItem()

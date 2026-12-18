@@ -124,10 +124,11 @@ export function RecoveryPostureCard({ settings, shared, storage = browserStorage
       <h2>{POSTURE_TITLE}</h2>
       {err && <Msg kind="err">{err}</Msg>}
       {msg && <Msg kind="info">{msg}</Msg>}
-      <Announcer text={err || msg} />
+      {/* One speaker per line: a failed save is said by its error strip, an alert; the status region says the saved line. */}
+      <Announcer text={msg} />
       <RecoveryChoice offer={offered} value={value} onChange={setValue} hasKit />
       <Field label="Master password">
-        <input type="password" autoComplete="current-password" value={password} disabled={busy} onChange={(e) => setPassword(e.target.value)} />
+        <input type="password" autoComplete="off" value={password} disabled={busy} onChange={(e) => setPassword(e.target.value)} />
       </Field>
       <div className="actions">
         <button className="primary" disabled={busy || password.length === 0 || !recoveryChoiceReady(value, offered)}>{busy ? <Busy>Saving…</Busy> : "Save"}</button>

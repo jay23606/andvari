@@ -28,11 +28,8 @@ internal object ClosedTestArtifacts {
     /** The closed-test bundle's resources, as the build is to write them: switch on, mark true, default folder. */
     val CLOSED: Module = Module(switch = mapOf("values" to "true"), mark = mapOf("values" to "true"))
 
-    /** The testers' build: switch on, no mark. */
-    val TESTING: Module = Module(switch = mapOf("values" to "true"))
-
-    /** An ordinary release: switch off, no mark. */
-    val ORDINARY: Module = Module(switch = mapOf("values" to "false"))
+    /** An ordinary release: switch on, no mark. */
+    val ORDINARY: Module = Module(switch = mapOf("values" to "true"))
 
     private val homes: List<File>
         get() = listOfNotNull(System.getenv("ANDROID_HOME"), System.getenv("ANDROID_SDK_ROOT"), "/opt/android-sdk").map(::File)

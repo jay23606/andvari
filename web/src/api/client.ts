@@ -1039,6 +1039,11 @@ export class ApiClient {
   useSessionTokens(t: Tokens) {
     this.generation++;
     this.tokens = t;
+    // A sign-in's pair after a store let go: refusals are kept for that session's first store again, none from before it.
+    if (!this.keepEarlyRefusals) {
+      this.keepEarlyRefusals = true;
+      this.earlyRefusals.length = 0;
+    }
   }
 
   getTokens(): Tokens | null {
@@ -1174,12 +1179,27 @@ export class ApiClient {
     if (fn) for (const [endpoint, refused] of this.earlyRefusals.splice(0)) fn(endpoint, refused);
   }
 
+  /**
+   * Takes [fn] off as the handler of refused ids, only while it is still the one installed: a newer one stays. Sends
+   * nothing. The client serves one account after another, so refusals reported from then on (an answer still on its way
+   * at a store's close) are kept for no later store, which may be another account's; that account's next sync finds them
+   * again. Keeping starts again at the next sign-in.
+   */
+  dropOnRefusedIds(fn: (endpoint: string, refused: Refusal[]) => void): void {
+    if (this.refusedHandler !== fn) return;
+    this.refusedHandler = undefined;
+    this.keepEarlyRefusals = false;
+    this.earlyRefusals.length = 0;
+  }
+
   private refusedHandler?: (endpoint: string, refused: Refusal[]) => void;
   private readonly earlyRefusals: [string, Refusal[]][] = [];
+  /** Whether refusals reported while no handler is installed are kept for the next one (see {@link dropOnRefusedIds}). */
+  private keepEarlyRefusals = true;
 
   private emitRefused(endpoint: string, refused: Refusal[]): void {
     if (this.refusedHandler) this.refusedHandler(endpoint, refused);
-    else if (this.earlyRefusals.length < 8) this.earlyRefusals.push([endpoint, refused]);
+    else if (this.keepEarlyRefusals && this.earlyRefusals.length < 8) this.earlyRefusals.push([endpoint, refused]);
   }
 
   private reported<T>(endpoint: string, s: Sanitized<T>): T {
@@ -1194,6 +1214,12 @@ export class ApiClient {
 
   /** The two fences a served session passes BEFORE it is installed: the KDF floor (H1) and the id grammar (A10). */
   private session(endpoint: string, s: SessionResponse): SessionResponse {
+    // A sign-in after a store let go starts a session, maybe of another account: its refusals are kept for its first
+    // store again, none from before it.
+    if (!this.keepEarlyRefusals) {
+      this.keepEarlyRefusals = true;
+      this.earlyRefusals.length = 0;
+    }
     assertServerKdfParams(s.accountKeys.kdfParams); // H1: fence BEFORE installing the session
     const r = refusedSession(s);
     if (r) this.refuseWire(endpoint, r);

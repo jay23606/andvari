@@ -22,6 +22,7 @@ import type { KdfParams } from "../crypto/keys";
 import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { Account, ITEM_FORMAT_VERSION, docFloor } from "./account";
+import { openAskGrace } from "./askanswer.testkit";
 import { FakeSharedLogs } from "./fakesharedlogs.testkit";
 import { type ItemWire, VaultStore } from "./store";
 import { signedEnroll, testOperatorKey } from "../testing/signedaccount.testkit";
@@ -206,6 +207,7 @@ describe("VaultStore card formatVersion wiring (fv2)", () => {
     const rejoined = new VaultStore(api.asClient(), account, undefined, undefined, api.asWire()); // fresh working set, same keys
     api.queue.push({ rev: 9, full: true, vaults: [], grants: [], items: [echoed], removedGrants: [] });
     await rejoined.sync();
+    await openAskGrace(rejoined);
     expect(rejoined.openItem(cardMut.itemId)?.doc).toEqual(CARD_DOC);
   });
 
@@ -234,6 +236,7 @@ describe("VaultStore card formatVersion wiring (fv2)", () => {
     const itemId = member.newItemId();
     api.queue.push({ rev: 5, full: true, vaults: [], grants: [], items: [wire(vaultId, itemId, sealAt(vk, vaultId, itemId, noteWithCard, 2), 2, 4)], removedGrants: [] });
     await store.sync();
+    await openAskGrace(store);
     expect(store.openItem(itemId)?.doc).toEqual(noteWithCard);
 
     // The archive holds an fv1 original (the legacy-restore edge mints exactly these).
@@ -271,6 +274,7 @@ describe("VaultStore card formatVersion wiring (fv2)", () => {
     const { store, logs } = storeWithLog(api, member, vaultId, vk);
     api.queue.push({ rev: 5, full: true, vaults: [vault], grants: [grant], items: [wire(vaultId, itemId, up.blob, up.formatVersion, 4)], removedGrants: [] });
     await store.sync();
+    await openAskGrace(store);
     expect(store.openItem(itemId)?.doc).toEqual(CARD_DOC);
 
     // Revocation (the member left, as the log says): the card is re-sealed into the ciphertext-only holding snapshot.
@@ -340,6 +344,7 @@ describe("VaultStore card formatVersion wiring (fv2)", () => {
 
     const trash = await store.deletedItems();
     // The row is closed; the deleted item opens whole through the store's one call for it.
+    await openAskGrace(store);
     const whole = store.deletedItemDoc(deadId, pv)!;
     expect(whole.card?.number).toBe("4242424242424242"); // an fv2 archive decrypts on this build
 

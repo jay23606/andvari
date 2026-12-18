@@ -232,13 +232,13 @@ describe("H73/H74 — the breach scan fails open per range and speaks the phone'
   it("a failed range is caught PER RANGE and only its passwords are dropped (source pin)", () => {
     const scan = healthTsx.slice(healthTsx.indexOf("const scan = async () =>"), healthTsx.indexOf("const weak = rows.filter"));
     // The await is inside a try of its own — one bad range no longer unwinds the whole loop.
-    expect(scan).toContain("body = await client.hibpRange(prefix);");
-    expect(scan).toContain("if (body === null) failedRanges++;");
+    expect(scan).toContain("const scanned = await store.checkBreaches((prefix) => client.hibpRange(prefix), setProgress);");
+    expect(scan).toContain("const failedRanges = scanned.failedRanges;");
     // Rows whose range failed are ABSENT from the map, which breachVerdict reports as unscanned
     // ("—"), never as a fabricated clean 0.
     expect(scan).toContain("rows.filter((r) => result.has(r.password))");
     // Every range failed is no scan at all: keep the previous map, say so, publish nothing.
-    expect(scan).toContain("if (failedRanges === byPrefix.size) {");
+    expect(scan).toContain("if (failedRanges === scanned.ranges) {");
   });
 
   it("an incomplete scan's zero leaves the Breached tile neutral, never a green clean bill", () => {

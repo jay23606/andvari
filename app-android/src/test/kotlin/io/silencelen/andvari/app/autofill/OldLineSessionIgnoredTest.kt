@@ -151,6 +151,15 @@ class OldLineSessionIgnoredTest {
     }
 
     @Test
+    fun onlyTheAppModelAndTheAutofillUnlockMakeSessionParts() {
+        val parts = Regex("""(?<!class )\b(SessionBinder|UnlockLadder|SessionEntry|SyncEngine|AutofillVault|SessionController)\(""")
+        val app = File("src/main/kotlin/io/silencelen/andvari/app")
+        val makers = mainSources().filter { f -> parts.containsMatchIn(stripped(f)) }.map { it.relativeTo(app).invariantSeparatorsPath }
+        assertTrue("AndvariViewModel.kt" in makers, "the check reads the app's own sources")
+        assertEquals(emptyList(), makers - setOf("AndvariViewModel.kt", "autofill/AutofillUnlock.kt"), "other main files that make a session part")
+    }
+
+    @Test
     fun theStatusScreenReadsTheAppsOwnSession() {
         val screen = code("AutofillStatusScreen.kt")
         assertFalse(screen.contains("SessionStore"), "the status screen names no old store")

@@ -31,9 +31,11 @@ concurrency:
 jobs:
   # Three jobs side by side, each with its own server, simulator and build; app-ios/uitest/parts.txt says which
   # test classes each part runs. A run that names its tests runs them in part 1: every step of parts 2 and 3 is
-  # then skipped (the step-level if below), so those two end green at once without building anything.
+  # then skipped (the step-level if below), so those two end green at once without building anything. A run that
+  # names DemoPicturesTests alone is for the pictures job below, so it skips these three.
   uitest:
     name: UI tests on the iOS simulator (part ${{ matrix.part }} of 3)
+    if: ${{ inputs.only != 'DemoPicturesTests' }}
     runs-on: macos-26
     strategy:
       fail-fast: false
@@ -202,6 +204,7 @@ jobs:
 
       - name: Run the UI tests
         if: ${{ !inputs.only || matrix.part == 1 }}
+        id: uitests
         env:
           UITEST_ONLY: ${{ inputs.only }}
           UITEST_PART: ${{ matrix.part }}
@@ -304,6 +307,96 @@ jobs:
           tail -15 out/xcodebuild-unit.log
           exit "$status"
 
+      # One Touch ID phone after part 3's run, for the Touch ID lock screen and for the large-text Settings picture on
+      # a phone 375 points wide (on a mini of that width when the runner has no iPhone SE). Made as boot-simulator.sh
+      # makes the main phone, but under a name of its own: that script deletes the main phone, whose log is kept below.
+      - name: Pictures on a small Touch ID phone
+        if: ${{ !cancelled() && !inputs.only && matrix.part == 3 && (steps.uitests.outcome == 'success' || steps.uitests.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          set +e
+          . app-ios/uitest/env.sh
+          # Part 3's own system log first, as Collect logs below takes it (same window, predicate and time cap): this
+          # step runs before that one, whose last 30 minutes would otherwise cover this step instead of part 3's run.
+          mkdir -p out
+          if [ -n "${UITEST_UDID:-}" ]; then
+            perl -e 'alarm 300; exec @ARGV' xcrun simctl spawn "$UITEST_UDID" log show --last 30m --style compact \
+              --predicate 'process BEGINSWITH "Andvari" OR (process IN {"MobileSafari", "com.apple.WebKit.Networking", "trustd"} AND (eventMessage CONTAINS[c] "uitest.test" OR eventMessage CONTAINS ":8443" OR eventMessage CONTAINS[c] "andvari uitest CA")) OR (eventMessage CONTAINS[c] "andvari" AND NOT process IN {"installcoordinationd", "CoreSimulatorBridge", "runningboardd", "SpringBoard", "backboardd", "lsd", "installd"})' \
+              > out/simulator-part.log 2>&1 || true
+            gzip -f out/simulator-part.log || true
+          fi
+          dir=out/small-phone
+          touch_id=-only-testing:AndvariUITests/N2PicturesTests/test05_LockScreenQuickUnlockTouchID
+          large_text=-only-testing:AndvariUITests/N2PicturesTests/test06_SettingsFirstSectionDarkLargestText
+          read -r kind device_type runtime type_name < <(xcrun simctl list -j | python3 -c '
+          import json, os, sys
+          data = json.load(sys.stdin)
+          udid = os.environ["UITEST_UDID"]
+          runtime = next(k for k, devices in data["devices"].items() if any(d.get("udid") == udid for d in devices))
+          types = next(r for r in data["runtimes"] if r["identifier"] == runtime).get("supportedDeviceTypes", [])
+          names = {d.get("name"): d["identifier"] for d in types}
+          se = ["iPhone SE (3rd generation)"] + sorted((n for n in names if n and n.startswith("iPhone SE")), reverse=True)
+          for kind, wanted in (("touch-id", se), ("narrow", ["iPhone 13 mini", "iPhone 12 mini"])):
+              for n in wanted:
+                  if n in names:
+                      print(kind, names[n], runtime, n)
+                      sys.exit(0)
+          print("none")
+          ')
+          case "$kind" in
+            touch-id) tests=("$touch_id" "$large_text") ;;
+            narrow)
+              tests=("$large_text")
+              echo "Touch ID pictures: no Touch ID phone type on this runner; the 375 pt picture is taken on $type_name" ;;
+            none) echo "Touch ID pictures: no Touch ID phone type and no 375 pt phone type on this runner"; exit 0 ;;
+            *) echo "::warning::Touch ID pictures: the simulators' list could not be read"; exit 0 ;;
+          esac
+          mkdir -p "$dir"
+          udid="$(xcrun simctl create andvari-uitest-small-phone "$device_type" "$runtime")"
+          if [ -z "$udid" ]; then
+            echo "::warning::Touch ID pictures: no $type_name could be made"; exit 0
+          fi
+          echo "Touch ID pictures: $type_name ($udid) on $runtime"
+          xcrun simctl boot "$udid"
+          xcrun simctl bootstatus "$udid" -b
+          xcrun simctl keychain "$udid" add-root-cert "$RUNNER_TEMP/uitest-backend/ca.pem"
+          for domain in com.apple.keyboard.preferences com.apple.Preferences; do
+            xcrun simctl spawn "$udid" defaults write "$domain" DidShowContinuousPathIntroduction -bool true
+          done
+          xcrun simctl spawn "$udid" notifyutil -s com.apple.BiometricKit.enrollmentChanged 1
+          xcrun simctl spawn "$udid" notifyutil -p com.apple.BiometricKit.enrollmentChanged
+          app-ios/uitest/wait-destination.sh "$udid" "$dir/destinations.txt"
+          env TEST_RUNNER_UITEST_OUT_DIR="$PWD/$dir" \
+              TEST_RUNNER_UITEST_SERVER_ORIGIN="$UITEST_SERVER_ORIGIN" \
+              TEST_RUNNER_UITEST_EMAIL="$UITEST_EMAIL" \
+              TEST_RUNNER_UITEST_PASSWORD="$UITEST_PASSWORD" \
+              TEST_RUNNER_UITEST_THROWAWAY_EMAIL="$UITEST_THROWAWAY_EMAIL" \
+              TEST_RUNNER_UITEST_THROWAWAY_PASSWORD="$UITEST_THROWAWAY_PASSWORD" \
+              TEST_RUNNER_UITEST_PROVIDER_ORIGIN="$UITEST_PROVIDER_ORIGIN" \
+              TEST_RUNNER_UITEST_SITE_ORIGIN="$UITEST_SITE_ORIGIN" \
+              TEST_RUNNER_UITEST_SITE_HOST="$UITEST_SITE_HOST" \
+              TEST_RUNNER_UITEST_HTTP_ORIGIN="$UITEST_HTTP_ORIGIN" \
+              TEST_RUNNER_UITEST_OTHER_ORIGIN="$UITEST_OTHER_ORIGIN" \
+              TEST_RUNNER_UITEST_OTHER_HOST="$UITEST_OTHER_HOST" \
+              TEST_RUNNER_UITEST_CONTROL_ORIGIN="http://127.0.0.1:$UITEST_HTTP_PORT" \
+            xcodebuild test-without-building -project app-ios/Andvari.xcodeproj -scheme AndvariUITests \
+              -destination "id=$udid" -derivedDataPath "$RUNNER_TEMP/dd" \
+              -parallel-testing-enabled NO -resultBundlePath "$dir/AndvariUITests.xcresult" \
+              -test-timeouts-enabled YES -default-test-execution-time-allowance 600 -maximum-test-execution-time-allowance 900 \
+              -retry-tests-on-failure -test-iterations 3 \
+              "${tests[@]}" \
+              > "$dir/xcodebuild-test.log" 2>&1
+          status=$?
+          grep -E "^Test Case .* (passed|failed|skipped)|error:" "$dir/xcodebuild-test.log" | head -50
+          tail -15 "$dir/xcodebuild-test.log"
+          xcrun simctl shutdown "$udid"
+          if [ "$status" -eq 0 ]; then
+            echo "Touch ID pictures: passed on $type_name; pictures and log in $dir"
+          else
+            echo "::warning::Touch ID pictures: xcodebuild ended with status $status on $type_name ($dir/xcodebuild-test.log)"
+          fi
+
       - name: Summary
         if: ${{ always() && (!inputs.only || matrix.part == 1) }}
         env:
@@ -346,14 +439,17 @@ jobs:
 
   # The app's pictures for its product page: the new screens drawn over the made-up demo vault (DemoPicturesTests), on
   # a large phone, dark, with the status bar at 9:41. A Debug build that links the debug Kotlin framework, whose bridge
-  # hands out the demo; no server, no test site and no cache of any kind. A red run of this job never turns the run red,
-  # and its pictures and logs are kept either way. A manual run that names its tests skips it.
+  # hands out the demo; no server, no test site and no cache of any kind. The pages shown as sheets (SheetPagesTests)
+  # need the same build over the same demo vault, so they run here on every push, with a time limit that fits their ten
+  # tests. The pictures outlast that: they run only in a manual run that names DemoPicturesTests alone. A red run of
+  # this job never turns the run red, and its pictures and logs are kept either way. A manual run that names other tests
+  # skips it.
   pictures:
     name: Pictures of the app over the demo vault
-    if: ${{ !inputs.only }}
+    if: ${{ !inputs.only || inputs.only == 'DemoPicturesTests' }}
     runs-on: macos-26
     continue-on-error: true
-    timeout-minutes: 120
+    timeout-minutes: ${{ inputs.only == 'DemoPicturesTests' && 180 || 75 }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -408,7 +504,25 @@ jobs:
           tail -40 out/xcodebuild-build.log
           exit "$status"
 
+      - name: Test the pages shown as sheets
+        if: ${{ !inputs.only }}
+        run: |
+          set +e
+          # As below, with a time cap that fits one page shown as a sheet.
+          env TEST_RUNNER_UITEST_OUT_DIR="$PWD/out" \
+            xcodebuild test-without-building -project app-ios/Andvari.xcodeproj -scheme AndvariUITests \
+              -destination "id=$UITEST_UDID" -derivedDataPath "$RUNNER_TEMP/dd" \
+              -parallel-testing-enabled NO \
+              -test-timeouts-enabled YES -default-test-execution-time-allowance 300 -maximum-test-execution-time-allowance 600 \
+              -only-testing:AndvariUITests/SheetPagesTests \
+              > out/xcodebuild-sheets.log 2>&1
+          status=$?
+          grep -E "^Test Case .* (passed|failed|skipped)|error:" out/xcodebuild-sheets.log | head -200
+          tail -15 out/xcodebuild-sheets.log
+          exit "$status"
+
       - name: Take the pictures
+        if: ${{ inputs.only == 'DemoPicturesTests' }}
         run: |
           set +e
           # TEST_RUNNER_X reaches the test runner as X: the pictures are written straight into out/screenshots.
@@ -440,6 +554,7 @@ jobs:
           name: ios-demo-pictures
           path: |
             out/screenshots
+            out/xcodebuild-sheets.log
             out/xcodebuild-test.log
             out/xcodebuild-build.log
           if-no-files-found: warn

@@ -20,7 +20,7 @@ const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
 
 /** `andvari.<kind>.<userId>[.<sub>]`: removed by the forgetting's walk (and by an account's deletion here). */
-const BY_ACCOUNT_ID = ["cs", "as2", "log2", "recmirror", "recowed", "escrowfp", "current", "onetap", "how", "cacheOptIn", "cacheChoice", "cacheOffWaits", "autoLockSeconds", "lastExportAt", "wipeOwed", "copyBeingRemoved", "copyTurningOff", "restoreStop", "recoveryWasMe", "editorcut"];
+const BY_ACCOUNT_ID = ["cs", "as2", "log2", "recmirror", "recowed", "escrowfp", "current", "onetap", "how", "cacheOptIn", "cacheChoice", "cacheOffWaits", "autoLockSeconds", "lastExportAt", "wipeOwed", "wipeOwedCopies", "copyBeingRemoved", "copyTurningOff", "restoreStop", "recoveryWasMe", "editorcut"];
 /** `andvari.selfIdentityPub.<userId>`: keyed by the id, and KEPT by the forgetting (the record of the account's key). */
 const KEPT_BY_ACCOUNT_ID = ["selfIdentityPub"];
 /** Keyed by the address: the forgetting removes the one that names the earlier account (selfidentity.ts). */
@@ -28,7 +28,7 @@ const BY_ADDRESS = ["selfIdentityByEmail"];
 /** One key for the browser, naming an account in its value; each handled by name (session.ts, devicesecret.ts, selfidentity.ts). */
 const NAMED_IN_VALUE = ["session", "tabTokens", "tabLockRevoke", "device", "policyWipeNotice", "forgetting", "rememberNext", "rememberedNew", "unconfirmedRefresh"];
 /** The browser's or the server's, never an account's. */
-const NOT_AN_ACCOUNTS = ["theme", "installId", "baseUrl", "cacheOptOut", "orgCacheOff", "persistRequested", "cacheConsentMigrated", "pin2"];
+const NOT_AN_ACCOUNTS = ["theme", "installId", "baseUrl", "cacheOptOut", "orgCacheOff", "persistRequested", "cacheConsentMigrated", "pin2", "owedRemovedAtStart"];
 /**
  * No record the browser keeps: the key that marks an item's closed form in memory, and the key that names the fields an
  * editor's copy holds closed; neither is ever sealed nor stored (vault/itemclosed.ts).

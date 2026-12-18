@@ -158,7 +158,7 @@ class IphoneAskAgainRowsTest {
             assertEquals(IphoneLineLook.QUIET, line.look)
             val field = assertIs<IphoneRow.Input>(ask.body[1])
             assertEquals(IphonePlaceholder.ASK_PASSWORD_FIELD, field.label.placeholder())
-            assertEquals(IphoneInputKind.PASSWORD, field.kind)
+            assertEquals(IphoneInputKind.MASTER_PASSWORD, field.kind)
             assertTrue(field.eye)
             assertFalse(field.strength)
             assertFalse(field.echo)

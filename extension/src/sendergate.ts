@@ -75,6 +75,8 @@ export const SENDER_CLASS = {
   disableQuickUnlock: "extension",
   dismissQuickUnlockOffer: "extension",
   dismissCopyNotices: "extension",
+  // A line of the item-replay notice is dismissed from the popup only; a page never hides one.
+  dismissItemReplay: "extension",
   purgeServerData: "extension",
   ping: "extension",
   allItems: "extension",
@@ -153,6 +155,7 @@ const REFUSALS: { [K in ExtensionOnly]: Res<K> } = {
   disableQuickUnlock: { ok: false },
   dismissQuickUnlockOffer: { ok: false },
   dismissCopyNotices: { ok: false },
+  dismissItemReplay: { ok: false },
   purgeServerData: { ok: false },
   ping: { ok: false },
   allItems: { locked: true, items: [] },

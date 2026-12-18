@@ -54,7 +54,7 @@ internal object IphoneAskAgainRows {
         if (ask.opensGrace && (ask.use == SecretUse.SHOW || ask.use == SecretUse.CLIPBOARD_COPY)) {
             body += IphoneRow.Line(LINE, IphoneSentences.placeholder(IphonePlaceholder.ASK_LINE), IphoneLineLook.QUIET)
         }
-        body += form.input(FIELD, IphoneSentences.placeholder(IphonePlaceholder.ASK_PASSWORD_FIELD), IphoneInputKind.PASSWORD, false, true, false, false, CONFIRM)
+        body += form.input(FIELD, IphoneSentences.placeholder(IphonePlaceholder.ASK_PASSWORD_FIELD), IphoneInputKind.MASTER_PASSWORD, false, true, false, false, CONFIRM)
         val said = when {
             wait != null -> waitLine(wait)
             waiting || model.askWrongShown(s) -> IphoneSentences.placeholder(IphonePlaceholder.ASK_WRONG_ANSWER)

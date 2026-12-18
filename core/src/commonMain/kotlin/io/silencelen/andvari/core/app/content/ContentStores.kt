@@ -458,6 +458,9 @@ class ContentStores(
             CopyDeletion.SIGNED_OUT, CopyDeletion.POLICY_FORBIDS_OFFLINE_COPY -> true
             CopyDeletion.FORGOT_SERVER, CopyDeletion.ACCOUNT_DELETED -> false
         }
+        // The copy notices an opening carried across its close ([UnsavedAtLock.carryNotices]) go on every such road, a
+        // sign-out and a policy's removal of the copy included: they are said only to the opening that follows a lock.
+        if (memoryToo) unsaved[prefix]?.dropNotices()
         if (memoryToo && !keepsUnsaved) unsaved.remove(prefix)?.clear()
         // An editor a lock closed is not kept through the person's own sign-out : its entries go, here and at rest.
         if (memoryToo && why == CopyDeletion.SIGNED_OUT) (unsaved[prefix] ?: UnsavedAtLock(unsavedRecord(prefix))).dropEditors()

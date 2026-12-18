@@ -12,6 +12,7 @@ import { randomBytes } from "../crypto/provider";
 import { initSodium } from "../crypto/sodium";
 import { Account } from "./account";
 import { type ClientStateStore, memoryClientState } from "./accountstatesync";
+import { openAskGrace } from "./askanswer.testkit";
 import { type FakeRole, FakeSharedLogs } from "./fakesharedlogs.testkit";
 import { DB_VERSION, heldRowKey, IdbVaultCache, openVaultCache, type VaultCache, vaultDbName } from "./idbcache";
 import { type ItemWire, SyncIntegrityError, VaultStore } from "./store";
@@ -248,6 +249,7 @@ describe("VaultStore durable offline cache (S2, design §D)", () => {
 
   it("a pull commits wire rows + cursor + lastSyncAt — ciphertext only, no decrypted twin at rest", async () => {
     const { s, cache, store } = await seeded();
+    await openAskGrace(store);
     expect(store.openItem(s.itemId)?.doc).toEqual(DOC); // memory decrypted…
     expect(store.cacheDurable).toBe(true);
 
@@ -424,6 +426,7 @@ describe("VaultStore durable offline cache (S2, design §D)", () => {
     await storeB.hydrate();
 
     // The exact tri-state, byte for byte against the synced twin.
+    await openAskGrace(storeB);
     expect(storeB.openItem(s.itemId)?.doc).toEqual(DOC);
     expect(storeB.list()).toEqual(storeA.list());
     expect(storeB.undecryptable()).toEqual(storeA.undecryptable());
@@ -454,6 +457,7 @@ describe("VaultStore durable offline cache (S2, design §D)", () => {
     try {
       api2.queue.push({ rev: 3, full: false, vaults: [], grants: [], items: [{ ...s.item, rev: 3, deleted: true, blob: null }], removedGrants: [] });
       await expect(store2.sync()).rejects.toBeInstanceOf(SyncIntegrityError);
+      await openAskGrace(store2);
       expect(store2.openItem(s.itemId)?.doc).toEqual(DOC); // the replayed tombstone was NOT applied
     } finally {
       warn.mockRestore();
@@ -798,6 +802,7 @@ describe("VaultStore durable offline cache (S2, design §D)", () => {
     api.queue.push({ rev: 5, full: true, vaults: [s.vault], grants: [s.grant], items: [s.item], removedGrants: [] });
     await store.sync();
     expect(api.sinceLog).toEqual([0]); // fresh-device pull, unchanged
+    await openAskGrace(store);
     expect(store.openItem(s.itemId)?.doc).toEqual(DOC);
   });
 });

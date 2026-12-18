@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { initSodium } from "../crypto/sodium";
 import { isClosedDoc } from "../vault/itemclosed";
+import { answerAskForReads } from "./askanswer.journey-kit";
 import { Browser } from "./browser";
 import { journeysUnavailable, TestInstance } from "./harness";
 import { HOOK } from "./wait";
@@ -85,6 +86,7 @@ describe.skipIf(skip !== null)("journey 25: a deleted shared vault restored from
     // The list holds the note closed; its text opens through the opening point a page uses.
     expect(isClosedDoc(third!.doc)).toBe(true);
     expect(JSON.stringify({ ...third!.doc, name: "" })).not.toContain("from the desk");
+    await answerAskForReads(store, PW);
     expect(store.openItem(third!.itemId)?.doc.notes).toBe("from the desk");
   }, 400_000);
 });

@@ -49,14 +49,14 @@ describe("the Trash view shows the line from the store's count", () => {
 
   it("the restore takes the store's count and chooses the line from it and the files the item named", () => {
     expect(start).toBeGreaterThan(-1);
-    expect(trash).toContain("const { filesLeftOut } = await store.restoreDeleted(d.itemId, d.vaultId, whole);");
-    expect(trash).toContain('setLeftOutLine(trashRestoreLeftOutText(whole.name, whole.attachments?.length ?? 0, filesLeftOut) ?? "");');
+    expect(trash).toContain("const { filesNamed, filesLeftOut } = await store.restoreFromTrash(d.itemId, d.vaultId);");
+    expect(trash).toContain('setLeftOutLine(trashRestoreLeftOutText(d.doc.name, filesNamed, filesLeftOut) ?? "");');
   });
 
   it("the line is drawn only when there is one, and a new restore clears the last", () => {
     expect(trash).toContain("{leftOutLine && <div");
     expect(trash).toContain('role="status">{leftOutLine}</div>}');
-    const handler = trash.slice(trash.indexOf("const restore = async"), trash.indexOf("const { filesLeftOut }"));
+    const handler = trash.slice(trash.indexOf("const restore = async"), trash.indexOf("const { filesNamed, filesLeftOut }"));
     expect(handler).toContain('setLeftOutLine("");');
   });
 });

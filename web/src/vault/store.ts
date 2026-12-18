@@ -26,11 +26,19 @@ import type {
 import { HEADER_BYTES, decryptAttachment, encryptAttachment, fileKeyOf, wireLength } from "../crypto/attachments";
 import { concat, fromB64, fromUtf8, toB64, toHexLower, utf8 } from "../crypto/bytes";
 import { randomBytes, sha256, sha256Sync } from "../crypto/provider";
-import type { ImportProjections } from "../import/csv";
+import { type ImportPlan, type ImportProjections, type Parsed, parseCsvImport, planImport } from "../import/csv";
 import { CryptoError } from "../crypto/sodium";
-import { ITEM_FORMAT_VERSION, type Account, type ItemUpload, ReauthFailedError, ReauthStaleSessionError, VaultKeyNotVerifiedError } from "./account";
+import { ITEM_FORMAT_VERSION, type Account, type CountedItem, type ItemUpload, ReauthFailedError, ReauthStaleSessionError, VaultKeyNotVerifiedError } from "./account";
+import { type CsvWarnings, csvWarnings } from "../export/export";
+import { askCheckOf, ExportYes } from "../export/exportask";
+import { hibpCountInRange, hibpPrefix, hibpSha1UpperHex } from "../crypto/hibp";
+import { normalizeTotp, parseOtpauthUri, totpCode, totpSecondsRemaining } from "../crypto/totp";
+import { clusterSignature, duplicateClusters, planDismiss, planKeep, type RoleFor } from "../ui/duplicates";
+import { withPlannedCheck } from "../ui/staleness";
+import { type AskPlace, browserAskPlace, registerAskSession, WebAskGate } from "./askgate";
 import {
   admitRow,
+  boundVault,
   chosenProvenance,
   conflictDecision,
   editDecision,
@@ -51,10 +59,30 @@ import { type ItemMarks, closeItemDoc, editFormOf, markOf, newMarkKey, noteWords
 import type { AppendOpts, AppendOutcome, HeldChange, HeldKnown, LogAction, LogStatus, MoveRecord, ResendOutcome, WatchFinding } from "./logstore";
 import { VAULT_META_MOVE_OF } from "./logstore";
 import type { VaultState } from "../crypto/trust/vaultlog";
-import { heldCopiesAtRest, heldStoreCount, type HeldVaultRecord, heldRowKey, type KeptConflictCopy, NullCache, type PullBatch, type QueuedPreEdit, readWaiting, type VaultCache } from "./idbcache";
+import { type CopyPutMark, type CopyRecordsMoved, heldCopiesAtRest, heldStoreCount, type HeldGivenUp, type HeldVaultRecord, heldRowKey, itemCounterRowKey, type ItemCounterPrefix, type KeptConflictCopy, NullCache, openExistingVaultCache, owedCopyRowsAtRest, type PullBatch, type QueuedPreEdit, readWaiting, type VaultCache } from "./idbcache";
+import {
+  ITEM_COUNTER_KEY,
+  ITEM_REPLAY_DELETED,
+  ITEM_REPLAY_KIND,
+  ITEM_REPLAY_OLDER,
+  ITEM_REPLAY_OLDER_WON,
+  type ItemMark,
+  type ItemReplayGroup,
+  ItemReplayTally,
+  itemMarkFromText,
+  itemMarkText,
+  itemVerdict,
+  markApplied,
+  markDeleted,
+  markDisplaced,
+  markSeeded,
+  nextItemCounter,
+  sameMark,
+} from "./itemcounter";
+import { floorOverVersions, sealedAtFloor } from "./archivedfloor";
 import { SessionClosedError, type SessionFence } from "./sessionfence";
 import { copySealed } from "./copyseal";
-import { afterOwnTurnOff, type CopyBeingRemovedError, copyIsBeingRemoved, copyRemovalRefusal, CopySealedError, owedWipeTakesHeld, ownTurnOffRuns, tookChange } from "./policywipe";
+import { afterOwnTurnOff, type CopyBeingRemovedError, copyIsBeingRemoved, copyRemovalRefusal, CopySealedError, owedWipeTakesHeld, ownTurnOffRuns, requestMayHaveArrived, tookChange } from "./policywipe";
 import { counterJumped, markRestoreStop, restoreStopped } from "./restorestop";
 
 /**
@@ -110,6 +138,21 @@ function unmarked(it: VaultItem): VaultItem {
   if (it.listServed === undefined) return it; // the same item, so a put-back is still known as the one it put back
   const { listServed: _served, ...rest } = it;
   return rest;
+}
+
+/** The envelope a conflict copy is owed from, with the flagged row's rev and time, from which the copy's id and name are made. */
+type CopySource = WireItem & { copyOfRev?: number; copyOfAt?: number };
+
+/** The live row of an item kept deleted here; [forgotten] once "Delete forever" took it out of this browser's trash. */
+type KeptDeleted = WireItem & { forgotten?: true };
+
+/** A row of the per-item counter's state as the offline copy kept it for [itemId]; null where it does not read as one. */
+function counterRowOf(v: unknown, itemId: string): WireItem | null {
+  if (typeof v !== "object" || v === null) return null;
+  const w = v as Partial<WireItem>;
+  if (w.itemId !== itemId || typeof w.vaultId !== "string" || typeof w.rev !== "number" || !Number.isSafeInteger(w.rev)) return null;
+  if (typeof w.formatVersion !== "number" || (w.blob !== null && typeof w.blob !== "string")) return null;
+  return v as WireItem;
 }
 
 /** Whether two file lists hold the same ids in the same order. */
@@ -189,7 +232,17 @@ export interface UndecryptableItem {
 
 /** A UUIDv4-shaped id deterministically derived from a label's sha256 (spec 03 §5 shape). */
 async function uuidFromLabel(label: string): Promise<string> {
-  const h = (await sha256(utf8(label))).slice(0, 16);
+  return uuidOfDigest(await sha256(utf8(label)));
+}
+
+/** {@link uuidFromLabel}, made at once (the same sha256, from libsodium): the same id, for a step that cannot wait. */
+function uuidFromLabelNow(label: string): string {
+  return uuidOfDigest(sha256Sync(utf8(label)));
+}
+
+/** The UUIDv4-shaped id of a label's sha256 [digest]: its first 16 bytes, with the version and variant set. */
+function uuidOfDigest(digest: Uint8Array): string {
+  const h = digest.slice(0, 16);
   h[6] = (h[6]! & 0x0f) | 0x40; // version nibble 4
   h[8] = (h[8]! & 0x3f) | 0x80; // variant 10
   const hex = toHexLower(h);
@@ -213,6 +266,253 @@ function keptPutId(itemId: string): Promise<string> {
   return uuidFromLabel(`conflict-kept-put|${itemId}`);
 }
 
+/**
+ * The id of the mark of the conflict copy this browser owes for [itemId] from the version it held, sealed as
+ * [sourceBlob] (idbcache copyPutKey): one per held version, whatever rev the flagged row came at, so the mark of an
+ * earlier copy is never taken for this one's.
+ */
+export function copyMarkId(itemId: string, sourceBlob: string): Promise<string> {
+  return uuidFromLabel(`copyput|${itemId}|${sourceBlob}`);
+}
+
+/** {@link copyMarkId}, made at once: the same id, for a step that cannot wait (VaultStore judgeServed). */
+function copyMarkIdNow(itemId: string, sourceBlob: string): string {
+  return uuidFromLabelNow(`copyput|${itemId}|${sourceBlob}`);
+}
+
+/**
+ * A row at rest of the source of an owed conflict copy, kept under [key]: the source, where the row reads as a row of
+ * its item and [key] is the id of its copy's mark ({@link copyMarkId}), so one version is one row; null otherwise.
+ */
+async function copySourceRowOf(row: unknown, key: string): Promise<CopySource | null> {
+  const itemId = typeof row === "object" && row !== null ? (row as { itemId?: unknown }).itemId : undefined;
+  if (typeof itemId !== "string") return null;
+  const source = counterRowOf(row, itemId);
+  if (source === null || (await copyMarkId(itemId, source.blob ?? "")) !== key) return null;
+  return source;
+}
+
+/**
+ * The conflict copies [userId]'s copy owes and has not seen taken, read from the copy as it is (nothing is made or
+ * changed): each source at rest that a page opening the copy loads (loadItemCounterState), whose copy's mark is not
+ * taken. The page that opens the copy next makes them (materializeOwed). 0 where this browser keeps no copy of the
+ * account, or it cannot be read. Never rejects.
+ */
+export async function copiesOwedAtRest(userId: string): Promise<number> {
+  return (await owedCopyIdsAtRest(userId)).length;
+}
+
+/**
+ * {@link copiesOwedAtRest}, read from the rows at rest without opening the copy, where this browser keeps a copy of the
+ * account whose rows read (0 there: the copy is present and owes none). "none" where this browser keeps no copy of the
+ * account, and null where it keeps one whose rows cannot be read: neither says what was owed. Never rejects.
+ */
+export async function copiesOwedAtRestRead(userId: string): Promise<number | "none" | null> {
+  try {
+    const rows = await owedCopyRowsAtRest(userId);
+    if (rows === null) return (await readWaiting(userId)).kind === "none" ? "none" : null;
+    // Counted from this one read of the rows: a second read that failed would give 0 for a copy that owes some.
+    return (await owedCopyIdsIn(userId, rows)).length;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The conflict copies [userId]'s copy owes and has not seen taken, one id for each version owed a copy (the id of its
+ * copy's mark), as {@link copiesOwedAtRest} counts them (read from the copy as it is, nothing made or changed). A copy an
+ * open page of this tab carries is left out while that page is open: that page owes it, and counts it as kept only in
+ * the page ({@link pagesCarryingCopies}). Once that page closes, a copy whose records still lie at rest counts here
+ * again, unless that page's sync took it, after which it is owed nowhere ({@link copiesTakenByPages}). None where this
+ * browser keeps no copy of the account, or it cannot be read. Never rejects.
+ */
+export async function owedCopyIdsAtRest(userId: string): Promise<string[]> {
+  try {
+    const rows = await owedCopyRowsAtRest(userId);
+    if (rows === null) {
+      owedCountsReadAtRest.set(userId, null);
+      return [];
+    }
+    const ids = await owedCopyIdsIn(userId, rows);
+    owedCountsReadAtRest.set(userId, ids.length);
+    return ids;
+  } catch {
+    owedCountsReadAtRest.set(userId, null);
+    return [];
+  }
+}
+
+/**
+ * By account, what this tab's last count of the owed copies at rest read ({@link owedCopyIdsAtRest}): the count, or null
+ * where no copy was there or its rows could not be read (none was said then). The end that removes the copy counts them
+ * just before, for its own line; the wipe that follows takes this ({@link takeOwedCountReadAtRest}) and says only what
+ * that count did not (ui/session.ts wipeUnderLock).
+ */
+const owedCountsReadAtRest = new Map<string, number | null>();
+
+/** What this tab's last count of [userId]'s owed copies at rest read, taken once; undefined where none was read since. */
+export function takeOwedCountReadAtRest(userId: string): number | null | undefined {
+  const n = owedCountsReadAtRest.get(userId);
+  owedCountsReadAtRest.delete(userId);
+  return n;
+}
+
+/**
+ * {@link owedCopyIdsAtRest} over [rows], the rows of [userId]'s copy as one read gave them: one id for each version owed
+ * a copy (the id of its copy's mark, {@link copyMarkId}), so two versions of one item are two.
+ */
+async function owedCopyIdsIn(userId: string, rows: NonNullable<Awaited<ReturnType<typeof owedCopyRowsAtRest>>>): Promise<string[]> {
+  const taken = copiesTakenByPages.get(userId);
+  const ids: string[] = [];
+  for (const [markId, row] of rows.sources) {
+    if ((await copySourceRowOf(row, markId)) === null) continue; // no page loads it, so no copy is owed from it
+    if (carriedByOpenPage(userId, markId)) continue; // an open page of this tab carries it: counted there, once
+    if (taken?.has(markId) === true) continue; // a page's sync took it: owed nowhere
+    // A copy given up is owed no more: its version is kept and counted apart ({@link givenUpIdsIn}).
+    const state = rows.marks.get(markId)?.state;
+    if (state !== "said" && state !== "given-up") ids.push(markId);
+  }
+  return ids;
+}
+
+/**
+ * The newer versions [userId]'s copy keeps at rest after their conflict copies were given up (the mark of each copy says
+ * so), by the id of that mark, over [rows] as one read gave them: each version is kept, and nothing sends it; two
+ * versions of one item are two. A version an open page of this tab carries is left out while that page is open: that
+ * page keeps it, and counts it as kept only in the page.
+ */
+async function givenUpIdsIn(userId: string, rows: NonNullable<Awaited<ReturnType<typeof owedCopyRowsAtRest>>>): Promise<string[]> {
+  const ids: string[] = [];
+  for (const [markId, row] of rows.sources) {
+    if ((await copySourceRowOf(row, markId)) === null) continue;
+    if (carriedByOpenPage(userId, markId)) continue;
+    if (rows.marks.get(markId)?.state === "given-up") ids.push(markId);
+  }
+  return ids;
+}
+
+/**
+ * The newer versions [userId]'s copy keeps at rest whose conflict copies were given up ({@link givenUpIdsIn}), read from
+ * the copy as it is (nothing is made or changed): counted apart from the copies still owed. Where this browser keeps a
+ * copy of the account whose rows read, one id for each such version (none there: it keeps none); "none" where it keeps
+ * no copy of the account, and null where its rows cannot be read. Never rejects.
+ */
+export async function givenUpIdsAtRestRead(userId: string): Promise<string[] | "none" | null> {
+  try {
+    const rows = await owedCopyRowsAtRest(userId);
+    if (rows === null) return (await readWaiting(userId)).kind === "none" ? "none" : null;
+    return await givenUpIdsIn(userId, rows);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * How many newer versions [userId]'s copy keeps at rest whose conflict copies were given up ({@link givenUpIdsAtRestRead}):
+ * 0 where no copy is kept, or it cannot be read. The count read is kept for the end that removes the copy next
+ * ({@link takeGivenUpCountReadAtRest}). Never rejects.
+ */
+export async function copiesGivenUpAtRest(userId: string): Promise<number> {
+  const ids = await givenUpIdsAtRestRead(userId);
+  const n = Array.isArray(ids) ? ids.length : 0;
+  givenUpCountsReadAtRest.set(userId, Array.isArray(ids) ? n : null);
+  return n;
+}
+
+/**
+ * How many newer versions whose conflict copies were given up the held copies of [userId] at rest keep with their vaults
+ * (the copy's holding area and the held store apart from it, each version once; two versions of one item are two): they
+ * stay while their held copy stays, and go with it. 0 where none is kept, or nothing can be read. Never rejects.
+ */
+export async function givenUpKeptWithHolds(userId: string): Promise<number> {
+  try {
+    const seen = new Set<string>();
+    for (const h of await heldCopiesAtRest(userId)) for (const g of h.givenUp ?? []) seen.add(`${h.vault.vaultId}|${g.itemId}|${g.source?.blob ?? ""}`);
+    return seen.size;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * The given-up versions an end that takes the held copies too removes (the person's sign-out, Forget this server, the
+ * forgetting of an earlier account): those [userId]'s copy keeps at rest ({@link copiesGivenUpAtRest}) and those its held
+ * copies keep ({@link givenUpKeptWithHolds}). The count read is kept for that end's wipe. Never rejects.
+ */
+export async function givenUpTakenWithHolds(userId: string): Promise<number> {
+  const [atRest, held] = await Promise.all([copiesGivenUpAtRest(userId), givenUpKeptWithHolds(userId)]);
+  givenUpCountsReadAtRest.set(userId, atRest + held);
+  return atRest + held;
+}
+
+/**
+ * By account, what this tab's last count of the given-up versions an end removes read ({@link copiesGivenUpAtRest},
+ * {@link givenUpTakenWithHolds}): the count, or null where no copy was there or its rows could not be read. The end's wipe
+ * takes it ({@link takeGivenUpCountReadAtRest}) and says only what that count did not (ui/session.ts wipeUnderLock).
+ */
+const givenUpCountsReadAtRest = new Map<string, number | null>();
+
+/** What this tab's last count of [userId]'s given-up versions read, taken once; undefined where none was read since. */
+export function takeGivenUpCountReadAtRest(userId: string): number | null | undefined {
+  const n = givenUpCountsReadAtRest.get(userId);
+  givenUpCountsReadAtRest.delete(userId);
+  return n;
+}
+
+/** By open page, the count of the given-up versions it keeps only in its memory ({@link copiesGivenUpOnlyInPage}). */
+const givenUpInPages = new WeakMap<object, () => Promise<number>>();
+
+/**
+ * How many newer versions whose conflict copies were given up the open page of [store] keeps only in its memory (no
+ * offline copy keeps them): an end of the session removes them with the page. 0 for any other page, or where the count
+ * fails. Never rejects.
+ */
+export async function copiesGivenUpOnlyInPage(store: object | null): Promise<number> {
+  const count = store === null ? undefined : givenUpInPages.get(store);
+  if (count === undefined) return 0;
+  try {
+    return await count();
+  } catch {
+    return 0;
+  }
+}
+
+/** A page that carries conflict copies out of an offline copy it let go of (VaultStore's carrier). */
+interface CopyCarrier {
+  /** Whether this page, while it is open, carries the copy of [markId] ({@link copyMarkId}) of [userId]'s account. */
+  carriesCopy(userId: string, markId: string): boolean;
+}
+
+/**
+ * The open pages of this tab that carry conflict copies: each moved the records of the copies it owed into its memory as
+ * it let go of the offline copy (VaultStore carryCopies), and from then on that page alone owes each one, counted as kept
+ * only in the page. Where the move only read (a copy sealed for its removal, or one being deleted), the same records stay
+ * at rest until that copy goes, and {@link owedCopyIdsAtRest} leaves them out while the page is open, so a copy is never
+ * counted both at rest and in the page. A page leaves this set in the same step that closes it (VaultStore close), so a
+ * count made after a lock, a sign-out or any other end counts at rest every copy whose records still lie there.
+ */
+const pagesCarryingCopies = new Set<CopyCarrier>();
+
+/** Whether an open page of this tab carries the copy of [markId] of [userId]'s account ({@link pagesCarryingCopies}). */
+function carriedByOpenPage(userId: string, markId: string): boolean {
+  for (const page of pagesCarryingCopies) if (page.carriesCopy(userId, markId)) return true;
+  return false;
+}
+
+/**
+ * By account, the marks of the conflict copies a page of this tab carried and whose put its sync saw kept: the server
+ * holds those copies, so none is owed anywhere, also once that page has closed and their records still lie at rest in a
+ * copy sealed for its removal. It only ever leaves out a copy the server kept.
+ */
+const copiesTakenByPages = new Map<string, Set<string>>();
+
+/** Notes in {@link copiesTakenByPages} that the copy of [markId] of [userId]'s account was taken. */
+function noteCopyTaken(userId: string, markId: string): void {
+  const kept = copiesTakenByPages.get(userId) ?? new Set<string>();
+  kept.add(markId);
+  copiesTakenByPages.set(userId, kept);
+}
+
 /** PDD-1: a server-returned displaced value, the winner's rev, and the vault the losing put was pushed to (A1b). */
 interface Displaced {
   item: WireItem;
@@ -229,15 +529,25 @@ const CONFLICT_MARK = / \(conflict [+-]?\d{4,6}-\d{2}-\d{2}\)$/;
 
 /**
  * [doc] with one conflict mark taken off the end of its name, as JSON that compares by content alone. The shared vault's
- * log head that each write carries (stampLogHead) is left out: it says which device wrote when, not what was saved.
+ * log head that each write carries (stampLogHead) is left out: it says which device wrote when, not what was saved. An
+ * empty file list is left out too ({@link withoutEmptyFileList}).
  */
 function contentApartFromMark(doc: ItemDoc): string {
-  return canonicalJson(stampLogHead({ ...doc, name: doc.name.replace(CONFLICT_MARK, "") }, null));
+  return canonicalJson(stampLogHead(withoutEmptyFileList({ ...doc, name: doc.name.replace(CONFLICT_MARK, "") }), null));
 }
 
-/** [doc] as JSON that compares by content alone, its name as it is; the log head is left out as in {@link contentApartFromMark}. */
+/** [doc] as JSON that compares by content alone, its name as it is; the log head and an empty file list are left out as in {@link contentApartFromMark}. */
 function contentAsIs(doc: ItemDoc): string {
-  return canonicalJson(stampLogHead(doc, null));
+  return canonicalJson(stampLogHead(withoutEmptyFileList(doc), null));
+}
+
+/**
+ * [doc] with an empty file list left out. An item with no file is put with an empty list by one road (a copy made by a
+ * job) and with none by another (a copy put at once, or a version saved with no list): the two are one value, so a copy
+ * of a version with no file made by one road is the same copy as the one made by the other.
+ */
+function withoutEmptyFileList(doc: ItemDoc): ItemDoc {
+  return doc.attachments !== undefined && doc.attachments.length === 0 ? { ...doc, attachments: undefined } : doc;
 }
 
 /**
@@ -395,6 +705,13 @@ interface ConflictJob {
    * another browser's copy; it sends the put again under its one mutation id, and the answer settles what it displaced.
    */
   sent?: true;
+  /**
+   * A copy this browser owes of a newer version it holds ({@link VaultStore.makeOwedCopy}), on the flagged row's road for
+   * its files and its words: unlike a flagged row's copy made from the item's history, a row under its id never ends it,
+   * a file left out lands it without that file, and both that and a refusal for good are said, since no other browser
+   * holds the version for it.
+   */
+  owed?: true;
 }
 
 /** What a conflict copy's job and its kept file bodies are sealed for (Account.sealLocalRecord). */
@@ -439,6 +756,7 @@ function conflictJobOf(v: unknown, copyId: string): ConflictJob | null {
   if (j.road !== undefined && j.road !== "push" && j.road !== "flagged" && j.road !== "held-newer") return null;
   if (j.failPass !== undefined && typeof j.failPass !== "string") return null;
   if (j.kept !== undefined && j.kept !== true) return null;
+  if (j.owed !== undefined && j.owed !== true) return null;
   if (j.freshId !== undefined && (typeof j.freshId !== "string" || j.road !== "flagged")) return null;
   if (j.sent !== undefined && (j.sent !== true || j.road !== "flagged")) return null;
   return { ...(j as ConflictJob), road: j.road ?? "push" };
@@ -549,7 +867,16 @@ export interface LifecycleNotice {
     // Items set aside that the server has since sent again, in their own vault, with other content than the copy kept
     // here: the copy stays set aside (told once per item). parkedCount: how many in this answer or reload; personal: the
     // items are the personal vault's.
-    | "items-set-aside-other";
+    | "items-set-aside-other"
+    // The per-item counter (itemcounter.ts) kept rows of this vault off in one pull: reason `older` (a version below this
+    // browser's mark; setAside where nothing newer was held here), `deleted` (an item that stays deleted here) or
+    // `older-won` (a flagged older row is the item, and the newer version held here was kept as a copy). parkedCount: how
+    // many items; itemName: the item's name where the notice is about one item that was not set aside.
+    | "item-replay";
+  /** item-replay: the rows were set aside, as nothing newer was held here, so the item's history is where its newer version is. */
+  setAside?: true;
+  /** item-replay set aside of one item: that item, whose history the notice offers. */
+  historyItemId?: string;
   /** items-set-aside: the vault is frozen on this browser. */
   frozen?: true;
   /** items-set-aside: the items are the personal vault's. */
@@ -570,8 +897,14 @@ export interface LifecycleNotice {
   /**
    * conflict-copy-waits: the copies wait in this tab's memory only (this browser keeps no offline copy, or nothing could
    * be kept at rest), so closing the tab, a reload, a lock or a sign-out ends them. Absent where each is kept at rest.
+   * conflict-copy-given-up with [owed]: the version is kept in this page's memory only, for the same reason.
    */
   memoryOnly?: true;
+  /**
+   * conflict-copy-given-up: the copy was owed of a newer version held here, and that version stays held (marked given up,
+   * never sent again). Absent where the copy's version goes or was never this browser's to keep.
+   */
+  owed?: true;
   /**
    * conflict-copy-waits whose reason is quota_exceeded (the last refusal one of its copies met): the vault is this
    * account's personal vault or one it owns, so the space that is out is this account's. Absent where it is someone else's.
@@ -1067,6 +1400,17 @@ interface HeldVault {
    * items; putting the vault back leaves them out. Absent where there is none, and on records made before it was kept.
    */
   deletedServed?: string[];
+  /**
+   * A removed vault's copy only: the newer versions of its items whose conflict copies were given up, each with its source
+   * and its mark (idbcache HeldGivenUp). They stay while this copy is held and go with it; nothing sends them, and they
+   * never keep the copy past its day ({@link keepsUnsaved}). Putting the vault back brings them back, still given up.
+   */
+  givenUp?: HeldGivenUp[];
+}
+
+/** The given-up versions a held copy keeps; a value at rest that is no list reads as none. */
+function givenUpOf(held: { readonly givenUp?: unknown }): HeldGivenUp[] {
+  return Array.isArray(held.givenUp) ? (held.givenUp as HeldGivenUp[]) : [];
 }
 
 /**
@@ -1319,8 +1663,12 @@ export type SecretField = "password" | "notes" | "totp" | "cardNumber" | "cardCo
  */
 export type AskState = { use: SecretUse | "setting-off"; itemId: string | null; wrongTries: number; waitUntil: number | null } | null;
 
-/** How an answer to the ask came out. */
-export type AskAnswer = "ok" | "wrong" | "wait";
+/**
+ * How an answer to the ask came out. "unchecked": this tab cannot check the master password (it keeps no session wrap,
+ * or the kept cost is outside this client's bounds); the answer is not counted, nothing is shown, copied or changed,
+ * and the ask stays.
+ */
+export type AskAnswer = "ok" | "wrong" | "wait" | "unchecked";
 
 /** The lock screen's notice after five wrong answers to the ask (words: the approved lock line). */
 export type AskNotice = "ask-locked-after-wrong-answers";
@@ -1362,7 +1710,7 @@ export interface AskGate {
   setAskAgain(on: boolean): Promise<void>;
 }
 
-/** The store's ask gate until it is wired: no ask is ever on show and nothing opens. */
+/** A gate that asks nothing and hands nothing over: the screens read it as no gate at all (AskAgain.tsx liveAskGate). */
 export class AskGateStub implements AskGate {
   /** Not wired yet: nothing puts an ask here. */
   ask: AskState = null;
@@ -1397,6 +1745,26 @@ export class AskGateStub implements AskGate {
   }
 }
 
+/** What the store's breach check ({@link VaultStore.checkBreaches}) answers: counts only, by keyed mark. */
+export interface BreachScan {
+  /** Each checked password's keyed mark (ItemMarks.pw) to its count in the breach list; a password whose range failed is absent. */
+  readonly counts: ReadonlyMap<string, number>;
+  /** How many 5-hex ranges the check covered. */
+  readonly ranges: number;
+  /** How many of them could not be fetched. */
+  readonly failedRanges: number;
+}
+
+/** What the store's clean-up of duplicates ({@link VaultStore.mergeDuplicates}) answers: counts, or the refusal's sentence. */
+export type DuplicateMergeAnswer =
+  | { readonly kind: "merged" | "planned"; readonly removed: number }
+  | { readonly kind: "refused"; readonly refusal: string | null };
+
+/** What the store's "not duplicates" ({@link VaultStore.dismissDuplicates}) answers: how many members it wrote, or the refusal's sentence. */
+export type DuplicateDismissAnswer =
+  | { readonly kind: "dismissed"; readonly written: number }
+  | { readonly kind: "refused"; readonly refusal: string | null };
+
 /**
  * Client sync store: pulls deltas since a cursor, decrypts, materializes conflict
  * copies (spec 03 §5 — the CLIENT does this, the server can't re-encrypt), and pushes
@@ -1404,10 +1772,13 @@ export class AskGateStub implements AskGate {
  */
 export class VaultStore {
   /**
-   * The ask before showing or copying a secret, kept as an object of its own beside the store's functions. Not wired
-   * yet: it asks nothing, hands nothing over, and reveal and copy work as before.
+   * The ask before showing or copying a secret, kept as an object of its own beside the store's functions: the real
+   * gate (vault/askgate.ts), its grace in this tab's memory, its count, notice and setting kept per account in this
+   * browser.
    */
-  readonly askGate: AskGate = new AskGateStub();
+  readonly askGate: AskGate;
+  /** The same gate, with what only the store reaches: its end at a lock. */
+  private readonly webGate: WebAskGate;
 
   /** Server rejects a push batch larger than this (Service.push → batch_too_large). */
   private static readonly SERVER_BATCH_MAX = 200;
@@ -1504,7 +1875,15 @@ export class VaultStore {
    * {@link settled} (lockwipe.ts wipeAtLock).
    */
   close(): void {
+    // The client and the copy's database outlive the store (the lock screen signs in again with them, and the next
+    // account's store is made over them): their handlers, closures over this store, go with it, or they would keep the
+    // closed store and all it holds (the ask's gate included) alive. A newer store's handlers stay. This runs once, before
+    // the fence closes, as the client may be wrapped by it.
+    if (!this.closed) this.letGo();
     this.closed = true;
+    // The copies this page carries end with it: from here every count reads them at rest, wherever their records lie.
+    pagesCarryingCopies.delete(this.carrier);
+    this.carriedMarkIds.clear();
     // The key of this unlock's marks, and the marks made under it, go with the lock.
     this.markKey = null;
     this.wordKey = null;
@@ -1513,6 +1892,8 @@ export class VaultStore {
     // What history and trash kept to open one version or one deleted item from.
     this.versionsRead = null;
     this.trashRead.clear();
+    // The ask's grace and any waiting ask end with the session.
+    this.webGate.endAtLock();
     this.fence?.close();
     const refuse = new Proxy({}, { get: () => () => Promise.reject(new SessionClosedError()) });
     this.api = refuse as ApiClient;
@@ -1522,6 +1903,20 @@ export class VaultStore {
   isClosed(): boolean {
     return this.closed;
   }
+
+  /** Takes this store's handlers off the client and the copy it was made with; run once, at {@link close}. */
+  private readonly letGo: () => void;
+
+  /**
+   * The marks ({@link copyMarkId}) of the conflict copies this page carries: their records reached its memory out of an
+   * offline copy it let go of ({@link carryCopies}). Kept while this page is open; its close ends them.
+   */
+  private readonly carriedMarkIds = new Set<string>();
+
+  /** This page as one that carries copies ({@link pagesCarryingCopies}): only while it is open. */
+  private readonly carrier: CopyCarrier = {
+    carriesCopy: (userId, markId) => !this.closed && userId === this.account.userId && this.carriedMarkIds.has(markId),
+  };
 
   /**
    * Resolves once the session's work still on its way has settled: every call through the session's fence, and the
@@ -1884,6 +2279,7 @@ export class VaultStore {
    *  counts the same from IndexedDB): it goes with the copy, and with the session where no copy is kept. */
   async queuedMutationCount(): Promise<number> {
     const [pending, staged, copies] = await Promise.all([this.cache.pending(), this.cache.stagedDenied(), this.conflictCopiesWaiting()]);
+    // A conflict copy this page owes is no change made in this browser: it is counted apart ({@link copiesOwedOnlyInPage}).
     return pending.length + staged.length + copies;
   }
 
@@ -1898,7 +2294,9 @@ export class VaultStore {
    *  lostKeepingHeld counts the same). Read from the copy as it is; no copy left: the store's own count, as below.
    *  Where an account's end is owed for the copy and not made yet, the removal takes the held store too (ui/session.ts
    *  wipeUnderLock): then every change not sent goes, and every one is counted, each once: the copy's queued and parked
-   *  changes and those parked in the held store (ui/session.ts unsentChangeCount's rule). */
+   *  changes and those parked in the held store (ui/session.ts unsentChangeCount's rule). The conflict copies this page
+   *  owes are no change made in this browser: they are never counted here, but apart ({@link copiesOwedOnlyInPage},
+   *  {@link owedCopiesAtRemoval}). */
   async unsentChangeCount(opts: { readonly leavingHeld?: boolean } = {}): Promise<number> {
     if (opts.leavingHeld === true && owedWipeTakesHeld(this.account.userId)) {
       const userId = this.account.userId;
@@ -1929,6 +2327,125 @@ export class VaultStore {
     for (const h of this.holding.values()) parked += Array.isArray(h.parked) ? h.parked.length : 0;
     // The queue's count holds each waiting conflict copy of an item with files; "send first" (a sync) runs them.
     return (await this.queuedMutationCount()) + parked;
+  }
+
+  /**
+   * The conflict copies owed from a version held here whose records this page keeps in memory (it keeps nothing at
+   * rest: no offline copy, or after it let go of one) and whose put it has not seen kept: each goes with the page, as
+   * anything kept only in memory does, and is counted apart from the changes, one for each version owed a copy. None
+   * while an offline copy keeps them at rest, nor of a copy whose records stayed with a copy this page let go of.
+   */
+  private async heldCopiesNotTaken(): Promise<number> {
+    if (this.cache.durable) return 0;
+    await this.copiesCarried;
+    let n = 0;
+    for (const markId of this.copySources.keys()) {
+      if (this.copiesLeftWithCopy.has(markId)) continue;
+      // A copy given up is owed no more: its version is counted apart ({@link givenUpOnlyInPage}).
+      const state = this.copyPutMarks.get(markId)?.state;
+      if (state !== "said" && state !== "given-up") n++;
+    }
+    return n;
+  }
+
+  /**
+   * The newer versions whose conflict copies were given up that this page keeps only in its memory (it keeps nothing at
+   * rest: no offline copy, or after it let go of one), each with its source: an end of the session removes them with the
+   * page. Each version counts once; two versions of one item are two. With them, those its held copies keep, where this
+   * page never had an offline copy (those are kept in memory alone); after it let go of one, its held copies are kept at
+   * rest, and counted there. None while an offline copy keeps them at rest ({@link copiesGivenUpAtRest} counts those).
+   */
+  private async givenUpOnlyInPage(): Promise<number> {
+    if (this.cache.durable) return 0;
+    await this.copiesCarried;
+    let n = 0;
+    for (const markId of this.givenUpSources) if (this.copySources.has(markId) && !this.copiesLeftWithCopy.has(markId)) n++;
+    if (!this.letGoOfCopy) for (const h of this.holding.values()) n += givenUpOf(h).length;
+    return n;
+  }
+
+  /**
+   * The conflict copies owed from a version held here whose records this page keeps only in its memory, not yet taken
+   * ({@link heldCopiesNotTaken}): an end of the session removes them with the page. None while an offline copy keeps
+   * them at rest; {@link copiesOwedAtRest} counts those.
+   */
+  copiesOwedOnlyInPage(): Promise<number> {
+    return this.heldCopiesNotTaken();
+  }
+
+  /**
+   * Before a removal of this browser's copy asked from this page (Settings' turn-off and remove): the conflict copies
+   * owed and not taken that the copy keeps at rest ([atRest], one id for each version owed a copy: {@link
+   * owedCopyIdsAtRest}); of those, how many the removal takes with it ([remove]: this page holds no source of theirs);
+   * and how many this page holds and has not seen taken ([carried]): it keeps them in its memory once the copy goes
+   * ({@link letGoOfCache}), and its later syncs send them. Read once the records of an earlier move out of a copy have
+   * reached memory. Never rejects.
+   * The newer versions whose conflict copies were given up are counted apart, the same way ([givenUpAtRest], one id for
+   * each version: those the copy keeps; [givenUpRemove], those that go with it; [givenUpCarried], those this page keeps
+   * in its memory once the copy goes), each only where there is some. Those the held copies keep stay with them, and are
+   * not counted.
+   */
+  async owedCopiesAtRemoval(): Promise<{
+    readonly atRest: readonly string[];
+    readonly remove: number;
+    readonly carried: number;
+    readonly givenUpAtRest?: readonly string[];
+    readonly givenUpRemove?: number;
+    readonly givenUpCarried?: number;
+  }> {
+    await this.copiesCarried;
+    const atRest = await owedCopyIdsAtRest(this.account.userId);
+    const held = (markId: string): boolean => this.copySources.has(markId) && !this.copiesLeftWithCopy.has(markId);
+    const inPage = await this.heldCopiesNotTaken().catch(() => 0);
+    const givenUp = await givenUpIdsAtRestRead(this.account.userId);
+    // The count read is kept for the removal's wipe, as the owed copies' is (owedCopyIdsAtRest).
+    givenUpCountsReadAtRest.set(this.account.userId, Array.isArray(givenUp) ? givenUp.length : null);
+    const givenUpAtRest = Array.isArray(givenUp) ? givenUp : [];
+    const givenUpInPage = this.cache.durable ? 0 : [...this.givenUpSources].filter((markId) => held(markId) && !givenUpAtRest.includes(markId)).length;
+    const givenUpRemove = givenUpAtRest.filter((id) => !held(id)).length;
+    const givenUpCarried = givenUpAtRest.filter(held).length + givenUpInPage;
+    return {
+      atRest,
+      remove: atRest.filter((id) => !held(id)).length,
+      carried: atRest.filter(held).length + inPage,
+      ...(givenUpAtRest.length > 0 ? { givenUpAtRest } : {}),
+      ...(givenUpRemove > 0 ? { givenUpRemove } : {}),
+      ...(givenUpCarried > 0 ? { givenUpCarried } : {}),
+    };
+  }
+
+  /**
+   * After a removal of this browser's copy, of the owed copies it kept at rest at that moment ([atRest], {@link
+   * owedCopiesAtRemoval}), those that went with it, counted once the move of the records out of it has ended: each one
+   * whose records did not reach this page's memory ({@link carryCopies}). [unsure]: of those, the ones whose put left in
+   * this page's one send before the removal and got no answer ({@link sendOwedCopiesOnce}); [gone] the others. Never
+   * rejects. [givenUpAtRest]: the newer versions whose conflict copies were given up that the copy kept at that moment
+   * ({@link owedCopiesAtRemoval}); those whose records did not reach this page's memory went with it ([givenUpGone], only
+   * where there is some).
+   */
+  async owedCopiesGoneWith(atRest: readonly string[], givenUpAtRest: readonly string[] = []): Promise<{ readonly gone: number; readonly unsure: number; readonly givenUpGone?: number }> {
+    await this.copiesCarried;
+    let gone = 0;
+    let unsure = 0;
+    for (const id of atRest) {
+      if (this.copiesCarriedIn.has(id)) continue;
+      if (this.owedSendUnanswered.has(id)) unsure++;
+      else gone++;
+    }
+    const givenUpGone = givenUpAtRest.filter((id) => !this.copiesCarriedIn.has(id)).length;
+    return { gone, unsure, ...(givenUpGone > 0 ? { givenUpGone } : {}) };
+  }
+
+  /**
+   * The one send of the conflict copies this page owes, before a removal of this browser's copy asked from this page
+   * (Settings' turn-off and remove): each copy whose source this page holds is made from it and put once ({@link
+   * makeOwedCopy}), its line said in the step that takes its mark, as a pull's own send of it does. A copy whose put left
+   * and got no answer is noted for the count after the removal ({@link owedCopiesGoneWith}). Nothing is sent from a page
+   * that is closed or reads a copy. Never rejects.
+   */
+  async sendOwedCopiesOnce(): Promise<void> {
+    if (this.closed || this.readOnlyCopy) return;
+    await this.materializeOwed(new Set(), new ItemReplayTally(), { unanswered: this.owedSendUnanswered });
   }
 
   /** Try to send what waits (one {@link sync} cycle), then count again; the count after it. A failure to reach the
@@ -2016,23 +2533,48 @@ export class VaultStore {
      * passes the strict wire client (api/wireclient.ts); without one every item route refuses.
      */
     private wire: ItemWire = noItemWire(),
+    /** What this browser keeps for the ask, shared by its tabs; a test passes a browser of its own. */
+    askPlace: AskPlace = browserAskPlace(),
   ) {
+    this.webGate = new WebAskGate(askPlace, (account as Account | undefined)?.userId ?? "", askCheckOf(account), {
+      secret: (itemId, field) => this.secretForAsk(itemId, field),
+      versionPassword: (itemId, vaultId, rev) => this.versionInside(itemId, vaultId, rev)?.login?.password ?? null,
+    });
+    this.askGate = this.webGate;
+    registerAskSession(this, this.webGate);
+    givenUpInPages.set(this, () => this.givenUpOnlyInPage());
     // A served row with a malformed id was dropped at the wire (api/wireids.ts); say so once per pull. The refusals
     // of a sync answer are held until that answer has passed the test of a jump of the server's counter (pullOnce): a
     // browser that stops there takes nothing of the answer, its notice included.
-    this.api.onRefusedIds = (endpoint, refused) => {
+    const onRefused = (endpoint: string, refused: Refusal[]): void => {
       if (endpoint === "sync" && this.heldSyncRefusals !== null) this.heldSyncRefusals.push(refused);
       else this.noticeRefusedIds(endpoint, refused);
     };
+    const client = this.api;
+    client.onRefusedIds = onRefused;
     // CR-01 (compliance 2026-07-15): the moment this cache's IndexedDB connection closes out
     // from under us — a browser-forced close (eviction/corruption) or a sibling tab / session-
     // level wipe firing deleteDatabase → versionchange — idbcache invokes onClosed. Demote to
     // NullCache so a closed handle can never linger with durable=true and silently swallow
     // (black-hole) an offline write. Set on construction; demoteCache re-points nothing (the
     // NullCache it swaps in never fires onClosed).
-    this.cache.onClosed = () => {
+    const copy = this.cache;
+    // A copy being deleted goes with what it holds; any other stays, gives up the sources of the copies this page owes,
+    // and closes their marks not taken yet.
+    const onClosed: NonNullable<VaultCache["onClosed"]> = (how) => {
       if (this.cache.durable) this.closedUnderStore = true;
-      this.demoteCache();
+      this.letGoOfCache(how !== "deleting");
+    };
+    copy.onClosed = onClosed;
+    // At the store's close both handlers above go, each only while it is still the one installed; the client is the one
+    // the store was made with (a close or a read-only copy swaps the store's own transport later).
+    this.letGo = () => {
+      try {
+        client.dropOnRefusedIds?.(onRefused);
+      } catch {
+        // A transport that already refuses every call (an entry stopped before its store was closed): nothing to do.
+      }
+      if (copy.onClosed === onClosed) copy.onClosed = undefined;
     };
     // The account's copy did not open (idbcache openVaultCache) and was kept as it is: this session runs without it, says
     // so as the stuck-cache breaker does, and counts what waits from the copy itself (unsentChangeCount), never as none.
@@ -2057,12 +2599,93 @@ export class VaultStore {
    * a direct call from the Settings offline-copy toggle/remove for a synchronous demote. Idempotent;
    * does NOT wipe (whoever closed the DB owns deleteDatabase) and does NOT set the stuck-cache
    * storage-error flag (this is a clean close, not the 3-strike breaker). Safe when already cache-less.
+   * The copy is taken as one that stays: it gives up the sources of the conflict copies this page owes, and their marks
+   * not taken yet are closed there ({@link letGoOfCache}).
    */
   demoteCache(): void {
-    if (!this.cache.durable) return; // already NullCache — nothing to demote
-    const dead = this.cache;
+    this.letGoOfCache(true);
+  }
+
+  /**
+   * The one step in which this store lets go of its durable cache for a cache-less one (a demotion, or the stuck-cache
+   * breaker), the conflict copies it owes going with it: the source of each and the marks of its copies reach this
+   * page's memory together, read in a transaction of the old cache made here, before that cache is closed (the close
+   * lets it finish; {@link VaultCache.moveCopyRecords}). A copy that stays ([stays]) gives up the sources in that same
+   * transaction, so that no page loaded over it later owes those copies, and keeps the marks, each one not taken yet
+   * closed there as taken: this page alone then sends those copies and says their lines, and a page that still uses that
+   * copy finds them taken. Until that move has ended, no copy is put and no line is said ({@link copiesCarried}).
+   * Where the browser had closed the connection already, the move is made through a connection of its own; where no
+   * copy opens any more, nothing at rest is left to act on, and the marks this page kept or read are the ones it holds.
+   * Where the move does not commit in a copy that stays, the records stay there together, and that copy's next opening
+   * makes those copies: this page keeps their sources only to wait for them ({@link copiesLeftWithCopy}). Where the move
+   * does not end in a copy being deleted, those copies go with it: this page lets go of their sources, and the removal
+   * says them ({@link owedCopiesGoneWith}). Programmatic close never re-fires onClosed: no reentrancy.
+   */
+  private letGoOfCache(stays: boolean): void {
+    if (!this.cache.durable) return; // already cache-less: nothing to let go of
+    this.letGoOfCopy = true;
+    const old = this.cache;
+    // Every version held as a copy's source, by its mark's id.
+    const held = new Set(this.copySources.keys());
+    const moving = held.size === 0 ? null : old.moveCopyRecords(held, stays); // its transaction is made now
     this.cache = new NullCache();
-    dead.close(); // programmatic close never re-fires onClosed — no reentrancy
+    old.close();
+    if (moving !== null) this.copiesCarried = this.carryCopies(moving, held, stays);
+  }
+
+  /**
+   * {@link letGoOfCache}'s move of the records of the copies owed from the versions [held] names (by the ids of their
+   * marks), once [moving] (the old cache's) has ended: the marks it read join those this page holds; a copy the browser
+   * had closed is moved through a connection of its own; records a copy that stays ([stays]) could not give up stay with
+   * it. Never throws.
+   */
+  private async carryCopies(moving: Promise<CopyRecordsMoved>, held: ReadonlySet<string>, stays: boolean): Promise<void> {
+    try {
+      let moved = await moving;
+      if (moved.kind === "closed") {
+        const own = await openExistingVaultCache(this.account.userId);
+        if (!own.durable) {
+          // No copy opens: nothing at rest is left to act on. A copy that was being deleted took those copies with it.
+          if (!stays) this.copiesGoneWithCopy(held);
+          return;
+        }
+        try {
+          moved = await own.moveCopyRecords(held, stays);
+        } finally {
+          own.close();
+        }
+      }
+      if (moved.kind === "moved") {
+        for (const [markId, mark] of moved.marks) this.keepMarkInMemory(markId, mark);
+        for (const markId of held) this.copiesCarriedIn.add(markId);
+        // This page owes them now. Where the move only read, their records stay at rest until that copy goes: while this
+        // page is open they are counted here alone (owedCopyIdsAtRest), and once it closes, at rest again.
+        const markIds = [...held].filter((markId) => this.copySources.has(markId));
+        if (!this.closed && markIds.length > 0) {
+          for (const markId of markIds) this.carriedMarkIds.add(markId);
+          pagesCarryingCopies.add(this.carrier);
+        }
+        return;
+      }
+      if (stays) for (const markId of held) this.copiesLeftWithCopy.add(markId);
+      else this.copiesGoneWithCopy(held);
+    } catch (e) {
+      if (stays) for (const markId of held) this.copiesLeftWithCopy.add(markId);
+      else this.copiesGoneWithCopy(held);
+      console.warn("the conflict copies owed here could not be moved out of the offline copy; they stay or go with it", e);
+    }
+  }
+
+  /**
+   * The records of the copies owed for [held] did not reach this page's memory out of a copy being deleted: the copies
+   * went with it, and the removal says them ({@link owedCopiesGoneWith}). This page lets go of their sources, so it never
+   * sends one of them, or says its line, without the mark the copy held.
+   */
+  private copiesGoneWithCopy(held: ReadonlySet<string>): void {
+    for (const markId of held) {
+      this.copySources.delete(markId);
+      this.givenUpSources.delete(markId);
+    }
   }
 
   /**
@@ -2081,10 +2704,29 @@ export class VaultStore {
    * THE opening point: one item, whole, opened from its sealed envelope for one use (show, copy, edit, export, history,
    * trash, fill). The caller gets the whole document; the store keeps nothing of it. Undefined where {@link get} hands
    * out nothing. Every road to an item's hidden fields comes through here (or {@link openKept} inside the store).
+   * It goes through the ask: it opens only while {@link handsOutNow} says so (this tab's grace, the setting off, or the
+   * running build of an export whose own ask said yes, [leave]); otherwise it hands out nothing and asks nothing.
    */
-  openItem(itemId: string): VaultItem | undefined {
+  openItem(itemId: string, leave?: ExportYes): VaultItem | undefined {
+    if (!this.handsOutNow(leave)) return undefined;
+    return this.openInside(itemId);
+  }
+
+  /** One item whole, opened inside the store for work that hands nothing of it out; asks nothing. */
+  private openInside(itemId: string): VaultItem | undefined {
     const it = this.openedItem(itemId);
     return it === undefined ? undefined : { ...it, doc: this.openKept(it) };
+  }
+
+  /**
+   * Whether a road that hands out a whole item, version or file may hand it out now: the ask's gate opens now (this tab's
+   * grace or the setting off), or [leave] is the yes of an export whose build runs. Never once the store is closed or
+   * the account's ask locked.
+   */
+  private handsOutNow(leave?: ExportYes): boolean {
+    if (this.closed || this.webGate.refusing) return false;
+    if (leave instanceof ExportYes && leave.opensItems()) return true;
+    return this.webGate.opensNow();
   }
 
   /**
@@ -2097,10 +2739,63 @@ export class VaultStore {
     return it === undefined ? undefined : { ...it, doc: editFormOf(this.openKept(it)) };
   }
 
+  /** The ask's reader: one hidden field's value, opened inside the store after the ask's yes; null when gone. */
+  private secretForAsk(itemId: string, field: SecretField): string | null {
+    const it = this.openedItem(itemId);
+    if (it === undefined) return null;
+    const doc = this.openKept(it);
+    const value =
+      field === "password" ? doc.login?.password
+      : field === "notes" ? doc.notes
+      : field === "totp" ? doc.login?.totp
+      : field === "cardNumber" ? doc.card?.number
+      : doc.card?.securityCode;
+    return value ?? null;
+  }
+
+  /**
+   * The item detail's one-time code of [itemId]: the CURRENT code, its seconds left and its period, made inside the
+   * store from the item's key at the wall clock's now (crypto/totp.ts). A gated road: it answers only while
+   * {@link handsOutNow} says so (this tab's grace or the setting off; the ask comes first, from the gate's requestOpen),
+   * and asks nothing itself; it is asked again after every wait inside it. "unreadable": the key makes no code. Null:
+   * the store closed, the gate refusing or shut, the item gone or holding no key. The key, its parsed form and its
+   * bytes are never answered, and nothing is kept.
+   */
+  async oneTimeCode(itemId: string): Promise<{ code: string; secondsRemaining: number; periodSeconds: number } | "unreadable" | null> {
+    if (!this.handsOutNow()) return null;
+    let key = "";
+    try {
+      key = this.openInside(itemId)?.doc.login?.totp ?? "";
+    } catch {
+      return null;
+    }
+    if (key === "") return null;
+    let config: ReturnType<typeof parseOtpauthUri>;
+    try {
+      config = parseOtpauthUri(normalizeTotp(key));
+    } catch {
+      return "unreadable";
+    }
+    const now = Math.floor(Date.now() / 1000);
+    let code: string;
+    try {
+      code = await totpCode(config, now);
+    } catch {
+      return this.handsOutNow() ? "unreadable" : null;
+    }
+    if (!this.handsOutNow()) return null;
+    return { code, secondsRemaining: totpSecondsRemaining(config, now), periodSeconds: config.periodSeconds };
+  }
+
   /** The whole document of a kept item, opened from its sealed envelope; nothing of it is kept. */
   private openKept(it: VaultItem): ItemDoc {
+    return this.openKeptCounted(it).doc;
+  }
+
+  /** {@link openKept}, with the counter the item's sealed envelope carries (itemcounter.ts). */
+  private openKeptCounted(it: VaultItem): CountedItem {
     if (it.sealed === undefined) throw new Error("an item kept without its sealed envelope cannot be opened");
-    return this.account.openKeptItem({
+    return this.account.openKeptItemCounted({
       itemId: it.itemId,
       vaultId: it.vaultId,
       rev: it.rev,
@@ -2117,6 +2812,530 @@ export class VaultStore {
   /** [row] kept in the working set: its document closed, its sealed envelope beside it. */
   private keepItem(row: Omit<VaultItem, "doc" | "sealed">, doc: ItemDoc, sealed: string): void {
     this.itemsById.set(row.itemId, { ...row, doc: closeItemDoc(doc), sealed });
+  }
+
+  // ==== the per-item counter (itemcounter.ts) ====
+
+  /** This browser's mark of each item, as it uses it now: read from the offline copy at hydrate, else held in memory only. */
+  private itemMarksById = new Map<string, ItemMark>();
+  /** Rows served below the mark while nothing was held here: never listed, opened or filled. */
+  private asideById = new Map<string, WireItem>();
+  /**
+   * The live rows of items kept deleted here (served at or below a deleted mark): they stay in this browser's trash
+   * until "Delete forever" forgets them there, and are kept, and told, once per rev.
+   */
+  private keptDeletedById = new Map<string, KeptDeleted>();
+  /**
+   * The envelopes held here that conflict copies are owed from, one for each newer version a flagged older row displaced
+   * (newer than the versions of the item kept before it: {@link judgeServed}), by the id of its copy's mark ({@link
+   * copyMarkId}), in the order they were kept: each version is the source of a copy of its own, whatever state the other
+   * versions of the item kept here are in.
+   */
+  private copySources = new Map<string, CopySource>();
+  /** The versions (by mark id) whose copy source a pull's answer set, written to rest as soon as its rows are applied. */
+  private sourcesSetInPull = new Set<string>();
+  /**
+   * Rows of the counter's state changed outside a pull, written in the next pull's commit (as the homes are), by key:
+   * each with its item, and its own key (the item's id; for a copy's source, the id of that copy's mark).
+   */
+  private counterRowsUnpersisted = new Map<string, { prefix: ItemCounterPrefix; key: string; itemId: string; value: string | WireItem | null }>();
+  /** The items whose row the server holds with the conflict flag: as served, and kept with a version held that stays. */
+  private flaggedById = new Set<string>();
+  /** Live rows served that did not open while the envelope held here does: parked, never shown, judged again later. */
+  private unjudgedById = new Map<string, WireItem>();
+  /** Items whose stored mark does not read: each counts at its version held, and the stored value is never written over. */
+  private unreadableMarkIds = new Set<string>();
+  /** By item id, the rev of the last row in whose place the version held here was kept and said. */
+  private keptHeldSaidAt = new Map<string, number>();
+  /** Items whose flag clear waits for their archived versions to be read; tried again after each pull. */
+  private clearsWaiting = new Set<string>();
+  /** Items whose counter rows a change of this browser changed, kept at rest at once ({@link keepAtRestNow}). */
+  private atRestNow = new Set<string>();
+  /** By item id, the conflict flag a push answer told of the item's row, kept at rest with that answer's counter rows. */
+  private flagsAtRestNow = new Map<string, boolean>();
+  /** Items whose queued change the last drain kept back, their archived versions not read: still waiting to be sent. */
+  private waitsOnVersions = new Set<string>();
+
+  /** The mark this browser keeps for [itemId] now; null where it keeps none. */
+  itemMarkOf(itemId: string): ItemMark | null {
+    return this.itemMarksById.get(itemId) ?? null;
+  }
+
+  /**
+   * The envelope of the newer version this browser keeps for [itemId] as the source of a conflict copy it still owes
+   * (sealed for [itemId], at its own counter); null when no copy is owed. Kept until this browser's own answer says the
+   * server kept the copy's own put and no live row of the item that carries the conflict flag is held here. Where it
+   * keeps more than one version of the item, each owed a copy of its own, the one it kept first.
+   */
+  copySourceOf(itemId: string): { itemId: string; vaultId: string; formatVersion: number; blob: string } | null {
+    const s = this.sourcesOf(itemId)[0]?.[1];
+    return s === undefined || s.blob === null ? null : { itemId: s.itemId, vaultId: s.vaultId, formatVersion: s.formatVersion, blob: s.blob };
+  }
+
+  /** The versions of [itemId] kept here as the sources of owed conflict copies, each with its mark's id, in the order kept. */
+  private sourcesOf(itemId: string): [string, CopySource][] {
+    const out: [string, CopySource][] = [];
+    for (const [markId, source] of this.copySources) if (source.itemId === itemId) out.push([markId, source]);
+    return out;
+  }
+
+  /**
+   * Whether a version kept here for [itemId] as a copy's source is newer than counter [v] (its own counter is above): a
+   * version at [v] that a flagged row displaces is then older content the server served, never a later version. A
+   * source that does not open here says nothing of its counter, and never stops a version being kept.
+   */
+  private keepsNewerThan(itemId: string, v: number): boolean {
+    for (const [, source] of this.sourcesOf(itemId)) {
+      try {
+        if (this.account.decryptItemCounted(source).itemV > v) return true;
+      } catch {
+        // its counter is not known here: it stops nothing
+      }
+    }
+    return false;
+  }
+
+  /** The row set aside for [itemId] (served below the mark while nothing was held here), for its history only. */
+  setAsideRow(itemId: string): WireItem | undefined {
+    return this.asideById.get(itemId);
+  }
+
+  /** [it]'s document sealed again under [vaultId] for this browser's own storage (never pushed), with its counter kept. */
+  private resealKeptAs(vaultId: string, itemId: string, it: VaultItem, forHolding = false): ItemUpload {
+    const { doc, itemV } = this.openKeptCounted(it);
+    return forHolding ? this.account.resealForHolding(vaultId, itemId, doc, itemV) : this.account.resealLocal(vaultId, itemId, doc, itemV);
+  }
+
+  /** The counter of the envelope held for [it]; null where nothing is held or it does not open. */
+  private heldCounter(it: VaultItem | undefined): number | null {
+    if (it === undefined || it.sealed === undefined) return null;
+    try {
+      return this.openKeptCounted(it).itemV;
+    } catch {
+      return null;
+    }
+  }
+
+  /** The envelope held here for [held] as the row applied in place of the served [item]: under [rev] and [updatedAt], with
+   *  the flag the server holds the held row with. */
+  private heldRow(held: VaultItem, item: WireItem, rev: number, updatedAt: number): WireItem {
+    return {
+      itemId: item.itemId,
+      vaultId: item.vaultId,
+      rev,
+      createdAt: item.createdAt,
+      updatedAt,
+      deleted: false,
+      conflict: this.flaggedById.has(item.itemId),
+      formatVersion: held.formatVersion,
+      attachmentIds: [...(held.attachmentIds ?? [])],
+      blob: held.sealed!,
+    };
+  }
+
+  /** One row of [itemId]'s counter state under [key] (the item's id; for a copy's source, the id of its mark), to rest with the pull or the next commit. */
+  private writeCounterRow(prefix: ItemCounterPrefix, key: string, value: string | WireItem | null, itemId = key): void {
+    if (this.pullOps !== null) this.pullOps.push((b) => b.setItemCounterRow(prefix, key, value));
+    else this.counterRowsUnpersisted.set(itemCounterRowKey(prefix, key), { prefix, key, itemId, value });
+  }
+
+  /** The rows of [itemId]'s counter state under [prefixes] that wait for a commit: its own, and the source of each version kept for it. */
+  private waitingCounterRows(itemId: string, prefixes: readonly ItemCounterPrefix[]): { prefix: ItemCounterPrefix; key: string; itemId: string; value: string | WireItem | null }[] {
+    return [...this.counterRowsUnpersisted.values()].filter((r) => r.itemId === itemId && prefixes.includes(r.prefix));
+  }
+
+  private setItemMark(itemId: string, mark: ItemMark | null): void {
+    // A stored mark that does not read is never written over: the item counts at its version held meanwhile.
+    if (this.unreadableMarkIds.has(itemId)) return;
+    if (sameMark(this.itemMarkOf(itemId), mark)) return;
+    if (mark === null) this.itemMarksById.delete(itemId);
+    else this.itemMarksById.set(itemId, mark);
+    this.writeCounterRow("itemV:", itemId, mark === null ? null : itemMarkText(mark));
+  }
+
+  private setCounterRow(map: Map<string, WireItem>, prefix: ItemCounterPrefix, itemId: string, row: WireItem | null): void {
+    if (row === null) {
+      if (!map.delete(itemId)) return;
+    } else {
+      map.set(itemId, row);
+    }
+    this.writeCounterRow(prefix, itemId, row);
+  }
+
+  /**
+   * The source of the copy owed from one version of [itemId], by the id of that copy's mark ([markId]): kept ([source])
+   * or let go of (null), in memory and at rest with the pull or the next commit, as every row of the item's counter
+   * state goes. Each version is a row of its own: keeping or letting go of one never touches another version's.
+   */
+  private setCopySource(markId: string, itemId: string, source: CopySource | null): void {
+    if (source === null) {
+      if (!this.copySources.delete(markId)) return;
+    } else {
+      this.copySources.set(markId, source);
+    }
+    this.writeCounterRow("item.copysource.", markId, source, itemId);
+  }
+
+  /**
+   * The rows parked unjudged ({@link judgeServed}), judged again as the vault reads again (at load): one that opens now
+   * goes through the counter's guard against the version held, and what that answers is applied and kept at rest in one
+   * step ({@link keepJudgedAtRest}); one that still does not open stays parked, and the version held stays the item.
+   * Never throws.
+   */
+  private async judgeUnjudged(): Promise<void> {
+    if (this.unjudgedById.size === 0) return;
+    const replays = new ItemReplayTally();
+    const heldNow = new Map(this.itemsById);
+    for (const row of [...this.unjudgedById.values()]) {
+      try {
+        if (!this.account.hasVault(row.vaultId) || !this.account.keyWorks(row.vaultId)) continue;
+        try {
+          this.account.decryptItem(row);
+        } catch {
+          continue; // still does not open: parked as it is
+        }
+        const judged = this.judgeServed(row, heldNow, replays);
+        if (judged !== null) this.applyWireItem(judged, undefined, false);
+        await this.keepJudgedAtRest(row.itemId, judged);
+      } catch (e) {
+        console.warn(`a parked row of ${row.itemId} could not be judged again in full (non-fatal)`, e);
+      }
+    }
+    this.tellReplays(replays);
+  }
+
+  /**
+   * What judging a parked row again at load changed for [itemId], kept at rest in ONE transaction: the row the item is
+   * now ([judged], null where the row was kept off), with every row of the counter's state of the item that waits for a
+   * commit: the source of each conflict copy owed from a version of the item (the one the verdict set among them), the
+   * parked row's removal, the mark, a row set aside or kept deleted. So a stop at any point leaves the offline copy either
+   * as it was (the row parked, judged again at the next load) or with all of it, never an older row at rest without the
+   * newer version it displaced. A write that fails throws with the rows still waiting: they go with the next commit, as
+   * every row of the counter's state does, and the row itself is not written, so the offline copy keeps the version held.
+   */
+  private async keepJudgedAtRest(itemId: string, judged: WireItem | null): Promise<void> {
+    const prefixes: readonly ItemCounterPrefix[] = ["itemV:", "item.aside.", "item.keptdeleted.", "item.copysource.", "item.unjudged."];
+    const waiting = this.waitingCounterRows(itemId, prefixes);
+    if (judged === null && waiting.length === 0) return;
+    await this.cache.applyPull((b) => {
+      if (judged !== null) b.upsertItem(judged, false);
+      for (const r of waiting) b.setItemCounterRow(r.prefix, r.key, r.value);
+    });
+    for (const r of waiting) {
+      const key = itemCounterRowKey(r.prefix, r.key);
+      if (this.counterRowsUnpersisted.get(key) === r) this.counterRowsUnpersisted.delete(key);
+    }
+  }
+
+  /** An item applied or deleted here is no longer set aside, nor kept deleted, nor waiting with a row unjudged. */
+  private clearKeptOff(itemId: string): void {
+    this.setCounterRow(this.asideById, "item.aside.", itemId, null);
+    this.setCounterRow(this.keptDeletedById, "item.keptdeleted.", itemId, null);
+    this.setCounterRow(this.unjudgedById, "item.unjudged.", itemId, null);
+  }
+
+  /**
+   * The lowest counter a seal over [itemId]'s flagged row may write: one above the highest counter among the item's
+   * archived versions that open under [vaultId]'s key as that item (1 where none does, so the seal's own next value
+   * stands); null when the versions cannot be read (no answer, or a fault), and the seal then waits. It never raises a
+   * mark. The versions route has no pages.
+   */
+  private async archivedFloor(itemId: string, vaultId: string): Promise<number | null> {
+    try {
+      return await this.readArchivedFloor(itemId, vaultId);
+    } catch (e) {
+      console.warn(`the archived versions of ${itemId} could not be read; a seal over its flagged row waits`, e);
+      return null;
+    }
+  }
+
+  /** {@link archivedFloor}, throwing what the versions route threw where they cannot be read. */
+  private async readArchivedFloor(itemId: string, vaultId: string): Promise<number> {
+    const versions: ItemVersion[] = (await this.wire.itemVersions(itemId)).versions;
+    return floorOverVersions(this.account, itemId, vaultId, versions);
+  }
+
+  /** [m], a put, sealed again at [floor] where its own counter is below it (the same mutation id, so the server answers a
+   *  re-send once); answered as it is otherwise. */
+  private resealAbove(m: Mutation, floor: number): Mutation {
+    return sealedAtFloor(this.account, m, floor);
+  }
+
+  /**
+   * [ms] made ready to send: each put of an item whose row the server holds flagged is sealed again above the item's
+   * archived versions that open ([floors] keeps each item's floor for one drain); the rows of an item whose versions
+   * cannot be read are left out, and the item is added to [waits]: nothing of it is sent until they read.
+   */
+  private async aboveArchived(ms: readonly Mutation[], floors: Map<string, number>, waits: Set<string>): Promise<Mutation[]> {
+    const ready: Mutation[] = [];
+    for (const m of ms) {
+      if (waits.has(m.itemId)) continue;
+      if (m.op !== "put" || !this.flaggedById.has(m.itemId)) {
+        ready.push(m);
+        continue;
+      }
+      let floor = floors.get(m.itemId);
+      if (floor === undefined) {
+        const read = await this.archivedFloor(m.itemId, m.vaultId);
+        if (read === null) {
+          waits.add(m.itemId);
+          continue;
+        }
+        floors.set(m.itemId, read);
+        floor = read;
+      }
+      ready.push(this.resealAbove(m, floor));
+    }
+    // A row of an item found waiting after an earlier row of it was taken in is left out as well.
+    return ready.filter((m) => !waits.has(m.itemId));
+  }
+
+  /** The counter's state the offline copy holds, read at hydrate. A mark or a row that does not read is none. */
+  private async loadItemCounterState(): Promise<void> {
+    const rows = (prefix: ItemCounterPrefix) => this.cache.itemCounterRows(prefix).catch(() => new Map<string, unknown>());
+    for (const [id, text] of await rows("itemV:")) {
+      const mark = itemMarkFromText(text);
+      if (mark !== null) this.itemMarksById.set(id, mark);
+      else {
+        // Never taken as no mark: the item counts at its version held, and with none held a row served is set aside.
+        this.unreadableMarkIds.add(id);
+        console.warn(`the stored mark of item ${id} does not read; it counts at the version held, and the value is left as it is`);
+      }
+    }
+    const kept: [ItemCounterPrefix, Map<string, WireItem>][] = [
+      ["item.aside.", this.asideById],
+      ["item.keptdeleted.", this.keptDeletedById],
+      ["item.unjudged.", this.unjudgedById],
+    ];
+    for (const [prefix, map] of kept) {
+      for (const [id, row] of await rows(prefix)) {
+        const w = counterRowOf(row, id);
+        if (w !== null) map.set(id, w);
+      }
+    }
+    // The sources of the copies owed, one row for each version, under the id of its copy's mark (a row under any other
+    // key is none), kept in the order the versions were displaced: the revision of the flagged row each was kept for.
+    const sources: [string, CopySource][] = [];
+    for (const [key, row] of await rows("item.copysource.")) {
+      const source = await copySourceRowOf(row, key);
+      if (source !== null) sources.push([key, source]);
+    }
+    const at = (n: unknown, or: number): number => (typeof n === "number" && Number.isSafeInteger(n) ? n : or);
+    sources.sort(([, a], [, b]) => at(a.copyOfRev, a.rev) - at(b.copyOfRev, b.rev) || at(a.copyOfAt, a.updatedAt) - at(b.copyOfAt, b.updatedAt));
+    for (const [markId, source] of sources) this.copySources.set(markId, source);
+    // The marks of the copies owed, so that a copy given up on an earlier visit, or in another tab, is known as such
+    // before anything is sent: its version stays kept, and the copy is not sent again.
+    const marks = await (this.cache.copyPutMarks?.() ?? Promise.resolve(new Map<string, CopyPutMark>())).catch(() => new Map<string, CopyPutMark>());
+    for (const [markId, mark] of marks) this.keepMarkInMemory(markId, mark);
+    for (const markId of this.copySources.keys()) if (this.copyPutMarks.get(markId)?.state === "given-up") this.givenUpSources.add(markId);
+  }
+
+  /**
+   * The guard of the per-item counter for one served row of an item at home: the row to apply (the served row, or the
+   * version held here under the higher of its own rev and the served one), or null where it is kept off (set aside, or
+   * kept deleted), its state then written with this pull. [heldNow]: what this browser held when the answer came (on a
+   * resync, before the working set was cleared). A row of a vault whose key does not work now is answered as it is; a row
+   * that does not open here is parked where a version held here opens under a live mark, else answered as it is.
+   */
+  private judgeServed(item: WireItem, heldNow: ReadonlyMap<string, VaultItem>, replays: ItemReplayTally): WireItem | null {
+    const before = heldNow.get(item.itemId);
+    const held = before !== undefined && before.vaultId === item.vaultId ? before : undefined;
+    // The source of each copy still owed for the item goes to rest again with whatever this row writes: the commit that
+    // set it may not have landed (a pull that brings nothing new by its rev commits nothing), and an older row or a
+    // deletion of the item never reaches rest without it.
+    for (const [markId, owed] of this.sourcesOf(item.itemId)) this.writeCounterRow("item.copysource.", markId, owed, item.itemId);
+    if (item.deleted) {
+      this.setItemMark(item.itemId, markDeleted(this.itemMarkOf(item.itemId), this.heldCounter(held)));
+      this.clearKeptOff(item.itemId);
+      return item;
+    }
+    if (!this.account.hasVault(item.vaultId) || !this.account.keyWorks(item.vaultId)) return item;
+    const heldV = this.heldCounter(held);
+    // A stored mark that does not read counts as the counter of the version held; with none held, the row is set aside.
+    const unreadable = this.unreadableMarkIds.has(item.itemId);
+    const mark = unreadable ? (heldV === null ? null : { v: heldV, deleted: false }) : this.itemMarkOf(item.itemId);
+    let counted: CountedItem;
+    try {
+      counted = this.account.decryptItemCounted(item);
+    } catch {
+      // A row that does not open never replaces an envelope held here that does, under a live mark: the version held
+      // stays the item (under the higher rev, as a version kept in a row's place is), and the row is parked and judged
+      // again when the vault reads again. A row of a newer format than this browser reads is not parked: it is newer.
+      if (held !== undefined && held.sealed !== undefined && heldV !== null && mark !== null && !mark.deleted && item.formatVersion <= ITEM_FORMAT_VERSION) {
+        this.setCounterRow(this.unjudgedById, "item.unjudged.", item.itemId, item);
+        return item.rev > held.rev ? this.heldRow(held, item, item.rev, item.updatedAt) : this.heldRow(held, item, held.rev, held.updatedAt);
+      }
+      return item;
+    }
+    if (this.unjudgedById.has(item.itemId)) this.setCounterRow(this.unjudgedById, "item.unjudged.", item.itemId, null);
+    const verdict = unreadable && heldV === null ? "set-aside" : itemVerdict(mark, heldV, counted.itemV, item.conflict);
+    if (verdict === "keep-held" && held !== undefined && held.sealed !== undefined) {
+      // The newer version held here stays the item, with its own flag, under the higher of its own rev and the served
+      // one: the next edit goes from the rev the server holds, never from an older one. A row whose rev differs from the
+      // held one is said, once for each rev.
+      if (item.rev !== held.rev && this.keptHeldSaidAt.get(item.itemId) !== item.rev) {
+        this.keptHeldSaidAt.set(item.itemId, item.rev);
+        replays.add(item.vaultId, ITEM_REPLAY_OLDER, item.itemId, held.doc.name);
+      }
+      return item.rev > held.rev ? this.heldRow(held, item, item.rev, item.updatedAt) : this.heldRow(held, item, held.rev, held.updatedAt);
+    }
+    if (verdict === "set-aside") {
+      const prior = this.asideById.get(item.itemId);
+      this.setCounterRow(this.asideById, "item.aside.", item.itemId, item);
+      if (prior === undefined || item.rev > prior.rev) replays.add(item.vaultId, ITEM_REPLAY_OLDER, item.itemId, null, true);
+      return null;
+    }
+    if (verdict === "keep-deleted") {
+      // The same row served again leaves the one kept as it is, also where "Delete forever" forgot it in the trash.
+      const prior = this.keptDeletedById.get(item.itemId);
+      if (prior === undefined || item.rev > prior.rev) {
+        this.setCounterRow(this.keptDeletedById, "item.keptdeleted.", item.itemId, item);
+        replays.add(item.vaultId, ITEM_REPLAY_DELETED, item.itemId, counted.doc.name);
+      }
+      return null;
+    }
+    // apply, or conflict-copy-held: the server's row is the item either way; for the second the newer version held here
+    // is kept as the source of the conflict copy this browser makes of it, until this browser's own answer says the
+    // server kept that copy's own put and no live flagged row of the item is held here. The flagged row's rev and time
+    // go with it: the copy's name, and the id it goes under unless this browser holds another row there, are made from
+    // them, also after a reload. Each such version is a source of its own, under the id of its copy's mark, beside the
+    // versions the item keeps already, whatever their state (a copy still waiting, or one given up): a later edit made
+    // here, or any later version, is never replaced or skipped. A version kept already stays as it is: a later flagged
+    // row served before its copy goes leaves it as it is. A version older than one kept already (an older row the server
+    // served, displaced in turn by an even older one) is no newer version: the newer one is kept, and the older content
+    // is never copied. One a pull sets also goes to rest at once.
+    if (verdict === "conflict-copy-held" && held !== undefined && held.sealed !== undefined && heldV !== null) {
+      const markId = copyMarkIdNow(item.itemId, held.sealed);
+      if (!this.copySources.has(markId) && !this.keepsNewerThan(item.itemId, heldV)) {
+        const source: CopySource = { ...this.heldRow(held, item, held.rev, held.updatedAt), conflict: false, copyOfRev: item.rev, copyOfAt: item.updatedAt };
+        this.setCopySource(markId, item.itemId, source);
+        if (this.pullOps !== null) this.sourcesSetInPull.add(markId);
+      }
+    }
+    this.setItemMark(item.itemId, markApplied(this.itemMarkOf(item.itemId), counted.itemV));
+    this.clearKeptOff(item.itemId);
+    return item;
+  }
+
+  /** One notice for each group of rows the counter kept off in a pull ({@link judgeServed}). */
+  private tellReplays(replays: ItemReplayTally): void {
+    for (const g of replays.groups()) {
+      console.warn(`vault ${g.vaultId}: ${g.count} item row(s) below this browser's mark (${g.reason})`);
+      this.pushNotice(this.replayNotice(g));
+    }
+  }
+
+  /** The notice of [g]: one group of rows the counter kept off, or of conflict copies said ({@link sayOlderWon}). */
+  private replayNotice(g: ItemReplayGroup): LifecycleNotice {
+    return {
+      id: crypto.randomUUID(),
+      vaultId: g.vaultId,
+      vaultName: this.liveVaultName(g.vaultId),
+      kind: ITEM_REPLAY_KIND,
+      reason: g.reason,
+      parkedCount: g.count,
+      ...(g.itemName !== null ? { itemName: g.itemName } : {}),
+      ...(g.setAside ? { setAside: true as const } : {}),
+      ...(g.setAside && g.itemId !== null ? { historyItemId: g.itemId } : {}),
+    };
+  }
+
+  /** By the copies said in one pull ({@link sayOlderWon}), the id of the notice told for each vault. */
+  private readonly olderWonToldIn = new WeakMap<ItemReplayTally, Map<string, string>>();
+
+  /**
+   * The line that an older version won, for the conflict copy owed for [itemId] in [vaultId], said now, in the step
+   * that took the copy's mark ({@link takeCopyMark}), with nothing awaited in between. [said] holds the copies said in
+   * this pull: one notice per vault with its count, told again as each copy is said, in place of the one told before
+   * it.
+   */
+  private sayOlderWon(said: ItemReplayTally, vaultId: string, itemId: string, itemName: string | null): void {
+    said.add(vaultId, ITEM_REPLAY_OLDER_WON, itemId, itemName);
+    const told = this.olderWonToldIn.get(said) ?? new Map<string, string>();
+    this.olderWonToldIn.set(said, told);
+    const before = told.get(vaultId);
+    if (before !== undefined) this.noticeList = this.noticeList.filter((n) => n.id !== before);
+    for (const g of said.groups()) {
+      if (g.vaultId !== vaultId) continue;
+      console.warn(`vault ${g.vaultId}: ${g.count} item row(s) below this browser's mark (${g.reason})`);
+      const n = this.replayNotice(g);
+      told.set(vaultId, n.id);
+      this.pushNotice(n);
+    }
+  }
+
+  /**
+   * The server took the changes of [mutations] it answered as taken ([resp]): a put raises the mark to the counter it was
+   * sealed at, and a deletion makes the mark stand deleted. A refused or denied change raises nothing.
+   */
+  private noteTakenChanges(mutations: readonly Mutation[], resp: PushResponse): void {
+    const byId = new Map(mutations.map((m) => [m.mutationId, m]));
+    for (const r of resp.results) {
+      const m = byId.get(r.mutationId);
+      if (m === undefined || !tookChange(m, r.status)) continue;
+      this.atRestNow.add(m.itemId);
+      if (m.op === "delete") {
+        const held = this.preEditByMutation.get(m.mutationId)?.pre ?? this.itemsById.get(m.itemId);
+        this.setItemMark(m.itemId, markDeleted(this.itemMarkOf(m.itemId), held?.vaultId === m.vaultId ? this.heldCounter(held ?? undefined) : null));
+        this.clearKeptOff(m.itemId);
+        continue;
+      }
+      if (m.item === undefined) continue;
+      // The row the server holds now is this put: flagged where it displaced a version (a conflict answer), else not; an
+      // answer to a put sent before (a duplicate) says nothing new of the flag. The flag goes to rest with the answer's
+      // marks ({@link keepAtRestNow}).
+      if (r.status === "conflict" || r.status === "applied") {
+        const flagged = r.status === "conflict";
+        if (flagged) this.flaggedById.add(m.itemId);
+        else this.flaggedById.delete(m.itemId);
+        this.flagsAtRestNow.set(m.itemId, flagged);
+      }
+      try {
+        const sent = this.account.openKeptItemCounted({ itemId: m.itemId, vaultId: m.vaultId, rev: 0, createdAt: 0, updatedAt: 0, deleted: false, conflict: false, formatVersion: m.item.formatVersion, attachmentIds: [], blob: m.item.blob });
+        this.setItemMark(m.itemId, markApplied(this.itemMarkOf(m.itemId), sent.itemV));
+        this.clearKeptOff(m.itemId);
+      } catch {
+        /* a put this browser sealed opens here; one that does not raises nothing */
+      }
+    }
+  }
+
+  /**
+   * The per-item counter's rows of the items in {@link atRestNow}, written to rest at once, each as it stands now. A mark
+   * a change of this browser raised (a taken put or deletion, a value a conflict displaced) is not always one the next
+   * load can make again from what the offline copy holds (a deletion leaves no version there), and the next pull may
+   * bring nothing new, which commits nothing. With the mark go the rows of that item waiting for a commit, and the
+   * conflict flag a push answer told of the item's row ({@link flagsAtRestNow}), all in one transaction: a put of the
+   * item that waits in the copy is then known to go over a flagged row by a reload and by the one send before a removal
+   * (vault/policywipe.ts), which read the flags at rest, also where the pull leaves the item while that put waits. The
+   * source of each conflict copy that waits goes too (one a load set whose write did not land, {@link keepJudgedAtRest}),
+   * so the parked row's removal never reaches rest without it. A stored mark that does not read is left as it is; the
+   * marks a load makes from the versions held wait for the next commit, as every load makes them again. A write that fails
+   * is left to that commit. Never throws.
+   */
+  private async keepAtRestNow(): Promise<void> {
+    const ids = [...this.atRestNow];
+    this.atRestNow.clear();
+    const flags = new Map(this.flagsAtRestNow);
+    this.flagsAtRestNow.clear();
+    await Promise.all(
+      ids.map(async (id) => {
+        const rows: [ItemCounterPrefix, string | WireItem | null, string][] = [];
+        if (!this.unreadableMarkIds.has(id)) {
+          const mark = this.itemMarkOf(id);
+          rows.push(["itemV:", mark === null ? null : itemMarkText(mark), id]);
+        }
+        // The item's own rows, and the source of each version of it that waits (each under its mark's id).
+        for (const waiting of this.waitingCounterRows(id, ["item.aside.", "item.keptdeleted.", "item.copysource.", "item.unjudged."])) rows.push([waiting.prefix, waiting.value, waiting.key]);
+        const flagged = flags.get(id) ?? null;
+        if (rows.length === 0 && flagged === null) return;
+        try {
+          await this.cache.keepItemAtRest(id, rows, flagged);
+        } catch (e) {
+          console.warn(`the counter's rows of ${id} were not kept at rest at once (the next commit keeps them)`, e);
+        }
+      }),
+    );
   }
 
   /** The key the marks of this unlock are made under; dropped by {@link close}. */
@@ -2202,6 +3421,150 @@ export class VaultStore {
     for (const w of words) wanted.push(await wordMark(key, w));
     for (const [itemId, m] of marks) if (wanted.every((w) => m.words.includes(w))) hits.add(itemId);
     return hits;
+  }
+
+  /**
+   * The health screen's breach check (spec 03 section 8, k-anonymity), done inside the store: each distinct login
+   * password (by its keyed mark, {@link itemMarks}) is opened and hashed here, [range] is called once per 5-hex prefix
+   * with that prefix only and answers the range's text (or null when it could not be fetched), and the match is made
+   * here. A range is asked for only while one of its passwords belongs to an item the store still hands out (a removal
+   * can land while the check runs). No hash and no range text is kept. Nothing of an item is handed out, so it asks
+   * nothing. [onProgress] hears counts only.
+   */
+  async checkBreaches(range: (prefix: string) => Promise<string | null>, onProgress?: (progress: { done: number; total: number }) => void): Promise<BreachScan> {
+    const marks = await this.itemMarks();
+    const holders = new Map<string, string[]>(); // a password's mark -> the ids of the logins that hold it
+    for (const it of this.openedItems()) {
+      const mark = it.doc.type === "login" ? marks.get(it.itemId)?.pw : null;
+      if (mark === null || mark === undefined) continue;
+      holders.set(mark, [...(holders.get(mark) ?? []), it.itemId]);
+    }
+    const byPrefix = new Map<string, { mark: string; hash: string }[]>();
+    for (const [mark, ids] of holders) {
+      let plain = "";
+      for (const id of ids) {
+        plain = this.openInside(id)?.doc.login?.password ?? "";
+        if (plain !== "") break;
+      }
+      if (plain === "") continue;
+      const hash = await hibpSha1UpperHex(plain);
+      const prefix = hibpPrefix(hash);
+      byPrefix.set(prefix, [...(byPrefix.get(prefix) ?? []), { mark, hash }]);
+    }
+    const counts = new Map<string, number>();
+    let done = 0;
+    let failedRanges = 0;
+    onProgress?.({ done, total: byPrefix.size });
+    for (const [prefix, entries] of byPrefix) {
+      const live = entries.filter((e) => (holders.get(e.mark) ?? []).some((id) => this.get(id) !== undefined));
+      if (live.length > 0) {
+        let body: string | null = null;
+        try {
+          body = await range(prefix);
+        } catch {
+          body = null;
+        }
+        if (this.closed) throw new SessionClosedError();
+        // A failed range leaves its passwords out (could not check), never scores them 0.
+        if (body === null) failedRanges++;
+        else for (const e of live) counts.set(e.mark, hibpCountInRange(body, e.hash));
+      }
+      onProgress?.({ done: ++done, total: byPrefix.size });
+    }
+    return { counts, ranges: byPrefix.size, failedRanges };
+  }
+
+  /**
+   * The item detail's breach check of the login [itemId] (spec 03 section 8, k-anonymity), done inside the store as
+   * {@link checkBreaches} does for every login: its password is opened and hashed here, [range] is called once with the
+   * 5-hex prefix only, and the match is made here. Answers the count, or null when the range could not be fetched, the
+   * store closed, or the item is gone, not a login or holds no password. It is asked again after the hash, before
+   * anything is sent: a removal that lands meanwhile sends nothing. No hash and no range text is kept. Nothing of the
+   * item is handed out, so it asks nothing and opens no grace.
+   */
+  async checkBreach(itemId: string, range: (prefix: string) => Promise<string | null>): Promise<number | null> {
+    if (this.closed) return null;
+    let plain = "";
+    try {
+      const it = this.openInside(itemId);
+      plain = it?.doc.type === "login" ? (it.doc.login?.password ?? "") : "";
+    } catch {
+      return null;
+    }
+    if (plain === "") return null;
+    const hash = await hibpSha1UpperHex(plain);
+    if (this.closed || this.get(itemId) === undefined) return null;
+    let body: string | null = null;
+    try {
+      body = await range(hibpPrefix(hash));
+    } catch {
+      body = null;
+    }
+    if (body === null || this.closed) return null;
+    return hibpCountInRange(body, hash);
+  }
+
+  /**
+   * The CSV export's warnings (spec 07 section 1), worked out inside the store so the panel can draw them before the
+   * export's ask: each of [itemIds] (by default every item shown, in the shown order) the store hands out is opened
+   * here, and the answer names items by their names and formula cells by item and column, never a cell's text or its
+   * length. Nothing of an item is handed out, so it asks nothing; the build checks the cells it writes again.
+   */
+  csvFormulaCheck(itemIds: readonly string[] = this.list().map((it) => it.itemId)): CsvWarnings {
+    if (this.closed) return csvWarnings([]);
+    return csvWarnings(itemIds.flatMap((id) => this.openInside(id)?.doc ?? []));
+  }
+
+  /**
+   * The health screen's clean-up of duplicates (planKeep): [keepId] is kept and takes what the clean-up keeps of the
+   * [memberIds] (the cluster, [keepId] among them); it is written first, then the others go to the trash. The members
+   * are opened inside the store and nothing of them is handed out, so it asks nothing. With `probe` it only plans, and
+   * writes nothing. [roleFor] defaults to the account's role in each vault.
+   *
+   * With `union` it plans the Merge button's clean-up of an exact cluster instead: the plan duplicateClusters makes
+   * from the opened members (the survivor carries every datum, the others' sites are joined onto it, nothing is added
+   * to its history), and only when that plan keeps [keepId], the survivor the screen showed from keyed marks;
+   * otherwise it refuses with no sentence and writes nothing.
+   */
+  async mergeDuplicates(memberIds: readonly string[], keepId: string, opts: { roleFor?: RoleFor; probe?: boolean; union?: boolean } = {}): Promise<DuplicateMergeAnswer> {
+    const roleFor: RoleFor = opts.roleFor ?? ((vaultId) => this.account.roleFor(vaultId));
+    const opened = memberIds.flatMap((id) => this.openInside(id) ?? []);
+    const { keep, keepRefusal } =
+      opts.union === true
+        ? { keep: duplicateClusters(opened, roleFor).find((c) => c.merge?.survivorId === keepId)?.merge, keepRefusal: undefined }
+        : planKeep(opened, [...memberIds], keepId, roleFor, opts.probe === true ? 0 : Date.now());
+    if (keep === undefined) return { kind: "refused", refusal: keepRefusal ?? null };
+    if (opts.probe === true) return { kind: "planned", removed: keep.loserIds.length };
+    // Survivor first: nothing is deleted before the kept item's history landed.
+    await this.save(keep.survivorId, keep.doc, [], undefined, boundVault(opened, keep.survivorId));
+    for (const id of keep.loserIds) await this.remove(id);
+    return { kind: "merged", removed: keep.loserIds.length };
+  }
+
+  /**
+   * The health screen's "not duplicates" (planDismiss) for the cluster [memberIds]: each member, opened inside the
+   * store, is written with the cluster's signature as its acknowledgment, or with [restore] (the undo) without one,
+   * every other field as stored. Nothing of a member is handed out, so it asks nothing; it answers how many members it
+   * wrote, or the refusal's sentence. [roleFor] defaults to the account's role in each vault.
+   */
+  async dismissDuplicates(memberIds: readonly string[], restore: boolean, opts: { roleFor?: RoleFor } = {}): Promise<DuplicateDismissAnswer> {
+    const roleFor: RoleFor = opts.roleFor ?? ((vaultId) => this.account.roleFor(vaultId));
+    const opened = memberIds.flatMap((id) => this.openInside(id) ?? []);
+    const { writes, dismissRefusal } = planDismiss(opened, [...memberIds], restore ? "" : clusterSignature([...memberIds]), roleFor);
+    if (writes === undefined) return { kind: "refused", refusal: dismissRefusal ?? null };
+    for (const w of writes) await this.save(w.itemId, w.doc, [], undefined, boundVault(opened, w.itemId));
+    return { kind: "dismissed", written: writes.length };
+  }
+
+  /**
+   * The staleness screen's record of a check of [itemId]'s password ([check]: a verdict, a snooze or its end; undefined
+   * takes the check off), written on the item opened inside the store, every other field as stored. Nothing of the item
+   * is handed out, so it asks nothing.
+   */
+  async recordCheck(itemId: string, check: ItemDoc["check"], vaultId?: string): Promise<void> {
+    const opened = this.openInside(itemId);
+    if (opened === undefined) throw new Error("the item is no longer held");
+    await this.save(itemId, withPlannedCheck(opened.doc, check), [], undefined, vaultId ?? opened.vaultId);
   }
 
   /**
@@ -2757,7 +4120,7 @@ export class VaultStore {
       } else {
         const it = h.item!;
         try {
-          const upload = this.account.resealForHolding(vaultId, itemId, this.openKept(it)); // local, never pushed
+          const upload = this.resealKeptAs(vaultId, itemId, it, true); // local, never pushed
           wire = { itemId, vaultId, rev: it.rev, createdAt: 0, updatedAt: it.updatedAt, deleted: false, conflict: false, formatVersion: upload.formatVersion, attachmentIds: it.doc.attachments?.map((a) => a.id) ?? [], blob: upload.blob };
         } catch (e) {
           console.warn(`an item the full list left out was not set aside: its vault's key is gone (${itemId})`, e);
@@ -3381,6 +4744,9 @@ export class VaultStore {
       if (rec !== undefined) ops.push((b) => b.setLogRecord({ vaultId, addSeq: rec.addSeq, carried: rec.carried }));
     }
     this.recordsUnpersisted.clear();
+    // The per-item counter's rows changed outside a pull (a taken put, a hydrate's first marks) land in this tx too.
+    for (const r of this.counterRowsUnpersisted.values()) ops.push((b) => b.setItemCounterRow(r.prefix, r.key, r.value));
+    this.counterRowsUnpersisted.clear();
 
     // A removal that stands although this browser did not carry it out, of a vault whose log now names the account again
     // (see logDecides): the removal is carried out first, from what this browser holds, as it would have been at the
@@ -3398,6 +4764,10 @@ export class VaultStore {
     // Every item this browser holds before a resync replaces the working set: one the fresh list neither carries nor
     // marks as deleted is set aside below, never dropped without a trace.
     const heldBeforeResync = resyncing ? this.itemsHeldBeforeResync() : null;
+    // The per-item counter judges each served row against what was held when the answer came: on a resync, what was held
+    // before the working set is cleared (its marks outlive the clear).
+    const heldForCounter: ReadonlyMap<string, VaultItem> = resyncing ? new Map(this.itemsById) : this.itemsById;
+    const replays = new ItemReplayTally();
     if (resyncing) {
       // resync-from-0 re-delivers everything — reset so nothing double-counts.
       this.cursor = 0;
@@ -3528,13 +4898,28 @@ export class VaultStore {
       // tombstone) and never reaches the cache, the working set, search, export or autofill.
       if (!this.admitHome(item)) continue;
       carried.add(item.itemId);
+      // An item whose queued change waits for its archived versions keeps that change, shown and at rest: what is served of
+      // it now is taken once the change has been sent.
+      if (this.waitsOnVersions.has(item.itemId)) continue;
+      // The per-item counter first: a row below this browser's mark is kept off (the newer version held here stays the
+      // item under the higher rev, or the row is set aside, or the item stays deleted).
+      const judged = this.judgeServed(item, heldForCounter, replays);
+      if (judged === null) continue;
+      const asServed = judged === item;
       // §D.1 disk twin first: tombstone ⇒ delete, else the WIRE row — persisted even when
       // the VK is missing or the decrypt fails (everything at rest is ciphertext; hydrate
       // re-runs the same tri-state below, retrying undecryptables — §D.4).
-      if (item.deleted) ops.push((b) => b.deleteItem(item.itemId));
-      else ops.push((b) => b.upsertItem(item, true));
-      this.applyWireItem(item, conflictsToMaterialize, true);
+      if (judged.deleted) ops.push((b) => b.deleteItem(judged.itemId));
+      else ops.push((b) => b.upsertItem(judged, asServed));
+      // Only a row as served is materialized here: a version held here kept in a row's place keeps its own flag, and what
+      // it still owes is tried after the pull (materializeOwed).
+      this.applyWireItem(judged, asServed ? conflictsToMaterialize : undefined, asServed);
     }
+    this.tellReplays(replays);
+    // The source of each conflict copy this answer set reaches rest now, before anything of this pull waits. A change
+    // of the item taken meanwhile (a deletion here) reaches rest at once; were the page closed before this pull
+    // commits, the offline copy would otherwise hold that change without the newer version the copy is owed from.
+    await this.keepNewSourcesAtRest();
     await this.chaseItemHeads(resp.items.filter((i) => !refused.has(i.vaultId)));
     // The rule asked again after the chase, which can move a log on (heads first read only now, of a vault adopted in
     // this answer): a removal now owed is carried out before this answer is committed, and where the log names the
@@ -3614,6 +4999,16 @@ export class VaultStore {
         this.pendingSyncItemIds.add(m.itemId); // queued again — the affordance mark returns until it flushes
         replayMutations.push(m);
       }
+      // The newer versions whose conflict copies were given up come back with the vault, still given up: each mark first,
+      // kept at once, then its source, in this same commit; nothing sends them. Each version comes back as a source of its
+      // own, beside any other version of its item kept here; one kept here already stays as it is.
+      for (const g of givenUpOf(held)) {
+        if (g.source.vaultId !== vaultId) continue;
+        const markId = await copyMarkId(g.itemId, g.source.blob ?? "");
+        if (this.copySources.has(markId)) continue;
+        await this.markCopyGivenUp(markId, g.mark);
+        this.setCopySource(markId, g.itemId, g.source);
+      }
       // A copy held since this account's own deletion comes back by the owner's own restore (only the owner signs one):
       // no notice, as its deletion had none.
       if (held.byMe !== true) this.pushNotice({ id: crypto.randomUUID(), vaultId, vaultName: held.cachedName, kind: "restored" });
@@ -3672,12 +5067,16 @@ export class VaultStore {
     // Copy semantics on a failed push are unchanged from when this loop threw: the flag
     // stays set server-side and the copy waits for a later edit/device.
     this.flaggedJobsRunInPull.clear();
+    // The copies said in this pull: each copy's line is said in the step that takes its mark (sayOlderWon), not after.
+    const heldCopiesMade = new ItemReplayTally();
+    const materialized = new Set<string>();
     for (const item of conflictsToMaterialize) {
+      materialized.add(item.itemId);
       // A reader must not materialize — its push would be denied (spec 03 §5); the
       // flag waits for a writer/owner on some device.
       if (this.account.roleFor(item.vaultId) === "reader") continue;
       try {
-        await this.materializeConflict(item);
+        await this.materializeConflict(item, heldCopiesMade);
       } catch (e) {
         console.warn(`conflict materialization failed for ${item.itemId} (non-fatal; pull continues)`, e);
       }
@@ -3686,6 +5085,7 @@ export class VaultStore {
     // pull's own pass, whether or not its row came marked again: none waits for a mark that may never come back. Inside a
     // save (its reconcile pull) the save waits for them only within its bound, and they go on past it.
     await this.copyRunsInSave(this.runConflictJobs("flagged", this.flaggedJobsRunInPull));
+    await this.materializeOwed(materialized, heldCopiesMade);
 
     // A1b: this pull's INV-HOME / INV-CONFLICT refusals, as ONE "the server sent an item under the wrong vault" notice.
     this.surfaceWrongVault();
@@ -3802,6 +5202,11 @@ export class VaultStore {
     // the parts, on the road that ends the drain with a failure too, each on its own: a copy's own failure leaves it
     // queued and changes nothing of what the drain answers.
     const copies: Mutation[] = [];
+    // A put over a row the server holds flagged is sealed again above the item's archived versions that open (each item's
+    // value read once in this drain); the changes of an item whose versions cannot be read stay queued, unsent, and are
+    // shown as waiting.
+    const floors = new Map<string, number>();
+    const waits = new Set<string>();
     try {
       for (;;) {
         // Read under the copy's lock before each batch: a stop another tab made after a jump of the server's counter sends
@@ -3811,10 +5216,13 @@ export class VaultStore {
         // run (it then goes with the vault's held copy, as a removed person's unsent changes do, moveToHolding), or until
         // a withheld vault's log has been read through. A frozen vault's change is never sent.
         const ownCopies = new Set(copies.map((m) => m.mutationId));
-        const chunk = (await this.cache.pending())
-          .filter((m) => this.mayWrite(m.vaultId) && !ownCopies.has(m.mutationId))
+        const part = (await this.cache.pending())
+          .filter((m) => this.mayWrite(m.vaultId) && !ownCopies.has(m.mutationId) && !waits.has(m.itemId))
           .slice(0, VaultStore.SERVER_BATCH_MAX);
-        if (chunk.length === 0) break;
+        if (part.length === 0) break;
+        const chunk = await this.aboveArchived(part, floors, waits);
+        for (const id of waits) this.waitsOnVersions.add(id); // a pull meanwhile keeps their changes too
+        if (chunk.length === 0) continue; // all of this part waits: the next part leaves those items out
         let progressed: boolean;
         try {
           progressed = await this.flushChunk(chunk, displaced); // rejects offline → propagates
@@ -3834,6 +5242,8 @@ export class VaultStore {
       await this.makeHeldConflictCopies();
       throw e;
     }
+    // The whole queue was read: what waits now is exactly what this drain kept back.
+    this.waitsOnVersions = waits;
     await this.sendQueuedCopies(copies);
     await this.makeHeldConflictCopies();
   }
@@ -3992,9 +5402,9 @@ export class VaultStore {
    * and kept at rest at once ({@link keepConflictJob}). [winnerRev]: the revision of the value that displaced [row].
    * [kept]: the copy is a value a conflict copy kept or moved, never kept or moved again. A flagged row's job (the
    * fallback) is not made where a push answer's job of the same copy is kept at rest, another tab's: that job makes the
-   * copy, and undefined is answered.
+   * copy, and undefined is answered. [owed]: the copy this browser owes of a newer version it holds ({@link ConflictJob.owed}).
    */
-  private async makeConflictJob(copyId: string, row: WireItem, doc: ItemDoc, name: string, winnerRev: number, road: ConflictCopyRoad, kept = false): Promise<HeldCopy | undefined> {
+  private async makeConflictJob(copyId: string, row: WireItem, doc: ItemDoc, name: string, winnerRev: number, road: ConflictCopyRoad, kept = false, owed = false): Promise<HeldCopy | undefined> {
     const had = this.heldConflictJob(copyId);
     if (had !== undefined) return had;
     const files: ConflictJobFile[] = [];
@@ -4005,7 +5415,7 @@ export class VaultStore {
       files.push({ srcId: ref.id, newId, newFileKey: toB64(randomBytes(32)) });
     }
     const keptRow: WireItem = { ...row, attachmentIds: [...row.attachmentIds] };
-    const job: ConflictJob = { copyId, itemId: row.itemId, vaultId: row.vaultId, winnerRev, row: keptRow, name, files, road, ...(kept ? { kept: true as const } : {}) };
+    const job: ConflictJob = { copyId, itemId: row.itemId, vaultId: row.vaultId, winnerRev, row: keptRow, name, files, road, ...(kept ? { kept: true as const } : {}), ...(owed ? { owed: true as const } : {}) };
     const mutationId = await uuidFromLabel(`conflict-copy-put|${copyId}`);
     const again = this.heldConflictJob(copyId);
     if (again !== undefined) return again;
@@ -4075,8 +5485,9 @@ export class VaultStore {
    * that waited, from where they stopped. Only a record whose owner is this account is opened: one of another account,
    * or one that names no owner (kept before owners were named), is left as it is, never given up, removed or counted. A
    * record of this account that does not open under its key for this purpose holds nothing that can be sent: it is
-   * given up ({@link giveUpConflictJob}, unreadable, with no vault, road or name). One that opens but no longer reads as
-   * a job is left as it is, unused.
+   * given up ({@link giveUpConflictJob}, unreadable, with no vault, road or name). Where it is the job of a copy owed of a
+   * version held here (a mark of that copy is held, and so is its source), that version is kept, marked given up, and the
+   * line says it in the form that names no item. One that opens but no longer reads as a job is left as it is, unused.
    */
   private async loadConflictJobs(): Promise<void> {
     for (const kept of await this.cache.conflictCopyJobs()) {
@@ -4317,8 +5728,9 @@ export class VaultStore {
       await keepCounts();
       if (opensLater) return false;
       // A flagged row's copy (the fallback) never lands without a file: one left out gives it up, leaving nothing under
-      // the copy id, and the copy of the browser that displaced the version still lands with every file.
-      if (job.road === "flagged" && (leftOut.size > 0 || unopened.size > 0)) {
+      // the copy id, and the copy of the browser that displaced the version still lands with every file. A copy owed of a
+      // version held here is that browser's: it lands without the file, and says so.
+      if (job.road === "flagged" && job.owed !== true && (leftOut.size > 0 || unopened.size > 0)) {
         await this.giveUpConflictJob(job.copyId, job, "unreadable");
         return false;
       }
@@ -4330,8 +5742,10 @@ export class VaultStore {
       // or its put leaves; a job whose record cannot be written with it waits and sends nothing. A job whose put already
       // left under the copy id ({@link ConflictJob.sent}) never ends on a row there that opens to the copy: that row may
       // be its own put, so the put goes again under its one mutation id, and the answer settles what it displaced.
+      // A copy owed of a version held here took its id knowing what it holds there (copyIdFreeHere), and a row under that
+      // id never ends it: its put goes, and the answer settles what it displaced.
       let moveToFresh = false;
-      if (job.road === "flagged" && job.freshId === undefined && this.holdsRowUnder(job.copyId)) {
+      if (job.road === "flagged" && job.owed !== true && job.freshId === undefined && this.holdsRowUnder(job.copyId)) {
         const all = job.files.map((f, i): AttachmentRef => ({ id: f.newId, name: sources[i]!.name, size: sources[i]!.size, fileKey: f.newFileKey }));
         const bodies = new Map(job.files.map((f) => [f.newId, kept.get(f.newId) ?? made.get(f.newId)!] as const));
         if (!(await this.rowUnderOpensTo(job.copyId, { ...doc, name: job.name, attachments: all }, bodies))) moveToFresh = true;
@@ -4387,7 +5801,7 @@ export class VaultStore {
       if (refs.some((r) => job.files.some((f) => f.srcId === r.id))) return false;
       // A flagged row's copy sent under the copy id says so in its job at rest before its put first leaves; a job whose
       // record cannot be written with it waits and sends nothing.
-      if (job.road === "flagged" && job.freshId === undefined && job.sent !== true) {
+      if (job.road === "flagged" && job.owed !== true && job.freshId === undefined && job.sent !== true) {
         const sent: ConflictJob = { ...job, sent: true };
         const keptAs = await this.keepConflictJob(sent);
         if (keptAs === "push-stands") this.unmadeConflictCopies = this.unmadeConflictCopies.filter((h) => h !== held);
@@ -4422,7 +5836,7 @@ export class VaultStore {
       }
       await this.endConflictJob(job.copyId);
       // Once the copy is on the server, and once per copy (its job is gone): how many files were left out, and their names.
-      if ((leftOut.size > 0 || unopened.size > 0) && job.road !== "flagged") {
+      if ((leftOut.size > 0 || unopened.size > 0) && (job.road !== "flagged" || job.owed === true)) {
         const fileNames = [...leftOut].map((i) => sources[i]!.name);
         const unopenableNames = [...unopened].map((i) => sources[i]!.name);
         // Two copies of one vault are two notices (pushNotice would fold them into one); one copy with both reasons is one.
@@ -4557,6 +5971,11 @@ export class VaultStore {
    * The copy [copyId] given up ("conflict-copy-given-up", [reason]): retrying stops, its job leaves memory and its record
    * and kept bodies leave the cache together, and the notice is raised once per copy. [job] is undefined where its record
    * did not open (no vault, road or name is known then).
+   * A copy owed of a version held here (its job says so; where its record did not open, a mark of that copy is held with
+   * its source) never drops that version: as a reader, refused or unreadable, the version stays held as the copy's
+   * source, marked given up ({@link markCopyGivenUp}), so nothing sends it again and no clear of the item's flag goes,
+   * and the notice says where it stays ([owed], with [memoryOnly] where no offline copy keeps it). Where its vault has
+   * gone, the version goes with that vault into the holding area ({@link keepGivenUpWithHold}).
    */
   private async giveUpConflictJob(copyId: string, job: ConflictJob | undefined, reason: "reader" | "gone" | "refused" | "unreadable"): Promise<void> {
     const first = !this.givenUpConflictCopies.has(copyId);
@@ -4568,9 +5987,17 @@ export class VaultStore {
     } catch (e) {
       console.warn("a given-up conflict copy's record was not removed (removed at the next reload)", e);
     }
+    // The version is the one the mark was kept for: the source held now under that mark's id, whatever other version of
+    // the item is kept beside it.
+    const held = job === undefined || job.owed === true ? this.copyMarkOf(copyId) : undefined;
+    const source = held === undefined ? undefined : this.copySources.get(held.markId);
+    const owed = held !== undefined && source !== undefined && source.itemId === held.mark.itemId;
+    if (owed && reason === "gone") await this.keepGivenUpWithHold(held.markId, held.mark);
+    else if (owed) await this.markCopyGivenUp(held.markId, held.mark);
+    const keptHere = owed && reason !== "gone";
     // A flagged row's copy (the fallback) says nothing in any state: every line belongs to the copy of the browser that
-    // displaced the version, which still holds it.
-    if (first && job?.road !== "flagged" && !this.noticeList.some((n) => n.kind === "conflict-copy-given-up" && n.copyId === copyId)) {
+    // displaced the version, which still holds it. A copy owed of a version held here is that browser's, and says it.
+    if (first && (job?.road !== "flagged" || job.owed === true) && !this.noticeList.some((n) => n.kind === "conflict-copy-given-up" && n.copyId === copyId)) {
       const itemName = job === undefined ? undefined : this.openedItem(job.itemId)?.doc.name;
       this.noticeList.push({
         id: crypto.randomUUID(),
@@ -4580,6 +6007,7 @@ export class VaultStore {
         reason,
         ...(job !== undefined ? { road: job.road } : {}),
         ...(itemName !== undefined ? { itemName } : {}),
+        ...(keptHere ? { owed: true as const, ...(this.cache.durable ? {} : { memoryOnly: true as const }) } : {}),
         copyId,
       });
     }
@@ -4882,6 +6310,9 @@ export class VaultStore {
     // envelope rather than persist, so this set is populated by pulls alone.)
     if (item.deleted) this.serverTombstoned.add(item.itemId);
     else this.serverTombstoned.delete(item.itemId);
+    // The flag the server holds the row with: a seal over a flagged row goes above the item's archived versions.
+    if (!item.deleted && item.conflict) this.flaggedById.add(item.itemId);
+    else this.flaggedById.delete(item.itemId);
     this.noteServedOnHeld(item);
     // A key that does not work now (its log moved past the `add` it was adopted under, and the removal's rule has not
     // run yet) opens nothing: the row is kept sealed as for a key not held, and applied once a key works again.
@@ -5080,6 +6511,8 @@ export class VaultStore {
     // its homes here, persisted by the next pull); a cached row contradicting a home is quarantined, never applied.
     for (const h of await this.cache.itemHomes()) this.homes.set(h.itemId, h.vaultId);
     for (const q of await this.cache.quarantined()) this.quarantinedRows.set(q.itemId, q);
+    // The per-item counter's marks and kept rows, before any cached row is applied.
+    await this.loadItemCounterState();
     const atRest = new Map<string, WireItem>();
     // A kept row's file list counts as served only where a pull wrote the row (its mark names this very revision).
     const servedAtRest = await this.cache.servedLists().catch(() => new Map<string, { rev: number; updatedAt: number }>());
@@ -5094,6 +6527,13 @@ export class VaultStore {
       const mark = servedAtRest.get(item.itemId);
       this.applyWireItem(item, undefined, mark !== undefined && mark.rev === item.rev && mark.updatedAt === item.updatedAt);
     }
+    // Every version the offline copy holds was taken by this browser: its counter is a first mark, or raises a live one
+    // (an item cached before the counter existed is marked at what it carries).
+    for (const id of atRest.keys()) {
+      const v = this.heldCounter(this.itemsById.get(id));
+      if (v !== null) this.setItemMark(id, markSeeded(this.itemMarkOf(id), v));
+    }
+    await this.judgeUnjudged();
     // A held vault's key went with its removal and the persisted record has no plaintext name (A2), so a reload shows
     // the placeholder; no retained grant row is opened to re-derive it.
     for (const rec of await this.cache.heldVaults()) {
@@ -5327,11 +6767,12 @@ export class VaultStore {
     // opens it; the next session also pulls on from the copy's own older cursor.
     if (this.cacheFailStreak >= 3 && !this._cacheDemoted) {
       this._cacheDemoted = true;
-      const stuck = this.cache;
-      if (stuck.durable) this.closedUnderStore = true;
-      this.cache = new NullCache(); // ONE code shape — everything below keeps working
+      if (this.cache.durable) this.closedUnderStore = true;
+      // One code shape: everything below keeps working on the cache-less one. The copy is closed, not deleted (a
+      // sibling's later deletion is not blocked by it), and the sources of the conflict copies this page owes leave it
+      // (letGoOfCache).
+      this.letGoOfCache(true);
       console.warn("offline cache demoted after 3 consecutive non-landing commits — kept on disk, not used this session (§D.1)");
-      stuck.close(); // programmatic close never fires onClosed; a sibling's later deletion is not blocked by it
     }
   }
 
@@ -5414,7 +6855,9 @@ export class VaultStore {
     return typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0;
   }
 
-  private async materializeConflict(item: WireItem): Promise<void> {
+  /** [owedOnly]: tried again from the row held here (materializeOwed): only a copy still owed from a held version and the
+   *  flag's clear are made, never a copy of the row's own text, which was decided when the flagged row came. */
+  private async materializeConflict(item: WireItem, heldCopiesMade: ItemReplayTally, owedOnly = false): Promise<void> {
     // INV-WRITE-KEY: never under a key we may not seal with (a reader was already skipped by the caller).
     if (!this.account.canSealUnder(item.vaultId)) return;
     // INV-CONFLICT (root cause A §5.1, A1b; the campaign HIGH A-4): the in-memory twin and the home must both agree
@@ -5453,15 +6896,40 @@ export class VaultStore {
     // A copy that goes by a job (one made from the displaced value a push answer handed back, or the fallback below) is
     // waited for: the flag is cleared only once that copy has landed; while its job waits, the mark stays.
     // A copy given up (giveUpConflictJob) is not made again: the mark is only cleared.
+    // The per-item counter (judgeServed): a flagged row below this browser's mark became the item while a newer version
+    // was held here, so the copy is made from that held version alone ({@link makeOwedCopy}), never from the row's own
+    // text, whatever the row's name, and also where the rev was answered as bringing the item back: a row below the mark
+    // is not this browser's own put, so it displaced the version held here, and nothing of that version was settled.
+    // Until this browser's own answer says the server kept that copy's own put, the version stays kept here, nothing is
+    // said as copied, and the flag is not cleared; a copy of that id found here is no such answer. Once it is kept the
+    // flag is only cleared, and the version stays kept until that clear is taken (or no live flagged row of the item is
+    // held here any more): a flagged row served before then finds it still there, and is never taken for a copy still
+    // owed. Tried again from the row held here, the copy was settled just before ({@link materializeOwed}), and is not
+    // tried twice. Each newer version held for the item is owed a copy of its own, and each is worked here, in the order
+    // they were kept: one that waits (or was given up) waits alone, and the others' copies are made all the same; the
+    // flag's clear goes only once none waits.
+    const sources = this.sourcesOf(item.itemId).filter(([, s]) => s.vaultId === item.vaultId);
+    const owed = sources.length > 0;
     const copyNeeded = !this.landedConflictCopies.has(copyId) && !this.broughtBack.has(`${item.itemId}|${item.rev}`) && !CONFLICT_MARK.test(doc.name) && !this.givenUpConflictCopies.has(copyId);
     // The fallback copies the version the mark displaced, read from the item's history, as a full job (its files read,
     // sealed again and uploaded under ids of its own); a row already under the copy id ends that job only where it opens
     // to that version (runConflictJob). The flagged value, text only, only where the server answered and keeps no such
     // version, and no row is under the copy id; any other answer makes no copy now and leaves the mark for a later pull.
     let job = this.heldConflictJob(copyId);
-    if (job === undefined && copyNeeded && !(await this.conflictCopyWaits(copyId))) {
-      const displaced = await this.displacedForFallback(item);
-      if (displaced === "failed") return;
+    // The item's versions as the fallback below read them in this pass, where that read was answered: the flag's clear
+    // takes its floor from them, so a pass reads the item's versions once.
+    let versionsRead: readonly ItemVersion[] | undefined;
+    if (owed) {
+      if (!owedOnly) {
+        let waits = false;
+        for (const [markId] of sources) if ((await this.makeOwedCopy(markId, twin, heldCopiesMade)) === "waits") waits = true;
+        if (waits) return;
+      }
+    } else if (!owedOnly && job === undefined && copyNeeded && !(await this.conflictCopyWaits(copyId))) {
+      const fallback = await this.displacedForFallback(item);
+      if (fallback === "failed") return;
+      versionsRead = fallback.versions;
+      const displaced = fallback.displaced;
       if (displaced === "not-kept") {
         if (!this.itemsById.has(copyId)) mutations.push(this.putMutation(provenance, copyId, { ...doc, name: conflictCopyName(doc.name, item.updatedAt), attachments: [] }, 0));
       } else {
@@ -5475,6 +6943,9 @@ export class VaultStore {
       }
     }
     if (job !== undefined) {
+      // Tried again from the row held here, the job already ran in this pull's own pass, or runs on its own road: the
+      // clear only waits for it.
+      if (owedOnly) return;
       this.flaggedJobsRunInPull.add(copyId);
       // Inside a save (its reconcile pull) the run is waited for only within the save's bound: past it the run goes on by
       // itself, the mark stays, and a later pull clears it once the copy has landed.
@@ -5483,8 +6954,416 @@ export class VaultStore {
       this.noteConflictCopiesWaiting();
       if (!landed && !this.givenUpConflictCopies.has(copyId)) return;
     }
-    mutations.push(this.putMutation(provenance, item.itemId, doc, item.rev)); // clears conflict flag
-    await this.push(mutations);
+    // A row held here whose flag is gone has nothing to clear; a change of the item still queued clears the flag when it
+    // is sent, so no clear of its own goes before it.
+    if (!item.conflict || (await this.cache.pending()).some((m) => m.itemId === item.itemId)) {
+      this.clearsWaiting.delete(item.itemId);
+      if (mutations.length > 0) await this.push(mutations);
+      return;
+    }
+    // The clear is a seal over the flagged row: one above the item's archived versions that open. Its floor comes from
+    // the versions this pass read for the fallback, where it read them; a pass that read none reads them now. While they
+    // cannot be read it waits, and nothing of the item is sent; it is tried again after each pull. The clear goes from
+    // the flagged row's rev, so a version archived after the read makes it a conflict, never a seal applied over that
+    // version.
+    const floor = versionsRead !== undefined ? floorOverVersions(this.account, item.itemId, item.vaultId, versionsRead) : await this.archivedFloor(item.itemId, item.vaultId);
+    if (floor === null) {
+      this.clearsWaiting.add(item.itemId);
+      return;
+    }
+    const clear = this.putMutation(provenance, item.itemId, doc, item.rev, floor);
+    mutations.push(clear); // clears conflict flag
+    const resp = await this.push(mutations);
+    this.clearsWaiting.delete(item.itemId);
+    // The clear the server took is the row held here now, under its new rev, so the next edit goes from that rev.
+    const taken = resp.results.find((r) => r.mutationId === clear.mutationId);
+    const cur = this.itemsById.get(item.itemId);
+    if (taken?.status === "applied" && typeof taken.newItemRev === "number" && clear.item !== undefined && cur !== undefined && cur.vaultId === item.vaultId) {
+      this.keepItem({ ...cur, rev: taken.newItemRev, formatVersion: clear.item.formatVersion, attachmentIds: clear.item.attachmentIds }, doc, clear.item.blob);
+    }
+    // The copies owed were kept above (or just before): once no live flagged row of the item is held here (the clear was
+    // taken), the source of each copy kept goes. Only those: a version whose copy waits or was given up is never dropped.
+    if (owed && !this.flaggedHere(item.itemId)) {
+      for (const [markId] of sources) if (this.copyPutMarks.get(markId)?.state === "said") await this.dropCopySource(markId);
+    }
+  }
+
+  /**
+   * The conflict copy owed from the version kept as its source under [markId], the id of the copy's mark (see {@link
+   * judgeServed}: a flagged row below this browser's mark became the item while a newer version was held here, kept as
+   * the copy's source; each version so displaced is owed a copy of its own, and another version of the item, waiting or
+   * given up, never stops this one), made from the source's own envelope, whatever the item's state now: held, deleted
+   * here, by a co-writer or by a tombstone the server served, renamed, or brought back.
+   * It is named from the flagged row it is owed for, and goes under that row's copy id ({@link conflictCopyId}), unless
+   * this browser holds a row under that id that is not this version ({@link copyIdFreeHere}): it then takes a fresh id.
+   * A version that names files goes by a job with files of its own, uploaded bound to the copy before its put
+   * ({@link ConflictJob.owed}); a refusal for good gives that copy up, and that is said. Before its put leaves, its mark is kept ({@link markCopyPut}), naming the item, the vault, the copy's id and the
+   * put's change id; every later send of the copy, after a lost answer or a reload, goes under the same two. The copy
+   * is done only on this browser's own answer that the server kept that put: applied, or a conflict (the server keeps
+   * the put and the row it displaced), whether to its first send or to a re-send that the server answers from its
+   * journal. A row found under the copy's id, opened or not, never ends it. It waits while the copy cannot be made or
+   * sent (a reader, a vault whose key is not held, does not work or is not verified, a home that disagrees with the
+   * source's vault, a copy of that id still on its way from here, a source that does not open, a mark that could not
+   * be kept or read), on every other answer and on no answer: the source then stays, at rest with every row of the item
+   * that reaches rest ({@link judgeServed}), nothing is said, and the flag's clear does not go. Answers "none" where no
+   * copy is owed, "waits", or "done". On the kept answer, the line that an older version won is said in the step that
+   * takes the mark ({@link takeCopyMark}), once over every page that shares the offline copy; a mark already taken (by
+   * another page, or before a reload) is that answer, and the copy is not sent again. The source then goes, from
+   * memory and from rest in one step, unless a live row of the item that carries the flag is held here: it stays until
+   * that row's flag is cleared ({@link materializeConflict}), so a flagged row served before then finds it still there.
+   * A page that lets go of its offline copy carries each copy's mark with its source ({@link letGoOfCache}), so its
+   * later sends go under the same id and change id and its line is said once; a copy whose records stayed with a copy
+   * left on disk waits for that copy's next opening.
+   * [twin]: the item as held here when the caller read it (undefined where it was not held). [said]: the copies said in
+   * this pull.
+   */
+  private async makeOwedCopy(markId: string, twin: VaultItem | undefined, said: ItemReplayTally): Promise<"none" | "waits" | "done"> {
+    // The records of the copies this page owed when it let go of its offline copy reach memory first.
+    await this.copiesCarried;
+    const source = this.copySources.get(markId);
+    if (source === undefined) return "none";
+    const itemId = source.itemId;
+    if (this.copiesLeftWithCopy.has(markId)) return "waits"; // its records stayed with the copy left on disk
+    // A copy given up (here, in another tab or before a reload): its version stays kept, nothing sends it again, and no
+    // clear of the item's flag goes for it.
+    if (this.givenUpSources.has(markId)) return "waits";
+    const vaultId = source.vaultId;
+    if (this.account.roleFor(vaultId) === "reader" || !this.account.hasVault(vaultId) || !this.account.canSealUnder(vaultId) || !this.mayWrite(vaultId)) return "waits";
+    // As for a flagged row: the item's twin and its home must agree with the source's vault, or nothing is sent.
+    if (conflictDecision(twin?.vaultId, vaultId, this.homes.get(itemId)) === "abort") {
+      this.wrongVault.note(vaultId);
+      return "waits";
+    }
+    // A source kept without the flagged row's rev and time (it does not read whole) takes the item's, as held now.
+    const ofRev = source.copyOfRev !== undefined && Number.isSafeInteger(source.copyOfRev) ? source.copyOfRev : (twin?.rev ?? source.rev);
+    const ofAt = source.copyOfAt !== undefined && Number.isSafeInteger(source.copyOfAt) ? source.copyOfAt : (twin?.updatedAt ?? source.updatedAt);
+    const computedId = await conflictCopyId(itemId, ofRev);
+    if (await this.conflictCopyWaits(computedId)) return "waits"; // a copy of that id is on its way from here: it waits
+    let copied: ItemDoc;
+    try {
+      copied = this.account.decryptItem(source);
+    } catch {
+      return "waits"; // the version held does not open now: it stays kept
+    }
+    const copyId = this.copyIdFreeHere(computedId, vaultId, copied) ? computedId : crypto.randomUUID();
+    const mark = await this.markCopyPut(markId, { itemId, vaultId, copyId, mutationId: crypto.randomUUID(), state: "put" });
+    if (mark === null) return "waits"; // the mark was not kept: the put does not leave
+    if (mark.state === "given-up") {
+      // Given up in another tab that shares the offline copy: its version stays kept here too, and nothing is sent.
+      this.givenUpSources.add(markId);
+      return "waits";
+    }
+    if (mark.state === "put" && (copied.attachments ?? []).length > 0) {
+      // A version that names files: the server binds each file to one item and refuses for good a put that names another
+      // item's file, so the copy goes by a job ({@link makeConflictJob}, {@link runConflictJob}) on the flagged row's road,
+      // marked as owed: its files are read, sealed again under keys of their own and uploaded bound to the copy, and only
+      // then its put goes. It waits while its job waits. A job given up is said ({@link giveUpConflictJob}), and its
+      // version stays kept, marked given up: the copy is never sent again, and the flag's clear does not go for it. A copy
+      // that lands without some of its files is said by the line that names them, never as one an older version won.
+      const name = conflictCopyName(copied.name, ofAt);
+      let landed = false;
+      if (!this.givenUpConflictCopies.has(mark.copyId)) {
+        const held = await this.makeConflictJob(mark.copyId, source, copied, name, ofRev, "flagged", false, true);
+        if (held === undefined) return "waits";
+        this.flaggedJobsRunInPull.add(mark.copyId);
+        await this.copyRunsInSave(this.runConflictJob(held).then((done) => void (landed = done)));
+        this.noteConflictCopiesWaiting();
+      }
+      if (!landed) {
+        // Given up where its give-up found no mark of it to keep: marked given up here, so it is not sent again later.
+        if (this.givenUpConflictCopies.has(mark.copyId) && !this.givenUpSources.has(markId) && this.copySources.get(markId) === source) await this.markCopyGivenUp(markId, mark);
+        return "waits";
+      }
+      const taken = await this.takeCopyMark(markId);
+      if (taken === null) return "waits";
+      const leftOut = this.noticeList.some((n) => n.kind === "conflict-copy-files-left-out" && n.copyId === mark.copyId);
+      if (taken && landed && !leftOut) this.sayOlderWon(said, vaultId, itemId, twin?.doc.name ?? null);
+    } else if (mark.state === "put") {
+      const doc: ItemDoc = { ...copied, name: conflictCopyName(copied.name, ofAt) };
+      const put: Mutation = { ...this.putMutation(envelopeProvenance(vaultId), mark.copyId, doc, 0), mutationId: mark.mutationId };
+      const resp = await this.push([put]);
+      const status = resp.results.find((r) => r.mutationId === put.mutationId)?.status;
+      if (status !== "applied" && status !== "conflict") return "waits"; // not kept: all stays, and it is sent again
+      // This browser's own answer says the server kept the copy: the line is said in the step that takes the mark; a
+      // mark that could not be read waits for the next sync, which sends the copy again under the same change id.
+      const taken = await this.takeCopyMark(markId);
+      if (taken === null) return "waits";
+      if (taken) this.sayOlderWon(said, vaultId, itemId, twin?.doc.name ?? null);
+    }
+    // Its source goes once no live flagged row of the item is held here; while one is, it stays until that row's flag
+    // is cleared.
+    if (!this.flaggedHere(itemId)) await this.dropCopySource(markId);
+    return "done";
+  }
+
+  /**
+   * Whether the conflict copy of [copied], owed in [vaultId], may go under [copyId], the id every device gives it:
+   * this browser holds no row under that id, or the one it holds is that version (it opens here, in [vaultId], to the
+   * same document apart from the conflict mark). A row there that does not open, or opens to another document (such
+   * as the copy of an earlier conflict whose rev the flagged row came at), leaves that id to it, and the copy takes a
+   * fresh one.
+   */
+  private copyIdFreeHere(copyId: string, vaultId: string, copied: ItemDoc): boolean {
+    const held = this.openedItem(copyId);
+    if (held === undefined) {
+      // Nothing opens here under that id. It is free only where this browser knows no row under it: none that does not
+      // open, none of a vault whose key is not held, none kept out as of another vault, and no home recorded for it.
+      const known = [this.homes, this.undecryptableById, this.missingVkById, this.quarantinedRows].some((m) => m.has(copyId));
+      return !known;
+    }
+    if (held.vaultId !== vaultId) return false;
+    try {
+      return contentApartFromMark(this.openKept(held)) === contentApartFromMark(copied);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * By mark id ({@link copyMarkId}), the mark of each conflict copy this browser owes, held where its source is:
+   * "put", then "said" once its line is said. Where this page keeps nothing at rest (no offline copy, or after it let
+   * go of one: {@link letGoOfCache}), this is the mark, and it lives as long as the page. With an offline copy, the mark
+   * is at rest ({@link VaultCache.keepCopyPut}), and this holds what this page last kept or read of it.
+   */
+  private readonly copyPutMarks = new Map<string, CopyPutMark>();
+  /** The move of the records of the copies owed out of the offline copy this page let go of ({@link letGoOfCache}). Never rejects. */
+  private copiesCarried: Promise<void> = Promise.resolve();
+  /** The versions (by mark id) whose conflict copy stays with a copy this page let go of, its records not moved out of it: that copy's next opening makes it, never this page. */
+  private readonly copiesLeftWithCopy = new Set<string>();
+  /** The versions (by mark id) whose conflict copy's records reached this page's memory out of a copy it let go of ({@link carryCopies}). */
+  private readonly copiesCarriedIn = new Set<string>();
+  /** The versions (by mark id) whose conflict copy's put left in the one send before a removal and got no answer ({@link sendOwedCopiesOnce}). */
+  private readonly owedSendUnanswered = new Set<string>();
+
+  /** [mark] of the conflict copy [markId] held in memory, never in place of one held as said, nor a given-up one by a put. */
+  private keepMarkInMemory(markId: string, mark: CopyPutMark): void {
+    const had = this.copyPutMarks.get(markId)?.state;
+    if (had === "said" || (had === "given-up" && mark.state === "put")) return;
+    this.copyPutMarks.set(markId, mark);
+  }
+
+  /**
+   * The versions held here as copies' sources whose conflict copy was given up, by the id of that copy's mark ({@link
+   * copyMarkId}), which says given up: the version stays kept, nothing sends that copy again and no clear of the item's
+   * flag goes for it ({@link makeOwedCopy}); another version of the item is owed its own copy all the same. Set where the
+   * copy is given up, read back at hydrate, and moved with the source where its vault goes into the holding area and
+   * comes back.
+   */
+  private readonly givenUpSources = new Set<string>();
+  /** This page let go of an offline copy it had ({@link letGoOfCache}): its held copies are kept at rest since. */
+  private letGoOfCopy = false;
+
+  /**
+   * The conflict copy of [mark] (owed for its item from the version held here as its source) given up: its mark says so,
+   * kept at rest in the offline copy where there is one, in this page's memory otherwise, and the source stays. A mark
+   * whose write fails is held as given up in memory all the same: nothing is sent again from this page. Never throws.
+   */
+  private async markCopyGivenUp(markId: string, mark: CopyPutMark): Promise<void> {
+    const givenUp: CopyPutMark = { ...mark, state: "given-up" };
+    this.givenUpSources.add(markId);
+    if (this.cache.durable) {
+      try {
+        await this.cache.takeCopyPut(markId, "given-up", mark);
+      } catch (e) {
+        console.warn(`the given-up copy owed for ${mark.itemId} was not marked at rest (held in this page)`, e);
+      }
+    }
+    if (this.copyPutMarks.get(markId)?.state !== "said") this.copyPutMarks.set(markId, givenUp);
+  }
+
+  /**
+   * A given-up conflict copy whose vault has left the account: the version it was owed from (the source kept under
+   * [markId]) goes with that vault into the holding area where a held copy of the vault is kept: its source and its mark
+   * (given up) join that record, beside any other version of the item kept there, and leave the item's own rows, in one
+   * commit, so the version goes when that held copy goes and comes back with the vault. Where no held copy keeps the
+   * vault, the version goes as the vault went: its source is let go of. Never throws.
+   */
+  private async keepGivenUpWithHold(markId: string, mark: CopyPutMark): Promise<void> {
+    const itemId = mark.itemId;
+    const source = this.copySources.get(markId);
+    if (source === undefined) return;
+    await this.markCopyGivenUp(markId, mark);
+    const held = this.holding.get(source.vaultId);
+    if (held !== undefined) {
+      const others = givenUpOf(held).filter((g) => !(g.itemId === itemId && g.source.blob === source.blob));
+      const record: HeldVault = { ...held, givenUp: [...others, { itemId, source, mark: { ...mark, state: "given-up" } }] };
+      this.holding.set(source.vaultId, record);
+      this.givenUpSources.delete(markId);
+      if (this.pullOps !== null) {
+        // In this pull's own commit, with the held copy as it stands at the end of the pull.
+        this.heldNotedInPull.add(source.vaultId);
+        this.setCopySource(markId, itemId, null);
+        return;
+      }
+      try {
+        await this.cache.putHeld(record);
+      } catch (e) {
+        // Not kept with the held copy at rest: it stays where it was, a version kept here, given up.
+        this.holding.set(source.vaultId, held);
+        this.givenUpSources.add(markId);
+        console.warn(`the given-up version of ${itemId} was not kept with its held vault (kept where it was)`, e);
+        return;
+      }
+    }
+    this.givenUpSources.delete(markId);
+    await this.dropCopySource(markId);
+  }
+
+  /** The mark held here of the conflict copy [copyId], with its id ({@link copyMarkId}); undefined where none is held. */
+  private copyMarkOf(copyId: string): { readonly markId: string; readonly mark: CopyPutMark } | undefined {
+    for (const [markId, mark] of this.copyPutMarks) if (mark.copyId === copyId) return { markId, mark };
+    return undefined;
+  }
+
+  /**
+   * The mark [mark] of the conflict copy [markId], kept before its put leaves: at rest, read back in the same
+   * transaction ({@link VaultCache.keepCopyPut}), or in memory where this page keeps nothing at rest, once the records
+   * of the copies it owed have reached memory from an offline copy it let go of. A mark kept already for that copy
+   * stays as it is. Answers the mark kept; null where none is, and the put waits. Never throws.
+   */
+  private async markCopyPut(markId: string, mark: CopyPutMark): Promise<CopyPutMark | null> {
+    if (!this.cache.durable) {
+      await this.copiesCarried;
+      const kept = this.copyPutMarks.get(markId) ?? mark;
+      this.copyPutMarks.set(markId, kept);
+      return kept;
+    }
+    try {
+      const kept = await this.cache.keepCopyPut(markId, mark);
+      if (kept !== null) this.keepMarkInMemory(markId, kept);
+      return kept;
+    } catch (e) {
+      console.warn(`the mark of the conflict copy owed for ${mark.itemId} was not kept at rest; its put waits`, e);
+      return null;
+    }
+  }
+
+  /**
+   * The mark of the conflict copy [markId] taken, on this browser's own answer that the server kept the copy's put
+   * ({@link VaultCache.takeCopyPut}, or in memory where the offline copy keeps nothing): true where this call took it,
+   * and its caller says the line at once; false where there is none to take (its line was said already, in this tab or
+   * another that shares the offline copy, or another page took the mark with it as it let go of that copy: that page
+   * says it); null where it could not be read or taken, and it is tried again at the next sync, as where its records
+   * stayed with a copy this page let go of. Never throws.
+   */
+  private async takeCopyMark(markId: string): Promise<boolean | null> {
+    if (!this.cache.durable) {
+      await this.copiesCarried;
+      const m = this.copyPutMarks.get(markId);
+      if (m === undefined || m.state !== "put") return false;
+      if (this.copiesLeftWithCopy.has(markId)) return null; // that copy's next opening takes it
+      this.copyPutMarks.set(markId, { ...m, state: "said" });
+      // A copy this page carries whose records still lie at rest is owed nowhere from here, also after this page closes.
+      if (this.carriedMarkIds.has(markId)) noteCopyTaken(this.account.userId, markId);
+      return true;
+    }
+    try {
+      const taken = await this.cache.takeCopyPut(markId);
+      const m = this.copyPutMarks.get(markId);
+      if (taken !== null && m !== undefined) this.copyPutMarks.set(markId, { ...m, state: "said" });
+      return taken;
+    } catch (e) {
+      console.warn(`the mark of a conflict copy could not be read; it is tried again at the next sync`, e);
+      return null;
+    }
+  }
+
+  /** Whether this browser holds a live row of [itemId] that carries the conflict flag (through the guarded read). */
+  private flaggedHere(itemId: string): boolean {
+    return this.flaggedById.has(itemId) && this.openedItem(itemId) !== undefined;
+  }
+
+  /**
+   * The source of the copy owed from one version (the source kept under [markId], the id of the copy's mark) goes: from
+   * memory and from rest in one step, the write at rest at once, as the marks of a taken put go (the pull may bring
+   * nothing new by its rev, and such a pull commits nothing). Every other version of the item stays as it is. A write
+   * that fails is left to the next commit. Never throws.
+   */
+  private async dropCopySource(markId: string): Promise<void> {
+    const source = this.copySources.get(markId);
+    if (source === undefined) return;
+    this.setCopySource(markId, source.itemId, null);
+    try {
+      await this.cache.keepItemAtRest(source.itemId, [["item.copysource.", null, markId]], null);
+    } catch (e) {
+      console.warn(`the end of the copy owed for ${source.itemId} was not kept at rest at once (left to the next commit)`, e);
+    }
+  }
+
+  /**
+   * The source of each conflict copy this pull's answer set ({@link judgeServed}), written to rest at once, each in a
+   * transaction of its own: a change of the item taken while the pull goes on reaches rest at once, and the source must
+   * be there with it. The pull's commit writes the source too; a write that fails here is left to it. Never throws.
+   */
+  private async keepNewSourcesAtRest(): Promise<void> {
+    const markIds = [...this.sourcesSetInPull];
+    this.sourcesSetInPull.clear();
+    await Promise.all(
+      markIds.map(async (markId) => {
+        const source = this.copySources.get(markId);
+        if (source === undefined) return;
+        try {
+          await this.cache.keepItemAtRest(source.itemId, [["item.copysource.", source, markId]], null);
+        } catch (e) {
+          console.warn(`the source of the copy owed for ${source.itemId} was not kept at rest at once (left to the pull's commit)`, e);
+        }
+      }),
+    );
+  }
+
+  /**
+   * The copies still owed from a version held here, and the clears that waited for the item's archived versions, of the
+   * items this pull did not bring flagged ([done]). Each owed copy is made from its source ({@link makeOwedCopy}),
+   * whatever the item's state now: every version held for an item, each a copy of its own, in the order kept, so one
+   * that waits (or was given up) never stops another's; then, for an item still held here, its flag's clear is tried
+   * again from the row held here, as a flagged row's is, once no copy of it waits. [copiesOnly]: the one send before a
+   * removal ({@link sendOwedCopiesOnce}): only the owed copies are made, no clear is tried, and each copy whose put left
+   * and got no answer is noted in [copiesOnly.unanswered], by the id of its mark. Never throws.
+   */
+  private async materializeOwed(done: ReadonlySet<string>, heldCopiesMade: ItemReplayTally, copiesOnly?: { readonly unanswered: Set<string> }): Promise<void> {
+    for (const id of new Set([...[...this.copySources.values()].map((s) => s.itemId), ...this.clearsWaiting])) {
+      if (done.has(id)) continue;
+      const versions = this.sourcesOf(id);
+      if (copiesOnly !== undefined && versions.length === 0) continue;
+      try {
+        const held = this.itemsById.get(id);
+        let waits = false;
+        for (const [markId] of versions) {
+          try {
+            const made = await this.makeOwedCopy(markId, held, heldCopiesMade);
+            if (copiesOnly !== undefined) copiesOnly.unanswered.delete(markId); // answered, or not sent: no put of it waits for an answer
+            if (made === "waits") waits = true;
+          } catch (e) {
+            // This version's copy is tried again later; the item's other versions go on all the same.
+            waits = true;
+            if (copiesOnly !== undefined && requestMayHaveArrived(e)) copiesOnly.unanswered.add(markId);
+            console.warn(`a conflict copy or flag clear still owed for ${id} could not be made (non-fatal; tried again later)`, e);
+          }
+        }
+        if (copiesOnly !== undefined) continue;
+        if (waits) continue; // the flag waits for the copies
+        if (held === undefined || held.sealed === undefined) {
+          this.clearsWaiting.delete(id);
+          continue;
+        }
+        if (this.account.roleFor(held.vaultId) === "reader") continue;
+        const row: WireItem = {
+          itemId: id,
+          vaultId: held.vaultId,
+          rev: held.rev,
+          createdAt: 0,
+          updatedAt: held.updatedAt,
+          deleted: false,
+          conflict: this.flaggedById.has(id),
+          formatVersion: held.formatVersion,
+          attachmentIds: [...(held.attachmentIds ?? [])],
+          blob: held.sealed,
+        };
+        await this.materializeConflict(row, heldCopiesMade, true);
+      } catch (e) {
+        console.warn(`a conflict copy or flag clear still owed for ${id} could not be made (non-fatal; tried again later)`, e);
+      }
+    }
   }
 
   /**
@@ -5523,9 +7402,11 @@ export class VaultStore {
   /**
    * The version a flagged row's mark displaced, for its fallback copy: the newest the item's history keeps below the
    * marked revision. "not-kept" only where the server answered and its list lacks one; "failed" for every other answer
-   * (none, a 5xx, a 404, a 403), which makes no copy now and leaves the mark for a later pull.
+   * (none, a 5xx, a 404, a 403), which makes no copy now and leaves the mark for a later pull. With either answered
+   * form, [versions]: every version that answer served (the route serves all the item keeps in one answer), from which
+   * the flag's clear in the same pass takes its floor.
    */
-  private async displacedForFallback(item: WireItem): Promise<WireItem | "not-kept" | "failed"> {
+  private async displacedForFallback(item: WireItem): Promise<{ displaced: WireItem | "not-kept"; versions: readonly ItemVersion[] } | "failed"> {
     let versions: ItemVersion[];
     try {
       versions = (await this.wire.itemVersions(item.itemId)).versions;
@@ -5534,8 +7415,8 @@ export class VaultStore {
     }
     let best: ItemVersion | null = null;
     for (const v of versions) if (v.rev < item.rev && v.blob !== "" && (best === null || v.rev > best.rev)) best = v;
-    if (best === null) return "not-kept";
-    return {
+    if (best === null) return { displaced: "not-kept", versions };
+    const displaced: WireItem = {
       itemId: item.itemId,
       vaultId: item.vaultId,
       rev: best.rev,
@@ -5547,6 +7428,7 @@ export class VaultStore {
       attachmentIds: [],
       blob: best.blob,
     };
+    return { displaced, versions };
   }
 
   /** `itemId|rev` of each item this browser's own put brought back from a deletion ({@link noteBroughtBack}). */
@@ -5599,10 +7481,15 @@ export class VaultStore {
     if (ownCopy !== null) return this.keepFromConflictCopy(d, ownCopy, mutationId);
     let losingDoc: ItemDoc;
     try {
-      losingDoc = this.account.decryptItem(losing);
+      const counted = this.account.decryptItemCounted(losing);
+      losingDoc = counted.doc;
+      // The version a conflict displaced, opened here: the mark rises to its counter (never lowered).
+      this.setItemMark(losing.itemId, markDisplaced(this.itemMarkOf(losing.itemId), counted.itemV));
+      this.atRestNow.add(losing.itemId);
     } catch {
       return []; // losing version under a held key (formatVersion too new) — nothing safe to copy
     }
+    await this.keepAtRestNow();
     const copyId = await conflictCopyId(losing.itemId, d.winnerRev);
     if (this.itemsById.has(copyId) || this.landedConflictCopies.has(copyId)) return []; // already materialized
     // A displaced value whose name already ends with the mark (a copy whose mark was cleared here) gets no second one.
@@ -5895,6 +7782,12 @@ export class VaultStore {
     return [...this.quarantinedRows.values()];
   }
 
+  /** The refusals of {@link sealFor} and its seal for [itemId] under [vaultId], asked before anything is read for that seal. */
+  private refuseSeal(itemId: string, vaultId: string): void {
+    if (sealDecision(this.homes.get(itemId), vaultId) === "refuse") throw new ItemChangedVaultsError();
+    if (!this.account.canSealUnder(vaultId)) throw new VaultKeyNotVerifiedError(vaultId); // INV-WRITE-KEY
+  }
+
   /**
    * INV-SEAL (root cause A §5.1; branch A1b; core `SyncEngine.sealFor` twin): the ONE item seal for a push.
    * `provenance` names where the plaintext came from, and so the only vault it may be sealed under; the item must live
@@ -5902,12 +7795,16 @@ export class VaultStore {
    * records. `Account.sealItem` adds INV-WRITE-KEY. A refusal throws {@link ItemChangedVaultsError}; nothing is
    * re-targeted.
    */
-  private sealFor(provenance: SealProvenance, itemId: string, doc: ItemDoc): ItemUpload {
+  private sealFor(provenance: SealProvenance, itemId: string, doc: ItemDoc, floor = 0): ItemUpload {
     const home = this.homes.get(itemId);
     if (sealDecision(home, provenance.vaultId) === "refuse") throw new ItemChangedVaultsError();
     // Every pushed item leaves out a passkey record that cannot sign (a move, a copy, a restore); the local re-seals of
     // what this device already holds do not come here.
-    const upload = this.account.sealItem(provenance, itemId, withoutDeadPasskey(doc));
+    // The per-item counter: one above this browser's mark and the version it holds (a new id has neither, so 1). The
+    // web folds an item's queued puts into one, and the version held here is the last of them.
+    // [floor]: over a flagged row, one above the item's archived versions that open (archivedFloor).
+    const itemV = Math.max(nextItemCounter(this.itemMarkOf(itemId), this.heldCounter(this.itemsById.get(itemId)), null), floor);
+    const upload = this.account.sealItem(provenance, itemId, withoutDeadPasskey(doc), itemV);
     if (home === undefined) this.recordHome(itemId, provenance.vaultId);
     return upload;
   }
@@ -5997,7 +7894,7 @@ export class VaultStore {
       // The snapshot's wire fv MUST be the fv the blob was just re-sealed at (the AD binds
       // it) — any restatement here would make reinstate's rehydrate decryptItem throw and
       // silently drop the item. encryptItem returns its fv for exactly this reason.
-      const upload = this.account.resealForHolding(vaultId, it.itemId, this.openKept(it)); // local, never pushed (A6)
+      const upload = this.resealKeptAs(vaultId, it.itemId, it, true); // local, never pushed (A6)
       items.push({
         itemId: it.itemId,
         vaultId,
@@ -6031,6 +7928,19 @@ export class VaultStore {
     // Design §3.8, §3.12: 30 days from this moment, for every reason; a verified delete or purge too, whatever the
     // vault's own dates say (a purge seen late still gets its full 30 days). A copy held already never loses days.
     const expungeAt = Math.max(Date.now() + HOLDING_MS, this.holding.get(vaultId)?.expungeAt ?? 0);
+    // The newer versions of this vault's items whose conflict copies were given up go with the held copy, each with its
+    // source and its mark, and leave the items' own rows in the same commit: they stay while the copy is held, go with it,
+    // and come back with the vault, still given up. Each version is one entry: two versions of one item are two, and one
+    // the held copy keeps already is not added again.
+    const givenUp = [...givenUpOf(this.holding.get(vaultId) ?? {})];
+    for (const markId of [...this.givenUpSources]) {
+      const source = this.copySources.get(markId);
+      const mark = this.copyPutMarks.get(markId);
+      if (source === undefined || source.vaultId !== vaultId || mark === undefined) continue;
+      if (!givenUp.some((g) => g.itemId === source.itemId && g.source.blob === source.blob)) givenUp.push({ itemId: source.itemId, source, mark: { ...mark, state: "given-up" } });
+      this.givenUpSources.delete(markId);
+      this.setCopySource(markId, source.itemId, null);
+    }
     const record: HeldVault = {
       vault: this.vaultsById.get(vaultId) ?? { vaultId, type: "shared", rev: 0, metaBlob: "", createdAt: 0 },
       grant: this.grantWireByVault.get(vaultId) ?? null,
@@ -6044,6 +7954,7 @@ export class VaultStore {
       expungeAt,
       ...((ownWrap ?? this.holding.get(vaultId)?.ownWrap) !== undefined ? { ownWrap: ownWrap ?? this.holding.get(vaultId)?.ownWrap } : {}),
       ...(byMe || this.holding.get(vaultId)?.byMe === true ? { byMe: true as const } : {}),
+      ...(givenUp.length > 0 ? { givenUp } : {}),
     };
     this.holding.set(vaultId, record);
     // §D.1 holding-area move, disk twin: putHeld strips the plaintext cachedName at the
@@ -6120,6 +8031,14 @@ export class VaultStore {
     this.grantWireByVault.delete(vaultId);
     this.incomingByVault.delete(vaultId);
     this.undecryptableGrants.delete(vaultId); // F20: access gone → the "can't open" warning is moot
+    // The versions of its items whose conflict copies were given up go as it goes, where no held copy took them first:
+    // each version by its own mark.
+    for (const markId of [...this.givenUpSources]) {
+      const source = this.copySources.get(markId);
+      if (source?.vaultId !== vaultId) continue;
+      this.givenUpSources.delete(markId);
+      this.setCopySource(markId, source.itemId, null);
+    }
     this.account.removeVault(vaultId);
     // Nothing of the vault is held here any more: its record goes in the same commit as its rows (a held copy made by
     // moveToHolding writes its own record right after).
@@ -6195,7 +8114,11 @@ export class VaultStore {
   private pushNotice(n: LifecycleNotice): void {
     // Collapse a repeat notice for the same vault+kind (idempotent re-pulls). Two held changes that did not happen are two
     // notices (each goes with its own settled record).
-    this.noticeList = this.noticeList.filter((x) => !(x.vaultId === n.vaultId && x.kind === n.kind && x.settledId === n.settledId && x.watchId === n.watchId));
+    // A notice of rows the item counter kept off is one per pull, vault and reason: only the very same notice is a repeat.
+    const repeat = (x: LifecycleNotice) =>
+      n.kind !== ITEM_REPLAY_KIND ||
+      (x.reason === n.reason && x.setAside === n.setAside && x.parkedCount === n.parkedCount && x.itemName === n.itemName && x.historyItemId === n.historyItemId);
+    this.noticeList = this.noticeList.filter((x) => !(x.vaultId === n.vaultId && x.kind === n.kind && x.settledId === n.settledId && x.watchId === n.watchId && repeat(x)));
     this.noticeList.push(n);
   }
 
@@ -6352,10 +8275,10 @@ export class VaultStore {
   }
 
   /** A put sealed through {@link sealFor} (INV-SEAL / INV-HOME / INV-WRITE-KEY): the vault IS the provenance's. */
-  private putMutation(provenance: SealProvenance, itemId: string, doc: ItemDoc, baseItemRev: number): Mutation {
+  private putMutation(provenance: SealProvenance, itemId: string, doc: ItemDoc, baseItemRev: number, floor = 0): Mutation {
     // The wire fv is read back from the upload — ONE seal computes it (per-doc floor,
     // monotonic reseal) and binds it into the AD, so the two can never diverge.
-    const upload = this.sealFor(provenance, itemId, doc);
+    const upload = this.sealFor(provenance, itemId, doc, floor);
     return {
       mutationId: crypto.randomUUID(),
       op: "put",
@@ -6406,7 +8329,9 @@ export class VaultStore {
         createdAt: 0, // unknown until the reconcile pull's row carries the real one
         updatedAt,
         deleted: false,
-        conflict: false,
+        // The server still holds the row this edit goes over, with its flag: kept, so that a reload still seals the waiting
+        // edit above the item's archived versions.
+        conflict: this.flaggedById.has(id),
         formatVersion: m.item!.formatVersion,
         attachmentIds: m.item!.attachmentIds,
         blob: m.item!.blob,
@@ -6424,7 +8349,7 @@ export class VaultStore {
   private durablePreEdit(pre: VaultItem | null, op: "put" | "delete", optimisticRev: number, optimisticUpdatedAt: number): QueuedPreEdit | undefined {
     try {
       if (!pre) return { op, pre: null, optimisticRev, optimisticUpdatedAt };
-      const up = this.account.resealLocal(pre.vaultId, pre.itemId, this.openKept(pre)); // local snapshot, never pushed
+      const up = this.resealKeptAs(pre.vaultId, pre.itemId, pre); // local snapshot, never pushed
       return {
         op,
         pre: {
@@ -6531,7 +8456,7 @@ export class VaultStore {
       this.undecryptableById.delete(id);
       this.missingVkById.delete(id);
       try {
-        const up = this.account.resealLocal(existing.vaultId, id, this.openKept(existing)); // re-seal the pre-edit value (local, never pushed)
+        const up = this.resealKeptAs(existing.vaultId, id, existing); // re-seal the pre-edit value (local, never pushed)
         await this.cache.upsertItem({
           itemId: id,
           vaultId: existing.vaultId,
@@ -6749,9 +8674,16 @@ export class VaultStore {
     try {
       if (this.cache.durable && enqueued) {
         await this.flushQueue(); // materializes its own displaced conflicts internally
+        // m was kept back because the item's archived versions could not be read: it would wait here, and where a change
+        // may not wait (no lasting storage) the save is refused, as an offline save is.
+        if (!mayQueue && this.sendsWatched.get(m.mutationId) !== true && this.waitsOnVersions.has(id)) throw new TypeError("the item's archived versions could not be read");
       } else {
-        // NullCache, or a durable row that did NOT land (CR-01 demoted handle): send m directly.
-        await this.flushChunk([m], displaced);
+        // NullCache, or a durable row that did NOT land (CR-01 demoted handle): send m directly. Over a flagged row it goes
+        // above the item's archived versions; where those cannot be read there is no queue to wait in, so the change is
+        // not saved, as an offline change is not.
+        const ready = await this.aboveArchived([m], new Map(), new Set());
+        if (ready.length === 0) throw new TypeError("the item's archived versions could not be read");
+        await this.flushChunk(ready, displaced);
       }
     } catch (e) {
       // The drain sends the queue in parts: when the part with m was taken and a LATER part failed, m is saved. Its row
@@ -6832,11 +8764,13 @@ export class VaultStore {
       // The reconcile PULL failed but m was already applied/parked — a failed reconcile must
       // NOT fail the save (the Editor would wrongly claim "nothing was changed" about a live
       // write, and a retry would double-commit). Keep the apply; a later sync trues up.
-      this.pendingSyncItemIds.delete(id);
+      if (!this.waitsOnVersions.has(id)) this.pendingSyncItemIds.delete(id);
       console.warn("save committed but the reconcile pull failed — local apply kept; a later sync trues up", e);
       return;
     }
-    this.pendingSyncItemIds.delete(id); // applied/parked — no longer awaiting a first flush
+    // Applied or parked, no longer awaiting a first flush; a change kept back while its archived versions cannot be read
+    // still waits.
+    if (!this.waitsOnVersions.has(id)) this.pendingSyncItemIds.delete(id);
   }
 
   /**
@@ -6866,9 +8800,15 @@ export class VaultStore {
   /**
    * The archived version [rev] of [itemId] whole, for one use (show, copy, restore): opened from the versions the last
    * {@link itemVersions} of that item kept as served, with no call. Undefined when that read did not hold it or it does
-   * not open.
+   * not open. It goes through the ask as {@link openItem} does: outside this tab's grace it hands out nothing.
    */
   openItemVersion(itemId: string, vaultId: string, rev: number): ItemDoc | undefined {
+    if (!this.handsOutNow()) return undefined;
+    return this.versionInside(itemId, vaultId, rev);
+  }
+
+  /** The archived version [rev] whole, opened inside the store (the ask's reader, the restore); asks nothing. */
+  private versionInside(itemId: string, vaultId: string, rev: number): ItemDoc | undefined {
     const read = this.versionsRead;
     if (read === null || read.itemId !== itemId || read.vaultId !== vaultId) return undefined;
     const v = read.versions.find((it) => it.rev === rev);
@@ -6886,14 +8826,15 @@ export class VaultStore {
    * names is checked before the put: a file the live item names is kept as it is; each other file is downloaded and its
    * bytes are dropped unread, and the server's 403 no_grant (it no longer holds the file for this vault) leaves that
    * file out. Any other failure of a check, another 403 too, stops the restore and sends nothing. Answers how many files
-   * were left out.
+   * were left out, and how many the version named. The version is opened inside the store and nothing of it is handed
+   * out, so the restore asks nothing.
    */
-  async restoreItemVersion(itemId: string, vaultId: string, rev: number): Promise<{ filesLeftOut: number }> {
+  async restoreItemVersion(itemId: string, vaultId: string, rev: number): Promise<{ filesNamed: number; filesLeftOut: number }> {
     this.assertWritable();
     // Nothing is checked or sent for a vault whose key does not work here, nor one this account may not write to now.
     this.refuseUnlessKeyWorks(vaultId);
     this.refuseUnlessMayWrite(vaultId);
-    const whole = this.openItemVersion(itemId, vaultId, rev);
+    const whole = this.versionInside(itemId, vaultId, rev);
     if (whole === undefined) throw new Error("the version no longer opens");
     const live = new Set((this.get(itemId)?.doc.attachments ?? []).map((a) => a.id));
     const kept: AttachmentRef[] = [];
@@ -6914,7 +8855,7 @@ export class VaultStore {
     if (this.closed) throw new SessionClosedError();
     const doc: ItemDoc = { ...whole, attachments: whole.attachments === undefined ? undefined : kept };
     await this.save(itemId, doc, [], undefined, vaultId); // an ordinary put over the live item, bound to its vault
-    return { filesLeftOut };
+    return { filesNamed: whole.attachments?.length ?? 0, filesLeftOut };
   }
 
   /** The newest archived version (sealed) of each deleted item the last {@link deletedItems} read; dropped by {@link close}. */
@@ -6922,9 +8863,38 @@ export class VaultStore {
 
   /**
    * A deleted item's document whole, for one restore: opened from the newest version the last {@link deletedItems} kept
-   * as served, with no call. Null when that read did not hold it or it does not open.
+   * as served, with no call. Null when that read did not hold it or it does not open. It goes through the ask as
+   * {@link openItem} does: outside this tab's grace it hands out nothing. The trash's Restore is {@link restoreFromTrash}.
    */
   deletedItemDoc(itemId: string, vaultId: string): ItemDoc | null {
+    if (!this.handsOutNow()) return null;
+    return this.deletedInside(itemId, vaultId);
+  }
+
+  /**
+   * The trash's Restore of the deleted [itemId] in [vaultId]: its newest version, as the last {@link deletedItems} read
+   * kept it, is opened inside the store and restored by {@link restoreDeleted}. Nothing of the item is handed out, so it
+   * asks nothing; it answers how many files the version named and how many were left out.
+   */
+  async restoreFromTrash(itemId: string, vaultId: string): Promise<{ filesNamed: number; filesLeftOut: number }> {
+    const whole = this.deletedInside(itemId, vaultId);
+    if (whole === null) throw new Error("the deleted item no longer opens");
+    const { filesLeftOut } = await this.restoreDeleted(itemId, vaultId, whole);
+    return { filesNamed: whole.attachments?.length ?? 0, filesLeftOut };
+  }
+
+  /** A deleted item's newest version whole, opened inside the store; asks nothing. */
+  private deletedInside(itemId: string, vaultId: string): ItemDoc | null {
+    // An item kept deleted here while the server holds a live row of it opens from that row (a version at or below its
+    // mark, so never newer than what was deleted).
+    const kept = this.keptDeletedById.get(itemId);
+    if (kept !== undefined && kept.vaultId === vaultId && kept.forgotten !== true) {
+      try {
+        return this.account.decryptItem(kept);
+      } catch {
+        return null;
+      }
+    }
     const read = this.trashRead.get(itemId);
     if (read === undefined || read.vaultId !== vaultId) return null;
     try {
@@ -6962,6 +8932,21 @@ export class VaultStore {
       out.push({ itemId: d.itemId, vaultId: d.vaultId, deletedAt: d.deletedAt, doc });
       this.trashVaults.set(d.itemId, d.vaultId);
     }
+    // Items kept deleted here while the server holds a live row of them (the per-item counter): the server's list leaves
+    // them out, yet they are in this browser's trash, named from that row, deleted at its time (the order only), until
+    // "Delete forever" forgets them there.
+    const listed = new Set(out.map((d) => d.itemId));
+    for (const row of this.keptDeletedById.values()) {
+      if (row.forgotten === true || listed.has(row.itemId) || !this.account.hasVault(row.vaultId) || this.itemMarkOf(row.itemId)?.deleted !== true) continue;
+      let doc: ItemDoc | null = null;
+      try {
+        doc = closeItemDoc(this.account.decryptItem(row));
+      } catch {
+        /* surfaced unnamed, as a server row whose last version does not open */
+      }
+      out.push({ itemId: row.itemId, vaultId: row.vaultId, deletedAt: row.updatedAt, doc });
+      this.trashVaults.set(row.itemId, row.vaultId);
+    }
     return out;
   }
 
@@ -6974,10 +8959,13 @@ export class VaultStore {
     this.assertWritable();
     if (await this.restoreStopMarked()) this.assertWritable(); // another tab's stop, where only the copy keeps its mark
     this.refuseIfMoveWaiting(vaultId);
+    // A restore the seal refuses is refused before anything is read for it: no file of it is checked, and the item's
+    // archived versions are not read.
+    this.refuseSeal(itemId, vaultId);
     // The server keeps a deleted item's files while it is in the trash (the deleted version names them), and the restore
     // route binds them to the item again. So the restore names the files of the deleted version as the trash read served
     // it, and only those: a ref of [doc] that version does not name is never sent (core ItemEngine.restoreDeleted twin).
-    const trashIds = new Set((this.deletedItemDoc(itemId, vaultId)?.attachments ?? []).map((a) => a.id));
+    const trashIds = new Set((this.deletedInside(itemId, vaultId)?.attachments ?? []).map((a) => a.id));
     const named = (doc.attachments ?? []).filter((a) => trashIds.has(a.id));
     // An item deleted on an older server lost its files at the delete, and the route refuses a restore that names a file
     // it no longer holds. So each file is checked first, as restoreItemVersion checks it: a file the live state names is
@@ -7007,8 +8995,26 @@ export class VaultStore {
       this.refuseIfMoveWaiting(vaultId);
     }
     const restored: ItemDoc = { ...doc, attachments: files.length > 0 ? files : undefined };
+    // An item kept deleted here while the server holds a live row of it: never the server's trash route, which refuses a
+    // live row, but an ordinary edit of that row, from its rev, sealed one above the mark like every push seal (and, over
+    // a flagged row, above the item's archived versions that open).
+    const kept = this.keptDeletedById.get(itemId);
+    if (kept !== undefined && kept.vaultId === vaultId) {
+      this.refuseUnlessMayWrite(vaultId);
+      this.refuseSeal(itemId, vaultId);
+      const floor = kept.conflict ? await this.readArchivedFloor(itemId, vaultId) : 0;
+      await this.push([this.putMutation(envelopeProvenance(vaultId), itemId, restored, kept.rev, floor)]);
+      await this.sync();
+      return { filesLeftOut };
+    }
+    // A restore through the server's trash is sealed above the item's archived versions that open, as well as one above
+    // the mark: the version restored may be older than one another browser saw. Where they cannot be read, the restore
+    // is not made (the item stays in the trash) and the failure is thrown as the restore's own would be. A restore the
+    // seal refuses is refused before they are read.
+    this.refuseSeal(itemId, vaultId);
+    const floor = await this.readArchivedFloor(itemId, vaultId);
     // INV-SEAL (a): the doc was decrypted from this item's archived envelope under `vaultId`; INV-HOME: only at home.
-    const upload = this.sealFor(envelopeProvenance(vaultId), itemId, restored);
+    const upload = this.sealFor(envelopeProvenance(vaultId), itemId, restored, floor);
     this.refuseUnlessMayWrite(vaultId);
     await this.wire.restoreItem(itemId, {
       formatVersion: upload.formatVersion,
@@ -7023,6 +9029,23 @@ export class VaultStore {
   async purgeDeleted(itemId: string, vaultId: string): Promise<void> {
     this.assertWritable();
     if (await this.restoreStopMarked()) this.assertWritable(); // another tab's stop, where only the copy keeps its mark
+    // An item kept deleted here while the server holds a live row of it: the server's purge refuses a live row, so the
+    // entry is this browser's own. It leaves this browser's trash (its kept envelope with it) and nothing is sent; the
+    // mark stays deleted, so an older version served again is still kept off, and the same row served again neither
+    // comes back to the trash nor is told again. Kept at rest at once: the next pull may bring nothing new, and such a
+    // pull commits nothing.
+    const kept = this.keptDeletedById.get(itemId);
+    if (kept !== undefined && kept.vaultId === vaultId && this.itemMarkOf(itemId)?.deleted === true) {
+      const forgotten: KeptDeleted = { ...kept, blob: null, forgotten: true };
+      this.keptDeletedById.set(itemId, forgotten);
+      this.trashVaults.delete(itemId);
+      try {
+        await this.cache.setItemCounterRow("item.keptdeleted.", itemId, forgotten);
+      } catch (e) {
+        console.warn(`the trash entry of ${itemId} was forgotten here, but not kept at rest`, e);
+      }
+      return;
+    }
     // Design §3.13 (core WriteClosed's "delete for good"): nothing is changed in a vault whose
     // move's deletion waits. The vault is the one the trash listed the item in, or the one the caller names.
     this.refuseIfMoveWaiting(vaultId);
@@ -7044,6 +9067,26 @@ export class VaultStore {
    * copy instead of quietly re-importing everything as new.
    */
   importProjections(vaultId?: string): ImportProjections {
+    // The projections hold every login's password, one-time code key and notes, so they go through the ask as openItem
+    // does: outside this tab's grace they are refused, and nothing is opened.
+    if (!this.handsOutNow()) throw new Error("the import's comparison needs the ask's yes first");
+    return this.projectionsInside(vaultId);
+  }
+
+  /**
+   * The import panel's plan: the person's file ([file], its bytes or its parse) compared with the items of the vault
+   * [vaultId] INSIDE the store, as the native engine does, so it asks nothing. Answers the plan: the file's own rows as
+   * the items to import, with ids from [newId], and the report by the file's names and verdicts; the vault's items are
+   * opened here for the comparison only and no stored value leaves. Refuses (throws) as importProjections does before
+   * this device's first sync, or for a vault this account may not write.
+   */
+  importPlan(file: Uint8Array | Parsed, vaultId: string, newId: () => string = () => crypto.randomUUID()): ImportPlan {
+    const parsed = file instanceof Uint8Array ? parseCsvImport(file) : file;
+    return planImport(parsed, this.projectionsInside(vaultId), newId);
+  }
+
+  /** The import's projections of the vault [vaultId] (default personal), opened inside the store for the comparison. */
+  private projectionsInside(vaultId?: string): ImportProjections {
     if (this._lastSyncAt === null) {
       throw new Error("vault not synced on this device yet — import would plan against an empty projection");
     }
@@ -7137,8 +9180,26 @@ export class VaultStore {
     };
   }
 
-  /** Fetch + decrypt one attachment blob (24-byte secretstream header ‖ chunks). */
-  async downloadAttachment(item: VaultItem, ref: AttachmentRef): Promise<Uint8Array> {
+  /**
+   * Fetch + decrypt one attachment blob (24-byte secretstream header ‖ chunks). A file is a show, so it goes through the
+   * ask as {@link openItem} does (or the running build of an export whose own ask said yes, [leave]): outside this tab's
+   * grace it is refused before anything is fetched.
+   */
+  async downloadAttachment(item: VaultItem, ref: AttachmentRef, leave?: ExportYes): Promise<Uint8Array> {
+    if (!this.handsOutNow(leave)) throw new Error("a file is shown only after the ask's yes");
+    const plain = await this.fileOf(item, ref);
+    // Asked again once the file is here: a lock of the account's ask heard while it was on its way (the fifth wrong
+    // answer, here or in another tab) hands nothing out, and the opened bytes are zeroed. A grace that ran out meanwhile
+    // does not refuse it: the yes was given for this download.
+    if (this.closed || this.webGate.refusing) {
+      plain.fill(0);
+      throw new Error("a file is shown only after the ask's yes");
+    }
+    return plain;
+  }
+
+  /** One file of [item] fetched and opened inside the store (a copy's files); asks nothing. */
+  private async fileOf(item: VaultItem, ref: AttachmentRef): Promise<Uint8Array> {
     if (!item.doc.attachments?.some((a) => a.id === ref.id)) throw new Error("attachment does not belong to this item");
     // An item a screen kept from before its vault's log moved opens no file. A read: a vault that may not be written now
     // still gives up its files.
@@ -7151,7 +9212,7 @@ export class VaultStore {
     // Core ItemEngine.fetchAttachment twin: a file key that is no key (all zeros, the wrong length, not base64url) is
     // damaged content, refused before anything is downloaded, never read as a lock.
     // A closed item keeps no file key: the item is then opened through the opening point for this one fetch.
-    const fileKey = fileKeyOf(ref.fileKey !== "" ? ref.fileKey : (this.openItem(item.itemId)?.doc.attachments?.find((a) => a.id === ref.id)?.fileKey ?? ""));
+    const fileKey = fileKeyOf(ref.fileKey !== "" ? ref.fileKey : (this.openInside(item.itemId)?.doc.attachments?.find((a) => a.id === ref.id)?.fileKey ?? ""));
     if (fileKey === null) throw new DamagedAttachmentError();
     try {
       // Another tab's stop, where only the copy keeps its mark: read beside the request (so it never delays it) and asked
@@ -7307,7 +9368,7 @@ export class VaultStore {
     this.undecryptableById.delete(itemId);
     this.missingVkById.delete(itemId);
     try {
-      const up = this.account.resealLocal(existing.vaultId, itemId, this.openKept(existing)); // local, never pushed
+      const up = this.resealKeptAs(existing.vaultId, itemId, existing); // local, never pushed
       await this.cache.upsertItem({ itemId, vaultId: existing.vaultId, rev: existing.rev, createdAt: 0, updatedAt: existing.updatedAt, deleted: false, conflict: false, formatVersion: up.formatVersion, attachmentIds: [...(existing.attachmentIds ?? [])], blob: up.blob }); // the served list, never the document's
     } catch {
       /* best-effort — the next successful pull re-delivers the true row */
@@ -7353,12 +9414,15 @@ export class VaultStore {
    *  it is answered ({@link SharedLogSession.heldClosedByAsk}). `invitationName`: while
    *  closed, the vault's name as that invitation names it (the row's own name is "(vault)" after a reload); else absent.
    *  `keepsUnsaved`: a change of the person's waits unsaved in the copy, so it is not removed at `expungeAt` and has no
-   *  end date ({@link keepsUnsaved}). */
-  heldVaults(): { vaultId: string; name: string; reason: RemovedReason; verified: boolean; byMe: boolean; purgeAt?: number; expungeAt: number; keepsUnsaved: boolean; itemCount: number; canCopyOut: boolean; addedAgain: boolean; invitationName?: string }[] {
+   *  end date ({@link keepsUnsaved}). `givenUp`: how many newer versions whose conflict copies were given up the copy
+   *  keeps, which go with it (never a change that keeps it past its date); absent where it keeps none. */
+  heldVaults(): { vaultId: string; name: string; reason: RemovedReason; verified: boolean; byMe: boolean; purgeAt?: number; expungeAt: number; keepsUnsaved: boolean; itemCount: number; canCopyOut: boolean; addedAgain: boolean; invitationName?: string; givenUp?: number }[] {
     return [...this.holding.entries()].map(([vaultId, h]) => {
       const closed = this.heldClosed(vaultId);
       const asked = closed ? this.shared?.outcome(vaultId) : undefined;
+      const givenUp = givenUpOf(h).length;
       return {
+        ...(givenUp > 0 ? { givenUp } : {}),
         vaultId,
         name: h.cachedName,
         reason: h.reason,
@@ -7889,7 +9953,7 @@ export class VaultStore {
       for (const a of g.attachments) {
         const srcRef = src.doc.attachments?.find((r) => r.id === a.oldId);
         if (!srcRef) throw new Error("an attachment vanished from the source item");
-        const plain = await this.downloadAttachment(src, srcRef);
+        const plain = await this.fileOf(src, srcRef);
         // Asked again after the download's wait, before the file goes to the target: a move out of a vault that closed
         // meanwhile (its log frozen or withheld here, another tab's read or a pull) uploads nothing.
         this.refuseUnlessSourceStill(g);
@@ -8555,7 +10619,8 @@ export class VaultStore {
     for (const it of this.openedItems()) {
       if (it.vaultId !== vaultId || copied?.has(it.itemId) === true) continue;
       count++;
-      bytes += sealedBlobLength(utf8(JSON.stringify(this.openKept(it))).length);
+      // As the copy seals it: under a new id, so with the per-item counter's first value in its text (Account.sealItem).
+      bytes += sealedBlobLength(utf8(JSON.stringify({ ...this.openKept(it), [ITEM_COUNTER_KEY]: 1 })).length);
       for (const a of it.doc.attachments ?? []) bytes += storedAttachmentSize(a.size);
     }
     return newVaultName === null ? copySize(bytes, count) : copySize(bytes, count, true, sealedBlobLength(utf8(JSON.stringify({ name: newVaultName, [VAULT_META_MOVE_OF]: vaultId })).length));
@@ -9141,7 +11206,10 @@ export class VaultStore {
    */
   private async sendItemChanges(mutations: Mutation[]): Promise<PushResponse> {
     for (const m of mutations) this.refuseUnlessMayWrite(m.vaultId);
-    return this.wire.pushMutations(mutations);
+    const resp = await this.wire.pushMutations(mutations);
+    this.noteTakenChanges(mutations, resp);
+    await this.keepAtRestNow();
+    return resp;
   }
 
   /** An attachment's upload into [vaultId]: asked {@link mayWrite} like every change. */

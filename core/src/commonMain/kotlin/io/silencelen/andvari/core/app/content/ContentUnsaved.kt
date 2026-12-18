@@ -156,6 +156,13 @@ class UnsavedAtLock internal constructor(
     /** What [taken] gave out that is neither reported shown ([shown]) nor given back ([giveBack]): kept in [rest] until then. */
     private val out = ArrayList<Taken>()
 
+    /**
+     * Notices said once of conflict copies that an opening held, not put away and not shown, when it closed: the next
+     * opening of the account says them again ([takeNotices]). In this process's memory only, never in [rest]: a process
+     * that ends drops them. They go with [clear] and [dropNotices].
+     */
+    private val notices = ArrayList<io.silencelen.andvari.core.client.items.ItemNotice>()
+
     init {
         synchronized(lock) { load() }
     }
@@ -285,8 +292,22 @@ class UnsavedAtLock internal constructor(
         cuts.clear()
         restSaves = 0
         out.clear()
+        notices.clear()
         persist()
     }
+
+    /** [said] waits for the next opening; a notice held already (by its id) is not held twice. */
+    internal fun carryNotices(said: List<io.silencelen.andvari.core.client.items.ItemNotice>) = synchronized(lock) {
+        for (n in said) if (notices.none { it.id == n.id }) notices += n
+    }
+
+    /** What [carryNotices] holds, given out once, for the opening that says it. */
+    internal fun takeNotices(): List<io.silencelen.andvari.core.client.items.ItemNotice> = synchronized(lock) {
+        notices.toList().also { notices.clear() }
+    }
+
+    /** The account signed out, or a policy removed its copy: what [carryNotices] holds goes. */
+    internal fun dropNotices() = synchronized(lock) { notices.clear() }
 
     /** True when this holder has anything to tell or anything told and not yet reported. */
     internal fun holdsAny(): Boolean = synchronized(lock) {

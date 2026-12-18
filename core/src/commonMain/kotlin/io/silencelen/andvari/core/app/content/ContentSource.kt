@@ -92,6 +92,9 @@ internal interface ContentSource {
     fun vaults(): List<VaultView>
     fun notices(): List<ItemNotice>
     fun dismissNotice(id: String)
+
+    /** Notices an earlier opening of this account carried across its close ([UnsavedAtLock.takeNotices]), said again here. */
+    fun sayAgain(notices: List<ItemNotice>) {}
     suspend fun sync(): ItemResult<SyncReport>
     suspend fun save(
         itemId: String?,
@@ -228,6 +231,7 @@ internal class EngineContentSource(private val engine: ItemEngine) : ContentSour
     override fun vaults(): List<VaultView> = engine.vaults()
     override fun notices(): List<ItemNotice> = engine.notices()
     override fun dismissNotice(id: String) = engine.dismissNotice(id)
+    override fun sayAgain(notices: List<ItemNotice>) = engine.sayAgain(notices)
     override suspend fun sync(): ItemResult<SyncReport> = engine.sync()
     override suspend fun save(
         itemId: String?,

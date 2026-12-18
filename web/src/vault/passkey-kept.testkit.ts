@@ -113,7 +113,7 @@ export function elsewhere(server: FakeSyncServer, who: Browser, vaultId: string,
   const prev = server.items.get(itemId);
   const fv = prev?.formatVersion ?? 1;
   const head = vaultId === who.account.personalVaultId ? null : logHeadOf(who.account, vaultId);
-  const blob = toB64(seal(vaultKeyOf(who.account, vaultId), utf8(JSON.stringify(stampLogHead(doc, head))), adItem(vaultId, itemId, fv)));
+  const blob = toB64(seal(vaultKeyOf(who.account, vaultId), utf8(JSON.stringify({ ...stampLogHead(doc, head), itemV: (prev?.blob ? who.account.decryptItemCounted(prev).itemV : 0) + 1 })), adItem(vaultId, itemId, fv)));
   const rev = ++server.rev;
   if (prev !== undefined && !prev.deleted && prev.blob) {
     server.versions.set(itemId, [{ rev: prev.rev, blob: prev.blob, formatVersion: prev.formatVersion, archivedAt: rev }, ...(server.versions.get(itemId) ?? [])]);

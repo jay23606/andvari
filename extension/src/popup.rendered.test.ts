@@ -218,7 +218,7 @@ const textStart = px(declOf(only(".item .glyph"), "width")) + px(declOf(rules.fi
 
 test("a card row shows its buttons at rest, and no later rule takes that back", () => {
   const cardActs = only(".item.card .acts");
-  assert.equal(displayOf(cardActs), "flex");
+  assert.equal(displayOf(cardActs), "grid");
   const at = rules.find((r) => r.sel === ".item.card .acts")?.at ?? 0;
   const after = rules.filter((r) => r.at > at && /\.acts/.test(r.sel) && displayOf(r.body) !== undefined && !/#site-list|#all-list|^\.detail/.test(r.sel));
   assert.deepEqual(after.map((r) => r.sel), []);

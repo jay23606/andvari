@@ -55,6 +55,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -74,10 +75,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
 import androidx.compose.ui.input.key.isCtrlPressed
 import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.key.utf16CodePoint
@@ -102,6 +105,7 @@ import io.silencelen.andvari.core.app.AppSnapshot
 import io.silencelen.andvari.core.app.CopyKey
 import io.silencelen.andvari.core.app.CopyLine
 import io.silencelen.andvari.core.app.InstanceLabel
+import io.silencelen.andvari.core.app.VaultUnlockResult
 import io.silencelen.andvari.core.client.Strength
 import io.silencelen.andvari.desktop.BrandRune
 import io.silencelen.andvari.desktop.Wordmark
@@ -295,16 +299,74 @@ internal fun Modifier.heardOnce(text: UiText): Modifier {
 }
 
 /**
+ * A line that says what one answer was, heard once for that answer ([answer]: the answer itself, a new one each time).
+ * As [heardOnce], the line takes the keyboard's focus when the answer comes, with the focus mark, where the window has
+ * the focus; a redraw of the same answer does not take it again, and the same words for a new answer (a second wrong
+ * password) are heard again. Never while the screen's field holds the focus with something typed in it ([HeardLines]).
+ * The line is no control: nothing can be pressed on it, and Enter and Space there do nothing. Where the screen names
+ * the field the answer came from ([HeardLines.retry], the lock screen's password field), the first printable key typed
+ * while the line holds the focus goes back to that field ([RetryField]); anywhere else a key typed there goes nowhere.
+ */
+@Composable
+internal fun Modifier.heardForAnswer(text: UiText, answer: Any): Modifier {
+    val (_, mark) = focusMark(text.shown(), MaterialTheme.shapes.small)
+    val requester = remember { FocusRequester() }
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val heard = LocalHeardLines.current
+    LaunchedEffect(answer) { if (windowFocused && heard?.typing?.invoke() != true) requester.requestFocus() }
+    return then(mark).then(FOCUS_LINE_ROOM).then(heard?.retry?.fromTheLine ?: Modifier).focusRequester(requester).focusable()
+        .semantics { liveRegion = LiveRegionMode.Polite }
+}
+
+/**
+ * The password field a wrong answer's line hands a typed key back to ([heardForAnswer]): the lock screen's own field,
+ * emptied after the wrong master password. The line takes the focus once to be heard, and a person who types on at
+ * once would lose the keys there. So the first printable key typed while the line holds the focus, with no Ctrl, Alt or
+ * Meta, moves the focus to this same field as the key goes down, and the field itself then types the key's character,
+ * as it types any key: hidden, under its own mask. The line only checks that the key is printable; it neither keeps
+ * nor shows it. Enter, Space, Tab and every shortcut are left as they were. Where the field is no longer drawn, nothing
+ * takes the focus and the key goes nowhere.
+ */
+internal class RetryField {
+    private val requester = FocusRequester()
+
+    /** On the field, or on a box that holds that field only: the one place the key is handed to. */
+    val target: Modifier = Modifier.focusRequester(requester)
+
+    /** On the line, before its own focus: hands the key on. */
+    val fromTheLine: Modifier = Modifier.onKeyEvent { e ->
+        if (e.type != KeyEventType.KeyDown || e.isCtrlPressed || e.isAltPressed || e.isMetaPressed || !handedBack(e.utf16CodePoint)) false
+        // A field that is no longer drawn cannot take the focus: the key then goes nowhere, as before.
+        else runCatching { requester.requestFocus() }.isSuccess
+    }
+}
+
+/**
+ * Whether a key typed on a wrong answer's line goes back to its field ([RetryField]): a printable character, as a text
+ * field types it, but not Space, which does nothing on the line.
+ */
+internal fun handedBack(codePoint: Int): Boolean =
+    codePoint > ' '.code && codePoint != 0xFFFF && !Character.isISOControl(codePoint) &&
+        Character.UnicodeBlock.of(codePoint).let { it != null && it != Character.UnicodeBlock.SPECIALS }
+
+/**
+ * The answer the error bar below says, where its sentence is to be heard once for that answer ([heardForAnswer]): the
+ * lock screen's wrong master password, a new answer each time. Null everywhere else: the bar is drawn as before.
+ */
+internal val LocalHeardAnswer = staticCompositionLocalOf<Any?> { null }
+
+/**
  * What one screen knows for its lines heard once ([heardOnce]): the words of the line that has already come up in its
  * current appearance (the screen clears them when no such line stands), whether a drawing of the line holds the focus,
  * and whether the screen's password field holds the focus with something typed in it. The words are a plain field,
  * written by the line's effect and cleared after a composition; [held] follows the line's own focus changes; [typing]
  * reads the field's state at the moment the line's effect runs, as a part of the screen that is not recomposed by a key
- * may hold that state.
+ * may hold that state. [retry] is the screen's password field, which a wrong answer's line hands a typed key back to.
  */
 internal class HeardLines(val typing: () -> Boolean) {
     var words: String? = null
     var held = false
+    val retry = RetryField()
 }
 
 /** The [HeardLines] of the screen on show; null where a screen keeps none. */
@@ -412,7 +474,10 @@ internal fun SaidHere(model: TrustModel, s: AppSnapshot) {
         // except while a kit this computer did not keep is on show: that would go with the sign-out unsaid.
         val way = wayOutOf(said.result, said.text, s)
         if (way != null) KeptAccountRefusal(model, s, way, offered = !showsNotKeptKit(s))
-        else if (saidAsTrouble(said.result)) ErrorBar(said.text) { model.clearSaid() }
+        // A wrong master password's line is heard once for each wrong answer ([LocalHeardAnswer]).
+        else if (saidAsTrouble(said.result)) CompositionLocalProvider(LocalHeardAnswer provides said.takeIf { it.result == VaultUnlockResult.WRONG_PASSWORD }) {
+            ErrorBar(said.text) { model.clearSaid() }
+        }
         // Nothing failed: said in the plain tone, with nothing to dismiss or try again.
         else Text(said.text.shown(), Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodySmall)
     }
@@ -447,10 +512,12 @@ internal fun drawnBySaidHere(said: TrustModel.Said): Boolean =
 /**
  * The current desktop app's error bar: a card in the error container with the sentence and "dismiss" in its own tone
  * (the readable pair; the plain error tone on that container is not). It is marked as an assertive live region, which
- * this version of Compose for desktop hands to no platform's accessibility: nothing announces it.
+ * this version of Compose for desktop hands to no platform's accessibility: nothing announces it. Given the answer it
+ * says ([LocalHeardAnswer]), the sentence takes the focus once for that answer instead ([heardForAnswer]).
  */
 @Composable
 internal fun ErrorBar(text: UiText, onDismiss: () -> Unit) {
+    val heardFor = LocalHeardAnswer.current
     val tone = MaterialTheme.colorScheme.onErrorContainer
     Card(
         Modifier.fillMaxWidth().padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Assertive },
@@ -459,7 +526,7 @@ internal fun ErrorBar(text: UiText, onDismiss: () -> Unit) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             // A placeholder keeps its italics and brackets, in the bar's own tone so it can be read there.
             val style = MaterialTheme.typography.bodySmall.let { if (text.isPlaceholder) it.copy(fontStyle = FontStyle.Italic) else it }
-            Text(text.shown(), Modifier.weight(1f), style = style, color = tone)
+            Text(text.shown(), Modifier.weight(1f).let { if (heardFor != null) it.heardForAnswer(text, heardFor) else it }, style = style, color = tone)
             val (source, mark) = focusMark(UiText.ph(Placeholder.DISMISS).shown())
             TextButton(onClick = guarded(onClick = onDismiss), modifier = mark, interactionSource = source, colors = ButtonDefaults.textButtonColors(contentColor = tone)) {
                 Text(UiText.ph(Placeholder.DISMISS).shown(), style = MaterialTheme.typography.labelLarge.copy(fontStyle = FontStyle.Italic))

@@ -125,7 +125,7 @@ class IphoneHealthOpenSiteTest {
         fun opening(): List<IphoneRow.Press> = all().filterIsInstance<IphoneRow.Press>().filter { it.opensAddress }
 
         fun open() {
-            press(HEALTH).tap.press(emptyMap())
+            actions.openHealth()
             seen()
             assertTrue(BACK in ids(), "the bed: the page: ${ids()}")
         }
@@ -150,7 +150,6 @@ class IphoneHealthOpenSiteTest {
     }
 
     private companion object {
-        const val HEALTH = "vault.health"
         const val BACK = "vault.health.back"
         const val RUN = "vault.health.run."
         const val REFUSED = "(refused)"

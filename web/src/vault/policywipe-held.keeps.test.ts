@@ -11,6 +11,7 @@ import type { AccountKeysV2 } from "../api/wire";
 import { sealWithNonce } from "../crypto/envelope";
 import { initSodium } from "../crypto/sodium";
 import { fill, POLICY_WIPE_NOTHING_LOST } from "../ui/copy";
+import { openAskGrace } from "./askanswer.testkit";
 import { BOB, heldOf, namesIn } from "./fakesyncserver.testkit";
 import { openVaultCache } from "./idbcache";
 import { takePolicyWipeNotice } from "./policywipe";
@@ -88,6 +89,7 @@ describe("a held copy outlives the rule's removal", () => {
   it("Bob's offline edit of 'bank', parked with the held copy at his removal: the removal sends nothing of it, does not count it as not sent but beside the held copy, and it stays with the held copy, at rest and at the next opening", async () => {
     const { server, alice, bob, old } = await familyWithBobsCopy();
     const bank = bob.store.list().find((i) => i.vaultId === old)!;
+    await openAskGrace(bob.store);
     await offline(bob, () => bob.store.save(bank.itemId, { ...bob.store.openItem(bank.itemId)!.doc, name: "bank edited" }, [], undefined, old));
     await removeBob(alice, bob, old);
     expect(bob.store.heldVaults().find((h) => h.vaultId === old)?.keepsUnsaved, "rig: the edit is parked with the held copy").toBe(true);

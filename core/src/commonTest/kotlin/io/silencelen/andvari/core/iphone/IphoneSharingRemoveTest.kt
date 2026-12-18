@@ -154,7 +154,8 @@ class IphoneSharingRemoveTest {
         }
 
         fun open() {
-            tap(SHARING)
+            screens.actions.openSharing()
+            seen()
             assertTrue(m.sharingOnShow(), "the bed: the page")
         }
 
@@ -175,7 +176,6 @@ class IphoneSharingRemoveTest {
     }
 
     private companion object {
-        const val SHARING = "vault.sharing"
         const val BACK = "vault.sharing.back"
         const val SAVE = "copyItems"
         const val REMOVE = "removeFromDevice"
@@ -435,7 +435,6 @@ class IphoneSharingRemoveTest {
             },
         ),
         Cover("the Trash", { it.screens.actions.openTrash {} }, { it.m.contentState.value?.trash != null }, { it.screens.actions.closeTrash() }),
-        Cover("Settings", { it.screens.actions.openSettings() }, { it.m.settingsOnShow() }, { it.screens.actions.closeSettings() }),
         Cover("the import's page", { it.screens.actions.openImportSource() }, { it.m.importSourceOnShow() }, { it.screens.actions.closeImportSource() }),
         Cover("Password health", { it.screens.actions.openHealth() }, { it.m.healthOnShow() }, { it.screens.actions.closeHealth() }),
     )
@@ -465,9 +464,9 @@ class IphoneSharingRemoveTest {
     /** Attack: a question left standing under another page, its hold spent unseen, and a yes at once on the way back. */
     @Test
     fun aQuestionClosesWhenAnotherPageComesOverThePage() {
-        assertEquals(6, covers.size)
+        assertEquals(5, covers.size)
         val red = ArrayList<String>()
-        for (n in 0 until 6) {
+        for (n in 0 until 5) {
             val cover = covers[n]
             val b = questionOpen(cover)
             coverAndUncover(b, cover)
@@ -483,8 +482,8 @@ class IphoneSharingRemoveTest {
     /** Attack: an old hold that counts across a cover; the question opened again after the return holds for its own time. */
     @Test
     fun afterACoverThePressOpensTheQuestionAnewWithAHoldOfItsOwn() {
-        assertEquals(6, covers.size)
-        for (n in 0 until 6) {
+        assertEquals(5, covers.size)
+        for (n in 0 until 5) {
             val cover = covers[n]
             val b = questionOpen(cover)
             coverAndUncover(b, cover)
@@ -507,8 +506,8 @@ class IphoneSharingRemoveTest {
     /** Attack: a yes kept from the question before the cover, pressed after the return. */
     @Test
     fun aYesKeptFromBeforeACoverDropsNothingAfterTheReturn() {
-        assertEquals(6, covers.size)
-        for (n in 0 until 6) {
+        assertEquals(5, covers.size)
+        for (n in 0 until 5) {
             val cover = covers[n]
             val b = questionOpen(cover)
             val kept = b.question(VAULT_A).yes.tap

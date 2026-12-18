@@ -293,9 +293,9 @@ describe("the offline copy's confirm over unsent changes", () => {
     expect(render(model({ enabled: true, durable: true, queued: 2 }), armed)).not.toContain(UNSENT_SEND_FIRST);
   });
 
-  it("the card wires it: the button only over a count it read and a vault whose traffic runs; the second click counts again", () => {
+  it("the card wires it: the button only over a count it read of one change or more and a vault whose traffic runs; the second click counts again", () => {
     const settings = readFileSync(here("./Settings.tsx"), "utf8");
-    expect(settings).toContain("onSendFirst={pendingConfirm && pendingConfirm.unsent !== null && !store.isReadOnlyCopy() ? () => void sendFirst() : undefined}");
+    expect(settings).toContain("onSendFirst={pendingConfirm && pendingConfirm.unsent !== null && pendingConfirm.unsent > 0 && !store.isReadOnlyCopy() ? () => void sendFirst() : undefined}");
     const confirm = settings.slice(settings.indexOf("onConfirm={() => {"), settings.indexOf("onCancelConfirm={() => setPendingConfirm(null)}"));
     expect(confirm).toContain("void queueLossQuestion(store).then((now) => {");
     expect(confirm).toContain("unsentArmStep({ text: armed.question, unsent: armed.unsent }");

@@ -29,7 +29,10 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-/** The third press of the offer for a login that refuses its password: the login's editor with a generated password. */
+/**
+ * The third press of the offer for a login that refuses its password: a generated password, saved to the login first;
+ * the login's editor holds it only where that save failed.
+ */
 class IphoneHealthNewPasswordTest {
     /** The fake with its ask, handing its open content with a health view this bed sets; it notes each call the page and the editor ask. */
     private class Healthy(val fake: FakeAppApi) : AppApi by fake, AskAgainApi by fake {
@@ -41,6 +44,8 @@ class IphoneHealthNewPasswordTest {
         val made = ArrayList<GeneratorSettings>()
         /** Where set, the generator answers an empty text. */
         var emptyMade = false
+        /** Where set, the save answers it, and the engine saves nothing. */
+        var refused: ActionResult? = null
         val waiting = ArrayList<CompletableDeferred<ActionResult>>()
         private var handed: Content? = null
 
@@ -107,7 +112,7 @@ class IphoneHealthNewPasswordTest {
 
             override suspend fun saveLogin(itemId: String?, input: LoginInput, vaultId: String?): ActionResult {
                 asked += "save"
-                return inner.saveLogin(itemId, input, vaultId)
+                return refused ?: inner.saveLogin(itemId, input, vaultId)
             }
         }
 
@@ -165,7 +170,8 @@ class IphoneHealthNewPasswordTest {
         }
 
         fun open() {
-            tap(HEALTH)
+            actions.openHealth()
+            seen()
             assertTrue(BACK in ids(), "the bed: the page: ${ids()}")
         }
 
@@ -217,7 +223,6 @@ class IphoneHealthNewPasswordTest {
     }
 
     private companion object {
-        const val HEALTH = "vault.health"
         const val BACK = "vault.health.back"
         const val SAID = "vault.health.said"
         const val CHECK_BREACHES = "vault.health.checkBreaches"
@@ -229,6 +234,7 @@ class IphoneHealthNewPasswordTest {
         const val EDIT = "vault.item.edit."
         const val STORED = "h7-stored-Word"
         const val MADE = "h7-Made-2-q"
+        const val REFUSED = "h7-refused"
 
         val PRESSES = listOf(KEEP, TRASH, LATER, OPEN, NEW)
 
@@ -287,25 +293,26 @@ class IphoneHealthNewPasswordTest {
         b.crashes.none()
     }
 
-    /** Attack: the answer twice or missing, health left standing, the editor of another login, the field without the made text, a save asked. */
+    /** Attack: the answer twice or missing, health left standing, another login's page, the made text left unsaved in an editor, no save asked. */
     @Test
-    fun thePressAnswersOnceAndOpensThatLoginsEditorWithAGeneratedPassword() {
+    fun thePressAnswersOnceAndSavesAGeneratedPasswordToThatLoginFirst() {
         val b = Bed()
         b.open()
         b.offers(null, b.login)
         b.tap(NEW)
-        assertEquals(listOf("offer:bad:true", "close", "generate"), b.api.asked, "answered once, health let go, then the password made")
+        assertEquals(listOf("offer:bad:true", "close", "generate", "save"), b.api.asked, "answered once, health let go, the password made, then saved")
         assertFalse(b.m.healthOnShow(), "health left")
         assertFalse(BACK in b.ids(), "${b.ids()}")
         assertEquals(b.login, b.m.itemOnShow.value?.itemId, "that login's page")
-        b.editor()
-        assertEquals(MADE, assertNotNull(b.field().start, "the field has a start").start(), "the field holds the made text")
-        assertFalse("save" in b.api.asked, "no save asked")
-        assertEquals(STORED, b.stored(), "nothing saved")
+        assertNull(b.m.itemOnShow.value?.editor, "no editor")
+        assertEquals(MADE, b.stored(), "the made password is saved")
         b.crashes.none()
     }
 
-    /** Attack: the generator asked twice or with other settings, the made text in an id or a line, a save asked when the editor is left. */
+    /**
+     * Attack: the generator asked twice or with other settings, the made text in an id or a line, the made text handed to
+     * an editor opened after the save, a second save asked when that editor is left.
+     */
     @Test
     fun theGeneratorIsAskedOnceAsTheEditorsOwnAndLeavingSavesNothing() {
         val b = Bed()
@@ -315,11 +322,11 @@ class IphoneHealthNewPasswordTest {
         assertEquals(listOf(GeneratorSettings.standard), b.api.made, "the editor's own settings, once")
         val drawn = b.drawn()
         assertTrue(drawn.none { MADE in it }, "the made text drawn: $drawn")
-        val start = assertNotNull(b.field().start)
-        assertEquals(MADE, start.start(), "the first ask")
-        // Handed once; then the field starts empty and kept, the stored password never read.
-        assertEquals("", assertNotNull(b.field().start).start(), "handed once, then empty and kept")
-        assertNotNull(b.field().kept, "kept again after the hand-out")
+        // An editor opened after the save starts empty and kept: the saved password is never read.
+        b.m.openItemEditor(b.login)
+        b.seen()
+        assertEquals("", assertNotNull(b.field().start).start(), "empty and kept, never the made text")
+        assertNotNull(b.field().kept, "kept")
         assertEquals(1, b.api.made.size, "asked once")
 
         val root = b.editRoot()
@@ -327,8 +334,8 @@ class IphoneHealthNewPasswordTest {
         assertIs<IphoneRow.Ask>(b.row("$root.leave.ask")).yes.tap.press(emptyMap())
         b.seen()
         assertNull(b.m.itemOnShow.value?.editor, "the editor left")
-        assertFalse("save" in b.api.asked, "no save asked")
-        assertEquals(STORED, b.stored(), "nothing changed")
+        assertEquals(1, b.api.asked.count { it == "save" }, "the offer's one save, and no other")
+        assertEquals(MADE, b.stored(), "nothing changed after the offer's save")
         b.crashes.none()
     }
 
@@ -364,12 +371,12 @@ class IphoneHealthNewPasswordTest {
         assertTrue(b.api.made.isEmpty(), "nothing generated")
         assertNull(b.m.itemOnShow.value, "no page, no editor")
         assertFalse(b.m.healthOnShow(), "health left")
-        assertTrue(HEALTH in b.ids(), "the vault's list stands: ${b.ids()}")
+        assertTrue(IphoneVaultRows.SEARCH in b.ids(), "the vault's list stands: ${b.ids()}")
         assertFalse(SAID in b.ids(), "${b.ids()}")
         b.crashes.none()
     }
 
-    /** Attack: the made text kept past a lock, a new content or the model's close, or drawn after them. */
+    /** Attack: the made text a failed save left in the login's editor kept past a lock, a new content or the model's close, or drawn after them. */
     @Test
     fun theMadeTextIsLetGoAsTheEditorsOwnIs() {
         val roads: List<Pair<String, (Bed) -> Unit>> = listOf(
@@ -386,6 +393,7 @@ class IphoneHealthNewPasswordTest {
         assertTrue(roads.size < 50, "the bed: a bounded walk")
         for ((name, road) in roads) {
             val x = Bed()
+            x.api.refused = ActionResult.Failed(REFUSED)
             x.open()
             x.offers(null, x.login)
             x.tap(NEW)
@@ -421,6 +429,12 @@ class IphoneHealthNewPasswordTest {
             for (id in ids) assertTrue(id.startsWith("vault."), "$part: $id")
         }
         b.tap(NEW)
+        val page = b.ids()
+        assertEquals(page.distinct(), page, "$page")
+        for (id in page) assertTrue(id.startsWith("vault."), id)
+        // The login's editor, opened after the save, keeps its own Generate press.
+        b.m.openItemEditor(b.login)
+        b.seen()
         val edit = b.ids()
         assertEquals(edit.distinct(), edit, "$edit")
         for (id in edit) assertTrue(id.startsWith("vault."), id)
@@ -462,34 +476,34 @@ class IphoneHealthNewPasswordTest {
         b.seen()
         b.open()
         b.tap(NEW)
-        assertEquals(listOf("breaches", "offer:keep", "offer:bad:false", "offer:bad:true", "close", "offer:bad:true", "close", "generate"), b.api.asked)
-        b.editor()
+        assertEquals(listOf("breaches", "offer:keep", "offer:bad:false", "offer:bad:true", "close", "offer:bad:true", "close", "generate", "save"), b.api.asked)
+        assertEquals(b.login, b.m.itemOnShow.value?.itemId, "the login's page, its new password saved")
         b.crashes.none()
     }
 
     /**
-     * A generator that answers an empty text leaves the login's stored password in the field, kept (an empty start, never
-     * a made empty text), its Show bringing the stored password, and saves nothing.
+     * A generator that answers an empty text saves nothing, never a made empty text over the login's stored password:
+     * the login's page stands with no editor, and the model's line is said.
      */
     @Test
-    fun anEmptyGeneratedTextLeavesTheStoredPasswordInTheField() {
+    fun anEmptyGeneratedTextSavesNothingAndSaysTheModelsLine() {
         val b = Bed()
         b.api.emptyMade = true
         b.open()
         b.offers(null, b.login)
         b.tap(NEW)
-        assertNull(b.editor().generated.text, "nothing made is held")
-        assertNotNull(b.field().kept, "the stored password stands, kept")
-        b.showPassword()
-        assertEquals(STORED, assertNotNull(b.field().start, "the field has a start").start(), "the stored password stands, through its Show")
+        assertEquals(b.login, b.m.itemOnShow.value?.itemId, "the login's page stands")
+        assertNull(b.m.itemOnShow.value?.editor, "no editor")
+        assertEquals(ModelLine.VAULT_WENT_WRONG, ownSaid(b.api, b.m), "the model's line")
         assertFalse("save" in b.api.asked, "no save asked")
         assertEquals(STORED, b.stored(), "nothing saved")
         b.crashes.none()
     }
 
     /**
-     * The made text is let go when the editor closes, and the next editors of another login and of the same login start
-     * their passwords kept, never the made text, their Show bringing their stored passwords.
+     * The made text, once saved, is held by no editor, and the next editors of another login and of the same login start
+     * their passwords kept, never the made text, their Show bringing their stored passwords (the saved one for the same
+     * login).
      */
     @Test
     fun theMadeTextIsGoneForTheNextEditorsOfAnotherLoginAndOfTheSameLogin() {
@@ -500,11 +514,9 @@ class IphoneHealthNewPasswordTest {
         b.open()
         b.offers(null, b.login)
         b.tap(NEW)
-        val hold = b.editor().generated
-        assertEquals(MADE, hold.text, "the made text is held, not yet handed")
+        assertNull(b.m.itemOnShow.value?.editor, "no editor holds the made text")
         b.actions.closeItem()
         b.seen()
-        assertNull(hold.text, "closing the item lets it go")
         b.m.openItem(other)
         b.m.openItemEditor(other)
         b.seen()
@@ -518,8 +530,8 @@ class IphoneHealthNewPasswordTest {
         b.seen()
         assertEquals("", assertNotNull(b.field().start).start(), "the same login's editor again: kept, nothing made")
         b.showPassword()
-        assertEquals(STORED, assertNotNull(b.field().start).start(), "the same login's editor again, through its Show")
-        assertFalse("save" in b.api.asked, "no save asked")
+        assertEquals(MADE, assertNotNull(b.field().start).start(), "the same login's editor again, through its Show: the saved password")
+        assertEquals(1, b.api.asked.count { it == "save" }, "the offer's one save, and no other")
         b.crashes.none()
     }
 
@@ -541,10 +553,11 @@ class IphoneHealthNewPasswordTest {
         b.crashes.none()
     }
 
-    /** The editor's Back before the made text is handed lets it go and leaves the stored password unchanged. */
+    /** The editor of a failed save: its Back before the made text is handed lets it go and leaves the stored password unchanged. */
     @Test
     fun backBeforeTheMadeTextIsHandedLetsItGoAndChangesNothing() {
         val b = Bed()
+        b.api.refused = ActionResult.Failed(REFUSED)
         b.open()
         b.offers(null, b.login)
         b.tap(NEW)

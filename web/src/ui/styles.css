@@ -528,6 +528,9 @@ label.prompt { font-size: 13px; color: var(--ink-dim); }
 .empty .sigil { font-family: var(--serif); font-size: 40px; color: var(--gold-deep); }
 /* The list's first read stands where its empty and nothing-matches lines stand, centred, at body size. */
 .empty.loading { color: var(--ink-dim); font-size: inherit; }
+/* Inside a notice's strip an empty state is one quiet line (the .muted look, start-aligned, no sigil): its sentence takes
+   no paragraph margin, so it sits under the label as a version's row would. */
+.empty-line > p { margin: 0; }
 
 /* ---- detail / editor ---- */
 .sheet { background: var(--bg-raised); border: 1px solid var(--edge); border-radius: 14px; padding: 24px; margin-top: 20px; }
@@ -561,15 +564,21 @@ label.prompt { font-size: 13px; color: var(--ink-dim); }
   padding: 9px 14px; transition: 0.15s;
 }
 .getbtns a:hover { color: var(--gold-bright); border-color: var(--edge-strong); }
-.secret-row { display: flex; gap: 8px; align-items: stretch; }
+.secret-row { display: flex; gap: 8px; align-items: stretch; position: relative; }
 .secret-row input { flex: 1; }
 /* Show and Hide keep one width, so the field beside them does not change width when the value is shown. */
 .reveal { flex: none; width: 4.5em; text-align: center; }
 /* A version-history row wraps on a narrow screen, so its field keeps a width the eight dots and a value fit in. */
 .history-row { flex-wrap: wrap; }
 .history-row input { min-width: 12em; }
-/* A hidden field an editor holds closed shows the eight dots in the value's colour, not a hint's. */
-input.kept::placeholder, textarea.kept::placeholder { color: var(--ink); }
+/* A hidden field an editor holds closed shows the eight dots over the empty field, where its value starts (the field's
+   padding plus its 1px edge), in the value's colour and font, not a hint's. They are aria-hidden: a screen reader hears
+   the field's name and that it is hidden. Clicks go through them to the field. */
+.kept-mask {
+  position: absolute; left: 0; top: 0; padding: 12px 14px;
+  font-family: var(--mono); font-size: 13px; color: var(--ink);
+  pointer-events: none; white-space: nowrap;
+}
 /* H53: a website row in Detail is a link (or inert text) beside its Copy — it takes the input's
    slot, breaks a long uri instead of pushing Copy off the row, and sits on the button's baseline. */
 .secret-row .site-uri { flex: 1; min-width: 0; overflow-wrap: anywhere; align-self: center; padding: 6px 0; }

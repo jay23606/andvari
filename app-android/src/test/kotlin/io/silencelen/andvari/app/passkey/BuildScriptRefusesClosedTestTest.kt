@@ -6,11 +6,10 @@ import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 
 /**
- * scripts/build.sh makes the APK people install, and every APK it makes (release and debug) ends with passkeys off.
+ * scripts/build.sh makes the APK people install, and every APK it makes (release and debug) ends with passkeys on.
  * It never takes the closed-test mode: given as an argument in any spelling, or through the environment in any form, it
  * is refused before any build starts, with a line that names it. An APK the build wrote that carries the closed-test
  * mark is refused after the build, and nothing reaches dist/. The script makes APKs only, never an app bundle.
@@ -73,7 +72,7 @@ class BuildScriptRefusesClosedTestTest {
 
     private fun assertRefusedBeforeTheBuild(ran: Ran, how: String) {
         assertFalse(ran.buildStarted, "$how: no build starts")
-        assertNotEquals(0, ran.code, "$how: the script fails")
+        assertEquals(1, ran.code, "$how: the script refuses: ${ran.err}")
         assertTrue(mode in ran.err && "refus" in ran.err, "$how: it names the closed-test mode and refuses: ${ran.err}")
         assertEquals(emptyList(), ran.dist, "$how: nothing in dist/")
     }
@@ -118,28 +117,28 @@ class BuildScriptRefusesClosedTestTest {
 
     /**
      * The APK the build wrote is read before anything is published: one that carries the closed-test mark, true or false,
-     * with the switch off or on, is refused and nothing reaches dist/.
+     * with the switch on as every build has it, is refused and nothing reaches dist/.
      */
     @Test
     fun aBuiltApkWithTheMark_isRefused_andNothingIsPublished() {
         val cases = listOf(
-            ClosedTestArtifacts.Module(switch = mapOf("values" to "false"), mark = mapOf("values" to "true")),
-            ClosedTestArtifacts.Module(switch = mapOf("values" to "false"), mark = mapOf("values" to "false")),
+            ClosedTestArtifacts.Module(switch = mapOf("values" to "true", "values-v34" to "true"), mark = mapOf("values" to "true")),
+            ClosedTestArtifacts.Module(switch = mapOf("values" to "true"), mark = mapOf("values" to "false")),
             ClosedTestArtifacts.CLOSED,
         )
         for ((index, module) in cases.withIndex()) {
             val ran = run(listOf("debug"), buildExit = 0, builtApk = { ClosedTestArtifacts.apk(it, "built-$index.apk", module) })
             assertTrue(ran.buildStarted, "case $index: the build ran")
-            assertNotEquals(0, ran.code, "case $index: the script fails")
-            assertTrue(mark in ran.err && "refus" in ran.err, "case $index: it names the mark and refuses: ${ran.err}")
+            assertEquals(1, ran.code, "case $index: the script fails: ${ran.err}")
+            assertTrue(mark in ran.err && "[passkeys_switch] refusing:" in ran.err, "case $index: the check names the mark and refuses: ${ran.err}")
             assertEquals(emptyList(), ran.dist, "case $index: nothing in dist/")
         }
     }
 
-    /** The release APK is held to the same rule: signed, switch off, carrying the mark, it is refused. */
+    /** The release APK is held to the same rule: signed, switch on, carrying the mark, it is refused. */
     @Test
     fun aSignedReleaseApkWithTheMark_isRefused_andNothingIsPublished() {
-        val module = ClosedTestArtifacts.Module(switch = mapOf("values" to "false", "values-v34" to "false"), mark = mapOf("values" to "true"))
+        val module = ClosedTestArtifacts.Module(switch = mapOf("values" to "true", "values-v34" to "true"), mark = mapOf("values" to "true"))
         val ran = run(
             listOf("release"),
             buildExit = 0,
@@ -154,8 +153,8 @@ class BuildScriptRefusesClosedTestTest {
             },
         )
         assertTrue(ran.buildStarted, "the build ran")
-        assertNotEquals(0, ran.code, "the script fails")
-        assertTrue(mark in ran.err && "refus" in ran.err, "it names the mark and refuses: ${ran.err}")
+        assertEquals(1, ran.code, "the script fails: ${ran.err}")
+        assertTrue(mark in ran.err && "[passkeys_switch] refusing:" in ran.err, "the check names the mark and refuses: ${ran.err}")
         assertEquals(emptyList(), ran.dist, "nothing in dist/")
     }
 
@@ -177,7 +176,7 @@ class BuildScriptRefusesClosedTestTest {
         for (word in listOf("bundle", "closed", "closed-test", "bundleRelease", "aab", "releaseClosed")) {
             val ran = run(listOf(word))
             assertFalse(ran.buildStarted, "'$word': no build")
-            assertNotEquals(0, ran.code, "'$word': the script fails")
+            assertEquals(1, ran.code, "'$word': the script refuses the word: ${ran.err}")
         }
         val text = script.readText()
         val tasks = Regex(""":app-android:(\w+)""").findAll(text).map { it.groupValues[1] }.toSet()

@@ -206,8 +206,9 @@ internal fun ConfirmCard(bake: AppFillBinding.Bake, login: LoginLine, armed: Boo
                 }
                 if (bake.verdict == AppFillGate.Verdict.CONFIRM_SIGNER_CHANGED) {
                     Text(
-                        "This app's signer changed since you last allowed it. A real update keeps its signer; " +
-                            "a different app installed under the same name does not.",
+                        "This app's signer changed since you last allowed it. An update usually keeps the signer, so " +
+                            "this may be a different app using the same name. Fill only if the update came from the " +
+                            "app's maker, such as through your phone's app store, not from a file or a link.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.error,
                     )
